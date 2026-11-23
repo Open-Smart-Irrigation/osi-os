@@ -113,6 +113,27 @@ func TestZoneStageDateUsesLocalDay(t *testing.T) {
 	}
 }
 
+func TestZoneCalendarUsesNodeAsuncionOffset(t *testing.T) {
+	now := time.Date(2026, time.July, 20, 3, 25, 0, 0, time.UTC)
+	if got := now.In(zoneLocation("America/Asuncion", now)).Format(time.DateOnly); got != "2026-07-19" {
+		t.Fatalf("farm day in Asuncion = %s, want 2026-07-19", got)
+	}
+}
+
+func TestZoneSmallRealConversion(t *testing.T) {
+	for _, test := range []struct {
+		decimal string
+		stored  float64
+	}{
+		{"5e-308", 5e-308},
+		{"2.1e-302", 2.0999999999999999e-302},
+	} {
+		if got := sqlite344SmallReal(test.decimal); got != test.stored {
+			t.Errorf("SQLite 3.44.2 conversion of %s = %.17g, want %.17g", test.decimal, got, test.stored)
+		}
+	}
+}
+
 func TestNodeTimezoneVectors(t *testing.T) {
 	var corpus nodeTimezoneCorpus
 	if err := json.Unmarshal(nodeTimezoneVectors, &corpus); err != nil {

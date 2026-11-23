@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"net/http"
 	"os"
 	"regexp"
@@ -173,19 +174,23 @@ func (u *zoneConfigUpdate) set(column string, value any) {
 	u.args = append(u.args, value)
 }
 
-func (u *zoneConfigUpdate) text(column string, value jsvalue.Value) {
+func (u *zoneConfigUpdate) text(column string, value jsvalue.Value) bool {
 	switch value.Kind {
 	case jsvalue.Undefined:
-		return
 	case jsvalue.Null:
 		u.set(column, nil)
 	default:
+		if value.StringThrows() {
+			u.literalError = errors.New("Cannot convert object to primitive value")
+			return false
+		}
 		text := value.ToString()
 		if u.literalError == nil {
 			u.literalError = zoneSQLLiteralError(text)
 		}
 		u.set(column, text)
 	}
+	return true
 }
 
 func configAlias(body jsvalue.Value, primary, alias string) jsvalue.Value {
@@ -212,16 +217,54 @@ func (u *zoneConfigUpdate) positiveNumber(column string, v jsvalue.Value, max fl
 	}
 	// The old SQL writes String(number) as a literal. Bind the same decimal
 	// spelling and let the REAL column apply SQLite's numeric conversion.
-	u.set(column, jsvalue.Num(number).ToString())
+	decimal := jsvalue.Num(number).ToString()
+	if number < 0x1p-970 {
+		// The Go driver's double-double correction can underflow here.
+		// Recreate the oracle's long-double conversion, then bind the REAL.
+		u.set(column, sqlite344SmallReal(decimal))
+	} else {
+		u.set(column, decimal)
+	}
 	return true
+}
+
+var sqlite344SmallRealScales = func() [3]*big.Float {
+	var scales [3]*big.Float
+	for i, text := range [...]string{"1e-100", "1e-10", "1e-1"} {
+		scales[i], _, _ = big.ParseFloat(text, 10, 64, big.ToNearestEven)
+	}
+	return scales
+}()
+
+// SQLite 3.44.2 on the pinned x86 oracle scales a decimal significand with
+// 64-bit long-double precision before converting to binary64. The caller
+// supplies a short, positive scientific-notation String(number).
+func sqlite344SmallReal(decimal string) float64 {
+	mantissa, exponent, _ := strings.Cut(decimal, "e")
+	digits := strings.Replace(mantissa, ".", "", 1)
+	significand, _ := strconv.ParseUint(digits, 10, 64)
+	power, _ := strconv.Atoi(exponent)
+	power -= len(digits) - 1
+
+	value := new(big.Float).SetPrec(64).SetUint64(significand)
+	for i, step := range [...]int{100, 10, 1} {
+		for power <= -step {
+			value.Mul(value, sqlite344SmallRealScales[i])
+			power += step
+		}
+	}
+	number, _ := value.Float64()
+	return number
 }
 
 func buildZoneConfigUpdate(body jsvalue.Value, timezone string, now time.Time) (zoneConfigUpdate, string) {
 	var update zoneConfigUpdate
-	update.text("crop_type", body.Get("cropType"))
-	update.text("variety", body.Get("variety"))
-	update.text("soil_type", body.Get("soilType"))
-	update.text("irrigation_method", body.Get("irrigationMethod"))
+	if !update.text("crop_type", body.Get("cropType")) ||
+		!update.text("variety", body.Get("variety")) ||
+		!update.text("soil_type", body.Get("soilType")) ||
+		!update.text("irrigation_method", body.Get("irrigationMethod")) {
+		return update, ""
+	}
 	if !update.positiveNumber("area_m2", configAlias(body, "areaM2", "area_m2"), math.MaxFloat64) {
 		return update, "Area must be greater than 0"
 	}
@@ -253,10 +296,12 @@ func buildZoneConfigUpdate(body jsvalue.Value, timezone string, now time.Time) (
 		}
 		update.set("weather_source", provider)
 	}
-	update.text("notes", body.Get("notes"))
-	update.text("timezone", body.Get("timezone"))
 	stage := body.Get("phenologicalStage")
-	update.text("phenological_stage", stage)
+	if !update.text("notes", body.Get("notes")) ||
+		!update.text("timezone", body.Get("timezone")) ||
+		!update.text("phenological_stage", stage) {
+		return update, ""
+	}
 
 	start := configAlias(body, "stageStartedOn", "stage_started_on")
 	var explicitDate any

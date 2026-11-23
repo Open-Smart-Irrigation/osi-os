@@ -41,6 +41,10 @@
       }
     },
     {
+      "id": "assign-device-to-owned-zone",
+      "sql": "INSERT INTO irrigation_zones(id,name,user_id,timezone,zone_uuid) VALUES (1,'Rename zone',1,'UTC','d10a7c55-0000-4000-8000-0000000000b1'); UPDATE devices SET irrigation_zone_id=1 WHERE deveui='A840410000000106'"
+    },
+    {
       "id": "reject-local-rename",
       "sql": "CREATE TRIGGER review_reject_rename BEFORE UPDATE OF name ON devices WHEN NEW.deveui='A840410000000106' BEGIN SELECT RAISE(ABORT,'review rename refused'); END"
     },

@@ -354,12 +354,13 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 	bodyValue := body.Value
 	deveui := upperTrim(bodyValue.Get("deveui").OrEmpty().ToString())
 	name := bodyValue.Get("name")
-	typeID := jsOrText(bodyValue.Get("type_id"))
+	rawType := bodyValue.Get("type_id")
 	appkey := upperTrim(bodyValue.Get("appkey").OrEmpty().ToString())
-	if deveui == "" || !name.Truthy() || typeID == "" {
+	if deveui == "" || !name.Truthy() || !rawType.Truthy() {
 		message(w, 400, "Missing required fields: deveui, name, type_id")
 		return
 	}
+	typeID := jsOrText(rawType)
 	if !validDeviceTypes[typeID] {
 		message(w, 400, "Invalid type_id")
 		return
@@ -1245,7 +1246,7 @@ func (b *backend) renameDevice(w http.ResponseWriter, r *http.Request, p params,
 		return
 	}
 	if err != nil {
-		message(w, 500, err.Error())
+		message(w, 500, zoneDBMessage(err))
 		return
 	}
 	b.writes.RLock()
@@ -1295,7 +1296,7 @@ func (b *backend) scopedRenameGuard(w http.ResponseWriter, r *http.Request, p pa
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, &scopeProblem{404, "device not found"}, false
 		}
-		return 0, &scopeProblem{500, err.Error()}, false
+		return 0, &scopeProblem{500, zoneDBMessage(err)}, false
 	}
 	if problem := b.assertFreshDeviceAccess(ctx, userUUID.String, deveui); problem != nil {
 		return 0, problem, false
@@ -1320,7 +1321,7 @@ func (b *backend) renameDeviceRow(ctx context.Context, deveui, name string) (ren
 	}
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
-		return renameOutcome{}, "", &scopeProblem{500, err.Error()}
+		return renameOutcome{}, "", &scopeProblem{500, zoneDBMessage(err)}
 	}
 	defer tx.Rollback()
 	var rowDeveui, rowName sql.NullString
@@ -1331,7 +1332,7 @@ func (b *backend) renameDeviceRow(ctx context.Context, deveui, name string) (ren
 		if errors.Is(err, sql.ErrNoRows) {
 			return renameOutcome{}, "", &scopeProblem{404, "device not found"}
 		}
-		return renameOutcome{}, "", &scopeProblem{500, err.Error()}
+		return renameOutcome{}, "", &scopeProblem{500, zoneDBMessage(err)}
 	}
 	current := 0.0
 	if syncVersion.Valid {
@@ -1344,10 +1345,10 @@ func (b *backend) renameDeviceRow(ctx context.Context, deveui, name string) (ren
 	if _, err := tx.ExecContext(ctx,
 		"UPDATE devices SET name=?, updated_at=?, sync_version=COALESCE(sync_version,0)+1 WHERE deveui=?",
 		name, timestamp(), deveui); err != nil {
-		return renameOutcome{}, "", &scopeProblem{500, err.Error()}
+		return renameOutcome{}, "", &scopeProblem{500, zoneDBMessage(err)}
 	}
 	if err := tx.Commit(); err != nil {
-		return renameOutcome{}, "", &scopeProblem{500, err.Error()}
+		return renameOutcome{}, "", &scopeProblem{500, zoneDBMessage(err)}
 	}
 	outcome.changed = true
 	outcome.name = name

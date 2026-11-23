@@ -141,6 +141,10 @@ func TestParseRecordedAtMs(t *testing.T) {
 		{text: "2026-11-20T23:30:00.000Z", want: "2026-11-20T23:30:00Z", valid: true},
 		{text: "2026-11-20 23:30:00", want: "2026-11-20T23:30:00Z", valid: true},
 		{text: "2026-11-20 23:30:00.25", want: "2026-11-20T23:30:00.25Z", valid: true},
+		{text: "\ufeff2026-07-20 23:30\ufeff", want: "2026-07-20T23:30:00Z", valid: true},
+		{text: "2026-07-21T23:30Z", want: "2026-07-21T23:30:00Z", valid: true},
+		{text: "2026-07-21T23:30+0130", want: "2026-07-21T22:00:00Z", valid: true},
+		{text: "2026-11-20T23:30:00.123456789Z", want: "2026-11-20T23:30:00.123Z", valid: true},
 		{text: "", valid: false},
 	}
 	for _, tc := range cases {

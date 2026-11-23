@@ -101,24 +101,40 @@ func (b *backend) settingsSession(w http.ResponseWriter, r *http.Request) (auth.
 		settingsRespond(w, problem.status, problem.fields()...)
 		return auth.Session{}, false
 	}
-	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(),
+	payload, failure := auth.VerifyBearerPayload(r.Header.Get("Authorization"),
 		func() (string, error) { return secret, nil })
-	exp := session.Expiration
-	if failure != nil || session.UserID <= 0 || math.Trunc(session.UserID) != session.UserID ||
-		len(session.Username.Text) > 120 || math.IsNaN(exp) || math.IsInf(exp, 0) || exp <= 0 {
-		problem := settingsError{401, "unauthorized", "Unauthorized"}
-		settingsRespond(w, problem.status, problem.fields()...)
+	if failure == nil {
+		if session, ok := validateSettingsClaims(payload); ok {
+			return session, true
+		}
+	}
+	problem := settingsError{401, "unauthorized", "Unauthorized"}
+	settingsRespond(w, problem.status, problem.fields()...)
+	return auth.Session{}, false
+}
+
+func validateSettingsClaims(payload jsvalue.Value) (auth.Session, bool) {
+	userID := payload.Get("userId").ToNumber()
+	rawUsername := payload.Get("username").OrEmpty()
+	if rawUsername.StringThrows() {
 		return auth.Session{}, false
 	}
-	return session, true
+	username := rawUsername.TrimmedString()
+	exp := payload.Get("exp").OrEmpty().ToNumber()
+	if userID <= 0 || math.IsInf(userID, 0) || math.Trunc(userID) != userID ||
+		len(username.Text) == 0 || len(username.Text) > 120 ||
+		math.IsNaN(exp) || math.IsInf(exp, 0) || exp <= 0 || float64(time.Now().UnixMilli()) > exp {
+		return auth.Session{}, false
+	}
+	return auth.Session{UserID: userID, Username: username, Expiration: exp}, true
 }
 
 func validateTimezone(value jsvalue.Value, label string) (string, *settingsError) {
-	text := ""
-	if value.Truthy() {
-		text = value.ToString()
+	value = value.OrEmpty()
+	if value.StringThrows() {
+		return "", &settingsError{status: 500, message: "Cannot convert object to primitive value"}
 	}
-	text = jsvalue.Trim(text)
+	text := jsvalue.Trim(value.ToString())
 	if text == "" {
 		return "", &settingsError{status: 422, code: "invalid_timezone", message: label + " is required"}
 	}
@@ -275,6 +291,9 @@ func (b *backend) putSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 		var tzErr *settingsError
 		gatewayTimezone, tzErr = validateTimezone(body.Value.Get("gatewayTimezone"), "gatewayTimezone")
 		if tzErr != nil {
+			if tzErr.status == 500 {
+				log.Printf("[sys-settings] PUT failed: %s", tzErr.message)
+			}
 			settingsRespond(w, tzErr.status, tzErr.fields()...)
 			return
 		}

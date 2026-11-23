@@ -51,41 +51,51 @@ type AuthError struct {
 }
 
 func VerifyBearer(header string, nowMs int64, resolveSecret func() (string, error)) (Session, *AuthError) {
-	if !strings.HasPrefix(header, "Bearer ") {
-		return Session{}, &AuthError{Status: 401, Message: "Unauthorized"}
-	}
-	parts := strings.Split(jsvalue.Trim(header[7:]), ".")
-	invalid := &AuthError{Status: 401, Message: "Invalid token"}
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return Session{}, invalid
-	}
-	secret, err := resolveSecret()
-	if err != nil {
-		return Session{}, &AuthError{Status: 500, Message: err.Error()}
-	}
-	if !hmac.Equal([]byte(parts[1]), []byte(sign(secret, parts[0]))) {
-		return Session{}, invalid
-	}
-	data, err := decodeTokenPart(parts[0])
-	if err != nil {
-		return Session{}, invalid
-	}
-	payload, err := jsvalue.Parse(data)
-	if err != nil || payload.Kind == jsvalue.Null {
-		text := string(data)
-		invalid.SignedPayload = &text
-		return Session{}, invalid
+	payload, failure := VerifyBearerPayload(header, resolveSecret)
+	if failure != nil {
+		return Session{}, failure
 	}
 	userID := payload.Get("userId").ToNumber()
 	username := payload.Get("username").OrEmpty().TrimmedString()
 	exp := payload.Get("exp").ToNumber()
 	if math.IsNaN(userID) || math.IsInf(userID, 0) || !username.Truthy() {
-		return Session{}, invalid
+		return Session{}, &AuthError{Status: 401, Message: "Invalid token"}
 	}
 	if exp != 0 && float64(nowMs) > exp {
 		return Session{}, &AuthError{Status: 401, Message: "Token expired"}
 	}
 	return Session{UserID: userID, Username: username, Expiration: exp}, nil
+}
+
+// VerifyBearerPayload verifies the signature and decodes the signed JSON.
+// Routes with their own claim rules validate the returned payload themselves.
+func VerifyBearerPayload(header string, resolveSecret func() (string, error)) (jsvalue.Value, *AuthError) {
+	if !strings.HasPrefix(header, "Bearer ") {
+		return jsvalue.Value{}, &AuthError{Status: 401, Message: "Unauthorized"}
+	}
+	parts := strings.Split(jsvalue.Trim(header[7:]), ".")
+	invalid := &AuthError{Status: 401, Message: "Invalid token"}
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return jsvalue.Value{}, invalid
+	}
+	secret, err := resolveSecret()
+	if err != nil {
+		return jsvalue.Value{}, &AuthError{Status: 500, Message: err.Error()}
+	}
+	if !hmac.Equal([]byte(parts[1]), []byte(sign(secret, parts[0]))) {
+		return jsvalue.Value{}, invalid
+	}
+	data, err := decodeTokenPart(parts[0])
+	if err != nil {
+		return jsvalue.Value{}, invalid
+	}
+	payload, err := jsvalue.Parse(data)
+	if err != nil || payload.Kind == jsvalue.Null {
+		text := string(data)
+		invalid.SignedPayload = &text
+		return jsvalue.Value{}, invalid
+	}
+	return payload, nil
 }
 
 func DecodeTokenPart(part string) (jsvalue.Value, error) {

@@ -13,6 +13,7 @@ import (
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/httpbody"
+	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -89,7 +90,7 @@ func queryValues(ctx context.Context, db *sql.DB, query string, args ...any) ([]
 var hex16 = regexp.MustCompile(`^[0-9A-F]{16}$`)
 
 func upperTrim(text string) string {
-	return strings.ToUpper(strings.TrimSpace(text))
+	return strings.ToUpper(jsvalue.Trim(text))
 }
 
 func parseJSONObject(value jsvalue.Value) jsvalue.Value {
@@ -120,16 +121,11 @@ func parseRecordedAtMs(value jsvalue.Value) (time.Time, bool) {
 	if value.Kind != jsvalue.String {
 		return time.Time{}, false
 	}
-	text := strings.TrimSpace(string(utf16.Decode(value.Text)))
+	text := jsvalue.Trim(value.ToString())
 	if match := zonelessTimestamp.FindStringSubmatch(text); match != nil {
 		text = match[1] + "T" + match[2] + "Z"
 	}
-	for _, layout := range []string{"2006-01-02T15:04:05.999999999Z07:00", "2006-01-02T15:04:05Z07:00"} {
-		if stamp, err := time.Parse(layout, text); err == nil {
-			return stamp, true
-		}
-	}
-	return time.Time{}, false
+	return ingest.EventTime(jsvalue.Str(text))
 }
 
 type deviceTimezone struct {

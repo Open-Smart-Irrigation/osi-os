@@ -1,8 +1,11 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	_ "embed"
 	"encoding/json"
+	"io/fs"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +15,17 @@ import (
 
 //go:embed zones_iana.vectors.json
 var nodeTimezoneVectors []byte
+
+//go:embed zones_tzdata2024b.zip
+var tzdata2024b []byte
+
+var nodeZoneArchive = func() *zip.Reader {
+	archive, err := zip.NewReader(bytes.NewReader(tzdata2024b), int64(len(tzdata2024b)))
+	if err != nil {
+		panic(err)
+	}
+	return archive
+}()
 
 type nodeTimezoneCorpus struct {
 	Cases [][3]string
@@ -54,7 +68,12 @@ func zoneLocation(name string, instant time.Time) *time.Location {
 	if cached, ok := zoneLocations.Load(canonical); ok {
 		return cached.(*time.Location)
 	}
-	location, err := time.LoadLocation(canonical)
+	// Match Node's tzdata for day boundaries even on newer hosts.
+	data, err := fs.ReadFile(nodeZoneArchive, canonical)
+	if err != nil {
+		return time.UTC
+	}
+	location, err := time.LoadLocationFromTZData(canonical, data)
 	if err != nil {
 		return time.UTC
 	}
