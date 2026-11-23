@@ -10,35 +10,45 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-func (b *backend) authSecret() (string, error) {
+func configuredAuthSecret() string {
 	configured := os.Getenv("AUTH_TOKEN_SECRET")
 	if configured == "" {
 		configured = os.Getenv("JWT_SECRET")
 	}
-	if configured = jsvalue.Trim(configured); configured != "" {
-		return configured, nil
-	}
+	return jsvalue.Trim(configured)
+}
 
-	b.secrets.Lock()
-	defer b.secrets.Unlock()
-	paths := []string{
+func authSecretPaths() []string {
+	return []string{
 		imagePath("/data/db/osi_auth_token_secret"),
 		imagePath("/var/lib/node-red/.node-red/osi_auth_token_secret"),
 	}
+}
+
+func existingAuthSecret(paths []string) (path, secret string) {
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("read auth secret: %v", err)
 		}
 		if secret := jsvalue.Trim(string(data)); err == nil && secret != "" {
-			return secret, nil
+			return path, secret
 		}
 	}
-	random := make([]byte, 48)
-	if _, err := rand.Read(random); err != nil {
-		return "", err
+	return "", ""
+}
+
+func (b *backend) authSecret() (string, error) {
+	if configured := configuredAuthSecret(); configured != "" {
+		return configured, nil
 	}
-	generated := hex.EncodeToString(random)
+	b.secrets.Lock()
+	defer b.secrets.Unlock()
+	paths := authSecretPaths()
+	if _, secret := existingAuthSecret(paths); secret != "" {
+		return secret, nil
+	}
+	generated := newAuthSecret()
 	for _, path := range paths {
 		if err := os.WriteFile(path, []byte(generated+"\n"), 0o600); err == nil {
 			return generated, nil
@@ -47,4 +57,10 @@ func (b *backend) authSecret() (string, error) {
 		}
 	}
 	return "", errors.New("AUTH_TOKEN_SECRET or JWT_SECRET must be configured")
+}
+
+func newAuthSecret() string {
+	var random [48]byte
+	rand.Read(random[:])
+	return hex.EncodeToString(random[:])
 }

@@ -32,6 +32,7 @@ func run() error {
 		return err
 	}
 	defer db.Close()
+	refreshSessionsOnce(db)
 
 	address := os.Getenv("OSI_EDGE_HTTP_ADDR")
 	if address == "" {

@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"osi-edge/internal/httpbody"
 )
 
 // Route table. Each area registers its routes from its own file in an init
@@ -16,7 +18,7 @@ import (
 // path segment, URL-decoded.
 type params map[string]string
 
-type handlerFunc func(b *backend, w http.ResponseWriter, r *http.Request, p params)
+type handlerFunc func(b *backend, w http.ResponseWriter, r *http.Request, p params, body httpbody.Body)
 
 type route struct {
 	method   string

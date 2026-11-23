@@ -56,6 +56,8 @@ func (b *backend) verifyLocalLogin(ctx context.Context, user account, password, 
 
 	required, known := firstAccount, firstAccount
 	if bcryptStored {
+		// osi-local-password-reset/index.js:256 and :288 also verify a
+		// credential snapshot and read the change marker separately.
 		var pending int
 		err := b.db.QueryRowContext(ctx, "SELECT 1 FROM app_settings WHERE key=? LIMIT 1", changeKey(user.id)).Scan(&pending)
 		switch {

@@ -11,10 +11,26 @@ import (
 	"time"
 
 	"osi-edge/internal/auth"
+	"osi-edge/internal/httpbody"
 	"osi-edge/internal/jsvalue"
 )
 
 const invalidCredentials = "Invalid username or password"
+
+func init() {
+	register("POST", "/auth/register", (*backend).authRoute)
+	register("POST", "/auth/login", (*backend).authRoute)
+}
+
+func (b *backend) authRoute(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {
+	b.writes.RLock()
+	defer b.writes.RUnlock()
+	if strings.EqualFold(strings.TrimSuffix(r.URL.Path, "/"), "/auth/register") {
+		b.register(w, r, body.Value)
+	} else {
+		b.login(w, r, body.Value)
+	}
+}
 
 func timestamp() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
 
@@ -25,8 +41,14 @@ func (b *backend) register(w http.ResponseWriter, r *http.Request, body jsvalue.
 		message(w, 400, "Username and password are required")
 		return
 	}
-	if password.Kind == jsvalue.String && len(password.Text) < 6 ||
-		password.Kind == jsvalue.Array && len(password.List) < 6 {
+	length := password.Get("length").ToNumber()
+	switch password.Kind {
+	case jsvalue.String:
+		length = float64(len(password.Text))
+	case jsvalue.Array:
+		length = float64(len(password.List))
+	}
+	if length < 6 {
 		message(w, 400, "Password must be at least 6 characters")
 		return
 	}
@@ -112,7 +134,12 @@ func (b *backend) login(w http.ResponseWriter, r *http.Request, body jsvalue.Val
 	blocked := scopedAccess() && user.disabledAt.String != ""
 	var verdict loginVerdict
 	if user.mode.String == "server" {
-		verdict.valid = linkedPasswordMatches(user, password)
+		verdict.valid, err = linkedPasswordMatches(user, password)
+		if err != nil {
+			log.Print("linked password comparison failed")
+			message(w, 500, "Authentication request failed")
+			return
+		}
 	} else {
 		verdict = b.verifyLocalLogin(ctx, user, password, body.Get("newPassword"), !blocked)
 	}
@@ -174,16 +201,23 @@ func (b *backend) matchingAccounts(ctx context.Context, username string) ([]acco
 	return linked, rows.Err()
 }
 
-func linkedPasswordMatches(user account, password jsvalue.Value) bool {
+func linkedPasswordMatches(user account, password jsvalue.Value) (bool, error) {
 	verifier := jsvalue.Trim(user.offlineVerifier.String)
 	if verifier != "" {
 		subject, err := auth.VerifierSubject(password, jsvalue.Str(user.verifierVersion.String), user.installationUUID.String, linkedGateway(user))
 		if err == nil {
-			return auth.ComparePassword(subject, verifier)
+			return auth.ComparePassword(subject, verifier), nil
 		}
 		log.Printf("linked verifier subject unavailable: %v", err)
 	}
-	return auth.ComparePassword(password, user.serverPasswordHash.String)
+	if user.serverPasswordHash.String == "" {
+		return false, nil
+	}
+	// flows.json auth-process-result:181 passes the original value to bcryptjs.
+	if password.Kind != jsvalue.String {
+		return false, errors.New("linked password must be a string")
+	}
+	return auth.ComparePassword(password, user.serverPasswordHash.String), nil
 }
 
 func linkedGateway(user account) string {

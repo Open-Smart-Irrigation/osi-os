@@ -1,6 +1,7 @@
 package jsvalue
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -59,23 +60,7 @@ func (p *parser) value() Value {
 		p.at++
 		return result
 	case '{':
-		p.at++
-		p.space()
-		result := Obj()
-		for p.data[p.at] != '}' {
-			key := p.text()
-			p.space()
-			p.at++ // colon
-			value := p.value()
-			result.Set(Field{Key: key, Value: value})
-			p.space()
-			if p.data[p.at] == ',' {
-				p.at++
-				p.space()
-			}
-		}
-		p.at++
-		return result
+		return p.object()
 	default:
 		start := p.at
 		for p.at < len(p.data) && strings.ContainsRune("-+.eE0123456789", rune(p.data[p.at])) {
@@ -84,6 +69,53 @@ func (p *parser) value() Value {
 		number, _ := strconv.ParseFloat(string(p.data[start:p.at]), 64)
 		return Num(number)
 	}
+}
+
+func (p *parser) object() Value {
+	const indexThreshold = 12
+	p.at++
+	p.space()
+	result := Obj()
+	var positions map[string]int
+	for p.data[p.at] != '}' {
+		key := p.text()
+		p.space()
+		p.at++ // colon
+		field := Field{Key: key, Value: p.value()}
+		if positions == nil && len(result.Fields) == indexThreshold {
+			positions = make(map[string]int, 2*indexThreshold)
+			for i, existing := range result.Fields {
+				positions[objectKey(existing.Key)] = i
+			}
+		}
+		if positions == nil {
+			result.Set(field)
+		} else {
+			encoded := objectKey(key)
+			if i, exists := positions[encoded]; exists {
+				result.Fields[i].Value = field.Value
+			} else {
+				positions[encoded] = len(result.Fields)
+				result.Fields = append(result.Fields, field)
+			}
+		}
+		p.space()
+		if p.data[p.at] == ',' {
+			p.at++
+			p.space()
+		}
+	}
+	p.at++
+	return result
+}
+
+// The index uses code units so different lone surrogates stay distinct.
+func objectKey(units []uint16) string {
+	bytes := make([]byte, 0, 2*len(units))
+	for _, unit := range units {
+		bytes = binary.LittleEndian.AppendUint16(bytes, unit)
+	}
+	return string(bytes)
 }
 
 func (v *Value) Set(field Field) {

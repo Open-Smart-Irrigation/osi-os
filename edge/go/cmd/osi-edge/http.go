@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"database/sql"
-	"fmt"
 	"io"
 	"log"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +11,7 @@ import (
 	"sync"
 
 	"osi-edge/internal/auth"
+	"osi-edge/internal/httpbody"
 	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsvalue"
 )
@@ -80,31 +78,13 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		))
 		return
 	}
-	handler(b, w, r, p)
-}
-
-func init() {
-	register("POST", "/auth/register", (*backend).authRoute)
-	register("POST", "/auth/login", (*backend).authRoute)
-	register("GET", "/api/me", func(b *backend, w http.ResponseWriter, r *http.Request, _ params) { b.me(w, r) })
-}
-
-// authRoute keeps the slice's behaviour: auth writes hold the read side of
-// b.writes so /__test/settle waits for them; a body the parser refuses is a 500.
-func (b *backend) authRoute(w http.ResponseWriter, r *http.Request, _ params) {
-	b.writes.RLock()
-	defer b.writes.RUnlock()
-	payload, err := parseBody(w, r)
+	body, err := httpbody.Parse(r)
 	if err != nil {
-		log.Printf("auth request body rejected")
+		log.Print("request body rejected")
 		sendText(w, 500, "text/plain", "Internal Server Error")
 		return
 	}
-	if strings.EqualFold(strings.TrimSuffix(r.URL.Path, "/"), "/auth/register") {
-		b.register(w, r, payload)
-	} else {
-		b.login(w, r, payload)
-	}
+	handler(b, w, r, p, body)
 }
 
 func mustChangePassword(header string) bool {
@@ -114,47 +94,6 @@ func mustChangePassword(header string) bool {
 	part, _, _ := strings.Cut(jsvalue.Trim(header[7:]), ".")
 	payload, err := auth.DecodeTokenPart(part)
 	return err == nil && payload.Get("mustChangePassword").Bool
-}
-
-func parseBody(w http.ResponseWriter, r *http.Request) (jsvalue.Value, error) {
-	const maxBody = 5 * 1024 * 1024
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
-	if err != nil || len(body) == 0 {
-		return jsvalue.Obj(), err
-	}
-	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	switch mediaType {
-	case "application/json":
-		body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
-		value, err := jsvalue.Parse(body)
-		if err == nil && value.Kind != jsvalue.Object && value.Kind != jsvalue.Array {
-			return jsvalue.Value{}, fmt.Errorf("expected JSON object or array")
-		}
-		return value, err
-	case "application/x-www-form-urlencoded":
-		values, err := url.ParseQuery(string(body))
-		if err != nil {
-			return jsvalue.Value{}, err
-		}
-		result := jsvalue.Obj()
-		for _, key := range []string{"username", "password", "newPassword"} {
-			parts := values[key]
-			switch len(parts) {
-			case 0:
-			case 1:
-				result.Set(jsvalue.Property(key, jsvalue.Str(parts[0])))
-			default:
-				items := make([]jsvalue.Value, len(parts))
-				for i, part := range parts {
-					items[i] = jsvalue.Str(part)
-				}
-				result.Set(jsvalue.Property(key, jsvalue.Arr(items...)))
-			}
-		}
-		return result, nil
-	default:
-		return jsvalue.Obj(), nil
-	}
 }
 
 func scopedAccess() bool { return os.Getenv("OSI_SCOPED_ACCESS") == "1" }

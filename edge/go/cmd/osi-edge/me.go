@@ -10,10 +10,15 @@ import (
 	"time"
 
 	"osi-edge/internal/auth"
+	"osi-edge/internal/httpbody"
 	"osi-edge/internal/jsvalue"
 )
 
-func (b *backend) me(w http.ResponseWriter, r *http.Request) {
+func init() {
+	register("GET", "/api/me", (*backend).me)
+}
+
+func (b *backend) me(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
 	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
 	if failure != nil {
 		title := "Unauthorized"
