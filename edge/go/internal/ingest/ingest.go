@@ -35,12 +35,17 @@ type named struct {
 type Service struct {
 	mu       sync.Mutex
 	handlers []named
-	pending  sync.WaitGroup
+	pending  int
+	idle     *sync.Cond
 	client   mqtt.Client
 	ready    chan struct{}
 }
 
-func New() *Service { return &Service{ready: make(chan struct{})} }
+func New() *Service {
+	s := &Service{ready: make(chan struct{})}
+	s.idle = sync.NewCond(&s.mu)
+	return s
+}
 
 // Handle adds a handler. Call before Start.
 func (s *Service) Handle(name string, fn Handler) {
@@ -81,12 +86,19 @@ func (s *Service) Start(brokerURL, clientID string) error {
 func (s *Service) Ready() <-chan struct{} { return s.ready }
 
 func (s *Service) receive(_ mqtt.Client, m mqtt.Message) {
-	s.pending.Add(1)
-	defer s.pending.Done()
-	u := Uplink{Topic: m.Topic(), Payload: append([]byte(nil), m.Payload()...), Received: time.Now()}
 	s.mu.Lock()
+	s.pending++
 	handlers := append([]named(nil), s.handlers...)
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.pending--
+		if s.pending == 0 {
+			s.idle.Broadcast()
+		}
+		s.mu.Unlock()
+	}()
+	u := Uplink{Topic: m.Topic(), Payload: append([]byte(nil), m.Payload()...), Received: time.Now()}
 	for _, h := range handlers {
 		if err := run(h, u); err != nil {
 			log.Printf("ingest %s: %v", h.name, err)
@@ -104,7 +116,15 @@ func run(h named, u Uplink) (err error) {
 }
 
 // Settle waits until every uplink received so far has been handled.
-func (s *Service) Settle() { s.pending.Wait() }
+// A counter with a condition variable, not a WaitGroup: a new uplink may
+// arrive while a settle waiter is waking, which a WaitGroup forbids.
+func (s *Service) Settle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for s.pending > 0 {
+		s.idle.Wait()
+	}
+}
 
 func (s *Service) Stop() {
 	if s.client != nil {
