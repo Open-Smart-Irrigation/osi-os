@@ -113,10 +113,11 @@ func (r valveClockReceipt) fields() []jsvalue.Field {
 }
 
 type valveDispatchOptions struct {
-	actor      string
-	scheduleID string
-	existingID string
-	fireAt     time.Time
+	actor           string
+	schedulerReason string
+	scheduleID      string
+	existingID      string
+	fireAt          time.Time
 }
 
 var valveQueueID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -246,7 +247,11 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		err = errors.Join(err, b.settleScopedValveIntent(ctx, commandID, phase, enqueueErr))
 	}
 	if phase == "ACCEPTED" && options.scheduleID == "" {
-		err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, options.actor))
+		if options.schedulerReason != "" {
+			err = errors.Join(err, b.recordDailyValveAcceptance(ctx, valve, minutes, options.schedulerReason))
+		} else {
+			err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, options.actor))
+		}
 	}
 	return phase, queueID, errors.Join(err, enqueueErr)
 }

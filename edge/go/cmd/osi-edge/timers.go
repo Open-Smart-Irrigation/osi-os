@@ -16,6 +16,7 @@ type timerFunc func(b *backend, ctx context.Context) error
 type edgeTimer struct {
 	fn           timerFunc
 	period, boot time.Duration
+	next         func(time.Time) time.Time
 	running      sync.Mutex
 }
 
@@ -26,6 +27,11 @@ func registerTimer(name string, period, boot time.Duration, fn timerFunc) {
 		panic("duplicate timer " + name)
 	}
 	timers[name] = &edgeTimer{fn: fn, period: period, boot: boot}
+}
+
+func registerCalendarTimer(name string, next func(time.Time) time.Time, fn timerFunc) {
+	registerTimer(name, 0, 0, fn)
+	timers[name].next = next
 }
 
 func (b *backend) tick(ctx context.Context, name string) (err error) {
@@ -63,6 +69,10 @@ func (b *backend) startTimers() (stop func()) {
 					log.Printf("timer %s scheduler panic: %v\n%s", name, p, debug.Stack())
 				}
 			}()
+			if timer.next != nil {
+				b.runCalendarTimer(ctx, name, timer.next)
+				return
+			}
 			cadence := time.NewTicker(timer.period)
 			defer cadence.Stop()
 			var boot <-chan time.Time
@@ -94,5 +104,29 @@ func (b *backend) startTimers() (stop func()) {
 	return func() {
 		cancel()
 		workers.Wait()
+	}
+}
+
+func (b *backend) runCalendarTimer(ctx context.Context, name string, next func(time.Time) time.Time) {
+	wake := time.NewTimer(time.Hour)
+	defer wake.Stop()
+	for ctx.Err() == nil {
+		at := next(time.Now())
+		for {
+			wake.Reset(time.Until(at))
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake.C:
+			}
+			// A backward wall-clock correction can wake the timer before
+			// the requested local time. Wait again for the same occurrence.
+			if !time.Now().Before(at) {
+				break
+			}
+		}
+		if err := b.tick(ctx, name); err != nil {
+			log.Printf("timer %s: %v", name, err)
+		}
 	}
 }

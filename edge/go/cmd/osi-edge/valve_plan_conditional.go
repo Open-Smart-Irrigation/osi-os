@@ -1,0 +1,266 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"osi-edge/internal/jsvalue"
+)
+
+// A disabled weekly edit can leave the existing conditional mode in place.
+// Persist its replacement clear before trying the transport.
+func (b *backend) compileConditionalClear(ctx context.Context, eui, reason string, now time.Time) (int, error) {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	settings, err := planSettings(ctx, tx, eui)
+	if err != nil {
+		return 0, err
+	}
+	control, err := loadValveControl(ctx, tx, eui)
+	if err != nil {
+		return 0, err
+	}
+	prior, err := queryZones(ctx, tx, "SELECT push_id FROM valve_schedule_pushes WHERE UPPER(device_eui)=? AND state<>'ACKED' AND purpose IN "+planPushPurposes+" ORDER BY rowid", eui)
+	if err != nil {
+		return 0, err
+	}
+	predecessors := make([]jsvalue.Value, 0, len(prior))
+	for _, row := range prior {
+		predecessors = append(predecessors, row.Get("push_id"))
+	}
+	if err := supersedePlanPushes(ctx, tx, eui); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM app_settings WHERE key=?", pendingValvePlan+eui); err != nil {
+		return 0, err
+	}
+	generation := settings.Get("strega_generation")
+	frames := weekdayFrames([7][]planWindow{}, generation.ToString(), false)
+	ids, err := insertPlanPushes(ctx, tx, eui, frames)
+	if err != nil {
+		return 0, err
+	}
+	p := jsvalue.Property
+	revision := jsvalue.Str(uuid.NewString())
+	control.Set(p("mode", jsvalue.Str("CONDITIONAL")))
+	control.Set(p("generation", generation))
+	control.Set(p("desired_revision", revision))
+	control.Set(p("required_push_ids", jsvalue.Arr(ids...)))
+	control.Set(p("predecessor_push_ids", jsvalue.Arr(predecessors...)))
+	control.Set(p("readiness", planClearReadiness(revision, "PENDING", "awaiting_clear_ack")))
+	control.Set(p("prepared_at", jsvalue.Str(valveISO(now))))
+	control.Set(p("reason", jsvalue.Str(reason)))
+	if incident := control.Get("incident"); reason == "retry" && incident.Kind == jsvalue.Object {
+		incident.Set(p("retry_revision", revision))
+		control.Set(p("incident", incident))
+	}
+	if err := writePlanControl(ctx, tx, eui, control); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+
+	err = b.sendConditionalPlanClear(ctx, eui, control, now)
+	return len(ids), err
+}
+
+func planClearReadiness(revision jsvalue.Value, state, reason string) jsvalue.Value {
+	p := jsvalue.Property
+	return jsvalue.Obj(p("state", jsvalue.Str(state)), p("revision", revision), p("reason", jsvalue.Str(reason)))
+}
+
+func requiredPlanRows(ctx context.Context, db scheduleQueryer, eui string, ids jsvalue.Value) ([]jsvalue.Value, error) {
+	return queryZones(ctx, db, `SELECT push_id,fport,payload_hex,state,error,transport_json FROM valve_schedule_pushes
+		WHERE UPPER(device_eui)=? AND push_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`, eui, valveJSON(ids))
+}
+
+func planClearEvidence(row jsvalue.Value) (phase string, uncertain bool) {
+	raw := row.Get("transport_json").OrEmpty().ToString()
+	if raw == "" {
+		return "", row.Get("state").ToString() != "QUEUED"
+	}
+	state, err := valveStoredJSON(raw)
+	if err != nil {
+		return "", true
+	}
+	if state.Get("lifecycle_clear_revision").Kind == jsvalue.String && !state.Get("phase").Truthy() {
+		return "", row.Get("state").ToString() != "QUEUED"
+	}
+	phase = state.Get("phase").ToString()
+	return phase, phase != "enqueue_failed_before_acceptance" && phase != "enqueue_rejected"
+}
+
+func clearPlanPushClaimable(row jsvalue.Value) bool {
+	phase, uncertain := planClearEvidence(row)
+	return phase == "" && !uncertain && row.Get("state").ToString() != "ACKED" &&
+		!slices.Contains([]string{"negative_ack", "malformed_ack", "ack_protocol_unverified"}, row.Get("error").ToString())
+}
+
+func (b *backend) sendConditionalPlanClear(ctx context.Context, eui string, control jsvalue.Value, now time.Time) error {
+	schedules, err := queryZones(ctx, b.db, planRowsSQL, eui)
+	if err != nil {
+		return err
+	}
+	conditional, err := planScheduleMode(ctx, b.db, schedules)
+	if err != nil || !conditional {
+		return err
+	}
+	ids := control.Get("required_push_ids")
+	rows, err := requiredPlanRows(ctx, b.db, eui, ids)
+	if err != nil || len(rows) != len(ids.List) {
+		return err
+	}
+	if !slices.ContainsFunc(rows, clearPlanPushClaimable) {
+		return nil
+	}
+	p := jsvalue.Property
+	revision := control.Get("desired_revision")
+	conflict, err := b.planConversionConflict(ctx, eui, now)
+	if err != nil {
+		return err
+	}
+	if conflict.Truthy() {
+		blocked := planClearReadiness(revision, "BLOCKED", "active_conflict")
+		blocked.Set(p("command_id", conflict))
+		control.Set(p("readiness", blocked))
+		return b.savePlanControl(ctx, eui, control)
+	}
+	blocked, err := planBlockingObservation(ctx, b.db, eui)
+	if err != nil {
+		return err
+	}
+	uncertain := slices.ContainsFunc(rows, func(row jsvalue.Value) bool {
+		_, unsure := planClearEvidence(row)
+		return unsure
+	})
+	if !blocked && !uncertain {
+		flush, err := b.flushPlanQueue(ctx, eui, "conditional_clear", now)
+		if err != nil {
+			return err
+		}
+		control, err = loadValveControl(ctx, b.db, eui)
+		if err != nil {
+			return err
+		}
+		reconcile, err := b.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer reconcile.Rollback()
+		flush.ok = false // Only clocks captured by this clear are superseded here.
+		if err := supersedePlanClock(ctx, reconcile, eui, flush); err != nil {
+			return err
+		}
+		if err := reconcile.Commit(); err != nil {
+			return err
+		}
+		if problem := flush.failure(); problem != nil {
+			control.Set(p("readiness", planClearReadiness(revision, "FAILED", "flush_failed")))
+			control.Set(p("flush_failure", jsvalue.Obj(p("phase", jsvalue.Str("UNKNOWN")), p("error", jsvalue.Str(flush.problem.Error())))))
+			return errors.Join(problem, b.savePlanControl(ctx, eui, control))
+		}
+	}
+	radio, err := openValveRadio()
+	if err != nil {
+		return scheduleRefusal(503, "transport_uncertain", "Valve transport did not confirm the write")
+	}
+	defer radio.conn.Close()
+	var failure *scheduleError
+	var rejected bool
+	for _, row := range rows {
+		if !clearPlanPushClaimable(row) {
+			continue
+		}
+		phase, problem := enqueuePlanPush(ctx, b.db, radio, eui, row)
+		if phase == "ACCEPTED" {
+			continue
+		}
+		code := phase
+		if phase == "UNKNOWN" {
+			code = "transport_uncertain"
+		} else {
+			rejected = true
+		}
+		if failure == nil {
+			details := jsvalue.Obj(p("push_id", row.Get("push_id")), p("accepted", jsvalue.Bool(false)),
+				p("phase", jsvalue.Str(phase)), p("error", jsvalue.Obj()))
+			failure = &scheduleError{status: 503, code: code, message: "Valve transport did not confirm the write", details: details}
+			if problem == nil {
+				failure.details.Set(p("error", jsvalue.Nil()))
+			}
+		}
+	}
+	readiness := planClearReadiness(revision, "PENDING", "awaiting_clear_ack")
+	if rejected {
+		readiness = planClearReadiness(revision, "FAILED", "enqueue_failed")
+	}
+	control.Set(p("readiness", readiness))
+	if err := b.savePlanControl(ctx, eui, control); err != nil {
+		return err
+	}
+	if failure != nil {
+		return failure
+	}
+	return nil
+}
+
+func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time) error {
+	rows, err := queryZones(ctx, b.db, `SELECT device_eui,conditional_control_json FROM valve_settings
+		WHERE conditional_control_json IS NOT NULL AND conditional_control_json<>''`)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		control, err := valveStoredJSON(row.Get("conditional_control_json").ToString())
+		if err != nil {
+			return err
+		}
+		if control.Get("mode").ToString() != "CONDITIONAL" || !control.Get("desired_revision").Truthy() {
+			continue
+		}
+		stage := control.Get("readiness").Get("state").ToString()
+		ids := control.Get("required_push_ids")
+		if stage == "READY" || stage == "INVALID" || len(ids.List) == 0 {
+			continue
+		}
+		eui := row.Get("device_eui").ToString()
+		required, err := requiredPlanRows(ctx, b.db, eui, ids)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(required, clearPlanPushClaimable) {
+			if err := b.sendConditionalPlanClear(ctx, eui, control, now); err != nil {
+				log.Printf("valve %s pending clear: %v", eui, err)
+			}
+			continue
+		}
+		rejected := slices.ContainsFunc(required, func(row jsvalue.Value) bool {
+			phase, _ := planClearEvidence(row)
+			return phase == "enqueue_failed_before_acceptance" || phase == "enqueue_rejected"
+		})
+		prepared := valveInstant(control.Get("prepared_at").ToString())
+		if rejected && (prepared.IsZero() || now.Sub(prepared) >= 30*time.Minute) {
+			modeRows, err := queryZones(ctx, b.db, planRowsSQL, eui)
+			if err != nil {
+				return err
+			}
+			conditional, err := planScheduleMode(ctx, b.db, modeRows)
+			if err == nil && conditional {
+				_, err = b.compileConditionalClear(ctx, eui, "retry", now)
+			}
+			if err != nil {
+				log.Printf("valve %s clear retry: %v", eui, err)
+			}
+		}
+	}
+	return nil
+}

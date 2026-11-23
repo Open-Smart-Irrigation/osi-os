@@ -115,9 +115,9 @@ func valvePushLost(state, reason string) bool {
 	return state == "FAILED" && (reason == "stale_unconfirmed" || reason == "not_resent_q02c")
 }
 
-func (b *backend) valvePushSummary(ctx context.Context, eui string, now time.Time) (jsvalue.Value, error) {
+func valvePushSummary(ctx context.Context, db scheduleQueryer, eui string, now time.Time) (jsvalue.Value, error) {
 	at := valveISO(now)
-	rows, err := b.db.QueryContext(ctx, `SELECT purpose,weekday,payload_hex,state,error,queued_at>datetime(?,'-30 day')
+	rows, err := db.QueryContext(ctx, `SELECT purpose,weekday,payload_hex,state,error,queued_at>datetime(?,'-30 day')
 		FROM valve_schedule_pushes WHERE UPPER(device_eui)=UPPER(?) AND purpose IN ('WEEKDAY_PLAN','DAYMASK_PLAN')
 		AND state IN ('QUEUED','ACKED','FAILED') ORDER BY rowid DESC`, at, eui)
 	if err != nil {
@@ -175,7 +175,7 @@ func (b *backend) valvePushSummary(ctx context.Context, eui string, now time.Tim
 		return jsvalue.Nil(), err
 	}
 	var lastQueued, lastACK sql.NullString
-	err = b.db.QueryRowContext(ctx, `SELECT
+	err = db.QueryRowContext(ctx, `SELECT
 		MAX(CASE WHEN purpose IN ('WEEKDAY_PLAN','DAYMASK_PLAN') THEN queued_at END),
 		MAX(CASE WHEN purpose IN ('WEEKDAY_PLAN','DAYMASK_PLAN') AND state='ACKED' THEN acked_at END)
 		FROM valve_schedule_pushes WHERE UPPER(device_eui)=UPPER(?) AND queued_at>datetime(?,'-30 day')`, eui, at).
@@ -185,7 +185,7 @@ func (b *backend) valvePushSummary(ctx context.Context, eui string, now time.Tim
 	}
 	var state string
 	var reason sql.NullString
-	err = b.db.QueryRowContext(ctx, `SELECT state,error FROM valve_schedule_pushes
+	err = db.QueryRowContext(ctx, `SELECT state,error FROM valve_schedule_pushes
 		WHERE UPPER(device_eui)=UPPER(?) AND purpose='SCHEDULER_STATUS' AND state IN ('QUEUED','ACKED','FAILED')
 		ORDER BY rowid DESC LIMIT 1`, eui).Scan(&state, &reason)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

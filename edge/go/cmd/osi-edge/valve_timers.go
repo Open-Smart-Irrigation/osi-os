@@ -24,6 +24,12 @@ func (b *backend) valveClockTick(ctx context.Context) error {
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
 	now := time.Now()
+	if err := b.emitPendingValvePlans(ctx, now); err != nil {
+		log.Printf("valve snapshots: %v", err)
+	}
+	if err := b.emitPendingConditionalPlans(ctx, now); err != nil {
+		log.Printf("valve pending clears: %v", err)
+	}
 	_, err := b.db.ExecContext(ctx, `UPDATE valve_schedule_pushes SET state='FAILED',
 		error=CASE WHEN purpose IN ('WEEKDAY_PLAN','DAYMASK_PLAN','SCHEDULER_STATUS') THEN 'stale_unconfirmed' ELSE 'no_ack_24h' END
 		WHERE state='QUEUED' AND datetime(queued_at)<datetime(?)`, valveISO(now.Add(-24*time.Hour)))

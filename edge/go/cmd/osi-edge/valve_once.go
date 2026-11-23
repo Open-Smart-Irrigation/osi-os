@@ -338,13 +338,23 @@ func (b *backend) valveOnceConfirmation(ctx context.Context, row valveOnceIntent
 		}
 	}
 	deadline := at.Add(time.Duration(math.Min(180, math.Max(15, 2*interval+5)) * float64(time.Minute)))
-	if row.expectation.Valid && state.Get("once_confirm_by").Kind == jsvalue.Undefined {
-		state.Set(jsvalue.Property("once_confirm_by", jsvalue.Str(valveISO(deadline))))
-		state.Set(jsvalue.Property("once_interval_minutes", jsvalue.Num(interval)))
-		_, err := b.db.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
-			valveJSON(*state), row.expectation.String)
+	if row.expectation.Valid {
+		_, err := b.db.ExecContext(ctx, `UPDATE valve_actuation_expectations SET transport_json=json_set(transport_json,
+			'$.once_confirm_by',?,'$.once_interval_minutes',?) WHERE expectation_id=? AND json_valid(transport_json)
+			AND json_extract(transport_json,'$.once_confirm_by') IS NULL`, valveISO(deadline), interval, row.expectation.String)
 		if err != nil {
 			return valveOnceDeadline{}, err
+		}
+		var raw sql.NullString
+		err = b.db.QueryRowContext(ctx, "SELECT transport_json FROM valve_actuation_expectations WHERE expectation_id=?", row.expectation.String).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return valveOnceDeadline{}, err
+		}
+		if saved, err := valveStoredJSON(raw.String); err == nil {
+			if at := valveInstant(saved.Get("once_confirm_by").ToString()); !at.IsZero() && saved.Get("once_interval_minutes").Kind == jsvalue.Number {
+				*state = saved
+				return valveOnceDeadline{at, attempted, saved.Get("once_interval_minutes").Num}, nil
+			}
 		}
 	}
 	return valveOnceDeadline{deadline, attempted, interval}, nil

@@ -156,7 +156,7 @@ func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, r
 			valveServerError(w, err)
 			return
 		}
-		pushes, err := b.valvePushSummary(ctx, row.eui, now)
+		pushes, err := valvePushSummary(ctx, b.db, row.eui, now)
 		if err != nil {
 			valveServerError(w, err)
 			return

@@ -484,7 +484,9 @@ func zoneNameFailure(w http.ResponseWriter, reason string, create bool) {
 	respond(w, 400, jsvalue.Property("message", jsvalue.Str(text)), jsvalue.Property("reason", jsvalue.Str(reason)))
 }
 
-func queryZones(ctx context.Context, db *sql.DB, query string, args ...any) ([]jsvalue.Value, error) {
+func queryZones(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, query string, args ...any) ([]jsvalue.Value, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

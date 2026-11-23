@@ -1,0 +1,364 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"log"
+	"slices"
+	"strings"
+	"time"
+
+	"osi-edge/internal/auth"
+	"osi-edge/internal/jsvalue"
+)
+
+const pendingValvePlan = "valve_snapshot_pending:"
+const emittedValvePlan = "valve_snapshot_emitted:"
+const planPushPurposes = "('WEEKDAY_PLAN','DAYMASK_PLAN','SCHEDULER_STATUS')"
+const planRowsSQL = "SELECT * FROM valve_schedules WHERE UPPER(device_eui)=? AND deleted_at IS NULL ORDER BY kind,start_time,fire_at"
+
+func (b *backend) createValveSchedule(ctx context.Context, eui, fallback string, session auth.Session, scoped bool, row jsvalue.Value, now time.Time) (jsvalue.Value, error) {
+	p := jsvalue.Property
+	kind := row.Get("kind").ToString()
+	var state any
+	if kind == "WEEKLY" {
+		existing, err := queryZones(ctx, b.db, planRowsSQL, eui)
+		if err != nil {
+			return jsvalue.Value{}, err
+		}
+		if plan := compileValvePlan(append(existing, row)); len(plan.errors) > 0 {
+			return jsvalue.Value{}, plan.conflict(false)
+		}
+	} else {
+		state = "PENDING"
+	}
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return jsvalue.Value{}, err
+	}
+	defer tx.Rollback()
+	tz, err := authorizeValveSchedule(ctx, tx, eui, session, scoped)
+	if err != nil {
+		return jsvalue.Value{}, err
+	}
+	if tz == "" {
+		tz = fallback
+	}
+	row.Set(p("timezone", jsvalue.Str(tz)))
+	_, err = tx.ExecContext(ctx, `INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,label,weekdays_mask,
+		start_time,fire_at,duration_minutes,timezone,enabled,once_state) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		row.Get("schedule_uuid").ToString(), eui, kind, scheduleSQLValue(row.Get("label")), scheduleSQLValue(row.Get("weekdays_mask")),
+		scheduleSQLValue(row.Get("start_time")), scheduleSQLValue(row.Get("fire_at")), row.Get("duration_minutes").Num,
+		row.Get("timezone").ToString(), row.Get("enabled").Num, state)
+	if err != nil {
+		return jsvalue.Value{}, err
+	}
+	schedules, err := queryZones(ctx, tx, planRowsSQL, eui)
+	if err != nil {
+		return jsvalue.Value{}, err
+	}
+	conditional, err := planScheduleMode(ctx, tx, schedules)
+	if err != nil {
+		return jsvalue.Value{}, err
+	}
+	if err := invalidatePlanLifecycle(ctx, tx, eui, now); err != nil {
+		return jsvalue.Value{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return jsvalue.Value{}, err
+	}
+	var count int
+	var waitsFor jsvalue.Value
+	if kind == "WEEKLY" {
+		if conditional {
+			count, err = b.compileConditionalClear(ctx, eui, "conversion", now)
+		} else {
+			count, waitsFor, err = b.queueFixedPlan(ctx, eui, fallback, now)
+		}
+		if err != nil {
+			return jsvalue.Value{}, err
+		}
+	}
+	return jsvalue.Obj(p("schedule", row), p("pushes_queued", jsvalue.Num(float64(count))),
+		p("conversion_waits_for", waitsFor)), nil
+}
+
+func scheduleSQLValue(v jsvalue.Value) any {
+	switch v.Kind {
+	case jsvalue.String:
+		return v.ToString()
+	case jsvalue.Number:
+		return v.Num
+	default:
+		return nil
+	}
+}
+
+func fixedPlanFrames(ctx context.Context, db scheduleQueryer, eui string) ([]planPush, error) {
+	schedules, err := queryZones(ctx, db, planRowsSQL, eui)
+	if err != nil {
+		return nil, err
+	}
+	plan := compileValvePlan(schedules)
+	if len(plan.errors) > 0 {
+		return nil, plan.conflict(true)
+	}
+	settings, err := planSettings(ctx, db, eui)
+	if err != nil {
+		return nil, err
+	}
+	var status byte
+	switch strings.ToUpper(settings.Get("scheduler_status").ToString()) {
+	case "ACTIVE":
+		status = '0'
+	case "SKIP_TODAY":
+		status = '1'
+	case "DEACTIVATED":
+		status = '2'
+	default:
+		return nil, scheduleRefusal(422, "invalid_status", "invalid_status")
+	}
+	flag := strings.ToLower(jsvalue.Trim(scheduleGatewaySetting(ctx, db, "valve_gen2_snapshot_clear_prefix")))
+	clearPrefix := slices.Contains([]string{"1", "true", "yes", "on"}, flag)
+	pushes := []planPush{{purpose: "SCHEDULER_STATUS", port: 21, data: []byte{status}}}
+	return append(pushes, weekdayFrames(plan.days, settings.Get("strega_generation").ToString(), clearPrefix)...), nil
+}
+
+func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now time.Time) (int, jsvalue.Value, error) {
+	var waits jsvalue.Value
+	if _, err := fixedPlanFrames(ctx, b.db, eui); err != nil {
+		return 0, waits, err
+	}
+	blocked, err := planBlockingObservation(ctx, b.db, eui)
+	if err != nil {
+		return 0, waits, err
+	}
+	control, err := loadValveControl(ctx, b.db, eui)
+	if err != nil {
+		return 0, waits, err
+	}
+	if err := b.invalidateFixedTransition(ctx, eui, fallback, &control, now); err != nil {
+		return 0, waits, err
+	}
+	if control.Get("mode").ToString() == "CONDITIONAL" || control.Get("desired_revision").Truthy() {
+		conflict, err := b.planConversionConflict(ctx, eui, now)
+		if err != nil {
+			return 0, waits, err
+		}
+		reason := "fixed_mode"
+		if conflict.Truthy() {
+			reason = "fixed_mode_pending_open"
+			waits = conflict
+		}
+		setFixedPlanMode(&control, reason)
+		if err := b.savePlanControl(ctx, eui, control); err != nil {
+			return 0, waits, err
+		}
+	}
+	var flushed planFlushResult
+	if !blocked {
+		flushed, err = b.flushPlanQueue(ctx, eui, "plan_push", now)
+		if err != nil {
+			return 0, waits, err
+		}
+	}
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, waits, err
+	}
+	defer tx.Rollback()
+	pushes, err := fixedPlanFrames(ctx, tx, eui)
+	if err != nil {
+		return 0, waits, err
+	}
+	if err := supersedePlanPushes(ctx, tx, eui); err != nil {
+		return 0, waits, err
+	}
+	if flushed.ok || flushed.id != "" {
+		if err := supersedePlanClock(ctx, tx, eui, flushed); err != nil {
+			return 0, waits, err
+		}
+	}
+	ids, err := insertPlanPushes(ctx, tx, eui, pushes)
+	if err != nil {
+		return 0, waits, err
+	}
+	stamp := jsvalue.Str(valveISO(now))
+	first := stamp
+	var raw sql.NullString
+	err = tx.QueryRowContext(ctx, "SELECT value FROM app_settings WHERE key=?", pendingValvePlan+eui).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, waits, err
+	}
+	if prior, err := valveStoredJSON(raw.String); err == nil {
+		first = zoneFallback(prior.Get("first_edited_at"), zoneFallback(prior.Get("edited_at"), stamp))
+	}
+	p := jsvalue.Property
+	pending := jsvalue.Obj(p("edited_at", stamp), p("first_edited_at", first), p("push_ids", jsvalue.Arr(ids...)))
+	if err := setPlanMarker(ctx, tx, pendingValvePlan+eui, pending); err != nil {
+		return 0, waits, err
+	}
+	if err := emitPlanRuntime(ctx, tx, eui); err != nil {
+		log.Printf("valve snapshot runtime: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, waits, err
+	}
+	return len(ids), waits, flushed.failure()
+}
+
+func setPlanMarker(ctx context.Context, tx *sql.Tx, key string, value jsvalue.Value) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO app_settings(key,value,updated_at)
+		VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, valveJSON(value))
+	return err
+}
+
+func supersedePlanPushes(ctx context.Context, tx *sql.Tx, eui string) error {
+	_, err := tx.ExecContext(ctx, "UPDATE valve_schedule_pushes SET state='SUPERSEDED' WHERE UPPER(device_eui)=? AND state='QUEUED' AND purpose IN "+planPushPurposes, eui)
+	return err
+}
+
+func planBlockingObservation(ctx context.Context, db scheduleQueryer, eui string) (bool, error) {
+	rows, err := queryZones(ctx, db, `SELECT reconciliation_state,transport_json FROM valve_actuation_expectations
+		WHERE UPPER(device_eui)=? AND reconciliation_state IN ('PENDING_OBSERVATION','OBSERVED_RUNNING')`, eui)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		state, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
+		if err != nil || row.Get("reconciliation_state").ToString() == "PENDING_OBSERVATION" ||
+			state.Get("physical_run").Kind != jsvalue.Undefined && state.Get("physical_run").Kind != jsvalue.Null {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) error {
+	pending, err := queryZones(ctx, b.db, "SELECT key,value FROM app_settings WHERE key LIKE 'valve_snapshot_pending:%' ORDER BY key")
+	if err != nil {
+		return err
+	}
+	var radio *valveRadio
+	defer func() {
+		if radio != nil {
+			radio.conn.Close()
+		}
+	}()
+	for _, row := range pending {
+		key, raw := row.Get("key").ToString(), row.Get("value").ToString()
+		pendingPlan, _ := valveStoredJSON(raw)
+		eui := strings.ToUpper(strings.TrimPrefix(key, pendingValvePlan))
+		edited := valveInstant(pendingPlan.Get("edited_at").ToString())
+		first := valveInstant(zoneFallback(pendingPlan.Get("first_edited_at"), pendingPlan.Get("edited_at")).ToString())
+		capReached := !first.IsZero() && now.Sub(first) >= 5*time.Minute
+		if age := now.Sub(edited); !capReached && !edited.IsZero() && age < 30*time.Second && age >= -30*time.Second {
+			continue
+		}
+		if !capReached {
+			blocked, err := planBlockingObservation(ctx, b.db, eui)
+			if err != nil {
+				return err
+			}
+			if blocked {
+				continue
+			}
+		}
+		if radio == nil {
+			radio, err = openValveRadio()
+			if err != nil {
+				return err
+			}
+		}
+		rows, err := takeValvePlan(ctx, b.db, eui, key, raw, pendingPlan.Get("push_ids").List)
+		if err != nil {
+			return err
+		}
+		for i, row := range rows {
+			phase, sendErr := enqueuePlanPush(ctx, b.db, radio, eui, row)
+			if phase != "ACCEPTED" {
+				lostErr := b.markValvePlanLost(ctx, eui, rows[i:])
+				return errors.Join(sendErr, lostErr, errors.New("valve snapshot enqueue ended in "+phase))
+			}
+		}
+	}
+	return nil
+}
+
+func takeValvePlan(ctx context.Context, db *sql.DB, eui, key, raw string, pendingIDs []jsvalue.Value) ([]jsvalue.Value, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	deleted, err := tx.ExecContext(ctx, "DELETE FROM app_settings WHERE key=? AND value=?", key, raw)
+	if err != nil {
+		return nil, err
+	}
+	if n, err := deleted.RowsAffected(); n == 0 || err != nil {
+		return nil, err
+	}
+	rows, err := queryZones(ctx, tx, `SELECT push_id,fport,payload_hex,transport_json FROM valve_schedule_pushes
+		WHERE UPPER(device_eui)=? AND state='QUEUED' AND push_id IN (SELECT value FROM json_each(?))
+		ORDER BY rowid`, eui, valveJSON(jsvalue.Arr(pendingIDs...)))
+	if err != nil {
+		return nil, err
+	}
+	rows = slices.DeleteFunc(rows, func(row jsvalue.Value) bool {
+		return row.Get("transport_json").Truthy()
+	})
+	if len(rows) > 0 {
+		ids := make([]jsvalue.Value, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.Get("push_id"))
+		}
+		p := jsvalue.Property
+		emitted := jsvalue.Obj(p("emitted_at", jsvalue.Str(valveISO(time.Now()))), p("push_ids", jsvalue.Arr(ids...)))
+		if err := setPlanMarker(ctx, tx, emittedValvePlan+eui, emitted); err != nil {
+			return nil, err
+		}
+	}
+	return rows, tx.Commit()
+}
+
+func enqueuePlanPush(ctx context.Context, db *sql.DB, radio *valveRadio, eui string, row jsvalue.Value) (string, error) {
+	id, port := row.Get("push_id").ToString(), uint32(row.Get("fport").Num)
+	frame, err := hex.DecodeString(row.Get("payload_hex").ToString())
+	if err != nil {
+		return "enqueue_failed_before_acceptance", err
+	}
+	state := jsvalue.Obj()
+	valveAttemptAt(&state, time.Now(), false)
+	result, err := db.ExecContext(ctx, `UPDATE valve_schedule_pushes SET transport_json=?
+		WHERE push_id=? AND (transport_json IS NULL OR transport_json='')`, valveJSON(state), id)
+	if err != nil {
+		return "write_failed", err
+	}
+	if n, err := result.RowsAffected(); n != 1 || err != nil {
+		return "write_failed", errors.Join(err, errors.New("plan push no longer claimable"))
+	}
+	phase, _, problem := radio.enqueueValveFrame(ctx, eui, port, frame, &state)
+	_, err = db.ExecContext(ctx, "UPDATE valve_schedule_pushes SET transport_json=? WHERE push_id=?", valveJSON(state), id)
+	return phase, errors.Join(problem, err)
+}
+
+func (b *backend) markValvePlanLost(ctx context.Context, eui string, rows []jsvalue.Value) error {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, row := range rows {
+		if _, err := tx.ExecContext(ctx, "UPDATE valve_schedule_pushes SET state='FAILED',error='not_resent_q02c' WHERE push_id=? AND state='QUEUED'",
+			row.Get("push_id").ToString()); err != nil {
+			return err
+		}
+	}
+	if err := emitPlanRuntime(ctx, tx, eui); err != nil {
+		log.Printf("valve snapshot loss runtime: %v", err)
+	}
+	return tx.Commit()
+}
