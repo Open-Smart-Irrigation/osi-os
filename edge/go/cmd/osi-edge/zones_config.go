@@ -413,9 +413,8 @@ func legacyConfigTokenError(raw string) string {
 		return "Unexpected end of JSON input"
 	}
 	before := raw[:pos]
-	where := fmt.Sprintf(" in JSON at position %d (line %d column %d)",
-		len(utf16.Encode([]rune(before))), 1+strings.Count(before, "\n"),
-		1+len(utf16.Encode([]rune(before[strings.LastIndexByte(before, '\n')+1:]))))
+	// V8 11.3 (Node 20.18.3, the gateway's Node) has no "(line N column M)" suffix.
+	where := fmt.Sprintf(" in JSON at position %d", len(utf16.Encode([]rune(before))))
 	switch {
 	case strings.HasSuffix(jsvalue.Trim(before), "{"):
 		return "Expected property name or '}'" + where
