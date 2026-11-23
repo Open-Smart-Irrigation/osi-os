@@ -49,6 +49,16 @@ async function runScenario(backend, scenario, { onStep } = {}) {
         rec.request = { topic: u.topic };
         await new Promise((r) => setTimeout(r, step.waitMs ?? 150));
         await backend.control.settle();
+      } else if (step.uplinks) {
+        rec.kind = 'uplinks';
+        client = client || await mqttClient(backend.mqtt);
+        for (const u of step.uplinks) {
+          await new Promise((res, rej) => client.publish(u.topic, JSON.stringify(u.payload), { qos: 1 }, (e) => e ? rej(e) : res()));
+          if (step.gapMs) await new Promise((r) => setTimeout(r, step.gapMs));
+        }
+        rec.request = { uplinks: step.uplinks.length };
+        await new Promise((r) => setTimeout(r, 500));
+        await backend.control.settle();
       } else if (step.timer) {
         rec.kind = 'timer'; rec.request = { timer: step.timer };
         await backend.control.timer(step.timer);
