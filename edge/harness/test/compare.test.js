@@ -96,3 +96,31 @@ test('a same-form timestamp rewrite is clock noise; a real value change is not',
   assert.strictEqual(compare(mk({ state: { from: 'OPEN', to: 'CLOSED' } }), mk(null)).pass, false);
   assert.strictEqual(compare(mk({ updated_at: { from: '2026-11-23 06:00:00', to: '2026-11-23T06:00:01Z' } }), mk(null)).pass, false);
 });
+test('only the clock instant in a Gen1 clock push is volatile', () => {
+  const makeClock = (digits, at, port = 12, radioDigits = digits) => {
+    const hex = (s) => [...s].map((d) => '0' + d).join('');
+    const eui = 'A840410000000001';
+    return { steps: [{ id: 'tick', kind: 'timer',
+      db: { valve_schedule_pushes: { added: [{ purpose: 'CLOCK_SYNC', fport: port, device_eui: eui,
+        payload_hex: hex(digits), transport_json: JSON.stringify({ intent_at: at }) }], removed: [], changed: [] } },
+      radio: [{ fn: 'enqueue', eui, port, hex: hex(radioDigits) }],
+    }] };
+  };
+  const a = makeClock('17510001231126', '2026-11-23T17:51:00.123Z');
+  const at = '2026-11-24T10:02:03.456Z';
+  assert.strictEqual(compare(a, makeClock('10020302241126', at)).pass, true);
+  assert.strictEqual(compare(a, makeClock('11020302241126', at)).pass, false);
+  assert.strictEqual(compare(a, makeClock('10020301241126', at)).pass, false);
+  assert.strictEqual(compare(a, makeClock('10020302241126', at, 2)).pass, false);
+  assert.strictEqual(compare(a, makeClock('10020302241126', at, 12, '10020402241126')).pass, false);
+});
+test('one-time audit reasons retain the referenced schedule and timestamp form', () => {
+  const uuid = '0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11';
+  const mk = (id, at) => ({ steps: [{ id: 's', kind: 'timer', db: { actuator_log: {
+    added: [{ reason: 'one_time_open:' + id + ':' + at, schedule_uuid: uuid }], removed: [], changed: [],
+  } } }] });
+  const a = mk(uuid, '2026-11-23T17:51:00.123Z');
+  assert.strictEqual(compare(a, mk(uuid, '2026-11-24T10:02:03.456Z')).pass, true);
+  assert.strictEqual(compare(a, mk(uuid, '2026-11-24T10:02:03Z')).pass, false);
+  assert.strictEqual(compare(a, mk('1' + uuid.slice(1), '2026-11-24T10:02:03.456Z')).pass, false);
+});

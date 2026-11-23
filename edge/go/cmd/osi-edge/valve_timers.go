@@ -2,32 +2,22 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"log"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
+
+	"osi-edge/internal/jsvalue"
 )
 
 func init() {
-	registerTimer("valve-once-tick", (*backend).valveOnceTick)
-	registerTimer("valve-clock-tick", (*backend).valveClockTick)
-}
-
-func (b *backend) valveOnceTick(ctx context.Context) error {
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
-	_, err := b.db.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='UNKNOWN', updated_at=datetime('now')
-		WHERE state='ATTEMPTED' AND attempted_at IS NOT NULL AND julianday(attempted_at)<julianday('now','-1 second')`)
-	if err != nil {
-		return err
-	}
-	var due bool
-	err = b.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM valve_schedules s JOIN devices d ON d.deveui=s.device_eui
-		LEFT JOIN valve_once_dispatch_intents i ON i.schedule_uuid=s.schedule_uuid
-		WHERE s.kind='ONCE' AND s.once_state='PENDING' AND s.enabled=1 AND s.deleted_at IS NULL AND d.deleted_at IS NULL
-		AND (s.fire_at<=? OR i.state IN ('PENDING','UNKNOWN','ATTEMPTED','SENT')))`, valveISO(time.Now())).Scan(&due)
-	if err == nil && due {
-		return errors.New("dispatch of a due one-time schedule is outside this spike")
-	}
-	return err
+	registerTimer("valve-once-tick", time.Minute, 20*time.Second, (*backend).valveOnceTick)
+	registerTimer("valve-clock-tick", time.Minute, 90*time.Second, (*backend).valveClockTick)
 }
 
 func (b *backend) valveClockTick(ctx context.Context) error {
@@ -40,11 +30,161 @@ func (b *backend) valveClockTick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var scheduled bool
-	err = b.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM devices d JOIN valve_schedules s ON s.device_eui=d.deveui
-		WHERE d.type_id='STREGA_VALVE' AND d.deleted_at IS NULL AND s.deleted_at IS NULL)`).Scan(&scheduled)
-	if err == nil && scheduled {
-		return errors.New("clock sync and plan pushes for scheduled valves are outside this spike")
+	fallback := b.valveGatewayTimezone(ctx)
+	if err := b.maintainValveClockSettings(ctx, now, fallback); err != nil {
+		return err
 	}
+	rows, err := b.db.QueryContext(ctx, `SELECT d.deveui, z.timezone, v.strega_generation, v.last_clock_sync_queued_at,
+		(SELECT timezone FROM valve_schedules s WHERE s.device_eui=d.deveui AND deleted_at IS NULL
+		AND timezone IS NOT NULL ORDER BY (kind='WEEKLY' AND enabled=1) DESC, kind='WEEKLY' DESC, id LIMIT 1)
+		FROM devices d LEFT JOIN irrigation_zones z ON z.id=d.irrigation_zone_id AND z.deleted_at IS NULL
+		LEFT JOIN valve_settings v ON v.device_eui=d.deveui WHERE d.type_id='STREGA_VALVE' AND d.deleted_at IS NULL
+		AND EXISTS (SELECT 1 FROM valve_schedules s WHERE s.device_eui=d.deveui AND s.deleted_at IS NULL)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type target struct {
+		eui                              string
+		zone, generation, last, schedule sql.NullString
+	}
+	var valves []target
+	for rows.Next() {
+		var t target
+		if err := rows.Scan(&t.eui, &t.zone, &t.generation, &t.last, &t.schedule); err != nil {
+			return err
+		}
+		valves = append(valves, t)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var tickErr error
+	for _, v := range valves {
+		tz := v.schedule.String
+		if tz == "" {
+			tz = v.zone.String
+		}
+		if tz == "" {
+			tz = fallback
+		}
+		loc, err := time.LoadLocation(tz)
+		if err == nil {
+			err = b.syncValveClock(ctx, v.eui, v.generation.String, now, valveInstant(v.last.String), loc)
+		}
+		if err != nil {
+			tickErr = errors.Join(tickErr, fmt.Errorf("valve clock %s: %w", v.eui, err))
+		}
+	}
+	return tickErr
+}
+
+func (b *backend) maintainValveClockSettings(ctx context.Context, now time.Time, fallback string) error {
+	last := b.valveClockLastTick
+	b.valveClockLastTick = now
+	elapsed := now.Round(0).Sub(last.Round(0))
+	if !last.IsZero() && (elapsed < -time.Minute || elapsed > 6*time.Hour) {
+		_, err := b.db.ExecContext(ctx, `UPDATE valve_settings SET last_clock_sync_queued_at=NULL
+			WHERE device_eui IN (SELECT device_eui FROM valve_schedules WHERE deleted_at IS NULL)`)
+		if err != nil {
+			return err
+		}
+		log.Print("gateway clock jump: valve clocks due for resynchronization")
+	}
+	rows, err := b.db.QueryContext(ctx, `SELECT v.device_eui,v.skip_today_date,z.timezone FROM valve_settings v
+		JOIN devices d ON d.deveui=v.device_eui LEFT JOIN irrigation_zones z ON z.id=d.irrigation_zone_id
+		WHERE v.scheduler_status='SKIP_TODAY'`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var expired []string
+	for rows.Next() {
+		var eui string
+		var date, tz sql.NullString
+		if err := rows.Scan(&eui, &date, &tz); err != nil {
+			return err
+		}
+		name := tz.String
+		if name == "" {
+			name = fallback
+		}
+		loc, err := time.LoadLocation(name)
+		if err != nil {
+			return err
+		}
+		if now.In(loc).Format("2006-01-02") > date.String {
+			expired = append(expired, eui)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, eui := range expired {
+		_, err := b.db.ExecContext(ctx, `UPDATE valve_settings SET scheduler_status='ACTIVE',
+			skip_today_date=NULL, updated_at=datetime('now') WHERE device_eui=?`, eui)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *backend) syncValveClock(ctx context.Context, eui, generation string, now, last time.Time, loc *time.Location) error {
+	if !last.IsZero() && now.Sub(last) < 7*24*time.Hour {
+		_, thenOffset := last.In(loc).Zone()
+		_, nowOffset := now.In(loc).Zone()
+		if thenOffset == nowOffset {
+			return nil
+		}
+	}
+	var previous string
+	var priorJSON sql.NullString
+	err := b.db.QueryRowContext(ctx, `SELECT state,transport_json FROM valve_schedule_pushes WHERE UPPER(device_eui)=?
+		AND purpose='CLOCK_SYNC' ORDER BY rowid DESC LIMIT 1`, strings.ToUpper(eui)).Scan(&previous, &priorJSON)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil && previous != "ACKED" && previous != "SUPERSEDED" && previous != "FAILED" {
+		prior, _ := valveStoredJSON(priorJSON.String)
+		if previous == "QUEUED" || prior.Get("phase").Truthy() {
+			return nil
+		}
+	}
+	port, frame := uint32(13), []byte{1}
+	if generation != "GEN2" {
+		port, frame = 12, valveClockFrame(now.In(loc))
+	}
+	radio, err := openValveRadio()
+	if err != nil {
+		return err
+	}
+	defer radio.conn.Close()
+	id := uuid.NewString()
+	transport := jsvalue.Obj()
+	valveAttemptAt(&transport, time.Now(), false)
+	_, err = b.db.ExecContext(ctx, `INSERT INTO valve_schedule_pushes(push_id,device_eui,purpose,fport,payload_hex,transport_json)
+		VALUES (?,?,'CLOCK_SYNC',?,?,?)`, id, eui, port, strings.ToUpper(hex.EncodeToString(frame)), valveJSON(transport))
+	if err != nil {
+		return err
+	}
+	phase, _, rpcErr := radio.enqueueValveFrame(ctx, eui, port, frame, &transport)
+	_, err = b.db.ExecContext(ctx, "UPDATE valve_schedule_pushes SET transport_json=? WHERE push_id=?", valveJSON(transport), id)
+	if phase != "ACCEPTED" || err != nil {
+		return errors.Join(rpcErr, err)
+	}
+	_, err = b.db.ExecContext(ctx, `INSERT INTO valve_settings(device_eui,last_clock_sync_queued_at) VALUES (?,?)
+		ON CONFLICT(device_eui) DO UPDATE SET last_clock_sync_queued_at=excluded.last_clock_sync_queued_at,
+		updated_at=datetime('now')`, eui, valveISO(now))
 	return err
+}
+
+func valveClockFrame(local time.Time) []byte {
+	digits := fmt.Sprintf("%02d%02d%02d%02d%02d%02d%02d", local.Hour(), local.Minute(), local.Second(),
+		local.Weekday(), local.Day(), local.Month(), local.Year()%100)
+	frame := make([]byte, len(digits))
+	for i := range digits {
+		frame[i] = digits[i] - '0'
+	}
+	return frame
 }

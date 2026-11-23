@@ -5,28 +5,38 @@ import (
 	"fmt"
 	"log"
 	"runtime/debug"
+	"sync"
+	"time"
 )
 
-// Timer registry. Names match edge/harness/timers.json. Under test hooks the
-// harness fires ticks through POST /__test/timer/<name>; otherwise each timer
-// runs on its own schedule (scheduling arrives with the first timer port).
+// Timer names match edge/harness/timers.json. Inject initial delays are also
+// carried over so boot work does not hold off the periodic runs.
 type timerFunc func(b *backend, ctx context.Context) error
 
-var timers = map[string]timerFunc{}
+type edgeTimer struct {
+	fn           timerFunc
+	period, boot time.Duration
+	running      sync.Mutex
+}
 
-func registerTimer(name string, fn timerFunc) {
+var timers = map[string]*edgeTimer{}
+
+func registerTimer(name string, period, boot time.Duration, fn timerFunc) {
 	if _, dup := timers[name]; dup {
 		panic("duplicate timer " + name)
 	}
-	timers[name] = fn
+	timers[name] = &edgeTimer{fn: fn, period: period, boot: boot}
 }
 
-// tick runs one timer tick with recover-and-log at its boundary.
 func (b *backend) tick(ctx context.Context, name string) (err error) {
-	fn, ok := timers[name]
+	timer, ok := timers[name]
 	if !ok {
 		return fmt.Errorf("unknown timer %q", name)
 	}
+	if !timer.running.TryLock() {
+		return nil
+	}
+	defer timer.running.Unlock()
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("timer %s panic: %v", name, p)
@@ -35,5 +45,54 @@ func (b *backend) tick(ctx context.Context, name string) (err error) {
 	}()
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	return fn(b, ctx)
+	return timer.fn(b, ctx)
+}
+
+func (b *backend) startTimers() (stop func()) {
+	if b.testHooks {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var workers sync.WaitGroup
+	for name, timer := range timers {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer func() {
+				if p := recover(); p != nil {
+					log.Printf("timer %s scheduler panic: %v\n%s", name, p, debug.Stack())
+				}
+			}()
+			cadence := time.NewTicker(timer.period)
+			defer cadence.Stop()
+			var boot <-chan time.Time
+			if timer.boot > 0 {
+				initial := time.NewTimer(timer.boot)
+				defer initial.Stop()
+				boot = initial.C
+			}
+			var lastDone time.Time
+			for ctx.Err() == nil {
+				var at time.Time
+				select {
+				case <-ctx.Done():
+					return
+				case at = <-cadence.C:
+				case at = <-boot:
+					boot = nil
+				}
+				if at.Before(lastDone) {
+					continue
+				}
+				if err := b.tick(ctx, name); err != nil {
+					log.Printf("timer %s: %v", name, err)
+				}
+				lastDone = time.Now()
+			}
+		}()
+	}
+	return func() {
+		cancel()
+		workers.Wait()
+	}
 }

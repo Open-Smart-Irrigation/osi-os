@@ -1,0 +1,231 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"math"
+	"strings"
+	"time"
+
+	"osi-edge/internal/jsvalue"
+)
+
+func (b *backend) conditionalValveHold(ctx context.Context, valve valveDevice, id string, now time.Time) (bool, error) {
+	rows, err := b.db.QueryContext(ctx, `SELECT o.expires_at,o.reservation_end_at,o.decision_evidence_json,
+		e.expectation_id,e.transport_json,e.observed_open_at,e.observed_close_at
+		FROM irrigation_occurrences o LEFT JOIN valve_actuation_expectations e
+		ON e.command_id=o.command_id AND UPPER(e.device_eui)=UPPER(o.device_eui)
+		WHERE UPPER(o.device_eui)=? AND o.command_id<>? AND o.state IN ('RESERVED','ATTEMPTED','SENT','UNKNOWN')`,
+		valve.eui, id)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var expires, reservation, evidence, expectation, raw, open, close sql.NullString
+		if err := rows.Scan(&expires, &reservation, &evidence, &expectation, &raw, &open, &close); err != nil {
+			return false, err
+		}
+		if !expectation.Valid {
+			return true, nil
+		}
+		transport, err := valveStoredJSON(raw.String)
+		if err != nil {
+			return false, err
+		}
+		opened, closed := valveInstant(open.String), valveInstant(close.String)
+		if snapshot := transport.Get("effect_snapshot"); snapshot.Truthy() {
+			if valveEffectHolds(snapshot, transport, valve, opened, closed, open.Valid, close.Valid) {
+				return true, nil
+			}
+			continue
+		}
+		if expires.String == "" || reservation.String == "" {
+			return true, nil
+		}
+		decision, err := valveStoredJSON(evidence.String)
+		if err != nil {
+			return false, err
+		}
+		gap := decision.Get("minimum_gap_minutes")
+		end, exclusion := valveInstant(reservation.String), valveInstant(decision.Get("exclusion_end_at").ToString())
+		if !valveWhole(gap, 0, 1440) || end.IsZero() || exclusion.IsZero() ||
+			!exclusion.Equal(end.Add(time.Duration(gap.Num)*time.Minute)) {
+			return true, nil
+		}
+		if open.Valid || close.Valid {
+			if opened.IsZero() || closed.IsZero() || closed.Before(opened) {
+				return true, nil
+			}
+			exclusion = closed.Add(time.Duration(gap.Num) * time.Minute)
+		}
+		if now.Before(exclusion) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+func valveInstant(s string) time.Time {
+	for _, form := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999"} {
+		if at, err := time.Parse(form, s); err == nil {
+			return at
+		}
+	}
+	return time.Time{}
+}
+
+// The current qualification provider is unavailable on the gateway. A stored
+// horizon therefore cannot release an effect on its own.
+func valveEffectHolds(snapshot, transport jsvalue.Value, valve valveDevice, open, close time.Time, hasOpen, hasClose bool) bool {
+	class := snapshot.Get("effect_class").ToString()
+	if !validReleasableValveEffect(snapshot, class) {
+		return true
+	}
+	if class == "NON_ACTUATING" {
+		return false
+	}
+	attempt := transport.Get("attempted_at").OrEmpty().ToString()
+	if attempt == "" {
+		attempt = transport.Get("intent_at").OrEmpty().ToString()
+	}
+	if attempt == "" {
+		attempt = snapshot.Get("anchor_at").ToString()
+	}
+	at := valveInstant(attempt)
+	validClose := !close.IsZero() && (!hasOpen || !open.IsZero() && !close.Before(open))
+	if strings.EqualFold(valve.state.String, "OPEN") || hasOpen && !validClose {
+		return true
+	}
+	if class == "CLOSE_ONLY" {
+		updated := valveInstant(valve.updated.String)
+		freshClosed := strings.EqualFold(valve.state.String, "CLOSED") && !updated.IsZero() && !updated.Before(at)
+		return at.IsZero() || !(freshClosed || validClose && !hasOpen) || hasClose && (close.IsZero() || close.Before(at))
+	}
+	return !(hasOpen && validClose && !at.IsZero() && !open.Before(at))
+}
+
+func valveWhole(v jsvalue.Value, low, high float64) bool {
+	return v.Kind == jsvalue.Number && math.Trunc(v.Num) == v.Num && v.Num >= low && v.Num <= high
+}
+
+func validReleasableValveEffect(s jsvalue.Value, class string) bool {
+	if s.Get("version").Num != 1 || s.Get("snapshot_version").Num != 1 ||
+		s.Get("confirmed").Kind != jsvalue.Boolean || s.Get("confirmed").Bool ||
+		s.Get("encrypted").Kind != jsvalue.Boolean || s.Get("encrypted").Bool ||
+		s.Get("provenance").Get("source").ToString() != "local_encoder" {
+		return false
+	}
+	port := s.Get("fPort")
+	data := s.Get("data").ToString()
+	frame, err := base64.StdEncoding.DecodeString(data)
+	if err != nil || len(frame) == 0 || base64.StdEncoding.EncodeToString(frame) != data ||
+		strings.ToUpper(hex.EncodeToString(frame)) != s.Get("bytes_hex").ToString() ||
+		!valveWhole(port, 1, 255) {
+		return false
+	}
+	seconds := s.Get("encoded_duration_seconds")
+	duration := 0.0
+	switch class {
+	case "SELF_CLOSING_OPEN":
+		if port.Num != 2 || len(frame) != 2 || frame[1] == 0 {
+			return false
+		}
+		factor := map[byte]int{0x21: 1, 0x41: 60, 0x81: 3600}[frame[0]]
+		duration = float64(factor * int(frame[1]))
+		if factor == 0 || seconds.Kind != jsvalue.Number || seconds.Num != duration {
+			return false
+		}
+	case "CLOSE_ONLY":
+		if port.Num != 1 || len(frame) != 1 || frame[0] != 0x30 || seconds.OrEmpty().ToNumber() != 0 {
+			return false
+		}
+	case "NON_ACTUATING":
+		if seconds.Kind != jsvalue.Null || !nonActuatingValveFrame(port.Num, frame) {
+			return false
+		}
+	default:
+		return false
+	}
+	q, qctx := s.Get("qualification"), s.Get("qualification_context")
+	device := s.Get("device_eui")
+	if q.Kind != jsvalue.Object || qctx.Kind != jsvalue.Object ||
+		qctx.Get("device_eui").ToString() != device.ToString() || qctx.Get("identity").ToString() != q.Get("identity").ToString() {
+		return false
+	}
+	if s.Get("timing_contract").ToString() == "UNBOUNDED_SAFE_CLOSE_V1" {
+		return class == "CLOSE_ONLY" && seconds.Kind == jsvalue.Number && !s.Get("finite_release").Bool &&
+			s.Get("anchor_at").Kind == jsvalue.Null && s.Get("reservation_receipt").Get("boot_id").Truthy()
+	}
+	interval, allowance, gap := s.Get("interval_minutes"), s.Get("allowance_minutes"), s.Get("minimum_gap_minutes")
+	source := s.Get("interval_source").ToString()
+	if !valveWhole(interval, 1, 60) || allowance.Num != 11+2*interval.Num ||
+		(source != "policy" && source != "documented_default") || !valveWhole(gap, 0, float64(math.MaxInt32)) ||
+		class == "CLOSE_ONLY" && gap.Num != 0 {
+		return false
+	}
+	times := make(map[string]time.Time, 8)
+	for _, field := range []string{"anchor_at", "latest_physical_start_at", "calculated_queue_expires_at",
+		"queue_expires_at", "future_effect_end", "exclusion_end_at", "reservation_end_at", "expires_at"} {
+		raw := s.Get(field).ToString()
+		at := valveInstant(raw)
+		if at.IsZero() || valveISO(at) != raw {
+			return false
+		}
+		times[field] = at
+	}
+	margin := 0.0
+	if q.Get("qualified").Bool {
+		value := q.Get("margin_seconds")
+		if !q.Get("identity").Truthy() || !valveWhole(value, 0, float64(math.MaxInt32)) {
+			return false
+		}
+		margin = value.Num
+	}
+	latest := times["anchor_at"].Add(time.Duration(allowance.Num) * time.Minute)
+	end := latest.Add(time.Duration(duration) * time.Second)
+	calculated := latest.Add(-time.Duration(margin) * time.Second)
+	queue := calculated
+	if expiry := s.Get("explicit_expiry_at"); expiry.Kind != jsvalue.Null {
+		explicit := valveInstant(expiry.ToString())
+		if explicit.IsZero() || valveISO(explicit) != expiry.ToString() {
+			return false
+		}
+		if explicit.Before(queue) {
+			queue = explicit
+		}
+	}
+	return times["latest_physical_start_at"].Equal(latest) && times["calculated_queue_expires_at"].Equal(calculated) &&
+		times["queue_expires_at"].Equal(queue) && times["expires_at"].Equal(queue) &&
+		times["future_effect_end"].Equal(end) && times["reservation_end_at"].Equal(end) &&
+		times["exclusion_end_at"].Equal(end.Add(time.Duration(gap.Num)*time.Minute))
+}
+
+func nonActuatingValveFrame(port float64, frame []byte) bool {
+	switch port {
+	case 9:
+		return len(frame) == 1 && frame[0] <= 3
+	case 10:
+		return len(frame) == 1
+	case 11:
+		return len(frame) == 2 && (frame[0] == 0 || frame[0] == 0x80) && frame[1] > 0 ||
+			len(frame) == 4 && frame[0] <= 1 && frame[1] > 0 && frame[2] == 0 && frame[3] > 0
+	case 12:
+		if len(frame) != 14 {
+			return false
+		}
+		for _, digit := range frame {
+			if digit > 9 {
+				return false
+			}
+		}
+		return true
+	case 13:
+		return len(frame) == 1 && frame[0] == 1
+	case 21, 22:
+		return len(frame) == 1 && (frame[0] == 0x30 || frame[0] == 0x31)
+	}
+	return false
+}

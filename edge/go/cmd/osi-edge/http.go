@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/cloudmqtt"
@@ -18,13 +19,14 @@ import (
 )
 
 type backend struct {
-	db        *sql.DB
-	testHooks bool
-	ingest    *ingest.Service
-	cloud     *cloudmqtt.Client
-	writes    sync.RWMutex
-	secrets   sync.Mutex
-	scopes    sync.Map
+	db                 *sql.DB
+	testHooks          bool
+	ingest             *ingest.Service
+	cloud              *cloudmqtt.Client
+	writes             sync.RWMutex
+	secrets            sync.Mutex
+	scopes             sync.Map
+	valveClockLastTick time.Time
 }
 
 func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {

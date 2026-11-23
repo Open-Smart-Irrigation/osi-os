@@ -59,6 +59,8 @@ func run() error {
 		}
 		defer b.ingest.Stop()
 	}
+	stopTimers := b.startTimers()
+	defer stopTimers()
 	server := &http.Server{
 		Addr:              address,
 		ReadHeaderTimeout: 10 * time.Second,

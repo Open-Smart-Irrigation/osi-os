@@ -15,6 +15,10 @@ function make() {
   const ids = new Map();
   const id = (kind, v) => { const k = kind + ':' + v; if (!ids.has(k)) ids.set(k, ids.size + 1); return `<${kind}#${ids.get(k)}>`; };
   function str(s, key) {
+    if (key === 'reason' && s.startsWith('one_time_open:')) {
+      const [, schedule, at] = /^one_time_open:([^:]+):(.+)$/.exec(s) || [];
+      if (UUID.test(schedule) && ISO.test(at)) return 'one_time_open:' + str(schedule) + ':' + str(at);
+    }
     if (UUID.test(s)) return id('uuid', s.toLowerCase()) + (s === s.toLowerCase() ? '' : ':upper');
     if (HEX32.test(s)) return id('hex32', s);
     let m = ISO.exec(s);
@@ -54,4 +58,23 @@ function make() {
   }
   return { value };
 }
-module.exports = { make };
+
+// A Gen1 FPort 12 frame contains one byte per local clock digit (HHMMSS0wDDMMYY).
+// Preserve its local offset and leave malformed frames or frames that disagree
+// with the push's recorded intent time outside the clock normalisation.
+function clockPayload(hex, transport) {
+  if (typeof hex !== 'string' || !/^(?:0[0-9]){14}$/.test(hex)) return hex;
+  let intent;
+  try { intent = Date.parse(JSON.parse(transport).intent_at); } catch { return hex; }
+  const [hour, minute, second, weekday, day, month, year] =
+    hex.match(/0[0-9]0[0-9]/g).map((pair) => Number(pair[1] + pair[3]));
+  const local = new Date(Date.UTC(2000 + year, month - 1, day, hour, minute, second));
+  if (local.getUTCMonth() !== month - 1 || local.getUTCDate() !== day ||
+      local.getUTCHours() !== hour || local.getUTCMinutes() !== minute ||
+      local.getUTCSeconds() !== second || local.getUTCDay() !== weekday) return hex;
+  const delta = local.getTime() - intent;
+  const offset = Math.round(delta / 60000);
+  if (!Number.isFinite(delta) || Math.abs(offset) > 14 * 60 || Math.abs(delta - offset * 60000) > 5000) return hex;
+  return `<gen1-clock-offset-minutes:${offset}>`;
+}
+module.exports = { make, clockPayload };

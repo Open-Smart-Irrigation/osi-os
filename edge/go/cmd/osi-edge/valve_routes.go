@@ -6,13 +6,11 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"osi-edge/internal/httpbody"
 	"strings"
 	"time"
 
-	"github.com/chirpstack/chirpstack/api/go/v4/api"
-
 	"osi-edge/internal/auth"
+	"osi-edge/internal/httpbody"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -101,8 +99,15 @@ func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, r
 	ctx := r.Context()
 	scoped := scopedAccess()
 	if scoped {
-		if status, detail := b.valveScope(ctx, session, "", false); status != 0 {
-			message(w, status, detail)
+		if status, detail := b.valveScope(ctx, session, "", true); status != 0 {
+			label := "forbidden"
+			if status == 401 {
+				label = "unauthorized"
+			}
+			if status == 403 && detail == "Forbidden" {
+				detail = "insufficient role"
+			}
+			respond(w, status, jsvalue.Property("error", jsvalue.Str(label)), jsvalue.Property("message", jsvalue.Str(detail)))
 			return
 		}
 	}
@@ -146,7 +151,17 @@ func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, r
 		if timezone == "" {
 			timezone = fallback
 		}
-		result = append(result, row.wire(timezone, actuation))
+		next, err := b.nextValveRun(ctx, row.eui, timezone, now)
+		if err != nil {
+			valveServerError(w, err)
+			return
+		}
+		pushes, err := b.valvePushSummary(ctx, row.eui, now)
+		if err != nil {
+			valveServerError(w, err)
+			return
+		}
+		result = append(result, row.wire(timezone, actuation, next, pushes))
 	}
 	respond(w, 200,
 		jsvalue.Property("generatedAt", jsvalue.Str(valveISO(now))),
@@ -174,7 +189,7 @@ func (b *backend) valveListRows(ctx context.Context, userID float64) ([]valveLis
 	return valves, rows.Err()
 }
 
-func (row valveListRow) wire(timezone string, actuation jsvalue.Value) jsvalue.Value {
+func (row valveListRow) wire(timezone string, actuation, next, pushes jsvalue.Value) jsvalue.Value {
 	return jsvalue.Obj(
 		jsvalue.Property("device_eui", jsvalue.Str(row.eui)),
 		jsvalue.Property("name", nullableText(row.name)),
@@ -196,17 +211,9 @@ func (row valveListRow) wire(timezone string, actuation jsvalue.Value) jsvalue.V
 		jsvalue.Property("enclosure_measured_at", valveText(row.measuredAt)),
 		jsvalue.Property("active_actuation", actuation),
 		jsvalue.Property("recent_stale_state", valveText(row.staleState)),
-		jsvalue.Property("next_run", jsvalue.Nil()),
+		jsvalue.Property("next_run", next),
 		jsvalue.Property("schedule_count", jsvalue.Num(float64(row.scheduleCount))),
-		jsvalue.Property("push_state", jsvalue.Obj(
-			jsvalue.Property("queued", jsvalue.Num(0)),
-			jsvalue.Property("acked", jsvalue.Num(0)),
-			jsvalue.Property("failed", jsvalue.Num(0)),
-			jsvalue.Property("lost", jsvalue.Num(0)),
-			jsvalue.Property("scheduler_status_lost", jsvalue.Bool(false)),
-			jsvalue.Property("last_plan_queued_at", jsvalue.Nil()),
-			jsvalue.Property("last_plan_acked_at", jsvalue.Nil()),
-		)),
+		jsvalue.Property("push_state", pushes),
 		jsvalue.Property("last_clock_sync_acked_at", valveText(row.clockAck)),
 	)
 }
@@ -216,6 +223,7 @@ type cancellableValve struct {
 	trigger                                 sql.NullString
 	seconds                                 int
 	queueID                                 string
+	commandID                               sql.NullString
 	conditional                             bool
 }
 
@@ -232,8 +240,9 @@ func (v cancellableValve) wire() jsvalue.Value {
 
 func (b *backend) cancellableValves(ctx context.Context, eui string) ([]cancellableValve, error) {
 	rows, err := b.db.QueryContext(ctx, `SELECT expectation_id, reconciliation_state, commanded_at,
-		expected_close_at, commanded_duration_seconds, trigger, transport_json,
-		EXISTS(SELECT 1 FROM irrigation_occurrences o WHERE o.command_id=e.command_id)
+		expected_close_at, commanded_duration_seconds, trigger, transport_json, command_id,
+		EXISTS(SELECT 1 FROM irrigation_occurrences o WHERE UPPER(o.device_eui)=UPPER(e.device_eui) AND o.command_id IS NOT NULL
+			AND (o.command_id=e.command_id OR o.state IN ('RESERVED','ATTEMPTED','SENT','UNKNOWN')))
 		FROM valve_actuation_expectations e WHERE UPPER(device_eui)=UPPER(?)
 		AND reconciliation_state IN ('PENDING_OBSERVATION','OBSERVED_RUNNING')
 		AND commanded_duration_seconds > 0 ORDER BY commanded_at DESC, rowid DESC`, eui)
@@ -246,7 +255,7 @@ func (b *backend) cancellableValves(ctx context.Context, eui string) ([]cancella
 		var v cancellableValve
 		var raw sql.NullString
 		err := rows.Scan(&v.id, &v.state, &v.commandedAt, &v.expectedCloseAt, &v.seconds,
-			&v.trigger, &raw, &v.conditional)
+			&v.trigger, &raw, &v.commandID, &v.conditional)
 		if err != nil {
 			return nil, err
 		}
@@ -311,66 +320,29 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 		reply(500, "Valve request failed")
 		return
 	}
-	if len(active) == 0 {
+	ctx = context.WithoutCancel(ctx)
+	target, queue, ambiguity, err := b.selectValveCancel(ctx, eui, active, body.Get("expectation_id").OrEmpty().TrimmedString().ToString())
+	if err != nil {
+		log.Printf("select valve cancellation: %v", err)
+		reply(500, "Unable to cancel STREGA actuation")
+		return
+	}
+	if ambiguity != "" {
+		reply(409, "More than one actuation is active; name the one to cancel (expectation_id)",
+			jsvalue.Property("error", jsvalue.Str("ambiguous_actuation")), jsvalue.Property("ambiguity", jsvalue.Str(ambiguity)))
+		return
+	}
+	if target.id == "" {
 		reply(404, "No active actuation to cancel", jsvalue.Property("error", jsvalue.Str("no_active_actuation")))
 		return
 	}
-	if body.Get("expectation_id").OrEmpty().TrimmedString().Truthy() || len(active) == 1 {
-		reply(501, "Cancellation of a single actuation is outside this spike")
+	if target.state == "" {
+		reply(409, "That actuation is no longer active", jsvalue.Property("error", jsvalue.Str("actuation_not_active")))
 		return
 	}
-
-	// With several active opens, the oracle reads the queue and can only
-	// disambiguate if it contains exactly one unsent open owned by a candidate.
-	ambiguity, err := valveQueueAmbiguity(ctx, eui, active)
-	if err != nil {
-		log.Printf("cancel valve queue: %v", err)
+	reason := body.Get("reason").OrEmpty().TrimmedString().ToString()
+	if reason == "" {
+		reason = "operator_cancel"
 	}
-	if ambiguity == "" {
-		reply(501, "Cancellation of a single actuation is outside this spike")
-		return
-	}
-	reply(409, "More than one actuation is active; name the one to cancel (expectation_id)",
-		jsvalue.Property("error", jsvalue.Str("ambiguous_actuation")),
-		jsvalue.Property("ambiguity", jsvalue.Str(ambiguity)),
-	)
-}
-
-func valveQueueAmbiguity(ctx context.Context, eui string, active []cancellableValve) (string, error) {
-	for _, candidate := range active {
-		if candidate.conditional {
-			return "conditional_irrigation", nil
-		}
-	}
-	radio, err := openValveRadio()
-	if err != nil {
-		return "queue_unreadable", err
-	}
-	defer radio.conn.Close()
-	ctx, stop := radio.request(ctx)
-	defer stop()
-	queue, err := radio.GetQueue(ctx, &api.GetDeviceQueueItemsRequest{DevEui: eui})
-	if err != nil {
-		return "queue_unreadable", err
-	}
-	unsent := make(map[string]bool)
-	for _, item := range queue.GetResult() {
-		if !item.GetIsPending() && item.GetId() != "" {
-			unsent[item.GetId()] = true
-		}
-	}
-	count := 0
-	for _, candidate := range active {
-		if unsent[candidate.queueID] {
-			count++
-		}
-	}
-	switch count {
-	case 0:
-		return "none_queued", nil
-	case 1:
-		return "", nil
-	default:
-		return "several_queued", nil
-	}
+	b.cancelSelectedValve(w, ctx, valve, target, active, queue, reason)
 }

@@ -8,7 +8,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"osi-edge/internal/httpbody"
 	"strings"
 	"sync"
 	"time"
@@ -16,13 +15,15 @@ import (
 	"github.com/google/uuid"
 
 	"osi-edge/internal/auth"
+	"osi-edge/internal/httpbody"
 	"osi-edge/internal/jsvalue"
 )
 
 const (
-	valveOpen  = "OPEN_FOR_DURATION"
-	valveClose = "CLOSE"
-	valveType  = "STREGA_VALVE"
+	valveOpen       = "OPEN_FOR_DURATION"
+	valveClose      = "CLOSE"
+	valveTimedClose = "CLOSE_FOR_DURATION"
+	valveType       = "STREGA_VALVE"
 )
 
 var valveWriter sync.Mutex
@@ -81,7 +82,8 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 		return
 	}
 	ctx := r.Context()
-	if scopedAccess() {
+	scoped := scopedAccess()
+	if scoped {
 		if status, detail := b.valveScope(ctx, session, eui, true); status != 0 {
 			message(w, status, detail)
 			return
@@ -98,9 +100,9 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	defer b.writes.RUnlock()
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
-	var found int
-	err := b.db.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? AND username=?",
-		session.UserID, session.Username.ToString()).Scan(&found)
+	var actor sql.NullString
+	err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=?",
+		session.UserID, session.Username.ToString()).Scan(&actor)
 	if errors.Is(err, sql.ErrNoRows) {
 		message(w, 401, "User not found")
 		return
@@ -120,7 +122,10 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	case valve.user.Valid && float64(valve.user.Int64) != session.UserID:
 		message(w, 403, "Valve is claimed by another user")
 	default:
-		b.sendValveCommand(w, r, valve, action, minutes)
+		if !scoped {
+			actor = sql.NullString{}
+		}
+		b.sendValveCommand(w, r, valve, action, minutes, actor.String)
 	}
 }
 
@@ -168,8 +173,8 @@ func valveAction(body jsvalue.Value, query url.Values) (action string, minutes i
 		action = valveOpen
 	case valveClose, "CLOSEVALVE", "CLOSE_VALVE":
 		return valveClose, 0, ""
-	case "CLOSE_FOR_DURATION", "CLOSEFOR", "CLOSE_FOR":
-		action = "CLOSE_FOR_DURATION"
+	case valveTimedClose, "CLOSEFOR", "CLOSE_FOR":
+		action = valveTimedClose
 	default:
 		return "", 0, "Invalid action: " + action
 	}
@@ -189,12 +194,12 @@ func valveAction(body jsvalue.Value, query url.Values) (action string, minutes i
 	return action, int(duration), ""
 }
 
-func (b *backend) sendValveCommand(w http.ResponseWriter, r *http.Request, valve valveDevice, action string, minutes int) {
+func (b *backend) sendValveCommand(w http.ResponseWriter, r *http.Request, valve valveDevice, action string, minutes int, actor string) {
 	requestedAt := time.Now()
 	// Once a radio attempt is in flight, retain its outcome even if the HTTP client goes away.
 	ctx := context.WithoutCancel(r.Context())
 	commandID := uuid.NewString()
-	phase, queueID, err := b.dispatchValve(ctx, valve, commandID, action, minutes)
+	phase, queueID, err := b.dispatchValve(ctx, valve, commandID, action, minutes, valveDispatchOptions{actor: actor})
 	if err != nil {
 		log.Printf("STREGA command %s: %v", commandID, err)
 	}

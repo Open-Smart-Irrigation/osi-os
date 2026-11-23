@@ -7,11 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
+	"log"
 	"math"
 	"net"
 	"net/url"
 	"os"
+	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -110,32 +112,43 @@ func (r valveClockReceipt) fields() []jsvalue.Field {
 	}
 }
 
-func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandID, action string, minutes int) (phase, queueID string, err error) {
+type valveDispatchOptions struct {
+	actor      string
+	scheduleID string
+	existingID string
+	fireAt     time.Time
+}
+
+var valveQueueID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// Dispatch owns the journal before sending and keeps the acceptance decision
+// even when writing the radio receipt fails. The caller holds valveWriter.
+func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandID, action string, minutes int, options valveDispatchOptions) (phase, queueID string, err error) {
 	var flowRate sql.NullFloat64
 	var flowSource sql.NullString
 	expectationID := commandID
 	port, frame := uint32(2), []byte{0x41, byte(minutes)}
-	if action == valveClose {
+	switch action {
+	case valveClose:
 		expectationID = uuid.NewString()
 		port, frame = 1, []byte{0x30}
-	} else if action == valveOpen {
-		var busy bool
-		err = b.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM irrigation_occurrences o
-			WHERE UPPER(o.device_eui)=? AND o.command_id IS NOT NULL
-			AND o.state IN ('RESERVED','ATTEMPTED','SENT','UNKNOWN')
-			AND NOT EXISTS (SELECT 1 FROM valve_actuation_expectations e
-				WHERE e.command_id=o.command_id AND e.observed_close_at IS NOT NULL))`, valve.eui).Scan(&busy)
+	case valveTimedClose:
+		frame[0] = 0x40
+	case valveOpen:
+		busy, err := b.conditionalValveHold(ctx, valve, commandID, time.Now())
 		if err != nil {
 			return "write_failed", "", err
 		}
 		if busy {
 			return "valve_busy", "", nil
 		}
-		flowRate, flowSource, err = b.valveFlowRate(ctx, valve)
-		if err != nil {
-			return "write_failed", "", err
+		if options.scheduleID == "" {
+			flowRate, flowSource, err = b.valveFlowRate(ctx, valve)
+			if err != nil {
+				return "write_failed", "", err
+			}
 		}
-	} else {
+	default:
 		return "unsupported_command", "", nil
 	}
 	radio, err := openValveRadio()
@@ -144,7 +157,21 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	}
 	defer radio.conn.Close()
 
-	commandedAt := time.Now()
+	if action == valveTimedClose {
+		phase, queueID, err = b.dispatchValveOpaque(ctx, radio, valve.eui, commandID, port, frame)
+		if phase == "ACCEPTED" {
+			err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, ""))
+		}
+		return phase, queueID, err
+	}
+
+	now := time.Now()
+	anchor := now
+	var trigger any
+	if options.scheduleID != "" {
+		anchor, trigger = options.fireAt, "one_time"
+		expectationID = uuid.NewString()
+	}
 	duration := time.Duration(minutes) * time.Minute
 	var volume any
 	volumeSource := "unknown"
@@ -152,84 +179,218 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		volume = flowRate.Float64 * float64(minutes)
 		volumeSource = "estimated_duration_flow_rate"
 	}
-	transport := jsvalue.Obj(jsvalue.Property("effect_snapshot", valveEffectSnapshot(valve.eui, port, frame, commandedAt, duration)))
-	_, err = b.db.ExecContext(ctx, `INSERT INTO valve_actuation_expectations(
+	transport := jsvalue.Obj(jsvalue.Property("effect_snapshot", valveEffectSnapshot(valve.eui, port, frame, anchor, duration)))
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "write_failed", "", err
+	}
+	defer tx.Rollback()
+	if options.scheduleID != "" {
+		result, err := tx.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='ATTEMPTED',
+			attempted_at=COALESCE(attempted_at, ?), updated_at=datetime('now') WHERE schedule_uuid=? AND state IN ('PENDING','UNKNOWN')`,
+			valveISO(now), options.scheduleID)
+		if err != nil {
+			return "write_failed", "", err
+		}
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			return "write_failed", "", errors.Join(err, errors.New("one-time intent was not claimed"))
+		}
+	}
+	if options.existingID != "" {
+		expectationID = options.existingID
+		var raw sql.NullString
+		err = tx.QueryRowContext(ctx, "SELECT transport_json FROM valve_actuation_expectations WHERE expectation_id=? AND command_id=? AND device_eui=?",
+			expectationID, commandID, valve.eui).Scan(&raw)
+		if err != nil {
+			return "write_failed", "", err
+		}
+		transport, err = valveStoredJSON(raw.String)
+		if err != nil || transport.Get("phase").Truthy() || transport.Get("attempted_at").Truthy() ||
+			transport.Get("attempt_receipt").Truthy() || !valveOnceSnapshotMatches(transport, valve.eui, minutes) {
+			return "write_failed", "", errors.Join(err, errors.New("one-time reservation no longer matches the frame"))
+		}
+	} else {
+		_, err = tx.ExecContext(ctx, `INSERT INTO valve_actuation_expectations(
 		expectation_id, device_eui, zone_id, command_id, commanded_at,
 		commanded_duration_seconds, expected_close_at, flow_rate_lpm, flow_rate_source,
-		estimated_gross_liters, volume_source, created_at, transport_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		expectationID, valve.eui, valve.zone, commandID, valveISO(commandedAt),
-		minutes*60, valveISO(commandedAt.Add(duration)), flowRate, flowSource,
-		volume, volumeSource, valveISO(commandedAt), valveJSON(transport))
-	if err != nil {
+		estimated_gross_liters, volume_source, created_at, transport_json, trigger)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			expectationID, valve.eui, valve.zone, commandID, valveISO(anchor),
+			minutes*60, valveISO(anchor.Add(duration)), flowRate, flowSource,
+			volume, volumeSource, valveISO(now), valveJSON(transport), trigger)
+		if err != nil {
+			return "write_failed", "", err
+		}
+	}
+	if options.actor != "" && action == valveOpen {
+		err = recordScopedValveIntent(ctx, tx, valve.eui, commandID, options.actor, now)
+		if err != nil {
+			return "write_failed", "", err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return "write_failed", "", err
 	}
 
 	if err := b.claimValveAttempt(ctx, expectationID, &transport); err != nil {
 		return "write_failed", "", err
 	}
+	attemptedAt := transport.Get("attempted_at").ToString()
+	phase, queueID, enqueueErr := radio.enqueueValveFrame(ctx, valve.eui, port, frame, &transport)
+	_, err = b.db.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
+		valveJSON(transport), expectationID)
+	if phase == "ACCEPTED" && err != nil {
+		b.retryValveAcceptance(ctx, valve.eui, expectationID, commandID, attemptedAt, queueID, transport.Get("accepted_at"))
+	}
+	if options.actor != "" && action == valveOpen {
+		err = errors.Join(err, b.settleScopedValveIntent(ctx, commandID, phase, enqueueErr))
+	}
+	if phase == "ACCEPTED" && options.scheduleID == "" {
+		err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, options.actor))
+	}
+	return phase, queueID, errors.Join(err, enqueueErr)
+}
 
-	// Ordinary commands deliberately omit ExpiresAt. The calculated cutoff
-	// in effect_snapshot is still retained for observation and recovery.
+// Ordinary commands deliberately omit ExpiresAt. The stored effect cutoff is
+// observation evidence and never a gateway-imposed radio queue expiry.
+func (radio *valveRadio) enqueueValveFrame(ctx context.Context, eui string, port uint32, frame []byte, transport *jsvalue.Value) (phase, queueID string, err error) {
 	callCtx, stop := radio.request(ctx)
-	reply, enqueueErr := radio.Enqueue(callCtx, &api.EnqueueDeviceQueueItemRequest{
-		QueueItem: &api.DeviceQueueItem{DevEui: valve.eui, FPort: port, Data: frame},
+	defer stop()
+	reply, err := radio.Enqueue(callCtx, &api.EnqueueDeviceQueueItemRequest{
+		QueueItem: &api.DeviceQueueItem{DevEui: eui, FPort: port, Data: frame},
 	})
-	stop()
-	queueID = reply.GetId()
 	at := jsvalue.Str(valveISO(time.Now()))
+	queueID = reply.GetId()
 	switch {
-	case enqueueErr == nil && strings.TrimSpace(queueID) != "":
+	case err == nil && valveQueueID.MatchString(strings.TrimSpace(queueID)):
 		phase = "ACCEPTED"
 		transport.Set(jsvalue.Property("queue_id", jsvalue.Str(queueID)))
 		transport.Set(jsvalue.Property("accepted_at", at))
-	case status.Code(enqueueErr) == codes.InvalidArgument || status.Code(enqueueErr) == codes.Unauthenticated:
-		phase = "enqueue_rejected"
+	case status.Code(err) == codes.InvalidArgument || status.Code(err) == codes.Unauthenticated:
+		phase, queueID = "enqueue_rejected", ""
 		transport.Set(jsvalue.Property("failure_code", jsvalue.Str(phase)))
 		transport.Set(jsvalue.Property("failed_at", at))
 	default:
-		phase = "UNKNOWN"
-		if enqueueErr == nil {
-			enqueueErr = errors.New("enqueue returned no queue id")
+		phase, queueID = "UNKNOWN", ""
+		if err == nil {
+			err = errors.New("enqueue returned an invalid queue id")
 		}
-		transport.Set(jsvalue.Property("error", jsvalue.Str(enqueueErr.Error())))
+		transport.Set(jsvalue.Property("error", jsvalue.Str(err.Error())))
 		transport.Set(jsvalue.Property("unknown_at", at))
 	}
 	transport.Set(jsvalue.Property("phase", jsvalue.Str(phase)))
-	_, err = b.db.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
-		valveJSON(transport), expectationID)
-	if err != nil || phase != "ACCEPTED" {
-		return phase, queueID, errors.Join(err, enqueueErr)
-	}
-	return phase, queueID, b.recordValveAcceptance(ctx, valve, commandID, action, minutes)
+	return phase, queueID, err
 }
 
-// INTENT and ATTEMPTED become durable in one transaction before the RPC.
-// An interrupted or inconclusive send leaves an owner and never queues again here.
+func valveAttemptAt(transport *jsvalue.Value, at time.Time, withReceipt bool) {
+	stamp := jsvalue.Str(valveISO(at))
+	transport.Set(jsvalue.Property("phase", jsvalue.Str("ATTEMPTED")))
+	transport.Set(jsvalue.Property("intent_at", stamp))
+	transport.Set(jsvalue.Property("attempted_at", stamp))
+	transport.Set(jsvalue.Property("enqueue_timeout_ms", jsvalue.Num(valveRPCDeadlineMS())))
+	if withReceipt {
+		receipt := readValveReceipt()
+		if receipt.bootID != "" {
+			transport.Set(jsvalue.Property("attempt_receipt", jsvalue.Obj(receipt.fields()...)))
+			transport.Set(jsvalue.Property("attempt_trusted_at", stamp))
+		}
+	}
+}
+
 func (b *backend) claimValveAttempt(ctx context.Context, id string, transport *jsvalue.Value) error {
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	at := jsvalue.Str(valveISO(time.Now()))
+	now := time.Now()
 	transport.Set(jsvalue.Property("phase", jsvalue.Str("INTENT")))
-	transport.Set(jsvalue.Property("intent_at", at))
+	transport.Set(jsvalue.Property("intent_at", jsvalue.Str(valveISO(now))))
 	_, err = tx.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
 		valveJSON(*transport), id)
 	if err != nil {
 		return err
 	}
-	transport.Set(jsvalue.Property("phase", jsvalue.Str("ATTEMPTED")))
-	transport.Set(jsvalue.Property("attempted_at", at))
-	transport.Set(jsvalue.Property("enqueue_timeout_ms", jsvalue.Num(valveRPCDeadlineMS())))
-	receipt := readValveReceipt()
-	if receipt.bootID != "" {
-		transport.Set(jsvalue.Property("attempt_receipt", jsvalue.Obj(receipt.fields()...)))
-		transport.Set(jsvalue.Property("attempt_trusted_at", at))
-	}
+	valveAttemptAt(transport, now, true)
 	_, err = tx.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
 		valveJSON(*transport), id)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (b *backend) retryValveAcceptance(ctx context.Context, eui, id, commandID, attemptedAt, queueID string, at jsvalue.Value) {
+	ctx = context.WithoutCancel(ctx)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				log.Printf("valve acceptance recovery %s panic: %v\n%s", id, p, debug.Stack())
+			}
+		}()
+		delay, permanentFailures := time.Second, 0
+		for attempt := 0; attempt < 150; attempt++ {
+			time.Sleep(delay)
+			err := b.recoverValveAcceptance(ctx, eui, id, commandID, attemptedAt, queueID, at)
+			if err == nil || errors.Is(err, sql.ErrConnDone) {
+				return
+			}
+			if sqliteErr, ok := err.(interface{ Code() int }); !ok || sqliteErr.Code()&0xff != 5 {
+				permanentFailures++
+				log.Printf("valve acceptance recovery %s: %v", id, err)
+				if permanentFailures == 5 {
+					break
+				}
+			}
+			delay = min(delay*2, 30*time.Second)
+		}
+		log.Printf("valve acceptance recovery required for %s queue %s", id, queueID)
+	}()
+}
+
+func (b *backend) recoverValveAcceptance(ctx context.Context, eui, id, commandID, attemptedAt, queueID string, at jsvalue.Value) error {
+	b.writes.RLock()
+	defer b.writes.RUnlock()
+	valveWriter.Lock()
+	defer valveWriter.Unlock()
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var raw sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT transport_json FROM valve_actuation_expectations
+		WHERE expectation_id=? AND UPPER(device_eui)=? AND command_id=? AND reconciliation_state<>'CANCELLED'
+		AND observed_open_at IS NULL AND observed_close_at IS NULL`, id, eui, commandID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	transport, err := valveStoredJSON(raw.String)
+	if err != nil {
+		return err
+	}
+	storedID := transport.Get("queue_id").OrEmpty().ToString()
+	if transport.Get("attempted_at").ToString() != attemptedAt || transport.Get("invalidated_by_flush").Truthy() ||
+		storedID != "" && storedID != queueID {
+		return nil
+	}
+	if transport.Get("phase").ToString() == "ATTEMPTED" {
+		transport.Set(jsvalue.Property("phase", jsvalue.Str("ACCEPTED")))
+		transport.Set(jsvalue.Property("queue_id", jsvalue.Str(queueID)))
+		transport.Set(jsvalue.Property("accepted_at", at))
+		_, err = tx.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
+			valveJSON(transport), id)
+		if err != nil {
+			return err
+		}
+	} else if transport.Get("phase").ToString() != "ACCEPTED" || storedID != queueID {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE irrigation_occurrences SET state='SENT', queue_id=?, sent_at=?, updated_at=?
+		WHERE command_id=? AND device_eui=? AND state='ATTEMPTED'`, queueID, at.ToString(), at.ToString(), commandID, eui)
 	if err != nil {
 		return err
 	}
@@ -268,7 +429,7 @@ func valveEffectSnapshot(eui string, port uint32, frame []byte, anchor time.Time
 		jsvalue.Property("version", jsvalue.Num(1)),
 		jsvalue.Property("fPort", jsvalue.Num(float64(port))),
 		jsvalue.Property("data", jsvalue.Str(base64.StdEncoding.EncodeToString(frame))),
-		jsvalue.Property("bytes_hex", jsvalue.Str(hex.EncodeToString(frame))),
+		jsvalue.Property("bytes_hex", jsvalue.Str(strings.ToUpper(hex.EncodeToString(frame)))),
 		jsvalue.Property("confirmed", jsvalue.Bool(false)),
 		jsvalue.Property("encrypted", jsvalue.Bool(false)),
 		jsvalue.Property("provenance", provenance),
@@ -302,21 +463,16 @@ func valveEffectSnapshot(eui string, port uint32, frame []byte, anchor time.Time
 	)
 }
 
-func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, commandID, action string, minutes int) error {
-	tx, err := b.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, commandID, action string, minutes int, actor string) error {
 	target := "OPEN"
 	var loggedMinutes any = minutes
 	if action == valveClose {
 		target, loggedMinutes = "CLOSED", nil
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE devices SET target_state=? WHERE UPPER(deveui)=?", target, valve.eui)
-	if err != nil {
-		return err
+	if action == valveTimedClose {
+		target = "CLOSED"
 	}
+	_, targetErr := b.db.ExecContext(ctx, "UPDATE devices SET target_state=? WHERE UPPER(deveui)=?", target, valve.eui)
 
 	// The live encoder labels manual opens and closes as interval ACKs.
 	const commandType = "SET_STREGA_INTERVAL"
@@ -336,17 +492,60 @@ func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, 
 		jsvalue.Property("reason", jsvalue.Nil()),
 		jsvalue.Property("detail", jsvalue.Nil()),
 	)
-	_, err = tx.ExecContext(ctx, `INSERT INTO applied_commands
-		(command_id, device_eui, command_type, applied_at, result, result_detail, originator)
-		VALUES (?, ?, ?, ?, 'APPLIED', ?, 'edge') ON CONFLICT(command_id) DO NOTHING`,
-		commandID, valve.eui, commandType, at, valveJSON(detail))
+	_, auditErr := b.db.ExecContext(ctx, `INSERT INTO actuator_log(deveui, action, duration_minutes, reason, created_at, irrigation_zone_id)
+		VALUES (?, ?, ?, 'manual_gui', ?, ?)`, valve.eui, action, loggedMinutes, at, valve.zone)
+	var ledgerErr error
+	if actor == "" || action != valveOpen {
+		_, ledgerErr = b.db.ExecContext(ctx, `INSERT INTO applied_commands
+			(command_id, device_eui, command_type, applied_at, result, result_detail, originator)
+			VALUES (?, ?, ?, ?, 'APPLIED', ?, 'edge') ON CONFLICT(command_id) DO NOTHING`,
+			commandID, valve.eui, commandType, at, valveJSON(detail))
+	}
+	return errors.Join(targetErr, auditErr, ledgerErr)
+}
+
+func recordScopedValveIntent(ctx context.Context, tx *sql.Tx, eui, id, actor string, now time.Time) error {
+	detail := jsvalue.Obj(
+		jsvalue.Property("commandId", jsvalue.Str(id)),
+		jsvalue.Property("commandType", jsvalue.Str(valveOpen)),
+		jsvalue.Property("status", jsvalue.Str("PENDING")),
+		jsvalue.Property("result", jsvalue.Str("IN_PROGRESS")),
+		jsvalue.Property("duplicate", jsvalue.Bool(false)),
+		jsvalue.Property("reason", jsvalue.Str("transport_pending")),
+	)
+	_, err := tx.ExecContext(ctx, `INSERT INTO applied_commands(command_id,device_eui,command_type,applied_at,result,result_detail,originator)
+		VALUES (?,?,?,?,'IN_PROGRESS',?,?) ON CONFLICT(command_id) DO UPDATE SET originator=excluded.originator`,
+		id, eui, valveOpen, valveISO(now), valveJSON(detail), actor)
+	return err
+}
+
+func (b *backend) settleScopedValveIntent(ctx context.Context, id, phase string, problem error) error {
+	var encoded sql.NullString
+	err := b.db.QueryRowContext(ctx, "SELECT result_detail FROM applied_commands WHERE command_id=?", id).Scan(&encoded)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO actuator_log(deveui, action, duration_minutes, reason, created_at, irrigation_zone_id)
-		VALUES (?, ?, ?, 'manual_gui', ?, ?)`, valve.eui, action, loggedMinutes, valveISO(time.Now()), valve.zone)
+	detail, err := valveStoredJSON(encoded.String)
 	if err != nil {
-		return fmt.Errorf("record valve actuator log: %w", err)
+		return err
 	}
-	return tx.Commit()
+	result, state := "UNKNOWN", "UNKNOWN"
+	switch phase {
+	case "ACCEPTED":
+		result, state = "APPLIED", "ACKED"
+	case "enqueue_rejected", "enqueue_failed_before_acceptance":
+		result, state = "REJECTED_PERMANENT", "NACKED"
+	}
+	problemValue := jsvalue.Nil()
+	var lastError any
+	if problem != nil {
+		problemValue, lastError = jsvalue.Str(problem.Error()), problem.Error()
+	}
+	detail.Set(jsvalue.Property("result", jsvalue.Str(result)))
+	detail.Set(jsvalue.Property("status", jsvalue.Str(state)))
+	detail.Set(jsvalue.Property("transportPhase", jsvalue.Str(phase)))
+	detail.Set(jsvalue.Property("error", problemValue))
+	_, err = b.db.ExecContext(ctx, "UPDATE applied_commands SET result=?, result_detail=?, last_error=? WHERE command_id=?",
+		result, valveJSON(detail), lastError, id)
+	return err
 }

@@ -2,7 +2,7 @@
 // Compares two cassettes step by step after normalisation. Each step is
 // judged on: status, contract headers, body, database diff, radio calls and
 // MQTT publications. A difference anywhere fails the step.
-const { make } = require('./normalize');
+const { make, clockPayload } = require('./normalize');
 const { isDeepStrictEqual } = require('node:util');
 
 function firstDiff(a, b, p = '$') {
@@ -65,8 +65,15 @@ function view(step, n, cloud = cloudView()) {
     v.body = n.value(step.response.json !== null ? step.response.json : step.response.text);
     v.bomUtf8 = step.response.bomUtf8;
   }
-  v.db = dropVolatileChanges(n.value(step.db));
-  v.radio = n.value((step.radio || []).map(({ id, ...r }) => r));
+  const pushes = step.db?.valve_schedule_pushes;
+  const clockPushes = (pushes?.added || []).filter((p) => p.purpose === 'CLOCK_SYNC' && p.fport === 12);
+  const db = clockPushes.length ? { ...step.db, valve_schedule_pushes: { ...pushes,
+    added: pushes.added.map((p) => clockPushes.includes(p) ? { ...p, payload_hex: clockPayload(p.payload_hex, p.transport_json) } : p) } } : step.db;
+  v.db = dropVolatileChanges(n.value(db));
+  v.radio = n.value((step.radio || []).map(({ id, ...r }) => {
+    const push = r.fn === 'enqueue' && r.port === 12 && clockPushes.find((p) => p.device_eui === r.eui && p.payload_hex === r.hex);
+    return push ? { ...r, hex: clockPayload(r.hex, push.transport_json) } : r;
+  }));
   v.mqtt = n.value((step.mqtt || []).map((m) => { let p; try { p = JSON.parse(m.payload); } catch { p = m.payload; } return { topic: m.topic, payload: p }; }));
   v.cloud = cloud(step.cloud);
   return v;
