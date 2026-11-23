@@ -1,0 +1,64 @@
+#!/bin/sh
+# osi-backend: choose the gateway backend. Exactly one runs at a time.
+#   osi-backend status
+#   osi-backend use edge|node-red
+# The choice lives in /etc/osi-backend (one word, written atomically). Both
+# backends use the same database, the same MQTT client ids and the same
+# port, so the old one is stopped and disabled, and seen gone, before the
+# new one is enabled and started. No database change happens here.
+set -eu
+ROOT="${OSI_BACKEND_ROOT:-}"
+CHOICE="$ROOT/etc/osi-backend"
+LOCK="$ROOT/var/lock/osi-backend.lock"
+INIT="$ROOT/etc/init.d"
+WAIT_SECONDS="${OSI_BACKEND_WAIT_SECONDS:-30}"
+
+log() { logger -t osi-backend "$*" 2>/dev/null || true; echo "osi-backend: $*" >&2; }
+current() { [ -f "$CHOICE" ] && head -n1 "$CHOICE" || echo node-red; }
+service_for() { case "$1" in edge) echo osi-edge ;; node-red) echo node-red ;; *) return 1 ;; esac; }
+# A backend counts as running while any of its processes exists.
+running() {
+    # Test seam: a directory of marker files stands in for processes.
+    if [ -n "${OSI_BACKEND_RUNNING_DIR:-}" ]; then [ -e "$OSI_BACKEND_RUNNING_DIR/$1" ]; return; fi
+    case "$1" in
+        edge) pgrep -x osi-edge >/dev/null 2>&1 ;;
+        node-red) pgrep -f '/usr/lib/node/node-red/red.js' >/dev/null 2>&1 ;;
+    esac
+}
+
+use() {
+    target="$1"
+    other=node-red; [ "$target" = node-red ] && other=edge
+    service_for "$target" >/dev/null || { log "unknown backend '$target' (edge|node-red)"; exit 2; }
+    [ -x "$INIT/$(service_for "$target")" ] || { log "$INIT/$(service_for "$target") is missing; nothing changed"; exit 1; }
+    mkdir -p "$(dirname "$LOCK")"
+    exec 9>"$LOCK"
+    flock -n 9 || { log "another osi-backend run holds $LOCK"; exit 75; }
+    log "switching $(current) -> $target"
+    # 1. Record the choice first: a reboot in the middle starts the target only.
+    tmp="$CHOICE.tmp.$$"
+    echo "$target" > "$tmp" && sync "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$CHOICE"
+    sync 2>/dev/null || true
+    # 2. Stop and disable the other backend, then wait until it is gone.
+    "$INIT/$(service_for "$other")" stop || true
+    "$INIT/$(service_for "$other")" disable || true
+    waited=0
+    while running "$other"; do
+        if [ "$waited" -ge "$WAIT_SECONDS" ]; then
+            log "$other still running after ${WAIT_SECONDS}s; $target NOT started. /etc/osi-backend says $target; run again."
+            exit 1
+        fi
+        sleep 1; waited=$((waited + 1))
+    done
+    # 3. Enable and start the target.
+    "$INIT/$(service_for "$target")" enable
+    "$INIT/$(service_for "$target")" start
+    log "now $target"
+}
+
+case "${1:-status}" in
+    status) echo "$(current)"; for b in edge node-red; do running "$b" && echo "running: $b"; done; exit 0 ;;
+    use) [ $# -eq 2 ] || { echo "usage: osi-backend use edge|node-red" >&2; exit 2; }; use "$2" ;;
+    *) echo "usage: osi-backend status | use edge|node-red" >&2; exit 2 ;;
+esac

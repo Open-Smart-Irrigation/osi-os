@@ -1,0 +1,45 @@
+#!/bin/sh /etc/rc.common
+# OSI edge backend (Go). Runs only when /etc/osi-backend says "edge" and no
+# Node-RED process exists: both use the same database, port and MQTT client
+# ids. Switch with `osi-backend use edge|node-red`.
+START=99
+STOP=10
+USE_PROCD=1
+PROG=/usr/bin/osi-edge
+
+[ -f /usr/libexec/osi-gateway-identity.sh ] && . /usr/libexec/osi-gateway-identity.sh
+
+start_service() {
+    [ "$(head -n1 /etc/osi-backend 2>/dev/null)" = edge ] || { logger -t osi-edge "not selected (/etc/osi-backend); not started"; return 0; }
+    if pgrep -f '/usr/lib/node/node-red/red.js' >/dev/null 2>&1; then
+        logger -t osi-edge "Node-RED is running; not started (one backend at a time)"
+        return 1
+    fi
+    # The same recovery holds Node-RED honours (node-red.init start_service).
+    for suffix in .osi-recovery .legacy-device-fk-repair.lock .legacy-device-fk-writer-hold; do
+        if [ -e "/data/db/farming.db$suffix" ] || [ -L "/data/db/farming.db$suffix" ]; then
+            logger -t osi-edge "HELD: database recovery is incomplete ($suffix); not started"
+            return 1
+        fi
+    done
+    local device_eui="" link_eui=""
+    if command -v gateway_identity_resolve >/dev/null 2>&1; then gateway_identity_resolve || true; fi
+    device_eui="${GATEWAY_IDENTITY_DEVICE_EUI:-$(uci -q get osi-server.cloud.device_eui 2>/dev/null || echo "")}"
+    link_eui="$(uci -q get osi-server.cloud.link_gateway_device_eui 2>/dev/null || echo "")"
+    procd_open_instance
+    procd_set_param command "$PROG"
+    procd_set_param env \
+        OSI_EDGE_DB=/data/db/farming.db \
+        OSI_EDGE_HTTP_ADDR=0.0.0.0:1880 \
+        OSI_EDGE_MQTT_URL=tcp://127.0.0.1:1883 \
+        DEVICE_EUI="$device_eui" \
+        LINK_GATEWAY_DEVICE_EUI="$link_eui" \
+        OSI_SCOPED_ACCESS="$(uci -q get osi-server.cloud.scoped_access_enabled 2>/dev/null || echo 0)" \
+        TZ=UTC
+    # A crash restarts the service (council rule: recover-and-log at goroutine
+    # boundaries, procd restarts the rest).
+    procd_set_param respawn 3600 5 -1
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}
