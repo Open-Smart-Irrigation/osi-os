@@ -92,8 +92,8 @@ function armRadioFaults(run, steps) {
   function arm() {
     const step = steps[index];
     if (step?.radioFault) {
-      if (!step.http || !Array.isArray(step.radioFault) || !step.radioFault.length) {
-        throw new Error('radioFault requires an HTTP step and a nonempty fault array: ' + step.id);
+      if (!(step.http || step.timer || step.uplink) || !Array.isArray(step.radioFault) || !step.radioFault.length) {
+        throw new Error('radioFault requires an HTTP, timer or uplink step and a nonempty fault array: ' + step.id);
       }
       fs.writeFileSync(file + '.next', JSON.stringify({ id: step.id, faults: step.radioFault }), { mode: 0o600 });
       fs.renameSync(file + '.next', file);
@@ -103,11 +103,15 @@ function armRadioFaults(run, steps) {
   }
   arm();
   return (record) => {
+    const calls = (record.radio || []).filter((call) => call.injectedFault);
     for (const fault of steps[index].radioFault || []) {
-      if (!record.radio.some((call) => call.fn === fault.rpc && call.eui === fault.eui && call.injectedFault)) {
+      const fn = fault.rpc === 'flushQueue' ? 'flush' : fault.rpc;
+      const index = calls.findIndex((call) => call.fn === fn && call.eui === fault.eui);
+      if (index === -1) {
         // Capture the missing RPC as a step difference during replay.
         record.error = 'expected radio fault was not consumed: ' + fault.rpc + ' ' + fault.eui;
       }
+      else calls.splice(index, 1);
     }
     index++;
     arm();

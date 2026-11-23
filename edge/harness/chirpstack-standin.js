@@ -52,8 +52,9 @@ exports.ENV = ENV;
 function withRadioFaults(handlers, calls, file) {
   if (!file) return handlers;
   let armedStep, used = new Set();
-  for (const fn of ['get', 'update', 'getKeys', 'createKeys', 'updateKeys']) {
+  for (const fn of ['get', 'update', 'getKeys', 'createKeys', 'updateKeys', 'flushQueue', 'enqueue']) {
     const handle = handlers[fn];
+    if (!handle) continue;
     handlers[fn] = (call, callback) => {
       let input;
       try { input = JSON.parse(fs.readFileSync(file, 'utf8')); }
@@ -64,12 +65,14 @@ function withRadioFaults(handlers, calls, file) {
           used.clear();
         }
         const request = call.request;
-        const eui = (request.getDevEui?.() || request.getDeviceKeys?.()?.getDevEui() || request.getDevice?.()?.getDevEui() || '').toUpperCase();
+        const item = request.getQueueItem?.();
+        const eui = (request.getDevEui?.() || request.getDeviceKeys?.()?.getDevEui() || request.getDevice?.()?.getDevEui() || item?.getDevEui() || '').toUpperCase();
         const index = input.faults.findIndex((fault, i) => fault.rpc === fn && fault.eui === eui && !used.has(i));
         if (index !== -1) {
           used.add(index);
           const { code, details, delayMs } = input.faults[index];
-          calls.push({ fn, eui, injectedFault: delayMs ? { delayMs } : { code, details } });
+          const frame = item ? { port: item.getFPort(), hex: Buffer.from(item.getData_asU8()).toString('hex') } : {};
+          calls.push({ fn: fn === 'flushQueue' ? 'flush' : fn, eui, ...frame, injectedFault: delayMs ? { delayMs } : { code, details } });
           if (!delayMs) return callback({ code, details });
           // A timed-out update must not write to the fake after cancellation.
           const timer = setTimeout(() => {

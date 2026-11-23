@@ -34,3 +34,34 @@ test('radio fault affects one matching RPC and losing the injected failure break
   const withoutFault = { steps: [{ id: 'denial', kind: 'http', radio: [{ fn: 'getKeys', eui: target }] }] };
   assert.equal(compare(cassette, withoutFault).pass, false);
 });
+
+test('queue failures leave the queue intact and match the nested enqueue EUI', (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || process.cwd(), 'radio-fault-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'armed.json');
+  const eui = 'A840410000000001';
+  const frame = { getDevEui: () => eui.toLowerCase(), getFPort: () => 25, getData_asU8: () => Buffer.from('80', 'hex') };
+  const calls = [];
+  const queue = [frame];
+  const handlers = withRadioFaults({
+    flushQueue: (_, callback) => { queue.length = 0; callback(null); },
+    enqueue: (call, callback) => { queue.push(call.request.getQueueItem()); callback(null); },
+  }, calls, file);
+  const failure = { code: 7, details: 'synthetic denial' };
+  fs.writeFileSync(file, JSON.stringify({ id: 'denial', faults: ['flushQueue', 'enqueue'].map((rpc) => ({ rpc, eui, ...failure })) }));
+  const flush = { request: { getDevEui: () => eui.toLowerCase() } };
+  const enqueue = { request: { getQueueItem: () => frame } };
+  handlers.flushQueue(flush, (err) => assert.deepEqual(err, failure));
+  handlers.enqueue(enqueue, (err) => assert.deepEqual(err, failure));
+  assert.deepEqual(queue, [frame]);
+  assert.deepEqual(calls, [
+    { fn: 'flush', eui, injectedFault: failure },
+    { fn: 'enqueue', eui, port: 25, hex: '80', injectedFault: failure },
+  ]);
+  const cassette = { steps: [{ id: 'denial', kind: 'timer', radio: calls }] };
+  assert.equal(compare(cassette, { steps: [{ id: 'denial', kind: 'timer', radio: [] }] }).pass, false);
+  handlers.flushQueue(flush, (err) => assert.equal(err, null));
+  assert.deepEqual(queue, []);
+  handlers.enqueue(enqueue, (err) => assert.equal(err, null));
+  assert.deepEqual(queue, [frame]);
+});
