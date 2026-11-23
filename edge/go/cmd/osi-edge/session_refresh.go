@@ -16,13 +16,13 @@ const sessionRefreshMarker = "/data/db/osi_session_refresh_v1"
 
 // refreshSessionsOnce runs before HTTP can accept a token signed by the old
 // key. Like osi-local-password-reset, it retries a failed check at the next boot.
-func refreshSessionsOnce(db *sql.DB) {
+func refreshSessionsOnce(parent context.Context, db *sql.DB) {
 	marker := imagePath(sessionRefreshMarker)
 	if _, err := os.Stat(marker); err == nil {
 		return
 	}
 	now := timestamp()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
 	if err := refreshSessionFiles(ctx, db, marker, now); err != nil {
 		log.Printf("session refresh failed; it is tried again at the next start: %v", err)

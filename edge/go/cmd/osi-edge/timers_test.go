@@ -31,7 +31,7 @@ func TestRegisteredTimerSkipsOverlappingTick(t *testing.T) {
 	t.Cleanup(func() { delete(timers, name) })
 
 	b := &backend{}
-	stop := b.startTimers()
+	stop := b.startTimers(context.Background())
 	defer stop()
 	select {
 	case <-started:
@@ -76,7 +76,7 @@ func TestValveInjectCadence(t *testing.T) {
 	})
 	t.Cleanup(func() { delete(timers, name) })
 	start := time.Now()
-	stop := (&backend{}).startTimers()
+	stop := (&backend{}).startTimers(context.Background())
 	defer stop()
 	deadline := time.NewTimer(time.Second)
 	defer deadline.Stop()

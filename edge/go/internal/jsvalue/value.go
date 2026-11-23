@@ -2,7 +2,9 @@
 package jsvalue
 
 import (
+	"errors"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -157,9 +159,18 @@ func (v Value) ToNumber() float64 {
 			return math.Inf(-1)
 		}
 		if len(s) > 2 && s[0] == '0' && strings.ContainsRune("xXoObB", rune(s[1])) {
+			if strings.ContainsRune(s, '_') {
+				return math.NaN()
+			}
 			n, err := strconv.ParseUint(s, 0, 64)
-			if err == nil && !strings.ContainsRune(s, '_') {
+			if err == nil {
 				return float64(n)
+			}
+			if errors.Is(err, strconv.ErrRange) {
+				if integer, ok := new(big.Int).SetString(s, 0); ok {
+					n, _ := integer.Float64()
+					return n
+				}
 			}
 			return math.NaN()
 		}

@@ -39,13 +39,26 @@ kiwi_cloud_broker_url() {
         ""|*[!]A-Za-z0-9.:[-]*|[!A-Za-z0-9[]*) ;;
         *) printf 'wss://%s/mqtt' "$host"; return ;;
     esac
-    # An unlinked gateway has no credentials to publish telemetry.
-    [ -z "$1" ] || printf '%s' 'wss://server.opensmartirrigation.org/mqtt'
+    printf '%s' 'wss://server.opensmartirrigation.org/mqtt'
+}
+
+edge_runtime_eui() {
+    if command -v normalize_gateway_eui >/dev/null 2>&1; then
+        normalize_gateway_eui "$1" 2>/dev/null || true
+        return
+    fi
+    local raw
+    raw="$(printf '%s' "$1" | tr -cd '0-9A-Fa-f' | tr 'abcdef' 'ABCDEF')"
+    case "${#raw}" in
+        16) [ "$raw" = "0101010101010101" ] || printf '%s\n' "$raw" ;;
+        12) printf '%sFFFE%s\n' "${raw%??????}" "${raw#??????}" ;;
+    esac
 }
 
 start_service() {
     [ "$(head -n1 /etc/osi-backend 2>/dev/null)" = edge ] || { logger -t osi-edge "not selected (/etc/osi-backend); not started"; return 0; }
-    if pgrep -f '/usr/lib/node/node-red/red.js' >/dev/null 2>&1; then
+    if pgrep -x node-red >/dev/null 2>&1 ||
+        pgrep -f '/usr/lib/node/node-red/red.js' >/dev/null 2>&1; then
         logger -t osi-edge "Node-RED is running; not started (one backend at a time)"
         return 1
     fi
@@ -60,6 +73,8 @@ start_service() {
     if command -v gateway_identity_resolve >/dev/null 2>&1; then gateway_identity_resolve || true; fi
     device_eui="${GATEWAY_IDENTITY_DEVICE_EUI:-$(uci -q get osi-server.cloud.device_eui 2>/dev/null || echo "")}"
     link_eui="$(uci -q get osi-server.cloud.link_gateway_device_eui 2>/dev/null || echo "")"
+    device_eui="$(edge_runtime_eui "$device_eui")"
+    link_eui="$(edge_runtime_eui "$link_eui")"
     mqtt_password="$(uci -q get osi-server.cloud.mqtt_password 2>/dev/null || true)"
     procd_open_instance
     procd_set_param command "$PROG"
@@ -69,8 +84,9 @@ start_service() {
         OSI_EDGE_MQTT_URL=tcp://127.0.0.1:1883 \
         DEVICE_EUI="$device_eui" \
         DEVICE_MQTT_PASSWORD="$mqtt_password" \
-        OSI_CLOUD_BROKER_URL="$(kiwi_cloud_broker_url "$mqtt_password")" \
+        OSI_CLOUD_BROKER_URL="$(kiwi_cloud_broker_url)" \
         CHIRPSTACK_PROFILE_KIWI="$(kiwi_chirpstack_setting chirpstack_profile_kiwi CHIRPSTACK_PROFILE_KIWI)" \
+        CHIRPSTACK_PROFILE_CLOVER="$(kiwi_chirpstack_setting chirpstack_profile_clover CHIRPSTACK_PROFILE_CLOVER)" \
         CHIRPSTACK_APP_FIELD_TESTER="$(kiwi_chirpstack_setting chirpstack_app_field_tester CHIRPSTACK_APP_FIELD_TESTER)" \
         LINK_GATEWAY_DEVICE_EUI="$link_eui" \
         OSI_SCOPED_ACCESS="$(uci -q get osi-server.cloud.scoped_access_enabled 2>/dev/null || echo 0)" \

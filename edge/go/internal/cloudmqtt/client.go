@@ -24,7 +24,7 @@ type Client struct {
 	connected atomic.Bool
 }
 
-func Start(broker, eui, password string, imagePath func(string) string) (*Client, error) {
+func Start(ctx context.Context, beforeDial func() error, broker, eui, password string, imagePath func(string) string) (*Client, error) {
 	if broker == "" {
 		return nil, nil
 	}
@@ -47,10 +47,15 @@ func Start(broker, eui, password string, imagePath func(string) string) (*Client
 			}
 			return reconnectPeriod
 		},
-		AttemptConnection: dial,
-		OnConnectionUp:    func(*autopaho.ConnectionManager, *paho.Connack) { c.connected.Store(true) },
-		OnConnectionDown:  func() bool { c.connected.Store(false); return true },
-		OnConnectError:    func(error) { log.Print("cloud MQTT: connection failed") },
+		AttemptConnection: func(ctx context.Context, cfg autopaho.ClientConfig, u *url.URL) (net.Conn, error) {
+			if err := beforeDial(); err != nil {
+				return nil, err
+			}
+			return dial(ctx, cfg, u)
+		},
+		OnConnectionUp:   func(*autopaho.ConnectionManager, *paho.Connack) { c.connected.Store(true) },
+		OnConnectionDown: func() bool { c.connected.Store(false); return true },
+		OnConnectError:   func(error) { log.Print("cloud MQTT: connection failed") },
 		ConnectPacketBuilder: func(p *paho.Connect, _ *url.URL) (*paho.Connect, error) {
 			p.Properties = &paho.ConnectProperties{RequestResponseInfo: true, RequestProblemInfo: true}
 			return p, nil
@@ -68,7 +73,7 @@ func Start(broker, eui, password string, imagePath func(string) string) (*Client
 		cfg.ConnectUsername = eui
 		cfg.ConnectPassword = []byte(password)
 	}
-	c.manager, err = autopaho.NewConnection(context.Background(), cfg)
+	c.manager, err = autopaho.NewConnection(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

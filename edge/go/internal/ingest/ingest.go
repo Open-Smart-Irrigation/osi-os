@@ -1,14 +1,13 @@
-// Package ingest subscribes to ChirpStack's local uplink topic and hands every
-// uplink to every registered handler, in registration order, the way each of
-// the flows' MQTT IN nodes receives every uplink. One goroutine processes
-// messages in arrival order; a handler panic is recovered and logged, and the
-// remaining handlers still run.
+// Package ingest subscribes to ChirpStack uplinks. Telemetry can run on
+// receipt while an ordered worker handles history and other database writes.
 package ingest
 
 import (
 	"context"
 	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -32,13 +31,27 @@ type named struct {
 	fn   Handler
 }
 
+type delivery struct {
+	uplink Uplink
+	ack    func()
+}
+
 type Service struct {
-	mu       sync.Mutex
-	handlers []named
-	pending  int
-	idle     *sync.Cond
-	client   mqtt.Client
-	ready    chan struct{}
+	mu        sync.Mutex
+	pending   int
+	stopped   bool
+	idle      *sync.Cond
+	receivers sync.WaitGroup
+
+	handlers  []named
+	onReceipt []named
+	queue     chan delivery
+	done      chan struct{}
+	ctx       context.Context
+	cancel    context.CancelFunc
+	client    mqtt.Client
+	ready     chan struct{}
+	readyOnce sync.Once
 }
 
 func New() *Service {
@@ -47,39 +60,92 @@ func New() *Service {
 	return s
 }
 
-// Handle adds a handler. Call before Start.
+// Handle adds an ordered writer. Call before Start.
 func (s *Service) Handle(name string, fn Handler) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.handlers = append(s.handlers, named{name, fn})
+}
+
+// HandleOnReceipt adds a branch that runs without waiting for the writer or
+// the broker. Call before Start.
+func (s *Service) HandleOnReceipt(name string, fn Handler) {
+	s.onReceipt = append(s.onReceipt, named{name, fn})
 }
 
 // Start connects as the flows' local broker node does: MQTT 3.1.1, client id
 // "nodered", clean session off, QoS 1, so queued uplinks survive a restart
 // and carry across a backend switch.
-func (s *Service) Start(brokerURL, clientID string) error {
+func (s *Service) Start(ctx context.Context, brokerURL, clientID string, beforeDial func() error) error {
 	opts := mqtt.NewClientOptions().AddBroker(brokerURL).SetClientID(clientID).
 		SetProtocolVersion(4).SetCleanSession(false).SetAutoReconnect(true).
-		SetConnectRetry(true).SetConnectRetryInterval(2 * time.Second).SetOrderMatters(true)
+		SetConnectRetry(true).SetConnectRetryInterval(2 * time.Second).SetOrderMatters(true).
+		SetAutoAckDisabled(true)
+	if len(opts.Servers) != 1 || (opts.Servers[0].Scheme != "tcp" && opts.Servers[0].Scheme != "mqtt") {
+		return fmt.Errorf("expected a TCP URL for the local broker")
+	}
+	s.startDispatch(ctx)
+	opts.SetCustomOpenConnectionFn(func(uri *url.URL, opts mqtt.ClientOptions) (net.Conn, error) {
+		if err := beforeDial(); err != nil {
+			return nil, err
+		}
+		dialer := net.Dialer{Timeout: opts.ConnectTimeout}
+		conn, err := dialer.DialContext(s.ctx, "tcp", uri.Host)
+		if err != nil {
+			return nil, err
+		}
+		// A cancelled backend must close even a socket still waiting for
+		// CONNACK, which Paho's Disconnect cannot reach.
+		stop := context.AfterFunc(s.ctx, func() {
+			defer func() {
+				if p := recover(); p != nil {
+					log.Printf("close local MQTT panic: %v", p)
+				}
+			}()
+			conn.Close()
+		})
+		return &localConnection{Conn: conn, stop: stop}, nil
+	})
 	opts.SetOnConnectHandler(func(c mqtt.Client) {
-		token := c.Subscribe(Topic, 1, s.receive)
+		token := c.Subscribe(Topic, 1, nil)
 		token.Wait()
 		if err := token.Error(); err != nil {
 			log.Printf("ingest: subscribe failed: %v", err)
 			return
 		}
-		select {
-		case <-s.ready:
-		default:
-			close(s.ready)
-		}
+		s.readyOnce.Do(func() { close(s.ready) })
 	})
 	s.client = mqtt.NewClient(opts)
-	token := s.client.Connect()
-	if !token.WaitTimeout(30*time.Second) && token.Error() == nil {
-		return nil // keeps retrying in the background
-	}
-	return token.Error()
+	// A persistent session can deliver PUBLISH immediately after CONNACK,
+	// before OnConnect runs or the broker handles the new SUBSCRIBE.
+	s.client.AddRoute(Topic, s.receive)
+	s.client.Connect()
+	return nil
+}
+
+type localConnection struct {
+	net.Conn
+	stop func() bool
+}
+
+func (c *localConnection) Close() error {
+	c.stop()
+	return c.Conn.Close()
+}
+
+func (s *Service) startDispatch(ctx context.Context) {
+	s.ctx, s.cancel = context.WithCancel(ctx)
+	s.queue = make(chan delivery, 1024)
+	s.done = make(chan struct{})
+	go func() {
+		defer close(s.done)
+		defer func() {
+			if p := recover(); p != nil {
+				log.Printf("ingest worker panic: %v\n%s", p, debug.Stack())
+			}
+		}()
+		for d := range s.queue {
+			s.write(d)
+		}
+	}()
 }
 
 // Ready is closed after the first successful subscription.
@@ -87,32 +153,62 @@ func (s *Service) Ready() <-chan struct{} { return s.ready }
 
 func (s *Service) receive(_ mqtt.Client, m mqtt.Message) {
 	s.mu.Lock()
-	s.pending++
-	handlers := append([]named(nil), s.handlers...)
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.pending--
-		if s.pending == 0 {
-			s.idle.Broadcast()
-		}
+	if s.stopped || s.ctx.Err() != nil {
 		s.mu.Unlock()
-	}()
+		return
+	}
+	s.receivers.Add(1)
+	s.pending++
+	s.mu.Unlock()
+	defer s.receivers.Done()
+
 	u := Uplink{Topic: m.Topic(), Payload: append([]byte(nil), m.Payload()...), Received: time.Now()}
+	s.dispatch(s.onReceipt, u)
+	select {
+	case s.queue <- delivery{uplink: u, ack: m.Ack}:
+	case <-s.ctx.Done():
+		s.finish()
+	}
+}
+
+func (s *Service) write(d delivery) {
+	defer s.finish()
+	if s.ctx.Err() == nil {
+		s.dispatch(s.handlers, d.uplink)
+	}
+	// Pending frames stay available to the broker across a backend switch.
+	if s.ctx.Err() == nil {
+		d.ack()
+	}
+}
+
+func (s *Service) dispatch(handlers []named, u Uplink) {
 	for _, h := range handlers {
-		if err := run(h, u); err != nil {
+		if s.ctx.Err() != nil {
+			return
+		}
+		if err := run(s.ctx, h, u); err != nil {
 			log.Printf("ingest %s: %v", h.name, err)
 		}
 	}
 }
 
-func run(h named, u Uplink) (err error) {
+func (s *Service) finish() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pending--
+	if s.pending == 0 {
+		s.idle.Broadcast()
+	}
+}
+
+func run(ctx context.Context, h named, u Uplink) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
 		}
 	}()
-	return h.fn(context.Background(), u)
+	return h.fn(ctx, u)
 }
 
 // Settle waits until every uplink received so far has been handled.
@@ -127,7 +223,14 @@ func (s *Service) Settle() {
 }
 
 func (s *Service) Stop() {
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
+	s.cancel()
 	if s.client != nil {
-		s.client.Disconnect(250)
+		s.client.Disconnect(1)
 	}
+	s.receivers.Wait()
+	close(s.queue)
+	<-s.done
 }

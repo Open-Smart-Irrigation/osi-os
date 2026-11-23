@@ -67,6 +67,8 @@ func TestSessionRefreshStartupParity(t *testing.T) {
 	const firstPath = "/data/db/osi_auth_token_secret"
 
 	goRoot, nodeRoot := t.TempDir(), t.TempDir()
+	writeFixture(t, filepath.Join(goRoot, "etc/osi-backend"), []byte("edge\n"))
+	procRoot := t.TempDir()
 	goDB := copySeed(t, goRoot)
 	fixtureSQL(t, goDB, insert)
 	nodeDB := filepath.Join(nodeRoot, "/data/db/farming.db")
@@ -77,6 +79,7 @@ func TestSessionRefreshStartupParity(t *testing.T) {
 	}
 	rowsBefore := fixtureSQL(t, goDB, ".dump")
 	t.Setenv("OSI_EDGE_DATA_ROOT", goRoot)
+	t.Setenv("OSI_EDGE_PROC_ROOT", procRoot)
 	t.Setenv("OSI_EDGE_DB", "")
 	t.Setenv("OSI_EDGE_MQTT_URL", "")
 	t.Setenv("AUTH_TOKEN_SECRET", "")

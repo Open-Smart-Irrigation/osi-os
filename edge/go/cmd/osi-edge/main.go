@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"osi-edge/internal/cloudmqtt"
@@ -24,52 +27,72 @@ func main() {
 }
 
 func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runSelected(ctx, runtimeSelection())
+}
+
+func runActive(ctx context.Context, beforeDial func() error) error {
 	path := os.Getenv("OSI_EDGE_DB")
 	if path == "" {
 		path = imagePath("/data/db/farming.db")
 	}
-	db, err := openDB(path)
+	db, err := openDBContext(ctx, path)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	refreshSessionsOnce(db)
+	defer closeOnCancellation(ctx, "SQLite", db.Close)()
+	refreshSessionsOnce(ctx, db)
 
 	address := os.Getenv("OSI_EDGE_HTTP_ADDR")
 	if address == "" {
 		address = ":1880"
 	}
 	b := &backend{db: db, testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1", ingest: ingest.New()}
-	b.cloud, err = cloudmqtt.Start(os.Getenv("OSI_CLOUD_BROKER_URL"), os.Getenv("DEVICE_EUI"), os.Getenv("DEVICE_MQTT_PASSWORD"), imagePath)
+	b.cloud, err = cloudmqtt.Start(ctx, beforeDial, os.Getenv("OSI_CLOUD_BROKER_URL"), os.Getenv("DEVICE_EUI"), os.Getenv("DEVICE_MQTT_PASSWORD"), imagePath)
 	if err != nil {
 		log.Printf("cloud MQTT: %v", err)
 	}
 	defer b.cloud.Close()
+	kiwi := &kiwiIngest{}
+	b.ingest.Handle("kiwi", func(ctx context.Context, u ingest.Uplink) error { return kiwi.handle(b, ctx, u) })
+	b.ingest.HandleOnReceipt("kiwi telemetry", b.publishKiwiTelemetry)
 	for _, h := range uplinkHandlers {
 		b.ingest.Handle(h.name, func(ctx context.Context, u ingest.Uplink) error { return h.fn(b, ctx, u) })
 	}
 	if broker := os.Getenv("OSI_EDGE_MQTT_URL"); broker != "" {
-		if err := b.ingest.Start(broker, "nodered"); err != nil {
+		if err := b.ingest.Start(ctx, broker, "nodered", beforeDial); err != nil {
 			return fmt.Errorf("local MQTT: %w", err)
 		}
+		defer b.ingest.Stop()
 		select {
 		case <-b.ingest.Ready():
+		case <-ctx.Done():
+			return nil
 		case <-time.After(30 * time.Second):
 			return fmt.Errorf("local MQTT: no subscription after 30 s")
 		}
-		defer b.ingest.Stop()
 	}
-	stopTimers := b.startTimers()
+	stopTimers := b.startTimers(ctx)
 	defer stopTimers()
 	server := &http.Server{
 		Addr:              address,
 		ReadHeaderTimeout: 10 * time.Second,
 		Handler:           b,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
-	return server.ListenAndServe()
+	defer closeOnCancellation(ctx, "HTTP", server.Close)()
+	if err := server.ListenAndServe(); err != http.ErrServerClosed {
+		return err
+	}
+	return nil
 }
 
 func openDB(path string) (*sql.DB, error) {
+	return openDBContext(context.Background(), path)
+}
+
+func openDBContext(parent context.Context, path string) (*sql.DB, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -85,7 +108,7 @@ func openDB(path string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(4)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	var mode string
 	err = db.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&mode)

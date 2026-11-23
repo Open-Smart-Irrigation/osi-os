@@ -54,11 +54,11 @@ func (b *backend) tick(ctx context.Context, name string) (err error) {
 	return timer.fn(b, ctx)
 }
 
-func (b *backend) startTimers() (stop func()) {
+func (b *backend) startTimers(parent context.Context) (stop func()) {
 	if b.testHooks {
 		return func() {}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	var workers sync.WaitGroup
 	for name, timer := range timers {
 		workers.Add(1)

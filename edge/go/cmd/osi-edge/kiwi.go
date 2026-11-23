@@ -17,56 +17,71 @@ import (
 )
 
 const (
-	kiwiLegacyProfileID = "ae4194a5-56f8-4ca0-a129-8ad958505e1e"
-	kiwiDedupTTL        = 10 * time.Minute
-	kiwiDedupCapacity   = 2000
+	kiwiLegacyProfileID   = "ae4194a5-56f8-4ca0-a129-8ad958505e1e"
+	cloverLegacyProfileID = "46bdcc01-86db-41bd-bbf8-78cc439edae5"
+	kiwiDedupTTL          = 10 * time.Minute
+	kiwiDedupCapacity     = 2000
 )
 
 var kiwiTimestampFloor = time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// Like Node-RED's function-node state, this state belongs to one process.
-// The ingest service calls the handler serially in broker arrival order.
+// The history lane calls this handler serially in broker arrival order.
 type kiwiIngest struct {
 	dedup kiwiDedup
 }
 
-var kiwi = &kiwiIngest{}
-
-func init() { registerUplink("kiwi", kiwi.handle) }
-
-func (k *kiwiIngest) handle(b *backend, ctx context.Context, uplink ingest.Uplink) error {
-	event, err := jsvalue.Parse(uplink.Payload)
+func parseKiwiUplink(uplink ingest.Uplink) (event, info jsvalue.Value, err error) {
+	event, err = jsvalue.Parse(uplink.Payload)
 	if err != nil {
-		return fmt.Errorf("parse uplink: %w", err)
+		return event, info, fmt.Errorf("parse uplink: %w", err)
 	}
-	info := event.Get("deviceInfo")
+	info = event.Get("deviceInfo")
 	application := info.Get("applicationId").OrEmpty()
 	if application.StringThrows() {
-		return errors.New(jsvalue.PrimitiveConversionError)
+		return jsvalue.Value{}, jsvalue.Value{}, errors.New(jsvalue.PrimitiveConversionError)
 	}
 	if testerApp := jsvalue.Trim(os.Getenv("CHIRPSTACK_APP_FIELD_TESTER")); testerApp != "" &&
 		strings.EqualFold(testerApp, jsvalue.Trim(application.ToString())) {
-		return nil
+		return jsvalue.Value{}, jsvalue.Value{}, nil
 	}
+	return event, info, nil
+}
 
+func (k *kiwiIngest) handle(b *backend, ctx context.Context, uplink ingest.Uplink) error {
+	event, info, err := parseKiwiUplink(uplink)
+	if err != nil || !event.Truthy() {
+		return err
+	}
 	// The storage node also recognizes top-level profile fields. Build
 	// Telemetry uses deviceInfo alone, so its profile check is separate.
-	now := time.Now()
 	profileID := kiwiFirstPresent(info.Get("deviceProfileId"), event.Get("deviceProfileId"))
 	profileName := kiwiFirstPresent(info.Get("deviceProfileName"), event.Get("deviceProfileName"))
 	if profileID.StringThrows() || profileName.StringThrows() {
-		err = errors.New(jsvalue.PrimitiveConversionError)
-	} else if isKiwiProfile(profileID, profileName) {
-		err = k.store(b, ctx, event, info, now)
+		return errors.New(jsvalue.PrimitiveConversionError)
 	}
-	return errors.Join(err, b.publishKiwiTelemetry(event, info, now))
+	if !isKiwiProfile(profileID, profileName) {
+		return nil
+	}
+	return k.store(b, ctx, event, info, time.Now())
 }
 
 func isKiwiProfile(id, name jsvalue.Value) bool {
 	profileID := jsvalue.Trim(id.OrEmpty().ToString())
-	configured := jsvalue.Trim(os.Getenv("CHIRPSTACK_PROFILE_KIWI"))
-	return profileID == kiwiLegacyProfileID || (configured != "" && profileID == configured) ||
-		strings.Contains(strings.ToUpper(name.OrEmpty().ToString()), "KIWI")
+	profileName := strings.ToUpper(name.OrEmpty().ToString())
+	return profileID == kiwiLegacyProfileID || profileID == cloverLegacyProfileID ||
+		matchesProfileID(profileID, "CHIRPSTACK_PROFILE_KIWI", "CHIRPSTACK_PROFILE_CLOVER") ||
+		strings.Contains(profileName, "KIWI") || strings.Contains(profileName, "CLOVER")
+}
+
+func matchesProfileID(id string, envKeys ...string) bool {
+	if id != "" {
+		for _, key := range envKeys {
+			if id == jsvalue.Trim(os.Getenv(key)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (k *kiwiIngest) store(b *backend, ctx context.Context, event, info jsvalue.Value, now time.Time) error {

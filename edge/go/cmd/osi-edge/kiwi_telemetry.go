@@ -1,25 +1,41 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
 	"time"
 
+	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
-func (b *backend) publishKiwiTelemetry(event, info jsvalue.Value, now time.Time) error {
+func (b *backend) publishKiwiTelemetry(_ context.Context, uplink ingest.Uplink) error {
 	if b.cloud == nil {
 		return nil
+	}
+	event, info, err := parseKiwiUplink(uplink)
+	if err != nil || !event.Truthy() {
+		return err
 	}
 	profileID, profileName := info.Get("deviceProfileId"), info.Get("deviceProfileName")
 	if profileID.StringThrows() || profileName.StringThrows() || info.Get("devEui").StringThrows() {
 		return errors.New(jsvalue.PrimitiveConversionError)
 	}
-	if !isKiwiProfile(profileID, profileName) {
-		return nil
+	kiwiLike := isKiwiProfile(profileID, profileName)
+	if !kiwiLike {
+		id := jsvalue.Trim(profileID.OrEmpty().ToString())
+		name := strings.ToUpper(profileName.OrEmpty().ToString())
+		// These recognized profiles have separate branches in Build Telemetry.
+		if matchesProfileID(id, "CHIRPSTACK_PROFILE_SDI12", "CHIRPSTACK_PROFILE_LSN50",
+			"CHIRPSTACK_PROFILE_STREGA", "CHIRPSTACK_PROFILE_STREGA_GEN2") ||
+			strings.Contains(name, "SDI-12") || strings.Contains(name, "SDI12") ||
+			strings.Contains(name, "LSN50") || strings.Contains(name, "DRAGINO") ||
+			strings.Contains(name, "STREGA") {
+			return nil
+		}
 	}
 	decoded := event.Get("object")
 	for _, fields := range [][2]string{{"swt_wm1", "watermark1_frequency"}, {"swt_wm2", "watermark2_frequency"}} {
@@ -31,7 +47,12 @@ func (b *backend) publishKiwiTelemetry(event, info jsvalue.Value, now time.Time)
 			return errors.New(jsvalue.PrimitiveConversionError)
 		}
 	}
-	topic, value := kiwiTelemetry(event, info, now)
+	wm1 := kiwiTelemetryKPa(decoded, "swt_wm1", "watermark1_frequency")
+	wm2 := kiwiTelemetryKPa(decoded, "swt_wm2", "watermark2_frequency")
+	if !kiwiLike && wm1.Kind == jsvalue.Null && wm2.Kind == jsvalue.Null {
+		return nil
+	}
+	topic, value := kiwiTelemetry(event, info, uplink.Received, wm1, wm2)
 	payload, err := jsvalue.Stringify(value)
 	if err != nil {
 		return err
@@ -39,7 +60,7 @@ func (b *backend) publishKiwiTelemetry(event, info jsvalue.Value, now time.Time)
 	return b.cloud.Publish(topic, payload)
 }
 
-func kiwiTelemetry(event, info jsvalue.Value, now time.Time) (string, jsvalue.Value) {
+func kiwiTelemetry(event, info jsvalue.Value, now time.Time, wm1, wm2 jsvalue.Value) (string, jsvalue.Value) {
 	gateway := os.Getenv("DEVICE_EUI")
 	if gateway == "" {
 		gateway = "UNKNOWN"
@@ -62,8 +83,8 @@ func kiwiTelemetry(event, info jsvalue.Value, now time.Time) (string, jsvalue.Va
 		jsvalue.Property("deviceEui", jsvalue.Str(strings.ToUpper(jsvalue.Trim(sensor.ToString())))),
 		jsvalue.Property("deviceType", jsvalue.Str("KIWI_SENSOR")),
 		jsvalue.Property("timestamp", stamp),
-		jsvalue.Property("swt_wm1", kiwiTelemetryKPa(decoded, "swt_wm1", "watermark1_frequency")),
-		jsvalue.Property("swt_wm2", kiwiTelemetryKPa(decoded, "swt_wm2", "watermark2_frequency")),
+		jsvalue.Property("swt_wm1", wm1),
+		jsvalue.Property("swt_wm2", wm2),
 		jsvalue.Property("light_lux", kiwiNullIfAbsent(light)),
 		jsvalue.Property("ambient_temperature", kiwiNullIfAbsent(decoded.Get("ambient_temperature"))),
 		jsvalue.Property("relative_humidity", kiwiNullIfAbsent(decoded.Get("relative_humidity"))),

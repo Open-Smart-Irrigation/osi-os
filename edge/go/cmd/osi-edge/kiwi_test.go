@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"osi-edge/internal/ingest"
+	"osi-edge/internal/jsvalue"
 )
 
 func TestKiwiIngestProfileAndDurableKey(t *testing.T) {
@@ -21,7 +22,6 @@ func TestKiwiIngestProfileAndDurableKey(t *testing.T) {
 		body        string
 	}{
 		{"unknown profile", first, `{"deviceInfo":{"devEui":"sample","deviceProfileName":"SDI12"},"object":{"input5_frequency":485}}`},
-		{"Clover profile", first, `{"deviceInfo":{"devEui":"sample","deviceProfileName":"CLOVER"},"object":{"input5_frequency":485}}`},
 		{"field tester app", first, `{"deviceInfo":{"devEui":"sample","deviceProfileName":"KIWI","applicationId":"Field-Test"},"object":{"input5_frequency":485}}`},
 		{"legacy alias and configured profile", first, `{"deduplicationId":"x","deviceInfo":{"devEui":" sample ","deviceProfileId":"configured-kiwi"},"time":"2025-01-02T03:04:05.123456789+02:00","fPort":99,"object":{"watermark1_frequency":"","input5_frequency":"485","input6_frequency":6431}}`},
 		{"repeat in memory", first, `{"deduplicationId":"x","devEui":"sample","deviceProfileName":"KIWI","object":{"input5_frequency":6500}}`},
@@ -45,6 +45,51 @@ func TestKiwiIngestProfileAndDurableKey(t *testing.T) {
 	}
 	if canonical1 != 100 || legacy1 != 100 || canonical2 != 0 || legacy2 != 0 || stamp != "2025-01-02T01:04:05.123Z" {
 		t.Errorf("got SWT %v/%v and %v/%v at %s", canonical1, legacy1, canonical2, legacy2, stamp)
+	}
+}
+
+func TestCloverHistoryProfilesAndDates(t *testing.T) {
+	t.Setenv("CHIRPSTACK_PROFILE_CLOVER", "configured-clover")
+	t.Setenv("CHIRPSTACK_APP_FIELD_TESTER", "field-test")
+	b := testKiwiBackend(t)
+	handler := &kiwiIngest{}
+	ctx := t.Context()
+	for i, in := range []struct {
+		body string
+		want string
+	}{
+		{`{"deviceInfo":{"devEui":"sample","deviceProfileId":"configured-clover"},"time":"2026-11-20 00:00:00 UTC","fCnt":1,"object":{"light_intensity":1}}`, "2026-11-20T00:00:00.000Z"},
+		{`{"deviceInfo":{"devEui":"sample","deviceProfileName":"Cloud Clover"},"time":"2026-11-20Z","fCnt":2,"object":{"light_intensity":2}}`, "2026-11-20T00:00:00.000Z"},
+		{`{"deviceInfo":{"devEui":"sample","deviceProfileId":"46bdcc01-86db-41bd-bbf8-78cc439edae5"},"time":"2026-11-19T23:00:00-01:00","fCnt":3,"object":{"light_intensity":3}}`, "2026-11-20T00:00:00.000Z"},
+		{`{"deviceInfo":{"devEui":"sample","deviceProfileId":"configured-clover","applicationId":"FIELD-TEST"},"time":"2026-11-20Z","fCnt":4,"object":{"light_intensity":4}}`, ""},
+	} {
+		uplink := ingest.Uplink{Payload: []byte(in.body)}
+		if err := handler.handle(b, ctx, uplink); err != nil {
+			t.Fatal(err)
+		}
+		// Replay without the in-memory cache so SQLite must deduplicate.
+		if err := (&kiwiIngest{}).handle(b, ctx, uplink); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		var recordedAt, key string
+		if err := b.db.QueryRow("SELECT count(*), coalesce(max(recorded_at), ''), coalesce(max(uplink_key), '') FROM device_data WHERE light_lux = ?", i+1).
+			Scan(&count, &recordedAt, &key); err != nil {
+			t.Fatal(err)
+		}
+		if in.want == "" {
+			if count != 0 {
+				t.Errorf("step %d: field tester wrote history", i+1)
+			}
+			continue
+		}
+		event, err := jsvalue.Parse(uplink.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wantKey := ingest.EventKey("kiwi", event); count != 1 || recordedAt != in.want || wantKey == "" || key != wantKey {
+			t.Errorf("step %d: got %d rows at %q with frame key %q", i+1, count, recordedAt, key)
+		}
 	}
 }
 

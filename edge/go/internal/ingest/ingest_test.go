@@ -11,6 +11,8 @@ import (
 
 type msg struct{ mqtt.Message }
 
+func (msg) Ack() {}
+
 func (msg) Topic() string   { return "application/x/device/y/event/up" }
 func (msg) Payload() []byte { return []byte("{}") }
 
@@ -20,6 +22,8 @@ func TestSettleOverlapsNewUplinks(t *testing.T) {
 	s := New()
 	var handled sync.WaitGroup
 	s.Handle("h", func(context.Context, Uplink) error { time.Sleep(time.Microsecond); handled.Done(); return nil })
+	s.startDispatch(context.Background())
+	t.Cleanup(s.Stop)
 	var wg sync.WaitGroup
 	for i := 0; i < 500; i++ {
 		handled.Add(1)
@@ -40,7 +44,10 @@ func TestHandlerPanicIsRecoveredAndLaterHandlersRun(t *testing.T) {
 	ran := false
 	s.Handle("boom", func(context.Context, Uplink) error { panic("boom") })
 	s.Handle("after", func(context.Context, Uplink) error { ran = true; return nil })
+	s.startDispatch(context.Background())
+	t.Cleanup(s.Stop)
 	s.receive(nil, msg{})
+	s.Settle()
 	if !ran {
 		t.Fatal("handler after a panicking one did not run")
 	}
