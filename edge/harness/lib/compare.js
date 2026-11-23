@@ -59,6 +59,7 @@ function compare(expected, actual, { ignore = [] } = {}) {
     if (!a) { results.push({ id: e.id, pass: false, failures: [{ area: 'missing-step' }] }); continue; }
     const ve = view(e, ne), va = view(a, na);
     const failures = [];
+    if (a.error || e.error) failures.push({ area: 'step-error', expected: e.error || null, actual: a.error || null });
     for (const area of ['status', 'headers', 'body', 'bomUtf8', 'db', 'radio', 'mqtt']) {
       if (ignore.includes(area) || ignore.includes(e.id + ':' + area)) continue;
       const d = firstDiff(ve[area], va[area]);

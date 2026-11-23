@@ -29,6 +29,7 @@ async function runScenario(backend, scenario, { onStep } = {}) {
   try {
     for (const step of scenario.steps) {
       const rec = { id: step.id, kind: null };
+      try {
       if (step.http) {
         rec.kind = 'http';
         const s = step.http, headers = { ...(s.headers || {}) };
@@ -72,6 +73,11 @@ async function runScenario(backend, scenario, { onStep } = {}) {
       } else if (step.waitMs) {
         rec.kind = 'wait'; await new Promise((r) => setTimeout(r, step.waitMs));
       } else throw new Error('unknown step ' + JSON.stringify(step));
+      } catch (error) {
+        // A backend that lacks a route, hook or timer fails this step, not the run.
+        if (/unknown step/.test(String(error && error.message))) throw error;
+        rec.error = String(error && error.message || error).slice(0, 500);
+      }
       const next = snapshot(backend.db);
       rec.db = jsonable(diff(snap, next));
       snap = next;
