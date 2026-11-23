@@ -7,6 +7,206 @@
  "about": "Value rendering of the device SQLite engine. A backend that writes through triggers or SQL must produce identical text.",
  "vectors": [
   {
+   "sql": "SELECT json_object('v', 1e-309) AS r",
+   "type": "string",
+   "text": "{\"v\":1.0e-309}"
+  },
+  {
+   "sql": "SELECT json_array(1e-309) AS r",
+   "type": "string",
+   "text": "[1.0e-309]"
+  },
+  {
+   "sql": "SELECT CAST(1e-309 AS TEXT) AS r",
+   "type": "string",
+   "text": "1.0e-309"
+  },
+  {
+   "sql": "SELECT printf('%s', 1e-309) AS r",
+   "type": "string",
+   "text": "1.0e-309"
+  },
+  {
+   "sql": "SELECT printf('%.15g', 1e-309) AS r",
+   "type": "string",
+   "text": "1e-309"
+  },
+  {
+   "sql": "SELECT printf('%!.17g', 1e-309) AS r",
+   "type": "string",
+   "text": "1.0000000000000019e-309"
+  },
+  {
+   "sql": "SELECT quote(1e-309) AS r",
+   "type": "string",
+   "text": "1.0e-309"
+  },
+  {
+   "sql": "SELECT json(1e-309) AS r",
+   "type": "string",
+   "text": "1.0e-309"
+  },
+  {
+   "sql": "SELECT (1e-309) || '' AS r",
+   "type": "string",
+   "text": "1.0e-309"
+  },
+  {
+   "sql": "SELECT typeof(1e-309) AS r",
+   "type": "string",
+   "text": "real"
+  },
+  {
+   "sql": "SELECT json_object('v', 2e-309) AS r",
+   "type": "string",
+   "text": "{\"v\":2.0e-309}"
+  },
+  {
+   "sql": "SELECT json_array(2e-309) AS r",
+   "type": "string",
+   "text": "[2.0e-309]"
+  },
+  {
+   "sql": "SELECT CAST(2e-309 AS TEXT) AS r",
+   "type": "string",
+   "text": "2.0e-309"
+  },
+  {
+   "sql": "SELECT printf('%s', 2e-309) AS r",
+   "type": "string",
+   "text": "2.0e-309"
+  },
+  {
+   "sql": "SELECT printf('%.15g', 2e-309) AS r",
+   "type": "string",
+   "text": "2e-309"
+  },
+  {
+   "sql": "SELECT printf('%!.17g', 2e-309) AS r",
+   "type": "string",
+   "text": "1.9999999999999988e-309"
+  },
+  {
+   "sql": "SELECT quote(2e-309) AS r",
+   "type": "string",
+   "text": "2.0e-309"
+  },
+  {
+   "sql": "SELECT json(2e-309) AS r",
+   "type": "string",
+   "text": "2.0e-309"
+  },
+  {
+   "sql": "SELECT (2e-309) || '' AS r",
+   "type": "string",
+   "text": "2.0e-309"
+  },
+  {
+   "sql": "SELECT typeof(2e-309) AS r",
+   "type": "string",
+   "text": "real"
+  },
+  {
+   "sql": "SELECT json_object('v', 2.2250738585072009e-308) AS r",
+   "type": "string",
+   "text": "{\"v\":2.2250738585072e-308}"
+  },
+  {
+   "sql": "SELECT json_array(2.2250738585072009e-308) AS r",
+   "type": "string",
+   "text": "[2.2250738585072e-308]"
+  },
+  {
+   "sql": "SELECT CAST(2.2250738585072009e-308 AS TEXT) AS r",
+   "type": "string",
+   "text": "2.2250738585072e-308"
+  },
+  {
+   "sql": "SELECT printf('%s', 2.2250738585072009e-308) AS r",
+   "type": "string",
+   "text": "2.2250738585072e-308"
+  },
+  {
+   "sql": "SELECT printf('%.15g', 2.2250738585072009e-308) AS r",
+   "type": "string",
+   "text": "2.2250738585072e-308"
+  },
+  {
+   "sql": "SELECT printf('%!.17g', 2.2250738585072009e-308) AS r",
+   "type": "string",
+   "text": "2.2250738585072009e-308"
+  },
+  {
+   "sql": "SELECT quote(2.2250738585072009e-308) AS r",
+   "type": "string",
+   "text": "2.22507385850720088e-308"
+  },
+  {
+   "sql": "SELECT json(2.2250738585072009e-308) AS r",
+   "type": "string",
+   "text": "2.2250738585072e-308"
+  },
+  {
+   "sql": "SELECT (2.2250738585072009e-308) || '' AS r",
+   "type": "string",
+   "text": "2.2250738585072e-308"
+  },
+  {
+   "sql": "SELECT typeof(2.2250738585072009e-308) AS r",
+   "type": "string",
+   "text": "real"
+  },
+  {
+   "sql": "SELECT json_object('v', -1e-310) AS r",
+   "type": "string",
+   "text": "{\"v\":-9.99999999999997e-311}"
+  },
+  {
+   "sql": "SELECT json_array(-1e-310) AS r",
+   "type": "string",
+   "text": "[-9.99999999999997e-311]"
+  },
+  {
+   "sql": "SELECT CAST(-1e-310 AS TEXT) AS r",
+   "type": "string",
+   "text": "-9.99999999999997e-311"
+  },
+  {
+   "sql": "SELECT printf('%s', -1e-310) AS r",
+   "type": "string",
+   "text": "-9.99999999999997e-311"
+  },
+  {
+   "sql": "SELECT printf('%.15g', -1e-310) AS r",
+   "type": "string",
+   "text": "-9.99999999999997e-311"
+  },
+  {
+   "sql": "SELECT printf('%!.17g', -1e-310) AS r",
+   "type": "string",
+   "text": "-9.9999999999999694e-311"
+  },
+  {
+   "sql": "SELECT quote(-1e-310) AS r",
+   "type": "string",
+   "text": "-9.99999999999997e-311"
+  },
+  {
+   "sql": "SELECT json(-1e-310) AS r",
+   "type": "string",
+   "text": "-9.99999999999997e-311"
+  },
+  {
+   "sql": "SELECT (-1e-310) || '' AS r",
+   "type": "string",
+   "text": "-9.99999999999997e-311"
+  },
+  {
+   "sql": "SELECT typeof(-1e-310) AS r",
+   "type": "string",
+   "text": "real"
+  },
+  {
    "sql": "SELECT json_object('v', 0.0) AS r",
    "type": "string",
    "text": "{\"v\":0.0}"

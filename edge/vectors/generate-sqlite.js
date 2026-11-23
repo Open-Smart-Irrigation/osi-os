@@ -11,7 +11,7 @@ const ROOT = path.resolve(__dirname, '../..');
 const pinned = /OSI_SMOKE_NODE_VERSION:\s*'([^']+)'/.exec(fs.readFileSync(path.join(ROOT, '.github/workflows/release-smoke.yml'), 'utf8'))[1];
 if (process.versions.node !== pinned) { console.error(`run under Node ${pinned} (device engine); this is ${process.versions.node}`); process.exit(2); }
 const sqlite3 = Module.createRequire(path.join(ROOT, 'scripts/fixtures/release-smoke/package.json'))('sqlite3');
-const reals = ['0.0', '-0.0', '1.0', '0.1', '0.2+0.1', '1.23456789012345678', '123456789.123456789', '1e15', '1e16', '1e21', '1e-7', '-1.5e-10',
+const reals = ['1e-309', '2e-309', '2.2250738585072009e-308', '-1e-310', '0.0', '-0.0', '1.0', '0.1', '0.2+0.1', '1.23456789012345678', '123456789.123456789', '1e15', '1e16', '1e21', '1e-7', '-1.5e-10',
   '3.14159265358979', '2.5', '100.0', '9007199254740993.0', '1.7976931348623157e308', '4.9e-324', '15.098299999999998', '67.1208', '0.30000000000000004', '1.0/3.0', '2.0/3.0'];
 const ints = ['0', '-1', '9007199254740993', '9223372036854775807', '-9223372036854775808'];
 const texts = ["'plain'", "'quote\"back\\slash'", "'tab\tnl\n'", "char(0x2028)", "char(0x1f331)", "'<&>'", "''", "char(0xe9)"];
