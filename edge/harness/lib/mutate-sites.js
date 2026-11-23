@@ -1,0 +1,126 @@
+'use strict';
+// Input sites of one scenario step and the step rewritten for one mutant.
+// Value sites (an operator's value(v, site)): JSON body leaves, uplink payload
+// leaves, the literals a sql step writes, and the leaves of JSON text inside
+// those literals. Pair sites (pair(p, site)): query parameters and
+// urlencoded form fields.
+const { findWrittenLiterals, sqlLiteral } = require('./mutate-sql');
+
+const clone = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
+
+function leaves(v, path = [], out = []) {
+  if (v !== null && typeof v === 'object') {
+    const keys = Object.keys(v);
+    for (const k of keys) leaves(v[k], [...path, Array.isArray(v) ? Number(k) : k], out);
+  } else out.push({ path, value: v });
+  return out;
+}
+function setAt(root, path, value) {
+  if (!path.length) return value;
+  const out = clone(root);
+  let o = out;
+  for (let i = 0; i < path.length - 1; i++) o = o[path[i]];
+  o[path[path.length - 1]] = value;
+  return out;
+}
+const pathText = (path) => path.map((k) => (typeof k === 'number' ? '[' + k + ']' : '.' + k)).join('').replace(/^\./, '');
+
+function decode(s) { try { return decodeURIComponent(s.replace(/\+/g, ' ')); } catch { return s; } }
+function parsePairs(raw) {
+  return raw.split('&').filter((p) => p !== '').map((piece) => {
+    const eq = piece.indexOf('=');
+    const rawKey = eq === -1 ? piece : piece.slice(0, eq), rawValue = eq === -1 ? null : piece.slice(eq + 1);
+    const key = decode(rawKey), value = rawValue === null ? '' : decode(rawValue);
+    const b = key.indexOf('[');
+    return { piece, key, value, base: b > 0 ? key.slice(0, b) : key };
+  });
+}
+const encodePair = ([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v);
+function replacePair(pairs, i, replacement) {
+  return [...pairs.slice(0, i).map((p) => p.piece), ...replacement.map(encodePair), ...pairs.slice(i + 1).map((p) => p.piece)].join('&');
+}
+
+const isForm = (http) => /x-www-form-urlencoded/i.test(Object.entries(http.headers || {}).find(([k]) => k.toLowerCase() === 'content-type')?.[1] || '');
+
+// Every site of a step: { kind: 'value'|'pair', container, label, ..., build(newValueOrPairs) -> step }.
+function sitesOf(step, columnsOf) {
+  const sites = [];
+  if (step.http) {
+    const h = step.http;
+    const q = h.path.indexOf('?');
+    if (q !== -1) {
+      const pairs = parsePairs(h.path.slice(q + 1));
+      pairs.forEach((p, i) => sites.push({ kind: 'pair', container: 'query', label: 'query.' + p.key, pair: p,
+        build: (rep) => ({ ...step, http: { ...h, path: h.path.slice(0, q + 1) + replacePair(pairs, i, rep) } }) }));
+    }
+    if (typeof h.rawBody === 'string' && isForm(h)) {
+      const pairs = parsePairs(h.rawBody);
+      pairs.forEach((p, i) => sites.push({ kind: 'pair', container: 'form', label: 'form.' + p.key, pair: p,
+        build: (rep) => ({ ...step, http: { ...h, rawBody: replacePair(pairs, i, rep) } }) }));
+    }
+    let body = h.body, raw = false;
+    if (body === undefined && typeof h.rawBody === 'string' && !isForm(h)) { try { body = JSON.parse(h.rawBody); raw = true; } catch { body = undefined; } }
+    if (body !== null && typeof body === 'object') {
+      for (const l of leaves(body)) {
+        sites.push({ kind: 'value', container: 'body', label: 'body.' + pathText(l.path), value: l.value,
+          build: (v) => { const b = setAt(body, l.path, v); return { ...step, http: raw ? { ...h, rawBody: JSON.stringify(b) } : { ...h, body: b } }; } });
+      }
+    }
+  }
+  const uplinks = step.uplink ? [[step.uplink, null]] : (step.uplinks || []).map((u, i) => [u, i]);
+  for (const [u, index] of uplinks) {
+    if (u.payload === null || typeof u.payload !== 'object') continue;
+    for (const l of leaves(u.payload)) {
+      const prefix = index === null ? 'uplink.payload.' : 'uplinks[' + index + '].payload.';
+      sites.push({ kind: 'value', container: 'uplink', label: prefix + pathText(l.path), value: l.value,
+        build: (v) => {
+          const nu = { ...u, payload: setAt(u.payload, l.path, v) };
+          if (index === null) return { ...step, uplink: nu };
+          const list = step.uplinks.slice(); list[index] = nu; return { ...step, uplinks: list };
+        } });
+    }
+  }
+  if (typeof step.sql === 'string') {
+    const counts = {};
+    for (const lit of findWrittenLiterals(step.sql, columnsOf)) {
+      const name = lit.table + '.' + lit.column;
+      counts[name] = (counts[name] || 0) + 1;
+      const label = 'sql.' + name + '#' + counts[name];
+      const splice = (text) => ({ ...step, sql: step.sql.slice(0, lit.start) + text + step.sql.slice(lit.end) });
+      sites.push({ kind: 'value', container: 'sql', label, value: lit.value, integerColumn: lit.integerColumn, column: name,
+        build: (v) => splice(sqlLiteral(v)) });
+      if (typeof lit.value === 'string' && /^\s*[[{]/.test(lit.value)) {
+        let json; try { json = JSON.parse(lit.value); } catch { json = undefined; }
+        if (json !== null && typeof json === 'object') {
+          for (const l of leaves(json)) {
+            sites.push({ kind: 'value', container: 'sql-json', label: label + '$' + pathText(l.path), value: l.value, column: name,
+              build: (v) => splice(sqlLiteral(JSON.stringify(setAt(json, l.path, v)))) });
+          }
+        }
+      }
+    }
+  }
+  return sites;
+}
+
+// Mutants of a whole scenario, in step order. Ids are stable across heads:
+// scenario/step/site/operator/variant.
+function mutantsOf(scenario, operators, { columnsOf = () => [] } = {}) {
+  const out = [];
+  scenario.steps.forEach((step, stepIndex) => {
+    for (const site of sitesOf(step, columnsOf)) {
+      for (const op of operators) {
+        const variants = site.kind === 'pair' ? (op.pair ? op.pair(site.pair, site) : []) : (op.value ? op.value(site.value, site) : []);
+        for (const v of variants) {
+          const mutated = site.build(site.kind === 'pair' ? v.pairs : v.value);
+          if (JSON.stringify(mutated) === JSON.stringify(step)) continue;
+          out.push({ id: [scenario.name, step.id, site.label, op.name, v.label].join('/'), stepIndex, stepId: step.id,
+            site: site.label, container: site.container, operator: op.name, variant: v.label, step: mutated });
+        }
+      }
+    }
+  });
+  return out;
+}
+
+module.exports = { sitesOf, mutantsOf, parsePairs, leaves };

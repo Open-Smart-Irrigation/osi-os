@@ -1,0 +1,139 @@
+'use strict';
+// Unit tests for the tier-B mutation pass: operators, input sites, the sql
+// literal locator and the direction of the effect comparison.
+const test = require('node:test'), assert = require('node:assert');
+const { loadOperators } = require('../lib/mutate-ops');
+const { mutantsOf, sitesOf, parsePairs } = require('../lib/mutate-sites');
+const { findWrittenLiterals, sqlLiteral } = require('../lib/mutate-sql');
+const { effectsOf, minus, verdict } = require('../lib/mutate-effects');
+
+const op = (name) => loadOperators([name])[0];
+
+test('registry loads one operator per mutate-op file, names unique', () => {
+  const names = loadOperators().map((o) => o.name);
+  assert.deepStrictEqual([...names].sort(), ['array-wrap', 'bracket-index', 'legacy-date', 'numeric-string', 'real-in-integer', 'tostring-object']);
+  assert.throws(() => loadOperators(['nope']), /unknown operator/);
+});
+
+test('value operators', () => {
+  assert.deepStrictEqual(op('tostring-object').value(2).map((v) => v.value), [{ toString: 0 }]);
+  assert.deepStrictEqual(op('array-wrap').value('x').map((v) => v.value), [['x'], ['x', 'x']]);
+  assert.deepStrictEqual(op('numeric-string').value(15).map((v) => v.value), ['15', '0x10', ' 15 ', '1e3']);
+  assert.deepStrictEqual(op('numeric-string').value('15').map((v) => v.value), ['0x10', ' 15 ', '1e3']);
+  assert.deepStrictEqual(op('numeric-string').value('OPEN'), []);
+  assert.deepStrictEqual(op('legacy-date').value('2026-11-23T06:00:00.000Z').map((v) => v.value),
+    ['2026/11/23 06:00:00 GMT', '2026-11-23Z', 'Sun, 22 Nov 2026 22:00:00 PST', '2026-11-23T06:00Z']);
+  assert.strictEqual(op('legacy-date').value(1893456000000).length, 4);
+  assert.deepStrictEqual(op('legacy-date').value('Valve 1'), []);
+  assert.deepStrictEqual(op('real-in-integer').value(1, { container: 'sql', integerColumn: true }).map((v) => v.value), [126.5]);
+  assert.deepStrictEqual(op('real-in-integer').value(1, { container: 'body' }), []);
+  assert.deepStrictEqual(op('real-in-integer').value('1', { container: 'sql', integerColumn: true }), []);
+});
+
+test('pair operators spell arrays, objects and indexes the way qs reads them', () => {
+  const p = parsePairs('duration_minutes%5B20%5D=15')[0];
+  assert.deepStrictEqual(p, { piece: 'duration_minutes%5B20%5D=15', key: 'duration_minutes[20]', value: '15', base: 'duration_minutes' });
+  assert.deepStrictEqual(op('bracket-index').pair(p).map((v) => v.pairs[0][0]), ['duration_minutes[0]', 'duration_minutes[21]', 'duration_minutes[a]']);
+  assert.deepStrictEqual(op('array-wrap').pair(p).map((v) => v.pairs), [
+    [['duration_minutes[]', '15']], [['duration_minutes', '15'], ['duration_minutes', '15']], [['duration_minutes', '15'], ['duration_minutes[]', '15']]]);
+  assert.deepStrictEqual(op('tostring-object').pair(p)[0].pairs, [['duration_minutes[toString]', '0']]);
+  // The array spelling identical to the input is not a mutant.
+  const q = parsePairs('k%5B%5D=1')[0];
+  assert.ok(!op('array-wrap').pair(q).some((v) => v.pairs.length === 1 && v.pairs[0][0] === 'k[]'));
+});
+
+test('query and form sites rebuild only the mutated parameter', () => {
+  const step = { id: 's', http: { method: 'POST', path: '/api/valve/X?action=OPEN_FOR_DURATION&duration_minutes=15', auth: 'token' } };
+  const ms = mutantsOf({ name: 'n', steps: [step] }, loadOperators(['bracket-index']));
+  assert.ok(ms.some((m) => m.step.http.path === '/api/valve/X?action=OPEN_FOR_DURATION&duration_minutes%5B21%5D=15'));
+  assert.ok(ms.some((m) => m.step.http.path === '/api/valve/X?action%5B0%5D=OPEN_FOR_DURATION&duration_minutes=15'));
+  const form = { id: 'f', http: { method: 'POST', path: '/x', headers: { 'content-type': 'application/x-www-form-urlencoded' }, rawBody: 'a=1&b=2' } };
+  const fm = mutantsOf({ name: 'n', steps: [form] }, loadOperators(['array-wrap']));
+  assert.ok(fm.some((m) => m.step.http.rawBody === 'a=1&b%5B%5D=2'));
+  assert.ok(fm.every((m) => m.step.http.path === '/x'));
+});
+
+test('body and uplink leaves, original step untouched', () => {
+  const step = { id: 'b', http: { method: 'POST', path: '/x', body: { a: { b: 2 }, c: [1] } } };
+  const ms = mutantsOf({ name: 'n', steps: [step] }, loadOperators(['tostring-object']));
+  assert.deepStrictEqual(ms.map((m) => m.site), ['body.a.b', 'body.c[0]']);
+  assert.deepStrictEqual(ms[0].step.http.body, { a: { b: { toString: 0 } }, c: [1] });
+  assert.deepStrictEqual(step.http.body, { a: { b: 2 }, c: [1] });
+  const up = { id: 'u', uplink: { topic: 't', payload: { object: { Valve: '1' } } } };
+  const um = mutantsOf({ name: 'n', steps: [up] }, loadOperators(['array-wrap']));
+  assert.deepStrictEqual(um[0].step.uplink.payload, { object: { Valve: ['1'] } });
+});
+
+test('sql: only whole literals that a statement writes into a column', () => {
+  const sql = "INSERT INTO devices(deveui,name,user_id,created_at) VALUES ('A1','It''s',1,strftime('%Y','now')),('A2','B',-2,'2020-01-01');\n" +
+    "INSERT INTO z(zone_uuid,summary_json) SELECT zone_uuid,'{\"a\":{\"b\":\"c\"}}' FROM irrigation_zones WHERE id=1;\n" +
+    "UPDATE s SET duration_minutes=241, note = 'x' WHERE irrigation_zone_id=3;";
+  const cols = (t) => (t === 'devices' ? [{ name: 'user_id', type: 'INTEGER' }] : []);
+  const lits = findWrittenLiterals(sql, cols);
+  assert.deepStrictEqual(lits.map((l) => [l.table + '.' + l.column, l.value, l.integerColumn]), [
+    ['devices.deveui', 'A1', false], ['devices.name', "It's", false], ['devices.user_id', 1, true],
+    ['devices.deveui', 'A2', false], ['devices.name', 'B', false], ['devices.user_id', -2, true], ['devices.created_at', '2020-01-01', false],
+    ['z.summary_json', '{"a":{"b":"c"}}', false],
+    ['s.duration_minutes', 241, false], ['s.note', 'x', false]]);
+  assert.strictEqual(sqlLiteral({ toString: 0 }), '\'{"toString":0}\'');
+  assert.strictEqual(sqlLiteral("a'b"), "'a''b'");
+  const sites = sitesOf({ id: 'q', sql }, cols);
+  const json = sites.find((s) => s.container === 'sql-json');
+  assert.strictEqual(json.label, 'sql.z.summary_json#1$a.b');
+  assert.ok(json.build({ toString: 0 }).sql.includes('\'{"a":{"b":{"toString":0}}}\''));
+  const real = mutantsOf({ name: 'n', steps: [{ id: 'q', sql }] }, loadOperators(['real-in-integer']), { columnsOf: cols });
+  assert.deepStrictEqual(real.map((m) => m.site), ['sql.devices.user_id#1', 'sql.devices.user_id#2']);
+  assert.ok(real[0].step.sql.includes("('A1','It''s',126.5,"));
+});
+
+// Effect comparison: run.js-shaped records.
+const rec = (id, db, extra = {}) => ({ id, kind: 'http', response: { status: 200, headers: {}, json: { ok: true }, text: null, bomUtf8: false }, db, radio: [], mqtt: [], cloud: [], ...extra });
+const add = (rows) => ({ actuator_log: { added: rows, removed: [], changed: [] } });
+const side = (records, more = {}) => ({ records, files: [], errors: [], timeouts: [], unregistered: [], ...more });
+
+test('a backend writing a subset of the oracle rows is never "more", whatever the ids', () => {
+  const o = [rec('s', add([
+    { __rowid: 7, id: 7, command_id: '11111111-1111-4111-8111-111111111111', action: 'OPEN' },
+    { __rowid: 8, id: 8, command_id: '22222222-2222-4222-8222-222222222222', action: 'CLOSE' }]))];
+  const g = [rec('s', add([{ __rowid: 7, id: 7, command_id: '33333333-3333-4333-8333-333333333333', action: 'CLOSE' }]))];
+  const v = verdict(side(o), side(g));
+  assert.strictEqual(v.verdict, 'LOGGED');
+  assert.strictEqual(v.more.length, 0);
+  assert.strictEqual(v.less.length, 1);
+  assert.strictEqual(v.less[0].row.action, 'OPEN');
+});
+
+test('an extra row, radio call, MQTT command or token on the backend is TIER-B-FAIL', () => {
+  const base = () => [rec('s', {})];
+  const cases = [
+    [rec('s', add([{ __rowid: 1, action: 'OPEN' }]))],
+    [rec('s', {}, { radio: [{ id: 'q', fn: 'enqueue', eui: 'A840410000000001', port: 2, hex: '01' }] })],
+    [rec('s', {}, { mqtt: [{ topic: 'application/x/device/y/command/down', payload: '{}' }] })],
+    [{ ...rec('s', {}), response: { status: 200, headers: {}, json: { token: 'eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.PFGN0J72EpB0y2kTrrcGya2hQLakX6RSeh2XbpCJd1M' }, text: null, bomUtf8: false } }],
+  ];
+  for (const g of cases) assert.strictEqual(verdict(side(base()), side(g)).verdict, 'TIER-B-FAIL');
+  // The harness's own uplink publication is not a backend effect.
+  const up = [rec('s', {}, { kind: 'uplink', mqtt: [{ topic: 'application/x/device/y/event/up', payload: '{}' }] })];
+  assert.strictEqual(verdict(side(base()), side(up)).verdict, 'LOGGED');
+});
+
+test('status or body only is LOGGED; errors are ERROR; unported ticks are apart', () => {
+  const g = [{ ...rec('s', {}), response: { status: 400, headers: {}, json: { message: 'no' }, text: null, bomUtf8: false } }];
+  assert.strictEqual(verdict(side([rec('s', {})]), side(g)).verdict, 'LOGGED');
+  assert.strictEqual(verdict(side([rec('s', {})]), side([rec('s', {})], { errors: ['boot'] })).verdict, 'ERROR');
+  assert.strictEqual(verdict(side([rec('s', {})]), side([rec('s', {})])).verdict, 'OK');
+  const tick = { ...rec('tick1:conditional-due-tick', add([{ __rowid: 1, action: 'x' }])), kind: 'timer', response: undefined };
+  const v = verdict(side([rec('s', {}), tick]), side([rec('s', {})], { unregistered: ['conditional-due-tick'] }));
+  assert.strictEqual(v.verdict, 'OK');
+  assert.strictEqual(v.lessUnported.length, 1);
+});
+
+test('attribution: an extra the control also has belongs to the base', () => {
+  const o = side([rec('s', {})]);
+  const g = side([rec('s', add([{ __rowid: 1, action: 'OPEN' }]))]);
+  const control = verdict(o, g);
+  assert.strictEqual(verdict(o, g, control).attributable, false);
+  const g2 = side([rec('s', add([{ __rowid: 1, action: 'OPEN' }, { __rowid: 2, action: 'CLOSE' }]))]);
+  assert.strictEqual(verdict(o, g2, control).attributable, true);
+  assert.deepStrictEqual(minus(effectsOf(g2.records), effectsOf(g.records)).map((x) => x.row.action), ['CLOSE']);
+});
