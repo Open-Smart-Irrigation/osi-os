@@ -27,7 +27,6 @@ var kiwiTimestampFloor = time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)
 // The ingest service calls the handler serially in broker arrival order.
 type kiwiIngest struct {
 	dedup kiwiDedup
-	cloud kiwiCloud
 }
 
 var kiwi = &kiwiIngest{}
@@ -54,7 +53,7 @@ func (k *kiwiIngest) handle(b *backend, ctx context.Context, uplink ingest.Uplin
 	) {
 		err = k.store(b, ctx, event, info, now)
 	}
-	return errors.Join(err, k.publishTelemetry(event, info, now))
+	return errors.Join(err, b.publishKiwiTelemetry(event, info, now))
 }
 
 func isKiwiProfile(id, name jsvalue.Value) bool {

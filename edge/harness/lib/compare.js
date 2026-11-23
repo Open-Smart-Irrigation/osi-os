@@ -36,7 +36,28 @@ function dropVolatileChanges(db) {
   return out;
 }
 
-function view(step, n) {
+function cloudView() {
+  const pending = { client: new Map(), broker: new Map() };
+  let next = 1;
+  return (packets) => (packets || []).map((packet) => {
+    const p = { ...packet };
+    if (p.messageId !== undefined) {
+      const ack = /^(puback|pubrec|pubcomp|suback|unsuback)$/.test(p.cmd);
+      const origin = ack ? (p.direction === 'client' ? 'broker' : 'client') : p.direction;
+      const ids = pending[origin];
+      const id = p.messageId;
+      if (!ids.has(id)) ids.set(id, next++);
+      p.messageId = ids.get(id);
+      if (ack && p.cmd !== 'pubrec' && p.forwarded !== false) ids.delete(id);
+    }
+    if (p.properties?.messageExpiryInterval !== undefined) {
+      p.properties = { ...p.properties, messageExpiryInterval: '<seconds>' };
+    }
+    return p;
+  });
+}
+
+function view(step, n, cloud = cloudView()) {
   const v = { kind: step.kind };
   if (step.response) {
     v.status = step.response.status;
@@ -47,20 +68,22 @@ function view(step, n) {
   v.db = dropVolatileChanges(n.value(step.db));
   v.radio = n.value((step.radio || []).map(({ id, ...r }) => r));
   v.mqtt = n.value((step.mqtt || []).map((m) => { let p; try { p = JSON.parse(m.payload); } catch { p = m.payload; } return { topic: m.topic, payload: p }; }));
+  v.cloud = cloud(step.cloud);
   return v;
 }
 
 function compare(expected, actual, { ignore = [] } = {}) {
   const ne = make(), na = make();
+  const ce = cloudView(), ca = cloudView();
   const results = [];
   const byId = new Map(actual.steps.map((s) => [s.id, s]));
   for (const e of expected.steps) {
     const a = byId.get(e.id);
     if (!a) { results.push({ id: e.id, pass: false, failures: [{ area: 'missing-step' }] }); continue; }
-    const ve = view(e, ne), va = view(a, na);
+    const ve = view(e, ne, ce), va = view(a, na, ca);
     const failures = [];
     if (a.error || e.error) failures.push({ area: 'step-error', expected: e.error || null, actual: a.error || null });
-    for (const area of ['status', 'headers', 'body', 'bomUtf8', 'db', 'radio', 'mqtt']) {
+    for (const area of ['status', 'headers', 'body', 'bomUtf8', 'db', 'radio', 'mqtt', 'cloud']) {
       if (ignore.includes(area) || ignore.includes(e.id + ':' + area)) continue;
       const d = firstDiff(ve[area], va[area]);
       if (d) failures.push({ area, ...d });

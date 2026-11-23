@@ -1,7 +1,7 @@
 'use strict';
 // Executes one scenario against a started backend and returns the raw
 // cassette steps. Raw values are kept; normalisation happens at compare time.
-const path = require('node:path'), Module = require('node:module');
+const fs = require('node:fs'), path = require('node:path'), Module = require('node:module');
 const { DatabaseSync } = require('node:sqlite');
 const { request } = require('./backend');
 const { snapshot, diff, jsonable } = require('./snapshot');
@@ -19,16 +19,21 @@ async function mqttClient(port) {
   return c;
 }
 
-async function runScenario(backend, scenario, { onStep } = {}) {
+async function runScenario(backend, scenario, { onStep, cloudSeen = 0 } = {}) {
   const vars = {};
   const steps = [];
   let snap = snapshot(backend.db);
   let radioSeen = (await backend.control.radio()).length;
   let mqttSeen = (await backend.control.mqtt()).length;
   let client = null;
+  async function publish(u) {
+    client = client || await mqttClient(backend.mqtt);
+    const payload = typeof u.payload === 'string' ? u.payload : JSON.stringify(u.payload);
+    await new Promise((res, rej) => client.publish(u.topic, payload, { qos: 1 }, (e) => e ? rej(e) : res()));
+  }
   try {
     for (const step of scenario.steps) {
-      const rec = { id: step.id, kind: null };
+      const rec = { id: step.id, kind: null, cloud: [] };
       try {
       if (step.http) {
         rec.kind = 'http';
@@ -48,22 +53,38 @@ async function runScenario(backend, scenario, { onStep } = {}) {
         await backend.control.settle();
       } else if (step.uplink) {
         rec.kind = 'uplink';
-        client = client || await mqttClient(backend.mqtt);
         const u = step.uplink;
-        await new Promise((res, rej) => client.publish(u.topic, typeof u.payload === 'string' ? u.payload : JSON.stringify(u.payload), { qos: 1 }, (e) => e ? rej(e) : res()));
+        if (step.cloudHoldPuback) await backend.control.cloud('hold-puback');
+        await publish(u);
         rec.request = { topic: u.topic };
         await new Promise((r) => setTimeout(r, step.waitMs ?? 150));
         await backend.control.settle();
+        if (step.cloudHoldPuback) await backend.control.cloud('puback-held');
       } else if (step.uplinks) {
         rec.kind = 'uplinks';
-        client = client || await mqttClient(backend.mqtt);
         for (const u of step.uplinks) {
-          await new Promise((res, rej) => client.publish(u.topic, JSON.stringify(u.payload), { qos: 1 }, (e) => e ? rej(e) : res()));
+          await publish(u);
           if (step.gapMs) await new Promise((r) => setTimeout(r, step.gapMs));
         }
         rec.request = { uplinks: step.uplinks.length };
         await new Promise((r) => setTimeout(r, 500));
         await backend.control.settle();
+      } else if (step.cloudBroker === 'restart') {
+        rec.kind = 'cloudBroker';
+        const outage = step.outageUplinks || [];
+        rec.request = { cloudBroker: 'restart', outageUplinks: outage.length };
+        await backend.control.cloud('stop');
+        try {
+          for (const u of outage) await publish(u);
+          await new Promise((r) => setTimeout(r, 500));
+          await backend.control.settle();
+        } finally { await backend.control.cloud('start'); }
+      } else if (step.cloudRecovery === 'block' || step.cloudRecovery === 'unblock') {
+        rec.kind = 'cloudRecovery';
+        rec.request = { cloudRecovery: step.cloudRecovery };
+        const journal = path.join(path.dirname(backend.db), 'osi-account-link-config.json');
+        if (step.cloudRecovery === 'block') fs.writeFileSync(journal, '{}', { flag: 'wx' });
+        else fs.unlinkSync(journal);
       } else if (step.timer) {
         rec.kind = 'timer'; rec.request = { timer: step.timer };
         await backend.control.timer(step.timer);
@@ -85,10 +106,15 @@ async function runScenario(backend, scenario, { onStep } = {}) {
       snap = next;
       const radio = await backend.control.radio(); rec.radio = radio.slice(radioSeen); radioSeen = radio.length;
       const mq = await backend.control.mqtt(); rec.mqtt = mq.slice(mqttSeen).filter((m) => m.topic !== undefined && !String(m.topic).startsWith('$SYS')); mqttSeen = mq.length;
+      if (backend.control.cloud) {
+        const cloud = await backend.control.cloud();
+        rec.cloud = cloud.slice(cloudSeen);
+        cloudSeen = cloud.length;
+      }
       steps.push(rec);
       if (onStep) onStep(rec);
     }
   } finally { if (client) client.end(true); }
-  return { steps, finalSchema: jsonable(snap.schema) };
+  return { steps, finalSchema: jsonable(snap.schema), cloudSeen };
 }
 module.exports = { runScenario, CONTRACT_HEADERS };

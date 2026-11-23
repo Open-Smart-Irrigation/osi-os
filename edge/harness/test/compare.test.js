@@ -14,6 +14,13 @@ const base = () => ({ steps: [{
   db: { users: { added: [{ __rowid: 1, username: 'farmer', created_at: '2026-11-23T17:03:41.644Z' }], removed: [], changed: [] } },
   radio: [{ fn: 'enqueue', eui: 'A840410000000001', port: 2, hex: '0101', id: 'q1', expiresAt: null }],
   mqtt: [{ topic: 'devices/0016C001F1000001/status', payload: '{"state":"OPEN"}' }],
+  cloud: [
+    { direction: 'client', cmd: 'connect', protocolVersion: 5, cleanStart: false },
+    { direction: 'broker', cmd: 'connack', reasonCode: 0, sessionPresent: false },
+    { direction: 'client', cmd: 'publish', messageId: 42, qos: 1, retain: false, dup: false,
+      payload: Buffer.from('{"state":"OPEN"}').toString('base64'), properties: { messageExpiryInterval: 10 } },
+    { direction: 'broker', cmd: 'puback', messageId: 42, reasonCode: 0 },
+  ],
 }] });
 
 test('identical and volatile-shifted cassettes compare green', () => {
@@ -25,6 +32,8 @@ test('identical and volatile-shifted cassettes compare green', () => {
   j.hash = '$2a$10$ZZZdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234';
   b.steps[0].db.users.added[0].created_at = '2027-01-01T00:00:00.001Z';
   b.steps[0].radio[0].id = 'other-queue-id';
+  b.steps[0].cloud[2].messageId = b.steps[0].cloud[3].messageId = 7;
+  b.steps[0].cloud[2].properties.messageExpiryInterval = 9;
   assert.strictEqual(compare(a, b).pass, true, JSON.stringify(compare(a, b).results[0].failures));
 });
 
@@ -49,6 +58,12 @@ const mutations = {
   'radio-expiry-added': (s) => { s.radio[0].expiresAt = '2026-11-23T17:04:41.000Z'; },
   'mqtt-payload': (s) => { s.mqtt[0].payload = '{"state":"CLOSED"}'; },
   'mqtt-missing': (s) => { s.mqtt = []; },
+  'cloud-qos': (s) => { s.cloud[2].qos = 0; },
+  'cloud-protocol': (s) => { s.cloud[0].protocolVersion = 4; },
+  'cloud-clean-start': (s) => { s.cloud[0].cleanStart = true; },
+  'cloud-payload': (s) => { s.cloud[2].payload = Buffer.from('{"state":"CLOSED"}').toString('base64'); },
+  'cloud-unmatched-puback': (s) => { s.cloud[3].messageId++; },
+  'cloud-message-expiry-added': (s) => { delete s.cloud[2].properties.messageExpiryInterval; },
   'bom': (s) => { s.response.bomUtf8 = true; },
 };
 for (const [name, mutate] of Object.entries(mutations)) {

@@ -1,6 +1,6 @@
 'use strict';
 // Starts a backend for T1 and returns one neutral handle:
-//   { name, http, mqtt, db, control: {radio(), mqtt(), settle(), timer(name)}, stop() }
+//   { name, http, mqtt, db, control: {radio(), mqtt(), cloud?, settle(), timer(name)}, stop() }
 // "node-red" is the oracle (release-smoke runtime, unmodified). Any other
 // backend is a command line that honours BACKEND-CONTRACT.md in this folder.
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http');
@@ -17,6 +17,7 @@ const SHARED_ENV = {
   CHIRPSTACK_API_KEY: 'synthetic', CHIRPSTACK_TENANT_ID: 'synthetic-tenant',
   DEVICE_EUI: '0016C001F1000001', LINK_GATEWAY_DEVICE_EUI: '0016C001F1000001',
   ...require('../chirpstack-standin').ENV,
+  DEVICE_MQTT_PASSWORD: 'synthetic',
 };
 
 function request(port, method, p, body, headers = {}, timeout = 15000) {
@@ -48,7 +49,7 @@ async function waitFile(file, child, label, ms = 120000) {
   throw new Error(label + ' not ready in ' + ms + ' ms');
 }
 
-async function startNodeRed({ run, scoped = false, log }) {
+async function startNodeRed({ run, scoped = false, cloud = false, log }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
   const seed = spawnSync(process.execPath, ['scripts/build-seed-db.js', '--out', path.join(run, 'data/db/farming.db')], { cwd: ROOT, encoding: 'utf8' });
   fs.writeFileSync(path.join(run, 'seed.log'), seed.stdout + seed.stderr);
@@ -58,29 +59,37 @@ async function startNodeRed({ run, scoped = false, log }) {
   const child = spawn(process.execPath, ['--max-old-space-size=1536', path.join(__dirname, '../oracle-node-red.js')], {
     cwd: ROOT, stdio: ['ignore', out, out],
     env: { PATH: process.env.PATH, HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: '4',
-      OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: scoped ? '1' : '0' },
+      OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: scoped ? '1' : '0',
+      OSI_HARNESS_CLOUD: cloud ? '1' : '0', OSI_HARNESS_PODMAN_HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR },
   });
   const info = await waitFile(ready, child, 'node-red oracle');
   return {
     name: 'node-red', http: info.http, mqtt: info.mqtt, db: info.db, info, child,
     control: {
       radio: () => ctl(info.control, '/radio'), mqtt: () => ctl(info.control, '/mqtt'),
+      cloud: cloud ? (action) => ctl(info.control, '/cloud', action && { action }) : undefined,
       settle: () => ctl(info.control, '/settle', {}),
       timer: (name) => { const id = TIMERS[name] && TIMERS[name]['node-red']; if (!id) throw new Error('unknown timer ' + name); return ctl(info.control, '/inject', { id }); },
       backup: (to) => ctl(info.control, '/backup', { to }),
       logs: () => ctl(info.control, '/logs'),
     },
-    async stop() { try { await ctl(info.control, '/stop', {}); } catch { /* exiting */ } await new Promise((r) => child.exitCode !== null ? r() : child.once('exit', r)); },
+    async stop() {
+      try { await ctl(info.control, '/stop', {}); } finally {
+        await new Promise((r) => child.exitCode !== null || child.signalCode !== null ? r() : child.once('exit', r));
+      }
+    },
   };
 }
 
-async function startCommand({ run, command, fixtureDb, scoped = false, extraEnv = {} }) {
+async function startCommand({ run, command, fixtureDb, scoped = false, cloud = false, extraEnv = {} }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
   const db = path.join(run, 'data/db/farming.db');
   fs.copyFileSync(fixtureDb, db);
   const fr = path.join(run, 'fakes-ready.json');
   const fout = fs.openSync(path.join(run, 'fakes.log'), 'w');
-  const fakes = spawn(process.execPath, [path.join(__dirname, '../fakes.js')], { cwd: ROOT, stdio: ['ignore', fout, fout], env: { PATH: process.env.PATH, OSI_FAKES_READY_FILE: fr } });
+  const fakes = spawn(process.execPath, [path.join(__dirname, '../fakes.js')], { cwd: ROOT, stdio: ['ignore', fout, fout],
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+      TMPDIR: run, OSI_FAKES_READY_FILE: fr, OSI_HARNESS_CLOUD: cloud ? '1' : '0' } });
   const f = await waitFile(fr, fakes, 'fakes');
   const port = 20000 + Math.floor(Math.random() * 20000);
   const out = fs.openSync(path.join(run, 'backend.log'), 'w');
@@ -89,26 +98,37 @@ async function startCommand({ run, command, fixtureDb, scoped = false, extraEnv 
     cwd: run, stdio: ['ignore', out, out],
     env: { PATH: process.env.PATH, HOME: run, ...SHARED_ENV, OSI_SCOPED_ACCESS: scoped ? '1' : '0',
       OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
-      OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + f.mqtt, CHIRPSTACK_API_URL: f.radio, OSI_EDGE_TEST_HOOKS: '1', ...extraEnv },
+      OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + f.mqtt, CHIRPSTACK_API_URL: f.radio, OSI_EDGE_TEST_HOOKS: '1',
+      ...(f.cloud && { OSI_CLOUD_BROKER_URL: f.cloud }), ...extraEnv },
   });
-  const end = Date.now() + 30000;
-  for (;;) {
-    try { const r = await request(port, 'GET', '/__test/ready', undefined, {}, 1000); if (r.status === 200) break; } catch { /* starting */ }
-    if (child.exitCode !== null) throw new Error('backend exited ' + child.exitCode + '; see ' + path.join(run, 'backend.log'));
-    if (Date.now() > end) throw new Error('backend not ready');
-    await new Promise((r) => setTimeout(r, 100));
+  async function stop() {
+    child.kill('SIGTERM');
+    await new Promise((r) => child.exitCode !== null || child.signalCode !== null ? r() : child.once('exit', r));
+    try { await ctl(f.control, '/stop'); } finally {
+      await new Promise((r) => fakes.exitCode !== null || fakes.signalCode !== null ? r() : fakes.once('exit', r));
+    }
+  }
+  try {
+    const end = Date.now() + 30000;
+    for (;;) {
+      try { const r = await request(port, 'GET', '/__test/ready', undefined, {}, 1000); if (r.status === 200) break; } catch { /* starting */ }
+      if (child.exitCode !== null) throw new Error('backend exited ' + child.exitCode + '; see ' + path.join(run, 'backend.log'));
+      if (Date.now() > end) throw new Error('backend not ready');
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  } catch (error) {
+    await stop();
+    throw error;
   }
   const hook = async (p) => { const r = await request(port, 'POST', p, {}, {}, 60000); if (r.status !== 200) throw new Error(p + ' -> ' + r.status + ' ' + r.raw); };
   return {
     name: command.join(' '), http: port, mqtt: f.mqtt, db, child,
     control: {
       radio: () => ctl(f.control, '/radio'), mqtt: () => ctl(f.control, '/mqtt'),
+      cloud: cloud ? (action) => ctl(f.control, '/cloud', action && { action }) : undefined,
       settle: () => hook('/__test/settle'), timer: (name) => hook('/__test/timer/' + encodeURIComponent(name)),
     },
-    async stop() {
-      child.kill('SIGTERM'); await new Promise((r) => child.exitCode !== null ? r() : child.once('exit', r));
-      try { await ctl(f.control, '/stop'); } catch { /* exiting */ } await new Promise((r) => fakes.exitCode !== null ? r() : fakes.once('exit', r));
-    },
+    stop,
   };
 }
 module.exports = { startNodeRed, startCommand, request, SHARED_ENV };

@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"osi-edge/internal/auth"
+	"osi-edge/internal/cloudmqtt"
 	"osi-edge/internal/httpbody"
 	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsvalue"
@@ -20,6 +21,7 @@ type backend struct {
 	db        *sql.DB
 	testHooks bool
 	ingest    *ingest.Service
+	cloud     *cloudmqtt.Client
 	writes    sync.RWMutex
 	secrets   sync.Mutex
 	scopes    sync.Map

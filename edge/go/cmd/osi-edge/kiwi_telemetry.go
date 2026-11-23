@@ -1,116 +1,24 @@
 package main
 
 import (
-	"fmt"
-	"log"
-	"net"
-	"net/url"
 	"os"
 	"strings"
 	"time"
-
-	mqtt "github.com/eclipse/paho.mqtt.golang"
 
 	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsvalue"
 )
 
-type kiwiCloud struct {
-	mqtt.Client
-}
-
-func (cloud *kiwiCloud) start() {
-	configured := os.Getenv("OSI_CLOUD_BROKER_URL")
-	if configured == "" {
-		return
-	}
-	address, err := url.Parse(configured)
-	if err != nil || address.Hostname() == "" {
-		log.Print("ingest kiwi: invalid telemetry broker URL")
-		return
-	}
-	var defaultPort string
-	switch address.Scheme {
-	case "mqtt", "tcp":
-		defaultPort = "1883"
-	case "mqtts":
-		defaultPort = "8883"
-	case "ws":
-		defaultPort = "80"
-	case "wss":
-		defaultPort = "443"
-	default:
-		log.Print("ingest kiwi: unsupported telemetry broker URL scheme")
-		return
-	}
-	if address.Port() == "" {
-		address.Host = net.JoinHostPort(address.Hostname(), defaultPort)
-	}
-	eui := os.Getenv("DEVICE_EUI")
-	options := mqtt.NewClientOptions().AddBroker(address.String()).SetClientID("device_" + eui).
-		SetUsername(eui).SetPassword(os.Getenv("DEVICE_MQTT_PASSWORD")).
-		SetProtocolVersion(4).SetCleanSession(false).
-		SetKeepAlive(time.Minute).SetConnectRetry(true).SetConnectRetryInterval(5 * time.Second).
-		SetWriteTimeout(time.Second)
-	cloud.Client = mqtt.NewClient(options)
-	cloud.Connect()
-}
-
-func (cloud *kiwiCloud) stop() {
-	if cloud.Client != nil {
-		cloud.Disconnect(250)
-	}
-}
-
-func (k *kiwiIngest) publishTelemetry(event, info jsvalue.Value, now time.Time) error {
-	if k.cloud.Client == nil || !k.cloud.IsConnectionOpen() ||
-		!isKiwiProfile(info.Get("deviceProfileId"), info.Get("deviceProfileName")) {
+func (b *backend) publishKiwiTelemetry(event, info jsvalue.Value, now time.Time) error {
+	if b.cloud == nil || !isKiwiProfile(info.Get("deviceProfileId"), info.Get("deviceProfileName")) {
 		return nil
-	}
-	blocked, err := kiwiCloudBlocked()
-	if err != nil || blocked {
-		return err
 	}
 	topic, value := kiwiTelemetry(event, info, now)
 	payload, err := jsvalue.Stringify(value)
 	if err != nil {
 		return err
 	}
-	token := k.cloud.Publish(topic, 1, false, payload)
-	return token.Error()
-}
-
-func kiwiCloudBlocked() (bool, error) {
-	// Publication precedes journal removal, and identityd writes its
-	// sentinel before consuming a queued request. Preserve the read order.
-	if exists, err := kiwiPathExists("/data/db/osi-account-link-config.json"); exists || err != nil {
-		return exists, err
-	}
-	requests, err := os.ReadDir(imagePath("/var/run/osi-node-red-restart-requests"))
-	if err != nil && !os.IsNotExist(err) {
-		return true, fmt.Errorf("read account restart requests: %w", err)
-	}
-	for _, request := range requests {
-		name := request.Name()
-		for _, prefix := range []string{"account_link-", "account_unlink-"} {
-			if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".json") &&
-				len(name) > len(prefix)+len(".json") {
-				return true, nil
-			}
-		}
-	}
-	return kiwiPathExists("/var/run/osi-identity-restart.json")
-}
-
-func kiwiPathExists(path string) (bool, error) {
-	_, err := os.Stat(imagePath(path))
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	if err != nil {
-		return true, fmt.Errorf("check account recovery state: %w", err)
-	}
-	return true, nil
+	return b.cloud.Publish(topic, payload)
 }
 
 func kiwiTelemetry(event, info jsvalue.Value, now time.Time) (string, jsvalue.Value) {

@@ -12,10 +12,29 @@ const fs = require('node:fs'), path = require('node:path'), http = require('node
 const RUN = process.env.OSI_SMOKE_RUN;
 const READY = process.env.OSI_ORACLE_READY_FILE;
 if (!READY) throw new Error('OSI_ORACLE_READY_FILE is required');
+const { startCloud } = require('./lib/cloud');
 const runtime = require('../../scripts/fixtures/release-smoke/runtime');
 const fixtureLoad = Module.createRequire(path.resolve(__dirname, '../../scripts/fixtures/release-smoke/package.json'));
 
+let cloud;
 (async () => {
+  if (process.env.OSI_HARNESS_CLOUD === '1') {
+    cloud = await startCloud(RUN);
+    // Loading runtime sets the smoke defaults. Override them before RED.start().
+    process.env.OSI_CLOUD_BROKER_URL = cloud.url;
+    process.env.DEVICE_MQTT_PASSWORD = 'synthetic';
+    // Mirror node-red.init provisioning on the disposable runtime copy.
+    // Node-RED expands the URL, but needs a literal client ID and a credential store.
+    const flowsFile = path.join(RUN, 'flows.json');
+    const flows = JSON.parse(fs.readFileSync(flowsFile, 'utf8'));
+    const broker = flows.find((n) => n.type === 'mqtt-broker' && n.name === 'OSI Cloud Broker');
+    if (!broker) throw new Error('OSI Cloud Broker is missing');
+    broker.clientid = 'device_' + process.env.DEVICE_EUI;
+    fs.writeFileSync(flowsFile, JSON.stringify(flows));
+    fs.writeFileSync(path.join(RUN, 'flows_cred.json'), JSON.stringify({
+      [broker.id]: { user: process.env.DEVICE_EUI, password: process.env.DEVICE_MQTT_PASSWORD },
+    }), { mode: 0o600 });
+  }
   const h = await runtime.start();
   // The fuller ChirpStack stand-in on the same state object. The helper reads
   // CHIRPSTACK_API_URL per call through env.get, so repointing it after
@@ -51,6 +70,10 @@ const fixtureLoad = Module.createRequire(path.resolve(__dirname, '../../scripts/
       }
       if (url.pathname === '/radio') return json(res, 200, h.state.cs.calls);
       if (url.pathname === '/mqtt') return json(res, 200, h.state.mqtt);
+      if (cloud && url.pathname === '/cloud') {
+        if (input.action) await cloud.control(input.action);
+        return json(res, 200, cloud.packets());
+      }
       if (url.pathname === '/logs') return json(res, 200, h.state.logs);
       if (url.pathname === '/backup') {
         // VACUUM INTO through the runtime's own SQLite binding: a consistent copy.
@@ -58,7 +81,11 @@ const fixtureLoad = Module.createRequire(path.resolve(__dirname, '../../scripts/
         await h.sql('VACUUM INTO ?', input.to);
         return json(res, 200, { ok: true });
       }
-      if (url.pathname === '/stop') { json(res, 200, { ok: true }); await h.stop(); try { await standin.stop(); } catch { /* exiting */ } process.exit(0); }
+      if (url.pathname === '/stop') {
+        res.once('finish', () => process.exit(res.statusCode === 200 ? 0 : 2));
+        try { await h.stop(); } finally { try { await standin.stop(); } catch { /* exiting */ } await cloud?.close(); }
+        return json(res, 200, { ok: true });
+      }
       json(res, 404, { error: 'unknown control ' + url.pathname });
     } catch (e) { json(res, 500, { error: String(e && e.stack || e) }); }
   });
@@ -68,4 +95,7 @@ const fixtureLoad = Module.createRequire(path.resolve(__dirname, '../../scripts/
     db: h.DBFILE, run: RUN, metadata: h.metadata, pid: process.pid,
   }) + '\n');
   console.log('ORACLE READY', productPort);
-})().catch((e) => { console.error('ORACLE FAILED', e && e.stack || e); process.exit(2); });
+})().catch(async (e) => {
+  console.error('ORACLE FAILED', e && e.stack || e);
+  try { await cloud?.close(); } finally { process.exit(2); }
+});

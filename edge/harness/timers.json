@@ -3,5 +3,6 @@
   "daily-schedule-0600": { "node-red": "4b7b6d3b8d1f0d31", "cadence": "cron 00 06 * * *" },
   "valve-once-tick": { "node-red": "valve-once-tick", "cadence": "60 s" },
   "valve-clock-tick": { "node-red": "valve-clock-tick", "cadence": "60 s" },
-  "sync-outbox-flush": { "node-red": "sync-outbox-inject", "cadence": "30 s" }
+  "sync-outbox-flush": { "node-red": "sync-outbox-inject", "cadence": "30 s" },
+  "cloud-heartbeat": { "node-red": "310dfe7cfe34a448", "cadence": "60 s" }
 }

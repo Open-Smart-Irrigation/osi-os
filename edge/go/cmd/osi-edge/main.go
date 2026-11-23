@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"osi-edge/internal/cloudmqtt"
 	"osi-edge/internal/ingest"
 
 	_ "modernc.org/sqlite"
@@ -39,8 +40,11 @@ func run() error {
 		address = ":1880"
 	}
 	b := &backend{db: db, testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1", ingest: ingest.New()}
-	kiwi.cloud.start()
-	defer kiwi.cloud.stop()
+	b.cloud, err = cloudmqtt.Start(os.Getenv("OSI_CLOUD_BROKER_URL"), os.Getenv("DEVICE_EUI"), os.Getenv("DEVICE_MQTT_PASSWORD"), imagePath)
+	if err != nil {
+		log.Printf("cloud MQTT: %v", err)
+	}
+	defer b.cloud.Close()
 	for _, h := range uplinkHandlers {
 		b.ingest.Handle(h.name, func(ctx context.Context, u ingest.Uplink) error { return h.fn(b, ctx, u) })
 	}

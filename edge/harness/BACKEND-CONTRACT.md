@@ -17,6 +17,8 @@ starts the backend with the environment below and waits for it to be ready.
 | `OSI_EDGE_DATA_ROOT` | Scratch root. Map the image paths `/data/...` and `/srv/node-red/...` under it when you touch files. |
 | `OSI_EDGE_HTTP_ADDR` | `host:port` to listen on (the `:1880` equivalent). |
 | `OSI_EDGE_MQTT_URL` | Local broker (ChirpStack MQTT), `tcp://host:port`. MQTT 3.1.1, client id `nodered`, clean session off, QoS 1 subscription to `application/+/device/+/event/up`. |
+| `OSI_CLOUD_BROKER_URL` | For a scenario with `"cloud": true`, loopback MQTT 5 proxy backed by a persistent Mosquitto container. |
+| `DEVICE_MQTT_PASSWORD` | Synthetic cloud MQTT password. The cloud MQTT username is the synthetic `DEVICE_EUI`. |
 | `CHIRPSTACK_API_URL` | gRPC DeviceService stand-in, `http://host:port`, insecure. |
 | `OSI_EDGE_TEST_HOOKS` | `1` enables the test endpoints below. Never set on a device. |
 | `AUTH_TOKEN_SECRET` | Token secret (synthetic). Same precedence as the flows: `AUTH_TOKEN_SECRET`, then `JWT_SECRET`, then `/data/db/osi_auth_token_secret`, then `/var/lib/node-red/.node-red/osi_auth_token_secret`, else generate one. |
@@ -42,6 +44,16 @@ after normalisation (`lib/normalize.js`: volatile ids and clocks become
 placeholders that keep their text form), the UTF-8 BOM, the database diff
 of every table (rows added, removed, changed), the gRPC calls and the MQTT
 publications. JSON key order alone is reported as a warning.
+
+Cloud scenarios require Podman. The `cloud` field records packets in both
+directions, with PUBLISH payloads as base64 so comparison preserves every byte.
+The comparator matches packet IDs across PUBLISH and PUBACK and normalizes
+the numeric value of message expiry when present.
+
+`cloudHoldPuback` on an uplink step intercepts the next broker PUBACK and
+marks it `forwarded: false`. A `cloudBroker: "restart"` step stops the
+container, sends its `outageUplinks` to the local broker, then starts the
+same container and waits for a fresh CONNACK.
 
 ## Byte-exact vectors
 

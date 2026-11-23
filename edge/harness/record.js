@@ -44,17 +44,22 @@ async function main() {
     fixtureDb = path.join(o.replay, 'fixture.db');
   } else scenarios = o.scenarios.map((f) => ({ file: path.relative(ROOT, f), ...JSON.parse(fs.readFileSync(f, 'utf8')) }));
   const started = Date.now();
-  const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped }) : await startNodeRed({ run, scoped: o.scoped });
+  const cloud = scenarios.some((s) => s.cloud === true);
+  const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped, cloud })
+    : await startNodeRed({ run, scoped: o.scoped, cloud });
   const out = { meta: {}, scenarios, steps: [] };
   try {
+    if (cloud) await backend.control.cloud('connected');
     if (backend.name === 'node-red') {
       await backend.control.settle();
       const fx = path.join(o.out, 'fixture.db');
       fs.rmSync(fx, { force: true });
       await backend.control.backup(fx);
     }
+    let cloudSeen = 0;
     for (const sc of scenarios) {
-      const r = await runScenario(backend, { ...sc, steps: sc.steps.map((s) => ({ ...s, id: sc.name + '/' + s.id })) });
+      const r = await runScenario(backend, { ...sc, steps: sc.steps.map((s) => ({ ...s, id: sc.name + '/' + s.id })) }, { cloudSeen });
+      cloudSeen = r.cloudSeen;
       out.steps.push(...r.steps); out.finalSchema = r.finalSchema;
     }
     if (backend.control.logs) out.errors = (await backend.control.logs()).filter((l) => l.level === 'error');
