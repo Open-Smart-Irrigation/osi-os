@@ -96,6 +96,12 @@ func openDB(path string) (*sql.DB, error) {
 		}
 		return nil, fmt.Errorf("expected database WAL mode, got %q", mode)
 	}
+	var version string
+	if err := db.QueryRowContext(ctx, "SELECT sqlite_version()").Scan(&version); err == nil {
+		log.Printf("SQLite version %s", version)
+	} else {
+		log.Printf("SQLite version query: %v", err)
+	}
 	return db, nil
 }
 
