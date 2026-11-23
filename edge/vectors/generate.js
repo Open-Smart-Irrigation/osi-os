@@ -175,11 +175,49 @@ for (const [pw, version, inst, gw] of [['pw', 1, null, '0016c001f1000001'], ['pw
   verifierSubject.push({ password: pw, version, installationUuid: inst, gatewayDeviceEui: gw, expect });
 }
 
+// ---------- CSV export (osi-history-helper.toCsv: BOM, quoting, formula guard, line endings) ----------
+const historyHelper = require(path.join(NR, 'osi-history-helper/index.js'));
+const csvRows = [
+  { timestamp: '2026-11-23T17:03:41.000Z', site: 'Farm, "North"', zone: 'line\nbreak', series_label: '=SUM(A1)', card_type: '+1', source_key: '-2', channel_key: 'swt_1', depth_cm: 30, array_id: null, unit: 'kPa', value: 15.098299999999998 },
+  { timestamp: '2026-11-23T17:18:41.000Z', site: '@user', zone: '\ttab', series_label: 'cr\rx', card_type: 'café 🌱', source_key: '', channel_key: 'swt_1_pf', depth_cm: -0, array_id: 'A1', unit: 'pF', value: 2.1789769472931693 },
+  { timestamp: '2026-11-23T17:33:41.000Z', site: 'plain', zone: 'z', series_label: 's', card_type: 'c', source_key: 'k', channel_key: 'temp', depth_cm: 1e21, array_id: 0, unit: 'C', value: -0 },
+  { timestamp: '2026-11-23T17:48:41.000Z', site: 'x', zone: 'z', series_label: 's', card_type: 'c', source_key: 'k', channel_key: 'swt_2', depth_cm: 1e-7, array_id: false, unit: 'kPa', value: 1e21 },
+  { timestamp: '2026-11-23T17:48:41.000Z', site: 'x', zone: 'z', series_label: 's', card_type: 'c', source_key: 'k', channel_key: 'swt_2', depth_cm: 5, array_id: true, unit: 'kPa', value: 0.1 + 0.2 },
+];
+const csv = [
+  { columns: historyHelper.RAW_CSV_COLUMNS, rows: csvRows },
+  { columns: historyHelper.RAW_CSV_COLUMNS, rows: [] },
+].map((c) => ({ columns: c.columns, input: tag(c.rows), expect: attempt(() => historyHelper.toCsv(c.columns, c.rows)) }));
+const javaText = [0, -0, 1, 0.1, 100, 1e7, 1e-3, 9.999999e-4, 1e-4, 12345678.9, 1e21, 15.098299999999998, 2.1789769472931693, 1 / 3, -1.5, 5e-324, 1.7976931348623157e308]
+  .map((x) => ({ input: tag(x), javaDoubleText: attempt(() => historyHelper.javaDoubleText(x)), javaPlainDecimalText: attempt(() => historyHelper.javaPlainDecimalText(x)) }));
+// ---------- JS numeric semantics the flows rely on (Math.round half to +inf, toFixed, String(number)) ----------
+const roundInputs = [0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 0.49999999999999994, 1.005 * 100, 2.675 * 100, -0, 4503599627370495.5, 1e21, 15.098299999999998 * 10, 82.45 * 10, 82.55 * 10];
+const jsNumbers = roundInputs.map((x) => ({ input: tag(x), mathRound: tag(Math.round(x)), toFixed1: attempt(() => x.toFixed(1)), toFixed2: attempt(() => x.toFixed(2)), string: String(x),
+  roundTenth: tag(Math.round(x * 10) / 10) }));
+// ---------- uplink identity key (osi-uplink-dedup-guard/durable.eventKey) ----------
+const durable = require(path.join(NR, 'osi-uplink-dedup-guard/durable.js'));
+const envelopes = [
+  ['kiwi', { deduplicationId: '00000000-0000-4000-8000-000000000001', fCnt: 1, time: '2026-11-20T00:00:00.000Z' }],
+  ['kiwi', { deduplicationId: '  spaced  ' }],
+  ['kiwi', { deduplicationId: '', fCnt: 7, fPort: 10, devAddr: '01020304', time: '2026-11-20T00:00:00.123456789Z' }],
+  ['kiwi', { fCnt: 7, time: '2026-11-20T00:00:00Z' }],
+  ['kiwi', { fCnt: -1, time: '2026-11-20T00:00:00Z' }],
+  ['kiwi', { fCnt: 7, time: 'not a time' }],
+  ['strega', { deduplicationId: 'café  ' }],
+  ['', { deduplicationId: 'x' }],
+];
+const uplinkKey = envelopes.map(([source, env]) => ({ source, envelope: tag(env), expect: durable.eventKey(source, env) }));
+const sdi12Key = [{ frames: [{ event: { deduplicationId: 'b' } }, { event: { deduplicationId: 'a' } }, { event: { deduplicationId: 'b' } }] }, { frames: [] }, { frames: [{ event: {} }] }]
+  .map((info) => ({ info: tag(info), expect: durable.sdi12Key(info) }));
+// ---------- localeCompare (ICU-dependent: the device Node build's ICU must be checked separately) ----------
+const localeWords = ['zone 10', 'Zone 2', 'zone 2', 'été', 'ete', 'Ete', 'a', 'B', '_x', '日本', '', 'zürich', 'Zurich'];
+const localeCompare = { input: localeWords, sortedDefault: [...localeWords].sort((a, b) => a.localeCompare(b)), sortedUtf16: [...localeWords].sort(), icu: process.versions.icu, unicode: process.versions.unicode };
+
 const meta = {
   generator: 'edge/vectors/generate.js',
   sources: Object.fromEntries([
     'osi-watermark-binding/canonicalization.js', 'osi-journal-replication/canonicalization.js', 'osi-history-sync-helper/index.js',
-    'osi-scope-helper/index.js', 'osi-installation-helper/index.js',
+    'osi-scope-helper/index.js', 'osi-installation-helper/index.js', 'osi-history-helper/index.js', 'osi-uplink-dedup-guard/durable.js',
   ].map((f) => [f, sha(fs.readFileSync(path.join(NR, f)))]).concat([['flows.json#auth-process-result', sha(JSON.parse(fs.readFileSync(FLOWS, 'utf8')).find((n) => n.id === 'auth-process-result').func)],
     ['bcryptjs', JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/fixtures/release-smoke/node_modules/bcryptjs/package.json'), 'utf8')).version]])),
   node: process.versions.node,
@@ -190,6 +228,10 @@ const files = {
   'canonical-v2.vectors.json': { meta, about: 'Journal V2 canonicalisation, osi-journal-replication. Also pass docs/contracts/sync-schema/journal-v2-golden.json.', vectors: canonicalV2 },
   'history-row-hash.vectors.json': { meta, about: 'History batch row hash (hashVersion 1), osi-history-sync-helper.', tableColumns: historyColumns, vectors: historyRowHash },
   'token.vectors.json': { meta, about: 'Session tokens: issuance by the shipped auth-process-result node, verification by osi-scope-helper.verifyBearer.', issue: tokenIssue, verify: tokenVerify },
+  'csv.vectors.json': { meta, about: 'History CSV export bytes (osi-history-helper.toCsv) and the Java-compatible number texts it uses.', csv, javaText },
+  'js-number.vectors.json': { meta, about: 'JavaScript number semantics the flows depend on: Math.round (halves toward +inf), toFixed, String(number).', vectors: jsNumbers },
+  'uplink-key.vectors.json': { meta, about: 'Durable uplink identity keys (osi-uplink-dedup-guard/durable): eventKey and sdi12Key.', eventKey: uplinkKey, sdi12Key },
+  'locale-compare.vectors.json': { meta, about: 'String.prototype.localeCompare order on the generating host. ICU differs by Node build; re-check on the device image.', ...localeCompare },
   'bcrypt.vectors.json': { meta, about: 'bcryptjs hashing with fixed salts, cross-comparison, and the default salt prefix new hashes use.', defaultSaltPrefix: genSaltSample.slice(0, 7), hash: bcryptHash, compare: bcryptCompare, verifierSubject },
 };
 const check = process.argv.includes('--check');
@@ -198,6 +240,6 @@ for (const [name, body] of Object.entries(files)) {
   const file = path.join(__dirname, name), text = JSON.stringify(body, null, 1) + '\n';
   if (check) { if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) { console.error('STALE', name); stale++; } }
   else fs.writeFileSync(file, text);
-  console.log(name, body.vectors ? body.vectors.length : (body.hash ? body.hash.length + body.compare.length + body.verifierSubject.length : body.issue.length + body.verify.length));
+  console.log(name, body.vectors ? body.vectors.length : body.hash ? body.hash.length + body.compare.length + body.verifierSubject.length : body.issue ? body.issue.length + body.verify.length : body.csv ? body.csv.length + body.javaText.length : body.eventKey ? body.eventKey.length + body.sdi12Key.length : body.input.length);
 }
 if (stale) process.exitCode = 1;
