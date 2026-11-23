@@ -8,14 +8,22 @@
 //     publications, wait for the flows to settle, back up the database.
 // The recorder reads the database from its own process; this process never
 // loads a second SQLite library (release-smoke README, "What runs").
-const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), net = require('node:net');
+const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), net = require('node:net'), Module = require('node:module');
 const RUN = process.env.OSI_SMOKE_RUN;
 const READY = process.env.OSI_ORACLE_READY_FILE;
 if (!READY) throw new Error('OSI_ORACLE_READY_FILE is required');
 const runtime = require('../../scripts/fixtures/release-smoke/runtime');
+const fixtureLoad = Module.createRequire(path.resolve(__dirname, '../../scripts/fixtures/release-smoke/package.json'));
 
 (async () => {
   const h = await runtime.start();
+  // The fuller ChirpStack stand-in on the same state object. The helper reads
+  // CHIRPSTACK_API_URL per call through env.get, so repointing it after
+  // runtime.start() replaces the release-smoke radio.js boundary (still
+  // running, now idle) without touching scripts/fixtures/release-smoke.
+  const standin = await require('./chirpstack-standin').start(h.state, fixtureLoad);
+  process.env.CHIRPSTACK_API_URL = standin.url;
+  Object.assign(process.env, standin.env);
   // Scoped access is read through env.get at call time; the runtime sets 0.
   if (process.env.OSI_ORACLE_SCOPED === '1') process.env.OSI_SCOPED_ACCESS = '1';
   const productPort = h.RED.server.address().port;
@@ -50,7 +58,7 @@ const runtime = require('../../scripts/fixtures/release-smoke/runtime');
         await h.sql('VACUUM INTO ?', input.to);
         return json(res, 200, { ok: true });
       }
-      if (url.pathname === '/stop') { json(res, 200, { ok: true }); await h.stop(); process.exit(0); }
+      if (url.pathname === '/stop') { json(res, 200, { ok: true }); await h.stop(); try { await standin.stop(); } catch { /* exiting */ } process.exit(0); }
       json(res, 404, { error: 'unknown control ' + url.pathname });
     } catch (e) { json(res, 500, { error: String(e && e.stack || e) }); }
   });

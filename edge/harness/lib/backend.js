@@ -9,11 +9,14 @@ const ROOT = path.resolve(__dirname, '../../..');
 const TIMERS = require('../timers.json');
 
 // Synthetic identity shared by both backends (no real deployment values).
+// The CHIRPSTACK_PROFILE_* ids mirror the stand-in's seeded device profiles
+// (edge/harness/chirpstack-standin.js), the same values the oracle sets.
 const SHARED_ENV = {
   AUTH_TOKEN_SECRET: 'synthetic-smoke-secret', TZ: 'UTC',
   CHIRPSTACK_APP_ACTUATORS: 'synthetic-actuators-app', CHIRPSTACK_APP_SENSORS: 'synthetic-sensors-app',
   CHIRPSTACK_API_KEY: 'synthetic', CHIRPSTACK_TENANT_ID: 'synthetic-tenant',
   DEVICE_EUI: '0016C001F1000001', LINK_GATEWAY_DEVICE_EUI: '0016C001F1000001',
+  ...require('../chirpstack-standin').ENV,
 };
 
 function request(port, method, p, body, headers = {}, timeout = 15000) {

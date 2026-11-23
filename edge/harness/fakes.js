@@ -14,7 +14,9 @@ const READY = process.env.OSI_FAKES_READY_FILE;
   const mqttServer = net.createServer(broker.handle);
   await new Promise((r) => mqttServer.listen(0, '127.0.0.1', r));
   broker.on('publish', (packet, client) => { if (client) state.mqtt.push({ topic: packet.topic, payload: packet.payload.toString() }); });
-  const radio = await require(path.join(fixture, 'radio.js')).start(state, load);
+  // Same contract as radio.js (url/stop) so this stays a one-line swap, but
+  // the fuller stand-in also carries the device claim/rename RPCs.
+  const radio = await require('./chirpstack-standin').start(state, load);
   const control = http.createServer((req, res) => {
     const send = (b) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (req.url === '/radio') return send(state.cs.calls);
