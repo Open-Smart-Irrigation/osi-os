@@ -31,12 +31,11 @@ func (b *backend) saveDailySchedule(w http.ResponseWriter, r *http.Request, p pa
 	}
 	ctx := r.Context()
 	scoped := scopedAccess()
-	id, idErr := strconv.ParseFloat(zoneIDPrefix.FindString(jsvalue.Trim(p["id"])), 64)
-	if idErr != nil {
-		message(w, 400, "Invalid zone ID")
-		return
-	}
 	if scoped {
+		if _, valid := zoneIntegerID(p["id"]); !valid {
+			message(w, 400, "Invalid zone ID")
+			return
+		}
 		if _, failure := b.scopedZoneOwner(ctx, session, p["id"]); failure != nil {
 			text := failure.text
 			if failure.status == 404 {
@@ -46,23 +45,17 @@ func (b *backend) saveDailySchedule(w http.ResponseWriter, r *http.Request, p pa
 			return
 		}
 	}
-	patch, problem := parseDailySchedulePatch(request.Value)
-	if problem != "" {
-		message(w, 400, problem)
-		return
-	}
-
 	b.writes.RLock()
 	defer b.writes.RUnlock()
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
-	result, err := b.writeDailySchedule(ctx, id, session, scoped, patch)
+	result, err := b.writeDailySchedule(ctx, p["id"], session, scoped, request.Value)
 	if err != nil {
 		var refusal *scheduleError
 		if !errors.As(err, &refusal) {
 			refusal = scheduleRefusal(500, "lifecycle_error", err.Error())
 		}
-		if refusal.status == 401 || refusal.status == 404 {
+		if refusal.status == 400 || refusal.status == 401 || refusal.status == 404 {
 			message(w, refusal.status, refusal.message)
 		} else {
 			respond(w, refusal.status, jsvalue.Property("message", jsvalue.Str(refusal.message)),
@@ -139,7 +132,7 @@ func parseDailySchedulePatch(body jsvalue.Value) (dailySchedulePatch, string) {
 	return dailySchedulePatch{metric, mode, threshold, jsnum.Round(duration), enabled}, ""
 }
 
-func (b *backend) writeDailySchedule(ctx context.Context, id float64, session auth.Session, scoped bool, patch dailySchedulePatch) (jsvalue.Value, error) {
+func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session auth.Session, scoped bool, body jsvalue.Value) (jsvalue.Value, error) {
 	var result jsvalue.Value
 	err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) error {
 		var actorUUID, role, disabled sql.NullString
@@ -156,6 +149,14 @@ func (b *backend) writeDailySchedule(ctx context.Context, id float64, session au
 		}
 		if scoped && (disabled.String != "" || (role.String != "admin" && role.String != "researcher")) {
 			return scheduleRefusal(403, "lifecycle_error", "Forbidden")
+		}
+		id, err := strconv.ParseFloat(zoneIDPrefix.FindString(jsvalue.Trim(rawID)), 64)
+		if err != nil {
+			return scheduleRefusal(400, "", "Invalid zone ID")
+		}
+		patch, problem := parseDailySchedulePatch(body)
+		if problem != "" {
+			return scheduleRefusal(400, "", problem)
 		}
 		var zone, gateway, lastApplied, policy sql.NullString
 		err = tx.QueryRowContext(ctx, `SELECT z.zone_uuid,z.gateway_device_eui,CAST(s.last_applied_at AS TEXT),
@@ -211,7 +212,7 @@ func (b *backend) writeDailySchedule(ctx context.Context, id float64, session au
 			p("threshold_kpa", jsvalue.Num(patch.threshold)), p("duration_minutes", jsvalue.Num(patch.duration)),
 			p("enabled", jsvalue.Bool(patch.enabled != 0)), p("response_mode", jsvalue.Str(patch.mode)),
 			p("sync_version", jsvalue.Num(float64(version))), p("deleted_at", jsvalue.Nil()),
-			p("last_applied_at", nullableText(lastApplied)))
+			p("last_applied_at", zoneFallback(nullableText(lastApplied), jsvalue.Nil())))
 		return nil
 	})
 	return result, err

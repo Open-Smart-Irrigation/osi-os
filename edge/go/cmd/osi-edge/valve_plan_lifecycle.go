@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"slices"
 	"time"
 
@@ -13,14 +14,89 @@ import (
 	"osi-edge/internal/store"
 )
 
+func validValveLifecycle(value jsvalue.Value) bool {
+	if value.Kind != jsvalue.Object || !valveWhole(value.Get("v"), 1, 1) ||
+		!lifecycleText(value.Get("revision")) || !lifecycleText(value.Get("reason")) ||
+		!lifecycleText(value.Get("prepared_at")) ||
+		!lifecycleEnum(value.Get("state"), "PENDING", "READY", "SUPERSEDED") ||
+		!lifecycleEnum(value.Get("generation"), "GEN1", "GEN2") {
+		return false
+	}
+	device := value.Get("device")
+	eui := device.Get("device_eui")
+	if device.Kind != jsvalue.Object || !lifecycleInteger(device.Get("row_id")) ||
+		eui.Kind != jsvalue.String || !hex16.MatchString(eui.ToString()) ||
+		!lifecycleEnum(device.Get("type_id"), valveType) ||
+		!lifecycleOptional(device.Get("user_id"), lifecycleInteger) ||
+		!lifecycleOptional(device.Get("irrigation_zone_id"), lifecycleInteger) ||
+		!lifecycleOptional(device.Get("deleted_at"), lifecycleText) {
+		return false
+	}
+	zone, policy := value.Get("zone"), value.Get("policy")
+	if !validLifecycleResource(zone, "zone_uuid") || !validLifecycleResource(policy, "policy_uuid") ||
+		(policy.Kind == jsvalue.Object && !valveWhole(policy.Get("enabled"), 0, 1)) {
+		return false
+	}
+	for _, key := range []string{"retired_schedules", "live_schedule_snapshot"} {
+		schedules := value.Get(key)
+		if schedules.Kind != jsvalue.Array || slices.ContainsFunc(schedules.List, func(row jsvalue.Value) bool {
+			return !validLifecycleSchedule(row, eui)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+func lifecycleText(value jsvalue.Value) bool {
+	return value.Kind == jsvalue.String && jsvalue.Trim(value.ToString()) != ""
+}
+
+func lifecycleInteger(value jsvalue.Value) bool {
+	return valveWhole(value, 0, math.MaxFloat64)
+}
+
+func lifecycleOptional(value jsvalue.Value, valid func(jsvalue.Value) bool) bool {
+	return value.Kind == jsvalue.Undefined || value.Kind == jsvalue.Null || valid(value)
+}
+
+func lifecycleEnum(value jsvalue.Value, allowed ...string) bool {
+	return value.Kind == jsvalue.String && slices.Contains(allowed, value.ToString())
+}
+
+func validLifecycleResource(value jsvalue.Value, id string) bool {
+	return value.Kind == jsvalue.Null || (value.Kind == jsvalue.Object &&
+		lifecycleText(value.Get(id)) && lifecycleInteger(value.Get("sync_version")) &&
+		lifecycleOptional(value.Get("deleted_at"), lifecycleText))
+}
+
+func validLifecycleSchedule(row, eui jsvalue.Value) bool {
+	minutes := row.Get("duration_minutes")
+	if row.Kind != jsvalue.Object || !lifecycleText(row.Get("schedule_uuid")) ||
+		!valveEffectValuesEqual(row.Get("device_eui"), eui) || !lifecycleEnum(row.Get("kind"), "WEEKLY", "ONCE") ||
+		!lifecycleText(row.Get("timezone")) || !valveWhole(row.Get("enabled"), 0, 1) ||
+		!lifecycleInteger(row.Get("sync_version")) || minutes.Kind != jsvalue.Number || !(minutes.Num >= 0 && minutes.Num <= math.MaxFloat64) {
+		return false
+	}
+	mask := row.Get("weekdays_mask")
+	if mask.Kind != jsvalue.Null && mask.Kind != jsvalue.Undefined && !valveWhole(mask, 0, 127) {
+		return false
+	}
+	for _, key := range []string{"label", "start_time", "fire_at", "once_state", "once_fired_at", "deleted_at", "condition_policy_uuid", "effective_from"} {
+		if !lifecycleOptional(row.Get(key), lifecycleText) {
+			return false
+		}
+	}
+	return true
+}
+
 func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value, now time.Time) error {
+	if err := validatePlanControl(control); err != nil {
+		return err
+	}
 	lifecycle := control.Get("lifecycle_clear")
 	revision := control.Get("desired_revision")
-	if lifecycle.Get("v").Num != 1 || lifecycle.Get("revision").ToString() != revision.ToString() ||
-		!slices.Contains([]string{"PENDING", "READY"}, lifecycle.Get("state").ToString()) ||
-		lifecycle.Get("device").Get("device_eui").ToString() != eui ||
-		lifecycle.Get("live_schedule_snapshot").Kind != jsvalue.Array ||
-		lifecycle.Get("retired_schedules").Kind != jsvalue.Array {
+	if control.Get("mode").ToString() != "LIFECYCLE_CLEAR" || lifecycle.Get("state").ToString() == "SUPERSEDED" {
 		return nil
 	}
 	bindingOK, err := lifecycleValveBindingMatches(ctx, b.db, eui, lifecycle)
@@ -48,12 +124,7 @@ func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con
 	}
 
 	// Preserve stored required-push order across restarts.
-	slices.SortStableFunc(rows, func(a, b jsvalue.Value) int {
-		index := func(row jsvalue.Value) int {
-			return slices.IndexFunc(ids, func(id jsvalue.Value) bool { return id.ToString() == row.Get("push_id").ToString() })
-		}
-		return index(a) - index(b)
-	})
+	orderRequiredPlanRows(rows, ids)
 	conflict, err := b.planConversionConflict(ctx, eui, now)
 	if err != nil {
 		return err
@@ -67,12 +138,14 @@ func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con
 		return uncertain
 	})
 	if !conflict.Truthy() && !blocked && !uncertain {
-		for _, intent := range control.Get("flushes").List {
-			if intent.Get("status").ToString() != "COMPLETE" && intent.Get("attempt_status").ToString() == "STARTED" {
-				return errors.New("lifecycle queue flush outcome is unresolved")
+		var unfinished jsvalue.Value
+		for _, intent := range slices.Backward(control.Get("flushes").List) {
+			if intent.Get("flush_id").Truthy() && !planFlushComplete(intent) {
+				unfinished = intent
+				break
 			}
 		}
-		flush, err := b.flushPlanQueue(ctx, eui, "lifecycle_clear", now)
+		flush, err := b.executePlanFlush(ctx, eui, "lifecycle_clear", unfinished, now)
 		if err != nil {
 			return err
 		}
@@ -93,9 +166,13 @@ func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con
 		}
 		if !flush.ok {
 			p := jsvalue.Property
+			detail := ""
+			if flush.problem != nil {
+				detail = flush.problem.Error()
+			}
 			control.Set(p("readiness", planClearReadiness(revision, "FAILED", "flush_failed")))
 			control.Set(p("flush_failure", jsvalue.Obj(p("flush_id", jsvalue.Str(flush.id)),
-				p("phase", jsvalue.Str("UNKNOWN")), p("error", jsvalue.Str(flush.problem.Error())))))
+				p("phase", jsvalue.Str("UNKNOWN")), p("error", jsvalue.Str(detail)))))
 			return errors.Join(flush.failure(), b.savePlanControl(ctx, eui, control))
 		}
 	}
@@ -261,11 +338,7 @@ func (b *backend) resendLifecycleClear(ctx context.Context, eui string, control 
 	if err != nil {
 		return 0, err
 	}
-	rejected := slices.ContainsFunc(rows, func(row jsvalue.Value) bool {
-		phase, _ := planClearEvidence(row)
-		return phase == "enqueue_failed_before_acceptance" || phase == "enqueue_rejected"
-	})
-	if rejected {
+	if slices.ContainsFunc(rows, preacceptancePlanFailure) {
 		err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) error {
 			policyID, retiredIDs := lifecycleBindingKeys(lifecycle)
 			binding, err := readValveLifecycleBinding(ctx, tx, eui, policyID, retiredIDs, false)

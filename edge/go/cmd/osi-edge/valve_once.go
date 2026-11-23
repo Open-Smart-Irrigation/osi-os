@@ -268,7 +268,7 @@ func (b *backend) skipValveOnce(ctx context.Context, row valveOnceIntent, state 
 				phase = row.state
 			}
 			payload.Set(jsvalue.Property("attempted_at", jsvalue.Str(deadline.attempted)))
-			payload.Set(jsvalue.Property("confirm_by", jsvalue.Str(valveISO(deadline.at))))
+			payload.Set(jsvalue.Property("confirm_by", jsvalue.Str(deadline.text)))
 			payload.Set(jsvalue.Property("interval", jsvalue.Num(deadline.interval)))
 			payload.Set(jsvalue.Property("phase", jsvalue.Str(phase)))
 			payload.Set(jsvalue.Property("note", jsvalue.Str("Enqueue was attempted but not confirmed.")))
@@ -286,11 +286,29 @@ func (b *backend) skipValveOnce(ctx context.Context, row valveOnceIntent, state 
 
 type valveOnceDeadline struct {
 	at        time.Time
+	text      string
 	attempted string
 	interval  float64
 }
 
-func (b *backend) valveOnceConfirmation(ctx context.Context, row valveOnceIntent, state *jsvalue.Value) (valveOnceDeadline, error) {
+func valveAckInstant(raw string) (time.Time, bool) {
+	if !strings.Contains(raw, "T") {
+		raw = strings.Replace(raw, " ", "T", 1) + "Z"
+	}
+	return parseDailyScheduleDate(raw, dailyScheduleLocation())
+}
+
+func savedValveOnceDeadline(state jsvalue.Value, attempted string) (valveOnceDeadline, bool) {
+	text, interval := state.Get("once_confirm_by"), state.Get("once_interval_minutes")
+	if text.Kind == jsvalue.String && interval.Kind == jsvalue.Number && !math.IsInf(interval.Num, 0) && !math.IsNaN(interval.Num) {
+		if at, valid := valveAckInstant(text.ToString()); valid {
+			return valveOnceDeadline{at: at, text: text.ToString(), attempted: attempted, interval: interval.Num}, true
+		}
+	}
+	return valveOnceDeadline{}, false
+}
+
+func (b *backend) valveOnceConfirmation(ctx context.Context, row valveOnceIntent, state *jsvalue.Value, now time.Time) (valveOnceDeadline, error) {
 	attempted := row.attempted.String
 	if attempted == "" {
 		attempted = state.Get("attempted_at").OrEmpty().ToString()
@@ -298,17 +316,21 @@ func (b *backend) valveOnceConfirmation(ctx context.Context, row valveOnceIntent
 	if attempted == "" {
 		attempted = row.fireAt
 	}
-	at := valveInstant(attempted)
-	stored := valveInstant(state.Get("once_confirm_by").ToString())
-	if interval := state.Get("once_interval_minutes"); !stored.IsZero() && interval.Kind == jsvalue.Number {
-		return valveOnceDeadline{stored, attempted, interval.Num}, nil
+	if saved, valid := savedValveOnceDeadline(*state, attempted); valid {
+		return saved, nil
 	}
-	if at.IsZero() {
+	anchor, valid := valveAckInstant(attempted)
+	asOf := anchor
+	if !valid {
+		asOf = now
+		anchor, valid = valveAckInstant(row.fireAt)
+	}
+	if !valid {
 		return valveOnceDeadline{}, errors.New("one-time confirmation needs an attempt or fire time")
 	}
 	rows, err := b.db.QueryContext(ctx, `SELECT recorded_at FROM device_data WHERE deveui=?
 		AND julianday(recorded_at) BETWEEN julianday(?) AND julianday(?) ORDER BY julianday(recorded_at) DESC LIMIT 10`,
-		row.valve.eui, valveISO(at.Add(-48*time.Hour)), valveISO(at))
+		row.valve.eui, valveISO(asOf.Add(-48*time.Hour)), valveISO(asOf))
 	if err != nil {
 		return valveOnceDeadline{}, err
 	}
@@ -320,7 +342,10 @@ func (b *backend) valveOnceConfirmation(ctx context.Context, row valveOnceIntent
 		if err := rows.Scan(&raw); err != nil {
 			return valveOnceDeadline{}, err
 		}
-		report := valveInstant(raw)
+		report, valid := valveAckInstant(raw)
+		if !valid {
+			continue
+		}
 		if !previous.IsZero() && previous.Sub(report) >= 30*time.Second {
 			gaps = append(gaps, previous.Sub(report))
 		}
@@ -337,11 +362,12 @@ func (b *backend) valveOnceConfirmation(ctx context.Context, row valveOnceIntent
 			interval = (interval + float64(gaps[len(gaps)/2-1])/float64(time.Minute)) / 2
 		}
 	}
-	deadline := at.Add(time.Duration(math.Min(180, math.Max(15, 2*interval+5)) * float64(time.Minute)))
+	deadline := anchor.Add(time.Duration(math.Min(180, math.Max(15, 2*interval+5)) * float64(time.Minute)))
+	text := valveISO(deadline)
 	if row.expectation.Valid {
 		_, err := b.db.ExecContext(ctx, `UPDATE valve_actuation_expectations SET transport_json=json_set(transport_json,
 			'$.once_confirm_by',?,'$.once_interval_minutes',?) WHERE expectation_id=? AND json_valid(transport_json)
-			AND json_extract(transport_json,'$.once_confirm_by') IS NULL`, valveISO(deadline), interval, row.expectation.String)
+			AND json_extract(transport_json,'$.once_confirm_by') IS NULL`, text, interval, row.expectation.String)
 		if err != nil {
 			return valveOnceDeadline{}, err
 		}
@@ -351,13 +377,13 @@ func (b *backend) valveOnceConfirmation(ctx context.Context, row valveOnceIntent
 			return valveOnceDeadline{}, err
 		}
 		if saved, err := valveStoredJSON(raw.String); err == nil {
-			if at := valveInstant(saved.Get("once_confirm_by").ToString()); !at.IsZero() && saved.Get("once_interval_minutes").Kind == jsvalue.Number {
+			if confirmation, valid := savedValveOnceDeadline(saved, attempted); valid {
 				*state = saved
-				return valveOnceDeadline{at, attempted, saved.Get("once_interval_minutes").Num}, nil
+				return confirmation, nil
 			}
 		}
 	}
-	return valveOnceDeadline{deadline, attempted, interval}, nil
+	return valveOnceDeadline{at: deadline, text: text, attempted: attempted, interval: interval}, nil
 }
 
 func valveOnceFrame(row valveOnceIntent, state jsvalue.Value) (port uint32, frame []byte, minutes int, ok bool) {
@@ -439,7 +465,7 @@ func (b *backend) settleUncertainValveOnce(ctx context.Context, row valveOnceInt
 			return err
 		}
 	}
-	deadline, err := b.valveOnceConfirmation(ctx, row, &state)
+	deadline, err := b.valveOnceConfirmation(ctx, row, &state, now)
 	if err != nil {
 		return err
 	}
@@ -447,7 +473,7 @@ func (b *backend) settleUncertainValveOnce(ctx context.Context, row valveOnceInt
 	if validFrame {
 		row.minutes = minutes
 	}
-	anchor := valveInstant(deadline.attempted)
+	anchor, _ := valveAckInstant(deadline.attempted)
 	if observed, err := b.valveOnceObservation(ctx, row, anchor, minValveTime(now, deadline.at)); err != nil {
 		return err
 	} else if observed.id != "" {

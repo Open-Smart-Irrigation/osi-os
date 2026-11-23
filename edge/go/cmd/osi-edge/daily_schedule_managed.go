@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 	"time"
 
@@ -62,6 +63,9 @@ func pauseManagedDailySchedule(ctx context.Context, tx *sql.Conn, zoneID float64
 			continue
 		}
 		control, err := prepareLifecyclePlanClear(ctx, tx, eui, binding, "lifecycle_clear", now)
+		if err != nil && errors.Is(err, errPlanControlMalformed) {
+			return jsvalue.Value{}, scheduleRefusal(500, err.Error(), err.Error())
+		}
 		if err != nil {
 			return jsvalue.Value{}, err
 		}

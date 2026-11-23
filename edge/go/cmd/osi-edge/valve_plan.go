@@ -314,29 +314,35 @@ func invalidatePlanLifecycle(ctx context.Context, tx *sql.Tx, eui string, now ti
 	return writePlanControl(ctx, tx, eui, control)
 }
 
+var errPlanControlMalformed = errors.New("conditional_control_malformed")
+
 func validatePlanControl(control jsvalue.Value) error {
+	if control.Kind != jsvalue.Object {
+		return errPlanControlMalformed
+	}
 	for _, key := range []string{"flushes", "opaque", "required_push_ids", "predecessor_push_ids"} {
 		v := control.Get(key)
 		if v.Kind != jsvalue.Undefined && v.Kind != jsvalue.Array {
-			return errors.New("conditional_control_malformed")
+			return errPlanControlMalformed
 		}
 		if key == "required_push_ids" || key == "predecessor_push_ids" {
 			for _, id := range v.List {
 				if id.Kind != jsvalue.String || !id.Truthy() {
-					return errors.New("conditional_control_malformed")
+					return errPlanControlMalformed
 				}
 			}
 		}
 	}
 	if v := control.Get("readiness"); v.Kind != jsvalue.Undefined && v.Kind != jsvalue.Object {
-		return errors.New("conditional_control_malformed")
+		return errPlanControlMalformed
 	}
-	if control.Get("mode").ToString() == "LIFECYCLE_CLEAR" {
-		lifecycle := control.Get("lifecycle_clear")
-		if lifecycle.Kind != jsvalue.Object || !lifecycle.Get("revision").Truthy() ||
-			control.Get("desired_revision").ToString() != lifecycle.Get("revision").ToString() {
-			return errors.New("conditional_control_malformed")
-		}
+	lifecycle := control.Get("lifecycle_clear")
+	if lifecycle.Kind != jsvalue.Undefined && !validValveLifecycle(lifecycle) {
+		return errPlanControlMalformed
+	}
+	if control.Get("mode").ToString() == "LIFECYCLE_CLEAR" &&
+		(lifecycle.Kind != jsvalue.Object || !valveEffectValuesEqual(control.Get("desired_revision"), lifecycle.Get("revision"))) {
+		return errPlanControlMalformed
 	}
 	return nil
 }
@@ -351,6 +357,9 @@ func setFixedPlanMode(control *jsvalue.Value, reason string) {
 }
 
 func writePlanControl(ctx context.Context, tx planWriter, eui string, control jsvalue.Value) error {
+	if err := validatePlanControl(control); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO valve_settings(device_eui, conditional_control_json) VALUES (?,?)
 		ON CONFLICT(device_eui) DO UPDATE SET conditional_control_json=excluded.conditional_control_json,
 		updated_at=datetime('now')`, eui, valveJSON(control))
@@ -359,15 +368,21 @@ func writePlanControl(ctx context.Context, tx planWriter, eui string, control js
 
 func (b *backend) invalidateFixedTransition(ctx context.Context, eui, fallback string, control *jsvalue.Value, now time.Time) error {
 	transition := control.Get("fixed_generation_transition")
-	if transition.Get("state").ToString() != "PENDING" || transition.Get("from").ToString() != "GEN1" ||
-		transition.Get("to").ToString() != "GEN2" || !transition.Get("transition_id").Truthy() ||
-		!transition.Get("plan_revision").Truthy() || len(transition.Get("required_push_ids").List) == 0 {
+	if !pendingFixedValveTransition(transition) || !preparedFixedValveTransition(transition) {
 		return nil
 	}
 	schedules, err := queryZones(ctx, b.db, planRowsSQL, eui)
 	if err != nil {
 		return err
 	}
+	if sameFixedValveSnapshot(transition, schedules, fallback) {
+		return nil
+	}
+	supersedeFixedValveTransition(control, now)
+	return b.savePlanControl(ctx, eui, *control)
+}
+
+func fixedValveSnapshot(schedules []jsvalue.Value, fallback string) jsvalue.Value {
 	p := jsvalue.Property
 	var active []jsvalue.Value
 	var firstTimezone jsvalue.Value
@@ -387,7 +402,7 @@ func (b *backend) invalidateFixedTransition(ctx context.Context, eui, fallback s
 			p("effective_from", zoneFallback(row.Get("effective_from"), jsvalue.Nil())),
 			p("condition_policy_uuid", zoneFallback(row.Get("condition_policy_uuid"), jsvalue.Nil()))))
 	}
-	timezone := zoneFallback(firstTimezone, jsvalue.Str(fallback))
+	timezone := zoneFallback(firstTimezone, zoneFallback(jsvalue.Str(fallback), jsvalue.Str("UTC")))
 	for _, row := range active {
 		if zone := row.Get("timezone"); zone.Truthy() {
 			timezone = zone
@@ -397,13 +412,19 @@ func (b *backend) invalidateFixedTransition(ctx context.Context, eui, fallback s
 	sort.SliceStable(active, func(i, j int) bool {
 		return active[i].Get("schedule_uuid").ToString() < active[j].Get("schedule_uuid").ToString()
 	})
-	current := jsvalue.Obj(p("schedules", jsvalue.Arr(active...)), p("clock_timezone", timezone))
-	if stored := transition.Get("source_schedule_snapshot"); stored.Kind == jsvalue.Object && valveJSON(stored) == valveJSON(current) {
-		return nil
-	}
+	return jsvalue.Obj(p("schedules", jsvalue.Arr(active...)), p("clock_timezone", timezone))
+}
+
+func sameFixedValveSnapshot(transition jsvalue.Value, schedules []jsvalue.Value, fallback string) bool {
+	stored := transition.Get("source_schedule_snapshot")
+	return stored.Kind == jsvalue.Object && valveJSON(stored) == valveJSON(fixedValveSnapshot(schedules, fallback))
+}
+
+func supersedeFixedValveTransition(control *jsvalue.Value, now time.Time) {
+	p := jsvalue.Property
+	transition := control.Get("fixed_generation_transition")
 	transition.Set(p("state", jsvalue.Str("SUPERSEDED")))
 	transition.Set(p("superseded_at", jsvalue.Str(valveISO(now))))
 	transition.Set(p("superseded_reason", jsvalue.Str("source_schedule_changed")))
 	control.Set(p("fixed_generation_transition", transition))
-	return b.savePlanControl(ctx, eui, *control)
 }

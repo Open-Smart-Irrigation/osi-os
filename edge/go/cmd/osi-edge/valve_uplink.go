@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"strings"
@@ -529,23 +530,34 @@ func closeValveObservation(ctx context.Context, tx *sql.Tx, eui, id string, at, 
 	if command.Valid {
 		_, err = tx.ExecContext(ctx, `UPDATE irrigation_occurrences SET observed_close_at=?,updated_at=?
 			WHERE UPPER(device_eui)=? AND command_id=?`, at.ToString(), at.ToString(), eui, command.String)
+	} else if trigger.String == "unexplained" || trigger.String == "on_valve_schedule" {
+		err = recordPhysicalValveRun(ctx, tx, eui, id, trigger.String, opened, at)
+	}
+	if err != nil {
 		return err
 	}
-	if trigger.String != "unexplained" && trigger.String != "on_valve_schedule" {
-		return nil
+	if err := emitPlanRuntime(ctx, tx, eui, time.Now()); err != nil {
+		log.Printf("valve observation runtime %s: %v", eui, err)
 	}
+	if err := emitValveActuationArchive(ctx, tx, eui, id); err != nil {
+		log.Printf("valve observation archive %s: %v", eui, err)
+	}
+	return nil
+}
+
+func recordPhysicalValveRun(ctx context.Context, tx *sql.Tx, eui, id, trigger string, opened sql.NullString, at jsvalue.Value) error {
 	reason := "unexplained_on_valve_run"
-	if trigger.String == "on_valve_schedule" {
+	if trigger == "on_valve_schedule" {
 		reason = "on_valve_schedule_run"
 	}
 	payload := jsvalue.Obj(
 		jsvalue.Property("expectation_id", jsvalue.Str(id)),
-		jsvalue.Property("trigger", jsvalue.Str(trigger.String)),
+		jsvalue.Property("trigger", jsvalue.Str(trigger)),
 		jsvalue.Property("observed_open_at", valveText(opened)),
 		jsvalue.Property("observed_close_at", at),
 		jsvalue.Property("duration_minutes", jsvalue.Nil()),
 	)
-	_, err = tx.ExecContext(ctx, `INSERT INTO irrigation_events(user_id, irrigation_zone_id, action, reason, valve_deveui, payload_json)
+	_, err := tx.ExecContext(ctx, `INSERT INTO irrigation_events(user_id, irrigation_zone_id, action, reason, valve_deveui, payload_json)
 		SELECT user_id, irrigation_zone_id, 'IRRIGATE', ?, deveui, ?
 		FROM devices WHERE deveui=? AND deleted_at IS NULL AND user_id IS NOT NULL AND irrigation_zone_id IS NOT NULL
 		AND NOT EXISTS (SELECT 1 FROM irrigation_events WHERE action='IRRIGATE' AND valve_deveui=?

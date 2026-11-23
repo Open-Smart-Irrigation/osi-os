@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/status"
 
 	"osi-edge/internal/jsvalue"
 )
@@ -83,6 +84,16 @@ func requiredPlanRows(ctx context.Context, db scheduleQueryer, eui string, ids j
 		WHERE UPPER(device_eui)=? AND push_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`, eui, valveJSON(ids))
 }
 
+func orderRequiredPlanRows(rows, ids []jsvalue.Value) {
+	order := make(map[string]int, len(ids))
+	for i, id := range ids {
+		order[id.ToString()] = i
+	}
+	slices.SortStableFunc(rows, func(a, b jsvalue.Value) int {
+		return order[a.Get("push_id").ToString()] - order[b.Get("push_id").ToString()]
+	})
+}
+
 func planClearEvidence(row jsvalue.Value) (phase string, uncertain bool) {
 	raw := row.Get("transport_json").OrEmpty().ToString()
 	if raw == "" {
@@ -101,8 +112,20 @@ func planClearEvidence(row jsvalue.Value) (phase string, uncertain bool) {
 
 func clearPlanPushClaimable(row jsvalue.Value) bool {
 	phase, uncertain := planClearEvidence(row)
-	return phase == "" && !uncertain && row.Get("state").ToString() != "ACKED" &&
-		!slices.Contains([]string{"negative_ack", "malformed_ack", "ack_protocol_unverified"}, row.Get("error").ToString())
+	return phase == "" && !uncertain && !terminalPlanACK(row)
+}
+
+func terminalPlanACK(row jsvalue.Value) bool {
+	return row.Get("state").ToString() == "ACKED" || badPlanACK(row)
+}
+
+func badPlanACK(row jsvalue.Value) bool {
+	return slices.Contains([]string{"negative_ack", "malformed_ack", "ack_protocol_unverified"}, row.Get("error").ToString())
+}
+
+func preacceptancePlanFailure(row jsvalue.Value) bool {
+	phase, _ := planClearEvidence(row)
+	return phase == "enqueue_failed_before_acceptance" || phase == "enqueue_rejected"
 }
 
 func (b *backend) sendConditionalPlanClear(ctx context.Context, eui string, control jsvalue.Value, now time.Time) error {
@@ -156,8 +179,8 @@ func (b *backend) sendConditionalPlanClear(ctx context.Context, eui string, cont
 			return err
 		}
 		defer reconcile.Rollback()
-		flush.ok = false // Only clocks captured by this clear are superseded here.
-		if err := supersedePlanClock(ctx, reconcile, eui, flush); err != nil {
+		// Only clocks captured by this clear are superseded here.
+		if err := supersedePlanClock(ctx, reconcile, eui, planFlushResult{id: flush.id}); err != nil {
 			return err
 		}
 		if err := reconcile.Commit(); err != nil {
@@ -181,7 +204,7 @@ func (b *backend) sendPlanClearRows(ctx context.Context, eui string, control jsv
 	}
 	defer radio.conn.Close()
 	var failure *scheduleError
-	var rejected bool
+	rejected := control.Get("mode").ToString() == "LIFECYCLE_CLEAR" && slices.ContainsFunc(rows, preacceptancePlanFailure)
 	for _, row := range rows {
 		if !clearPlanPushClaimable(row) {
 			continue
@@ -198,11 +221,8 @@ func (b *backend) sendPlanClearRows(ctx context.Context, eui string, control jsv
 		}
 		if failure == nil {
 			details := jsvalue.Obj(p("push_id", row.Get("push_id")), p("accepted", jsvalue.Bool(false)),
-				p("phase", jsvalue.Str(phase)), p("error", jsvalue.Obj()))
+				p("phase", jsvalue.Str(phase)), p("queue_id", jsvalue.Nil()), p("error", planEnqueueError(phase, problem)))
 			failure = &scheduleError{status: 503, code: code, message: "Valve transport did not confirm the write", details: details}
-			if problem == nil {
-				failure.details.Set(p("error", jsvalue.Nil()))
-			}
 		}
 	}
 	readiness := planClearReadiness(revision, "PENDING", "awaiting_clear_ack")
@@ -219,6 +239,27 @@ func (b *backend) sendPlanClearRows(ctx context.Context, eui string, control jsv
 	return nil
 }
 
+func planEnqueueError(phase string, err error) jsvalue.Value {
+	p := jsvalue.Property
+	code, provenance := phase, "local_preflight"
+	switch phase {
+	case "UNKNOWN":
+		code, provenance = "enqueue_unknown", "post_start_unknown"
+	case "enqueue_rejected":
+		provenance = "chirpstack_enqueue_preacceptance"
+	case "enqueue_failed_before_acceptance":
+	default:
+		return jsvalue.Obj()
+	}
+	detail := jsvalue.Obj(p("step", jsvalue.Str("enqueueDownlink")), p("code", jsvalue.Str(code)),
+		p("classification", jsvalue.Str(phase)), p("accepted", jsvalue.Bool(false)), p("queue_id", jsvalue.Nil()),
+		p("provenance", jsvalue.Str(provenance)))
+	if st, ok := status.FromError(err); err != nil && ok {
+		detail.Set(p("grpcCode", jsvalue.Num(float64(st.Code()))))
+	}
+	return detail
+}
+
 func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time) error {
 	rows, err := queryZones(ctx, b.db, `SELECT device_eui,conditional_control_json FROM valve_settings
 		WHERE conditional_control_json IS NOT NULL AND conditional_control_json<>''`)
@@ -230,8 +271,14 @@ func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time
 		if err != nil {
 			return err
 		}
+		if err := validatePlanControl(control); err != nil {
+			return err
+		}
 		mode := control.Get("mode").ToString()
 		if (mode != "CONDITIONAL" && mode != "LIFECYCLE_CLEAR") || !control.Get("desired_revision").Truthy() {
+			continue
+		}
+		if mode == "LIFECYCLE_CLEAR" && control.Get("lifecycle_clear").Get("state").ToString() == "SUPERSEDED" {
 			continue
 		}
 		stage := control.Get("readiness").Get("state").ToString()
@@ -244,26 +291,28 @@ func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time
 		if err != nil {
 			return err
 		}
-		if mode == "LIFECYCLE_CLEAR" {
-			if slices.ContainsFunc(required, clearPlanPushClaimable) {
-				if err := b.sendPendingLifecycleClear(ctx, eui, control, required, now); err != nil {
-					log.Printf("valve %s pending lifecycle clear: %v", eui, err)
-				}
+		if slices.ContainsFunc(required, func(row jsvalue.Value) bool {
+			phase, uncertain := planClearEvidence(row)
+			return phase == "" && !uncertain
+		}) {
+			if mode == "LIFECYCLE_CLEAR" {
+				err = b.sendPendingLifecycleClear(ctx, eui, control, required, now)
+			} else {
+				err = b.sendConditionalPlanClear(ctx, eui, control, now)
 			}
-			continue
-		}
-		if slices.ContainsFunc(required, clearPlanPushClaimable) {
-			if err := b.sendConditionalPlanClear(ctx, eui, control, now); err != nil {
+			if err != nil {
 				log.Printf("valve %s pending clear: %v", eui, err)
 			}
 			continue
 		}
-		rejected := slices.ContainsFunc(required, func(row jsvalue.Value) bool {
-			phase, _ := planClearEvidence(row)
-			return phase == "enqueue_failed_before_acceptance" || phase == "enqueue_rejected"
-		})
-		prepared := valveInstant(control.Get("prepared_at").ToString())
-		if rejected && (prepared.IsZero() || now.Sub(prepared) >= 30*time.Minute) {
+		prepared, valid := parseDailyScheduleDate(control.Get("prepared_at").OrEmpty().ToString(), dailyScheduleLocation())
+		if slices.ContainsFunc(required, preacceptancePlanFailure) && (!valid || now.Sub(prepared) >= 30*time.Minute) {
+			if mode == "LIFECYCLE_CLEAR" {
+				if _, err := b.resendLifecycleClear(ctx, eui, control, now); err != nil {
+					log.Printf("valve %s lifecycle clear retry: %v", eui, err)
+				}
+				continue
+			}
 			modeRows, err := queryZones(ctx, b.db, planRowsSQL, eui)
 			if err != nil {
 				return err

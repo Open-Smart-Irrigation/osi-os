@@ -273,21 +273,16 @@ func scheduleFireAt(raw string, loc *time.Location) (time.Time, bool) {
 	if hour == "24" {
 		dayOffset++
 	}
-	date, err := time.Parse("2006-01-02", strings.Join(match[1:4], "-"))
-	if err != nil {
-		return time.Time{}, false
-	}
-	wall := date.AddDate(0, 0, dayOffset).Format("2006-01-02") +
-		"T" + match[4] + ":" + match[5] + ":" + second + fraction
+	wall := strings.Join(match[1:4], "-") + "T" + match[4] + ":" + match[5] + ":" + second + fraction
 	if offset == "" {
 		naive, err := time.Parse("2006-01-02T15:04:05", wall)
 		if err != nil {
 			return time.Time{}, false
 		}
-		return resolveScheduleWall(naive, loc), true
+		return resolveScheduleWall(naive.AddDate(0, 0, dayOffset), loc), true
 	}
 	at, err := time.Parse(time.RFC3339Nano, wall+offset)
-	return at, err == nil
+	return at.AddDate(0, 0, dayOffset), err == nil
 }
 
 func parseValveSchedule(body jsvalue.Value) (jsvalue.Value, error) {
@@ -384,12 +379,12 @@ func (b *backend) readValveSchedule(ctx context.Context, eui string, now time.Ti
 			once := valveOnceIntent{valve: valveDevice{eui: eui}, fireAt: row.Get("fire_at").ToString(),
 				expectation: sql.NullString{String: row.Get("expectation_id").OrEmpty().ToString(), Valid: row.Get("expectation_id").Truthy()},
 				attempted:   sql.NullString{String: attempted.OrEmpty().ToString(), Valid: attempted.Truthy()}}
-			confirmation, err := b.valveOnceConfirmation(ctx, once, &state)
+			confirmation, err := b.valveOnceConfirmation(ctx, once, &state, now)
 			if err != nil {
 				return jsvalue.Value{}, err
 			}
 			if !confirmation.at.Before(now.Truncate(time.Millisecond)) {
-				deadline = jsvalue.Str(valveISO(confirmation.at))
+				deadline = jsvalue.Str(confirmation.text)
 			}
 		}
 		row.Fields = slices.DeleteFunc(row.Fields, func(f jsvalue.Field) bool {

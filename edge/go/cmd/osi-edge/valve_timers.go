@@ -30,14 +30,14 @@ func (b *backend) valveClockTick(ctx context.Context) error {
 	if err := b.emitPendingConditionalPlans(ctx, now); err != nil {
 		log.Printf("valve pending clears: %v", err)
 	}
-	_, err := b.db.ExecContext(ctx, `UPDATE valve_schedule_pushes SET state='FAILED',
-		error=CASE WHEN purpose IN ('WEEKDAY_PLAN','DAYMASK_PLAN','SCHEDULER_STATUS') THEN 'stale_unconfirmed' ELSE 'no_ack_24h' END
-		WHERE state='QUEUED' AND datetime(queued_at)<datetime(?)`, valveISO(now.Add(-24*time.Hour)))
-	if err != nil {
-		return err
-	}
 	fallback := b.valveGatewayTimezone(ctx)
 	if err := b.maintainValveClockSettings(ctx, now, fallback); err != nil {
+		return err
+	}
+	if err := b.decommissionValvePlans(ctx, now); err != nil {
+		return err
+	}
+	if err := b.failStaleValvePushes(ctx, now); err != nil {
 		return err
 	}
 	rows, err := b.db.QueryContext(ctx, `SELECT d.deveui, z.timezone, v.strega_generation, v.last_clock_sync_queued_at,
@@ -83,6 +83,95 @@ func (b *backend) valveClockTick(ctx context.Context) error {
 		}
 	}
 	return tickErr
+}
+
+func (b *backend) failStaleValvePushes(ctx context.Context, now time.Time) error {
+	cutoff := valveISO(now.Add(-24 * time.Hour))
+	stale, err := queryZones(ctx, b.db, `SELECT DISTINCT device_eui FROM valve_schedule_pushes
+		WHERE state='QUEUED' AND purpose IN `+planPushPurposes+` AND datetime(queued_at)<datetime(?)`, cutoff)
+	if err != nil {
+		return err
+	}
+	_, err = b.db.ExecContext(ctx, `UPDATE valve_schedule_pushes SET state='FAILED',
+		error=CASE WHEN purpose IN `+planPushPurposes+` THEN 'stale_unconfirmed' ELSE 'no_ack_24h' END
+		WHERE state='QUEUED' AND datetime(queued_at)<datetime(?)`, cutoff)
+	if err != nil {
+		return err
+	}
+	for _, valve := range stale {
+		eui := valve.Get("device_eui").ToString()
+		if err := emitPlanRuntime(ctx, b.db, eui, now); err != nil {
+			log.Printf("stale valve push runtime %s: %v", eui, err)
+		}
+	}
+	return nil
+}
+
+func (b *backend) decommissionValvePlans(ctx context.Context, now time.Time) error {
+	retired, err := queryZones(ctx, b.db, `SELECT d.deveui, COALESCE(vs.strega_generation,'GEN1') AS generation
+		FROM devices d LEFT JOIN valve_settings vs ON vs.device_eui=d.deveui
+		WHERE d.type_id='STREGA_VALVE' AND d.deleted_at IS NOT NULL
+		AND EXISTS (SELECT 1 FROM valve_schedule_pushes p WHERE p.device_eui=d.deveui
+		    AND p.purpose IN ('WEEKDAY_PLAN','DAYMASK_PLAN') AND p.state='ACKED' AND p.plan_hash<>?)
+		AND NOT EXISTS (SELECT 1 FROM valve_schedule_pushes p WHERE p.device_eui=d.deveui
+		    AND p.purpose='SCHEDULER_STATUS' AND p.payload_hex='32' AND datetime(p.queued_at)>datetime(d.deleted_at))`,
+		planHash(nil))
+	if err != nil || len(retired) == 0 {
+		return err
+	}
+	for _, valve := range retired {
+		eui := strings.ToUpper(valve.Get("deveui").ToString())
+		frames := []planPush{{purpose: "SCHEDULER_STATUS", port: 21, data: []byte{'2'}}}
+		frames = append(frames, weekdayFrames([7][]planWindow{}, valve.Get("generation").ToString(), false)...)
+		rows, err := b.prepareDecommissionedValve(ctx, eui, frames, now)
+		if err != nil {
+			return err
+		}
+		if err := b.sendDecommissionedValve(ctx, eui, rows); err != nil {
+			log.Printf("decommission valve %s: %v", eui, err)
+		}
+	}
+	return nil
+}
+
+func (b *backend) prepareDecommissionedValve(ctx context.Context, eui string, frames []planPush, now time.Time) ([]jsvalue.Value, error) {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := supersedePlanPushes(ctx, tx, eui); err != nil {
+		return nil, err
+	}
+	ids, err := insertPlanPushes(ctx, tx, eui, frames, jsvalue.Value{})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM app_settings WHERE key=?", pendingValvePlan+eui); err != nil {
+		return nil, err
+	}
+	if err := emitPlanRuntime(ctx, tx, eui, now); err != nil {
+		log.Printf("decommission valve %s runtime: %v", eui, err)
+	}
+	rows, err := requiredPlanRows(ctx, tx, eui, jsvalue.Arr(ids...))
+	if err != nil {
+		return nil, err
+	}
+	return rows, tx.Commit()
+}
+
+func (b *backend) sendDecommissionedValve(ctx context.Context, eui string, rows []jsvalue.Value) error {
+	radio, err := openValveRadio()
+	if err != nil {
+		return err
+	}
+	defer radio.conn.Close()
+	var failures error
+	for _, row := range rows {
+		_, err := enqueuePlanPush(ctx, b.db, radio, eui, row)
+		failures = errors.Join(failures, err)
+	}
+	return failures
 }
 
 func (b *backend) maintainValveClockSettings(ctx context.Context, now time.Time, fallback string) error {

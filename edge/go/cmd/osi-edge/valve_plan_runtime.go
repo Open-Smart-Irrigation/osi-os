@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -34,13 +35,13 @@ func valveRuntimeGateway(ctx context.Context, db scheduleQueryer, eui string) (s
 	return gateway.String, nil
 }
 
-func emitPlanRuntime(ctx context.Context, tx *sql.Tx, eui string) error {
+func emitPlanRuntime(ctx context.Context, tx planWriter, eui string, now time.Time) error {
+	eui = strings.ToUpper(eui)
 	gateway, err := valveRuntimeGateway(ctx, tx, eui)
 	if err != nil || gateway == "" {
 		return err
 	}
 
-	now := time.Now()
 	pushes, err := valvePushSummary(ctx, tx, eui, now)
 	if err != nil {
 		return err
@@ -126,7 +127,7 @@ func (b *backend) emitValveRuntime(ctx context.Context, eui string) {
 			return err
 		}
 		defer tx.Rollback()
-		if err := emitPlanRuntime(ctx, tx, eui); err != nil {
+		if err := emitPlanRuntime(ctx, tx, eui, time.Now()); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -138,32 +139,47 @@ func (b *backend) emitValveRuntime(ctx context.Context, eui string) {
 func (b *backend) emitValveCancelEvents(ctx context.Context, eui, id string) {
 	b.emitValveRuntime(ctx, eui)
 	if id != "" {
-		if err := b.archiveCancelledValve(ctx, eui, id); err != nil {
+		if err := emitValveActuationArchive(ctx, b.db, eui, id); err != nil {
 			log.Printf("archive valve cancellation %s: %v", eui, err)
 		}
 	}
 }
 
-func (b *backend) archiveCancelledValve(ctx context.Context, eui, id string) error {
-	gateway, err := valveRuntimeGateway(ctx, b.db, eui)
+func emitValveActuationArchive(ctx context.Context, db planWriter, eui, id string) error {
+	gateway, err := valveRuntimeGateway(ctx, db, eui)
 	if err != nil || gateway == "" {
 		return err
 	}
-	rows, err := queryZones(ctx, b.db, `SELECT vae.*, COALESCE(z.zone_uuid,'') AS zone_uuid, ac.result_detail AS command_result_detail
+	rows, err := queryZones(ctx, db, `SELECT vae.*, z.zone_uuid, ac.result AS command_result, ac.result_detail AS command_result_detail
 		FROM valve_actuation_expectations vae
 		LEFT JOIN irrigation_zones z ON z.id=vae.zone_id AND z.deleted_at IS NULL
 		LEFT JOIN applied_commands ac ON ac.command_id=vae.command_id
-		WHERE vae.expectation_id=? AND vae.reconciliation_state='CANCELLED'`, id)
+		WHERE vae.expectation_id=? AND vae.reconciliation_state IN
+		('CANCELLED','OBSERVED_COMPLETE','STALE_NO_OBSERVATION','STALE_OPEN_OBSERVED')`, id)
 	if err != nil || len(rows) == 0 {
 		return err
 	}
 	row := rows[0]
+	if valveActuationLocalOnly(row) {
+		return nil
+	}
+	status := "OPEN_TIMEOUT"
+	switch {
+	case row.Get("reconciliation_state").ToString() == "CANCELLED":
+		status = "CANCELLED"
+	case row.Get("command_result").Truthy() && !strings.EqualFold(row.Get("command_result").ToString(), "APPLIED"):
+		status = "COMMAND_FAILED"
+	case row.Get("observed_open_at").Truthy() && row.Get("observed_close_at").Truthy():
+		status = "COMPLETED"
+	case row.Get("observed_open_at").Truthy():
+		status = "CLOSE_TIMEOUT"
+	}
 	p := jsvalue.Property
 	nullIfEmpty := func(key string) jsvalue.Value { return zoneFallback(row.Get(key), jsvalue.Nil()) }
 	archivedAt := zoneFallback(row.Get("observed_close_at"), row.Get("commanded_at"))
 	payload := jsvalue.Obj(p("contract_version", jsvalue.Num(1)), p("expectation_id", jsvalue.Str(id)),
 		p("device_eui", jsvalue.Str(strings.ToUpper(row.Get("device_eui").ToString()))),
-		p("zone_uuid", nullIfEmpty("zone_uuid")), p("status", jsvalue.Str("CANCELLED")), p("trigger", nullIfEmpty("trigger")),
+		p("zone_uuid", nullIfEmpty("zone_uuid")), p("status", jsvalue.Str(status)), p("trigger", nullIfEmpty("trigger")),
 		p("commanded_at", row.Get("commanded_at")), p("observed_open_at", nullIfEmpty("observed_open_at")),
 		p("observed_close_at", nullIfEmpty("observed_close_at")), p("expected_close_at", nullIfEmpty("expected_close_at")),
 		p("duration_seconds", row.Get("commanded_duration_seconds")), p("estimated_gross_liters", row.Get("estimated_gross_liters")),
@@ -177,8 +193,56 @@ func (b *backend) archiveCancelledValve(ctx context.Context, eui, id string) err
 	digest[6] = digest[6]&0x0f | 0x80
 	digest[8] = digest[8]&0x0f | 0x80
 	event := uuid.UUID(digest[:16]).String()
-	_, err = b.db.ExecContext(ctx, `INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,
+	_, err = db.ExecContext(ctx, `INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,
 		sync_version,occurred_at,gateway_device_eui) VALUES (?,'VALVE_ACTUATION',?,'VALVE_ACTUATION_ARCHIVED',?,0,?,?)
 		ON CONFLICT(event_uuid) DO NOTHING`, event, id, valveJSON(payload), archivedAt.ToString(), gateway)
 	return err
+}
+
+func valveActuationLocalOnly(row jsvalue.Value) bool {
+	if row.Get("command_id").Kind != jsvalue.Null {
+		return false
+	}
+	if row.Get("commanded_duration_seconds").ToString() == "-1" && row.Get("expected_close_at").ToString() == "" {
+		return true
+	}
+	transport, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
+	marker := transport.Get("physical_run")
+	if err == nil && (marker.Kind == jsvalue.Undefined || marker.Kind == jsvalue.Null) {
+		return false
+	}
+	legacy := marker.Get("legacy_v1_compatibility")
+	n := row.Get("commanded_duration_seconds")
+	if err != nil || row.Get("trigger").ToString() != "on_valve_schedule" ||
+		!valveWhole(n, 1, 9007199254740991) ||
+		!validArchiveInstant(row.Get("commanded_at")) || !validArchiveInstant(row.Get("expected_close_at")) ||
+		marker.Kind != jsvalue.Object || !valveWhole(marker.Get("version"), 1, 1) ||
+		marker.Get("source").ToString() != "explicit_report" ||
+		legacy.Kind != jsvalue.Object || !valveWhole(legacy.Get("version"), 1, 1) ||
+		legacy.Get("source").ToString() != "preexisting_on_valve_schedule" {
+		return true
+	}
+	for _, key := range []string{"earliest_possible_start_at", "latest_possible_end_at"} {
+		value := marker.Get(key)
+		if value.Kind != jsvalue.Null && !validArchiveInstant(value) {
+			return true
+		}
+	}
+	for _, key := range []string{"expectation_id", "commanded_at", "commanded_duration_seconds", "expected_close_at"} {
+		if !valveEffectValuesEqual(legacy.Get(key), row.Get(key)) {
+			return true
+		}
+	}
+	return false
+}
+
+var archiveInstant = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$`)
+
+func validArchiveInstant(value jsvalue.Value) bool {
+	raw := value.ToString()
+	if value.Kind != jsvalue.String || !archiveInstant.MatchString(raw) {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, raw)
+	return err == nil
 }

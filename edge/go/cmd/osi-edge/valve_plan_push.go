@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/status"
+
 	"osi-edge/internal/auth"
 	"osi-edge/internal/jsvalue"
 )
@@ -102,6 +104,9 @@ func (b *backend) queueValvePlanResend(ctx context.Context, eui, fallback string
 	if err != nil {
 		return 0, waits, err
 	}
+	if err := validatePlanControl(control); err != nil {
+		return 0, waits, err
+	}
 	if control.Get("mode").ToString() == "LIFECYCLE_CLEAR" {
 		count, err := b.resendLifecycleClear(ctx, eui, control, now)
 		return count, waits, err
@@ -167,13 +172,6 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 		return 0, waits, err
 	}
 	leavingConditional := control.Get("mode").ToString() == "CONDITIONAL" || control.Get("desired_revision").Truthy()
-	if _, err := fixedPlanFrames(ctx, b.db, eui, leavingConditional); err != nil {
-		return 0, waits, err
-	}
-	blocked, err := planBlockingObservation(ctx, b.db, eui)
-	if err != nil {
-		return 0, waits, err
-	}
 	if err := b.invalidateFixedTransition(ctx, eui, fallback, &control, now); err != nil {
 		return 0, waits, err
 	}
@@ -191,6 +189,13 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 		if err := b.savePlanControl(ctx, eui, control); err != nil {
 			return 0, waits, err
 		}
+	}
+	if _, err := fixedPlanFrames(ctx, b.db, eui, leavingConditional); err != nil {
+		return 0, waits, err
+	}
+	blocked, err := planBlockingObservation(ctx, b.db, eui)
+	if err != nil {
+		return 0, waits, err
 	}
 	var flushed planFlushResult
 	if !blocked {
@@ -235,7 +240,7 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 	if err := setPlanMarker(ctx, tx, pendingValvePlan+eui, pending); err != nil {
 		return 0, waits, err
 	}
-	if err := emitPlanRuntime(ctx, tx, eui); err != nil {
+	if err := emitPlanRuntime(ctx, tx, eui, time.Now()); err != nil {
 		log.Printf("valve snapshot runtime: %v", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -251,7 +256,7 @@ func setPlanMarker(ctx context.Context, tx *sql.Tx, key string, value jsvalue.Va
 	return err
 }
 
-func supersedePlanPushes(ctx context.Context, tx *sql.Tx, eui string) error {
+func supersedePlanPushes(ctx context.Context, tx planWriter, eui string) error {
 	_, err := tx.ExecContext(ctx, "UPDATE valve_schedule_pushes SET state='SUPERSEDED' WHERE UPPER(device_eui)=? AND state='QUEUED' AND purpose IN "+planPushPurposes, eui)
 	return err
 }
@@ -383,6 +388,9 @@ func enqueuePlanPush(ctx context.Context, db *sql.DB, radio *valveRadio, eui str
 		return "write_failed", errors.Join(err, errors.New("plan push no longer claimable"))
 	}
 	phase, _, problem := radio.enqueueValveFrame(ctx, eui, port, frame, &state)
+	if st, ok := status.FromError(problem); problem != nil && ok && phase == "UNKNOWN" {
+		state.Set(jsvalue.Property("error", jsvalue.Str(st.Message())))
+	}
 	_, err = db.ExecContext(ctx, "UPDATE valve_schedule_pushes SET transport_json=? WHERE push_id=?", valveJSON(state), id)
 	return phase, errors.Join(problem, err)
 }
@@ -399,7 +407,7 @@ func (b *backend) markValvePlanLost(ctx context.Context, eui string, rows []jsva
 			return err
 		}
 	}
-	if err := emitPlanRuntime(ctx, tx, eui); err != nil {
+	if err := emitPlanRuntime(ctx, tx, eui, time.Now()); err != nil {
 		log.Printf("valve snapshot loss runtime: %v", err)
 	}
 	return tx.Commit()

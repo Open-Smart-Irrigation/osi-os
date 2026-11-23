@@ -104,8 +104,16 @@ func (b *backend) recordValveACK(ctx context.Context, eui string, event, decoded
 		if err != nil {
 			return err
 		}
-		if count, err := result.RowsAffected(); err != nil || count == 0 {
+		count, err := result.RowsAffected()
+		if err != nil {
 			return err
+		}
+		if count == 0 {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			b.reconcileValveACKProfile(ctx, eui, event)
+			return nil
 		}
 	}
 	at := valveISO(received)
@@ -129,10 +137,14 @@ func (b *backend) recordValveACK(ctx context.Context, eui string, event, decoded
 			jsvalue.Property("state", jsvalue.Str("PENDING")),
 			jsvalue.Property("promoted_at", jsvalue.Str(at)),
 		)))
-		_, err := tx.ExecContext(ctx, `INSERT INTO valve_settings(device_eui, strega_generation, conditional_control_json) VALUES (?,'GEN2',?)
-			ON CONFLICT(device_eui) DO UPDATE SET strega_generation='GEN2', conditional_control_json=excluded.conditional_control_json,
-			updated_at=datetime('now')`, eui, valveJSON(control))
-		if err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO valve_settings(device_eui) VALUES (?)", eui); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE valve_settings SET strega_generation='GEN2',
+			sync_version=COALESCE(sync_version,0)+1,updated_at=datetime('now') WHERE device_eui=?`, eui); err != nil {
+			return err
+		}
+		if err := writePlanControl(ctx, tx, eui, control); err != nil {
 			return err
 		}
 		generation = "GEN2"
@@ -169,7 +181,7 @@ func (b *backend) recordValveACK(ctx context.Context, eui string, event, decoded
 		b.emitValveRuntime(ctx, eui)
 	}
 	if generation == "GEN2" {
-		b.reconcileValveACKProfile(ctx, eui, event.Get("deviceInfo").Get("deviceProfileId").OrEmpty().ToString())
+		b.reconcileValveACKProfile(ctx, eui, event)
 	}
 	return nil
 }
@@ -336,26 +348,9 @@ func markValveClearReady(ctx context.Context, tx *sql.Tx, eui, generation string
 	return writePlanControl(ctx, tx, eui, control)
 }
 
-func (b *backend) reconcileValveACKProfile(ctx context.Context, eui, current string) {
-	profile := envValveValue("CHIRPSTACK_PROFILE_STREGA_GEN2")
-	if profile == "" || jsvalue.Trim(current) == profile {
-		return
-	}
-	schedules, err := queryZones(ctx, b.db, planRowsSQL, eui)
-	if err != nil {
+func (b *backend) reconcileValveACKProfile(ctx context.Context, eui string, event jsvalue.Value) {
+	current := jsvalue.Trim(event.Get("deviceInfo").Get("deviceProfileId").OrEmpty().ToString())
+	if err := b.reconcileValveGeneration(ctx, eui, current); err != nil {
 		log.Printf("valve ACK profile %s: %v", eui, err)
-		return
-	}
-	if _, err := planScheduleMode(ctx, b.db, schedules); err != nil {
-		return
-	}
-	radio, err := openValveRadio()
-	if err != nil {
-		log.Printf("valve ACK profile %s: %v", eui, err)
-		return
-	}
-	defer radio.conn.Close()
-	if _, problem := radio.setDeviceProfile(ctx, eui, profile); problem != nil {
-		log.Printf("valve ACK profile %s: %v", eui, problem.err)
 	}
 }

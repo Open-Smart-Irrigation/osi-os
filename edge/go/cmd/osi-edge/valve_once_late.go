@@ -68,7 +68,7 @@ func (b *backend) correctLateValveOnceIntent(ctx context.Context, row valveOnceI
 			transport.Set(jsvalue.Property("once_interval_minutes", audit.Get("interval")))
 		}
 	}
-	deadline, err := b.valveOnceConfirmation(ctx, row, &transport)
+	deadline, err := b.valveOnceConfirmation(ctx, row, &transport, now)
 	if err != nil {
 		return err
 	}
@@ -79,7 +79,8 @@ func (b *backend) correctLateValveOnceIntent(ctx context.Context, row valveOnceI
 	if now.After(end) {
 		return nil
 	}
-	observed, err := b.valveOnceObservation(ctx, row, valveInstant(deadline.attempted), end)
+	attempted, _ := valveAckInstant(deadline.attempted)
+	observed, err := b.valveOnceObservation(ctx, row, attempted, end)
 	if err != nil || observed.id == "" {
 		return err
 	}
