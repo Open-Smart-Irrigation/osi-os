@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"osi-edge/internal/httpbody"
 	"strings"
 	"time"
 
@@ -92,7 +93,7 @@ type valveListRow struct {
 	scheduleCount               int
 }
 
-func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params) {
+func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, request httpbody.Body) {
 	session, ok := b.valveUser(w, r, false)
 	if !ok {
 		return
@@ -262,7 +263,7 @@ func (b *backend) cancellableValves(ctx context.Context, eui string) ([]cancella
 	return active, rows.Err()
 }
 
-func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params) {
+func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, request httpbody.Body) {
 	session, ok := b.valveUser(w, r, true)
 	if !ok {
 		return
@@ -283,11 +284,7 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params) 
 			return
 		}
 	}
-	body, err := parseBody(w, r)
-	if err != nil {
-		sendText(w, 500, "text/plain", "Internal Server Error")
-		return
-	}
+	body := request.Value
 	b.writes.RLock()
 	defer b.writes.RUnlock()
 	valveWriter.Lock()

@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"osi-edge/internal/httpbody"
 	"strings"
 	"sync"
 	"time"
@@ -69,7 +70,7 @@ func (b *backend) valveUser(w http.ResponseWriter, r *http.Request, cancel bool)
 	return session, true
 }
 
-func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params) {
+func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params, request httpbody.Body) {
 	session, ok := b.valveUser(w, r, false)
 	if !ok {
 		return
@@ -87,11 +88,7 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params)
 		}
 	}
 
-	body, err := parseBody(w, r)
-	if err != nil {
-		sendText(w, 500, "text/plain", "Internal Server Error")
-		return
-	}
+	body := request.Value
 	action, minutes, refusal := valveAction(body, r.URL.Query())
 	if refusal != "" {
 		message(w, 400, refusal)
@@ -102,7 +99,7 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params)
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
 	var found int
-	err = b.db.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? AND username=?",
+	err := b.db.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? AND username=?",
 		session.UserID, session.Username.ToString()).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		message(w, 401, "User not found")
