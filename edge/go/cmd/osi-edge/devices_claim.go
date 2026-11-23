@@ -1,0 +1,1394 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf16"
+
+	"github.com/chirpstack/chirpstack/api/go/v4/api"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
+	"osi-edge/internal/auth"
+	"osi-edge/internal/httpbody"
+	"osi-edge/internal/jsvalue"
+)
+
+func init() {
+	register("POST", "/api/devices", (*backend).claimDevice)
+	register("PUT", "/api/devices/:deveui/name", (*backend).renameDevice)
+}
+
+const entityNameMaxCodePoints = 100
+
+func nameTrimSpace(unit uint16) bool {
+	switch unit {
+	case 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff:
+		return true
+	}
+	return unit >= 0x2000 && unit <= 0x200a
+}
+
+func nameControlCharacter(unit uint16) bool {
+	return unit <= 0x1f || unit >= 0x7f && unit <= 0x9f || unit == 0x2028 || unit == 0x2029
+}
+
+type entityNameError struct {
+	code string
+}
+
+func (e *entityNameError) body() []jsvalue.Field {
+	return []jsvalue.Field{
+		jsvalue.Property("message", jsvalue.Str("Device name is not valid")),
+		jsvalue.Property("reason", jsvalue.Str(e.code)),
+	}
+}
+
+func hasLoneSurrogate(text []uint16) bool {
+	for i := 0; i < len(text); i++ {
+		unit := text[i]
+		if unit >= 0xd800 && unit <= 0xdbff {
+			next := uint16(0)
+			if i+1 < len(text) {
+				next = text[i+1]
+			}
+			if next < 0xdc00 || next > 0xdfff {
+				return true
+			}
+			i++
+		} else if unit >= 0xdc00 && unit <= 0xdfff {
+			return true
+		}
+	}
+	return false
+}
+
+func utf16CodePoints(units []uint16) int {
+	count := 0
+	for i := 0; i < len(units); i++ {
+		if units[i] >= 0xd800 && units[i] <= 0xdbff && i+1 < len(units) && units[i+1] >= 0xdc00 && units[i+1] <= 0xdfff {
+			i++
+		}
+		count++
+	}
+	return count
+}
+
+func normalizeEntityName(raw jsvalue.Value) (string, *entityNameError) {
+	if raw.Kind == jsvalue.Undefined || raw.Kind == jsvalue.Null {
+		return "", &entityNameError{code: "name_empty"}
+	}
+	if raw.Kind != jsvalue.String {
+		return "", &entityNameError{code: "name_invalid_unicode"}
+	}
+	text := raw.Text
+	if hasLoneSurrogate(text) {
+		return "", &entityNameError{code: "name_invalid_unicode"}
+	}
+	start, end := 0, len(text)
+	for start < end && nameTrimSpace(text[start]) {
+		start++
+	}
+	for end > start && nameTrimSpace(text[end-1]) {
+		end--
+	}
+	trimmed := text[start:end]
+	if len(trimmed) == 0 {
+		return "", &entityNameError{code: "name_empty"}
+	}
+	if utf16CodePoints(trimmed) > entityNameMaxCodePoints {
+		return "", &entityNameError{code: "name_too_long"}
+	}
+	for _, unit := range trimmed {
+		if nameControlCharacter(unit) {
+			return "", &entityNameError{code: "name_control_characters"}
+		}
+	}
+	return string(utf16.Decode(trimmed)), nil
+}
+
+type scopeProblem struct {
+	status  int
+	message string
+}
+
+func (p *scopeProblem) publicMessage() string {
+	if p.status == 404 {
+		return "Device not found"
+	}
+	if p.status == 403 {
+		return "Forbidden"
+	}
+	return p.message
+}
+
+func scopeRespond(w http.ResponseWriter, problem *scopeProblem) {
+	respond(w, problem.status, jsvalue.Property("message", jsvalue.Str(problem.publicMessage())))
+}
+
+type scopeUser struct {
+	id       int64
+	role     string
+	disabled bool
+}
+
+func (b *backend) loadScopeUser(ctx context.Context, userUUID string) (scopeUser, *scopeProblem) {
+	if userUUID == "" {
+		return scopeUser{}, &scopeProblem{500, "resolveScope called without user_uuid"}
+	}
+	var id int64
+	var role, disabled sql.NullString
+	err := b.db.QueryRowContext(ctx, "SELECT id, role, disabled_at FROM users WHERE user_uuid = ?", userUUID).Scan(&id, &role, &disabled)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return scopeUser{}, &scopeProblem{403, "unknown user"}
+		}
+		return scopeUser{}, &scopeProblem{500, err.Error()}
+	}
+	return scopeUser{id: id, role: role.String, disabled: disabled.Valid && disabled.String != ""}, nil
+}
+
+func (b *backend) assertEnabledAccount(ctx context.Context, userUUID string) *scopeProblem {
+	user, problem := b.loadScopeUser(ctx, userUUID)
+	if problem != nil {
+		return problem
+	}
+	if user.disabled {
+		return &scopeProblem{403, "account disabled"}
+	}
+	return nil
+}
+
+func (b *backend) assertFreshRole(ctx context.Context, userUUID, role string) *scopeProblem {
+	user, problem := b.loadScopeUser(ctx, userUUID)
+	if problem != nil {
+		return problem
+	}
+	if user.disabled {
+		return &scopeProblem{403, "account disabled"}
+	}
+	if user.role != role {
+		return &scopeProblem{403, "insufficient role"}
+	}
+	return nil
+}
+
+func scopeCanMutate(role string) bool {
+	return role == "admin" || role == "researcher"
+}
+
+func (b *backend) zoneScopeUUIDs(ctx context.Context, user scopeUser, userUUID string) (map[string]bool, *scopeProblem) {
+	zones := make(map[string]bool)
+	for _, query := range []string{
+		`SELECT zone_uuid FROM irrigation_zones WHERE user_id = ? AND deleted_at IS NULL AND zone_uuid IS NOT NULL`,
+		`SELECT zone_uuid FROM user_zone_assignments WHERE user_uuid = ? AND deleted_at IS NULL`,
+	} {
+		var arg any
+		if strings.Contains(query, "user_id = ?") {
+			arg = user.id
+		} else {
+			arg = userUUID
+		}
+		rows, err := b.db.QueryContext(ctx, query, arg)
+		if err != nil {
+			return nil, &scopeProblem{500, err.Error()}
+		}
+		for rows.Next() {
+			var uuid sql.NullString
+			if err := rows.Scan(&uuid); err != nil {
+				rows.Close()
+				return nil, &scopeProblem{500, err.Error()}
+			}
+			if uuid.Valid {
+				zones[uuid.String] = true
+			}
+		}
+		rows.Close()
+	}
+	return zones, nil
+}
+
+func (b *backend) assertFreshZoneAccess(ctx context.Context, userUUID, zoneUUID string) *scopeProblem {
+	user, problem := b.loadScopeUser(ctx, userUUID)
+	if problem != nil {
+		return problem
+	}
+	if user.disabled {
+		return &scopeProblem{403, "account disabled"}
+	}
+	zones, problem := b.zoneScopeUUIDs(ctx, user, userUUID)
+	if problem != nil {
+		return problem
+	}
+	if !zones[zoneUUID] {
+		return &scopeProblem{404, "zone not found"}
+	}
+	return nil
+}
+
+func (b *backend) assertFreshDeviceAccess(ctx context.Context, userUUID, deveui string) *scopeProblem {
+	var typeID, zoneUUID sql.NullString
+	var zoneID sql.NullInt64
+	err := b.db.QueryRowContext(ctx,
+		`SELECT d.type_id, d.irrigation_zone_id, iz.zone_uuid
+		   FROM devices d LEFT JOIN irrigation_zones iz
+		     ON iz.id = d.irrigation_zone_id AND iz.deleted_at IS NULL
+		  WHERE d.deveui = ? AND d.deleted_at IS NULL`, deveui).Scan(&typeID, &zoneID, &zoneUUID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return &scopeProblem{404, "device not found"}
+		}
+		return &scopeProblem{500, err.Error()}
+	}
+	user, problem := b.loadScopeUser(ctx, userUUID)
+	if problem != nil {
+		return problem
+	}
+	if user.disabled {
+		return &scopeProblem{403, "account disabled"}
+	}
+	if typeID.String == "SENSECAP_S2120" || typeID.String == "AQUASCOPE_LORAIN" {
+		return nil
+	}
+	if !zoneUUID.Valid || zoneUUID.String == "" {
+		return &scopeProblem{404, "device not found"}
+	}
+	zones, problem := b.zoneScopeUUIDs(ctx, user, userUUID)
+	if problem != nil {
+		return problem
+	}
+	if !zones[zoneUUID.String] {
+		return &scopeProblem{404, "device not found"}
+	}
+	return nil
+}
+
+func (b *backend) resolveZoneUUIDByID(ctx context.Context, zoneID int64) (string, bool) {
+	var uuid sql.NullString
+	err := b.db.QueryRowContext(ctx, "SELECT zone_uuid FROM irrigation_zones WHERE id = ? AND deleted_at IS NULL", zoneID).Scan(&uuid)
+	if err != nil || !uuid.Valid || uuid.String == "" {
+		return "", false
+	}
+	return uuid.String, true
+}
+
+var validDeviceTypes = map[string]bool{
+	"KIWI_SENSOR": true, "STREGA_VALVE": true, "DRAGINO_LSN50": true, "TEKTELIC_CLOVER": true,
+	"SENSECAP_S2120": true, "AQUASCOPE_LORAIN": true, "MILESIGHT_UC512": true, "DRAGINO_SDI12": true,
+	"RAK10701_FIELD_TESTER": true,
+}
+
+func deviceApplicationID(typeID string) string {
+	switch typeID {
+	case "STREGA_VALVE", "MILESIGHT_UC512":
+		return strings.TrimSpace(os.Getenv("CHIRPSTACK_APP_ACTUATORS"))
+	case "RAK10701_FIELD_TESTER":
+		return strings.TrimSpace(os.Getenv("CHIRPSTACK_APP_FIELD_TESTER"))
+	case "KIWI_SENSOR", "DRAGINO_LSN50", "TEKTELIC_CLOVER", "SENSECAP_S2120", "AQUASCOPE_LORAIN", "DRAGINO_SDI12":
+		return strings.TrimSpace(os.Getenv("CHIRPSTACK_APP_SENSORS"))
+	}
+	return ""
+}
+
+func deviceProfileID(typeID string) string {
+	var env string
+	switch typeID {
+	case "KIWI_SENSOR":
+		env = "CHIRPSTACK_PROFILE_KIWI"
+	case "STREGA_VALVE":
+		env = "CHIRPSTACK_PROFILE_STREGA"
+	case "DRAGINO_LSN50":
+		env = "CHIRPSTACK_PROFILE_LSN50"
+	case "TEKTELIC_CLOVER":
+		env = "CHIRPSTACK_PROFILE_CLOVER"
+	case "SENSECAP_S2120":
+		env = "CHIRPSTACK_PROFILE_S2120"
+	case "AQUASCOPE_LORAIN":
+		env = "CHIRPSTACK_PROFILE_LORAIN"
+	case "MILESIGHT_UC512":
+		env = "CHIRPSTACK_PROFILE_UC512"
+	case "DRAGINO_SDI12":
+		env = "CHIRPSTACK_PROFILE_SDI12"
+	case "RAK10701_FIELD_TESTER":
+		env = "CHIRPSTACK_PROFILE_RAK10701"
+	default:
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv(env))
+}
+
+func hex32(text string) bool {
+	if len(text) != 32 {
+		return false
+	}
+	for _, r := range text {
+		if !strings.ContainsRune("0123456789ABCDEF", r) {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {
+	zoneID, actorUUID, ok := b.scopedClaimGuard(w, r, body.Value)
+	if !ok {
+		return
+	}
+	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
+	if failure != nil {
+		deviceAPIFailure(w, failure)
+		return
+	}
+	bodyValue := body.Value
+	deveui := upperTrim(bodyValue.Get("deveui").OrEmpty().ToString())
+	name := bodyValue.Get("name")
+	typeID := jsOrText(bodyValue.Get("type_id"))
+	appkey := upperTrim(bodyValue.Get("appkey").OrEmpty().ToString())
+	if deveui == "" || !name.Truthy() || typeID == "" {
+		message(w, 400, "Missing required fields: deveui, name, type_id")
+		return
+	}
+	if !validDeviceTypes[typeID] {
+		message(w, 400, "Invalid type_id")
+		return
+	}
+	stregaGeneration := ""
+	if typeID == "STREGA_VALVE" {
+		stregaGeneration = upperTrim(bodyValue.Get("strega_generation").OrEmpty().ToString())
+	}
+	if stregaGeneration != "" && stregaGeneration != "GEN1" && stregaGeneration != "GEN2" {
+		message(w, 400, "strega_generation must be GEN1 or GEN2")
+		return
+	}
+	normalizedName, nameProblem := normalizeEntityName(name)
+	if nameProblem != nil {
+		respond(w, 400, nameProblem.body()...)
+		return
+	}
+	ctx := r.Context()
+	var userID int64
+	err := b.db.QueryRowContext(ctx, "SELECT id FROM users WHERE id = ? AND username = ?",
+		session.UserID, session.Username.ToString()).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		message(w, 401, "User not found")
+		return
+	}
+	if err != nil {
+		log.Printf("post-devices: %v", err)
+		message(w, 500, "device-api failed")
+		return
+	}
+	existingRows, err := queryValues(ctx, b.db,
+		"SELECT d.*, vs.strega_generation FROM devices d LEFT JOIN valve_settings vs ON vs.device_eui = d.deveui WHERE d.deveui = '"+strings.ReplaceAll(deveui, "'", "''")+"'")
+	if err != nil {
+		log.Printf("post-devices: %v", err)
+		message(w, 500, "device-api failed")
+		return
+	}
+	var existing jsvalue.Value
+	if len(existingRows) > 0 {
+		existing = existingRows[0]
+	}
+	b.writes.RLock()
+	defer b.writes.RUnlock()
+	b.claimDeviceRow(w, ctx, claimInput{
+		userID:           userID,
+		deveui:           deveui,
+		name:             normalizedName,
+		typeID:           typeID,
+		appkey:           appkey,
+		stregaGeneration: stregaGeneration,
+		zoneID:           zoneID,
+		actorUUID:        actorUUID,
+		existing:         existing,
+	})
+}
+
+func deviceAPIFailure(w http.ResponseWriter, failure *auth.AuthError) {
+	if failure.Status == 401 {
+		deviceAuth401(w, failure.Message)
+		return
+	}
+	respond(w, 500,
+		jsvalue.Property("error", jsvalue.Str("device-api failed")),
+		jsvalue.Property("message", jsvalue.Str(failure.Message)),
+	)
+}
+
+func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body jsvalue.Value) (*int64, string, bool) {
+	if !scopedAccess() {
+		return nil, "", true
+	}
+	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
+	if failure != nil {
+		respond(w, failure.Status, jsvalue.Property("message", jsvalue.Str(failure.Message)))
+		return nil, "", false
+	}
+	ctx := r.Context()
+	var id int64
+	var userUUID, role sql.NullString
+	err := b.db.QueryRowContext(ctx,
+		"SELECT id, user_uuid, role FROM users WHERE id = ? AND username = ? LIMIT 1",
+		session.UserID, session.Username.ToString()).Scan(&id, &userUUID, &role)
+	if err != nil || !userUUID.Valid || userUUID.String == "" {
+		message(w, 401, "Unauthorized")
+		return nil, "", false
+	}
+	if problem := b.assertFreshRole(ctx, userUUID.String, role.String); problem != nil {
+		scopeRespond(w, problem)
+		return nil, "", false
+	}
+	if !scopeCanMutate(role.String) {
+		scopeRespond(w, &scopeProblem{403, "insufficient role"})
+		return nil, "", false
+	}
+	deveui := upperTrim(body.Get("deveui").OrEmpty().ToString())
+	if deveui == "" {
+		scopeRespond(w, &scopeProblem{400, "Device EUI is required"})
+		return nil, "", false
+	}
+	var zoneID *int64
+	rawZone := body.Get("zone_id")
+	if rawZone.Kind != jsvalue.Undefined && rawZone.Kind != jsvalue.Null && !isEmptyString(rawZone) {
+		number := rawZone.ToNumber()
+		if math.IsNaN(number) || math.IsInf(number, 0) || math.Trunc(number) != number {
+			scopeRespond(w, &scopeProblem{400, "zone_id must be an integer zone id"})
+			return nil, "", false
+		}
+		id64 := int64(number)
+		zoneUUID, found := b.resolveZoneUUIDByID(ctx, id64)
+		if !found {
+			scopeRespond(w, &scopeProblem{404, "zone not found"})
+			return nil, "", false
+		}
+		if problem := b.assertFreshZoneAccess(ctx, userUUID.String, zoneUUID); problem != nil {
+			scopeRespond(w, problem)
+			return nil, "", false
+		}
+		zoneID = &id64
+	}
+	var existingZoneID sql.NullInt64
+	var existingZoneUUID, existingZoneName sql.NullString
+	err = b.db.QueryRowContext(ctx,
+		"SELECT d.irrigation_zone_id, iz.zone_uuid, iz.name AS current_zone_name FROM devices d "+
+			"LEFT JOIN irrigation_zones iz ON iz.id = d.irrigation_zone_id "+
+			"WHERE d.deveui = ? AND d.deleted_at IS NULL", deveui).Scan(&existingZoneID, &existingZoneUUID, &existingZoneName)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		scopeRespond(w, &scopeProblem{500, err.Error()})
+		return nil, "", false
+	}
+	if err == nil && existingZoneUUID.Valid && existingZoneUUID.String != "" {
+		if problem := b.assertFreshDeviceAccess(ctx, userUUID.String, deveui); problem != nil {
+			scopeRespond(w, problem)
+			return nil, "", false
+		}
+	}
+	if err == nil && existingZoneID.Valid && zoneID != nil && *zoneID != existingZoneID.Int64 {
+		nameValue := jsvalue.Nil()
+		if existingZoneName.Valid {
+			nameValue = jsvalue.Str(existingZoneName.String)
+		}
+		respond(w, 409,
+			jsvalue.Property("message", jsvalue.Str("Device is already assigned to a zone")),
+			jsvalue.Property("current_zone_id", jsvalue.Num(float64(existingZoneID.Int64))),
+			jsvalue.Property("current_zone_name", nameValue),
+		)
+		return nil, "", false
+	}
+	return zoneID, userUUID.String, true
+}
+
+func isEmptyString(v jsvalue.Value) bool {
+	return v.Kind == jsvalue.String && len(v.Text) == 0
+}
+
+type claimInput struct {
+	userID           int64
+	deveui           string
+	name             string
+	typeID           string
+	appkey           string
+	stregaGeneration string
+	zoneID           *int64
+	actorUUID        string
+	existing         jsvalue.Value
+}
+
+func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, input claimInput) {
+	now := timestamp()
+	gatewayEUI := upperTrim(os.Getenv("DEVICE_EUI"))
+	applicationID := deviceApplicationID(input.typeID)
+	profileID := deviceProfileID(input.typeID)
+	joinEUI := ""
+	if input.typeID == "AQUASCOPE_LORAIN" {
+		joinEUI = "4943485448592021"
+	}
+	if applicationID == "" || profileID == "" {
+		message(w, 503, "Unsupported device type or missing ChirpStack application/profile mapping")
+		return
+	}
+	if !hex32(input.appkey) {
+		message(w, 400, "AppKey is required for LoRa registration and must be 32 hex characters")
+		return
+	}
+	storedGEN2 := false
+	if input.existing.Kind == jsvalue.Object && jsOrText(input.existing.Get("strega_generation")) == "GEN2" {
+		storedGEN2 = true
+	}
+	generation := "GEN1"
+	if input.stregaGeneration == "GEN2" || storedGEN2 {
+		generation = "GEN2"
+	}
+	if input.typeID == "STREGA_VALVE" && generation == "GEN2" {
+		if gen2 := strings.TrimSpace(os.Getenv("CHIRPSTACK_PROFILE_STREGA_GEN2")); gen2 != "" {
+			profileID = gen2
+		} else {
+			log.Printf("[devices] CHIRPSTACK_PROFILE_STREGA_GEN2 unset; registering %s on the Gen1 profile", input.deveui)
+		}
+	}
+	zoneLiteral := "NULL"
+	if input.zoneID != nil {
+		zoneLiteral = fmt.Sprintf("%d", *input.zoneID)
+	}
+	var action string
+	var nextSyncVersion int64
+	var effectiveGatewayEUI string
+	var statement string
+	var effectiveZone *int64
+	if input.existing.Kind == jsvalue.Object {
+		existingType := jsOrText(input.existing.Get("type_id"))
+		if existingType != "" && existingType != input.typeID {
+			message(w, 409, "Device exists with different type_id ("+existingType+")")
+			return
+		}
+		existingUser := input.existing.Get("user_id")
+		if existingUser.Kind == jsvalue.Number && existingUser.Num != float64(input.userID) {
+			message(w, 409, "Device already claimed by another user")
+			return
+		}
+		currentVersion := int64(0)
+		if version := input.existing.Get("sync_version"); version.Kind == jsvalue.Number {
+			currentVersion = int64(version.Num)
+		}
+		nextSyncVersion = currentVersion + 1
+		effectiveGatewayEUI = upperTrim(jsOrText(input.existing.Get("gateway_device_eui")))
+		if effectiveGatewayEUI == "" {
+			effectiveGatewayEUI = gatewayEUI
+		}
+		if input.zoneID != nil {
+			effectiveZone = input.zoneID
+		} else if z := input.existing.Get("irrigation_zone_id"); z.Kind == jsvalue.Number {
+			id := int64(z.Num)
+			effectiveZone = &id
+		}
+		statement = "UPDATE devices SET user_id = " + fmt.Sprintf("%d", input.userID) +
+			", irrigation_zone_id = COALESCE(irrigation_zone_id, " + zoneLiteral + ")" +
+			", name = '" + strings.ReplaceAll(input.name, "'", "''") + "'" +
+			", gateway_device_eui = '" + strings.ReplaceAll(effectiveGatewayEUI, "'", "''") + "'" +
+			", chirpstack_app_id = '" + strings.ReplaceAll(applicationID, "'", "''") + "'" +
+			", sync_version = " + fmt.Sprintf("%d", nextSyncVersion) +
+			", claimed_at = COALESCE(claimed_at, '" + now + "')" +
+			", updated_at = '" + now + "'" +
+			", deleted_at = NULL" +
+			" WHERE deveui = '" + strings.ReplaceAll(input.deveui, "'", "''") + "'"
+		if existingUser.Kind == jsvalue.Number {
+			action = "updated"
+		} else {
+			action = "claimed"
+		}
+	} else {
+		nextSyncVersion = 1
+		effectiveGatewayEUI = gatewayEUI
+		valveState := "NULL"
+		if input.typeID == "STREGA_VALVE" {
+			valveState = "'CLOSED'"
+		}
+		statement = "INSERT INTO devices (deveui,name,type_id,user_id,irrigation_zone_id,current_state,target_state,gateway_device_eui,chirpstack_app_id,sync_version,deleted_at,created_at,updated_at,claimed_at) VALUES ('" +
+			strings.ReplaceAll(input.deveui, "'", "''") + "','" + strings.ReplaceAll(input.name, "'", "''") + "','" + input.typeID + "'," + fmt.Sprintf("%d", input.userID) + "," +
+			zoneLiteral + "," +
+			valveState + "," + valveState + ",'" + strings.ReplaceAll(effectiveGatewayEUI, "'", "''") + "','" + strings.ReplaceAll(applicationID, "'", "''") + "',1,NULL,'" +
+			now + "','" + now + "','" + now + "')"
+		action = "created"
+	}
+	radio, err := openValveRadio()
+	if err != nil {
+		provisioningFailed(w, &provisioningError{err: err, step: "chirpstack"})
+		return
+	}
+	defer radio.conn.Close()
+	provisioned, provErr := radio.ensureDeviceProvisioned(ctx, input, profileID, applicationID, joinEUI)
+	if provErr != nil {
+		if provErr.deviceCreated {
+			radio.deleteDeviceBestEffort(ctx, input.deveui)
+		}
+		provisioningFailed(w, provErr)
+		return
+	}
+	dbErr := b.applyClaim(ctx, input, statement, generation, now)
+	if dbErr != nil {
+		if provisioned.deviceCreated {
+			radio.deleteDeviceBestEffort(ctx, input.deveui)
+		}
+		provisioningFailed(w, &provisioningError{err: dbErr, step: "db"})
+		return
+	}
+	responseFields := []jsvalue.Field{
+		jsvalue.Property("deveui", jsvalue.Str(input.deveui)),
+		jsvalue.Property("name", jsvalue.Str(input.name)),
+		jsvalue.Property("type_id", jsvalue.Str(input.typeID)),
+		jsvalue.Property("last_seen", jsvalue.Str(timestamp())),
+		jsvalue.Property("latest_data", jsvalue.Obj()),
+	}
+	if input.typeID == "STREGA_VALVE" {
+		responseFields = append(responseFields,
+			jsvalue.Property("current_state", jsvalue.Str("CLOSED")),
+			jsvalue.Property("target_state", jsvalue.Str("CLOSED")),
+		)
+	}
+	zoneField := jsvalue.Nil()
+	if effectiveZone != nil {
+		zoneField = jsvalue.Num(float64(*effectiveZone))
+	} else if input.zoneID != nil {
+		zoneField = jsvalue.Num(float64(*input.zoneID))
+	}
+	responseFields = append(responseFields,
+		jsvalue.Property("irrigation_zone_id", zoneField),
+		jsvalue.Property("irrigation_zone_uuid", jsvalue.Nil()),
+		jsvalue.Property("gateway_device_eui", jsvalue.Str(effectiveGatewayEUI)),
+		jsvalue.Property("sync_version", jsvalue.Num(float64(nextSyncVersion))),
+		jsvalue.Property("deleted_at", jsvalue.Nil()),
+		jsvalue.Property("provisioned_in_chirpstack", jsvalue.Bool(true)),
+		jsvalue.Property("chirpstack", provisioned.wire()),
+	)
+	status := 200
+	if action == "created" {
+		status = 201
+	}
+	respond(w, status, responseFields...)
+}
+
+type provisioningError struct {
+	err           error
+	step          string
+	grpcStatus    string
+	deviceCreated bool
+}
+
+func (e *provisioningError) message() string {
+	if e.err == nil {
+		return ""
+	}
+	return e.err.Error()
+}
+
+func provisioningFailed(w http.ResponseWriter, problem *provisioningError) {
+	statusCode := 502
+	if problem.step == "validate" {
+		statusCode = 400
+	} else if problem.grpcStatus == "UNAVAILABLE" {
+		statusCode = 503
+	} else if problem.step == "db" {
+		statusCode = 500
+	}
+	text := "ChirpStack provisioning failed"
+	if problem.step == "db" {
+		text = "Device registration could not be saved locally"
+	}
+	grpcStatus := problem.grpcStatus
+	if grpcStatus == "" {
+		grpcStatus = "null"
+	}
+	respond(w, statusCode,
+		jsvalue.Property("message", jsvalue.Str(text)),
+		jsvalue.Property("error", jsvalue.Str(problem.message())),
+		jsvalue.Property("step", jsvalue.Str(problem.step)),
+		jsvalue.Property("grpcStatus", jsvalue.Str(grpcStatus)),
+		jsvalue.Property("verificationRequired", jsvalue.Bool(false)),
+	)
+}
+
+type provisioningResult struct {
+	devEui        string
+	deviceCreated bool
+	keysAction    string
+	profileAction string
+	nameAction    string
+}
+
+func (p *provisioningResult) wire() jsvalue.Value {
+	return jsvalue.Obj(
+		jsvalue.Property("devEui", jsvalue.Str(p.devEui)),
+		jsvalue.Property("deviceCreated", jsvalue.Bool(p.deviceCreated)),
+		jsvalue.Property("deviceExisted", jsvalue.Bool(!p.deviceCreated)),
+		jsvalue.Property("keysAction", jsvalue.Str(p.keysAction)),
+		jsvalue.Property("profileAction", jsvalue.Str(p.profileAction)),
+		jsvalue.Property("nameAction", jsvalue.Str(p.nameAction)),
+	)
+}
+
+func canonicalStoredKey(value string) string {
+	trimmed := strings.ToUpper(strings.TrimSpace(value))
+	if trimmed == "" {
+		return strings.Repeat("0", 32)
+	}
+	return trimmed
+}
+
+func euiUpper(value string) string {
+	return strings.ToUpper(strings.TrimSpace(value))
+}
+
+func (radio *valveRadio) rpcError(err error, step string) *provisioningError {
+	return &provisioningError{
+		err:        errors.New(status.Convert(err).Message()),
+		step:       step,
+		grpcStatus: status.Code(err).String(),
+	}
+}
+
+func (radio *valveRadio) getDevice(ctx context.Context, eui string) (*api.Device, *provisioningError) {
+	callCtx, stop := radio.request(ctx)
+	reply, err := radio.Get(callCtx, &api.GetDeviceRequest{DevEui: euiUpper(eui)})
+	stop()
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil, nil
+		}
+		return nil, radio.rpcError(err, "getDevice")
+	}
+	return reply.GetDevice(), nil
+}
+
+func (radio *valveRadio) setDeviceProfile(ctx context.Context, eui, profileID string) (bool, *provisioningError) {
+	existing, problem := radio.getDevice(ctx, eui)
+	if problem != nil {
+		return false, problem
+	}
+	if existing == nil {
+		return false, nil
+	}
+	if existing.GetDeviceProfileId() == profileID {
+		return false, nil
+	}
+	existing.DeviceProfileId = profileID
+	callCtx, stop := radio.request(ctx)
+	_, err := radio.Update(callCtx, &api.UpdateDeviceRequest{Device: existing})
+	stop()
+	if err != nil {
+		return false, radio.rpcError(err, "setDeviceProfile")
+	}
+	return true, nil
+}
+
+func (radio *valveRadio) setDeviceName(ctx context.Context, eui, name, step string, deadline time.Time) (string, *provisioningError) {
+	if name == "" {
+		return "skipped", nil
+	}
+	existing, problem := radio.getDevice(ctx, eui)
+	if problem != nil {
+		return "", problem
+	}
+	if existing == nil {
+		return "skipped", nil
+	}
+	if existing.GetName() == name {
+		return "unchanged", nil
+	}
+	existing.Name = name
+	callCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+radio.key)
+	var stop context.CancelFunc
+	if !deadline.IsZero() {
+		callCtx, stop = context.WithTimeout(callCtx, time.Until(deadline))
+	} else {
+		callCtx, stop = context.WithTimeout(callCtx, time.Duration(valveRPCDeadlineMS()*float64(time.Millisecond)))
+	}
+	_, err := radio.Update(callCtx, &api.UpdateDeviceRequest{Device: existing})
+	stop()
+	if err != nil {
+		return "", radio.rpcError(err, step)
+	}
+	return "updated", nil
+}
+
+func (radio *valveRadio) ensureDeviceProvisioned(ctx context.Context, input claimInput, profileID, applicationID, joinEUI string) (*provisioningResult, *provisioningError) {
+	devEui := euiUpper(input.deveui)
+	appKey := strings.ToUpper(strings.TrimSpace(input.appkey))
+	name := strings.TrimSpace(input.name)
+	providedName := name
+	result := &provisioningResult{devEui: devEui, keysAction: "unchanged", profileAction: "unchanged", nameAction: "unchanged"}
+	if devEui == "" {
+		return result, &provisioningError{step: "validate", err: errors.New("DevEUI is required")}
+	}
+	if applicationID == "" || profileID == "" {
+		return result, &provisioningError{step: "validate", err: errors.New("ChirpStack application/profile mapping is incomplete")}
+	}
+	if !hex32(appKey) {
+		return result, &provisioningError{step: "validate", err: errors.New("AppKey must be exactly 32 uppercase hex characters")}
+	}
+	if appKey == strings.Repeat("0", 32) {
+		return result, &provisioningError{step: "validate", err: errors.New("AppKey must not be all zeros")}
+	}
+	if name == "" {
+		name = devEui
+	}
+	existing, problem := radio.getDevice(ctx, devEui)
+	if problem != nil {
+		return result, problem
+	}
+	if existing == nil {
+		device := &api.Device{
+			DevEui:          devEui,
+			Name:            name,
+			Description:     "",
+			ApplicationId:   applicationID,
+			DeviceProfileId: profileID,
+			IsDisabled:      false,
+		}
+		if joinEUI != "" {
+			device.JoinEui = strings.ToUpper(strings.TrimSpace(joinEUI))
+		}
+		callCtx, stop := radio.request(ctx)
+		_, err := radio.Create(callCtx, &api.CreateDeviceRequest{Device: device})
+		stop()
+		if err != nil {
+			if status.Code(err) == codes.AlreadyExists {
+				result.deviceCreated = false
+			} else {
+				return result, radio.rpcError(err, "createDevice")
+			}
+		} else {
+			result.deviceCreated = true
+		}
+	} else {
+		if existing.GetDeviceProfileId() != profileID {
+			repointed, problem := radio.setDeviceProfile(ctx, devEui, profileID)
+			if problem != nil {
+				return result, problem
+			}
+			if repointed {
+				result.profileAction = "repointed"
+			}
+		}
+		if providedName != "" {
+			if existing.GetName() == providedName {
+				result.nameAction = "unchanged"
+			} else {
+				outcome, problem := radio.setDeviceName(ctx, devEui, providedName, "ensureDeviceProvisioned", time.Time{})
+				if problem != nil {
+					return result, problem
+				}
+				result.nameAction = outcome
+			}
+		}
+	}
+	callCtx, stop := radio.request(ctx)
+	keysReply, err := radio.GetKeys(callCtx, &api.GetDeviceKeysRequest{DevEui: devEui})
+	stop()
+	var existingKeys *api.DeviceKeys
+	if err != nil {
+		if status.Code(err) != codes.NotFound {
+			return result, radio.rpcError(err, "getKeys")
+		}
+	} else {
+		existingKeys = keysReply.GetDeviceKeys()
+	}
+	keySpec := &api.DeviceKeys{DevEui: devEui, NwkKey: appKey}
+	if existingKeys == nil {
+		callCtx, stop := radio.request(ctx)
+		_, err := radio.CreateKeys(callCtx, &api.CreateDeviceKeysRequest{DeviceKeys: keySpec})
+		stop()
+		if err != nil {
+			problem := radio.rpcError(err, "createKeys")
+			problem.deviceCreated = result.deviceCreated
+			if result.deviceCreated {
+				radio.deleteDeviceBestEffort(ctx, devEui)
+			}
+			return result, problem
+		}
+		result.keysAction = "created"
+	} else if canonicalStoredKey(existingKeys.GetNwkKey()) != canonicalStoredKey(appKey) ||
+		canonicalStoredKey(existingKeys.GetAppKey()) != canonicalStoredKey("") {
+		callCtx, stop := radio.request(ctx)
+		_, err := radio.UpdateKeys(callCtx, &api.UpdateDeviceKeysRequest{DeviceKeys: keySpec})
+		stop()
+		if err != nil {
+			problem := radio.rpcError(err, "updateKeys")
+			problem.deviceCreated = result.deviceCreated
+			if result.deviceCreated {
+				radio.deleteDeviceBestEffort(ctx, devEui)
+			}
+			return result, problem
+		}
+		result.keysAction = "updated"
+	}
+	return result, nil
+}
+
+func (radio *valveRadio) deleteDeviceBestEffort(ctx context.Context, eui string) {
+	callCtx, stop := radio.request(ctx)
+	_, err := radio.Delete(callCtx, &api.DeleteDeviceRequest{DevEui: euiUpper(eui)})
+	stop()
+	if err != nil && status.Code(err) != codes.NotFound {
+		log.Printf("chirpstack cleanup: %v", err)
+	}
+}
+
+func (b *backend) applyClaim(ctx context.Context, input claimInput, statement, generation, now string) error {
+	valveWriter.Lock()
+	defer valveWriter.Unlock()
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	strega := input.typeID == "STREGA_VALVE"
+	fence := claimFenceFrom(input.existing, input.typeID)
+	before, beforeSettings, err := readClaimState(ctx, tx, input.deveui, strega)
+	if err != nil {
+		return err
+	}
+	if problem := assertClaimAuthorization(ctx, tx, input.userID); problem != nil {
+		return problem
+	}
+	if problem := assertClaimFence(fence, before, beforeSettings, strega); problem != nil {
+		return problem
+	}
+	if _, err := tx.ExecContext(ctx, statement); err != nil {
+		return err
+	}
+	if strega {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO valve_settings (device_eui, strega_generation) VALUES (?, ?) "+
+				"ON CONFLICT(device_eui) DO UPDATE SET strega_generation = excluded.strega_generation, updated_at = datetime('now') "+
+				"WHERE valve_settings.strega_generation <> excluded.strega_generation AND excluded.strega_generation = 'GEN2'",
+			input.deveui, generation); err != nil {
+			return err
+		}
+	}
+	after, afterSettings, err := readClaimState(ctx, tx, input.deveui, strega)
+	if err != nil {
+		return err
+	}
+	if after == nil || after.typeID != input.typeID || after.deletedAt != nil ||
+		after.userID == nil || *after.userID != input.userID {
+		return errors.New("claim_write_not_applied")
+	}
+	if expectedBindingChanged(before, after, beforeSettings, afterSettings) {
+		log.Printf("strega claim: lifecycle clear invalidation not ported (device %s)", input.deveui)
+	}
+	return tx.Commit()
+}
+
+type claimState struct {
+	id          *int64
+	userID      *int64
+	zoneID      *int64
+	deletedAt   *string
+	typeID      string
+	syncVersion float64
+	generation  *string
+}
+
+func readClaimState(ctx context.Context, tx *sql.Tx, eui string, strega bool) (*claimState, *claimState, error) {
+	var id, userID, zoneID sql.NullInt64
+	var deletedAt, typeID sql.NullString
+	var syncVersion sql.NullFloat64
+	err := tx.QueryRowContext(ctx,
+		"SELECT id, user_id, irrigation_zone_id, deleted_at, type_id, sync_version FROM devices WHERE UPPER(deveui)=UPPER(?)", eui).
+		Scan(&id, &userID, &zoneID, &deletedAt, &typeID, &syncVersion)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
+	}
+	state := &claimState{typeID: typeID.String, syncVersion: syncVersion.Float64}
+	if id.Valid {
+		value := id.Int64
+		state.id = &value
+	}
+	if userID.Valid {
+		value := userID.Int64
+		state.userID = &value
+	}
+	if zoneID.Valid {
+		value := zoneID.Int64
+		state.zoneID = &value
+	}
+	if deletedAt.Valid {
+		value := deletedAt.String
+		state.deletedAt = &value
+	}
+	if !strega {
+		return state, nil, nil
+	}
+	var generation sql.NullString
+	err = tx.QueryRowContext(ctx, "SELECT strega_generation FROM valve_settings WHERE UPPER(device_eui)=UPPER(?)", eui).Scan(&generation)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, err
+	}
+	settings := &claimState{}
+	if generation.Valid {
+		value := generation.String
+		settings.generation = &value
+	}
+	return state, settings, nil
+}
+
+type claimFence struct {
+	exists           bool
+	id               *int64
+	typeID           string
+	userID           *int64
+	zoneID           *int64
+	deletedAt        *string
+	syncVersion      float64
+	stregaGeneration *string
+}
+
+func claimFenceFrom(existing jsvalue.Value, typeID string) claimFence {
+	if existing.Kind != jsvalue.Object {
+		return claimFence{}
+	}
+	fence := claimFence{exists: true, typeID: jsOrText(existing.Get("type_id"))}
+	if id := existing.Get("id"); id.Kind == jsvalue.Number {
+		value := int64(id.Num)
+		fence.id = &value
+	}
+	if user := existing.Get("user_id"); user.Kind == jsvalue.Number {
+		value := int64(user.Num)
+		fence.userID = &value
+	}
+	if zone := existing.Get("irrigation_zone_id"); zone.Kind == jsvalue.Number {
+		value := int64(zone.Num)
+		fence.zoneID = &value
+	}
+	if deleted := existing.Get("deleted_at"); deleted.Kind == jsvalue.String {
+		value := jsOrText(deleted)
+		fence.deletedAt = &value
+	}
+	if version := existing.Get("sync_version"); version.Kind == jsvalue.Number {
+		fence.syncVersion = version.Num
+	}
+	if typeID == "STREGA_VALVE" {
+		generation := "GEN1"
+		if jsOrText(existing.Get("strega_generation")) == "GEN2" {
+			generation = "GEN2"
+		}
+		fence.stregaGeneration = &generation
+	}
+	return fence
+}
+
+func sameClaimText(left, right *string) bool {
+	if left == nil && right == nil {
+		return true
+	}
+	if left == nil || right == nil {
+		return false
+	}
+	return *left == *right
+}
+
+func sameClaimInt(left, right *int64) bool {
+	if left == nil && right == nil {
+		return true
+	}
+	if left == nil || right == nil {
+		return false
+	}
+	return *left == *right
+}
+
+func assertClaimAuthorization(ctx context.Context, tx *sql.Tx, userID int64) error {
+	var disabled sql.NullString
+	err := tx.QueryRowContext(ctx, "SELECT disabled_at FROM users WHERE id=? LIMIT 1", userID).Scan(&disabled)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("claim_authorization_changed")
+		}
+		return err
+	}
+	if disabled.Valid && disabled.String != "" {
+		return errors.New("claim_authorization_changed")
+	}
+	return nil
+}
+
+func assertClaimFence(fence claimFence, before, beforeSettings *claimState, strega bool) error {
+	if !fence.exists {
+		if before != nil {
+			return errors.New("claim_state_changed")
+		}
+		return nil
+	}
+	if before == nil {
+		return errors.New("claim_state_changed")
+	}
+	if fence.id != nil && before.id != nil && *before.id != *fence.id {
+		return errors.New("claim_state_changed")
+	}
+	if before.typeID != fence.typeID {
+		return errors.New("claim_state_changed")
+	}
+	if !sameClaimInt(before.userID, fence.userID) {
+		return errors.New("claim_state_changed")
+	}
+	if !sameClaimInt(before.zoneID, fence.zoneID) {
+		return errors.New("claim_state_changed")
+	}
+	if !sameClaimText(before.deletedAt, fence.deletedAt) {
+		return errors.New("claim_state_changed")
+	}
+	if before.syncVersion != fence.syncVersion {
+		return errors.New("claim_state_changed")
+	}
+	if fence.stregaGeneration != nil {
+		stored := "GEN1"
+		if beforeSettings != nil && beforeSettings.generation != nil {
+			stored = *beforeSettings.generation
+		}
+		if stored != *fence.stregaGeneration {
+			return errors.New("claim_state_changed")
+		}
+	}
+	return nil
+}
+
+func expectedBindingChanged(before, after, beforeSettings, afterSettings *claimState) bool {
+	if before == nil || after == nil {
+		return false
+	}
+	generationChanged := beforeSettings != nil && afterSettings != nil &&
+		beforeSettings.generation != nil && afterSettings.generation != nil &&
+		*beforeSettings.generation != *afterSettings.generation
+	return !sameClaimInt(before.userID, after.userID) ||
+		!sameClaimInt(before.zoneID, after.zoneID) ||
+		!sameClaimText(before.deletedAt, after.deletedAt) ||
+		generationChanged
+}
+
+func (b *backend) renameDevice(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body) {
+	scoped := scopedAccess()
+	ownerID := 0.0
+	if scoped {
+		guardOwner, problem, responded := b.scopedRenameGuard(w, r, p)
+		if responded {
+			return
+		}
+		if problem != nil {
+			scopeRespond(w, problem)
+			return
+		}
+		ownerID = guardOwner
+	}
+	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
+	if failure != nil {
+		statusCode := failure.Status
+		if statusCode == 0 {
+			statusCode = 500
+		}
+		text := failure.Message
+		if statusCode == 404 {
+			text = "Device not found"
+		}
+		message(w, statusCode, text)
+		return
+	}
+	deveui := upperTrim(p["deveui"])
+	if deveui == "" {
+		message(w, 400, "Device EUI is required")
+		return
+	}
+	normalizedName, nameProblem := normalizeEntityName(body.Value.Get("name"))
+	if nameProblem != nil {
+		respond(w, 400, nameProblem.body()...)
+		return
+	}
+	if !scoped {
+		ownerID = session.UserID
+	}
+	ctx := r.Context()
+	var owned int64
+	err := b.db.QueryRowContext(ctx,
+		"SELECT id FROM devices WHERE deveui=? AND user_id=? AND deleted_at IS NULL LIMIT 1",
+		deveui, ownerID).Scan(&owned)
+	if errors.Is(err, sql.ErrNoRows) {
+		message(w, 404, "Device not found")
+		return
+	}
+	if err != nil {
+		message(w, 500, err.Error())
+		return
+	}
+	b.writes.RLock()
+	defer b.writes.RUnlock()
+	renamed, outcome, problem := b.renameDeviceRow(ctx, deveui, normalizedName)
+	if problem != nil {
+		respond(w, problem.status, jsvalue.Property("message", jsvalue.Str(problem.message)))
+		return
+	}
+	respond(w, 200,
+		jsvalue.Property("deveui", jsvalue.Str(renamed.deveui)),
+		jsvalue.Property("name", jsvalue.Str(renamed.name)),
+		jsvalue.Property("sync_version", jsvalue.Num(renamed.syncVersion)),
+		jsvalue.Property("changed", jsvalue.Bool(renamed.changed)),
+		jsvalue.Property("chirpstack", jsvalue.Str(outcome)),
+	)
+}
+
+func (b *backend) scopedRenameGuard(w http.ResponseWriter, r *http.Request, p params) (float64, *scopeProblem, bool) {
+	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
+	if failure != nil {
+		respond(w, failure.Status, jsvalue.Property("message", jsvalue.Str(failure.Message)))
+		return 0, nil, true
+	}
+	ctx := r.Context()
+	var userUUID, role sql.NullString
+	err := b.db.QueryRowContext(ctx,
+		"SELECT user_uuid, role FROM users WHERE id=? AND username=? LIMIT 1",
+		session.UserID, session.Username.ToString()).Scan(&userUUID, &role)
+	if err != nil || !userUUID.Valid || userUUID.String == "" {
+		return 0, &scopeProblem{401, "Unauthorized"}, false
+	}
+	if problem := b.assertFreshRole(ctx, userUUID.String, role.String); problem != nil {
+		return 0, problem, false
+	}
+	if !scopeCanMutate(role.String) {
+		return 0, &scopeProblem{403, "insufficient role"}, false
+	}
+	deveui := upperTrim(p["deveui"])
+	if deveui == "" {
+		return 0, &scopeProblem{400, "Device EUI is required"}, false
+	}
+	var ownerID sql.NullInt64
+	err = b.db.QueryRowContext(ctx,
+		"SELECT user_id FROM devices WHERE deveui=? AND deleted_at IS NULL LIMIT 1", deveui).Scan(&ownerID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, &scopeProblem{404, "device not found"}, false
+		}
+		return 0, &scopeProblem{500, err.Error()}, false
+	}
+	if problem := b.assertFreshDeviceAccess(ctx, userUUID.String, deveui); problem != nil {
+		return 0, problem, false
+	}
+	owner := 0.0
+	if ownerID.Valid {
+		owner = float64(ownerID.Int64)
+	}
+	return owner, nil, false
+}
+
+type renameOutcome struct {
+	deveui      string
+	name        string
+	syncVersion float64
+	changed     bool
+}
+
+func (b *backend) renameDeviceRow(ctx context.Context, deveui, name string) (renameOutcome, string, *scopeProblem) {
+	if !hex16.MatchString(deveui) {
+		return renameOutcome{}, "", &scopeProblem{500, "renameDevice requires a 16-hex DevEUI"}
+	}
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return renameOutcome{}, "", &scopeProblem{500, err.Error()}
+	}
+	defer tx.Rollback()
+	var rowDeveui, rowName sql.NullString
+	var syncVersion sql.NullFloat64
+	err = tx.QueryRowContext(ctx,
+		"SELECT deveui, name, sync_version FROM devices WHERE deveui=? AND deleted_at IS NULL LIMIT 1", deveui).Scan(&rowDeveui, &rowName, &syncVersion)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return renameOutcome{}, "", &scopeProblem{404, "device not found"}
+		}
+		return renameOutcome{}, "", &scopeProblem{500, err.Error()}
+	}
+	current := 0.0
+	if syncVersion.Valid {
+		current = syncVersion.Float64
+	}
+	outcome := renameOutcome{deveui: rowDeveui.String, name: rowName.String, syncVersion: current, changed: false}
+	if rowName.Valid && rowName.String == name {
+		return outcome, "skipped", nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE devices SET name=?, updated_at=?, sync_version=COALESCE(sync_version,0)+1 WHERE deveui=?",
+		name, timestamp(), deveui); err != nil {
+		return renameOutcome{}, "", &scopeProblem{500, err.Error()}
+	}
+	if err := tx.Commit(); err != nil {
+		return renameOutcome{}, "", &scopeProblem{500, err.Error()}
+	}
+	outcome.changed = true
+	outcome.name = name
+	outcome.syncVersion = current + 1
+	chirpstackOutcome := "skipped"
+	radio, radioErr := openValveRadio()
+	if radioErr != nil {
+		log.Printf("Device rename ChirpStack provisioning not configured: %v", radioErr)
+	} else {
+		defer radio.conn.Close()
+		err := serializeDeviceName(deveui, func() error {
+			deadline := time.Now().Add(time.Duration(nameUpdateDeadlineMS()) * time.Millisecond)
+			stored, found := b.currentDeviceName(ctx, deveui)
+			if !found || stored == nil {
+				return nil
+			}
+			updated, problem := radio.setDeviceName(ctx, deveui, *stored, "updateDeviceName", deadline)
+			if problem != nil {
+				return errors.New(problem.message())
+			}
+			chirpstackOutcome = updated
+			return nil
+		})
+		if err != nil {
+			log.Printf("Device rename ChirpStack update failed for %s: %s", deveui, err.Error())
+			chirpstackOutcome = "failed"
+		}
+	}
+	return outcome, chirpstackOutcome, nil
+}
+
+func nameUpdateDeadlineMS() float64 {
+	deadline := 5000.0
+	if general := valveRPCDeadlineMS(); general < deadline {
+		return general
+	}
+	return deadline
+}
+
+func (b *backend) currentDeviceName(ctx context.Context, deveui string) (*string, bool) {
+	var name sql.NullString
+	err := b.db.QueryRowContext(ctx, "SELECT name FROM devices WHERE deveui=? AND deleted_at IS NULL LIMIT 1", deveui).Scan(&name)
+	if err != nil {
+		return nil, false
+	}
+	if !name.Valid {
+		return nil, true
+	}
+	value := name.String
+	return &value, true
+}
+
+var deviceNameLocks sync.Map
+
+func serializeDeviceName(eui string, task func() error) error {
+	previous, _ := deviceNameLocks.LoadOrStore(eui, &sync.Mutex{})
+	lock := previous.(*sync.Mutex)
+	lock.Lock()
+	defer lock.Unlock()
+	return task()
+}
