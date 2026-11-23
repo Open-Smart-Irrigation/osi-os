@@ -9,6 +9,40 @@ PROG=/usr/bin/osi-edge
 
 [ -f /usr/libexec/osi-gateway-identity.sh ] && . /usr/libexec/osi-gateway-identity.sh
 
+kiwi_chirpstack_setting() {
+    local value
+    value="$(uci -q get "osi-server.cloud.$1" 2>/dev/null || true)"
+    if [ -n "$value" ]; then
+        printf '%s' "$value"
+    elif [ -r /srv/node-red/.chirpstack.env ]; then
+        awk -v wanted="$2" '
+            $0 ~ "^[[:space:]]*" wanted "[[:space:]]*=" {
+                sub(/^[^=]*=[[:space:]]*/, "")
+                sub(/[[:space:]]*$/, "")
+                gsub(/^["'\'']|["'\'']$/, "")
+                print
+                exit
+            }
+        ' /srv/node-red/.chirpstack.env
+    fi
+}
+
+kiwi_cloud_broker_url() {
+    local url host
+    url="$(uci -q get osi-server.cloud.mqtt_broker_url 2>/dev/null || true)"
+    case "$url" in
+        *[[:space:]]*) ;;
+        wss://?*|ws://?*|mqtts://?*|mqtt://?*) printf '%s' "$url"; return ;;
+    esac
+    host="$(uci -q get osi-server.cloud.server_host 2>/dev/null || true)"
+    case "$host" in
+        ""|*[!]A-Za-z0-9.:[-]*|[!A-Za-z0-9[]*) ;;
+        *) printf 'wss://%s/mqtt' "$host"; return ;;
+    esac
+    # An unlinked gateway has no credentials to publish telemetry.
+    [ -z "$1" ] || printf '%s' 'wss://server.opensmartirrigation.org/mqtt'
+}
+
 start_service() {
     [ "$(head -n1 /etc/osi-backend 2>/dev/null)" = edge ] || { logger -t osi-edge "not selected (/etc/osi-backend); not started"; return 0; }
     if pgrep -f '/usr/lib/node/node-red/red.js' >/dev/null 2>&1; then
@@ -22,10 +56,11 @@ start_service() {
             return 1
         fi
     done
-    local device_eui="" link_eui=""
+    local device_eui="" link_eui="" mqtt_password=""
     if command -v gateway_identity_resolve >/dev/null 2>&1; then gateway_identity_resolve || true; fi
     device_eui="${GATEWAY_IDENTITY_DEVICE_EUI:-$(uci -q get osi-server.cloud.device_eui 2>/dev/null || echo "")}"
     link_eui="$(uci -q get osi-server.cloud.link_gateway_device_eui 2>/dev/null || echo "")"
+    mqtt_password="$(uci -q get osi-server.cloud.mqtt_password 2>/dev/null || true)"
     procd_open_instance
     procd_set_param command "$PROG"
     procd_set_param env \
@@ -33,6 +68,10 @@ start_service() {
         OSI_EDGE_HTTP_ADDR=0.0.0.0:1880 \
         OSI_EDGE_MQTT_URL=tcp://127.0.0.1:1883 \
         DEVICE_EUI="$device_eui" \
+        DEVICE_MQTT_PASSWORD="$mqtt_password" \
+        OSI_CLOUD_BROKER_URL="$(kiwi_cloud_broker_url "$mqtt_password")" \
+        CHIRPSTACK_PROFILE_KIWI="$(kiwi_chirpstack_setting chirpstack_profile_kiwi CHIRPSTACK_PROFILE_KIWI)" \
+        CHIRPSTACK_APP_FIELD_TESTER="$(kiwi_chirpstack_setting chirpstack_app_field_tester CHIRPSTACK_APP_FIELD_TESTER)" \
         LINK_GATEWAY_DEVICE_EUI="$link_eui" \
         OSI_SCOPED_ACCESS="$(uci -q get osi-server.cloud.scoped_access_enabled 2>/dev/null || echo 0)" \
         TZ=UTC

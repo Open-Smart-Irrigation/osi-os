@@ -38,6 +38,8 @@ func run() error {
 		address = ":1880"
 	}
 	b := &backend{db: db, testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1", ingest: ingest.New()}
+	kiwi.cloud.start()
+	defer kiwi.cloud.stop()
 	for _, h := range uplinkHandlers {
 		b.ingest.Handle(h.name, func(ctx context.Context, u ingest.Uplink) error { return h.fn(b, ctx, u) })
 	}

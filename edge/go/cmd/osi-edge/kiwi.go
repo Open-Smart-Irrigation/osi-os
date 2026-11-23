@@ -1,0 +1,224 @@
+package main
+
+import (
+	"container/list"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"os"
+	"strings"
+	"time"
+
+	"osi-edge/internal/ingest"
+	"osi-edge/internal/jsvalue"
+)
+
+const (
+	kiwiLegacyProfileID = "ae4194a5-56f8-4ca0-a129-8ad958505e1e"
+	kiwiDedupTTL        = 10 * time.Minute
+	kiwiDedupCapacity   = 2000
+)
+
+var kiwiTimestampFloor = time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// Like Node-RED's function-node state, this state belongs to one process.
+// The ingest service calls the handler serially in broker arrival order.
+type kiwiIngest struct {
+	dedup kiwiDedup
+	cloud kiwiCloud
+}
+
+var kiwi = &kiwiIngest{}
+
+func init() { registerUplink("kiwi", kiwi.handle) }
+
+func (k *kiwiIngest) handle(b *backend, ctx context.Context, uplink ingest.Uplink) error {
+	event, err := jsvalue.Parse(uplink.Payload)
+	if err != nil {
+		return fmt.Errorf("parse uplink: %w", err)
+	}
+	info := event.Get("deviceInfo")
+	if testerApp := jsvalue.Trim(os.Getenv("CHIRPSTACK_APP_FIELD_TESTER")); testerApp != "" &&
+		strings.EqualFold(testerApp, jsvalue.Trim(info.Get("applicationId").OrEmpty().ToString())) {
+		return nil
+	}
+
+	// The storage node also recognizes top-level profile fields. Build
+	// Telemetry uses deviceInfo alone, so its profile check is separate.
+	now := time.Now()
+	if isKiwiProfile(
+		kiwiFirstPresent(info.Get("deviceProfileId"), event.Get("deviceProfileId")),
+		kiwiFirstPresent(info.Get("deviceProfileName"), event.Get("deviceProfileName")),
+	) {
+		err = k.store(b, ctx, event, info, now)
+	}
+	return errors.Join(err, k.publishTelemetry(event, info, now))
+}
+
+func isKiwiProfile(id, name jsvalue.Value) bool {
+	profileID := jsvalue.Trim(id.OrEmpty().ToString())
+	configured := jsvalue.Trim(os.Getenv("CHIRPSTACK_PROFILE_KIWI"))
+	return profileID == kiwiLegacyProfileID || (configured != "" && profileID == configured) ||
+		strings.Contains(strings.ToUpper(name.OrEmpty().ToString()), "KIWI")
+}
+
+func (k *kiwiIngest) store(b *backend, ctx context.Context, event, info jsvalue.Value, now time.Time) error {
+	decoded := event.Get("object")
+	if !decoded.Truthy() {
+		return errors.New("unexpected payload structure")
+	}
+	rawEUI := kiwiFirstPresent(info.Get("devEui"), event.Get("devEui"), event.Get("dev_eui"))
+	if !rawEUI.Truthy() {
+		return errors.New("missing devEui in payload")
+	}
+	eui := strings.ToUpper(jsvalue.Trim(rawEUI.ToString()))
+	key := ingest.EventKey("kiwi", event)
+	if k.dedup.duplicate(eui, key, now) {
+		return nil
+	}
+
+	stamp := now
+	if value := event.Get("time"); value.Truthy() {
+		var valid bool
+		stamp, valid = ingest.EventTime(value)
+		if !valid {
+			return errors.New("invalid uplink time")
+		}
+	}
+	if eui == "" {
+		return errors.New("empty devEui after normalization")
+	}
+	if stamp.Before(kiwiTimestampFloor) || stamp.After(now.Add(time.Hour)) {
+		log.Printf("ingest kiwi: timestamp_clamped: %s to %s", ingest.ISOTime(stamp), ingest.ISOTime(now))
+		stamp = now
+	}
+
+	wm1 := kiwiKPa(kiwiFinite(kiwiFirstPresent(decoded.Get("watermark1_frequency"), decoded.Get("input5_frequency"))))
+	wm2 := kiwiKPa(kiwiFinite(kiwiFirstPresent(decoded.Get("watermark2_frequency"), decoded.Get("input6_frequency"))))
+	// Keep the partial-index conflict target and let the existing FK and
+	// triggers govern unknown devices and outbox writes.
+	b.writes.RLock()
+	defer b.writes.RUnlock()
+	_, err := b.db.ExecContext(ctx, `
+		INSERT INTO device_data (
+			deveui, swt_wm1, swt_wm2, swt_1, swt_2, light_lux,
+			ambient_temperature, relative_humidity, recorded_at, uplink_key
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(deveui, uplink_key) WHERE uplink_key IS NOT NULL DO NOTHING`,
+		eui, kiwiSQLNumber(wm1), kiwiSQLNumber(wm2), kiwiSQLNumber(wm1), kiwiSQLNumber(wm2),
+		kiwiSQLNumber(kiwiFinite(decoded.Get("light_intensity"))),
+		kiwiSQLNumber(kiwiFinite(decoded.Get("ambient_temperature"))),
+		kiwiSQLNumber(kiwiFinite(decoded.Get("relative_humidity"))),
+		ingest.ISOTime(stamp), kiwiSQLKey(key))
+	return err
+}
+
+func kiwiFirstPresent(values ...jsvalue.Value) jsvalue.Value {
+	for _, value := range values {
+		if value.Kind != jsvalue.Undefined && value.Kind != jsvalue.Null &&
+			(value.Kind != jsvalue.String || len(value.Text) > 0) {
+			return value
+		}
+	}
+	return jsvalue.Nil()
+}
+
+func kiwiFinite(value jsvalue.Value) jsvalue.Value {
+	if kiwiFirstPresent(value).Kind == jsvalue.Null {
+		return jsvalue.Nil()
+	}
+	n := value.ToNumber()
+	if math.IsNaN(n) || math.IsInf(n, 0) {
+		return jsvalue.Nil()
+	}
+	return jsvalue.Num(n)
+}
+
+func kiwiKPa(frequency jsvalue.Value) jsvalue.Value {
+	if frequency.Kind != jsvalue.Number {
+		return jsvalue.Nil()
+	}
+	hz := frequency.Num
+	switch {
+	case hz > 6430:
+		return jsvalue.Num(0)
+	case hz >= 4330:
+		return kiwiSegment(hz, 4330, 9, .004286)
+	case hz >= 2820:
+		return kiwiSegment(hz, 2820, 15, .003974)
+	case hz >= 1110:
+		return kiwiSegment(hz, 1110, 35, .01170)
+	case hz >= 770:
+		return kiwiSegment(hz, 770, 55, .05884)
+	case hz >= 600:
+		return kiwiSegment(hz, 600, 75, .1176)
+	case hz >= 485:
+		return kiwiSegment(hz, 485, 100, .2174)
+	case hz >= 293:
+		return kiwiSegment(hz, 293, 200, .5208)
+	default:
+		return jsvalue.Num(200)
+	}
+}
+
+func kiwiSegment(hz, minHz, maxKPa, slope float64) jsvalue.Value {
+	// Round the product as JS does before subtracting on FMA-capable CPUs.
+	return jsvalue.Num(maxKPa - float64((hz-minHz)*slope))
+}
+
+func kiwiSQLNumber(value jsvalue.Value) any {
+	if value.Kind == jsvalue.Null {
+		return nil
+	}
+	// The shipped flow inserts JS decimal literals. Let SQLite's REAL
+	// affinity parse the same decimal text instead of binding a binary double.
+	return value.ToString()
+}
+
+func kiwiSQLKey(key string) any {
+	if key == "" {
+		return nil
+	}
+	return key
+}
+
+type kiwiDedupEntry struct {
+	key string
+	at  time.Time
+}
+
+type kiwiDedup struct {
+	order list.List
+	seen  map[string]struct{}
+}
+
+func (d *kiwiDedup) duplicate(eui, key string, now time.Time) bool {
+	for oldest := d.order.Front(); oldest != nil; oldest = d.order.Front() {
+		entry := oldest.Value.(kiwiDedupEntry)
+		if now.Sub(entry.at) <= kiwiDedupTTL {
+			break
+		}
+		delete(d.seen, entry.key)
+		d.order.Remove(oldest)
+	}
+	if key == "" {
+		return false
+	}
+	scoped := eui + ":" + key
+	if _, found := d.seen[scoped]; found {
+		return true
+	}
+	if d.seen == nil {
+		d.seen = make(map[string]struct{})
+	}
+	d.seen[scoped] = struct{}{}
+	d.order.PushBack(kiwiDedupEntry{scoped, now})
+	if d.order.Len() > kiwiDedupCapacity {
+		oldest := d.order.Front()
+		delete(d.seen, oldest.Value.(kiwiDedupEntry).key)
+		d.order.Remove(oldest)
+	}
+	return false
+}
