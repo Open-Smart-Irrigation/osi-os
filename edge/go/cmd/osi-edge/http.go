@@ -38,7 +38,8 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	if b.testHooks {
 		if r.Method == "GET" && r.URL.Path == "/__test/ready" {
-			sendJSON(w, 200, jsvalue.Obj(jsvalue.Property("ok", jsvalue.Bool(true))))
+			sendJSON(w, 200, jsvalue.Obj(jsvalue.Property("ok", jsvalue.Bool(true)),
+				jsvalue.Property("nonce", jsvalue.Str(os.Getenv("OSI_EDGE_TEST_NONCE")))))
 			return
 		}
 		if r.Method == "POST" && r.URL.Path == "/__test/settle" {

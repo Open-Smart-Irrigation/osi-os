@@ -99,14 +99,17 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
     env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
       TMPDIR: run, OSI_FAKES_READY_FILE: fr, OSI_HARNESS_CLOUD: cloud ? '1' : '0' } });
   const f = await waitFile(fr, fakes, 'fakes');
-  const port = 20000 + Math.floor(Math.random() * 20000);
+  // A port the kernel just handed out, not a random guess: a random port once
+  // landed on another service whose catch-all route answered every request.
+  const port = await new Promise((resolve, reject) => { const srv = require('node:net').createServer(); srv.once('error', reject); srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => resolve(p)); }); });
+  const nonce = require('node:crypto').randomUUID();
   const out = fs.openSync(path.join(run, 'backend.log'), 'w');
   const [cmd, ...args] = command;
   const child = spawn(cmd, args, {
     cwd: run, stdio: ['ignore', out, out],
     env: { PATH: process.env.PATH, HOME: run, ...SHARED_ENV, OSI_SCOPED_ACCESS: scoped ? '1' : '0',
       OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
-      OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + f.mqtt, CHIRPSTACK_API_URL: f.radio, OSI_EDGE_TEST_HOOKS: '1',
+      OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + f.mqtt, CHIRPSTACK_API_URL: f.radio, OSI_EDGE_TEST_HOOKS: '1', OSI_EDGE_TEST_NONCE: nonce,
       ...(f.cloud && { OSI_CLOUD_BROKER_URL: f.cloud }), ...extraEnv },
   });
   async function stop() {
@@ -119,7 +122,15 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
   try {
     const end = Date.now() + 30000;
     for (;;) {
-      try { const r = await request(port, 'GET', '/__test/ready', undefined, {}, 1000); if (r.status === 200) break; } catch { /* starting */ }
+      let foreign = false;
+      try {
+        const r = await request(port, 'GET', '/__test/ready', undefined, {}, 1000);
+        let body = null; try { body = JSON.parse(r.raw.toString()); } catch { /* not JSON */ }
+        // Only this run's backend echoes this run's nonce.
+        if (r.status === 200 && body && body.ok === true && body.nonce === nonce) break;
+        foreign = r.status === 200;
+      } catch { /* starting */ }
+      if (foreign) throw new Error('port ' + port + ' answered /__test/ready without this run\'s nonce: not our backend');
       if (child.exitCode !== null) throw new Error('backend exited ' + child.exitCode + '; see ' + path.join(run, 'backend.log'));
       if (Date.now() > end) throw new Error('backend not ready');
       await new Promise((r) => setTimeout(r, 100));

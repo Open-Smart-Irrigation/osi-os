@@ -21,6 +21,7 @@ starts the backend with the environment below and waits for it to be ready.
 | `DEVICE_MQTT_PASSWORD` | Synthetic cloud MQTT password. The cloud MQTT username is the synthetic `DEVICE_EUI`. |
 | `CHIRPSTACK_API_URL` | gRPC DeviceService stand-in, `http://host:port`, insecure. |
 | `OSI_EDGE_TEST_HOOKS` | `1` enables the test endpoints below. Never set on a device. |
+| `OSI_EDGE_TEST_NONCE` | A per-run value that `/__test/ready` must echo. |
 | `AUTH_TOKEN_SECRET` | Token secret (synthetic). Same precedence as the flows: `AUTH_TOKEN_SECRET`, then `JWT_SECRET`, then `/data/db/osi_auth_token_secret`, then `/var/lib/node-red/.node-red/osi_auth_token_secret`, else generate one. |
 | `OSI_SCOPED_ACCESS` | `1` or `0`, read per request as the flows do. |
 | `DEVICE_EUI`, `LINK_GATEWAY_DEVICE_EUI`, `TZ`, `CHIRPSTACK_*` | As the Node-RED init script sets them (synthetic values). |
@@ -29,7 +30,7 @@ starts the backend with the environment below and waits for it to be ready.
 
 | Hook | Behaviour |
 |---|---|
-| `GET /__test/ready` | 200 once HTTP, the database and the MQTT subscription are up. |
+| `GET /__test/ready` | 200 with `{"ok":true,"nonce":<OSI_EDGE_TEST_NONCE>}` once HTTP, the database and the MQTT subscription are up. The harness rejects any other answer. |
 | `POST /__test/settle` | 200 once every received uplink and every queued job has finished its database writes. |
 | `POST /__test/timer/<name>` | Runs one tick of the named timer synchronously, then 200. Names: `edge/harness/timers.json`. |
 
