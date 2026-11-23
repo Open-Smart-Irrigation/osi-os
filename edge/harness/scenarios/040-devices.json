@@ -1,0 +1,24 @@
+{
+  "name": "devices",
+  "description": "Device catalog read, device registration and rename on a fresh gateway: token gates, field validation, the fail-closed ChirpStack profile mapping, and read-back after write (routes #10-#12).",
+  "steps": [
+    { "id": "register", "http": { "method": "POST", "path": "/auth/register", "body": { "username": "farmer", "password": "synthetic-pass-1" } } },
+    { "id": "login", "http": { "method": "POST", "path": "/auth/login", "body": { "username": "farmer", "password": "synthetic-pass-1" } }, "capture": { "token": "json.token" } },
+    { "id": "devices-get-empty", "http": { "method": "GET", "path": "/api/devices", "auth": "token" } },
+    { "id": "devices-get-no-token", "http": { "method": "GET", "path": "/api/devices" } },
+    { "id": "devices-get-bad-token", "http": { "method": "GET", "path": "/api/devices", "auth": "Bearer abc.def" } },
+    { "id": "device-add-no-token", "http": { "method": "POST", "path": "/api/devices", "body": { "deveui": "A840410000000001", "name": "Kiwi row 1", "type_id": "KIWI_SENSOR", "appkey": "00000000000000000000000000000001" } } },
+    { "id": "device-add-missing-name", "http": { "method": "POST", "path": "/api/devices", "auth": "token", "body": { "deveui": "A840410000000001", "type_id": "KIWI_SENSOR", "appkey": "00000000000000000000000000000001" } } },
+    { "id": "device-add-bad-type", "http": { "method": "POST", "path": "/api/devices", "auth": "token", "body": { "deveui": "A840410000000001", "name": "Kiwi row 1", "type_id": "NOPE_SENSOR", "appkey": "00000000000000000000000000000001" } } },
+    { "id": "device-add-bad-strega-generation", "http": { "method": "POST", "path": "/api/devices", "auth": "token", "body": { "deveui": "A840410000000002", "name": "Valve east", "type_id": "STREGA_VALVE", "strega_generation": "GEN3", "appkey": "00000000000000000000000000000002" } } },
+    { "id": "device-add-mapping-unavailable", "http": { "method": "POST", "path": "/api/devices", "auth": "token", "body": { "deveui": "A840410000000001", "name": "Kiwi row 1", "type_id": "KIWI_SENSOR", "appkey": "00000000000000000000000000000001" } } },
+    { "id": "devices-after-refused", "http": { "method": "GET", "path": "/api/devices", "auth": "token" } },
+    { "id": "seed-kiwi", "why": "POST /api/devices fails closed with 503 on the oracle (the release-smoke runtime env carries no CHIRPSTACK_PROFILE_* mapping), so no HTTP route on this backend can create the row the #10 read-back and the #12 rename cases need; seeded the way the release smoke sets devices up.", "sql": "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,current_state,target_state) VALUES ('A840410000000001','Kiwi row 1','KIWI_SENSOR',1,'2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z',NULL,NULL)" },
+    { "id": "devices-get-seeded", "http": { "method": "GET", "path": "/api/devices", "auth": "token" } },
+    { "id": "device-rename-no-token", "http": { "method": "PUT", "path": "/api/devices/A840410000000001/name", "body": { "name": "Kiwi row 1 prime" } } },
+    { "id": "device-rename-unknown", "http": { "method": "PUT", "path": "/api/devices/A84041000000000F/name", "auth": "token", "body": { "name": "Ghost" } } },
+    { "id": "device-rename-blank-name", "http": { "method": "PUT", "path": "/api/devices/A840410000000001/name", "auth": "token", "body": { "name": "   " } } },
+    { "id": "device-rename-ok", "http": { "method": "PUT", "path": "/api/devices/A840410000000001/name", "auth": "token", "body": { "name": "Kiwi row 1 prime" } } },
+    { "id": "devices-get-after-rename", "http": { "method": "GET", "path": "/api/devices", "auth": "token" } }
+  ]
+}

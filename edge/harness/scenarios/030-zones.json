@@ -1,0 +1,31 @@
+{
+  "name": "zones",
+  "description": "Irrigation zone lifecycle on a fresh gateway: list, create, rename and config writes with token, validation and ownership failures, plus the zone-config sync_outbox row on a linked gateway (routes #6-#9).",
+  "steps": [
+    { "id": "register", "http": { "method": "POST", "path": "/auth/register", "body": { "username": "farmer", "password": "synthetic-pass-1" } } },
+    { "id": "login", "http": { "method": "POST", "path": "/auth/login", "body": { "username": "farmer", "password": "synthetic-pass-1" } }, "capture": { "token": "json.token" } },
+    { "id": "zones-get-empty", "http": { "method": "GET", "path": "/api/irrigation-zones", "auth": "token" } },
+    { "id": "zones-get-no-token", "http": { "method": "GET", "path": "/api/irrigation-zones" } },
+    { "id": "zones-get-bad-token", "http": { "method": "GET", "path": "/api/irrigation-zones", "auth": "Bearer abc.def" } },
+    { "id": "zone-create-no-token", "http": { "method": "POST", "path": "/api/irrigation-zones", "body": { "name": "Field A" } } },
+    { "id": "zone-create-missing-name", "http": { "method": "POST", "path": "/api/irrigation-zones", "auth": "token", "body": {} } },
+    { "id": "zone-create-blank-name", "http": { "method": "POST", "path": "/api/irrigation-zones", "auth": "token", "body": { "name": "   " } } },
+    { "id": "zone-create-too-long", "http": { "method": "POST", "path": "/api/irrigation-zones", "auth": "token", "body": { "name": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz1" } } },
+    { "id": "zone-create-ok", "http": { "method": "POST", "path": "/api/irrigation-zones", "auth": "token", "body": { "name": "Field A", "timezone": "Europe/Zurich" } } },
+    { "id": "zones-get-after-create", "http": { "method": "GET", "path": "/api/irrigation-zones", "auth": "token" } },
+    { "id": "zone-rename-no-token", "http": { "method": "PUT", "path": "/api/irrigation-zones/1/name", "body": { "name": "Field B" } } },
+    { "id": "zone-rename-invalid-id", "http": { "method": "PUT", "path": "/api/irrigation-zones/abc/name", "auth": "token", "body": { "name": "Field B" } } },
+    { "id": "zone-rename-unknown", "http": { "method": "PUT", "path": "/api/irrigation-zones/99999/name", "auth": "token", "body": { "name": "Field B" } } },
+    { "id": "zone-rename-blank-name", "http": { "method": "PUT", "path": "/api/irrigation-zones/1/name", "auth": "token", "body": { "name": "   " } } },
+    { "id": "zone-rename-ok", "http": { "method": "PUT", "path": "/api/irrigation-zones/1/name", "auth": "token", "body": { "name": "Field A prime" } } },
+    { "id": "zone-config-no-token", "http": { "method": "PUT", "path": "/api/irrigation-zones/1/config", "body": { "cropType": "apple" } } },
+    { "id": "zone-config-invalid-id", "http": { "method": "PUT", "path": "/api/irrigation-zones/abc/config", "auth": "token", "body": { "cropType": "apple" } } },
+    { "id": "zone-config-unknown", "http": { "method": "PUT", "path": "/api/irrigation-zones/99999/config", "auth": "token", "body": { "cropType": "apple" } } },
+    { "id": "zone-config-bad-area", "http": { "method": "PUT", "path": "/api/irrigation-zones/1/config", "auth": "token", "body": { "areaM2": 0 } } },
+    { "id": "zone-config-bad-efficiency", "http": { "method": "PUT", "path": "/api/irrigation-zones/1/config", "auth": "token", "body": { "irrigationEfficiencyPct": 200 } } },
+    { "id": "zone-config-bad-scheduling-mode", "http": { "method": "PUT", "path": "/api/irrigation-zones/1/config", "auth": "token", "body": { "schedulingMode": "always" } } },
+    { "id": "link-gateway", "why": "Every sync_outbox trigger is gated on sync_link_state peer_node='cloud' linked=1, and no edge route can link a gateway without a real cloud to link to; the #9 success case can only produce its outbox row with this state present.", "sql": "INSERT INTO sync_link_state(peer_node, linked, gateway_device_eui, updated_at) VALUES ('cloud', 1, '0016C001F1000001', '2026-11-23T00:00:00.000Z') ON CONFLICT(peer_node) DO UPDATE SET linked=1, gateway_device_eui=excluded.gateway_device_eui, updated_at=excluded.updated_at" },
+    { "id": "zone-config-ok", "http": { "method": "PUT", "path": "/api/irrigation-zones/1/config", "auth": "token", "body": { "cropType": "apple", "variety": "Gala", "soilType": "loam", "irrigationMethod": "drip", "areaM2": 2500.5, "irrigationEfficiencyPct": 85, "schedulingMode": "local", "weatherSource": "open_meteo", "phenologicalStage": "mid_season", "stageStartedOn": "2026-03-15", "notes": "North block" } } },
+    { "id": "zones-get-after-config", "http": { "method": "GET", "path": "/api/irrigation-zones", "auth": "token" } }
+  ]
+}

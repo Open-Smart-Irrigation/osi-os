@@ -1,0 +1,19 @@
+{
+  "name": "settings",
+  "description": "Gateway system settings read and write on a fresh gateway: token gates, timezone and module-switch validation, read-back after write (routes #4 and #5).",
+  "steps": [
+    { "id": "register", "http": { "method": "POST", "path": "/auth/register", "body": { "username": "farmer", "password": "synthetic-pass-1" } } },
+    { "id": "login", "http": { "method": "POST", "path": "/auth/login", "body": { "username": "farmer", "password": "synthetic-pass-1" } }, "capture": { "token": "json.token" } },
+    { "id": "settings-get-fresh", "http": { "method": "GET", "path": "/api/system/settings", "auth": "token" } },
+    { "id": "settings-get-no-token", "http": { "method": "GET", "path": "/api/system/settings" } },
+    { "id": "settings-get-bad-token", "http": { "method": "GET", "path": "/api/system/settings", "auth": "Bearer abc.def" } },
+    { "id": "settings-put-no-token", "http": { "method": "PUT", "path": "/api/system/settings", "body": { "gatewayTimezone": "Europe/Zurich" } } },
+    { "id": "settings-put-empty", "http": { "method": "PUT", "path": "/api/system/settings", "auth": "token", "body": {} } },
+    { "id": "settings-put-bad-timezone", "http": { "method": "PUT", "path": "/api/system/settings", "auth": "token", "body": { "gatewayTimezone": "Not/AZone" } } },
+    { "id": "settings-put-module-wrong-type", "http": { "method": "PUT", "path": "/api/system/settings", "auth": "token", "body": { "dataModuleEnabled": "yes" } } },
+    { "id": "settings-put-ok", "http": { "method": "PUT", "path": "/api/system/settings", "auth": "token", "body": { "gatewayTimezone": "Europe/Zurich", "applyToAllZones": true } } },
+    { "id": "settings-get-after-put", "http": { "method": "GET", "path": "/api/system/settings", "auth": "token" } },
+    { "id": "settings-put-module-only", "http": { "method": "PUT", "path": "/api/system/settings", "auth": "token", "body": { "journalModuleEnabled": false } } },
+    { "id": "settings-get-final", "http": { "method": "GET", "path": "/api/system/settings", "auth": "token" } }
+  ]
+}
