@@ -1,0 +1,71 @@
+'use strict';
+// Negative controls for the T1 comparator: every mutation class must go red,
+// and volatile values in the same form must stay green.
+const test = require('node:test'), assert = require('node:assert');
+const { compare } = require('../lib/compare');
+
+const base = () => ({ steps: [{
+  id: 's1', kind: 'http',
+  response: { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, bomUtf8: false, text: null,
+    json: { token: 'eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.PFGN0J72EpB0y2kTrrcGya2hQLakX6RSeh2XbpCJd1M',
+      user_uuid: 'e87625088364c35b96bd386abf1f09f3', zone_uuid: '0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11', other: '0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11',
+      created_at: '2026-11-23T17:03:41.644Z', updated: '2026-11-23 17:03:41', n: 3, s: '3', z: null, at: 1795453421534,
+      hash: '$2a$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234', meta: '{"a":1}' } },
+  db: { users: { added: [{ __rowid: 1, username: 'farmer', created_at: '2026-11-23T17:03:41.644Z' }], removed: [], changed: [] } },
+  radio: [{ fn: 'enqueue', eui: 'A840410000000001', port: 2, hex: '0101', id: 'q1', expiresAt: null }],
+  mqtt: [{ topic: 'devices/0016C001F1000001/status', payload: '{"state":"OPEN"}' }],
+}] });
+
+test('identical and volatile-shifted cassettes compare green', () => {
+  const a = base(), b = base();
+  const j = b.steps[0].response.json;
+  j.token = 'eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwieCI6MX0.QQGN0J72EpB0y2kTrrcGya2hQLakX6RSeh2XbpCJd1M';
+  j.user_uuid = 'aaaa5088364c35b96bd386abf1f09f3a'; j.zone_uuid = '1b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11'; j.other = j.zone_uuid;
+  j.created_at = '2027-01-01T00:00:00.001Z'; j.updated = '2027-01-01 00:00:00'; j.at = 1800000000000;
+  j.hash = '$2a$10$ZZZdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234';
+  b.steps[0].db.users.added[0].created_at = '2027-01-01T00:00:00.001Z';
+  b.steps[0].radio[0].id = 'other-queue-id';
+  assert.strictEqual(compare(a, b).pass, true, JSON.stringify(compare(a, b).results[0].failures));
+});
+
+const mutations = {
+  status: (s) => { s.response.status = 201; },
+  header: (s) => { s.response.headers['content-type'] = 'application/json'; },
+  'field-removed': (s) => { delete s.response.json.n; },
+  'null-to-absent': (s) => { delete s.response.json.z; },
+  'number-to-string': (s) => { s.response.json.n = '3'; },
+  'string-to-number': (s) => { s.response.json.s = 3; },
+  'iso-to-sql-timestamp': (s) => { s.response.json.created_at = '2026-11-23 17:03:41'; },
+  'iso-millis-dropped': (s) => { s.response.json.created_at = '2026-11-23T17:03:41Z'; },
+  'uuid-identity-broken': (s) => { s.response.json.other = '9b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11'; },
+  'uuid-case': (s) => { s.response.json.zone_uuid = s.response.json.zone_uuid.toUpperCase(); s.response.json.other = s.response.json.zone_uuid; },
+  'bcrypt-cost': (s) => { s.response.json.hash = '$2a$12$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234'; },
+  'bcrypt-variant': (s) => { s.response.json.hash = '$2b$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234'; },
+  'json-text-value': (s) => { s.response.json.meta = '{"a":2}'; },
+  'db-extra-row': (s) => { s.db.users.added.push({ __rowid: 2, username: 'x', created_at: null }); },
+  'db-missing-table': (s) => { delete s.db.users; },
+  'radio-bytes': (s) => { s.radio[0].hex = '0100'; },
+  'radio-port': (s) => { s.radio[0].port = 3; },
+  'radio-expiry-added': (s) => { s.radio[0].expiresAt = '2026-11-23T17:04:41.000Z'; },
+  'mqtt-payload': (s) => { s.mqtt[0].payload = '{"state":"CLOSED"}'; },
+  'mqtt-missing': (s) => { s.mqtt = []; },
+  'bom': (s) => { s.response.bomUtf8 = true; },
+};
+for (const [name, mutate] of Object.entries(mutations)) {
+  test('mutation goes red: ' + name, () => {
+    const a = base(), b = base();
+    mutate(b.steps[0]);
+    assert.strictEqual(compare(a, b).pass, false);
+  });
+}
+test('a missing step goes red', () => {
+  const b = base(); b.steps = [];
+  assert.strictEqual(compare(base(), b).pass, false);
+});
+test('key order alone is a warning, not a failure', () => {
+  const a = base(), b = base();
+  const j = b.steps[0].response.json; const n = j.n; delete j.n; j.n = n;
+  const c = compare(a, b);
+  assert.strictEqual(c.pass, true);
+  assert.deepStrictEqual(c.results[0].warnings, [{ area: 'body-key-order' }]);
+});

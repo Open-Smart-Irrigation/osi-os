@@ -1,0 +1,63 @@
+'use strict';
+// T1 oracle: boots the shipped flows through the release-smoke runtime,
+// unmodified (scripts/fixtures/release-smoke/runtime.js), and exposes the
+// boundaries a backend-neutral recorder needs:
+//   - the product HTTP listener (the :1880 equivalent),
+//   - a TCP relay to the in-process broker (local ChirpStack MQTT stand-in),
+//   - a control listener: inject a timer node, read radio calls and MQTT
+//     publications, wait for the flows to settle, back up the database.
+// The recorder reads the database from its own process; this process never
+// loads a second SQLite library (release-smoke README, "What runs").
+const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), net = require('node:net');
+const RUN = process.env.OSI_SMOKE_RUN;
+const READY = process.env.OSI_ORACLE_READY_FILE;
+if (!READY) throw new Error('OSI_ORACLE_READY_FILE is required');
+const runtime = require('../../scripts/fixtures/release-smoke/runtime');
+
+(async () => {
+  const h = await runtime.start();
+  // Scoped access is read through env.get at call time; the runtime sets 0.
+  if (process.env.OSI_ORACLE_SCOPED === '1') process.env.OSI_SCOPED_ACCESS = '1';
+  const productPort = h.RED.server.address().port;
+  // Relay: connections to 127.0.0.1:1883 are redirected by the runtime's
+  // socket belt to the in-process broker; this listener lets another process in.
+  const relay = net.createServer((inbound) => {
+    const out = net.connect(1883, '127.0.0.1');
+    inbound.pipe(out); out.pipe(inbound);
+    const end = () => { inbound.destroy(); out.destroy(); };
+    inbound.on('error', end); out.on('error', end); inbound.on('close', end); out.on('close', end);
+  });
+  await new Promise((r) => relay.listen(0, '127.0.0.1', r));
+  const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+  const control = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    const input = body ? JSON.parse(body) : {};
+    try {
+      const url = new URL(req.url, 'http://x');
+      if (url.pathname === '/settle') { await h.settle(); return json(res, 200, { ok: true }); }
+      if (url.pathname === '/inject') {
+        h.inject(input.id, input.msg || { payload: Date.now() });
+        await h.settle();
+        return json(res, 200, { ok: true });
+      }
+      if (url.pathname === '/radio') return json(res, 200, h.state.cs.calls);
+      if (url.pathname === '/mqtt') return json(res, 200, h.state.mqtt);
+      if (url.pathname === '/logs') return json(res, 200, h.state.logs);
+      if (url.pathname === '/backup') {
+        // VACUUM INTO through the runtime's own SQLite binding: a consistent copy.
+        if (!input.to || !path.isAbsolute(input.to)) throw new Error('backup needs an absolute target');
+        await h.sql('VACUUM INTO ?', input.to);
+        return json(res, 200, { ok: true });
+      }
+      if (url.pathname === '/stop') { json(res, 200, { ok: true }); await h.stop(); process.exit(0); }
+      json(res, 404, { error: 'unknown control ' + url.pathname });
+    } catch (e) { json(res, 500, { error: String(e && e.stack || e) }); }
+  });
+  await new Promise((r) => control.listen(0, '127.0.0.1', r));
+  fs.writeFileSync(READY, JSON.stringify({
+    backend: 'node-red', http: productPort, mqtt: relay.address().port, control: control.address().port,
+    db: h.DBFILE, run: RUN, metadata: h.metadata, pid: process.pid,
+  }) + '\n');
+  console.log('ORACLE READY', productPort);
+})().catch((e) => { console.error('ORACLE FAILED', e && e.stack || e); process.exit(2); });

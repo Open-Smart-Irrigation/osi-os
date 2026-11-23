@@ -1,0 +1,77 @@
+#!/usr/bin/env node
+'use strict';
+// T1 recorder and replayer.
+//   node edge/harness/record.js --out DIR [--scoped] SCENARIO.json...
+//       boots the Node-RED oracle, snapshots fixture.db, runs the scenarios in
+//       order, writes DIR/cassette.json and DIR/fixture.db.
+//   node edge/harness/record.js --replay CASSETTE_DIR --out DIR [--backend-cmd "BIN ARGS"]
+//       runs the same scenarios against a fresh Node-RED (default) or against
+//       a command-line backend (BACKEND-CONTRACT.md) started on a copy of the
+//       cassette's fixture.db, then compares.
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const { execSync } = require('node:child_process');
+const { startNodeRed, startCommand } = require('./lib/backend');
+const { runScenario } = require('./lib/run');
+const { compare } = require('./lib/compare');
+const ROOT = path.resolve(__dirname, '../..');
+const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+
+function args(argv) {
+  const o = { scenarios: [], scoped: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--out') o.out = path.resolve(argv[++i]);
+    else if (a === '--replay') o.replay = path.resolve(argv[++i]);
+    else if (a === '--backend-cmd') o.cmd = argv[++i].split(/\s+/).filter(Boolean);
+    else if (a === '--scoped') o.scoped = true;
+    else if (a === '--ignore') o.ignore = argv[++i].split(',');
+    else o.scenarios.push(path.resolve(a));
+  }
+  if (!o.out) throw new Error('--out is required');
+  return o;
+}
+
+async function main() {
+  const o = args(process.argv.slice(2));
+  fs.mkdirSync(o.out, { recursive: true });
+  const run = path.join(o.out, 'run');
+  fs.rmSync(run, { recursive: true, force: true }); fs.mkdirSync(run, { recursive: true });
+  let scenarios, expected = null, fixtureDb = null;
+  if (o.replay) {
+    expected = JSON.parse(fs.readFileSync(path.join(o.replay, 'cassette.json'), 'utf8'));
+    scenarios = expected.scenarios;
+    o.scoped = expected.meta.scoped;
+    fixtureDb = path.join(o.replay, 'fixture.db');
+  } else scenarios = o.scenarios.map((f) => ({ file: path.relative(ROOT, f), ...JSON.parse(fs.readFileSync(f, 'utf8')) }));
+  const started = Date.now();
+  const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped }) : await startNodeRed({ run, scoped: o.scoped });
+  const out = { meta: {}, scenarios, steps: [] };
+  try {
+    if (backend.name === 'node-red') {
+      await backend.control.settle();
+      const fx = path.join(o.out, 'fixture.db');
+      fs.rmSync(fx, { force: true });
+      await backend.control.backup(fx);
+    }
+    for (const sc of scenarios) {
+      const r = await runScenario(backend, { ...sc, steps: sc.steps.map((s) => ({ ...s, id: sc.name + '/' + s.id })) });
+      out.steps.push(...r.steps); out.finalSchema = r.finalSchema;
+    }
+    if (backend.control.logs) out.errors = (await backend.control.logs()).filter((l) => l.level === 'error');
+  } finally { await backend.stop(); }
+  const flows = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json');
+  out.meta = { backend: backend.name, recordedAt: new Date().toISOString(), seconds: (Date.now() - started) / 1000, scoped: o.scoped,
+    gitHead: execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim(), flowsSha256: sha(flows),
+    fixtureSha256: fs.existsSync(path.join(o.out, 'fixture.db')) ? sha(path.join(o.out, 'fixture.db')) : (fixtureDb ? sha(fixtureDb) : null),
+    node: process.versions.node, nodeRed: backend.info ? backend.info.metadata.nodeRed : undefined };
+  fs.writeFileSync(path.join(o.out, 'cassette.json'), JSON.stringify(out, null, 1) + '\n');
+  console.log('RECORDED', out.steps.length, 'steps in', out.meta.seconds.toFixed(1), 's ->', o.out);
+  if (expected) {
+    const c = compare(expected, out, { ignore: o.ignore || [] });
+    fs.writeFileSync(path.join(o.out, 'compare.json'), JSON.stringify(c, null, 1) + '\n');
+    for (const r of c.results) console.log(r.pass ? 'PASS' : 'FAIL', r.id, r.pass ? '' : JSON.stringify(r.failures).slice(0, 600));
+    console.log(`T1 ${c.pass ? 'GREEN' : 'RED'} ${c.passed}/${c.total}`);
+    process.exitCode = c.pass ? 0 : 1;
+  }
+}
+main().catch((e) => { console.error(e && e.stack || e); process.exitCode = 2; });
