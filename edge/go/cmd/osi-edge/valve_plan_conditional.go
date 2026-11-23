@@ -44,7 +44,7 @@ func (b *backend) compileConditionalClear(ctx context.Context, eui, reason strin
 	}
 	generation := settings.Get("strega_generation")
 	frames := weekdayFrames([7][]planWindow{}, generation.ToString(), false)
-	ids, err := insertPlanPushes(ctx, tx, eui, frames)
+	ids, err := insertPlanPushes(ctx, tx, eui, frames, jsvalue.Value{})
 	if err != nil {
 		return 0, err
 	}

@@ -22,9 +22,10 @@ import (
 func init() {
 	register("GET", "/api/valves/:deveui/schedules", (*backend).valveSchedules)
 	register("POST", "/api/valves/:deveui/schedules", (*backend).valveSchedules)
+	register("POST", "/api/valves/:deveui/plan/resend", (*backend).valveSchedules)
 }
 
-var valveSchedulesPath = regexp.MustCompile(`^/api/valves/([0-9a-fA-F]{16})/schedules$`)
+var valveSchedulesPath = regexp.MustCompile(`^/api/valves/([0-9a-fA-F]{16})/(schedules|plan/resend)$`)
 
 type scheduleError struct {
 	status  int
@@ -105,6 +106,10 @@ func (b *backend) valveSchedules(w http.ResponseWriter, r *http.Request, _ param
 		replyScheduleError(w, err)
 		return
 	}
+	if path[2] == "plan/resend" {
+		b.resendValvePlan(w, ctx, eui, session, scoped, now)
+		return
+	}
 
 	if r.Method == http.MethodGet {
 		result, err := b.readValveSchedule(ctx, eui, now)
@@ -146,6 +151,29 @@ func (b *backend) valveSchedules(w http.ResponseWriter, r *http.Request, _ param
 		return
 	}
 	respond(w, 201, result.Fields...)
+}
+
+func (b *backend) resendValvePlan(w http.ResponseWriter, ctx context.Context, eui string, session auth.Session, scoped bool, now time.Time) {
+	fallback := scheduleGatewaySetting(ctx, b.db, "gateway_timezone")
+	if fallback == "" {
+		fallback = "UTC"
+	}
+	b.writes.RLock()
+	defer b.writes.RUnlock()
+	valveWriter.Lock()
+	defer valveWriter.Unlock()
+	if _, err := authorizeValveSchedule(ctx, b.db, eui, session, scoped); err != nil {
+		replyScheduleError(w, err)
+		return
+	}
+	count, waitsFor, err := b.queueValvePlanResend(ctx, eui, fallback, now)
+	if err != nil {
+		replyScheduleError(w, err)
+		return
+	}
+	p := jsvalue.Property
+	respond(w, 202, p("ok", jsvalue.Bool(true)), p("pushes_queued", jsvalue.Num(float64(count))),
+		p("conversion_waits_for", waitsFor))
 }
 
 func authorizeValveSchedule(ctx context.Context, db scheduleQueryer, eui string, session auth.Session, scoped bool) (string, error) {
@@ -256,7 +284,7 @@ func scheduleFireAt(raw string, loc *time.Location) (time.Time, bool) {
 		if err != nil {
 			return time.Time{}, false
 		}
-		return resolveScheduleWall(naive, loc, false), true
+		return resolveScheduleWall(naive, loc), true
 	}
 	at, err := time.Parse(time.RFC3339Nano, wall+offset)
 	return at, err == nil

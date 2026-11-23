@@ -9,8 +9,8 @@ import (
 
 // Node-RED 3.1.15 gives CronosJS "00 06 * * *" without a timezone option. It
 // uses the gateway process's local wall clock and finds the first occurrence
-// strictly after now. A repeated wall time runs once, and a gap runs at the
-// start of the first valid hour.
+// strictly after now. A repeated wall time runs once. CronosJS constructs the
+// local Date for a missing wall time, advancing it by the size of the gap.
 func nextDailySchedule(now time.Time) time.Time {
 	return nextDailyScheduleIn(now, dailyScheduleLocation())
 }
@@ -19,14 +19,14 @@ func nextDailyScheduleIn(now time.Time, loc *time.Location) time.Time {
 	y, m, d := now.In(loc).Date()
 	date := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 	for {
-		if at := resolveScheduleWall(date.Add(6*time.Hour), loc, true); at.After(now) {
+		if at := resolveScheduleWall(date.Add(6*time.Hour), loc); at.After(now) {
 			return at
 		}
 		date = date.AddDate(0, 0, 1)
 	}
 }
 
-func resolveScheduleWall(wall time.Time, loc *time.Location, gapBoundary bool) time.Time {
+func resolveScheduleWall(wall time.Time, loc *time.Location) time.Time {
 	y, m, d := wall.Date()
 	hours, minutes, seconds := wall.Clock()
 	probe := time.Date(y, m, d, hours, minutes, seconds, wall.Nanosecond(), loc)
@@ -60,10 +60,7 @@ func resolveScheduleWall(wall time.Time, loc *time.Location, gapBoundary bool) t
 		before := transition.Add(offset(transition.Add(-time.Second)))
 		after := transition.Add(offset(transition))
 		if !wall.Before(before) && wall.Before(after) {
-			if !gapBoundary {
-				return transition.Add(wall.Sub(before))
-			}
-			return transition
+			return transition.Add(wall.Sub(before))
 		}
 	}
 	return probe

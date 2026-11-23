@@ -96,7 +96,32 @@ func scheduleSQLValue(v jsvalue.Value) any {
 	}
 }
 
-func fixedPlanFrames(ctx context.Context, db scheduleQueryer, eui string) ([]planPush, error) {
+func (b *backend) queueValvePlanResend(ctx context.Context, eui, fallback string, now time.Time) (int, jsvalue.Value, error) {
+	var waits jsvalue.Value
+	control, err := loadValveControl(ctx, b.db, eui)
+	if err != nil {
+		return 0, waits, err
+	}
+	if control.Get("mode").ToString() == "LIFECYCLE_CLEAR" {
+		count, err := b.resendLifecycleClear(ctx, eui, control, now)
+		return count, waits, err
+	}
+	schedules, err := queryZones(ctx, b.db, planRowsSQL, eui)
+	if err != nil {
+		return 0, waits, err
+	}
+	conditional, err := planScheduleMode(ctx, b.db, schedules)
+	if err != nil {
+		return 0, waits, err
+	}
+	if conditional {
+		count, err := b.compileConditionalClear(ctx, eui, "resend", now)
+		return count, waits, err
+	}
+	return b.queueFixedPlan(ctx, eui, fallback, now)
+}
+
+func fixedPlanFrames(ctx context.Context, db scheduleQueryer, eui string, leavingConditional bool) ([]planPush, error) {
 	schedules, err := queryZones(ctx, db, planRowsSQL, eui)
 	if err != nil {
 		return nil, err
@@ -120,29 +145,39 @@ func fixedPlanFrames(ctx context.Context, db scheduleQueryer, eui string) ([]pla
 	default:
 		return nil, scheduleRefusal(422, "invalid_status", "invalid_status")
 	}
+	pushes := []planPush{{purpose: "SCHEDULER_STATUS", port: 21, data: []byte{status}}}
+	if !leavingConditional {
+		var hasPlan bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM valve_schedules WHERE UPPER(device_eui)=? AND kind='WEEKLY')
+			OR EXISTS(SELECT 1 FROM valve_schedule_pushes WHERE UPPER(device_eui)=? AND purpose IN ('WEEKDAY_PLAN','DAYMASK_PLAN'))`,
+			eui, eui).Scan(&hasPlan)
+		if err != nil || !hasPlan {
+			return pushes, err
+		}
+	}
 	flag := strings.ToLower(jsvalue.Trim(scheduleGatewaySetting(ctx, db, "valve_gen2_snapshot_clear_prefix")))
 	clearPrefix := slices.Contains([]string{"1", "true", "yes", "on"}, flag)
-	pushes := []planPush{{purpose: "SCHEDULER_STATUS", port: 21, data: []byte{status}}}
 	return append(pushes, weekdayFrames(plan.days, settings.Get("strega_generation").ToString(), clearPrefix)...), nil
 }
 
 func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now time.Time) (int, jsvalue.Value, error) {
 	var waits jsvalue.Value
-	if _, err := fixedPlanFrames(ctx, b.db, eui); err != nil {
+	control, err := loadValveControl(ctx, b.db, eui)
+	if err != nil {
+		return 0, waits, err
+	}
+	leavingConditional := control.Get("mode").ToString() == "CONDITIONAL" || control.Get("desired_revision").Truthy()
+	if _, err := fixedPlanFrames(ctx, b.db, eui, leavingConditional); err != nil {
 		return 0, waits, err
 	}
 	blocked, err := planBlockingObservation(ctx, b.db, eui)
 	if err != nil {
 		return 0, waits, err
 	}
-	control, err := loadValveControl(ctx, b.db, eui)
-	if err != nil {
-		return 0, waits, err
-	}
 	if err := b.invalidateFixedTransition(ctx, eui, fallback, &control, now); err != nil {
 		return 0, waits, err
 	}
-	if control.Get("mode").ToString() == "CONDITIONAL" || control.Get("desired_revision").Truthy() {
+	if leavingConditional {
 		conflict, err := b.planConversionConflict(ctx, eui, now)
 		if err != nil {
 			return 0, waits, err
@@ -169,7 +204,7 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 		return 0, waits, err
 	}
 	defer tx.Rollback()
-	pushes, err := fixedPlanFrames(ctx, tx, eui)
+	pushes, err := fixedPlanFrames(ctx, tx, eui, leavingConditional)
 	if err != nil {
 		return 0, waits, err
 	}
@@ -181,7 +216,7 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 			return 0, waits, err
 		}
 	}
-	ids, err := insertPlanPushes(ctx, tx, eui, pushes)
+	ids, err := insertPlanPushes(ctx, tx, eui, pushes, jsvalue.Value{})
 	if err != nil {
 		return 0, waits, err
 	}
@@ -308,7 +343,10 @@ func takeValvePlan(ctx context.Context, db *sql.DB, eui, key, raw string, pendin
 		return nil, err
 	}
 	rows = slices.DeleteFunc(rows, func(row jsvalue.Value) bool {
-		return row.Get("transport_json").Truthy()
+		state, _ := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
+		phase := state.Get("phase")
+		return (phase.Kind == jsvalue.String && phase.Truthy()) ||
+			state.Get("lifecycle_clear_revision").Kind == jsvalue.String
 	})
 	if len(rows) > 0 {
 		ids := make([]jsvalue.Value, 0, len(rows))

@@ -22,6 +22,11 @@ func TestDailyScheduleCronosDates(t *testing.T) {
 		{"CET-1CEST,M3.5.0,M10.5.0/3", "2026-03-29T01:30:00Z", "2026-03-29T04:00:00Z"},
 		{"CET-1CEST,M3.5.0,M10.5.0/3", "2026-10-25T01:30:00Z", "2026-10-25T05:00:00Z"},
 		{"EAT-3", "2026-10-25T01:30:00Z", "2026-10-25T03:00:00Z"},
+		{"Pacific/Apia", "2011-12-29T20:00:00Z", "2011-12-30T16:00:00Z"},
+		{"Pacific/Apia", "2011-12-30T09:59:59Z", "2011-12-30T16:00:00Z"},
+		{"Pacific/Apia", "2011-12-30T10:00:00Z", "2011-12-30T16:00:00Z"},
+		{"Pacific/Apia", "2011-12-30T16:00:00Z", "2011-12-31T16:00:00Z"},
+		{"Pacific/Kwajalein", "1993-08-21T00:00:00Z", "1993-08-21T18:00:00Z"},
 		// Synthetic transitions within the 06:00 cron's own hour.
 		{"CET-1CEST,M3.5.0/6,M10.5.0/7", "2026-03-29T04:30:00Z", "2026-03-29T05:00:00Z"},
 		{"CET-1CEST,M3.5.0/6,M10.5.0/7", "2026-10-25T03:30:00Z", "2026-10-25T04:00:00Z"},
@@ -54,6 +59,37 @@ func TestScheduleFireAtMatchesDateParse(t *testing.T) {
 			}
 			if ok && valveISO(at) != tc.want {
 				t.Errorf("scheduleFireAt(%q) = %s, want %s", tc.value, valveISO(at), tc.want)
+			}
+		})
+	}
+}
+
+func TestDailyScheduleStoredDatesMatchDateParse(t *testing.T) {
+	loc := dailyNamedLocation("Europe/Zurich")
+	for _, tc := range []struct{ value, want string }{
+		{"2026-11-23T06:00:00.123456Z", "2026-11-23T06:00:00.123Z"},
+		{"2026-11-23", "2026-11-23T00:00:00.000Z"},
+		{"2026-11-23 00:00:00", "2026-11-22T23:00:00.000Z"},
+		{"2026-11-23 ", "2026-11-22T23:00:00.000Z"},
+		{"2026/11/23 00:00:00 GMT", "2026-11-23T00:00:00.000Z"},
+		{"2026/11/23 00:20:00 GMT+2", "2026-11-22T22:20:00.000Z"},
+		{"Mon, 23 Nov 2026 00:00:00 -0500", "2026-11-23T05:00:00.000Z"},
+		{"Mon Nov 23 2026 00:05:00 GMT+0100 (Central European Standard Time)", "2026-11-22T23:05:00.000Z"},
+		{"11/23/26, 12:00:00 AM", "2026-11-22T23:00:00.000Z"},
+		{"23-November-2026 1:00 PM PST", "2026-11-23T21:00:00.000Z"},
+		{"2026-03-29T02:30", "2026-03-29T01:30:00.000Z"},
+		{"2026-10-25T02:30", "2026-10-25T00:30:00.000Z"},
+		{"2026-02-31 24:00:00 GMT", "2026-03-04T00:00:00.000Z"},
+		{"0001-01-01T00:00Z", "0001-01-01T00:00:00.000Z"},
+		{"2026-11-23T00:00Z ", ""},
+		{"2026-11-23T06:00+00:60", ""},
+		{"2026-11-23T24:00:00.0000001Z", ""},
+		{"not a date", ""},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			at, ok := parseDailyScheduleDate(tc.value, loc)
+			if ok != (tc.want != "") || (ok && valveISO(at) != tc.want) {
+				t.Errorf("parseDailyScheduleDate(%q) = %s, %t, want %q", tc.value, valveISO(at), ok, tc.want)
 			}
 		})
 	}

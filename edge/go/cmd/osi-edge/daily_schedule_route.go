@@ -70,7 +70,11 @@ func (b *backend) saveDailySchedule(w http.ResponseWriter, r *http.Request, p pa
 		}
 		return
 	}
-	respond(w, 200, result.Fields...)
+	status := http.StatusOK
+	if len(result.Get("clear_results").List) != 0 {
+		status = http.StatusAccepted
+	}
+	respond(w, status, result.Fields...)
 }
 
 type dailySchedulePatch struct {
@@ -153,10 +157,9 @@ func (b *backend) writeDailySchedule(ctx context.Context, id float64, session au
 		if scoped && (disabled.String != "" || (role.String != "admin" && role.String != "researcher")) {
 			return scheduleRefusal(403, "lifecycle_error", "Forbidden")
 		}
-		var zone, gateway, lastApplied sql.NullString
-		var policy bool
+		var zone, gateway, lastApplied, policy sql.NullString
 		err = tx.QueryRowContext(ctx, `SELECT z.zone_uuid,z.gateway_device_eui,CAST(s.last_applied_at AS TEXT),
-			EXISTS(SELECT 1 FROM irrigation_policies p WHERE p.zone_uuid=z.zone_uuid AND p.deleted_at IS NULL)
+			(SELECT p.policy_uuid FROM irrigation_policies p WHERE p.zone_uuid=z.zone_uuid AND p.deleted_at IS NULL)
 			FROM irrigation_zones z LEFT JOIN irrigation_schedules s ON s.irrigation_zone_id=z.id
 			WHERE z.id=? AND z.deleted_at IS NULL AND (z.user_id=? OR (? AND
 				EXISTS(SELECT 1 FROM user_zone_assignments a WHERE a.zone_uuid=z.zone_uuid AND a.user_uuid=? AND a.deleted_at IS NULL)))`,
@@ -175,11 +178,16 @@ func (b *backend) writeDailySchedule(ctx context.Context, id float64, session au
 		if jsvalue.Trim(linkAttempt.String) != "" {
 			return scheduleRefusal(409, "link_in_progress", "gateway account linking is in progress")
 		}
-		if policy {
-			return scheduleRefusal(409, "managed_schedule_conflict", "legacy schedule writes are disabled while a conditional policy exists")
+		now := time.Now()
+		if policy.Valid {
+			if patch.enabled != 0 {
+				return scheduleRefusal(409, "managed_schedule_conflict", "legacy schedule writes are disabled while a conditional policy exists")
+			}
+			result, err = pauseManagedDailySchedule(ctx, tx, id, policy.String, now)
+			return err
 		}
 
-		at := valveISO(time.Now())
+		at := valveISO(now)
 		var version int64
 		err = tx.QueryRowContext(ctx, `INSERT INTO irrigation_schedules(irrigation_zone_id,trigger_metric,threshold_kpa,
 			duration_minutes,enabled,response_mode,sync_version,created_at,updated_at) VALUES (?,?,?,?,?,?,1,?,?)

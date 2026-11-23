@@ -72,12 +72,19 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	}
 	d := decideDailyZone(zone, measurement, metric, now)
 	valve := zoneFallback(zone.Get("valve_deveui"), jsvalue.Nil())
-	_, insertErr := b.db.ExecContext(ctx, `INSERT INTO irrigation_events
-		(user_id,irrigation_zone_id,action,reason,aggregate_kpa,threshold_kpa,duration_minutes,valve_deveui,payload_json)
-		VALUES (?,?,?,?,?,?,?,?,?)`, user, id, d.action, d.reason, d.aggregate, zone.Get("threshold_kpa").ToNumber(),
-		d.minutes, scheduleSQLValue(valve), valveJSON(d.payload))
-	if insertErr != nil {
-		log.Printf("daily schedule zone %g event: %v", id, insertErr)
+	threshold := zone.Get("threshold_kpa").ToNumber()
+	// The flow interpolates NaN or Infinity as a bare SQL token, so the event
+	// insert fails independently of the decision, stamp and dispatch paths.
+	if math.IsNaN(threshold) || math.IsInf(threshold, 0) {
+		log.Printf("daily schedule zone %g event: non-finite threshold", id)
+	} else {
+		_, insertErr := b.db.ExecContext(ctx, `INSERT INTO irrigation_events
+			(user_id,irrigation_zone_id,action,reason,aggregate_kpa,threshold_kpa,duration_minutes,valve_deveui,payload_json)
+			VALUES (?,?,?,?,?,?,?,?,?)`, user, id, d.action, d.reason, d.aggregate, threshold,
+			d.minutes, scheduleSQLValue(valve), valveJSON(d.payload))
+		if insertErr != nil {
+			log.Printf("daily schedule zone %g event: %v", id, insertErr)
+		}
 	}
 	if d.action != "IRRIGATE" {
 		return nil
@@ -118,8 +125,8 @@ func decideDailyZone(zone, reading jsvalue.Value, metric string, now time.Time) 
 		minutes = 10
 	}
 	minutes = min(240, minutes)
-	last := dailyDate(zone.Get("last_triggered_at").OrEmpty().ToString())
-	alreadyFired := !last.IsZero() && last.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly)
+	last, valid := parseDailyScheduleDate(zone.Get("last_triggered_at").OrEmpty().ToString(), dailyScheduleLocation())
+	alreadyFired := valid && last.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly)
 	if metric == "DENDRO" {
 		return decideDailyDendro(zone, reading, minutes, alreadyFired, now)
 	}
@@ -290,24 +297,10 @@ func (b *backend) recordDailyValveAcceptance(ctx context.Context, valve valveDev
 	return errors.Join(targetErr, publishErr)
 }
 
-func dailyDate(raw string) time.Time {
-	if raw == "" {
-		return time.Time{}
-	}
-	if len(raw) == 10 {
-		at, _ := time.Parse(time.DateOnly, raw)
-		return at
-	}
-	if len(raw) > 10 && raw[10] == ' ' {
-		raw = raw[:10] + "T" + raw[11:]
-	}
-	at, _ := scheduleFireAt(raw, dailyScheduleLocation())
-	return at
-}
-
 func dailyDateValue(v jsvalue.Value) time.Time {
 	if v.Kind == jsvalue.Number && math.Abs(v.Num) <= 8.64e15 {
 		return time.UnixMilli(int64(v.Num))
 	}
-	return dailyDate(v.OrEmpty().ToString())
+	at, _ := parseDailyScheduleDate(v.OrEmpty().ToString(), dailyScheduleLocation())
+	return at
 }

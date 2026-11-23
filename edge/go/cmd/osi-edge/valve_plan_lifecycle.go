@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
+
 	"osi-edge/internal/jsvalue"
+	"osi-edge/internal/store"
 )
 
 func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value, now time.Time) error {
@@ -37,6 +41,10 @@ func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con
 			reason = "required_push_set_changed"
 		}
 		return b.supersedeLifecycleClear(ctx, eui, control, rows, reason, now)
+	}
+
+	if !slices.ContainsFunc(rows, clearPlanPushClaimable) {
+		return nil
 	}
 
 	// Preserve stored required-push order across restarts.
@@ -88,7 +96,7 @@ func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con
 			control.Set(p("readiness", planClearReadiness(revision, "FAILED", "flush_failed")))
 			control.Set(p("flush_failure", jsvalue.Obj(p("flush_id", jsvalue.Str(flush.id)),
 				p("phase", jsvalue.Str("UNKNOWN")), p("error", jsvalue.Str(flush.problem.Error())))))
-			return b.savePlanControl(ctx, eui, control)
+			return errors.Join(flush.failure(), b.savePlanControl(ctx, eui, control))
 		}
 	}
 	current, err := loadValveControl(ctx, b.db, eui)
@@ -105,51 +113,180 @@ func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con
 	return b.sendPlanClearRows(ctx, eui, current, rows)
 }
 
-func lifecycleValveBindingMatches(ctx context.Context, db scheduleQueryer, eui string, binding jsvalue.Value) (bool, error) {
-	device, err := queryZones(ctx, db, `SELECT id AS row_id,UPPER(deveui) AS device_eui,type_id,user_id,irrigation_zone_id,deleted_at
-		FROM devices WHERE UPPER(deveui)=?`, eui)
-	if err != nil || len(device) != 1 {
-		return false, err
+func readPlanBindingRow(ctx context.Context, db scheduleQueryer, query string, key jsvalue.Value) (jsvalue.Value, error) {
+	rows, err := queryZones(ctx, db, query, scheduleSQLValue(key))
+	if err != nil || len(rows) == 0 {
+		return jsvalue.Nil(), err
+	}
+	return rows[0], nil
+}
+
+func readValveLifecycleBinding(ctx context.Context, db scheduleQueryer, eui string, policyID jsvalue.Value, retiredIDs []jsvalue.Value, retireLive bool) (jsvalue.Value, error) {
+	device, err := readPlanBindingRow(ctx, db, `SELECT id AS row_id,UPPER(deveui) AS device_eui,type_id,user_id,irrigation_zone_id,deleted_at
+		FROM devices WHERE UPPER(deveui)=?`, jsvalue.Str(eui))
+	if err != nil || device.Get("type_id").ToString() != valveType {
+		return jsvalue.Value{}, err
 	}
 	settings, err := planSettings(ctx, db, eui)
-	if err != nil || settings.Get("strega_generation").ToString() != binding.Get("generation").ToString() ||
-		valveJSON(device[0]) != valveJSON(binding.Get("device")) {
-		return false, err
+	if err != nil {
+		return jsvalue.Value{}, err
 	}
-	read := func(query string, key jsvalue.Value) (jsvalue.Value, error) {
-		values, err := queryZones(ctx, db, query, scheduleSQLValue(key))
-		if err != nil || len(values) == 0 {
-			return jsvalue.Nil(), err
-		}
-		return values[0], nil
+	zone, err := readPlanBindingRow(ctx, db, "SELECT zone_uuid,COALESCE(sync_version,0) AS sync_version,deleted_at FROM irrigation_zones WHERE id=?", device.Get("irrigation_zone_id"))
+	if err != nil {
+		return jsvalue.Value{}, err
 	}
-	zone, err := read("SELECT zone_uuid,COALESCE(sync_version,0) AS sync_version,deleted_at FROM irrigation_zones WHERE id=?", device[0].Get("irrigation_zone_id"))
-	if err != nil || binding.Get("zone").Kind == jsvalue.Undefined || valveJSON(zone) != valveJSON(binding.Get("zone")) {
-		return false, err
-	}
-	policyID := binding.Get("policy").Get("policy_uuid")
-	retired := binding.Get("retired_schedules").List
-	var retiredIDs []jsvalue.Value
-	for _, schedule := range retired {
-		retiredIDs = append(retiredIDs, schedule.Get("schedule_uuid"))
-		if !policyID.Truthy() && schedule.Get("condition_policy_uuid").Truthy() {
-			policyID = schedule.Get("condition_policy_uuid")
-		}
-	}
-	policy, err := read("SELECT policy_uuid,COALESCE(sync_version,0) AS sync_version,enabled,deleted_at FROM irrigation_policies WHERE policy_uuid=?", policyID)
-	if err != nil || binding.Get("policy").Kind == jsvalue.Undefined || valveJSON(policy) != valveJSON(binding.Get("policy")) {
-		return false, err
+	policy, err := readPlanBindingRow(ctx, db, "SELECT policy_uuid,COALESCE(sync_version,0) AS sync_version,enabled,deleted_at FROM irrigation_policies WHERE policy_uuid=?", policyID)
+	if err != nil {
+		return jsvalue.Value{}, err
 	}
 	const columns = `SELECT schedule_uuid,UPPER(device_eui) AS device_eui,kind,label,weekdays_mask,start_time,fire_at,
 		duration_minutes,timezone,enabled,once_state,once_fired_at,COALESCE(sync_version,0) AS sync_version,
 		deleted_at,condition_policy_uuid,effective_from FROM valve_schedules WHERE UPPER(device_eui)=?`
 	const order = " ORDER BY schedule_uuid COLLATE NOCASE"
 	live, err := queryZones(ctx, db, columns+" AND deleted_at IS NULL"+order, eui)
-	if err != nil || valveJSON(jsvalue.Arr(live...)) != valveJSON(binding.Get("live_schedule_snapshot")) {
-		return false, err
+	if err != nil {
+		return jsvalue.Value{}, err
 	}
-	prior, err := queryZones(ctx, db, columns+" AND schedule_uuid IN (SELECT value FROM json_each(?))"+order, eui, valveJSON(jsvalue.Arr(retiredIDs...)))
-	return err == nil && valveJSON(jsvalue.Arr(prior...)) == valveJSON(jsvalue.Arr(retired...)), err
+	retired := live
+	if !retireLive {
+		retired, err = queryZones(ctx, db, columns+" AND schedule_uuid IN (SELECT value FROM json_each(?))"+order,
+			eui, valveJSON(jsvalue.Arr(retiredIDs...)))
+		if err != nil || len(retired) != len(retiredIDs) {
+			return jsvalue.Value{}, err
+		}
+	}
+	p := jsvalue.Property
+	return jsvalue.Obj(p("device", device), p("generation", settings.Get("strega_generation")), p("zone", zone),
+		p("policy", policy), p("retired_schedules", jsvalue.Arr(retired...)), p("live_schedule_snapshot", jsvalue.Arr(live...))), nil
+}
+
+func lifecycleBindingKeys(binding jsvalue.Value) (jsvalue.Value, []jsvalue.Value) {
+	policyID := binding.Get("policy").Get("policy_uuid")
+	var retiredIDs []jsvalue.Value
+	for _, schedule := range binding.Get("retired_schedules").List {
+		retiredIDs = append(retiredIDs, schedule.Get("schedule_uuid"))
+		if !policyID.Truthy() && schedule.Get("condition_policy_uuid").Truthy() {
+			policyID = schedule.Get("condition_policy_uuid")
+		}
+	}
+	return policyID, retiredIDs
+}
+
+func lifecycleValveBindingMatches(ctx context.Context, db scheduleQueryer, eui string, binding jsvalue.Value) (bool, error) {
+	policyID, retiredIDs := lifecycleBindingKeys(binding)
+	current, err := readValveLifecycleBinding(ctx, db, eui, policyID, retiredIDs, false)
+	return sameValveLifecycleBinding(current, binding), err
+}
+
+func sameValveLifecycleBinding(current, saved jsvalue.Value) bool {
+	for _, key := range []string{"device", "generation", "zone", "policy", "retired_schedules", "live_schedule_snapshot"} {
+		value := current.Get(key)
+		if value.Kind == jsvalue.Undefined || saved.Get(key).Kind == jsvalue.Undefined || valveJSON(value) != valveJSON(saved.Get(key)) {
+			return false
+		}
+	}
+	return true
+}
+
+func prepareLifecyclePlanClear(ctx context.Context, tx planWriter, eui string, binding jsvalue.Value, reason string, now time.Time) (jsvalue.Value, error) {
+	if !hex16.MatchString(eui) {
+		return jsvalue.Value{}, scheduleRefusal(500, "invalid_device_eui", "invalid_device_eui")
+	}
+	control, err := loadValveControl(ctx, tx, eui)
+	if err != nil {
+		return jsvalue.Value{}, err
+	}
+	if err := validatePlanControl(control); err != nil {
+		return jsvalue.Value{}, err
+	}
+	prior, err := queryZones(ctx, tx, "SELECT push_id,state,transport_json FROM valve_schedule_pushes WHERE UPPER(device_eui)=? AND state<>'ACKED' AND purpose IN "+planPushPurposes+" ORDER BY rowid", eui)
+	if err != nil {
+		return jsvalue.Value{}, err
+	}
+	predecessors := make([]jsvalue.Value, 0, len(prior))
+	for _, row := range prior {
+		id := row.Get("push_id")
+		predecessors = append(predecessors, id)
+		phase, uncertain := planClearEvidence(row)
+		if phase == "" && !uncertain {
+			if _, err := tx.ExecContext(ctx, "UPDATE valve_schedule_pushes SET state='SUPERSEDED' WHERE push_id=? AND state='QUEUED'", id.ToString()); err != nil {
+				return jsvalue.Value{}, err
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM app_settings WHERE key=?", pendingValvePlan+eui); err != nil {
+		return jsvalue.Value{}, err
+	}
+
+	p := jsvalue.Property
+	revision, stamp := jsvalue.Str(uuid.NewString()), jsvalue.Str(valveISO(now))
+	generation := binding.Get("generation")
+	frames := weekdayFrames([7][]planWindow{}, generation.ToString(), false)
+	marker := jsvalue.Obj(p("lifecycle_clear_revision", revision))
+	ids, err := insertPlanPushes(ctx, tx, eui, frames, marker)
+	if err != nil {
+		return jsvalue.Value{}, err
+	}
+	lifecycle := jsvalue.Obj(p("v", jsvalue.Num(1)), p("revision", revision), p("state", jsvalue.Str("PENDING")),
+		p("reason", jsvalue.Str(reason)), p("prepared_at", stamp))
+	lifecycle.Fields = append(lifecycle.Fields, binding.Fields...)
+	control.Set(p("mode", jsvalue.Str("LIFECYCLE_CLEAR")))
+	control.Set(p("generation", generation))
+	control.Set(p("desired_revision", revision))
+	control.Set(p("required_push_ids", jsvalue.Arr(ids...)))
+	control.Set(p("predecessor_push_ids", jsvalue.Arr(predecessors...)))
+	control.Set(p("readiness", planClearReadiness(revision, "PENDING", "awaiting_clear_ack")))
+	control.Set(p("prepared_at", stamp))
+	control.Set(p("reason", jsvalue.Str(reason)))
+	control.Set(p("lifecycle_clear", lifecycle))
+	return control, writePlanControl(ctx, tx, eui, control)
+}
+
+func (b *backend) resendLifecycleClear(ctx context.Context, eui string, control jsvalue.Value, now time.Time) (int, error) {
+	if err := validatePlanControl(control); err != nil {
+		return 0, err
+	}
+	lifecycle := control.Get("lifecycle_clear")
+	matches, err := lifecycleValveBindingMatches(ctx, b.db, eui, lifecycle)
+	if err != nil {
+		return 0, err
+	}
+	if !matches {
+		// The oracle invalidates the binding, then answers 500 when the
+		// obsolete result has no rows to count for pushes_queued.
+		err := b.supersedeLifecycleClear(ctx, eui, control, nil, "binding_changed", now)
+		return 0, errors.Join(errors.New("obsolete lifecycle clear"), err)
+	}
+	rows, err := requiredPlanRows(ctx, b.db, eui, control.Get("required_push_ids"))
+	if err != nil {
+		return 0, err
+	}
+	rejected := slices.ContainsFunc(rows, func(row jsvalue.Value) bool {
+		phase, _ := planClearEvidence(row)
+		return phase == "enqueue_failed_before_acceptance" || phase == "enqueue_rejected"
+	})
+	if rejected {
+		err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) error {
+			policyID, retiredIDs := lifecycleBindingKeys(lifecycle)
+			binding, err := readValveLifecycleBinding(ctx, tx, eui, policyID, retiredIDs, false)
+			if err != nil {
+				return err
+			}
+			if !sameValveLifecycleBinding(binding, lifecycle) {
+				return errors.New("lifecycle clear binding changed during resend")
+			}
+			control, err = prepareLifecyclePlanClear(ctx, tx, eui, binding, "retry", now)
+			return err
+		})
+		if err != nil {
+			return 0, err
+		}
+		rows, err = requiredPlanRows(ctx, b.db, eui, control.Get("required_push_ids"))
+		if err != nil {
+			return 0, err
+		}
+	}
+	return len(rows), b.sendPendingLifecycleClear(ctx, eui, control, rows, now)
 }
 
 func (b *backend) supersedeLifecycleClear(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value, reason string, now time.Time) error {

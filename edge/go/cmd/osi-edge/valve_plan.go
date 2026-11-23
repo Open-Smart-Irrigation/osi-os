@@ -269,13 +269,22 @@ func weekdayFrames(days [7][]planWindow, generation string, prefix bool) []planP
 	return pushes
 }
 
-func insertPlanPushes(ctx context.Context, tx *sql.Tx, eui string, pushes []planPush) ([]jsvalue.Value, error) {
+type planWriter interface {
+	scheduleQueryer
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func insertPlanPushes(ctx context.Context, tx planWriter, eui string, pushes []planPush, transport jsvalue.Value) ([]jsvalue.Value, error) {
 	ids := make([]jsvalue.Value, 0, len(pushes))
+	var raw any
+	if transport.Kind != jsvalue.Undefined {
+		raw = valveJSON(transport)
+	}
 	for _, push := range pushes {
 		id := uuid.NewString()
 		_, err := tx.ExecContext(ctx, `INSERT INTO valve_schedule_pushes
-			(push_id,device_eui,purpose,weekday,fport,payload_hex,plan_hash) VALUES (?,?,?,?,?,?,?)`,
-			id, eui, push.purpose, push.day, push.port, strings.ToUpper(hex.EncodeToString(push.data)), push.hash)
+			(push_id,device_eui,purpose,weekday,fport,payload_hex,plan_hash,transport_json) VALUES (?,?,?,?,?,?,?,?)`,
+			id, eui, push.purpose, push.day, push.port, strings.ToUpper(hex.EncodeToString(push.data)), push.hash, raw)
 		if err != nil {
 			return nil, err
 		}
@@ -341,7 +350,7 @@ func setFixedPlanMode(control *jsvalue.Value, reason string) {
 	control.Set(p("readiness", jsvalue.Obj(p("state", jsvalue.Str("INVALID")), p("reason", jsvalue.Str(reason)))))
 }
 
-func writePlanControl(ctx context.Context, tx *sql.Tx, eui string, control jsvalue.Value) error {
+func writePlanControl(ctx context.Context, tx planWriter, eui string, control jsvalue.Value) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO valve_settings(device_eui, conditional_control_json) VALUES (?,?)
 		ON CONFLICT(device_eui) DO UPDATE SET conditional_control_json=excluded.conditional_control_json,
 		updated_at=datetime('now')`, eui, valveJSON(control))
