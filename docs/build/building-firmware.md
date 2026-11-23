@@ -135,6 +135,26 @@ chirpstack-gateway-os-4.9.0-full-bcm27xx-bcm2709-rpi-2-squashfs-factory.img.gz
 
 The bcm2709 image is a universal 32-bit ARMv7 image for Pi 2 / 3 / 4 / 400.
 
+### Raspberry Pi 4 / 400, 64-bit (edge rewrite lane)
+
+`full_raspberrypi_bcm27xx_bcm2711` builds a 64-bit (aarch64, Cortex-A72)
+image for the Pi 4, 400 and CM4, device `rpi-4`. It is not a 1.0 release
+target; the 1.0 Pi 4 image stays bcm2709. Its `files/` is a symlink to the
+bcm2712 payload, so it ships the same payload bytes without a third copy.
+Its `.config` is the bcm2709 package selection with the target and
+architecture switched; run `make defconfig` inside `openwrt/` after
+`switch-env` and before the first build, and keep the resulting `.config`.
+
+```bash
+make switch-env ENV=full_raspberrypi_bcm27xx_bcm2711
+cd openwrt && make defconfig
+CARGO_BUILD_JOBS=2 make -j4 > ../tmp/build-pi4-64-full-image.log 2>&1
+```
+
+Output: `openwrt/bin/targets/bcm27xx/bcm2711/`. A Pi 4 moves between the
+32-bit and the 64-bit image only by reflashing; a script upgrade cannot
+change the architecture.
+
 ## Monitoring
 
 Low CPU during package install, package index, and image generation stages is

@@ -8,7 +8,7 @@ pipeline {
                 'full_raspberrypi_bcm27xx_bcm2712',
                 'full_raspberrypi_bcm27xx_bcm2711'
             ],
-            description: 'Target platform (bcm2712 = Pi 5 [default], bcm2711 = Pi 4)'
+            description: 'Target platform (bcm2712 = Pi 5 [default], bcm2711 = Pi 4 64-bit, edge rewrite lane; the 1.0 Pi 4 image is bcm2709)'
         )
         booleanParam(
             name: 'CLEAN_BUILD',
