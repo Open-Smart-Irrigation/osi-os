@@ -62,7 +62,7 @@ func (b *backend) valveUser(w http.ResponseWriter, r *http.Request, cancel bool)
 			jsvalue.Property("message", jsvalue.Str(failure.Message)),
 		}
 		if cancel {
-			sendJSON(w, failure.Status, jsvalue.Obj(fields...))
+			sendJSON(w, failure.Status, jsvalue.Obj(jsvalue.Property("message", jsvalue.Str(failure.Message))))
 		} else {
 			respond(w, failure.Status, fields...)
 		}

@@ -47,8 +47,12 @@ func (b *backend) ingestSTREGA(ctx context.Context, uplink ingest.Uplink) error 
 	defer b.writes.RUnlock()
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
+	hasDecoded := len(decoded.Fields) > 0 || len(decoded.List) > 0
+	if !hasDecoded {
+		decoded = decodeValveGen1(event.Get("data"))
+	}
 	ackErr := b.recordValveACK(ctx, eui, event, decoded, uplink.Received)
-	if len(decoded.Fields) == 0 {
+	if !hasDecoded && (isGen2 || decoded.Kind == jsvalue.Undefined) {
 		return ackErr
 	}
 	return errors.Join(ackErr, b.ingestValveReport(ctx, eui, event, decoded, isGen2, uplink.Received))
@@ -89,15 +93,25 @@ func (b *backend) ingestValveReport(ctx context.Context, eui string, event, deco
 		return err
 	}
 	count, err := inserted.RowsAffected()
-	if err != nil || count == 0 {
+	if err != nil {
 		return err
 	}
+	var clock valveObservationClock
 	if state != "" {
-		if err := recordValveObservation(ctx, tx, eui, state, report); err != nil {
-			return err
+		clock = b.checkValveObservationClock()
+		if count > 0 {
+			if err := recordValveObservation(ctx, tx, eui, state, report, clock); err != nil {
+				return err
+			}
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if state == "CLOSED" && clock.trusted(report.at) {
+		return b.observeValveCloseEvidence(ctx, eui, report, clock)
+	}
+	return nil
 }
 
 func envValveValue(key string) string {
@@ -106,14 +120,13 @@ func envValveValue(key string) string {
 
 type valveReport struct {
 	at         time.Time
-	arrival    time.Time
 	recordedAt string
 	identity   jsvalue.Value
 	key        any
 }
 
 func makeValveReport(event jsvalue.Value, received time.Time) valveReport {
-	report := valveReport{arrival: received, recordedAt: valveISO(received)}
+	report := valveReport{recordedAt: valveISO(received)}
 	raw := event.Get("time")
 	if raw.Kind != jsvalue.Undefined && raw.Kind != jsvalue.Null {
 		var valid bool
@@ -178,7 +191,7 @@ func valveEnvironment(decoded jsvalue.Value, gen2 bool) (temperature, humidity, 
 	return
 }
 
-func recordValveObservation(ctx context.Context, tx *sql.Tx, eui, state string, report valveReport) error {
+func recordValveObservation(ctx context.Context, tx *sql.Tx, eui, state string, report valveReport, clock valveObservationClock) error {
 	var raw sql.NullString
 	err := tx.QueryRowContext(ctx, "SELECT conditional_control_json FROM valve_settings WHERE device_eui=?", eui).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -193,27 +206,46 @@ func recordValveObservation(ctx context.Context, tx *sql.Tx, eui, state string, 
 	if observation.Kind != jsvalue.Object {
 		observation = jsvalue.Obj()
 	}
-	if report.at.IsZero() || report.at.After(time.Now()) {
-		reason := "observation_time_invalid"
-		if !report.at.IsZero() {
-			reason = "trusted" // The clock may be trusted while a report is ahead of it.
+	proof := clock.proof()
+	if !clock.trusted(report.at) {
+		reason := clock.reason
+		if report.at.IsZero() {
+			reason = "observation_time_invalid"
 		}
-		return recordUntrustedValveReport(ctx, tx, eui, state, reason, report, control, observation)
+		return recordUntrustedValveReport(ctx, tx, eui, state, reason, report, control, observation, clock)
 	}
-	if previous, err := time.Parse(time.RFC3339Nano, observation.Get("last_reported_at").ToString()); err == nil && !report.at.After(previous) {
-		return nil
+	previous := valveInstant(observation.Get("last_reported_at").OrEmpty().ToString())
+	identity := valveJSON(report.identity)
+	if !previous.IsZero() && !report.at.After(previous) {
+		reason := "stale_report"
+		if report.at.Equal(previous) {
+			if observation.Get("state").ToString() == state && observation.Get("event_identity").ToString() == identity {
+				if state == "CLOSED" {
+					if id := observation.Get("physical_run_id"); id.Truthy() {
+						_, err := tx.ExecContext(ctx, `UPDATE valve_actuation_expectations SET observed_close_at=?,
+							reconciliation_state='OBSERVED_COMPLETE' WHERE expectation_id=? AND UPPER(device_eui)=?
+							AND observed_close_at IS NULL`, report.recordedAt, id.ToString(), eui)
+						return err
+					}
+				}
+				return nil
+			}
+			reason = "equal_time_conflict"
+			observation.Set(jsvalue.Property("uncertain", jsvalue.Bool(true)))
+		}
+		appendValveReport(&observation, report, state, reason, true, proof)
+		control.Set(jsvalue.Property("observation", observation))
+		return writePlanControl(ctx, tx, eui, control)
 	}
 
 	reportAt := jsvalue.Str(report.recordedAt)
 	observation.Set(jsvalue.Property("last_reported_at", reportAt))
 	observation.Set(jsvalue.Property("state", jsvalue.Str(state)))
-	observation.Set(jsvalue.Property("event_identity", jsvalue.Str(valveJSON(report.identity))))
+	observation.Set(jsvalue.Property("event_identity", jsvalue.Str(identity)))
 	observation.Set(jsvalue.Property("uncertain", jsvalue.Bool(false)))
-	receipt := readValveReceipt()
-	proof := jsvalue.Obj(append([]jsvalue.Field{jsvalue.Property("checked_at", jsvalue.Str(valveISO(time.Now())))}, receipt.fields()...)...)
 	openRun := observation.Get("physical_run_id")
-	if state == "OPEN" && !openRun.Truthy() {
-		id, err := openValveObservation(ctx, tx, eui, report, receipt, proof)
+	if state == "OPEN" {
+		id, err := openValveObservation(ctx, tx, eui, report, clock.receipt, proof, &control, openRun)
 		if err != nil {
 			return err
 		}
@@ -221,19 +253,30 @@ func recordValveObservation(ctx context.Context, tx *sql.Tx, eui, state string, 
 	}
 	if state == "CLOSED" {
 		if _, _, err := attachValveUntrustedReport(ctx, tx, eui, state, "clock_synchronised",
-			valveISO(report.arrival), report.identity, proof, control); err != nil {
+			valveISO(clock.now), report.identity, proof, control); err != nil {
 			return err
 		}
 		if openRun.Truthy() {
 			if err := closeValveObservation(ctx, tx, eui, openRun.ToString(), reportAt, proof); err != nil {
 				return err
 			}
+			incident := control.Get("incident")
+			if incident.Get("physical_run_reference").ToString() == openRun.ToString() {
+				p := jsvalue.Property
+				incident.Set(p("ended", jsvalue.Bool(true)))
+				incident.Set(p("ended_at", reportAt))
+				incident.Set(p("state", jsvalue.Str("ENDED")))
+				control.Set(p("incident", incident))
+				if err := reconcileValveIncident(ctx, tx, eui, &control, report.recordedAt); err != nil {
+					return err
+				}
+			}
 			observation.Set(jsvalue.Property("last_physical_run_id", openRun))
 			observation.Set(jsvalue.Property("physical_run_id", jsvalue.Nil()))
 		}
 		// Resolve a timed OPEN target only after its last live expectation ends.
 		_, err = tx.ExecContext(ctx, `UPDATE devices SET target_state='CLOSED',
-			sync_version=COALESCE(sync_version,0)+(UPPER(current_state)='CLOSED')
+			sync_version=COALESCE(sync_version,0)+CASE WHEN UPPER(current_state)='CLOSED' THEN 1 ELSE 0 END
 			WHERE deveui=? AND target_state='OPEN' AND NOT EXISTS
 			(SELECT 1 FROM valve_actuation_expectations WHERE UPPER(device_eui)=?
 			AND reconciliation_state IN ('PENDING_OBSERVATION','OBSERVED_RUNNING'))`, eui, eui)
@@ -251,62 +294,104 @@ func writeValveObservation(ctx context.Context, tx *sql.Tx, eui, state, at strin
 		return err
 	}
 	control.Set(jsvalue.Property("observation", observation))
-	_, err = tx.ExecContext(ctx, `INSERT INTO valve_settings(device_eui, conditional_control_json) VALUES (?,?)
-		ON CONFLICT(device_eui) DO UPDATE SET conditional_control_json=excluded.conditional_control_json, updated_at=datetime('now')`,
-		eui, valveJSON(control))
-	return err
+	return writePlanControl(ctx, tx, eui, control)
 }
 
-func openValveObservation(ctx context.Context, tx *sql.Tx, eui string, report valveReport, receipt valveClockReceipt, proof jsvalue.Value) (string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT expectation_id, transport_json FROM valve_actuation_expectations
-		WHERE UPPER(device_eui)=? AND command_id IS NOT NULL AND observed_open_at IS NULL
-		AND reconciliation_state<>'OBSERVED_COMPLETE'`, eui)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var ownerID string
-	var transport jsvalue.Value
-	eligible := 0
-	for rows.Next() {
-		var id string
-		var raw sql.NullString
-		if err := rows.Scan(&id, &raw); err != nil {
-			return "", err
-		}
-		candidate, err := valveStoredJSON(raw.String)
-		if err == nil && valveObservationFits(candidate, eui, report.at, receipt) {
-			ownerID, transport = id, candidate
-			eligible++
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	if eligible == 1 {
-		transport.Set(jsvalue.Property("observation", jsvalue.Obj(
-			jsvalue.Property("source", jsvalue.Str("explicit_report")),
-			jsvalue.Property("report_only", jsvalue.Bool(false)),
-			jsvalue.Property("proof", proof),
-			jsvalue.Property("observed_at", jsvalue.Str(report.recordedAt)),
-		)))
-		_, err := tx.ExecContext(ctx, `UPDATE valve_actuation_expectations SET observed_open_at=?,
-			reconciliation_state='OBSERVED_RUNNING', transport_json=? WHERE expectation_id=?`,
-			report.recordedAt, valveJSON(transport), ownerID)
+func openValveObservation(ctx context.Context, tx *sql.Tx, eui string, report valveReport, receipt valveClockReceipt, proof jsvalue.Value, control *jsvalue.Value, linked jsvalue.Value) (string, error) {
+	p := jsvalue.Property
+	if linked.Truthy() {
+		rows, err := queryZones(ctx, tx, `SELECT expectation_id,command_id,observed_open_at,transport_json
+			FROM valve_actuation_expectations WHERE expectation_id=? AND UPPER(device_eui)=?
+			AND observed_close_at IS NULL AND reconciliation_state IN ('PENDING_OBSERVATION','OBSERVED_RUNNING','STALE_OPEN_OBSERVED')`, linked.ToString(), eui)
 		if err != nil {
 			return "", err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE irrigation_occurrences SET observed_open_at=?,updated_at=?
-			WHERE UPPER(device_eui)=? AND command_id=(SELECT command_id FROM valve_actuation_expectations WHERE expectation_id=?)`,
-			report.recordedAt, report.recordedAt, eui, ownerID)
-		return ownerID, err
+		if len(rows) == 1 {
+			row := rows[0]
+			commanded := row.Get("command_id").Truthy()
+			if commanded || row.Get("observed_open_at").Kind == jsvalue.Null {
+				transport, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
+				if err != nil {
+					return "", err
+				}
+				observation := transport.Get("observation")
+				if observation.Kind != jsvalue.Object {
+					observation = jsvalue.Obj()
+				}
+				observation.Set(p("source", jsvalue.Str("explicit_report")))
+				if commanded {
+					observation.Set(p("report_only", jsvalue.Bool(false)))
+					observation.Set(p("proof", proof))
+					observation.Set(p("observed_at", jsvalue.Str(report.recordedAt)))
+				} else {
+					observation.Set(p("proof", proof))
+					observation.Set(p("untrusted", jsvalue.Nil()))
+				}
+				if err := markValveObservedOpen(ctx, tx, row, transport, observation, report.recordedAt); err != nil {
+					return "", err
+				}
+			}
+			if !commanded {
+				if err := observeValveIncident(ctx, tx, eui, control, linked.ToString(), report.recordedAt); err != nil {
+					return "", err
+				}
+			}
+			return linked.ToString(), nil
+		}
+	}
+	owners, err := queryZones(ctx, tx, `SELECT * FROM valve_actuation_expectations
+		WHERE UPPER(device_eui)=? AND command_id IS NOT NULL AND observed_open_at IS NULL
+		AND reconciliation_state<>'OBSERVED_COMPLETE' ORDER BY rowid`, eui)
+	if err != nil {
+		return "", err
+	}
+	occurrences, err := queryZones(ctx, tx, `SELECT command_id, device_eui, state, decision_evidence_json, expires_at, reservation_end_at
+		FROM irrigation_occurrences WHERE UPPER(device_eui)=? AND command_id IS NOT NULL`, eui)
+	if err != nil {
+		return "", err
+	}
+	byCommand := make(map[string]jsvalue.Value, len(occurrences))
+	for _, occ := range occurrences {
+		byCommand[occ.Get("command_id").ToString()] = occ
+	}
+
+	var eligible int
+	var owner, transport jsvalue.Value
+	for _, row := range owners {
+		candidate, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
+		if err == nil && valveObservationFits(row, byCommand[row.Get("command_id").ToString()], candidate, eui, report.at, receipt) {
+			owner, transport = row, candidate
+			eligible++
+		}
+	}
+	if eligible == 1 {
+		observation := jsvalue.Obj(p("source", jsvalue.Str("explicit_report")), p("report_only", jsvalue.Bool(false)),
+			p("proof", proof), p("observed_at", jsvalue.Str(report.recordedAt)))
+		id := owner.Get("expectation_id").ToString()
+		return id, markValveObservedOpen(ctx, tx, owner, transport, observation, report.recordedAt)
 	}
 
 	reason := "no_owner"
 	if eligible > 1 {
 		reason = "ambiguous_owner"
 	}
-	return insertReportedValveRun(ctx, tx, eui, report.recordedAt, jsvalue.Str(report.recordedAt), proof, jsvalue.Nil(), reason)
+	id, err := insertReportedValveRun(ctx, tx, eui, report.recordedAt, jsvalue.Str(report.recordedAt), proof, jsvalue.Nil(), reason)
+	if err != nil {
+		return "", err
+	}
+	return id, observeValveIncident(ctx, tx, eui, control, id, report.recordedAt)
+}
+
+func markValveObservedOpen(ctx context.Context, tx *sql.Tx, row, transport, observation jsvalue.Value, at string) error {
+	transport.Set(jsvalue.Property("observation", observation))
+	_, err := tx.ExecContext(ctx, `UPDATE valve_actuation_expectations SET observed_open_at=COALESCE(observed_open_at,?),
+		reconciliation_state='OBSERVED_RUNNING', transport_json=? WHERE expectation_id=?`,
+		at, valveJSON(transport), row.Get("expectation_id").ToString())
+	if command := row.Get("command_id"); err == nil && command.Truthy() {
+		_, err = tx.ExecContext(ctx, `UPDATE irrigation_occurrences SET observed_open_at=COALESCE(observed_open_at,?),updated_at=? WHERE command_id=?`,
+			at, at, command.ToString())
+	}
+	return err
 }
 
 func insertReportedValveRun(ctx context.Context, tx *sql.Tx, eui, anchor string, observed, proof, untrusted jsvalue.Value, reason string) (string, error) {
@@ -337,7 +422,17 @@ func insertReportedValveRun(ctx context.Context, tx *sql.Tx, eui, anchor string,
 	return id, err
 }
 
-func valveObservationFits(transport jsvalue.Value, eui string, reported time.Time, receipt valveClockReceipt) bool {
+func valveObservationFits(row, occurrence, transport jsvalue.Value, eui string, reported time.Time, receipt valveClockReceipt) bool {
+	if !strings.EqualFold(row.Get("device_eui").ToString(), eui) || !row.Get("command_id").Truthy() ||
+		row.Get("observed_open_at").Kind != jsvalue.Null || row.Get("reconciliation_state").ToString() == "OBSERVED_COMPLETE" {
+		return false
+	}
+	if row.Get("state").ToString() == "FAILED" {
+		switch row.Get("error").ToString() {
+		case "negative_ack", "malformed_ack", "ack_protocol_unverified":
+			return false
+		}
+	}
 	switch transport.Get("phase").ToString() {
 	case "ATTEMPTED", "ACCEPTED", "UNKNOWN":
 	default:
@@ -345,27 +440,54 @@ func valveObservationFits(transport jsvalue.Value, eui string, reported time.Tim
 	}
 	snapshot := transport.Get("effect_snapshot")
 	if snapshot.Get("effect_class").ToString() != "SELF_CLOSING_OPEN" || snapshot.Get("device_eui").ToString() != eui ||
-		transport.Get("untrusted_report").Get("closed").Truthy() {
+		!validReleasableValveEffect(snapshot, "SELF_CLOSING_OPEN") || transport.Get("untrusted_report").Get("closed").Truthy() {
 		return false
 	}
-	attempt := transport.Get("attempt_trusted_at")
-	if !attempt.Truthy() {
-		attempt = transport.Get("attempted_at")
-	}
-	attempted, aerr := time.Parse(time.RFC3339Nano, attempt.ToString())
-	end, eerr := time.Parse(time.RFC3339Nano, snapshot.Get("future_effect_end").ToString())
-	if aerr != nil || eerr != nil {
+	attempt := zoneFallback(transport.Get("attempt_trusted_at"), transport.Get("attempted_at"))
+	attempted := valveEffectInstant(attempt)
+	end := valveEffectInstant(snapshot.Get("future_effect_end"))
+	if reported.IsZero() || attempted.IsZero() || end.IsZero() {
 		return false
 	}
 	prior := transport.Get("attempt_receipt")
-	// The valve's report time may precede the gateway wall time before a clock
-	// correction. Use elapsed uptime while both receipts belong to this boot.
-	if prior.Get("boot_id").ToString() == receipt.bootID && receipt.bootID != "" && prior.Get("uptime_ms").Kind == jsvalue.Number {
-		anchor, err := time.Parse(time.RFC3339Nano, snapshot.Get("anchor_at").ToString())
-		elapsed := receipt.uptimeMS - int64(prior.Get("uptime_ms").Num)
-		return err == nil && elapsed >= 0 && elapsed <= end.Sub(anchor).Milliseconds()
+	uptime := prior.Get("uptime_ms")
+	// An ordinary command in this boot can use elapsed uptime. Occurrence
+	// bounds and evidence are persisted in wall time.
+	if !occurrence.Truthy() && receipt.bootID != "" && prior.Get("boot_id").ToString() == receipt.bootID &&
+		valveWhole(uptime, 0, 9007199254740991) {
+		anchor := valveEffectInstant(snapshot.Get("anchor_at"))
+		elapsed := receipt.uptimeMS - int64(uptime.Num)
+		return !anchor.IsZero() && elapsed >= 0 && elapsed <= end.Sub(anchor).Milliseconds()
 	}
-	return !reported.Before(attempted) && !reported.After(end)
+	return !reported.Before(attempted) && !reported.After(end) &&
+		valveOccurrenceMatches(occurrence, row, snapshot, eui)
+}
+
+func valveOccurrenceMatches(occurrence, row, snapshot jsvalue.Value, eui string) bool {
+	if !occurrence.Truthy() {
+		return true
+	}
+	if occurrence.Get("command_id").ToString() != row.Get("command_id").ToString() ||
+		!strings.EqualFold(occurrence.Get("device_eui").ToString(), eui) {
+		return false
+	}
+	switch occurrence.Get("state").ToString() {
+	case "ATTEMPTED", "SENT", "UNKNOWN":
+	default:
+		return false
+	}
+	evidence, err := valveStoredJSON(occurrence.Get("decision_evidence_json").OrEmpty().ToString())
+	if err != nil || evidence.Get("effect_snapshot").Kind != jsvalue.Object {
+		return false
+	}
+	for _, key := range []string{"queue_expires_at", "latest_physical_start_at", "future_effect_end", "exclusion_end_at"} {
+		if !valveEffectValuesEqual(evidence.Get("effect_bounds").Get(key), snapshot.Get(key)) {
+			return false
+		}
+	}
+	return valveEffectInstant(occurrence.Get("expires_at")).Equal(valveEffectInstant(snapshot.Get("queue_expires_at"))) &&
+		valveEffectInstant(occurrence.Get("reservation_end_at")).Equal(valveEffectInstant(snapshot.Get("future_effect_end"))) &&
+		valveJSON(evidence.Get("effect_snapshot")) == valveJSON(snapshot)
 }
 
 func closeValveObservation(ctx context.Context, tx *sql.Tx, eui, id string, at, proof jsvalue.Value) error {
@@ -432,26 +554,23 @@ func closeValveObservation(ctx context.Context, tx *sql.Tx, eui, id string, at, 
 	return err
 }
 
-func recordUntrustedValveReport(ctx context.Context, tx *sql.Tx, eui, state, reason string, report valveReport, control, observation jsvalue.Value) error {
-	anchor := valveISO(report.arrival)
-	proof := jsvalue.Obj(append([]jsvalue.Field{jsvalue.Property("checked_at", jsvalue.Str(anchor))}, readValveReceipt().fields()...)...)
+func appendValveReport(observation *jsvalue.Value, report valveReport, state, reason string, trusted bool, proof jsvalue.Value) {
+	p := jsvalue.Property
 	stamp := jsvalue.Nil()
 	if !report.at.IsZero() {
 		stamp = jsvalue.Str(report.recordedAt)
 	}
-	value := jsvalue.Obj(
-		jsvalue.Property("state", jsvalue.Str(state)),
-		jsvalue.Property("reported_at", stamp),
-		jsvalue.Property("event_identity", report.identity),
-		jsvalue.Property("trusted", jsvalue.Bool(false)),
-		jsvalue.Property("proof", proof),
-		jsvalue.Property("reason", jsvalue.Str(reason)),
-	)
-	reports := append(observation.Get("untrusted_reports").List, value)
-	if len(reports) > 32 {
-		reports = reports[len(reports)-32:]
-	}
-	observation.Set(jsvalue.Property("untrusted_reports", jsvalue.Arr(reports...)))
+	value := jsvalue.Obj(p("state", jsvalue.Str(state)), p("reported_at", stamp), p("event_identity", report.identity),
+		p("trusted", jsvalue.Bool(trusted)), p("proof", proof), p("reason", jsvalue.Str(reason)))
+	reports := observation.Get("untrusted_reports").List
+	reports = append(reports[max(0, len(reports)-31):], value)
+	observation.Set(p("untrusted_reports", jsvalue.Arr(reports...)))
+}
+
+func recordUntrustedValveReport(ctx context.Context, tx *sql.Tx, eui, state, reason string, report valveReport, control, observation jsvalue.Value, clock valveObservationClock) error {
+	anchor := valveISO(clock.now)
+	proof := clock.proof()
+	appendValveReport(&observation, report, state, reason, false, proof)
 	attached, fits, err := attachValveUntrustedReport(ctx, tx, eui, state, reason, anchor, report.identity, proof, control)
 	if err != nil {
 		return err
@@ -461,24 +580,23 @@ func recordUntrustedValveReport(ctx context.Context, tx *sql.Tx, eui, state, rea
 		if fits > 1 {
 			unattributed = "ambiguous_owner"
 		}
-		storedAt := anchor
-		if stamp.Kind == jsvalue.String {
-			storedAt = stamp.ToString()
-		}
-		id, err := insertReportedValveRun(ctx, tx, eui, storedAt, jsvalue.Nil(), jsvalue.Nil(), jsvalue.Str(reason), unattributed)
+		id, err := insertReportedValveRun(ctx, tx, eui, anchor, jsvalue.Nil(), jsvalue.Nil(), jsvalue.Str(reason), unattributed)
 		if err != nil {
 			return err
 		}
 		observation.Set(jsvalue.Property("physical_run_id", jsvalue.Str(id)))
 	}
+	if state == "OPEN" && !attached {
+		if err := observeValveIncident(ctx, tx, eui, &control, observation.Get("physical_run_id").ToString(), anchor); err != nil {
+			return err
+		}
+	}
 	return writeValveObservation(ctx, tx, eui, state, anchor, control, observation)
 }
 
 func attachValveUntrustedReport(ctx context.Context, tx *sql.Tx, eui, state, reason, anchor string, identity, proof, control jsvalue.Value) (bool, int, error) {
-	var conditional bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM valve_schedules WHERE UPPER(device_eui)=?
-		AND enabled=1 AND condition_policy_uuid IS NOT NULL)`, eui).Scan(&conditional)
-	if err != nil || conditional || control.Get("mode").ToString() == "CONDITIONAL" {
+	conditional, err := valveConditionallyConfigured(ctx, tx, eui, control)
+	if err != nil || conditional {
 		return false, 0, err
 	}
 	var current sql.NullString

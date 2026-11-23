@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -136,11 +137,16 @@ func (b *backend) recordValveACK(ctx context.Context, eui string, event, decoded
 		}
 		generation = "GEN2"
 	}
-	if v := control.Get("generation"); v.Truthy() {
-		generation = v.ToString()
-	}
+	planACK, planMatched := false, false
 	for _, ack := range acks {
-		matched, err := settleValvePushACK(ctx, tx, eui, generation, at, ack, control)
+		isPlan := ack.purpose == "WEEKDAY_PLAN" || ack.purpose == "DAYMASK_PLAN"
+		ackGeneration := generation
+		if v := control.Get("generation"); isPlan && v.Truthy() {
+			ackGeneration = v.ToString()
+		}
+		matched, err := settleValvePushACK(ctx, tx, eui, strings.ToUpper(ackGeneration), at, ack, control)
+		planACK = planACK || isPlan
+		planMatched = planMatched || (isPlan && matched)
 		if err != nil {
 			return err
 		}
@@ -151,7 +157,21 @@ func (b *backend) recordValveACK(ctx context.Context, eui string, event, decoded
 			}
 		}
 	}
-	return tx.Commit()
+	if planACK {
+		if err := markValveClearReady(ctx, tx, eui, generation, control, at); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if planMatched {
+		b.emitValveRuntime(ctx, eui)
+	}
+	if generation == "GEN2" {
+		b.reconcileValveACKProfile(ctx, eui, event.Get("deviceInfo").Get("deviceProfileId").OrEmpty().ToString())
+	}
+	return nil
 }
 
 func settleValvePushACK(ctx context.Context, tx *sql.Tx, eui, generation, stamp string, ack valveACK, control jsvalue.Value) (bool, error) {
@@ -228,13 +248,15 @@ func settleValvePushACK(ctx context.Context, tx *sql.Tx, eui, generation, stamp 
 			isConditional = isConditional || required.ToString() == first.id
 		}
 	}
-	if isConditional {
-		// Conditional clears require verified generation-specific evidence.
-		// Keep the ACK out of the ordinary plan settlement path.
-		return false, nil
-	}
 	positive := ack.status.Valid && ack.status.Int64 == 0 && (ack.purpose == "WEEKDAY_PLAN" || ack.purpose == "CLOCK_SYNC")
-	if generation == "GEN2" {
+	if isConditional {
+		payload := strings.TrimPrefix(strings.ToUpper(first.payload), "0X")
+		if generation == "GEN2" {
+			positive = ack.purpose == "DAYMASK_PLAN" && ack.status.Valid && ack.status.Int64 == 1 && payload == "80"
+		} else {
+			positive = ack.purpose == "WEEKDAY_PLAN" && ack.status.Valid && ack.status.Int64 == 0 && payload == strings.Repeat("FF", 24)
+		}
+	} else if generation == "GEN2" {
 		expected := int64(1)
 		if ack.purpose == "SCHEDULER_STATUS" {
 			payload := strings.TrimPrefix(first.payload, "0x")
@@ -289,4 +311,51 @@ func valveACKProvenUndelivered(transport, control jsvalue.Value) bool {
 		}
 	}
 	return false
+}
+
+func markValveClearReady(ctx context.Context, tx *sql.Tx, eui, generation string, control jsvalue.Value, at string) error {
+	revision, ids := control.Get("desired_revision"), control.Get("required_push_ids")
+	expectedGeneration := control.Get("generation")
+	if !revision.Truthy() || len(ids.List) == 0 || (expectedGeneration.Truthy() && expectedGeneration.ToString() != generation) {
+		return nil
+	}
+	rows, err := requiredPlanRows(ctx, tx, eui, ids)
+	if err != nil || len(rows) != len(ids.List) {
+		return err
+	}
+	for _, row := range rows {
+		if row.Get("state").ToString() != "ACKED" {
+			return nil
+		}
+	}
+	p := jsvalue.Property
+	control.Set(p("readiness", planClearReadiness(revision, "READY", "all_current_clear_acked")))
+	if err := reconcileValveIncident(ctx, tx, eui, &control, at); err != nil {
+		return err
+	}
+	return writePlanControl(ctx, tx, eui, control)
+}
+
+func (b *backend) reconcileValveACKProfile(ctx context.Context, eui, current string) {
+	profile := envValveValue("CHIRPSTACK_PROFILE_STREGA_GEN2")
+	if profile == "" || jsvalue.Trim(current) == profile {
+		return
+	}
+	schedules, err := queryZones(ctx, b.db, planRowsSQL, eui)
+	if err != nil {
+		log.Printf("valve ACK profile %s: %v", eui, err)
+		return
+	}
+	if _, err := planScheduleMode(ctx, b.db, schedules); err != nil {
+		return
+	}
+	radio, err := openValveRadio()
+	if err != nil {
+		log.Printf("valve ACK profile %s: %v", eui, err)
+		return
+	}
+	defer radio.conn.Close()
+	if _, problem := radio.setDeviceProfile(ctx, eui, profile); problem != nil {
+		log.Printf("valve ACK profile %s: %v", eui, problem.err)
+	}
 }

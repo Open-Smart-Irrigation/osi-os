@@ -330,10 +330,14 @@ func enqueuePlanPush(ctx context.Context, db *sql.DB, radio *valveRadio, eui str
 	if err != nil {
 		return "enqueue_failed_before_acceptance", err
 	}
-	state := jsvalue.Obj()
+	raw := row.Get("transport_json").OrEmpty().ToString()
+	state, err := valveStoredJSON(raw)
+	if err != nil || state.Get("phase").Truthy() {
+		return "write_failed", errors.Join(err, errors.New("plan push no longer claimable"))
+	}
 	valveAttemptAt(&state, time.Now(), false)
 	result, err := db.ExecContext(ctx, `UPDATE valve_schedule_pushes SET transport_json=?
-		WHERE push_id=? AND (transport_json IS NULL OR transport_json='')`, valveJSON(state), id)
+		WHERE push_id=? AND state='QUEUED' AND COALESCE(transport_json,'')=?`, valveJSON(state), id, raw)
 	if err != nil {
 		return "write_failed", err
 	}

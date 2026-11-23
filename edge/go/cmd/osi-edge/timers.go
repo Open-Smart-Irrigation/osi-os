@@ -10,7 +10,7 @@ import (
 )
 
 // Timer names match edge/harness/timers.json. Inject initial delays are also
-// carried over so boot work does not hold off the periodic runs.
+// followed by the periodic runs, as in Node-RED’s Inject node.
 type timerFunc func(b *backend, ctx context.Context) error
 
 type edgeTimer struct {
@@ -73,23 +73,30 @@ func (b *backend) startTimers() (stop func()) {
 				b.runCalendarTimer(ctx, name, timer.next)
 				return
 			}
-			cadence := time.NewTicker(timer.period)
-			defer cadence.Stop()
-			var boot <-chan time.Time
 			if timer.boot > 0 {
 				initial := time.NewTimer(timer.boot)
 				defer initial.Stop()
-				boot = initial.C
+				select {
+				case <-ctx.Done():
+					return
+				case <-initial.C:
+				}
 			}
+			cadence := time.NewTicker(timer.period)
+			defer cadence.Stop()
 			var lastDone time.Time
+			if timer.boot > 0 {
+				if err := b.tick(ctx, name); err != nil {
+					log.Printf("timer %s: %v", name, err)
+				}
+				lastDone = time.Now()
+			}
 			for ctx.Err() == nil {
 				var at time.Time
 				select {
 				case <-ctx.Done():
 					return
 				case at = <-cadence.C:
-				case at = <-boot:
-					boot = nil
 				}
 				if at.Before(lastDone) {
 					continue

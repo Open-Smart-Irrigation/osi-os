@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"log"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,20 +15,29 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-func emitPlanRuntime(ctx context.Context, tx *sql.Tx, eui string) error {
+func valveRuntimeGateway(ctx context.Context, db scheduleQueryer, eui string) (string, error) {
 	var gateway sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(trim(
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(trim(
 		(SELECT d.gateway_device_eui FROM devices d WHERE UPPER(d.deveui)=? AND d.deleted_at IS NULL)), ''),
 		NULLIF(trim(l.gateway_device_eui),''))
 		FROM sync_link_state l WHERE l.peer_node='cloud' AND l.linked=1`, eui).Scan(&gateway)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if gateway.String == "" {
-		return errors.New("no gateway EUI for valve runtime event")
+		return "", errors.New("no gateway EUI for valve runtime event")
+	}
+
+	return gateway.String, nil
+}
+
+func emitPlanRuntime(ctx context.Context, tx *sql.Tx, eui string) error {
+	gateway, err := valveRuntimeGateway(ctx, tx, eui)
+	if err != nil || gateway == "" {
+		return err
 	}
 
 	now := time.Now()
@@ -102,6 +115,70 @@ func emitPlanRuntime(ctx context.Context, tx *sql.Tx, eui string) error {
 		p("as_of", jsvalue.Str(nowText)))
 	_, err = tx.ExecContext(ctx, `INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,
 		sync_version,occurred_at,gateway_device_eui) VALUES (?,'VALVE_RUNTIME',?,'VALVE_RUNTIME_CHANGED',?,0,?,?)`,
-		uuid.NewString(), eui, valveJSON(payload), nowText, gateway.String)
+		uuid.NewString(), eui, valveJSON(payload), nowText, gateway)
+	return err
+}
+
+func (b *backend) emitValveRuntime(ctx context.Context, eui string) {
+	if err := func() error {
+		tx, err := b.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := emitPlanRuntime(ctx, tx, eui); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}(); err != nil {
+		log.Printf("valve runtime %s: %v", eui, err)
+	}
+}
+
+func (b *backend) emitValveCancelEvents(ctx context.Context, eui, id string) {
+	b.emitValveRuntime(ctx, eui)
+	if id != "" {
+		if err := b.archiveCancelledValve(ctx, eui, id); err != nil {
+			log.Printf("archive valve cancellation %s: %v", eui, err)
+		}
+	}
+}
+
+func (b *backend) archiveCancelledValve(ctx context.Context, eui, id string) error {
+	gateway, err := valveRuntimeGateway(ctx, b.db, eui)
+	if err != nil || gateway == "" {
+		return err
+	}
+	rows, err := queryZones(ctx, b.db, `SELECT vae.*, COALESCE(z.zone_uuid,'') AS zone_uuid, ac.result_detail AS command_result_detail
+		FROM valve_actuation_expectations vae
+		LEFT JOIN irrigation_zones z ON z.id=vae.zone_id AND z.deleted_at IS NULL
+		LEFT JOIN applied_commands ac ON ac.command_id=vae.command_id
+		WHERE vae.expectation_id=? AND vae.reconciliation_state='CANCELLED'`, id)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	row := rows[0]
+	p := jsvalue.Property
+	nullIfEmpty := func(key string) jsvalue.Value { return zoneFallback(row.Get(key), jsvalue.Nil()) }
+	archivedAt := zoneFallback(row.Get("observed_close_at"), row.Get("commanded_at"))
+	payload := jsvalue.Obj(p("contract_version", jsvalue.Num(1)), p("expectation_id", jsvalue.Str(id)),
+		p("device_eui", jsvalue.Str(strings.ToUpper(row.Get("device_eui").ToString()))),
+		p("zone_uuid", nullIfEmpty("zone_uuid")), p("status", jsvalue.Str("CANCELLED")), p("trigger", nullIfEmpty("trigger")),
+		p("commanded_at", row.Get("commanded_at")), p("observed_open_at", nullIfEmpty("observed_open_at")),
+		p("observed_close_at", nullIfEmpty("observed_close_at")), p("expected_close_at", nullIfEmpty("expected_close_at")),
+		p("duration_seconds", row.Get("commanded_duration_seconds")), p("estimated_gross_liters", row.Get("estimated_gross_liters")),
+		p("volume_source", nullIfEmpty("volume_source")), p("cancel_reason", nullIfEmpty("cancel_reason")),
+		p("command_result_detail", nullIfEmpty("command_result_detail")), p("archived_at", archivedAt))
+	// The archive ID sorts the flat payload's keys before hashing, with
+	// the original JSON string and number encodings.
+	sorted := jsvalue.Obj(slices.Clone(payload.Fields)...)
+	slices.SortFunc(sorted.Fields, func(a, b jsvalue.Field) int { return slices.Compare(a.Key, b.Key) })
+	digest := sha256.Sum256([]byte(id + "\x00" + valveJSON(sorted)))
+	digest[6] = digest[6]&0x0f | 0x80
+	digest[8] = digest[8]&0x0f | 0x80
+	event := uuid.UUID(digest[:16]).String()
+	_, err = b.db.ExecContext(ctx, `INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,
+		sync_version,occurred_at,gateway_device_eui) VALUES (?,'VALVE_ACTUATION',?,'VALVE_ACTUATION_ARCHIVED',?,0,?,?)
+		ON CONFLICT(event_uuid) DO NOTHING`, event, id, valveJSON(payload), archivedAt.ToString(), gateway)
 	return err
 }

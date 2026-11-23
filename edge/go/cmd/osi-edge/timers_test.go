@@ -49,3 +49,46 @@ func TestRegisteredTimerSkipsOverlappingTick(t *testing.T) {
 	}
 	close(release)
 }
+
+func TestValveInjectCadence(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		boot time.Duration
+	}{
+		{"valve-once-tick", 20 * time.Second},
+		{"valve-clock-tick", 90 * time.Second},
+	} {
+		timer := timers[test.name]
+		if timer.boot != test.boot || timer.period != time.Minute {
+			t.Errorf("%s: boot=%v repeat=%v", test.name, timer.boot, timer.period)
+		}
+	}
+
+	const name = "test-inject-cadence"
+	const boot, repeat = 75 * time.Millisecond, 45 * time.Millisecond
+	fired := make(chan time.Time, 8)
+	registerTimer(name, repeat, boot, func(_ *backend, _ context.Context) error {
+		select {
+		case fired <- time.Now():
+		default:
+		}
+		return nil
+	})
+	t.Cleanup(func() { delete(timers, name) })
+	start := time.Now()
+	stop := (&backend{}).startTimers()
+	defer stop()
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	for i := range 3 {
+		select {
+		case at := <-fired:
+			earliest := boot + time.Duration(i)*repeat
+			if elapsed := at.Sub(start); elapsed < earliest {
+				t.Fatalf("tick %d fired after %v, want at least %v", i, elapsed, earliest)
+			}
+		case <-deadline.C:
+			t.Fatal("timed out waiting for inject ticks")
+		}
+	}
+}

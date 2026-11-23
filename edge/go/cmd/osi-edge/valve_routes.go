@@ -17,6 +17,7 @@ import (
 func init() {
 	register("GET", "/api/valves", (*backend).listValves)
 	register("POST", "/api/valve/:deveui/cancel", (*backend).cancelValve)
+	register("POST", "/api/v1/valves/:deveui/cancel", (*backend).cancelValve)
 }
 
 func (b *backend) valveScope(ctx context.Context, session auth.Session, eui string, mutate bool) (int, string) {
@@ -223,6 +224,7 @@ type cancellableValve struct {
 	trigger                                 sql.NullString
 	seconds                                 int
 	queueID                                 string
+	transport                               sql.NullString
 	commandID                               sql.NullString
 	conditional                             bool
 }
@@ -253,13 +255,12 @@ func (b *backend) cancellableValves(ctx context.Context, eui string) ([]cancella
 	var active []cancellableValve
 	for rows.Next() {
 		var v cancellableValve
-		var raw sql.NullString
 		err := rows.Scan(&v.id, &v.state, &v.commandedAt, &v.expectedCloseAt, &v.seconds,
-			&v.trigger, &raw, &v.commandID, &v.conditional)
+			&v.trigger, &v.transport, &v.commandID, &v.conditional)
 		if err != nil {
 			return nil, err
 		}
-		transport, _ := valveStoredJSON(raw.String)
+		transport, _ := valveStoredJSON(v.transport.String)
 		seen := transport.Get("untrusted_report")
 		if transport.Get("physical_run").Kind == jsvalue.Object || (seen.Get("open").Truthy() && seen.Get("closed").Truthy()) {
 			continue
@@ -288,8 +289,28 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 	ctx := r.Context()
 	scoped := scopedAccess()
 	if scoped {
-		if status, detail := b.valveScope(ctx, session, eui, true); status != 0 {
-			reply(status, detail)
+		var actor sql.NullString
+		err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=?",
+			session.UserID, session.Username.ToString()).Scan(&actor)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && actor.String == "") {
+			reply(401, "Unauthorized")
+			return
+		}
+		if err != nil {
+			reply(500, err.Error())
+			return
+		}
+		if problem := b.assertFreshDeviceAccess(ctx, actor.String, eui); problem != nil {
+			reply(problem.status, problem.message)
+			return
+		}
+		user, problem := b.loadScopeUser(ctx, actor.String)
+		if problem != nil {
+			reply(problem.status, problem.message)
+			return
+		}
+		if !scopeCanMutate(user.role) {
+			reply(403, "insufficient role")
 			return
 		}
 	}
@@ -340,9 +361,9 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 		reply(409, "That actuation is no longer active", jsvalue.Property("error", jsvalue.Str("actuation_not_active")))
 		return
 	}
-	reason := body.Get("reason").OrEmpty().TrimmedString().ToString()
+	reason := zoneFallback(body.Get("reason"), jsvalue.Str("operator_cancel")).TrimmedString().ToString()
 	if reason == "" {
 		reason = "operator_cancel"
 	}
-	b.cancelSelectedValve(w, ctx, valve, target, active, queue, reason)
+	b.cancelSelectedValve(w, ctx, eui, target, active, queue, reason)
 }

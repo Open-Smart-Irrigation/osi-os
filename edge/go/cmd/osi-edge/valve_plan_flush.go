@@ -18,20 +18,25 @@ type planFlushResult struct {
 	ok, attempted  bool
 	problem        error
 	invalidatedIDs []jsvalue.Value
+	intent         jsvalue.Value
 }
 
 func (f planFlushResult) failure() error {
 	if f.problem == nil {
 		return nil
 	}
+	return &scheduleError{status: 503, code: "transport_uncertain",
+		message: "Valve transport did not confirm the write", details: f.failureWire()}
+}
+
+func (f planFlushResult) failureWire() jsvalue.Value {
 	p := jsvalue.Property
 	fields := []jsvalue.Field{p("ok", jsvalue.Bool(false)), p("phase", jsvalue.Str("UNKNOWN")),
 		p("flush_id", jsvalue.Str(f.id)), p("error", jsvalue.Obj())}
 	if f.attempted {
 		fields = append(fields, p("invalidated_queue_ids", jsvalue.Arr(f.invalidatedIDs...)), p("replayed", jsvalue.Bool(false)))
 	}
-	return &scheduleError{status: 503, code: "transport_uncertain",
-		message: "Valve transport did not confirm the write", details: jsvalue.Obj(fields...)}
+	return jsvalue.Obj(fields...)
 }
 
 type planQueueOwner struct {
@@ -73,6 +78,7 @@ func (b *backend) flushPlanQueue(ctx context.Context, eui, reason string, now ti
 	intent := jsvalue.Obj(p("flush_id", jsvalue.Str(result.id)), p("reason", jsvalue.Str(reason)),
 		p("started_at", at), p("status", jsvalue.Str("PENDING")), p("capture_status", jsvalue.Str("PENDING")),
 		p("attempt_status", jsvalue.Str("NOT_STARTED")), p("result_status", jsvalue.Str("PENDING")), p("owners", ownerValues()))
+	result.intent = intent
 	if err := b.savePlanFlush(ctx, eui, &control, intent); err != nil {
 		return result, err
 	}
@@ -91,6 +97,7 @@ func (b *backend) flushPlanQueue(ctx context.Context, eui, reason string, now ti
 		intent.Set(p("result_status", jsvalue.Str("UNKNOWN")))
 		intent.Set(p("error", jsvalue.Str(readErr.Error())))
 		intent.Set(p("failed_at", jsvalue.Str(readCompleted)))
+		result.intent = intent
 		return result, b.savePlanFlush(ctx, eui, &control, intent)
 	}
 
@@ -204,6 +211,7 @@ func (b *backend) flushPlanQueue(ctx context.Context, eui, reason string, now ti
 	}
 	control.Set(p("opaque", jsvalue.Arr(opaque...)))
 	intent.Set(p("invalidated_queue_ids", jsvalue.Arr(result.invalidatedIDs...)))
+	result.intent = intent
 	setPlanFlush(&control, intent)
 	if err := writeValveControl(ctx, tx, eui, control); err != nil {
 		return result, err

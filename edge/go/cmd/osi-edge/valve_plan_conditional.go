@@ -169,6 +169,12 @@ func (b *backend) sendConditionalPlanClear(ctx context.Context, eui string, cont
 			return errors.Join(problem, b.savePlanControl(ctx, eui, control))
 		}
 	}
+	return b.sendPlanClearRows(ctx, eui, control, rows)
+}
+
+func (b *backend) sendPlanClearRows(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value) error {
+	p := jsvalue.Property
+	revision := control.Get("desired_revision")
 	radio, err := openValveRadio()
 	if err != nil {
 		return scheduleRefusal(503, "transport_uncertain", "Valve transport did not confirm the write")
@@ -224,7 +230,8 @@ func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time
 		if err != nil {
 			return err
 		}
-		if control.Get("mode").ToString() != "CONDITIONAL" || !control.Get("desired_revision").Truthy() {
+		mode := control.Get("mode").ToString()
+		if (mode != "CONDITIONAL" && mode != "LIFECYCLE_CLEAR") || !control.Get("desired_revision").Truthy() {
 			continue
 		}
 		stage := control.Get("readiness").Get("state").ToString()
@@ -236,6 +243,14 @@ func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time
 		required, err := requiredPlanRows(ctx, b.db, eui, ids)
 		if err != nil {
 			return err
+		}
+		if mode == "LIFECYCLE_CLEAR" {
+			if slices.ContainsFunc(required, clearPlanPushClaimable) {
+				if err := b.sendPendingLifecycleClear(ctx, eui, control, required, now); err != nil {
+					log.Printf("valve %s pending lifecycle clear: %v", eui, err)
+				}
+			}
+			continue
 		}
 		if slices.ContainsFunc(required, clearPlanPushClaimable) {
 			if err := b.sendConditionalPlanClear(ctx, eui, control, now); err != nil {
