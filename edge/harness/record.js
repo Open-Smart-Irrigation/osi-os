@@ -58,7 +58,9 @@ async function main() {
     }
     let cloudSeen = 0;
     for (const sc of scenarios) {
-      const r = await runScenario(backend, { ...sc, steps: sc.steps.map((s) => ({ ...s, id: sc.name + '/' + s.id })) }, { cloudSeen });
+      const steps = sc.steps.map((s) => ({ ...s, id: sc.name + '/' + s.id }));
+      const onStep = armRadioFaults(run, steps);
+      const r = await runScenario(backend, { ...sc, steps }, { cloudSeen, onStep });
       cloudSeen = r.cloudSeen;
       out.steps.push(...r.steps); out.finalSchema = r.finalSchema;
     }
@@ -80,4 +82,36 @@ async function main() {
     process.exitCode = c.pass ? 0 : 1;
   }
 }
+
+// Both stand-ins receive the run directory as TMPDIR. Arm the next request
+// only after the previous step has settled and its radio calls were captured.
+function armRadioFaults(run, steps) {
+  if (!steps.some((step) => step.radioFault)) return undefined;
+  const file = path.join(run, 'radio-fault.json');
+  let index = 0;
+  function arm() {
+    const step = steps[index];
+    if (step?.radioFault) {
+      if (!step.http || !Array.isArray(step.radioFault) || !step.radioFault.length) {
+        throw new Error('radioFault requires an HTTP step and a nonempty fault array: ' + step.id);
+      }
+      fs.writeFileSync(file + '.next', JSON.stringify({ id: step.id, faults: step.radioFault }), { mode: 0o600 });
+      fs.renameSync(file + '.next', file);
+    } else {
+      fs.rmSync(file, { force: true });
+    }
+  }
+  arm();
+  return (record) => {
+    for (const fault of steps[index].radioFault || []) {
+      if (!record.radio.some((call) => call.fn === fault.rpc && call.eui === fault.eui && call.injectedFault)) {
+        // Capture the missing RPC as a step difference during replay.
+        record.error = 'expected radio fault was not consumed: ' + fault.rpc + ' ' + fault.eui;
+      }
+    }
+    index++;
+    arm();
+  };
+}
+
 main().catch((e) => { console.error(e && e.stack || e); process.exitCode = 2; });

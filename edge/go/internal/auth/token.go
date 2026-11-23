@@ -37,8 +37,9 @@ func sign(secret, part string) string {
 }
 
 type Session struct {
-	UserID   float64
-	Username jsvalue.Value
+	UserID     float64
+	Username   jsvalue.Value
+	Expiration float64
 }
 
 type AuthError struct {
@@ -84,7 +85,7 @@ func VerifyBearer(header string, nowMs int64, resolveSecret func() (string, erro
 	if exp != 0 && float64(nowMs) > exp {
 		return Session{}, &AuthError{Status: 401, Message: "Token expired"}
 	}
-	return Session{UserID: userID, Username: username}, nil
+	return Session{UserID: userID, Username: username, Expiration: exp}, nil
 }
 
 func DecodeTokenPart(part string) (jsvalue.Value, error) {

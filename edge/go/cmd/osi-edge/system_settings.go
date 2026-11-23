@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -13,7 +14,6 @@ import (
 	"osi-edge/internal/auth"
 	"osi-edge/internal/httpbody"
 	"osi-edge/internal/jsvalue"
-	_ "time/tzdata"
 )
 
 func init() {
@@ -44,7 +44,7 @@ func moduleDefaults() jsvalue.Value {
 }
 
 func moduleOffValue(text string) bool {
-	switch strings.ToLower(strings.TrimSpace(text)) {
+	switch strings.ToLower(jsvalue.Trim(text)) {
 	case "0", "false", "off", "no":
 		return true
 	}
@@ -92,35 +92,25 @@ func (e *settingsError) fields() []jsvalue.Field {
 }
 
 func (b *backend) settingsSession(w http.ResponseWriter, r *http.Request) (auth.Session, bool) {
-	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
-	if failure == nil {
-		return session, true
+	secret := configuredAuthSecret()
+	if secret == "" {
+		_, secret = existingAuthSecret(authSecretPaths())
 	}
-	if failure.Status == 401 {
-		settingsRespond(w, 401,
-			jsvalue.Property("error", jsvalue.Str("unauthorized")),
-			jsvalue.Property("message", jsvalue.Str("Unauthorized")),
-		)
-		return session, false
+	if secret == "" {
+		problem := settingsError{503, "auth_unavailable", "System settings authentication is unavailable"}
+		settingsRespond(w, problem.status, problem.fields()...)
+		return auth.Session{}, false
 	}
-	settingsRespond(w, 500, (&settingsError{status: 500}).fields()...)
-	return session, false
-}
-
-func loadLocation(name string) (*time.Location, error) {
-	if loc, err := time.LoadLocation(name); err == nil {
-		return loc, nil
+	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(),
+		func() (string, error) { return secret, nil })
+	exp := session.Expiration
+	if failure != nil || session.UserID <= 0 || math.Trunc(session.UserID) != session.UserID ||
+		len(session.Username.Text) > 120 || math.IsNaN(exp) || math.IsInf(exp, 0) || exp <= 0 {
+		problem := settingsError{401, "unauthorized", "Unauthorized"}
+		settingsRespond(w, problem.status, problem.fields()...)
+		return auth.Session{}, false
 	}
-	segments := strings.Split(name, "/")
-	for i, segment := range segments {
-		if segment != "" {
-			segments[i] = strings.ToUpper(segment[:1]) + strings.ToLower(segment[1:])
-		}
-	}
-	if last := len(segments) - 1; len(segments[last]) == 3 {
-		segments[last] = strings.ToUpper(segments[last])
-	}
-	return time.LoadLocation(strings.Join(segments, "/"))
+	return session, true
 }
 
 func validateTimezone(value jsvalue.Value, label string) (string, *settingsError) {
@@ -128,11 +118,11 @@ func validateTimezone(value jsvalue.Value, label string) (string, *settingsError
 	if value.Truthy() {
 		text = value.ToString()
 	}
-	text = strings.TrimSpace(text)
+	text = jsvalue.Trim(text)
 	if text == "" {
 		return "", &settingsError{status: 422, code: "invalid_timezone", message: label + " is required"}
 	}
-	if _, err := loadLocation(text); err != nil {
+	if nodeCanonicalTimezone(text) == "" {
 		return "", &settingsError{status: 422, code: "invalid_timezone", message: label + " must be a valid IANA time zone"}
 	}
 	return text, nil
@@ -142,7 +132,7 @@ func (b *backend) readGatewayTimezone(ctx context.Context) string {
 	var value sql.NullString
 	err := b.db.QueryRowContext(ctx, "SELECT value FROM app_settings WHERE key = 'gateway_timezone'").Scan(&value)
 	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
+		if !errors.Is(err, sql.ErrNoRows) && !settingsTableMissing(err) {
 			log.Printf("[sys-settings] gateway_timezone read failed: %v", err)
 		}
 		return "UTC"
@@ -165,24 +155,21 @@ func (b *backend) readFieldTesterPresent(ctx context.Context) bool {
 	return present == 1
 }
 
-func (b *backend) readModuleSettings(ctx context.Context, fieldTesterPresent bool) ([]jsvalue.Field, error) {
+func (b *backend) readModuleSettings(ctx context.Context, fieldTesterPresent bool) []jsvalue.Field {
 	fields := make([]jsvalue.Field, 0, len(moduleSettings))
 	for _, m := range moduleSettings {
 		var raw sql.NullString
 		err := b.db.QueryRowContext(ctx, "SELECT value FROM app_settings WHERE key = ?", m.key).Scan(&raw)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
+		if err != nil && !errors.Is(err, sql.ErrNoRows) && !settingsTableMissing(err) {
+			log.Printf("[sys-settings] %s read failed: %v", m.key, err)
 		}
-		enabled := interpretStoredModule(m, err == nil, fieldTesterPresent)
-		if err == nil && !raw.Valid {
-			enabled = interpretStoredModule(m, false, fieldTesterPresent)
-		}
+		enabled := interpretStoredModule(m, false, fieldTesterPresent)
 		if err == nil && raw.Valid {
 			enabled = !moduleOffValue(raw.String)
 		}
 		fields = append(fields, jsvalue.Property(m.field, jsvalue.Bool(enabled)))
 	}
-	return fields, nil
+	return fields
 }
 
 type moduleWrite struct {
@@ -230,12 +217,7 @@ func (b *backend) getSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 	ctx := r.Context()
 	fieldTesterPresent := b.readFieldTesterPresent(ctx)
 	gatewayTimezone := b.readGatewayTimezone(ctx)
-	modules, err := b.readModuleSettings(ctx, fieldTesterPresent)
-	if err != nil {
-		log.Printf("[sys-settings] GET failed: %v", err)
-		settingsRespond(w, 500, (&settingsError{status: 500}).fields()...)
-		return
-	}
+	modules := b.readModuleSettings(ctx, fieldTesterPresent)
 	fields := append([]jsvalue.Field{
 		jsvalue.Property("gatewayTimezone", jsvalue.Str(gatewayTimezone)),
 		jsvalue.Property("moduleDefaults", moduleDefaults()),
@@ -273,7 +255,13 @@ func (b *backend) putSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 			return
 		}
 	}
+	if r.ContentLength > 256*1024 {
+		problem := settingsError{413, "body_too_large", "Request body exceeds 256 KiB"}
+		settingsRespond(w, problem.status, problem.fields()...)
+		return
+	}
 	ctx := r.Context()
+	fieldTesterPresent := b.readFieldTesterPresent(ctx)
 	moduleWrites, problem := collectModuleWrites(body.Value)
 	if problem != nil {
 		settingsRespond(w, problem.status, problem.fields()...)
@@ -338,13 +326,7 @@ func (b *backend) putSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 		}
 		zonesUpdated = count
 	}
-	fieldTesterPresent := b.readFieldTesterPresent(ctx)
-	modules, err := b.readModuleSettings(ctx, fieldTesterPresent)
-	if err != nil {
-		log.Printf("[sys-settings] PUT failed: %v", err)
-		settingsRespond(w, 500, (&settingsError{status: 500}).fields()...)
-		return
-	}
+	modules := b.readModuleSettings(ctx, fieldTesterPresent)
 	fields := append([]jsvalue.Field{
 		jsvalue.Property("gatewayTimezone", jsvalue.Str(gatewayTimezone)),
 		jsvalue.Property("zonesUpdated", jsvalue.Num(float64(zonesUpdated))),
@@ -354,7 +336,7 @@ func (b *backend) putSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 }
 
 func (b *backend) settingsWriteFailed(w http.ResponseWriter, err error) {
-	if strings.Contains(err.Error(), "no such table: app_settings") {
+	if settingsTableMissing(err) {
 		settingsRespond(w, 503,
 			jsvalue.Property("error", jsvalue.Str("schema_pending")),
 			jsvalue.Property("message", jsvalue.Str("Gateway settings are not available yet; run the pending migration")),
@@ -363,6 +345,10 @@ func (b *backend) settingsWriteFailed(w http.ResponseWriter, err error) {
 	}
 	log.Printf("[sys-settings] PUT failed: %v", err)
 	settingsRespond(w, 500, (&settingsError{status: 500}).fields()...)
+}
+
+func settingsTableMissing(err error) bool {
+	return strings.Contains(err.Error(), "no such table: app_settings")
 }
 
 func (b *backend) applyTimezoneToZones(ctx context.Context, userID float64, gatewayTimezone, now string) (int, error) {

@@ -6,6 +6,8 @@
 // in-memory state seeded with synthetic ids, so POST /api/devices and
 // PUT /api/devices/:deveui/name can be recorded on their success paths.
 const { randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const TENANT_ID = 'synthetic-tenant';
 const GATEWAY_ID = '0016C001F1000001';
@@ -47,6 +49,43 @@ const APP_IDS = {
 };
 
 exports.ENV = ENV;
+function withRadioFaults(handlers, calls, file) {
+  if (!file) return handlers;
+  let armedStep, used = new Set();
+  for (const fn of ['get', 'update', 'getKeys', 'createKeys', 'updateKeys']) {
+    const handle = handlers[fn];
+    handlers[fn] = (call, callback) => {
+      let input;
+      try { input = JSON.parse(fs.readFileSync(file, 'utf8')); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (input) {
+        if (armedStep !== input.id) {
+          armedStep = input.id;
+          used.clear();
+        }
+        const request = call.request;
+        const eui = (request.getDevEui?.() || request.getDeviceKeys?.()?.getDevEui() || request.getDevice?.()?.getDevEui() || '').toUpperCase();
+        const index = input.faults.findIndex((fault, i) => fault.rpc === fn && fault.eui === eui && !used.has(i));
+        if (index !== -1) {
+          used.add(index);
+          const { code, details, delayMs } = input.faults[index];
+          calls.push({ fn, eui, injectedFault: delayMs ? { delayMs } : { code, details } });
+          if (!delayMs) return callback({ code, details });
+          // A timed-out update must not write to the fake after cancellation.
+          const timer = setTimeout(() => {
+            if (!call.cancelled) handle(call, callback);
+          }, delayMs);
+          call.once('cancelled', () => clearTimeout(timer));
+          return;
+        }
+      }
+      return handle(call, callback);
+    };
+  }
+  return handlers;
+}
+exports.withRadioFaults = withRadioFaults;
+
 exports.start = async function (state, load = require) {
   const grpc = load('@grpc/grpc-js');
   const { DeviceServiceService } = load('@chirpstack/chirpstack-api/api/device_grpc_pb');
@@ -156,7 +195,7 @@ exports.start = async function (state, load = require) {
   };
 
   const server = new grpc.Server();
-  server.addService(DeviceServiceService, {
+  server.addService(DeviceServiceService, withRadioFaults({
     // The queue quartet matches scripts/fixtures/release-smoke/radio.js
     // exactly: same records, same random queue ids, same latency hook.
     enqueue(call, callback) {
@@ -229,7 +268,7 @@ exports.start = async function (state, load = require) {
       state.cs.calls.push({ fn: 'updateKeys', eui: devEui, nwkKey: keys.getNwkKey() });
       callback(null, new Empty());
     },
-  });
+  }, state.cs.calls, process.env.TMPDIR && path.join(process.env.TMPDIR, 'radio-fault.json')));
   server.addService(TenantServiceService, {
     list(call, callback) {
       state.cs.calls.push({ fn: 'tenantList' });

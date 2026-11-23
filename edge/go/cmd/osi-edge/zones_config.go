@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	_ "time/tzdata"
 	"unicode/utf16"
 
 	"osi-edge/internal/httpbody"
@@ -71,7 +70,6 @@ var (
 	zoneIDPrefix   = regexp.MustCompile(`^[+-]?[0-9]+`)
 	weatherSource  = regexp.MustCompile(`^[a-z_]{1,20}$`)
 	stageStartDate = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
-	zoneTZOffset   = regexp.MustCompile(`^([+-])([0-9]{2})(?::?([0-9]{2}))?$`)
 )
 
 func configResponseError(w http.ResponseWriter, status int, text string, fromHandler bool) {
@@ -334,59 +332,9 @@ func (u *zoneConfigUpdate) setStageStart(requestTZ jsvalue.Value, timezone strin
 			}
 		}
 		u.sets = append(u.sets, "stage_started_on=CASE WHEN ("+storedZoneStage+")=? THEN stage_started_on ELSE ? END")
-		u.args = append(u.args, key, now.In(zoneLocation(timezone)).Format(time.DateOnly))
+		u.args = append(u.args, key, now.In(zoneLocation(timezone, now)).Format(time.DateOnly))
 	}
 }
-
-// Intl accepts explicit offsets and ignores the case of IANA zone names.
-// Use embedded IANA data on the gateway, whose image lacks zoneinfo packages.
-func zoneLocation(name string) *time.Location {
-	if offset := zoneTZOffset.FindStringSubmatch(name); offset != nil {
-		hours, _ := strconv.Atoi(offset[2])
-		minutes, _ := strconv.Atoi(offset[3])
-		if hours < 24 && minutes < 60 {
-			seconds := (hours*60 + minutes) * 60
-			if offset[1] == "-" {
-				seconds = -seconds
-			}
-			return time.FixedZone(name, seconds)
-		}
-	}
-	if name == "" || strings.EqualFold(name, "Local") {
-		return time.UTC
-	}
-	for _, candidate := range []string{name, strings.ToUpper(name), canonicalZoneCase(name)} {
-		if zone, err := time.LoadLocation(candidate); err == nil {
-			return zone
-		}
-	}
-	return time.UTC
-}
-
-func canonicalZoneCase(name string) string {
-	wordStart := true
-	titleCase := strings.Map(func(r rune) rune {
-		if r == '/' || r == '_' || r == '-' {
-			wordStart = true
-		} else if wordStart {
-			wordStart = false
-			if r >= 'a' && r <= 'z' {
-				return r - 'a' + 'A'
-			}
-		}
-		return r
-	}, strings.ToLower(name))
-	return zoneCaseSpelling.Replace(titleCase)
-}
-
-var zoneCaseSpelling = strings.NewReplacer(
-	"Dar_Es_Salaam", "Dar_es_Salaam", "Comodrivadavia", "ComodRivadavia", "Knox_In", "Knox_IN",
-	"Port-Au-Prince", "Port-au-Prince", "Port_Of_Spain", "Port_of_Spain", "Isle_Of_Man", "Isle_of_Man",
-	"Dumontdurville", "DumontDUrville", "Mcmurdo", "McMurdo", "Denoronha", "DeNoronha",
-	"Easterisland", "EasterIsland", "Bajanorte", "BajaNorte", "Bajasur", "BajaSur",
-	"Australia/Act", "Australia/ACT", "Australia/Lhi", "Australia/LHI", "Australia/Nsw", "Australia/NSW",
-	"Etc/Gmt", "Etc/GMT", "Etc/Uct", "Etc/UCT", "Etc/Utc", "Etc/UTC", "Gb-Eire", "GB-Eire", "Us/", "US/",
-)
 
 // The flag-off flow lets V8's exception escape bearer parsing. These
 // messages are surfaced only after the token signature has been checked.

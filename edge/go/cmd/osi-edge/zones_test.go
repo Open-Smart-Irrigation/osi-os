@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -101,11 +102,64 @@ func TestZoneStageDateUsesLocalDay(t *testing.T) {
 	now := time.Date(2026, time.January, 2, 2, 0, 0, 0, time.UTC)
 	for _, example := range []struct{ tz, date string }{
 		{"america/port_of_spain", "2026-01-01"},
-		{"-0330", "2026-01-01"},
+		{"-0330", "2026-01-02"},
+		{"+14:00", "2026-01-02"},
+		{"systemv/pst8pdt", "2026-01-01"},
 		{"No/Such_Zone", "2026-01-02"},
 	} {
-		if got := now.In(zoneLocation(example.tz)).Format(time.DateOnly); got != example.date {
+		if got := now.In(zoneLocation(example.tz, now)).Format(time.DateOnly); got != example.date {
 			t.Errorf("zone-local date in %q = %s, want %s", example.tz, got, example.date)
+		}
+	}
+}
+
+func TestNodeTimezoneVectors(t *testing.T) {
+	var corpus nodeTimezoneCorpus
+	if err := json.Unmarshal(nodeTimezoneVectors, &corpus); err != nil {
+		t.Fatal(err)
+	}
+	if len(corpus.Cases) < 1200 {
+		t.Fatalf("incomplete Node timezone corpus: %d cases", len(corpus.Cases))
+	}
+	instant := time.Date(2026, time.July, 1, 0, 0, 0, 0, time.UTC)
+	for _, entry := range corpus.Cases {
+		name, canonical, trimmedCanonical := entry[0], entry[1], entry[2]
+		if got := nodeCanonicalTimezone(name); got != canonical {
+			t.Errorf("canonical timezone for %q = %q, want %q", name, got, canonical)
+		}
+		if canonical != "" {
+			if got := zoneLocation(name, instant).String(); got != canonical {
+				t.Errorf("location for %q = %q, want %q", name, got, canonical)
+			}
+		}
+		value, problem := validateTimezone(jsvalue.Str(name), "gatewayTimezone")
+		if trimmedCanonical == "" {
+			if problem == nil {
+				t.Errorf("settings accepted %q as %q", name, value)
+			}
+		} else if problem != nil || value != jsvalue.Trim(name) {
+			t.Errorf("settings timezone for %q = %q, error %v", name, value, problem)
+		}
+	}
+}
+
+func TestSystemVCalendarOffsets(t *testing.T) {
+	for _, example := range []struct {
+		instant string
+		offset  int
+	}{
+		{"2026-04-26T09:59:59Z", -8},
+		{"2026-04-26T10:00:00Z", -7},
+		{"2026-10-25T08:59:59Z", -7},
+		{"2026-10-25T09:00:00Z", -8},
+	} {
+		instant, err := time.Parse(time.RFC3339, example.instant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, offset := instant.In(zoneLocation("SystemV/PST8PDT", instant)).Zone()
+		if offset != example.offset*3600 {
+			t.Errorf("SystemV/PST8PDT at %s = %d seconds, want %d", example.instant, offset, example.offset*3600)
 		}
 	}
 }

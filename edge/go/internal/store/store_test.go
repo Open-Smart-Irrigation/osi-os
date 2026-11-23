@@ -193,7 +193,20 @@ func TestBackupWhileWritingIsAConsistentSnapshot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	const total = 300
+	backupDir := filepath.Join(dir, "backup")
+	if err := os.Mkdir(backupDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(tx *sql.Conn, key string) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO app_settings(key, value, updated_at) VALUES(?, 'x', '2026-01-01T00:00:00.000Z')", key)
+		return err
+	}
+	const first = "osi-store-test-0001"
+	if err := store.Tx(ctx, func(tx *sql.Conn) error { return insert(tx, first) }); err != nil {
+		t.Fatal(err)
+	}
+	staged := make(chan struct{})
+	release := make(chan struct{})
 	writerDone := make(chan error, 1)
 	go func() {
 		defer func() {
@@ -201,37 +214,39 @@ func TestBackupWhileWritingIsAConsistentSnapshot(t *testing.T) {
 				writerDone <- fmt.Errorf("writer panicked: %v", r)
 			}
 		}()
-		for i := 1; i <= total; i++ {
-			key := fmt.Sprintf("osi-store-test-%04d", i)
-			if err := store.Tx(ctx, func(tx *sql.Conn) error {
-				_, err := tx.ExecContext(ctx, "INSERT INTO app_settings(key, value, updated_at) VALUES(?, 'x', '2026-01-01T00:00:00.000Z')", key)
+		writerDone <- store.Tx(ctx, func(tx *sql.Conn) error {
+			if err := insert(tx, "osi-store-test-0002"); err != nil {
 				return err
-			}); err != nil {
-				writerDone <- err
-				return
 			}
-			if i%10 == 0 {
-				time.Sleep(2 * time.Millisecond)
+			close(staged)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
 			}
-		}
-		writerDone <- nil
+		})
 	}()
 
-	backupDir := filepath.Join(dir, "backup")
-	if err := os.Mkdir(backupDir, 0o755); err != nil {
-		t.Fatal(err)
+	// Keep the second write uncommitted until the backup has finished.
+	select {
+	case <-staged:
+	case err := <-writerDone:
+		t.Fatalf("writer failed before backup: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
-	// Let the writer make progress first so the snapshot is non-trivial.
-	time.Sleep(60 * time.Millisecond)
 	path, err := store.Backup(ctx, backupDir)
+	close(release)
+	writerErr := <-writerDone
 	if err != nil {
 		t.Fatalf("backup during concurrent writes: %v", err)
 	}
 	if filepath.Base(path) != "farming.db" {
 		t.Errorf("backup path = %q, want farming.db inside destDir", path)
 	}
-	if err := <-writerDone; err != nil {
-		t.Fatalf("writer failed: %v", err)
+	if writerErr != nil {
+		t.Fatalf("writer failed: %v", writerErr)
 	}
 
 	copy, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
@@ -255,23 +270,16 @@ func TestBackupWhileWritingIsAConsistentSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows.Close()
-	if len(keys) == 0 {
-		t.Fatal("backup contains no writer rows")
+	if len(keys) != 1 || keys[0] != first {
+		t.Fatalf("backup rows = %q, want only the committed %q", keys, first)
 	}
-	// A consistent snapshot of a sequential writer is a contiguous prefix.
-	for i, key := range keys {
-		if want := fmt.Sprintf("osi-store-test-%04d", i+1); key != want {
-			t.Fatalf("snapshot is not a contiguous prefix: keys[%d] = %q, want %q", i, key, want)
-		}
-	}
-	t.Logf("backup snapshot holds %d of %d writer rows; integrity_check ok (verified in Backup)", len(keys), total)
 
 	var live int
 	if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM app_settings WHERE key LIKE 'osi-store-test-%'").Scan(&live); err != nil {
 		t.Fatal(err)
 	}
-	if live < len(keys) {
-		t.Errorf("live rows %d < snapshot rows %d", live, len(keys))
+	if live != 2 {
+		t.Errorf("live rows = %d, want both writes", live)
 	}
 
 	if _, err := store.Backup(ctx, backupDir); err == nil {

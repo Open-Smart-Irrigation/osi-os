@@ -138,11 +138,11 @@ type deviceTimezone struct {
 }
 
 func resolveTimezone(raw sql.NullString) (deviceTimezone, bool) {
-	if !raw.Valid || strings.TrimSpace(raw.String) == "" {
+	tz := jsvalue.Trim(raw.String)
+	if !raw.Valid || tz == "" {
 		return deviceTimezone{"UTC", "unassigned_default"}, false
 	}
-	tz := strings.TrimSpace(raw.String)
-	if _, err := loadLocation(tz); err != nil {
+	if nodeCanonicalTimezone(tz) == "" {
 		return deviceTimezone{"UTC", "invalid"}, true
 	}
 	upper := strings.ToUpper(tz)
@@ -464,7 +464,7 @@ func (b *backend) listDevices(w http.ResponseWriter, r *http.Request, _ params, 
 			return
 		}
 		if problem := b.assertEnabledAccount(ctx, userUUID.String); problem != nil {
-			message(w, problem.status, problem.message)
+			scopeRespond(w, problem)
 			return
 		}
 	}
@@ -511,6 +511,7 @@ func (b *backend) listDevices(w http.ResponseWriter, r *http.Request, _ params, 
 	for _, d := range devices {
 		result = append(result, b.deviceWireObject(d, dataMap[upperTrim(jsOrText(d.Get("deveui")))]))
 	}
+	b.enrichWeatherStationZones(ctx, result)
 	b.enrichRainDays(ctx, result)
 	respondValue(w, 200, jsvalue.Arr(result...))
 }
@@ -602,7 +603,7 @@ func (b *backend) deviceWireObject(d, latest jsvalue.Value) jsvalue.Value {
 			jsvalue.Property("expectedCloseAt", orNil(d.Get("active_valve_expected_close_at"))),
 		)
 	}
-	return jsvalue.Obj(
+	device := jsvalue.Obj(
 		jsvalue.Property("deveui", jsvalue.Str(eui)),
 		jsvalue.Property("name", nullish(d.Get("name"))),
 		jsvalue.Property("type_id", nullish(d.Get("type_id"))),
@@ -647,6 +648,11 @@ func (b *backend) deviceWireObject(d, latest jsvalue.Value) jsvalue.Value {
 		jsvalue.Property("sync_version", numberOrZero(d.Get("sync_version"))),
 		jsvalue.Property("deleted_at", orNil(d.Get("deleted_at"))),
 	)
+	if jsOrText(d.Get("type_id")) == "DRAGINO_SDI12" {
+		device.Set(jsvalue.Property("sdi12_recipe_deployment", sdi12Deployment(d)))
+		device.Set(jsvalue.Property("sdi12_discovered_address", sdi12DiscoveredAddress(d.Get("sdi12_identify_discovered_address"))))
+	}
+	return device
 }
 
 func (b *backend) enrichRainDays(ctx context.Context, result []jsvalue.Value) {
@@ -669,22 +675,13 @@ func (b *backend) enrichRainDays(ctx context.Context, result []jsvalue.Value) {
 		log.Printf("merge-device-data: rain_day omitted: %v", err)
 		return
 	}
-	locations := make(map[string]*time.Location)
 	for _, i := range rainIndices {
 		stamp, ok := parseRecordedAtMs(result[i].Get("last_seen"))
 		tz, found := tzMap[upperTrim(jsOrText(result[i].Get("deveui")))]
 		if !ok || !found {
 			continue
 		}
-		loc, cached := locations[tz.timezone]
-		if !cached {
-			location, err := loadLocation(tz.timezone)
-			if err != nil {
-				continue
-			}
-			loc = location
-			locations[tz.timezone] = loc
-		}
+		loc := zoneLocation(tz.timezone, stamp)
 		for j := range result[i].Fields {
 			if string(utf16.Decode(result[i].Fields[j].Key)) != "latest_data" {
 				continue

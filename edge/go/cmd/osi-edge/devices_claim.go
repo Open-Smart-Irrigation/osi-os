@@ -16,7 +16,6 @@ import (
 
 	"github.com/chirpstack/chirpstack/api/go/v4/api"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"osi-edge/internal/auth"
@@ -159,11 +158,14 @@ func (b *backend) loadScopeUser(ctx context.Context, userUUID string) (scopeUser
 }
 
 func (b *backend) assertEnabledAccount(ctx context.Context, userUUID string) *scopeProblem {
-	user, problem := b.loadScopeUser(ctx, userUUID)
-	if problem != nil {
-		return problem
+	scope, err := b.resolveScope(ctx, userUUID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &scopeProblem{403, "unknown user"}
 	}
-	if user.disabled {
+	if err != nil {
+		return &scopeProblem{500, zoneDBMessage(err)}
+	}
+	if scope.disabled {
 		return &scopeProblem{403, "account disabled"}
 	}
 	return nil
@@ -388,8 +390,9 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 		message(w, 500, "device-api failed")
 		return
 	}
-	existingRows, err := queryValues(ctx, b.db,
-		"SELECT d.*, vs.strega_generation FROM devices d LEFT JOIN valve_settings vs ON vs.device_eui = d.deveui WHERE d.deveui = '"+strings.ReplaceAll(deveui, "'", "''")+"'")
+	existingRows, err := queryValues(ctx, b.db, `SELECT d.id,d.user_id,d.irrigation_zone_id,d.type_id,d.sync_version,
+		CAST(d.deleted_at AS TEXT) AS deleted_at,d.gateway_device_eui,vs.strega_generation
+		FROM devices d LEFT JOIN valve_settings vs ON vs.device_eui=d.deveui WHERE d.deveui=?`, deveui)
 	if err != nil {
 		log.Printf("post-devices: %v", err)
 		message(w, 500, "device-api failed")
@@ -493,9 +496,14 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 			return nil, "", false
 		}
 	}
-	if err == nil && existingZoneID.Valid && zoneID != nil && *zoneID != existingZoneID.Int64 {
+	// The guard compares Number(null) with the stored assignment.
+	requestedZoneID := int64(0)
+	if zoneID != nil {
+		requestedZoneID = *zoneID
+	}
+	if err == nil && existingZoneID.Valid && requestedZoneID != existingZoneID.Int64 {
 		nameValue := jsvalue.Nil()
-		if existingZoneName.Valid {
+		if existingZoneName.String != "" {
 			nameValue = jsvalue.Str(existingZoneName.String)
 		}
 		respond(w, 409,
@@ -627,19 +635,16 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 	}
 	defer radio.conn.Close()
 	provisioned, provErr := radio.ensureDeviceProvisioned(ctx, input, profileID, applicationID, joinEUI)
+	if provErr == nil {
+		if err := b.applyClaim(ctx, input, statement, generation, now); err != nil {
+			provErr = &provisioningError{err: errors.New(zoneDBMessage(err)), step: "db"}
+		}
+	}
 	if provErr != nil {
-		if provErr.deviceCreated {
-			radio.deleteDeviceBestEffort(ctx, input.deveui)
+		if provisioned.deviceCreated {
+			radio.deleteDeviceBestEffort(context.WithoutCancel(ctx), input.deveui)
 		}
 		provisioningFailed(w, provErr)
-		return
-	}
-	dbErr := b.applyClaim(ctx, input, statement, generation, now)
-	if dbErr != nil {
-		if provisioned.deviceCreated {
-			radio.deleteDeviceBestEffort(ctx, input.deveui)
-		}
-		provisioningFailed(w, &provisioningError{err: dbErr, step: "db"})
 		return
 	}
 	responseFields := []jsvalue.Field{
@@ -678,10 +683,9 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 }
 
 type provisioningError struct {
-	err           error
-	step          string
-	grpcStatus    string
-	deviceCreated bool
+	err        error
+	step       string
+	grpcStatus string
 }
 
 func (e *provisioningError) message() string {
@@ -704,15 +708,11 @@ func provisioningFailed(w http.ResponseWriter, problem *provisioningError) {
 	if problem.step == "db" {
 		text = "Device registration could not be saved locally"
 	}
-	grpcStatus := problem.grpcStatus
-	if grpcStatus == "" {
-		grpcStatus = "null"
-	}
 	respond(w, statusCode,
 		jsvalue.Property("message", jsvalue.Str(text)),
 		jsvalue.Property("error", jsvalue.Str(problem.message())),
 		jsvalue.Property("step", jsvalue.Str(problem.step)),
-		jsvalue.Property("grpcStatus", jsvalue.Str(grpcStatus)),
+		jsvalue.Property("grpcStatus", orNil(jsvalue.Str(problem.grpcStatus))),
 		jsvalue.Property("verificationRequired", jsvalue.Bool(false)),
 	)
 }
@@ -748,11 +748,35 @@ func euiUpper(value string) string {
 	return strings.ToUpper(strings.TrimSpace(value))
 }
 
+var deviceRPCStatusNames = [...]string{
+	codes.Canceled:           "CANCELLED",
+	codes.Unknown:            "UNKNOWN",
+	codes.InvalidArgument:    "INVALID_ARGUMENT",
+	codes.DeadlineExceeded:   "DEADLINE_EXCEEDED",
+	codes.NotFound:           "NOT_FOUND",
+	codes.AlreadyExists:      "ALREADY_EXISTS",
+	codes.PermissionDenied:   "PERMISSION_DENIED",
+	codes.ResourceExhausted:  "RESOURCE_EXHAUSTED",
+	codes.FailedPrecondition: "FAILED_PRECONDITION",
+	codes.Aborted:            "ABORTED",
+	codes.OutOfRange:         "OUT_OF_RANGE",
+	codes.Unimplemented:      "UNIMPLEMENTED",
+	codes.Internal:           "INTERNAL",
+	codes.Unavailable:        "UNAVAILABLE",
+	codes.DataLoss:           "DATA_LOSS",
+	codes.Unauthenticated:    "UNAUTHENTICATED",
+}
+
 func (radio *valveRadio) rpcError(err error, step string) *provisioningError {
+	reply := status.Convert(err)
+	name := "UNKNOWN"
+	if code := reply.Code(); code < codes.Code(len(deviceRPCStatusNames)) && deviceRPCStatusNames[code] != "" {
+		name = deviceRPCStatusNames[code]
+	}
 	return &provisioningError{
-		err:        errors.New(status.Convert(err).Message()),
+		err:        errors.New(reply.Message()),
 		step:       step,
-		grpcStatus: status.Code(err).String(),
+		grpcStatus: name,
 	}
 }
 
@@ -794,6 +818,11 @@ func (radio *valveRadio) setDeviceName(ctx context.Context, eui, name, step stri
 	if name == "" {
 		return "skipped", nil
 	}
+	if !deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
 	existing, problem := radio.getDevice(ctx, eui)
 	if problem != nil {
 		return "", problem
@@ -805,13 +834,7 @@ func (radio *valveRadio) setDeviceName(ctx context.Context, eui, name, step stri
 		return "unchanged", nil
 	}
 	existing.Name = name
-	callCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+radio.key)
-	var stop context.CancelFunc
-	if !deadline.IsZero() {
-		callCtx, stop = context.WithTimeout(callCtx, time.Until(deadline))
-	} else {
-		callCtx, stop = context.WithTimeout(callCtx, time.Duration(valveRPCDeadlineMS()*float64(time.Millisecond)))
-	}
+	callCtx, stop := radio.request(ctx)
 	_, err := radio.Update(callCtx, &api.UpdateDeviceRequest{Device: existing})
 	stop()
 	if err != nil {
@@ -908,12 +931,7 @@ func (radio *valveRadio) ensureDeviceProvisioned(ctx context.Context, input clai
 		_, err := radio.CreateKeys(callCtx, &api.CreateDeviceKeysRequest{DeviceKeys: keySpec})
 		stop()
 		if err != nil {
-			problem := radio.rpcError(err, "createKeys")
-			problem.deviceCreated = result.deviceCreated
-			if result.deviceCreated {
-				radio.deleteDeviceBestEffort(ctx, devEui)
-			}
-			return result, problem
+			return result, radio.rpcError(err, "createKeys")
 		}
 		result.keysAction = "created"
 	} else if canonicalStoredKey(existingKeys.GetNwkKey()) != canonicalStoredKey(appKey) ||
@@ -922,12 +940,7 @@ func (radio *valveRadio) ensureDeviceProvisioned(ctx context.Context, input clai
 		_, err := radio.UpdateKeys(callCtx, &api.UpdateDeviceKeysRequest{DeviceKeys: keySpec})
 		stop()
 		if err != nil {
-			problem := radio.rpcError(err, "updateKeys")
-			problem.deviceCreated = result.deviceCreated
-			if result.deviceCreated {
-				radio.deleteDeviceBestEffort(ctx, devEui)
-			}
-			return result, problem
+			return result, radio.rpcError(err, "updateKeys")
 		}
 		result.keysAction = "updated"
 	}
@@ -957,10 +970,12 @@ func (b *backend) applyClaim(ctx context.Context, input claimInput, statement, g
 	if err != nil {
 		return err
 	}
-	if problem := assertClaimAuthorization(ctx, tx, input.userID); problem != nil {
-		return problem
+	if strega {
+		if problem := assertClaimAuthorization(ctx, tx, input.userID); problem != nil {
+			return problem
+		}
 	}
-	if problem := assertClaimFence(fence, before, beforeSettings, strega); problem != nil {
+	if problem := assertClaimFence(fence, before, beforeSettings); problem != nil {
 		return problem
 	}
 	if _, err := tx.ExecContext(ctx, statement); err != nil {
@@ -983,8 +998,10 @@ func (b *backend) applyClaim(ctx context.Context, input claimInput, statement, g
 		after.userID == nil || *after.userID != input.userID {
 		return errors.New("claim_write_not_applied")
 	}
-	if expectedBindingChanged(before, after, beforeSettings, afterSettings) {
-		log.Printf("strega claim: lifecycle clear invalidation not ported (device %s)", input.deveui)
+	if strega && expectedBindingChanged(before, after, beforeSettings, afterSettings) {
+		if err := supersedeClaimLifecycle(ctx, tx, input.deveui, now); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -1004,7 +1021,7 @@ func readClaimState(ctx context.Context, tx *sql.Tx, eui string, strega bool) (*
 	var deletedAt, typeID sql.NullString
 	var syncVersion sql.NullFloat64
 	err := tx.QueryRowContext(ctx,
-		"SELECT id, user_id, irrigation_zone_id, deleted_at, type_id, sync_version FROM devices WHERE UPPER(deveui)=UPPER(?)", eui).
+		"SELECT id, user_id, irrigation_zone_id, CAST(deleted_at AS TEXT), type_id, sync_version FROM devices WHERE UPPER(deveui)=UPPER(?)", eui).
 		Scan(&id, &userID, &zoneID, &deletedAt, &typeID, &syncVersion)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1119,13 +1136,13 @@ func assertClaimAuthorization(ctx context.Context, tx *sql.Tx, userID int64) err
 		}
 		return err
 	}
-	if disabled.Valid && disabled.String != "" {
+	if disabled.Valid {
 		return errors.New("claim_authorization_changed")
 	}
 	return nil
 }
 
-func assertClaimFence(fence claimFence, before, beforeSettings *claimState, strega bool) error {
+func assertClaimFence(fence claimFence, before, beforeSettings *claimState) error {
 	if !fence.exists {
 		if before != nil {
 			return errors.New("claim_state_changed")
@@ -1342,7 +1359,7 @@ func (b *backend) renameDeviceRow(ctx context.Context, deveui, name string) (ren
 	} else {
 		defer radio.conn.Close()
 		err := serializeDeviceName(deveui, func() error {
-			deadline := time.Now().Add(time.Duration(nameUpdateDeadlineMS()) * time.Millisecond)
+			deadline := time.Now().Add(time.Duration(nameUpdateDeadlineMS() * float64(time.Millisecond)))
 			stored, found := b.currentDeviceName(ctx, deveui)
 			if !found || stored == nil {
 				return nil
@@ -1351,7 +1368,9 @@ func (b *backend) renameDeviceRow(ctx context.Context, deveui, name string) (ren
 			if problem != nil {
 				return errors.New(problem.message())
 			}
-			chirpstackOutcome = updated
+			if updated == "updated" {
+				chirpstackOutcome = updated
+			}
 			return nil
 		})
 		if err != nil {
