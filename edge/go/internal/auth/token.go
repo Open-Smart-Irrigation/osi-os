@@ -44,26 +44,35 @@ type Session struct {
 type AuthError struct {
 	Status  int
 	Message string
+	// SignedPayload is set for malformed JSON or null after checking the
+	// signature. Legacy routes differ in how they report this failure.
+	SignedPayload *string
 }
 
 func VerifyBearer(header string, nowMs int64, resolveSecret func() (string, error)) (Session, *AuthError) {
 	if !strings.HasPrefix(header, "Bearer ") {
-		return Session{}, &AuthError{401, "Unauthorized"}
+		return Session{}, &AuthError{Status: 401, Message: "Unauthorized"}
 	}
 	parts := strings.Split(jsvalue.Trim(header[7:]), ".")
-	invalid := &AuthError{401, "Invalid token"}
+	invalid := &AuthError{Status: 401, Message: "Invalid token"}
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return Session{}, invalid
 	}
 	secret, err := resolveSecret()
 	if err != nil {
-		return Session{}, &AuthError{500, err.Error()}
+		return Session{}, &AuthError{Status: 500, Message: err.Error()}
 	}
 	if !hmac.Equal([]byte(parts[1]), []byte(sign(secret, parts[0]))) {
 		return Session{}, invalid
 	}
-	payload, err := DecodeTokenPart(parts[0])
+	data, err := decodeTokenPart(parts[0])
 	if err != nil {
+		return Session{}, invalid
+	}
+	payload, err := jsvalue.Parse(data)
+	if err != nil || payload.Kind == jsvalue.Null {
+		text := string(data)
+		invalid.SignedPayload = &text
 		return Session{}, invalid
 	}
 	userID := payload.Get("userId").ToNumber()
@@ -73,12 +82,20 @@ func VerifyBearer(header string, nowMs int64, resolveSecret func() (string, erro
 		return Session{}, invalid
 	}
 	if exp != 0 && float64(nowMs) > exp {
-		return Session{}, &AuthError{401, "Token expired"}
+		return Session{}, &AuthError{Status: 401, Message: "Token expired"}
 	}
 	return Session{UserID: userID, Username: username}, nil
 }
 
 func DecodeTokenPart(part string) (jsvalue.Value, error) {
+	body, err := decodeTokenPart(part)
+	if err != nil {
+		return jsvalue.Value{}, err
+	}
+	return jsvalue.Parse(body)
+}
+
+func decodeTokenPart(part string) ([]byte, error) {
 	// Node accepts both base64 alphabets and ignores foreign characters.
 	part, _, _ = strings.Cut(part, "=")
 	part = strings.Map(func(r rune) rune {
@@ -96,9 +113,5 @@ func DecodeTokenPart(part string) (jsvalue.Value, error) {
 	if len(part)%4 == 1 {
 		part = part[:len(part)-1]
 	}
-	body, err := base64.RawURLEncoding.DecodeString(part)
-	if err != nil {
-		return jsvalue.Value{}, err
-	}
-	return jsvalue.Parse(body)
+	return base64.RawURLEncoding.DecodeString(part)
 }

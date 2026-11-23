@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"sync"
 	"time"
 
 	"osi-edge/internal/auth"
@@ -68,27 +69,44 @@ func (b *backend) me(w http.ResponseWriter, r *http.Request, _ params, _ httpbod
 
 type userScope struct {
 	role, zones, plots jsvalue.Value
+	disabled           bool
 	loadedAt           time.Time
+}
+
+type scopeCacheEntry struct {
+	mu    sync.Mutex
+	scope userScope
 }
 
 func (b *backend) resolveScope(ctx context.Context, uuid string) (userScope, error) {
 	if uuid == "" {
 		return userScope{}, errors.New("resolveScope called without user_uuid")
 	}
-	if entry, ok := b.scopes.Load(uuid); ok {
-		scope := entry.(userScope)
-		if time.Since(scope.loadedAt) < 30*time.Second {
-			return scope, nil
-		}
+	value, _ := b.scopes.LoadOrStore(uuid, &scopeCacheEntry{})
+	entry := value.(*scopeCacheEntry)
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if time.Since(entry.scope.loadedAt) < 30*time.Second {
+		return entry.scope, nil
 	}
+	scope, err := b.loadScope(ctx, uuid)
+	if err == nil {
+		// An invalidated entry may still have a load running. It can only
+		// update its detached value, so it cannot repopulate the cache.
+		entry.scope = scope
+	}
+	return scope, err
+}
+
+func (b *backend) loadScope(ctx context.Context, uuid string) (userScope, error) {
 	var id int64
 	var role, disabled sql.NullString
 	if err := b.db.QueryRowContext(ctx, "SELECT id, role, disabled_at FROM users WHERE user_uuid = ?", uuid).
 		Scan(&id, &role, &disabled); err != nil {
 		return userScope{}, err
 	}
-	scope := userScope{role: nullableText(role), zones: jsvalue.Arr(), plots: jsvalue.Arr()}
-	if disabled.String == "" {
+	scope := userScope{role: nullableText(role), zones: jsvalue.Arr(), plots: jsvalue.Arr(), disabled: disabled.String != ""}
+	if !scope.disabled {
 		var err error
 		scope.zones, err = b.scopeIDs(ctx, `
 			SELECT zone_uuid FROM irrigation_zones WHERE user_id = ? AND deleted_at IS NULL AND zone_uuid IS NOT NULL
@@ -106,7 +124,6 @@ func (b *backend) resolveScope(ctx context.Context, uuid string) (userScope, err
 		}
 	}
 	scope.loadedAt = time.Now()
-	b.scopes.Store(uuid, scope)
 	return scope, nil
 }
 

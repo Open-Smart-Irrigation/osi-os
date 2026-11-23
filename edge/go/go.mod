@@ -10,7 +10,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	golang.org/x/crypto v0.54.0
 	google.golang.org/grpc v1.79.3
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.47.0 // SQLite 3.51.3 preserves the Node-RED outbox JSON number format.
 )
 
 require (

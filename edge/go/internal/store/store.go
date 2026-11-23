@@ -118,7 +118,12 @@ func (s *Store) Close() error {
 // connection: commit on success, rollback on any failure (a failed rollback
 // is joined onto the original error, as the JS attaches rollbackError).
 func (s *Store) Tx(ctx context.Context, fn func(tx *sql.Conn) error) error {
-	conn, err := s.db.Conn(ctx)
+	return WithImmediateTx(ctx, s.db, fn)
+}
+
+// WithImmediateTx reserves the SQLite writer before reading rows to be changed.
+func WithImmediateTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Conn) error) (err error) {
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
@@ -126,19 +131,20 @@ func (s *Store) Tx(ctx context.Context, fn func(tx *sql.Conn) error) error {
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			if _, rollbackErr := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK"); rollbackErr != nil {
+				err = errors.Join(err, fmt.Errorf("rollback failed: %w", rollbackErr))
+			}
+		}
+	}()
 	if err := fn(conn); err != nil {
-		if _, rollbackErr := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK"); rollbackErr != nil {
-			return errors.Join(err, fmt.Errorf("rollback failed: %w", rollbackErr))
-		}
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		if _, rollbackErr := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK"); rollbackErr != nil {
-			return errors.Join(err, fmt.Errorf("rollback failed: %w", rollbackErr))
-		}
-		return err
-	}
-	return nil
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	committed = err == nil
+	return err
 }
 
 // Backup writes an online backup (SQLite's backup API, not VACUUM INTO) to
@@ -184,7 +190,7 @@ func unwrapConn(v any) any {
 }
 
 // backupTo drives modernc.org/sqlite's Backup (sqlite3_backup_init/step/
-// finish). v1.63.0 exposes NewBackup only on the unexported *conn type, so
+// finish). The driver exposes NewBackup only on the unexported *conn type, so
 // the constructor is reached reflectively through sql.Conn.Raw; everything
 // after construction uses the exported Backup methods.
 func backupTo(v any, dest string, ctx context.Context) error {
