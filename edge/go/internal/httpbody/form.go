@@ -23,18 +23,42 @@ var (
 // ParseQuery parses a URL query string the way Express's default "extended"
 // query parser (qs) does, as req.query: arrays for key[]=, objects for key[a]=.
 func ParseQuery(raw string) jsvalue.Value {
-	v, err := parseForm(raw)
+	v, err := parseFormWith(raw, queryLimits)
 	if err != nil {
 		return jsvalue.Obj()
 	}
 	return v
 }
 
-func parseForm(data string) (jsvalue.Value, error) {
-	const parameterLimit, depth = 1000, 32
+// formLimits: body-parser's urlencoded(extended) refuses too many parameters
+// or too deep brackets and sizes arrayLimit from the parameter count; Express's
+// query parser calls qs.parse with its defaults (arrayLimit 20, depth 5,
+// parameterLimit 1000), which keeps deeper brackets as one literal segment
+// and silently ignores parameters past the limit.
+type formLimits struct {
+	strict     bool
+	depth      int
+	arrayLimit func(count int) int
+}
+
+var (
+	bodyLimits  = formLimits{strict: true, depth: 32, arrayLimit: func(count int) int { return max(100, count) }}
+	queryLimits = formLimits{strict: false, depth: 5, arrayLimit: func(int) int { return 20 }}
+)
+
+func parseForm(data string) (jsvalue.Value, error) { return parseFormWith(data, bodyLimits) }
+
+func parseFormWith(data string, limits formLimits) (jsvalue.Value, error) {
+	const parameterLimit = 1000
+	depth := limits.depth
 	count := strings.Count(data, "&")
 	if count >= parameterLimit {
-		return jsvalue.Value{}, errors.New("too many form parameters")
+		if limits.strict {
+			return jsvalue.Value{}, errors.New("too many form parameters")
+		}
+		parts := strings.SplitN(data, "&", parameterLimit+1)
+		data = strings.Join(parts[:parameterLimit], "&")
+		count = parameterLimit - 1
 	}
 	values := make(map[string]jsvalue.Value)
 	var keys []string
@@ -70,13 +94,22 @@ func parseForm(data string) (jsvalue.Value, error) {
 	result := jsvalue.Obj()
 	for _, key := range keys {
 		matches := formChild.FindAllStringIndex(key, depth+1)
+		var rest string
 		if len(matches) > depth {
-			return jsvalue.Value{}, errors.New("form parameter exceeds bracket depth")
+			if limits.strict {
+				return jsvalue.Value{}, errors.New("form parameter exceeds bracket depth")
+			}
+			// qs: the remainder after `depth` segments becomes one literal key.
+			rest = key[matches[depth][0]:]
+			matches = matches[:depth]
 		}
 		leaf := values[key]
+		if rest != "" {
+			leaf = jsvalue.Obj(jsvalue.Property(rest, leaf))
+		}
 		for i := len(matches) - 1; i >= 0; i-- {
 			start, end := matches[i][0], matches[i][1]
-			leaf = formBranch(key[start+1:end-1], leaf, max(100, count))
+			leaf = formBranch(key[start+1:end-1], leaf, limits.arrayLimit(count))
 		}
 		parent := key
 		if len(matches) > 0 {

@@ -215,6 +215,11 @@ func decideDailyDendro(zone, rec jsvalue.Value, minutes float64, alreadyFired bo
 		water := bundle.Get("water").Get("action")
 		received := zoneFallback(zone.Get("shared_environment_received_at"),
 			zoneFallback(display.Get("lastReceivedAt"), bundle.Get("generatedAt")))
+		// decision.js:82 isFreshServerBundle runs new Date(receivedAt) once the
+		// bundle parsed; ToPrimitive throws on an own non-callable toString.
+		if bundle.Truthy() && received.Truthy() && received.StringThrows() {
+			return abort
+		}
 		receivedAt := dailyDateValue(received)
 		age := now.Sub(receivedAt)
 		fresh := !receivedAt.IsZero() && age >= 0 && age <= 6*time.Hour && serverDendroAction(text(water.Get("code")))
@@ -244,6 +249,9 @@ func decideDailyDendro(zone, rec jsvalue.Value, minutes float64, alreadyFired bo
 	}
 	if action == "" {
 		return result("SKIP", "no_dendro_recommendation", minutes, append(base, p("valve_deveui", valve), p("timestamp", timestamp))...)
+	}
+	if computed.Truthy() && computed.StringThrows() {
+		return abort // decision.js:177 new Date(analyticsComputedAt)
 	}
 	computedAt := dailyDateValue(computed)
 	age := float64(now.UnixMilli()-computedAt.UnixMilli()) / 3600000

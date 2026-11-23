@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"strconv"
 	"time"
 
@@ -25,9 +26,9 @@ func (b *backend) nextValveRun(ctx context.Context, eui, fallback string, now ti
 	for rows.Next() {
 		var id, kind string
 		var start, fire, state, zone sql.NullString
-		var weekdays sql.NullInt64
+		var weekdaysRaw any
 		var minutes float64
-		if err := rows.Scan(&id, &kind, &start, &weekdays, &fire, &state, &zone, &minutes); err != nil {
+		if err := rows.Scan(&id, &kind, &start, &weekdaysRaw, &fire, &state, &zone, &minutes); err != nil {
 			return jsvalue.Nil(), err
 		}
 		var at time.Time
@@ -42,7 +43,7 @@ func (b *backend) nextValveRun(ctx context.Context, eui, fallback string, now ti
 				tz = fallback
 			}
 			if minute, valid := planStart(start.String); valid {
-				at = nextWeeklyValveRun(now, jstimezone.Location(tz), weekdays.Int64, minute/60, minute%60)
+				at = nextWeeklyValveRun(now, jstimezone.Location(tz), jsMaskInt32(weekdaysRaw), minute/60, minute%60)
 			}
 		}
 		if !at.IsZero() && !at.Before(now) && (best.IsZero() || at.Before(best)) {
@@ -206,4 +207,26 @@ func (b *backend) valveGatewayTimezone(ctx context.Context) string {
 		return name.String
 	}
 	return "UTC"
+}
+
+// jsMaskInt32 is ToInt32(Number(value)), as plan.js applies `>> d` to a
+// stored weekdays_mask: a restored REAL or TEXT mask still yields a bitmask.
+func jsMaskInt32(value any) int64 {
+	var n float64
+	switch v := value.(type) {
+	case int64:
+		n = float64(v)
+	case float64:
+		n = v
+	case string:
+		n = jsvalue.Str(v).ToNumber()
+	case []byte:
+		n = jsvalue.Str(string(v)).ToNumber()
+	default:
+		return 0
+	}
+	if math.IsNaN(n) || math.IsInf(n, 0) {
+		return 0
+	}
+	return int64(int32(uint32(int64(math.Trunc(math.Mod(n, 4294967296))))))
 }
