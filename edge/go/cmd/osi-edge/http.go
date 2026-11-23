@@ -14,12 +14,14 @@ import (
 	"sync"
 
 	"osi-edge/internal/auth"
+	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsvalue"
 )
 
 type backend struct {
 	db        *sql.DB
 	testHooks bool
+	ingest    *ingest.Service
 	writes    sync.RWMutex
 	secrets   sync.Mutex
 	scopes    sync.Map
@@ -38,27 +40,37 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == "POST" && r.URL.Path == "/__test/settle" {
+			if b.ingest != nil {
+				b.ingest.Settle()
+			}
 			b.writes.Lock()
 			b.writes.Unlock()
 			sendJSON(w, 200, jsvalue.Obj(jsvalue.Property("ok", jsvalue.Bool(true))))
 			return
 		}
+		if r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/__test/timer/") {
+			name, _ := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/__test/timer/"))
+			if err := b.tick(r.Context(), name); err != nil {
+				sendJSON(w, 500, jsvalue.Obj(jsvalue.Property("error", jsvalue.Str(err.Error()))))
+				return
+			}
+			sendJSON(w, 200, jsvalue.Obj(jsvalue.Property("ok", jsvalue.Bool(true))))
+			return
+		}
 	}
 
-	path := strings.ToLower(strings.TrimSuffix(r.URL.Path, "/"))
-	allow := allowedMethods(path)
-	if allow != "" && r.Method == "OPTIONS" {
+	handler, p, allow := lookup(r.Method, r.URL.Path)
+	if allow != "" && r.Method == "OPTIONS" && handler == nil {
 		w.Header().Set("Allow", allow)
 		sendText(w, 200, "text/html", allow)
 		return
 	}
-	authRoute := r.Method == "POST" && (path == "/auth/login" || path == "/auth/register")
-	meRoute := (r.Method == "GET" || r.Method == "HEAD") && path == "/api/me"
-	if !authRoute && !meRoute {
+	if handler == nil {
 		http.NotFound(w, r)
 		return
 	}
-
+	// settings.js httpNodeMiddleware: a must-change-password token reaches only
+	// GET /api/me and POST /auth/login.
 	header := r.Header.Get("Authorization")
 	stepRoute := r.Method + " " + strings.TrimRight(r.URL.Path, "/")
 	if stepRoute != "GET /api/me" && stepRoute != "POST /auth/login" && mustChangePassword(header) {
@@ -68,34 +80,30 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		))
 		return
 	}
-	if meRoute {
-		b.me(w, r)
-		return
-	}
+	handler(b, w, r, p)
+}
+
+func init() {
+	register("POST", "/auth/register", (*backend).authRoute)
+	register("POST", "/auth/login", (*backend).authRoute)
+	register("GET", "/api/me", func(b *backend, w http.ResponseWriter, r *http.Request, _ params) { b.me(w, r) })
+}
+
+// authRoute keeps the slice's behaviour: auth writes hold the read side of
+// b.writes so /__test/settle waits for them; a body the parser refuses is a 500.
+func (b *backend) authRoute(w http.ResponseWriter, r *http.Request, _ params) {
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-
 	payload, err := parseBody(w, r)
 	if err != nil {
 		log.Printf("auth request body rejected")
 		sendText(w, 500, "text/plain", "Internal Server Error")
 		return
 	}
-	if path == "/auth/register" {
+	if strings.EqualFold(strings.TrimSuffix(r.URL.Path, "/"), "/auth/register") {
 		b.register(w, r, payload)
 	} else {
 		b.login(w, r, payload)
-	}
-}
-
-func allowedMethods(path string) string {
-	switch path {
-	case "/auth/register", "/auth/login":
-		return "POST"
-	case "/api/me":
-		return "GET,HEAD"
-	default:
-		return ""
 	}
 }
 

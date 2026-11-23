@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"osi-edge/internal/ingest"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -35,10 +37,25 @@ func run() error {
 	if address == "" {
 		address = ":1880"
 	}
+	b := &backend{db: db, testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1", ingest: ingest.New()}
+	for _, h := range uplinkHandlers {
+		b.ingest.Handle(h.name, func(ctx context.Context, u ingest.Uplink) error { return h.fn(b, ctx, u) })
+	}
+	if broker := os.Getenv("OSI_EDGE_MQTT_URL"); broker != "" {
+		if err := b.ingest.Start(broker, "nodered"); err != nil {
+			return fmt.Errorf("local MQTT: %w", err)
+		}
+		select {
+		case <-b.ingest.Ready():
+		case <-time.After(30 * time.Second):
+			return fmt.Errorf("local MQTT: no subscription after 30 s")
+		}
+		defer b.ingest.Stop()
+	}
 	server := &http.Server{
 		Addr:              address,
 		ReadHeaderTimeout: 10 * time.Second,
-		Handler:           &backend{db: db, testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1"},
+		Handler:           b,
 	}
 	return server.ListenAndServe()
 }
@@ -78,4 +95,18 @@ func imagePath(path string) string {
 		return filepath.Join(root, path)
 	}
 	return path
+}
+
+// Uplink handlers register from their own files:
+//
+//	func init() { registerUplink("kiwi", (*backend).ingestKiwi) }
+type uplinkHandler struct {
+	name string
+	fn   func(b *backend, ctx context.Context, u ingest.Uplink) error
+}
+
+var uplinkHandlers []uplinkHandler
+
+func registerUplink(name string, fn func(b *backend, ctx context.Context, u ingest.Uplink) error) {
+	uplinkHandlers = append(uplinkHandlers, uplinkHandler{name, fn})
 }
