@@ -75,6 +75,14 @@ func Parse(r *http.Request) (Body, error) {
 	return Body{Value: value}, err
 }
 
+func latin1(raw string) string {
+	runes := make([]rune, len(raw))
+	for i := 0; i < len(raw); i++ {
+		runes[i] = rune(raw[i])
+	}
+	return string(runes)
+}
+
 func contentType(header string) (string, string, error) {
 	if header == "" {
 		return "", "utf-8", nil
@@ -87,7 +95,9 @@ func contentType(header string) (string, string, error) {
 
 	charset := "utf-8"
 	if hasParameters {
-		parameters := ";" + remainder
+		// Node passes header bytes to content-type as latin1 code units, so
+		// match the pattern over one rune per byte, not over UTF-8.
+		parameters := ";" + latin1(remainder)
 		end := 0
 		for _, match := range parameterPattern.FindAllStringSubmatchIndex(parameters, -1) {
 			if match[0] != end {

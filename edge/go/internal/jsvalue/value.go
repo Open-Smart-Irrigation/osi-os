@@ -102,6 +102,29 @@ func (v Value) ToString() string {
 	}
 }
 
+// StringThrows reports whether JavaScript String(v) throws a TypeError. A
+// parsed object with an own "toString" key shadows Object.prototype.toString
+// with a non-callable value, ToPrimitive then falls through to valueOf, which
+// returns the object itself, so the conversion fails. Arrays join their
+// elements, so the same applies to any element.
+func (v Value) StringThrows() bool {
+	switch v.Kind {
+	case Object:
+		for _, f := range v.Fields {
+			if string(utf16.Decode(f.Key)) == "toString" {
+				return true
+			}
+		}
+	case Array:
+		for _, member := range v.List {
+			if member.StringThrows() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (v Value) OrEmpty() Value {
 	if !v.Truthy() {
 		return Str("")

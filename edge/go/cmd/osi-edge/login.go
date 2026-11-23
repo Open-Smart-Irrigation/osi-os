@@ -35,6 +35,11 @@ func (b *backend) authRoute(w http.ResponseWriter, r *http.Request, _ params, bo
 func timestamp() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
 
 func (b *backend) register(w http.ResponseWriter, r *http.Request, body jsvalue.Value) {
+	// auth-register-func: String(username || '').trim() runs first and can throw.
+	if body.Get("username").OrEmpty().StringThrows() {
+		message(w, 500, "Authentication request failed")
+		return
+	}
 	username := body.Get("username").OrEmpty().TrimmedString().ToString()
 	password := body.Get("password")
 	if username == "" || !password.Truthy() {
@@ -108,6 +113,11 @@ func (b *backend) login(w http.ResponseWriter, r *http.Request, body jsvalue.Val
 	password := body.Get("password")
 	if !name.Truthy() || !password.Truthy() {
 		message(w, 400, "Username and password are required")
+		return
+	}
+	// auth-login-func: String(username).trim() after the presence check can throw.
+	if name.StringThrows() {
+		message(w, 500, "Authentication request failed")
 		return
 	}
 	username := name.TrimmedString().ToString()
