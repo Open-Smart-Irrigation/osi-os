@@ -1,0 +1,280 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// scratchRoot refuses to fall back to /tmp: the spike's rules keep scratch
+// under /home/phil/builds/edge-rewrite-20261123/spike (set via env.sh TMPDIR).
+func scratchRoot(t *testing.T) string {
+	t.Helper()
+	root := os.Getenv("TMPDIR")
+	if root == "" || strings.HasPrefix(strings.TrimSuffix(root, "/"), "/tmp") {
+		t.Fatalf("TMPDIR must point into the spike scratch (source env.sh); got %q", root)
+	}
+	return root
+}
+
+func copySeed(t *testing.T, dir string) string {
+	t.Helper()
+	source, err := os.Open(filepath.Join("..", "..", "..", "..", "database", "farming.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	dest := filepath.Join(dir, "farming.db")
+	// A plain single-file copy: nothing can follow symlinks out of the
+	// destination, and the repository file is only ever read.
+	destination, err := os.Create(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(destination, source); err != nil {
+		destination.Close()
+		t.Fatal(err)
+	}
+	if err := destination.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return dest
+}
+
+func openCopy(t *testing.T) (*Store, string) {
+	t.Helper()
+	dir, err := os.MkdirTemp(scratchRoot(t), "osi-store-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	store, err := Open(copySeed(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store, dir
+}
+
+func pragma(t *testing.T, conn *sql.Conn, name string) string {
+	t.Helper()
+	var value any
+	if err := conn.QueryRowContext(context.Background(), "PRAGMA "+name).Scan(&value); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%v", value)
+}
+
+func TestOpenSetsWriterAndLedgerPragmas(t *testing.T) {
+	store, _ := openCopy(t)
+	conn, err := store.DB().Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if got := pragma(t, conn, "journal_mode"); got != "wal" {
+		t.Errorf("writer journal_mode = %q, want wal", got)
+	}
+	if got := pragma(t, conn, "synchronous"); got != "1" { // NORMAL
+		t.Errorf("writer synchronous = %q, want 1 (NORMAL)", got)
+	}
+	if got := pragma(t, conn, "busy_timeout"); got != "5000" {
+		t.Errorf("writer busy_timeout = %q, want 5000", got)
+	}
+	if got := pragma(t, store.Ledger(), "synchronous"); got != "2" { // FULL
+		t.Errorf("ledger synchronous = %q, want 2 (FULL)", got)
+	}
+	if got := pragma(t, store.Ledger(), "busy_timeout"); got != "15000" {
+		t.Errorf("ledger busy_timeout = %q, want 15000", got)
+	}
+	version, err := store.SQLiteVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("sqlite_version: %s", version)
+}
+
+func TestTxBeginImmediateWaitsThenSucceeds(t *testing.T) {
+	store, _ := openCopy(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	holderDone := make(chan error, 1)
+	go func() {
+		holderDone <- store.Tx(ctx, func(tx *sql.Conn) error {
+			_, err := tx.ExecContext(ctx, "INSERT INTO app_settings(key, value, updated_at) VALUES('osi-store-test-holder', '1', '2026-01-01T00:00:00.000Z')")
+			if err != nil {
+				return err
+			}
+			time.Sleep(400 * time.Millisecond)
+			return nil
+		})
+	}()
+	time.Sleep(80 * time.Millisecond) // let the holder take the write lock
+
+	started := time.Now()
+	err := store.Tx(ctx, func(tx *sql.Conn) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO app_settings(key, value, updated_at) VALUES('osi-store-test-waiter', '1', '2026-01-01T00:00:00.000Z')")
+		return err
+	})
+	if err != nil {
+		t.Fatalf("second BEGIN IMMEDIATE transaction failed: %v", err)
+	}
+	if waited := time.Since(started); waited < 250*time.Millisecond {
+		t.Errorf("second transaction returned after %v; it should have waited for the write lock", waited)
+	}
+	if err := <-holderDone; err != nil {
+		t.Fatalf("holder transaction failed: %v", err)
+	}
+	var rows int
+	if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM app_settings WHERE key LIKE 'osi-store-test-%'").Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 2 {
+		t.Errorf("committed rows = %d, want 2", rows)
+	}
+}
+
+func TestTxBeginImmediateFailsBusyAfterShortTimeout(t *testing.T) {
+	store, dir := openCopy(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	release := make(chan struct{})
+	holderDone := make(chan error, 1)
+	go func() {
+		holderDone <- store.Tx(ctx, func(tx *sql.Conn) error {
+			<-release
+			return nil
+		})
+	}()
+	time.Sleep(80 * time.Millisecond)
+
+	// A separate writer with a deliberately short busy_timeout must fail
+	// with SQLITE_BUSY once its wait expires, while the holder keeps the
+	// write lock.
+	impatient, err := sql.Open("sqlite", dsn(filepath.Join(dir, "farming.db"), [][2]string{{"busy_timeout", "300"}, {"foreign_keys", "ON"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer impatient.Close()
+	conn, err := impatient.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	started := time.Now()
+	_, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+	if err == nil {
+		conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		close(release)
+		t.Fatal("BEGIN IMMEDIATE succeeded while the write lock was held")
+	}
+	if waited := time.Since(started); waited < 250*time.Millisecond {
+		t.Errorf("busy failure after %v; the connection should have waited its timeout", waited)
+	}
+	if !isBusy(err) {
+		t.Errorf("error is not SQLITE_BUSY: %v", err)
+	}
+	close(release)
+	if err := <-holderDone; err != nil {
+		t.Fatalf("holder transaction failed: %v", err)
+	}
+}
+
+func TestBackupWhileWritingIsAConsistentSnapshot(t *testing.T) {
+	store, dir := openCopy(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	const total = 300
+	writerDone := make(chan error, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				writerDone <- fmt.Errorf("writer panicked: %v", r)
+			}
+		}()
+		for i := 1; i <= total; i++ {
+			key := fmt.Sprintf("osi-store-test-%04d", i)
+			if err := store.Tx(ctx, func(tx *sql.Conn) error {
+				_, err := tx.ExecContext(ctx, "INSERT INTO app_settings(key, value, updated_at) VALUES(?, 'x', '2026-01-01T00:00:00.000Z')", key)
+				return err
+			}); err != nil {
+				writerDone <- err
+				return
+			}
+			if i%10 == 0 {
+				time.Sleep(2 * time.Millisecond)
+			}
+		}
+		writerDone <- nil
+	}()
+
+	backupDir := filepath.Join(dir, "backup")
+	if err := os.Mkdir(backupDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Let the writer make progress first so the snapshot is non-trivial.
+	time.Sleep(60 * time.Millisecond)
+	path, err := store.Backup(ctx, backupDir)
+	if err != nil {
+		t.Fatalf("backup during concurrent writes: %v", err)
+	}
+	if filepath.Base(path) != "farming.db" {
+		t.Errorf("backup path = %q, want farming.db inside destDir", path)
+	}
+	if err := <-writerDone; err != nil {
+		t.Fatalf("writer failed: %v", err)
+	}
+
+	copy, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer copy.Close()
+	var keys []string
+	rows, err := copy.QueryContext(ctx, "SELECT key FROM app_settings WHERE key LIKE 'osi-store-test-%' ORDER BY key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	if len(keys) == 0 {
+		t.Fatal("backup contains no writer rows")
+	}
+	// A consistent snapshot of a sequential writer is a contiguous prefix.
+	for i, key := range keys {
+		if want := fmt.Sprintf("osi-store-test-%04d", i+1); key != want {
+			t.Fatalf("snapshot is not a contiguous prefix: keys[%d] = %q, want %q", i, key, want)
+		}
+	}
+	t.Logf("backup snapshot holds %d of %d writer rows; integrity_check ok (verified in Backup)", len(keys), total)
+
+	var live int
+	if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM app_settings WHERE key LIKE 'osi-store-test-%'").Scan(&live); err != nil {
+		t.Fatal(err)
+	}
+	if live < len(keys) {
+		t.Errorf("live rows %d < snapshot rows %d", live, len(keys))
+	}
+
+	if _, err := store.Backup(ctx, backupDir); err == nil {
+		t.Error("second backup into the same directory must refuse to overwrite")
+	}
+}
