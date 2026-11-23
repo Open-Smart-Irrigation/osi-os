@@ -68,7 +68,8 @@ async function main() {
   out.meta = { backend: backend.name, recordedAt: new Date().toISOString(), seconds: (Date.now() - started) / 1000, scoped: o.scoped,
     gitHead: execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim(), flowsSha256: sha(flows),
     fixtureSha256: fs.existsSync(path.join(o.out, 'fixture.db')) ? sha(path.join(o.out, 'fixture.db')) : (fixtureDb ? sha(fixtureDb) : null),
-    node: process.versions.node, nodeRed: backend.info ? backend.info.metadata.nodeRed : undefined };
+    node: process.versions.node, nodeRed: backend.info ? backend.info.metadata.nodeRed : undefined,
+    oracleNode: backend.info ? backend.info.nodeVersion : undefined, oracleSqlite: backend.info ? backend.info.sqliteVersion : undefined };
   fs.writeFileSync(path.join(o.out, 'cassette.json'), JSON.stringify(out, null, 1) + '\n');
   console.log('RECORDED', out.steps.length, 'steps in', out.meta.seconds.toFixed(1), 's ->', o.out);
   if (expected) {

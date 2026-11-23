@@ -90,7 +90,8 @@ let cloud;
     } catch (e) { json(res, 500, { error: String(e && e.stack || e) }); }
   });
   await new Promise((r) => control.listen(0, '127.0.0.1', r));
-  fs.writeFileSync(READY, JSON.stringify({
+  const sqliteVersion = (await h.sql('SELECT sqlite_version() AS v'))[0].v;
+  fs.writeFileSync(READY, JSON.stringify({ sqliteVersion, nodeVersion: process.versions.node,
     backend: 'node-red', http: productPort, mqtt: relay.address().port, control: control.address().port,
     db: h.DBFILE, run: RUN, metadata: h.metadata, pid: process.pid,
   }) + '\n');

@@ -56,7 +56,15 @@ async function startNodeRed({ run, scoped = false, cloud = false, log }) {
   if (seed.status !== 0) throw new Error('seed build failed: ' + seed.stderr);
   const ready = path.join(run, 'oracle-ready.json');
   const out = fs.openSync(log || path.join(run, 'oracle.log'), 'w');
-  const child = spawn(process.execPath, ['--max-old-space-size=1536', path.join(__dirname, '../oracle-node-red.js')], {
+  // The oracle must run the Node version the device and the release smoke run
+  // (.github/workflows/release-smoke.yml OSI_SMOKE_NODE_VERSION). Under a newer
+  // Node, node_sqlite3 binds to Node's own embedded SQLite and the oracle runs
+  // a different engine from the device (found 23 Nov: 3.51.2 instead of 3.44.2).
+  const pinned = /OSI_SMOKE_NODE_VERSION:\s*'([^']+)'/.exec(fs.readFileSync(path.join(ROOT, '.github/workflows/release-smoke.yml'), 'utf8'))[1];
+  const oracleNode = process.env.OSI_ORACLE_NODE || path.join(process.env.HOME || '', '.local/node-v' + pinned + '-linux-x64/bin/node');
+  const actual = spawnSync(oracleNode, ['-p', 'process.versions.node'], { encoding: 'utf8' });
+  if (actual.status !== 0 || actual.stdout.trim() !== pinned) throw new Error('oracle needs Node ' + pinned + ' at ' + oracleNode + ' (set OSI_ORACLE_NODE); got ' + (actual.stdout || actual.stderr || '').trim());
+  const child = spawn(oracleNode, ['--max-old-space-size=1536', path.join(__dirname, '../oracle-node-red.js')], {
     cwd: ROOT, stdio: ['ignore', out, out],
     env: { PATH: process.env.PATH, HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: '4',
       OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: scoped ? '1' : '0',
