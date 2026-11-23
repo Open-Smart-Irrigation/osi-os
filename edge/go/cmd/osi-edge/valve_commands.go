@@ -7,7 +7,6 @@ import (
 	"log"
 	"math"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -96,7 +95,7 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	}
 
 	body := request.Value
-	action, minutes, refusal := valveAction(body, r.URL.Query())
+	action, minutes, refusal := valveAction(body, r.URL.RawQuery)
 	if refusal == jsvalue.PrimitiveConversionError {
 		deviceAPICoercionFailure(w)
 		return
@@ -138,7 +137,7 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	}
 }
 
-func valveAction(body jsvalue.Value, query url.Values) (action string, minutes int, refusal string) {
+func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes int, refusal string) {
 	param := func(keys ...string) jsvalue.Value {
 		for _, key := range keys {
 			value := body.Get(key)
@@ -146,17 +145,10 @@ func valveAction(body jsvalue.Value, query url.Values) (action string, minutes i
 				return value
 			}
 		}
+		parsed := httpbody.ParseQuery(rawQuery)
 		for _, key := range keys {
-			values := query[key]
-			if len(values) == 1 {
-				return jsvalue.Str(values[0])
-			}
-			if len(values) > 1 {
-				list := make([]jsvalue.Value, len(values))
-				for i, value := range values {
-					list[i] = jsvalue.Str(value)
-				}
-				return jsvalue.Arr(list...)
+			if value := parsed.Get(key); value.Kind != jsvalue.Null && value.Kind != jsvalue.Undefined {
+				return value
 			}
 		}
 		return jsvalue.Value{}

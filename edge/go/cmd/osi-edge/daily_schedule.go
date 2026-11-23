@@ -22,6 +22,9 @@ func init() {
 }
 
 type dailyDecision struct {
+	// aborted mirrors a throw inside decision.js: the zone gets no event,
+	// no stamp and no dispatch.
+	aborted        bool
 	action, reason string
 	aggregate      any
 	minutes        float64
@@ -72,6 +75,10 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 		measurement = rows[0]
 	}
 	d := decideDailyZone(zone, measurement, metric, now)
+	if d.aborted {
+		log.Printf("daily schedule zone %g: %s (decision aborted, as decision.js throws)", id, d.reason)
+		return nil
+	}
 	valve := zoneFallback(zone.Get("valve_deveui"), jsvalue.Nil())
 	threshold := zone.Get("threshold_kpa").ToNumber()
 	// The flow interpolates NaN or Infinity as a bare SQL token, so the event
@@ -193,6 +200,15 @@ func decideDailyDendro(zone, rec jsvalue.Value, minutes float64, alreadyFired bo
 	stress := strings.ToLower(text(zoneFallback(rec.Get("zone_stress_summary"), jsvalue.Str("unknown"))))
 	date := zoneFallback(rec.Get("analytics_date"), jsvalue.Nil())
 	computed := zoneFallback(rec.Get("analytics_computed_at"), jsvalue.Nil())
+	// decision.js:131 runs String(water.action.code || '') whenever the bundle
+	// has an action, in every mode; String() throws on an own toString.
+	throws := func(v jsvalue.Value) bool { return v.OrEmpty().StringThrows() }
+	abort := dailyDecision{aborted: true, reason: "Cannot convert object to primitive value"}
+	if shared, err := jsvalue.Parse([]byte(zone.Get("shared_environment_json").OrEmpty().ToString())); err == nil {
+		if wa := shared.Get("water").Get("action"); wa.Truthy() && throws(wa.Get("code")) {
+			return abort
+		}
+	}
 	if mode == "server_preferred" {
 		bundle, _ := jsvalue.Parse([]byte(zone.Get("shared_environment_json").OrEmpty().ToString()))
 		display := bundle.Get("display")
@@ -201,8 +217,14 @@ func decideDailyDendro(zone, rec jsvalue.Value, minutes float64, alreadyFired bo
 			zoneFallback(display.Get("lastReceivedAt"), bundle.Get("generatedAt")))
 		receivedAt := dailyDateValue(received)
 		age := now.Sub(receivedAt)
-		if !receivedAt.IsZero() && age >= 0 && age <= 6*time.Hour &&
-			serverDendroAction(text(water.Get("code"))) && strings.EqualFold(text(water.Get("source")), "dendro") {
+		fresh := !receivedAt.IsZero() && age >= 0 && age <= 6*time.Hour && serverDendroAction(text(water.Get("code")))
+		if fresh && throws(water.Get("source")) {
+			return abort // decision.js:138 String(source || '')
+		}
+		if fresh && strings.EqualFold(text(water.Get("source")), "dendro") {
+			if throws(water.Get("reasoning")) {
+				return abort // decision.js:143 String(reasoning || '')
+			}
 			source, action, reasoning = "server_shared_bundle", text(water.Get("code")), text(water.Get("reasoning"))
 			if bundle.Get("drift").Get("serverActionCode").Truthy() {
 				stress = "server_preferred"

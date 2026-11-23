@@ -20,6 +20,16 @@ var (
 
 // Extended body-parser uses qs twice: it combines duplicate decoded names,
 // then builds and merges their bracket paths in JavaScript key order.
+// ParseQuery parses a URL query string the way Express's default "extended"
+// query parser (qs) does, as req.query: arrays for key[]=, objects for key[a]=.
+func ParseQuery(raw string) jsvalue.Value {
+	v, err := parseForm(raw)
+	if err != nil {
+		return jsvalue.Obj()
+	}
+	return v
+}
+
 func parseForm(data string) (jsvalue.Value, error) {
 	const parameterLimit, depth = 1000, 32
 	count := strings.Count(data, "&")
