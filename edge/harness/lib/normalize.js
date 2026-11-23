@@ -26,6 +26,8 @@ function make() {
     return s;
   }
   function num(n, key) {
+    // Monotonic uptime (clock-derived, differs per boot and run); keeps the integer type.
+    if (Number.isInteger(n) && /(^|_)uptime_ms$|uptimeMs$/.test(key || '')) return '<uptime-ms>';
     if (Number.isInteger(n) && n >= EPOCH_MS[0] && n <= EPOCH_MS[1]) return '<epoch-ms>';
     if (Number.isInteger(n) && n >= EPOCH_S[0] && n <= EPOCH_S[1] && /(_at|At|time|Time|ts|epoch|expires|iat|exp)$/.test(key || '')) return '<epoch-s>';
     return n;

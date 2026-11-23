@@ -19,6 +19,23 @@ function firstDiff(a, b, p = '$') {
   return { path: p, expected: a, actual: b };
 }
 
+// A changed column whose old and new value normalise to the same placeholder
+// (for example a seconds-granularity timestamp rewritten in the same form) is
+// clock noise: whether it changed depends on second boundaries. Known blind
+// spot: "timestamp bumped" versus "not bumped" is not compared.
+function dropVolatileChanges(db) {
+  const out = {};
+  for (const [table, d] of Object.entries(db || {})) {
+    const changed = d.changed.map((r) => {
+      const cols = {};
+      for (const [c, v] of Object.entries(r.cols)) if (!isDeepStrictEqual(v.from, v.to)) cols[c] = v;
+      return { ...r, cols };
+    }).filter((r) => Object.keys(r.cols).length);
+    if (d.added.length || d.removed.length || changed.length) out[table] = { ...d, changed };
+  }
+  return out;
+}
+
 function view(step, n) {
   const v = { kind: step.kind };
   if (step.response) {
@@ -27,7 +44,7 @@ function view(step, n) {
     v.body = n.value(step.response.json !== null ? step.response.json : step.response.text);
     v.bomUtf8 = step.response.bomUtf8;
   }
-  v.db = n.value(step.db);
+  v.db = dropVolatileChanges(n.value(step.db));
   v.radio = n.value((step.radio || []).map(({ id, ...r }) => r));
   v.mqtt = n.value((step.mqtt || []).map((m) => { let p; try { p = JSON.parse(m.payload); } catch { p = m.payload; } return { topic: m.topic, payload: p }; }));
   return v;

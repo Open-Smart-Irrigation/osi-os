@@ -41,6 +41,8 @@ async function runScenario(backend, scenario, { onStep } = {}) {
         rec.response = { status: r.status, headers: Object.fromEntries(CONTRACT_HEADERS.filter((h) => r.headers[h] !== undefined).map((h) => [h, r.headers[h]])),
           json: json === undefined ? null : json, text: json === undefined ? text : null, bomUtf8: r.raw.slice(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) };
         for (const [name, p] of Object.entries(step.capture || {})) vars[name] = pick({ json }, p);
+        // Writes may finish after the response; attribute them to this step.
+        await backend.control.settle();
       } else if (step.uplink) {
         rec.kind = 'uplink';
         client = client || await mqttClient(backend.mqtt);

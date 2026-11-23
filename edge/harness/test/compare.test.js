@@ -69,3 +69,15 @@ test('key order alone is a warning, not a failure', () => {
   assert.strictEqual(c.pass, true);
   assert.deepStrictEqual(c.results[0].warnings, [{ area: 'body-key-order' }]);
 });
+test('uptime_ms is volatile only as an integer under that key', () => {
+  const mk = (v, k = 'uptime_ms') => ({ steps: [{ id: 's', kind: 'sql', db: { t: { added: [{ x: JSON.stringify({ proof: { [k]: v } }) }], removed: [], changed: [] } } }] });
+  assert.strictEqual(compare(mk(2140428760), mk(2140457840)).pass, true);
+  assert.strictEqual(compare(mk(2140428760), mk('2140457840')).pass, false);
+  assert.strictEqual(compare(mk(2140428760, 'other_ms'), mk(2140457840, 'other_ms')).pass, false);
+});
+test('a same-form timestamp rewrite is clock noise; a real value change is not', () => {
+  const mk = (cols) => ({ steps: [{ id: 's', kind: 'sql', db: cols ? { t: { added: [], removed: [], changed: [{ __rowid: 1, cols }] } } : {} }] });
+  assert.strictEqual(compare(mk({ updated_at: { from: '2026-11-23 06:00:00', to: '2026-11-23 06:00:01' } }), mk(null)).pass, true);
+  assert.strictEqual(compare(mk({ state: { from: 'OPEN', to: 'CLOSED' } }), mk(null)).pass, false);
+  assert.strictEqual(compare(mk({ updated_at: { from: '2026-11-23 06:00:00', to: '2026-11-23T06:00:01Z' } }), mk(null)).pass, false);
+});
