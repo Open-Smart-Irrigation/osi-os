@@ -13,6 +13,7 @@ import (
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/httpbody"
+	"osi-edge/internal/jstimezone"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -132,13 +133,13 @@ func validateSettingsClaims(payload jsvalue.Value) (auth.Session, bool) {
 func validateTimezone(value jsvalue.Value, label string) (string, *settingsError) {
 	value = value.OrEmpty()
 	if value.StringThrows() {
-		return "", &settingsError{status: 500, message: "Cannot convert object to primitive value"}
+		return "", &settingsError{status: 500, message: jsvalue.PrimitiveConversionError}
 	}
 	text := jsvalue.Trim(value.ToString())
 	if text == "" {
 		return "", &settingsError{status: 422, code: "invalid_timezone", message: label + " is required"}
 	}
-	if nodeCanonicalTimezone(text) == "" {
+	if jstimezone.Canonical(text) == "" {
 		return "", &settingsError{status: 422, code: "invalid_timezone", message: label + " must be a valid IANA time zone"}
 	}
 	return text, nil

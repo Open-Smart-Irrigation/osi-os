@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"osi-edge/internal/auth"
+	"osi-edge/internal/jstimezone"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -107,7 +109,7 @@ func TestZoneStageDateUsesLocalDay(t *testing.T) {
 		{"systemv/pst8pdt", "2026-01-01"},
 		{"No/Such_Zone", "2026-01-02"},
 	} {
-		if got := now.In(zoneLocation(example.tz, now)).Format(time.DateOnly); got != example.date {
+		if got := now.In(jstimezone.Location(example.tz)).Format(time.DateOnly); got != example.date {
 			t.Errorf("zone-local date in %q = %s, want %s", example.tz, got, example.date)
 		}
 	}
@@ -115,41 +117,47 @@ func TestZoneStageDateUsesLocalDay(t *testing.T) {
 
 func TestZoneCalendarUsesNodeAsuncionOffset(t *testing.T) {
 	now := time.Date(2026, time.July, 20, 3, 25, 0, 0, time.UTC)
-	if got := now.In(zoneLocation("America/Asuncion", now)).Format(time.DateOnly); got != "2026-07-19" {
+	if got := now.In(jstimezone.Location("America/Asuncion")).Format(time.DateOnly); got != "2026-07-19" {
 		t.Fatalf("farm day in Asuncion = %s, want 2026-07-19", got)
 	}
 }
 
-func TestZoneSmallRealConversion(t *testing.T) {
+func TestZoneRealConversion(t *testing.T) {
 	for _, test := range []struct {
 		decimal string
 		stored  float64
 	}{
 		{"5e-308", 5e-308},
 		{"2.1e-302", 2.0999999999999999e-302},
+		{"1.9999999999999999e-292", 1.9999999999999999e-292},
+		{"3.7462495045835465e-292", 3.7462495045835465e-292},
+		{"3.141592653589793", 3.141592653589793},
 	} {
-		if got := sqlite344SmallReal(test.decimal); got != test.stored {
+		if got := sqlite344Real(test.decimal); got != test.stored {
 			t.Errorf("SQLite 3.44.2 conversion of %s = %.17g, want %.17g", test.decimal, got, test.stored)
 		}
 	}
 }
 
 func TestNodeTimezoneVectors(t *testing.T) {
-	var corpus nodeTimezoneCorpus
-	if err := json.Unmarshal(nodeTimezoneVectors, &corpus); err != nil {
+	raw, err := os.ReadFile("../../internal/jstimezone/zones_iana.vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var corpus struct{ Cases [][3]string }
+	if err := json.Unmarshal(raw, &corpus); err != nil {
 		t.Fatal(err)
 	}
 	if len(corpus.Cases) < 1200 {
 		t.Fatalf("incomplete Node timezone corpus: %d cases", len(corpus.Cases))
 	}
-	instant := time.Date(2026, time.July, 1, 0, 0, 0, 0, time.UTC)
 	for _, entry := range corpus.Cases {
 		name, canonical, trimmedCanonical := entry[0], entry[1], entry[2]
-		if got := nodeCanonicalTimezone(name); got != canonical {
+		if got := jstimezone.Canonical(name); got != canonical {
 			t.Errorf("canonical timezone for %q = %q, want %q", name, got, canonical)
 		}
 		if canonical != "" {
-			if got := zoneLocation(name, instant).String(); got != canonical {
+			if got := jstimezone.Location(name).String(); got != canonical {
 				t.Errorf("location for %q = %q, want %q", name, got, canonical)
 			}
 		}
@@ -178,9 +186,26 @@ func TestSystemVCalendarOffsets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, offset := instant.In(zoneLocation("SystemV/PST8PDT", instant)).Zone()
+		_, offset := instant.In(jstimezone.Location("SystemV/PST8PDT")).Zone()
 		if offset != example.offset*3600 {
 			t.Errorf("SystemV/PST8PDT at %s = %d seconds, want %d", example.instant, offset, example.offset*3600)
+		}
+	}
+}
+
+func TestWeeklyValveProjectionUsesIntlTimezones(t *testing.T) {
+	now := time.Date(2026, time.November, 23, 21, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		zone string
+		want int
+	}{
+		{"europe/zurich", 5},
+		{"unrecognized/fixture", 6},
+	} {
+		at := nextWeeklyValveRun(now, jstimezone.Location(tc.zone), 127, 6, 0)
+		want := time.Date(2026, time.November, 24, tc.want, 0, 0, 0, time.UTC)
+		if !at.Equal(want) {
+			t.Errorf("%q projected %s, want %s", tc.zone, at, want)
 		}
 	}
 }

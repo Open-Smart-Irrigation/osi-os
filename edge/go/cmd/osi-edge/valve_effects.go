@@ -6,9 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -69,12 +71,8 @@ func (b *backend) conditionalValveHold(ctx context.Context, valve valveDevice, i
 }
 
 func valveInstant(s string) time.Time {
-	for _, form := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999"} {
-		if at, err := time.Parse(form, s); err == nil {
-			return at
-		}
-	}
-	return time.Time{}
+	at, _ := jsdate.Parse(s, dailyScheduleLocation())
+	return at
 }
 
 // The current qualification provider is unavailable on the gateway. A stored
@@ -217,20 +215,38 @@ func validReleasableValveEffect(s jsvalue.Value, class string) bool {
 		valveEffectValuesEqual(s.Get("expires_at"), s.Get("queue_expires_at"))
 }
 
+var effectCalendar = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
+var effectSQLite = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$`)
+
 func valveEffectInstant(value jsvalue.Value) time.Time {
-	if value.Kind == jsvalue.Number && !math.IsNaN(value.Num) && !math.IsInf(value.Num, 0) {
-		return time.UnixMilli(int64(value.Num)).UTC()
+	if value.Kind == jsvalue.Number {
+		at, _ := jsdate.FromMilliseconds(value.Num)
+		return at
 	}
 	if value.Kind != jsvalue.String {
 		return time.Time{}
 	}
 	stamp := jsvalue.Trim(value.ToString())
-	if len(stamp) >= 19 && (len(stamp) == 19 || stamp[19] == '.') {
-		if at, err := time.Parse("2006-01-02 15:04:05", strings.Replace(stamp, "T", " ", 1)); err == nil {
-			return at.Truncate(time.Second)
-		}
+	calendar := effectCalendar.FindString(stamp)
+	if calendar == "" || calendar[:4] < "0100" {
+		return time.Time{}
 	}
-	return valveInstant(stamp).Truncate(time.Millisecond)
+	day, ok := jsdate.Parse(calendar, time.UTC)
+	if !ok || jsdate.ISOString(day)[:10] != calendar {
+		return time.Time{}
+	}
+	if effectSQLite.MatchString(stamp) {
+		clock := calendar + "T" + stamp[11:19] + "Z"
+		at, ok := jsdate.Parse(clock, time.UTC)
+		if !ok || jsdate.ISOString(at)[:19] != clock[:19] {
+			return time.Time{}
+		}
+		return at
+	}
+	if len(stamp) <= 10 || stamp[10] != 'T' {
+		return time.Time{}
+	}
+	return valveInstant(stamp)
 }
 
 func valveEffectValuesEqual(a, b jsvalue.Value) bool {

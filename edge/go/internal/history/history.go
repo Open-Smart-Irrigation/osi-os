@@ -10,10 +10,10 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -281,111 +281,23 @@ func compareKeys(a, b []uint16) int {
 	return len(a) - len(b)
 }
 
-// encodeTimestamp is new Date(value).toISOString(): the value may be epoch
-// milliseconds or a Date-parseable string. Space-separated date-times parse
-// as local time, exactly as Node's fallback parser does.
-func encodeTimestamp(value jsvalue.Value) (string, error) {
-	var instant time.Time
-	switch value.Kind {
-	case jsvalue.Number:
-		if math.IsNaN(value.Num) || math.IsInf(value.Num, 0) || math.Abs(value.Num) > 8.64e15 {
-			return "", errors.New("Error: invalid timestamp " + value.ToString())
-		}
-		instant = time.UnixMilli(int64(value.Num)).UTC()
-	case jsvalue.String:
-		parsed, ok := parseDate(value.ToString(), localZone)
-		if !ok {
-			return "", errors.New("Error: invalid timestamp " + value.ToString())
-		}
-		instant = parsed
-	default:
-		return "", errors.New("Error: invalid timestamp " + value.ToString())
-	}
-	if instant.Year() < 0 || instant.Year() > 9999 {
-		return "", errors.New("RangeError: Invalid time value")
-	}
-	return instant.UTC().Format("2006-01-02T15:04:05.000Z"), nil
-}
-
-// localZone is the timezone Node would run in for the space-separated
-// date-time fallback; tests pin it to the generating host's zone.
+// localZone is the process timezone used for timestamps without an offset.
 var localZone = time.Local
 
-var (
-	isoDateTime   = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]+))?(Z|[+-][0-9]{2}:?[0-9]{2})?$`)
-	spaceDateTime = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?(?:\.([0-9]+))?$`)
-	dateOnly      = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})-([0-9]{2})$`)
-)
-
-// parseDate covers the ISO forms the flows rely on plus the space-separated
-// fallback (local time) and the bare date (UTC midnight). Fraction digits
-// beyond milliseconds are truncated, as V8 does.
-func parseDate(text string, local *time.Location) (time.Time, bool) {
-	if match := isoDateTime.FindStringSubmatch(text); match != nil {
-		zone := match[8]
-		location := local
-		if zone == "Z" {
-			location = time.UTC
-		} else if zone != "" {
-			compact := strings.Replace(zone, ":", "", 1)
-			hours, _ := strconv.Atoi(compact[1:3])
-			minutes, _ := strconv.Atoi(compact[3:5])
-			offset := hours*3600 + minutes*60
-			if zone[0] == '-' {
-				offset = -offset
-			}
-			location = time.FixedZone("", offset)
-		}
-		return buildTime(match, 6, location)
+func encodeTimestamp(value jsvalue.Value) (string, error) {
+	if value.StringThrows() {
+		return "", errors.New("TypeError: " + jsvalue.PrimitiveConversionError)
 	}
-	if match := spaceDateTime.FindStringSubmatch(text); match != nil {
-		if match[6] == "" {
-			match[6] = "0"
-		}
-		return buildTime(match, 6, local)
+	var instant time.Time
+	var ok bool
+	switch value.Kind {
+	case jsvalue.String, jsvalue.Array:
+		instant, ok = jsdate.Parse(value.ToString(), localZone)
+	default:
+		instant, ok = jsdate.FromMilliseconds(value.ToNumber())
 	}
-	if match := dateOnly.FindStringSubmatch(text); match != nil {
-		year, month, day := atoi(match[1]), atoi(match[2]), atoi(match[3])
-		if !validDate(year, month, day) {
-			return time.Time{}, false
-		}
-		return time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC), true
+	if !ok {
+		return "", errors.New("Error: invalid timestamp " + value.ToString())
 	}
-	return time.Time{}, false
-}
-
-func buildTime(match []string, secondsIndex int, location *time.Location) (time.Time, bool) {
-	year, month, day := atoi(match[1]), atoi(match[2]), atoi(match[3])
-	hour, minute, second := atoi(match[4]), atoi(match[5]), atoi(match[secondsIndex])
-	if !validDate(year, month, day) || hour > 23 || minute > 59 || second > 59 {
-		return time.Time{}, false
-	}
-	milliseconds := 0
-	if match[7] != "" {
-		milliseconds = atoi((match[7] + "000")[:3])
-	}
-	return time.Date(year, time.Month(month), day, hour, minute, second, milliseconds*int(time.Millisecond), location).UTC(), true
-}
-
-func validDate(year, month, day int) bool {
-	if month < 1 || month > 12 || day < 1 {
-		return false
-	}
-	days := 31
-	switch month {
-	case 4, 6, 9, 11:
-		days = 30
-	case 2:
-		if year%400 == 0 || (year%4 == 0 && year%100 != 0) {
-			days = 29
-		} else {
-			days = 28
-		}
-	}
-	return day <= days
-}
-
-func atoi(s string) int {
-	n, _ := strconv.Atoi(s)
-	return n
+	return jsdate.ISOString(instant), nil
 }

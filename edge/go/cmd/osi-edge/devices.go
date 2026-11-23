@@ -7,13 +7,15 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/httpbody"
-	"osi-edge/internal/ingest"
+	"osi-edge/internal/jsdate"
+	"osi-edge/internal/jstimezone"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -125,7 +127,7 @@ func parseRecordedAtMs(value jsvalue.Value) (time.Time, bool) {
 	if match := zonelessTimestamp.FindStringSubmatch(text); match != nil {
 		text = match[1] + "T" + match[2] + "Z"
 	}
-	return ingest.EventTime(jsvalue.Str(text))
+	return jsdate.Parse(text, dailyScheduleLocation())
 }
 
 type deviceTimezone struct {
@@ -138,7 +140,7 @@ func resolveTimezone(raw sql.NullString) (deviceTimezone, bool) {
 	if !raw.Valid || tz == "" {
 		return deviceTimezone{"UTC", "unassigned_default"}, false
 	}
-	if nodeCanonicalTimezone(tz) == "" {
+	if jstimezone.Canonical(tz) == "" {
 		return deviceTimezone{"UTC", "invalid"}, true
 	}
 	upper := strings.ToUpper(tz)
@@ -677,7 +679,7 @@ func (b *backend) enrichRainDays(ctx context.Context, result []jsvalue.Value) {
 		if !ok || !found {
 			continue
 		}
-		loc := zoneLocation(tz.timezone, stamp)
+		loc := jstimezone.Location(tz.timezone)
 		for j := range result[i].Fields {
 			if string(utf16.Decode(result[i].Fields[j].Key)) != "latest_data" {
 				continue
@@ -687,7 +689,12 @@ func (b *backend) enrichRainDays(ctx context.Context, result []jsvalue.Value) {
 				break
 			}
 			local := stamp.In(loc)
-			latest.Set(jsvalue.Property("rain_day", jsvalue.Str(local.Format("2006-01-02"))))
+			year := local.Year()
+			if year <= 0 {
+				year = 1 - year // Intl's Gregorian year-of-era, with no era field requested.
+			}
+			day := strconv.Itoa(year) + local.Format("-01-02")
+			latest.Set(jsvalue.Property("rain_day", jsvalue.Str(day)))
 			latest.Set(jsvalue.Property("rain_day_timezone", jsvalue.Str(tz.timezone)))
 			latest.Set(jsvalue.Property("rain_day_timezone_basis", jsvalue.Str(tz.basis)))
 			break

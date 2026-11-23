@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc/status"
 
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -305,7 +306,7 @@ func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time
 			}
 			continue
 		}
-		prepared, valid := parseDailyScheduleDate(control.Get("prepared_at").OrEmpty().ToString(), dailyScheduleLocation())
+		prepared, valid := jsdate.Parse(control.Get("prepared_at").OrEmpty().ToString(), dailyScheduleLocation())
 		if slices.ContainsFunc(required, preacceptancePlanFailure) && (!valid || now.Sub(prepared) >= 30*time.Minute) {
 			if mode == "LIFECYCLE_CLEAR" {
 				if _, err := b.resendLifecycleClear(ctx, eui, control, now); err != nil {

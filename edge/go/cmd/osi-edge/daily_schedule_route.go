@@ -51,6 +51,11 @@ func (b *backend) saveDailySchedule(w http.ResponseWriter, r *http.Request, p pa
 	defer valveWriter.Unlock()
 	result, err := b.writeDailySchedule(ctx, p["id"], session, scoped, request.Value)
 	if err != nil {
+		if err.Error() == jsvalue.PrimitiveConversionError {
+			respond(w, 500, jsvalue.Property("message", jsvalue.Str("Schedule validation failed")),
+				jsvalue.Property("error", jsvalue.Str(jsvalue.PrimitiveConversionError)))
+			return
+		}
 		var refusal *scheduleError
 		if !errors.As(err, &refusal) {
 			refusal = scheduleRefusal(500, "lifecycle_error", err.Error())
@@ -89,12 +94,19 @@ func parseDailySchedulePatch(body jsvalue.Value) (dailySchedulePatch, string) {
 		}
 		return jsvalue.Value{}
 	}
-	metric := strings.ToUpper(get("trigger_metric", "triggerMetric", "metric", "metric_id").OrEmpty().ToString())
+	rawMetric := get("trigger_metric", "triggerMetric", "metric", "metric_id")
+	if rawMetric.StringThrows() {
+		return dailySchedulePatch{}, jsvalue.PrimitiveConversionError
+	}
+	metric := strings.ToUpper(rawMetric.OrEmpty().ToString())
 	allowed := []string{"SWT_WM1", "SWT_WM2", "SWT_AVG", "SWT_1", "SWT_2", "SWT_3", "DENDRO"}
 	if !slices.Contains(allowed, metric) {
 		return dailySchedulePatch{}, "Invalid trigger_metric. Allowed: " + strings.Join(allowed, ", ")
 	}
 	rawThreshold := get("threshold_kpa", "thresholdKpa", "threshold", "kpa")
+	if rawThreshold.StringThrows() {
+		return dailySchedulePatch{}, jsvalue.PrimitiveConversionError
+	}
 	threshold := rawThreshold.ToNumber()
 	if metric == "DENDRO" {
 		prefix := zoneIDPrefix.FindString(jsvalue.Trim(rawThreshold.ToString()))
@@ -107,18 +119,28 @@ func parseDailySchedulePatch(body jsvalue.Value) (dailySchedulePatch, string) {
 	}
 	duration := 20.0
 	if v := get("duration_minutes", "durationMinutes", "duration", "minutes"); v.Kind != jsvalue.Undefined {
+		if v.StringThrows() {
+			return dailySchedulePatch{}, jsvalue.PrimitiveConversionError
+		}
 		duration = v.ToNumber()
 	}
 	if math.IsNaN(duration) || duration <= 0 || duration > 240 {
 		return dailySchedulePatch{}, "Invalid duration_minutes (0 < x ≤ 240)"
 	}
-	mode := strings.ToLower(jsvalue.Trim(zoneFallback(get("response_mode", "responseMode"), jsvalue.Str("proportional")).ToString()))
+	rawMode := zoneFallback(get("response_mode", "responseMode"), jsvalue.Str("proportional"))
+	if rawMode.StringThrows() {
+		return dailySchedulePatch{}, jsvalue.PrimitiveConversionError
+	}
+	mode := strings.ToLower(jsvalue.Trim(rawMode.ToString()))
 	if !slices.Contains([]string{"proportional", "fixed", "aggressive"}, mode) {
 		return dailySchedulePatch{}, "Invalid response_mode. Allowed: proportional, fixed, aggressive"
 	}
 	enabled := 1
 	value := get("enabled", "is_enabled", "isEnabled")
 	if value.Kind != jsvalue.Undefined {
+		if value.StringThrows() {
+			return dailySchedulePatch{}, jsvalue.PrimitiveConversionError
+		}
 		switch strings.ToLower(jsvalue.Trim(value.ToString())) {
 		case "0", "false", "no", "off":
 			enabled = 0
@@ -155,6 +177,9 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 			return scheduleRefusal(400, "", "Invalid zone ID")
 		}
 		patch, problem := parseDailySchedulePatch(body)
+		if problem == jsvalue.PrimitiveConversionError {
+			return errors.New(problem)
+		}
 		if problem != "" {
 			return scheduleRefusal(400, "", problem)
 		}

@@ -1,23 +1,24 @@
-package main
+// Package jsdate implements the date parsing and rendering used by Node 20.
+package jsdate
 
 import (
 	"strings"
 	"time"
-
-	"osi-edge/internal/jsvalue"
 )
 
-// The scheduler persisted ISO instants, but its debounce has always read them
-// using V8's Date.parse. Restored rows can also contain legacy dates, including
-// SQLite timestamps, slash-separated dates and RFC-style names and offsets.
-func parseDailyScheduleDate(raw string, loc *time.Location) (time.Time, bool) {
-	tokens := scanScheduleDate(raw)
+// Parse matches V8 11.3 Date.parse. loc supplies the process timezone for
+// date-times without an explicit offset. ISO date-only forms use UTC.
+func Parse(raw string, loc *time.Location) (time.Time, bool) {
+	if loc == nil {
+		loc = time.Local
+	}
+	tokens := scanDate(raw)
 	date, count, iso := tokens.datePrefix()
 	if iso {
 		next := tokens.peek()
 		switch {
 		case next.kind == 0:
-			return scheduleDateInstant(date, [4]int{}, time.UTC, 0)
+			return dateInstant(date, [4]int{}, time.UTC, 0)
 		case next.word == "t":
 			tokens.take()
 			return tokens.isoTime(date, loc)
@@ -26,19 +27,19 @@ func parseDailyScheduleDate(raw string, loc *time.Location) (time.Time, bool) {
 	return tokens.legacyDate(date, count, loc)
 }
 
-type scheduleDateToken struct {
+type dateToken struct {
 	kind   rune
 	number int
 	width  int
 	word   string
 }
 
-type scheduleDateTokens []scheduleDateToken
+type dateTokens []dateToken
 
-func scanScheduleDate(raw string) scheduleDateTokens {
+func scanDate(raw string) dateTokens {
 	raw, _, _ = strings.Cut(raw, "\x00")
 	chars := []rune(raw)
-	var tokens scheduleDateTokens
+	var tokens dateTokens
 	for i := 0; i < len(chars); {
 		ch := chars[i]
 		start := i
@@ -58,9 +59,9 @@ func scanScheduleDate(raw string) scheduleDateTokens {
 				}
 				i++
 			}
-			tokens = append(tokens, scheduleDateToken{kind: 'n', number: number, width: i - start})
-		case ch >= 'A' && !scheduleDateWordSpace(ch):
-			for i < len(chars) && chars[i] >= 'A' && !scheduleDateWordSpace(chars[i]) {
+			tokens = append(tokens, dateToken{kind: 'n', number: number, width: i - start})
+		case ch >= 'A' && !wordSpace(ch):
+			for i < len(chars) && chars[i] >= 'A' && !wordSpace(chars[i]) {
 				i++
 			}
 			// Only month names match by prefix. Lowercase ASCII only.
@@ -70,9 +71,9 @@ func scanScheduleDate(raw string) scheduleDateTokens {
 					word[j] = c + 'a' - 'A'
 				}
 			}
-			tokens = append(tokens, scheduleDateToken{kind: 'w', word: string(word)})
+			tokens = append(tokens, dateToken{kind: 'w', word: string(word)})
 		case strings.ContainsRune(":+-.)", ch):
-			tokens = append(tokens, scheduleDateToken{kind: ch})
+			tokens = append(tokens, dateToken{kind: ch})
 		case ch == '(':
 			for depth := 1; i < len(chars) && depth > 0; i++ {
 				switch chars[i] {
@@ -82,30 +83,38 @@ func scanScheduleDate(raw string) scheduleDateTokens {
 					depth--
 				}
 			}
-			tokens = append(tokens, scheduleDateToken{kind: '?'})
-		case jsvalue.Trim(string(ch)) == "":
-			tokens = append(tokens, scheduleDateToken{kind: 's'})
+			tokens = append(tokens, dateToken{kind: '?'})
+		case dateSpace(ch):
+			tokens = append(tokens, dateToken{kind: 's'})
 		default:
-			tokens = append(tokens, scheduleDateToken{kind: '?'})
+			tokens = append(tokens, dateToken{kind: '?'})
 		}
 	}
 	return tokens
 }
 
-func scheduleDateWordSpace(ch rune) bool {
+func wordSpace(ch rune) bool {
 	// V8 scans legacy words before line terminators. Non-ASCII line
 	// terminators therefore belong to the word, unlike a normal space.
-	return ch != '\u2028' && ch != '\u2029' && jsvalue.Trim(string(ch)) == ""
+	return ch != '\u2028' && ch != '\u2029' && dateSpace(ch)
 }
 
-func (s scheduleDateTokens) peek() scheduleDateToken {
+func dateSpace(ch rune) bool {
+	switch ch {
+	case '\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff':
+		return true
+	}
+	return ch >= '\u2000' && ch <= '\u200a'
+}
+
+func (s dateTokens) peek() dateToken {
 	if len(s) == 0 {
-		return scheduleDateToken{}
+		return dateToken{}
 	}
 	return s[0]
 }
 
-func (s *scheduleDateTokens) take() scheduleDateToken {
+func (s *dateTokens) take() dateToken {
 	token := s.peek()
 	if len(*s) > 0 {
 		*s = (*s)[1:]
@@ -113,7 +122,7 @@ func (s *scheduleDateTokens) take() scheduleDateToken {
 	return token
 }
 
-func (s *scheduleDateTokens) eat(kind rune) bool {
+func (s *dateTokens) eat(kind rune) bool {
 	if s.peek().kind != kind {
 		return false
 	}
@@ -121,7 +130,7 @@ func (s *scheduleDateTokens) eat(kind rune) bool {
 	return true
 }
 
-func (s *scheduleDateTokens) datePrefix() ([3]int, int, bool) {
+func (s *dateTokens) datePrefix() ([3]int, int, bool) {
 	date := [3]int{0, 1, 1}
 	first := s.peek()
 	switch {
@@ -158,7 +167,7 @@ func (s *scheduleDateTokens) datePrefix() ([3]int, int, bool) {
 	return date, 3, true
 }
 
-func (s *scheduleDateTokens) fixedNumber(width, limit int) int {
+func (s *dateTokens) fixedNumber(width, limit int) int {
 	token := s.take()
 	if token.kind == 'n' && token.width == width && token.number <= limit {
 		return token.number
@@ -166,7 +175,7 @@ func (s *scheduleDateTokens) fixedNumber(width, limit int) int {
 	return -1
 }
 
-func (s *scheduleDateTokens) isoTime(date [3]int, loc *time.Location) (time.Time, bool) {
+func (s *dateTokens) isoTime(date [3]int, loc *time.Location) (time.Time, bool) {
 	clock := [4]int{}
 	clock[0] = s.fixedNumber(2, 24)
 	if clock[0] < 0 || !s.eat(':') {
@@ -214,10 +223,10 @@ func (s *scheduleDateTokens) isoTime(date [3]int, loc *time.Location) (time.Time
 	if s.peek().kind != 0 {
 		return time.Time{}, false
 	}
-	return scheduleDateInstant(date, clock, loc, offset)
+	return dateInstant(date, clock, loc, offset)
 }
 
-func (t scheduleDateToken) milliseconds() int {
+func (t dateToken) milliseconds() int {
 	n, width := t.number, min(t.width, 9)
 	for ; width > 3; width-- {
 		n /= 10
@@ -228,17 +237,17 @@ func (t scheduleDateToken) milliseconds() int {
 	return n
 }
 
-var scheduleDateMonths = map[string]int{
+var legacyMonths = map[string]int{
 	"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
 	"jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
 }
 
-var scheduleDateZones = map[string]int{
+var legacyZones = map[string]int{
 	"ut": 0, "utc": 0, "z": 0, "gmt": 0, "cdt": -5, "cst": -6,
 	"edt": -4, "est": -5, "mdt": -6, "mst": -7, "pdt": -7, "pst": -8,
 }
 
-func (s *scheduleDateTokens) legacyDate(date [3]int, dates int, loc *time.Location) (time.Time, bool) {
+func (s *dateTokens) legacyDate(date [3]int, dates int, loc *time.Location) (time.Time, bool) {
 	var clock [4]int
 	var times, namedMonth, sign, offsetHour, offsetMinute int
 	hourOffset := -1
@@ -298,10 +307,10 @@ func (s *scheduleDateTokens) legacyDate(date [3]int, dates int, loc *time.Locati
 				if token.word == "pm" {
 					hourOffset = 12
 				}
-			} else if month := scheduleDateMonths[token.word[:min(3, len(token.word))]]; month != 0 {
+			} else if month := legacyMonths[token.word[:min(3, len(token.word))]]; month != 0 {
 				namedMonth = month
 				s.eat('-')
-			} else if hour, ok := scheduleDateZones[token.word]; ok && hasNumber {
+			} else if hour, ok := legacyZones[token.word]; ok && hasNumber {
 				sign, offsetHour, offsetMinute = 1, hour, 0
 				if hour < 0 {
 					sign, offsetHour = -1, -hour
@@ -321,7 +330,7 @@ func (s *scheduleDateTokens) legacyDate(date [3]int, dates int, loc *time.Locati
 				sign = -1
 			}
 			hasNumber = true
-			var value scheduleDateToken
+			var value dateToken
 			if next.kind == 'n' {
 				value = s.take()
 			}
@@ -377,10 +386,10 @@ func (s *scheduleDateTokens) legacyDate(date [3]int, dates int, loc *time.Locati
 		offset = sign * int(seconds)
 		loc = time.UTC
 	}
-	return scheduleDateInstant(date, clock, loc, offset)
+	return dateInstant(date, clock, loc, offset)
 }
 
-func scheduleDateInstant(date [3]int, clock [4]int, loc *time.Location, offset int) (time.Time, bool) {
+func dateInstant(date [3]int, clock [4]int, loc *time.Location, offset int) (time.Time, bool) {
 	year, month, day := date[0], date[1], date[2]
 	hour, minute, second, millisecond := clock[0], clock[1], clock[2], clock[3]
 	if year < -275900 || year > 275900 || month < 1 || month > 12 || day < 1 || day > 31 ||
@@ -391,11 +400,10 @@ func scheduleDateInstant(date [3]int, clock [4]int, loc *time.Location, offset i
 	wall := time.Date(year, time.Month(month), day, hour, minute, second, millisecond*int(time.Millisecond), time.UTC)
 	at := wall.Add(-time.Duration(offset) * time.Second)
 	if loc != time.UTC {
-		at = resolveScheduleWall(wall, loc)
+		at = LocalWall(wall, loc)
 	}
-	const limit = 8_640_000_000_000_000 // ECMAScript TimeClip's range in milliseconds.
-	if ms := at.UnixMilli(); ms < -limit || ms > limit {
+	if ms := at.UnixMilli(); ms < -maxMilliseconds || ms > maxMilliseconds {
 		return time.Time{}, false
 	}
-	return at, true
+	return at.UTC(), true
 }

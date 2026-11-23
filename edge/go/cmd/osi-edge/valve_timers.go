@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"osi-edge/internal/jstimezone"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -74,11 +75,8 @@ func (b *backend) valveClockTick(ctx context.Context) error {
 		if tz == "" {
 			tz = fallback
 		}
-		loc, err := time.LoadLocation(tz)
-		if err == nil {
-			err = b.syncValveClock(ctx, v.eui, v.generation.String, now, valveInstant(v.last.String), loc)
-		}
-		if err != nil {
+		loc := jstimezone.Location(tz)
+		if err := b.syncValveClock(ctx, v.eui, v.generation.String, now, valveInstant(v.last.String), loc); err != nil {
 			tickErr = errors.Join(tickErr, fmt.Errorf("valve clock %s: %w", v.eui, err))
 		}
 	}
@@ -204,10 +202,7 @@ func (b *backend) maintainValveClockSettings(ctx context.Context, now time.Time,
 		if name == "" {
 			name = fallback
 		}
-		loc, err := time.LoadLocation(name)
-		if err != nil {
-			return err
-		}
+		loc := jstimezone.Location(name)
 		if now.In(loc).Format("2006-01-02") > date.String {
 			expired = append(expired, eui)
 		}

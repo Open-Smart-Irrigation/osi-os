@@ -352,10 +352,14 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 		return
 	}
 	bodyValue := body.Value
-	deveui := upperTrim(bodyValue.Get("deveui").OrEmpty().ToString())
+	rawEUI, rawKey := bodyValue.Get("deveui").OrEmpty(), bodyValue.Get("appkey").OrEmpty()
+	if rawEUI.StringThrows() || rawKey.StringThrows() {
+		deviceAPICoercionFailure(w)
+		return
+	}
+	deveui, appkey := upperTrim(rawEUI.ToString()), upperTrim(rawKey.ToString())
 	name := bodyValue.Get("name")
 	rawType := bodyValue.Get("type_id")
-	appkey := upperTrim(bodyValue.Get("appkey").OrEmpty().ToString())
 	if deveui == "" || !name.Truthy() || !rawType.Truthy() {
 		message(w, 400, "Missing required fields: deveui, name, type_id")
 		return
@@ -367,7 +371,12 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 	}
 	stregaGeneration := ""
 	if typeID == "STREGA_VALVE" {
-		stregaGeneration = upperTrim(bodyValue.Get("strega_generation").OrEmpty().ToString())
+		rawGeneration := bodyValue.Get("strega_generation").OrEmpty()
+		if rawGeneration.StringThrows() {
+			deviceAPICoercionFailure(w)
+			return
+		}
+		stregaGeneration = upperTrim(rawGeneration.ToString())
 	}
 	if stregaGeneration != "" && stregaGeneration != "GEN1" && stregaGeneration != "GEN2" {
 		message(w, 400, "strega_generation must be GEN1 or GEN2")
@@ -418,7 +427,16 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 	})
 }
 
+func deviceAPICoercionFailure(w http.ResponseWriter) {
+	respond(w, 500, jsvalue.Property("error", jsvalue.Str("device-api failed")),
+		jsvalue.Property("message", jsvalue.Str("TypeError: "+jsvalue.PrimitiveConversionError)))
+}
+
 func deviceAPIFailure(w http.ResponseWriter, failure *auth.AuthError) {
+	if failure.Coercion {
+		deviceAPICoercionFailure(w)
+		return
+	}
 	if failure.Status == 401 {
 		deviceAuth401(w, failure.Message)
 		return
@@ -456,7 +474,12 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 		scopeRespond(w, &scopeProblem{403, "insufficient role"})
 		return nil, "", false
 	}
-	deveui := upperTrim(body.Get("deveui").OrEmpty().ToString())
+	rawEUI := body.Get("deveui").OrEmpty()
+	if rawEUI.StringThrows() {
+		message(w, 500, jsvalue.PrimitiveConversionError)
+		return nil, "", false
+	}
+	deveui := upperTrim(rawEUI.ToString())
 	if deveui == "" {
 		scopeRespond(w, &scopeProblem{400, "Device EUI is required"})
 		return nil, "", false
@@ -464,6 +487,10 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 	var zoneID *int64
 	rawZone := body.Get("zone_id")
 	if rawZone.Kind != jsvalue.Undefined && rawZone.Kind != jsvalue.Null && !isEmptyString(rawZone) {
+		if rawZone.StringThrows() {
+			message(w, 500, jsvalue.PrimitiveConversionError)
+			return nil, "", false
+		}
 		number := rawZone.ToNumber()
 		if math.IsNaN(number) || math.IsInf(number, 0) || math.Trunc(number) != number {
 			scopeRespond(w, &scopeProblem{400, "zone_id must be an integer zone id"})

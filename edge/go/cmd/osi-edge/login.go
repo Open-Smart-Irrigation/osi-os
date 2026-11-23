@@ -12,6 +12,7 @@ import (
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/httpbody"
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -32,7 +33,7 @@ func (b *backend) authRoute(w http.ResponseWriter, r *http.Request, _ params, bo
 	}
 }
 
-func timestamp() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
+func timestamp() string { return jsdate.ISOString(time.Now()) }
 
 func (b *backend) register(w http.ResponseWriter, r *http.Request, body jsvalue.Value) {
 	// auth-register-func: String(username || '').trim() runs first and can throw.
@@ -244,7 +245,9 @@ func linkedGateway(user account) string {
 			if !value.Truthy() {
 				value = payload.Get("gatewayDeviceEui")
 			}
-			if eui := auth.GatewayEUI(value.OrEmpty().ToString()); eui != "" {
+			if value.StringThrows() {
+				log.Print("linked gateway: invalid sync token gateway identity")
+			} else if eui := auth.GatewayEUI(value.OrEmpty().ToString()); eui != "" {
 				return eui
 			}
 		}

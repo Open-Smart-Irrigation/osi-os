@@ -118,6 +118,7 @@ type valveDispatchOptions struct {
 	scheduleID      string
 	existingID      string
 	fireAt          time.Time
+	fireAtText      string
 }
 
 var valveQueueID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -168,9 +169,12 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 
 	now := time.Now()
 	anchor := now
+	commandedAt := valveISO(now)
 	var trigger any
 	if options.scheduleID != "" {
-		anchor, trigger = options.fireAt, "one_time"
+		// The expectation preserves a restored schedule's wire spelling.
+		// Effect and duration arithmetic use its parsed instant.
+		anchor, commandedAt, trigger = options.fireAt, options.fireAtText, "one_time"
 		expectationID = uuid.NewString()
 	}
 	duration := time.Duration(minutes) * time.Minute
@@ -216,7 +220,7 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		commanded_duration_seconds, expected_close_at, flow_rate_lpm, flow_rate_source,
 		estimated_gross_liters, volume_source, created_at, transport_json, trigger)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			expectationID, valve.eui, valve.zone, commandID, valveISO(anchor),
+			expectationID, valve.eui, valve.zone, commandID, commandedAt,
 			minutes*60, valveISO(anchor.Add(duration)), flowRate, flowSource,
 			volume, volumeSource, valveISO(now), valveJSON(transport), trigger)
 		if err != nil {

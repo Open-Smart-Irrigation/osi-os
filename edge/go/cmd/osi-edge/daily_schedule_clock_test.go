@@ -2,6 +2,8 @@ package main
 
 import (
 	"testing"
+
+	"osi-edge/internal/jsdate"
 )
 
 func TestDailyScheduleCronosDates(t *testing.T) {
@@ -87,9 +89,9 @@ func TestDailyScheduleStoredDatesMatchDateParse(t *testing.T) {
 		{"not a date", ""},
 	} {
 		t.Run(tc.value, func(t *testing.T) {
-			at, ok := parseDailyScheduleDate(tc.value, loc)
+			at, ok := jsdate.Parse(tc.value, loc)
 			if ok != (tc.want != "") || (ok && valveISO(at) != tc.want) {
-				t.Errorf("parseDailyScheduleDate(%q) = %s, %t, want %q", tc.value, valveISO(at), ok, tc.want)
+				t.Errorf("Parse(%q) = %s, %t, want %q", tc.value, valveISO(at), ok, tc.want)
 			}
 		})
 	}

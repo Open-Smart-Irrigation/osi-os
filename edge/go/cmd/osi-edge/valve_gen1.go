@@ -14,7 +14,7 @@ import (
 // Decode the Gen1 fields consumed by local reporting and the plan ACK ledger.
 // The vendor decoder returns a telemetry object even for an unrecognized frame.
 func decodeValveGen1(raw jsvalue.Value) jsvalue.Value {
-	if !raw.Truthy() {
+	if !raw.Truthy() || raw.StringThrows() {
 		return jsvalue.Value{}
 	}
 	payload := strings.Map(func(r rune) rune {

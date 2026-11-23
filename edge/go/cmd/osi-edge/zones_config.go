@@ -16,6 +16,8 @@ import (
 	"unicode/utf16"
 
 	"osi-edge/internal/httpbody"
+	"osi-edge/internal/jsdate"
+	"osi-edge/internal/jstimezone"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -180,8 +182,7 @@ func (u *zoneConfigUpdate) text(column string, value jsvalue.Value) bool {
 	case jsvalue.Null:
 		u.set(column, nil)
 	default:
-		if value.StringThrows() {
-			u.literalError = errors.New("Cannot convert object to primitive value")
+		if u.rejectConversion(value) {
 			return false
 		}
 		text := value.ToString()
@@ -215,42 +216,79 @@ func (u *zoneConfigUpdate) positiveNumber(column string, v jsvalue.Value, max fl
 	if math.IsNaN(number) || math.IsInf(number, 0) || number <= 0 || number > max {
 		return false
 	}
-	// The old SQL writes String(number) as a literal. Bind the same decimal
-	// spelling and let the REAL column apply SQLite's numeric conversion.
-	decimal := jsvalue.Num(number).ToString()
-	if number < 0x1p-970 {
-		// The Go driver's double-double correction can underflow here.
-		// Recreate the oracle's long-double conversion, then bind the REAL.
-		u.set(column, sqlite344SmallReal(decimal))
-	} else {
-		u.set(column, decimal)
-	}
+	// The original UPDATE embeds String(number) as a SQLite REAL literal.
+	// Bind the result of the oracle's conversion to preserve its stored bits.
+	u.set(column, sqlite344Real(jsvalue.Num(number).ToString()))
 	return true
 }
 
-var sqlite344SmallRealScales = func() [3]*big.Float {
-	var scales [3]*big.Float
-	for i, text := range [...]string{"1e-100", "1e-10", "1e-1"} {
-		scales[i], _, _ = big.ParseFloat(text, 10, 64, big.ToNearestEven)
+func (u *zoneConfigUpdate) rejectConversion(value jsvalue.Value) bool {
+	if !value.StringThrows() {
+		return false
+	}
+	u.literalError = errors.New(jsvalue.PrimitiveConversionError)
+	return true
+}
+
+var sqlite344RealScales = func() [2][3]*big.Float {
+	var scales [2][3]*big.Float
+	for sign, constants := range [2][3]string{
+		{"1e-100", "1e-10", "1e-1"},
+		{"1e100", "1e10", "1e1"},
+	} {
+		for i, text := range constants {
+			scales[sign][i], _, _ = big.ParseFloat(text, 10, 64, big.ToNearestEven)
+		}
 	}
 	return scales
 }()
 
-// SQLite 3.44.2 on the pinned x86 oracle scales a decimal significand with
-// 64-bit long-double precision before converting to binary64. The caller
-// supplies a short, positive scientific-notation String(number).
-func sqlite344SmallReal(decimal string) float64 {
+// sqlite344Real mirrors the x86 SQLite 3.44.2 oracle's long-double path in
+// sqlite3AtoF for a finite positive JavaScript number's decimal spelling.
+func sqlite344Real(decimal string) float64 {
 	mantissa, exponent, _ := strings.Cut(decimal, "e")
-	digits := strings.Replace(mantissa, ".", "", 1)
-	significand, _ := strconv.ParseUint(digits, 10, 64)
+	integer, fraction, _ := strings.Cut(mantissa, ".")
 	power, _ := strconv.Atoi(exponent)
-	power -= len(digits) - 1
+	var significand uint64
+	const digitLimit = (math.MaxUint64 - 9) / 10
+	for i, digit := range integer {
+		significand = 10*significand + uint64(digit-'0')
+		if significand >= digitLimit {
+			power += len(integer) - i - 1
+			break
+		}
+	}
+	for _, digit := range fraction {
+		if significand >= digitLimit {
+			break
+		}
+		significand = 10*significand + uint64(digit-'0')
+		power--
+	}
+	if significand == 0 {
+		return 0
+	}
+	for power > 0 && significand < math.MaxUint64/10 {
+		significand *= 10
+		power--
+	}
+	for power < 0 && significand%10 == 0 {
+		significand /= 10
+		power++
+	}
+	if power == 0 {
+		return float64(significand)
+	}
 
+	scale := sqlite344RealScales[1]
+	if power < 0 {
+		scale, power = sqlite344RealScales[0], -power
+	}
 	value := new(big.Float).SetPrec(64).SetUint64(significand)
 	for i, step := range [...]int{100, 10, 1} {
-		for power <= -step {
-			value.Mul(value, sqlite344SmallRealScales[i])
-			power += step
+		for power >= step {
+			value.Mul(value, scale[i])
+			power -= step
 		}
 	}
 	number, _ := value.Float64()
@@ -265,13 +303,24 @@ func buildZoneConfigUpdate(body jsvalue.Value, timezone string, now time.Time) (
 		!update.text("irrigation_method", body.Get("irrigationMethod")) {
 		return update, ""
 	}
-	if !update.positiveNumber("area_m2", configAlias(body, "areaM2", "area_m2"), math.MaxFloat64) {
+	area := configAlias(body, "areaM2", "area_m2")
+	if update.rejectConversion(area) {
+		return update, ""
+	}
+	if !update.positiveNumber("area_m2", area, math.MaxFloat64) {
 		return update, "Area must be greater than 0"
 	}
-	if !update.positiveNumber("irrigation_efficiency_pct", configAlias(body, "irrigationEfficiencyPct", "irrigation_efficiency_pct"), 100) {
+	efficiency := configAlias(body, "irrigationEfficiencyPct", "irrigation_efficiency_pct")
+	if update.rejectConversion(efficiency) {
+		return update, ""
+	}
+	if !update.positiveNumber("irrigation_efficiency_pct", efficiency, 100) {
 		return update, "Irrigation efficiency must be between 0 and 100"
 	}
 	if value := configAlias(body, "schedulingMode", "scheduling_mode"); value.Kind != jsvalue.Undefined {
+		if update.rejectConversion(value) {
+			return update, ""
+		}
 		mode := normalizedConfigText(value)
 		switch mode {
 		case "", "local":
@@ -283,10 +332,16 @@ func buildZoneConfigUpdate(body jsvalue.Value, timezone string, now time.Time) (
 		update.set("scheduling_mode", mode)
 	}
 	if value := configAlias(body, "predictionCardEnabled", "prediction_card_enabled"); value.Kind != jsvalue.Undefined {
+		if update.rejectConversion(value) {
+			return update, ""
+		}
 		enabled := value.Kind == jsvalue.Number && value.Num == 1 || strings.ToLower(value.ToString()) == "true"
 		update.set("prediction_card_enabled", enabled)
 	}
 	if value := configAlias(body, "weatherSource", "weather_source"); value.Kind != jsvalue.Undefined {
+		if update.rejectConversion(value) {
+			return update, ""
+		}
 		provider := normalizedConfigText(value)
 		if provider == "" {
 			provider = "auto"
@@ -306,10 +361,13 @@ func buildZoneConfigUpdate(body jsvalue.Value, timezone string, now time.Time) (
 	start := configAlias(body, "stageStartedOn", "stage_started_on")
 	var explicitDate any
 	if start.Kind != jsvalue.Null && start.Kind != jsvalue.Undefined {
+		if update.rejectConversion(start) {
+			return update, ""
+		}
 		date := jsvalue.Trim(start.ToString())
 		if date != "" {
-			parsed, err := time.Parse(time.DateOnly, date)
-			if err != nil || !stageStartDate.MatchString(date) || parsed.Year() < 100 {
+			parsed, valid := jsdate.Parse(date, time.UTC)
+			if !valid || !stageStartDate.MatchString(date) || parsed.Year() < 100 || jsdate.ISOString(parsed)[:10] != date {
 				return update, "stageStartedOn must be YYYY-MM-DD or null"
 			}
 			explicitDate = date
@@ -377,7 +435,7 @@ func (u *zoneConfigUpdate) setStageStart(requestTZ jsvalue.Value, timezone strin
 			}
 		}
 		u.sets = append(u.sets, "stage_started_on=CASE WHEN ("+storedZoneStage+")=? THEN stage_started_on ELSE ? END")
-		u.args = append(u.args, key, now.In(zoneLocation(timezone, now)).Format(time.DateOnly))
+		u.args = append(u.args, key, now.In(jstimezone.Location(timezone)).Format(time.DateOnly))
 	}
 }
 

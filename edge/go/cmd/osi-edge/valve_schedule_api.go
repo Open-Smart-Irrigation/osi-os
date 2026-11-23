@@ -16,6 +16,7 @@ import (
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/httpbody"
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -69,28 +70,26 @@ func scheduleAuthSecret() (string, error) {
 	return "", scheduleRefusal(503, "auth_unavailable", "Valve authentication is unavailable")
 }
 
-func (b *backend) valveSchedules(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {
+func valveAPISession(w http.ResponseWriter, r *http.Request, now time.Time) (auth.Session, bool) {
 	secret, err := scheduleAuthSecret()
 	if err != nil {
 		replyScheduleError(w, err)
-		return
+		return auth.Session{}, false
 	}
-	now := time.Now()
 	header := r.Header.Get("Authorization")
 	session, failure := auth.VerifyBearer(header, now.UnixMilli(), func() (string, error) { return secret, nil })
-	// The valve API requires an integer id, a short username and a positive expiry.
-	if failure == nil {
-		part, _, _ := strings.Cut(jsvalue.Trim(header[7:]), ".")
-		token, _ := auth.DecodeTokenPart(part)
-		exp := token.Get("exp").ToNumber()
-		if exp <= 0 || math.IsNaN(exp) || math.IsInf(exp, 0) ||
-			session.UserID <= 0 || math.Trunc(session.UserID) != session.UserID ||
-			len(session.Username.Text) > 120 {
-			failure = &auth.AuthError{Status: 401}
-		}
-	}
-	if failure != nil {
+	if failure != nil || session.Expiration <= 0 || math.IsNaN(session.Expiration) || math.IsInf(session.Expiration, 0) ||
+		session.UserID <= 0 || math.Trunc(session.UserID) != session.UserID || len(session.Username.Text) > 120 {
 		replyScheduleError(w, scheduleRefusal(401, "unauthorized", "Unauthorized"))
+		return auth.Session{}, false
+	}
+	return session, true
+}
+
+func (b *backend) valveSchedules(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {
+	now := time.Now()
+	session, ok := valveAPISession(w, r, now)
+	if !ok {
 		return
 	}
 	path := valveSchedulesPath.FindStringSubmatch(r.URL.EscapedPath())
@@ -237,58 +236,25 @@ func scheduleGatewaySetting(ctx context.Context, db scheduleQueryer, key string)
 	return value.String
 }
 
-var valveFireAt = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?([Zz]|[+-]\d{2}:?\d{2})?$`)
+var valveFireAt = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T`)
 
 func scheduleFireAt(raw string, loc *time.Location) (time.Time, bool) {
-	match := valveFireAt.FindStringSubmatch(raw)
-	if match == nil || match[3] == "00" || match[3] > "31" {
+	if !valveFireAt.MatchString(raw) {
 		return time.Time{}, false
 	}
-	// Date.parse accepts a day up to 31 even if it overflows the month.
-	day := match[3]
-	match[3] = "01"
-	hour := match[4]
-	if hour == "24" {
-		if match[5] != "00" || (match[6] != "" && match[6] != "00") || strings.Trim(match[7], "0") != "" {
-			return time.Time{}, false
-		}
-		match[4] = "00"
-	}
-	second := match[6]
-	if second == "" {
-		second = "00"
-	}
-	fraction := ""
-	if match[7] != "" {
-		fraction = "." + match[7][:min(3, len(match[7]))]
-	}
-	offset := strings.ToUpper(match[8])
-	if len(offset) == 5 {
-		offset = offset[:3] + ":" + offset[3:]
-	}
-	if len(offset) == 6 && (offset[1:3] > "23" || offset[4:6] > "59") {
-		return time.Time{}, false
-	}
-	dayOffset := int(day[0]-'0')*10 + int(day[1]-'0') - 1
-	if hour == "24" {
-		dayOffset++
-	}
-	wall := strings.Join(match[1:4], "-") + "T" + match[4] + ":" + match[5] + ":" + second + fraction
-	if offset == "" {
-		naive, err := time.Parse("2006-01-02T15:04:05", wall)
-		if err != nil {
-			return time.Time{}, false
-		}
-		return resolveScheduleWall(naive.AddDate(0, 0, dayOffset), loc), true
-	}
-	at, err := time.Parse(time.RFC3339Nano, wall+offset)
-	return at.AddDate(0, 0, dayOffset), err == nil
+	return jsdate.Parse(raw, loc)
 }
 
 func parseValveSchedule(body jsvalue.Value) (jsvalue.Value, error) {
 	invalid := func(code, message string) (jsvalue.Value, error) {
 		return jsvalue.Value{}, scheduleRefusal(422, code, message)
 	}
+	rawKind, rawDuration := body.Get("kind"), body.Get("duration_minutes")
+	if rawKind.StringThrows() || rawDuration.StringThrows() {
+		return jsvalue.Value{}, errors.New(jsvalue.PrimitiveConversionError)
+	}
+	kind := strings.ToUpper(rawKind.OrEmpty().ToString())
+	duration := jsvalue.Num(rawDuration.ToNumber())
 	label := body.Get("label")
 	switch label.Kind {
 	case jsvalue.String:
@@ -298,12 +264,14 @@ func parseValveSchedule(body jsvalue.Value) (jsvalue.Value, error) {
 	default:
 		return invalid("invalid_label", "label must be a string")
 	}
-	kind := strings.ToUpper(body.Get("kind").OrEmpty().ToString())
-	duration := jsvalue.Num(body.Get("duration_minutes").ToNumber())
 	mask, start, fire := jsvalue.Nil(), jsvalue.Nil(), jsvalue.Nil()
 	switch kind {
 	case "WEEKLY":
-		mask, start = jsvalue.Num(body.Get("weekdays_mask").ToNumber()), body.Get("start_time")
+		rawMask := body.Get("weekdays_mask")
+		if rawMask.StringThrows() {
+			return jsvalue.Value{}, errors.New(jsvalue.PrimitiveConversionError)
+		}
+		mask, start = jsvalue.Num(rawMask.ToNumber()), body.Get("start_time")
 		if !valveWhole(mask, 1, 127) {
 			return invalid("invalid_weekdays", "weekdays_mask must be 1..127")
 		}

@@ -102,6 +102,9 @@ func (v Value) ToString() string {
 	}
 }
 
+// PrimitiveConversionError is V8's message for a failed JSON value conversion.
+const PrimitiveConversionError = "Cannot convert object to primitive value"
+
 // StringThrows reports whether JavaScript String(v) throws a TypeError. A
 // parsed object with an own "toString" key shadows Object.prototype.toString
 // with a non-callable value, ToPrimitive then falls through to valueOf, which

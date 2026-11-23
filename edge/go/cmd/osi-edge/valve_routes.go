@@ -92,8 +92,9 @@ type valveListRow struct {
 	scheduleCount               int
 }
 
-func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, request httpbody.Body) {
-	session, ok := b.valveUser(w, r, false)
+func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
+	now := time.Now()
+	session, ok := valveAPISession(w, r, now)
 	if !ok {
 		return
 	}
@@ -112,7 +113,6 @@ func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, r
 			return
 		}
 	}
-	now := time.Now()
 	valves, err := b.valveListRows(ctx, session.UserID)
 	if err != nil {
 		valveServerError(w, err)
@@ -265,7 +265,7 @@ func (b *backend) cancellableValves(ctx context.Context, eui string) ([]cancella
 		if transport.Get("physical_run").Kind == jsvalue.Object || (seen.Get("open").Truthy() && seen.Get("closed").Truthy()) {
 			continue
 		}
-		if q := transport.Get("queue_id"); q.Truthy() {
+		if q := transport.Get("queue_id"); q.Truthy() && !q.StringThrows() {
 			v.queueID = q.ToString()
 		}
 		active = append(active, v)
@@ -285,6 +285,16 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 	if eui == "" {
 		reply(400, "Missing valve deveui")
 		return
+	}
+	body := request.Value
+	rawReason := zoneFallback(body.Get("reason"), jsvalue.Str("operator_cancel"))
+	if rawReason.StringThrows() {
+		reply(500, jsvalue.PrimitiveConversionError)
+		return
+	}
+	reason := rawReason.TrimmedString().ToString()
+	if reason == "" {
+		reason = "operator_cancel"
 	}
 	ctx := r.Context()
 	scoped := scopedAccess()
@@ -314,7 +324,6 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 			return
 		}
 	}
-	body := request.Value
 	b.writes.RLock()
 	defer b.writes.RUnlock()
 	valveWriter.Lock()
@@ -335,6 +344,15 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 		reply(403, "Valve is claimed by another user")
 		return
 	}
+	rawExpectation := body.Get("expectation_id")
+	if rawExpectation.StringThrows() {
+		reply(500, jsvalue.PrimitiveConversionError)
+		return
+	}
+	var expectation string
+	if rawExpectation.Kind != jsvalue.Undefined && rawExpectation.Kind != jsvalue.Null {
+		expectation = rawExpectation.TrimmedString().ToString()
+	}
 	active, err := b.cancellableValves(ctx, eui)
 	if err != nil {
 		log.Printf("cancel valve active commands: %v", err)
@@ -342,7 +360,7 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
-	target, queue, ambiguity, err := b.selectValveCancel(ctx, eui, active, body.Get("expectation_id").OrEmpty().TrimmedString().ToString())
+	target, queue, ambiguity, err := b.selectValveCancel(ctx, eui, active, expectation)
 	if err != nil {
 		log.Printf("select valve cancellation: %v", err)
 		reply(500, "Unable to cancel STREGA actuation")
@@ -360,10 +378,6 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 	if target.state == "" {
 		reply(409, "That actuation is no longer active", jsvalue.Property("error", jsvalue.Str("actuation_not_active")))
 		return
-	}
-	reason := zoneFallback(body.Get("reason"), jsvalue.Str("operator_cancel")).TrimmedString().ToString()
-	if reason == "" {
-		reason = "operator_cancel"
 	}
 	b.cancelSelectedValve(w, ctx, eui, target, active, queue, reason)
 }

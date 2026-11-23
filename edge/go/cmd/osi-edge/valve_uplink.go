@@ -28,17 +28,21 @@ func (b *backend) ingestSTREGA(ctx context.Context, uplink ingest.Uplink) error 
 		return err
 	}
 	info := event.Get("deviceInfo")
+	rawApp, rawProfile, rawName, rawEUI := info.Get("applicationId"), info.Get("deviceProfileId"), info.Get("deviceProfileName"), info.Get("devEui")
+	if rawApp.StringThrows() || rawProfile.StringThrows() || rawName.StringThrows() || rawEUI.StringThrows() {
+		return errors.New(jsvalue.PrimitiveConversionError)
+	}
 	app := envValveValue("CHIRPSTACK_APP_FIELD_TESTER")
-	if app != "" && strings.EqualFold(app, jsvalue.Trim(info.Get("applicationId").OrEmpty().ToString())) {
+	if app != "" && strings.EqualFold(app, jsvalue.Trim(rawApp.OrEmpty().ToString())) {
 		return nil
 	}
-	profile := jsvalue.Trim(info.Get("deviceProfileId").OrEmpty().ToString())
-	name := strings.ToUpper(info.Get("deviceProfileName").OrEmpty().ToString())
+	profile := jsvalue.Trim(rawProfile.OrEmpty().ToString())
+	name := strings.ToUpper(rawName.OrEmpty().ToString())
 	strega, gen2 := envValveValue("CHIRPSTACK_PROFILE_STREGA"), envValveValue("CHIRPSTACK_PROFILE_STREGA_GEN2")
 	if !strings.Contains(name, "STREGA") && (profile == "" || (profile != strega && profile != gen2)) {
 		return nil
 	}
-	eui := strings.ToUpper(jsvalue.Trim(info.Get("devEui").OrEmpty().ToString()))
+	eui := strings.ToUpper(jsvalue.Trim(rawEUI.OrEmpty().ToString()))
 	if eui == "" {
 		return nil
 	}
@@ -52,7 +56,12 @@ func (b *backend) ingestSTREGA(ctx context.Context, uplink ingest.Uplink) error 
 	if !hasDecoded {
 		decoded = decodeValveGen1(event.Get("data"))
 	}
-	ackErr := b.recordValveACK(ctx, eui, event, decoded, uplink.Received)
+	var ackErr error
+	if event.Get("data").StringThrows() || event.Get("fPort").StringThrows() {
+		ackErr = errors.New(jsvalue.PrimitiveConversionError)
+	} else {
+		ackErr = b.recordValveACK(ctx, eui, event, decoded, uplink.Received)
+	}
 	if !hasDecoded && (isGen2 || decoded.Kind == jsvalue.Undefined) {
 		return ackErr
 	}
@@ -64,6 +73,14 @@ func (b *backend) ingestValveReport(ctx context.Context, eui string, event, deco
 	bit := decoded.Get("Valve")
 	if bit.Kind == jsvalue.Undefined || bit.Kind == jsvalue.Null {
 		bit = decoded.Get("Actuator")
+	}
+	if bit.StringThrows() || event.Get("time").StringThrows() {
+		return errors.New(jsvalue.PrimitiveConversionError)
+	}
+	for _, field := range [...]string{"Temperature", "Hygrometry", "Battery", "Tamper", "Cable", "Leakage", "Fraud"} {
+		if decoded.Get(field).StringThrows() {
+			return errors.New(jsvalue.PrimitiveConversionError)
+		}
 	}
 	switch jsvalue.Trim(bit.ToString()) {
 	case "1":

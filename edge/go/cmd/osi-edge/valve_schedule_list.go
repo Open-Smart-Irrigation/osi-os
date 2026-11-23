@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
-	"strings"
 	"time"
 
+	"osi-edge/internal/jstimezone"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -41,13 +41,8 @@ func (b *backend) nextValveRun(ctx context.Context, eui, fallback string, now ti
 			if tz == "" {
 				tz = fallback
 			}
-			wall, err := time.Parse("15:04", start.String)
-			if err == nil {
-				loc, err := time.LoadLocation(tz)
-				if err != nil {
-					return jsvalue.Nil(), err
-				}
-				at = nextWeeklyValveRun(now, loc, weekdays.Int64, wall.Hour(), wall.Minute())
+			if minute, valid := planStart(start.String); valid {
+				at = nextWeeklyValveRun(now, jstimezone.Location(tz), weekdays.Int64, minute/60, minute%60)
 			}
 		}
 		if !at.IsZero() && !at.Before(now) && (best.IsZero() || at.Before(best)) {
@@ -207,8 +202,8 @@ func (b *backend) valveGatewayTimezone(ctx context.Context) string {
 	if err := b.db.QueryRowContext(ctx, "SELECT value FROM app_settings WHERE key='gateway_timezone'").Scan(&name); err != nil {
 		return "UTC"
 	}
-	if tz := strings.TrimSpace(name.String); tz != "" {
-		return tz
+	if name.String != "" {
+		return name.String
 	}
 	return "UTC"
 }

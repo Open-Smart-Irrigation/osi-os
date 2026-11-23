@@ -1,17 +1,35 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"time"
 
-	"osi-edge/internal/ingest"
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
 func (b *backend) publishKiwiTelemetry(event, info jsvalue.Value, now time.Time) error {
-	if b.cloud == nil || !isKiwiProfile(info.Get("deviceProfileId"), info.Get("deviceProfileName")) {
+	if b.cloud == nil {
 		return nil
+	}
+	profileID, profileName := info.Get("deviceProfileId"), info.Get("deviceProfileName")
+	if profileID.StringThrows() || profileName.StringThrows() || info.Get("devEui").StringThrows() {
+		return errors.New(jsvalue.PrimitiveConversionError)
+	}
+	if !isKiwiProfile(profileID, profileName) {
+		return nil
+	}
+	decoded := event.Get("object")
+	for _, fields := range [][2]string{{"swt_wm1", "watermark1_frequency"}, {"swt_wm2", "watermark2_frequency"}} {
+		reading := decoded.Get(fields[0])
+		if reading.Kind == jsvalue.Undefined || reading.Kind == jsvalue.Null {
+			reading = decoded.Get(fields[1])
+		}
+		if reading.StringThrows() {
+			return errors.New(jsvalue.PrimitiveConversionError)
+		}
 	}
 	topic, value := kiwiTelemetry(event, info, now)
 	payload, err := jsvalue.Stringify(value)
@@ -33,7 +51,7 @@ func kiwiTelemetry(event, info jsvalue.Value, now time.Time) (string, jsvalue.Va
 	}
 	stamp := event.Get("time")
 	if !stamp.Truthy() {
-		stamp = jsvalue.Str(ingest.ISOTime(now))
+		stamp = jsvalue.Str(jsdate.ISOString(now))
 	}
 	decoded := event.Get("object")
 	light := decoded.Get("light_intensity")

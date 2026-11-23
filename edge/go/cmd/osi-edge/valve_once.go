@@ -17,6 +17,7 @@ import (
 	"github.com/chirpstack/chirpstack/api/go/v4/api"
 	"github.com/google/uuid"
 
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -157,7 +158,7 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 		return errors.New("invalid one-time duration")
 	}
 	phase, _, dispatchErr := b.dispatchValve(ctx, row.valve, row.command, valveOpen, row.minutes,
-		valveDispatchOptions{scheduleID: row.id, fireAt: fire, existingID: row.expectation.String})
+		valveDispatchOptions{scheduleID: row.id, fireAt: fire, fireAtText: row.fireAt, existingID: row.expectation.String})
 	if phase == "ACCEPTED" {
 		if dispatchErr != nil {
 			log.Printf("one-time receipt %s: %v", row.id, dispatchErr)
@@ -295,7 +296,7 @@ func valveAckInstant(raw string) (time.Time, bool) {
 	if !strings.Contains(raw, "T") {
 		raw = strings.Replace(raw, " ", "T", 1) + "Z"
 	}
-	return parseDailyScheduleDate(raw, dailyScheduleLocation())
+	return jsdate.Parse(raw, dailyScheduleLocation())
 }
 
 func savedValveOnceDeadline(state jsvalue.Value, attempted string) (valveOnceDeadline, bool) {
@@ -708,6 +709,9 @@ func (b *backend) valveOnceQueueMatch(ctx context.Context, row valveOnceIntent, 
 			return "", nil
 		}
 		if id := other.Get("queue_id"); id.Truthy() {
+			if id.StringThrows() {
+				return "", errors.New(jsvalue.PrimitiveConversionError)
+			}
 			otherIDs[id.ToString()] = true
 			continue
 		}
@@ -729,10 +733,13 @@ func (b *backend) valveOnceQueueMatch(ctx context.Context, row valveOnceIntent, 
 			return "", nil
 		}
 		if id := other.Get("queue_id"); id.Truthy() {
+			if id.StringThrows() {
+				return "", errors.New(jsvalue.PrimitiveConversionError)
+			}
 			otherIDs[id.ToString()] = true
 			continue
 		}
-		if payload := other.Get("data"); payload.Truthy() && payload.ToString() != encoded {
+		if payload := other.Get("data"); payload.Truthy() && (payload.Kind != jsvalue.String || payload.ToString() != encoded) {
 			continue
 		}
 		expiry := valveOnceAppliedExpiry(other, sql.NullString{})
@@ -741,10 +748,16 @@ func (b *backend) valveOnceQueueMatch(ctx context.Context, row valveOnceIntent, 
 			return "", nil
 		}
 	}
+	storedID := state.Get("queue_id")
 	for _, item := range queue {
 		id := item.GetId()
-		if id != "" && (!state.Get("queue_id").Truthy() || state.Get("queue_id").ToString() == id) &&
-			!otherIDs[id] && item.GetFPort() == port && bytes.Equal(item.GetData(), frame) {
+		if id == "" || item.GetFPort() != port || !bytes.Equal(item.GetData(), frame) {
+			continue
+		}
+		if storedID.StringThrows() {
+			return "", errors.New(jsvalue.PrimitiveConversionError)
+		}
+		if (!storedID.Truthy() || storedID.ToString() == id) && !otherIDs[id] {
 			return id, nil
 		}
 	}

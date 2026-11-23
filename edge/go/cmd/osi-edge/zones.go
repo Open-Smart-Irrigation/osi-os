@@ -48,6 +48,10 @@ func (b *backend) zoneBearer(r *http.Request) (auth.Session, *auth.AuthError) {
 }
 
 func zoneLegacyAuthFailure(w http.ResponseWriter, failure *auth.AuthError) {
+	if failure.Coercion {
+		deviceAPICoercionFailure(w)
+		return
+	}
 	status, text := failure.Status, failure.Message
 	const nullUserID = "Cannot read properties of null (reading 'userId')"
 	if failure.SignedPayload != nil && jsvalue.Trim(*failure.SignedPayload) == "null" {

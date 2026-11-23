@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"osi-edge/internal/ingest"
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -39,18 +40,23 @@ func (k *kiwiIngest) handle(b *backend, ctx context.Context, uplink ingest.Uplin
 		return fmt.Errorf("parse uplink: %w", err)
 	}
 	info := event.Get("deviceInfo")
+	application := info.Get("applicationId").OrEmpty()
+	if application.StringThrows() {
+		return errors.New(jsvalue.PrimitiveConversionError)
+	}
 	if testerApp := jsvalue.Trim(os.Getenv("CHIRPSTACK_APP_FIELD_TESTER")); testerApp != "" &&
-		strings.EqualFold(testerApp, jsvalue.Trim(info.Get("applicationId").OrEmpty().ToString())) {
+		strings.EqualFold(testerApp, jsvalue.Trim(application.ToString())) {
 		return nil
 	}
 
 	// The storage node also recognizes top-level profile fields. Build
 	// Telemetry uses deviceInfo alone, so its profile check is separate.
 	now := time.Now()
-	if isKiwiProfile(
-		kiwiFirstPresent(info.Get("deviceProfileId"), event.Get("deviceProfileId")),
-		kiwiFirstPresent(info.Get("deviceProfileName"), event.Get("deviceProfileName")),
-	) {
+	profileID := kiwiFirstPresent(info.Get("deviceProfileId"), event.Get("deviceProfileId"))
+	profileName := kiwiFirstPresent(info.Get("deviceProfileName"), event.Get("deviceProfileName"))
+	if profileID.StringThrows() || profileName.StringThrows() {
+		err = errors.New(jsvalue.PrimitiveConversionError)
+	} else if isKiwiProfile(profileID, profileName) {
 		err = k.store(b, ctx, event, info, now)
 	}
 	return errors.Join(err, b.publishKiwiTelemetry(event, info, now))
@@ -72,6 +78,9 @@ func (k *kiwiIngest) store(b *backend, ctx context.Context, event, info jsvalue.
 	if !rawEUI.Truthy() {
 		return errors.New("missing devEui in payload")
 	}
+	if rawEUI.StringThrows() {
+		return errors.New(jsvalue.PrimitiveConversionError)
+	}
 	eui := strings.ToUpper(jsvalue.Trim(rawEUI.ToString()))
 	key := ingest.EventKey("kiwi", event)
 	if k.dedup.duplicate(eui, key, now) {
@@ -90,12 +99,17 @@ func (k *kiwiIngest) store(b *backend, ctx context.Context, event, info jsvalue.
 		return errors.New("empty devEui after normalization")
 	}
 	if stamp.Before(kiwiTimestampFloor) || stamp.After(now.Add(time.Hour)) {
-		log.Printf("ingest kiwi: timestamp_clamped: %s to %s", ingest.ISOTime(stamp), ingest.ISOTime(now))
+		log.Printf("ingest kiwi: timestamp_clamped: %s to %s", jsdate.ISOString(stamp), jsdate.ISOString(now))
 		stamp = now
 	}
 
-	wm1 := kiwiKPa(kiwiFinite(kiwiFirstPresent(decoded.Get("watermark1_frequency"), decoded.Get("input5_frequency"))))
-	wm2 := kiwiKPa(kiwiFinite(kiwiFirstPresent(decoded.Get("watermark2_frequency"), decoded.Get("input6_frequency"))))
+	rawWM1 := kiwiFirstPresent(decoded.Get("watermark1_frequency"), decoded.Get("input5_frequency"))
+	rawWM2 := kiwiFirstPresent(decoded.Get("watermark2_frequency"), decoded.Get("input6_frequency"))
+	light, temperature, humidity := decoded.Get("light_intensity"), decoded.Get("ambient_temperature"), decoded.Get("relative_humidity")
+	if rawWM1.StringThrows() || rawWM2.StringThrows() || light.StringThrows() || temperature.StringThrows() || humidity.StringThrows() {
+		return errors.New(jsvalue.PrimitiveConversionError)
+	}
+	wm1, wm2 := kiwiKPa(kiwiFinite(rawWM1)), kiwiKPa(kiwiFinite(rawWM2))
 	// Keep the partial-index conflict target and let the existing FK and
 	// triggers govern unknown devices and outbox writes.
 	b.writes.RLock()
@@ -107,10 +121,10 @@ func (k *kiwiIngest) store(b *backend, ctx context.Context, event, info jsvalue.
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(deveui, uplink_key) WHERE uplink_key IS NOT NULL DO NOTHING`,
 		eui, kiwiSQLNumber(wm1), kiwiSQLNumber(wm2), kiwiSQLNumber(wm1), kiwiSQLNumber(wm2),
-		kiwiSQLNumber(kiwiFinite(decoded.Get("light_intensity"))),
-		kiwiSQLNumber(kiwiFinite(decoded.Get("ambient_temperature"))),
-		kiwiSQLNumber(kiwiFinite(decoded.Get("relative_humidity"))),
-		ingest.ISOTime(stamp), kiwiSQLKey(key))
+		kiwiSQLNumber(kiwiFinite(light)),
+		kiwiSQLNumber(kiwiFinite(temperature)),
+		kiwiSQLNumber(kiwiFinite(humidity)),
+		jsdate.ISOString(stamp), kiwiSQLKey(key))
 	return err
 }
 

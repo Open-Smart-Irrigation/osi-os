@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -243,6 +244,6 @@ func validArchiveInstant(value jsvalue.Value) bool {
 	if value.Kind != jsvalue.String || !archiveInstant.MatchString(raw) {
 		return false
 	}
-	_, err := time.Parse(time.RFC3339Nano, raw)
-	return err == nil
+	at, ok := jsdate.Parse(raw, time.UTC)
+	return ok && jsdate.ISOString(at)[:19] == raw[:19]
 }

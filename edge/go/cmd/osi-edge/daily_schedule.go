@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsnum"
 	"osi-edge/internal/jsvalue"
 )
@@ -125,7 +126,7 @@ func decideDailyZone(zone, reading jsvalue.Value, metric string, now time.Time) 
 		minutes = 10
 	}
 	minutes = min(240, minutes)
-	last, valid := parseDailyScheduleDate(zone.Get("last_triggered_at").OrEmpty().ToString(), dailyScheduleLocation())
+	last, valid := jsdate.Parse(zone.Get("last_triggered_at").OrEmpty().ToString(), dailyScheduleLocation())
 	alreadyFired := valid && last.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly)
 	if metric == "DENDRO" {
 		return decideDailyDendro(zone, reading, minutes, alreadyFired, now)
@@ -301,6 +302,6 @@ func dailyDateValue(v jsvalue.Value) time.Time {
 	if v.Kind == jsvalue.Number && math.Abs(v.Num) <= 8.64e15 {
 		return time.UnixMilli(int64(v.Num))
 	}
-	at, _ := parseDailyScheduleDate(v.OrEmpty().ToString(), dailyScheduleLocation())
+	at, _ := jsdate.Parse(v.OrEmpty().ToString(), dailyScheduleLocation())
 	return at
 }

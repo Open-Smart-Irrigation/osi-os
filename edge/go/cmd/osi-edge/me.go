@@ -22,6 +22,10 @@ func init() {
 func (b *backend) me(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
 	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
 	if failure != nil {
+		if failure.Coercion {
+			deviceAPICoercionFailure(w)
+			return
+		}
 		title := "Unauthorized"
 		if failure.Status == 500 {
 			title = "device-api failed"

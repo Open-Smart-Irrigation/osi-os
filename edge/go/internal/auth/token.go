@@ -48,6 +48,9 @@ type AuthError struct {
 	// SignedPayload is set for malformed JSON or null after checking the
 	// signature. Legacy routes differ in how they report this failure.
 	SignedPayload *string
+	// Coercion distinguishes an exception in a validly signed payload from
+	// an ordinary invalid-token response.
+	Coercion bool
 }
 
 func VerifyBearer(header string, nowMs int64, resolveSecret func() (string, error)) (Session, *AuthError) {
@@ -55,9 +58,13 @@ func VerifyBearer(header string, nowMs int64, resolveSecret func() (string, erro
 	if failure != nil {
 		return Session{}, failure
 	}
-	userID := payload.Get("userId").ToNumber()
-	username := payload.Get("username").OrEmpty().TrimmedString()
-	exp := payload.Get("exp").ToNumber()
+	rawID, rawUsername, rawExp := payload.Get("userId"), payload.Get("username").OrEmpty(), payload.Get("exp")
+	if rawID.StringThrows() || rawUsername.StringThrows() || rawExp.StringThrows() {
+		return Session{}, &AuthError{Status: 500, Message: jsvalue.PrimitiveConversionError, Coercion: true}
+	}
+	userID := rawID.ToNumber()
+	username := rawUsername.TrimmedString()
+	exp := rawExp.ToNumber()
 	if math.IsNaN(userID) || math.IsInf(userID, 0) || !username.Truthy() {
 		return Session{}, &AuthError{Status: 401, Message: "Invalid token"}
 	}

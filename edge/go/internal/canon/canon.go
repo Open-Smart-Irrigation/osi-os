@@ -15,6 +15,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsnum"
 	"osi-edge/internal/jsvalue"
 )
@@ -263,33 +264,22 @@ func assertCalendarTimestamp(value, field string) (string, error) {
 		}
 		offsetMinutes = offset
 	}
-	if month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month) ||
+	if month < 1 || month > 12 || day < 1 || day > daysInMonth(dateUTCYear(year), month) ||
 		hour > 23 || minute > 59 || second > 59 || abs(offsetMinutes) > 14*60 {
 		return "", errors.New("TypeError: protected binding " + field + " must be a valid ISO instant")
 	}
-	milliseconds := 0
-	if match[7] != "" {
-		// Node truncates fraction digits beyond milliseconds.
-		milliseconds = decimal((match[7] + "000")[:3])
+	instant, ok := jsdate.Parse(value, time.UTC)
+	if !ok {
+		return "", errors.New("TypeError: protected binding " + field + " must be a valid ISO instant")
 	}
-	var location *time.Location
-	if zone == "Z" {
-		location = time.UTC
-	} else {
-		compact := strings.Replace(zone, ":", "", 1)
-		hours, _ := strconv.Atoi(compact[1:3])
-		minutes, _ := strconv.Atoi(compact[3:])
-		seconds := hours*3600 + minutes*60
-		if zone[0] == '-' {
-			seconds = -seconds
-		}
-		location = time.FixedZone("", seconds)
+	return jsdate.ISOString(instant), nil
+}
+
+func dateUTCYear(year int) int {
+	if year < 100 {
+		return 1900 + year
 	}
-	instant := time.Date(year, time.Month(month), day, hour, minute, second, milliseconds*int(time.Millisecond), location).UTC()
-	if instant.Year() < 0 || instant.Year() > 9999 {
-		return "", errors.New("RangeError: Invalid time value")
-	}
-	return instant.Format("2006-01-02T15:04:05.000Z"), nil
+	return year
 }
 
 func daysInMonth(year, month int) int {

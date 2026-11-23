@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -29,7 +30,7 @@ func EventKey(source string, envelope jsvalue.Value) string {
 		math.Trunc(count.Num) != count.Num || stamp.Kind != jsvalue.String {
 		return ""
 	}
-	if _, valid := parseDate(stamp.ToString()); !valid {
+	if _, valid := jsdate.Parse(stamp.ToString(), nil); !valid {
 		return ""
 	}
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log"
 	"math"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/httpbody"
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -54,6 +54,10 @@ func (b *backend) findValve(ctx context.Context, eui string, cancel bool) (valve
 func (b *backend) valveUser(w http.ResponseWriter, r *http.Request, cancel bool) (auth.Session, bool) {
 	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
 	if failure != nil {
+		if failure.Coercion && !cancel {
+			deviceAPICoercionFailure(w)
+			return session, false
+		}
 		label := "Unauthorized"
 		if failure.Status == 500 {
 			label = "device-api failed"
@@ -93,6 +97,10 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 
 	body := request.Value
 	action, minutes, refusal := valveAction(body, r.URL.Query())
+	if refusal == jsvalue.PrimitiveConversionError {
+		deviceAPICoercionFailure(w)
+		return
+	}
 	if refusal != "" {
 		message(w, 400, refusal)
 		return
@@ -157,6 +165,9 @@ func valveAction(body jsvalue.Value, query url.Values) (action string, minutes i
 		return v.Kind != jsvalue.Undefined && jsvalue.Trim(v.ToString()) != ""
 	}
 	rawAction := param("action")
+	if rawAction.StringThrows() {
+		return "", 0, jsvalue.PrimitiveConversionError
+	}
 	if present(rawAction) {
 		action = strings.ToUpper(jsvalue.Trim(rawAction.ToString()))
 	}
@@ -166,6 +177,9 @@ func valveAction(body jsvalue.Value, query url.Values) (action string, minutes i
 	case "":
 		return "", 0, "Missing action (CLOSE or OPEN_FOR_DURATION)"
 	case "OPEN", "OPENVALVE", "OPEN_VALVE":
+		if rawSeconds.StringThrows() || !present(rawSeconds) && rawMinutes.StringThrows() {
+			return "", 0, jsvalue.PrimitiveConversionError
+		}
 		if !present(rawSeconds) && !present(rawMinutes) {
 			return "", 0, "Indefinite OPEN is not permitted; provide duration_seconds or use OPEN_FOR_DURATION"
 		}
@@ -179,15 +193,21 @@ func valveAction(body jsvalue.Value, query url.Values) (action string, minutes i
 	default:
 		return "", 0, "Invalid action: " + action
 	}
-	duration := rawMinutes.ToNumber()
+	if rawSeconds.StringThrows() || !present(rawSeconds) && rawMinutes.StringThrows() {
+		return "", 0, jsvalue.PrimitiveConversionError
+	}
+	var duration float64
 	if present(rawSeconds) {
 		seconds := rawSeconds.ToNumber()
 		if seconds <= 0 || math.Mod(seconds, 60) != 0 {
 			return "", 0, "duration_seconds must be a positive whole-minute duration"
 		}
 		duration = seconds / 60
-	} else if duration <= 0 || math.IsInf(duration, 0) || math.Trunc(duration) != duration {
-		return "", 0, "duration_minutes must be a positive integer"
+	} else {
+		duration = rawMinutes.ToNumber()
+		if duration <= 0 || math.IsInf(duration, 0) || math.Trunc(duration) != duration {
+			return "", 0, "duration_minutes must be a positive integer"
+		}
 	}
 	if duration > 255 {
 		return "", 0, "duration_minutes must be between 1 and 255"
@@ -243,13 +263,7 @@ func valveServerError(w http.ResponseWriter, err error) {
 	message(w, 500, "Valve request failed")
 }
 
-func valveISO(t time.Time) string {
-	t = t.UTC()
-	if year := t.Year(); year < 0 || year > 9999 {
-		return fmt.Sprintf("%+07d%s", year, t.Format("-01-02T15:04:05.000Z"))
-	}
-	return t.Format("2006-01-02T15:04:05.000Z")
-}
+func valveISO(t time.Time) string { return jsdate.ISOString(t) }
 
 func valveMinutes(minutes int) jsvalue.Value {
 	if minutes == 0 {
