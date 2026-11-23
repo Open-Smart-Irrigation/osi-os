@@ -19,8 +19,8 @@ import (
 const invalidCredentials = "Invalid username or password"
 
 func init() {
-	register("POST", "/auth/register", (*backend).authRoute)
-	register("POST", "/auth/login", (*backend).authRoute)
+	registerWithCatch("POST", "/auth/register", (*backend).authRoute, authCoercionCatch)
+	registerWithCatch("POST", "/auth/login", (*backend).authRoute, authCoercionCatch)
 }
 
 func (b *backend) authRoute(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {
@@ -37,17 +37,13 @@ func timestamp() string { return jsdate.ISOString(time.Now()) }
 
 func (b *backend) register(w http.ResponseWriter, r *http.Request, body jsvalue.Value) {
 	// auth-register-func: String(username || '').trim() runs first and can throw.
-	if body.Get("username").OrEmpty().StringThrows() {
-		message(w, 500, "Authentication request failed")
-		return
-	}
-	username := body.Get("username").OrEmpty().TrimmedString().ToString()
+	username := body.Get("username").OrEmpty().TrimmedString().MustString()
 	password := body.Get("password")
 	if username == "" || !password.Truthy() {
 		message(w, 400, "Username and password are required")
 		return
 	}
-	length := password.Get("length").ToNumber()
+	length := password.Get("length").MustNumber()
 	switch password.Kind {
 	case jsvalue.String:
 		length = float64(len(password.Text))
@@ -117,11 +113,7 @@ func (b *backend) login(w http.ResponseWriter, r *http.Request, body jsvalue.Val
 		return
 	}
 	// auth-login-func: String(username).trim() after the presence check can throw.
-	if name.StringThrows() {
-		message(w, 500, "Authentication request failed")
-		return
-	}
-	username := name.TrimmedString().ToString()
+	username := name.TrimmedString().MustString()
 	if username == "" {
 		message(w, 400, "Username is required")
 		return
@@ -245,9 +237,10 @@ func linkedGateway(user account) string {
 			if !value.Truthy() {
 				value = payload.Get("gatewayDeviceEui")
 			}
-			if value.StringThrows() {
+			text, err := value.OrEmpty().CoerceString()
+			if err != nil {
 				log.Print("linked gateway: invalid sync token gateway identity")
-			} else if eui := auth.GatewayEUI(value.OrEmpty().ToString()); eui != "" {
+			} else if eui := auth.GatewayEUI(text); eui != "" {
 				return eui
 			}
 		}

@@ -7,7 +7,6 @@ import (
 	"log"
 	"math"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -80,7 +79,7 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	if !ok {
 		return
 	}
-	eui := strings.ToUpper(jsvalue.Trim(p["deveui"]))
+	eui := jsvalue.Upper(jsvalue.Trim(p["deveui"]))
 	if eui == "" {
 		message(w, 400, "Missing valve deveui")
 		return
@@ -96,10 +95,7 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 
 	body := request.Value
 	action, minutes, refusal := valveAction(body, r.URL.RawQuery)
-	if refusal == jsvalue.PrimitiveConversionError {
-		deviceAPICoercionFailure(w)
-		return
-	}
+
 	if refusal != "" {
 		message(w, 400, refusal)
 		return
@@ -110,7 +106,7 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	defer valveWriter.Unlock()
 	var actor sql.NullString
 	err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=?",
-		session.UserID, session.Username.ToString()).Scan(&actor)
+		session.UserID, session.Username.MustString()).Scan(&actor)
 	if errors.Is(err, sql.ErrNoRows) {
 		message(w, 401, "User not found")
 		return
@@ -154,14 +150,12 @@ func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes in
 		return jsvalue.Value{}
 	}
 	present := func(v jsvalue.Value) bool {
-		return v.Kind != jsvalue.Undefined && jsvalue.Trim(v.ToString()) != ""
+		return v.Kind != jsvalue.Undefined && jsvalue.Trim(v.MustString()) != ""
 	}
 	rawAction := param("action")
-	if rawAction.StringThrows() {
-		return "", 0, jsvalue.PrimitiveConversionError
-	}
+
 	if present(rawAction) {
-		action = strings.ToUpper(jsvalue.Trim(rawAction.ToString()))
+		action = jsvalue.Upper(jsvalue.Trim(rawAction.MustString()))
 	}
 	rawMinutes := param("duration_minutes", "durationMinutes", "duration")
 	rawSeconds := param("duration_seconds", "durationSeconds")
@@ -169,9 +163,6 @@ func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes in
 	case "":
 		return "", 0, "Missing action (CLOSE or OPEN_FOR_DURATION)"
 	case "OPEN", "OPENVALVE", "OPEN_VALVE":
-		if rawSeconds.StringThrows() || !present(rawSeconds) && rawMinutes.StringThrows() {
-			return "", 0, jsvalue.PrimitiveConversionError
-		}
 		if !present(rawSeconds) && !present(rawMinutes) {
 			return "", 0, "Indefinite OPEN is not permitted; provide duration_seconds or use OPEN_FOR_DURATION"
 		}
@@ -185,18 +176,16 @@ func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes in
 	default:
 		return "", 0, "Invalid action: " + action
 	}
-	if rawSeconds.StringThrows() || !present(rawSeconds) && rawMinutes.StringThrows() {
-		return "", 0, jsvalue.PrimitiveConversionError
-	}
+
 	var duration float64
 	if present(rawSeconds) {
-		seconds := rawSeconds.ToNumber()
+		seconds := rawSeconds.MustNumber()
 		if seconds <= 0 || math.Mod(seconds, 60) != 0 {
 			return "", 0, "duration_seconds must be a positive whole-minute duration"
 		}
 		duration = seconds / 60
 	} else {
-		duration = rawMinutes.ToNumber()
+		duration = rawMinutes.MustNumber()
 		if duration <= 0 || math.IsInf(duration, 0) || math.Trunc(duration) != duration {
 			return "", 0, "duration_minutes must be a positive integer"
 		}
@@ -238,7 +227,7 @@ func (b *backend) sendValveCommand(w http.ResponseWriter, r *http.Request, valve
 		jsvalue.Property("transportPhase", jsvalue.Str(phase)),
 		jsvalue.Property("queue_id", jsvalue.Str(queueID)),
 	}
-	if action == valveOpen && strings.EqualFold(valve.state.String, "OPEN") {
+	if action == valveOpen && jsvalue.Upper(valve.state.String) == "OPEN" {
 		result = append(result,
 			jsvalue.Property("warning", jsvalue.Str("valve_last_reported_open")),
 			jsvalue.Property("valve_last_report", jsvalue.Obj(

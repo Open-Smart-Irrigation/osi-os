@@ -63,7 +63,7 @@ func planError(code string, day, count jsvalue.Value, ids ...jsvalue.Value) jsva
 }
 
 func activePlanRow(row jsvalue.Value) bool {
-	return row.Get("kind").ToString() == "WEEKLY" && jsvalue.Num(row.Get("enabled").ToNumber()).Truthy() &&
+	return row.Get("kind").MustString() == "WEEKLY" && jsvalue.Num(row.Get("enabled").MustNumber()).Truthy() &&
 		!row.Get("deleted_at").Truthy()
 }
 
@@ -71,17 +71,17 @@ func compileValvePlan(schedules []jsvalue.Value) valvePlan {
 	plan := valvePlan{labels: make(map[string]jsvalue.Value)}
 	for _, row := range schedules {
 		id, label := row.Get("schedule_uuid"), row.Get("label")
-		plan.labels[id.ToString()] = label
+		plan.labels[id.MustString()] = label
 		if !activePlanRow(row) || row.Get("condition_policy_uuid").Truthy() {
 			continue
 		}
-		start, ok := planStart(row.Get("start_time").OrEmpty().ToString())
+		start, ok := planStart(row.Get("start_time").OrEmpty().MustString())
 		if !ok {
 			plan.errors = append(plan.errors, planError("invalid_start_time", jsvalue.Nil(), jsvalue.Value{}, id))
 			continue
 		}
-		mask := int(row.Get("weekdays_mask").ToNumber())
-		window := planWindow{start: float64(start), end: float64(start) + row.Get("duration_minutes").ToNumber(),
+		mask := int(row.Get("weekdays_mask").MustNumber())
+		window := planWindow{start: float64(start), end: float64(start) + row.Get("duration_minutes").MustNumber(),
 			id: id, label: label}
 		for day := range plan.days {
 			if mask&(1<<day) != 0 {
@@ -138,7 +138,7 @@ func (plan valvePlan) conflict(afterInsert bool) *scheduleError {
 	for _, conflict := range plan.errors {
 		var labels []jsvalue.Value
 		for _, id := range conflict.Get("conflicts").List {
-			label, ok := plan.labels[id.ToString()]
+			label, ok := plan.labels[id.MustString()]
 			if !ok {
 				label = jsvalue.Nil()
 			}
@@ -169,7 +169,7 @@ func planScheduleMode(ctx context.Context, db scheduleQueryer, schedules []jsval
 			continue
 		}
 		conditional = append(conditional, id)
-		key := policy.ToString()
+		key := policy.MustString()
 		resolved, checked := policies[key]
 		if !checked {
 			err := db.QueryRowContext(ctx, "SELECT deleted_at IS NULL FROM irrigation_policies WHERE policy_uuid=?", key).Scan(&resolved)
@@ -216,8 +216,8 @@ func planHash(windows []planWindow) string {
 	names := make([]string, 0, len(windows))
 	for _, window := range windows {
 		parts := window.parts()
-		names = append(names, fmt.Sprintf("%s:%s:%s:%s", jsvalue.Num(parts[0]).ToString(),
-			jsvalue.Num(parts[1]).ToString(), jsvalue.Num(parts[2]).ToString(), jsvalue.Num(parts[3]).ToString()))
+		names = append(names, fmt.Sprintf("%s:%s:%s:%s", jsvalue.Num(parts[0]).MustString(),
+			jsvalue.Num(parts[1]).MustString(), jsvalue.Num(parts[2]).MustString(), jsvalue.Num(parts[3]).MustString()))
 	}
 	sort.Strings(names)
 	sum := sha1.Sum([]byte(strings.Join(names, "|")))
@@ -284,7 +284,7 @@ func insertPlanPushes(ctx context.Context, tx planWriter, eui string, pushes []p
 		id := uuid.NewString()
 		_, err := tx.ExecContext(ctx, `INSERT INTO valve_schedule_pushes
 			(push_id,device_eui,purpose,weekday,fport,payload_hex,plan_hash,transport_json) VALUES (?,?,?,?,?,?,?,?)`,
-			id, eui, push.purpose, push.day, push.port, strings.ToUpper(hex.EncodeToString(push.data)), push.hash, raw)
+			id, eui, push.purpose, push.day, push.port, jsvalue.Upper(hex.EncodeToString(push.data)), push.hash, raw)
 		if err != nil {
 			return nil, err
 		}
@@ -301,7 +301,7 @@ func invalidatePlanLifecycle(ctx context.Context, tx *sql.Tx, eui string, now ti
 	if err := validatePlanControl(control); err != nil {
 		return err
 	}
-	if control.Get("mode").ToString() != "LIFECYCLE_CLEAR" {
+	if control.Get("mode").MustString() != "LIFECYCLE_CLEAR" {
 		return nil
 	}
 	p := jsvalue.Property
@@ -340,7 +340,7 @@ func validatePlanControl(control jsvalue.Value) error {
 	if lifecycle.Kind != jsvalue.Undefined && !validValveLifecycle(lifecycle) {
 		return errPlanControlMalformed
 	}
-	if control.Get("mode").ToString() == "LIFECYCLE_CLEAR" &&
+	if control.Get("mode").MustString() == "LIFECYCLE_CLEAR" &&
 		(lifecycle.Kind != jsvalue.Object || !valveEffectValuesEqual(control.Get("desired_revision"), lifecycle.Get("revision"))) {
 		return errPlanControlMalformed
 	}
@@ -398,7 +398,7 @@ func fixedValveSnapshot(schedules []jsvalue.Value, fallback string) jsvalue.Valu
 			p("schedule_uuid", row.Get("schedule_uuid")), p("kind", row.Get("kind")),
 			p("weekdays_mask", row.Get("weekdays_mask")), p("start_time", row.Get("start_time")),
 			p("duration_minutes", row.Get("duration_minutes")), p("timezone", zone),
-			p("enabled", jsvalue.Num(row.Get("enabled").ToNumber())),
+			p("enabled", jsvalue.Num(row.Get("enabled").MustNumber())),
 			p("effective_from", zoneFallback(row.Get("effective_from"), jsvalue.Nil())),
 			p("condition_policy_uuid", zoneFallback(row.Get("condition_policy_uuid"), jsvalue.Nil()))))
 	}
@@ -410,7 +410,7 @@ func fixedValveSnapshot(schedules []jsvalue.Value, fallback string) jsvalue.Valu
 		}
 	}
 	sort.SliceStable(active, func(i, j int) bool {
-		return active[i].Get("schedule_uuid").ToString() < active[j].Get("schedule_uuid").ToString()
+		return active[i].Get("schedule_uuid").MustString() < active[j].Get("schedule_uuid").MustString()
 	})
 	return jsvalue.Obj(p("schedules", jsvalue.Arr(active...)), p("clock_timezone", timezone))
 }

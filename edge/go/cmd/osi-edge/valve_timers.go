@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -97,7 +96,7 @@ func (b *backend) failStaleValvePushes(ctx context.Context, now time.Time) error
 		return err
 	}
 	for _, valve := range stale {
-		eui := valve.Get("device_eui").ToString()
+		eui := valve.Get("device_eui").MustString()
 		if err := emitPlanRuntime(ctx, b.db, eui, now); err != nil {
 			log.Printf("stale valve push runtime %s: %v", eui, err)
 		}
@@ -118,9 +117,9 @@ func (b *backend) decommissionValvePlans(ctx context.Context, now time.Time) err
 		return err
 	}
 	for _, valve := range retired {
-		eui := strings.ToUpper(valve.Get("deveui").ToString())
+		eui := jsvalue.Upper(valve.Get("deveui").MustString())
 		frames := []planPush{{purpose: "SCHEDULER_STATUS", port: 21, data: []byte{'2'}}}
-		frames = append(frames, weekdayFrames([7][]planWindow{}, valve.Get("generation").ToString(), false)...)
+		frames = append(frames, weekdayFrames([7][]planWindow{}, valve.Get("generation").MustString(), false)...)
 		rows, err := b.prepareDecommissionedValve(ctx, eui, frames, now)
 		if err != nil {
 			return err
@@ -231,7 +230,7 @@ func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no
 	var previous string
 	var priorJSON sql.NullString
 	err := b.db.QueryRowContext(ctx, `SELECT state,transport_json FROM valve_schedule_pushes WHERE UPPER(device_eui)=?
-		AND purpose='CLOCK_SYNC' ORDER BY rowid DESC LIMIT 1`, strings.ToUpper(eui)).Scan(&previous, &priorJSON)
+		AND purpose='CLOCK_SYNC' ORDER BY rowid DESC LIMIT 1`, jsvalue.Upper(eui)).Scan(&previous, &priorJSON)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -254,7 +253,7 @@ func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no
 	transport := jsvalue.Obj()
 	valveAttemptAt(&transport, time.Now(), false)
 	_, err = b.db.ExecContext(ctx, `INSERT INTO valve_schedule_pushes(push_id,device_eui,purpose,fport,payload_hex,transport_json)
-		VALUES (?,?,'CLOCK_SYNC',?,?,?)`, id, eui, port, strings.ToUpper(hex.EncodeToString(frame)), valveJSON(transport))
+		VALUES (?,?,'CLOCK_SYNC',?,?,?)`, id, eui, port, jsvalue.Upper(hex.EncodeToString(frame)), valveJSON(transport))
 	if err != nil {
 		return err
 	}

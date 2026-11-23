@@ -28,44 +28,47 @@ func (b *backend) ingestSTREGA(ctx context.Context, uplink ingest.Uplink) error 
 		return err
 	}
 	info := event.Get("deviceInfo")
-	rawApp, rawProfile, rawName, rawEUI := info.Get("applicationId"), info.Get("deviceProfileId"), info.Get("deviceProfileName"), info.Get("devEui")
-	if rawApp.StringThrows() || rawProfile.StringThrows() || rawName.StringThrows() || rawEUI.StringThrows() {
-		return errors.New(jsvalue.PrimitiveConversionError)
-	}
-	app := envValveValue("CHIRPSTACK_APP_FIELD_TESTER")
-	if app != "" && strings.EqualFold(app, jsvalue.Trim(rawApp.OrEmpty().ToString())) {
-		return nil
-	}
-	profile := jsvalue.Trim(rawProfile.OrEmpty().ToString())
-	name := strings.ToUpper(rawName.OrEmpty().ToString())
+	name := jsvalue.Upper(info.Get("deviceProfileName").OrEmpty().MustString())
+	profile := jsvalue.Trim(info.Get("deviceProfileId").OrEmpty().MustString())
 	strega, gen2 := envValveValue("CHIRPSTACK_PROFILE_STREGA"), envValveValue("CHIRPSTACK_PROFILE_STREGA_GEN2")
 	if !strings.Contains(name, "STREGA") && (profile == "" || (profile != strega && profile != gen2)) {
 		return nil
 	}
-	eui := strings.ToUpper(jsvalue.Trim(rawEUI.OrEmpty().ToString()))
-	if eui == "" {
-		return nil
-	}
-	decoded := event.Get("object")
 	isGen2 := strings.Contains(name, "GEN2") || gen2 != "" && profile == gen2
 	b.writes.RLock()
 	defer b.writes.RUnlock()
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
-	hasDecoded := len(decoded.Fields) > 0 || len(decoded.List) > 0
-	if !hasDecoded {
-		decoded = decodeValveGen1(event.Get("data"))
+
+	// Valve ACK ledger and Process STREGA consume separate wires. A throw
+	// in either wire must leave the other free to process the same uplink.
+	ackErr := b.recordValveACK(ctx, event, uplink.Received)
+	reportErr := b.reportSTREGA(ctx, event, info, isGen2, uplink.Received)
+	return errors.Join(ackErr, reportErr)
+}
+
+func (b *backend) reportSTREGA(ctx context.Context, event, info jsvalue.Value, isGen2 bool, received time.Time) (err error) {
+	defer jsvalue.CatchConversion(&err)
+	app := jsvalue.Lower(envValveValue("CHIRPSTACK_APP_FIELD_TESTER"))
+	uplinkApp := jsvalue.Lower(jsvalue.Trim(info.Get("applicationId").OrEmpty().MustString()))
+	if app != "" && app == uplinkApp {
+		return nil
 	}
-	var ackErr error
-	if event.Get("data").StringThrows() || event.Get("fPort").StringThrows() {
-		ackErr = errors.New(jsvalue.PrimitiveConversionError)
-	} else {
-		ackErr = b.recordValveACK(ctx, eui, event, decoded, uplink.Received)
+	eui := jsvalue.Upper(jsvalue.Trim(info.Get("devEui").OrEmpty().MustString()))
+	if eui == "" {
+		return nil
 	}
-	if !hasDecoded && (isGen2 || decoded.Kind == jsvalue.Undefined) {
-		return ackErr
+	decoded := event.Get("object")
+	if len(decoded.Fields) == 0 && len(decoded.List) == 0 {
+		if isGen2 {
+			return nil
+		}
+		decoded = decodeValveGen1(event.Get("data"), event.Get("fPort"))
+		if decoded.Kind == jsvalue.Undefined {
+			return nil
+		}
 	}
-	return errors.Join(ackErr, b.ingestValveReport(ctx, eui, event, decoded, isGen2, uplink.Received))
+	return b.ingestValveReport(ctx, eui, event, decoded, isGen2, received)
 }
 
 func (b *backend) ingestValveReport(ctx context.Context, eui string, event, decoded jsvalue.Value, gen2 bool, received time.Time) error {
@@ -74,23 +77,23 @@ func (b *backend) ingestValveReport(ctx context.Context, eui string, event, deco
 	if bit.Kind == jsvalue.Undefined || bit.Kind == jsvalue.Null {
 		bit = decoded.Get("Actuator")
 	}
-	if bit.StringThrows() || event.Get("time").StringThrows() {
-		return errors.New(jsvalue.PrimitiveConversionError)
-	}
-	for _, field := range [...]string{"Temperature", "Hygrometry", "Battery", "Tamper", "Cable", "Leakage", "Fraud"} {
-		if decoded.Get(field).StringThrows() {
-			return errors.New(jsvalue.PrimitiveConversionError)
-		}
-	}
-	switch jsvalue.Trim(bit.ToString()) {
+
+	report := makeValveReport(event, received)
+	temp, humidity, battery := valveEnvironment(decoded, gen2)
+	switch jsvalue.Trim(bit.MustString()) {
 	case "1":
 		state = "OPEN"
 	case "0":
 		state = "CLOSED"
 	}
+	// Process STREGA stringifies these before it sends the local report,
+	// even though this port does not store the flag strings.
+	for _, field := range [...]string{"Tamper", "Cable", "Leakage", "Fraud"} {
+		if value := decoded.Get(field); value.Kind != jsvalue.Null && value.Kind != jsvalue.Undefined {
+			value.MustString()
+		}
+	}
 
-	report := makeValveReport(event, received)
-	temp, humidity, battery := valveEnvironment(decoded, gen2)
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -152,7 +155,7 @@ func makeValveReport(event jsvalue.Value, received time.Time) valveReport {
 		if valid {
 			report.recordedAt = valveISO(report.at)
 		}
-		raw = jsvalue.Str(raw.ToString())
+		raw = jsvalue.Str(raw.MustString())
 	} else {
 		raw = jsvalue.Nil()
 	}
@@ -190,7 +193,7 @@ func valveEnvironment(decoded jsvalue.Value, gen2 bool) (temperature, humidity, 
 		if value.Kind == jsvalue.Null || (value.Kind == jsvalue.String && !value.Truthy()) {
 			return math.NaN()
 		}
-		return value.ToNumber()
+		return value.MustNumber()
 	}
 	temp, rh, batt := number("Temperature"), number("Hygrometry"), number("Battery")
 	if temp != 125 || rh != 100 {
@@ -232,17 +235,17 @@ func recordValveObservation(ctx context.Context, tx *sql.Tx, eui, state string, 
 		}
 		return recordUntrustedValveReport(ctx, tx, eui, state, reason, report, control, observation, clock)
 	}
-	previous := valveInstant(observation.Get("last_reported_at").OrEmpty().ToString())
+	previous := valveInstant(observation.Get("last_reported_at").OrEmpty().MustString())
 	identity := valveJSON(report.identity)
 	if !previous.IsZero() && !report.at.After(previous) {
 		reason := "stale_report"
 		if report.at.Equal(previous) {
-			if observation.Get("state").ToString() == state && observation.Get("event_identity").ToString() == identity {
+			if observation.Get("state").MustString() == state && observation.Get("event_identity").MustString() == identity {
 				if state == "CLOSED" {
 					if id := observation.Get("physical_run_id"); id.Truthy() {
 						_, err := tx.ExecContext(ctx, `UPDATE valve_actuation_expectations SET observed_close_at=?,
 							reconciliation_state='OBSERVED_COMPLETE' WHERE expectation_id=? AND UPPER(device_eui)=?
-							AND observed_close_at IS NULL`, report.recordedAt, id.ToString(), eui)
+							AND observed_close_at IS NULL`, report.recordedAt, id.MustString(), eui)
 						return err
 					}
 				}
@@ -275,11 +278,11 @@ func recordValveObservation(ctx context.Context, tx *sql.Tx, eui, state string, 
 			return err
 		}
 		if openRun.Truthy() {
-			if err := closeValveObservation(ctx, tx, eui, openRun.ToString(), reportAt, proof); err != nil {
+			if err := closeValveObservation(ctx, tx, eui, openRun.MustString(), reportAt, proof); err != nil {
 				return err
 			}
 			incident := control.Get("incident")
-			if incident.Get("physical_run_reference").ToString() == openRun.ToString() {
+			if incident.Get("physical_run_reference").MustString() == openRun.MustString() {
 				p := jsvalue.Property
 				incident.Set(p("ended", jsvalue.Bool(true)))
 				incident.Set(p("ended_at", reportAt))
@@ -320,7 +323,7 @@ func openValveObservation(ctx context.Context, tx *sql.Tx, eui string, report va
 	if linked.Truthy() {
 		rows, err := queryZones(ctx, tx, `SELECT expectation_id,command_id,observed_open_at,transport_json
 			FROM valve_actuation_expectations WHERE expectation_id=? AND UPPER(device_eui)=?
-			AND observed_close_at IS NULL AND reconciliation_state IN ('PENDING_OBSERVATION','OBSERVED_RUNNING','STALE_OPEN_OBSERVED')`, linked.ToString(), eui)
+			AND observed_close_at IS NULL AND reconciliation_state IN ('PENDING_OBSERVATION','OBSERVED_RUNNING','STALE_OPEN_OBSERVED')`, linked.MustString(), eui)
 		if err != nil {
 			return "", err
 		}
@@ -328,7 +331,7 @@ func openValveObservation(ctx context.Context, tx *sql.Tx, eui string, report va
 			row := rows[0]
 			commanded := row.Get("command_id").Truthy()
 			if commanded || row.Get("observed_open_at").Kind == jsvalue.Null {
-				transport, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
+				transport, err := valveStoredJSON(row.Get("transport_json").OrEmpty().MustString())
 				if err != nil {
 					return "", err
 				}
@@ -350,11 +353,11 @@ func openValveObservation(ctx context.Context, tx *sql.Tx, eui string, report va
 				}
 			}
 			if !commanded {
-				if err := observeValveIncident(ctx, tx, eui, control, linked.ToString(), report.recordedAt); err != nil {
+				if err := observeValveIncident(ctx, tx, eui, control, linked.MustString(), report.recordedAt); err != nil {
 					return "", err
 				}
 			}
-			return linked.ToString(), nil
+			return linked.MustString(), nil
 		}
 	}
 	owners, err := queryZones(ctx, tx, `SELECT * FROM valve_actuation_expectations
@@ -370,14 +373,14 @@ func openValveObservation(ctx context.Context, tx *sql.Tx, eui string, report va
 	}
 	byCommand := make(map[string]jsvalue.Value, len(occurrences))
 	for _, occ := range occurrences {
-		byCommand[occ.Get("command_id").ToString()] = occ
+		byCommand[occ.Get("command_id").MustString()] = occ
 	}
 
 	var eligible int
 	var owner, transport jsvalue.Value
 	for _, row := range owners {
-		candidate, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
-		if err == nil && valveObservationFits(row, byCommand[row.Get("command_id").ToString()], candidate, eui, report.at, receipt) {
+		candidate, err := valveStoredJSON(row.Get("transport_json").OrEmpty().MustString())
+		if err == nil && valveObservationFits(row, byCommand[row.Get("command_id").MustString()], candidate, eui, report.at, receipt) {
 			owner, transport = row, candidate
 			eligible++
 		}
@@ -385,7 +388,7 @@ func openValveObservation(ctx context.Context, tx *sql.Tx, eui string, report va
 	if eligible == 1 {
 		observation := jsvalue.Obj(p("source", jsvalue.Str("explicit_report")), p("report_only", jsvalue.Bool(false)),
 			p("proof", proof), p("observed_at", jsvalue.Str(report.recordedAt)))
-		id := owner.Get("expectation_id").ToString()
+		id := owner.Get("expectation_id").MustString()
 		return id, markValveObservedOpen(ctx, tx, owner, transport, observation, report.recordedAt)
 	}
 
@@ -404,10 +407,10 @@ func markValveObservedOpen(ctx context.Context, tx *sql.Tx, row, transport, obse
 	transport.Set(jsvalue.Property("observation", observation))
 	_, err := tx.ExecContext(ctx, `UPDATE valve_actuation_expectations SET observed_open_at=COALESCE(observed_open_at,?),
 		reconciliation_state='OBSERVED_RUNNING', transport_json=? WHERE expectation_id=?`,
-		at, valveJSON(transport), row.Get("expectation_id").ToString())
+		at, valveJSON(transport), row.Get("expectation_id").MustString())
 	if command := row.Get("command_id"); err == nil && command.Truthy() {
 		_, err = tx.ExecContext(ctx, `UPDATE irrigation_occurrences SET observed_open_at=COALESCE(observed_open_at,?),updated_at=? WHERE command_id=?`,
-			at, at, command.ToString())
+			at, at, command.MustString())
 	}
 	return err
 }
@@ -430,7 +433,7 @@ func insertReportedValveRun(ctx context.Context, tx *sql.Tx, eui, anchor string,
 	id := uuid.NewString()
 	var opened any
 	if observed.Kind == jsvalue.String {
-		opened = observed.ToString()
+		opened = observed.MustString()
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO valve_actuation_expectations(
 		expectation_id, device_eui, zone_id, commanded_at, commanded_duration_seconds, expected_close_at,
@@ -441,23 +444,23 @@ func insertReportedValveRun(ctx context.Context, tx *sql.Tx, eui, anchor string,
 }
 
 func valveObservationFits(row, occurrence, transport jsvalue.Value, eui string, reported time.Time, receipt valveClockReceipt) bool {
-	if !strings.EqualFold(row.Get("device_eui").ToString(), eui) || !row.Get("command_id").Truthy() ||
-		row.Get("observed_open_at").Kind != jsvalue.Null || row.Get("reconciliation_state").ToString() == "OBSERVED_COMPLETE" {
+	if jsvalue.Upper(row.Get("device_eui").MustString()) != eui || !row.Get("command_id").Truthy() ||
+		row.Get("observed_open_at").Kind != jsvalue.Null || row.Get("reconciliation_state").MustString() == "OBSERVED_COMPLETE" {
 		return false
 	}
-	if row.Get("state").ToString() == "FAILED" {
-		switch row.Get("error").ToString() {
+	if row.Get("state").MustString() == "FAILED" {
+		switch row.Get("error").MustString() {
 		case "negative_ack", "malformed_ack", "ack_protocol_unverified":
 			return false
 		}
 	}
-	switch transport.Get("phase").ToString() {
+	switch transport.Get("phase").MustString() {
 	case "ATTEMPTED", "ACCEPTED", "UNKNOWN":
 	default:
 		return false
 	}
 	snapshot := transport.Get("effect_snapshot")
-	if snapshot.Get("effect_class").ToString() != "SELF_CLOSING_OPEN" || snapshot.Get("device_eui").ToString() != eui ||
+	if snapshot.Get("effect_class").MustString() != "SELF_CLOSING_OPEN" || snapshot.Get("device_eui").MustString() != eui ||
 		!validReleasableValveEffect(snapshot, "SELF_CLOSING_OPEN") || transport.Get("untrusted_report").Get("closed").Truthy() {
 		return false
 	}
@@ -471,7 +474,7 @@ func valveObservationFits(row, occurrence, transport jsvalue.Value, eui string, 
 	uptime := prior.Get("uptime_ms")
 	// An ordinary command in this boot can use elapsed uptime. Occurrence
 	// bounds and evidence are persisted in wall time.
-	if !occurrence.Truthy() && receipt.bootID != "" && prior.Get("boot_id").ToString() == receipt.bootID &&
+	if !occurrence.Truthy() && receipt.bootID != "" && prior.Get("boot_id").MustString() == receipt.bootID &&
 		valveWhole(uptime, 0, 9007199254740991) {
 		anchor := valveEffectInstant(snapshot.Get("anchor_at"))
 		elapsed := receipt.uptimeMS - int64(uptime.Num)
@@ -485,16 +488,16 @@ func valveOccurrenceMatches(occurrence, row, snapshot jsvalue.Value, eui string)
 	if !occurrence.Truthy() {
 		return true
 	}
-	if occurrence.Get("command_id").ToString() != row.Get("command_id").ToString() ||
-		!strings.EqualFold(occurrence.Get("device_eui").ToString(), eui) {
+	if occurrence.Get("command_id").MustString() != row.Get("command_id").MustString() ||
+		jsvalue.Upper(occurrence.Get("device_eui").MustString()) != eui {
 		return false
 	}
-	switch occurrence.Get("state").ToString() {
+	switch occurrence.Get("state").MustString() {
 	case "ATTEMPTED", "SENT", "UNKNOWN":
 	default:
 		return false
 	}
-	evidence, err := valveStoredJSON(occurrence.Get("decision_evidence_json").OrEmpty().ToString())
+	evidence, err := valveStoredJSON(occurrence.Get("decision_evidence_json").OrEmpty().MustString())
 	if err != nil || evidence.Get("effect_snapshot").Kind != jsvalue.Object {
 		return false
 	}
@@ -540,13 +543,13 @@ func closeValveObservation(ctx context.Context, tx *sql.Tx, eui, id string, at, 
 	transport.Set(jsvalue.Property("observation", observation))
 	_, err = tx.ExecContext(ctx, `UPDATE valve_actuation_expectations SET observed_close_at=?,
 		reconciliation_state='OBSERVED_COMPLETE', transport_json=? WHERE expectation_id=?`,
-		at.ToString(), valveJSON(transport), id)
+		at.MustString(), valveJSON(transport), id)
 	if err != nil {
 		return err
 	}
 	if command.Valid {
 		_, err = tx.ExecContext(ctx, `UPDATE irrigation_occurrences SET observed_close_at=?,updated_at=?
-			WHERE UPPER(device_eui)=? AND command_id=?`, at.ToString(), at.ToString(), eui, command.String)
+			WHERE UPPER(device_eui)=? AND command_id=?`, at.MustString(), at.MustString(), eui, command.String)
 	} else if trigger.String == "unexplained" || trigger.String == "on_valve_schedule" {
 		err = recordPhysicalValveRun(ctx, tx, eui, id, trigger.String, opened, at)
 	}
@@ -616,7 +619,7 @@ func recordUntrustedValveReport(ctx context.Context, tx *sql.Tx, eui, state, rea
 		observation.Set(jsvalue.Property("physical_run_id", jsvalue.Str(id)))
 	}
 	if state == "OPEN" && !attached {
-		if err := observeValveIncident(ctx, tx, eui, &control, observation.Get("physical_run_id").ToString(), anchor); err != nil {
+		if err := observeValveIncident(ctx, tx, eui, &control, observation.Get("physical_run_id").MustString(), anchor); err != nil {
 			return err
 		}
 	}
@@ -653,10 +656,10 @@ func attachValveUntrustedReport(ctx context.Context, tx *sql.Tx, eui, state, rea
 			return false, 0, err
 		}
 		transport, err := valveStoredJSON(raw.String)
-		if err != nil || transport.Get("effect_snapshot").Get("effect_class").ToString() != "SELF_CLOSING_OPEN" {
+		if err != nil || transport.Get("effect_snapshot").Get("effect_class").MustString() != "SELF_CLOSING_OPEN" {
 			continue
 		}
-		switch transport.Get("phase").ToString() {
+		switch transport.Get("phase").MustString() {
 		case "ATTEMPTED", "UNKNOWN", "ACCEPTED":
 		default:
 			continue
@@ -679,7 +682,7 @@ func attachValveUntrustedReport(ctx context.Context, tx *sql.Tx, eui, state, rea
 		if len(running) == 1 {
 			return true, 1, nil
 		}
-		if strings.EqualFold(current.String, "OPEN") {
+		if jsvalue.Upper(current.String) == "OPEN" {
 			return false, 0, nil
 		}
 		candidates, field = unopened, "open"

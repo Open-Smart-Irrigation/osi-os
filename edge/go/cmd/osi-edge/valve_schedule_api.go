@@ -21,9 +21,9 @@ import (
 )
 
 func init() {
-	register("GET", "/api/valves/:deveui/schedules", (*backend).valveSchedules)
-	register("POST", "/api/valves/:deveui/schedules", (*backend).valveSchedules)
-	register("POST", "/api/valves/:deveui/plan/resend", (*backend).valveSchedules)
+	registerWithCatch("GET", "/api/valves/:deveui/schedules", (*backend).valveSchedules, valveAPICoercionCatch)
+	registerWithCatch("POST", "/api/valves/:deveui/schedules", (*backend).valveSchedules, valveAPICoercionCatch)
+	registerWithCatch("POST", "/api/valves/:deveui/plan/resend", (*backend).valveSchedules, valveAPICoercionCatch)
 }
 
 var valveSchedulesPath = regexp.MustCompile(`^/api/valves/([0-9a-fA-F]{16})/(schedules|plan/resend)$`)
@@ -98,7 +98,7 @@ func (b *backend) valveSchedules(w http.ResponseWriter, r *http.Request, _ param
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
-	eui := strings.ToUpper(path[1])
+	eui := jsvalue.Upper(path[1])
 	scoped := scopedAccess()
 	tz, err := authorizeValveSchedule(ctx, b.db, eui, session, scoped)
 	if err != nil {
@@ -179,7 +179,7 @@ func authorizeValveSchedule(ctx context.Context, db scheduleQueryer, eui string,
 	if scoped {
 		var user, role, disabled sql.NullString
 		err := db.QueryRowContext(ctx, "SELECT user_uuid, role, disabled_at FROM users WHERE id=? AND username=?",
-			session.UserID, session.Username.ToString()).Scan(&user, &role, &disabled)
+			session.UserID, session.Username.MustString()).Scan(&user, &role, &disabled)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && user.String == "") {
 			return "", scheduleRefusal(401, "unauthorized", "Unauthorized")
 		}
@@ -250,11 +250,9 @@ func parseValveSchedule(body jsvalue.Value) (jsvalue.Value, error) {
 		return jsvalue.Value{}, scheduleRefusal(422, code, message)
 	}
 	rawKind, rawDuration := body.Get("kind"), body.Get("duration_minutes")
-	if rawKind.StringThrows() || rawDuration.StringThrows() {
-		return jsvalue.Value{}, errors.New(jsvalue.PrimitiveConversionError)
-	}
-	kind := strings.ToUpper(rawKind.OrEmpty().ToString())
-	duration := jsvalue.Num(rawDuration.ToNumber())
+
+	kind := jsvalue.Upper(rawKind.OrEmpty().MustString())
+	duration := jsvalue.Num(rawDuration.MustNumber())
 	label := body.Get("label")
 	switch label.Kind {
 	case jsvalue.String:
@@ -268,17 +266,14 @@ func parseValveSchedule(body jsvalue.Value) (jsvalue.Value, error) {
 	switch kind {
 	case "WEEKLY":
 		rawMask := body.Get("weekdays_mask")
-		if rawMask.StringThrows() {
-			return jsvalue.Value{}, errors.New(jsvalue.PrimitiveConversionError)
-		}
-		mask, start = jsvalue.Num(rawMask.ToNumber()), body.Get("start_time")
+		mask, start = jsvalue.Num(rawMask.MustNumber()), body.Get("start_time")
 		if !valveWhole(mask, 1, 127) {
 			return invalid("invalid_weekdays", "weekdays_mask must be 1..127")
 		}
 		if start.Kind != jsvalue.String {
 			return invalid("invalid_start_time", "start_time must be a string HH:MM")
 		}
-		if _, ok := planStart(start.ToString()); !ok {
+		if _, ok := planStart(start.MustString()); !ok {
 			return invalid("invalid_start_time", "start_time must be HH:MM")
 		}
 		if !valveWhole(duration, 1, 1439) {
@@ -286,7 +281,7 @@ func parseValveSchedule(body jsvalue.Value) (jsvalue.Value, error) {
 		}
 	case "ONCE":
 		input := body.Get("fire_at")
-		at, valid := scheduleFireAt(input.ToString(), dailyScheduleLocation())
+		at, valid := scheduleFireAt(input.MustString(), dailyScheduleLocation())
 		if input.Kind != jsvalue.String || !valid {
 			return invalid("invalid_fire_at", "fire_at must be an ISO instant")
 		}
@@ -322,18 +317,18 @@ func (b *backend) readValveSchedule(ctx context.Context, eui string, now time.Ti
 	p := jsvalue.Property
 	for i := range schedules {
 		row := &schedules[i]
-		state, _ := valveStoredJSON(row.Get("dispatch_transport_json").OrEmpty().ToString())
-		phase := state.Get("phase").OrEmpty().ToString()
+		state, _ := valveStoredJSON(row.Get("dispatch_transport_json").OrEmpty().MustString())
+		phase := state.Get("phase").OrEmpty().MustString()
 		evidence := phase == "ATTEMPTED" || phase == "UNKNOWN" || state.Get("attempt_receipt").Truthy() ||
 			(state.Get("attempted_at").Truthy() && phase != "" && phase != "INTENT" && phase != "SNAPSHOT")
 		deadline, proof, outcome := jsvalue.Nil(), jsvalue.Nil(), jsvalue.Nil()
-		if candidate := state.Get("proof"); slices.Contains([]string{"receipt", "queue", "observed_open"}, candidate.ToString()) {
+		if candidate := state.Get("proof"); slices.Contains([]string{"receipt", "queue", "observed_open"}, candidate.MustString()) {
 			proof = candidate
 		}
-		onceState, dispatchState := row.Get("once_state").ToString(), row.Get("dispatch_state").ToString()
+		onceState, dispatchState := row.Get("once_state").MustString(), row.Get("dispatch_state").MustString()
 		if onceState == "SKIPPED" && dispatchState == "SKIPPED" {
 			outcome = state.Get("once_settlement")
-			if outcome.ToString() != "missed" && outcome.ToString() != "uncertain" {
+			if outcome.MustString() != "missed" && outcome.MustString() != "uncertain" {
 				outcome = jsvalue.Str("missed")
 				if evidence {
 					outcome = jsvalue.Str("uncertain")
@@ -342,11 +337,11 @@ func (b *backend) readValveSchedule(ctx context.Context, eui string, now time.Ti
 		}
 		attempted := zoneFallback(row.Get("dispatch_attempted_at"), zoneFallback(state.Get("attempted_at"), jsvalue.Nil()))
 		row.Set(p("dispatch_attempted_at", attempted))
-		if row.Get("kind").ToString() == "ONCE" && onceState == "PENDING" && evidence &&
+		if row.Get("kind").MustString() == "ONCE" && onceState == "PENDING" && evidence &&
 			(dispatchState == "ATTEMPTED" || dispatchState == "UNKNOWN") {
-			once := valveOnceIntent{valve: valveDevice{eui: eui}, fireAt: row.Get("fire_at").ToString(),
-				expectation: sql.NullString{String: row.Get("expectation_id").OrEmpty().ToString(), Valid: row.Get("expectation_id").Truthy()},
-				attempted:   sql.NullString{String: attempted.OrEmpty().ToString(), Valid: attempted.Truthy()}}
+			once := valveOnceIntent{valve: valveDevice{eui: eui}, fireAt: row.Get("fire_at").MustString(),
+				expectation: sql.NullString{String: row.Get("expectation_id").OrEmpty().MustString(), Valid: row.Get("expectation_id").Truthy()},
+				attempted:   sql.NullString{String: attempted.OrEmpty().MustString(), Valid: attempted.Truthy()}}
 			confirmation, err := b.valveOnceConfirmation(ctx, once, &state, now)
 			if err != nil {
 				return jsvalue.Value{}, err
@@ -356,7 +351,7 @@ func (b *backend) readValveSchedule(ctx context.Context, eui string, now time.Ti
 			}
 		}
 		row.Fields = slices.DeleteFunc(row.Fields, func(f jsvalue.Field) bool {
-			key := (jsvalue.Value{Kind: jsvalue.String, Text: f.Key}).ToString()
+			key := (jsvalue.Value{Kind: jsvalue.String, Text: f.Key}).MustString()
 			return key == "dispatch_transport_json" || key == "expectation_id"
 		})
 		row.Set(p("awaiting_confirmation_until", deadline))
@@ -400,7 +395,7 @@ func planWeekdayStates(ctx context.Context, db scheduleQueryer, eui string) ([]j
 		FROM valve_schedule_pushes WHERE UPPER(device_eui)=? AND purpose IN ('WEEKDAY_PLAN','DAYMASK_PLAN')
 		AND state IN ('QUEUED','ACKED','FAILED') ORDER BY rowid DESC`, eui)
 	for i := range rows {
-		if valvePushLost(rows[i].Get("state").ToString(), rows[i].Get("error").ToString()) {
+		if valvePushLost(rows[i].Get("state").MustString(), rows[i].Get("error").MustString()) {
 			rows[i].Set(jsvalue.Property("state", jsvalue.Str("LOST")))
 		}
 	}

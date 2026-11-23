@@ -353,11 +353,8 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 	}
 	bodyValue := body.Value
 	rawEUI, rawKey := bodyValue.Get("deveui").OrEmpty(), bodyValue.Get("appkey").OrEmpty()
-	if rawEUI.StringThrows() || rawKey.StringThrows() {
-		deviceAPICoercionFailure(w)
-		return
-	}
-	deveui, appkey := upperTrim(rawEUI.ToString()), upperTrim(rawKey.ToString())
+
+	deveui, appkey := upperTrim(rawEUI.MustString()), upperTrim(rawKey.MustString())
 	name := bodyValue.Get("name")
 	rawType := bodyValue.Get("type_id")
 	if deveui == "" || !name.Truthy() || !rawType.Truthy() {
@@ -372,11 +369,7 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 	stregaGeneration := ""
 	if typeID == "STREGA_VALVE" {
 		rawGeneration := bodyValue.Get("strega_generation").OrEmpty()
-		if rawGeneration.StringThrows() {
-			deviceAPICoercionFailure(w)
-			return
-		}
-		stregaGeneration = upperTrim(rawGeneration.ToString())
+		stregaGeneration = upperTrim(rawGeneration.MustString())
 	}
 	if stregaGeneration != "" && stregaGeneration != "GEN1" && stregaGeneration != "GEN2" {
 		message(w, 400, "strega_generation must be GEN1 or GEN2")
@@ -390,7 +383,7 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 	ctx := r.Context()
 	var userID int64
 	err := b.db.QueryRowContext(ctx, "SELECT id FROM users WHERE id = ? AND username = ?",
-		session.UserID, session.Username.ToString()).Scan(&userID)
+		session.UserID, session.Username.MustString()).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		message(w, 401, "User not found")
 		return
@@ -428,8 +421,7 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 }
 
 func deviceAPICoercionFailure(w http.ResponseWriter) {
-	respond(w, 500, jsvalue.Property("error", jsvalue.Str("device-api failed")),
-		jsvalue.Property("message", jsvalue.Str("TypeError: "+jsvalue.PrimitiveConversionError)))
+	deviceCoercionCatch(w, &jsvalue.JSError{Name: "TypeError", Message: jsvalue.PrimitiveConversionError})
 }
 
 func deviceAPIFailure(w http.ResponseWriter, failure *auth.AuthError) {
@@ -461,7 +453,7 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 	var userUUID, role sql.NullString
 	err := b.db.QueryRowContext(ctx,
 		"SELECT id, user_uuid, role FROM users WHERE id = ? AND username = ? LIMIT 1",
-		session.UserID, session.Username.ToString()).Scan(&id, &userUUID, &role)
+		session.UserID, session.Username.MustString()).Scan(&id, &userUUID, &role)
 	if err != nil || !userUUID.Valid || userUUID.String == "" {
 		message(w, 401, "Unauthorized")
 		return nil, "", false
@@ -475,11 +467,12 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 		return nil, "", false
 	}
 	rawEUI := body.Get("deveui").OrEmpty()
-	if rawEUI.StringThrows() {
-		message(w, 500, jsvalue.PrimitiveConversionError)
+	eui, err := rawEUI.CoerceString()
+	if err != nil {
+		message(w, 500, err.Error())
 		return nil, "", false
 	}
-	deveui := upperTrim(rawEUI.ToString())
+	deveui := upperTrim(eui)
 	if deveui == "" {
 		scopeRespond(w, &scopeProblem{400, "Device EUI is required"})
 		return nil, "", false
@@ -487,11 +480,11 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 	var zoneID *int64
 	rawZone := body.Get("zone_id")
 	if rawZone.Kind != jsvalue.Undefined && rawZone.Kind != jsvalue.Null && !isEmptyString(rawZone) {
-		if rawZone.StringThrows() {
-			message(w, 500, jsvalue.PrimitiveConversionError)
+		number, err := rawZone.CoerceNumber()
+		if err != nil {
+			message(w, 500, err.Error())
 			return nil, "", false
 		}
-		number := rawZone.ToNumber()
 		if math.IsNaN(number) || math.IsInf(number, 0) || math.Trunc(number) != number {
 			scopeRespond(w, &scopeProblem{400, "zone_id must be an integer zone id"})
 			return nil, "", false
@@ -765,7 +758,7 @@ func (p *provisioningResult) wire() jsvalue.Value {
 }
 
 func canonicalStoredKey(value string) string {
-	trimmed := strings.ToUpper(strings.TrimSpace(value))
+	trimmed := jsvalue.Upper(strings.TrimSpace(value))
 	if trimmed == "" {
 		return strings.Repeat("0", 32)
 	}
@@ -773,7 +766,7 @@ func canonicalStoredKey(value string) string {
 }
 
 func euiUpper(value string) string {
-	return strings.ToUpper(strings.TrimSpace(value))
+	return jsvalue.Upper(strings.TrimSpace(value))
 }
 
 var deviceRPCStatusNames = [...]string{
@@ -873,7 +866,7 @@ func (radio *valveRadio) setDeviceName(ctx context.Context, eui, name, step stri
 
 func (radio *valveRadio) ensureDeviceProvisioned(ctx context.Context, input claimInput, profileID, applicationID, joinEUI string) (*provisioningResult, *provisioningError) {
 	devEui := euiUpper(input.deveui)
-	appKey := strings.ToUpper(strings.TrimSpace(input.appkey))
+	appKey := jsvalue.Upper(strings.TrimSpace(input.appkey))
 	name := strings.TrimSpace(input.name)
 	providedName := name
 	result := &provisioningResult{devEui: devEui, keysAction: "unchanged", profileAction: "unchanged", nameAction: "unchanged"}
@@ -906,7 +899,7 @@ func (radio *valveRadio) ensureDeviceProvisioned(ctx context.Context, input clai
 			IsDisabled:      false,
 		}
 		if joinEUI != "" {
-			device.JoinEui = strings.ToUpper(strings.TrimSpace(joinEUI))
+			device.JoinEui = jsvalue.Upper(strings.TrimSpace(joinEUI))
 		}
 		callCtx, stop := radio.request(ctx)
 		_, err := radio.Create(callCtx, &api.CreateDeviceRequest{Device: device})
@@ -1302,7 +1295,7 @@ func (b *backend) scopedRenameGuard(w http.ResponseWriter, r *http.Request, p pa
 	var userUUID, role sql.NullString
 	err := b.db.QueryRowContext(ctx,
 		"SELECT user_uuid, role FROM users WHERE id=? AND username=? LIMIT 1",
-		session.UserID, session.Username.ToString()).Scan(&userUUID, &role)
+		session.UserID, session.Username.MustString()).Scan(&userUUID, &role)
 	if err != nil || !userUUID.Valid || userUUID.String == "" {
 		return 0, &scopeProblem{401, "Unauthorized"}, false
 	}

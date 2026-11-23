@@ -11,7 +11,7 @@ import (
 var installationUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 func GatewayEUI(value string) string {
-	raw := strings.ToUpper(strings.Map(func(r rune) rune {
+	raw := jsvalue.Upper(strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F' {
 			return r
 		}
@@ -28,8 +28,8 @@ func GatewayEUI(value string) string {
 
 func VerifierSubject(password, version jsvalue.Value, installation, gateway string) (jsvalue.Value, error) {
 	var identity string
-	if version.ToNumber() >= 2 {
-		identity = strings.ToLower(jsvalue.Trim(installation))
+	if version.MustNumber() >= 2 {
+		identity = jsvalue.Lower(jsvalue.Trim(installation))
 		if !installationUUID.MatchString(identity) {
 			return jsvalue.Value{}, errors.New("installation identity is required for verifier v2")
 		}
@@ -41,7 +41,7 @@ func VerifierSubject(password, version jsvalue.Value, installation, gateway stri
 	}
 	subject := password.OrEmpty()
 	if subject.Kind != jsvalue.String {
-		subject = jsvalue.Str(subject.ToString())
+		subject = jsvalue.Str(subject.MustString())
 	}
 	text := append([]uint16(nil), subject.Text...)
 	text = append(text, jsvalue.Str("::"+identity).Text...)

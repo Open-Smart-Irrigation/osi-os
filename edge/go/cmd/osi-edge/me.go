@@ -43,7 +43,7 @@ func (b *backend) me(w http.ResponseWriter, r *http.Request, _ params, _ httpbod
 	var username string
 	var uuid, disabled sql.NullString
 	err := b.db.QueryRowContext(ctx, "SELECT username, user_uuid, disabled_at FROM users WHERE id = ? AND username = ?",
-		int64(id), session.Username.ToString()).Scan(&username, &uuid, &disabled)
+		int64(id), session.Username.MustString()).Scan(&username, &uuid, &disabled)
 	if errors.Is(err, sql.ErrNoRows) || disabled.String != "" {
 		message(w, 403, "Forbidden")
 		return

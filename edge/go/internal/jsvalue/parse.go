@@ -12,6 +12,7 @@ import (
 )
 
 func Parse(data []byte) (Value, error) {
+	data = DecodeUTF8(data)
 	if !json.Valid(data) {
 		return Value{}, errors.New("invalid JSON")
 	}

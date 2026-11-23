@@ -118,12 +118,12 @@ func (b *backend) executePlanFlush(ctx context.Context, eui, reason string, save
 	result := planFlushResult{intent: saved, replayed: saved.Kind == jsvalue.Object}
 	var owners []planQueueOwner
 	if result.replayed {
-		result.id = saved.Get("flush_id").ToString()
+		result.id = saved.Get("flush_id").MustString()
 		if planFlushComplete(saved) {
 			result.ok = true
 			return result, nil
 		}
-		if attempt := saved.Get("attempt_status").OrEmpty().ToString(); attempt != "" && attempt != "NOT_STARTED" {
+		if attempt := saved.Get("attempt_status").OrEmpty().MustString(); attempt != "" && attempt != "NOT_STARTED" {
 			return b.finishPlanFlush(ctx, eui, control, result, now)
 		}
 	} else {
@@ -144,7 +144,7 @@ func (b *backend) executePlanFlush(ctx context.Context, eui, reason string, save
 	if openErr == nil {
 		defer radio.conn.Close()
 	}
-	if result.intent.Get("capture_status").ToString() != "COMPLETE" {
+	if result.intent.Get("capture_status").MustString() != "COMPLETE" {
 		if result.replayed {
 			owners, err = b.planQueueOwners(ctx, eui, &control)
 			if err != nil {
@@ -176,7 +176,7 @@ func (b *backend) executePlanFlush(ctx context.Context, eui, reason string, save
 }
 
 func planFlushComplete(intent jsvalue.Value) bool {
-	return intent.Get("status").ToString() == "COMPLETE" || intent.Get("result_status").ToString() == "COMPLETE"
+	return intent.Get("status").MustString() == "COMPLETE" || intent.Get("result_status").MustString() == "COMPLETE"
 }
 
 func planQueueOwnerValues(eui string, owners []planQueueOwner) jsvalue.Value {
@@ -214,7 +214,7 @@ func (b *backend) capturePlanFlush(ctx context.Context, eui string, radio *valve
 	seen := make(map[string]bool)
 	for _, owner := range owners {
 		if id := owner.state.Get("queue_id"); id.Truthy() {
-			seen[id.ToString()] = true
+			seen[id.MustString()] = true
 		}
 	}
 	var snapshot []jsvalue.Value
@@ -239,7 +239,7 @@ func (b *backend) capturePlanFlush(ctx context.Context, eui string, radio *valve
 			p("data", zoneFallback(data, jsvalue.Nil())), p("fPort", view.Get("fPort")), p("confirmed", view.Get("confirmed")),
 			p("expiresAt", expiry), p("isPending", view.Get("isPending")), p("captured_by_flush", jsvalue.Str(result.id)))
 		if !slices.ContainsFunc(opaque, func(owner jsvalue.Value) bool {
-			return owner.Get("owner_id").ToString() == id || owner.Get("queue_id").ToString() == id
+			return owner.Get("owner_id").MustString() == id || owner.Get("queue_id").MustString() == id
 		}) {
 			opaque = append(opaque, entry)
 		}
@@ -286,7 +286,7 @@ func (b *backend) finishPlanFlush(ctx context.Context, eui string, control jsval
 			return result, err
 		}
 		if queue.Truthy() && (!result.replayed || result.attempted || !slices.ContainsFunc(result.invalidatedIDs, func(id jsvalue.Value) bool {
-			return id.ToString() == queue.ToString()
+			return id.MustString() == queue.MustString()
 		})) {
 			result.invalidatedIDs = append(result.invalidatedIDs, queue)
 		}
@@ -304,10 +304,10 @@ func (b *backend) finishPlanFlush(ctx context.Context, eui string, control jsval
 
 func invalidatePlanFlushOwner(ctx context.Context, tx *sql.Tx, eui string, result planFlushResult, control *jsvalue.Value, owner jsvalue.Value, now time.Time) error {
 	p := jsvalue.Property
-	id, kind, queue := owner.Get("id").ToString(), owner.Get("type").ToString(), owner.Get("queue_id")
+	id, kind, queue := owner.Get("id").MustString(), owner.Get("type").MustString(), owner.Get("queue_id")
 	at := jsvalue.Str(valveISO(now))
 	invalidate := func(state *jsvalue.Value) error {
-		if current := state.Get("queue_id"); current.Truthy() && queue.Truthy() && current.ToString() != queue.ToString() {
+		if current := state.Get("queue_id"); current.Truthy() && queue.Truthy() && current.MustString() != queue.MustString() {
 			return errors.New("transport_queue_id_immutable")
 		}
 		state.Set(p("phase", jsvalue.Str("UNKNOWN")))
@@ -322,7 +322,7 @@ func invalidatePlanFlushOwner(ctx context.Context, tx *sql.Tx, eui string, resul
 			state.Set(p("first_invalidated_by_flush", jsvalue.Str(result.id)))
 			unsent := queue.Truthy() && slices.ContainsFunc(snapshot.List, func(item jsvalue.Value) bool {
 				itemID := zoneFallback(item.Get("id"), zoneFallback(item.Get("queue_id"), item.Get("queueId")))
-				return itemID.ToString() == queue.ToString() && !item.Get("isPending").Truthy() && !item.Get("is_pending").Truthy()
+				return itemID.MustString() == queue.MustString() && !item.Get("isPending").Truthy() && !item.Get("is_pending").Truthy()
 			})
 			state.Set(p("unsent_in_snapshot", jsvalue.Bool(unsent)))
 		}
@@ -331,7 +331,7 @@ func invalidatePlanFlushOwner(ctx context.Context, tx *sql.Tx, eui string, resul
 	if kind == "opaque" {
 		opaque := control.Get("opaque").List
 		for i, entry := range opaque {
-			if entry.Get("owner_id").ToString() == id || entry.Get("queue_id").ToString() == id {
+			if entry.Get("owner_id").MustString() == id || entry.Get("queue_id").MustString() == id {
 				if err := invalidate(&entry); err != nil {
 					return err
 				}
@@ -371,7 +371,7 @@ func invalidatePlanFlushOwner(ctx context.Context, tx *sql.Tx, eui string, resul
 	if kind == "expectation" {
 		_, err = tx.ExecContext(ctx, `UPDATE irrigation_occurrences SET state='UNKNOWN',updated_at=?
 			WHERE command_id=(SELECT command_id FROM valve_actuation_expectations WHERE expectation_id=?)
-			AND state IN ('ATTEMPTED','SENT')`, at.ToString(), id)
+			AND state IN ('ATTEMPTED','SENT')`, at.MustString(), id)
 	}
 	return err
 }
@@ -379,7 +379,7 @@ func invalidatePlanFlushOwner(ctx context.Context, tx *sql.Tx, eui string, resul
 func setPlanFlush(control *jsvalue.Value, intent jsvalue.Value) {
 	flushes := control.Get("flushes").List
 	for i, existing := range flushes {
-		if existing.Get("flush_id").ToString() == intent.Get("flush_id").ToString() {
+		if existing.Get("flush_id").MustString() == intent.Get("flush_id").MustString() {
 			flushes[i] = intent
 			return
 		}
@@ -412,12 +412,12 @@ func (b *backend) planQueueOwners(ctx context.Context, eui string, control *jsva
 			return nil, err
 		}
 		for _, row := range rows {
-			state, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
+			state, err := valveStoredJSON(row.Get("transport_json").OrEmpty().MustString())
 			if err != nil {
 				return nil, err
 			}
 			if planOwnerBlocks(source.kind, row, state) {
-				owners = append(owners, planQueueOwner{source.kind, row.Get(source.id).ToString(), state, row})
+				owners = append(owners, planQueueOwner{source.kind, row.Get(source.id).MustString(), state, row})
 			}
 		}
 	}
@@ -428,31 +428,31 @@ func (b *backend) planQueueOwners(ctx context.Context, eui string, control *jsva
 		}
 		id := zoneFallback(entry.Get("owner_id"), entry.Get("queue_id"))
 		if !id.Truthy() {
-			id = jsvalue.Str("opaque:" + eui + ":" + jsvalue.Num(float64(i)).ToString())
+			id = jsvalue.Str("opaque:" + eui + ":" + jsvalue.Num(float64(i)).MustString())
 			entry.Set(jsvalue.Property("owner_id", id))
 		}
 		if !entry.Get("device_eui").Truthy() {
 			entry.Set(jsvalue.Property("device_eui", jsvalue.Str(eui)))
 		}
 		opaque[i] = entry
-		owners = append(owners, planQueueOwner{"opaque", id.ToString(), entry, entry})
+		owners = append(owners, planQueueOwner{"opaque", id.MustString(), entry, entry})
 	}
 	return owners, nil
 }
 
 func planOwnerBlocks(kind string, row, state jsvalue.Value) bool {
-	phase := state.Get("phase").ToString()
+	phase := state.Get("phase").MustString()
 	if phase == "UNKNOWN" && state.Get("first_invalidated_by_flush").Truthy() && state.Get("invalidated_by_flush").Truthy() {
 		return false
 	}
 	switch kind {
 	case "expectation":
-		if row.Get("reconciliation_state").ToString() == "CANCELLED" &&
+		if row.Get("reconciliation_state").MustString() == "CANCELLED" &&
 			(state.Get("cancelled_unsent_at").Truthy() || state.Get("cancelled_before_send_at").Truthy()) {
 			return false
 		}
-		open := valveInstant(row.Get("observed_open_at").ToString())
-		close := valveInstant(row.Get("observed_close_at").ToString())
+		open := valveInstant(row.Get("observed_open_at").MustString())
+		close := valveInstant(row.Get("observed_close_at").MustString())
 		if effect := state.Get("effect_snapshot"); effect.Truthy() {
 			return valveEffectHolds(effect, state, valveDevice{}, open, close, !open.IsZero(), !close.IsZero())
 		}
@@ -460,7 +460,7 @@ func planOwnerBlocks(kind string, row, state jsvalue.Value) bool {
 			return false
 		}
 	case "push":
-		if row.Get("state").ToString() == "ACKED" {
+		if row.Get("state").MustString() == "ACKED" {
 			return false
 		}
 	}
@@ -500,12 +500,12 @@ func (b *backend) planConversionConflict(ctx context.Context, eui string, now ti
 		return jsvalue.Value{}, err
 	}
 	for _, row := range rows {
-		state, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
+		state, err := valveStoredJSON(row.Get("transport_json").OrEmpty().MustString())
 		if err != nil {
 			return jsvalue.Value{}, err
 		}
-		reconciliation := row.Get("reconciliation_state").ToString()
-		deadline := valveInstant(zoneFallback(row.Get("reservation_end_at"), row.Get("expected_close_at")).ToString())
+		reconciliation := row.Get("reconciliation_state").MustString()
+		deadline := valveInstant(zoneFallback(row.Get("reservation_end_at"), row.Get("expected_close_at")).MustString())
 		if planOwnerBlocks("expectation", row, state) || (state.Get("effect_snapshot").Kind == jsvalue.Undefined &&
 			(reconciliation == "PENDING_OBSERVATION" || reconciliation == "OBSERVED_RUNNING" || deadline.After(now))) {
 			return zoneFallback(row.Get("command_id"), zoneFallback(row.Get("expectation_id"), jsvalue.Str("active_open"))), nil
@@ -525,8 +525,8 @@ func (b *backend) planConversionConflict(ctx context.Context, eui string, now ti
 		return jsvalue.Value{}, err
 	}
 	for _, entry := range control.Get("opaque").List {
-		port := zoneFallback(entry.Get("fPort"), entry.Get("fport")).ToNumber()
-		data, _ := base64.StdEncoding.DecodeString(zoneFallback(entry.Get("data"), entry.Get("payload")).ToString())
+		port := zoneFallback(entry.Get("fPort"), entry.Get("fport")).MustNumber()
+		data, _ := base64.StdEncoding.DecodeString(zoneFallback(entry.Get("data"), entry.Get("payload")).MustString())
 		if planOwnerBlocks("opaque", entry, entry) &&
 			(port != port || port == 2 || port == 28 || (port == 27 && (len(data) == 0 || data[0] == 0x31))) {
 			return zoneFallback(entry.Get("queue_id"), jsvalue.Str("active_open")), nil

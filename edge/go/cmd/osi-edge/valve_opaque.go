@@ -63,7 +63,7 @@ func (b *backend) storeOpaqueValveAttempt(ctx context.Context, eui, id string, e
 	owners := control.Get("opaque").List
 	index := len(owners)
 	for i, owner := range owners {
-		if owner.Get("owner_id").ToString() == id {
+		if owner.Get("owner_id").MustString() == id {
 			index = i
 			break
 		}

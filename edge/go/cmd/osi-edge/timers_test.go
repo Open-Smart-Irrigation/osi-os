@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"osi-edge/internal/jsvalue"
 )
 
 func TestRegisteredTimerSkipsOverlappingTick(t *testing.T) {
@@ -90,5 +92,28 @@ func TestValveInjectCadence(t *testing.T) {
 		case <-deadline.C:
 			t.Fatal("timed out waiting for inject ticks")
 		}
+	}
+}
+
+func TestTimerConversionCatchAllowsNextTick(t *testing.T) {
+	const name = "test-timer-coercion"
+	ticks := 0
+	registerTimer(name, time.Second, 0, func(_ *backend, _ context.Context) error {
+		ticks++
+		if ticks == 1 {
+			jsvalue.Obj(jsvalue.Property("toString", jsvalue.Nil())).MustNumber()
+			t.Error("timer continued after conversion error")
+		}
+		return nil
+	})
+	t.Cleanup(func() { delete(timers, name) })
+	b := &backend{}
+	for i := 0; i < 2; i++ {
+		if err := b.tick(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ticks != 2 {
+		t.Fatalf("runs after conversion catch = %d", ticks)
 	}
 }

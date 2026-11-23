@@ -153,9 +153,9 @@ func swtCsvValueText(row jsvalue.Value) (string, bool) {
 	}
 	channel := ""
 	if key := row.Get("channel_key"); key.Truthy() {
-		channel = key.ToString()
+		channel = key.MustString()
 	}
-	unit := row.Get("unit").ToString()
+	unit := row.Get("unit").MustString()
 	if unit == "pF" && pfChannel.MatchString(channel) {
 		return JavaDoubleText(value.Num), true
 	}
@@ -169,7 +169,7 @@ func cell(value jsvalue.Value) string {
 	if value.Kind == jsvalue.Null || value.Kind == jsvalue.Undefined {
 		return ""
 	}
-	text := value.ToString()
+	text := value.MustString()
 	if value.Kind != jsvalue.Number && formula.MatchString(text) {
 		text = "'" + text
 	}

@@ -7,7 +7,6 @@ import (
 	"log"
 	"math"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,9 +21,6 @@ func init() {
 }
 
 type dailyDecision struct {
-	// aborted mirrors a throw inside decision.js: the zone gets no event,
-	// no stamp and no dispatch.
-	aborted        bool
 	action, reason string
 	aggregate      any
 	minutes        float64
@@ -45,15 +41,15 @@ func (b *backend) dailyScheduleTick(ctx context.Context) error {
 	return nil
 }
 
-func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now time.Time) error {
-	id := zone.Get("zone_id").ToNumber()
-	user := zone.Get("user_id").ToNumber()
+func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now time.Time) (err error) {
+	defer jsvalue.CatchConversion(&err)
+	id := zone.Get("zone_id").MustNumber()
+	user := zone.Get("user_id").MustNumber()
 	if math.IsNaN(id) || math.IsNaN(user) || math.IsInf(id, 0) || math.IsInf(user, 0) {
 		return nil
 	}
-	metric := strings.ToUpper(zone.Get("trigger_metric").OrEmpty().ToString())
+	metric := jsvalue.Upper(zone.Get("trigger_metric").OrEmpty().MustString())
 	var rows []jsvalue.Value
-	var err error
 	if metric == "DENDRO" {
 		rows, err = queryZones(ctx, b.db, `SELECT zone_stress_summary,irrigation_action,action_reasoning,
 			date AS analytics_date,computed_at AS analytics_computed_at
@@ -64,7 +60,7 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	if err != nil {
 		return err
 	}
-	if scopedAccess() && zone.Get("enabled_scope_holders").ToNumber() < 1 {
+	if scopedAccess() && zone.Get("enabled_scope_holders").MustNumber() < 1 {
 		log.Printf("daily schedule zone %g disabled after scope loss", id)
 		_, err := b.db.ExecContext(ctx, `UPDATE irrigation_schedules SET enabled=0, sync_version=COALESCE(sync_version,0)+1,
 			updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE irrigation_zone_id=?`, id)
@@ -75,12 +71,8 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 		measurement = rows[0]
 	}
 	d := decideDailyZone(zone, measurement, metric, now)
-	if d.aborted {
-		log.Printf("daily schedule zone %g: %s (decision aborted, as decision.js throws)", id, d.reason)
-		return nil
-	}
 	valve := zoneFallback(zone.Get("valve_deveui"), jsvalue.Nil())
-	threshold := zone.Get("threshold_kpa").ToNumber()
+	threshold := zone.Get("threshold_kpa").MustNumber()
 	// The flow interpolates NaN or Infinity as a bare SQL token, so the event
 	// insert fails independently of the decision, stamp and dispatch paths.
 	if math.IsNaN(threshold) || math.IsInf(threshold, 0) {
@@ -110,7 +102,7 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	if math.Trunc(d.minutes) != d.minutes {
 		return errors.New("authorized STREGA duration no longer matches the encoded frame")
 	}
-	eui := strings.ToUpper(jsvalue.Trim(valve.ToString()))
+	eui := jsvalue.Upper(jsvalue.Trim(valve.MustString()))
 	found, err := b.findValve(ctx, eui, false)
 	if err != nil {
 		return err
@@ -127,13 +119,13 @@ func decideDailyZone(zone, reading jsvalue.Value, metric string, now time.Time) 
 	raw := zone.Get("duration_minutes")
 	minutes := 20.0
 	if raw.Kind != jsvalue.Null && raw.Kind != jsvalue.Undefined {
-		minutes = raw.ToNumber()
+		minutes = raw.MustNumber()
 	}
 	if minutes <= 0 || math.IsNaN(minutes) || math.IsInf(minutes, 0) {
 		minutes = 10
 	}
 	minutes = min(240, minutes)
-	last, valid := jsdate.Parse(zone.Get("last_triggered_at").OrEmpty().ToString(), dailyScheduleLocation())
+	last, valid := jsdate.Parse(zone.Get("last_triggered_at").OrEmpty().MustString(), dailyScheduleLocation())
 	alreadyFired := valid && last.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly)
 	if metric == "DENDRO" {
 		return decideDailyDendro(zone, reading, minutes, alreadyFired, now)
@@ -149,8 +141,8 @@ func dailyPayload(zone jsvalue.Value, action, reason string, tail ...jsvalue.Fie
 
 func decideDailySWT(zone, reading jsvalue.Value, minutes float64, alreadyFired bool, now time.Time) dailyDecision {
 	p := jsvalue.Property
-	mean, points := reading.Get("mean_kpa").ToNumber(), reading.Get("n_points").ToNumber()
-	threshold := jsvalue.Num(zone.Get("threshold_kpa").ToNumber())
+	mean, points := reading.Get("mean_kpa").MustNumber(), reading.Get("n_points").MustNumber()
+	threshold := jsvalue.Num(zone.Get("threshold_kpa").MustNumber())
 	valve := zoneFallback(zone.Get("valve_deveui"), jsvalue.Nil())
 	window := jsvalue.Obj(
 		p("min_recorded_at", zoneFallback(reading.Get("min_recorded_at"), jsvalue.Nil())),
@@ -187,50 +179,34 @@ func decideDailySWT(zone, reading jsvalue.Value, minutes float64, alreadyFired b
 
 func decideDailyDendro(zone, rec jsvalue.Value, minutes float64, alreadyFired bool, now time.Time) dailyDecision {
 	p := jsvalue.Property
-	text := func(v jsvalue.Value) string { return jsvalue.Trim(v.OrEmpty().ToString()) }
-	threshold := jsvalue.Num(zone.Get("threshold_kpa").ToNumber())
+	text := func(v jsvalue.Value) string { return jsvalue.Trim(v.OrEmpty().MustString()) }
+	threshold := jsvalue.Num(zone.Get("threshold_kpa").MustNumber())
 	valve := zoneFallback(zone.Get("valve_deveui"), jsvalue.Nil())
 	mode := "local"
-	if strings.EqualFold(text(zone.Get("scheduling_mode")), "server_preferred") {
+	if jsvalue.Lower(text(zone.Get("scheduling_mode"))) == "server_preferred" {
 		mode = "server_preferred"
 	}
 	source := "local_dendro"
 	action := text(rec.Get("irrigation_action"))
 	reasoning := text(rec.Get("action_reasoning"))
-	stress := strings.ToLower(text(zoneFallback(rec.Get("zone_stress_summary"), jsvalue.Str("unknown"))))
+	stress := jsvalue.Lower(text(zoneFallback(rec.Get("zone_stress_summary"), jsvalue.Str("unknown"))))
 	date := zoneFallback(rec.Get("analytics_date"), jsvalue.Nil())
 	computed := zoneFallback(rec.Get("analytics_computed_at"), jsvalue.Nil())
-	// decision.js:131 runs String(water.action.code || '') whenever the bundle
-	// has an action, in every mode; String() throws on an own toString.
-	throws := func(v jsvalue.Value) bool { return v.OrEmpty().StringThrows() }
-	abort := dailyDecision{aborted: true, reason: "Cannot convert object to primitive value"}
-	if shared, err := jsvalue.Parse([]byte(zone.Get("shared_environment_json").OrEmpty().ToString())); err == nil {
-		if wa := shared.Get("water").Get("action"); wa.Truthy() && throws(wa.Get("code")) {
-			return abort
-		}
-	}
+	// decision.js normalizes the server action even in local mode.
+	bundle, _ := jsvalue.Parse([]byte(zone.Get("shared_environment_json").OrEmpty().MustString()))
+	water := bundle.Get("water").Get("action")
+	actionCode := text(water.Get("code"))
 	if mode == "server_preferred" {
-		bundle, _ := jsvalue.Parse([]byte(zone.Get("shared_environment_json").OrEmpty().ToString()))
 		display := bundle.Get("display")
-		water := bundle.Get("water").Get("action")
 		received := zoneFallback(zone.Get("shared_environment_received_at"),
 			zoneFallback(display.Get("lastReceivedAt"), bundle.Get("generatedAt")))
 		// decision.js:82 isFreshServerBundle runs new Date(receivedAt) once the
 		// bundle parsed; ToPrimitive throws on an own non-callable toString.
-		if bundle.Truthy() && received.Truthy() && received.StringThrows() {
-			return abort
-		}
 		receivedAt := dailyDateValue(received)
 		age := now.Sub(receivedAt)
-		fresh := !receivedAt.IsZero() && age >= 0 && age <= 6*time.Hour && serverDendroAction(text(water.Get("code")))
-		if fresh && throws(water.Get("source")) {
-			return abort // decision.js:138 String(source || '')
-		}
-		if fresh && strings.EqualFold(text(water.Get("source")), "dendro") {
-			if throws(water.Get("reasoning")) {
-				return abort // decision.js:143 String(reasoning || '')
-			}
-			source, action, reasoning = "server_shared_bundle", text(water.Get("code")), text(water.Get("reasoning"))
+		fresh := !receivedAt.IsZero() && age >= 0 && age <= 6*time.Hour && serverDendroAction(actionCode)
+		if fresh && jsvalue.Lower(text(water.Get("source"))) == "dendro" {
+			source, action, reasoning = "server_shared_bundle", actionCode, text(water.Get("reasoning"))
 			if bundle.Get("drift").Get("serverActionCode").Truthy() {
 				stress = "server_preferred"
 			}
@@ -250,9 +226,7 @@ func decideDailyDendro(zone, rec jsvalue.Value, minutes float64, alreadyFired bo
 	if action == "" {
 		return result("SKIP", "no_dendro_recommendation", minutes, append(base, p("valve_deveui", valve), p("timestamp", timestamp))...)
 	}
-	if computed.Truthy() && computed.StringThrows() {
-		return abort // decision.js:177 new Date(analyticsComputedAt)
-	}
+
 	computedAt := dailyDateValue(computed)
 	age := float64(now.UnixMilli()-computedAt.UnixMilli()) / 3600000
 	if computedAt.IsZero() || age > 36 {
@@ -317,7 +291,7 @@ func (b *backend) recordDailyValveAcceptance(ctx context.Context, valve valveDev
 	if auditErr != nil {
 		return errors.Join(targetErr, auditErr)
 	}
-	gateway := strings.ToUpper(jsvalue.Trim(os.Getenv("DEVICE_EUI")))
+	gateway := jsvalue.Upper(jsvalue.Trim(os.Getenv("DEVICE_EUI")))
 	if gateway == "" {
 		gateway = "UNKNOWN"
 	}
@@ -329,9 +303,9 @@ func (b *backend) recordDailyValveAcceptance(ctx context.Context, valve valveDev
 }
 
 func dailyDateValue(v jsvalue.Value) time.Time {
-	if v.Kind == jsvalue.Number && math.Abs(v.Num) <= 8.64e15 {
-		return time.UnixMilli(int64(v.Num))
+	if !v.Truthy() {
+		return time.Time{}
 	}
-	at, _ := jsdate.Parse(v.OrEmpty().ToString(), dailyScheduleLocation())
+	at, _ := v.MustDate(dailyScheduleLocation())
 	return at
 }

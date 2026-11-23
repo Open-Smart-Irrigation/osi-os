@@ -8,7 +8,6 @@ import (
 	"log"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,7 +36,7 @@ func valveRuntimeGateway(ctx context.Context, db scheduleQueryer, eui string) (s
 }
 
 func emitPlanRuntime(ctx context.Context, tx planWriter, eui string, now time.Time) error {
-	eui = strings.ToUpper(eui)
+	eui = jsvalue.Upper(eui)
 	gateway, err := valveRuntimeGateway(ctx, tx, eui)
 	if err != nil || gateway == "" {
 		return err
@@ -56,14 +55,14 @@ func emitPlanRuntime(ctx context.Context, tx planWriter, eui string, now time.Ti
 	if err != nil {
 		return err
 	}
-	if settings.Get("strega_generation").ToString() == "GEN1" {
+	if settings.Get("strega_generation").MustString() == "GEN1" {
 		rows, err := planWeekdayStates(ctx, tx, eui)
 		if err != nil {
 			return err
 		}
 		var slots [7]jsvalue.Value
 		for _, row := range rows {
-			if row.Get("purpose").ToString() != "WEEKDAY_PLAN" {
+			if row.Get("purpose").MustString() != "WEEKDAY_PLAN" {
 				continue
 			}
 			weekday := row.Get("weekday")
@@ -71,7 +70,7 @@ func emitPlanRuntime(ctx context.Context, tx planWriter, eui string, now time.Ti
 				continue
 			}
 			state, lost := row.Get("state"), jsvalue.Value{}
-			if state.ToString() == "LOST" {
+			if state.MustString() == "LOST" {
 				state, lost = jsvalue.Str("FAILED"), jsvalue.Bool(true)
 			}
 			slots[int(weekday.Num)] = jsvalue.Obj(p("weekday", weekday), p("state", state),
@@ -95,7 +94,7 @@ func emitPlanRuntime(ctx context.Context, tx planWriter, eui string, now time.Ti
 	}
 	active := jsvalue.Nil()
 	for _, row := range candidates {
-		state, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
+		state, err := valveStoredJSON(row.Get("transport_json").OrEmpty().MustString())
 		reports := state.Get("untrusted_report")
 		if err != nil || state.Get("physical_run").Truthy() || (reports.Get("open").Truthy() && reports.Get("closed").Truthy()) {
 			continue
@@ -166,9 +165,9 @@ func emitValveActuationArchive(ctx context.Context, db planWriter, eui, id strin
 	}
 	status := "OPEN_TIMEOUT"
 	switch {
-	case row.Get("reconciliation_state").ToString() == "CANCELLED":
+	case row.Get("reconciliation_state").MustString() == "CANCELLED":
 		status = "CANCELLED"
-	case row.Get("command_result").Truthy() && !strings.EqualFold(row.Get("command_result").ToString(), "APPLIED"):
+	case row.Get("command_result").Truthy() && jsvalue.Upper(row.Get("command_result").MustString()) != "APPLIED":
 		status = "COMMAND_FAILED"
 	case row.Get("observed_open_at").Truthy() && row.Get("observed_close_at").Truthy():
 		status = "COMPLETED"
@@ -179,7 +178,7 @@ func emitValveActuationArchive(ctx context.Context, db planWriter, eui, id strin
 	nullIfEmpty := func(key string) jsvalue.Value { return zoneFallback(row.Get(key), jsvalue.Nil()) }
 	archivedAt := zoneFallback(row.Get("observed_close_at"), row.Get("commanded_at"))
 	payload := jsvalue.Obj(p("contract_version", jsvalue.Num(1)), p("expectation_id", jsvalue.Str(id)),
-		p("device_eui", jsvalue.Str(strings.ToUpper(row.Get("device_eui").ToString()))),
+		p("device_eui", jsvalue.Str(jsvalue.Upper(row.Get("device_eui").MustString()))),
 		p("zone_uuid", nullIfEmpty("zone_uuid")), p("status", jsvalue.Str(status)), p("trigger", nullIfEmpty("trigger")),
 		p("commanded_at", row.Get("commanded_at")), p("observed_open_at", nullIfEmpty("observed_open_at")),
 		p("observed_close_at", nullIfEmpty("observed_close_at")), p("expected_close_at", nullIfEmpty("expected_close_at")),
@@ -196,7 +195,7 @@ func emitValveActuationArchive(ctx context.Context, db planWriter, eui, id strin
 	event := uuid.UUID(digest[:16]).String()
 	_, err = db.ExecContext(ctx, `INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,
 		sync_version,occurred_at,gateway_device_eui) VALUES (?,'VALVE_ACTUATION',?,'VALVE_ACTUATION_ARCHIVED',?,0,?,?)
-		ON CONFLICT(event_uuid) DO NOTHING`, event, id, valveJSON(payload), archivedAt.ToString(), gateway)
+		ON CONFLICT(event_uuid) DO NOTHING`, event, id, valveJSON(payload), archivedAt.MustString(), gateway)
 	return err
 }
 
@@ -204,23 +203,23 @@ func valveActuationLocalOnly(row jsvalue.Value) bool {
 	if row.Get("command_id").Kind != jsvalue.Null {
 		return false
 	}
-	if row.Get("commanded_duration_seconds").ToString() == "-1" && row.Get("expected_close_at").ToString() == "" {
+	if row.Get("commanded_duration_seconds").MustString() == "-1" && row.Get("expected_close_at").MustString() == "" {
 		return true
 	}
-	transport, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
+	transport, err := valveStoredJSON(row.Get("transport_json").OrEmpty().MustString())
 	marker := transport.Get("physical_run")
 	if err == nil && (marker.Kind == jsvalue.Undefined || marker.Kind == jsvalue.Null) {
 		return false
 	}
 	legacy := marker.Get("legacy_v1_compatibility")
 	n := row.Get("commanded_duration_seconds")
-	if err != nil || row.Get("trigger").ToString() != "on_valve_schedule" ||
+	if err != nil || row.Get("trigger").MustString() != "on_valve_schedule" ||
 		!valveWhole(n, 1, 9007199254740991) ||
 		!validArchiveInstant(row.Get("commanded_at")) || !validArchiveInstant(row.Get("expected_close_at")) ||
 		marker.Kind != jsvalue.Object || !valveWhole(marker.Get("version"), 1, 1) ||
-		marker.Get("source").ToString() != "explicit_report" ||
+		marker.Get("source").MustString() != "explicit_report" ||
 		legacy.Kind != jsvalue.Object || !valveWhole(legacy.Get("version"), 1, 1) ||
-		legacy.Get("source").ToString() != "preexisting_on_valve_schedule" {
+		legacy.Get("source").MustString() != "preexisting_on_valve_schedule" {
 		return true
 	}
 	for _, key := range []string{"earliest_possible_start_at", "latest_possible_end_at"} {
@@ -240,7 +239,7 @@ func valveActuationLocalOnly(row jsvalue.Value) bool {
 var archiveInstant = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$`)
 
 func validArchiveInstant(value jsvalue.Value) bool {
-	raw := value.ToString()
+	raw := value.MustString()
 	if value.Kind != jsvalue.String || !archiveInstant.MatchString(raw) {
 		return false
 	}

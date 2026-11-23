@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 	"time"
@@ -21,13 +20,10 @@ func (b *backend) publishKiwiTelemetry(_ context.Context, uplink ingest.Uplink) 
 		return err
 	}
 	profileID, profileName := info.Get("deviceProfileId"), info.Get("deviceProfileName")
-	if profileID.StringThrows() || profileName.StringThrows() || info.Get("devEui").StringThrows() {
-		return errors.New(jsvalue.PrimitiveConversionError)
-	}
 	kiwiLike := isKiwiProfile(profileID, profileName)
 	if !kiwiLike {
-		id := jsvalue.Trim(profileID.OrEmpty().ToString())
-		name := strings.ToUpper(profileName.OrEmpty().ToString())
+		id := jsvalue.Trim(profileID.OrEmpty().MustString())
+		name := jsvalue.Upper(profileName.OrEmpty().MustString())
 		// These recognized profiles have separate branches in Build Telemetry.
 		if matchesProfileID(id, "CHIRPSTACK_PROFILE_SDI12", "CHIRPSTACK_PROFILE_LSN50",
 			"CHIRPSTACK_PROFILE_STREGA", "CHIRPSTACK_PROFILE_STREGA_GEN2") ||
@@ -38,15 +34,6 @@ func (b *backend) publishKiwiTelemetry(_ context.Context, uplink ingest.Uplink) 
 		}
 	}
 	decoded := event.Get("object")
-	for _, fields := range [][2]string{{"swt_wm1", "watermark1_frequency"}, {"swt_wm2", "watermark2_frequency"}} {
-		reading := decoded.Get(fields[0])
-		if reading.Kind == jsvalue.Undefined || reading.Kind == jsvalue.Null {
-			reading = decoded.Get(fields[1])
-		}
-		if reading.StringThrows() {
-			return errors.New(jsvalue.PrimitiveConversionError)
-		}
-	}
 	wm1 := kiwiTelemetryKPa(decoded, "swt_wm1", "watermark1_frequency")
 	wm2 := kiwiTelemetryKPa(decoded, "swt_wm2", "watermark2_frequency")
 	if !kiwiLike && wm1.Kind == jsvalue.Null && wm2.Kind == jsvalue.Null {
@@ -65,7 +52,7 @@ func kiwiTelemetry(event, info jsvalue.Value, now time.Time, wm1, wm2 jsvalue.Va
 	if gateway == "" {
 		gateway = "UNKNOWN"
 	}
-	gateway = strings.ToUpper(jsvalue.Trim(gateway))
+	gateway = jsvalue.Upper(jsvalue.Trim(gateway))
 	sensor := info.Get("devEui")
 	if !sensor.Truthy() {
 		sensor = jsvalue.Str(gateway)
@@ -80,7 +67,7 @@ func kiwiTelemetry(event, info jsvalue.Value, now time.Time, wm1, wm2 jsvalue.Va
 		light = decoded.Get("light_lux")
 	}
 	fields := []jsvalue.Field{
-		jsvalue.Property("deviceEui", jsvalue.Str(strings.ToUpper(jsvalue.Trim(sensor.ToString())))),
+		jsvalue.Property("deviceEui", jsvalue.Str(jsvalue.Upper(jsvalue.Trim(sensor.MustString())))),
 		jsvalue.Property("deviceType", jsvalue.Str("KIWI_SENSOR")),
 		jsvalue.Property("timestamp", stamp),
 		jsvalue.Property("swt_wm1", wm1),

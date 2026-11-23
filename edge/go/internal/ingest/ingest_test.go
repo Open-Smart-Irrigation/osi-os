@@ -2,11 +2,14 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+
+	"osi-edge/internal/jsvalue"
 )
 
 type msg struct{ mqtt.Message }
@@ -50,5 +53,17 @@ func TestHandlerPanicIsRecoveredAndLaterHandlersRun(t *testing.T) {
 	s.Settle()
 	if !ran {
 		t.Fatal("handler after a panicking one did not run")
+	}
+}
+
+func TestHandlerConversionIsReportedAsJSError(t *testing.T) {
+	h := named{"conversion", func(context.Context, Uplink) error {
+		jsvalue.Obj(jsvalue.Property("toString", jsvalue.Nil())).MustNumber()
+		t.Error("uplink handler continued after conversion error")
+		return nil
+	}}
+	var exception *jsvalue.JSError
+	if err := run(t.Context(), h, Uplink{}); !errors.As(err, &exception) || exception.Name != "TypeError" {
+		t.Fatalf("uplink conversion error = %v", err)
 	}
 }

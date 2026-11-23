@@ -29,7 +29,7 @@ func init() {
 	register("GET", "/api/irrigation-zones", (*backend).listZones)
 	register("POST", "/api/irrigation-zones", (*backend).createZone)
 	register("PUT", "/api/irrigation-zones/:id/name", (*backend).renameZone)
-	register("PUT", "/api/irrigation-zones/:zone_id/config", (*backend).configureZone)
+	registerWithCatch("PUT", "/api/irrigation-zones/:zone_id/config", (*backend).configureZone, configCoercionCatch)
 }
 
 type zoneActor struct {
@@ -73,7 +73,7 @@ func (b *backend) zoneAccount(ctx context.Context, session auth.Session) (zoneAc
 	var actor zoneActor
 	var uuid sql.NullString
 	err := b.db.QueryRowContext(ctx, `SELECT id, user_uuid, role FROM users WHERE id=? AND username=? LIMIT 1`,
-		session.UserID, session.Username.ToString()).Scan(&actor.id, &uuid, &actor.role)
+		session.UserID, session.Username.MustString()).Scan(&actor.id, &uuid, &actor.role)
 	actor.uuid = uuid.String
 	return actor, err
 }
@@ -91,7 +91,7 @@ func (b *backend) zoneWriter(ctx context.Context, session auth.Session) (zoneAct
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return zoneActor{}, &zoneFailure{500, zoneDBMessage(err)}
 	}
-	if errors.Is(err, sql.ErrNoRows) || scope.disabled || scope.role.ToString() != actor.role ||
+	if errors.Is(err, sql.ErrNoRows) || scope.disabled || scope.role.MustString() != actor.role ||
 		(actor.role != "admin" && actor.role != "researcher") {
 		return zoneActor{}, &zoneFailure{403, "Forbidden"}
 	}
@@ -125,7 +125,7 @@ func (b *backend) scopedZoneOwner(ctx context.Context, session auth.Session, raw
 		return 0, &zoneFailure{403, "Forbidden"}
 	}
 	for _, allowed := range scope.zones.List {
-		if allowed.Kind == jsvalue.String && allowed.ToString() == zoneUUID.String {
+		if allowed.Kind == jsvalue.String && allowed.MustString() == zoneUUID.String {
 			return float64(owner), nil
 		}
 	}
@@ -133,7 +133,7 @@ func (b *backend) scopedZoneOwner(ctx context.Context, session auth.Session, raw
 }
 
 func zoneIntegerID(raw string) (float64, bool) {
-	n := jsvalue.Str(raw).ToNumber()
+	n := jsvalue.Str(raw).MustNumber()
 	return n, !math.IsNaN(n) && !math.IsInf(n, 0) && n == math.Trunc(n)
 }
 
@@ -281,7 +281,7 @@ func (b *backend) createZone(w http.ResponseWriter, r *http.Request, _ params, r
 func (b *backend) createLegacyZone(ctx context.Context, w http.ResponseWriter, userID int64, name string, requestedTZ jsvalue.Value) {
 	var timezone string
 	if requestedTZ.Kind == jsvalue.String {
-		timezone = jsvalue.Trim(requestedTZ.ToString())
+		timezone = jsvalue.Trim(requestedTZ.MustString())
 	}
 	if timezone == "" {
 		var setting sql.NullString
@@ -380,7 +380,7 @@ func zoneGateway(scoped bool) string {
 	if eui == "" {
 		eui = "UNKNOWN"
 	}
-	return strings.ToUpper(jsvalue.Trim(eui))
+	return jsvalue.Upper(jsvalue.Trim(eui))
 }
 
 func (b *backend) renameZone(w http.ResponseWriter, r *http.Request, path params, request httpbody.Body) {
@@ -465,7 +465,7 @@ func normalizeZoneName(raw jsvalue.Value) (string, string) {
 			i++
 		}
 	}
-	name := raw.TrimmedString().ToString()
+	name := raw.TrimmedString().MustString()
 	if name == "" {
 		return "", "name_empty"
 	}
@@ -553,11 +553,11 @@ func zoneNullableNumber(v jsvalue.Value) jsvalue.Value {
 	if v.Kind == jsvalue.Null || v.Kind == jsvalue.Undefined {
 		return jsvalue.Nil()
 	}
-	return jsvalue.Num(v.ToNumber())
+	return jsvalue.Num(v.MustNumber())
 }
 
 func zoneNumberOrZero(v jsvalue.Value) jsvalue.Value {
-	return jsvalue.Num(zoneFallback(v, jsvalue.Num(0)).ToNumber())
+	return jsvalue.Num(zoneFallback(v, jsvalue.Num(0)).MustNumber())
 }
 
 func zoneDBMessage(err error) string {

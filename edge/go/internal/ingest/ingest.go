@@ -13,6 +13,8 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+
+	"osi-edge/internal/jsvalue"
 )
 
 // Topic is the only subscription the flows use (AGENTS.md, MQTT IN topic rule).
@@ -205,6 +207,10 @@ func (s *Service) finish() {
 func run(ctx context.Context, h named, u Uplink) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
+			if exception, ok := p.(*jsvalue.JSError); ok {
+				err = exception
+				return
+			}
 			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
 		}
 	}()

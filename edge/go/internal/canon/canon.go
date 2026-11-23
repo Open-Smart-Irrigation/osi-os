@@ -135,7 +135,7 @@ func fixedNumber(n float64) (string, error) {
 	if !strings.ContainsAny(text, "eE") {
 		return text, nil
 	}
-	lower := strings.ToLower(text)
+	lower := jsvalue.Lower(text)
 	parts := strings.SplitN(lower, "e", 2)
 	coefficient, exponentText := parts[0], parts[1]
 	negative := strings.HasPrefix(coefficient, "-")
@@ -193,7 +193,7 @@ func typedString(text []uint16, field string) ([]uint16, error) {
 		if !euiRE.MatchString(value) {
 			return nil, errors.New("TypeError: protected binding " + field + " must be an EUI64")
 		}
-		return asciiUnits(strings.ToUpper(value)), nil
+		return asciiUnits(jsvalue.Upper(value)), nil
 	}
 	if field == "actor_user_uuid" && localHexActor.MatchString(value) {
 		return text, nil
@@ -202,7 +202,7 @@ func typedString(text []uint16, field string) ([]uint16, error) {
 		if !uuidRE.MatchString(value) {
 			return nil, errors.New("TypeError: protected binding " + field + " must be a UUID")
 		}
-		return asciiUnits(strings.ToLower(value)), nil
+		return asciiUnits(jsvalue.Lower(value)), nil
 	}
 	if instantFields[field] {
 		instant, err := assertCalendarTimestamp(value, field)

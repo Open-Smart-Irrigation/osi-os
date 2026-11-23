@@ -51,9 +51,10 @@ func (b *backend) saveDailySchedule(w http.ResponseWriter, r *http.Request, p pa
 	defer valveWriter.Unlock()
 	result, err := b.writeDailySchedule(ctx, p["id"], session, scoped, request.Value)
 	if err != nil {
-		if err.Error() == jsvalue.PrimitiveConversionError {
+		var exception *jsvalue.JSError
+		if errors.As(err, &exception) {
 			respond(w, 500, jsvalue.Property("message", jsvalue.Str("Schedule validation failed")),
-				jsvalue.Property("error", jsvalue.Str(jsvalue.PrimitiveConversionError)))
+				jsvalue.Property("error", jsvalue.Str(exception.Message)))
 			return
 		}
 		var refusal *scheduleError
@@ -95,21 +96,17 @@ func parseDailySchedulePatch(body jsvalue.Value) (dailySchedulePatch, string) {
 		return jsvalue.Value{}
 	}
 	rawMetric := get("trigger_metric", "triggerMetric", "metric", "metric_id")
-	if rawMetric.StringThrows() {
-		return dailySchedulePatch{}, jsvalue.PrimitiveConversionError
-	}
-	metric := strings.ToUpper(rawMetric.OrEmpty().ToString())
+
+	metric := jsvalue.Upper(rawMetric.OrEmpty().MustString())
 	allowed := []string{"SWT_WM1", "SWT_WM2", "SWT_AVG", "SWT_1", "SWT_2", "SWT_3", "DENDRO"}
 	if !slices.Contains(allowed, metric) {
 		return dailySchedulePatch{}, "Invalid trigger_metric. Allowed: " + strings.Join(allowed, ", ")
 	}
 	rawThreshold := get("threshold_kpa", "thresholdKpa", "threshold", "kpa")
-	if rawThreshold.StringThrows() {
-		return dailySchedulePatch{}, jsvalue.PrimitiveConversionError
-	}
-	threshold := rawThreshold.ToNumber()
+
+	threshold := rawThreshold.MustNumber()
 	if metric == "DENDRO" {
-		prefix := zoneIDPrefix.FindString(jsvalue.Trim(rawThreshold.ToString()))
+		prefix := zoneIDPrefix.FindString(jsvalue.Trim(rawThreshold.MustString()))
 		encoded, err := strconv.ParseFloat(prefix, 64)
 		if err != nil || encoded != threshold || !valveWhole(jsvalue.Num(threshold), 1, 4) {
 			return dailySchedulePatch{}, "Invalid DENDRO threshold_kpa (allowed encoded levels: 1=mild, 2=moderate, 3=significant, 4=severe)"
@@ -119,29 +116,21 @@ func parseDailySchedulePatch(body jsvalue.Value) (dailySchedulePatch, string) {
 	}
 	duration := 20.0
 	if v := get("duration_minutes", "durationMinutes", "duration", "minutes"); v.Kind != jsvalue.Undefined {
-		if v.StringThrows() {
-			return dailySchedulePatch{}, jsvalue.PrimitiveConversionError
-		}
-		duration = v.ToNumber()
+		duration = v.MustNumber()
 	}
 	if math.IsNaN(duration) || duration <= 0 || duration > 240 {
 		return dailySchedulePatch{}, "Invalid duration_minutes (0 < x ≤ 240)"
 	}
 	rawMode := zoneFallback(get("response_mode", "responseMode"), jsvalue.Str("proportional"))
-	if rawMode.StringThrows() {
-		return dailySchedulePatch{}, jsvalue.PrimitiveConversionError
-	}
-	mode := strings.ToLower(jsvalue.Trim(rawMode.ToString()))
+
+	mode := jsvalue.Lower(jsvalue.Trim(rawMode.MustString()))
 	if !slices.Contains([]string{"proportional", "fixed", "aggressive"}, mode) {
 		return dailySchedulePatch{}, "Invalid response_mode. Allowed: proportional, fixed, aggressive"
 	}
 	enabled := 1
 	value := get("enabled", "is_enabled", "isEnabled")
 	if value.Kind != jsvalue.Undefined {
-		if value.StringThrows() {
-			return dailySchedulePatch{}, jsvalue.PrimitiveConversionError
-		}
-		switch strings.ToLower(jsvalue.Trim(value.ToString())) {
+		switch jsvalue.Lower(jsvalue.Trim(value.MustString())) {
 		case "0", "false", "no", "off":
 			enabled = 0
 		case "1", "true", "yes", "on":
@@ -156,10 +145,11 @@ func parseDailySchedulePatch(body jsvalue.Value) (dailySchedulePatch, string) {
 
 func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session auth.Session, scoped bool, body jsvalue.Value) (jsvalue.Value, error) {
 	var result jsvalue.Value
-	err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) error {
+	err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) (err error) {
+		defer jsvalue.CatchConversion(&err)
 		var actorUUID, role, disabled sql.NullString
-		err := tx.QueryRowContext(ctx, "SELECT user_uuid,role,disabled_at FROM users WHERE id=? AND username=?",
-			session.UserID, session.Username.ToString()).Scan(&actorUUID, &role, &disabled)
+		err = tx.QueryRowContext(ctx, "SELECT user_uuid,role,disabled_at FROM users WHERE id=? AND username=?",
+			session.UserID, session.Username.MustString()).Scan(&actorUUID, &role, &disabled)
 		if errors.Is(err, sql.ErrNoRows) {
 			return scheduleRefusal(401, "unauthorized", "User not found")
 		}
@@ -177,9 +167,6 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 			return scheduleRefusal(400, "", "Invalid zone ID")
 		}
 		patch, problem := parseDailySchedulePatch(body)
-		if problem == jsvalue.PrimitiveConversionError {
-			return errors.New(problem)
-		}
 		if problem != "" {
 			return scheduleRefusal(400, "", problem)
 		}
@@ -229,7 +216,7 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 			if gateway.String == "" {
 				gateway.String = "UNKNOWN"
 			}
-			gateway = sql.NullString{String: strings.ToUpper(gateway.String), Valid: true}
+			gateway = sql.NullString{String: jsvalue.Upper(gateway.String), Valid: true}
 		}
 		p := jsvalue.Property
 		result = jsvalue.Obj(p("irrigation_zone_id", jsvalue.Num(id)), p("zone_uuid", nullableText(zone)),

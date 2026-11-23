@@ -7,6 +7,8 @@ import (
 	"runtime/debug"
 	"sync"
 	"time"
+
+	"osi-edge/internal/jsvalue"
 )
 
 // Timer names match edge/harness/timers.json. Inject initial delays are also
@@ -45,6 +47,10 @@ func (b *backend) tick(ctx context.Context, name string) (err error) {
 	defer timer.running.Unlock()
 	defer func() {
 		if p := recover(); p != nil {
+			if exception, ok := p.(*jsvalue.JSError); ok {
+				log.Printf("timer %s: %s: %s", name, exception.Name, exception.Message)
+				return
+			}
 			err = fmt.Errorf("timer %s panic: %v", name, p)
 			log.Printf("%v\n%s", err, debug.Stack())
 		}

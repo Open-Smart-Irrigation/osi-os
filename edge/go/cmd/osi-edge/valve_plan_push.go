@@ -23,7 +23,7 @@ const planRowsSQL = "SELECT * FROM valve_schedules WHERE UPPER(device_eui)=? AND
 
 func (b *backend) createValveSchedule(ctx context.Context, eui, fallback string, session auth.Session, scoped bool, row jsvalue.Value, now time.Time) (jsvalue.Value, error) {
 	p := jsvalue.Property
-	kind := row.Get("kind").ToString()
+	kind := row.Get("kind").MustString()
 	var state any
 	if kind == "WEEKLY" {
 		existing, err := queryZones(ctx, b.db, planRowsSQL, eui)
@@ -51,9 +51,9 @@ func (b *backend) createValveSchedule(ctx context.Context, eui, fallback string,
 	row.Set(p("timezone", jsvalue.Str(tz)))
 	_, err = tx.ExecContext(ctx, `INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,label,weekdays_mask,
 		start_time,fire_at,duration_minutes,timezone,enabled,once_state) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		row.Get("schedule_uuid").ToString(), eui, kind, scheduleSQLValue(row.Get("label")), scheduleSQLValue(row.Get("weekdays_mask")),
+		row.Get("schedule_uuid").MustString(), eui, kind, scheduleSQLValue(row.Get("label")), scheduleSQLValue(row.Get("weekdays_mask")),
 		scheduleSQLValue(row.Get("start_time")), scheduleSQLValue(row.Get("fire_at")), row.Get("duration_minutes").Num,
-		row.Get("timezone").ToString(), row.Get("enabled").Num, state)
+		row.Get("timezone").MustString(), row.Get("enabled").Num, state)
 	if err != nil {
 		return jsvalue.Value{}, err
 	}
@@ -90,7 +90,7 @@ func (b *backend) createValveSchedule(ctx context.Context, eui, fallback string,
 func scheduleSQLValue(v jsvalue.Value) any {
 	switch v.Kind {
 	case jsvalue.String:
-		return v.ToString()
+		return v.MustString()
 	case jsvalue.Number:
 		return v.Num
 	default:
@@ -107,7 +107,7 @@ func (b *backend) queueValvePlanResend(ctx context.Context, eui, fallback string
 	if err := validatePlanControl(control); err != nil {
 		return 0, waits, err
 	}
-	if control.Get("mode").ToString() == "LIFECYCLE_CLEAR" {
+	if control.Get("mode").MustString() == "LIFECYCLE_CLEAR" {
 		count, err := b.resendLifecycleClear(ctx, eui, control, now)
 		return count, waits, err
 	}
@@ -140,7 +140,7 @@ func fixedPlanFrames(ctx context.Context, db scheduleQueryer, eui string, leavin
 		return nil, err
 	}
 	var status byte
-	switch strings.ToUpper(settings.Get("scheduler_status").ToString()) {
+	switch jsvalue.Upper(settings.Get("scheduler_status").MustString()) {
 	case "ACTIVE":
 		status = '0'
 	case "SKIP_TODAY":
@@ -160,9 +160,9 @@ func fixedPlanFrames(ctx context.Context, db scheduleQueryer, eui string, leavin
 			return pushes, err
 		}
 	}
-	flag := strings.ToLower(jsvalue.Trim(scheduleGatewaySetting(ctx, db, "valve_gen2_snapshot_clear_prefix")))
+	flag := jsvalue.Lower(jsvalue.Trim(scheduleGatewaySetting(ctx, db, "valve_gen2_snapshot_clear_prefix")))
 	clearPrefix := slices.Contains([]string{"1", "true", "yes", "on"}, flag)
-	return append(pushes, weekdayFrames(plan.days, settings.Get("strega_generation").ToString(), clearPrefix)...), nil
+	return append(pushes, weekdayFrames(plan.days, settings.Get("strega_generation").MustString(), clearPrefix)...), nil
 }
 
 func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now time.Time) (int, jsvalue.Value, error) {
@@ -171,7 +171,7 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 	if err != nil {
 		return 0, waits, err
 	}
-	leavingConditional := control.Get("mode").ToString() == "CONDITIONAL" || control.Get("desired_revision").Truthy()
+	leavingConditional := control.Get("mode").MustString() == "CONDITIONAL" || control.Get("desired_revision").Truthy()
 	if err := b.invalidateFixedTransition(ctx, eui, fallback, &control, now); err != nil {
 		return 0, waits, err
 	}
@@ -268,8 +268,8 @@ func planBlockingObservation(ctx context.Context, db scheduleQueryer, eui string
 		return false, err
 	}
 	for _, row := range rows {
-		state, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
-		if err != nil || row.Get("reconciliation_state").ToString() == "PENDING_OBSERVATION" ||
+		state, err := valveStoredJSON(row.Get("transport_json").OrEmpty().MustString())
+		if err != nil || row.Get("reconciliation_state").MustString() == "PENDING_OBSERVATION" ||
 			state.Get("physical_run").Kind != jsvalue.Undefined && state.Get("physical_run").Kind != jsvalue.Null {
 			return true, nil
 		}
@@ -289,11 +289,11 @@ func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro
 		}
 	}()
 	for _, row := range pending {
-		key, raw := row.Get("key").ToString(), row.Get("value").ToString()
+		key, raw := row.Get("key").MustString(), row.Get("value").MustString()
 		pendingPlan, _ := valveStoredJSON(raw)
-		eui := strings.ToUpper(strings.TrimPrefix(key, pendingValvePlan))
-		edited := valveInstant(pendingPlan.Get("edited_at").ToString())
-		first := valveInstant(zoneFallback(pendingPlan.Get("first_edited_at"), pendingPlan.Get("edited_at")).ToString())
+		eui := jsvalue.Upper(strings.TrimPrefix(key, pendingValvePlan))
+		edited := valveInstant(pendingPlan.Get("edited_at").MustString())
+		first := valveInstant(zoneFallback(pendingPlan.Get("first_edited_at"), pendingPlan.Get("edited_at")).MustString())
 		capReached := !first.IsZero() && now.Sub(first) >= 5*time.Minute
 		if age := now.Sub(edited); !capReached && !edited.IsZero() && age < 30*time.Second && age >= -30*time.Second {
 			continue
@@ -348,7 +348,7 @@ func takeValvePlan(ctx context.Context, db *sql.DB, eui, key, raw string, pendin
 		return nil, err
 	}
 	rows = slices.DeleteFunc(rows, func(row jsvalue.Value) bool {
-		state, _ := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
+		state, _ := valveStoredJSON(row.Get("transport_json").OrEmpty().MustString())
 		phase := state.Get("phase")
 		return (phase.Kind == jsvalue.String && phase.Truthy()) ||
 			state.Get("lifecycle_clear_revision").Kind == jsvalue.String
@@ -368,12 +368,12 @@ func takeValvePlan(ctx context.Context, db *sql.DB, eui, key, raw string, pendin
 }
 
 func enqueuePlanPush(ctx context.Context, db *sql.DB, radio *valveRadio, eui string, row jsvalue.Value) (string, error) {
-	id, port := row.Get("push_id").ToString(), uint32(row.Get("fport").Num)
-	frame, err := hex.DecodeString(row.Get("payload_hex").ToString())
+	id, port := row.Get("push_id").MustString(), uint32(row.Get("fport").Num)
+	frame, err := hex.DecodeString(row.Get("payload_hex").MustString())
 	if err != nil {
 		return "enqueue_failed_before_acceptance", err
 	}
-	raw := row.Get("transport_json").OrEmpty().ToString()
+	raw := row.Get("transport_json").OrEmpty().MustString()
 	state, err := valveStoredJSON(raw)
 	if err != nil || state.Get("phase").Truthy() {
 		return "write_failed", errors.Join(err, errors.New("plan push no longer claimable"))
@@ -403,7 +403,7 @@ func (b *backend) markValvePlanLost(ctx context.Context, eui string, rows []jsva
 	defer tx.Rollback()
 	for _, row := range rows {
 		if _, err := tx.ExecContext(ctx, "UPDATE valve_schedule_pushes SET state='FAILED',error='not_resent_q02c' WHERE push_id=? AND state='QUEUED'",
-			row.Get("push_id").ToString()); err != nil {
+			row.Get("push_id").MustString()); err != nil {
 			return err
 		}
 	}

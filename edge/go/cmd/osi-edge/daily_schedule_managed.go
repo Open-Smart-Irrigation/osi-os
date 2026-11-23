@@ -50,7 +50,7 @@ func pauseManagedDailySchedule(ctx context.Context, tx *sql.Conn, zoneID float64
 	p := jsvalue.Property
 	var clears []jsvalue.Value
 	for _, valve := range valves {
-		eui := valve.Get("eui").ToString()
+		eui := valve.Get("eui").MustString()
 		binding, err := readValveLifecycleBinding(ctx, tx, eui, jsvalue.Str(policyID), nil, true)
 		if err != nil {
 			return jsvalue.Value{}, err
@@ -58,7 +58,7 @@ func pauseManagedDailySchedule(ctx context.Context, tx *sql.Conn, zoneID float64
 		live := binding.Get("live_schedule_snapshot").List
 		// A schedule from a different authority fences the clear for this valve.
 		if len(live) == 0 || slices.ContainsFunc(live, func(schedule jsvalue.Value) bool {
-			return schedule.Get("condition_policy_uuid").ToString() != policyID
+			return schedule.Get("condition_policy_uuid").MustString() != policyID
 		}) {
 			continue
 		}

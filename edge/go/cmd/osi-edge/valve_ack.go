@@ -24,7 +24,7 @@ type valveACK struct {
 }
 
 func valveHexACK(v jsvalue.Value) sql.NullInt64 {
-	s := v.ToString()
+	s := v.MustString()
 	if v.Kind != jsvalue.String || len(s) != 2 || strings.IndexFunc(s, func(r rune) bool {
 		return !strings.ContainsRune("0123456789abcdefABCDEF", r)
 	}) >= 0 {
@@ -34,26 +34,25 @@ func valveHexACK(v jsvalue.Value) sql.NullInt64 {
 	return sql.NullInt64{Int64: n, Valid: err == nil}
 }
 
-func interpretValveACK(event, decoded jsvalue.Value) (acks []valveACK, promote, receipt bool) {
+func interpretValveACK(raw []byte, decoded jsvalue.Value) (acks []valveACK, promote, receipt bool) {
 	for _, key := range []string{"Schl_Port", "Schl_status_Port", "RTC_Port", "Ack_Port"} {
 		if decoded.Get(key).Kind != jsvalue.Undefined {
 			receipt = true
 		}
 	}
-	if port := decoded.Get("Schl_Port").ToNumber(); port >= 14 && port <= 20 && port == float64(int(port)) {
+	if port := decoded.Get("Schl_Port").MustNumber(); port >= 14 && port <= 20 && port == float64(int(port)) {
 		acks = append(acks, valveACK{"WEEKDAY_PLAN", int(port), int(port) - 14, valveHexACK(decoded.Get("Schl_status"))})
 	}
-	if decoded.Get("Schl_status_Port").ToNumber() == 21 {
+	if decoded.Get("Schl_status_Port").MustNumber() == 21 {
 		acks = append(acks, valveACK{"SCHEDULER_STATUS", 21, nil, valveHexACK(decoded.Get("Schl_status_ack"))})
 	}
-	if port := decoded.Get("RTC_Port").ToNumber(); port == 12 || port == 13 {
+	if port := decoded.Get("RTC_Port").MustNumber(); port == 12 || port == 13 {
 		acks = append(acks, valveACK{"CLOCK_SYNC", int(port), nil, valveHexACK(decoded.Get("RTC_status"))})
 	}
 	if port := decoded.Get("Ack_Port"); valveWhole(port, 1, 1<<32) {
 		status := decoded.Get("Ack_Value")
 		return appendValveGen2ACK(acks, int(port.Num), sql.NullInt64{Int64: int64(status.Num), Valid: valveWhole(status, 0, 255)}), true, receipt
 	}
-	raw, _ := base64.StdEncoding.DecodeString(event.Get("data").OrEmpty().ToString())
 	if len(raw) < 8 || raw[5] != 6 {
 		return acks, false, receipt
 	}
@@ -88,11 +87,25 @@ func appendValveGen2ACK(acks []valveACK, port int, status sql.NullInt64) []valve
 	return acks
 }
 
-func (b *backend) recordValveACK(ctx context.Context, eui string, event, decoded jsvalue.Value, received time.Time) error {
-	acks, promote, receipt := interpretValveACK(event, decoded)
+func (b *backend) recordValveACK(ctx context.Context, event jsvalue.Value, received time.Time) (err error) {
+	defer jsvalue.CatchConversion(&err)
+	eui := jsvalue.Upper(zoneFallback(event.Get("deviceInfo").Get("devEui"), event.Get("devEui")).OrEmpty().MustString())
+	raw, _ := base64.StdEncoding.DecodeString(event.Get("data").OrEmpty().MustString())
+	decoded := event.Get("object")
+	port := event.Get("fPort")
+	if len(decoded.Fields) == 0 && len(decoded.List) == 0 {
+		decoded = decodeValveGen1(event.Get("data"), jsvalue.Num(port.MustNumber()))
+	}
+	if eui == "" {
+		return nil
+	}
+	acks, promote, receipt := interpretValveACK(raw, decoded)
 	if !receipt {
 		return nil
 	}
+	// The function node constructs the handleUplink arguments before the
+	// worker accepts an ACK. The worker itself does not use the fPort.
+	port.MustNumber()
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -118,7 +131,7 @@ func (b *backend) recordValveACK(ctx context.Context, eui string, event, decoded
 	}
 	at := valveISO(received)
 	if v := event.Get("time"); v.Truthy() {
-		at = v.ToString()
+		at = v.MustString()
 	}
 	control, err := loadValveControl(ctx, tx, eui)
 	if err != nil {
@@ -154,9 +167,9 @@ func (b *backend) recordValveACK(ctx context.Context, eui string, event, decoded
 		isPlan := ack.purpose == "WEEKDAY_PLAN" || ack.purpose == "DAYMASK_PLAN"
 		ackGeneration := generation
 		if v := control.Get("generation"); isPlan && v.Truthy() {
-			ackGeneration = v.ToString()
+			ackGeneration = v.MustString()
 		}
-		matched, err := settleValvePushACK(ctx, tx, eui, strings.ToUpper(ackGeneration), at, ack, control)
+		matched, err := settleValvePushACK(ctx, tx, eui, jsvalue.Upper(ackGeneration), at, ack, control)
 		planACK = planACK || isPlan
 		planMatched = planMatched || (isPlan && matched)
 		if err != nil {
@@ -217,12 +230,12 @@ func settleValvePushACK(ctx context.Context, tx *sql.Tx, eui, generation, stamp 
 		if err != nil {
 			continue
 		}
-		switch transport.Get("phase").ToString() {
+		switch transport.Get("phase").MustString() {
 		case "ATTEMPTED", "ACCEPTED", "UNKNOWN":
 		default:
 			continue
 		}
-		attempted := valveInstant(transport.Get("attempted_at").ToString())
+		attempted := valveInstant(transport.Get("attempted_at").MustString())
 		if attempted.IsZero() || at.Before(attempted) || at.Sub(attempted) > 24*time.Hour ||
 			valveACKProvenUndelivered(transport, control) {
 			continue
@@ -233,7 +246,7 @@ func settleValvePushACK(ctx context.Context, tx *sql.Tx, eui, generation, stamp 
 		return false, err
 	}
 	first := matches[0]
-	if len(matches) > 1 && !(first.transport.Get("phase").ToString() == "ACCEPTED" &&
+	if len(matches) > 1 && !(first.transport.Get("phase").MustString() == "ACCEPTED" &&
 		first.transport.Get("queue_id").Truthy() && !first.transport.Get("invalidated_by_flush").Truthy()) {
 		_, err := tx.ExecContext(ctx, "UPDATE valve_schedule_pushes SET ack_status=?, acked_at=?, error='ack_ambiguous' WHERE push_id=?", ack.status, stamp, first.id)
 		if err != nil {
@@ -249,7 +262,7 @@ func settleValvePushACK(ctx context.Context, tx *sql.Tx, eui, generation, stamp 
 	}
 	pendingSnapshot, _ := valveStoredJSON(pendingJSON.String)
 	for _, pending := range pendingSnapshot.Get("push_ids").List {
-		if pending.ToString() == first.id {
+		if pending.MustString() == first.id {
 			return false, nil
 		}
 	}
@@ -257,12 +270,12 @@ func settleValvePushACK(ctx context.Context, tx *sql.Tx, eui, generation, stamp 
 	isConditional := false
 	if isPlan {
 		for _, required := range control.Get("required_push_ids").List {
-			isConditional = isConditional || required.ToString() == first.id
+			isConditional = isConditional || required.MustString() == first.id
 		}
 	}
 	positive := ack.status.Valid && ack.status.Int64 == 0 && (ack.purpose == "WEEKDAY_PLAN" || ack.purpose == "CLOCK_SYNC")
 	if isConditional {
-		payload := strings.TrimPrefix(strings.ToUpper(first.payload), "0X")
+		payload := strings.TrimPrefix(jsvalue.Upper(first.payload), "0X")
 		if generation == "GEN2" {
 			positive = ack.purpose == "DAYMASK_PLAN" && ack.status.Valid && ack.status.Int64 == 1 && payload == "80"
 		} else {
@@ -311,12 +324,12 @@ func valveACKProvenUndelivered(transport, control jsvalue.Value) bool {
 		return false
 	}
 	for _, flush := range control.Get("flushes").List {
-		if flush.Get("status").ToString() != "COMPLETE" && flush.Get("result_status").ToString() != "COMPLETE" {
+		if flush.Get("status").MustString() != "COMPLETE" && flush.Get("result_status").MustString() != "COMPLETE" {
 			continue
 		}
 		for _, item := range flush.Get("captured_snapshot").List {
 			for _, key := range []string{"id", "queue_id", "queueId"} {
-				if item.Get(key).ToString() == id.ToString() && !item.Get("isPending").Truthy() && !item.Get("is_pending").Truthy() {
+				if item.Get(key).MustString() == id.MustString() && !item.Get("isPending").Truthy() && !item.Get("is_pending").Truthy() {
 					return true
 				}
 			}
@@ -328,7 +341,7 @@ func valveACKProvenUndelivered(transport, control jsvalue.Value) bool {
 func markValveClearReady(ctx context.Context, tx *sql.Tx, eui, generation string, control jsvalue.Value, at string) error {
 	revision, ids := control.Get("desired_revision"), control.Get("required_push_ids")
 	expectedGeneration := control.Get("generation")
-	if !revision.Truthy() || len(ids.List) == 0 || (expectedGeneration.Truthy() && expectedGeneration.ToString() != generation) {
+	if !revision.Truthy() || len(ids.List) == 0 || (expectedGeneration.Truthy() && expectedGeneration.MustString() != generation) {
 		return nil
 	}
 	rows, err := requiredPlanRows(ctx, tx, eui, ids)
@@ -336,7 +349,7 @@ func markValveClearReady(ctx context.Context, tx *sql.Tx, eui, generation string
 		return err
 	}
 	for _, row := range rows {
-		if row.Get("state").ToString() != "ACKED" {
+		if row.Get("state").MustString() != "ACKED" {
 			return nil
 		}
 	}
@@ -349,7 +362,7 @@ func markValveClearReady(ctx context.Context, tx *sql.Tx, eui, generation string
 }
 
 func (b *backend) reconcileValveACKProfile(ctx context.Context, eui string, event jsvalue.Value) {
-	current := jsvalue.Trim(event.Get("deviceInfo").Get("deviceProfileId").OrEmpty().ToString())
+	current := jsvalue.Trim(event.Get("deviceInfo").Get("deviceProfileId").OrEmpty().MustString())
 	if err := b.reconcileValveGeneration(ctx, eui, current); err != nil {
 		log.Printf("valve ACK profile %s: %v", eui, err)
 	}

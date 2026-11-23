@@ -13,8 +13,17 @@ import (
 
 // Decode the Gen1 fields consumed by local reporting and the plan ACK ledger.
 // The vendor decoder returns a telemetry object even for an unrecognized frame.
-func decodeValveGen1(raw jsvalue.Value) jsvalue.Value {
-	if !raw.Truthy() || raw.StringThrows() {
+func decodeValveGen1(raw, port jsvalue.Value) jsvalue.Value {
+	if !raw.Truthy() {
+		return jsvalue.Value{}
+	}
+	encoded, err := raw.CoerceString()
+	if err != nil {
+		return jsvalue.Value{}
+	}
+	// The vendor call coerces fPort even though the fields ported here
+	// depend on the bytes. Its fallback catches conversion exceptions.
+	if _, err := port.OrEmpty().CoerceNumber(); err != nil {
 		return jsvalue.Value{}
 	}
 	payload := strings.Map(func(r rune) rune {
@@ -28,7 +37,7 @@ func decodeValveGen1(raw jsvalue.Value) jsvalue.Value {
 		default:
 			return -1
 		}
-	}, strings.SplitN(raw.ToString(), "=", 2)[0])
+	}, strings.SplitN(encoded, "=", 2)[0])
 	frame, _ := base64.RawStdEncoding.DecodeString(payload)
 	p := jsvalue.Property
 	decoded := jsvalue.Obj()
@@ -46,7 +55,7 @@ func decodeValveGen1(raw jsvalue.Value) jsvalue.Value {
 			if kind == 11 {
 				battery = fmt.Sprintf("%x%s", frame[0]&15, part(2, 5))
 			}
-			voltage := jsvalue.Str(battery).ToNumber()
+			voltage := jsvalue.Str(battery).MustNumber()
 			decoded.Set(p("Battery", jsvalue.Num(jsnum.Round((voltage-2000)/16))))
 		}
 		if len(frame) >= 5 && frame[4]>>4 >= 3 && frame[4]>>4 <= 9 {

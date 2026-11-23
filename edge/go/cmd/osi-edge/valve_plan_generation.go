@@ -15,8 +15,8 @@ import (
 
 func pendingFixedValveTransition(transition jsvalue.Value) bool {
 	id := transition.Get("transition_id")
-	return transition.Get("state").ToString() == "PENDING" &&
-		transition.Get("from").ToString() == "GEN1" && transition.Get("to").ToString() == "GEN2" &&
+	return transition.Get("state").MustString() == "PENDING" &&
+		transition.Get("from").MustString() == "GEN1" && transition.Get("to").MustString() == "GEN2" &&
 		id.Kind == jsvalue.String && id.Truthy()
 }
 
@@ -27,7 +27,7 @@ func preparedFixedValveTransition(transition jsvalue.Value) bool {
 
 func (b *backend) reconcileValveGeneration(ctx context.Context, eui, currentProfile string) error {
 	settings, err := planSettings(ctx, b.db, eui)
-	if err != nil || settings.Get("strega_generation").ToString() != "GEN2" {
+	if err != nil || settings.Get("strega_generation").MustString() != "GEN2" {
 		return err
 	}
 	targetProfile := envValveValue("CHIRPSTACK_PROFILE_STREGA_GEN2")
@@ -82,11 +82,11 @@ func (b *backend) reconcileValveGeneration(ctx context.Context, eui, currentProf
 			return nil
 		}
 	}
-	if fixedPending && transition.Get("state").ToString() != "SUPERSEDED" {
+	if fixedPending && transition.Get("state").MustString() != "SUPERSEDED" {
 		return b.sendFixedValveTransition(ctx, eui, transition, now)
 	}
 	if conditional {
-		if control.Get("mode").ToString() == "CONDITIONAL" && control.Get("generation").ToString() == "GEN2" &&
+		if control.Get("mode").MustString() == "CONDITIONAL" && control.Get("generation").MustString() == "GEN2" &&
 			control.Get("desired_revision").Truthy() && len(control.Get("required_push_ids").List) > 0 {
 			return b.sendConditionalPlanClear(ctx, eui, control, now)
 		}
@@ -98,11 +98,11 @@ func (b *backend) reconcileValveGeneration(ctx context.Context, eui, currentProf
 }
 
 func (b *backend) conditionalGenerationNeedsWork(ctx context.Context, eui string, control jsvalue.Value) (bool, error) {
-	if control.Get("mode").ToString() != "CONDITIONAL" || control.Get("generation").ToString() != "GEN2" ||
+	if control.Get("mode").MustString() != "CONDITIONAL" || control.Get("generation").MustString() != "GEN2" ||
 		!control.Get("desired_revision").Truthy() {
 		return true, nil
 	}
-	if control.Get("readiness").Get("state").ToString() == "READY" {
+	if control.Get("readiness").Get("state").MustString() == "READY" {
 		return false, nil
 	}
 	ids := control.Get("required_push_ids")
@@ -126,12 +126,12 @@ func (b *backend) conditionalGenerationNeedsWork(ctx context.Context, eui string
 			}
 			continue
 		}
-		switch row.Get("state").ToString() {
+		switch row.Get("state").MustString() {
 		case "QUEUED":
 			return true, nil
 		case "FAILED":
 			if slices.Contains([]string{"enqueue_failed", "enqueue_failed_before_acceptance", "enqueue_rejected",
-				"flush_failed", "no_ack_24h", "transport_failed", "transport_uncertain"}, row.Get("error").ToString()) {
+				"flush_failed", "no_ack_24h", "transport_failed", "transport_uncertain"}, row.Get("error").MustString()) {
 				return true, nil
 			}
 		}
@@ -283,7 +283,7 @@ func (b *backend) applyFixedValveTransition(ctx context.Context, eui string, pre
 		}
 		for _, row := range rows {
 			phase, _ := planClearEvidence(row)
-			if row.Get("state").ToString() != "ACKED" && phase != "ACCEPTED" {
+			if row.Get("state").MustString() != "ACKED" && phase != "ACCEPTED" {
 				return nil
 			}
 		}

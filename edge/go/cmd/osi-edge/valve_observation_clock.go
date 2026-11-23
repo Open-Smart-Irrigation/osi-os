@@ -30,7 +30,7 @@ func (b *backend) checkValveObservationClock() valveObservationClock {
 	switch {
 	case err != nil || parseErr != nil || marker.Kind != jsvalue.Object:
 		clock.reason = "clock_untrusted_missing_marker"
-	case clock.receipt.bootID == "" || marker.Get("boot_id").ToString() != clock.receipt.bootID:
+	case clock.receipt.bootID == "" || marker.Get("boot_id").MustString() != clock.receipt.bootID:
 		clock.reason = "clock_untrusted_boot"
 	default:
 		clock.marker = marker
@@ -40,7 +40,7 @@ func (b *backend) checkValveObservationClock() valveObservationClock {
 			clock.reason = "clock_untrusted_marker"
 			return clock
 		}
-		signature := strings.Join([]string{clock.receipt.bootID, epoch.ToString(), uptime.ToString(), stratum.ToString()}, "|")
+		signature := strings.Join([]string{clock.receipt.bootID, epoch.MustString(), uptime.MustString(), stratum.MustString()}, "|")
 		for _, rejectionPath := range []string{imagePath("/var/run/osi-irrigation-clock-rejection.json"), path + ".rejected.json"} {
 			raw, err := os.ReadFile(rejectionPath)
 			if errors.Is(err, os.ErrNotExist) {
@@ -49,11 +49,11 @@ func (b *backend) checkValveObservationClock() valveObservationClock {
 			rec, parseErr := jsvalue.Parse(raw)
 			if err != nil || parseErr != nil || rec.Get("boot_id").Kind != jsvalue.String ||
 				!rec.Get("boot_id").Truthy() || rec.Get("marker").Kind != jsvalue.String || !rec.Get("marker").Truthy() ||
-				(rec.Get("reason").ToString() != "clock_untrusted_backward" && rec.Get("reason").ToString() != "clock_untrusted_jump") {
+				(rec.Get("reason").MustString() != "clock_untrusted_backward" && rec.Get("reason").MustString() != "clock_untrusted_jump") {
 				clock.reason = "clock_untrusted_persistence"
 				return clock
 			}
-			if rec.Get("boot_id").ToString() == clock.receipt.bootID && rec.Get("marker").ToString() == signature {
+			if rec.Get("boot_id").MustString() == clock.receipt.bootID && rec.Get("marker").MustString() == signature {
 				clock.reason = "clock_untrusted_invalidated"
 			}
 		}
@@ -100,7 +100,7 @@ func (b *backend) observeValveCloseEvidence(ctx context.Context, eui string, rep
 	evidence := jsvalue.Obj(p("observed_state", jsvalue.Str("CLOSED")), p("observed_at", jsvalue.Str(report.recordedAt)),
 		p("receipt", jsvalue.Obj(clock.receipt.fields()...)), p("event_identity", report.identity))
 	for _, row := range rows {
-		transport, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
+		transport, err := valveStoredJSON(row.Get("transport_json").OrEmpty().MustString())
 		if err != nil {
 			return err
 		}
@@ -110,7 +110,7 @@ func (b *backend) observeValveCloseEvidence(ctx context.Context, eui string, rep
 		transport.Set(p("closed_observation", evidence))
 		if _, err := tx.ExecContext(ctx, `UPDATE valve_actuation_expectations
 			SET observed_close_at=?,reconciliation_state='OBSERVED_CLOSED',transport_json=? WHERE expectation_id=?`,
-			report.recordedAt, valveJSON(transport), row.Get("expectation_id").ToString()); err != nil {
+			report.recordedAt, valveJSON(transport), row.Get("expectation_id").MustString()); err != nil {
 			return err
 		}
 	}
@@ -119,29 +119,29 @@ func (b *backend) observeValveCloseEvidence(ctx context.Context, eui string, rep
 
 func valveCloseEvidenceFits(row, transport jsvalue.Value, reported time.Time, clock valveObservationClock) bool {
 	snapshot := transport.Get("effect_snapshot")
-	if snapshot.Get("effect_class").ToString() != "CLOSE_ONLY" {
+	if snapshot.Get("effect_class").MustString() != "CLOSE_ONLY" {
 		return false
 	}
 	prior := transport.Get("attempt_receipt")
-	if prior.Truthy() && (prior.Get("boot_id").ToString() != clock.receipt.bootID ||
-		float64(clock.receipt.uptimeMS) < prior.Get("uptime_ms").ToNumber()) {
+	if prior.Truthy() && (prior.Get("boot_id").MustString() != clock.receipt.bootID ||
+		float64(clock.receipt.uptimeMS) < prior.Get("uptime_ms").MustNumber()) {
 		return false
 	}
 	trustedAt := transport.Get("attempt_trusted_at")
-	if snapshot.Get("timing_contract").ToString() == "UNBOUNDED_SAFE_CLOSE_V1" {
+	if snapshot.Get("timing_contract").MustString() == "UNBOUNDED_SAFE_CLOSE_V1" {
 		if !prior.Truthy() {
 			return false
 		}
 		if !trustedAt.Truthy() {
 			epoch, uptime := clock.marker.Get("epoch_ms"), clock.marker.Get("uptime_ms")
-			return clock.marker.Get("boot_id").ToString() == clock.receipt.bootID &&
+			return clock.marker.Get("boot_id").MustString() == clock.receipt.bootID &&
 				valveWhole(epoch, -9007199254740991, 9007199254740991) && valveWhole(uptime, 0, 9007199254740991) &&
-				uptime.Num >= prior.Get("uptime_ms").ToNumber() && reported.UnixMilli() >= int64(epoch.Num)
+				uptime.Num >= prior.Get("uptime_ms").MustNumber() && reported.UnixMilli() >= int64(epoch.Num)
 		}
 	} else if !trustedAt.Truthy() && !transport.Get("attempted_at").Truthy() && !prior.Truthy() {
 		return false
 	}
 	at := zoneFallback(trustedAt, zoneFallback(transport.Get("attempted_at"), row.Get("commanded_at")))
-	attempted := valveInstant(at.ToString())
+	attempted := valveInstant(at.MustString())
 	return !attempted.IsZero() && !reported.Before(attempted)
 }

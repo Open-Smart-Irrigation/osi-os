@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/chirpstack/chirpstack/api/go/v4/api"
@@ -35,7 +34,7 @@ func (b *backend) cancelConditionalValve(w http.ResponseWriter, ctx context.Cont
 		return nil
 	}
 	before, parseErr := valveStoredJSON(target.transport.String)
-	phase := before.Get("phase").OrEmpty().ToString()
+	phase := before.Get("phase").OrEmpty().MustString()
 	if before.Get("invalidated_by_flush").Truthy() && before.Get("first_invalidated_by_flush").Truthy() {
 		replyConflict("not_queued", empty, droppedValveOpens(nil, nil, target, -1))
 		return nil
@@ -117,8 +116,8 @@ func pendingConditionalValveFrame(ctx context.Context, eui string, frame jsvalue
 	}
 	return slices.ContainsFunc(items, func(item *api.DeviceQueueItem) bool {
 		return valveIsQueuedOpen(item) || valveIsUnboundedQueueItem(item) ||
-			(frame.Truthy() && !item.GetIsPending() && float64(item.GetFPort()) == frame.Get("fPort").ToNumber() &&
-				strings.EqualFold(hex.EncodeToString(item.GetData()), frame.Get("bytes_hex").OrEmpty().ToString()))
+			(frame.Truthy() && !item.GetIsPending() && float64(item.GetFPort()) == frame.Get("fPort").MustNumber() &&
+				jsvalue.Upper(hex.EncodeToString(item.GetData())) == jsvalue.Upper(frame.Get("bytes_hex").OrEmpty().MustString()))
 	})
 }
 
@@ -132,17 +131,17 @@ func (b *backend) valveCancelCollateral(ctx context.Context, eui, target string,
 	}
 	for _, owner := range intent.Get("owners").List {
 		id, kind, queue := owner.Get("id"), owner.Get("type"), owner.Get("queue_id")
-		if kind.ToString() == "expectation" && id.ToString() == target {
+		if kind.MustString() == "expectation" && id.MustString() == target {
 			continue
 		}
 		entry := jsvalue.Obj(p("owner_type", kind), p("owner_id", id))
 		inQueue := jsvalue.Nil()
 		if queue.Truthy() && snapshot.Kind == jsvalue.Array {
 			inQueue = jsvalue.Bool(slices.ContainsFunc(snapshot.List, func(item jsvalue.Value) bool {
-				return item.Get("id").ToString() == queue.ToString() && !item.Get("isPending").Truthy()
+				return item.Get("id").MustString() == queue.MustString() && !item.Get("isPending").Truthy()
 			}))
 		}
-		switch kind.ToString() {
+		switch kind.MustString() {
 		case "expectation":
 			entry.Set(p("expectation_id", id))
 			dropped = append(dropped, id)
@@ -150,7 +149,7 @@ func (b *backend) valveCancelCollateral(ctx context.Context, eui, target string,
 			var purpose sql.NullString
 			var weekday sql.NullInt64
 			err := b.db.QueryRowContext(ctx, "SELECT purpose,weekday FROM valve_schedule_pushes WHERE push_id=? AND UPPER(device_eui)=?",
-				id.ToString(), eui).Scan(&purpose, &weekday)
+				id.MustString(), eui).Scan(&purpose, &weekday)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return jsvalue.Value{}, jsvalue.Value{}, err
 			}
@@ -159,7 +158,7 @@ func (b *backend) valveCancelCollateral(ctx context.Context, eui, target string,
 		case "opaque":
 			port := jsvalue.Nil()
 			for _, item := range control.Get("opaque").List {
-				if item.Get("owner_id").ToString() == id.ToString() || item.Get("queue_id").ToString() == id.ToString() {
+				if item.Get("owner_id").MustString() == id.MustString() || item.Get("queue_id").MustString() == id.MustString() {
 					port = zoneFallback(item.Get("fPort"), zoneFallback(item.Get("fport"), jsvalue.Nil()))
 					break
 				}

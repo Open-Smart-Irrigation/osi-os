@@ -51,7 +51,7 @@ func (b *backend) correctLateValveOnceIntent(ctx context.Context, row valveOnceI
 	if err != nil {
 		return err
 	}
-	if valveInstant(transport.Get("once_confirm_by").ToString()).IsZero() {
+	if valveInstant(transport.Get("once_confirm_by").MustString()).IsZero() {
 		var raw sql.NullString
 		err := b.db.QueryRowContext(ctx, `SELECT payload_json FROM irrigation_events INDEXED BY idx_irrig_events_created_at
 			WHERE created_at>=? AND created_at<? AND julianday(created_at) BETWEEN julianday(?) AND julianday(?)
@@ -63,7 +63,7 @@ func (b *backend) correctLateValveOnceIntent(ctx context.Context, row valveOnceI
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if audit, err := valveStoredJSON(raw.String); err == nil && !valveInstant(audit.Get("confirm_by").ToString()).IsZero() {
+		if audit, err := valveStoredJSON(raw.String); err == nil && !valveInstant(audit.Get("confirm_by").MustString()).IsZero() {
 			transport.Set(jsvalue.Property("once_confirm_by", audit.Get("confirm_by")))
 			transport.Set(jsvalue.Property("once_interval_minutes", audit.Get("interval")))
 		}

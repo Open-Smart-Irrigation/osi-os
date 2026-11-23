@@ -30,8 +30,14 @@ type backend struct {
 }
 
 func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var matched *route
 	defer func() {
 		if problem := recover(); problem != nil {
+			if exception, ok := problem.(*jsvalue.JSError); ok && matched != nil {
+				log.Printf("HTTP %s conversion: %s", r.Method, exception.Name)
+				matched.catch(w, exception)
+				return
+			}
 			log.Printf("HTTP handler panic (%T)", problem)
 			sendText(w, 500, "text/plain", "Internal Server Error")
 		}
@@ -62,13 +68,18 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	handler, p, allow := lookup(r.Method, r.URL.Path)
-	if allow != "" && r.Method == "OPTIONS" && handler == nil {
+	rt, p, allow, malformed := lookup(r.Method, requestTargetPath(r))
+	if malformed != "" {
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
+	}
+	matched = rt
+	if allow != "" && r.Method == "OPTIONS" && rt == nil {
 		w.Header().Set("Allow", allow)
 		sendText(w, 200, "text/html", allow)
 		return
 	}
-	if handler == nil {
+	if rt == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -89,7 +100,7 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		sendText(w, 500, "text/plain", "Internal Server Error")
 		return
 	}
-	handler(b, w, r, p, body)
+	rt.handler(b, w, r, p, body)
 }
 
 func mustChangePassword(header string) bool {
@@ -134,4 +145,31 @@ func databaseError(w http.ResponseWriter, text string, err error) {
 		jsvalue.Property("message", jsvalue.Str(text)),
 		jsvalue.Property("detail", jsvalue.Str(err.Error())),
 	)
+}
+
+// Responses from the flow catch nodes and the route-local promise catches.
+func deviceCoercionCatch(w http.ResponseWriter, err *jsvalue.JSError) {
+	respond(w, 500, jsvalue.Property("error", jsvalue.Str("device-api failed")),
+		jsvalue.Property("message", jsvalue.Str(err.Name+": "+err.Message)))
+}
+
+func authCoercionCatch(w http.ResponseWriter, _ *jsvalue.JSError) {
+	message(w, 500, "Authentication request failed")
+}
+
+func settingsCoercionCatch(w http.ResponseWriter, err *jsvalue.JSError) {
+	problem := settingsError{status: 500, message: err.Message}
+	settingsRespond(w, problem.status, problem.fields()...)
+}
+
+func configCoercionCatch(w http.ResponseWriter, err *jsvalue.JSError) {
+	configResponseError(w, 500, err.Message, true)
+}
+
+func valveAPICoercionCatch(w http.ResponseWriter, err *jsvalue.JSError) {
+	replyScheduleError(w, err)
+}
+
+func cancelCoercionCatch(w http.ResponseWriter, err *jsvalue.JSError) {
+	sendJSON(w, 500, jsvalue.Obj(jsvalue.Property("message", jsvalue.Str(err.Message))))
 }

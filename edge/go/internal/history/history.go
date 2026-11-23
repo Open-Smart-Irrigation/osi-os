@@ -100,15 +100,15 @@ func HashHistoryRow(table, historyKey string, row jsvalue.Value) (string, error)
 
 // HistoryKey is the durable identity of one row within a gateway's history.
 func HistoryKey(table, gatewayEui string, row jsvalue.Value) (string, error) {
-	gateway := strings.ToUpper(jsvalue.Trim(gatewayEui))
-	id := row.Get("id").ToString()
+	gateway := jsvalue.Upper(jsvalue.Trim(gatewayEui))
+	id := row.Get("id").MustString()
 	switch table {
 	case "radio_uplinks":
 		return "RADIO_UPLINK|" + gateway + "|" + id, nil
 	case "device_data":
 		return "DEVICE_DATA|" + gateway + "|" + id, nil
 	case "irrigation_events":
-		return "IRRIGATION_EVENT|" + row.Get("event_uuid").ToString() + "|" + id, nil
+		return "IRRIGATION_EVENT|" + row.Get("event_uuid").MustString() + "|" + id, nil
 	}
 	return "", errors.New("Error: unsupported history table " + table)
 }
@@ -119,7 +119,7 @@ func encodeValue(hashType string, value jsvalue.Value) (jsvalue.Value, error) {
 	}
 	switch hashType {
 	case "TEXT":
-		return jsvalue.Str(value.ToString()), nil
+		return jsvalue.Str(value.MustString()), nil
 	case "INTEGER":
 		return encodeInteger(value)
 	case "REAL":
@@ -141,10 +141,10 @@ func encodeValue(hashType string, value jsvalue.Value) (jsvalue.Value, error) {
 func encodeInteger(value jsvalue.Value) (jsvalue.Value, error) {
 	if value.Kind == jsvalue.Number && !math.IsNaN(value.Num) && !math.IsInf(value.Num, 0) &&
 		value.Num == math.Trunc(value.Num) && math.Abs(value.Num) <= 9007199254740991 {
-		return jsvalue.Str(value.ToString()), nil
+		return jsvalue.Str(value.MustString()), nil
 	}
 	if value.Kind == jsvalue.String {
-		text := jsvalue.Trim(value.ToString())
+		text := jsvalue.Trim(value.MustString())
 		if integerRE.MatchString(text) {
 			normalized, err := normalizeInteger(text)
 			if err != nil {
@@ -153,7 +153,7 @@ func encodeInteger(value jsvalue.Value) (jsvalue.Value, error) {
 			return jsvalue.Str(normalized), nil
 		}
 	}
-	return jsvalue.Value{}, errors.New("Error: invalid INTEGER " + value.ToString())
+	return jsvalue.Value{}, errors.New("Error: invalid INTEGER " + value.MustString())
 }
 
 var integerRE = regexp.MustCompile(`^-?[0-9]+$`)
@@ -174,9 +174,9 @@ func normalizeInteger(text string) (string, error) {
 }
 
 func encodeReal(value jsvalue.Value) (jsvalue.Value, error) {
-	number := value.ToNumber()
+	number := value.MustNumber()
 	if math.IsNaN(number) || math.IsInf(number, 0) {
-		return jsvalue.Value{}, errors.New("Error: invalid REAL " + value.ToString())
+		return jsvalue.Value{}, errors.New("Error: invalid REAL " + value.MustString())
 	}
 	if number == 0 {
 		number = 0 // Object.is(-0, ...) normalisation: -0 hashes as +0
@@ -188,21 +188,21 @@ func encodeBoolean(value jsvalue.Value) (jsvalue.Value, error) {
 	switch {
 	case value.Kind == jsvalue.Boolean && value.Bool,
 		value.Kind == jsvalue.Number && value.Num == 1,
-		value.Kind == jsvalue.String && value.ToString() == "1":
+		value.Kind == jsvalue.String && value.MustString() == "1":
 		return jsvalue.Bool(true), nil
 	case value.Kind == jsvalue.Boolean && !value.Bool,
 		value.Kind == jsvalue.Number && value.Num == 0, // -0 === 0 in JS
-		value.Kind == jsvalue.String && value.ToString() == "0":
+		value.Kind == jsvalue.String && value.MustString() == "0":
 		return jsvalue.Bool(false), nil
 	}
-	return jsvalue.Value{}, errors.New("Error: invalid BOOLEAN " + value.ToString())
+	return jsvalue.Value{}, errors.New("Error: invalid BOOLEAN " + value.MustString())
 }
 
 // encodeJSON canonicalises a JSON column: JSON.parse when the row carries
 // text, then recursively sorted keys with JSON.stringify scalar rendering.
 func encodeJSON(value jsvalue.Value) (jsvalue.Value, error) {
 	if value.Kind == jsvalue.String {
-		parsed, err := jsvalue.Parse([]byte(value.ToString()))
+		parsed, err := jsvalue.Parse([]byte(value.MustString()))
 		if err != nil {
 			return jsvalue.Value{}, errors.New("SyntaxError: Unexpected token in JSON")
 		}
@@ -285,19 +285,12 @@ func compareKeys(a, b []uint16) int {
 var localZone = time.Local
 
 func encodeTimestamp(value jsvalue.Value) (string, error) {
-	if value.StringThrows() {
-		return "", errors.New("TypeError: " + jsvalue.PrimitiveConversionError)
-	}
-	var instant time.Time
-	var ok bool
-	switch value.Kind {
-	case jsvalue.String, jsvalue.Array:
-		instant, ok = jsdate.Parse(value.ToString(), localZone)
-	default:
-		instant, ok = jsdate.FromMilliseconds(value.ToNumber())
+	instant, ok, err := value.Date(localZone)
+	if err != nil {
+		return "", fmt.Errorf("TypeError: %w", err)
 	}
 	if !ok {
-		return "", errors.New("Error: invalid timestamp " + value.ToString())
+		return "", errors.New("Error: invalid timestamp " + value.MustString())
 	}
 	return jsdate.ISOString(instant), nil
 }

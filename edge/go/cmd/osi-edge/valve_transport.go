@@ -72,7 +72,7 @@ func (radio *valveRadio) request(ctx context.Context) (context.Context, context.
 }
 
 func valveRPCDeadlineMS() float64 {
-	ms := jsvalue.Str(os.Getenv("OSI_CHIRPSTACK_GRPC_DEADLINE_MS")).ToNumber()
+	ms := jsvalue.Str(os.Getenv("OSI_CHIRPSTACK_GRPC_DEADLINE_MS")).MustNumber()
 	if math.IsNaN(ms) || math.IsInf(ms, 0) || ms <= 0 {
 		return 20000
 	}
@@ -240,7 +240,7 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	if err := b.claimValveAttempt(ctx, expectationID, &transport); err != nil {
 		return "write_failed", "", err
 	}
-	attemptedAt := transport.Get("attempted_at").ToString()
+	attemptedAt := transport.Get("attempted_at").MustString()
 	phase, queueID, enqueueErr := radio.enqueueValveFrame(ctx, valve.eui, port, frame, &transport)
 	_, err = b.db.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
 		valveJSON(transport), expectationID)
@@ -381,12 +381,12 @@ func (b *backend) recoverValveAcceptance(ctx context.Context, eui, id, commandID
 	if err != nil {
 		return err
 	}
-	storedID := transport.Get("queue_id").OrEmpty().ToString()
-	if transport.Get("attempted_at").ToString() != attemptedAt || transport.Get("invalidated_by_flush").Truthy() ||
+	storedID := transport.Get("queue_id").OrEmpty().MustString()
+	if transport.Get("attempted_at").MustString() != attemptedAt || transport.Get("invalidated_by_flush").Truthy() ||
 		storedID != "" && storedID != queueID {
 		return nil
 	}
-	if transport.Get("phase").ToString() == "ATTEMPTED" {
+	if transport.Get("phase").MustString() == "ATTEMPTED" {
 		transport.Set(jsvalue.Property("phase", jsvalue.Str("ACCEPTED")))
 		transport.Set(jsvalue.Property("queue_id", jsvalue.Str(queueID)))
 		transport.Set(jsvalue.Property("accepted_at", at))
@@ -395,11 +395,11 @@ func (b *backend) recoverValveAcceptance(ctx context.Context, eui, id, commandID
 		if err != nil {
 			return err
 		}
-	} else if transport.Get("phase").ToString() != "ACCEPTED" || storedID != queueID {
+	} else if transport.Get("phase").MustString() != "ACCEPTED" || storedID != queueID {
 		return nil
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE irrigation_occurrences SET state='SENT', queue_id=?, sent_at=?, updated_at=?
-		WHERE command_id=? AND device_eui=? AND state='ATTEMPTED'`, queueID, at.ToString(), at.ToString(), commandID, eui)
+		WHERE command_id=? AND device_eui=? AND state='ATTEMPTED'`, queueID, at.MustString(), at.MustString(), commandID, eui)
 	if err != nil {
 		return err
 	}
@@ -438,7 +438,7 @@ func valveEffectSnapshot(eui string, port uint32, frame []byte, anchor time.Time
 		jsvalue.Property("version", jsvalue.Num(1)),
 		jsvalue.Property("fPort", jsvalue.Num(float64(port))),
 		jsvalue.Property("data", jsvalue.Str(base64.StdEncoding.EncodeToString(frame))),
-		jsvalue.Property("bytes_hex", jsvalue.Str(strings.ToUpper(hex.EncodeToString(frame)))),
+		jsvalue.Property("bytes_hex", jsvalue.Str(jsvalue.Upper(hex.EncodeToString(frame)))),
 		jsvalue.Property("confirmed", jsvalue.Bool(false)),
 		jsvalue.Property("encrypted", jsvalue.Bool(false)),
 		jsvalue.Property("provenance", provenance),

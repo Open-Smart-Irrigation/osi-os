@@ -2,7 +2,6 @@ package jsvalue
 
 import (
 	"regexp"
-	"strings"
 	"time"
 
 	"osi-edge/internal/jsdate"
@@ -15,12 +14,12 @@ var (
 )
 
 func normalizeString(v Value) Value {
-	s := v.ToString()
+	s := v.MustString()
 	switch {
 	case uuid.MatchString(s):
-		return Str(strings.ToLower(s))
+		return Str(Lower(s))
 	case eui.MatchString(s):
-		return Str(strings.ToUpper(s))
+		return Str(Upper(s))
 	case iso.MatchString(s):
 		if date, ok := normalizeDate(s); ok {
 			return Str(date)

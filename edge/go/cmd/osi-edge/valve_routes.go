@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	"osi-edge/internal/auth"
@@ -15,16 +14,16 @@ import (
 )
 
 func init() {
-	register("GET", "/api/valves", (*backend).listValves)
-	register("POST", "/api/valve/:deveui/cancel", (*backend).cancelValve)
-	register("POST", "/api/v1/valves/:deveui/cancel", (*backend).cancelValve)
+	registerWithCatch("GET", "/api/valves", (*backend).listValves, valveAPICoercionCatch)
+	registerWithCatch("POST", "/api/valve/:deveui/cancel", (*backend).cancelValve, cancelCoercionCatch)
+	registerWithCatch("POST", "/api/v1/valves/:deveui/cancel", (*backend).cancelValve, cancelCoercionCatch)
 }
 
 func (b *backend) valveScope(ctx context.Context, session auth.Session, eui string, mutate bool) (int, string) {
 	var userUUID, disabled sql.NullString
 	var role string
 	err := b.db.QueryRowContext(ctx, `SELECT user_uuid, role, disabled_at FROM users WHERE id=? AND username=?`,
-		session.UserID, session.Username.ToString()).Scan(&userUUID, &role, &disabled)
+		session.UserID, session.Username.MustString()).Scan(&userUUID, &role, &disabled)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && userUUID.String == "") {
 		return 401, "Unauthorized"
 	}
@@ -130,7 +129,7 @@ func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, _
 	result := make([]jsvalue.Value, 0, len(valves))
 	for _, row := range valves {
 		if scoped {
-			status, detail := b.valveScope(ctx, session, strings.ToUpper(row.eui), false)
+			status, detail := b.valveScope(ctx, session, jsvalue.Upper(row.eui), false)
 			if status == 404 {
 				continue
 			}
@@ -265,8 +264,9 @@ func (b *backend) cancellableValves(ctx context.Context, eui string) ([]cancella
 		if transport.Get("physical_run").Kind == jsvalue.Object || (seen.Get("open").Truthy() && seen.Get("closed").Truthy()) {
 			continue
 		}
-		if q := transport.Get("queue_id"); q.Truthy() && !q.StringThrows() {
-			v.queueID = q.ToString()
+		if q := transport.Get("queue_id"); q.Kind != jsvalue.Null && q.Kind != jsvalue.Undefined {
+			// storedQueueId catches coercion errors and treats the ID as absent.
+			v.queueID, _ = q.CoerceString()
 		}
 		active = append(active, v)
 	}
@@ -281,18 +281,14 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 	reply := func(status int, message string, extra ...jsvalue.Field) {
 		sendJSON(w, status, jsvalue.Obj(append([]jsvalue.Field{jsvalue.Property("message", jsvalue.Str(message))}, extra...)...))
 	}
-	eui := strings.ToUpper(jsvalue.Trim(p["deveui"]))
+	eui := jsvalue.Upper(jsvalue.Trim(p["deveui"]))
 	if eui == "" {
 		reply(400, "Missing valve deveui")
 		return
 	}
 	body := request.Value
 	rawReason := zoneFallback(body.Get("reason"), jsvalue.Str("operator_cancel"))
-	if rawReason.StringThrows() {
-		reply(500, jsvalue.PrimitiveConversionError)
-		return
-	}
-	reason := rawReason.TrimmedString().ToString()
+	reason := rawReason.TrimmedString().MustString()
 	if reason == "" {
 		reason = "operator_cancel"
 	}
@@ -301,7 +297,7 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 	if scoped {
 		var actor sql.NullString
 		err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=?",
-			session.UserID, session.Username.ToString()).Scan(&actor)
+			session.UserID, session.Username.MustString()).Scan(&actor)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && actor.String == "") {
 			reply(401, "Unauthorized")
 			return
@@ -345,13 +341,9 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 		return
 	}
 	rawExpectation := body.Get("expectation_id")
-	if rawExpectation.StringThrows() {
-		reply(500, jsvalue.PrimitiveConversionError)
-		return
-	}
 	var expectation string
 	if rawExpectation.Kind != jsvalue.Undefined && rawExpectation.Kind != jsvalue.Null {
-		expectation = rawExpectation.TrimmedString().ToString()
+		expectation = rawExpectation.TrimmedString().MustString()
 	}
 	active, err := b.cancellableValves(ctx, eui)
 	if err != nil {

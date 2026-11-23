@@ -45,7 +45,7 @@ func (b *backend) compileConditionalClear(ctx context.Context, eui, reason strin
 		return 0, err
 	}
 	generation := settings.Get("strega_generation")
-	frames := weekdayFrames([7][]planWindow{}, generation.ToString(), false)
+	frames := weekdayFrames([7][]planWindow{}, generation.MustString(), false)
 	ids, err := insertPlanPushes(ctx, tx, eui, frames, jsvalue.Value{})
 	if err != nil {
 		return 0, err
@@ -88,26 +88,26 @@ func requiredPlanRows(ctx context.Context, db scheduleQueryer, eui string, ids j
 func orderRequiredPlanRows(rows, ids []jsvalue.Value) {
 	order := make(map[string]int, len(ids))
 	for i, id := range ids {
-		order[id.ToString()] = i
+		order[id.MustString()] = i
 	}
 	slices.SortStableFunc(rows, func(a, b jsvalue.Value) int {
-		return order[a.Get("push_id").ToString()] - order[b.Get("push_id").ToString()]
+		return order[a.Get("push_id").MustString()] - order[b.Get("push_id").MustString()]
 	})
 }
 
 func planClearEvidence(row jsvalue.Value) (phase string, uncertain bool) {
-	raw := row.Get("transport_json").OrEmpty().ToString()
+	raw := row.Get("transport_json").OrEmpty().MustString()
 	if raw == "" {
-		return "", row.Get("state").ToString() != "QUEUED"
+		return "", row.Get("state").MustString() != "QUEUED"
 	}
 	state, err := valveStoredJSON(raw)
 	if err != nil {
 		return "", true
 	}
 	if state.Get("lifecycle_clear_revision").Kind == jsvalue.String && !state.Get("phase").Truthy() {
-		return "", row.Get("state").ToString() != "QUEUED"
+		return "", row.Get("state").MustString() != "QUEUED"
 	}
-	phase = state.Get("phase").ToString()
+	phase = state.Get("phase").MustString()
 	return phase, phase != "enqueue_failed_before_acceptance" && phase != "enqueue_rejected"
 }
 
@@ -117,11 +117,11 @@ func clearPlanPushClaimable(row jsvalue.Value) bool {
 }
 
 func terminalPlanACK(row jsvalue.Value) bool {
-	return row.Get("state").ToString() == "ACKED" || badPlanACK(row)
+	return row.Get("state").MustString() == "ACKED" || badPlanACK(row)
 }
 
 func badPlanACK(row jsvalue.Value) bool {
-	return slices.Contains([]string{"negative_ack", "malformed_ack", "ack_protocol_unverified"}, row.Get("error").ToString())
+	return slices.Contains([]string{"negative_ack", "malformed_ack", "ack_protocol_unverified"}, row.Get("error").MustString())
 }
 
 func preacceptancePlanFailure(row jsvalue.Value) bool {
@@ -205,7 +205,7 @@ func (b *backend) sendPlanClearRows(ctx context.Context, eui string, control jsv
 	}
 	defer radio.conn.Close()
 	var failure *scheduleError
-	rejected := control.Get("mode").ToString() == "LIFECYCLE_CLEAR" && slices.ContainsFunc(rows, preacceptancePlanFailure)
+	rejected := control.Get("mode").MustString() == "LIFECYCLE_CLEAR" && slices.ContainsFunc(rows, preacceptancePlanFailure)
 	for _, row := range rows {
 		if !clearPlanPushClaimable(row) {
 			continue
@@ -268,26 +268,26 @@ func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time
 		return err
 	}
 	for _, row := range rows {
-		control, err := valveStoredJSON(row.Get("conditional_control_json").ToString())
+		control, err := valveStoredJSON(row.Get("conditional_control_json").MustString())
 		if err != nil {
 			return err
 		}
 		if err := validatePlanControl(control); err != nil {
 			return err
 		}
-		mode := control.Get("mode").ToString()
+		mode := control.Get("mode").MustString()
 		if (mode != "CONDITIONAL" && mode != "LIFECYCLE_CLEAR") || !control.Get("desired_revision").Truthy() {
 			continue
 		}
-		if mode == "LIFECYCLE_CLEAR" && control.Get("lifecycle_clear").Get("state").ToString() == "SUPERSEDED" {
+		if mode == "LIFECYCLE_CLEAR" && control.Get("lifecycle_clear").Get("state").MustString() == "SUPERSEDED" {
 			continue
 		}
-		stage := control.Get("readiness").Get("state").ToString()
+		stage := control.Get("readiness").Get("state").MustString()
 		ids := control.Get("required_push_ids")
 		if stage == "READY" || stage == "INVALID" || len(ids.List) == 0 {
 			continue
 		}
-		eui := row.Get("device_eui").ToString()
+		eui := row.Get("device_eui").MustString()
 		required, err := requiredPlanRows(ctx, b.db, eui, ids)
 		if err != nil {
 			return err
@@ -306,7 +306,7 @@ func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time
 			}
 			continue
 		}
-		prepared, valid := jsdate.Parse(control.Get("prepared_at").OrEmpty().ToString(), dailyScheduleLocation())
+		prepared, valid := jsdate.Parse(control.Get("prepared_at").OrEmpty().MustString(), dailyScheduleLocation())
 		if slices.ContainsFunc(required, preacceptancePlanFailure) && (!valid || now.Sub(prepared) >= 30*time.Minute) {
 			if mode == "LIFECYCLE_CLEAR" {
 				if _, err := b.resendLifecycleClear(ctx, eui, control, now); err != nil {

@@ -14,7 +14,7 @@ const sessionLifetimeMs = 7 * 24 * 60 * 60 * 1000
 
 func Issue(secret string, userID, username, claims jsvalue.Value, nowMs int64) (string, error) {
 	payload := jsvalue.Obj(
-		jsvalue.Property("userId", jsvalue.Num(userID.ToNumber())),
+		jsvalue.Property("userId", jsvalue.Num(userID.MustNumber())),
 		jsvalue.Property("username", username.OrEmpty().TrimmedString()),
 		jsvalue.Property("iat", jsvalue.Num(float64(nowMs))),
 		jsvalue.Property("exp", jsvalue.Num(float64(nowMs+sessionLifetimeMs))),
@@ -58,13 +58,18 @@ func VerifyBearer(header string, nowMs int64, resolveSecret func() (string, erro
 	if failure != nil {
 		return Session{}, failure
 	}
-	rawID, rawUsername, rawExp := payload.Get("userId"), payload.Get("username").OrEmpty(), payload.Get("exp")
-	if rawID.StringThrows() || rawUsername.StringThrows() || rawExp.StringThrows() {
-		return Session{}, &AuthError{Status: 500, Message: jsvalue.PrimitiveConversionError, Coercion: true}
+	userID, err := payload.Get("userId").CoerceNumber()
+	if err != nil {
+		return Session{}, coercionAuthError(err)
 	}
-	userID := rawID.ToNumber()
-	username := rawUsername.TrimmedString()
-	exp := rawExp.ToNumber()
+	username, err := payload.Get("username").OrEmpty().CoerceTrimmedString()
+	if err != nil {
+		return Session{}, coercionAuthError(err)
+	}
+	exp, err := payload.Get("exp").CoerceNumber()
+	if err != nil {
+		return Session{}, coercionAuthError(err)
+	}
 	if math.IsNaN(userID) || math.IsInf(userID, 0) || !username.Truthy() {
 		return Session{}, &AuthError{Status: 401, Message: "Invalid token"}
 	}
@@ -72,6 +77,10 @@ func VerifyBearer(header string, nowMs int64, resolveSecret func() (string, erro
 		return Session{}, &AuthError{Status: 401, Message: "Token expired"}
 	}
 	return Session{UserID: userID, Username: username, Expiration: exp}, nil
+}
+
+func coercionAuthError(err error) *AuthError {
+	return &AuthError{Status: 500, Message: err.Error(), Coercion: true}
 }
 
 // VerifyBearerPayload verifies the signature and decodes the signed JSON.

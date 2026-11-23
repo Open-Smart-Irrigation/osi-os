@@ -231,21 +231,5 @@ func isNodeREDText(data []byte) bool {
 }
 
 func decodeUTF8(data []byte) []byte {
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	if utf8.Valid(data) {
-		return data
-	}
-	decoded := make([]byte, 0, len(data))
-	for len(data) != 0 {
-		r, size := utf8.DecodeRune(data)
-		if r == utf8.RuneError && size == 1 {
-			// Node emits one replacement for the longest incomplete prefix.
-			for size < len(data) && !utf8.FullRune(data[:size+1]) {
-				size++
-			}
-		}
-		decoded = utf8.AppendRune(decoded, r)
-		data = data[size:]
-	}
-	return decoded
+	return jsvalue.DecodeUTF8(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
 }

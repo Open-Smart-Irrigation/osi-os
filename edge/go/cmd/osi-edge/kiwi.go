@@ -36,12 +36,8 @@ func parseKiwiUplink(uplink ingest.Uplink) (event, info jsvalue.Value, err error
 		return event, info, fmt.Errorf("parse uplink: %w", err)
 	}
 	info = event.Get("deviceInfo")
-	application := info.Get("applicationId").OrEmpty()
-	if application.StringThrows() {
-		return jsvalue.Value{}, jsvalue.Value{}, errors.New(jsvalue.PrimitiveConversionError)
-	}
-	if testerApp := jsvalue.Trim(os.Getenv("CHIRPSTACK_APP_FIELD_TESTER")); testerApp != "" &&
-		strings.EqualFold(testerApp, jsvalue.Trim(application.ToString())) {
+	application := jsvalue.Lower(jsvalue.Trim(info.Get("applicationId").OrEmpty().MustString()))
+	if testerApp := jsvalue.Lower(jsvalue.Trim(os.Getenv("CHIRPSTACK_APP_FIELD_TESTER"))); testerApp != "" && testerApp == application {
 		return jsvalue.Value{}, jsvalue.Value{}, nil
 	}
 	return event, info, nil
@@ -56,9 +52,7 @@ func (k *kiwiIngest) handle(b *backend, ctx context.Context, uplink ingest.Uplin
 	// Telemetry uses deviceInfo alone, so its profile check is separate.
 	profileID := kiwiFirstPresent(info.Get("deviceProfileId"), event.Get("deviceProfileId"))
 	profileName := kiwiFirstPresent(info.Get("deviceProfileName"), event.Get("deviceProfileName"))
-	if profileID.StringThrows() || profileName.StringThrows() {
-		return errors.New(jsvalue.PrimitiveConversionError)
-	}
+
 	if !isKiwiProfile(profileID, profileName) {
 		return nil
 	}
@@ -66,8 +60,8 @@ func (k *kiwiIngest) handle(b *backend, ctx context.Context, uplink ingest.Uplin
 }
 
 func isKiwiProfile(id, name jsvalue.Value) bool {
-	profileID := jsvalue.Trim(id.OrEmpty().ToString())
-	profileName := strings.ToUpper(name.OrEmpty().ToString())
+	profileID := jsvalue.Trim(id.OrEmpty().MustString())
+	profileName := jsvalue.Upper(name.OrEmpty().MustString())
 	return profileID == kiwiLegacyProfileID || profileID == cloverLegacyProfileID ||
 		matchesProfileID(profileID, "CHIRPSTACK_PROFILE_KIWI", "CHIRPSTACK_PROFILE_CLOVER") ||
 		strings.Contains(profileName, "KIWI") || strings.Contains(profileName, "CLOVER")
@@ -93,10 +87,8 @@ func (k *kiwiIngest) store(b *backend, ctx context.Context, event, info jsvalue.
 	if !rawEUI.Truthy() {
 		return errors.New("missing devEui in payload")
 	}
-	if rawEUI.StringThrows() {
-		return errors.New(jsvalue.PrimitiveConversionError)
-	}
-	eui := strings.ToUpper(jsvalue.Trim(rawEUI.ToString()))
+
+	eui := jsvalue.Upper(jsvalue.Trim(rawEUI.MustString()))
 	key := ingest.EventKey("kiwi", event)
 	if k.dedup.duplicate(eui, key, now) {
 		return nil
@@ -121,9 +113,7 @@ func (k *kiwiIngest) store(b *backend, ctx context.Context, event, info jsvalue.
 	rawWM1 := kiwiFirstPresent(decoded.Get("watermark1_frequency"), decoded.Get("input5_frequency"))
 	rawWM2 := kiwiFirstPresent(decoded.Get("watermark2_frequency"), decoded.Get("input6_frequency"))
 	light, temperature, humidity := decoded.Get("light_intensity"), decoded.Get("ambient_temperature"), decoded.Get("relative_humidity")
-	if rawWM1.StringThrows() || rawWM2.StringThrows() || light.StringThrows() || temperature.StringThrows() || humidity.StringThrows() {
-		return errors.New(jsvalue.PrimitiveConversionError)
-	}
+
 	wm1, wm2 := kiwiKPa(kiwiFinite(rawWM1)), kiwiKPa(kiwiFinite(rawWM2))
 	// Keep the partial-index conflict target and let the existing FK and
 	// triggers govern unknown devices and outbox writes.
@@ -157,7 +147,7 @@ func kiwiFinite(value jsvalue.Value) jsvalue.Value {
 	if kiwiFirstPresent(value).Kind == jsvalue.Null {
 		return jsvalue.Nil()
 	}
-	n := value.ToNumber()
+	n := value.MustNumber()
 	if math.IsNaN(n) || math.IsInf(n, 0) {
 		return jsvalue.Nil()
 	}
@@ -202,7 +192,7 @@ func kiwiSQLNumber(value jsvalue.Value) any {
 	}
 	// The shipped flow inserts JS decimal literals. Let SQLite's REAL
 	// affinity parse the same decimal text instead of binding a binary double.
-	return value.ToString()
+	return value.MustString()
 }
 
 func kiwiSQLKey(key string) any {

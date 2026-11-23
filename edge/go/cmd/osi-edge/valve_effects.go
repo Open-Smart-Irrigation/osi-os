@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"math"
 	"regexp"
-	"strings"
 	"time"
 
 	"osi-edge/internal/jsdate"
@@ -52,7 +51,7 @@ func (b *backend) conditionalValveHold(ctx context.Context, valve valveDevice, i
 			return false, err
 		}
 		gap := decision.Get("minimum_gap_minutes")
-		end, exclusion := valveInstant(reservation.String), valveInstant(decision.Get("exclusion_end_at").ToString())
+		end, exclusion := valveInstant(reservation.String), valveInstant(decision.Get("exclusion_end_at").MustString())
 		if !valveWhole(gap, 0, 1440) || end.IsZero() || exclusion.IsZero() ||
 			!exclusion.Equal(end.Add(time.Duration(gap.Num)*time.Minute)) {
 			return true, nil
@@ -78,28 +77,28 @@ func valveInstant(s string) time.Time {
 // The current qualification provider is unavailable on the gateway. A stored
 // horizon therefore cannot release an effect on its own.
 func valveEffectHolds(snapshot, transport jsvalue.Value, valve valveDevice, open, close time.Time, hasOpen, hasClose bool) bool {
-	class := snapshot.Get("effect_class").ToString()
+	class := snapshot.Get("effect_class").MustString()
 	if !validReleasableValveEffect(snapshot, class) {
 		return true
 	}
 	if class == "NON_ACTUATING" {
 		return false
 	}
-	attempt := transport.Get("attempted_at").OrEmpty().ToString()
+	attempt := transport.Get("attempted_at").OrEmpty().MustString()
 	if attempt == "" {
-		attempt = transport.Get("intent_at").OrEmpty().ToString()
+		attempt = transport.Get("intent_at").OrEmpty().MustString()
 	}
 	if attempt == "" {
-		attempt = snapshot.Get("anchor_at").ToString()
+		attempt = snapshot.Get("anchor_at").MustString()
 	}
 	at := valveInstant(attempt)
 	validClose := !close.IsZero() && (!hasOpen || !open.IsZero() && !close.Before(open))
-	if strings.EqualFold(valve.state.String, "OPEN") || hasOpen && !validClose {
+	if jsvalue.Upper(valve.state.String) == "OPEN" || hasOpen && !validClose {
 		return true
 	}
 	if class == "CLOSE_ONLY" {
 		updated := valveInstant(valve.updated.String)
-		freshClosed := strings.EqualFold(valve.state.String, "CLOSED") && !updated.IsZero() && !updated.Before(at)
+		freshClosed := jsvalue.Upper(valve.state.String) == "CLOSED" && !updated.IsZero() && !updated.Before(at)
 		return at.IsZero() || !(freshClosed || validClose && !hasOpen) || hasClose && (close.IsZero() || close.Before(at))
 	}
 	return !(hasOpen && validClose && !at.IsZero() && !open.Before(at))
@@ -115,15 +114,15 @@ func validReleasableValveEffect(s jsvalue.Value, class string) bool {
 		s.Get("encrypted").Kind != jsvalue.Boolean || s.Get("encrypted").Bool ||
 		s.Get("provenance").Kind != jsvalue.Object ||
 		s.Get("provenance").Get("source").Kind != jsvalue.String ||
-		s.Get("provenance").Get("source").ToString() != "local_encoder" {
+		s.Get("provenance").Get("source").MustString() != "local_encoder" {
 		return false
 	}
 	port := s.Get("fPort")
 	data, frameHex := s.Get("data"), s.Get("bytes_hex")
-	frame, err := base64.StdEncoding.DecodeString(data.ToString())
+	frame, err := base64.StdEncoding.DecodeString(data.MustString())
 	if data.Kind != jsvalue.String || frameHex.Kind != jsvalue.String ||
-		err != nil || len(frame) == 0 || base64.StdEncoding.EncodeToString(frame) != data.ToString() ||
-		strings.ToUpper(hex.EncodeToString(frame)) != frameHex.ToString() ||
+		err != nil || len(frame) == 0 || base64.StdEncoding.EncodeToString(frame) != data.MustString() ||
+		jsvalue.Upper(hex.EncodeToString(frame)) != frameHex.MustString() ||
 		!valveWhole(port, 1, 255) {
 		return false
 	}
@@ -140,7 +139,7 @@ func validReleasableValveEffect(s jsvalue.Value, class string) bool {
 			return false
 		}
 	case "CLOSE_ONLY":
-		if port.Num != 1 || len(frame) != 1 || frame[0] != 0x30 || seconds.OrEmpty().ToNumber() != 0 {
+		if port.Num != 1 || len(frame) != 1 || frame[0] != 0x30 || seconds.OrEmpty().MustNumber() != 0 {
 			return false
 		}
 	case "NON_ACTUATING":
@@ -153,19 +152,19 @@ func validReleasableValveEffect(s jsvalue.Value, class string) bool {
 	q, qctx := s.Get("qualification"), s.Get("qualification_context")
 	device := s.Get("device_eui")
 	if q.Kind != jsvalue.Object || qctx.Kind != jsvalue.Object || device.Kind != jsvalue.String ||
-		!hex16.MatchString(device.ToString()) || qctx.Get("device_eui").Kind != jsvalue.String ||
-		qctx.Get("device_eui").ToString() != device.ToString() || qctx.Get("identity").Kind != q.Get("identity").Kind ||
-		qctx.Get("identity").ToString() != q.Get("identity").ToString() {
+		!hex16.MatchString(device.MustString()) || qctx.Get("device_eui").Kind != jsvalue.String ||
+		qctx.Get("device_eui").MustString() != device.MustString() || qctx.Get("identity").Kind != q.Get("identity").Kind ||
+		qctx.Get("identity").MustString() != q.Get("identity").MustString() {
 		return false
 	}
-	if s.Get("timing_contract").ToString() == "UNBOUNDED_SAFE_CLOSE_V1" {
+	if s.Get("timing_contract").MustString() == "UNBOUNDED_SAFE_CLOSE_V1" {
 		return class == "CLOSE_ONLY" && seconds.Kind == jsvalue.Number && !s.Get("finite_release").Bool &&
 			s.Get("anchor_at").Kind == jsvalue.Null && s.Get("reservation_receipt").Get("boot_id").Truthy()
 	}
 	interval, allowance, gap := s.Get("interval_minutes"), s.Get("allowance_minutes"), s.Get("minimum_gap_minutes")
 	source := s.Get("interval_source")
 	if !valveWhole(interval, 1, 60) || allowance.Num != 11+2*interval.Num || source.Kind != jsvalue.String ||
-		(source.ToString() != "policy" && source.ToString() != "documented_default") || !valveWhole(gap, 0, float64(math.MaxInt32)) ||
+		(source.MustString() != "policy" && source.MustString() != "documented_default") || !valveWhole(gap, 0, float64(math.MaxInt32)) ||
 		class == "CLOSE_ONLY" && gap.Num != 0 {
 		return false
 	}
@@ -175,7 +174,7 @@ func validReleasableValveEffect(s jsvalue.Value, class string) bool {
 		value := s.Get(field)
 		at := valveEffectInstant(value)
 		if at.IsZero() || (field == "calculated_queue_expires_at" &&
-			(value.Kind != jsvalue.String || valveISO(at) != value.ToString())) {
+			(value.Kind != jsvalue.String || valveISO(at) != value.MustString())) {
 			return false
 		}
 		times[field] = at
@@ -184,7 +183,7 @@ func validReleasableValveEffect(s jsvalue.Value, class string) bool {
 	p := jsvalue.Property
 	var normalized jsvalue.Value
 	identity, value := q.Get("identity"), q.Get("margin_seconds")
-	if q.Get("qualified").Bool && identity.Kind == jsvalue.String && jsvalue.Trim(identity.ToString()) != "" &&
+	if q.Get("qualified").Bool && identity.Kind == jsvalue.String && jsvalue.Trim(identity.MustString()) != "" &&
 		valveWhole(value, 0, float64(math.MaxInt32)) {
 		margin = value.Num
 		normalized = jsvalue.Obj(p("qualified", jsvalue.Bool(true)), p("identity", identity.TrimmedString()), p("margin_seconds", value))
@@ -201,7 +200,7 @@ func validReleasableValveEffect(s jsvalue.Value, class string) bool {
 	queue := calculated
 	if expiry := s.Get("explicit_expiry_at"); expiry.Kind != jsvalue.Null {
 		explicit := valveEffectInstant(expiry)
-		if expiry.Kind != jsvalue.String || explicit.IsZero() || valveISO(explicit) != expiry.ToString() {
+		if expiry.Kind != jsvalue.String || explicit.IsZero() || valveISO(explicit) != expiry.MustString() {
 			return false
 		}
 		if explicit.Before(queue) {
@@ -226,7 +225,7 @@ func valveEffectInstant(value jsvalue.Value) time.Time {
 	if value.Kind != jsvalue.String {
 		return time.Time{}
 	}
-	stamp := jsvalue.Trim(value.ToString())
+	stamp := jsvalue.Trim(value.MustString())
 	calendar := effectCalendar.FindString(stamp)
 	if calendar == "" || calendar[:4] < "0100" {
 		return time.Time{}
@@ -250,7 +249,7 @@ func valveEffectInstant(value jsvalue.Value) time.Time {
 }
 
 func valveEffectValuesEqual(a, b jsvalue.Value) bool {
-	return a.Kind == b.Kind && (a.Kind == jsvalue.String || a.Kind == jsvalue.Number) && a.ToString() == b.ToString()
+	return a.Kind == b.Kind && (a.Kind == jsvalue.String || a.Kind == jsvalue.Number) && a.MustString() == b.MustString()
 }
 
 func nonActuatingValveFrame(port float64, frame []byte) bool {

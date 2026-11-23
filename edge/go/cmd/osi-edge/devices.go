@@ -92,7 +92,7 @@ func queryValues(ctx context.Context, db *sql.DB, query string, args ...any) ([]
 var hex16 = regexp.MustCompile(`^[0-9A-F]{16}$`)
 
 func upperTrim(text string) string {
-	return strings.ToUpper(jsvalue.Trim(text))
+	return jsvalue.Upper(jsvalue.Trim(text))
 }
 
 func parseJSONObject(value jsvalue.Value) jsvalue.Value {
@@ -123,7 +123,7 @@ func parseRecordedAtMs(value jsvalue.Value) (time.Time, bool) {
 	if value.Kind != jsvalue.String {
 		return time.Time{}, false
 	}
-	text := jsvalue.Trim(value.ToString())
+	text := jsvalue.Trim(value.MustString())
 	if match := zonelessTimestamp.FindStringSubmatch(text); match != nil {
 		text = match[1] + "T" + match[2] + "Z"
 	}
@@ -143,7 +143,7 @@ func resolveTimezone(raw sql.NullString) (deviceTimezone, bool) {
 	if jstimezone.Canonical(tz) == "" {
 		return deviceTimezone{"UTC", "invalid"}, true
 	}
-	upper := strings.ToUpper(tz)
+	upper := jsvalue.Upper(tz)
 	if upper == "UTC" || upper == "ETC/UTC" || strings.Contains(tz, "/") {
 		return deviceTimezone{tz, "zone"}, true
 	}
@@ -436,7 +436,7 @@ func (b *backend) listDevices(w http.ResponseWriter, r *http.Request, _ params, 
 	ctx := r.Context()
 	var userID int64
 	err := b.db.QueryRowContext(ctx, "SELECT id FROM users WHERE id = ? AND username = ?",
-		session.UserID, session.Username.ToString()).Scan(&userID)
+		session.UserID, session.Username.MustString()).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		message(w, 401, "User not found")
 		return

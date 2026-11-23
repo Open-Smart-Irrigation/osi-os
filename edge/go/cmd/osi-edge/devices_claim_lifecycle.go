@@ -63,7 +63,7 @@ func validateClaimControl(control jsvalue.Value) error {
 		return errClaimControlMalformed
 	}
 	if claimOneOf(control.Get("mode"), "LIFECYCLE_CLEAR") &&
-		(lifecycle.Kind != jsvalue.Object || !claimOneOf(control.Get("desired_revision"), lifecycle.Get("revision").ToString())) {
+		(lifecycle.Kind != jsvalue.Object || !claimOneOf(control.Get("desired_revision"), lifecycle.Get("revision").MustString())) {
 		return errClaimControlMalformed
 	}
 	return nil
@@ -82,11 +82,11 @@ func validClaimIncident(incident jsvalue.Value) bool {
 		!claimOneOf(state, "OPEN", "ENDED", "RECONCILED") || ended.Bool == claimOneOf(state, "OPEN") {
 		return false
 	}
-	if at := incident.Get("ended_at"); ended.Bool && (at.Kind != jsvalue.String || valveInstant(at.ToString()).IsZero()) {
+	if at := incident.Get("ended_at"); ended.Bool && (at.Kind != jsvalue.String || valveInstant(at.MustString()).IsZero()) {
 		return false
 	}
 	if at := incident.Get("reconciled_at"); nullish(at).Kind != jsvalue.Null &&
-		(at.Kind != jsvalue.String || valveInstant(at.ToString()).IsZero()) {
+		(at.Kind != jsvalue.String || valveInstant(at.MustString()).IsZero()) {
 		return false
 	}
 	return claimNullableString(incident.Get("retry_revision"))
@@ -152,7 +152,7 @@ func validClaimSchedule(schedule jsvalue.Value, eui string) bool {
 }
 
 func claimOneOf(value jsvalue.Value, choices ...string) bool {
-	return value.Kind == jsvalue.String && slices.Contains(choices, value.ToString())
+	return value.Kind == jsvalue.String && slices.Contains(choices, value.MustString())
 }
 
 func claimNonemptyString(value jsvalue.Value) bool {

@@ -59,7 +59,7 @@ func zoneConfigFields(row jsvalue.Value, forList bool) []jsvalue.Field {
 		fields = append(fields, p(key, value))
 		if key == "weather_source" {
 			provider := "open_meteo"
-			if strings.EqualFold(jsvalue.Trim(os.Getenv("OSI_WEATHER_PROVIDER_DEFAULT")), "meteoswiss") {
+			if jsvalue.Lower(jsvalue.Trim(os.Getenv("OSI_WEATHER_PROVIDER_DEFAULT"))) == "meteoswiss" {
 				provider = "meteoswiss"
 			}
 			fields = append(fields, p("weather_source_default", jsvalue.Str(provider)))
@@ -176,22 +176,18 @@ func (u *zoneConfigUpdate) set(column string, value any) {
 	u.args = append(u.args, value)
 }
 
-func (u *zoneConfigUpdate) text(column string, value jsvalue.Value) bool {
+func (u *zoneConfigUpdate) text(column string, value jsvalue.Value) {
 	switch value.Kind {
 	case jsvalue.Undefined:
 	case jsvalue.Null:
 		u.set(column, nil)
 	default:
-		if u.rejectConversion(value) {
-			return false
-		}
-		text := value.ToString()
+		text := value.MustString()
 		if u.literalError == nil {
 			u.literalError = zoneSQLLiteralError(text)
 		}
 		u.set(column, text)
 	}
-	return true
 }
 
 func configAlias(body jsvalue.Value, primary, alias string) jsvalue.Value {
@@ -212,21 +208,13 @@ func (u *zoneConfigUpdate) positiveNumber(column string, v jsvalue.Value, max fl
 		u.set(column, nil)
 		return true
 	}
-	number := v.ToNumber()
+	number := v.MustNumber()
 	if math.IsNaN(number) || math.IsInf(number, 0) || number <= 0 || number > max {
 		return false
 	}
 	// The original UPDATE embeds String(number) as a SQLite REAL literal.
 	// Bind the result of the oracle's conversion to preserve its stored bits.
-	u.set(column, sqlite344Real(jsvalue.Num(number).ToString()))
-	return true
-}
-
-func (u *zoneConfigUpdate) rejectConversion(value jsvalue.Value) bool {
-	if !value.StringThrows() {
-		return false
-	}
-	u.literalError = errors.New(jsvalue.PrimitiveConversionError)
+	u.set(column, sqlite344Real(jsvalue.Num(number).MustString()))
 	return true
 }
 
@@ -297,30 +285,19 @@ func sqlite344Real(decimal string) float64 {
 
 func buildZoneConfigUpdate(body jsvalue.Value, timezone string, now time.Time) (zoneConfigUpdate, string) {
 	var update zoneConfigUpdate
-	if !update.text("crop_type", body.Get("cropType")) ||
-		!update.text("variety", body.Get("variety")) ||
-		!update.text("soil_type", body.Get("soilType")) ||
-		!update.text("irrigation_method", body.Get("irrigationMethod")) {
-		return update, ""
-	}
+	update.text("crop_type", body.Get("cropType"))
+	update.text("variety", body.Get("variety"))
+	update.text("soil_type", body.Get("soilType"))
+	update.text("irrigation_method", body.Get("irrigationMethod"))
 	area := configAlias(body, "areaM2", "area_m2")
-	if update.rejectConversion(area) {
-		return update, ""
-	}
 	if !update.positiveNumber("area_m2", area, math.MaxFloat64) {
 		return update, "Area must be greater than 0"
 	}
 	efficiency := configAlias(body, "irrigationEfficiencyPct", "irrigation_efficiency_pct")
-	if update.rejectConversion(efficiency) {
-		return update, ""
-	}
 	if !update.positiveNumber("irrigation_efficiency_pct", efficiency, 100) {
 		return update, "Irrigation efficiency must be between 0 and 100"
 	}
 	if value := configAlias(body, "schedulingMode", "scheduling_mode"); value.Kind != jsvalue.Undefined {
-		if update.rejectConversion(value) {
-			return update, ""
-		}
 		mode := normalizedConfigText(value)
 		switch mode {
 		case "", "local":
@@ -332,16 +309,10 @@ func buildZoneConfigUpdate(body jsvalue.Value, timezone string, now time.Time) (
 		update.set("scheduling_mode", mode)
 	}
 	if value := configAlias(body, "predictionCardEnabled", "prediction_card_enabled"); value.Kind != jsvalue.Undefined {
-		if update.rejectConversion(value) {
-			return update, ""
-		}
-		enabled := value.Kind == jsvalue.Number && value.Num == 1 || strings.ToLower(value.ToString()) == "true"
+		enabled := value.Kind == jsvalue.Number && value.Num == 1 || jsvalue.Lower(value.MustString()) == "true"
 		update.set("prediction_card_enabled", enabled)
 	}
 	if value := configAlias(body, "weatherSource", "weather_source"); value.Kind != jsvalue.Undefined {
-		if update.rejectConversion(value) {
-			return update, ""
-		}
 		provider := normalizedConfigText(value)
 		if provider == "" {
 			provider = "auto"
@@ -352,19 +323,14 @@ func buildZoneConfigUpdate(body jsvalue.Value, timezone string, now time.Time) (
 		update.set("weather_source", provider)
 	}
 	stage := body.Get("phenologicalStage")
-	if !update.text("notes", body.Get("notes")) ||
-		!update.text("timezone", body.Get("timezone")) ||
-		!update.text("phenological_stage", stage) {
-		return update, ""
-	}
+	update.text("notes", body.Get("notes"))
+	update.text("timezone", body.Get("timezone"))
+	update.text("phenological_stage", stage)
 
 	start := configAlias(body, "stageStartedOn", "stage_started_on")
 	var explicitDate any
 	if start.Kind != jsvalue.Null && start.Kind != jsvalue.Undefined {
-		if update.rejectConversion(start) {
-			return update, ""
-		}
-		date := jsvalue.Trim(start.ToString())
+		date := jsvalue.Trim(start.MustString())
 		if date != "" {
 			parsed, valid := jsdate.Parse(date, time.UTC)
 			if !valid || !stageStartDate.MatchString(date) || parsed.Year() < 100 || jsdate.ISOString(parsed)[:10] != date {
@@ -388,8 +354,7 @@ func normalizedConfigText(v jsvalue.Value) string {
 	if v.Kind == jsvalue.Null || v.Kind == jsvalue.Undefined {
 		return ""
 	}
-	// ECMAScript lowercases the dotted capital I to two code points.
-	return strings.ToLower(strings.ReplaceAll(jsvalue.Trim(v.ToString()), "İ", "i\u0307"))
+	return jsvalue.Lower(jsvalue.Trim(v.MustString()))
 }
 
 var zoneStages = [][2]string{
@@ -430,7 +395,7 @@ func (u *zoneConfigUpdate) setStageStart(requestTZ jsvalue.Value, timezone strin
 		u.set("stage_started_on", explicitDate)
 	default:
 		if requestTZ.Kind != jsvalue.Null && requestTZ.Kind != jsvalue.Undefined {
-			if name := jsvalue.Trim(requestTZ.ToString()); name != "" {
+			if name := jsvalue.Trim(requestTZ.MustString()); name != "" {
 				timezone = name
 			}
 		}

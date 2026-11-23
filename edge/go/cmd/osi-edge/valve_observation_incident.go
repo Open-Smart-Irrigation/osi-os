@@ -10,7 +10,7 @@ import (
 )
 
 func valveConditionallyConfigured(ctx context.Context, tx *sql.Tx, eui string, control jsvalue.Value) (bool, error) {
-	if control.Get("mode").ToString() == "CONDITIONAL" {
+	if control.Get("mode").MustString() == "CONDITIONAL" {
 		return true, nil
 	}
 	var conditional bool
@@ -25,7 +25,7 @@ func observeValveIncident(ctx context.Context, tx *sql.Tx, eui string, control *
 		return err
 	}
 	incident := control.Get("incident")
-	if incident.Get("physical_run_reference").ToString() == run && incident.Get("state").ToString() != "RECONCILED" {
+	if incident.Get("physical_run_reference").MustString() == run && incident.Get("state").MustString() != "RECONCILED" {
 		return nil
 	}
 	p := jsvalue.Property
@@ -45,9 +45,9 @@ func observeValveIncident(ctx context.Context, tx *sql.Tx, eui string, control *
 
 func reconcileValveIncident(ctx context.Context, tx *sql.Tx, eui string, control *jsvalue.Value, at string) error {
 	revision, incident := control.Get("desired_revision"), control.Get("incident")
-	if !revision.Truthy() || incident.Get("state").ToString() != "ENDED" || !incident.Get("ended").Bool ||
-		incident.Get("retry_revision").ToString() != revision.ToString() ||
-		!incident.Get("physical_run_reference").Truthy() || valveInstant(incident.Get("ended_at").ToString()).IsZero() ||
+	if !revision.Truthy() || incident.Get("state").MustString() != "ENDED" || !incident.Get("ended").Bool ||
+		incident.Get("retry_revision").MustString() != revision.MustString() ||
+		!incident.Get("physical_run_reference").Truthy() || valveInstant(incident.Get("ended_at").MustString()).IsZero() ||
 		valveInstant(at).IsZero() {
 		return nil
 	}
@@ -60,7 +60,7 @@ func reconcileValveIncident(ctx context.Context, tx *sql.Tx, eui string, control
 		return err
 	}
 	for _, row := range rows {
-		if row.Get("state").ToString() != "ACKED" {
+		if row.Get("state").MustString() != "ACKED" {
 			return nil
 		}
 	}

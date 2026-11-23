@@ -135,7 +135,7 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 	if err != nil {
 		return err
 	}
-	phase := state.Get("phase").ToString()
+	phase := state.Get("phase").MustString()
 	if phase == "ACCEPTED" && state.Get("queue_id").Truthy() {
 		if !valveOnceSnapshotMatches(state, row.valve.eui, row.minutes) {
 			_, err := b.db.ExecContext(ctx, "UPDATE valve_once_dispatch_intents SET state='UNKNOWN',updated_at=datetime('now') WHERE schedule_uuid=? AND state IN ('PENDING','ATTEMPTED','UNKNOWN')", row.id)
@@ -150,7 +150,7 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 	if fire.IsZero() {
 		return errors.New("invalid one-time fire_at")
 	}
-	cutoff := valveInstant(state.Get("effect_snapshot").Get("queue_expires_at").ToString())
+	cutoff := valveInstant(state.Get("effect_snapshot").Get("queue_expires_at").MustString())
 	if now.Sub(fire) > 10*time.Minute || !cutoff.IsZero() && !now.Before(cutoff) {
 		return b.skipValveOnce(ctx, row, state, now, "missed", nil)
 	}
@@ -173,7 +173,7 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 func setValveOnceSchedule(ctx context.Context, tx *sql.Tx, row valveOnceIntent, state string, firedAt any) error {
 	_, err := tx.ExecContext(ctx, `UPDATE valve_schedules SET once_state=?,once_fired_at=COALESCE(?,once_fired_at),
 		sync_version=COALESCE(sync_version,0)+1,updated_at=datetime('now') WHERE schedule_uuid=? AND UPPER(device_eui)=?
-		AND once_state='PENDING' AND deleted_at IS NULL`, state, firedAt, row.id, strings.ToUpper(row.valve.eui))
+		AND once_state='PENDING' AND deleted_at IS NULL`, state, firedAt, row.id, jsvalue.Upper(row.valve.eui))
 	return err
 }
 
@@ -185,7 +185,7 @@ func (b *backend) finalizeValveOnce(ctx context.Context, row valveOnceIntent, no
 	defer tx.Rollback()
 	var stored sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT transport_json,commanded_duration_seconds FROM valve_actuation_expectations
-		WHERE command_id=? AND UPPER(device_eui)=?`, row.command, strings.ToUpper(row.valve.eui)).Scan(&stored, &row.seconds)
+		WHERE command_id=? AND UPPER(device_eui)=?`, row.command, jsvalue.Upper(row.valve.eui)).Scan(&stored, &row.seconds)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -264,7 +264,7 @@ func (b *backend) skipValveOnce(ctx context.Context, row valveOnceIntent, state 
 		payload := jsvalue.Obj(jsvalue.Property("schedule_uuid", jsvalue.Str(row.id)), jsvalue.Property("fire_at", jsvalue.Str(row.fireAt)))
 		var created any
 		if deadline != nil {
-			phase := state.Get("phase").OrEmpty().ToString()
+			phase := state.Get("phase").OrEmpty().MustString()
 			if phase == "" {
 				phase = row.state
 			}
@@ -302,8 +302,8 @@ func valveAckInstant(raw string) (time.Time, bool) {
 func savedValveOnceDeadline(state jsvalue.Value, attempted string) (valveOnceDeadline, bool) {
 	text, interval := state.Get("once_confirm_by"), state.Get("once_interval_minutes")
 	if text.Kind == jsvalue.String && interval.Kind == jsvalue.Number && !math.IsInf(interval.Num, 0) && !math.IsNaN(interval.Num) {
-		if at, valid := valveAckInstant(text.ToString()); valid {
-			return valveOnceDeadline{at: at, text: text.ToString(), attempted: attempted, interval: interval.Num}, true
+		if at, valid := valveAckInstant(text.MustString()); valid {
+			return valveOnceDeadline{at: at, text: text.MustString(), attempted: attempted, interval: interval.Num}, true
 		}
 	}
 	return valveOnceDeadline{}, false
@@ -312,7 +312,7 @@ func savedValveOnceDeadline(state jsvalue.Value, attempted string) (valveOnceDea
 func (b *backend) valveOnceConfirmation(ctx context.Context, row valveOnceIntent, state *jsvalue.Value, now time.Time) (valveOnceDeadline, error) {
 	attempted := row.attempted.String
 	if attempted == "" {
-		attempted = state.Get("attempted_at").OrEmpty().ToString()
+		attempted = state.Get("attempted_at").OrEmpty().MustString()
 	}
 	if attempted == "" {
 		attempted = row.fireAt
@@ -393,15 +393,15 @@ func valveOnceFrame(row valveOnceIntent, state jsvalue.Value) (port uint32, fram
 		snapshot = state.Get("attempt")
 	}
 	if snapshot.Truthy() {
-		seconds := snapshot.Get("encoded_duration_seconds").ToNumber()
-		fport := snapshot.Get("fPort").ToNumber()
+		seconds := snapshot.Get("encoded_duration_seconds").MustNumber()
+		fport := snapshot.Get("fPort").MustNumber()
 		if !valveWhole(jsvalue.Num(fport), 1, 255) || seconds <= 0 || !valveWhole(jsvalue.Num(seconds), 1, 255*3600) {
 			return 0, nil, 0, false
 		}
 		var err error
-		frame, err = hex.DecodeString(snapshot.Get("bytes_hex").ToString())
+		frame, err = hex.DecodeString(snapshot.Get("bytes_hex").MustString())
 		if err != nil || len(frame) == 0 {
-			frame, err = base64.StdEncoding.DecodeString(snapshot.Get("data").ToString())
+			frame, err = base64.StdEncoding.DecodeString(snapshot.Get("data").MustString())
 		}
 		return uint32(fport), frame, int(seconds) / 60, err == nil && len(frame) > 0
 	}
@@ -413,10 +413,10 @@ func valveOnceFrame(row valveOnceIntent, state jsvalue.Value) (port uint32, fram
 
 func valveOnceSnapshotMatches(transport jsvalue.Value, eui string, minutes int) bool {
 	snapshot := transport.Get("effect_snapshot")
-	return minutes > 0 && minutes <= 255 && snapshot.Get("effect_class").ToString() == "SELF_CLOSING_OPEN" &&
+	return minutes > 0 && minutes <= 255 && snapshot.Get("effect_class").MustString() == "SELF_CLOSING_OPEN" &&
 		validReleasableValveEffect(snapshot, "SELF_CLOSING_OPEN") &&
-		snapshot.Get("device_eui").ToString() == eui && snapshot.Get("provenance").Get("encoder").ToString() == "strega-v1" &&
-		snapshot.Get("data").ToString() == base64.StdEncoding.EncodeToString([]byte{0x41, byte(minutes)}) &&
+		snapshot.Get("device_eui").MustString() == eui && snapshot.Get("provenance").Get("encoder").MustString() == "strega-v1" &&
+		snapshot.Get("data").MustString() == base64.StdEncoding.EncodeToString([]byte{0x41, byte(minutes)}) &&
 		snapshot.Get("explicit_expiry_at").Kind == jsvalue.Null && !transport.Get("explicit_expiry_at").Truthy()
 }
 
@@ -514,12 +514,12 @@ func (b *backend) valveOnceObservation(ctx context.Context, row valveOnceIntent,
 		AND reason IS NOT ? AND (UPPER(action) IN ('OPEN','OPEN_FOR_MINUTES','TIMED_OPEN','OPEN_FOR_DURATION',
 		'OPEN_FOR_DURATION_CONDITIONAL','SET_PARTIAL_OPENING','SET_FLUSHING') OR instr(UPPER(action),'SET_PARTIAL_OPENING ')=1
 		OR instr(UPPER(action),'SET_FLUSHING ')=1) AND julianday(created_at) BETWEEN julianday(?) AND julianday(?))`,
-		strings.ToUpper(row.valve.eui), row.marker(), valveISO(start), valveISO(end)).Scan(&competing)
+		jsvalue.Upper(row.valve.eui), row.marker(), valveISO(start), valveISO(end)).Scan(&competing)
 	if err != nil || competing {
 		return none, err
 	}
 	rows, err := b.db.QueryContext(ctx, `SELECT expectation_id,command_id,trigger,reconciliation_state,observed_open_at,transport_json
-		FROM valve_actuation_expectations WHERE UPPER(device_eui)=?`, strings.ToUpper(row.valve.eui))
+		FROM valve_actuation_expectations WHERE UPPER(device_eui)=?`, jsvalue.Upper(row.valve.eui))
 	if err != nil {
 		return none, err
 	}
@@ -535,7 +535,7 @@ func (b *backend) valveOnceObservation(ctx context.Context, row valveOnceIntent,
 		at := valveInstant(opened.String)
 		evidence := transport.Get("observation")
 		if !valveTimeInside(at, start, end) && rec == "OBSERVED_RUNNING" {
-			at = valveInstant(evidence.Get("observed_at").ToString())
+			at = valveInstant(evidence.Get("observed_at").MustString())
 		}
 		if !valveTimeInside(at, start, end) {
 			continue
@@ -543,8 +543,8 @@ func (b *backend) valveOnceObservation(ctx context.Context, row valveOnceIntent,
 		physical := transport.Get("physical_run")
 		if err != nil || observed.id != "" || command.String != row.command && (command.Valid ||
 			trigger.String != "unexplained" || physical.Get("version").Num != 1 ||
-			physical.Get("source").ToString() != "explicit_report" || evidence.Get("untrusted").Truthy() ||
-			!evidence.Get("proof").Truthy() || evidence.Get("unattributed").ToString() == "ambiguous_owner") {
+			physical.Get("source").MustString() != "explicit_report" || evidence.Get("untrusted").Truthy() ||
+			!evidence.Get("proof").Truthy() || evidence.Get("unattributed").MustString() == "ambiguous_owner") {
 			return none, nil
 		}
 		observed = valveOnceObserved{id, at}
@@ -568,7 +568,7 @@ func (b *backend) onceObservationHasCompetitor(ctx context.Context, row valveOnc
 		i.attempted_at,o.expires_at FROM valve_actuation_expectations e LEFT JOIN valve_once_dispatch_intents i ON i.command_id=e.command_id
 		LEFT JOIN irrigation_occurrences o ON o.command_id=e.command_id AND UPPER(o.device_eui)=UPPER(e.device_eui)
 		WHERE UPPER(e.device_eui)=? AND (e.command_id IS NULL OR e.command_id<>?)`,
-		strings.ToUpper(row.valve.eui), row.command)
+		jsvalue.Upper(row.valve.eui), row.command)
 	if err != nil {
 		return true, err
 	}
@@ -586,13 +586,13 @@ func (b *backend) onceObservationHasCompetitor(ctx context.Context, row valveOnc
 		if err != nil {
 			return true, nil
 		}
-		phase := other.Get("phase").OrEmpty().ToString()
+		phase := other.Get("phase").OrEmpty().MustString()
 		if !valveOnceAttempted(other) && !other.Get("attempt_receipt").Truthy() &&
 			!(other.Get("attempted_at").Truthy() && phase != "" && phase != "INTENT" && phase != "SNAPSHOT") {
 			continue
 		}
 		var first time.Time
-		for _, stamp := range []string{other.Get("attempt_trusted_at").ToString(), other.Get("attempted_at").ToString(), attempted.String} {
+		for _, stamp := range []string{other.Get("attempt_trusted_at").MustString(), other.Get("attempted_at").MustString(), attempted.String} {
 			at := valveInstant(stamp)
 			if valveTimeInside(at, start, end) {
 				return true, nil
@@ -612,7 +612,7 @@ func (b *backend) onceObservationHasCompetitor(ctx context.Context, row valveOnc
 		}
 		opened := valveInstant(open.String)
 		if opened.IsZero() {
-			opened = valveInstant(other.Get("observation").Get("observed_at").ToString())
+			opened = valveInstant(other.Get("observation").Get("observed_at").MustString())
 		}
 		if !opened.IsZero() && opened.Before(start) {
 			continue
@@ -632,7 +632,7 @@ func (b *backend) onceObservationHasCompetitor(ctx context.Context, row valveOnc
 		expiry := valveOnceAppliedExpiry(other, sql.NullString{})
 		if valveOpaqueMayOpen(other) && !valveOnceTransportResolved(other, start) &&
 			(expiry.IsZero() || expiry.After(observed)) {
-			attempted := valveInstant(other.Get("attempted_at").ToString())
+			attempted := valveInstant(other.Get("attempted_at").MustString())
 			if attempted.IsZero() || !attempted.After(end) {
 				return true, nil
 			}
@@ -646,31 +646,31 @@ func valveOnceAppliedExpiry(state jsvalue.Value, occurrence sql.NullString) time
 		return valveInstant(occurrence.String)
 	}
 	if snapshot := state.Get("effect_snapshot"); snapshot.Truthy() {
-		return valveInstant(snapshot.Get("explicit_expiry_at").ToString())
+		return valveInstant(snapshot.Get("explicit_expiry_at").MustString())
 	}
 	if state.Get("captured_by_flush").Truthy() {
-		if at := valveInstant(state.Get("expiresAt").ToString()); !at.IsZero() {
+		if at := valveInstant(state.Get("expiresAt").MustString()); !at.IsZero() {
 			return at
 		}
-		return valveInstant(state.Get("expires_at").ToString())
+		return valveInstant(state.Get("expires_at").MustString())
 	}
-	return valveInstant(state.Get("explicit_expiry_at").ToString())
+	return valveInstant(state.Get("explicit_expiry_at").MustString())
 }
 
 func valveOnceAttempted(state jsvalue.Value) bool {
-	phase := state.Get("phase").ToString()
+	phase := state.Get("phase").MustString()
 	return phase == "ATTEMPTED" || phase == "UNKNOWN" || phase == "ACCEPTED"
 }
 
 func valveOnceTransportResolved(state jsvalue.Value, before time.Time) bool {
-	phase := state.Get("phase").ToString()
+	phase := state.Get("phase").MustString()
 	if phase == "enqueue_rejected" || phase == "enqueue_failed_before_acceptance" ||
 		state.Get("cancelled_unsent_at").Truthy() || state.Get("cancelled_before_send_at").Truthy() ||
 		state.Get("first_invalidated_by_flush").Truthy() && state.Get("unsent_in_snapshot").Bool {
 		return true
 	}
-	start := valveInstant(state.Get("queue_absent_read_started_at").ToString())
-	complete := valveInstant(state.Get("queue_absent_read_completed_at").ToString())
+	start := valveInstant(state.Get("queue_absent_read_started_at").MustString())
+	complete := valveInstant(state.Get("queue_absent_read_completed_at").MustString())
 	return valveQueueAbsenceEligible(state, start, complete) && (before.IsZero() || !complete.After(before))
 }
 
@@ -679,11 +679,11 @@ func valveOpaqueMayOpen(item jsvalue.Value) bool {
 	if port.Kind == jsvalue.Undefined || port.Kind == jsvalue.Null {
 		port = item.Get("fport")
 	}
-	number := port.ToNumber()
+	number := port.MustNumber()
 	if math.IsNaN(number) || number == 0 || number == 28 {
 		return true
 	}
-	payload, _ := base64.StdEncoding.DecodeString(item.Get("data").OrEmpty().ToString())
+	payload, _ := base64.StdEncoding.DecodeString(item.Get("data").OrEmpty().MustString())
 	if number == 27 {
 		return len(payload) == 0 || payload[0] == 0x31
 	}
@@ -694,7 +694,7 @@ func (b *backend) valveOnceQueueMatch(ctx context.Context, row valveOnceIntent, 
 	otherIDs := make(map[string]bool)
 	rows, err := b.db.QueryContext(ctx, `SELECT transport_json,o.expires_at FROM valve_actuation_expectations e
 		LEFT JOIN irrigation_occurrences o ON o.command_id=e.command_id AND UPPER(o.device_eui)=UPPER(e.device_eui)
-		WHERE UPPER(e.device_eui)=? AND (e.command_id IS NULL OR e.command_id<>?)`, strings.ToUpper(row.valve.eui), row.command)
+		WHERE UPPER(e.device_eui)=? AND (e.command_id IS NULL OR e.command_id<>?)`, jsvalue.Upper(row.valve.eui), row.command)
 	if err != nil {
 		return "", err
 	}
@@ -709,10 +709,11 @@ func (b *backend) valveOnceQueueMatch(ctx context.Context, row valveOnceIntent, 
 			return "", nil
 		}
 		if id := other.Get("queue_id"); id.Truthy() {
-			if id.StringThrows() {
-				return "", errors.New(jsvalue.PrimitiveConversionError)
+			key, err := id.CoerceString()
+			if err != nil {
+				return "", err
 			}
-			otherIDs[id.ToString()] = true
+			otherIDs[key] = true
 			continue
 		}
 		applied := valveOnceAppliedExpiry(other, expires)
@@ -733,13 +734,14 @@ func (b *backend) valveOnceQueueMatch(ctx context.Context, row valveOnceIntent, 
 			return "", nil
 		}
 		if id := other.Get("queue_id"); id.Truthy() {
-			if id.StringThrows() {
-				return "", errors.New(jsvalue.PrimitiveConversionError)
+			key, err := id.CoerceString()
+			if err != nil {
+				return "", err
 			}
-			otherIDs[id.ToString()] = true
+			otherIDs[key] = true
 			continue
 		}
-		if payload := other.Get("data"); payload.Truthy() && (payload.Kind != jsvalue.String || payload.ToString() != encoded) {
+		if payload := other.Get("data"); payload.Truthy() && (payload.Kind != jsvalue.String || payload.MustString() != encoded) {
 			continue
 		}
 		expiry := valveOnceAppliedExpiry(other, sql.NullString{})
@@ -754,10 +756,11 @@ func (b *backend) valveOnceQueueMatch(ctx context.Context, row valveOnceIntent, 
 		if id == "" || item.GetFPort() != port || !bytes.Equal(item.GetData(), frame) {
 			continue
 		}
-		if storedID.StringThrows() {
-			return "", errors.New(jsvalue.PrimitiveConversionError)
+		key, err := storedID.CoerceString()
+		if err != nil {
+			return "", err
 		}
-		if (!storedID.Truthy() || storedID.ToString() == id) && !otherIDs[id] {
+		if (!storedID.Truthy() || key == id) && !otherIDs[id] {
 			return id, nil
 		}
 	}
@@ -770,13 +773,13 @@ func valveQueueAbsenceEligible(state jsvalue.Value, start, end time.Time) bool {
 	}
 	var finished time.Time
 	for _, field := range []string{"accepted_at", "unknown_at", "failed_at"} {
-		if at := valveInstant(state.Get(field).ToString()); at.After(finished) {
+		if at := valveInstant(state.Get(field).MustString()); at.After(finished) {
 			finished = at
 		}
 	}
 	if finished.IsZero() {
 		for _, field := range []string{"attempt_trusted_at", "attempted_at", "intent_at"} {
-			if finished = valveInstant(state.Get(field).ToString()); !finished.IsZero() {
+			if finished = valveInstant(state.Get(field).MustString()); !finished.IsZero() {
 				break
 			}
 		}
@@ -809,13 +812,13 @@ func (b *backend) recordValveQueueAbsence(ctx context.Context, eui string, queue
 		if !frame.Truthy() {
 			frame = *state
 		}
-		port := frame.Get("fPort").ToNumber()
+		port := frame.Get("fPort").MustNumber()
 		if math.IsNaN(port) {
-			port = frame.Get("fport").ToNumber()
+			port = frame.Get("fport").MustNumber()
 		}
-		data, err := hex.DecodeString(frame.Get("bytes_hex").ToString())
+		data, err := hex.DecodeString(frame.Get("bytes_hex").MustString())
 		if len(data) == 0 || err != nil {
-			data, err = base64.StdEncoding.DecodeString(frame.Get("data").ToString())
+			data, err = base64.StdEncoding.DecodeString(frame.Get("data").MustString())
 		}
 		if err != nil || len(data) == 0 || !valveWhole(jsvalue.Num(port), 1, 255) {
 			return false

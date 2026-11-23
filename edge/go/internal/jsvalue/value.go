@@ -39,10 +39,10 @@ type Field struct {
 }
 
 func Property(key string, value Value) Field {
-	return Field{Key: utf16.Encode([]rune(key)), Value: value}
+	return Field{Key: Str(key).Text, Value: value}
 }
 
-func Str(s string) Value   { return Value{Kind: String, Text: utf16.Encode([]rune(s))} }
+func Str(s string) Value   { return Value{Kind: String, Text: utf16.Encode([]rune(DecodeUTF8(s)))} }
 func Num(n float64) Value  { return Value{Kind: Number, Num: n} }
 func Bool(b bool) Value    { return Value{Kind: Boolean, Bool: b} }
 func Obj(f ...Field) Value { return Value{Kind: Object, Fields: f} }
@@ -73,7 +73,12 @@ func (v Value) Truthy() bool {
 	}
 }
 
-func (v Value) ToString() string {
+// ToString converts a value without raising exceptions.
+//
+// Deprecated: Use CoerceString, StringValue or MustString for runtime data.
+func (v Value) ToString() string { return v.stringWithoutThrow() }
+
+func (v Value) stringWithoutThrow() string {
 	switch v.Kind {
 	case Undefined:
 		return "undefined"
@@ -95,7 +100,7 @@ func (v Value) ToString() string {
 		parts := make([]string, len(v.List))
 		for i, member := range v.List {
 			if member.Kind != Undefined && member.Kind != Null {
-				parts[i] = member.ToString()
+				parts[i] = member.stringWithoutThrow()
 			}
 		}
 		return strings.Join(parts, ",")
@@ -107,27 +112,12 @@ func (v Value) ToString() string {
 // PrimitiveConversionError is V8's message for a failed JSON value conversion.
 const PrimitiveConversionError = "Cannot convert object to primitive value"
 
-// StringThrows reports whether JavaScript String(v) throws a TypeError. A
-// parsed object with an own "toString" key shadows Object.prototype.toString
-// with a non-callable value, ToPrimitive then falls through to valueOf, which
-// returns the object itself, so the conversion fails. Arrays join their
-// elements, so the same applies to any element.
+// StringThrows reports whether converting v to a string would throw.
+//
+// Deprecated: Call the conversion itself and handle its error.
 func (v Value) StringThrows() bool {
-	switch v.Kind {
-	case Object:
-		for _, f := range v.Fields {
-			if string(utf16.Decode(f.Key)) == "toString" {
-				return true
-			}
-		}
-	case Array:
-		for _, member := range v.List {
-			if member.StringThrows() {
-				return true
-			}
-		}
-	}
-	return false
+	_, err := v.StringValue()
+	return err != nil
 }
 
 func (v Value) OrEmpty() Value {
@@ -137,7 +127,12 @@ func (v Value) OrEmpty() Value {
 	return v
 }
 
-func (v Value) ToNumber() float64 {
+// ToNumber converts a value without raising exceptions.
+//
+// Deprecated: Use CoerceNumber or MustNumber for runtime data.
+func (v Value) ToNumber() float64 { return v.numberWithoutThrow() }
+
+func (v Value) numberWithoutThrow() float64 {
 	switch v.Kind {
 	case Null:
 		return 0
@@ -149,7 +144,7 @@ func (v Value) ToNumber() float64 {
 	case Number:
 		return v.Num
 	case String, Array:
-		s := Trim(v.ToString())
+		s := Trim(v.stringWithoutThrow())
 		switch s {
 		case "":
 			return 0
@@ -188,18 +183,21 @@ func (v Value) ToNumber() float64 {
 // Trim implements ECMAScript's WhiteSpace and LineTerminator sets.
 func Trim(s string) string { return strings.TrimFunc(s, jsSpace) }
 
-func (v Value) TrimmedString() Value {
-	if v.Kind != String {
-		return Str(Trim(v.ToString()))
+func (v Value) TrimmedString() Value { return must(v.CoerceTrimmedString()) }
+
+func (v Value) CoerceTrimmedString() (Value, error) {
+	text, err := v.StringValue()
+	if err != nil {
+		return Value{}, err
 	}
-	start, end := 0, len(v.Text)
-	for start < end && jsSpace(rune(v.Text[start])) {
+	start, end := 0, len(text.Text)
+	for start < end && jsSpace(rune(text.Text[start])) {
 		start++
 	}
-	for start < end && jsSpace(rune(v.Text[end-1])) {
+	for start < end && jsSpace(rune(text.Text[end-1])) {
 		end--
 	}
-	return Value{Kind: String, Text: v.Text[start:end]}
+	return Value{Kind: String, Text: text.Text[start:end]}, nil
 }
 
 func jsSpace(r rune) bool {

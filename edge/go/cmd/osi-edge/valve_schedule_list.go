@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"math"
 	"strconv"
 	"time"
 
@@ -212,21 +211,9 @@ func (b *backend) valveGatewayTimezone(ctx context.Context) string {
 // jsMaskInt32 is ToInt32(Number(value)), as plan.js applies `>> d` to a
 // stored weekdays_mask: a restored REAL or TEXT mask still yields a bitmask.
 func jsMaskInt32(value any) int64 {
-	var n float64
-	switch v := value.(type) {
-	case int64:
-		n = float64(v)
-	case float64:
-		n = v
-	case string:
-		n = jsvalue.Str(v).ToNumber()
-	case []byte:
-		n = jsvalue.Str(string(v)).ToNumber()
-	default:
-		return 0
+	v := zoneSQLValue(value)
+	if blob, ok := value.([]byte); ok {
+		v = jsvalue.Str(string(blob))
 	}
-	if math.IsNaN(n) || math.IsInf(n, 0) {
-		return 0
-	}
-	return int64(int32(uint32(int64(math.Trunc(math.Mod(n, 4294967296))))))
+	return int64(v.MustInt32())
 }

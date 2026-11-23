@@ -173,7 +173,7 @@ func mergeForm(target, source jsvalue.Value) jsvalue.Value {
 		case jsvalue.Array:
 			target.List = append(target.List, source)
 		case jsvalue.Object:
-			if key := source.ToString(); key != "__proto__" {
+			if key := source.MustString(); key != "__proto__" {
 				target.Set(jsvalue.Property(key, jsvalue.Bool(true)))
 			}
 		default:

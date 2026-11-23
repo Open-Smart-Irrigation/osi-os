@@ -12,7 +12,7 @@ import (
 var sdi12Address = regexp.MustCompile(`^[0-9A-Za-z]$`)
 
 func sdi12DiscoveredAddress(value jsvalue.Value) jsvalue.Value {
-	address := value.OrEmpty().ToString()
+	address := value.OrEmpty().MustString()
 	if !sdi12Address.MatchString(address) {
 		return jsvalue.Nil()
 	}
@@ -24,7 +24,7 @@ func sdi12Deployment(row jsvalue.Value) jsvalue.Value {
 		return jsvalue.Nil()
 	}
 	prop := jsvalue.Property
-	fields := []jsvalue.Field{prop("desired_version", jsvalue.Num(row.Get("sdi12_deployment_desired_version").OrEmpty().ToNumber()))}
+	fields := []jsvalue.Field{prop("desired_version", jsvalue.Num(row.Get("sdi12_deployment_desired_version").OrEmpty().MustNumber()))}
 	for _, name := range []string{"desired_layout_hash", "status", "queued_at", "queue_drained_at",
 		"commissioning_deadline_at", "last_observed_at", "compatible_at", "updated_at"} {
 		fields = append(fields, prop(name, orNil(row.Get("sdi12_deployment_"+name))))
@@ -44,7 +44,7 @@ func sdi12Deployment(row jsvalue.Value) jsvalue.Value {
 }
 
 func sdi12StoredError(value jsvalue.Value) jsvalue.Value {
-	code := value.OrEmpty().ToString()
+	code := value.OrEmpty().MustString()
 	switch code {
 	case "":
 		return jsvalue.Nil()

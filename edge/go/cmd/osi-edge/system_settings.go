@@ -18,8 +18,8 @@ import (
 )
 
 func init() {
-	register("GET", "/api/system/settings", (*backend).getSystemSettings)
-	register("PUT", "/api/system/settings", (*backend).putSystemSettings)
+	registerWithCatch("GET", "/api/system/settings", (*backend).getSystemSettings, settingsCoercionCatch)
+	registerWithCatch("PUT", "/api/system/settings", (*backend).putSystemSettings, settingsCoercionCatch)
 }
 
 type moduleSetting struct {
@@ -45,7 +45,7 @@ func moduleDefaults() jsvalue.Value {
 }
 
 func moduleOffValue(text string) bool {
-	switch strings.ToLower(jsvalue.Trim(text)) {
+	switch jsvalue.Lower(jsvalue.Trim(text)) {
 	case "0", "false", "off", "no":
 		return true
 	}
@@ -115,13 +115,18 @@ func (b *backend) settingsSession(w http.ResponseWriter, r *http.Request) (auth.
 }
 
 func validateSettingsClaims(payload jsvalue.Value) (auth.Session, bool) {
-	userID := payload.Get("userId").ToNumber()
-	rawUsername := payload.Get("username").OrEmpty()
-	if rawUsername.StringThrows() {
+	userID, err := payload.Get("userId").CoerceNumber()
+	if err != nil {
 		return auth.Session{}, false
 	}
-	username := rawUsername.TrimmedString()
-	exp := payload.Get("exp").OrEmpty().ToNumber()
+	username, err := payload.Get("username").OrEmpty().CoerceTrimmedString()
+	if err != nil {
+		return auth.Session{}, false
+	}
+	exp, err := payload.Get("exp").OrEmpty().CoerceNumber()
+	if err != nil {
+		return auth.Session{}, false
+	}
 	if userID <= 0 || math.IsInf(userID, 0) || math.Trunc(userID) != userID ||
 		len(username.Text) == 0 || len(username.Text) > 120 ||
 		math.IsNaN(exp) || math.IsInf(exp, 0) || exp <= 0 || float64(time.Now().UnixMilli()) > exp {
@@ -131,11 +136,11 @@ func validateSettingsClaims(payload jsvalue.Value) (auth.Session, bool) {
 }
 
 func validateTimezone(value jsvalue.Value, label string) (string, *settingsError) {
-	value = value.OrEmpty()
-	if value.StringThrows() {
-		return "", &settingsError{status: 500, message: jsvalue.PrimitiveConversionError}
+	raw, err := value.OrEmpty().CoerceString()
+	if err != nil {
+		return "", &settingsError{status: 500, message: err.Error()}
 	}
-	text := jsvalue.Trim(value.ToString())
+	text := jsvalue.Trim(raw)
 	if text == "" {
 		return "", &settingsError{status: 422, code: "invalid_timezone", message: label + " is required"}
 	}
@@ -157,7 +162,7 @@ func (b *backend) readGatewayTimezone(ctx context.Context) string {
 	if !value.Valid || value.String == "" {
 		return "UTC"
 	}
-	return value.String
+	return jsvalue.DecodeUTF8(value.String)
 }
 
 func (b *backend) readFieldTesterPresent(ctx context.Context) bool {
@@ -245,7 +250,7 @@ func (b *backend) getSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 func (b *backend) assertSettingsAdmin(ctx context.Context, session auth.Session) *settingsError {
 	var role, userUUID, disabled sql.NullString
 	err := b.db.QueryRowContext(ctx, "SELECT role, disabled_at, user_uuid FROM users WHERE id = ? AND username = ? LIMIT 1",
-		session.UserID, session.Username.ToString()).Scan(&role, &disabled, &userUUID)
+		session.UserID, session.Username.MustString()).Scan(&role, &disabled, &userUUID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return &settingsError{status: 500, message: "authorization database read failed"}
 	}

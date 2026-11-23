@@ -25,7 +25,7 @@ func validValveLifecycle(value jsvalue.Value) bool {
 	device := value.Get("device")
 	eui := device.Get("device_eui")
 	if device.Kind != jsvalue.Object || !lifecycleInteger(device.Get("row_id")) ||
-		eui.Kind != jsvalue.String || !hex16.MatchString(eui.ToString()) ||
+		eui.Kind != jsvalue.String || !hex16.MatchString(eui.MustString()) ||
 		!lifecycleEnum(device.Get("type_id"), valveType) ||
 		!lifecycleOptional(device.Get("user_id"), lifecycleInteger) ||
 		!lifecycleOptional(device.Get("irrigation_zone_id"), lifecycleInteger) ||
@@ -49,7 +49,7 @@ func validValveLifecycle(value jsvalue.Value) bool {
 }
 
 func lifecycleText(value jsvalue.Value) bool {
-	return value.Kind == jsvalue.String && jsvalue.Trim(value.ToString()) != ""
+	return value.Kind == jsvalue.String && jsvalue.Trim(value.MustString()) != ""
 }
 
 func lifecycleInteger(value jsvalue.Value) bool {
@@ -61,7 +61,7 @@ func lifecycleOptional(value jsvalue.Value, valid func(jsvalue.Value) bool) bool
 }
 
 func lifecycleEnum(value jsvalue.Value, allowed ...string) bool {
-	return value.Kind == jsvalue.String && slices.Contains(allowed, value.ToString())
+	return value.Kind == jsvalue.String && slices.Contains(allowed, value.MustString())
 }
 
 func validLifecycleResource(value jsvalue.Value, id string) bool {
@@ -96,7 +96,7 @@ func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con
 	}
 	lifecycle := control.Get("lifecycle_clear")
 	revision := control.Get("desired_revision")
-	if control.Get("mode").ToString() != "LIFECYCLE_CLEAR" || lifecycle.Get("state").ToString() == "SUPERSEDED" {
+	if control.Get("mode").MustString() != "LIFECYCLE_CLEAR" || lifecycle.Get("state").MustString() == "SUPERSEDED" {
 		return nil
 	}
 	bindingOK, err := lifecycleValveBindingMatches(ctx, b.db, eui, lifecycle)
@@ -106,8 +106,8 @@ func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con
 	ids := control.Get("required_push_ids").List
 	rowsValid := len(rows) == len(ids)
 	for _, row := range rows {
-		transport, err := valveStoredJSON(row.Get("transport_json").OrEmpty().ToString())
-		if err != nil || transport.Get("lifecycle_clear_revision").ToString() != revision.ToString() {
+		transport, err := valveStoredJSON(row.Get("transport_json").OrEmpty().MustString())
+		if err != nil || transport.Get("lifecycle_clear_revision").MustString() != revision.MustString() {
 			rowsValid = false
 		}
 	}
@@ -177,7 +177,7 @@ func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con
 		}
 	}
 	current, err := loadValveControl(ctx, b.db, eui)
-	if err != nil || current.Get("desired_revision").ToString() != revision.ToString() {
+	if err != nil || current.Get("desired_revision").MustString() != revision.MustString() {
 		return err
 	}
 	bindingOK, err = lifecycleValveBindingMatches(ctx, b.db, eui, lifecycle)
@@ -201,7 +201,7 @@ func readPlanBindingRow(ctx context.Context, db scheduleQueryer, query string, k
 func readValveLifecycleBinding(ctx context.Context, db scheduleQueryer, eui string, policyID jsvalue.Value, retiredIDs []jsvalue.Value, retireLive bool) (jsvalue.Value, error) {
 	device, err := readPlanBindingRow(ctx, db, `SELECT id AS row_id,UPPER(deveui) AS device_eui,type_id,user_id,irrigation_zone_id,deleted_at
 		FROM devices WHERE UPPER(deveui)=?`, jsvalue.Str(eui))
-	if err != nil || device.Get("type_id").ToString() != valveType {
+	if err != nil || device.Get("type_id").MustString() != valveType {
 		return jsvalue.Value{}, err
 	}
 	settings, err := planSettings(ctx, db, eui)
@@ -286,7 +286,7 @@ func prepareLifecyclePlanClear(ctx context.Context, tx planWriter, eui string, b
 		predecessors = append(predecessors, id)
 		phase, uncertain := planClearEvidence(row)
 		if phase == "" && !uncertain {
-			if _, err := tx.ExecContext(ctx, "UPDATE valve_schedule_pushes SET state='SUPERSEDED' WHERE push_id=? AND state='QUEUED'", id.ToString()); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE valve_schedule_pushes SET state='SUPERSEDED' WHERE push_id=? AND state='QUEUED'", id.MustString()); err != nil {
 				return jsvalue.Value{}, err
 			}
 		}
@@ -298,7 +298,7 @@ func prepareLifecyclePlanClear(ctx context.Context, tx planWriter, eui string, b
 	p := jsvalue.Property
 	revision, stamp := jsvalue.Str(uuid.NewString()), jsvalue.Str(valveISO(now))
 	generation := binding.Get("generation")
-	frames := weekdayFrames([7][]planWindow{}, generation.ToString(), false)
+	frames := weekdayFrames([7][]planWindow{}, generation.MustString(), false)
 	marker := jsvalue.Obj(p("lifecycle_clear_revision", revision))
 	ids, err := insertPlanPushes(ctx, tx, eui, frames, marker)
 	if err != nil {
@@ -381,7 +381,7 @@ func (b *backend) supersedeLifecycleClear(ctx context.Context, eui string, contr
 	for _, row := range rows {
 		if clearPlanPushClaimable(row) {
 			if _, err := tx.ExecContext(ctx, "UPDATE valve_schedule_pushes SET state='SUPERSEDED' WHERE push_id=? AND state='QUEUED'",
-				row.Get("push_id").ToString()); err != nil {
+				row.Get("push_id").MustString()); err != nil {
 				return err
 			}
 		}
