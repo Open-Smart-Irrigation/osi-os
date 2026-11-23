@@ -49,7 +49,7 @@ const APP_IDS = {
 };
 
 exports.ENV = ENV;
-function withRadioFaults(handlers, calls, file) {
+function withRadioFaults(handlers, calls, file, queueFaultMetadata) {
   if (!file) return handlers;
   let armedStep, used = new Set();
   for (const fn of ['get', 'update', 'getKeys', 'createKeys', 'updateKeys', 'flushQueue', 'enqueue']) {
@@ -73,7 +73,10 @@ function withRadioFaults(handlers, calls, file) {
           const { code, details, delayMs } = input.faults[index];
           const frame = item ? { port: item.getFPort(), hex: Buffer.from(item.getData_asU8()).toString('hex') } : {};
           calls.push({ fn: fn === 'flushQueue' ? 'flush' : fn, eui, ...frame, injectedFault: delayMs ? { delayMs } : { code, details } });
-          if (!delayMs) return callback({ code, details });
+          if (!delayMs) {
+            const metadata = fn === 'flushQueue' || fn === 'enqueue' ? queueFaultMetadata?.() : undefined;
+            return callback(metadata ? { code, details, metadata } : { code, details });
+          }
           // A timed-out update must not write to the fake after cancellation.
           const timer = setTimeout(() => {
             if (!call.cancelled) handle(call, callback);
@@ -271,7 +274,13 @@ exports.start = async function (state, load = require) {
       state.cs.calls.push({ fn: 'updateKeys', eui: devEui, nwkKey: keys.getNwkKey() });
       callback(null, new Empty());
     },
-  }, state.cs.calls, process.env.TMPDIR && path.join(process.env.TMPDIR, 'radio-fault.json')));
+  }, state.cs.calls, process.env.TMPDIR && path.join(process.env.TMPDIR, 'radio-fault.json'), () => {
+    // Node echoes the HTTP/2 Date header in a flush failure's response body.
+    // Give injected queue failures a stable wire value for oracle self-replay.
+    const metadata = new grpc.Metadata();
+    metadata.set('date', 'Thu, 01 Jan 1970 00:00:00 GMT');
+    return metadata;
+  }));
   server.addService(TenantServiceService, {
     list(call, callback) {
       state.cs.calls.push({ fn: 'tenantList' });
