@@ -18,7 +18,7 @@ const SHARED_ENV = {
 
 function request(port, method, p, body, headers = {}, timeout = 15000) {
   return new Promise((resolve, reject) => {
-    const data = body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body));
+    const data = body === undefined ? undefined : (typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
     const h = { ...headers };
     if (data !== undefined) { h['content-type'] = h['content-type'] || 'application/json'; h['content-length'] = Buffer.byteLength(data); }
     const req = http.request({ host: '127.0.0.1', port, path: p, method, headers: h }, (res) => {

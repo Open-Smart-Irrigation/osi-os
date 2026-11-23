@@ -34,11 +34,13 @@ async function runScenario(backend, scenario, { onStep } = {}) {
         rec.kind = 'http';
         const s = step.http, headers = { ...(s.headers || {}) };
         if (s.auth && s.auth !== 'none') headers.authorization = s.auth.startsWith('Bearer ') ? s.auth : 'Bearer ' + (vars[s.auth] ?? 'missing-' + s.auth);
-        const body = s.rawBody !== undefined ? s.rawBody : s.body;
+        const body = s.rawBodyBase64 !== undefined ? Buffer.from(s.rawBodyBase64, 'base64')
+          : s.rawBodyGzipJson !== undefined ? require('node:zlib').gzipSync(Buffer.from(JSON.stringify(s.rawBodyGzipJson)))
+          : s.rawBody !== undefined ? s.rawBody : s.body;
         const r = await request(backend.http, s.method, s.path, body, headers, s.timeout || 15000);
         const text = r.raw.toString('utf8');
         let json; try { json = JSON.parse(text); } catch { json = undefined; }
-        rec.request = { method: s.method, path: s.path, body: body === undefined ? null : body, auth: s.auth || 'none' };
+        rec.request = { method: s.method, path: s.path, body: body === undefined ? null : Buffer.isBuffer(body) ? { base64: body.toString('base64') } : body, auth: s.auth || 'none' };
         rec.response = { status: r.status, headers: Object.fromEntries(CONTRACT_HEADERS.filter((h) => r.headers[h] !== undefined).map((h) => [h, r.headers[h]])),
           json: json === undefined ? null : json, text: json === undefined ? text : null, bomUtf8: r.raw.slice(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) };
         for (const [name, p] of Object.entries(step.capture || {})) vars[name] = pick({ json }, p);
