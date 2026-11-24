@@ -135,4 +135,15 @@ func TestKiwiSubnormalReadingStoresCorrectDouble(t *testing.T) {
 	if light != 1e-309 || temperature != -1e-310 || humidity != 21.5 {
 		t.Errorf("stored %v, %v, %v", light, temperature, humidity)
 	}
+	// Review confirm-kiwi-subnormal: the oracle's long-double conversion at
+	// and below the normal boundary (paired steps exact-0 and exact-3).
+	for input, want := range map[string]float64{
+		"2.2262937736711384e-308": 2.2262937736711384e-308,
+		"4.74981731392289e-309":   4.749817313922888e-309,
+		"-4.74981731392289e-309":  -4.749817313922888e-309,
+	} {
+		if got := kiwiSQLNumber(jsvalue.Num(jsvalue.Str(input).MustNumber())); got != want {
+			t.Errorf("%s bound as %v, want %v", input, got, want)
+		}
+	}
 }

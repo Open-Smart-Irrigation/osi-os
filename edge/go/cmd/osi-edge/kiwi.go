@@ -187,11 +187,16 @@ func kiwiSQLNumber(value jsvalue.Value) any {
 	}
 	// The shipped flow inserts JS decimal literals. Let SQLite's REAL
 	// affinity parse the same decimal text instead of binding a binary double.
-	// Exception: this driver's text-to-REAL conversion misrounds subnormals
-	// ("1e-309" -> 9.99999999999997e-310); the gateway's SQLite stores the
-	// correctly rounded double, which is the JS number itself.
-	if value.Kind == jsvalue.Number && value.Num != 0 && math.Abs(value.Num) < 0x1p-1022 {
-		return value.Num
+	// Integers keep that text path. For fractions, this driver's text-to-REAL
+	// conversion has no long double and misrounds near and below the normal
+	// boundary, so bind what the oracle's sqlite3AtoF computes instead
+	// (sqlite344Real, as the zone-config writer does).
+	if value.Kind == jsvalue.Number && value.Num != math.Trunc(value.Num) {
+		n := value.Num
+		if n < 0 {
+			return -sqlite344Real(jsvalue.Num(-n).MustString())
+		}
+		return sqlite344Real(value.MustString())
 	}
 	return value.MustString()
 }
