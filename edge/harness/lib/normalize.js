@@ -126,10 +126,19 @@ function make(anchorDay) {
 // A Gen1 FPort 12 frame contains one byte per local clock digit (HHMMSS0wDDMMYY).
 // Preserve its local offset and leave malformed frames or frames that disagree
 // with the push's recorded intent time outside the clock normalisation.
-function clockPayload(hex, transport) {
+// The intent time is transport_json.intent_at. A row whose transport_json is
+// NULL never reached the dispatcher's claim (push.js queuePushes inserts the
+// row, then enqueueValveCommand refuses it), so its only time is queued_at,
+// SQLite's datetime('now') in UTC: that is the reference for such a row only.
+function clockPayload(hex, transport, queuedAt) {
   if (typeof hex !== 'string' || !/^(?:0[0-9]){14}$/.test(hex)) return hex;
   let intent;
-  try { intent = Date.parse(JSON.parse(transport).intent_at); } catch { return hex; }
+  if (transport == null) {
+    if (typeof queuedAt !== 'string' || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(queuedAt)) return hex;
+    intent = Date.parse(queuedAt.replace(' ', 'T') + 'Z');
+  } else {
+    try { intent = Date.parse(JSON.parse(transport).intent_at); } catch { return hex; }
+  }
   const [hour, minute, second, weekday, day, month, year] =
     hex.match(/0[0-9]0[0-9]/g).map((pair) => Number(pair[1] + pair[3]));
   const local = new Date(Date.UTC(2000 + year, month - 1, day, hour, minute, second));

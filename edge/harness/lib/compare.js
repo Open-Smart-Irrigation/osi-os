@@ -68,7 +68,7 @@ function view(step, n, cloud = cloudView()) {
   const pushes = step.db?.valve_schedule_pushes;
   const clockPushes = (pushes?.added || []).filter((p) => p.purpose === 'CLOCK_SYNC' && p.fport === 12);
   const db = clockPushes.length ? { ...step.db, valve_schedule_pushes: { ...pushes,
-    added: pushes.added.map((p) => clockPushes.includes(p) ? { ...p, payload_hex: clockPayload(p.payload_hex, p.transport_json) } : p) } } : step.db;
+    added: pushes.added.map((p) => clockPushes.includes(p) ? { ...p, payload_hex: clockPayload(p.payload_hex, p.transport_json, p.queued_at) } : p) } } : step.db;
   v.db = dropVolatileChanges(n.value(db));
   v.radio = n.value((step.radio || []).map(({ id, ...r }) => {
     const push = r.fn === 'enqueue' && r.port === 12 && clockPushes.find((p) => p.device_eui === r.eui && p.payload_hex === r.hex);

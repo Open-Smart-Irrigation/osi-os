@@ -1,0 +1,66 @@
+'use strict';
+// The Gen1 clock frame normalisation and its negative controls. A row with
+// transport_json falls back to nothing else; a row without it is compared
+// against its own queued_at, and a frame that disagrees stays literal.
+const test = require('node:test'), assert = require('node:assert');
+const { clockPayload } = require('../lib/normalize');
+const { compare } = require('../lib/compare');
+
+// HHMMSS0wDDMMYY, one byte per digit, from the UTC fields of `at` shifted by offsetMinutes.
+function frame(at, offsetMinutes = 0) {
+  const d = new Date(Date.parse(at) + offsetMinutes * 60000);
+  const two = (n) => String(n).padStart(2, '0');
+  const digits = two(d.getUTCHours()) + two(d.getUTCMinutes()) + two(d.getUTCSeconds()) + two(d.getUTCDay())
+    + two(d.getUTCDate()) + two(d.getUTCMonth() + 1) + two(d.getUTCFullYear() % 100);
+  return [...digits].map((c) => '0' + c).join('');
+}
+
+test('a NULL-transport row normalises against its own queued_at', () => {
+  assert.strictEqual(clockPayload(frame('2026-11-24T04:47:04Z'), null, '2026-11-24 04:47:04'), '<gen1-clock-offset-minutes:0>');
+  assert.strictEqual(clockPayload(frame('2026-11-24T04:47:04Z', 60), null, '2026-11-24 04:47:05'), '<gen1-clock-offset-minutes:60>');
+  assert.strictEqual(clockPayload(frame('2026-11-24T04:47:04Z'), undefined, '2026-11-24 04:47:04'), '<gen1-clock-offset-minutes:0>');
+});
+
+test('negative control: a NULL-transport frame that disagrees with queued_at stays literal', () => {
+  const off = frame('2026-11-24T04:47:04Z');
+  assert.strictEqual(clockPayload(off, null, '2026-11-24 04:47:34'), off, '30 s off a whole-minute offset');
+  assert.strictEqual(clockPayload(off, null, '2026-11-25 04:47:04'), off, 'a day apart is beyond the 14 h offset bound');
+  assert.strictEqual(clockPayload(off, null, '2026-11-24T04:47:04.000Z'), off, 'not SQLite datetime text');
+  assert.strictEqual(clockPayload(off, null, null), off, 'no queued_at');
+  assert.strictEqual(clockPayload(off, null, 1795494424), off, 'non-text queued_at does not throw');
+});
+
+test('a row with transport_json ignores queued_at', () => {
+  const f = frame('2026-11-24T04:47:04Z');
+  const agreeing = JSON.stringify({ intent_at: '2026-11-24T04:47:04.120Z' });
+  const disagreeing = JSON.stringify({ intent_at: '2026-11-24T09:13:41.000Z' });
+  assert.strictEqual(clockPayload(f, agreeing, '2030-01-01 00:00:00'), '<gen1-clock-offset-minutes:0>');
+  assert.strictEqual(clockPayload(f, disagreeing, '2026-11-24 04:47:04'), f, 'queued_at must not rescue a frame its intent_at disowns');
+  assert.strictEqual(clockPayload(f, '{not json', '2026-11-24 04:47:04'), f, 'malformed transport_json stays literal');
+  assert.strictEqual(clockPayload(f, JSON.stringify({}), '2026-11-24 04:47:04'), f, 'transport_json without intent_at stays literal');
+});
+
+const clockStep = (hex, queuedAt) => ({ steps: [{ id: 'tick', kind: 'timer', db: { valve_schedule_pushes: { added: [
+  { __rowid: 1, push_id: 'p1', device_eui: 'NOTAHEXEUI000007', purpose: 'CLOCK_SYNC', fport: 12, payload_hex: hex, state: 'QUEUED',
+    queued_at: queuedAt, transport_json: null },
+], removed: [], changed: [] } }, radio: [], mqtt: [] }] });
+
+test('compare: NULL-transport clock rows recorded at different times match', () => {
+  const r = compare(clockStep(frame('2026-11-24T04:47:04Z'), '2026-11-24 04:47:04'),
+    clockStep(frame('2026-11-24T04:49:03Z'), '2026-11-24 04:49:03'));
+  assert.strictEqual(r.pass, true, JSON.stringify(r.results));
+});
+
+test('compare negative control: a replayed frame off its own queued_at is a failure', () => {
+  const r = compare(clockStep(frame('2026-11-24T04:47:04Z'), '2026-11-24 04:47:04'),
+    clockStep(frame('2026-11-24T04:49:33Z'), '2026-11-24 04:49:03'));
+  assert.strictEqual(r.pass, false);
+  assert.match(JSON.stringify(r.results[0].failures), /payload_hex/);
+});
+
+test('compare negative control: a different local offset is a failure', () => {
+  const r = compare(clockStep(frame('2026-11-24T04:47:04Z'), '2026-11-24 04:47:04'),
+    clockStep(frame('2026-11-24T04:49:03Z', 60), '2026-11-24 04:49:03'));
+  assert.strictEqual(r.pass, false);
+  assert.match(JSON.stringify(r.results[0].failures), /payload_hex/);
+});
