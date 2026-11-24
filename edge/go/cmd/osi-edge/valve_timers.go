@@ -210,8 +210,10 @@ func (b *backend) maintainValveClockSettings(ctx context.Context, now time.Time,
 		return err
 	}
 	for _, eui := range expired {
+		// store.js upsertSettings: scheduler_status and skip_today_date are synced
+		// columns, so the write bumps sync_version.
 		_, err := b.db.ExecContext(ctx, `UPDATE valve_settings SET scheduler_status='ACTIVE',
-			skip_today_date=NULL, updated_at=datetime('now') WHERE device_eui=?`, eui)
+			skip_today_date=NULL, sync_version=COALESCE(sync_version,0)+1, updated_at=datetime('now') WHERE device_eui=?`, eui)
 		if err != nil {
 			return err
 		}
