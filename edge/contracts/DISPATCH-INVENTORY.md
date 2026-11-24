@@ -96,7 +96,7 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 
 | Entry | Kind | Name | Go | Effects | Checks |
 |---|---|---|---|---|---|
-| [valve-manual](#valve-manual) | http | `POST /api/valve/:deveui` | `GO/valve_commands.go:77` | enqueue, history, outbox, actuator-log, ledger, valve-state, cloud-mqtt | 10 ok / 4 open |
+| [valve-manual](#valve-manual) | http | `POST /api/valve/:deveui` | `GO/valve_commands.go:88` | enqueue, history, outbox, actuator-log, ledger, valve-state, cloud-mqtt | 10 ok / 4 open |
 | [daily-0600](#daily-0600) | timer | `daily-schedule-0600` | `GO/daily_schedule.go:30` | enqueue, history, outbox, schedule-state, actuator-log, cloud-mqtt | 10 ok / 3 open |
 | [valve-once](#valve-once) | timer | `valve-once-tick` | `GO/valve_once.go:36` | enqueue, history, outbox, schedule-state, actuator-log, cloud-mqtt | 6 ok / 2 open |
 | [valve-cancel](#valve-cancel) | http | `POST /api/valve/:deveui/cancel`, `POST /api/v1/valves/:deveui/cancel` | `GO/valve_routes.go:280` | flush, enqueue, history, outbox, valve-state | 4 ok / 1 open |
@@ -111,34 +111,34 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [auth-secret](#auth-secret) | shared | `(backend).authSecret` | `GO/secret.go:43` | file-write | 1 ok / 0 open |
 | [auth-register](#auth-register) | http | `POST /auth/register` | `GO/login.go:26` | outbox | 3 ok / 0 open |
 | [auth-login](#auth-login) | http | `POST /auth/login` | `GO/login.go:26` | outbox | 3 ok / 0 open |
-| [zone-create](#zone-create) | http | `POST /api/irrigation-zones` | `GO/zones.go:244` | outbox | 5 ok / 0 open |
-| [zone-rename](#zone-rename) | http | `PUT /api/irrigation-zones/:id/name` | `GO/zones.go:398` | outbox | 5 ok / 0 open |
+| [zone-create](#zone-create) | http | `POST /api/irrigation-zones` | `GO/zones.go:245` | outbox | 5 ok / 0 open |
+| [zone-rename](#zone-rename) | http | `PUT /api/irrigation-zones/:id/name` | `GO/zones.go:399` | outbox | 5 ok / 0 open |
 | [zone-config](#zone-config) | http | `PUT /api/irrigation-zones/:zone_id/config` | `GO/zones_config.go:86` | outbox | 5 ok / 0 open |
 | [zone-schedule](#zone-schedule) | http | `PUT /api/irrigation-zones/:id/schedule` | `GO/daily_schedule_route.go:26` | outbox, schedule-state | 6 ok / 0 open |
 | [system-settings](#system-settings) | http | `PUT /api/system/settings` | `GO/system_settings.go:272` | outbox, settings-state | 4 ok / 0 open |
 | [device-claim](#device-claim) | http | `POST /api/devices` | `GO/devices_claim.go:382` | device-create, device-keys, device-update, device-delete, outbox, device-row | 8 ok / 0 open |
-| [device-rename](#device-rename) | http | `PUT /api/devices/:deveui/name` | `GO/devices_claim.go:1286` | device-update, outbox | 4 ok / 0 open |
+| [device-rename](#device-rename) | http | `PUT /api/devices/:deveui/name` | `GO/devices_claim.go:1287` | device-update, outbox | 4 ok / 0 open |
 | [kiwi-uplink](#kiwi-uplink) | uplink | `kiwi` | `GO/kiwi.go:41` | outbox, device-data | 2 ok / 0 open |
 | [kiwi-telemetry](#kiwi-telemetry) | uplink | `kiwi telemetry` | `GO/kiwi_telemetry.go:14` | cloud-mqtt | 2 ok / 0 open |
 
 ### valve-manual
 
-http `POST /api/valve/:deveui`, Go `GO/valve_commands.go:77`. Effects: enqueue, history, outbox, actuator-log, ledger, valve-state, cloud-mqtt. ChirpStack enqueue; valve_actuation_expectations, actuator_log, applied_commands, devices.target_state; cloud status and command_ack.
+http `POST /api/valve/:deveui`, Go `GO/valve_commands.go:88`. Effects: enqueue, history, outbox, actuator-log, ledger, valve-state, cloud-mqtt. ChirpStack enqueue; valve_actuation_expectations, actuator_log, applied_commands, devices.target_state; cloud status and command_ack.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | 1 | Bearer token present and valid; deveui non-empty | `NR/osi-command-ingress/manual-ingress.js:119-123` | `GO/valve_commands.go:78-86` | `070-timed-open.json#open-no-token` | ok |
-| 2 | 2 | Scoped: actor row, non-empty user_uuid, fresh device access, canMutate; before action parsing | `NR/osi-command-ingress/manual-ingress.js:126-172` | `GO/valve_commands.go:88-102` | `r6-auth-valve-actor-scoped.json#blob-empty-open` | ok |
-| 3 | 3 | Action and duration validation (integer 1-255 for timed actions) | `NR/osi-command-ingress/manual-ingress.js:174-217` | `GO/valve_commands.go:104-110` | `070-timed-open.json#open-zero-refused` | ok |
-| 4 | 4 | Token user row exists (id and username), else 401 | `NR/osi-command-ingress/manual-ingress.js:220-230` | `GO/valve_commands.go:115-125` | `dispatch/dc-valve-user-missing.json#open-user-missing` | ok |
-| 5 | 5 | Device row exists (404), is STREGA (409), is owned by the user (403) | `NR/osi-command-ingress/manual-ingress.js:247-278` | `GO/valve_commands.go:126-135` | `070-timed-open.json#open-unknown-device` | ok |
-| 6 | 6 | Dispatch scope re-check for timed opens: trimmed actor; scope_actor_required / scope_denied with a REJECTED_PERMANENT ACK | `NR/osi-valve-control/live-authorize.js:336-432` | `GO/valve_commands.go:137-148` | `r6-auth-valve-actor-scoped.json#text-padded-open` | ok |
+| 1 | 1 | Bearer token present and valid; deveui non-empty | `NR/osi-command-ingress/manual-ingress.js:119-123` | `GO/valve_commands.go:89-97` | `070-timed-open.json#open-no-token` | ok |
+| 2 | 2 | Scoped: actor row, non-empty user_uuid, fresh device access, canMutate; before action parsing | `NR/osi-command-ingress/manual-ingress.js:126-172` | `GO/valve_commands.go:99-113` | `r6-auth-valve-actor-scoped.json#blob-empty-open` | ok |
+| 3 | 3 | Action and duration validation (integer 1-255 for timed actions) | `NR/osi-command-ingress/manual-ingress.js:174-217` | `GO/valve_commands.go:115-121` | `070-timed-open.json#open-zero-refused` | ok |
+| 4 | 4 | Token user row exists (id and username), else 401 | `NR/osi-command-ingress/manual-ingress.js:220-230` | `GO/valve_commands.go:126-136` | `dispatch/dc-valve-user-missing.json#open-user-missing` | ok |
+| 5 | 5 | Device row exists (404), is STREGA (409), is owned by the user (403) | `NR/osi-command-ingress/manual-ingress.js:247-278` | `GO/valve_commands.go:137-146` | `070-timed-open.json#open-unknown-device` | ok |
+| 6 | 6 | Dispatch scope re-check for timed opens: trimmed actor; scope_actor_required / scope_denied with a REJECTED_PERMANENT ACK | `NR/osi-valve-control/live-authorize.js:336-432` | `GO/valve_commands.go:148-159` | `r6-auth-valve-actor-scoped.json#text-padded-open` | ok |
 | 7 | 7 | Encoder refuses with 503 transport_unavailable when CHIRPSTACK_APP_ACTUATORS is empty, before any write *Being fixed on fix/dispatch-r1. Go checks the variable only on the 06:00 path.* | `NR/osi-valve-control/live-transport.js:165-170` | **none** | `dispatch/rd-noapp-manual.json#open` | **open** (B4) |
-| 8 | 8 | _stregaDispatchError short-circuit: a transport refusal answers 503 with no write *Go has the short-circuit, but the only probes that reach it (rd-nonhex-eui, rd-noapp-manual) are red on Go until B1 and B4 land. Set ok when they turn green.* | `NR/osi-valve-control/live-transport.js:183-188` | `GO/valve_commands.go:143-145` | `dispatch/rd-nonhex-eui.json#open-nonhex` | **open** (probe-red) |
+| 8 | 8 | _stregaDispatchError short-circuit: a transport refusal answers 503 with no write *Go has the short-circuit, but the only probes that reach it (rd-nonhex-eui, rd-noapp-manual) are red on Go until B1 and B4 land. Set ok when they turn green.* | `NR/osi-valve-control/live-transport.js:183-188` | `GO/valve_commands.go:154-156` | `dispatch/rd-nonhex-eui.json#open-nonhex` | **open** (probe-red) |
 | 9 | 9 | normalizeDevice: deveui must match ^[0-9A-F]{16}$ after trim and upper-case (executeValveAttempt, enqueueValveCommandWithRetry) *Being fixed on fix/dispatch-r1.* | `NR/osi-valve-control/dispatch.js:56-60` | **none** | `dispatch/rd-nonhex-eui.json#open-nonhex` | **open** (B1) |
-| 10 | 10 | Per-device writer; findByCommand replay; findConflict with the ordinary rule (stored conditional owner only) answers valve_busy | `NR/osi-valve-control/dispatch.js:1245` | `GO/valve_commands.go:113` | `071-valve-hold.json#conditional-busy` | ok |
-| 11 | 11 | The reservation reads devices.current_state inside its transaction *Ordering property. The probe exercises the read on both backends; a race between the read and the lock is not deterministic under the harness.* | `NR/osi-valve-control/dispatch.js:1267-1269` | `GO/valve_commands.go:126` | `070-timed-open.json#open-again` | ok |
-| 12 | 12 | command_mutated refusal; Go bounds the route duration to an integer 1-255 instead | `NR/osi-valve-control/live-transport.js:297-307` | `GO/valve_commands.go:212-273` | `070-timed-open.json#open-256-refused` | ok |
+| 10 | 10 | Per-device writer; findByCommand replay; findConflict with the ordinary rule (stored conditional owner only) answers valve_busy | `NR/osi-valve-control/dispatch.js:1245` | `GO/valve_commands.go:124` | `071-valve-hold.json#conditional-busy` | ok |
+| 11 | 11 | The reservation reads devices.current_state inside its transaction *Ordering property. The probe exercises the read on both backends; a race between the read and the lock is not deterministic under the harness.* | `NR/osi-valve-control/dispatch.js:1267-1269` | `GO/valve_commands.go:137` | `070-timed-open.json#open-again` | ok |
+| 12 | 12 | command_mutated refusal; Go bounds the route duration to an integer 1-255 instead | `NR/osi-valve-control/live-transport.js:297-307` | `GO/valve_commands.go:231-292` | `070-timed-open.json#open-256-refused` | ok |
 | 13 | 13 | devices.target_state written only when ACCEPTED and not replayed | `NR/osi-valve-control/live-transport.js:355-367` | `GO/valve_transport.go:253-258` | `072-valve-cancel.json#single-open` | ok |
 | 14 | — | After an accepted manual open Node-RED publishes devices/{eui}/command_ack twice and devices/{eui}/status to the cloud broker *New in this contract: Go does less. Go publishes status only for schedulerReason (valve_transport.go:254), so a manual open sends neither message (replay RED 7/9 on Go at 54def6ca17).* | `flows.json:4158` | **none** | `dispatch/dc-cloud-status.json#open-manual` | **open** (D1) |
 
@@ -221,7 +221,7 @@ http `POST /api/valves/:deveui/schedules`, `POST /api/valves/:deveui/plan/resend
 | 1 | 39 | Route regex accepts only a 16-hex deveui | `NR/osi-valve-control/api.js:250` | `GO/valve_schedule_api.go:96` | `050-valve-schedules.json#invalid-eui` | ok |
 | 2 | 39 | Bearer token valid | `NR/osi-valve-control/api.js:214-230` | `GO/valve_schedule_api.go:73-88` | `050-valve-schedules.json#schedule-post-no-token` | ok |
 | 3 | 39 | Scoped: freshValveScope for the valve *Record with --scoped; unscoped, the step answers 422 from validation.* | `NR/osi-valve-control/api.js:192-203` | `GO/valve_schedule_api.go:178-220` | `050-valve-schedules.json#viewer-post` | ok |
-| 4 | 39 | Schedule body validation before any write | `NR/osi-valve-control/api.js:250-281` | `GO/valve_schedule_api.go:239-302` | `050-valve-schedules.json#schedule-post-bad-kind` | ok |
+| 4 | 39 | Schedule body validation before any write | `NR/osi-valve-control/api.js:250-281` | `GO/valve_schedule_api.go:240-303` | `050-valve-schedules.json#schedule-post-bad-kind` | ok |
 | 5 | 39 | Compile the plan and queue pushes; the frame limit refuses a fifth window | `NR/osi-valve-control/push.js:1486` | `GO/valve_plan_push.go:370` | `053-valve-frame-limits.json#fifth-refused-0` | ok |
 | 6 | 39 | Resend flushes the queue first and refuses when the flush is unavailable | `NR/osi-valve-control/api.js:332` | `GO/valve_schedule_api.go:155-176` | `053-fixed-resend-fault.json#flush-unavailable` | ok |
 
@@ -233,7 +233,7 @@ http `GET /api/valves/:deveui/schedules`, Go `GO/valve_schedule_api.go:89`. Effe
 |---|---|---|---|---|---|---|
 | 1 | — | GET returns the schedule list; only POST creates or queues | `NR/osi-valve-control/api.js:254` | `GO/valve_schedule_api.go:113-118` | `050-valve-schedules.json#valve-schedules-get-empty` | ok |
 | 2 | — | Route regex accepts only a 16-hex deveui | `NR/osi-valve-control/api.js:250` | `GO/valve_schedule_api.go:96` | `050-valve-schedules.json#invalid-eui` | ok |
-| 3 | — | Reading a one-time schedule confirms its settled outcome (expectation update, history row) | `NR/osi-valve-control/api.js:254-281` | `GO/valve_schedule_api.go:303` | `054-schedule-imported-once-due.json#read-imported-once-outcome` | ok |
+| 3 | — | Reading a one-time schedule confirms its settled outcome (expectation update, history row) | `NR/osi-valve-control/api.js:254-281` | `GO/valve_schedule_api.go:304` | `054-schedule-imported-once-due.json#read-imported-once-outcome` | ok |
 
 ### strega-uplink
 
@@ -302,27 +302,27 @@ http `POST /auth/login`, Go `GO/login.go:26`. Effects: outbox. Shares authRoute 
 
 ### zone-create
 
-http `POST /api/irrigation-zones`, Go `GO/zones.go:244`. Effects: outbox. irrigation_zones insert (and user_zone_assignments when scoped); outbox rows through the zone triggers when linked.
+http `POST /api/irrigation-zones`, Go `GO/zones.go:245`. Effects: outbox. irrigation_zones insert (and user_zone_assignments when scoped); outbox rows through the zone triggers when linked.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Bearer token present and valid | `flows.json:1048` | `GO/zones.go:246-256` | `030-zones.json#zone-create-no-token` | ok |
-| 2 | — | Scoped: actor row with user_uuid, fresh role, canMutate | `flows.json:14120` | `GO/zones.go:260-263` | `dispatch/dc-scoped-zone-create.json#create-as-viewer` | ok |
-| 3 | — | Zone name normalisation (empty, too long, control characters, invalid Unicode) answers 400 | `flows.json:1048` | `GO/zones.go:268-270` | `030-zones.json#zone-create-blank-name` | ok |
-| 4 | — | User row lookup; a missing user answers 401 | `flows.json:1092` | `GO/zones.go:276-284` | `dispatch/dc-route-refusals.json#zone-create-user-missing` | ok |
-| 5 | — | Insert the zone (outbox through trg_sync_zones_outbox_ai when linked) | `flows.json:1092` | `GO/zones.go:320` | `030-zones.json#zone-create-ok` | ok |
+| 1 | — | Bearer token present and valid | `flows.json:1048` | `GO/zones.go:247-257` | `030-zones.json#zone-create-no-token` | ok |
+| 2 | — | Scoped: actor row with user_uuid, fresh role, canMutate | `flows.json:14120` | `GO/zones.go:261-264` | `dispatch/dc-scoped-zone-create.json#create-as-viewer` | ok |
+| 3 | — | Zone name normalisation (empty, too long, control characters, invalid Unicode) answers 400 | `flows.json:1048` | `GO/zones.go:269-271` | `030-zones.json#zone-create-blank-name` | ok |
+| 4 | — | User row lookup; a missing user answers 401 | `flows.json:1092` | `GO/zones.go:277-285` | `dispatch/dc-route-refusals.json#zone-create-user-missing` | ok |
+| 5 | — | Insert the zone (outbox through trg_sync_zones_outbox_ai when linked) | `flows.json:1092` | `GO/zones.go:321` | `030-zones.json#zone-create-ok` | ok |
 
 ### zone-rename
 
-http `PUT /api/irrigation-zones/:id/name`, Go `GO/zones.go:398`. Effects: outbox. irrigation_zones name update (outbox through trg_sync_zones_outbox_au when linked).
+http `PUT /api/irrigation-zones/:id/name`, Go `GO/zones.go:399`. Effects: outbox. irrigation_zones name update (outbox through trg_sync_zones_outbox_au when linked).
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Bearer token present and valid | `flows.json:15143` | `GO/zones.go:402-407` | `030-zones.json#zone-rename-no-token` | ok |
-| 2 | — | Scoped: zone write authorised for the actor, else 403 | `flows.json:15143` | `GO/zones.go:413-417` | `dispatch/dc-scoped-zone-create.json#rename-as-viewer` | ok |
-| 3 | — | Zone id must parse; unknown zone answers 404 | `flows.json:15143` | `GO/zones.go:419-422` | `030-zones.json#zone-rename-unknown` | ok |
-| 4 | — | Name normalisation answers 400 | `flows.json:15143` | `GO/zones.go:426-430` | `030-zones.json#zone-rename-blank-name` | ok |
-| 5 | — | Update the name (outbox through trg_sync_zones_outbox_au when linked) | `flows.json:15143` | `GO/zones.go:444` | `030-zones.json#zone-rename-ok` | ok |
+| 1 | — | Bearer token present and valid | `flows.json:15143` | `GO/zones.go:403-408` | `030-zones.json#zone-rename-no-token` | ok |
+| 2 | — | Scoped: zone write authorised for the actor, else 403 | `flows.json:15143` | `GO/zones.go:414-418` | `dispatch/dc-scoped-zone-create.json#rename-as-viewer` | ok |
+| 3 | — | Zone id must parse; unknown zone answers 404 | `flows.json:15143` | `GO/zones.go:420-423` | `030-zones.json#zone-rename-unknown` | ok |
+| 4 | — | Name normalisation answers 400 | `flows.json:15143` | `GO/zones.go:427-431` | `030-zones.json#zone-rename-blank-name` | ok |
+| 5 | — | Update the name (outbox through trg_sync_zones_outbox_au when linked) | `flows.json:15143` | `GO/zones.go:445` | `030-zones.json#zone-rename-ok` | ok |
 
 ### zone-config
 
@@ -333,8 +333,8 @@ http `PUT /api/irrigation-zones/:zone_id/config`, Go `GO/zones_config.go:86`. Ef
 | 1 | — | Bearer token present and valid | `flows.json:6242` | `GO/zones_config.go:93-102` | `030-zones.json#zone-config-no-token` | ok |
 | 2 | — | Scoped: zone owner check through the config guard | `flows.json:14475` | `GO/zones_config.go:107-115` | `047-devices-scoped-disabled.json#config-after-disable` | ok |
 | 3 | — | Zone id must parse (400); unknown or foreign zone answers 404 | `flows.json:6242` | `GO/zones_config.go:118-126` | `030-zones.json#zone-config-unknown` | ok |
-| 4 | — | Field validation (area, efficiency, scheduling mode, weather source, dates) answers 400 before any write | `flows.json:6242` | `GO/zones_config.go:136` | `030-zones.json#zone-config-bad-area` | ok |
-| 5 | — | Update only the sent fields, scoped to user_id (outbox through trg_sync_zones_outbox_au when linked) | `flows.json:6242` | `GO/zones_config.go:148` | `030-zones.json#zone-config-unlinked-write` | ok |
+| 4 | — | Field validation (area, efficiency, scheduling mode, weather source, dates) answers 400 before any write | `flows.json:6242` | `GO/zones_config.go:139` | `030-zones.json#zone-config-bad-area` | ok |
+| 5 | — | Update only the sent fields, scoped to user_id (outbox through trg_sync_zones_outbox_au when linked) | `flows.json:6242` | `GO/zones_config.go:151` | `030-zones.json#zone-config-unlinked-write` | ok |
 
 ### zone-schedule
 
@@ -345,9 +345,9 @@ http `PUT /api/irrigation-zones/:id/schedule`, Go `GO/daily_schedule_route.go:26
 | 1 | — | Bearer token present and valid | `flows.json:1875` | `GO/daily_schedule_route.go:27-32` | `dispatch/dc-route-refusals.json#schedule-no-token` | ok |
 | 2 | — | Token user row exists, else 401 | `flows.json:1927` | `GO/daily_schedule_route.go:189-196` | `093-daily-imported-legacy-values.json#valid-body-after-actor-rename` | ok |
 | 3 | — | trigger_metric, threshold_kpa, duration_minutes, response_mode validation answers 400 | `flows.json:1927` | `GO/daily_schedule_route.go:200-207` | `dispatch/dc-route-refusals.json#schedule-bad-threshold` | ok |
-| 4 | — | Zone owned by the user (or in scope), else 404 | `flows.json:1971` | `GO/daily_schedule_route.go:215-217` | `090-daily-schedule.json#schedule-1` | ok |
+| 4 | — | Zone owned by the user (or in scope), else 404 | `flows.json:1971` | `GO/daily_schedule_route.go:214-216` | `090-daily-schedule.json#schedule-1` | ok |
 | 5 | — | A zone under a live conditional policy refuses enable; pause clears the managed plan | `flows.json:15667` | `GO/daily_schedule_managed.go:15-25` | `091-daily-managed-clear.json#managed-enable-refused` | ok |
-| 6 | — | Upsert the schedule (outbox through trg_sync_schedules_outbox_ai/au when linked) | `flows.json:1971` | `GO/daily_schedule_route.go:241-246` | `090-daily-schedule.json#schedule-1` | ok |
+| 6 | — | Upsert the schedule (outbox through trg_sync_schedules_outbox_ai/au when linked) | `flows.json:1971` | `GO/daily_schedule_route.go:247-252` | `090-daily-schedule.json#schedule-1` | ok |
 
 ### system-settings
 
@@ -369,21 +369,21 @@ http `POST /api/devices`, Go `GO/devices_claim.go:382`. Effects: device-create, 
 | 1 | 43 | Bearer token present and valid | `flows.json:695` | `GO/devices_claim.go:382-398` | `040-devices.json#device-add-no-token` | ok |
 | 2 | 43 | deveui, name, type_id present; known type_id; strega_generation GEN1 or GEN2; device name normalisation | `flows.json:695` | `GO/devices_claim.go:399-418` | `040-devices.json#device-add-bad-type` | ok |
 | 3 | 43 | Scoped: actor, canMutate, zone_id must be an allowed integer zone | `flows.json:14192` | `GO/devices_claim.go:516-548` | `041-devices-scoped.json#device-add-scoped-viewer` | ok |
-| 4 | 43 | A STREGA claim takes the valve writer through applyStregaClaim, whose normalizeDevice refuses a non-16-hex deveui before the local transaction (the new ChirpStack device is then deleted) | `NR/osi-valve-control/claim.js:82` | `GO/devices_claim.go:1042-1046` | `r5-zsd-strega-eui.json#strega-non-hex` | ok |
+| 4 | 43 | A STREGA claim takes the valve writer through applyStregaClaim, whose normalizeDevice refuses a non-16-hex deveui before the local transaction (the new ChirpStack device is then deleted) | `NR/osi-valve-control/claim.js:82` | `GO/devices_claim.go:1045-1049` | `r5-zsd-strega-eui.json#strega-non-hex` | ok |
 | 5 | 43 | ChirpStack application and profile mapping present (503); AppKey 32 hex (400) | `flows.json:777` | `GO/devices_claim.go:626-630` | `040-devices.json#device-add-short-appkey` | ok |
 | 6 | 43 | Existing row with another type_id or another owner answers 409 before any radio call | `flows.json:777` | `GO/devices_claim.go:660-665` | `040-devices.json#device-add-claimed-by-other` | ok |
-| 7 | 43 | ensureDeviceProvisioned: refuse an all-zero key; create only a missing device; repoint profile and name only when they differ; create or update keys only when they differ | `NR/osi-chirpstack-helper/index.js:449` | `GO/devices_claim.go:927` | `042-devices-radio-faults.json#create-keys-unavailable` | ok |
-| 8 | 43 | Delete the ChirpStack device only when this claim created it and the local write failed | `NR/osi-chirpstack-helper/index.js:552` | `GO/devices_claim.go:726` | `046-devices-disabled.json#new-device-db-fault` | ok |
+| 7 | 43 | ensureDeviceProvisioned: refuse an all-zero key; create only a missing device; repoint profile and name only when they differ; create or update keys only when they differ | `NR/osi-chirpstack-helper/index.js:449` | `GO/devices_claim.go:930` | `042-devices-radio-faults.json#create-keys-unavailable` | ok |
+| 8 | 43 | Delete the ChirpStack device only when this claim created it and the local write failed | `NR/osi-chirpstack-helper/index.js:552` | `GO/devices_claim.go:729` | `046-devices-disabled.json#new-device-db-fault` | ok |
 
 ### device-rename
 
-http `PUT /api/devices/:deveui/name`, Go `GO/devices_claim.go:1286`. Effects: device-update, outbox. devices name update (outbox through trg_sync_devices_outbox_au when linked); ChirpStack name update when the name changed.
+http `PUT /api/devices/:deveui/name`, Go `GO/devices_claim.go:1287`. Effects: device-update, outbox. devices name update (outbox through trg_sync_devices_outbox_au when linked); ChirpStack name update when the name changed.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | 43 | Bearer token present and valid | `flows.json:15237` | `GO/devices_claim.go:1302-1315` | `040-devices.json#device-rename-no-token` | ok |
-| 2 | 43 | Scoped: device write authorised for the actor, else 403 | `flows.json:15237` | `GO/devices_claim.go:1371-1389` | `041-devices-scoped.json#device-rename-scoped-viewer` | ok |
-| 3 | 43 | Name normalisation (400); device row must exist and be owned (404) | `flows.json:15237` | `GO/devices_claim.go:1319-1336` | `040-devices.json#device-rename-unowned` | ok |
+| 1 | 43 | Bearer token present and valid | `flows.json:15237` | `GO/devices_claim.go:1303-1316` | `040-devices.json#device-rename-no-token` | ok |
+| 2 | 43 | Scoped: device write authorised for the actor, else 403 | `flows.json:15237` | `GO/devices_claim.go:1372-1390` | `041-devices-scoped.json#device-rename-scoped-viewer` | ok |
+| 3 | 43 | Name normalisation (400); device row must exist and be owned (404) | `flows.json:15237` | `GO/devices_claim.go:1320-1337` | `040-devices.json#device-rename-unowned` | ok |
 | 4 | 43 | ChirpStack name update only when the local name changed | `flows.json:15237` | `GO/devices_claim.go:1445-1460` | `040-devices.json#device-rename-same-name` | ok |
 
 ### kiwi-uplink
