@@ -146,6 +146,98 @@
    }
   },
   {
+   "id": "zone-config",
+   "http": {
+    "method": "PUT",
+    "path": "/api/irrigation-zones/5/config",
+    "auth": "token",
+    "body": {
+     "cropType": "apple"
+    }
+   }
+  },
+  {
+   "id": "me",
+   "http": {
+    "method": "GET",
+    "path": "/api/me",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "settings",
+   "http": {
+    "method": "GET",
+    "path": "/api/system/settings",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "valve-cancel",
+   "http": {
+    "method": "POST",
+    "path": "/api/valve/A840410000000002/cancel",
+    "auth": "token",
+    "body": {}
+   }
+  },
+  {
+   "id": "valve-schedule-post",
+   "http": {
+    "method": "POST",
+    "path": "/api/valves/A840410000000002/schedules",
+    "auth": "token",
+    "body": {
+     "kind": "WEEKLY",
+     "label": "Morning",
+     "weekdays_mask": 127,
+     "start_time": "06:00",
+     "duration_minutes": 30
+    }
+   }
+  },
+  {
+   "id": "plan-resend",
+   "http": {
+    "method": "POST",
+    "path": "/api/valves/A840410000000002/plan/resend",
+    "auth": "token",
+    "body": {}
+   }
+  },
+  {
+   "id": "strega-unclaimed",
+   "sql": "INSERT INTO devices(deveui,name,type_id,user_id,current_state,sync_version,created_at,updated_at) VALUES ('A840410000000042','Old valve','STREGA_VALVE',NULL,'CLOSED',2,'2020-01-01T00:00:00.000Z','2020-01-01T00:00:00.000Z')"
+  },
+  {
+   "id": "claim-strega-new",
+   "http": {
+    "method": "POST",
+    "path": "/api/devices",
+    "auth": "token",
+    "body": {
+     "deveui": "A840410000000041",
+     "name": "Valve 41",
+     "type_id": "STREGA_VALVE",
+     "appkey": "00112233445566778899AABBCCDDEEFF"
+    }
+   }
+  },
+  {
+   "id": "claim-strega-existing",
+   "http": {
+    "method": "POST",
+    "path": "/api/devices",
+    "auth": "token",
+    "body": {
+     "deveui": "A840410000000042",
+     "name": "Valve 42",
+     "type_id": "STREGA_VALVE",
+     "appkey": "00112233445566778899AABBCCDDEEFF"
+    }
+   }
+  },
+  {
    "id": "devices-after",
    "http": {
     "method": "GET",

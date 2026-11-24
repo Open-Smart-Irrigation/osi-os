@@ -1249,9 +1249,12 @@ func sameClaimValue(stored storedValue, fence *float64) bool {
 	return stored.jsString() == jsvalue.Num(*fence).MustString()
 }
 
+// assertClaimAuthorization is claim.js assertAuthorizationTx, which binds
+// Number(authorization.userId): the double node-sqlite3 read back for the
+// row. User 123456789012345700 passes the spelled gate and is refused here.
 func assertClaimAuthorization(ctx context.Context, tx *sql.Tx, userID int64) error {
 	var disabled sql.NullString
-	err := tx.QueryRowContext(ctx, "SELECT disabled_at FROM users WHERE id=? LIMIT 1", userID).Scan(&disabled)
+	err := tx.QueryRowContext(ctx, "SELECT disabled_at FROM users WHERE id=? LIMIT 1", float64(userID)).Scan(&disabled)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return errors.New("claim_authorization_changed")
