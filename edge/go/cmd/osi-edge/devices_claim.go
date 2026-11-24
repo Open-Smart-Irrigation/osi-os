@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -442,7 +443,8 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 		return
 	}
 	existingRows, err := queryValues(ctx, b.db, `SELECT d.id,d.user_id,d.irrigation_zone_id,d.type_id,d.sync_version,
-		CAST(d.deleted_at AS TEXT) AS deleted_at,d.gateway_device_eui,vs.strega_generation
+		CAST(d.deleted_at AS TEXT) AS deleted_at,d.gateway_device_eui,vs.strega_generation,
+		typeof(d.gateway_device_eui) AS gateway_device_eui_class
 		FROM devices d LEFT JOIN valve_settings vs ON vs.device_eui=d.deveui WHERE d.deveui=?`, deveui)
 	if err != nil {
 		log.Printf("post-devices: %v", err)
@@ -624,7 +626,9 @@ type claimInput struct {
 
 func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, input claimInput) {
 	now := timestamp()
-	gatewayEUI := upperTrim(os.Getenv("DEVICE_EUI"))
+	// post-devices-insert: const gatewayDeviceEui = String(env.get('DEVICE_EUI')
+	// || 'UNKNOWN').trim().toUpperCase().
+	gatewayEUI := claimGatewayEUI()
 	applicationID := deviceApplicationID(input.typeID)
 	profileID := deviceProfileID(input.typeID)
 	joinEUI := ""
@@ -691,9 +695,14 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 			currentVersion = version.MustNumber()
 		}
 		nextSyncVersion = currentVersion + 1
-		effectiveGatewayEUI = upperTrim(jsOrText(input.existing.Get("gateway_device_eui")))
-		if effectiveGatewayEUI == "" {
-			effectiveGatewayEUI = gatewayEUI
+		// String(existing.gateway_device_eui || gatewayDeviceEui).trim()
+		// .toUpperCase(): the fallback is taken before the trim, so a stored
+		// '   ' is truthy and writes ''. A BLOB reads as a Buffer, which is
+		// truthy even when empty; String() decodes it as UTF-8.
+		effectiveGatewayEUI = gatewayEUI
+		stored := input.existing.Get("gateway_device_eui")
+		if stored.Truthy() || jsOrText(input.existing.Get("gateway_device_eui_class")) == "blob" {
+			effectiveGatewayEUI = upperTrim(stored.MustString())
 		}
 		if input.zoneID != nil {
 			effectiveZone = input.zoneID
@@ -780,7 +789,10 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 	responseFields = append(responseFields,
 		jsvalue.Property("irrigation_zone_id", zoneField),
 		jsvalue.Property("irrigation_zone_uuid", jsvalue.Nil()),
-		jsvalue.Property("gateway_device_eui", jsvalue.Str(effectiveGatewayEUI)),
+		// post-devices-response: flow.get('device_gateway_device_eui') ||
+		// String(env.get('DEVICE_EUI') || 'UNKNOWN').trim().toUpperCase(), so
+		// the '' a whitespace-only stored EUI writes answers the gateway EUI.
+		jsvalue.Property("gateway_device_eui", jsvalue.Str(cmp.Or(effectiveGatewayEUI, claimGatewayEUI()))),
 		// Number(flow.get('device_next_sync_version') || 0)
 		jsvalue.Property("sync_version", jsvalue.Num(jsOrZero(nextSyncVersion))),
 		jsvalue.Property("deleted_at", jsvalue.Nil()),
@@ -792,6 +804,12 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 		status = 201
 	}
 	respond(w, status, responseFields...)
+}
+
+// claimGatewayEUI is String(env.get('DEVICE_EUI') || 'UNKNOWN').trim()
+// .toUpperCase(), as post-devices-insert and post-devices-response spell it.
+func claimGatewayEUI() string {
+	return upperTrim(cmp.Or(os.Getenv("DEVICE_EUI"), "UNKNOWN"))
 }
 
 type provisioningError struct {

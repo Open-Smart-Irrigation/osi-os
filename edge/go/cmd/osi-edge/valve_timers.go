@@ -36,8 +36,12 @@ func (b *backend) valveClockTick(ctx context.Context) error {
 		return nil
 	}
 	fallback := b.valveGatewayTimezone(ctx)
+	// A throw here (upsertSettings' foreign-key failure on a SKIP_TODAY
+	// reset) leaves runHousekeeping; the flow node catches the rejection, so
+	// the tick logs and stops before the decommission sweep and runClockTick.
 	if err := b.maintainValveClockSettings(ctx, now, fallback); err != nil {
-		return err
+		log.Printf("valve housekeeping: %v", err)
+		return nil
 	}
 	// queueSnapshot writes the decommission rows, then the send's
 	// normalizeDevice throws out of runHousekeeping: runClockTick never runs.
@@ -200,18 +204,11 @@ func (b *backend) sendDecommissionedValve(ctx context.Context, eui string, rows 
 	return failures
 }
 
+// maintainValveClockSettings is workers.js runHousekeeping between the pending
+// clears and the decommission sweep, in its order: the SKIP_TODAY resets,
+// then the clock-jump detector, whose previous-tick stamp moves only once the
+// resets are through.
 func (b *backend) maintainValveClockSettings(ctx context.Context, now time.Time, fallback string) error {
-	last := b.valveClockLastTick
-	b.valveClockLastTick = now
-	elapsed := now.Round(0).Sub(last.Round(0))
-	if !last.IsZero() && (elapsed < -time.Minute || elapsed > 6*time.Hour) {
-		_, err := b.db.ExecContext(ctx, `UPDATE valve_settings SET last_clock_sync_queued_at=NULL
-			WHERE device_eui IN (SELECT device_eui FROM valve_schedules WHERE deleted_at IS NULL)`)
-		if err != nil {
-			return err
-		}
-		log.Print("gateway clock jump: valve clocks due for resynchronization")
-	}
 	rows, err := b.db.QueryContext(ctx, `SELECT v.device_eui,v.skip_today_date,z.timezone FROM valve_settings v
 		JOIN devices d ON d.deveui=v.device_eui LEFT JOIN irrigation_zones z ON z.id=d.irrigation_zone_id
 		WHERE v.scheduler_status='SKIP_TODAY'`)
@@ -239,15 +236,39 @@ func (b *backend) maintainValveClockSettings(ctx context.Context, now time.Time,
 		return err
 	}
 	for _, eui := range expired {
-		// store.js upsertSettings: scheduler_status and skip_today_date are synced
-		// columns, so the write bumps sync_version.
-		_, err := b.db.ExecContext(ctx, `UPDATE valve_settings SET scheduler_status='ACTIVE',
-			skip_today_date=NULL, sync_version=COALESCE(sync_version,0)+1, updated_at=datetime('now') WHERE device_eui=?`, eui)
-		if err != nil {
+		if err := resetValveSkipToday(ctx, b.db, eui); err != nil {
 			return err
 		}
 	}
+	last := b.valveClockLastTick
+	elapsed := now.Round(0).Sub(last.Round(0))
+	if !last.IsZero() && (elapsed < -time.Minute || elapsed > 6*time.Hour) {
+		_, err := b.db.ExecContext(ctx, `UPDATE valve_settings SET last_clock_sync_queued_at=NULL
+			WHERE device_eui IN (SELECT device_eui FROM valve_schedules WHERE deleted_at IS NULL)`)
+		if err != nil {
+			return err
+		}
+		log.Print("gateway clock jump: valve clocks due for resynchronization")
+	}
+	b.valveClockLastTick = now
 	return nil
+}
+
+// resetValveSkipToday is store.js upsertSettings(db, key, {scheduler_status:
+// 'ACTIVE', skip_today_date: null}). It writes the upper-cased decoded key,
+// not the stored one: INSERT OR IGNORE first, which a foreign-key failure
+// still throws through (a lowercase or invalid-UTF-8 key has no devices row
+// under its upper-cased spelling), and that throw ends runHousekeeping, so
+// runValveTick never reaches runClockTick. scheduler_status and
+// skip_today_date are synced columns, so the UPDATE bumps sync_version.
+func resetValveSkipToday(ctx context.Context, db *sql.DB, storedKey string) error {
+	eui := jsvalue.Upper(storedKey)
+	if _, err := db.ExecContext(ctx, "INSERT OR IGNORE INTO valve_settings(device_eui) VALUES (?)", eui); err != nil {
+		return fmt.Errorf("valve SKIP_TODAY reset %q: %w", eui, err)
+	}
+	_, err := db.ExecContext(ctx, `UPDATE valve_settings SET scheduler_status=?, skip_today_date=?,
+		sync_version = COALESCE(sync_version,0)+1, updated_at=datetime('now') WHERE device_eui=?`, "ACTIVE", nil, eui)
+	return err
 }
 
 func (b *backend) syncValveClock(ctx context.Context, eui, generation string, now, last time.Time, loc *time.Location) error {

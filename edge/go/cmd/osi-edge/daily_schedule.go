@@ -77,6 +77,13 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	// insert fails independently of the decision, stamp and dispatch paths.
 	if math.IsNaN(threshold) || math.IsInf(threshold, 0) {
 		log.Printf("daily schedule zone %g event: non-finite threshold", id)
+	} else if spliceErr := dailyEventSpliceError(valve); spliceErr != nil {
+		// decision.js splices '${escapeSqlString(valveDevEui)}' into every
+		// event INSERT that names a valve (lines 172, 199, 238, 293, 324,
+		// 367, 390, 432); quote doubling leaves a NUL, which ends the
+		// statement inside the literal. Only that statement fails: the
+		// schedule stamp and the dispatch below are separate messages.
+		log.Printf("daily schedule zone %g event: %v", id, spliceErr)
 	} else {
 		_, insertErr := b.db.ExecContext(ctx, `INSERT INTO irrigation_events
 			(user_id,irrigation_zone_id,action,reason,aggregate_kpa,threshold_kpa,duration_minutes,valve_deveui,payload_json)
@@ -115,6 +122,18 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	_, _, err = b.dispatchValve(ctx, found, uuid.NewString(), valveOpen, int(d.minutes),
 		valveDispatchOptions{schedulerReason: d.reason})
 	return err
+}
+
+// dailyEventSpliceError is the SQLite error of decision.js's event INSERT for
+// the valve it embeds, or nil. dailyValveEUI is the flow's valveOk value:
+// a non-empty string is spliced, anything else is NULL (the missing_valve
+// rows) and cannot fail. JSON.stringify escapes a NUL in payload_json, and
+// every other value in the statement is a number.
+func dailyEventSpliceError(valve jsvalue.Value) error {
+	if valve.Kind != jsvalue.String {
+		return nil
+	}
+	return splicedLiteralError(valve.MustString())
 }
 
 func dailyValveEUI(zone jsvalue.Value) jsvalue.Value {

@@ -277,29 +277,56 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 }
 
 // authorizeLegacyScheduleWrite is authorizeAfterWriters in osi-irrigation-policy
-// routes.js (legacy_schedule_write). It binds request.actorId, which is
-// Number(msg.payload[0].id), and request.zoneId as doubles, where the checks
-// before it spelled them. User 123456789012345700 passes the spelled gate and
-// is refused here with 401; zone 123456789012345700 passes the spelled
-// ownership query and is not found here. The scoped role and zone checks ran
-// before, in dailyScheduleScope. Failures carry reason lifecycle_error.
+// routes.js (legacy_schedule_write), run inside the writer. It binds
+// request.actorId, which is Number(msg.payload[0].id), and request.zoneId as
+// doubles, where the checks before it spelled them. User 123456789012345700
+// passes the spelled gate and is refused here with 401; zone
+// 123456789012345700 passes the spelled ownership query and is not found
+// here. In scoped mode it repeats assertFreshRole, canMutate and
+// assertFreshZoneAccess on the fresh rows, so a role or grant change after
+// dailyScheduleScope refuses the write. Failures carry reason lifecycle_error
+// (the scope helper's errors have no code).
 func authorizeLegacyScheduleWrite(ctx context.Context, tx *sql.Conn, actorID float64, username string, zoneID float64, scoped bool) error {
-	var actor storedValue
-	err := tx.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=? LIMIT 1", actorID, jsvalue.Trim(username)).Scan(&actor)
+	var actor, role storedValue
+	var err error
+	// String(msg.authUsername || request.username || '').trim(): an empty
+	// name looks the actor up by id alone.
+	if name := jsvalue.Trim(username); name != "" {
+		err = tx.QueryRowContext(ctx, "SELECT user_uuid, role FROM users WHERE id=? AND username=? LIMIT 1", actorID, name).Scan(&actor, &role)
+	} else {
+		err = tx.QueryRowContext(ctx, "SELECT user_uuid, role FROM users WHERE id=? LIMIT 1", actorID).Scan(&actor, &role)
+	}
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !actor.truthy()) {
 		return scheduleRefusal(401, "lifecycle_error", "Unauthorized")
 	}
 	if err != nil {
 		return err
 	}
-	var found int64
-	err = tx.QueryRowContext(ctx, "SELECT 1 FROM irrigation_zones WHERE id=? AND deleted_at IS NULL", zoneID).Scan(&found)
+	var zoneUUID storedValue
+	err = tx.QueryRowContext(ctx, "SELECT zone_uuid FROM irrigation_zones WHERE id=? AND deleted_at IS NULL", zoneID).Scan(&zoneUUID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return scheduleRefusal(404, "lifecycle_error", "zone not found")
 	}
-	if err != nil || scoped {
+	if err != nil {
 		return err
 	}
+	if scoped {
+		refuse := func(problem *scopeProblem) error {
+			return scheduleRefusal(problem.status, "lifecycle_error", problem.message)
+		}
+		user, problem := assertFreshRole(ctx, tx, actor, role)
+		if problem != nil {
+			return refuse(problem)
+		}
+		if !scopeCanMutate(user.role) {
+			return scheduleRefusal(403, "lifecycle_error", "insufficient role")
+		}
+		if _, problem := assertFreshZoneAccess(ctx, tx, actor, zoneUUID); problem != nil {
+			return refuse(problem)
+		}
+		return nil
+	}
+	var found int64
 	err = tx.QueryRowContext(ctx, "SELECT 1 FROM irrigation_zones WHERE id=? AND user_id=? AND deleted_at IS NULL", zoneID, actorID).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return scheduleRefusal(404, "lifecycle_error", "zone not found or access denied")
