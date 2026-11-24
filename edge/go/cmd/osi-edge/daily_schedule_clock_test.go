@@ -1,9 +1,13 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
+	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsdate"
+	"osi-edge/internal/jsvalue"
 )
 
 func TestDailyScheduleCronosDates(t *testing.T) {
@@ -94,5 +98,53 @@ func TestDailyScheduleStoredDatesMatchDateParse(t *testing.T) {
 				t.Errorf("Parse(%q) = %s, %t, want %q", tc.value, valveISO(at), ok, tc.want)
 			}
 		})
+	}
+}
+
+// node-red.init sets no TZ; OpenWrt's musl then reads /etc/TZ, also for an
+// empty TZ. The resolved zone governs every offset-free date (KIWI's legacy
+// "2024-01-01 00:15:00" clamps under CET and is kept under UTC).
+func TestProcessZoneFollowsOpenWrtTZFile(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OSI_EDGE_DATA_ROOT", root)
+	previous, had := os.LookupEnv("TZ")
+	t.Cleanup(func() {
+		if had {
+			os.Setenv("TZ", previous)
+		} else {
+			os.Unsetenv("TZ")
+		}
+		jsdate.SetProcessZone(nil)
+	})
+	for _, tc := range []struct {
+		tz, file, want string
+		unset          bool
+	}{
+		{unset: true, file: "CET-1CEST,M3.5.0,M10.5.0/3\n", want: "2023-12-31T23:15:00.000Z"},
+		{tz: "", file: "CET-1CEST,M3.5.0,M10.5.0/3\n", want: "2023-12-31T23:15:00.000Z"},
+		{unset: true, file: "UTC\n", want: "2024-01-01T00:15:00.000Z"},
+		{unset: true, file: "EAT-3\n", want: "2023-12-31T21:15:00.000Z"},
+		{unset: true, want: "2024-01-01T00:15:00.000Z"}, // no /etc/TZ: musl uses UTC
+		{tz: "UTC", file: "CET-1CEST,M3.5.0,M10.5.0/3\n", want: "2024-01-01T00:15:00.000Z"},
+	} {
+		if tc.unset {
+			os.Unsetenv("TZ")
+		} else {
+			os.Setenv("TZ", tc.tz)
+		}
+		os.Remove(filepath.Join(root, "etc/TZ"))
+		if tc.file != "" {
+			if err := os.WriteFile(filepath.Join(root, "etc/TZ"), []byte(tc.file), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		jsdate.SetProcessZone(resolveProcessZone())
+		at, ok := ingest.EventTime(jsvalue.Str("2024-01-01 00:15:00"))
+		if !ok || jsdate.ISOString(at) != tc.want {
+			t.Errorf("TZ=%q unset=%t /etc/TZ=%q: %s, want %s", tc.tz, tc.unset, tc.file, jsdate.ISOString(at), tc.want)
+		}
 	}
 }

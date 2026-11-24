@@ -72,4 +72,74 @@ if start_service; then
     printf 'FAIL: Node-RED process title allowed edge to start\n' >&2
     exit 1
 fi
+# Both inits on one stub UCI and one .chirpstack.env: every variable both
+# export has the same value, every ChirpStack id Node-RED gets the edge gets,
+# and the edge exports nothing Node-RED does not (TZ above all).
+REPO=$(cd "$HERE/../../.." && pwd)
+sed -e "s|/srv/|$root/srv/|g" \
+    -e "s|/data/db/|$root/data/db/|g" \
+    -e "s|/usr/libexec/osi-gateway-identity.sh|$root/missing-identity-helper|g" \
+    "$REPO/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.init" > "$root/node-red.init"
+cat > "$root/uci" <<'UCI'
+osi-server.cloud.device_eui=00:16:c0:01:f1:00:00:01
+osi-server.cloud.link_gateway_device_eui=00:16:c0:01:f1:00:00:01
+osi-server.cloud.mqtt_password=synthetic-pw
+osi-server.cloud.server_host=example.invalid:443
+osi-server.cloud.scoped_access_enabled=1
+osi-server.cloud.weather_provider_default=bogus
+osi-server.cloud.chirpstack_app_sensors=uci-sensors
+osi-server.cloud.chirpstack_profile_kiwi=uci-kiwi
+osi-server.cloud.chirpstack_profile_lsn50=11111111-1111-4111-8111-111111111113
+osi-server.cloud.chirpstack_profile_sdi12=11111111-1111-4111-8111-111111111118
+osi-server.cloud.chirpstack_profile_strega=11111111-1111-4111-8111-111111111112
+UCI
+cat > "$root/srv/node-red/.chirpstack.env" <<'ENVFILE'
+# CHIRPSTACK_PROFILE_RAK10701=commented-out
+  CHIRPSTACK_PROFILE_KIWI = "env-kiwi-loses-to-uci"
+CHIRPSTACK_PROFILE_CLOVER = "legacy-clover"
+CHIRPSTACK_PROFILE_S2120='env-s2120'
+CHIRPSTACK_APP_ACTUATORS=env-actuators
+CHIRPSTACK_APP_FIELD_TESTER=legacy-tester
+ENVFILE
+uci() {
+    [ "$1" = -q ] && shift
+    [ "$1" = get ] || return 1
+    awk -v key="$2" 'index($0, key "=") == 1 { print substr($0, length(key) + 2); found = 1; exit } END { exit !found }' "$root/uci"
+}
+. "$REPO/conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/libexec/osi-gateway-identity.sh"
+gateway_identity_resolve() { return 1; }
+gateway_identity_heal() { return 1; }
+node_red_running=
+start_service
+mv "$root/env" "$root/edge-env"
+(
+    set +u
+    . "$root/node-red.init"
+    gateway_identity_resolve() { return 1; }
+    gateway_identity_heal() { return 1; }
+    payload_switch_repair() { :; }
+    payload_schema_check() { :; }
+    payload_hold_check() { :; }
+    ensure_persistent_syslog_sink() { :; }
+    validate_journal_media_settings() { printf '%s' "$3"; }
+    node() { cat >/dev/null; }
+    start_service
+)
+mv "$root/env" "$root/node-red-env"
+while IFS= read -r line; do
+    name=${line%%=*}
+    case "$name" in OSI_EDGE_*) continue ;; esac
+    theirs=$(grep "^$name=" "$root/node-red-env" || true)
+    [ -n "$theirs" ] || { printf 'FAIL: edge exports %s; node-red.init does not\n' "$name" >&2; exit 1; }
+    [ "$theirs" = "$line" ] || { printf 'FAIL: %s differs: edge %s, node-red %s\n' "$name" "$line" "$theirs" >&2; exit 1; }
+done < "$root/edge-env"
+for name in $(sed -n 's/^\(CHIRPSTACK_[A-Z0-9_]*\)=.*/\1/p' "$root/node-red-env"); do
+    grep -q "^$name=" "$root/edge-env" || { printf 'FAIL: edge does not export %s\n' "$name" >&2; exit 1; }
+done
+grep -Fxq 'CHIRPSTACK_PROFILE_LSN50=11111111-1111-4111-8111-111111111113' "$root/edge-env" || { echo 'FAIL: LSN50 id' >&2; exit 1; }
+grep -Fxq 'CHIRPSTACK_PROFILE_KIWI=uci-kiwi' "$root/edge-env" || { echo 'FAIL: UCI wins over the env file' >&2; exit 1; }
+grep -Fxq 'CHIRPSTACK_PROFILE_CLOVER=legacy-clover' "$root/edge-env" || { echo 'FAIL: env-file fallback' >&2; exit 1; }
+grep -Fxq 'CHIRPSTACK_PROFILE_RAK10701=' "$root/edge-env" || { echo 'FAIL: a commented key must stay unset' >&2; exit 1; }
+grep -Fxq 'OSI_WEATHER_PROVIDER_DEFAULT=open_meteo' "$root/edge-env" || { echo 'FAIL: weather provider normalisation' >&2; exit 1; }
+if grep -q '^TZ=' "$root/edge-env"; then echo 'FAIL: edge exports TZ' >&2; exit 1; fi
 echo 'osi-edge init tests: PASS'

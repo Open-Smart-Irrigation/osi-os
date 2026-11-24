@@ -7,7 +7,8 @@
 //   node edge/harness/record.js --replay CASSETTE_DIR --out DIR [--backend-cmd "BIN ARGS"]
 //       runs the same scenarios against a fresh Node-RED (default) or against
 //       a command-line backend (BACKEND-CONTRACT.md) started on a copy of the
-//       cassette's fixture.db, then compares.
+//       cassette's fixture.db, then compares. --init-env gives the command
+//       backend the osi-edge init's environment (lib/backend.js initEnv).
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const { execSync } = require('node:child_process');
 const { startNodeRed, startCommand } = require('./lib/backend');
@@ -24,6 +25,7 @@ function args(argv) {
     else if (a === '--replay') o.replay = path.resolve(argv[++i]);
     else if (a === '--backend-cmd') o.cmd = argv[++i].split(/\s+/).filter(Boolean);
     else if (a === '--scoped') o.scoped = true;
+    else if (a === '--init-env') o.initEnv = true;
     else if (a === '--ignore') o.ignore = argv[++i].split(',');
     else o.scenarios.push(path.resolve(a));
   }
@@ -45,7 +47,7 @@ async function main() {
   } else scenarios = o.scenarios.map((f) => ({ file: path.relative(ROOT, f), ...JSON.parse(fs.readFileSync(f, 'utf8')) }));
   const started = Date.now();
   const cloud = scenarios.some((s) => s.cloud === true);
-  const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped, cloud })
+  const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped, cloud, useInitEnv: o.initEnv })
     : await startNodeRed({ run, scoped: o.scoped, cloud });
   const out = { meta: {}, scenarios, steps: [] };
   try {

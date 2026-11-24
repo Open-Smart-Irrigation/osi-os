@@ -99,7 +99,38 @@ async function startNodeRed({ run, scoped = false, cloud = false, log }) {
   };
 }
 
-async function startCommand({ run, command, fixtureDb, scoped = false, cloud = false, extraEnv = {} }) {
+// --init-env: the backend gets exactly the environment the osi-edge init
+// derives on a device (edge/package/test/init-env.sh) from a synthetic root:
+// UCI carries the keys node-red.init reads from UCI; .chirpstack.env carries
+// the keys Node-RED only gets through settings.js. Harness plumbing (database,
+// ports, stand-in URLs, test hooks) is the only addition; SHARED_ENV is not
+// used, so a variable the init forgets stays unset.
+const STANDIN = require('../chirpstack-standin');
+const PROCD_PROFILE_KEYS = { KIWI: 'kiwi', STREGA: 'strega', LSN50: 'lsn50', CLOVER: 'clover', S2120: 's2120', SDI12: 'sdi12', RAK10701: 'rak10701' };
+function initEnv(run, { radio, scoped }) {
+  const write = (rel, text, mode) => { const f = path.join(run, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text, { mode }); };
+  const uci = { device_eui: SHARED_ENV.DEVICE_EUI, link_gateway_device_eui: SHARED_ENV.LINK_GATEWAY_DEVICE_EUI, mqtt_password: 'synthetic',
+    scoped_access_enabled: scoped ? '1' : '0', chirpstack_app_sensors: SHARED_ENV.CHIRPSTACK_APP_SENSORS, chirpstack_app_actuators: SHARED_ENV.CHIRPSTACK_APP_ACTUATORS };
+  const fileEnv = { CHIRPSTACK_API_URL: radio, CHIRPSTACK_API_KEY: SHARED_ENV.CHIRPSTACK_API_KEY };
+  for (const [name, value] of Object.entries(STANDIN.ENV)) {
+    const key = PROCD_PROFILE_KEYS[name.replace('CHIRPSTACK_PROFILE_', '')];
+    if (key) uci['chirpstack_profile_' + key] = value; else fileEnv[name] = value;
+  }
+  write('etc/osi-backend', 'edge\n');
+  write('etc/TZ', (process.env.OSI_HARNESS_INIT_TZ || 'UTC') + '\n');
+  write('uci', Object.entries(uci).map(([k, v]) => 'osi-server.cloud.' + k + '=' + v + '\n').join(''));
+  write('srv/node-red/.chirpstack.env', Object.entries(fileEnv).map(([k, v]) => k + '=' + v + '\n').join(''), 0o600);
+  write('data/db/osi_auth_token_secret', SHARED_ENV.AUTH_TOKEN_SECRET + '\n', 0o600);
+  const init = process.env.OSI_HARNESS_EDGE_INIT || path.join(ROOT, 'edge/package/files/etc/init.d/osi-edge');
+  const r = spawnSync('sh', [path.join(ROOT, 'edge/package/test/init-env.sh'), run, init], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+  fs.writeFileSync(path.join(run, 'init-env.txt'), r.stdout + r.stderr);
+  if (r.status !== 0) throw new Error('init-env.sh failed: ' + r.stderr);
+  const env = {};
+  for (const line of r.stdout.split('\n')) { const i = line.indexOf('='); if (i > 0) env[line.slice(0, i)] = line.slice(i + 1); }
+  return env;
+}
+
+async function startCommand({ run, command, fixtureDb, scoped = false, cloud = false, extraEnv = {}, useInitEnv = false }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
   const db = path.join(run, 'data/db/farming.db');
   fs.copyFileSync(fixtureDb, db);
@@ -117,7 +148,12 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
   const [cmd, ...args] = command;
   const child = spawn(cmd, args, {
     cwd: run, stdio: ['ignore', out, out],
-    env: { PATH: process.env.PATH, HOME: run, ...SHARED_ENV, OSI_SCOPED_ACCESS: scoped ? '1' : '0',
+    env: useInitEnv ? { PATH: process.env.PATH, HOME: run, ...initEnv(run, { radio: f.radio, scoped }),
+      OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
+      OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + f.mqtt, OSI_EDGE_TEST_HOOKS: '1', OSI_EDGE_TEST_NONCE: nonce,
+      // Never the init's real default broker: the cloud stand-in, or none.
+      OSI_CLOUD_BROKER_URL: f.cloud || '', ...extraEnv }
+      : { PATH: process.env.PATH, HOME: run, ...SHARED_ENV, OSI_SCOPED_ACCESS: scoped ? '1' : '0',
       OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
       OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + f.mqtt, CHIRPSTACK_API_URL: f.radio, OSI_EDGE_TEST_HOOKS: '1', OSI_EDGE_TEST_NONCE: nonce,
       ...(f.cloud && { OSI_CLOUD_BROKER_URL: f.cloud }), ...extraEnv },

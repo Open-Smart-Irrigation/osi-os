@@ -28,9 +28,22 @@ func nextDailyScheduleIn(now time.Time, loc *time.Location) time.Time {
 	}
 }
 
+// dailyScheduleLocation is the process timezone. V8 reads it once at start,
+// so osi-edge resolves it once in run() (jsdate.SetProcessZone).
 func dailyScheduleLocation() *time.Location {
-	if zone, set := os.LookupEnv("TZ"); set {
-		if zone == "" || strings.HasPrefix(zone, "/") || strings.HasPrefix(zone, ":/") {
+	if zone := jsdate.ConfiguredProcessZone(); zone != nil {
+		return zone
+	}
+	return resolveProcessZone()
+}
+
+// resolveProcessZone finds the zone Node-RED's process runs in. node-red.init
+// sets no TZ, so OpenWrt's musl reads /etc/TZ (its 110-read_timezone_from_fs
+// patch, also for an empty TZ); /etc/TZ holds system.timezone, a POSIX rule,
+// unless a zoneinfo package let system.init link /etc/localtime instead.
+func resolveProcessZone() *time.Location {
+	if zone, set := os.LookupEnv("TZ"); set && zone != "" {
+		if strings.HasPrefix(zone, "/") || strings.HasPrefix(zone, ":/") {
 			return time.Local
 		}
 		return dailyNamedLocation(strings.TrimPrefix(zone, ":"))
@@ -44,7 +57,7 @@ func dailyScheduleLocation() *time.Location {
 	if data, err := os.ReadFile(imagePath("/etc/TZ")); err == nil {
 		return dailyNamedLocation(strings.TrimSpace(string(data)))
 	}
-	return time.Local
+	return time.UTC
 }
 
 func dailyNamedLocation(zone string) *time.Location {

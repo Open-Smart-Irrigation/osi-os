@@ -3,14 +3,34 @@ package jsdate
 
 import (
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
+var processZone atomic.Pointer[time.Location]
+
+// SetProcessZone records the zone the process runs in, resolved once at start
+// as V8 does. A nil location passed to Parse means this zone.
+func SetProcessZone(loc *time.Location) { processZone.Store(loc) }
+
+// ConfiguredProcessZone returns the zone set by SetProcessZone, or nil.
+func ConfiguredProcessZone() *time.Location { return processZone.Load() }
+
+// ProcessZone returns the configured process zone, or time.Local before one
+// is set (unit tests).
+func ProcessZone() *time.Location {
+	if loc := processZone.Load(); loc != nil {
+		return loc
+	}
+	return time.Local
+}
+
 // Parse matches V8 11.3 Date.parse. loc supplies the process timezone for
-// date-times without an explicit offset. ISO date-only forms use UTC.
+// date-times without an explicit offset; nil means ProcessZone. ISO
+// date-only forms use UTC.
 func Parse(raw string, loc *time.Location) (time.Time, bool) {
 	if loc == nil {
-		loc = time.Local
+		loc = ProcessZone()
 	}
 	tokens := scanDate(raw)
 	date, count, iso := tokens.datePrefix()

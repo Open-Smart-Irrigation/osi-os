@@ -281,11 +281,15 @@ func compareKeys(a, b []uint16) int {
 	return len(a) - len(b)
 }
 
-// localZone is the process timezone used for timestamps without an offset.
-var localZone = time.Local
+// localZone overrides the process timezone (jsdate.ProcessZone) in tests.
+var localZone *time.Location
 
 func encodeTimestamp(value jsvalue.Value) (string, error) {
-	instant, ok, err := value.Date(localZone)
+	zone := localZone
+	if zone == nil {
+		zone = jsdate.ProcessZone()
+	}
+	instant, ok, err := value.Date(zone)
 	if err != nil {
 		return "", fmt.Errorf("TypeError: %w", err)
 	}

@@ -16,6 +16,7 @@ import (
 
 	"osi-edge/internal/cloudmqtt"
 	"osi-edge/internal/ingest"
+	"osi-edge/internal/jsdate"
 
 	_ "modernc.org/sqlite"
 )
@@ -27,6 +28,10 @@ func main() {
 }
 
 func run() error {
+	if err := loadNodeRedEnvFile(imagePath("/srv/node-red/.chirpstack.env")); err != nil {
+		return err
+	}
+	jsdate.SetProcessZone(resolveProcessZone())
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return runSelected(ctx, runtimeSelection())
