@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jstimezone"
 	"osi-edge/internal/jsvalue"
 )
@@ -27,14 +28,24 @@ func (b *backend) valveClockTick(ctx context.Context) error {
 	if err := b.emitPendingValvePlans(ctx, now); err != nil {
 		log.Printf("valve snapshots: %v", err)
 	}
+	// runHousekeeping does not catch emitPendingClears: a malformed stored
+	// control ends the whole valve tick before the clock and sweep work. The
+	// flow node catches the rejection, so the tick logs and stops.
 	if err := b.emitPendingConditionalPlans(ctx, now); err != nil {
 		log.Printf("valve pending clears: %v", err)
+		return nil
 	}
 	fallback := b.valveGatewayTimezone(ctx)
 	if err := b.maintainValveClockSettings(ctx, now, fallback); err != nil {
 		return err
 	}
+	// queueSnapshot writes the decommission rows, then the send's
+	// normalizeDevice throws out of runHousekeeping: runClockTick never runs.
 	if err := b.decommissionValvePlans(ctx, now); err != nil {
+		if errors.Is(err, errInvalidValveEUI) {
+			log.Printf("decommission valve: %v", err)
+			return nil
+		}
 		return err
 	}
 	if err := b.failStaleValvePushes(ctx, now); err != nil {
@@ -75,7 +86,19 @@ func (b *backend) valveClockTick(ctx context.Context) error {
 			tz = fallback
 		}
 		loc := jstimezone.Location(tz)
-		if err := b.syncValveClock(ctx, v.eui, v.generation.String, now, valveInstant(v.last.String), loc); err != nil {
+		// workers.js runClockTick: Date.parse of a non-empty stamp that does
+		// not parse is NaN, so the valve is neither due nor in a DST window.
+		last, parsed := jsdate.Parse(v.last.String, dailyScheduleLocation())
+		if v.last.String != "" && !parsed {
+			continue
+		}
+		if err := b.syncValveClock(ctx, jsvalue.Upper(v.eui), v.generation.String, now, last, loc); err != nil {
+			// queuePushes inserts the push row, then enqueueValveCommand's
+			// normalizeDevice throws out of runClockTick: later valves wait.
+			if errors.Is(err, errInvalidValveEUI) {
+				log.Printf("valve clock %s: %v", v.eui, err)
+				return tickErr
+			}
 			tickErr = errors.Join(tickErr, fmt.Errorf("valve clock %s: %w", v.eui, err))
 		}
 	}
@@ -125,6 +148,9 @@ func (b *backend) decommissionValvePlans(ctx context.Context, now time.Time) err
 			return err
 		}
 		if err := b.sendDecommissionedValve(ctx, eui, rows); err != nil {
+			if errors.Is(err, errInvalidValveEUI) {
+				return err
+			}
 			log.Printf("decommission valve %s: %v", eui, err)
 		}
 	}
@@ -158,6 +184,9 @@ func (b *backend) prepareDecommissionedValve(ctx context.Context, eui string, fr
 }
 
 func (b *backend) sendDecommissionedValve(ctx context.Context, eui string, rows []jsvalue.Value) error {
+	if _, valid := normalizeValveDispatchEUI(eui); !valid && len(rows) > 0 {
+		return errInvalidValveEUI
+	}
 	radio, err := openValveRadio()
 	if err != nil {
 		return err
@@ -246,12 +275,18 @@ func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no
 	if generation != "GEN2" {
 		port, frame = 12, valveClockFrame(now.In(loc))
 	}
+	id := uuid.NewString()
+	device, valid := normalizeValveDispatchEUI(eui)
+	if !valid {
+		_, err := b.db.ExecContext(ctx, `INSERT INTO valve_schedule_pushes(push_id,device_eui,purpose,fport,payload_hex)
+			VALUES (?,?,'CLOCK_SYNC',?,?)`, id, eui, port, jsvalue.Upper(hex.EncodeToString(frame)))
+		return errors.Join(err, errInvalidValveEUI)
+	}
 	radio, err := openValveRadio()
 	if err != nil {
 		return err
 	}
 	defer radio.conn.Close()
-	id := uuid.NewString()
 	transport := jsvalue.Obj()
 	valveAttemptAt(&transport, time.Now(), false)
 	_, err = b.db.ExecContext(ctx, `INSERT INTO valve_schedule_pushes(push_id,device_eui,purpose,fport,payload_hex,transport_json)
@@ -259,7 +294,7 @@ func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no
 	if err != nil {
 		return err
 	}
-	phase, _, rpcErr := radio.enqueueValveFrame(ctx, eui, port, frame, &transport)
+	phase, _, rpcErr := radio.enqueueValveFrame(ctx, device, port, frame, &transport)
 	_, err = b.db.ExecContext(ctx, "UPDATE valve_schedule_pushes SET transport_json=? WHERE push_id=?", valveJSON(transport), id)
 	if phase != "ACCEPTED" || err != nil {
 		return errors.Join(rpcErr, err)

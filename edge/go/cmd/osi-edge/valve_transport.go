@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -123,9 +124,38 @@ type valveDispatchOptions struct {
 
 var valveQueueID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
+var valveDispatchEUI = regexp.MustCompile(`^[0-9A-F]{16}$`)
+var errInvalidValveEUI = errors.New("invalid_device_eui")
+
+// normalizeValveDispatchEUI is osi-valve-control dispatch.js normalizeDevice:
+// String(value).trim().toUpperCase() must be 16 hex digits. Every JS radio
+// writer (executeValveAttempt, enqueueValveCommandWithRetry, withValveWriter,
+// flushValveQueue) runs it before its first write.
+func normalizeValveDispatchEUI(eui string) (string, bool) {
+	eui = jsvalue.Upper(jsvalue.Trim(eui))
+	return eui, valveDispatchEUI.MatchString(eui)
+}
+
+// refuseMissingActuators is the live-transport encoder's first check: with
+// CHIRPSTACK_APP_ACTUATORS empty it answers 503 transport_unavailable before
+// any dispatch write or radio call. It reports whether it answered.
+func refuseMissingActuators(w http.ResponseWriter) bool {
+	if jsvalue.Trim(os.Getenv("CHIRPSTACK_APP_ACTUATORS")) != "" {
+		return false
+	}
+	respond(w, 503, jsvalue.Property("error", jsvalue.Str("transport_unavailable")),
+		jsvalue.Property("message", jsvalue.Str("Missing CHIRPSTACK_APP_ACTUATORS; refusing STREGA downlink")))
+	return true
+}
+
 // Dispatch owns the journal before sending and keeps the acceptance decision
 // even when writing the radio receipt fails. The caller holds valveWriter.
 func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandID, action string, minutes int, options valveDispatchOptions) (phase, queueID string, err error) {
+	eui, valid := normalizeValveDispatchEUI(valve.eui)
+	if !valid {
+		return "invalid_device_eui", "", errInvalidValveEUI
+	}
+	valve.eui = eui
 	var flowRate sql.NullFloat64
 	var flowSource sql.NullString
 	expectationID := commandID

@@ -29,6 +29,18 @@ type valveOnceIntent struct {
 	minutes, seconds                  int
 	attempted, expectation, transport sql.NullString
 	valve                             valveDevice
+	// duration is the stored valve_schedules.duration_minutes as scanned;
+	// minutes stays 0 when it is not an integer from 1 to 255.
+	duration any
+}
+
+// storedMinutes is the duration the SKIP event logs: JS writes the stored
+// value as it is, so a refused REAL keeps its fraction.
+func (r valveOnceIntent) storedMinutes() any {
+	if r.minutes != 0 || r.duration == nil {
+		return r.minutes
+	}
+	return r.duration
 }
 
 func (r valveOnceIntent) marker() string { return "one_time_open:" + r.id + ":" + r.fireAt }
@@ -100,10 +112,16 @@ func (b *backend) valveOnceIntents(ctx context.Context, now time.Time) ([]valveO
 	var intents []valveOnceIntent
 	for rows.Next() {
 		var row valveOnceIntent
-		if err := rows.Scan(&row.id, &row.command, &row.state, &row.attempted, &row.fireAt, &row.minutes,
+		if err := rows.Scan(&row.id, &row.command, &row.state, &row.attempted, &row.fireAt, &row.duration,
 			&row.valve.eui, &row.valve.user, &row.valve.zone, &row.valve.state, &row.valve.updated,
 			&row.expectation, &row.transport, &row.seconds); err != nil {
 			return nil, err
+		}
+		// dispatch.js durationMinutes refuses one schedule, not the tick:
+		// Number(value) must be an integer from 1 to 255. INTEGER affinity
+		// stores an integral REAL as an integer, so only int64 can pass.
+		if minutes, ok := row.duration.(int64); ok && minutes >= 1 && minutes <= 255 {
+			row.minutes = int(minutes)
 		}
 		intents = append(intents, row)
 	}
@@ -154,11 +172,14 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 	if now.Sub(fire) > 10*time.Minute || !cutoff.IsZero() && !now.Before(cutoff) {
 		return b.skipValveOnce(ctx, row, state, now, "missed", nil)
 	}
-	if row.minutes < 1 || row.minutes > 255 {
-		return errors.New("invalid one-time duration")
+	// An invalid stored duration is refused like an EUI the dispatcher
+	// rejects: the intent goes UNKNOWN and the next tick retries it.
+	phase = "invalid_duration"
+	var dispatchErr error
+	if row.minutes != 0 {
+		phase, _, dispatchErr = b.dispatchValve(ctx, row.valve, row.command, valveOpen, row.minutes,
+			valveDispatchOptions{scheduleID: row.id, fireAt: fire, fireAtText: row.fireAt, existingID: row.expectation.String})
 	}
-	phase, _, dispatchErr := b.dispatchValve(ctx, row.valve, row.command, valveOpen, row.minutes,
-		valveDispatchOptions{scheduleID: row.id, fireAt: fire, fireAtText: row.fireAt, existingID: row.expectation.String})
 	if phase == "ACCEPTED" {
 		if dispatchErr != nil {
 			log.Printf("one-time receipt %s: %v", row.id, dispatchErr)
@@ -278,7 +299,7 @@ func (b *backend) skipValveOnce(ctx context.Context, row valveOnceIntent, state 
 		if _, err := tx.ExecContext(ctx, `INSERT INTO irrigation_events
 			(user_id,irrigation_zone_id,action,reason,duration_minutes,valve_deveui,payload_json,created_at)
 			VALUES (?,?,'SKIP',?,?,?,?,COALESCE(?,datetime('now')))`, row.valve.user, row.valve.zone, "one_time_"+reason,
-			row.minutes, row.valve.eui, valveJSON(payload), created); err != nil {
+			row.storedMinutes(), row.valve.eui, valveJSON(payload), created); err != nil {
 			return err
 		}
 	}

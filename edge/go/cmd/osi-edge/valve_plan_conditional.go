@@ -261,16 +261,29 @@ func planEnqueueError(phase string, err error) jsvalue.Value {
 	return detail
 }
 
+// emitPendingConditionalPlans is push.js emitPendingClears. The first pass
+// reads and validates every stored control and fails the whole valve tick on
+// a malformed one, as parseControl's throw does, before anything is sent. The
+// second pass sends each candidate; a candidate's failure, including the
+// withValveWriter EUI refusal, is logged and the next candidate still runs.
 func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time) error {
 	rows, err := queryZones(ctx, b.db, `SELECT device_eui,conditional_control_json FROM valve_settings
 		WHERE conditional_control_json IS NOT NULL AND conditional_control_json<>''`)
 	if err != nil {
-		return err
+		log.Printf("valve pending clears unreadable: %v", err)
+		return nil
 	}
+	type candidate struct {
+		eui, mode string
+		control   jsvalue.Value
+		required  []jsvalue.Value
+		retry     bool
+	}
+	var candidates []candidate
 	for _, row := range rows {
 		control, err := valveStoredJSON(row.Get("conditional_control_json").MustString())
 		if err != nil {
-			return err
+			return errPlanControlMalformed
 		}
 		if err := validatePlanControl(control); err != nil {
 			return err
@@ -296,35 +309,48 @@ func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time
 			phase, uncertain := planClearEvidence(row)
 			return phase == "" && !uncertain
 		}) {
-			if mode == "LIFECYCLE_CLEAR" {
-				err = b.sendPendingLifecycleClear(ctx, eui, control, required, now)
+			candidates = append(candidates, candidate{eui: eui, mode: mode, control: control, required: required})
+			continue
+		}
+		prepared, valid := jsdate.Parse(control.Get("prepared_at").OrEmpty().MustString(), dailyScheduleLocation())
+		if slices.ContainsFunc(required, preacceptancePlanFailure) && (!valid || now.Sub(prepared) >= 30*time.Minute) {
+			candidates = append(candidates, candidate{eui: eui, mode: mode, control: control, required: required, retry: true})
+		}
+	}
+	for _, c := range candidates {
+		eui := c.eui
+		if _, valid := normalizeValveDispatchEUI(jsvalue.Upper(eui)); !valid {
+			log.Printf("valve %s pending clear: %v", eui, errInvalidValveEUI)
+			continue
+		}
+		if !c.retry {
+			var err error
+			if c.mode == "LIFECYCLE_CLEAR" {
+				err = b.sendPendingLifecycleClear(ctx, eui, c.control, c.required, now)
 			} else {
-				err = b.sendConditionalPlanClear(ctx, eui, control, now)
+				err = b.sendConditionalPlanClear(ctx, eui, c.control, now)
 			}
 			if err != nil {
 				log.Printf("valve %s pending clear: %v", eui, err)
 			}
 			continue
 		}
-		prepared, valid := jsdate.Parse(control.Get("prepared_at").OrEmpty().MustString(), dailyScheduleLocation())
-		if slices.ContainsFunc(required, preacceptancePlanFailure) && (!valid || now.Sub(prepared) >= 30*time.Minute) {
-			if mode == "LIFECYCLE_CLEAR" {
-				if _, err := b.resendLifecycleClear(ctx, eui, control, now); err != nil {
-					log.Printf("valve %s lifecycle clear retry: %v", eui, err)
-				}
-				continue
+		if c.mode == "LIFECYCLE_CLEAR" {
+			if _, err := b.resendLifecycleClear(ctx, eui, c.control, now); err != nil {
+				log.Printf("valve %s lifecycle clear retry: %v", eui, err)
 			}
-			modeRows, err := queryZones(ctx, b.db, planRowsSQL, eui)
-			if err != nil {
-				return err
-			}
-			conditional, err := planScheduleMode(ctx, b.db, modeRows)
+			continue
+		}
+		modeRows, err := queryZones(ctx, b.db, planRowsSQL, eui)
+		if err == nil {
+			var conditional bool
+			conditional, err = planScheduleMode(ctx, b.db, modeRows)
 			if err == nil && conditional {
 				_, err = b.compileConditionalClear(ctx, eui, "retry", now)
 			}
-			if err != nil {
-				log.Printf("valve %s clear retry: %v", eui, err)
-			}
+		}
+		if err != nil {
+			log.Printf("valve %s clear retry: %v", eui, err)
 		}
 	}
 	return nil

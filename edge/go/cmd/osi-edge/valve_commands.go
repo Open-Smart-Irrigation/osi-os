@@ -227,6 +227,9 @@ func (b *backend) refuseValveDispatch(ctx context.Context, w http.ResponseWriter
 			return
 		}
 	}
+	if refuseMissingActuators(w) {
+		return
+	}
 	respond(w, refusal.status, jsvalue.Property("error", jsvalue.Str(refusal.code)), jsvalue.Property("message", jsvalue.Str(refusal.message)))
 }
 
@@ -294,6 +297,9 @@ func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes in
 }
 
 func (b *backend) sendValveCommand(w http.ResponseWriter, r *http.Request, valve valveDevice, action string, minutes int, actor string) {
+	if refuseMissingActuators(w) {
+		return
+	}
 	requestedAt := time.Now()
 	// Once a radio attempt is in flight, retain its outcome even if the HTTP client goes away.
 	ctx := context.WithoutCancel(r.Context())

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -313,6 +314,11 @@ func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro
 				return err
 			}
 		}
+		// push.js emitPendingSnapshots: withValveWriter(eui) throws before the
+		// pending marker is taken, and the tick sends no further snapshot.
+		if _, valid := normalizeValveDispatchEUI(eui); !valid {
+			return fmt.Errorf("valve snapshot %s: %w", eui, errInvalidValveEUI)
+		}
 		rows, err := takeValvePlan(ctx, b.db, eui, key, raw, pendingPlan.Get("push_ids").List)
 		if err != nil {
 			return err
@@ -368,6 +374,10 @@ func takeValvePlan(ctx context.Context, db *sql.DB, eui, key, raw string, pendin
 }
 
 func enqueuePlanPush(ctx context.Context, db *sql.DB, radio *valveRadio, eui string, row jsvalue.Value) (string, error) {
+	device, valid := normalizeValveDispatchEUI(eui)
+	if !valid {
+		return "invalid_device_eui", errInvalidValveEUI
+	}
 	id, port := row.Get("push_id").MustString(), uint32(row.Get("fport").Num)
 	frame, err := hex.DecodeString(row.Get("payload_hex").MustString())
 	if err != nil {
@@ -387,7 +397,7 @@ func enqueuePlanPush(ctx context.Context, db *sql.DB, radio *valveRadio, eui str
 	if n, err := result.RowsAffected(); n != 1 || err != nil {
 		return "write_failed", errors.Join(err, errors.New("plan push no longer claimable"))
 	}
-	phase, _, problem := radio.enqueueValveFrame(ctx, eui, port, frame, &state)
+	phase, _, problem := radio.enqueueValveFrame(ctx, device, port, frame, &state)
 	if st, ok := status.FromError(problem); problem != nil && ok && phase == "UNKNOWN" {
 		state.Set(jsvalue.Property("error", jsvalue.Str(st.Message())))
 	}

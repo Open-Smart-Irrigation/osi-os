@@ -109,6 +109,9 @@ func (b *backend) flushPlanQueue(ctx context.Context, eui, reason string, now ti
 }
 
 func (b *backend) executePlanFlush(ctx context.Context, eui, reason string, saved jsvalue.Value, now time.Time) (planFlushResult, error) {
+	if _, valid := normalizeValveDispatchEUI(eui); !valid {
+		return planFlushResult{}, errInvalidValveEUI
+	}
 	p := jsvalue.Property
 	at := jsvalue.Str(valveISO(now))
 	control, err := loadValveControl(ctx, b.db, eui)

@@ -71,7 +71,7 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 		measurement = rows[0]
 	}
 	d := decideDailyZone(zone, measurement, metric, now)
-	valve := zoneFallback(zone.Get("valve_deveui"), jsvalue.Nil())
+	valve := dailyValveEUI(zone)
 	threshold := zone.Get("threshold_kpa").MustNumber()
 	// The flow interpolates NaN or Infinity as a bare SQL token, so the event
 	// insert fails independently of the decision, stamp and dispatch paths.
@@ -103,7 +103,7 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 		return errors.New("authorized STREGA duration no longer matches the encoded frame")
 	}
 	eui := jsvalue.Upper(jsvalue.Trim(valve.MustString()))
-	found, err := b.findValve(ctx, eui, false)
+	found, err := b.findValve(ctx, eui, true)
 	if err != nil {
 		return err
 	}
@@ -113,6 +113,14 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	_, _, err = b.dispatchValve(ctx, found, uuid.NewString(), valveOpen, int(d.minutes),
 		valveDispatchOptions{schedulerReason: d.reason})
 	return err
+}
+
+func dailyValveEUI(zone jsvalue.Value) jsvalue.Value {
+	valve := zone.Get("valve_deveui")
+	if valve.Kind != jsvalue.String || !valve.Truthy() {
+		return jsvalue.Nil()
+	}
+	return valve
 }
 
 func decideDailyZone(zone, reading jsvalue.Value, metric string, now time.Time) dailyDecision {
@@ -143,7 +151,7 @@ func decideDailySWT(zone, reading jsvalue.Value, minutes float64, alreadyFired b
 	p := jsvalue.Property
 	mean, points := reading.Get("mean_kpa").MustNumber(), reading.Get("n_points").MustNumber()
 	threshold := jsvalue.Num(zone.Get("threshold_kpa").MustNumber())
-	valve := zoneFallback(zone.Get("valve_deveui"), jsvalue.Nil())
+	valve := dailyValveEUI(zone)
 	window := jsvalue.Obj(
 		p("min_recorded_at", zoneFallback(reading.Get("min_recorded_at"), jsvalue.Nil())),
 		p("max_recorded_at", zoneFallback(reading.Get("max_recorded_at"), jsvalue.Nil())))
@@ -181,7 +189,7 @@ func decideDailyDendro(zone, rec jsvalue.Value, minutes float64, alreadyFired bo
 	p := jsvalue.Property
 	text := func(v jsvalue.Value) string { return jsvalue.Trim(v.OrEmpty().MustString()) }
 	threshold := jsvalue.Num(zone.Get("threshold_kpa").MustNumber())
-	valve := zoneFallback(zone.Get("valve_deveui"), jsvalue.Nil())
+	valve := dailyValveEUI(zone)
 	mode := "local"
 	if jsvalue.Lower(text(zone.Get("scheduling_mode"))) == "server_preferred" {
 		mode = "server_preferred"

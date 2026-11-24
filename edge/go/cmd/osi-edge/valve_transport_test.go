@@ -148,3 +148,26 @@ type testValveRadio struct {
 func (r *testValveRadio) Enqueue(ctx context.Context, request *api.EnqueueDeviceQueueItemRequest) (*api.EnqueueDeviceQueueItemResponse, error) {
 	return r.enqueue(ctx, request)
 }
+
+// dispatch.js normalizeDevice: String(value).trim().toUpperCase() must match
+// /^[0-9A-F]{16}$/; JavaScript trim also strips U+00A0 and U+FEFF.
+func TestNormalizeValveDispatchEUI(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+		valid    bool
+	}{
+		{"A840410000000001", "A840410000000001", true},
+		{" a840410000000001\t", "A840410000000001", true},
+		{"\u00a0a840410000000001\ufeff", "A840410000000001", true},
+		{"NOTAHEXEUI000001", "NOTAHEXEUI000001", false},
+		{"A84041000000000", "A84041000000000", false},
+		{"A8404100000000011", "A8404100000000011", false},
+		{"0840410000000G02", "0840410000000G02", false},
+		{"", "", false},
+	} {
+		got, valid := normalizeValveDispatchEUI(tc.in)
+		if got != tc.want || valid != tc.valid {
+			t.Errorf("normalizeValveDispatchEUI(%q) = %q, %v; want %q, %v", tc.in, got, valid, tc.want, tc.valid)
+		}
+	}
+}
