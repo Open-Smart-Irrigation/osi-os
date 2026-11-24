@@ -44,10 +44,16 @@ installed; its data updates fire those old trigger definitions (seen in the
 ### Phase 1: statement list (body lines 64-216)
 
 150 statements run one at a time; every error is swallowed (`catch (_) {}`,
-body line 216). On every one of the 22 databases measured, all 93
-`ADD COLUMN` statements failed with "duplicate column name" and the
-`linked_users` insert failed with "no such table". The runner logs both
-counts.
+body line 216). On every database of a real lineage (the fresh seeds, the
+census databases, their head-migrated copies), all 93 `ADD COLUMN` statements
+failed with "duplicate column name", including the unbooted 0.7.0 factory
+seed. AGENTS.md says 81 of the 93 are redundant with the seed; this
+measurement found all 93 present on every source. The `linked_users` insert
+failed with "no such table" on every source except
+`synth-legacy-linked-users`. Only `synth-missing-objects` made phase-1 DDL
+take effect: four `ADD COLUMN`s (`users.edge_originated` and the three
+`sync_history_cursors` shadow columns), two tables with their indexes and
+`idx_sync_outbox_pending`. The runner logs the counts per class.
 
 | Body lines | Trigger condition | Effect |
 | --- | --- | --- |
@@ -129,8 +135,8 @@ and are runtime jobs.
 | Node (flows.json line) | Kind | Database effect | In the runner? |
 | --- | --- | --- | --- |
 | `sync-init-inject` → `sync-init-fn` (6265, 6290) | once, 1 s | everything above | yes |
-| `Init DB` 5418993be3e20771 → function 49d2332890472f7f → SQLite node de3b5b3cdf7032f5 (2586, 2615, 2635) | once, 1 s | `PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000` on the SQLite node's own connection; connection-local, nothing persists | no: the Go connection sets its own pragmas |
-| `Init DB` 28b7e747d740b31d → b8b8a676fdeea7cb → c0831015ad099057 (2721, 2668, 2688) | once, 1 s | reads `PRAGMA foreign_keys` | no |
+| `Init DB` inject → function "Enable foreign keys" → SQLite node, Scheduler tab (2586, 2615, 2635) | once, 1 s | `PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000` on the SQLite node's own connection; connection-local, nothing persists | no: the Go connection sets its own pragmas |
+| second `Init DB` inject → function "Check foreign keys" → SQLite node, Scheduler tab (2721, 2668, 2688) | once, 1 s | reads `PRAGMA foreign_keys` | no |
 | `crash-loop-startup-inject` → `crash-loop-register-fn` (3827, 3848) | once, 0.5 s | none: `osi-health-helper` writes a crash counter file | no: crash-loop reporting belongs to the Go runtime |
 | `cmd-type-registry-trigger` → `cmd-type-registry` (9710, 9363) | once, 0.1 s | none (in-memory registry) | no |
 | `al-link-finalize` On Start code (8865) | at start | only when `/data/db/osi-account-link-config.json` exists: finishes a half-done account-link configuration transaction in `farming.db` (`osi-installation-helper` `recoverAccountConfigOnStart`) | no: it is part of the account-link state machine, coupled to the link journal, UCI and restart publication; the Go account-link port has to own it. Not exercised here (no journal file in any run) |
@@ -142,7 +148,7 @@ and are runtime jobs.
 | simulation injects (3340, 5889) | on disabled tabs | none | no |
 
 The oracle pauses every inject after its first 2.5 s, so a parity run boots
-`sync-init-fn` and the 0.1-1 s once-only nodes above. Across all 22 sources
+`sync-init-fn` and the 0.1-1 s once-only nodes above. Across all 23 sources
 their database effect equals the runner's: none of them wrote to
 `farming.db`.
 
@@ -212,8 +218,13 @@ Results on the workstation (24 November 2026), diff counts per source:
 | synth-fk-devices-old | booted-pop-0.8.3 with two FKs pointing at `devices_old` | 0 | 0 | 0 | FK self-heal |
 | synth-needs-backfill | booted-pop-0.8.3 with UUIDs, gateway EUIs and event UUIDs cleared, cloud link on | 57 | 57 | 0 | UUID fills, outbox rows from old triggers |
 | synth-legacy-linked-users | as above, no link row, a legacy `linked_users` row | 13 | 13 | 0 | body line 149 |
+| synth-missing-objects | booted-pop-0.8.3 without `sync_history_cursors`, `zone_shared_environment`, `idx_sync_outbox_pending` and `users.edge_originated` | 0 | 0 | 0 | phase-1 DDL takes effect |
 
-Every source also matched on `sqlite_master` root pages. The test-fixture
+Every source also matched on `sqlite_master` root pages, and on every source
+the oracle and the runner mapped the same `node_sqlite3.node` and reported
+SQLite 3.44.2. The booted-pop, private-line and gen databases are copies of
+the typeof census run's outputs (same recipe, verified input hashes there),
+not re-created for this run. The test-fixture
 image seed is byte-identical to `seed-v0.8.0` and was not run twice.
 
 ## Measurement
@@ -228,28 +239,39 @@ every data repair touches the small tables. On the 2 MB sources the runner
 took 89-263 ms at the same RSS.
 
 Pi 5 command for the lead. It copies the live database with SQLite's online
-backup (read-only on the source), runs the runner against the copy under
-`/tmp` and deletes the copy. `/tmp` is tmpfs on the image, so the I/O part of
+backup through a read-only connection, runs the runner against the copy under
+`/tmp` and deletes the copy on every exit path. `/tmp` is tmpfs on the image, so the I/O part of
 the figure is optimistic. Copy `edge/boot/run-sync-init.js`,
 `gen-sync-init.js`, `sync-init.pin` and `sync-init-fn.generated.json` to
 `/tmp/osi-boot-runner/` first.
 
 ```sh
-set -eu
+sh -c '
 D=/tmp/osi-boot-runner
 DB="$D/farming-copy.db"
 case "$DB" in /tmp/*) ;; *) echo "refusing: copy must live under /tmp"; exit 1;; esac
-sqlite3 /data/db/farming.db ".backup '$DB'"
-EUI="$(uci -q get osi-server.cloud.device_eui | tr 'abcdef' 'ABCDEF')"
+trap "rm -f \"$DB\" \"$DB-wal\" \"$DB-shm\"" EXIT
+sqlite3 -readonly /data/db/farming.db ".backup '"'"'$DB'"'"'" || exit 1
+EUI="$(uci -q get osi-server.cloud.device_eui | tr abcdef ABCDEF)"
+rc=0
 OSI_BOOT_DB="$DB" DEVICE_EUI="$EUI" OSI_BOOT_NODE_RED_DIR=/srv/node-red \
-  OSI_BOOT_REPORT="$D/report.json" node "$D/run-sync-init.js"; echo "exit=$?"
-grep -o '"wall_ms": [0-9]*\|"max_rss_kib": [0-9]*\|"sqlite_version": "[^"]*"' "$D/report.json"
-rm -f "$DB" "$DB-wal" "$DB-shm"
+  OSI_BOOT_REPORT="$D/report.json" node "$D/run-sync-init.js" || rc=$?
+echo "exit=$rc"
+grep -o "\"wall_ms\": [0-9]*\|\"max_rss_kib\": [0-9]*\|\"sqlite_version\": \"[^\"]*\"" "$D/report.json"
+'
 ```
 
 The runner's own `done` line also prints `wall_ms` and `maxrss_kib`; BusyBox
 has no `time -v`. Its `start` line names the sqlite3 addon it loaded, to be
 compared with the one Node-RED loads on the same board.
+
+## Packaging needs
+
+The runner needs more than Node on the image: the Node-RED user directory's
+`package.json` listing `osi-db-helper`, `node_modules/osi-db-helper` (or the
+path in `OSI_BOOT_NODE_RED_DIR`), and a `node-red-node-sqlite` package with its
+native `sqlite3` (or `OSI_BOOT_SQLITE_NODE_DIR`). If the image drops Node-RED,
+those three must stay, along with the four `edge/boot` files the runner reads.
 
 ## Not covered
 

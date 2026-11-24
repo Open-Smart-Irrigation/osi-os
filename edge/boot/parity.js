@@ -151,7 +151,14 @@ async function paritySource(name, input, out, { node, userDir, oracleRuns = 2 })
   // The runner's verdict must match what the oracle's node logged: exit 0
   // exactly when sync-init-fn logged no error under Node-RED.
   result.exit_matches_oracle = (runner.status === 0) === !result.oracle_reported_error;
-  result.pass = result.residual === 0 && result.floor_shape_mismatch === 0 && result.exit_matches_oracle;
+  // Same engine: the oracle's mapped addon and SQLite version equal the runner's.
+  const real = (f) => { try { return fs.realpathSync(f); } catch { return f; } };
+  const rAddons = ((runner.report && runner.report.sqlite_addons) || []).map(real);
+  result.same_engine = oracles.every((o) => {
+    const native = ((o.info.metadata && o.info.metadata.nativePaths) || []).map(real);
+    return native.length === 1 && rAddons.length === 1 && native[0] === rAddons[0] && o.info.sqliteVersion === (runner.report && runner.report.sqlite_version);
+  });
+  result.pass = result.residual === 0 && result.floor_shape_mismatch === 0 && result.exit_matches_oracle && result.same_engine;
   fs.writeFileSync(path.join(dir, 'parity.json'), JSON.stringify(result, null, 1) + '\n');
   return result;
 }
@@ -171,9 +178,9 @@ async function main(argv) {
   for (const [name, input] of sources) {
     const r = await paritySource(name, input, out, { node, userDir, oracleRuns });
     results.push(r);
-    console.log(`${name}: ${r.pass ? 'PASS' : 'FAIL'} runner exit=${r.runner.exit} oracle_error=${r.oracle_reported_error} floor(A-B)=${r.floor_A_vs_B} raw(R-A)=${r.raw_R_vs_A} residual=${r.residual} shape=${r.floor_shape_mismatch} rootpage=${r.rootpage_R_vs_A.length} rebuild=${r.runner.devices_rebuild} fk=${r.runner.fk_self_heal} failed=${JSON.stringify(r.runner.failed_by_class)} runner_ms=${r.runner.wall_ms}`);
+    console.log(`${name}: ${r.pass ? 'PASS' : 'FAIL'} runner exit=${r.runner.exit} oracle_error=${r.oracle_reported_error} floor(A-B)=${r.floor_A_vs_B} raw(R-A)=${r.raw_R_vs_A} residual=${r.residual} engine=${r.same_engine} shape=${r.floor_shape_mismatch} rootpage=${r.rootpage_R_vs_A.length} rebuild=${r.runner.devices_rebuild} fk=${r.runner.fk_self_heal} failed=${JSON.stringify(r.runner.failed_by_class)} runner_ms=${r.runner.wall_ms}`);
   }
-  fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify(results.map((r) => ({ name: r.name, pass: r.pass, runner_exit: r.runner.exit, oracle_reported_error: r.oracle_reported_error, floor: r.floor_A_vs_B, raw: r.raw_R_vs_A, residual: r.residual, floor_shape_mismatch: r.floor_shape_mismatch, rootpage: r.rootpage_R_vs_A.length, devices_rebuild: r.runner.devices_rebuild, fk_self_heal: r.runner.fk_self_heal, failed_by_class: r.runner.failed_by_class, runner_wall_ms: r.runner.wall_ms, runner_max_rss_kib: r.runner.max_rss_kib })), null, 1) + '\n');
+  fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify(results.map((r) => ({ name: r.name, pass: r.pass, runner_exit: r.runner.exit, oracle_reported_error: r.oracle_reported_error, floor: r.floor_A_vs_B, raw: r.raw_R_vs_A, residual: r.residual, same_engine: r.same_engine, floor_shape_mismatch: r.floor_shape_mismatch, rootpage: r.rootpage_R_vs_A.length, devices_rebuild: r.runner.devices_rebuild, fk_self_heal: r.runner.fk_self_heal, failed_by_class: r.runner.failed_by_class, runner_wall_ms: r.runner.wall_ms, runner_max_rss_kib: r.runner.max_rss_kib })), null, 1) + '\n');
   return results.every((r) => r.pass) ? 0 : 1;
 }
 

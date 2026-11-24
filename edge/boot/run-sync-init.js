@@ -139,6 +139,19 @@ function resolveSqlite(candidates) {
   throw new SetupError('node-red-node-sqlite not found in ' + candidates.join(', ') + ' (set OSI_BOOT_SQLITE_NODE_DIR)');
 }
 
+// Distinct node_sqlite3.node files mapped into this process, or null when
+// /proc/self/maps cannot be read.
+function mappedAddons() {
+  let text;
+  try { text = fs.readFileSync('/proc/self/maps', 'utf8'); } catch { return null; }
+  const files = new Set();
+  for (const line of text.split('\n')) {
+    const m = /\s(\/\S*\/node_sqlite3\.node)(?: \(deleted\))?$/.exec(line);
+    if (m) files.add(m[1]);
+  }
+  return [...files];
+}
+
 // ---------- 4. the helper, loaded as RED.import loads a function-node lib ----------
 async function importHelper(userDir) {
   let pkg;
@@ -271,10 +284,12 @@ async function run(env = process.env) {
       const probe = new sq.sqlite3.Database(':memory:', (e) => { if (e) return reject(e);
         probe.get('SELECT sqlite_version() AS v', (e2, row) => probe.close(() => (e2 ? reject(e2) : resolve(row.v)))); });
     });
-    const addons = process.report.getReport().sharedObjects.filter((f) => f.endsWith('/node_sqlite3.node'));
+    const addons = mappedAddons();
     Object.assign(report, { helper: modulePath, sqlite_node: sq.sqliteNode, sqlite3_module: sq.modulePath, sqlite_addons: addons, sqlite_version: version });
-    log('INFO', `start node=${process.versions.node} sha256=${generated.sha256.slice(0, 16)} db=${cfg.db} helper=${modulePath} sqlite3=${sq.modulePath} addon=${addons.join(',')} sqlite=${version} device_eui=${/^[0-9A-F]{16}$/.test(String(process.env.DEVICE_EUI || '').trim().toUpperCase()) ? 'set' : 'unset-or-invalid'}`);
-    if (addons.length !== 1) throw new SetupError('expected one native sqlite3 addon in this process, found ' + addons.length);
+    log('INFO', `start node=${process.versions.node} sha256=${generated.sha256.slice(0, 16)} db=${cfg.db} helper=${modulePath} sqlite3=${sq.modulePath} addon=${addons ? addons.join(',') || 'none-mapped' : 'unobservable'} sqlite=${version} device_eui=${/^[0-9A-F]{16}$/.test(String(process.env.DEVICE_EUI || '').trim().toUpperCase()) ? 'set' : 'unset-or-invalid'}`);
+    // As osi-db-helper/startup.js: count from /proc/self/maps; zero or an
+    // unreadable map is "not observable", more than one is refused.
+    if (addons && addons.length > 1) throw new SetupError('more than one native sqlite3 addon in this process: ' + addons.join(', '));
 
     const { sandbox, nodeInfo } = makeSandbox(generated, lib, events);
     const context = vm.createContext(sandbox);
