@@ -405,7 +405,7 @@
           "probe": "edge/harness/scenarios/r5-conn-conflict-order.json#open-c2",
           "status": "ok",
           "finding": "fix round connections, item 6 (found by the conflict-order probe)",
-          "note": "Go answered UNKNOWN and, because the JSON parser's message contains 'invalid', wrote a REJECTED_PERMANENT applied_commands row (base RED).",
+          "note": "Go answered UNKNOWN and, because the JSON parser's message contains 'invalid', wrote a REJECTED_PERMANENT applied_commands row (base RED). The probe covers the transport_json branch; the decision_evidence_malformed branch (same coded error) is not probed.",
           "refs": [
             {
               "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:91",
