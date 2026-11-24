@@ -128,7 +128,7 @@
           "status": "ok",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_commands.go:233-294",
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:236-297",
               "excerpt": "func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes in"
             }
           ]
@@ -266,7 +266,7 @@
           "what": "command_mutated refusal; Go bounds the route duration to an integer 1-255 instead",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:297-307",
           "jsExcerpt": "if (timedOpen && msg._stregaDispatchCommand) {",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:233-294",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:236-297",
           "goExcerpt": "func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes in",
           "order": 12,
           "probe": "edge/harness/scenarios/070-timed-open.json#open-256-refused",
@@ -278,14 +278,14 @@
           "what": "devices.target_state written only when ACCEPTED and not replayed",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:355-367",
           "jsExcerpt": "if (action && transportResult && transportResult.phase === 'ACCEPTED' && transpo",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:253-258",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:283-288",
           "goExcerpt": "if phase == \"ACCEPTED\" && options.scheduleID == \"\" {",
           "order": 13,
           "probe": "edge/harness/scenarios/072-valve-cancel.json#single-open",
           "status": "ok",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:475-484",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:505-514",
               "excerpt": "func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, "
             }
           ]
@@ -388,7 +388,7 @@
           "what": "Same-UTC-day debounce; threshold; duration clamp",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:37-56",
           "jsExcerpt": "const __scheduleDebounce = sameLogicalWindow(Date.now(), zone.last_triggered_at)",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:127-139",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:135-147",
           "goExcerpt": "minutes = min(240, minutes)",
           "order": 4,
           "probe": "edge/harness/scenarios/090-daily-schedule.json#swt-same-utc-day",
@@ -399,7 +399,7 @@
               "excerpt": "// Decision rule: irrigate when mean_kpa >= threshold"
             },
             {
-              "at": "edge/go/cmd/osi-edge/daily_schedule.go:161-167",
+              "at": "edge/go/cmd/osi-edge/daily_schedule.go:169-175",
               "excerpt": "reason = \"missing_valve\""
             }
           ]
@@ -498,7 +498,7 @@
           "what": "Conflict check: a valve held by a reserved conditional occurrence gets no 06:00 downlink (valve_busy)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:409-469",
           "jsExcerpt": "async function findConflict(tx, deviceEui, id, nowMs, effectContext = {}) {",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:140",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:170",
           "goExcerpt": "busy, err := b.conditionalValveHold(ctx, valve, commandID, time.Now())",
           "order": 11,
           "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#daily-tick",
@@ -521,7 +521,7 @@
           "what": "An accepted 06:00 open publishes devices/{eui}/status to the cloud broker",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4158",
           "jsExcerpt": "var statusMsg = {",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:294-301",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:302-309",
           "goExcerpt": "gateway := jsvalue.Upper(jsvalue.Trim(os.Getenv(\"DEVICE_EUI\")))",
           "order": 13,
           "probe": "edge/harness/scenarios/dispatch/dc-cloud-status-daily.json#daily-tick",
@@ -544,7 +544,7 @@
       "entry": {
         "kind": "timer",
         "name": "valve-once-tick",
-        "go": "edge/go/cmd/osi-edge/valve_once.go:36",
+        "go": "edge/go/cmd/osi-edge/valve_once.go:48",
         "goExcerpt": "func (b *backend) valveOnceTick("
       },
       "effects": [
@@ -563,7 +563,7 @@
           "what": "Stale ATTEMPTED becomes UNKNOWN; due rows; intent insert",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:983-990",
           "jsExcerpt": "// (I3) AND d.deleted_at IS NULL: a soft-deleted device's PENDING ONCE rows must",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:43-74",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:55-86",
           "goExcerpt": "_, err := b.db.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='U",
           "order": 1,
           "probe": "edge/harness/scenarios/054-schedule-imported-once-due.json#dispatch-due-imported-once",
@@ -575,7 +575,7 @@
           "what": "A historical actuator_log marker marks the schedule FIRED with no send",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1000-1007",
           "jsExcerpt": "const historical = await tx.get(\"SELECT created_at FROM actuator_log WHERE actio",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:123-139",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:141-157",
           "goExcerpt": "if _, err := tx.ExecContext(ctx, \"DELETE FROM valve_once_dispatch_intents WHERE ",
           "order": 2,
           "probe": "edge/harness/scenarios/074-valve-timers.json#tick-with-previous-attempts",
@@ -587,7 +587,7 @@
           "what": "Accepted replay or uncertain settlement",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1008-1018",
           "jsExcerpt": "let transportState = null;",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:146-155",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:167-176",
           "goExcerpt": "if phase == \"ATTEMPTED\" || phase == \"UNKNOWN\" || state.Get(\"attempted_at\").Truth",
           "order": 3,
           "probe": "edge/harness/scenarios/054-schedule-imported-once-due.json#retry-does-not-duplicate-imported-once",
@@ -611,7 +611,7 @@
           "what": "Re-check in the reservation transaction: intent state, ONCE, PENDING, enabled, not deleted, device not deleted. Go holds valveWriter for the whole tick instead",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1256-1263",
           "jsExcerpt": "if (onceScheduleUuid) {",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:38",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:50",
           "goExcerpt": "defer valveWriter.Unlock()",
           "order": 5,
           "probe": "edge/harness/scenarios/074-valve-timers.json#tick-due-once",
@@ -649,7 +649,7 @@
           "what": "A one-time open does not publish devices/{eui}/status (the worker calls executeValveAttempt directly, not the status node)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1054",
           "jsExcerpt": "command.transportResult = await dispatch.executeValveAttempt({",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:253",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:283",
           "goExcerpt": "if phase == \"ACCEPTED\" && options.scheduleID == \"\" {",
           "order": 8,
           "probe": "edge/harness/scenarios/dispatch/dc-cloud-status.json#once-tick",
@@ -766,7 +766,7 @@
       "entry": {
         "kind": "timer",
         "name": "valve-clock-tick",
-        "go": "edge/go/cmd/osi-edge/valve_timers.go:23",
+        "go": "edge/go/cmd/osi-edge/valve_timers.go:24",
         "goExcerpt": "func (b *backend) valveClockTick("
       },
       "effects": [
@@ -782,14 +782,14 @@
           "what": "Scheduled STREGA, not deleted; last = Date.parse(stamp); due after 7 d or on an offset change; skip otherwise",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1207-1219",
           "jsExcerpt": "const valves = await db.all(`SELECT d.deveui, iz.timezone AS zone_timezone, vs.s",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:43-80",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:54-91",
           "goExcerpt": "rows, err := b.db.QueryContext(ctx, `SELECT d.deveui, z.timezone, v.strega_gener",
           "order": 1,
           "probe": "edge/harness/scenarios/074-valve-timers.json#clock-with-weekly",
           "status": "ok",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_timers.go:224-232",
+              "at": "edge/go/cmd/osi-edge/valve_timers.go:253-261",
               "excerpt": "func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no"
             }
           ]
@@ -813,7 +813,7 @@
           "what": "A previous CLOCK_SYNC not settled (with a phase, or QUEUED) skips the valve",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1233-1240",
           "jsExcerpt": "// fresh clock sync becomes a new intent 24 h after an unacknowledged one, never",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:233-245",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:262-274",
           "goExcerpt": "var priorJSON sql.NullString",
           "order": 3,
           "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#clock-tick",
@@ -844,7 +844,7 @@
       "entry": {
         "kind": "timer",
         "name": "valve-clock-tick",
-        "go": "edge/go/cmd/osi-edge/valve_timers.go:23",
+        "go": "edge/go/cmd/osi-edge/valve_timers.go:24",
         "goExcerpt": "func (b *backend) valveClockTick("
       },
       "effects": [
@@ -862,7 +862,7 @@
           "what": "Snapshot due, debounce, cap, blocking observation, raw compare",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1172-1236",
           "jsExcerpt": "async function emitPendingSnapshots({ db, now, appId, warn, debounceMs, transpor",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:280-340",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:281-341",
           "goExcerpt": "func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro",
           "order": 1,
           "probe": "edge/harness/scenarios/053-valve-frame-limits.json#send-snapshots",
@@ -873,7 +873,7 @@
           "what": "Lifecycle and conversion clears that could not be sent at commit are retried by the tick (flush, then enqueue)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1298-1299",
           "jsExcerpt": "// R19 finding 1: lifecycle and conversion clears that could not be sent at comm",
-          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:264",
+          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:269",
           "goExcerpt": "func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time",
           "order": 2,
           "probe": "edge/harness/scenarios/07I-lifecycle-clear-retry.json#clock-tick-gets-definitive-clear-rejection",
@@ -895,7 +895,7 @@
           "what": "Decommission query (same SQL), then queueSnapshot",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1320-1330",
           "jsExcerpt": "const q = await push.queueSnapshot({ db, deviceEui: g.deveui, appId, pushes, flu",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:107-128",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:130-151",
           "goExcerpt": "func (b *backend) decommissionValvePlans(ctx context.Context, now time.Time) err",
           "order": 3,
           "probe": "edge/harness/scenarios/07I-decommission.json#clock-tick-decommissions-gen1",
@@ -920,7 +920,7 @@
           "what": "SKIP_TODAY reset when !date or today > date",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1300-1305",
           "jsExcerpt": "out.clearsSent = clears.sent;",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:178-215",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:207-244",
           "goExcerpt": "if !last.IsZero() && (elapsed < -time.Minute || elapsed > 6*time.Hour) {",
           "order": 5,
           "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#clock-tick",
@@ -1013,7 +1013,7 @@
           "what": "Compile the plan and queue pushes; the frame limit refuses a fifth window",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1486",
           "jsExcerpt": "module.exports = { buildPlanPushes, buildDownlinkMessage, buildStatusPush, build",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:370",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:376",
           "goExcerpt": "func enqueuePlanPush(ctx context.Context, db *sql.DB, radio *valveRadio, eui str",
           "order": 5,
           "probe": "edge/harness/scenarios/053-valve-frame-limits.json#fifth-refused-0",
