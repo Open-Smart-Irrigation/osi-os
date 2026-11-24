@@ -64,6 +64,16 @@ func (b *backend) publishManualValveOutcome(ctx context.Context, valve valveDevi
 		}()
 	}()
 	if phase != "ACCEPTED" {
+		// Only phases the encoder's transportResult is recorded to carry
+		// publish (r2-dispatch-manual-cloud-fault). A failure Node-RED raises
+		// before the encoder (write-strega-expectation's catch sets
+		// _stregaDispatchError) answers HTTP without an ACK, and Go's
+		// write_failed cannot be told apart from it: it publishes nothing.
+		switch phase {
+		case "UNKNOWN", "enqueue_rejected", "invalid_device_eui", "valve_busy":
+		default:
+			return
+		}
 		ack, err := b.queueManualValveFailure(ctx, valve, commandID, phase, dispatchErr)
 		if err != nil {
 			log.Printf("STREGA command %s failure ACK: %v", commandID, err)

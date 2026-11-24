@@ -54,6 +54,11 @@ func (b *backend) reconcileValveGeneration(ctx context.Context, eui, currentProf
 	transition := control.Get("fixed_generation_transition")
 	fixedPending := !conditional && pendingFixedValveTransition(transition)
 	if fixedPending {
+		// push.js prepareFixedGenerationTransition runs under withValveWriter,
+		// whose normalizeDevice refuses a non-16-hex key before any write.
+		if _, valid := normalizeValveDispatchEUI(eui); !valid {
+			return errInvalidValveEUI
+		}
 		// Bind the exact set before any provisioning or queue I/O.
 		transition, err = b.prepareFixedValveTransition(ctx, eui, now)
 		if err != nil {
