@@ -71,7 +71,7 @@ func pragma(t *testing.T, conn *sql.Conn, name string) string {
 	return fmt.Sprintf("%v", value)
 }
 
-func TestOpenSetsWriterAndLedgerPragmas(t *testing.T) {
+func TestOpenSetsWriterPragmas(t *testing.T) {
 	store, _ := openCopy(t)
 	conn, err := store.DB().Conn(context.Background())
 	if err != nil {
@@ -96,17 +96,13 @@ func TestOpenSetsWriterAndLedgerPragmas(t *testing.T) {
 	if got := store.DB().Stats().MaxOpenConnections; got != 1 {
 		t.Errorf("writer MaxOpenConnections = %d, want 1 (osi-db-helper's single shared connection)", got)
 	}
-	if got := pragma(t, store.Ledger(), "synchronous"); got != "2" { // FULL
-		t.Errorf("ledger synchronous = %q, want 2 (FULL)", got)
-	}
-	if got := pragma(t, store.Ledger(), "busy_timeout"); got != "15000" {
-		t.Errorf("ledger busy_timeout = %q, want 15000", got)
-	}
-	version, err := store.SQLiteVersion()
-	if err != nil {
+	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("sqlite_version: %s", version)
+	version, err := store.SQLiteVersion()
+	if err != nil || version == "" {
+		t.Fatalf("sqlite_version = %q, err = %v", version, err)
+	}
 }
 
 func TestTxBeginImmediateWaitsThenSucceeds(t *testing.T) {

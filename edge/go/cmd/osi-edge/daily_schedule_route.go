@@ -17,7 +17,6 @@ import (
 	"osi-edge/internal/httpbody"
 	"osi-edge/internal/jsnum"
 	"osi-edge/internal/jsvalue"
-	"osi-edge/internal/store"
 )
 
 func init() {
@@ -185,7 +184,7 @@ func (b *backend) dailyScheduleScope(ctx context.Context, session auth.Session, 
 
 func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session auth.Session, scoped bool, body jsvalue.Value) (jsvalue.Value, error) {
 	var result jsvalue.Value
-	err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) (err error) {
+	err := b.db.withImmediateTx(ctx, func(tx *farmConn) (err error) {
 		defer jsvalue.CatchConversion(&err)
 		// The flow's user lookup only checks that the row exists; the scoped
 		// account checks ran before (dailyScheduleScope).
@@ -293,7 +292,7 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 // assertFreshZoneAccess on the fresh rows, so a role or grant change after
 // dailyScheduleScope refuses the write. Failures carry reason lifecycle_error
 // (the scope helper's errors have no code).
-func authorizeLegacyScheduleWrite(ctx context.Context, tx *sql.Conn, actorID float64, username string, zoneID float64, scoped bool) error {
+func authorizeLegacyScheduleWrite(ctx context.Context, tx *farmConn, actorID float64, username string, zoneID float64, scoped bool) error {
 	var actor, role storedValue
 	var err error
 	// String(msg.authUsername || request.username || '').trim(): an empty

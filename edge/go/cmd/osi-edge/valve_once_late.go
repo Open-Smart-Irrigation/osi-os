@@ -143,7 +143,7 @@ func (b *backend) finalizeLateValveOnce(ctx context.Context, row valveOnceIntent
 	return tx.Commit()
 }
 
-func recordValveOnceEvent(ctx context.Context, tx *sql.Tx, row valveOnceIntent, reason string, payload jsvalue.Value, observedID string) error {
+func recordValveOnceEvent(ctx context.Context, tx *farmTx, row valveOnceIntent, reason string, payload jsvalue.Value, observedID string) error {
 	if observedID != "" {
 		var id int64
 		var raw sql.NullString

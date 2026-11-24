@@ -1,11 +1,4 @@
-// Package store is the SQLite adapter for the farm database, mirroring
-// osi-db-helper's ONE shared connection (WAL, synchronous=NORMAL,
-// foreign_keys=ON, busy_timeout=5000, wal_autocheckpoint=1000), which serves
-// every read and write of the flows, the command ledger's included, plus the
-// separate evidence connection of isolatedFarmingTransaction (the same
-// pragmas, then busy_timeout=15000 and synchronous=FULL), which Node-RED
-// opens fresh for each SDI-12 archive record. osi-command-ledger itself runs
-// on the shared connection: every caller passes it a new osiDb.Database.
+// Package store contains SQLite utilities for the farm database.
 package store
 
 import (
@@ -24,11 +17,10 @@ import (
 	"modernc.org/sqlite"
 )
 
-// Store owns the shared connection and the evidence connection.
+// Store owns the shared connection.
 type Store struct {
-	db     *sql.DB
-	ledger *sql.Conn
-	path   string
+	db   *sql.DB
+	path string
 }
 
 func dsn(path string, pragmas [][2]string) string {
@@ -50,15 +42,7 @@ var writerPragmas = [][2]string{
 	{"wal_autocheckpoint", "1000"},
 }
 
-// ledgerPragmas are isolatedFarmingTransaction's: PRAGMAS, then
-// busy_timeout=15000 and synchronous=FULL (index.js:433-435).
-var ledgerPragmas = append(append([][2]string{}, writerPragmas...),
-	[2]string{"busy_timeout", "15000"},
-	[2]string{"synchronous", "FULL"},
-)
-
-// Open enables WAL on the database at path (asserting the mode took effect)
-// and returns the store with its dedicated ledger connection.
+// Open enables WAL on the database at path and verifies the mode.
 func Open(path string) (*Store, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
@@ -83,45 +67,23 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("expected database WAL mode, got %q", mode)
 	}
-	ledgerPool, err := sql.Open("sqlite", dsn(absolute, ledgerPragmas))
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	// The evidence connection is one connection so its commits serialise on
-	// it and its FULL/15000 pragmas cannot leak into the shared one.
-	ledgerPool.SetMaxOpenConns(1)
-	ledgerPool.SetMaxIdleConns(1)
-	ledger, err := ledgerPool.Conn(ctx)
-	if err != nil {
-		db.Close()
-		ledgerPool.Close()
-		return nil, err
-	}
-	return &Store{db: db, ledger: ledger, path: absolute}, nil
+	return &Store{db: db, path: absolute}, nil
 }
 
 // DB exposes the shared connection (a pool of exactly one).
 func (s *Store) DB() *sql.DB { return s.db }
 
-// Ledger exposes the evidence connection (isolatedFarmingTransaction).
-func (s *Store) Ledger() *sql.Conn { return s.ledger }
-
 // SQLiteVersion reports SELECT sqlite_version().
 func (s *Store) SQLiteVersion() (string, error) {
 	var version string
-	if err := s.ledger.QueryRowContext(context.Background(), "SELECT sqlite_version()").Scan(&version); err != nil {
+	if err := s.db.QueryRowContext(context.Background(), "SELECT sqlite_version()").Scan(&version); err != nil {
 		return "", err
 	}
 	return version, nil
 }
 
-// Close releases the evidence connection and the shared connection.
-func (s *Store) Close() error {
-	ledgerErr := s.ledger.Close()
-	dbErr := s.db.Close()
-	return errors.Join(ledgerErr, dbErr)
-}
+// Close releases the shared connection.
+func (s *Store) Close() error { return s.db.Close() }
 
 // Tx runs fn inside one BEGIN IMMEDIATE transaction on the shared
 // connection: commit on success, rollback on any failure (a failed rollback
@@ -138,6 +100,11 @@ func WithImmediateTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Conn) erro
 		return err
 	}
 	defer conn.Close()
+	return ImmediateTxOnConn(ctx, conn, fn)
+}
+
+// ImmediateTxOnConn runs a transaction on a connection owned by the caller.
+func ImmediateTxOnConn(ctx context.Context, conn *sql.Conn, fn func(*sql.Conn) error) (err error) {
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}

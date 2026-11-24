@@ -56,8 +56,8 @@ func replyScheduleError(w http.ResponseWriter, err error) {
 }
 
 type scheduleQueryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*farmRows, error)
+	QueryRowContext(context.Context, string, ...any) *farmRow
 }
 
 func scheduleAuthSecret() (string, error) {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"log"
 	"os"
@@ -12,14 +11,14 @@ import (
 )
 
 // startDBWatchdog is the deadlock detector for the single shared connection.
-// With OSI_EDGE_DB_WATCHDOG=<seconds> set, it asks the pool for the
+// With OSI_EDGE_DB_WATCHDOG=<seconds> set, it joins the FIFO queue for the
 // connection every second; when it cannot have it within that many seconds,
 // some goroutine holds it (a transaction, an open Rows or a sql.Conn) while
 // another one, possibly the holder itself, waits for it. The watchdog then
 // writes every goroutine's stack to stderr and exits with status 70, so a
 // replay fails at the site instead of hanging until its timeout. Unset (the
 // default), it does nothing.
-func startDBWatchdog(ctx context.Context, db *sql.DB) {
+func startDBWatchdog(ctx context.Context, db *farmDB) {
 	seconds, err := strconv.Atoi(os.Getenv("OSI_EDGE_DB_WATCHDOG"))
 	if err != nil || seconds <= 0 {
 		return

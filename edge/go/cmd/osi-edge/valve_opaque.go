@@ -11,7 +11,7 @@ import (
 )
 
 func loadValveControl(ctx context.Context, q interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryRowContext(context.Context, string, ...any) *farmRow
 }, eui string) (jsvalue.Value, error) {
 	var raw sql.NullString
 	err := q.QueryRowContext(ctx, "SELECT conditional_control_json FROM valve_settings WHERE device_eui=?", eui).Scan(&raw)
@@ -21,7 +21,7 @@ func loadValveControl(ctx context.Context, q interface {
 	return valveStoredJSON(raw.String)
 }
 
-func writeValveControl(ctx context.Context, tx *sql.Tx, eui string, control jsvalue.Value) error {
+func writeValveControl(ctx context.Context, tx *farmTx, eui string, control jsvalue.Value) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO valve_settings(device_eui, conditional_control_json) VALUES (?,?)
 		ON CONFLICT(device_eui) DO UPDATE SET conditional_control_json=excluded.conditional_control_json`, eui, valveJSON(control))
 	return err

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"strings"
 	"testing"
 )
@@ -11,7 +10,7 @@ import (
 // order below is Node 22's ['...'].sort((a, b) => a.localeCompare(b)) for
 // UUID-shaped values that differ only in case: lower case first.
 func TestLifecycleScheduleOrderMatchesLocaleCompare(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
+	db, err := openTestFarmDB("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

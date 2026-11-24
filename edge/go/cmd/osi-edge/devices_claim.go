@@ -143,7 +143,7 @@ type scopeUser struct {
 	disabled bool
 }
 
-// scopeQuerier is *sql.DB, *sql.Tx or *sql.Conn.
+// scopeQuerier is *farmDB, *farmTx or *farmConn.
 type scopeQuerier = scheduleQueryer
 
 // loadScopeUser is osi-scope-helper loadUser: `if (!userUuid)` throws 500,
@@ -1160,7 +1160,7 @@ type claimState struct {
 	generation  *string
 }
 
-func readClaimState(ctx context.Context, tx *sql.Tx, eui string, strega bool) (*claimState, *claimState, error) {
+func readClaimState(ctx context.Context, tx *farmTx, eui string, strega bool) (*claimState, *claimState, error) {
 	var id sql.NullInt64
 	var userID, zoneID storedValue
 	var deletedAt, typeID sql.NullString
@@ -1274,7 +1274,7 @@ func sameClaimValue(stored storedValue, fence *float64) bool {
 // assertClaimAuthorization is claim.js assertAuthorizationTx, which binds
 // Number(authorization.userId): the double node-sqlite3 read back for the
 // row. User 123456789012345700 passes the spelled gate and is refused here.
-func assertClaimAuthorization(ctx context.Context, tx *sql.Tx, userID int64) error {
+func assertClaimAuthorization(ctx context.Context, tx *farmTx, userID int64) error {
 	var disabled sql.NullString
 	err := tx.QueryRowContext(ctx, "SELECT disabled_at FROM users WHERE id=? LIMIT 1", float64(userID)).Scan(&disabled)
 	if err != nil {

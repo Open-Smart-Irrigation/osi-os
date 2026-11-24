@@ -255,7 +255,7 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 	return len(ids), waits, flushed.failure()
 }
 
-func setPlanMarker(ctx context.Context, tx *sql.Tx, key string, value jsvalue.Value) error {
+func setPlanMarker(ctx context.Context, tx *farmTx, key string, value jsvalue.Value) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO app_settings(key,value,updated_at)
 		VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, valveJSON(value))
@@ -385,7 +385,7 @@ func storedBufferBytes(v jsvalue.Value) ([]byte, bool) {
 // not by the listed key, so a listed key in another case or storage class
 // (a BLOB) clears and sends nothing unless that TEXT marker holds the same
 // value.
-func takeValvePlan(ctx context.Context, db *sql.DB, eui, raw string, pendingIDs []jsvalue.Value) ([]jsvalue.Value, error) {
+func takeValvePlan(ctx context.Context, db *farmDB, eui, raw string, pendingIDs []jsvalue.Value) ([]jsvalue.Value, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -424,7 +424,7 @@ func takeValvePlan(ctx context.Context, db *sql.DB, eui, raw string, pendingIDs 
 	return rows, tx.Commit()
 }
 
-func enqueuePlanPush(ctx context.Context, db *sql.DB, radio *valveRadio, eui string, row jsvalue.Value) (string, error) {
+func enqueuePlanPush(ctx context.Context, db *farmDB, radio *valveRadio, eui string, row jsvalue.Value) (string, error) {
 	device, valid := normalizeValveDispatchEUI(eui)
 	if !valid {
 		return "invalid_device_eui", errInvalidValveEUI

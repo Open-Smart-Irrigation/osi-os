@@ -1,7 +1,6 @@
 package main
 
 import (
-	"database/sql"
 	"io"
 	"log"
 	"net/http"
@@ -19,7 +18,7 @@ import (
 )
 
 type backend struct {
-	db        *sql.DB
+	db        *farmDB
 	testHooks bool
 	ingest    *ingest.Service
 	cloud     *cloudmqtt.Client

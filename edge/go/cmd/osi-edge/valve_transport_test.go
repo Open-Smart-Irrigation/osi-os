@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -33,7 +32,7 @@ func TestValveAttemptIsDurableBeforeEnqueue(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := t.Context()
-			db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "valves.db"))
+			db, err := openTestFarmDB("sqlite", filepath.Join(t.TempDir(), "valves.db"))
 			if err != nil {
 				t.Fatal(err)
 			}

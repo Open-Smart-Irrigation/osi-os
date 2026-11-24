@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 
 	"osi-edge/internal/ingest"
@@ -95,12 +94,11 @@ func TestCloverHistoryProfilesAndDates(t *testing.T) {
 
 func testKiwiBackend(t *testing.T) *backend {
 	t.Helper()
-	db, err := sql.Open("sqlite", ":memory:")
+	db, err := openTestFarmDB("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`
 		PRAGMA foreign_keys = ON;
 		CREATE TABLE devices (deveui TEXT PRIMARY KEY);

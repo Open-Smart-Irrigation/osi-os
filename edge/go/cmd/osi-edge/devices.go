@@ -39,7 +39,7 @@ func deviceAuth401(w http.ResponseWriter, text string) {
 	)
 }
 
-func rowsToValues(rows *sql.Rows) ([]jsvalue.Value, error) {
+func rowsToValues(rows *farmRows) ([]jsvalue.Value, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
@@ -81,7 +81,7 @@ func sqlValue(raw *any) jsvalue.Value {
 	}
 }
 
-func queryValues(ctx context.Context, db *sql.DB, query string, args ...any) ([]jsvalue.Value, error) {
+func queryValues(ctx context.Context, db *farmDB, query string, args ...any) ([]jsvalue.Value, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

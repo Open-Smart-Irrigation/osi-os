@@ -1,7 +1,6 @@
 package main
 
 import (
-	"database/sql"
 	"testing"
 
 	"osi-edge/internal/jsvalue"
@@ -9,7 +8,7 @@ import (
 
 // The credential checks rely on the driver keeping the storage class.
 func TestStoredValueStorageClass(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
+	db, err := openTestFarmDB("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

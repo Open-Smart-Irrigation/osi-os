@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"log"
 	"slices"
 	"time"
@@ -10,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"osi-edge/internal/jsvalue"
-	"osi-edge/internal/store"
 )
 
 func pendingFixedValveTransition(transition jsvalue.Value) bool {
@@ -152,7 +150,7 @@ func (b *backend) conditionalGenerationNeedsWork(ctx context.Context, eui string
 
 func (b *backend) prepareFixedValveTransition(ctx context.Context, eui string, now time.Time) (jsvalue.Value, error) {
 	var transition jsvalue.Value
-	err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) error {
+	err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {
 		p := jsvalue.Property
 		control, err := loadValveControl(ctx, tx, eui)
 		if err != nil {
@@ -246,7 +244,7 @@ func (b *backend) sendFixedValveTransition(ctx context.Context, eui string, tran
 		if err != nil {
 			return err
 		}
-		if err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) error {
+		if err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {
 			return supersedePlanClock(ctx, tx, eui, planFlushResult{id: flush.id})
 		}); err != nil {
 			return err
@@ -275,7 +273,7 @@ func (b *backend) sendFixedValveTransition(ctx context.Context, eui string, tran
 }
 
 func (b *backend) applyFixedValveTransition(ctx context.Context, eui string, prepared jsvalue.Value) error {
-	return store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) error {
+	return b.db.withImmediateTx(ctx, func(tx *farmConn) error {
 		control, err := loadValveControl(ctx, tx, eui)
 		if err != nil {
 			return err

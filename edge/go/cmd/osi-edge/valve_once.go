@@ -217,7 +217,7 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 // setValveOnceSchedule is store.js updateSchedule, whose scheduleScope
 // refuses a key that is not 16 hex digits; the caller's transaction then
 // rolls back every write it made with it.
-func setValveOnceSchedule(ctx context.Context, tx *sql.Tx, row valveOnceIntent, state string, firedAt any) error {
+func setValveOnceSchedule(ctx context.Context, tx *farmTx, row valveOnceIntent, state string, firedAt any) error {
 	if _, valid := normalizeValveDispatchEUI(row.valve.eui); !valid {
 		return fmt.Errorf("updateSchedule: %w", errInvalidValveEUI)
 	}

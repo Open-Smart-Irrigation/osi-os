@@ -22,7 +22,6 @@ import (
 	"osi-edge/internal/auth"
 	"osi-edge/internal/httpbody"
 	"osi-edge/internal/jsvalue"
-	"osi-edge/internal/store"
 )
 
 func init() {
@@ -359,7 +358,7 @@ func (b *backend) createScopedZone(ctx context.Context, w http.ResponseWriter, a
 	zoneUUID, assignmentUUID := hex.EncodeToString(ids[:16]), hex.EncodeToString(ids[16:])
 	gateway, now := zoneGateway(true), timestamp()
 	var id int64
-	err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) error {
+	err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {
 		result, err := tx.ExecContext(ctx, `INSERT INTO irrigation_zones
 			(name,user_id,zone_uuid,gateway_device_eui,sync_version,created_at,updated_at)
 			VALUES (?,?,?,?,1,?,?)`, name, actor.id, zoneUUID, gateway, now, now)
@@ -443,7 +442,7 @@ func (b *backend) renameZone(w http.ResponseWriter, r *http.Request, path params
 	var zoneUUID storedValue
 	var version float64
 	var changed bool
-	err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) error {
+	err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {
 		row := tx.QueryRowContext(ctx, `SELECT zone_uuid, name, COALESCE(sync_version,0) FROM irrigation_zones
 			WHERE id=? AND user_id=? AND deleted_at IS NULL LIMIT 1`, id, owner)
 		// osi-entity-name renameZoneInTransaction: row.name === name is strict,
@@ -517,7 +516,7 @@ func zoneNameFailure(w http.ResponseWriter, reason string, create bool) {
 }
 
 func queryZones(ctx context.Context, db interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryContext(context.Context, string, ...any) (*farmRows, error)
 }, query string, args ...any) ([]jsvalue.Value, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {

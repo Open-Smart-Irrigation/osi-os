@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"slices"
 	"time"
@@ -10,7 +9,7 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-func pauseManagedDailySchedule(ctx context.Context, tx *sql.Conn, zoneID float64, policyID string, now time.Time) (jsvalue.Value, error) {
+func pauseManagedDailySchedule(ctx context.Context, tx *farmConn, zoneID float64, policyID string, now time.Time) (jsvalue.Value, error) {
 	at := valveISO(now)
 	paused, err := tx.ExecContext(ctx, `UPDATE irrigation_policies SET enabled=0,updated_at=?,sync_version=COALESCE(sync_version,0)+1
 		WHERE policy_uuid=? AND enabled=1 AND deleted_at IS NULL`, at, policyID)

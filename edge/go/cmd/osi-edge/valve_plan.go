@@ -293,7 +293,7 @@ func insertPlanPushes(ctx context.Context, tx planWriter, eui string, pushes []p
 	return ids, nil
 }
 
-func invalidatePlanLifecycle(ctx context.Context, tx *sql.Tx, eui string, now time.Time) error {
+func invalidatePlanLifecycle(ctx context.Context, tx *farmTx, eui string, now time.Time) error {
 	control, err := loadValveControl(ctx, tx, eui)
 	if err != nil {
 		return err

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"log"
 	"os"
@@ -16,7 +15,7 @@ const sessionRefreshMarker = "/data/db/osi_session_refresh_v1"
 
 // refreshSessionsOnce runs before HTTP can accept a token signed by the old
 // key. Like osi-local-password-reset, it retries a failed check at the next boot.
-func refreshSessionsOnce(parent context.Context, db *sql.DB) {
+func refreshSessionsOnce(parent context.Context, db *farmDB) {
 	marker := imagePath(sessionRefreshMarker)
 	if _, err := os.Stat(marker); err == nil {
 		return
@@ -29,7 +28,7 @@ func refreshSessionsOnce(parent context.Context, db *sql.DB) {
 	}
 }
 
-func refreshSessionFiles(ctx context.Context, db *sql.DB, marker, now string) error {
+func refreshSessionFiles(ctx context.Context, db *farmDB, marker, now string) error {
 	affected, err := sessionRefreshNeeded(ctx, db)
 	if err != nil {
 		return fmt.Errorf("check first-account password: %w", err)
@@ -68,7 +67,7 @@ func refreshSessionFiles(ctx context.Context, db *sql.DB, marker, now string) er
 	return nil
 }
 
-func sessionRefreshNeeded(ctx context.Context, db *sql.DB) (bool, error) {
+func sessionRefreshNeeded(ctx context.Context, db *farmDB) (bool, error) {
 	var affected, settings bool
 	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=1
 		AND COALESCE(auth_mode,'local')<>'server' AND COALESCE(substr(password_hash,1,2),'')<>'$2')`).Scan(&affected)

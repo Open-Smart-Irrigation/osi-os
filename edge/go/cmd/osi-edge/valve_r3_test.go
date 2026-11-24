@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"testing"
 )
@@ -11,7 +10,7 @@ import (
 // whitespace (tab, NBSP, BOM, line terminators) but not NEL, and Number(linked)
 // decides the link.
 func TestValveRuntimeGatewayJSTrim(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
+	db, err := openTestFarmDB("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +90,7 @@ func TestValveEncoderFault(t *testing.T) {
 	if phase != "UNKNOWN" || detail != "context deadline exceeded" {
 		t.Errorf("non-SQLite fault: %q %q", phase, detail)
 	}
-	db, err := sql.Open("sqlite", ":memory:")
+	db, err := openTestFarmDB("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

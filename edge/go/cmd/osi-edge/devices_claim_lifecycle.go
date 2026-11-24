@@ -14,7 +14,7 @@ var errClaimControlMalformed = errors.New("conditional_control_malformed")
 
 // The claim holds the valve writer and its transaction while replacing the
 // lifecycle authority. Any malformed control rolls back the binding change.
-func supersedeClaimLifecycle(ctx context.Context, tx *sql.Tx, eui, now string) error {
+func supersedeClaimLifecycle(ctx context.Context, tx *farmTx, eui, now string) error {
 	var raw sql.NullString
 	if err := tx.QueryRowContext(ctx, "SELECT conditional_control_json FROM valve_settings WHERE UPPER(device_eui)=?", eui).Scan(&raw); err != nil {
 		return err

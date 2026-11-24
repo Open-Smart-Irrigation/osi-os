@@ -256,7 +256,7 @@ func (b *backend) maintainValveClockSettings(ctx context.Context, now time.Time,
 // under its upper-cased spelling), and that throw ends runHousekeeping, so
 // runValveTick never reaches runClockTick. scheduler_status and
 // skip_today_date are synced columns, so the UPDATE bumps sync_version.
-func resetValveSkipToday(ctx context.Context, db *sql.DB, storedKey string) error {
+func resetValveSkipToday(ctx context.Context, db *farmDB, storedKey string) error {
 	eui := jsvalue.Upper(storedKey)
 	if _, err := db.ExecContext(ctx, "INSERT OR IGNORE INTO valve_settings(device_eui) VALUES (?)", eui); err != nil {
 		return fmt.Errorf("valve SKIP_TODAY reset %q: %w", eui, err)

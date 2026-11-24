@@ -2,14 +2,13 @@ package main
 
 import (
 	"context"
-	"database/sql"
 
 	"github.com/google/uuid"
 
 	"osi-edge/internal/jsvalue"
 )
 
-func valveConditionallyConfigured(ctx context.Context, tx *sql.Tx, eui string, control jsvalue.Value) (bool, error) {
+func valveConditionallyConfigured(ctx context.Context, tx *farmTx, eui string, control jsvalue.Value) (bool, error) {
 	if control.Get("mode").MustString() == "CONDITIONAL" {
 		return true, nil
 	}
@@ -19,7 +18,7 @@ func valveConditionallyConfigured(ctx context.Context, tx *sql.Tx, eui string, c
 	return conditional, err
 }
 
-func observeValveIncident(ctx context.Context, tx *sql.Tx, eui string, control *jsvalue.Value, run, at string) error {
+func observeValveIncident(ctx context.Context, tx *farmTx, eui string, control *jsvalue.Value, run, at string) error {
 	configured, err := valveConditionallyConfigured(ctx, tx, eui, *control)
 	if err != nil || !configured {
 		return err
@@ -43,7 +42,7 @@ func observeValveIncident(ctx context.Context, tx *sql.Tx, eui string, control *
 	return nil
 }
 
-func reconcileValveIncident(ctx context.Context, tx *sql.Tx, eui string, control *jsvalue.Value, at string) error {
+func reconcileValveIncident(ctx context.Context, tx *farmTx, eui string, control *jsvalue.Value, at string) error {
 	revision, incident := control.Get("desired_revision"), control.Get("incident")
 	if !revision.Truthy() || incident.Get("state").MustString() != "ENDED" || !incident.Get("ended").Bool ||
 		incident.Get("retry_revision").MustString() != revision.MustString() ||

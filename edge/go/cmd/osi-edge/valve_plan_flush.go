@@ -309,7 +309,7 @@ func (b *backend) finishPlanFlush(ctx context.Context, eui string, control jsval
 	return result, tx.Commit()
 }
 
-func invalidatePlanFlushOwner(ctx context.Context, tx *sql.Tx, eui string, result planFlushResult, control *jsvalue.Value, owner jsvalue.Value, now time.Time) error {
+func invalidatePlanFlushOwner(ctx context.Context, tx *farmTx, eui string, result planFlushResult, control *jsvalue.Value, owner jsvalue.Value, now time.Time) error {
 	p := jsvalue.Property
 	id, kind, queue := owner.Get("id").MustString(), owner.Get("type").MustString(), owner.Get("queue_id")
 	at := jsvalue.Str(valveISO(now))

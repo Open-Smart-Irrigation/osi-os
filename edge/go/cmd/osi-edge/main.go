@@ -103,11 +103,11 @@ func runActive(ctx context.Context, beforeDial func() error) error {
 	return nil
 }
 
-func openDB(path string) (*sql.DB, error) {
+func openDB(path string) (*farmDB, error) {
 	return openDBContext(context.Background(), path)
 }
 
-func openDBContext(parent context.Context, path string) (*sql.DB, error) {
+func openDBContext(parent context.Context, path string) (*farmDB, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -117,7 +117,7 @@ func openDBContext(parent context.Context, path string) (*sql.DB, error) {
 		"mode":    {"rw"},
 		"_pragma": sharedConnectionPragmas,
 	}.Encode()
-	db, err := sql.Open(nodeTextDriver, dsn.String())
+	pool, err := sql.Open(nodeTextDriver, dsn.String())
 	if err != nil {
 		return nil, err
 	}
@@ -125,11 +125,12 @@ func openDBContext(parent context.Context, path string) (*sql.DB, error) {
 	// command ledger's included, on ONE shared connection through a FIFO
 	// queue (ensureSharedDatabase + enqueueOperation). The backend copies
 	// that topology: one connection for reads and writes, kept open.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(0)
-	db.SetConnMaxIdleTime(0)
+	pool.SetMaxOpenConns(1)
+	pool.SetMaxIdleConns(1)
+	pool.SetConnMaxLifetime(0)
+	pool.SetConnMaxIdleTime(0)
 
+	db := &farmDB{pool: pool}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	var mode string

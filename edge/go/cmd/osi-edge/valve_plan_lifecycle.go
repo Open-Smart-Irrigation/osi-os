@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"math"
 	"slices"
@@ -11,7 +10,6 @@ import (
 	"github.com/google/uuid"
 
 	"osi-edge/internal/jsvalue"
-	"osi-edge/internal/store"
 )
 
 func validValveLifecycle(value jsvalue.Value) bool {
@@ -345,7 +343,7 @@ func (b *backend) resendLifecycleClear(ctx context.Context, eui string, control 
 		return 0, err
 	}
 	if slices.ContainsFunc(rows, preacceptancePlanFailure) {
-		err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) error {
+		err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {
 			policyID, retiredIDs := lifecycleBindingKeys(lifecycle)
 			binding, err := readValveLifecycleBinding(ctx, tx, eui, policyID, retiredIDs, false)
 			if err != nil {

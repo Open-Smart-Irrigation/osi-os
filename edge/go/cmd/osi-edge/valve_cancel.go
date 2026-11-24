@@ -320,7 +320,7 @@ func (b *backend) markValveCancelled(ctx context.Context, eui, id, reason, at st
 	return tx.Commit()
 }
 
-func markFlushedValvePushes(ctx context.Context, tx *sql.Tx, eui string) error {
+func markFlushedValvePushes(ctx context.Context, tx *farmTx, eui string) error {
 	// The shared valve writer fences this flush from the clock tick. A
 	// debounced plan and an unattempted lifecycle clear were never on air.
 	_, err := tx.ExecContext(ctx, `UPDATE valve_schedule_pushes SET state='FAILED',error='not_resent_q02c'

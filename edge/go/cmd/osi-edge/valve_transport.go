@@ -685,7 +685,7 @@ type valvePreEncoderError struct{ err error }
 func (e valvePreEncoderError) Error() string { return e.err.Error() }
 func (e valvePreEncoderError) Unwrap() error { return e.err }
 
-func recordScopedValveIntent(ctx context.Context, tx *sql.Tx, eui, id, actor string, now time.Time) error {
+func recordScopedValveIntent(ctx context.Context, tx *farmTx, eui, id, actor string, now time.Time) error {
 	detail := jsvalue.Obj(
 		jsvalue.Property("commandId", jsvalue.Str(id)),
 		jsvalue.Property("commandType", jsvalue.Str(valveOpen)),

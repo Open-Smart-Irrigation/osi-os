@@ -199,7 +199,7 @@ func (b *backend) recordValveACK(ctx context.Context, event jsvalue.Value, recei
 	return nil
 }
 
-func settleValvePushACK(ctx context.Context, tx *sql.Tx, eui, generation, stamp string, ack valveACK, control jsvalue.Value) (bool, error) {
+func settleValvePushACK(ctx context.Context, tx *farmTx, eui, generation, stamp string, ack valveACK, control jsvalue.Value) (bool, error) {
 	at := valveInstant(stamp)
 	if at.IsZero() {
 		return false, nil
@@ -339,7 +339,7 @@ func valveACKProvenUndelivered(transport, control jsvalue.Value) bool {
 	return false
 }
 
-func markValveClearReady(ctx context.Context, tx *sql.Tx, eui, generation string, control jsvalue.Value, at string) error {
+func markValveClearReady(ctx context.Context, tx *farmTx, eui, generation string, control jsvalue.Value, at string) error {
 	revision, ids := control.Get("desired_revision"), control.Get("required_push_ids")
 	expectedGeneration := control.Get("generation")
 	if !revision.Truthy() || len(ids.List) == 0 || (expectedGeneration.Truthy() && expectedGeneration.MustString() != generation) {

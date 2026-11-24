@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"math"
 	"testing"
@@ -12,7 +11,7 @@ import (
 
 // storedValue follows what node-sqlite3 hands the flows for each storage class.
 func TestStoredValueJSSemantics(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
+	db, err := openTestFarmDB("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +73,7 @@ func TestVerifierVersionNumber(t *testing.T) {
 // A BLOB user_uuid binds back as a BLOB: the scope helpers find the BLOB row
 // and only BLOB grants, never the TEXT twin with the same bytes.
 func TestScopeHelpersBindStorageClass(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
+	db, err := openTestFarmDB("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
