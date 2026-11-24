@@ -74,13 +74,13 @@ func (s *Service) HandleOnReceipt(name string, fn Handler) {
 }
 
 // Start connects as the flows' local broker node does: MQTT 3.1.1, client id
-// "nodered", clean session off, QoS 1, so queued uplinks survive a restart
-// and carry across a backend switch.
+// "nodered", clean session off, keepalive 0 (no PINGREQ), QoS 1, so queued
+// uplinks survive a restart and carry across a backend switch.
 func (s *Service) Start(ctx context.Context, brokerURL, clientID string, beforeDial func() error) error {
 	opts := mqtt.NewClientOptions().AddBroker(brokerURL).SetClientID(clientID).
 		SetProtocolVersion(4).SetCleanSession(false).SetAutoReconnect(true).
 		SetConnectRetry(true).SetConnectRetryInterval(2 * time.Second).SetOrderMatters(true).
-		SetAutoAckDisabled(true)
+		SetAutoAckDisabled(true).SetKeepAlive(0)
 	if len(opts.Servers) != 1 || (opts.Servers[0].Scheme != "tcp" && opts.Servers[0].Scheme != "mqtt") {
 		return fmt.Errorf("expected a TCP URL for the local broker")
 	}
