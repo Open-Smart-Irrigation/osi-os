@@ -218,22 +218,37 @@ func (u *zoneConfigUpdate) positiveNumber(column string, v jsvalue.Value, max fl
 	return true
 }
 
-var sqlite344RealScales = func() [2][3]*big.Float {
+// sqlite344RealScales holds the scale constants of sqlite3AtoF's long-double
+// path (1e±100, 1e±10, 1e±1) rounded to the given precision.
+func sqlite344RealScales(prec uint) [2][3]*big.Float {
 	var scales [2][3]*big.Float
 	for sign, constants := range [2][3]string{
 		{"1e-100", "1e-10", "1e-1"},
 		{"1e100", "1e10", "1e1"},
 	} {
 		for i, text := range constants {
-			scales[sign][i], _, _ = big.ParseFloat(text, 10, 64, big.ToNearestEven)
+			scales[sign][i], _, _ = big.ParseFloat(text, 10, prec, big.ToNearestEven)
 		}
 	}
 	return scales
-}()
+}
 
-// sqlite344Real mirrors the x86 SQLite 3.44.2 oracle's long-double path in
-// sqlite3AtoF for a finite positive JavaScript number's decimal spelling.
+var sqlite344RealScalesByPrec = map[uint][2][3]*big.Float{
+	64:  sqlite344RealScales(64),
+	113: sqlite344RealScales(113),
+}
+
+// sqlite344Real mirrors SQLite 3.44.2's long-double path in sqlite3AtoF for a
+// finite positive JavaScript number's decimal spelling. The long double is
+// 113-bit binary128 on the aarch64 gateway and 64-bit x87 extended on the x86
+// oracle (sqliteLongDoubleBits, per GOARCH); the two store different doubles
+// for about 18 in 100,000 spellings (edge/vectors/atof-sweep.js, measured on a
+// Pi 5 and on the x86 oracle).
 func sqlite344Real(decimal string) float64 {
+	return sqlite344RealPrec(decimal, sqliteLongDoubleBits)
+}
+
+func sqlite344RealPrec(decimal string, prec uint) float64 {
 	mantissa, exponent, _ := strings.Cut(decimal, "e")
 	integer, fraction, _ := strings.Cut(mantissa, ".")
 	power, _ := strconv.Atoi(exponent)
@@ -268,11 +283,12 @@ func sqlite344Real(decimal string) float64 {
 		return float64(significand)
 	}
 
-	scale := sqlite344RealScales[1]
+	scales := sqlite344RealScalesByPrec[prec]
+	scale := scales[1]
 	if power < 0 {
-		scale, power = sqlite344RealScales[0], -power
+		scale, power = scales[0], -power
 	}
-	value := new(big.Float).SetPrec(64).SetUint64(significand)
+	value := new(big.Float).SetPrec(prec).SetUint64(significand)
 	for i, step := range [...]int{100, 10, 1} {
 		for power >= step {
 			value.Mul(value, scale[i])
