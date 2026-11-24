@@ -80,8 +80,8 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	} else {
 		_, insertErr := b.db.ExecContext(ctx, `INSERT INTO irrigation_events
 			(user_id,irrigation_zone_id,action,reason,aggregate_kpa,threshold_kpa,duration_minutes,valve_deveui,payload_json)
-			VALUES (?,?,?,?,?,?,?,?,?)`, user, id, d.action, d.reason, d.aggregate, threshold,
-			d.minutes, scheduleSQLValue(valve), valveJSON(d.payload))
+			VALUES (?,?,?,?,?,?,?,?,?)`, user, id, d.action, d.reason, sqliteNumberLiteral(d.aggregate),
+			sqliteNumberLiteral(threshold), sqliteNumberLiteral(d.minutes), scheduleSQLValue(valve), valveJSON(d.payload))
 		if insertErr != nil {
 			log.Printf("daily schedule zone %g event: %v", id, insertErr)
 		}
