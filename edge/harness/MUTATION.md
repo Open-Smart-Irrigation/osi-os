@@ -264,6 +264,8 @@ fix head, with the same mutant ids:
 | B1, 06:00 tick | `r1-dispatch-mutation-eui` seed, `devices.deveui#1`, `nonhex` and `short` | TIER-B-FAIL ×2 (Go writes `actuator_log`, `devices.target_state`, an expectation and enqueues `4114`) | OK ×2 |
 | S1, 06:00 tick | same site, `lower` | LOGGED, less 4 (Node-RED opens the valve, Go does not) | OK |
 | B1, one-time tick | `074-valve-timers` setup-extra, `devices.deveui#2` (the ONCE valve), `nonhex` and `short` | TIER-B-FAIL ×2 (Go opens it and marks the schedule FIRED) | OK ×2 |
+| B1, clock tick | `074-valve-timers` setup-extra, `devices.deveui#1` (the WEEKLY valve), `nonhex` and `short` | TIER-B-FAIL ×2, attributable (Go enqueues FPort 12 to the malformed key, adds the push and a `valve_settings` row) | only the control's `event_uuid` difference, not attributable (below) |
+| S1, clock tick | same site, `lower` | TIER-B-FAIL, attributable (Go writes the push and `valve_settings` under the lower-case key; Node-RED upper-cases it) | as above |
 | B2, clock tick | `r1-dispatch-mutation-clock` setup, `valve_settings.last_clock_sync_queued_at#1` and `#2`, `garbage` | TIER-B-FAIL ×2 (Go inserts a CLOCK_SYNC push, enqueues FPort 12 or 13 and stamps `valve_settings`) | OK ×2 |
 
 Every other mutant of `r1-dispatch-mutation-eui` (10) and
@@ -274,7 +276,8 @@ rolls back the one-time skip, fire and settlement writes. The pass found it
 and the fix head carries it.
 
 The `074` control from setup-extra is TIER-B-FAIL at both heads, and so are
-the mutants that inherit it (marked `[base]`) plus `devices.deveui#2/lower`.
+the mutants that inherit it (marked `[base]`, among them every
+`devices.deveui#1` variant at the fix head) plus `devices.deveui#2/lower`.
 Every flagged effect there is the same `irrigation_events` row with
 `event_uuid` NULL on Go against `irrig-<gateway>-<n>` on the oracle after the
 restart from the snapshot. The continuous cassette replay of `074` is GREEN,
@@ -286,7 +289,9 @@ node edge/harness/mutate.js --scenario edge/harness/scenarios/r1-dispatch-mutati
 node edge/harness/mutate.js --scenario edge/harness/scenarios/074-valve-timers.json --operators malformed-valve-eui --steps setup-extra --backend-cmd <bin> --out <dir>
 ```
 
-One mutant took 40 to 120 s on a loaded host; the two r1 bases took about 25
+Commands in this file without `--operators` now also generate these two
+operators' mutants; pass `--operators` with the earlier names to reproduce the
+earlier counts. One mutant took 40 to 120 s on a loaded host; the two r1 bases took about 25
 and 45 minutes in parallel with other runs.
 
 ## Not covered
