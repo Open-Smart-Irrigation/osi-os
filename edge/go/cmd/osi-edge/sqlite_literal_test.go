@@ -15,6 +15,20 @@ func TestSQLiteNumberLiteral(t *testing.T) {
 	if got := sqliteNumberLiteral(float64(-30)); got != int64(-30) {
 		t.Errorf("-30 -> %#v", got)
 	}
+	// Digit-only spellings past int64 go through sqlite3AtoF; a large integer
+	// binds the integer its JS spelling names, not the double's exact value.
+	if got, ok := sqliteNumberLiteral(1e20).(float64); !ok || got != 1e20 {
+		t.Errorf("1e20 -> %#v", got)
+	}
+	if got := sqliteNumberLiteral(float64(123456789012345696)); got != int64(123456789012345700) {
+		t.Errorf("123456789012345696 -> %#v", got)
+	}
+	if got := sqliteNumberLiteral(math.Copysign(0, -1)); got != int64(0) {
+		t.Errorf("-0 -> %#v", got)
+	}
+	if got := sqliteNumberLiteral(math.NaN()); got == got {
+		t.Errorf("NaN -> %#v", got)
+	}
 	if got := sqliteNumberLiteral(nil); got != nil {
 		t.Errorf("nil -> %#v", got)
 	}

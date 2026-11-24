@@ -53,9 +53,9 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	if metric == "DENDRO" {
 		rows, err = queryZones(ctx, b.db, `SELECT zone_stress_summary,irrigation_action,action_reasoning,
 			date AS analytics_date,computed_at AS analytics_computed_at
-			FROM zone_daily_recommendations WHERE zone_id=? ORDER BY date DESC,computed_at DESC LIMIT 1`, id)
+			FROM zone_daily_recommendations WHERE zone_id=? ORDER BY date DESC,computed_at DESC LIMIT 1`, sqliteNumberLiteral(id))
 	} else {
-		rows, err = queryZones(ctx, b.db, dailySWTQuery(metric), id, valveISO(now.Add(-time.Hour)))
+		rows, err = queryZones(ctx, b.db, dailySWTQuery(metric), sqliteNumberLiteral(id), valveISO(now.Add(-time.Hour)))
 	}
 	if err != nil {
 		return err
@@ -63,7 +63,7 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	if scopedAccess() && zone.Get("enabled_scope_holders").MustNumber() < 1 {
 		log.Printf("daily schedule zone %g disabled after scope loss", id)
 		_, err := b.db.ExecContext(ctx, `UPDATE irrigation_schedules SET enabled=0, sync_version=COALESCE(sync_version,0)+1,
-			updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE irrigation_zone_id=?`, id)
+			updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE irrigation_zone_id=?`, sqliteNumberLiteral(id))
 		return err
 	}
 	var measurement jsvalue.Value
@@ -80,7 +80,7 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	} else {
 		_, insertErr := b.db.ExecContext(ctx, `INSERT INTO irrigation_events
 			(user_id,irrigation_zone_id,action,reason,aggregate_kpa,threshold_kpa,duration_minutes,valve_deveui,payload_json)
-			VALUES (?,?,?,?,?,?,?,?,?)`, user, id, d.action, d.reason, sqliteNumberLiteral(d.aggregate),
+			VALUES (?,?,?,?,?,?,?,?,?)`, sqliteNumberLiteral(user), sqliteNumberLiteral(id), d.action, d.reason, sqliteNumberLiteral(d.aggregate),
 			sqliteNumberLiteral(threshold), sqliteNumberLiteral(d.minutes), scheduleSQLValue(valve), valveJSON(d.payload))
 		if insertErr != nil {
 			log.Printf("daily schedule zone %g event: %v", id, insertErr)
@@ -92,7 +92,7 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	// The flow sends the decision and schedule stamp independently of dispatch.
 	at := valveISO(now)
 	if _, err := b.db.ExecContext(ctx, "UPDATE irrigation_schedules SET last_triggered_at=?,updated_at=? WHERE irrigation_zone_id=?",
-		at, at, id); err != nil {
+		at, at, sqliteNumberLiteral(id)); err != nil {
 		log.Printf("daily schedule zone %g stamp: %v", id, err)
 	}
 	if jsvalue.Trim(os.Getenv("CHIRPSTACK_APP_ACTUATORS")) == "" {

@@ -200,11 +200,13 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 			return scheduleRefusal(400, "", problem)
 		}
 		var zone, gateway, lastApplied, policy sql.NullString
+		// schedule-save.js verifyZoneOwnership embeds zone and user ids as SQL
+		// literals; the row itself is written with bound values (lifecycle.js).
 		err = tx.QueryRowContext(ctx, `SELECT z.zone_uuid,z.gateway_device_eui,CAST(s.last_applied_at AS TEXT),
 			(SELECT p.policy_uuid FROM irrigation_policies p WHERE p.zone_uuid=z.zone_uuid AND p.deleted_at IS NULL)
 			FROM irrigation_zones z LEFT JOIN irrigation_schedules s ON s.irrigation_zone_id=z.id
 			WHERE z.id=? AND z.deleted_at IS NULL AND (? OR z.user_id=?)`,
-			id, scoped, session.UserID).Scan(&zone, &gateway, &lastApplied, &policy)
+			sqliteNumberLiteral(id), scoped, sqliteNumberLiteral(session.UserID)).Scan(&zone, &gateway, &lastApplied, &policy)
 		if errors.Is(err, sql.ErrNoRows) {
 			return scheduleRefusal(404, "not_found", "Zone not found or access denied")
 		}

@@ -116,8 +116,9 @@ func (b *backend) configureZone(w http.ResponseWriter, r *http.Request, path par
 		return
 	}
 	var timezone string
+	// The flow embeds zone and owner ids as SQL literals in all three statements.
 	err = b.db.QueryRowContext(ctx, `SELECT timezone FROM irrigation_zones
-		WHERE id=? AND user_id=? AND deleted_at IS NULL`, id, owner).Scan(&timezone)
+		WHERE id=? AND user_id=? AND deleted_at IS NULL`, sqliteNumberLiteral(id), sqliteNumberLiteral(owner)).Scan(&timezone)
 	if errors.Is(err, sql.ErrNoRows) {
 		configResponseError(w, 404, "Zone not found or access denied", handler)
 		return
@@ -142,7 +143,7 @@ func (b *backend) configureZone(w http.ResponseWriter, r *http.Request, path par
 		// The existing SQLite trigger owns payload_json. Its key order and
 		// REAL rendering are part of the on-disk sync contract.
 		_, err = b.db.ExecContext(ctx, "UPDATE irrigation_zones SET "+strings.Join(update.sets, ",")+" WHERE id=? AND user_id=?",
-			append(update.args, id, owner)...)
+			append(update.args, sqliteNumberLiteral(id), sqliteNumberLiteral(owner))...)
 		if err != nil {
 			configResponseError(w, 500, zoneDBMessage(err), handler)
 			return
@@ -150,7 +151,7 @@ func (b *backend) configureZone(w http.ResponseWriter, r *http.Request, path par
 	}
 
 	rows, err := queryZones(ctx, b.db, "SELECT iz.id, iz.name, "+zoneConfigColumns+" FROM irrigation_zones iz WHERE iz.id=? AND iz.user_id=?",
-		id, owner)
+		sqliteNumberLiteral(id), sqliteNumberLiteral(owner))
 	if err != nil {
 		configResponseError(w, 500, zoneDBMessage(err), handler)
 		return

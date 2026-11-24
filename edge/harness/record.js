@@ -82,6 +82,15 @@ async function main() {
     fixtureSha256: fs.existsSync(path.join(o.out, 'fixture.db')) ? sha(path.join(o.out, 'fixture.db')) : (fixtureDb ? sha(fixtureDb) : null),
     node: process.versions.node, nodeRed: backend.info ? backend.info.metadata.nodeRed : undefined,
     oracleNode: backend.info ? backend.info.nodeVersion : undefined, oracleSqlite: backend.info ? backend.info.sqliteVersion : undefined };
+  // A setup SQL step that fails on the oracle tests nothing (both sides would
+  // fail alike); refuse the recording unless the step says it expects that.
+  const badSetup = expected ? [] : out.steps.filter((st, i) => st.kind === 'sql' && st.error
+    && !scenarios.flatMap((sc) => sc.steps)[i]?.expectSqlError);
+  if (badSetup.length) {
+    for (const st of badSetup) console.error('REFUSED setup SQL failed:', st.id, st.error);
+    process.exitCode = 2;
+    return;
+  }
   fs.writeFileSync(path.join(o.out, 'cassette.json'), JSON.stringify(out, null, 1) + '\n');
   console.log('RECORDED', out.steps.length, 'steps in', out.meta.seconds.toFixed(1), 's ->', o.out);
   if (expected) {
