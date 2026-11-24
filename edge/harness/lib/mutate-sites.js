@@ -121,21 +121,52 @@ function carriedRest(scenario, stepIndex, site, value) {
   return echoed ? rest : null;
 }
 
+// A carried stored key (variant carry: 'key'): every quoted sql literal equal
+// to the original key, in the mutated step and in later sql steps, and every
+// later http path segment equal to it, takes the mutated key, so the device
+// rows that name it stay joined. Returns the rewritten step and rest.
+function carriedKey(scenario, stepIndex, step, original, value) {
+  const from = sqlLiteral(original), to = sqlLiteral(value);
+  const sql = (text) => (typeof text === 'string' ? text.split(from).join(to) : text);
+  const mutated = { ...step, sql: sql(step.sql) };
+  let echoed = false;
+  const rest = scenario.steps.slice(stepIndex + 1).map((later) => {
+    let next = later;
+    if (typeof later.sql === 'string' && later.sql.includes(from)) { next = { ...next, sql: sql(later.sql) }; echoed = true; }
+    if (later.http && typeof later.http.path === 'string') {
+      const [pathname, query] = later.http.path.split(/\?(.*)/s);
+      const segments = pathname.split('/');
+      if (segments.includes(original)) {
+        const path = segments.map((x) => (x === original ? encodeURIComponent(value) : x)).join('/') + (query !== undefined ? '?' + query : '');
+        next = { ...next, http: { ...next.http, path } }; echoed = true;
+      }
+    }
+    return next;
+  });
+  return { step: mutated, rest: echoed ? rest : null };
+}
+
 // Mutants of a whole scenario, in step order. Ids are stable across heads:
 // scenario/step/site/operator/variant. A mutant with `rest` (a carried value)
 // runs the rewritten rest of the scenario after its step.
 function mutantsOf(scenario, operators, { columnsOf = () => [] } = {}) {
   const out = [];
+  const seen = new Set();
   scenario.steps.forEach((step, stepIndex) => {
     for (const site of sitesOf(step, columnsOf)) {
       for (const op of operators) {
         const variants = site.kind === 'pair' ? (op.pair ? op.pair(site.pair, site) : []) : (op.value ? op.value(site.value, site) : []);
         for (const v of variants) {
-          const mutated = site.build(site.kind === 'pair' ? v.pairs : v.value);
+          let mutated = site.build(site.kind === 'pair' ? v.pairs : v.value);
+          let rest = v.carry === true && site.container === 'body' ? carriedRest(scenario, stepIndex, site, v.value) : null;
+          if (v.carry === 'key' && site.container === 'sql') ({ step: mutated, rest } = carriedKey(scenario, stepIndex, step, site.value, v.value));
           if (JSON.stringify(mutated) === JSON.stringify(step)) continue;
+          // A carried key reaches the same mutant from each site that names it.
+          const shape = op.name + '/' + v.label + '/' + JSON.stringify([mutated, rest]);
+          if (v.carry === 'key' && seen.has(shape)) continue;
+          seen.add(shape);
           const m = { id: [scenario.name, step.id, site.label, op.name, v.label].join('/'), stepIndex, stepId: step.id,
             site: site.label, container: site.container, operator: op.name, variant: v.label, step: mutated };
-          const rest = v.carry && site.container === 'body' ? carriedRest(scenario, stepIndex, site, v.value) : null;
           if (rest) m.rest = rest;
           out.push(m);
         }

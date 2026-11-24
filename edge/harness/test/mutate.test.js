@@ -11,7 +11,7 @@ const op = (name) => loadOperators([name])[0];
 
 test('registry loads one operator per mutate-op file, names unique', () => {
   const names = loadOperators().map((o) => o.name);
-  assert.deepStrictEqual([...names].sort(), ['array-wrap', 'bracket-index', 'legacy-date', 'nul-char', 'numeric-string', 'real-in-integer', 'tostring-object']);
+  assert.deepStrictEqual([...names].sort(), ['array-wrap', 'bracket-index', 'legacy-date', 'malformed-valve-eui', 'nul-char', 'numeric-string', 'real-in-integer', 'tostring-object', 'unparseable-timestamp']);
   assert.throws(() => loadOperators(['nope']), /unknown operator/);
 });
 
@@ -186,4 +186,46 @@ test('a changed row with fewer columns than the oracle is less, not more', () =>
   assert.strictEqual(v.verdict, 'LOGGED');
   assert.deepStrictEqual(v.less.map((x) => x.col), ['sync_version']);
   assert.strictEqual(verdict(g, o).verdict, 'TIER-B-FAIL');
+});
+
+test('malformed-valve-eui rewrites a stored 16-hex device key and carries it', () => {
+  const steps = [
+    { id: 'seed', sql: "INSERT INTO devices(deveui, name, type_id) VALUES ('A840410000000001', 'Valve', 'STREGA_VALVE'); "
+      + "INSERT INTO valve_schedules(schedule_uuid, device_eui, kind) VALUES ('s1', 'A840410000000001', 'WEEKLY'); "
+      + "INSERT INTO valve_settings(device_eui, strega_generation) VALUES ('A840410000000001', 'GEN1');" },
+    { id: 'later-sql', sql: "UPDATE devices SET current_state='OPEN' WHERE deveui='A840410000000001';" },
+    { id: 'open', http: { method: 'POST', path: '/api/valve/A840410000000001?x=A840410000000001', body: {} } },
+    { id: 'other', http: { method: 'GET', path: '/api/valves' } },
+  ];
+  const mutants = mutantsOf({ name: 'dispatch', steps }, loadOperators(['malformed-valve-eui']));
+  // Three sites name the key; the carried rewrite makes them one mutant per variant.
+  assert.deepStrictEqual(mutants.map((m) => [m.site, m.variant]), [
+    ['sql.devices.deveui#1', 'nonhex'], ['sql.devices.deveui#1', 'short'], ['sql.devices.deveui#1', 'lower'],
+  ]);
+  const [nonhex, short, lower] = mutants;
+  assert.ok(!nonhex.step.sql.includes("'A840410000000001'"), nonhex.step.sql);
+  assert.strictEqual(nonhex.step.sql.split("'X840410000000001'").length - 1, 3);
+  assert.strictEqual(nonhex.rest[0].sql, "UPDATE devices SET current_state='OPEN' WHERE deveui='X840410000000001';");
+  assert.strictEqual(nonhex.rest[1].http.path, '/api/valve/X840410000000001?x=A840410000000001', 'path segments only, not the query');
+  assert.strictEqual(nonhex.rest[2], steps[3], 'steps that do not name the key are unchanged');
+  assert.match(short.step.sql, /VALUES \('A84041000000000', 'Valve'/);
+  assert.match(lower.step.sql, /VALUES \('a840410000000001', 'Valve'/);
+});
+
+test('malformed-valve-eui: no lower variant for an all-digit key, no site outside the key columns', () => {
+  const step = { id: 'seed', sql: "INSERT INTO devices(deveui, name) VALUES ('0016000000000001', 'A840410000000001'); "
+    + "INSERT INTO device_data(deveui, swt_1) VALUES ('A840410000000002', 1);" };
+  const mutants = mutantsOf({ name: 'dispatch', steps: [step] }, loadOperators(['malformed-valve-eui']));
+  assert.deepStrictEqual(mutants.map((m) => [m.site, m.variant]), [['sql.devices.deveui#1', 'nonhex'], ['sql.devices.deveui#1', 'short']]);
+  assert.ok(!mutants[0].rest, 'no later step names the key');
+  // The name column holds the same text as another key but is not rewritten: only the carried key is.
+  assert.match(mutants[0].step.sql, /\('X016000000000001', 'A840410000000001'\)/);
+});
+
+test('unparseable-timestamp replaces a parseable _at literal with garbage', () => {
+  const step = { id: 'seed', sql: "UPDATE valve_settings SET last_clock_sync_queued_at='2099-01-01T00:00:00Z', skip_today_date='2026-11-23';"
+    + " INSERT INTO devices(deveui, created_at, updated_at) VALUES ('A840410000000001', 'not a date', datetime('now'));" };
+  const mutants = mutantsOf({ name: 'dispatch', steps: [step] }, loadOperators(['unparseable-timestamp']));
+  assert.deepStrictEqual(mutants.map((m) => [m.site, m.variant]), [['sql.valve_settings.last_clock_sync_queued_at#1', 'garbage']]);
+  assert.match(mutants[0].step.sql, /last_clock_sync_queued_at='garbage'/);
 });
