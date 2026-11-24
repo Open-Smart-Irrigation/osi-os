@@ -173,11 +173,41 @@ function scanEntries(parsed) {
       }
     });
   }
+  // The HTTP dispatcher itself (test hooks and anything served outside the
+  // route table). Route handlers are cut like every other entry's handler.
+  const serve = parsed.flatMap((f) => f.funcs).find((x) => x.name === 'ServeHTTP' && x.recv === 'backend');
+  if (serve) entries.push({ kind: 'http', name: 'ServeHTTP', handler: 'ServeHTTP', recv: 'backend', registered: `${serve.file}:${serve.line}` });
   if (parsed.some((f) => f.funcs.some((fn) => fn.name === 'main' && fn.pkg === 'main' && !fn.recv))) {
     const fn = parsed.flatMap((f) => f.funcs).find((x) => x.name === 'main' && x.pkg === 'main' && !x.recv);
     entries.push({ kind: 'startup', name: 'main', handler: 'main', recv: null, registered: `${fn.file}:${fn.line}` });
   }
   return entries;
+}
+
+// Every registration call site must parse into an entry. Calls that pass a
+// variable name are allowed only inside the register* helpers themselves and
+// in the uplinkHandlers loop; anything else (a multi-line call, a closure
+// handler) is reported so the parser above gets extended.
+const REGISTER_CALL = /((?<![\w.])register(?:WithCatch|Timer|CalendarTimer|Uplink)?|\.ingest\.Handle(?:OnReceipt)?)\s*\(/g;
+function unparsedRegistrations(parsed, entries) {
+  const parsedAt = new Set(entries.map((e) => e.registered));
+  const out = [];
+  for (const f of parsed) {
+    const helpers = f.funcs.filter((fn) => !fn.recv && /^register/.test(fn.name));
+    const lines = f.code.split('\n');
+    lines.forEach((ln, i) => {
+      for (const m of ln.matchAll(REGISTER_CALL)) {
+        if (/^func\s/.test(ln)) continue;
+        const at = `${f.file}:${i + 1}`;
+        if (parsedAt.has(at)) continue;
+        const inHelper = helpers.some((fn) => i + 1 > fn.line && i + 1 <= fn.endLine);
+        const handlerLoop = /\.ingest\.Handle\(\s*h\.name\b/.test(ln) && /range\s+uplinkHandlers/.test(lines.slice(Math.max(0, i - 3), i).join('\n'));
+        if (inHelper || handlerLoop) continue;
+        out.push(`${at}: registration call ${m[1]}(...) did not parse into an entry point; extend scanEntries in edge/harness/lib/dispatch-scan.js`);
+      }
+    });
+  }
+  return out;
 }
 
 // ---- Call graph ----------------------------------------------------------
@@ -269,13 +299,14 @@ function scan(files, schemaSql, shared = [], { canary = true } = {}) {
   const handlerSet = new Set(entries.flatMap((e) => (e.fn ? [e.fn] : handlerFunc(graph, e))));
   for (const e of entries) {
     const starts = e.fn ? [e.fn] : handlerFunc(graph, e);
-    if (!starts.length) { problems.push(`${e.registered}: handler ${e.handler} for ${e.kind} ${e.name} not found`); e.effects = {}; e.viaShared = {}; continue; }
+    if (!starts.length) { problems.push(`${e.registered}: handler ${e.handler} for ${e.kind} ${e.name} not found`); e.effects = {}; e.viaShared = {}; e.sites = []; continue; }
     e.go = `${starts[0].file}:${starts[0].line}`;
     // BFS that does not enter another entry's handler (startup wires them all).
     const parent = new Map(starts.map((s) => [s, null]));
     const queue = [...starts];
     const effects = {};
     const viaShared = {};
+    const sites = [];
     while (queue.length) {
       const fn = queue.shift();
       if (sharedFuncs.has(fn) && !starts.includes(fn)) {
@@ -285,10 +316,11 @@ function scan(files, schemaSql, shared = [], { canary = true } = {}) {
         continue;
       }
       for (const h of sinks.get(fn) || []) {
-        if (effects[h.effect]) continue;
         const chain = [];
         for (let x = fn; x; x = parent.get(x)) chain.unshift(`${x.recv ? '(' + x.recv + ').' : ''}${x.name}`);
-        effects[h.effect] = { sink: h.sink, at: `${fn.file}:${h.line}`, chain };
+        const site = { effect: h.effect, sink: h.sink, at: `${fn.file}:${h.line}`, chain };
+        sites.push(site);
+        if (!effects[h.effect]) effects[h.effect] = site;
       }
       for (const next of graph.callees.get(fn) || []) {
         if (parent.has(next) || (handlerSet.has(next) && !starts.includes(next))) continue;
@@ -298,6 +330,15 @@ function scan(files, schemaSql, shared = [], { canary = true } = {}) {
     }
     e.effects = effects;
     e.viaShared = viaShared;
+    e.sites = sites;
+  }
+  problems.push(...unparsedRegistrations(parsed, entries));
+  // Sinks outside any function body (package-level vars, init expressions)
+  // would be invisible to the walk.
+  for (const f of parsed) {
+    const whole = sinksIn({ file: f.file, pkg: f.pkg, line: 1, body: f.code }, tables, []);
+    const inFuncs = sinkSites.filter((x) => x.file === f.file).length;
+    if (whole.length !== inFuncs) problems.push(`${f.file}: ${whole.length} sink site(s) in the file but ${inFuncs} inside function bodies; a sink outside a function is not walked`);
   }
   for (const effect of SINK_EFFECTS) {
     const n = sinkSites.filter((s) => s.effect === effect).length;

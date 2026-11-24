@@ -197,6 +197,24 @@ test('the canary fails when a sink class matches no Go site', () => {
   assert.match(problems(r), /canary: sink class cloud-mqtt matched no Go site/);
 });
 
+test('a registration the parser cannot read fails the scan', () => {
+  const src = GO_ROUTES.replace('registerUplink("strega", (*backend).ingestSTREGA)', 'registerUplink(\n\t\t"strega", (*backend).ingestSTREGA)');
+  const r = run(fakeInventory(), fakeRepo({ 'edge/go/cmd/osi-edge/routes.go': src }));
+  assert.match(problems(r), /registration call registerUplink\(\.\.\.\) did not parse/);
+});
+
+test('a sink outside any function body fails the scan', () => {
+  const extra = '\nvar startupPublish = b.cloud.Publish("devices/x/status", nil)\n';
+  const r = run(fakeInventory(), fakeRepo({ 'edge/go/cmd/osi-edge/routes.go': GO_ROUTES + extra }));
+  assert.match(problems(r), /sink site\(s\) in the file but .* inside function bodies/);
+});
+
+test('ServeHTTP is an entry point, so a direct dispatch from it needs an entry', () => {
+  const extra = '\nfunc (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {\n\tif r.URL.Path == "/__test/open" {\n\t\tb.dispatch(r.Context(), "A840410000000003")\n\t}\n}\n';
+  const r = run(fakeInventory(), fakeRepo({ 'edge/go/cmd/osi-edge/routes.go': GO_ROUTES + extra }));
+  assert.match(problems(r), /http ServeHTTP: reaches enqueue/);
+});
+
 test('a local variable named like a package function is not a call edge', () => {
   const src = 'package main\n\nfunc run() {\n\tos.WriteFile("x", nil, 0)\n}\n\nfunc (b *backend) h(run string) {\n\tuse(run)\n}\n\nfunc init() {\n\tregister("GET", "/x", (*backend).h)\n}\n';
   const s = scan([{ file: 'edge/go/cmd/osi-edge/a.go', text: src }], '', [], { canary: false });
@@ -219,7 +237,10 @@ test('the committed inventory fails only on checks marked open', () => {
   const r = verify({ inventory, io });
   const openIds = new Set();
   for (const e of inventory.entries) for (const c of e.checks) if (c.status === 'open') openIds.add(`${e.id}/${c.id}`);
-  const other = r.failures.filter((f) => !openIds.has(f.where));
+  // Only the three blocking markers are waived on an open check; a broken
+  // reference or probe on an open check still fails.
+  const waived = /^(status open|go is null|probe is null)/;
+  const other = r.failures.filter((f) => !(openIds.has(f.where) && waived.test(f.problem)));
   assert.deepStrictEqual(other, [], problems({ failures: other }));
   assert.ok(r.counts.checks >= 100, 'inventory keeps its checks');
 });

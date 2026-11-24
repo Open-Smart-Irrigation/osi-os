@@ -304,7 +304,7 @@ function scanText(result) {
   const out = [];
   for (const e of result.scanResult.entries) {
     out.push(`${e.kind} ${e.name}  [${e.recv ? '(' + e.recv + ').' : ''}${e.handler} ${e.go || '?'}]`);
-    for (const [k, v] of Object.entries(e.effects || {})) out.push(`    ${k}: ${v.sink} at ${v.at} via ${v.chain.join(' > ')}`);
+    for (const v of e.sites || []) out.push(`    ${v.effect}: ${v.sink} at ${v.at} via ${v.chain.join(' > ')}`);
     for (const [k, v] of Object.entries(e.viaShared || {})) out.push(`    shared ${k} via ${v.join(' > ')}`);
   }
   return out.join('\n');

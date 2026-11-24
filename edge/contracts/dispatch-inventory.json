@@ -10,7 +10,9 @@
   "reviewerSteps": [
     "Run `node edge/harness/verify-dispatch-inventory.js`. A FAIL line names the entry, the check and the reason; \"reaches ... but no inventory entry lists it\" prints the Go call chain from the entry point to the sink.",
     "For each entry point in the diff, open its section below and read the JS and Go lines of every check side by side. A Go change that moves a check after a write, drops it or widens it is the finding.",
-    "Replay the listed probe against the Go build (`node edge/harness/record.js --replay <oracle cassette> --out <dir> --backend-cmd <osi-edge>`). A red step on a check marked ok is a regression.",
+    "Replay the listed probe against the Go build (`node edge/harness/record.js --replay <oracle cassette> --out <dir> --backend-cmd <osi-edge>`). A red step on a check marked ok is a regression, unless the check's note names the known difference (one does: the payload timestamp on the 06:00 status publish).",
+    "Coverage is per entry point and effect class, not per sink site: an entry that already lists outbox covers every outbox site it reaches. `--scan` lists all sites, so a reviewer can see a new site under an existing class.",
+    "Rows 11, 21 and 28 are ordering properties marked ok; their probes exercise the code path but cannot detect a reordering.",
     "Run `node edge/harness/verify-dispatch-inventory.js --scan` to see every entry point and the effects the static scan reaches from it."
   ],
   "updateProcedure": [
@@ -39,7 +41,11 @@
     "`dc-cloud-status` (cloud captured): the manual open publishes `command_ack` twice and `status`; the one-time tick publishes nothing; the 06:00 tick publishes `status`. Go at 54def6ca17 replays RED 7/9: the manual open sends none of the three messages, and the 06:00 step differs only in the MQTT message id.",
     "`dc-valve-user-missing`: 401 `User not found` with no row and no radio call; after the username is restored the open is accepted. Go replays GREEN 7/7.",
     "`dc-noapp-daily` (no-app wrapper): the 06:00 tick writes its event row and schedule stamp and makes no radio call. Go, run with the variable unset, replays GREEN 6/6.",
-    "`dc-scoped-zone-create` (`--scoped`): the admin create answers 201; after the role becomes viewer the create answers 403 with no row. Go replays GREEN 5/5."
+    "`dc-scoped-zone-create` (`--scoped`): the admin create answers 201; after the role becomes viewer the create and the rename both answer 403 with no row. Go replays GREEN 6/6.",
+    "`dc-cloud-status-daily` (cloud captured): the 06:00 open publishes `devices/{eui}/status`. Go replays RED 5/6, and the only difference is the `timestamp` field inside the base64 payload, which the comparator does not normalise.",
+    "`dc-route-refusals`: registering an existing username answers 400 `Username already exists`; the schedule save answers 401 without a token and 400 for threshold 500; zone create answers 401 `User not found` when the token user is gone; none writes a row. A login whose stored password is plain text changes the user row (bcrypt rehash). Go replays GREEN 11/11.",
+    "`dc-timer-states`: the one-time tick marks a 30-minute-late schedule SKIPPED with no radio call; the clock tick sends no frame to the valve whose previous CLOCK_SYNC (queued an hour earlier) is unacknowledged, sends one to the control valve and resets a SKIP_TODAY from 2020; the 06:00 tick logs IRRIGATE for the valve held by a reserved conditional occurrence and makes no radio call. Go replays GREEN 8/8.",
+    "Existing scenarios newly used as probes were recorded and replayed at the same commit: `054-schedule-imported-once-due` GREEN 12/12, `r5-zsd-strega-eui` GREEN 19/19, `011-auth-slice` GREEN 21/21, `060-kiwi-ingest` GREEN 5/5."
   ],
   "sinkNotes": [
     "ChirpStack DeviceService requests, keyed by the `api.<X>Request{` literal: Enqueue (enqueue), FlushDeviceQueue (flush), CreateDevice (device-create), CreateDeviceKeys and UpdateDeviceKeys (device-keys), UpdateDevice (device-update), DeleteDevice (device-delete). Get and List requests are reads. Any other request type fails the scan until it gets a class in `edge/harness/lib/dispatch-scan.js`.",
@@ -192,8 +198,9 @@
           "goExcerpt": "if problem := b.valveDispatchScopeProblem(ctx, valve.eui, actorText); problem !=",
           "order": 8,
           "probe": "edge/harness/scenarios/dispatch/rd-nonhex-eui.json#open-nonhex",
-          "status": "ok",
-          "note": "The probe turns green on Go once B1 lands; it is the only probe that reaches this short-circuit."
+          "status": "open",
+          "finding": "probe-red",
+          "note": "Go has the short-circuit, but the only probes that reach it (rd-nonhex-eui, rd-noapp-manual) are red on Go until B1 and B4 land. Set ok when they turn green."
         },
         {
           "id": "hex-eui",
@@ -488,13 +495,13 @@
         {
           "id": "conflict",
           "row": 23,
-          "what": "Conflict check answers valve_busy",
+          "what": "Conflict check: a valve held by a reserved conditional occurrence gets no 06:00 downlink (valve_busy)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:409-469",
           "jsExcerpt": "async function findConflict(tx, deviceEui, id, nowMs, effectContext = {}) {",
           "go": "edge/go/cmd/osi-edge/valve_transport.go:140",
           "goExcerpt": "busy, err := b.conditionalValveHold(ctx, valve, commandID, time.Now())",
           "order": 11,
-          "probe": "edge/harness/scenarios/090-daily-schedule.json#swt-and-dendro-skips",
+          "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#daily-tick",
           "status": "ok"
         },
         {
@@ -517,8 +524,9 @@
           "go": "edge/go/cmd/osi-edge/daily_schedule.go:294-301",
           "goExcerpt": "gateway := jsvalue.Upper(jsvalue.Trim(os.Getenv(\"DEVICE_EUI\")))",
           "order": 13,
-          "probe": "edge/harness/scenarios/dispatch/dc-cloud-status.json#daily-tick",
-          "status": "ok"
+          "probe": "edge/harness/scenarios/dispatch/dc-cloud-status-daily.json#daily-tick",
+          "status": "ok",
+          "note": "Go replays RED 5/6 only on the timestamp field inside the base64 status payload (the T1 comparator does not normalise times inside MQTT payloads); topic, deviceEui, gatewayDeviceEui and state match."
         }
       ]
     },
@@ -594,7 +602,7 @@
           "go": "edge/go/cmd/osi-edge/valve_once.go:157-163",
           "goExcerpt": "if row.minutes < 1 || row.minutes > 255 {",
           "order": 4,
-          "probe": "edge/harness/scenarios/074-valve-timers.json#tick-due-once",
+          "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#once-tick",
           "status": "ok"
         },
         {
@@ -808,7 +816,7 @@
           "go": "edge/go/cmd/osi-edge/valve_timers.go:233-245",
           "goExcerpt": "var priorJSON sql.NullString",
           "order": 3,
-          "probe": "edge/harness/scenarios/070-timed-open.json#tick-clock",
+          "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#clock-tick",
           "status": "ok"
         },
         {
@@ -915,7 +923,7 @@
           "go": "edge/go/cmd/osi-edge/valve_timers.go:178-215",
           "goExcerpt": "if !last.IsZero() && (elapsed < -time.Minute || elapsed > 6*time.Hour) {",
           "order": 5,
-          "probe": "edge/harness/scenarios/070-timed-open.json#tick-clock",
+          "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#clock-tick",
           "status": "ok"
         }
       ]
@@ -984,7 +992,8 @@
           "goExcerpt": "func authorizeValveSchedule(ctx context.Context, db scheduleQueryer, eui string,",
           "order": 3,
           "probe": "edge/harness/scenarios/050-valve-schedules.json#viewer-post",
-          "status": "ok"
+          "status": "ok",
+          "note": "Record with --scoped; unscoped, the step answers 422 from validation."
         },
         {
           "id": "validation",
@@ -1107,7 +1116,7 @@
           "go": "edge/go/cmd/osi-edge/valve_uplink.go:33-36",
           "goExcerpt": "strega, gen2 := envValveValue(\"CHIRPSTACK_PROFILE_STREGA\"), envValveValue(\"CHIRP",
           "order": 1,
-          "probe": "edge/harness/scenarios/07E-valve-gen1.json#gen1-raw-empty-object",
+          "probe": "edge/harness/scenarios/060-kiwi-ingest.json#uplinks",
           "status": "ok"
         },
         {
@@ -1294,7 +1303,7 @@
           "go": "edge/go/cmd/osi-edge/secret.go:43-60",
           "goExcerpt": "func (b *backend) authSecret() (string, error) {",
           "order": 1,
-          "probe": "edge/harness/scenarios/010-auth.json#login-ok",
+          "probe": "edge/harness/scenarios/011-auth-slice.json#login-ok",
           "status": "ok"
         }
       ]
@@ -1321,7 +1330,7 @@
           "go": "edge/go/cmd/osi-edge/login.go:46-54",
           "goExcerpt": "length := password.Get(\"length\").MustNumber()",
           "order": 1,
-          "probe": "edge/harness/scenarios/010-auth.json#register-short",
+          "probe": "edge/harness/scenarios/011-auth-slice.json#register-short",
           "status": "ok"
         },
         {
@@ -1332,7 +1341,7 @@
           "go": "edge/go/cmd/osi-edge/login.go:61",
           "goExcerpt": "message(w, 400, \"Username already exists\")",
           "order": 2,
-          "probe": "edge/harness/scenarios/010-auth.json#register-again",
+          "probe": "edge/harness/scenarios/dispatch/dc-route-refusals.json#register-same-username",
           "status": "ok"
         },
         {
@@ -1343,7 +1352,7 @@
           "go": "edge/go/cmd/osi-edge/login.go:76-94",
           "goExcerpt": "scoped := scopedAccess()",
           "order": 3,
-          "probe": "edge/harness/scenarios/010-auth.json#register-again",
+          "probe": "edge/harness/scenarios/011-auth-slice.json#register-again",
           "status": "ok"
         }
       ]
@@ -1360,17 +1369,17 @@
       "effects": [
         "outbox"
       ],
-      "boundary": "Shares authRoute with register. The scan reaches the users insert through the shared handler; login itself only reads and may rehash a stored value.",
+      "boundary": "Shares authRoute with register. The scan reaches the users insert through the shared handler; login itself writes only the password rehash or a requested password change (users update).",
       "checks": [
         {
           "id": "path-branch",
           "what": "Login never inserts a user: authRoute dispatches /auth/login to the login path",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:194",
-          "jsExcerpt": ": \"// Extract username and password from request\\nconst { username, password } = msg.payload || {};\\n\\nif (!us",
+          "jsExcerpt": " request\\nconst { username, password } = msg.payload || {};\\n\\nif (!u",
           "go": "edge/go/cmd/osi-edge/login.go:26-34",
           "goExcerpt": "func (b *backend) authRoute(w http.ResponseWriter, r *http.Request, _ params, bo",
           "order": 1,
-          "probe": "edge/harness/scenarios/010-auth.json#login-ok",
+          "probe": "edge/harness/scenarios/011-auth-slice.json#login-ok",
           "status": "ok"
         },
         {
@@ -1378,10 +1387,21 @@
           "what": "Unknown user or wrong password answers 401 with no write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:246",
           "jsExcerpt": "msg.payload = { message: 'Multiple accounts match this username. Please contact support.' };",
-          "go": "edge/go/cmd/osi-edge/login.go:26-34",
-          "goExcerpt": "func (b *backend) authRoute(w http.ResponseWriter, r *http.Request, _ params, bo",
+          "go": "edge/go/cmd/osi-edge/login.go:145-150",
+          "goExcerpt": "if len(matches) == 0 {",
           "order": 2,
-          "probe": "edge/harness/scenarios/010-auth.json#login-wrong",
+          "probe": "edge/harness/scenarios/011-auth-slice.json#login-unknown",
+          "status": "ok"
+        },
+        {
+          "id": "rehash",
+          "what": "A login whose stored password is not a bcrypt hash rewrites it as bcrypt (UPDATE users; outbox through trg_dp_users_outbox_uuid_au when linked); a bcrypt value is left alone",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-local-password-reset/index.js:227",
+          "jsExcerpt": "async function rehashStoredValue(db, options) {",
+          "go": "edge/go/cmd/osi-edge/local_password.go:103-106",
+          "goExcerpt": "if !bcryptStored {",
+          "order": 3,
+          "probe": "edge/harness/scenarios/dispatch/dc-route-refusals.json#login-plaintext",
           "status": "ok"
         }
       ]
@@ -1404,7 +1424,7 @@
           "id": "bearer",
           "what": "Bearer token present and valid",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1048",
-          "jsExcerpt": "node.error('Zone create name helper unavailable: ' + nameLoad.error);",
+          "jsExcerpt": " 4) value += '=';\\n  return Buffer.from(value, 'base64');\\n}\\nfunction verifyBearer(authHeader) { delete msg._osiAuthFailure;\\n  if (!authHeader || !authHeader.startsWith('Bearer ')) {\\n    const err = new Error('Unauthorized');\\n    err.statusCode = 401;\\n    msg._osiAuthFailure = { format: 1, code: 'MISSING_BEARER', sourceId: 'post-zone-",
           "go": "edge/go/cmd/osi-edge/zones.go:246-256",
           "goExcerpt": "session, authFailure := b.zoneBearer(r)\n\tif authFailure != nil {\n\t\tif scoped {",
           "order": 1,
@@ -1426,7 +1446,7 @@
           "id": "name",
           "what": "Zone name normalisation (empty, too long, control characters, invalid Unicode) answers 400",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1048",
-          "jsExcerpt": "') {\\n          node.warn('post-zone-auth auth secret read f",
+          "jsExcerpt": " const nameReasonCode = nameError && nameError.code;\\n  if (NAME_REASON_CODES.has(nameReasonCode)) {\\n    msg.statusCode = 400;\\n    msg.payload = {\\n      m",
           "go": "edge/go/cmd/osi-edge/zones.go:268-270",
           "goExcerpt": "zoneNameFailure(w, reason, true)",
           "order": 3,
@@ -1437,11 +1457,11 @@
           "id": "user-row",
           "what": "User row lookup; a missing user answers 401",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1092",
-          "jsExcerpt": "node.error('post-zone-insert failed: ' + (error && error.stack || error), msg);",
+          "jsExcerpt": "sg.statusCode = 401;\\n  msg.payload = { message: 'User not found' };\\n  return [null, msg];\\n}\\n\\nreturn ",
           "go": "edge/go/cmd/osi-edge/zones.go:276-284",
           "goExcerpt": "// scoped router answers before that node with a bound lookup.",
           "order": 4,
-          "probe": "edge/harness/scenarios/030-zones.json#zone-create-ok",
+          "probe": "edge/harness/scenarios/dispatch/dc-route-refusals.json#zone-create-user-missing",
           "status": "ok"
         },
         {
@@ -1490,14 +1510,14 @@
           "go": "edge/go/cmd/osi-edge/zones.go:413-417",
           "goExcerpt": "owner, failure = b.scopedZoneOwner(ctx, session, path[\"id\"])",
           "order": 2,
-          "probe": "edge/harness/scenarios/030-zones.json#zone-rename-bad-token",
+          "probe": "edge/harness/scenarios/dispatch/dc-scoped-zone-create.json#rename-as-viewer",
           "status": "ok"
         },
         {
           "id": "zone-id",
           "what": "Zone id must parse; unknown zone answers 404",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15143",
-          "jsExcerpt": "ode !== 'ENOENT') {\\n          node.warn('zone-rename-fn aut",
+          "jsExcerpt": "message: 'Zone not found' });\\n   ",
           "go": "edge/go/cmd/osi-edge/zones.go:419-422",
           "goExcerpt": "id, valid := zoneIntegerID(path[\"id\"])",
           "order": 3,
@@ -1508,7 +1528,7 @@
           "id": "name",
           "what": "Name normalisation answers 400",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15143",
-          "jsExcerpt": "opedZoneWriteAuthorized !== true) {",
+          "jsExcerpt": "n respond(403, { message: 'Forbidden' });\\n  }\\n  const nameLoad = osiLib.require('entity-name');\\n  if (!nameLoad.ok) {\\n    node.error('Zone rena",
           "go": "edge/go/cmd/osi-edge/zones.go:426-430",
           "goExcerpt": "zoneNameFailure(w, reason, false)",
           "order": 4,
@@ -1519,7 +1539,7 @@
           "id": "update",
           "what": "Update the name (outbox through trg_sync_zones_outbox_au when linked)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15143",
-          "jsExcerpt": "opedZoneWriteAuthorized !== true) {",
+          "jsExcerpt": "renameZone(",
           "go": "edge/go/cmd/osi-edge/zones.go:444",
           "goExcerpt": "_, err := tx.ExecContext(ctx, `UPDATE irrigation_zones SET name=?, updated_at=?,",
           "order": 5,
@@ -1557,7 +1577,7 @@
           "id": "scoped-owner",
           "what": "Scoped: zone owner check through the config guard",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14475",
-          "jsExcerpt": "t routes = [{\\\"method\\\":\\\"PUT\\\",\\\"routePath\\\":\\\"/a",
+          "jsExcerpt": "on-zones/:zone_id/timezone\\",
           "go": "edge/go/cmd/osi-edge/zones_config.go:107-115",
           "goExcerpt": "if scoped {",
           "order": 2,
@@ -1568,7 +1588,7 @@
           "id": "zone-id",
           "what": "Zone id must parse (400); unknown or foreign zone answers 404",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:6242",
-          "jsExcerpt": "ror.code !== 'ENOENT') {\\n          node.warn('zone-config-f",
+          "jsExcerpt": "d({error:'Invalid zone ID'},400); }",
           "go": "edge/go/cmd/osi-edge/zones_config.go:118-126",
           "goExcerpt": "configResponseError(w, 400, \"Invalid zone ID\", handler)",
           "order": 3,
@@ -1579,7 +1599,7 @@
           "id": "fields",
           "what": "Field validation (area, efficiency, scheduling mode, weather source, dates) answers 400 before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:6242",
-          "jsExcerpt": "ror.code !== 'ENOENT') {\\n          node.warn('zone-config-f",
+          "jsExcerpt": "Area must be greater than 0",
           "go": "edge/go/cmd/osi-edge/zones_config.go:136",
           "goExcerpt": "configResponseError(w, 400, invalid, handler)",
           "order": 4,
@@ -1618,11 +1638,11 @@
           "id": "bearer",
           "what": "Bearer token present and valid",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1875",
-          "jsExcerpt": "if (!scheduler.ok) { node.warn('daily-scheduler unavailable: ' + scheduler.error); msg.statusCode = 503; msg.payload = { message: 'Daily scheduler unavailable' }; return [null, msg]; }\\nreturn scheduler.value.decod",
+          "jsExcerpt": " 4) value += '=';\\n  return Buffer.from(value, 'base64');\\n}\\nfunction verifyBearer(authHeader) { delete msg._osiAuthFailure;\\n  if (!authHeader || !authHeader.startsWith('Bearer ')) {\\n    const err = new Error('Unauthorized');\\n    err.statusCode = 401;\\n    msg._osiAuthFailure = { format: 1, code: 'MISSING_BEARER', sourceId: '70fcbea336",
           "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:27-32",
           "goExcerpt": "session, authFailure := b.zoneBearer(r)",
           "order": 1,
-          "probe": "edge/harness/scenarios/093-daily-imported-legacy-values.json#invalid-body-after-actor-rename",
+          "probe": "edge/harness/scenarios/dispatch/dc-route-refusals.json#schedule-no-token",
           "status": "ok"
         },
         {
@@ -1644,7 +1664,7 @@
           "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:200-207",
           "goExcerpt": "id, err := strconv.ParseFloat(zoneIDPrefix.FindString(jsvalue.Trim(rawID)), 64)",
           "order": 3,
-          "probe": "edge/harness/scenarios/093-daily-imported-legacy-values.json#invalid-body-after-actor-rename",
+          "probe": "edge/harness/scenarios/dispatch/dc-route-refusals.json#schedule-bad-threshold",
           "status": "ok"
         },
         {
@@ -1769,7 +1789,7 @@
           "row": 43,
           "what": "Bearer token present and valid",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:695",
-          "jsExcerpt": "msg.payload = { message: 'strega_generation must be GEN1 or GEN2' };",
+          "jsExcerpt": " 4) value += '=';\\n  return Buffer.from(value, 'base64');\\n}\\nfunction verifyBearer(authHeader) { delete msg._osiAuthFailure;\\n  if (!authHeader || !authHeader.startsWith('Bearer ')) {\\n    const err = new Error('Unauthorized');\\n    err.statusCode = 401;\\n    msg._osiAuthFailure = { format: 1, code: 'MISSING_BEARER', sourceId: 'post-devic",
           "go": "edge/go/cmd/osi-edge/devices_claim.go:382-398",
           "goExcerpt": "func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, ",
           "order": 1,
@@ -1803,14 +1823,20 @@
         {
           "id": "strega-eui",
           "row": 43,
-          "what": "A STREGA claim needs a 16-hex deveui",
-          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
-          "jsExcerpt": "if (!Number.isFinite(userId) || !deveui || !name || !type_id) {",
-          "go": "edge/go/cmd/osi-edge/devices_claim.go:407-410",
-          "goExcerpt": "stregaGeneration := \"\"",
+          "what": "A STREGA claim takes the valve writer through applyStregaClaim, whose normalizeDevice refuses a non-16-hex deveui before the local transaction (the new ChirpStack device is then deleted)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/claim.js:82",
+          "jsExcerpt": "async function applyStregaClaim({",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:1042-1046",
+          "goExcerpt": "// applyStregaClaim takes dispatch.withValveWriter(eui), whose",
           "order": 4,
           "probe": "edge/harness/scenarios/r5-zsd-strega-eui.json#strega-non-hex",
-          "status": "ok"
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:56-60",
+              "excerpt": "function normalizeDevice(value) {"
+            }
+          ]
         },
         {
           "id": "mapping-appkey",
@@ -1918,7 +1944,7 @@
           "row": 43,
           "what": "Name normalisation (400); device row must exist and be owned (404)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15237",
-          "jsExcerpt": "edDeviceWriteAuthorized !== true) {",
+          "jsExcerpt": "message: 'Device not found' });\\n   ",
           "go": "edge/go/cmd/osi-edge/devices_claim.go:1319-1336",
           "goExcerpt": "message(w, 400, \"Device EUI is required\")",
           "order": 3,
@@ -2003,7 +2029,7 @@
           "row": 44,
           "what": "Telemetry built from sensor uplinks; field-tester application frames skipped",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:3963",
-          "jsExcerpt": "a = msg.payload || {};\\nconst fieldTesterApp = Str",
+          "jsExcerpt": "ll;\\n}\\n\\nfunction getProfileKind(deviceInfo) {\\n    v",
           "go": "edge/go/cmd/osi-edge/kiwi_telemetry.go:14-47",
           "goExcerpt": "func (b *backend) publishKiwiTelemetry(_ context.Context, uplink ingest.Uplink) ",
           "order": 1,

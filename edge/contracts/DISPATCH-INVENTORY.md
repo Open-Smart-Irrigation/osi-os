@@ -16,7 +16,9 @@ The Go port must never send, publish or write where the shipped Node-RED backend
 
 - Run `node edge/harness/verify-dispatch-inventory.js`. A FAIL line names the entry, the check and the reason; "reaches ... but no inventory entry lists it" prints the Go call chain from the entry point to the sink.
 - For each entry point in the diff, open its section below and read the JS and Go lines of every check side by side. A Go change that moves a check after a write, drops it or widens it is the finding.
-- Replay the listed probe against the Go build (`node edge/harness/record.js --replay <oracle cassette> --out <dir> --backend-cmd <osi-edge>`). A red step on a check marked ok is a regression.
+- Replay the listed probe against the Go build (`node edge/harness/record.js --replay <oracle cassette> --out <dir> --backend-cmd <osi-edge>`). A red step on a check marked ok is a regression, unless the check's note names the known difference (one does: the payload timestamp on the 06:00 status publish).
+- Coverage is per entry point and effect class, not per sink site: an entry that already lists outbox covers every outbox site it reaches. `--scan` lists all sites, so a reviewer can see a new site under an existing class.
+- Rows 11, 21 and 28 are ordering properties marked ok; their probes exercise the code path but cannot detect a reordering.
 - Run `node edge/harness/verify-dispatch-inventory.js --scan` to see every entry point and the effects the static scan reaches from it.
 
 ## Keeping line numbers current
@@ -50,7 +52,11 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 - `dc-cloud-status` (cloud captured): the manual open publishes `command_ack` twice and `status`; the one-time tick publishes nothing; the 06:00 tick publishes `status`. Go at 54def6ca17 replays RED 7/9: the manual open sends none of the three messages, and the 06:00 step differs only in the MQTT message id.
 - `dc-valve-user-missing`: 401 `User not found` with no row and no radio call; after the username is restored the open is accepted. Go replays GREEN 7/7.
 - `dc-noapp-daily` (no-app wrapper): the 06:00 tick writes its event row and schedule stamp and makes no radio call. Go, run with the variable unset, replays GREEN 6/6.
-- `dc-scoped-zone-create` (`--scoped`): the admin create answers 201; after the role becomes viewer the create answers 403 with no row. Go replays GREEN 5/5.
+- `dc-scoped-zone-create` (`--scoped`): the admin create answers 201; after the role becomes viewer the create and the rename both answer 403 with no row. Go replays GREEN 6/6.
+- `dc-cloud-status-daily` (cloud captured): the 06:00 open publishes `devices/{eui}/status`. Go replays RED 5/6, and the only difference is the `timestamp` field inside the base64 payload, which the comparator does not normalise.
+- `dc-route-refusals`: registering an existing username answers 400 `Username already exists`; the schedule save answers 401 without a token and 400 for threshold 500; zone create answers 401 `User not found` when the token user is gone; none writes a row. A login whose stored password is plain text changes the user row (bcrypt rehash). Go replays GREEN 11/11.
+- `dc-timer-states`: the one-time tick marks a 30-minute-late schedule SKIPPED with no radio call; the clock tick sends no frame to the valve whose previous CLOCK_SYNC (queued an hour earlier) is unacknowledged, sends one to the control valve and resets a SKIP_TODAY from 2020; the 06:00 tick logs IRRIGATE for the valve held by a reserved conditional occurrence and makes no radio call. Go replays GREEN 8/8.
+- Existing scenarios newly used as probes were recorded and replayed at the same commit: `054-schedule-imported-once-due` GREEN 12/12, `r5-zsd-strega-eui` GREEN 19/19, `011-auth-slice` GREEN 21/21, `060-kiwi-ingest` GREEN 5/5.
 
 ## Effect sinks the verifier scans for
 
@@ -64,11 +70,12 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-24 entries, 114 checks: 100 ok, 14 open. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+24 entries, 115 checks: 100 ok, 15 open. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 | Entry | Check | Finding | Note |
 |---|---|---|---|
 | valve-manual | actuators-app | B4 | Being fixed on fix/dispatch-r1. Go checks the variable only on the 06:00 path. |
+| valve-manual | dispatch-error | probe-red | Go has the short-circuit, but the only probes that reach it (rd-nonhex-eui, rd-noapp-manual) are red on Go until B1 and B4 land. Set ok when they turn green. |
 | valve-manual | hex-eui | B1 | Being fixed on fix/dispatch-r1. |
 | valve-manual | cloud-status | D1 | New in this contract: Go does less. Go publishes status only for schedulerReason (valve_transport.go:254), so a manual open sends neither message (replay RED 7/9 on Go at 54def6ca17). |
 | daily-0600 | valve-string | B3 | Being fixed on fix/dispatch-r1. Go uses valve.Truthy() (daily_schedule.go:160, 242), which passes a BLOB. |
@@ -89,7 +96,7 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 
 | Entry | Kind | Name | Go | Effects | Checks |
 |---|---|---|---|---|---|
-| [valve-manual](#valve-manual) | http | `POST /api/valve/:deveui` | `GO/valve_commands.go:77` | enqueue, history, outbox, actuator-log, ledger, valve-state, cloud-mqtt | 11 ok / 3 open |
+| [valve-manual](#valve-manual) | http | `POST /api/valve/:deveui` | `GO/valve_commands.go:77` | enqueue, history, outbox, actuator-log, ledger, valve-state, cloud-mqtt | 10 ok / 4 open |
 | [daily-0600](#daily-0600) | timer | `daily-schedule-0600` | `GO/daily_schedule.go:30` | enqueue, history, outbox, schedule-state, actuator-log, cloud-mqtt | 10 ok / 3 open |
 | [valve-once](#valve-once) | timer | `valve-once-tick` | `GO/valve_once.go:36` | enqueue, history, outbox, schedule-state, actuator-log, cloud-mqtt | 6 ok / 2 open |
 | [valve-cancel](#valve-cancel) | http | `POST /api/valve/:deveui/cancel`, `POST /api/v1/valves/:deveui/cancel` | `GO/valve_routes.go:280` | flush, enqueue, history, outbox, valve-state | 4 ok / 1 open |
@@ -103,7 +110,7 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [startup](#startup) | startup | `main` | `GO/main.go:24` | cloud-mqtt, file-write, process-start | 1 ok / 2 open |
 | [auth-secret](#auth-secret) | shared | `(backend).authSecret` | `GO/secret.go:43` | file-write | 1 ok / 0 open |
 | [auth-register](#auth-register) | http | `POST /auth/register` | `GO/login.go:26` | outbox | 3 ok / 0 open |
-| [auth-login](#auth-login) | http | `POST /auth/login` | `GO/login.go:26` | outbox | 2 ok / 0 open |
+| [auth-login](#auth-login) | http | `POST /auth/login` | `GO/login.go:26` | outbox | 3 ok / 0 open |
 | [zone-create](#zone-create) | http | `POST /api/irrigation-zones` | `GO/zones.go:244` | outbox | 5 ok / 0 open |
 | [zone-rename](#zone-rename) | http | `PUT /api/irrigation-zones/:id/name` | `GO/zones.go:398` | outbox | 5 ok / 0 open |
 | [zone-config](#zone-config) | http | `PUT /api/irrigation-zones/:zone_id/config` | `GO/zones_config.go:86` | outbox | 5 ok / 0 open |
@@ -127,7 +134,7 @@ http `POST /api/valve/:deveui`, Go `GO/valve_commands.go:77`. Effects: enqueue, 
 | 5 | 5 | Device row exists (404), is STREGA (409), is owned by the user (403) | `NR/osi-command-ingress/manual-ingress.js:247-278` | `GO/valve_commands.go:126-135` | `070-timed-open.json#open-unknown-device` | ok |
 | 6 | 6 | Dispatch scope re-check for timed opens: trimmed actor; scope_actor_required / scope_denied with a REJECTED_PERMANENT ACK | `NR/osi-valve-control/live-authorize.js:336-432` | `GO/valve_commands.go:137-148` | `r6-auth-valve-actor-scoped.json#text-padded-open` | ok |
 | 7 | 7 | Encoder refuses with 503 transport_unavailable when CHIRPSTACK_APP_ACTUATORS is empty, before any write *Being fixed on fix/dispatch-r1. Go checks the variable only on the 06:00 path.* | `NR/osi-valve-control/live-transport.js:165-170` | **none** | `dispatch/rd-noapp-manual.json#open` | **open** (B4) |
-| 8 | 8 | _stregaDispatchError short-circuit: a transport refusal answers 503 with no write *The probe turns green on Go once B1 lands; it is the only probe that reaches this short-circuit.* | `NR/osi-valve-control/live-transport.js:183-188` | `GO/valve_commands.go:143-145` | `dispatch/rd-nonhex-eui.json#open-nonhex` | ok |
+| 8 | 8 | _stregaDispatchError short-circuit: a transport refusal answers 503 with no write *Go has the short-circuit, but the only probes that reach it (rd-nonhex-eui, rd-noapp-manual) are red on Go until B1 and B4 land. Set ok when they turn green.* | `NR/osi-valve-control/live-transport.js:183-188` | `GO/valve_commands.go:143-145` | `dispatch/rd-nonhex-eui.json#open-nonhex` | **open** (probe-red) |
 | 9 | 9 | normalizeDevice: deveui must match ^[0-9A-F]{16}$ after trim and upper-case (executeValveAttempt, enqueueValveCommandWithRetry) *Being fixed on fix/dispatch-r1.* | `NR/osi-valve-control/dispatch.js:56-60` | **none** | `dispatch/rd-nonhex-eui.json#open-nonhex` | **open** (B1) |
 | 10 | 10 | Per-device writer; findByCommand replay; findConflict with the ordinary rule (stored conditional owner only) answers valve_busy | `NR/osi-valve-control/dispatch.js:1245` | `GO/valve_commands.go:113` | `071-valve-hold.json#conditional-busy` | ok |
 | 11 | 11 | The reservation reads devices.current_state inside its transaction *Ordering property. The probe exercises the read on both backends; a race between the read and the lock is not deterministic under the harness.* | `NR/osi-valve-control/dispatch.js:1267-1269` | `GO/valve_commands.go:126` | `070-timed-open.json#open-again` | ok |
@@ -151,9 +158,9 @@ timer `daily-schedule-0600`, Go `GO/daily_schedule.go:30`. Effects: enqueue, his
 | 8 | 21 | The reservation reads the device's current_state inside its transaction; Go reads it in findValve before taking valveWriter *Ordering property. The probe exercises the read on both backends; a race between the read and the lock is not deterministic under the harness. The review accepted this reorder as timing-only.* | `NR/osi-valve-control/dispatch.js:1267` | `GO/daily_schedule.go:106` | `090-daily-schedule.json#swt-and-dendro-skips` | ok |
 | 9 | 22 | normalizeDevice: the encoder trims and upper-cases the stored deveui and refuses non-16-hex *Being fixed on fix/dispatch-r1. Go opens NOTAHEXEUI000002.* | `NR/osi-valve-control/live-transport.js:101` | **none** | `dispatch/rd-daily-nonhex.json#daily-tick` | **open** (B1) |
 | 10 | 22 | executeValveAttempt matches the stored deveui with UPPER(deveui), so a lowercase stored EUI still opens *Being fixed on fix/dispatch-r1. Go matches deveui = ? exactly (valve_commands.go:46) and sends nothing to a840410000000099.* | `NR/osi-valve-control/dispatch.js:1267` | **none** | `dispatch/rd-daily-nonhex.json#daily-tick` | **open** (S1) |
-| 11 | 23 | Conflict check answers valve_busy | `NR/osi-valve-control/dispatch.js:409-469` | `GO/valve_transport.go:140` | `090-daily-schedule.json#swt-and-dendro-skips` | ok |
+| 11 | 23 | Conflict check: a valve held by a reserved conditional occurrence gets no 06:00 downlink (valve_busy) | `NR/osi-valve-control/dispatch.js:409-469` | `GO/valve_transport.go:140` | `dispatch/dc-timer-states.json#daily-tick` | ok |
 | 12 | — | An IRRIGATE decision stamps irrigation_schedules.last_triggered_at (outbox row through trg_sync_schedules_outbox_au when linked) | `NR/osi-daily-scheduler/decision.js:303` | `GO/daily_schedule.go:93-97` | `090-daily-schedule.json#swt-and-dendro-skips` | ok |
-| 13 | 44 | An accepted 06:00 open publishes devices/{eui}/status to the cloud broker | `flows.json:4158` | `GO/daily_schedule.go:294-301` | `dispatch/dc-cloud-status.json#daily-tick` | ok |
+| 13 | 44 | An accepted 06:00 open publishes devices/{eui}/status to the cloud broker *Go replays RED 5/6 only on the timestamp field inside the base64 status payload (the T1 comparator does not normalise times inside MQTT payloads); topic, deviceEui, gatewayDeviceEui and state match.* | `flows.json:4158` | `GO/daily_schedule.go:294-301` | `dispatch/dc-cloud-status-daily.json#daily-tick` | ok |
 
 ### valve-once
 
@@ -164,7 +171,7 @@ timer `valve-once-tick`, Go `GO/valve_once.go:36`. Effects: enqueue, history, ou
 | 1 | 24 | Stale ATTEMPTED becomes UNKNOWN; due rows; intent insert | `NR/osi-valve-control/workers.js:983-990` | `GO/valve_once.go:43-74` | `054-schedule-imported-once-due.json#dispatch-due-imported-once` | ok |
 | 2 | 25 | A historical actuator_log marker marks the schedule FIRED with no send | `NR/osi-valve-control/workers.js:1000-1007` | `GO/valve_once.go:123-139` | `074-valve-timers.json#tick-with-previous-attempts` | ok |
 | 3 | 26 | Accepted replay or uncertain settlement | `NR/osi-valve-control/workers.js:1008-1018` | `GO/valve_once.go:146-155` | `054-schedule-imported-once-due.json#retry-does-not-duplicate-imported-once` | ok |
-| 4 | 27 | 10-minute grace and snapshot cutoff mark the schedule SKIPPED | `NR/osi-valve-control/workers.js:1019-1030` | `GO/valve_once.go:157-163` | `074-valve-timers.json#tick-due-once` | ok |
+| 4 | 27 | 10-minute grace and snapshot cutoff mark the schedule SKIPPED | `NR/osi-valve-control/workers.js:1019-1030` | `GO/valve_once.go:157-163` | `dispatch/dc-timer-states.json#once-tick` | ok |
 | 5 | 28 | Re-check in the reservation transaction: intent state, ONCE, PENDING, enabled, not deleted, device not deleted. Go holds valveWriter for the whole tick instead *Equal by construction: the schedule routes take valveWriter too (valve_schedule_api.go). Ordering property. The probe exercises the read on both backends; a race between the read and the lock is not deterministic under the harness.* | `NR/osi-valve-control/dispatch.js:1256-1263` | `GO/valve_once.go:38` | `074-valve-timers.json#tick-due-once` | ok |
 | 6 | 29 | durationMinutes must be an integer 1-255, else invalid_duration for that one schedule only *Being fixed on fix/dispatch-r1. Go scans the column into int (valve_once.go:103), so one REAL fails the whole tick.* | `NR/osi-valve-control/dispatch.js:79-83` | **none** | `dispatch/rd-once-real-duration.json#once-tick` | **open** (L1) |
 | 7 | 30 | normalizeDevice before the one-time open *Being fixed on fix/dispatch-r1.* | `NR/osi-valve-control/dispatch.js:1236` | **none** | `dispatch/rd-once-clock-nonhex.json#once-tick` | **open** (B1) |
@@ -190,7 +197,7 @@ timer `valve-clock-tick`, Go `GO/valve_timers.go:23`. Effects: enqueue, outbox, 
 |---|---|---|---|---|---|---|
 | 1 | 33 | Scheduled STREGA, not deleted; last = Date.parse(stamp); due after 7 d or on an offset change; skip otherwise | `NR/osi-valve-control/workers.js:1207-1219` | `GO/valve_timers.go:43-80` | `074-valve-timers.json#clock-with-weekly` | ok |
 | 2 | 33 | An unparseable stamp gives NaN in JS, so the valve is never due *Being fixed on fix/dispatch-r1. Go turns it into the zero time and sends (valve_timers.go:78, 225).* | `NR/osi-valve-control/workers.js:1220-1223` | **none** | `dispatch/rd-clock-invalid-last.json#clock-tick` | **open** (B2) |
-| 3 | 34 | A previous CLOCK_SYNC not settled (with a phase, or QUEUED) skips the valve | `NR/osi-valve-control/workers.js:1233-1240` | `GO/valve_timers.go:233-245` | `070-timed-open.json#tick-clock` | ok |
+| 3 | 34 | A previous CLOCK_SYNC not settled (with a phase, or QUEUED) skips the valve | `NR/osi-valve-control/workers.js:1233-1240` | `GO/valve_timers.go:233-245` | `dispatch/dc-timer-states.json#clock-tick` | ok |
 | 4 | 35 | normalizeDevice in queuePushes before the enqueue *Being fixed on fix/dispatch-r1.* | `NR/osi-valve-control/dispatch.js:1131` | **none** | `dispatch/rd-once-clock-nonhex.json#clock-tick` | **open** (B1) |
 
 ### valve-clock-housekeeping
@@ -203,7 +210,7 @@ timer `valve-clock-tick`, Go `GO/valve_timers.go:23`. Effects: enqueue, flush, o
 | 2 | — | Lifecycle and conversion clears that could not be sent at commit are retried by the tick (flush, then enqueue) | `NR/osi-valve-control/workers.js:1298-1299` | `GO/valve_plan_conditional.go:264` | `07I-lifecycle-clear-retry.json#clock-tick-gets-definitive-clear-rejection` | ok |
 | 3 | 37 | Decommission query (same SQL), then queueSnapshot | `NR/osi-valve-control/workers.js:1320-1330` | `GO/valve_timers.go:107-128` | `07I-decommission.json#clock-tick-decommissions-gen1` | ok |
 | 4 | 37 | queueSnapshot runs normalizeDevice before the decommission enqueue *Being fixed on fix/dispatch-r1. Inferred from reading; no probe yet for a non-hex retired valve.* | `NR/osi-valve-control/dispatch.js:1131` | **none** | **none** | **open** (B1) |
-| 5 | 38 | SKIP_TODAY reset when !date or today > date | `NR/osi-valve-control/workers.js:1300-1305` | `GO/valve_timers.go:178-215` | `070-timed-open.json#tick-clock` | ok |
+| 5 | 38 | SKIP_TODAY reset when !date or today > date | `NR/osi-valve-control/workers.js:1300-1305` | `GO/valve_timers.go:178-215` | `dispatch/dc-timer-states.json#clock-tick` | ok |
 
 ### valve-schedules-write
 
@@ -213,7 +220,7 @@ http `POST /api/valves/:deveui/schedules`, `POST /api/valves/:deveui/plan/resend
 |---|---|---|---|---|---|---|
 | 1 | 39 | Route regex accepts only a 16-hex deveui | `NR/osi-valve-control/api.js:250` | `GO/valve_schedule_api.go:96` | `050-valve-schedules.json#invalid-eui` | ok |
 | 2 | 39 | Bearer token valid | `NR/osi-valve-control/api.js:214-230` | `GO/valve_schedule_api.go:73-88` | `050-valve-schedules.json#schedule-post-no-token` | ok |
-| 3 | 39 | Scoped: freshValveScope for the valve | `NR/osi-valve-control/api.js:192-203` | `GO/valve_schedule_api.go:178-220` | `050-valve-schedules.json#viewer-post` | ok |
+| 3 | 39 | Scoped: freshValveScope for the valve *Record with --scoped; unscoped, the step answers 422 from validation.* | `NR/osi-valve-control/api.js:192-203` | `GO/valve_schedule_api.go:178-220` | `050-valve-schedules.json#viewer-post` | ok |
 | 4 | 39 | Schedule body validation before any write | `NR/osi-valve-control/api.js:250-281` | `GO/valve_schedule_api.go:239-302` | `050-valve-schedules.json#schedule-post-bad-kind` | ok |
 | 5 | 39 | Compile the plan and queue pushes; the frame limit refuses a fifth window | `NR/osi-valve-control/push.js:1486` | `GO/valve_plan_push.go:370` | `053-valve-frame-limits.json#fifth-refused-0` | ok |
 | 6 | 39 | Resend flushes the queue first and refuses when the flush is unavailable | `NR/osi-valve-control/api.js:332` | `GO/valve_schedule_api.go:155-176` | `053-fixed-resend-fault.json#flush-unavailable` | ok |
@@ -234,7 +241,7 @@ uplink `strega`, Go `GO/valve_uplink.go:25`. Effects: device-update, enqueue, fl
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | 40 | Only STREGA profiles are handled | `flows.json:9303` | `GO/valve_uplink.go:33-36` | `07E-valve-gen1.json#gen1-raw-empty-object` | ok |
+| 1 | 40 | Only STREGA profiles are handled | `flows.json:9303` | `GO/valve_uplink.go:33-36` | `060-kiwi-ingest.json#uplinks` | ok |
 | 2 | 40 | Durable dedup claim; GEN2 promotion (FK on devices); ACK match | `NR/osi-valve-control/workers.js:525-603` | `GO/valve_ack.go:90-170` | `07D-valve-observation.json#initial-closed` | ok |
 | 3 | 40 | A first GEN2 ACK promotes the valve, repoints its ChirpStack profile and sends the fixed-plan transition | `NR/osi-valve-control/workers.js:536-547` | `GO/valve_plan_generation.go:28` | `07I-gen2-fixed-transition.json#first-gen2-clock-ack-with-weekly-plan` | ok |
 | 4 | 40 | Observation writes device_data and devices.current_state | `flows.json:9331` | `GO/valve_uplink.go:25-120` | `070-timed-open.json#report-open` | ok |
@@ -271,7 +278,7 @@ shared `(backend).authSecret`, Go `GO/secret.go:43`. Effects: file-write. Writes
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Generate and write the secret only when neither the environment nor a stored file has one | `NR/osi-scope-helper/index.js:31-55` | `GO/secret.go:43-60` | `010-auth.json#login-ok` | ok |
+| 1 | — | Generate and write the secret only when neither the environment nor a stored file has one | `NR/osi-scope-helper/index.js:31-55` | `GO/secret.go:43-60` | `011-auth-slice.json#login-ok` | ok |
 
 ### auth-register
 
@@ -279,18 +286,19 @@ http `POST /auth/register`, Go `GO/login.go:26`. Effects: outbox. users insert (
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Username and password present; password at least 6 characters | `flows.json:155` | `GO/login.go:46-54` | `010-auth.json#register-short` | ok |
-| 2 | — | Username already exists answers 400 | `flows.json:246` | `GO/login.go:61` | `010-auth.json#register-again` | ok |
-| 3 | — | Only the first account registers (INSERT ... WHERE NOT EXISTS); later ones get 403 | `flows.json:246` | `GO/login.go:76-94` | `010-auth.json#register-again` | ok |
+| 1 | — | Username and password present; password at least 6 characters | `flows.json:155` | `GO/login.go:46-54` | `011-auth-slice.json#register-short` | ok |
+| 2 | — | Username already exists answers 400 | `flows.json:246` | `GO/login.go:61` | `dispatch/dc-route-refusals.json#register-same-username` | ok |
+| 3 | — | Only the first account registers (INSERT ... WHERE NOT EXISTS); later ones get 403 | `flows.json:246` | `GO/login.go:76-94` | `011-auth-slice.json#register-again` | ok |
 
 ### auth-login
 
-http `POST /auth/login`, Go `GO/login.go:26`. Effects: outbox. Shares authRoute with register. The scan reaches the users insert through the shared handler; login itself only reads and may rehash a stored value.
+http `POST /auth/login`, Go `GO/login.go:26`. Effects: outbox. Shares authRoute with register. The scan reaches the users insert through the shared handler; login itself writes only the password rehash or a requested password change (users update).
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Login never inserts a user: authRoute dispatches /auth/login to the login path | `flows.json:194` | `GO/login.go:26-34` | `010-auth.json#login-ok` | ok |
-| 2 | — | Unknown user or wrong password answers 401 with no write | `flows.json:246` | `GO/login.go:26-34` | `010-auth.json#login-wrong` | ok |
+| 1 | — | Login never inserts a user: authRoute dispatches /auth/login to the login path | `flows.json:194` | `GO/login.go:26-34` | `011-auth-slice.json#login-ok` | ok |
+| 2 | — | Unknown user or wrong password answers 401 with no write | `flows.json:246` | `GO/login.go:145-150` | `011-auth-slice.json#login-unknown` | ok |
+| 3 | — | A login whose stored password is not a bcrypt hash rewrites it as bcrypt (UPDATE users; outbox through trg_dp_users_outbox_uuid_au when linked); a bcrypt value is left alone | `NR/osi-local-password-reset/index.js:227` | `GO/local_password.go:103-106` | `dispatch/dc-route-refusals.json#login-plaintext` | ok |
 
 ### zone-create
 
@@ -301,7 +309,7 @@ http `POST /api/irrigation-zones`, Go `GO/zones.go:244`. Effects: outbox. irriga
 | 1 | — | Bearer token present and valid | `flows.json:1048` | `GO/zones.go:246-256` | `030-zones.json#zone-create-no-token` | ok |
 | 2 | — | Scoped: actor row with user_uuid, fresh role, canMutate | `flows.json:14120` | `GO/zones.go:260-263` | `dispatch/dc-scoped-zone-create.json#create-as-viewer` | ok |
 | 3 | — | Zone name normalisation (empty, too long, control characters, invalid Unicode) answers 400 | `flows.json:1048` | `GO/zones.go:268-270` | `030-zones.json#zone-create-blank-name` | ok |
-| 4 | — | User row lookup; a missing user answers 401 | `flows.json:1092` | `GO/zones.go:276-284` | `030-zones.json#zone-create-ok` | ok |
+| 4 | — | User row lookup; a missing user answers 401 | `flows.json:1092` | `GO/zones.go:276-284` | `dispatch/dc-route-refusals.json#zone-create-user-missing` | ok |
 | 5 | — | Insert the zone (outbox through trg_sync_zones_outbox_ai when linked) | `flows.json:1092` | `GO/zones.go:320` | `030-zones.json#zone-create-ok` | ok |
 
 ### zone-rename
@@ -311,7 +319,7 @@ http `PUT /api/irrigation-zones/:id/name`, Go `GO/zones.go:398`. Effects: outbox
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
 | 1 | — | Bearer token present and valid | `flows.json:15143` | `GO/zones.go:402-407` | `030-zones.json#zone-rename-no-token` | ok |
-| 2 | — | Scoped: zone write authorised for the actor, else 403 | `flows.json:15143` | `GO/zones.go:413-417` | `030-zones.json#zone-rename-bad-token` | ok |
+| 2 | — | Scoped: zone write authorised for the actor, else 403 | `flows.json:15143` | `GO/zones.go:413-417` | `dispatch/dc-scoped-zone-create.json#rename-as-viewer` | ok |
 | 3 | — | Zone id must parse; unknown zone answers 404 | `flows.json:15143` | `GO/zones.go:419-422` | `030-zones.json#zone-rename-unknown` | ok |
 | 4 | — | Name normalisation answers 400 | `flows.json:15143` | `GO/zones.go:426-430` | `030-zones.json#zone-rename-blank-name` | ok |
 | 5 | — | Update the name (outbox through trg_sync_zones_outbox_au when linked) | `flows.json:15143` | `GO/zones.go:444` | `030-zones.json#zone-rename-ok` | ok |
@@ -334,9 +342,9 @@ http `PUT /api/irrigation-zones/:id/schedule`, Go `GO/daily_schedule_route.go:26
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Bearer token present and valid | `flows.json:1875` | `GO/daily_schedule_route.go:27-32` | `093-daily-imported-legacy-values.json#invalid-body-after-actor-rename` | ok |
+| 1 | — | Bearer token present and valid | `flows.json:1875` | `GO/daily_schedule_route.go:27-32` | `dispatch/dc-route-refusals.json#schedule-no-token` | ok |
 | 2 | — | Token user row exists, else 401 | `flows.json:1927` | `GO/daily_schedule_route.go:189-196` | `093-daily-imported-legacy-values.json#valid-body-after-actor-rename` | ok |
-| 3 | — | trigger_metric, threshold_kpa, duration_minutes, response_mode validation answers 400 | `flows.json:1927` | `GO/daily_schedule_route.go:200-207` | `093-daily-imported-legacy-values.json#invalid-body-after-actor-rename` | ok |
+| 3 | — | trigger_metric, threshold_kpa, duration_minutes, response_mode validation answers 400 | `flows.json:1927` | `GO/daily_schedule_route.go:200-207` | `dispatch/dc-route-refusals.json#schedule-bad-threshold` | ok |
 | 4 | — | Zone owned by the user (or in scope), else 404 | `flows.json:1971` | `GO/daily_schedule_route.go:215-217` | `090-daily-schedule.json#schedule-1` | ok |
 | 5 | — | A zone under a live conditional policy refuses enable; pause clears the managed plan | `flows.json:15667` | `GO/daily_schedule_managed.go:15-25` | `091-daily-managed-clear.json#managed-enable-refused` | ok |
 | 6 | — | Upsert the schedule (outbox through trg_sync_schedules_outbox_ai/au when linked) | `flows.json:1971` | `GO/daily_schedule_route.go:241-246` | `090-daily-schedule.json#schedule-1` | ok |
@@ -361,7 +369,7 @@ http `POST /api/devices`, Go `GO/devices_claim.go:382`. Effects: device-create, 
 | 1 | 43 | Bearer token present and valid | `flows.json:695` | `GO/devices_claim.go:382-398` | `040-devices.json#device-add-no-token` | ok |
 | 2 | 43 | deveui, name, type_id present; known type_id; strega_generation GEN1 or GEN2; device name normalisation | `flows.json:695` | `GO/devices_claim.go:399-418` | `040-devices.json#device-add-bad-type` | ok |
 | 3 | 43 | Scoped: actor, canMutate, zone_id must be an allowed integer zone | `flows.json:14192` | `GO/devices_claim.go:516-548` | `041-devices-scoped.json#device-add-scoped-viewer` | ok |
-| 4 | 43 | A STREGA claim needs a 16-hex deveui | `flows.json:777` | `GO/devices_claim.go:407-410` | `r5-zsd-strega-eui.json#strega-non-hex` | ok |
+| 4 | 43 | A STREGA claim takes the valve writer through applyStregaClaim, whose normalizeDevice refuses a non-16-hex deveui before the local transaction (the new ChirpStack device is then deleted) | `NR/osi-valve-control/claim.js:82` | `GO/devices_claim.go:1042-1046` | `r5-zsd-strega-eui.json#strega-non-hex` | ok |
 | 5 | 43 | ChirpStack application and profile mapping present (503); AppKey 32 hex (400) | `flows.json:777` | `GO/devices_claim.go:626-630` | `040-devices.json#device-add-short-appkey` | ok |
 | 6 | 43 | Existing row with another type_id or another owner answers 409 before any radio call | `flows.json:777` | `GO/devices_claim.go:660-665` | `040-devices.json#device-add-claimed-by-other` | ok |
 | 7 | 43 | ensureDeviceProvisioned: refuse an all-zero key; create only a missing device; repoint profile and name only when they differ; create or update keys only when they differ | `NR/osi-chirpstack-helper/index.js:449` | `GO/devices_claim.go:927` | `042-devices-radio-faults.json#create-keys-unavailable` | ok |
