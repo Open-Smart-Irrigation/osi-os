@@ -209,6 +209,12 @@ test('a sink outside any function body fails the scan', () => {
   assert.match(problems(r), /sink site\(s\) in the file but .* inside function bodies/);
 });
 
+test('an awaited cloud publish is a cloud-mqtt sink', () => {
+  const src = 'package main\n\nfunc (b *backend) h() {\n\tb.cloud.PublishAwait(ctx, "devices/x/command_ack", nil)\n}\n\nfunc init() {\n\tregister("POST", "/x", (*backend).h)\n}\n';
+  const s = scan([{ file: 'edge/go/cmd/osi-edge/a.go', text: src }], '', [], { canary: false });
+  assert.deepStrictEqual(Object.keys(s.entries.find((e) => e.kind === 'http').effects), ['cloud-mqtt']);
+});
+
 test('ServeHTTP is an entry point, so a direct dispatch from it needs an entry', () => {
   const extra = '\nfunc (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {\n\tif r.URL.Path == "/__test/open" {\n\t\tb.dispatch(r.Context(), "A840410000000003")\n\t}\n}\n';
   const r = run(fakeInventory(), fakeRepo({ 'edge/go/cmd/osi-edge/routes.go': GO_ROUTES + extra }));

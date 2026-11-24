@@ -120,7 +120,7 @@ function sinksIn(fn, tables, problems) {
     else problems.push(`${fn.file}:${fn.line + lineOf(body, m.index) - 1}: unclassified ChirpStack request api.${m[1]}; add it to CHIRPSTACK_EFFECTS in edge/harness/lib/dispatch-scan.js`);
   }
   if (fn.pkg !== 'cloudmqtt') {
-    const pubRe = /\.cloud\.Publish\s*\(/g;
+    const pubRe = /\.cloud\.Publish(?:Await)?\s*\(/g;
     while ((m = pubRe.exec(body))) add('cloud-mqtt', 'cloud publish', m.index);
     const startRe = /\bcloudmqtt\.Start\s*\(/g;
     while ((m = startRe.exec(body))) add('cloud-mqtt', 'cloud connect', m.index);
