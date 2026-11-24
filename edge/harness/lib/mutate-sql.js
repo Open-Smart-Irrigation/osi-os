@@ -58,6 +58,16 @@ function matchClose(toks, i) {
   return -1;
 }
 
+// SQLite's column affinity rules (datatype3.html section 3.1), in order.
+function affinityOf(type) {
+  const t = String(type || '').toUpperCase();
+  if (t.includes('INT')) return 'INTEGER';
+  if (/CHAR|CLOB|TEXT/.test(t)) return 'TEXT';
+  if (t === '' || t.includes('BLOB')) return 'BLOB';
+  if (/REAL|FLOA|DOUB/.test(t)) return 'REAL';
+  return 'NUMERIC';
+}
+
 // columnsOf(table) -> [{name, type}] for an INSERT without a column list and
 // for column affinity. Returns [{table, column, start, end, value}].
 function findWrittenLiterals(sql, columnsOf = () => []) {
@@ -70,7 +80,7 @@ function findWrittenLiterals(sql, columnsOf = () => []) {
   const push = (table, column, lit) => {
     const type = ((columnsOf(table).find((c) => c.name.toLowerCase() === String(column).toLowerCase()) || {}).type || '').toUpperCase();
     sites.push({ table, column, start: lit.tokens[0].start, end: lit.tokens[lit.tokens.length - 1].end,
-      value: literalValue(lit), integerColumn: /INT/.test(type), columnType: type });
+      value: literalValue(lit), integerColumn: /INT/.test(type), columnType: type, affinity: affinityOf(type) });
   };
   for (const s of statements) {
     let i = 0;
@@ -125,6 +135,8 @@ function findWrittenLiterals(sql, columnsOf = () => []) {
 function sqlLiteral(v) {
   if (typeof v === 'number') return Number.isFinite(v) ? String(v) : 'NULL';
   if (v === null) return 'NULL';
+  // A Buffer is stored as a BLOB with the same bytes (blob-text).
+  if (Buffer.isBuffer(v)) return "X'" + v.toString('hex').toUpperCase() + "'";
   const s = typeof v === 'string' ? v : JSON.stringify(v);
   const quoted = (t) => "'" + t.replace(/'/g, "''") + "'";
   // A raw NUL would end the harness's own statement; char(0) stores it.
@@ -132,4 +144,4 @@ function sqlLiteral(v) {
   return quoted(s);
 }
 
-module.exports = { tokenize, findWrittenLiterals, sqlLiteral };
+module.exports = { tokenize, findWrittenLiterals, sqlLiteral, affinityOf };

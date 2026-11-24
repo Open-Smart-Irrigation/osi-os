@@ -14,6 +14,7 @@ const columns = new Set(['devices.deveui', 'valve_schedules.device_eui', 'valve_
 
 module.exports = {
   name: 'malformed-valve-eui',
+  columns,
   value: (v, site) => {
     if (site.container !== 'sql' || !columns.has(String(site.column).toLowerCase())
       || typeof v !== 'string' || !/^[0-9A-F]{16}$/i.test(v)) return [];

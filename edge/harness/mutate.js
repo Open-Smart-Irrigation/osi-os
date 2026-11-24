@@ -2,7 +2,7 @@
 'use strict';
 // Tier-B mutation pass (CHARTER.md §1.4 point 4). See MUTATION.md.
 //   node edge/harness/mutate.js --scenario FILE [--scoped] --backend-cmd "BIN" --out DIR
-//        [--operators a,b] [--steps id,id] [--sites REGEX] [--ids REGEX] [--limit N]
+//        [--operators a,b] [--steps id,id] [--sites REGEX] [--ids REGEX] [--ids-file FILE] [--limit N]
 //        [--continue sql|all|none] [--ticks a,b] [--rounds N] [--no-control] [--keep] [--list]
 // For each selected mutant: boot Node-RED and the backend on the oracle's
 // snapshot from just before the mutated step, run the mutated step (plus the
@@ -40,6 +40,7 @@ function args(argv) {
     else if (a === '--steps') o.steps = next().split(',');
     else if (a === '--sites') o.sites = new RegExp(next());
     else if (a === '--ids') o.ids = new RegExp(next());
+    else if (a === '--ids-file') o.idsFile = new Set(JSON.parse(fs.readFileSync(path.resolve(next()), 'utf8')));
     else if (a === '--limit') o.limit = Number(next());
     else if (a === '--continue') o.continue = next();
     else if (a === '--ticks') o.ticks = next().split(',').filter(Boolean);
@@ -77,7 +78,7 @@ function ticksFor(scenario, o) {
 const continues = (mutantOrContainer, o) => {
   if (typeof mutantOrContainer === 'object' && mutantOrContainer.rest && o.continue !== 'none') return true;
   const c = typeof mutantOrContainer === 'string' ? mutantOrContainer : mutantOrContainer.container;
-  return o.continue === 'all' || (o.continue === 'sql' && (c === 'sql' || c === 'sql-json'));
+  return o.continue === 'all' || (o.continue === 'sql' && (c === 'sql' || c === 'sql-json' || c === 'sql-column'));
 };
 // The steps after a mutant: a carried value's rewritten rest, or the scenario's.
 const restOf = (m, scenario, o) => (!continues(m, o) ? [] : m.rest || scenario.steps.slice(m.stepIndex + 1));
@@ -105,8 +106,15 @@ async function main() {
   const o = args(process.argv.slice(2));
   const scenario = JSON.parse(fs.readFileSync(o.scenario, 'utf8'));
   const operators = loadOperators(o.operators);
-  const all = mutantsOf(scenario, operators, { columnsOf: columnsReader() });
-  let selected = all.filter((m) => (!o.steps || o.steps.includes(m.stepId)) && (!o.sites || o.sites.test(m.site)) && (!o.ids || o.ids.test(m.id)));
+  // With --ids-file, only the sites those ids name are expanded.
+  let keep = null;
+  if (o.idsFile) {
+    const prefixes = new Set();
+    for (const id of o.idsFile) for (let i = id.indexOf('/'); i !== -1; i = id.indexOf('/', i + 1)) prefixes.add(id.slice(0, i + 1));
+    keep = (site, step) => prefixes.has([scenario.name, step.id, site.label].join('/') + '/');
+  }
+  const all = mutantsOf(scenario, operators, { columnsOf: columnsReader(), keep });
+  let selected = all.filter((m) => (!o.steps || o.steps.includes(m.stepId)) && (!o.sites || o.sites.test(m.site)) && (!o.ids || o.ids.test(m.id)) && (!o.idsFile || o.idsFile.has(m.id)));
   if (o.limit) selected = selected.slice(0, o.limit);
   if (o.list) { for (const m of selected) console.log(m.id); console.log('MUTANTS', selected.length, 'of', all.length); return; }
   if (scenario.cloud === true) console.log('NOTE scenario uses the cloud broker (Podman required)');
@@ -114,7 +122,8 @@ async function main() {
   const t0 = Date.now();
   const ticks = ticksFor(scenario, o);
   const wanted = new Set(selected.map((m) => m.stepIndex));
-  const binary = fs.realpathSync(o.cmd[0]);
+  // `env -u NAME BIN` runs the backend without a variable (the noapp probes).
+  const binary = fs.realpathSync(o.cmd[0] === 'env' ? o.cmd[o.cmd.length - 1] : o.cmd[0]);
   const meta = { scenario: path.relative(ROOT, o.scenario), scenarioName: scenario.name, scoped: o.scoped, backendCmd: o.cmd.join(' '),
     backendSha256: crypto.createHash('sha256').update(fs.readFileSync(binary)).digest('hex'),
     harnessHead: execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim(),

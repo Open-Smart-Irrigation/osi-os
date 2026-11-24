@@ -740,7 +740,16 @@
               "excerpt": "if (!valveOk) {\n  const payloadJson = {"
             }
           ],
-          "goExcerpt": "func dailyValveEUI(zone jsvalue.Value) jsvalue.Value {"
+          "goExcerpt": "func dailyValveEUI(zone jsvalue.Value) jsvalue.Value {",
+          "mutation": {
+            "columns": [
+              {
+                "table": "devices",
+                "column": "deveui"
+              }
+            ],
+            "sites": "^sql\\.devices\\.type_id"
+          }
         },
         {
           "id": "event-nul-splice",
@@ -872,7 +881,10 @@
           "order": 6,
           "probe": "edge/harness/scenarios/dispatch/dc-noapp-daily.json#daily-tick",
           "status": "ok",
-          "note": "Record with the no-app oracle wrapper (see Running the probes)."
+          "note": "Record with the no-app oracle wrapper (see Running the probes).",
+          "mutation": {
+            "skip": "the input is the CHIRPSTACK_APP_ACTUATORS environment variable, not a request field or stored value"
+          }
         },
         {
           "id": "command-mutated",
@@ -2021,7 +2033,10 @@
           "goExcerpt": "if r.Method == http.MethodGet {",
           "order": 1,
           "probe": "edge/harness/scenarios/050-valve-schedules.json#valve-schedules-get-empty",
-          "status": "ok"
+          "status": "ok",
+          "mutation": {
+            "skip": "the input is the HTTP method, which no operator rewrites"
+          }
         },
         {
           "id": "route-eui",

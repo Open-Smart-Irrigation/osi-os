@@ -15,6 +15,12 @@ const forms = (s) => {
 };
 module.exports = {
   name: 'nul-char',
+  // Column form: the stored text with char(0) at the end, middle and start.
+  column: (site) => (site.affinity === 'TEXT' || site.affinity === 'BLOB' ? [
+    { label: 'nul-tail', sql: site.col + ' || char(0)' },
+    { label: 'nul-mid', sql: 'substr(' + site.col + ', 1, length(' + site.col + ') / 2) || char(0) || substr(' + site.col + ', length(' + site.col + ') / 2 + 1)' },
+    { label: 'nul-lead', sql: 'char(0) || ' + site.col },
+  ] : []),
   value: (v) => (typeof v === 'string' ? forms(v).map(([label, value]) => ({ label: 'nul-' + label, value, carry: true })) : []),
   pair: (p) => forms(p.value).map(([label, value]) => ({ label: p.key + '=nul-' + label, pairs: [[p.key, value]] })),
 };

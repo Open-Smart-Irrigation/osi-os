@@ -11,7 +11,7 @@ const op = (name) => loadOperators([name])[0];
 
 test('registry loads one operator per mutate-op file, names unique', () => {
   const names = loadOperators().map((o) => o.name);
-  assert.deepStrictEqual([...names].sort(), ['array-wrap', 'bracket-index', 'legacy-date', 'malformed-valve-eui', 'nul-char', 'numeric-string', 'real-in-integer', 'tostring-object', 'unparseable-timestamp']);
+  assert.deepStrictEqual([...names].sort(), ['array-wrap', 'blob-text', 'bracket-index', 'case-flip', 'legacy-date', 'malformed-valve-eui', 'nul-char', 'numeric-string', 'numeric-text', 'real-in-integer', 'tostring-object', 'unparseable-timestamp', 'whitespace-trim']);
   assert.throws(() => loadOperators(['nope']), /unknown operator/);
 });
 

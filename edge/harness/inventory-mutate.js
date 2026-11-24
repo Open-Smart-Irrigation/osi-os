@@ -1,0 +1,265 @@
+#!/usr/bin/env node
+'use strict';
+// Runs every dispatch-inventory check's probe under every mutation operator
+// that fits its inputs (CTO ruling: a row is ok only through its probe, and
+// the probe must also hold under whitespace/trim, NUL, case, BLOB, numeric
+// text, malformed EUI and unparseable timestamp mutants). See MUTATION.md,
+// "Inventory pass".
+//
+//   node edge/harness/inventory-mutate.js --backend-cmd BIN --out DIR
+//        [--quick] [--rows REGEX] [--jobs N] [--depth N] [--rounds N]
+//
+// Full mode reads each check's js, go and refs lines plus the functions they
+// call (--depth, default 1), keeps every literal and every variant. --quick
+// (review rounds) reads the check's own lines (the callees only when those
+// name no input), keeps the first literal per column and one or two variants
+// per operator (lib/inventory-derive.js QUICK), and runs 2 tick rounds.
+//        [--inventory FILE] [--list] [--report-only]
+//
+// --list prints each check's derivation and mutant count and runs nothing.
+// The run is resumable: a mutant id already in a group's summaries for the
+// same binary is not run again. --report-only rebuilds the report from them.
+// Writes DIR/inventory-mutation.json and DIR/REPORT-TABLE.md. Exit 1 when any
+// mutant is TIER-B-FAIL or ERROR.
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const { spawn, execSync } = require('node:child_process');
+const { DatabaseSync } = require('node:sqlite');
+const { loadOperators } = require('./lib/mutate-ops');
+const { OPERATORS, planCheck, goIndex } = require('./lib/inventory-derive');
+
+const ROOT = path.resolve(__dirname, '../..');
+const RANK = { 'TIER-B-FAIL': 5, ERROR: 4, LOGGED: 3, REJECTED: 2, OK: 1 };
+
+function args(argv) {
+  const o = { quick: false, jobs: 2, depth: 1, rounds: 3, list: false, reportOnly: false, inventory: 'edge/contracts/dispatch-inventory.json' };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i], next = () => argv[++i];
+    if (a === '--backend-cmd') o.cmd = path.resolve(next());
+    else if (a === '--out') o.out = path.resolve(next());
+    else if (a === '--quick') o.quick = true;
+    else if (a === '--rows') o.rows = new RegExp(next());
+    else if (a === '--jobs') o.jobs = Number(next());
+    else if (a === '--depth') o.depth = Number(next());
+    else if (a === '--rounds') o.rounds = Number(next());
+    else if (a === '--inventory') o.inventory = next();
+    else if (a === '--list') o.list = true;
+    else if (a === '--report-only') o.reportOnly = true;
+    else throw new Error('unknown argument ' + a);
+  }
+  if (!o.list && (!o.cmd || !o.out)) throw new Error('--backend-cmd and --out are required');
+  if (o.quick && !argv.includes('--rounds')) o.rounds = 2;
+  return o;
+}
+
+function columnsReader() {
+  const db = new DatabaseSync(path.join(ROOT, 'database/farming.db'), { readOnly: true });
+  const cache = {};
+  return (table) => {
+    if (!table) return [];
+    if (!cache[table]) {
+      try { cache[table] = db.prepare('SELECT name, type FROM pragma_table_info(?)').all(table).map((r) => ({ name: r.name, type: r.type })); }
+      catch { cache[table] = []; }
+    }
+    return cache[table];
+  };
+}
+
+// The noapp probes need CHIRPSTACK_APP_ACTUATORS blank on both sides.
+const NOAPP = (scenario) => /noapp/.test(scenario.name);
+
+// Groups: one mutate.js run per probe scenario, cut after its last probe
+// step, with each check's column steps put just before its probe step.
+function plan(o) {
+  const inventory = JSON.parse(fs.readFileSync(path.join(ROOT, o.inventory), 'utf8'));
+  const operators = loadOperators(OPERATORS);
+  const columnsOf = columnsReader();
+  const tables = tableNames();
+  const go = goIndex(ROOT);
+  const checks = [], groups = new Map();
+  for (const e of inventory.entries) {
+    for (const c of e.checks || []) {
+      const key = e.id + '/' + c.id;
+      if (o.rows && !o.rows.test(key) && !o.rows.test('row' + c.row)) continue;
+      // Quick mode reads only the check's own lines first, and the functions
+      // they call only when those lines name no input.
+      let depth = o.quick ? 0 : o.depth;
+      let p = planCheck(c, { root: ROOT, go, depth, columnsOf, tables, operators, quick: o.quick });
+      if (p.source === 'none' && depth < o.depth) { depth = o.depth; p = planCheck(c, { root: ROOT, go, depth, columnsOf, tables, operators, quick: o.quick }); }
+      const row = { key, entry: e.id, check: c.id, row: c.row ?? null, probe: c.probe, status: c.status, source: p.source, why: p.why, depth,
+        mutantIds: [], columns: [], group: null };
+      checks.push(row);
+      const ms = [...p.mutants, ...(p.columns || []).flatMap((x) => x.mutants)];
+      row.sites = [...new Set(ms.map((m) => (m.container === 'sql-column' ? '' : m.stepId + ':') + m.site))];
+      row.operators = [...new Set(ms.map((m) => m.operator))];
+      row.columns = (p.columns || []).map((x) => x.table + '.' + x.column);
+      if (!ms.length) continue;
+      if (!groups.has(p.scenarioFile)) {
+        groups.set(p.scenarioFile, { key: p.scenarioFile, name: p.scenarioFile.replace(/^edge\/harness\/scenarios\//, '').replace(/\.json$/, '').replace(/[^A-Za-z0-9._-]+/g, '_'),
+          scenarioFile: p.scenarioFile, scenario: p.scenario, cut: -1, columnSteps: new Map(), ids: new Set() });
+      }
+      const g = groups.get(p.scenarioFile);
+      g.cut = Math.max(g.cut, p.probeIndex);
+      for (const x of p.columns || []) {
+        const list = g.columnSteps.get(p.probeIndex) || [];
+        if (!list.some((s) => s.id === x.step.id)) list.push(x.step);
+        g.columnSteps.set(p.probeIndex, list);
+      }
+      for (const m of ms) { g.ids.add(m.id); row.mutantIds.push(m.id); }
+      row.group = g.name;
+    }
+  }
+  return { checks, groups: [...groups.values()] };
+}
+
+function tableNames() {
+  const db = new DatabaseSync(path.join(ROOT, 'database/farming.db'), { readOnly: true });
+  return new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name.toLowerCase()));
+}
+
+// The scenario a group runs: steps up to the cut, column steps in place.
+function groupScenario(g) {
+  const steps = [];
+  g.scenario.steps.slice(0, g.cut + 1).forEach((s, i) => { steps.push(...(g.columnSteps.get(i) || []), s); });
+  return { ...g.scenario, steps };
+}
+
+// Summaries already written for a group with this binary, merged.
+function readParts(dir, sha) {
+  const out = { mutants: new Map(), controls: [], parts: [] };
+  if (!fs.existsSync(dir)) return out;
+  for (const d of fs.readdirSync(dir).filter((x) => /^part-\d+$/.test(x)).sort()) {
+    const f = path.join(dir, d, 'summary.json');
+    if (!fs.existsSync(f)) continue;
+    let s; try { s = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { continue; }
+    if (s.meta.backendSha256 !== sha) continue;
+    out.parts.push({ dir: path.join(dir, d), meta: s.meta });
+    out.controls.push(...s.controls.map((c) => ({ ...c, part: d })));
+    for (const m of s.mutants) out.mutants.set(m.id, { ...m, part: d });
+  }
+  return out;
+}
+
+function runGroup(g, o, sha) {
+  const dir = path.join(o.out, 'groups', g.name);
+  fs.mkdirSync(dir, { recursive: true });
+  const done = readParts(dir, sha);
+  const todo = [...g.ids].filter((id) => !done.mutants.has(id));
+  if (!todo.length) return Promise.resolve({ g, skipped: true });
+  const scenario = groupScenario(g);
+  const scenarioFile = path.join(dir, 'scenario.json');
+  fs.writeFileSync(scenarioFile, JSON.stringify(scenario, null, 1) + '\n');
+  const n = fs.readdirSync(dir).filter((x) => /^part-\d+$/.test(x)).length + 1;
+  const part = path.join(dir, 'part-' + n);
+  const idsFile = path.join(dir, 'ids-' + n + '.json');
+  fs.writeFileSync(idsFile, JSON.stringify(todo) + '\n');
+  const cmd = NOAPP(g.scenario) ? 'env -u CHIRPSTACK_APP_ACTUATORS ' + o.cmd : o.cmd;
+  const env = { ...process.env };
+  if (NOAPP(g.scenario)) env.OSI_ORACLE_NODE = path.join(__dirname, 'scenarios/dispatch/oracle-noapp-node.sh');
+  const argv = [path.join(__dirname, 'mutate.js'), '--scenario', scenarioFile, '--operators', OPERATORS.join(','), '--ids-file', idsFile,
+    '--rounds', String(o.rounds), '--backend-cmd', cmd, '--out', part];
+  return new Promise((resolve) => {
+    const log = fs.openSync(path.join(dir, 'part-' + n + '.log'), 'w');
+    const t0 = Date.now();
+    console.log('START', g.name, todo.length, 'mutants');
+    const child = spawn(process.execPath, argv, { cwd: ROOT, env, stdio: ['ignore', log, log] });
+    child.on('exit', (code) => { console.log('DONE ', g.name, 'exit', code, ((Date.now() - t0) / 1000).toFixed(0) + 's'); resolve({ g, code }); });
+  });
+}
+
+async function pool(items, jobs, fn) {
+  const out = [];
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.max(1, jobs) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k]); } }));
+  return out;
+}
+
+const worst = (vs) => vs.reduce((a, v) => (RANK[v] > (RANK[a] || 0) ? v : a), null);
+
+// First extra effect's step for a failing mutant: from its `more` list.
+const failAt = (m) => [...new Set((m.more || []).map((x) => x.at))];
+
+function report(o, checks, groups, sha, wallMs) {
+  const results = new Map(), overhead = new Map();
+  for (const g of groups) {
+    const parts = readParts(path.join(o.out, 'groups', g.name), sha);
+    for (const [id, m] of parts.mutants) results.set(g.name + '\u0000' + id, { ...m, group: g.name });
+    const ms = parts.parts.reduce((a, p) => a + (p.meta.prefixMs || 0), 0) + parts.controls.reduce((a, c) => a + (c.oracle.ms || 0) + (c.go.ms || 0), 0);
+    overhead.set(g.name, { ms, controls: parts.controls });
+  }
+  const byId = (row, id) => results.get(row.group + '\u0000' + id) || null;
+  const rows = [];
+  for (const c of checks) {
+    const ms = c.mutantIds.map((id) => byId(c, id)).filter(Boolean);
+    const counts = {};
+    for (const m of ms) counts[m.verdict] = (counts[m.verdict] || 0) + 1;
+    const fails = ms.filter((m) => m.verdict === 'TIER-B-FAIL');
+    const runtime = ms.reduce((a, m) => a + (m.oracle.ms || 0) + (m.go.ms || 0), 0) + (c.group ? (overhead.get(c.group) || {}).ms || 0 : 0);
+    const verdicts = ms.map((m) => m.verdict);
+    const covered = verdicts.some((v) => v === 'OK' || v === 'LOGGED' || v === 'TIER-B-FAIL');
+    const controls = (c.group ? (overhead.get(c.group) || {}).controls || [] : []).map((x) => x.stepId + ':' + x.verdict);
+    rows.push({ ...c, planned: c.mutantIds.length, ran: ms.length, counts, verdict: c.source === 'no-probe' ? 'NO-PROBE' : !c.mutantIds.length ? 'NOT-COVERED' : !ms.length ? 'NOT-RUN' : worst(verdicts),
+      covered, controls: [...new Set(controls)], attributableFails: fails.filter((m) => m.attributable !== false).length, baseFails: fails.filter((m) => m.attributable === false).length,
+      failures: fails.map((m) => ({ id: m.id, attributable: m.attributable !== false, at: failAt(m), more: m.more, lessCount: m.lessCount, group: m.group, label: m.label, part: m.part })),
+      runtimeS: Math.round(runtime / 1000) });
+  }
+  const uniqueFails = new Map();
+  for (const r of rows) for (const f of r.failures) {
+    const k = f.group + '\u0000' + f.id;
+    if (!uniqueFails.has(k)) uniqueFails.set(k, { ...f, rows: [] });
+    uniqueFails.get(k).rows.push(r.key);
+  }
+  const out = { meta: { generatedAt: new Date().toISOString(), backendCmd: o.cmd, backendSha256: sha, quick: o.quick, depth: o.depth, rounds: o.rounds,
+    harnessHead: execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim(), inventory: o.inventory, wallS: Math.round(wallMs / 1000), operators: OPERATORS },
+  rows, failures: [...uniqueFails.values()] };
+  fs.writeFileSync(path.join(o.out, 'inventory-mutation.json'), JSON.stringify(out, null, 1) + '\n');
+  fs.writeFileSync(path.join(o.out, 'REPORT-TABLE.md'), table(out));
+  return out;
+}
+
+const cell = (s) => String(s == null || s === '' ? '—' : s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+function table(out) {
+  const L = [];
+  L.push('| Row | Check | Probe | Source | Operators | Mutants | OK | LOGGED | TIER-B-FAIL | Other | Verdict | s |');
+  L.push('|---|---|---|---|---|---|---|---|---|---|---|---|');
+  for (const r of out.rows) {
+    const other = Object.entries(r.counts).filter(([k]) => !['OK', 'LOGGED', 'TIER-B-FAIL'].includes(k)).map(([k, v]) => k + ' ' + v).join(', ');
+    const fail = r.counts['TIER-B-FAIL'] ? r.counts['TIER-B-FAIL'] + (r.baseFails ? ' (' + r.baseFails + ' base)' : '') : '';
+    L.push(`| ${cell(r.row)} | ${cell(r.key)} | ${cell((r.probe || '').replace(/^edge\/harness\/scenarios\//, ''))} | ${cell(r.source)}${r.columns.length ? ' + ' + r.columns.length + ' col' : ''} | ${cell(r.operators && r.operators.join(', '))} | ${r.ran}/${r.planned} | ${r.counts.OK || ''} | ${r.counts.LOGGED || ''} | ${fail} | ${cell(other)} | ${r.verdict} | ${r.runtimeS} |`);
+  }
+  L.push('');
+  return L.join('\n');
+}
+
+async function main() {
+  const o = args(process.argv.slice(2));
+  const t0 = Date.now();
+  const { checks, groups } = plan(o);
+  if (o.list) {
+    for (const c of checks) {
+      console.log(`${String(c.row ?? '-').padStart(3)} ${c.key.padEnd(46)} ${(c.source + (c.depth ? '@' + c.depth : '')).padEnd(11)} mutants ${String(c.mutantIds.length).padStart(4)}  sites ${(c.sites || []).length}  ${(c.operators || []).join(',')}${c.columns.length ? '  columns ' + c.columns.join(' ') : ''}`);
+    }
+    const total = groups.reduce((a, g) => a + g.ids.size, 0);
+    console.log('GROUPS', groups.length, 'MUTANTS', total, 'CHECKS', checks.length, 'NOT COVERED', checks.filter((c) => !c.mutantIds.length).length);
+    return;
+  }
+  const sha = crypto.createHash('sha256').update(fs.readFileSync(fs.realpathSync(o.cmd))).digest('hex');
+  fs.mkdirSync(o.out, { recursive: true });
+  const prev = path.join(o.out, 'wall.json');
+  let wall = 0; try { wall = JSON.parse(fs.readFileSync(prev, 'utf8')).ms || 0; } catch { /* first run */ }
+  if (!o.reportOnly) {
+    // Largest groups first, so the pool's tail is short.
+    const order = [...groups].sort((a, b) => b.ids.size - a.ids.size);
+    await pool(order, o.jobs, (g) => runGroup(g, o, sha));
+    wall += Date.now() - t0;
+    fs.writeFileSync(prev, JSON.stringify({ ms: wall }) + '\n');
+  }
+  const out = report(o, checks, groups, sha, wall);
+  const totals = {};
+  for (const r of out.rows) for (const [k, v] of Object.entries(r.counts)) totals[k] = (totals[k] || 0) + v;
+  console.log('ROWS', out.rows.length, 'covered', out.rows.filter((r) => r.covered).length, 'mutant verdicts (per row)', JSON.stringify(totals), 'unique failures', out.failures.length,
+    '->', path.join(o.out, 'REPORT-TABLE.md'));
+  process.exitCode = out.failures.length || totals.ERROR ? 1 : 0;
+}
+
+if (require.main === module) main().catch((e) => { console.error(e && e.stack || e); process.exitCode = 2; });
+module.exports = { plan, table };

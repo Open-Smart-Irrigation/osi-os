@@ -80,6 +80,16 @@ function sitesOf(step, columnsOf) {
         } });
     }
   }
+  // A column step (inventory-mutate.js): `UPDATE t SET c = c WHERE 0`, a
+  // no-op in the control; an operator's column(site) gives SQL expressions of
+  // the stored value, so the mutant rewrites whatever the column holds.
+  if (step.column && typeof step.column === 'object') {
+    const { table, column, affinity } = step.column;
+    const q = (x) => '"' + String(x).replace(/"/g, '""') + '"';
+    sites.push({ kind: 'column', container: 'sql-column', label: 'column.' + table + '.' + column, column: table + '.' + column, name: column, affinity,
+      col: q(column), build: (v) => ({ ...step, sql: 'UPDATE ' + q(table) + ' SET ' + q(column) + ' = ' + v.sql + (v.all ? '' : ' WHERE ' + q(column) + ' IS NOT NULL') + ';' }) });
+    return sites;
+  }
   if (typeof step.sql === 'string') {
     const counts = {};
     for (const lit of findWrittenLiterals(step.sql, columnsOf)) {
@@ -87,7 +97,7 @@ function sitesOf(step, columnsOf) {
       counts[name] = (counts[name] || 0) + 1;
       const label = 'sql.' + name + '#' + counts[name];
       const splice = (text) => ({ ...step, sql: step.sql.slice(0, lit.start) + text + step.sql.slice(lit.end) });
-      sites.push({ kind: 'value', container: 'sql', label, value: lit.value, integerColumn: lit.integerColumn, column: name,
+      sites.push({ kind: 'value', container: 'sql', label, value: lit.value, integerColumn: lit.integerColumn, affinity: lit.affinity, column: name,
         build: (v) => splice(sqlLiteral(v)) });
       if (typeof lit.value === 'string' && /^\s*[[{]/.test(lit.value)) {
         let json; try { json = JSON.parse(lit.value); } catch { json = undefined; }
@@ -148,16 +158,21 @@ function carriedKey(scenario, stepIndex, step, original, value) {
 
 // Mutants of a whole scenario, in step order. Ids are stable across heads:
 // scenario/step/site/operator/variant. A mutant with `rest` (a carried value)
-// runs the rewritten rest of the scenario after its step.
-function mutantsOf(scenario, operators, { columnsOf = () => [] } = {}) {
+// runs the rewritten rest of the scenario after its step. `keep(site, step,
+// stepIndex)` drops sites before any mutant is built (a step with hundreds of
+// uplinks has tens of thousands of mutants otherwise).
+function mutantsOf(scenario, operators, { columnsOf = () => [], keep = null } = {}) {
   const out = [];
   const seen = new Set();
   scenario.steps.forEach((step, stepIndex) => {
     for (const site of sitesOf(step, columnsOf)) {
+      if (keep && !keep(site, step, stepIndex)) continue;
       for (const op of operators) {
-        const variants = site.kind === 'pair' ? (op.pair ? op.pair(site.pair, site) : []) : (op.value ? op.value(site.value, site) : []);
+        const variants = site.kind === 'pair' ? (op.pair ? op.pair(site.pair, site) : [])
+          : site.kind === 'column' ? (op.column ? op.column(site) : [])
+            : (op.value ? op.value(site.value, site) : []);
         for (const v of variants) {
-          let mutated = site.build(site.kind === 'pair' ? v.pairs : v.value);
+          let mutated = site.build(site.kind === 'pair' ? v.pairs : site.kind === 'column' ? v : v.value);
           let rest = v.carry === true && site.container === 'body' ? carriedRest(scenario, stepIndex, site, v.value) : null;
           if (v.carry === 'key' && site.container === 'sql') ({ step: mutated, rest } = carriedKey(scenario, stepIndex, step, site.value, v.value));
           if (JSON.stringify(mutated) === JSON.stringify(step)) continue;
