@@ -58,29 +58,42 @@ function coverageEnv(run) {
   return { NODE_V8_COVERAGE: dir };
 }
 
-async function startNodeRed({ run, scoped = false, cloud = false, log }) {
+function oracleExecutable() {
+  const pinned = /OSI_SMOKE_NODE_VERSION:\s*'([^']+)'/.exec(fs.readFileSync(path.join(ROOT, '.github/workflows/release-smoke.yml'), 'utf8'))[1];
+  return { pinned, oracleNode: process.env.OSI_ORACLE_NODE || path.join(process.env.HOME || '', '.local/node-v' + pinned + '-linux-x64/bin/node') };
+}
+
+async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb = false, brokers }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
-  const seed = spawnSync(process.execPath, ['scripts/build-seed-db.js', '--out', path.join(run, 'data/db/farming.db')], { cwd: ROOT, encoding: 'utf8' });
-  fs.writeFileSync(path.join(run, 'seed.log'), seed.stdout + seed.stderr);
-  if (seed.status !== 0) throw new Error('seed build failed: ' + seed.stderr);
+  if (reuseDb) fs.accessSync(path.join(run, 'data/db/farming.db'));
+  else {
+    const seed = spawnSync(process.execPath, ['scripts/build-seed-db.js', '--out', path.join(run, 'data/db/farming.db')], { cwd: ROOT, encoding: 'utf8' });
+    fs.writeFileSync(path.join(run, 'seed.log'), seed.stdout + seed.stderr);
+    if (seed.status !== 0) throw new Error('seed build failed: ' + seed.stderr);
+  }
   const ready = path.join(run, 'oracle-ready.json');
-  const out = fs.openSync(log || path.join(run, 'oracle.log'), 'w');
+  fs.rmSync(ready, { force: true });
   // The oracle must run the Node version the device and the release smoke run
   // (.github/workflows/release-smoke.yml OSI_SMOKE_NODE_VERSION). Under a newer
   // Node, node_sqlite3 binds to Node's own embedded SQLite and the oracle runs
   // a different engine from the device (found 23 Nov: 3.51.2 instead of 3.44.2).
-  const pinned = /OSI_SMOKE_NODE_VERSION:\s*'([^']+)'/.exec(fs.readFileSync(path.join(ROOT, '.github/workflows/release-smoke.yml'), 'utf8'))[1];
-  const oracleNode = process.env.OSI_ORACLE_NODE || path.join(process.env.HOME || '', '.local/node-v' + pinned + '-linux-x64/bin/node');
+  const { pinned, oracleNode } = oracleExecutable();
   const actual = spawnSync(oracleNode, ['-p', 'process.versions.node'], { encoding: 'utf8' });
   if (actual.status !== 0 || actual.stdout.trim() !== pinned) throw new Error('oracle needs Node ' + pinned + ' at ' + oracleNode + ' (set OSI_ORACLE_NODE); got ' + (actual.stdout || actual.stderr || '').trim());
+  const out = fs.openSync(log || path.join(run, 'oracle.log'), 'w');
   const child = spawn(oracleNode, ['--max-old-space-size=1536', path.join(__dirname, '../oracle-node-red.js')], {
     cwd: ROOT, stdio: ['ignore', out, out],
     env: { PATH: process.env.PATH, HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: '4',
       OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: scoped ? '1' : '0',
       OSI_HARNESS_CLOUD: cloud ? '1' : '0', OSI_HARNESS_PODMAN_HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+      ...(brokers && { OSI_HARNESS_LOCAL_PORT: String(brokers.local), OSI_HARNESS_CLOUD_URL: brokers.cloud }),
       ...coverageEnv(run) },
     });
-  const info = await waitFile(ready, child, 'node-red oracle');
+  fs.closeSync(out);
+  const info = await waitFile(ready, child, 'node-red oracle').catch((error) => {
+    child.kill('SIGTERM');
+    throw error;
+  });
   return {
     name: 'node-red', http: info.http, mqtt: info.mqtt, db: info.db, info, child,
     control: {
@@ -130,16 +143,21 @@ function initEnv(run, { radio, scoped }) {
   return env;
 }
 
-async function startCommand({ run, command, fixtureDb, scoped = false, cloud = false, extraEnv = {}, useInitEnv = false }) {
+async function startCommand({ run, command, fixtureDb, scoped = false, cloud = false, extraEnv = {}, useInitEnv = false, reuseDb = false, brokers }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
   const db = path.join(run, 'data/db/farming.db');
-  fs.copyFileSync(fixtureDb, db);
+  if (reuseDb) fs.accessSync(db);
+  else fs.copyFileSync(fixtureDb, db);
   const fr = path.join(run, 'fakes-ready.json');
+  fs.rmSync(fr, { force: true });
   const fout = fs.openSync(path.join(run, 'fakes.log'), 'w');
   const fakes = spawn(process.execPath, [path.join(__dirname, '../fakes.js')], { cwd: ROOT, stdio: ['ignore', fout, fout],
     env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
       TMPDIR: run, OSI_FAKES_READY_FILE: fr, OSI_HARNESS_CLOUD: cloud ? '1' : '0' } });
+  fs.closeSync(fout);
   const f = await waitFile(fr, fakes, 'fakes');
+  const mqtt = brokers?.local || f.mqtt;
+  const cloudUrl = brokers?.cloud || f.cloud;
   // A port the kernel just handed out, not a random guess: a random port once
   // landed on another service whose catch-all route answered every request.
   const port = await new Promise((resolve, reject) => { const srv = require('node:net').createServer(); srv.once('error', reject); srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => resolve(p)); }); });
@@ -150,14 +168,15 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
     cwd: run, stdio: ['ignore', out, out],
     env: useInitEnv ? { PATH: process.env.PATH, HOME: run, ...initEnv(run, { radio: f.radio, scoped }),
       OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
-      OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + f.mqtt, OSI_EDGE_TEST_HOOKS: '1', OSI_EDGE_TEST_NONCE: nonce,
+      OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + mqtt, OSI_EDGE_TEST_HOOKS: '1', OSI_EDGE_TEST_NONCE: nonce,
       // Never the init's real default broker: the cloud stand-in, or none.
-      OSI_CLOUD_BROKER_URL: f.cloud || '', ...extraEnv }
+      OSI_CLOUD_BROKER_URL: cloudUrl || '', ...extraEnv }
       : { PATH: process.env.PATH, HOME: run, ...SHARED_ENV, OSI_SCOPED_ACCESS: scoped ? '1' : '0',
       OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
-      OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + f.mqtt, CHIRPSTACK_API_URL: f.radio, OSI_EDGE_TEST_HOOKS: '1', OSI_EDGE_TEST_NONCE: nonce,
-      ...(f.cloud && { OSI_CLOUD_BROKER_URL: f.cloud }), ...extraEnv },
+      OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + mqtt, CHIRPSTACK_API_URL: f.radio, OSI_EDGE_TEST_HOOKS: '1', OSI_EDGE_TEST_NONCE: nonce,
+      ...(cloudUrl && { OSI_CLOUD_BROKER_URL: cloudUrl }), ...extraEnv },
   });
+  fs.closeSync(out);
   async function stop() {
     child.kill('SIGTERM');
     await new Promise((r) => child.exitCode !== null || child.signalCode !== null ? r() : child.once('exit', r));
@@ -187,7 +206,7 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
   }
   const hook = async (p) => { const r = await request(port, 'POST', p, {}, {}, 60000); if (r.status !== 200) throw new Error(p + ' -> ' + r.status + ' ' + r.raw); };
   return {
-    name: command.join(' '), http: port, mqtt: f.mqtt, db, child,
+    name: command.join(' '), http: port, mqtt, db, child,
     control: {
       radio: () => ctl(f.control, '/radio'), mqtt: () => ctl(f.control, '/mqtt'),
       cloud: cloud ? (action) => ctl(f.control, '/cloud', action && { action }) : undefined,
@@ -196,4 +215,4 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
     stop,
   };
 }
-module.exports = { startNodeRed, startCommand, request, SHARED_ENV };
+module.exports = { startNodeRed, startCommand, request, SHARED_ENV, oracleExecutable };

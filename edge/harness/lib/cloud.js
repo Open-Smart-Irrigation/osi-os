@@ -69,10 +69,10 @@ async function waitFor(predicate, label, timeout = 25000) {
   }
 }
 
-async function startCloud(run) {
+async function startCloud(run, options = {}) {
   const mqttPacket = load('mqtt-packet');
   const config = path.join(run, 'cloud-mosquitto.conf');
-  fs.writeFileSync(config, 'listener 1883\nallow_anonymous true\npersistence true\npersistence_location /mosquitto/data/\n');
+  fs.writeFileSync(config, 'listener 1883\nallow_anonymous true\nlog_type all\nconnection_messages true\npersistence true\npersistence_location /mosquitto/data/\n');
   const { stdout } = await podman('run', '-d', '--pull=missing', '-p', '127.0.0.1::1883',
     '-v', config + ':/mosquitto/config/mosquitto.conf:ro,Z', IMAGE);
   const container = stdout.trim();
@@ -82,6 +82,7 @@ async function startCloud(run) {
   function observe(p, direction) {
     const rec = observation(p, direction);
     packets.push(rec);
+    options.observe?.(rec);
     if (direction === 'broker' && p.cmd === 'connack' && rec.reasonCode === 0) successfulConnections++;
     if (direction === 'broker' && p.cmd === 'puback' && hold) {
       hold = false;
@@ -139,6 +140,10 @@ async function startCloud(run) {
     let beforeRestart, beforeHold;
     return {
       url: 'mqtt://127.0.0.1:' + server.address().port,
+      async logs() {
+        const { stdout, stderr } = await podman('logs', container);
+        return stdout + stderr;
+      },
       packets() {
         if (errors.length) throw errors[0];
         return packets;
