@@ -116,6 +116,7 @@ async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs 
     for (const rawStep of scenario.steps) {
       const step = expandStep(rawStep, expand);
       const rec = { id: step.id, kind: null, cloud: [] };
+      if (step.anchorTimeZone) rec.anchorTimeZone = step.anchorTimeZone;
       try {
       if (step.http) {
         rec.kind = 'http';

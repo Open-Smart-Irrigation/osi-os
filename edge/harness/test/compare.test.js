@@ -165,3 +165,18 @@ test('recordedAt supplies the anchor when anchorDay is absent', () => {
   assert.strictEqual(compare(mk('2026-11-23T18:36:45.392Z', '2026-11-23'), mk('2026-11-24T09:00:00.000Z', '2026-11-24')).pass, true);
   assert.strictEqual(compare(mk('2026-11-23T18:36:45.392Z', '2026-11-23'), mk('2026-11-24T09:00:00.000Z', '2026-11-25')).pass, false);
 });
+test('anchorTimeZone: a zone-local "today" stays green at any hour of either run', () => {
+  const zone = 'America/Argentina/Buenos_Aires';
+  const mk = (anchorMs, stage, tz) => ({ meta: { anchorDay: new Date(anchorMs).toISOString().slice(0, 10), anchorMs },
+    steps: dayCassette(null, stage).steps.map((s) => (tz ? { ...s, anchorTimeZone: tz } : s)) });
+  // Recorded 19:00Z (local 16:00, same day); replayed 01:00Z two days later (local 22:00 the day before).
+  const rec = mk(Date.parse('2026-11-23T19:00:00Z'), '2026-11-23', zone);
+  const late = mk(Date.parse('2026-11-25T01:00:00Z'), '2026-11-24', zone);
+  assert.strictEqual(compare(rec, late).pass, true);
+  // Control: the same pair without the step's zone goes red (UTC days differ by one).
+  assert.strictEqual(compare(mk(Date.parse('2026-11-23T19:00:00Z'), '2026-11-23'), mk(Date.parse('2026-11-25T01:00:00Z'), '2026-11-24')).pass, false);
+  // A real one-day difference in local time still goes red.
+  assert.strictEqual(compare(rec, mk(Date.parse('2026-11-25T01:00:00Z'), '2026-11-25', zone)).pass, false);
+  // The zone applies only to that step's dates; other steps keep the UTC day.
+  assert.strictEqual(compare(mk(Date.parse('2026-11-23T19:00:00Z'), '2026-11-23'), mk(Date.parse('2026-11-24T19:00:00Z'), '2026-11-24')).pass, true);
+});

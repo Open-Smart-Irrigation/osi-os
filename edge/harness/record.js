@@ -77,7 +77,7 @@ async function main() {
     if (backend.control.logs) out.errors = (await backend.control.logs()).filter((l) => l.level === 'error');
   } finally { await backend.stop(); }
   const flows = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json');
-  out.meta = { backend: backend.name, recordedAt: new Date().toISOString(), anchorDay, seconds: (Date.now() - started) / 1000, scoped: o.scoped,
+  out.meta = { backend: backend.name, recordedAt: new Date().toISOString(), anchorDay, anchorMs, seconds: (Date.now() - started) / 1000, scoped: o.scoped,
     gitHead: execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim(), flowsSha256: sha(flows),
     fixtureSha256: fs.existsSync(path.join(o.out, 'fixture.db')) ? sha(path.join(o.out, 'fixture.db')) : (fixtureDb ? sha(fixtureDb) : null),
     node: process.versions.node, nodeRed: backend.info ? backend.info.metadata.nodeRed : undefined,

@@ -2,7 +2,7 @@
 // Compares two cassettes step by step after normalisation. Each step is
 // judged on: status, contract headers, body, database diff, radio calls and
 // MQTT publications. A difference anywhere fails the step.
-const { make, clockPayload, anchorDayOf } = require('./normalize');
+const { make, clockPayload, anchorDayOf, anchorInstantOf, localDay } = require('./normalize');
 const { isDeepStrictEqual } = require('node:util');
 
 function firstDiff(a, b, p = '$') {
@@ -87,7 +87,12 @@ function compare(expected, actual, { ignore = [] } = {}) {
   for (const e of expected.steps) {
     const a = byId.get(e.id);
     if (!a) { results.push({ id: e.id, pass: false, failures: [{ area: 'missing-step' }] }); continue; }
-    const ve = view(e, ne, ce), va = view(a, na, ca);
+    // A step marked anchorTimeZone computes "today" in that zone: each side's
+    // dates are relative to its own local day there, so the result does not
+    // depend on the hour of either run.
+    const zone = e.anchorTimeZone || a.anchorTimeZone;
+    const ve = zone ? ne.withAnchorDay(localDay(anchorInstantOf(expected), zone), () => view(e, ne, ce)) : view(e, ne, ce);
+    const va = zone ? na.withAnchorDay(localDay(anchorInstantOf(actual), zone), () => view(a, na, ca)) : view(a, na, ca);
     const failures = [];
     if (a.error || e.error) failures.push({ area: 'step-error', expected: e.error || null, actual: a.error || null });
     for (const area of ['status', 'headers', 'body', 'bomUtf8', 'db', 'radio', 'mqtt', 'cloud']) {

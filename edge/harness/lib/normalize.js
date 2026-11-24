@@ -28,8 +28,28 @@ function anchorDayOf(cassette) {
   return null;
 }
 
+// The instant a cassette side ran: meta.anchorMs, else meta.recordedAt.
+function anchorInstantOf(cassette) {
+  const m = cassette && cassette.meta;
+  if (!m) return null;
+  if (Number.isFinite(m.anchorMs)) return m.anchorMs;
+  const t = typeof m.recordedAt === 'string' ? Date.parse(m.recordedAt) : NaN;
+  return Number.isFinite(t) ? t : null;
+}
+
+// The local calendar day at an instant in an IANA or offset time zone, for
+// steps whose backend computes "today" in a zone's own time (anchorTimeZone).
+function localDay(instant, timeZone) {
+  if (instant === null) return null;
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(new Date(instant));
+  const get = (type) => parts.find((p) => p.type === type).value;
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
 function make(anchorDay) {
-  const anchor = anchorDay ? Date.parse(anchorDay + 'T00:00:00Z') : null;
+  let anchor = anchorDay ? Date.parse(anchorDay + 'T00:00:00Z') : null;
+  const defaultAnchor = anchor;
   const ids = new Map();
   const id = (kind, v) => { const k = kind + ':' + v; if (!ids.has(k)) ids.set(k, ids.size + 1); return `<${kind}#${ids.get(k)}>`; };
   const dayRel = (y, mo, d) => {
@@ -94,7 +114,13 @@ function make(anchorDay) {
     }
     return v;
   }
-  return { value };
+  // Normalise one step against another day (a zone-local "today"), keeping
+  // the identifier numbering shared with every other step.
+  function withAnchorDay(day, fn) {
+    anchor = day ? Date.parse(day + 'T00:00:00Z') : defaultAnchor;
+    try { return fn(); } finally { anchor = defaultAnchor; }
+  }
+  return { value, withAnchorDay };
 }
 
 // A Gen1 FPort 12 frame contains one byte per local clock digit (HHMMSS0wDDMMYY).
@@ -115,4 +141,4 @@ function clockPayload(hex, transport) {
   if (!Number.isFinite(delta) || Math.abs(offset) > 14 * 60 || Math.abs(delta - offset * 60000) > 5000) return hex;
   return `<gen1-clock-offset-minutes:${offset}>`;
 }
-module.exports = { make, clockPayload, anchorDayOf };
+module.exports = { make, clockPayload, anchorDayOf, anchorInstantOf, localDay };
