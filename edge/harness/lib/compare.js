@@ -36,11 +36,31 @@ function dropVolatileChanges(db) {
   return out;
 }
 
+// A cloud publish payload that is canonical JSON text (UTF-8 that survives the
+// base64 round trip, and JSON.stringify(JSON.parse(text)) === text) is
+// normalised inside like any other JSON text: same-form instants, UUIDs and
+// epochs become placeholders, numbered with the rest of the cassette. The
+// result is re-stringified, so key order, spacing, number spelling and every
+// other byte still count. Anything else (binary, non-canonical JSON, a JSON
+// scalar) stays the literal base64.
+function cloudPayload(payload, n) {
+  if (!n || typeof payload !== 'string') return payload;
+  const raw = Buffer.from(payload, 'base64');
+  if (raw.toString('base64') !== payload) return payload;
+  const text = raw.toString('utf8');
+  if (Buffer.from(text, 'utf8').toString('base64') !== payload) return payload;
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { return payload; }
+  if (!parsed || typeof parsed !== 'object' || JSON.stringify(parsed) !== text) return payload;
+  return '<json-payload>' + JSON.stringify(n.value(parsed));
+}
+
 function cloudView() {
   const pending = { client: new Map(), broker: new Map() };
   let next = 1;
-  return (packets) => (packets || []).map((packet) => {
+  return (packets, n) => (packets || []).map((packet) => {
     const p = { ...packet };
+    if (p.cmd === 'publish' && p.payload !== undefined) p.payload = cloudPayload(p.payload, n);
     if (p.messageId !== undefined) {
       const ack = /^(puback|pubrec|pubcomp|suback|unsuback)$/.test(p.cmd);
       const origin = ack ? (p.direction === 'client' ? 'broker' : 'client') : p.direction;
@@ -75,7 +95,7 @@ function view(step, n, cloud = cloudView()) {
     return push ? { ...r, hex: clockPayload(r.hex, push.transport_json) } : r;
   }));
   v.mqtt = n.value((step.mqtt || []).map((m) => { let p; try { p = JSON.parse(m.payload); } catch { p = m.payload; } return { topic: m.topic, payload: p }; }));
-  v.cloud = cloud(step.cloud);
+  v.cloud = cloud(step.cloud, n);
   return v;
 }
 
@@ -106,4 +126,4 @@ function compare(expected, actual, { ignore = [] } = {}) {
   }
   return { pass: results.every((r) => r.pass), passed: results.filter((r) => r.pass).length, total: results.length, results };
 }
-module.exports = { compare, firstDiff, view };
+module.exports = { compare, firstDiff, view, cloudPayload };
