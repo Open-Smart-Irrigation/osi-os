@@ -412,15 +412,15 @@
           "probe": "edge/harness/scenarios/r3-dispatch-encoder-write-faults.json#open-exp-fault",
           "status": "ok",
           "finding": "S1 (confirm-B)",
-          "note": "Round 3. Go published nothing and answered 503 write_failed. Probe steps: open-exp-fault, close-exp-fault, open-claim-fault, timed-close-journal-fault (each one FAILED_RETRYABLE ACK and 503 SQLITE_CONSTRAINT), open-control. Scoped: r3-dispatch-encoder-write-faults-scoped.json (--scoped): the expectation fault rolls the ledger row back with the reservation; the claim fault leaves it UNKNOWN with transportPhase SQLITE_CONSTRAINT. Base 5ae283e4d3 RED 11/20 and 5/8."
+          "note": "Round 3. Go published nothing and answered 503 write_failed. Probe steps: open-exp-fault, close-exp-fault, open-claim-fault, timed-close-journal-fault (each one FAILED_RETRYABLE ACK and 503 SQLITE_CONSTRAINT), open-control. Scoped: r3-dispatch-encoder-write-faults-scoped.json (--scoped): the expectation fault rolls the ledger row back with the reservation; the claim fault leaves it UNKNOWN with transportPhase SQLITE_CONSTRAINT. Base 5ae283e4d3 RED 11/20 and 5/8. The conditional-hold read fault has no probe step (by reading: it runs inside the encoder in dispatch.js reserveValveCommandTx)."
         },
         {
           "id": "calibration-read",
           "what": "write-strega-expectation reads zone_irrigation_calibration for a timed open before the encoder runs, so before the actuators-app, key and conditional-hold checks. A read error other than the missing table (/no such table:\\s*zone_irrigation_calibration\\b/i) answers 503 { error: error.code || write_failed, message } and an HTTP request gets no command_ack",
-          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:315-534",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:315-327",
           "jsExcerpt": "    async function loadZoneIrrigationCalibration(db, zoneId) {",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:155-167",
-          "goExcerpt": "\t\t\tif action == valveOpen {",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:308-316",
+          "goExcerpt": "\t\tflow, err := b.valveFlowRate(ctx, valve)",
           "refs": [
             {
               "at": "edge/go/cmd/osi-edge/valve_transport.go:475-492",
@@ -435,7 +435,7 @@
           "probe": "edge/harness/scenarios/r3-dispatch-encoder-write-faults.json#open-calibration-fault-held",
           "status": "ok",
           "finding": "S1 (round 3, found while probing)",
-          "note": "Round 3. Go read the calibration after the key check and the conditional hold, both of which publish a FAILED ACK (G2), and answered write_failed with the generic message. Probe steps: open-calibration-fault, open-calibration-fault-held, open-calibration-fault-nonhex (503 SQLITE_ERROR, nothing published), close-calibration-fault (a CLOSE reads no calibration and is sent). The 06:00 path reads it first in dispatchValve as well."
+          "note": "Round 3. Go read the calibration after the key check and the conditional hold, both of which publish a FAILED ACK (G2), and answered write_failed with the generic message. Probe steps: open-calibration-fault, open-calibration-fault-held, open-calibration-fault-nonhex (503 SQLITE_ERROR, nothing published), close-calibration-fault (a CLOSE reads no calibration and is sent). The 06:00 path reads it first in dispatchValve as well. Not recorded: CLOSE_FOR_DURATION with a failing calibration read (a CLOSE reads none, close-calibration-fault)."
         },
         {
           "id": "cloud-recovery-gate",
