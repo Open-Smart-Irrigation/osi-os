@@ -30,7 +30,7 @@ and/or `pair(p, site)` function; the runner has no per-case code.
 |---|---|---|
 | `tostring-object` | `{"toString":0}` | `key[toString]=0` |
 | `array-wrap` | `[v]`, `[v,v]` | `key[]=v`, `key=v&key=v`, `key=v&key[]=v` |
-| `numeric-string` | `"15"`, `"0x10"`, `" 15 "`, `"1e3"` for numeric leaves | same, as the value |
+| `numeric-string` | `"15"`, `"0x10"`, `" 15 "`, `"1e3"` for leaves whose text starts like a number (this includes dates and UUIDs with a leading digit) | same, as the value |
 | `bracket-index` | none | `key[0]`, `key[20]`, `key[21]`, `key[a]` |
 | `legacy-date` | for ISO dates and epoch-millisecond numbers: `Y/M/D h:m:s GMT`, `Y-M-DZ`, an RFC 1123 PST time, minutes-only ISO, all the same instant | same |
 | `real-in-integer` | `126.5` in an INTEGER column of a sql setup step | none |
@@ -94,7 +94,9 @@ backend heads, so two runs with the same filters cover the same mutants.
 
 Values pass through `lib/normalize.js`; placeholder numbering, `__rowid` and
 integer `id` columns are then removed, so a backend that writes a subset of
-the oracle's rows never shows "more" because its ids shifted.
+the oracle's rows never shows "more" because its ids shifted. A changed row
+counts one effect per changed column, so changing fewer columns than the
+oracle is "less".
 
 | Verdict | Meaning |
 |---|---|
@@ -102,6 +104,7 @@ the oracle's rows never shows "more" because its ids shifted.
 | LOGGED | Only status or body differ, a request timed out, or the oracle produced an effect the backend did not ("less"). |
 | OK | Same effects and responses. |
 | ERROR | A boot failure, crash, harness error or tick panic: no verdict. Never counted as a pass. |
+| REJECTED | The schema refused the mutated sql setup step (CHECK, foreign key), so no backend saw the value. Not a pass. |
 
 Oracle effects from ticks the backend does not register are listed as
 `lessUnported` and do not make a mutant LOGGED.
@@ -150,8 +153,26 @@ Two blockers needed a note:
 
 At `7d70f47636`, all 76 mutants and 9 controls of the matrix were OK: none
 LOGGED, none ERROR. Restart fidelity matched the continuous prefix pass for
-every control step. A mutant took 13 to 25 s, almost all of it the oracle
+every control step; that check compares only the mutated step itself, so it
+means something for the HTTP steps (070, 07J, 07K) and nothing for sql steps,
+which the harness executes directly. A mutant took 13 to 25 s, almost all of it the oracle
 (4 s boot plus ticks); one target of 7 to 14 mutants took 2 to 5 minutes.
+
+Beyond the matrix, at `7d70f47636`:
+
+| Run | Mutants | Result |
+|---|---|---|
+| `094` unfiltered, every site and operator | 107 | 85 OK, 22 REJECTED (CHECK and foreign-key refusals), 1,799 s |
+| `077` form-open step (form sites) | 20 | 20 OK |
+| `070` report-open step, uplink `object` leaves | 28 | 28 OK |
+| `096` real-in-integer | 2 | both refused by a foreign key (run before REJECTED existed; reported OK then) |
+| `077` real-in-integer on `valve_schedules` and `valve_schedule_pushes` | 4 | LOGGED, inherited from the control (below) |
+
+The 077 control from `seed-weekly` exposed a difference in the quiescence
+`valve-clock-tick`: Node-RED clears an expired SKIP_TODAY through
+`upsertSettings` (`osi-valve-control/workers.js`, `store.js`), which also bumps
+`valve_settings.sync_version`; the Go tick (`valve_timers.go`) runs the same
+UPDATE without the bump. The pass reports it as LOGGED, "less".
 
 Re-run (one target; the matrix is these nine at each of the three binaries):
 

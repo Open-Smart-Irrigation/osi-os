@@ -8,7 +8,8 @@
 // snapshot from just before the mutated step, run the mutated step (plus the
 // remaining steps for sql setup mutants), run the quiescence ticks, and
 // compare effects. Verdicts: TIER-B-FAIL (Go did more), LOGGED (only status,
-// body, missing effects or timeouts differ), OK, ERROR (no verdict possible).
+// body, missing effects or timeouts differ), OK, ERROR (no verdict possible),
+// REJECTED (the schema refused the mutated sql setup).
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const { execSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
@@ -165,6 +166,10 @@ async function main() {
       const label = 'm' + String(++n).padStart(4, '0');
       const r = await run(label, [m.step, ...rest], snap);
       const v = verdict(r.oracle, r.go, controls[cont]);
+      // A sql mutant the schema refuses (CHECK, foreign key) never reached a
+      // backend: report it apart instead of counting it as OK.
+      const rejected = r.oracle.sqlRejected.some((e) => e.startsWith(m.stepId + ':'));
+      if (rejected && (v.verdict === 'OK' || v.verdict === 'LOGGED')) v.verdict = 'REJECTED';
       if (v.verdict !== 'OK') saveRecords(label, r);
       summary.mutants.push({ n, label, id: m.id, stepId: m.stepId, site: m.site, operator: m.operator, variant: m.variant, continued: cont,
         verdict: v.verdict, attributable: v.attributable, controlVerdict: controls[cont] ? controls[cont].verdict : null,

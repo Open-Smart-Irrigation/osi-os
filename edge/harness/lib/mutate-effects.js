@@ -38,7 +38,9 @@ function effectsOf(records, files = []) {
     for (const [table, d] of Object.entries(v.db || {})) {
       for (const row of d.added) items.push({ at, k: 'db.add', table, row: stripIds(row) });
       for (const row of d.removed) items.push({ at, k: 'db.del', table, row: stripIds(row) });
-      for (const row of d.changed) items.push({ at, k: 'db.chg', table, cols: stripIds(row.cols) });
+      // One effect per changed column: a backend that changes a subset of
+      // the oracle's columns did less, not more.
+      for (const row of d.changed) for (const [col, ch] of Object.entries(stripIds(row.cols))) items.push({ at, k: 'db.chg', table, col, from: ch.from, to: ch.to });
     }
     for (const r of v.radio || []) items.push({ at, k: 'radio', call: r });
     for (const m of v.mqtt || []) if (!UPLINK_TOPIC.test(String(m.topic))) items.push({ at, k: 'mqtt', topic: m.topic, payload: m.payload });

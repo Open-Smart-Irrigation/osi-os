@@ -137,3 +137,14 @@ test('attribution: an extra the control also has belongs to the base', () => {
   assert.strictEqual(verdict(o, g2, control).attributable, true);
   assert.deepStrictEqual(minus(effectsOf(g2.records), effectsOf(g.records)).map((x) => x.row.action), ['CLOSE']);
 });
+
+test('a changed row with fewer columns than the oracle is less, not more', () => {
+  const chg = (cols) => ({ valve_settings: { added: [], removed: [], changed: [{ __rowid: 2, cols }] } });
+  const both = { scheduler_status: { from: 'SKIP_TODAY', to: 'ACTIVE' }, skip_today_date: { from: '2020-01-01', to: null } };
+  const o = side([{ ...rec('tick1:valve-clock-tick', chg({ ...both, sync_version: { from: 0, to: 1 } })), kind: 'timer', response: undefined }]);
+  const g = side([{ ...rec('tick1:valve-clock-tick', chg(both)), kind: 'timer', response: undefined }]);
+  const v = verdict(o, g);
+  assert.strictEqual(v.verdict, 'LOGGED');
+  assert.deepStrictEqual(v.less.map((x) => x.col), ['sync_version']);
+  assert.strictEqual(verdict(g, o).verdict, 'TIER-B-FAIL');
+});
