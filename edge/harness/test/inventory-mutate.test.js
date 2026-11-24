@@ -161,3 +161,11 @@ test('row 41 derives the gateway columns from its own code lines', () => {
   assert.strictEqual(planCheck({ ...check, mutation: { skip: 'why' } }, { root: ROOT, go: new Map(), depth: 0, columnsOf, tables, operators: [], quick: true }).source, 'skip');
   assert.strictEqual(planCheck({ ...check, probe: null }, { root: ROOT, go: new Map(), depth: 0, columnsOf, tables, operators: [], quick: true }).source, 'no-probe');
 });
+
+test('a Gen1 clock frame sent a few seconds apart is the same effect; any other frame stays literal', () => {
+  const radio = (hex, port = 12) => rec({}) && { ...rec({}), radio: [{ fn: 'enqueue', eui: 'A8404100000000A1', port, hex }] };
+  const o = side([radio('0008010900080002020401010206')]);
+  assert.strictEqual(verdict(o, side([radio('0008010902000002020401010206')])).verdict, 'OK');
+  assert.strictEqual(verdict(o, side([radio('0008010902000002020401010206', 13)])).verdict, 'TIER-B-FAIL');
+  assert.strictEqual(verdict(side([rec({})]), side([radio('0008010902000002020401010206')])).verdict, 'TIER-B-FAIL', 'an extra clock frame is still more');
+});

@@ -14,7 +14,7 @@
 // (review rounds) reads the check's own lines (the callees only when those
 // name no input), keeps the first literal per column and one or two variants
 // per operator (lib/inventory-derive.js QUICK), and runs 2 tick rounds.
-//        [--inventory FILE] [--list] [--report-only]
+//        [--inventory FILE] [--list] [--report-only] [--retry-errors] [--rejudge]
 //
 // --list prints each check's derivation and mutant count and runs nothing.
 // The run is resumable: a mutant id already in a group's summaries for the
@@ -45,6 +45,8 @@ function args(argv) {
     else if (a === '--inventory') o.inventory = next();
     else if (a === '--list') o.list = true;
     else if (a === '--report-only') o.reportOnly = true;
+    else if (a === '--retry-errors') o.retryErrors = true;
+    else if (a === '--rejudge') { o.rejudge = true; o.reportOnly = true; }
     else throw new Error('unknown argument ' + a);
   }
   if (!o.list && (!o.cmd || !o.out)) throw new Error('--backend-cmd and --out are required');
@@ -135,7 +137,8 @@ function readParts(dir, sha) {
     if (s.meta.backendSha256 !== sha) continue;
     out.parts.push({ dir: path.join(dir, d), meta: s.meta });
     out.controls.push(...s.controls.map((c) => ({ ...c, part: d })));
-    for (const m of s.mutants) out.mutants.set(m.id, { ...m, part: d });
+    // A later part's result replaces an earlier one (a re-run ERROR).
+    for (const m of s.mutants) if (!(out.mutants.has(m.id) && m.verdict === 'ERROR' && out.mutants.get(m.id).verdict !== 'ERROR')) out.mutants.set(m.id, { ...m, part: d });
   }
   return out;
 }
@@ -150,7 +153,7 @@ function tasksOf(g, o, sha) {
   const done = readParts(dir, sha);
   const scenario = groupScenario(g);
   const order = new Map(scenario.steps.map((st, i) => [st.id, i]));
-  const todo = [...g.ids].filter((id) => !done.mutants.has(id)).sort((x, y) => order.get(x.split('/')[1]) - order.get(y.split('/')[1]));
+  const todo = [...g.ids].filter((id) => !done.mutants.has(id) || (o.retryErrors && done.mutants.get(id).verdict === 'ERROR')).sort((x, y) => order.get(x.split('/')[1]) - order.get(y.split('/')[1]));
   if (!todo.length) return [];
   const scenarioFile = path.join(dir, 'scenario.json');
   fs.writeFileSync(scenarioFile, JSON.stringify(scenario, null, 1) + '\n');
@@ -181,6 +184,54 @@ function runTask(t, o) {
   });
 }
 
+// Recomputes the verdict of every saved non-OK mutant and control from its
+// raw records with the current effect comparison (lib/mutate-effects.js), so
+// a comparator fix does not need a re-run. An OK mutant has no records and
+// stays OK (a fix that only merges effects cannot turn OK into anything else).
+// The first rejudge keeps the original as summary.orig.json.
+function rejudge(o, groups, sha) {
+  const { verdict } = require('./lib/mutate-effects');
+  let changed = 0;
+  for (const g of groups) {
+    const dir = path.join(o.out, 'groups', g.name);
+    if (!fs.existsSync(path.join(dir, 'scenario.json'))) continue;
+    const scenario = JSON.parse(fs.readFileSync(path.join(dir, 'scenario.json'), 'utf8'));
+    const harnessSteps = new Set(scenario.steps.filter((st) => st.column).map((st) => st.id));
+    const judged = (side) => ({ ...side, records: side.records.filter((rec) => !harnessSteps.has(rec.id)) });
+    for (const part of fs.readdirSync(dir).filter((x) => /^part-\d+$/.test(x))) {
+      const f = path.join(dir, part, 'summary.json');
+      if (!fs.existsSync(f)) continue;
+      const sum = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (sum.meta.backendSha256 !== sha) continue;
+      const load = (label) => { const p = path.join(dir, part, 'records', label + '.json'); return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null; };
+      const sideOf = (r, which, brief) => ({ errors: [], timeouts: [], unregistered: [], ...brief, records: r[which], files: (r.files || {})[which] || [] });
+      const controls = {};
+      for (const c of sum.controls) {
+        const idx = scenario.steps.findIndex((st) => st.id === c.stepId);
+        const r = load('control-' + String(idx).padStart(3, '0') + (c.continued ? '-cont' : ''));
+        if (!r) continue;
+        const v = verdict(judged(sideOf(r, 'oracle', c.oracle)), judged(sideOf(r, 'go', c.go)), null);
+        controls[c.stepId + '\u0000' + c.continued] = v;
+        if (v.verdict !== c.verdict) { c.verdictBefore = c.verdictBefore || c.verdict; c.verdict = v.verdict; c.more = v.more; changed++; }
+      }
+      for (const m of sum.mutants) {
+        if (m.verdict === 'OK' || m.verdict === 'REJECTED') continue;
+        const r = load(m.label);
+        if (!r) continue;
+        const v = verdict(judged(sideOf(r, 'oracle', m.oracle)), judged(sideOf(r, 'go', m.go)), controls[m.stepId + '\u0000' + m.continued] || null);
+        if (v.verdict !== m.verdict || JSON.stringify(v.more) !== JSON.stringify(m.more)) {
+          m.verdictBefore = m.verdictBefore || m.verdict;
+          Object.assign(m, { verdict: v.verdict, attributable: v.attributable, more: v.more, lessCount: v.less.length, less: v.less.slice(0, 20) });
+          changed++;
+        }
+      }
+      if (!fs.existsSync(path.join(dir, part, 'summary.orig.json'))) fs.copyFileSync(f, path.join(dir, part, 'summary.orig.json'));
+      fs.writeFileSync(f, JSON.stringify(sum, null, 1) + '\n');
+    }
+  }
+  console.log('REJUDGE changed', changed, 'verdicts');
+}
+
 async function pool(items, jobs, fn) {
   const out = [];
   let i = 0;
@@ -192,6 +243,33 @@ const worst = (vs) => vs.reduce((a, v) => (RANK[v] > (RANK[a] || 0) ? v : a), nu
 
 // First extra effect's step for a failing mutant: from its `more` list.
 const failAt = (m) => [...new Set((m.more || []).map((x) => x.at))];
+
+// Pairs each extra effect with the oracle's missing effect of the same kind
+// and table that differs in the fewest fields (rows flattened, JSON text
+// included). A paired extra is the same write with other values; an unpaired
+// one is a write the oracle never made.
+function flat(v, pre = '', out = {}) {
+  if (v && typeof v === 'object' && !Array.isArray(v)) { for (const [k, x] of Object.entries(v)) flat(x, pre ? (k === '<json-text>' ? pre : pre + '.' + k) : k, out); }
+  else out[pre] = JSON.stringify(v);
+  return out;
+}
+function pairDiff(more, less) {
+  const used = new Set();
+  return (more || []).map((x) => {
+    const body = (e) => { if (e.row !== undefined) return e.row; const { at, k, table, ...rest } = e; return rest; };
+    const fx = flat(body(x));
+    let best = null;
+    (less || []).forEach((y, i) => {
+      if (used.has(i) || y.k !== x.k || y.table !== x.table || (x.col && y.col !== x.col)) return;
+      const fy = flat(body(y));
+      const keys = [...new Set([...Object.keys(fx), ...Object.keys(fy)])].filter((k) => fx[k] !== fy[k]);
+      if (!best || keys.length < best.keys.length) best = { i, keys };
+    });
+    const tag = x.table || x.fn || x.topic || x.k;
+    if (best && best.keys.length <= 3) { used.add(best.i); return { at: x.at, effect: x.k + ' ' + tag + (x.col ? '.' + x.col : ''), differs: best.keys }; }
+    return { at: x.at, effect: x.k + ' ' + tag + (x.col ? '.' + x.col : ''), extra: true };
+  });
+}
 
 function report(o, checks, groups, sha, wallMs) {
   const results = new Map(), overhead = new Map();
@@ -244,7 +322,7 @@ function report(o, checks, groups, sha, wallMs) {
     const controls = (c.group ? (overhead.get(c.group) || {}).controls || [] : []).map((x) => x.stepId + ':' + x.verdict);
     rows.push({ ...c, planned: c.mutantIds.length, ran: all.length, vacuous: empty.length, counts, verdict: c.source === 'no-probe' ? 'NO-PROBE' : c.source === 'skip' ? 'SKIP' : !c.mutantIds.length ? 'NOT-COVERED' : !all.length ? 'NOT-RUN' : !ms.length ? 'NOT-COVERED' : worst(verdicts),
       covered, controls: [...new Set(controls)], attributableFails: fails.filter((m) => m.attributable !== false).length, baseFails: fails.filter((m) => m.attributable === false).length,
-      failures: fails.map((m) => ({ id: m.id, attributable: m.attributable !== false, at: failAt(m), more: m.more, lessCount: m.lessCount, group: m.group, label: m.label, part: m.part })),
+      failures: fails.map((m) => ({ id: m.id, attributable: m.attributable !== false, at: failAt(m), diff: pairDiff(m.more, m.less), more: m.more, less: m.less, lessCount: m.lessCount, group: m.group, label: m.label, part: m.part })),
       runtimeS: Math.round(runtime / 1000) });
   }
   const uniqueFails = new Map();
@@ -300,6 +378,7 @@ async function main() {
     wall += Date.now() - t0;
     fs.writeFileSync(prev, JSON.stringify({ ms: wall }) + '\n');
   }
+  if (o.rejudge) rejudge(o, groups, sha);
   const out = report(o, checks, groups, sha, wall);
   const totals = {};
   for (const r of out.rows) for (const [k, v] of Object.entries(r.counts)) totals[k] = (totals[k] || 0) + v;

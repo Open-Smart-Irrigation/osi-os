@@ -28,6 +28,15 @@ function stripIds(row) {
 }
 const tokenCount = (body) => (JSON.stringify(body === undefined ? null : body).match(/<token>/g) || []).length;
 
+// A Gen1 FPort 12 clock frame is one byte per local clock digit
+// (HHMMSS0wDDMMYY), so the oracle and the backend, run seconds apart, encode
+// different times. The pass compares that a clock frame went out, not its
+// time; the cassette comparator checks the offset (normalize.js clockPayload).
+const CLOCK_FRAME = /^(0[0-9]){14}$/i;
+const clockCall = (r) => (r && Number(r.port) === 12 && CLOCK_FRAME.test(String(r.hex || '')) ? { ...r, hex: '<gen1-clock-frame>' } : r);
+const clockRow = (table, row) => (table === 'valve_schedule_pushes' && row && Number(row.fport) === 12 && CLOCK_FRAME.test(String(row.payload_hex || ''))
+  ? { ...row, payload_hex: '<gen1-clock-frame>' } : row);
+
 // records: raw run.js step records of one run; files: fileDiff() output.
 function effectsOf(records, files = []) {
   const n = make();
@@ -36,13 +45,13 @@ function effectsOf(records, files = []) {
     const v = view(rec, n);
     const at = rec.id;
     for (const [table, d] of Object.entries(v.db || {})) {
-      for (const row of d.added) items.push({ at, k: 'db.add', table, row: stripIds(row) });
-      for (const row of d.removed) items.push({ at, k: 'db.del', table, row: stripIds(row) });
+      for (const row of d.added) items.push({ at, k: 'db.add', table, row: clockRow(table, stripIds(row)) });
+      for (const row of d.removed) items.push({ at, k: 'db.del', table, row: clockRow(table, stripIds(row)) });
       // One effect per changed column: a backend that changes a subset of
       // the oracle's columns did less, not more.
       for (const row of d.changed) for (const [col, ch] of Object.entries(stripIds(row.cols))) items.push({ at, k: 'db.chg', table, col, from: ch.from, to: ch.to });
     }
-    for (const r of v.radio || []) items.push({ at, k: 'radio', call: r });
+    for (const r of v.radio || []) items.push({ at, k: 'radio', call: clockCall(r) });
     for (const m of v.mqtt || []) if (!UPLINK_TOPIC.test(String(m.topic))) items.push({ at, k: 'mqtt', topic: m.topic, payload: m.payload });
     const cloudPackets = Array.isArray(v.cloud) ? v.cloud : [...(v.cloud?.client || []), ...(v.cloud?.broker || [])];
     for (const p of cloudPackets) {
