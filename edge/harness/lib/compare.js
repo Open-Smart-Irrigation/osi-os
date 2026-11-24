@@ -105,7 +105,13 @@ function view(step, n, cloud = cloudView(), clocks = []) {
   }));
   clocks.push(...clockPushes);
   v.mqtt = n.value((step.mqtt || []).map((m) => { let p; try { p = JSON.parse(m.payload); } catch { p = m.payload; } return { topic: m.topic, payload: p }; }));
-  v.cloud = cloud(step.cloud, n);
+  // The broker's acknowledgements interleave with the client's publishes by
+  // timing alone: the shipped Node-RED backend was recorded both waiting for
+  // each PUBACK and publishing the next message first. Compare each direction's
+  // packets in its own order (client publishes stay strictly ordered, and every
+  // broker packet must still appear, in order), not their interleaving.
+  const packets = cloud(step.cloud, n);
+  v.cloud = { client: packets.filter((p) => p.direction !== 'broker'), broker: packets.filter((p) => p.direction === 'broker') };
   return v;
 }
 

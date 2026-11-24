@@ -44,7 +44,8 @@ function effectsOf(records, files = []) {
     }
     for (const r of v.radio || []) items.push({ at, k: 'radio', call: r });
     for (const m of v.mqtt || []) if (!UPLINK_TOPIC.test(String(m.topic))) items.push({ at, k: 'mqtt', topic: m.topic, payload: m.payload });
-    for (const p of v.cloud || []) {
+    const cloudPackets = Array.isArray(v.cloud) ? v.cloud : [...(v.cloud?.client || []), ...(v.cloud?.broker || [])];
+    for (const p of cloudPackets) {
       if (p.cmd === 'publish' && p.direction === 'client') items.push({ at, k: 'cloud.publish', topic: p.topic, qos: p.qos, payload: p.payload });
     }
     for (let i = tokenCount(v.body); i > 0; i--) items.push({ at, k: 'token' });

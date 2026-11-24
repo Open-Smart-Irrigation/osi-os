@@ -66,3 +66,18 @@ test('a non-JSON payload with a different timestamp stays red', () => {
   const b = cassette({ statusText: 'state=OPEN at 2026-11-24T04:45:30.021Z' });
   assert.notDeepStrictEqual(failures(a, b), []);
 });
+
+// Broker PUBACK interleaving is timing; client publish order is behaviour.
+test('cloud packets: PUBACK interleaving is ignored, client publish order is not', () => {
+  const { compare } = require('../lib/compare');
+  const pub = (id, topic) => ({ direction: 'client', cmd: 'publish', messageId: id, qos: 1, topic, payload: '{}' });
+  const ack = (id) => ({ direction: 'broker', cmd: 'puback', messageId: id });
+  const mk = (cloud) => ({ meta: {}, steps: [{ id: 's', kind: 'http', response: { status: 202, headers: {}, json: {} }, cloud }] });
+  const waited = mk([pub(1, 'a/command_ack'), ack(1), pub(2, 'a/status'), ack(2), pub(3, 'a/command_ack'), ack(3)]);
+  const pipelined = mk([pub(1, 'a/command_ack'), ack(1), pub(2, 'a/status'), pub(3, 'a/command_ack'), ack(2), ack(3)]);
+  const swapped = mk([pub(1, 'a/status'), ack(1), pub(2, 'a/command_ack'), ack(2), pub(3, 'a/command_ack'), ack(3)]);
+  const missingAck = mk([pub(1, 'a/command_ack'), ack(1), pub(2, 'a/status'), pub(3, 'a/command_ack'), ack(2)]);
+  assert.strictEqual(compare(waited, pipelined).pass, true);
+  assert.strictEqual(compare(waited, swapped).pass, false);
+  assert.strictEqual(compare(waited, missingAck).pass, false);
+});
