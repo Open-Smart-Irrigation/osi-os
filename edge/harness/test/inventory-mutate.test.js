@@ -169,3 +169,12 @@ test('a Gen1 clock frame sent a few seconds apart is the same effect; any other 
   assert.strictEqual(verdict(o, side([radio('0008010902000002020401010206', 13)])).verdict, 'TIER-B-FAIL');
   assert.strictEqual(verdict(side([rec({})]), side([radio('0008010902000002020401010206')])).verdict, 'TIER-B-FAIL', 'an extra clock frame is still more');
 });
+
+test('a column step with `where` rewrites only the rows it names', () => {
+  const scenario = { name: 'n', steps: [{ id: 'tick', timer: 'daily-schedule-0600' }] };
+  const col = { table: 'devices', column: 'deveui', affinity: 'TEXT', where: "type_id = 'STREGA_VALVE'" };
+  const ms = columnMutants(scenario, 0, col, [op('whitespace-trim')], (x) => x).mutants;
+  assert.strictEqual(ms.find((m) => m.variant === 'only-tab').step.sql, 'UPDATE "devices" SET "deveui" = char(9) WHERE (type_id = \'STREGA_VALVE\');');
+  assert.ok(ms.find((m) => m.variant === 'pad-tab').step.sql.endsWith('WHERE (type_id = \'STREGA_VALVE\') AND "deveui" IS NOT NULL;'));
+  assert.strictEqual(columnStep('tick', col).sql, 'UPDATE "devices" SET "deveui" = "deveui" WHERE 0;');
+});

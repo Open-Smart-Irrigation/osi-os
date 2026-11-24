@@ -353,7 +353,8 @@ key) is one of them:
 
 An optional `mutation` field on a check replaces the derivation:
 `{"sites": "REGEX", "steps": ["id"], "operators": ["name"], "columns":
-[{"table": "t", "column": "c"}]}`, or `{"skip": "why"}` when no operator can
+[{"table": "t", "column": "c", "where": "SQL"}]}` (`where` limits a column
+step to some rows, so a key column can be rewritten on one device), or `{"skip": "why"}` when no operator can
 rewrite the input (an environment variable, the HTTP method). The field is
 additive; the verifier and the generated DISPATCH-INVENTORY.md ignore it.
 
@@ -379,11 +380,12 @@ OK while the snapshot before it had no row (`only-*`) or no non-NULL value
 | Stored literals | every literal | the first literal per column and JSON path |
 | Variants | all | `whitespace-trim` `only-feff`, `pad-tab`; one each for the rest (`QUICK` in `lib/inventory-derive.js`) |
 | Tick rounds | 3 | 2 |
-| Mutants at `5ae283e4d3` | 26,176 | 3,450 |
+| Mutants at `a670c9e8ac` and later | 26,193 | 3,440 |
 
 A mutant takes about 14 s (12.6 s of it the oracle: 3.8 s boot plus steps and
-ticks). Full mode over every row is about 100 hours of runs, so use it per
-entry with `--rows`. The run resumes: a mutant id already in a group's
+ticks); at 8 to 10 jobs the measured wall rate was 1.9 to 2.8 s per mutant.
+Full mode over every row would take 14 to 20 hours of wall time, so use it
+per entry with `--rows`. The run resumes: a mutant id already in a group's
 summaries for the same binary is not run again.
 
 A row's verdict is the worst of its mutants (TIER-B-FAIL, ERROR, LOGGED,
@@ -394,10 +396,11 @@ LOGGED or TIER-B-FAIL. NO-PROBE, SKIP and NOT-COVERED rows are listed.
 
 Binary built from `git archive 5ae283e4d3 edge/go` (sha256 `9ad93b75…`). Quick
 mode over all 122 checks: 3,450 mutants in about 2 h 40 min wall at 8 to 10
-jobs, 113 rows covered. The other 9: two have no probe, two carry a `skip`
-(the noapp environment variable, the HTTP method), and five lost every
-fitting mutant to a CHECK or foreign-key refusal (rows 16, 29, 30, 35 and
-`valve-once/late-duration`).
+jobs (the run was resumed once after a 2-hour limit), then row 16 again with
+its corrected `where`; 114 rows covered. The other 8: two have no probe, two
+carry a `skip` (the noapp environment variable, the HTTP method), and four
+lost every fitting mutant to a CHECK or foreign-key refusal (rows 29, 30, 35
+and `valve-once/late-duration`).
 
 Review B2 (row 41) is caught mechanically, and only through mutants the
 derivation chose on its own (no explicit field on row 41):
@@ -415,14 +418,16 @@ and timing classes it separates out, are in the run report
 (`runs/inventory-mutation/REPORT.md` in the spike scratch, not in the
 repository).
 
-Two harness differences show up in this pass and are not Go defects. After a
-restart from the snapshot, Go writes `irrigation_events.event_uuid` NULL where
+Two restart differences between the backends show up across the pass. They
+lie outside the checks under test and are listed, not fixed. After a restart
+from the snapshot, Go writes `irrigation_events.event_uuid` NULL where
 Node-RED writes `irrig-<gateway>-<n>` (the 074 note above). Controls inherit
-it, and so do mutants that only change which event is written. The other is
-Node-RED's installation helper, which on every boot fills empty
-`devices.gateway_device_eui` values (`osi-installation-helper/index.js:532`).
-Go does not, so a case-flipped gateway EUI ends up in different columns on
-the two sides.
+it, and so do mutants that only change which event is written. The second is
+the boot node `sync-init-fn` ("Sync Init Schema + Triggers"), which on every
+start runs `UPDATE devices SET gateway_device_eui = … WHERE
+gateway_device_eui IS NULL OR gateway_device_eui = ''`. Go has no such
+backfill, so a case-flipped gateway EUI ends up in different columns on the
+two sides.
 
 ## Not covered
 
@@ -448,9 +453,9 @@ the two sides.
 - A Gen1 clock frame (radio call or `CLOCK_SYNC` push) is compared without
   its time, so a wrong clock offset is invisible here; cassette replay checks it.
 - Inventory pass: a check whose code names none of its inputs needs the
-  explicit field. A key column is never a column step. Earlier HTTP steps
-  are not mutated for a later probe. A stored key is carried only forward,
-  so a key that an earlier step also wrote can lose its foreign key and end
-  REJECTED. Day-boundary and age fields (`analytics_age_hours`) can flip
+  explicit field. A key column is a column step only through the explicit
+  field. Earlier HTTP steps are not mutated for a later probe. Only a 16-hex
+  key is carried, so a probe whose key is deliberately not hex (the nonhex
+  probes) loses the foreign key and ends REJECTED. Day-boundary and age fields (`analytics_age_hours`) can flip
   between the two sides' runs: re-run a daily-scheduler failure before
   calling it.

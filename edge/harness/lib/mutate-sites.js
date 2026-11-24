@@ -84,10 +84,12 @@ function sitesOf(step, columnsOf) {
   // no-op in the control; an operator's column(site) gives SQL expressions of
   // the stored value, so the mutant rewrites whatever the column holds.
   if (step.column && typeof step.column === 'object') {
-    const { table, column, affinity } = step.column;
+    const { table, column, affinity, where } = step.column;
     const q = (x) => '"' + String(x).replace(/"/g, '""') + '"';
+    const conds = [...(where ? ['(' + where + ')'] : [])];
+    const clause = (v) => { const c = v.all ? conds : [...conds, q(column) + ' IS NOT NULL']; return c.length ? ' WHERE ' + c.join(' AND ') : ''; };
     sites.push({ kind: 'column', container: 'sql-column', label: 'column.' + table + '.' + column, column: table + '.' + column, name: column, affinity,
-      col: q(column), build: (v) => ({ ...step, sql: 'UPDATE ' + q(table) + ' SET ' + q(column) + ' = ' + v.sql + (v.all ? '' : ' WHERE ' + q(column) + ' IS NOT NULL') + ';' }) });
+      col: q(column), build: (v) => ({ ...step, sql: 'UPDATE ' + q(table) + ' SET ' + q(column) + ' = ' + v.sql + clause(v) + ';' }) });
     return sites;
   }
   if (typeof step.sql === 'string') {

@@ -16,7 +16,7 @@
 // probe step's own sites are all kept when none of them matches a name.
 // An explicit `mutation` field on the check replaces the derivation:
 //   { "sites": "REGEX", "steps": ["id"], "operators": ["name"],
-//     "columns": [{ "table": "t", "column": "c" }], "skip": "why" }
+//     "columns": [{ "table": "t", "column": "c", "where": "SQL" }], "skip": "why" }
 const fs = require('node:fs'), path = require('node:path');
 const { sitesOf, mutantsOf } = require('./mutate-sites');
 const { findWrittenLiterals, affinityOf } = require('./mutate-sql');
@@ -173,7 +173,7 @@ function columnsFor(names, scenario, probeIndex, columnsOf, tables) {
 // (WHERE 0, so no trigger fires); its mutants rewrite the stored value.
 const columnStep = (probeStepId, col) => ({ id: 'col-' + probeStepId + '-' + col.table + '.' + col.column,
   why: 'inventory-mutate: the stored value the check reads, rewritten in place by the mutant',
-  column: { table: col.table, column: col.column, affinity: col.affinity },
+  column: { table: col.table, column: col.column, affinity: col.affinity, ...(col.where ? { where: col.where } : {}) },
   sql: 'UPDATE "' + col.table + '" SET "' + col.column + '" = "' + col.column + '" WHERE 0;' });
 
 // Mutants of one column step (ids do not depend on the other steps).
@@ -204,7 +204,7 @@ function planCheck(check, { root, go, depth, columnsOf, tables, operators, quick
       && (!explicit.steps || explicit.steps.includes(m.stepId)) && (!re || re.test(m.site))) : [];
     const columns = (explicit.columns || []).map((c) => {
       const info = columnsOf(c.table).find((x) => x.name.toLowerCase() === String(c.column).toLowerCase());
-      return columnMutants(scenario, probeIndex, { table: c.table, column: info ? info.name : c.column, affinity: affinityOf(info && info.type) }, ops, pickQuick);
+      return columnMutants(scenario, probeIndex, { table: c.table, column: info ? info.name : c.column, affinity: affinityOf(info && info.type), ...(c.where ? { where: c.where } : {}) }, ops, pickQuick);
     });
     return { source: 'explicit', scenarioFile, scenario, probeIndex, names, mutants: pickQuick(plain), columns };
   }

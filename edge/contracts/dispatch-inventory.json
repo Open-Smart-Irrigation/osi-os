@@ -745,10 +745,10 @@
             "columns": [
               {
                 "table": "devices",
-                "column": "deveui"
+                "column": "deveui",
+                "where": "type_id = 'STREGA_VALVE'"
               }
-            ],
-            "sites": "^sql\\.devices\\.type_id"
+            ]
           }
         },
         {
