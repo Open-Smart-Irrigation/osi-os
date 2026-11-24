@@ -126,9 +126,31 @@ run_boot_init() (
         127) reason="runner could not launch (node or timeout missing)" ;;
         *) reason="runner failed (exit $status)" ;;
     esac
-    reason="$reason. Go startup blocked. To switch back, run osi-backend use node-red."
+    reason="$reason. Go startup blocked."
     logger -t osi-edge-boot "$reason"
-    printf '%s\n' "$reason" > "$failure_marker" || true
+    if ! printf '%s runner_exit=%s reason=boot-runner previous=edge detail=%s\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$status" "$reason" > "$failure_marker"; then
+        logger -t osi-edge-boot "could not write $failure_marker; fallback cannot be scheduled"
+        return 1
+    fi
+    if ! command -v setsid >/dev/null 2>&1; then
+        logger -t osi-edge-boot "setsid is missing; automatic Node-RED fallback could not be scheduled"
+        return 1
+    fi
+    # Wait for rc.common to finish before stopping its service. Drop inherited
+    # locks and streams so this worker cannot keep the start invocation alive.
+    setsid /bin/sh -c '
+        for entry in /proc/$$/fd/*; do
+            fd=${entry##*/}
+            case "$fd" in
+                0|1|2|""|*[!0-9]*) ;;
+                *) eval "exec $fd>&-" ;;
+            esac
+        done
+        while kill -0 "$1" 2>/dev/null; do sleep 1; done
+        /usr/sbin/osi-backend use node-red --reason boot-runner ||
+            logger -t osi-edge-boot "automatic Node-RED fallback failed"
+    ' osi-edge-fallback "$$" </dev/null >/dev/null 2>&1 8>&- 9>&- &
     return 1
 ) 8>/var/lock/osi-edge-boot.lock
 

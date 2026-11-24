@@ -290,15 +290,16 @@ integer from 1 through 99999 seconds, without leading zeros, to override it.
 
 The init sends runner output to syslog under `osi-edge-boot`. Exit 0 or 1
 permits Go startup. A refusal, crash or timeout blocks startup and leaves a
-one-line reason in syslog and `/var/run/osi-edge-boot.failed`. A later runner
-exit of 0 or 1 clears the marker. The marker is diagnostic and lasts only
-until reboot.
+one-line reason in syslog and `/var/run/osi-edge-boot.failed`. A detached
+worker waits for the init command to exit, then calls
+`osi-backend use node-red --reason boot-runner`. The switch command serializes
+the choice change, stops Go and waits for its process and boot runner lock
+before starting Node-RED. The saved Node-RED choice survives reboot. If
+Node-RED fails to start, the worker logs the failure and exits.
 
-The operator switches back with `osi-backend use node-red`. This keeps the
-choice change and service stop and start in the existing switch command.
-The command waits for the boot runner's database lock before starting Node-RED,
-including when the Go process never started. If the wait expires, the operator
-can retry the switch after the runner exits.
+`osi-backend status` shows the UTC failure record from
+`/data/osi-backend/fallback.log`. A successful operator switch to edge moves
+the log to `fallback.log.previous`, replacing the previous archive.
 
 ## Not covered
 
