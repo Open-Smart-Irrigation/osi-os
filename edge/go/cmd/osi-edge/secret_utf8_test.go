@@ -12,7 +12,8 @@ import (
 // Node reads the secret with readFileSync(path, 'utf8') or process.env, so
 // invalid bytes become U+FFFD before trim() and the HMAC. Expected value from
 // Node 22: crypto.createHmac('sha256', String(fs.readFileSync(f, 'utf8')).trim())
-// .update('eyJ1c2VySWQiOjF9').digest('base64url').
+// .update('eyJ1c2VySWQiOjF9').digest('base64url'); String(process.env.AUTH_TOKEN_SECRET)
+// .trim() with the same bytes in the environment gives the same value.
 func TestAuthSecretDecodedAsUTF8(t *testing.T) {
 	const raw = " s\xffe\xe2\x82cr\xedt\xc2\xa0\n"
 	const want = "-dehABlUnJ96u1Tc1FkakAfuO_Kr6_Sk-KJPiPjBa1c"

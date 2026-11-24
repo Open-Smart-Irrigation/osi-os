@@ -80,7 +80,7 @@ for (let b = 0; b < 256; b++) {
   headers.add('application/json; charset=utf-8' + byte(b));
 }
 const vectors = [...headers].map(decide);
-const body = { meta: { generator: 'edge/vectors/generate-content-type.js', node: process.versions.node, versions }, vectors };
+const body = { meta: { generator: 'edge/vectors/generate-content-type.js', versions }, vectors };
 const file = path.join(__dirname, 'content-type.vectors.json');
 const text = JSON.stringify(body, null, 0).replace(/\},\{"hex"/g, '},\n{"hex"') + '\n';
 if (process.argv.includes('--check')) {

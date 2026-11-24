@@ -1,4 +1,4 @@
-{"meta":{"generator":"edge/vectors/generate-content-type.js","node":"22.23.1","versions":{"type-is":"1.6.18","type-is/media-typer":"0.3.0","body-parser/content-type":"1.0.5","http-in/content-type":"1.0.5","http-in/media-typer":"1.1.0"}},"vectors":[{"hex":"6170706c69636174696f6e2f6a736f6e","json":true,"form":false,"charset":"","raw":"checkutf"},
+{"meta":{"generator":"edge/vectors/generate-content-type.js","versions":{"type-is":"1.6.18","type-is/media-typer":"0.3.0","body-parser/content-type":"1.0.5","http-in/content-type":"1.0.5","http-in/media-typer":"1.1.0"}},"vectors":[{"hex":"6170706c69636174696f6e2f6a736f6e","json":true,"form":false,"charset":"","raw":"checkutf"},
 {"hex":"4150504c49434154494f4e2f4a534f4e","json":true,"form":false,"charset":"","raw":"checkutf"},
 {"hex":"4170706c69636174696f6e2f4a736f6e3b20436861727365743d5554462d38","json":true,"form":false,"charset":"utf-8","raw":"checkutf"},
 {"hex":"6170706c69636174696f6e2f6a736f6e3b","json":false,"form":false,"charset":null,"raw":"error"},
