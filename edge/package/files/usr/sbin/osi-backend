@@ -13,6 +13,7 @@ ROOT="${OSI_BACKEND_ROOT:-}"
 CHOICE="$ROOT/etc/osi-backend"
 LOCK="$ROOT/var/lock/osi-backend.lock"
 INIT="$ROOT/etc/init.d"
+BOOT_LOCK="$ROOT/var/lock/osi-edge-boot.lock"
 WAIT_SECONDS="${OSI_BACKEND_WAIT_SECONDS:-30}"
 
 log() { logger -t osi-backend "$*" 2>/dev/null || true; echo "osi-backend: $*" >&2; }
@@ -61,9 +62,20 @@ use() {
         fi
         sleep 1; waited=$((waited + 1))
     done
+    # The boot runner is a database writer before procd has an edge process.
+    if [ "$target" = node-red ]; then
+        exec 8>"$BOOT_LOCK"
+        while ! flock -n 8; do
+            if [ "$waited" -ge "$WAIT_SECONDS" ]; then
+                log "edge boot runner still holds the database. Node-RED startup blocked. Run the switch again."
+                exit 1
+            fi
+            sleep 1; waited=$((waited + 1))
+        done
+    fi
     # 3. Enable and start the target.
     "$INIT/$(service_for "$target")" enable
-    "$INIT/$(service_for "$target")" start
+    "$INIT/$(service_for "$target")" start 8>&-
     log "now $target"
 }
 

@@ -267,17 +267,42 @@ compared with the one Node-RED loads on the same board.
 
 ## Packaging needs
 
-The runner needs more than Node on the image: the Node-RED user directory's
-`package.json` listing `osi-db-helper`, `node_modules/osi-db-helper` (or the
-path in `OSI_BOOT_NODE_RED_DIR`), and a `node-red-node-sqlite` package with its
-native `sqlite3` (or `OSI_BOOT_SQLITE_NODE_DIR`). If the image drops Node-RED,
-those three must stay, along with the four `edge/boot` files the runner reads.
+The image needs these files and tools:
+
+- Node.js (`node` on PATH), BusyBox `timeout` with signal selection, and `flock`.
+- In `/usr/libexec/osi-boot/`, install `run-sync-init.js`, `gen-sync-init.js`,
+  `sync-init.pin`, and `sync-init-fn.generated.json` together.
+- Keep `/srv/node-red/package.json` with its `osi-db-helper` dependency and
+  `/srv/node-red/node_modules/osi-db-helper`.
+- Keep `node-red-node-sqlite` in `/srv/node-red/node_modules` or
+  `/usr/lib/node/node-red/node_modules`, with the native `node_sqlite3.node`
+  addon built for the image's architecture and Node runtime.
+
+## Init order and switch-back
+
+`osi-edge` checks the backend choice, the Node-RED process guards, and the
+database recovery holds. It resolves the gateway EUI using the identity helper
+and the existing UCI fallback, then runs the boot runner once before registering
+the Go service with procd. A procd respawn of the Go process skips this step.
+The runner gets `/data/db/farming.db` and `/srv/node-red`. Its timeout defaults
+to 30 seconds. Set `osi-server.cloud.edge_boot_timeout_seconds` to a decimal
+integer from 1 through 99999 seconds, without leading zeros, to override it.
+
+The init sends runner output to syslog under `osi-edge-boot`. Exit 0 or 1
+permits Go startup. A refusal, crash or timeout blocks startup and leaves a
+one-line reason in syslog and `/var/run/osi-edge-boot.failed`. A later runner
+exit of 0 or 1 clears the marker. The marker is diagnostic and lasts only
+until reboot.
+
+The operator switches back with `osi-backend use node-red`. This keeps the
+choice change and service stop and start in the existing switch command.
+The command waits for the boot runner's database lock before starting Node-RED,
+including when the Go process never started. If the wait expires, the operator
+can retry the switch after the runner exits.
 
 ## Not covered
 
-- A real boot sequence on the image: the init script that runs the runner
-  before `osi-edge`, and what it does with exit 1 (the runner reports; the
-  boot policy is the init's decision).
+- A boot of the assembled OpenWrt image on Pi hardware.
 - `al-link-finalize`'s start-up recovery (needs an account-link journal file).
 - The 216-case release-smoke suite database (the heavy-job lane was held).
 - The stock Node-RED 4.0.9 runtime; parity ran on the image runtime (3.1.15).

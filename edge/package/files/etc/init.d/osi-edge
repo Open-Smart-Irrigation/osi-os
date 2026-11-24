@@ -95,6 +95,43 @@ tls_check() {
     OSI_EDGE_DB=/data/db/farming.db OSI_CLOUD_BROKER_URL="$(edge_cloud_broker_url)" "$PROG" tls-check
 }
 
+run_boot_init() (
+    flock -n 8 || {
+        logger -t osi-edge-boot "boot runner lock is busy. Go startup blocked."
+        return 1
+    }
+    [ "$(head -n1 /etc/osi-backend 2>/dev/null)" = edge ] || return 1
+    local timeout_seconds output status=0 reason
+    local failure_marker=/var/run/osi-edge-boot.failed
+    timeout_seconds="$(uci -q get osi-server.cloud.edge_boot_timeout_seconds 2>/dev/null || true)"
+    # Accept positive decimal seconds. Bound the length for BusyBox's parser.
+    case "$timeout_seconds" in
+        ""|0*|*[!0-9]*|??????*) timeout_seconds=30 ;;
+    esac
+
+    # BusyBox timeout forwards the command status. KILL keeps the deadline
+    # effective even if Node cannot handle a signal while doing storage work.
+    output="$(OSI_BOOT_DB=/data/db/farming.db DEVICE_EUI="$1" \
+        OSI_BOOT_NODE_RED_DIR=/srv/node-red \
+        timeout -s KILL "$timeout_seconds" node /usr/libexec/osi-boot/run-sync-init.js 2>&1)" ||
+        status=$?
+    if [ -n "$output" ]; then
+        printf '%s\n' "$output" | logger -t osi-edge-boot
+    fi
+
+    case "$status" in
+        0|1) rm -f "$failure_marker" || true; return 0 ;;
+        2) reason="runner refused (exit 2)" ;;
+        124|137) reason="runner timed out or was killed (${timeout_seconds}s limit)" ;;
+        127) reason="runner could not launch (node or timeout missing)" ;;
+        *) reason="runner failed (exit $status)" ;;
+    esac
+    reason="$reason. Go startup blocked. To switch back, run osi-backend use node-red."
+    logger -t osi-edge-boot "$reason"
+    printf '%s\n' "$reason" > "$failure_marker" || true
+    return 1
+) 8>/var/lock/osi-edge-boot.lock
+
 start_service() {
     [ "$(head -n1 /etc/osi-backend 2>/dev/null)" = edge ] || { logger -t osi-edge "not selected (/etc/osi-backend); not started"; return 0; }
     if pgrep -x node-red >/dev/null 2>&1 ||
@@ -110,10 +147,15 @@ start_service() {
         fi
     done
     local device_eui="" link_eui="" mqtt_password=""
-    if command -v gateway_identity_resolve >/dev/null 2>&1; then gateway_identity_resolve || true; fi
+    if ! command -v gateway_identity_heal >/dev/null 2>&1 || ! gateway_identity_heal; then
+        if command -v gateway_identity_resolve >/dev/null 2>&1; then gateway_identity_resolve || true; fi
+    fi
     device_eui="${GATEWAY_IDENTITY_DEVICE_EUI:-$(uci -q get osi-server.cloud.device_eui 2>/dev/null || echo "")}"
     link_eui="$(uci -q get osi-server.cloud.link_gateway_device_eui 2>/dev/null || echo "")"
     device_eui="$(edge_runtime_eui "$device_eui")"
+    run_boot_init "$device_eui" || return 1
+    # The operator may have changed the selection while the runner was busy.
+    [ "$(head -n1 /etc/osi-backend 2>/dev/null)" = edge ] || return 1
     link_eui="$(edge_runtime_eui "$link_eui")"
     mqtt_password="$(uci -q get osi-server.cloud.mqtt_password 2>/dev/null || echo "")"
     local weather_provider_default

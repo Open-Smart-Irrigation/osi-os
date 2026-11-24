@@ -61,4 +61,19 @@ case "$msg" in *"edge refused: cloud broker TLS verification failed"*"still on n
 : > "$R/calls"; rm "$R/run/node-red"; touch "$R/run/edge"; echo edge > "$R/etc/osi-backend"
 "$BIN" use node-red 2>/dev/null
 grep -q tls_check "$R/calls" && fail "the switch to node-red ran the check"
+# The runner can hold the database before an edge process is visible.
+setup 7
+rm "$R/run/node-red"
+echo edge > "$R/etc/osi-backend"
+(
+    exec 7>"$R/var/lock/osi-edge-boot.lock"
+    flock -n 7
+    if OSI_BACKEND_WAIT_SECONDS=0 "$BIN" use node-red 2>"$R/switch-log"; then
+        fail "Node-RED started during the edge boot runner"
+    fi
+    grep -Fq 'edge boot runner still holds the database' "$R/switch-log"
+    [ ! -e "$R/run/node-red" ] || fail "Node-RED process marker exists"
+)
+"$BIN" use node-red 2>/dev/null
+[ -e "$R/run/node-red" ] || fail "switch retry after the boot runner"
 echo "osi-backend tests: PASS"

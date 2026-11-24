@@ -7,26 +7,51 @@ INIT=${OSI_EDGE_TEST_INIT:-$HERE/../files/etc/init.d/osi-edge}
 SCRATCH=${OSI_TEST_SCRATCH:?set OSI_TEST_SCRATCH to a scratch directory}
 root=$(mktemp -d "$SCRATCH/osi-edge-init.XXXXXX")
 trap 'rm -rf "$root"' EXIT
-mkdir -p "$root/etc" "$root/srv/node-red"
+mkdir -p "$root/etc" "$root/srv/node-red" "$root/var/run" "$root/var/lock" "$root/bin"
 printf '%s\n' edge > "$root/etc/osi-backend"
 printf '%s\n' 'CHIRPSTACK_PROFILE_CLOVER = "legacy-clover"' > "$root/srv/node-red/.chirpstack.env"
 sed -e "s|/etc/osi-backend|$root/etc/osi-backend|g" \
+    -e "s|/var/|$root/var/|g" \
+    -e "s|/usr/libexec/osi-boot/|$root/boot/|g" \
     -e "s|/srv/|$root/srv/|g" \
     -e "s|/data/db/|$root/data/db/|g" \
     -e "s|/usr/libexec/osi-gateway-identity.sh|$root/missing-identity-helper|g" \
     "$INIT" > "$root/init"
 
-logger() { :; }
+logger() {
+    if [ "$*" = '-t osi-edge-boot' ]; then
+        cat >> "$root/boot-log"
+    elif [ "$2" = osi-edge-boot ]; then
+        printf '%s\n' "$3" >> "$root/boot-log"
+    fi
+}
+cat > "$root/bin/node" <<'NODE'
+#!/bin/sh
+set -eu
+[ "$1" = "$TEST_ROOT/boot/run-sync-init.js" ]
+[ "$OSI_BOOT_DB" = "$TEST_ROOT/data/db/farming.db" ]
+[ "$OSI_BOOT_NODE_RED_DIR" = "$TEST_ROOT/srv/node-red" ]
+printf '%s\n' "$DEVICE_EUI" >> "$TEST_ROOT/runner-eui"
+case "${TEST_RUNNER_MODE:-0}" in
+    1) printf '%s\n' 'sync-init-fn ERROR  synthetic failure' '    detail' >&2; exit 1 ;;
+    crash) kill -TERM "$$" ;;
+    timeout) exec sleep 10 ;;
+    *) exit "${TEST_RUNNER_MODE:-0}" ;;
+esac
+NODE
+chmod +x "$root/bin/node"
+export PATH="$root/bin:$PATH" TEST_ROOT="$root"
 pgrep() { [ "${node_red_running:-}" = "$*" ]; }
 uci() {
     case "$*" in
         *osi-server.cloud.device_eui) printf '%s' "$test_device_eui" ;;
         *osi-server.cloud.link_gateway_device_eui) printf '%s' "$test_link_eui" ;;
+        *osi-server.cloud.edge_boot_timeout_seconds) printf %s "${test_timeout:-30}" ;;
         *osi-server.cloud.server_host) [ -n "$test_host" ] && printf '%s' "$test_host" ;;
         *) return 1 ;;
     esac
 }
-procd_open_instance() { :; }
+procd_open_instance() { : > "$root/procd-open"; }
 procd_close_instance() { :; }
 procd_set_param() {
     if [ "$1" = env ]; then
@@ -54,6 +79,37 @@ expect 'OSI_CLOUD_BROKER_URL=wss://server.opensmartirrigation.org/mqtt'
 expect 'DEVICE_MQTT_PASSWORD='
 expect 'CHIRPSTACK_PROFILE_CLOVER=legacy-clover'
 
+[ "$(cat "$root/runner-eui")" = '0016C001F1000001' ]
+[ ! -s "$root/boot-log" ]
+[ -e "$root/procd-open" ]
+
+export TEST_RUNNER_MODE=1
+rm "$root/procd-open"
+start_service
+[ -e "$root/procd-open" ]
+printf '%s\n' 'sync-init-fn ERROR  synthetic failure' '    detail' > "$root/expected-log"
+cmp "$root/expected-log" "$root/boot-log"
+
+for TEST_RUNNER_MODE in 2 crash timeout; do
+    test_timeout=1
+    rm -f "$root/procd-open" "$root/boot-log"
+    if start_service; then
+        printf 'FAIL: runner %s allowed edge to start\n' "$TEST_RUNNER_MODE" >&2
+        exit 1
+    fi
+    [ ! -e "$root/procd-open" ]
+    case "$TEST_RUNNER_MODE" in
+        2) reason='runner refused (exit 2)' ;;
+        crash) reason='runner failed (exit 143)' ;;
+        timeout) reason='runner timed out or was killed (1s limit)' ;;
+    esac
+    grep -Fq "$reason" "$root/boot-log"
+    cmp "$root/boot-log" "$root/var/run/osi-edge-boot.failed"
+    [ "$(cat "$root/etc/osi-backend")" = edge ]
+done
+unset TEST_RUNNER_MODE
+unset test_timeout
+
 test_device_eui=01:01:01:01:01:01:01:01
 test_link_eui=invalid
 test_host=example.invalid:443
@@ -61,6 +117,7 @@ start_service
 expect 'DEVICE_EUI='
 expect 'LINK_GATEWAY_DEVICE_EUI='
 expect 'OSI_CLOUD_BROKER_URL=wss://example.invalid:443/mqtt'
+[ ! -e "$root/var/run/osi-edge-boot.failed" ]
 
 node_red_running='-f /usr/lib/node/node-red/red.js'
 if start_service; then
