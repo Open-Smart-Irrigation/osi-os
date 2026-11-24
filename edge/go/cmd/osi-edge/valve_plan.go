@@ -316,6 +316,56 @@ func invalidatePlanLifecycle(ctx context.Context, tx *sql.Tx, eui string, now ti
 
 var errPlanControlMalformed = errors.New("conditional_control_malformed")
 
+// errPlanIncidentMalformed is store.js parseIncident's throw, which
+// parseControl raises for every caller. It is a malformed control
+// (errors.Is) with parseIncident's own message.
+var errPlanIncidentMalformed error = planIncidentError{}
+
+type planIncidentError struct{}
+
+func (planIncidentError) Error() string        { return "conditional_incident_malformed" }
+func (planIncidentError) Is(target error) bool { return target == errPlanControlMalformed }
+
+// validPlanIncident is store.js parseIncident: null passes; otherwise a plain
+// object with non-empty string incident_id and physical_run_reference, a
+// boolean ended, state OPEN, ENDED or RECONCILED with ended exactly when the
+// state is not OPEN, an ended_at that parseAckInstant reads when ended, a
+// reconciled_at that is null or readable, and a retry_revision that is null or
+// a string with non-blank text.
+func validPlanIncident(value jsvalue.Value) bool {
+	if value.Kind == jsvalue.Null || value.Kind == jsvalue.Undefined {
+		return true
+	}
+	if value.Kind != jsvalue.Object {
+		return false
+	}
+	id, ref, ended, state := value.Get("incident_id"), value.Get("physical_run_reference"), value.Get("ended"), value.Get("state")
+	if id.Kind != jsvalue.String || len(id.Text) == 0 || ref.Kind != jsvalue.String || len(ref.Text) == 0 {
+		return false
+	}
+	if ended.Kind != jsvalue.Boolean || !claimOneOf(state, "OPEN", "ENDED", "RECONCILED") {
+		return false
+	}
+	readable := func(v jsvalue.Value) bool {
+		if v.Kind != jsvalue.String {
+			return false
+		}
+		_, ok := valveAckInstant(v.MustString())
+		return ok
+	}
+	if ended.Bool && !readable(value.Get("ended_at")) {
+		return false
+	}
+	if at := value.Get("reconciled_at"); at.Kind != jsvalue.Null && at.Kind != jsvalue.Undefined && !readable(at) {
+		return false
+	}
+	if retry := value.Get("retry_revision"); retry.Kind != jsvalue.Null && retry.Kind != jsvalue.Undefined &&
+		(retry.Kind != jsvalue.String || !retry.TrimmedString().Truthy()) {
+		return false
+	}
+	return ended.Bool == (state.MustString() != "OPEN")
+}
+
 func validatePlanControl(control jsvalue.Value) error {
 	if control.Kind != jsvalue.Object {
 		return errPlanControlMalformed
@@ -335,6 +385,9 @@ func validatePlanControl(control jsvalue.Value) error {
 	}
 	if v := control.Get("readiness"); v.Kind != jsvalue.Undefined && v.Kind != jsvalue.Object {
 		return errPlanControlMalformed
+	}
+	if incident := control.Get("incident"); incident.Kind != jsvalue.Undefined && !validPlanIncident(incident) {
+		return errPlanIncidentMalformed
 	}
 	lifecycle := control.Get("lifecycle_clear")
 	if lifecycle.Kind != jsvalue.Undefined && !validValveLifecycle(lifecycle) {

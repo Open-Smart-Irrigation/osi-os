@@ -193,7 +193,13 @@ func (b *backend) cancelSelectedValve(w http.ResponseWriter, ctx context.Context
 	}
 	fail := func(err error) {
 		log.Printf("cancel valve %s: %v", eui, err)
-		sendJSON(w, 500, jsvalue.Obj(jsvalue.Property("message", jsvalue.Str("Unable to cancel STREGA actuation"))))
+		message := "Unable to cancel STREGA actuation"
+		if errors.Is(err, errInvalidValveEUI) {
+			// cancel-ingress answers a throw with its message: flushValveQueue's
+			// normalizeDevice refuses before the flush intent is written.
+			message = invalidValveEUIMessage
+		}
+		sendJSON(w, 500, jsvalue.Obj(jsvalue.Property("message", jsvalue.Str(message))))
 	}
 	if target.conditional {
 		if err := b.cancelConditionalValve(w, ctx, eui, target, reason, at); err != nil {

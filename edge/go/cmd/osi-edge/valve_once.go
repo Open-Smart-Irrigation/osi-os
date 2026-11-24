@@ -32,6 +32,17 @@ type valveOnceIntent struct {
 	// duration is the stored valve_schedules.duration_minutes as scanned;
 	// minutes stays 0 when it is not an integer from 1 to 255.
 	duration any
+	// logged, when set, is the stored duration the late correction writes
+	// as it is (row.duration_minutes in workers.js), REAL fraction included.
+	logged any
+}
+
+// writtenMinutes is the duration_minutes a one-time event or log row gets.
+func (r valveOnceIntent) writtenMinutes() any {
+	if r.logged != nil {
+		return r.logged
+	}
+	return r.minutes
 }
 
 // storedMinutes is the duration the SKIP event logs: JS writes the stored
@@ -245,7 +256,7 @@ func (b *backend) finalizeValveOnce(ctx context.Context, row valveOnceIntent, no
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO actuator_log(deveui,irrigation_zone_id,action,duration_minutes,reason,created_at)
 		SELECT ?,?,'OPEN_FOR_DURATION',?,?,? WHERE NOT EXISTS (SELECT 1 FROM actuator_log WHERE reason=?)`,
-		row.valve.eui, row.valve.zone, row.minutes, row.marker(), valveISO(now), row.marker()); err != nil {
+		row.valve.eui, zoneDouble(row.valve.zone), row.minutes, row.marker(), valveISO(now), row.marker()); err != nil {
 		return err
 	}
 	if row.valve.user.Valid && row.valve.zone.Valid {
@@ -307,7 +318,7 @@ func (b *backend) skipValveOnce(ctx context.Context, row valveOnceIntent, state 
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO irrigation_events
 			(user_id,irrigation_zone_id,action,reason,duration_minutes,valve_deveui,payload_json,created_at)
-			VALUES (?,?,'SKIP',?,?,?,?,COALESCE(?,datetime('now')))`, row.valve.user, row.valve.zone, "one_time_"+reason,
+			VALUES (?,?,'SKIP',?,?,?,?,COALESCE(?,datetime('now')))`, row.valve.user, zoneDouble(row.valve.zone), "one_time_"+reason,
 			row.storedMinutes(), row.valve.eui, valveJSON(payload), created); err != nil {
 			return err
 		}

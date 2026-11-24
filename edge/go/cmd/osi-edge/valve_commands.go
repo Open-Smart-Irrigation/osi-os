@@ -308,6 +308,7 @@ func (b *backend) sendValveCommand(w http.ResponseWriter, r *http.Request, valve
 	if err != nil {
 		log.Printf("STREGA command %s: %v", commandID, err)
 	}
+	b.publishManualValveOutcome(ctx, valve, commandID, action, phase, err)
 	if phase != "ACCEPTED" {
 		status, detail := 503, "STREGA transport did not accept the command"
 		switch phase {

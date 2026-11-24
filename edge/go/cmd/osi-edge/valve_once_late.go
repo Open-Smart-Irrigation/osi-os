@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"math"
 	"time"
 
 	"osi-edge/internal/jsvalue"
@@ -30,7 +31,7 @@ func (b *backend) correctLateValveOnce(ctx context.Context, now time.Time) error
 	for rows.Next() {
 		var r valveOnceIntent
 		if err := rows.Scan(&r.expectation, &r.transport, &r.seconds, &r.id, &r.command, &r.attempted,
-			&r.fireAt, &r.minutes, &r.valve.eui, &r.valve.user, &r.valve.zone); err != nil {
+			&r.fireAt, &r.duration, &r.valve.eui, &r.valve.user, &r.valve.zone); err != nil {
 			return err
 		}
 		candidates = append(candidates, r)
@@ -72,13 +73,20 @@ func (b *backend) correctLateValveOnceIntent(ctx context.Context, row valveOnceI
 	if err != nil {
 		return err
 	}
-	if _, _, minutes, ok := valveOnceFrame(row, transport); ok {
-		row.minutes = minutes
+	// workers.js correctLateOnceOpens: the attempted frame's duration when
+	// there is one, else Number(stored duration_minutes), so a REAL corrects
+	// with its fraction and only this candidate is affected. A value that is
+	// not a finite number ends this candidate (end is NaN).
+	minutes := storedValue{row.duration}.number()
+	row.logged = row.duration
+	if _, _, frameMinutes, ok := valveOnceFrame(row, transport); ok {
+		row.minutes, minutes, row.logged = frameMinutes, float64(frameMinutes), nil
 	}
-	end := deadline.at.Add(time.Duration(row.minutes) * time.Minute)
-	if now.After(end) {
+	endMS := float64(deadline.at.UnixMilli()) + minutes*60000
+	if math.IsNaN(endMS) || math.IsInf(endMS, 0) || float64(now.UnixMilli()) > endMS {
 		return nil
 	}
+	end := deadline.at.Add(time.Duration(minutes * float64(time.Minute)))
 	attempted, _ := valveAckInstant(deadline.attempted)
 	observed, err := b.valveOnceObservation(ctx, row, attempted, end)
 	if err != nil || observed.id == "" {
@@ -129,7 +137,7 @@ func (b *backend) finalizeLateValveOnce(ctx context.Context, row valveOnceIntent
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO actuator_log(deveui,irrigation_zone_id,action,duration_minutes,reason,created_at)
 		SELECT ?,?,'OPEN_FOR_DURATION',?,?,? WHERE NOT EXISTS(SELECT 1 FROM actuator_log WHERE reason=?)`, row.valve.eui,
-		row.valve.zone, row.minutes, row.marker(), valveISO(now), row.marker()); err != nil {
+		zoneDouble(row.valve.zone), row.writtenMinutes(), row.marker(), valveISO(now), row.marker()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -151,7 +159,7 @@ func recordValveOnceEvent(ctx context.Context, tx *sql.Tx, row valveOnceIntent, 
 				merged.Set(field)
 			}
 			_, err = tx.ExecContext(ctx, "UPDATE irrigation_events SET reason=?,duration_minutes=?,payload_json=? WHERE id=?",
-				reason, row.minutes, valveJSON(merged), id)
+				reason, row.writtenMinutes(), valveJSON(merged), id)
 			return err
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -161,6 +169,6 @@ func recordValveOnceEvent(ctx context.Context, tx *sql.Tx, row valveOnceIntent, 
 	_, err := tx.ExecContext(ctx, `INSERT INTO irrigation_events(user_id,irrigation_zone_id,action,reason,duration_minutes,valve_deveui,payload_json)
 		SELECT ?,?,'IRRIGATE',?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM irrigation_events WHERE action='IRRIGATE'
 		AND reason=? AND json_extract(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END,'$.schedule_uuid')=?)`,
-		row.valve.user, row.valve.zone, reason, row.minutes, row.valve.eui, valveJSON(payload), reason, row.id)
+		row.valve.user, zoneDouble(row.valve.zone), reason, row.writtenMinutes(), row.valve.eui, valveJSON(payload), reason, row.id)
 	return err
 }

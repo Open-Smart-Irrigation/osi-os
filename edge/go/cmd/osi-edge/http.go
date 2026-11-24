@@ -19,11 +19,14 @@ import (
 )
 
 type backend struct {
-	db                 *sql.DB
-	testHooks          bool
-	ingest             *ingest.Service
-	cloud              *cloudmqtt.Client
-	writes             sync.RWMutex
+	db        *sql.DB
+	testHooks bool
+	ingest    *ingest.Service
+	cloud     *cloudmqtt.Client
+	writes    sync.RWMutex
+	// cloudSequences tracks background cloud publish sequences, so the
+	// test settle hook can attribute them to the step that started them.
+	cloudSequences     sync.WaitGroup
 	secrets            sync.Mutex
 	scopes             sync.Map
 	valveClockLastTick time.Time
@@ -55,6 +58,7 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if b.ingest != nil {
 				b.ingest.Settle()
 			}
+			b.cloudSequences.Wait()
 			b.writes.Lock()
 			b.writes.Unlock()
 			sendJSON(w, 200, jsvalue.Obj(jsvalue.Property("ok", jsvalue.Bool(true))))

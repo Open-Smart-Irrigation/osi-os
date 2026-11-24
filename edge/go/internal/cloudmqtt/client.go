@@ -117,6 +117,21 @@ func (c *Client) Close() {
 	}
 }
 
+// PublishAwait sends one QoS 1 message while connected and waits for its
+// PUBACK or the context, so a caller can keep its messages one PUBACK apart
+// as Node-RED's separate flow paths do. The account-recovery gate applies.
+func (c *Client) PublishAwait(ctx context.Context, topic string, payload []byte) error {
+	if c == nil {
+		return nil
+	}
+	blocked, err := recoveryBlocked(c.imagePath)
+	if err != nil || blocked || !c.connected.Load() {
+		return err
+	}
+	_, err = c.manager.Publish(ctx, &paho.Publish{QoS: 1, Topic: topic, Payload: payload})
+	return err
+}
+
 // Publish accepts QoS 1 messages while connected. The queue decouples callers
 // from socket writes and PUBACKs, as in Node-RED's MQTT output callback.
 func (c *Client) Publish(topic string, payload []byte) error {

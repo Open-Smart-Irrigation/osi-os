@@ -278,8 +278,7 @@ func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no
 	id := uuid.NewString()
 	device, valid := normalizeValveDispatchEUI(eui)
 	if !valid {
-		_, err := b.db.ExecContext(ctx, `INSERT INTO valve_schedule_pushes(push_id,device_eui,purpose,fport,payload_hex)
-			VALUES (?,?,'CLOCK_SYNC',?,?)`, id, eui, port, jsvalue.Upper(hex.EncodeToString(frame)))
+		err := b.insertClockPush(ctx, id, eui, port, frame, nil)
 		return errors.Join(err, errInvalidValveEUI)
 	}
 	radio, err := openValveRadio()
@@ -289,9 +288,7 @@ func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no
 	defer radio.conn.Close()
 	transport := jsvalue.Obj()
 	valveAttemptAt(&transport, time.Now(), false)
-	_, err = b.db.ExecContext(ctx, `INSERT INTO valve_schedule_pushes(push_id,device_eui,purpose,fport,payload_hex,transport_json)
-		VALUES (?,?,'CLOCK_SYNC',?,?,?)`, id, eui, port, jsvalue.Upper(hex.EncodeToString(frame)), valveJSON(transport))
-	if err != nil {
+	if err := b.insertClockPush(ctx, id, eui, port, frame, valveJSON(transport)); err != nil {
 		return err
 	}
 	phase, _, rpcErr := radio.enqueueValveFrame(ctx, device, port, frame, &transport)
@@ -303,6 +300,27 @@ func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no
 		ON CONFLICT(device_eui) DO UPDATE SET last_clock_sync_queued_at=excluded.last_clock_sync_queued_at,
 		updated_at=datetime('now')`, eui, valveISO(now))
 	return err
+}
+
+// insertClockPush is push.js queuePushes for the clock tick: one transaction
+// marks every QUEUED CLOCK_SYNC row of the valve SUPERSEDED
+// (store.supersedeOutstanding) and inserts the new row, before any dispatch
+// check, so a key the dispatcher then refuses gets the same two writes.
+func (b *backend) insertClockPush(ctx context.Context, id, eui string, port uint32, frame []byte, transport any) error {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE valve_schedule_pushes SET state='SUPERSEDED'
+		WHERE UPPER(device_eui)=UPPER(?) AND state='QUEUED' AND purpose IN ('CLOCK_SYNC')`, jsvalue.Upper(eui)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO valve_schedule_pushes(push_id,device_eui,purpose,fport,payload_hex,transport_json)
+		VALUES (?,?,'CLOCK_SYNC',?,?,?)`, id, eui, port, jsvalue.Upper(hex.EncodeToString(frame)), transport); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func valveClockFrame(local time.Time) []byte {

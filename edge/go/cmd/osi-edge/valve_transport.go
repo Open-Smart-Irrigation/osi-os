@@ -127,6 +127,9 @@ var valveQueueID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f
 var valveDispatchEUI = regexp.MustCompile(`^[0-9A-F]{16}$`)
 var errInvalidValveEUI = errors.New("invalid_device_eui")
 
+// invalidValveEUIMessage is dispatch.js normalizeDevice's error message.
+const invalidValveEUIMessage = "device_eui must be a 16-character hexadecimal EUI"
+
 // normalizeValveDispatchEUI is osi-valve-control dispatch.js normalizeDevice:
 // String(value).trim().toUpperCase() must be 16 hex digits. Every JS radio
 // writer (executeValveAttempt, enqueueValveCommandWithRetry, withValveWriter,
@@ -314,12 +317,24 @@ func (radio *valveRadio) enqueueValveFrame(ctx context.Context, eui string, port
 		if err == nil {
 			err = errors.New("enqueue returned an invalid queue id")
 		}
+		// osi-chirpstack-helper keeps error.details of a gRPC failure.
+		err = valveRPCError{message: valveRPCMessage(err), cause: err}
 		transport.Set(jsvalue.Property("error", jsvalue.Str(err.Error())))
 		transport.Set(jsvalue.Property("unknown_at", at))
 	}
 	transport.Set(jsvalue.Property("phase", jsvalue.Str(phase)))
 	return phase, queueID, err
 }
+
+// valveRPCError carries the gRPC details text as its message and keeps the
+// status error reachable for status.Code.
+type valveRPCError struct {
+	message string
+	cause   error
+}
+
+func (e valveRPCError) Error() string { return e.message }
+func (e valveRPCError) Unwrap() error { return e.cause }
 
 func valveAttemptAt(transport *jsvalue.Value, at time.Time, withReceipt bool) {
 	stamp := jsvalue.Str(valveISO(at))
