@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"math"
 	"strconv"
 	"strings"
@@ -45,4 +46,24 @@ func sqliteNumberText(n float64) (string, []any) {
 		return jsvalue.Num(n).MustString(), nil
 	}
 	return "?", []any{sqliteNumberLiteral(n)}
+}
+
+// actuatorLogZone is `${z}` in run-log-adapters.js buildActuatorLog:
+// Number(ctx.zone_id) when finite and positive, spelled into the INSERT, else
+// NULL. Zone 123456789012345696 is logged as 123456789012345700.
+func actuatorLogZone(zone sql.NullInt64) any {
+	if !zone.Valid || zone.Int64 <= 0 {
+		return nil
+	}
+	return sqliteNumberLiteral(float64(zone.Int64))
+}
+
+// zoneDouble is a zone id the JS read back from node-sqlite3 as a double and
+// binds again: zone 123456789012345700 is bound as 123456789012345696, so a
+// lookup by it misses and a write stores 123456789012345696.
+func zoneDouble(zone sql.NullInt64) any {
+	if !zone.Valid {
+		return nil
+	}
+	return float64(zone.Int64)
 }

@@ -64,7 +64,7 @@ func (b *backend) saveDailySchedule(w http.ResponseWriter, r *http.Request, p pa
 		if !errors.As(err, &refusal) {
 			refusal = scheduleRefusal(500, "lifecycle_error", err.Error())
 		}
-		if refusal.status == 400 || refusal.status == 401 || refusal.status == 404 {
+		if (refusal.status == 400 || refusal.status == 401 || refusal.status == 404) && refusal.code != "lifecycle_error" {
 			message(w, refusal.status, refusal.message)
 		} else {
 			respond(w, refusal.status, jsvalue.Property("message", jsvalue.Str(refusal.message)),
@@ -189,8 +189,9 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 		// The flow's user lookup only checks that the row exists; the scoped
 		// account checks ran before (dailyScheduleScope).
 		var userID int64
+		// schedule-save.js decodeToken spells auth.userId, in both modes.
 		err = tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? AND username=?",
-			session.UserID, session.Username.MustString()).Scan(&userID)
+			legacyUserLookupID(session), session.Username.MustString()).Scan(&userID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return scheduleRefusal(401, "unauthorized", "User not found")
 		}
@@ -211,11 +212,14 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 		err = tx.QueryRowContext(ctx, `SELECT z.zone_uuid,z.gateway_device_eui,CAST(s.last_applied_at AS TEXT)
 			FROM irrigation_zones z LEFT JOIN irrigation_schedules s ON s.irrigation_zone_id=z.id
 			WHERE z.id=? AND z.deleted_at IS NULL AND (? OR z.user_id=?)`,
-			sqliteNumberLiteral(id), scoped, sqliteNumberLiteral(session.UserID)).Scan(&zone, &gateway, &lastApplied)
+			sqliteNumberLiteral(id), scoped, sqliteNumberLiteral(float64(userID))).Scan(&zone, &gateway, &lastApplied)
 		if errors.Is(err, sql.ErrNoRows) {
 			return scheduleRefusal(404, "not_found", "Zone not found or access denied")
 		}
 		if err != nil {
+			return err
+		}
+		if err := authorizeLegacyScheduleWrite(ctx, tx, float64(userID), session.Username.MustString(), id, scoped); err != nil {
 			return err
 		}
 		var linkAttempt sql.NullString
@@ -270,4 +274,35 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 		return nil
 	})
 	return result, err
+}
+
+// authorizeLegacyScheduleWrite is authorizeAfterWriters in osi-irrigation-policy
+// routes.js (legacy_schedule_write). It binds request.actorId, which is
+// Number(msg.payload[0].id), and request.zoneId as doubles, where the checks
+// before it spelled them. User 123456789012345700 passes the spelled gate and
+// is refused here with 401; zone 123456789012345700 passes the spelled
+// ownership query and is not found here. The scoped role and zone checks ran
+// before, in dailyScheduleScope. Failures carry reason lifecycle_error.
+func authorizeLegacyScheduleWrite(ctx context.Context, tx *sql.Conn, actorID float64, username string, zoneID float64, scoped bool) error {
+	var actor storedValue
+	err := tx.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=? LIMIT 1", actorID, jsvalue.Trim(username)).Scan(&actor)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !actor.truthy()) {
+		return scheduleRefusal(401, "lifecycle_error", "Unauthorized")
+	}
+	if err != nil {
+		return err
+	}
+	var found int64
+	err = tx.QueryRowContext(ctx, "SELECT 1 FROM irrigation_zones WHERE id=? AND deleted_at IS NULL", zoneID).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return scheduleRefusal(404, "lifecycle_error", "zone not found")
+	}
+	if err != nil || scoped {
+		return err
+	}
+	err = tx.QueryRowContext(ctx, "SELECT 1 FROM irrigation_zones WHERE id=? AND user_id=? AND deleted_at IS NULL", zoneID, actorID).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return scheduleRefusal(404, "lifecycle_error", "zone not found or access denied")
+	}
+	return err
 }

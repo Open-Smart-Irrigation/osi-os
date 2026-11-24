@@ -287,7 +287,7 @@ func serverDendroAction(action string) bool {
 func (b *backend) recordDailyValveAcceptance(ctx context.Context, valve valveDevice, minutes int, reason string) error {
 	_, targetErr := b.db.ExecContext(ctx, "UPDATE devices SET target_state='OPEN' WHERE UPPER(deveui)=?", valve.eui)
 	_, auditErr := b.db.ExecContext(ctx, `INSERT INTO actuator_log(deveui,action,duration_minutes,reason,created_at,irrigation_zone_id)
-		VALUES (?,'OPEN_FOR_DURATION',?,?,?,?)`, valve.eui, minutes, reason, valveISO(time.Now()), valve.zone)
+		VALUES (?,'OPEN_FOR_DURATION',?,?,?,?)`, valve.eui, minutes, reason, valveISO(time.Now()), actuatorLogZone(valve.zone))
 	if auditErr != nil {
 		return errors.Join(targetErr, auditErr)
 	}

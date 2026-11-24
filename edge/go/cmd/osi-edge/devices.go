@@ -443,7 +443,7 @@ func (b *backend) listDevices(w http.ResponseWriter, r *http.Request, _ params, 
 	ctx := r.Context()
 	var userID int64
 	err := b.db.QueryRowContext(ctx, "SELECT id FROM users WHERE id = ? AND username = ?",
-		session.UserID, session.Username.MustString()).Scan(&userID)
+		legacyUserLookupID(session), session.Username.MustString()).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		message(w, 401, "User not found")
 		return
@@ -460,8 +460,10 @@ func (b *backend) listDevices(w http.ResponseWriter, r *http.Request, _ params, 
 	} else {
 		// assertEnabledAccount(db, user && user.user_uuid): the value keeps
 		// its storage class, and loadUser refuses a falsy one with 500.
+		// get-devices-query binds Number(msg.payload[0].id), a double: user
+		// 123456789012345700 passes the spelled gate and misses here.
 		var userUUID storedValue
-		err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id = ?", userID).Scan(&userUUID)
+		err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id = ?", float64(userID)).Scan(&userUUID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			message(w, 500, err.Error())
 			return

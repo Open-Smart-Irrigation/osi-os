@@ -73,16 +73,19 @@ func deviceAPISQLFailure(w http.ResponseWriter, err error) {
 		jsvalue.Property("message", jsvalue.Str("Error: "+zoneDBMessage(err))))
 }
 
-func (b *backend) zoneAccount(ctx context.Context, session auth.Session) (zoneActor, error) {
+// zoneAccount looks the token's account up by userID: session.UserID where
+// the JS binds auth.userId (the scoped routers), legacyUserLookupID where it
+// spells it (get-zones-auth, post-zone-auth).
+func (b *backend) zoneAccount(ctx context.Context, session auth.Session, userID any) (zoneActor, error) {
 	var actor zoneActor
 	err := b.db.QueryRowContext(ctx, `SELECT id, user_uuid, role FROM users WHERE id=? AND username=? LIMIT 1`,
-		session.UserID, session.Username.MustString()).Scan(&actor.id, &actor.uuid, &actor.role)
+		userID, session.Username.MustString()).Scan(&actor.id, &actor.uuid, &actor.role)
 	return actor, err
 }
 
 // The write guards refresh the role and zone grants on every request.
 func (b *backend) zoneWriter(ctx context.Context, session auth.Session) (zoneActor, *zoneFailure) {
-	actor, err := b.zoneAccount(ctx, session)
+	actor, err := b.zoneAccount(ctx, session, session.UserID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !actor.uuid.truthy()) {
 		return zoneActor{}, &zoneFailure{401, "Unauthorized"}
 	}
@@ -151,7 +154,7 @@ func (b *backend) listZones(w http.ResponseWriter, r *http.Request, _ params, _ 
 		return
 	}
 	ctx := r.Context()
-	actor, err := b.zoneAccount(ctx, session)
+	actor, err := b.zoneAccount(ctx, session, legacyUserLookupID(session))
 	if errors.Is(err, sql.ErrNoRows) {
 		message(w, 401, "User not found")
 		return
@@ -164,7 +167,16 @@ func (b *backend) listZones(w http.ResponseWriter, r *http.Request, _ params, _ 
 	join, filter := "d.user_id=?", "iz.user_id=?"
 	args := []any{actor.id, actor.id}
 	if scopedAccess() {
-		scope, err := b.resolveScope(ctx, actor.uuid)
+		// get-zones-query looks the uuid up again by msg.payload[0].id, a
+		// double: user 123456789012345700 passes the spelled gate and then
+		// misses here, so assertEnabledAccount sees no uuid.
+		var userUUID storedValue
+		err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id = ?", float64(actor.id)).Scan(&userUUID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			message(w, 500, zoneDBMessage(err))
+			return
+		}
+		scope, err := b.resolveScope(ctx, userUUID)
 		if errors.Is(err, sql.ErrNoRows) || scope.disabled {
 			message(w, 403, "Forbidden")
 			return
@@ -279,7 +291,7 @@ func (b *backend) createZone(w http.ResponseWriter, r *http.Request, _ params, r
 		deviceAPISQLFailure(w, err)
 		return
 	}
-	actor, err := b.zoneAccount(ctx, session)
+	actor, err := b.zoneAccount(ctx, session, legacyUserLookupID(session))
 	if errors.Is(err, sql.ErrNoRows) {
 		message(w, 401, "User not found")
 		return

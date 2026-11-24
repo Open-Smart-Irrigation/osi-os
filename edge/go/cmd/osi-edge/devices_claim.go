@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log"
 	"math"
 	"net/http"
@@ -428,7 +427,7 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 	ctx := r.Context()
 	var userID int64
 	err := b.db.QueryRowContext(ctx, "SELECT id FROM users WHERE id = ? AND username = ?",
-		session.UserID, session.Username.MustString()).Scan(&userID)
+		legacyUserLookupID(session), session.Username.MustString()).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		message(w, 401, "User not found")
 		return
@@ -497,7 +496,7 @@ func deviceAPIFailure(w http.ResponseWriter, failure *auth.AuthError) {
 	)
 }
 
-func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body jsvalue.Value) (*int64, string, bool) {
+func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body jsvalue.Value) (*float64, string, bool) {
 	if !scopedAccess() {
 		return nil, "", true
 	}
@@ -536,7 +535,9 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 		scopeRespond(w, &scopeProblem{400, "Device EUI is required"})
 		return nil, "", false
 	}
-	var zoneID *int64
+	// targetZoneId = Number(rawZoneId): a double, bound to the zone lookup and
+	// later spelled into the claim statement (post-devices-insert).
+	var zoneID *float64
 	rawZone := body.Get("zone_id")
 	if rawZone.Kind != jsvalue.Undefined && rawZone.Kind != jsvalue.Null && !isEmptyString(rawZone) {
 		number, err := rawZone.CoerceNumber()
@@ -548,8 +549,7 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 			scopeRespond(w, &scopeProblem{400, "zone_id must be an integer zone id"})
 			return nil, "", false
 		}
-		id64 := int64(number)
-		zoneUUID, found := b.resolveZoneUUIDByID(ctx, id64)
+		zoneUUID, found := b.resolveZoneUUIDByID(ctx, number)
 		if !found {
 			scopeRespond(w, &scopeProblem{404, "zone not found"})
 			return nil, "", false
@@ -558,7 +558,7 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 			scopeRespond(w, problem)
 			return nil, "", false
 		}
-		zoneID = &id64
+		zoneID = &number
 	}
 	var existingZoneID sql.NullInt64
 	var existingZoneUUID storedValue
@@ -577,12 +577,13 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 			return nil, "", false
 		}
 	}
-	// The guard compares Number(null) with the stored assignment.
-	requestedZoneID := int64(0)
+	// The guard compares Number(null) with the stored assignment, both as
+	// doubles: zone 123456789012345700 equals a requested 123456789012345696.
+	requestedZoneID := float64(0)
 	if zoneID != nil {
 		requestedZoneID = *zoneID
 	}
-	if err == nil && existingZoneID.Valid && requestedZoneID != existingZoneID.Int64 {
+	if err == nil && existingZoneID.Valid && requestedZoneID != float64(existingZoneID.Int64) {
 		nameValue := jsvalue.Nil()
 		if existingZoneName.String != "" {
 			nameValue = jsvalue.Str(existingZoneName.String)
@@ -597,6 +598,14 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 	return zoneID, userUUID.jsString(), true
 }
 
+// jsOrZero is `n || 0` for a number.
+func jsOrZero(n float64) float64 {
+	if math.IsNaN(n) {
+		return 0
+	}
+	return n
+}
+
 func isEmptyString(v jsvalue.Value) bool {
 	return v.Kind == jsvalue.String && len(v.Text) == 0
 }
@@ -608,7 +617,7 @@ type claimInput struct {
 	typeID           string
 	appkey           string
 	stregaGeneration string
-	zoneID           *int64
+	zoneID           *float64
 	actorUUID        string
 	existing         jsvalue.Value
 }
@@ -645,15 +654,22 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 			log.Printf("[devices] CHIRPSTACK_PROFILE_STREGA_GEN2 unset; registering %s on the Gen1 profile", input.deveui)
 		}
 	}
-	zoneLiteral := "NULL"
-	if input.zoneID != nil {
-		zoneLiteral = fmt.Sprintf("%d", *input.zoneID)
+	// post-devices-insert spells userId (Number of the looked-up row id), the
+	// zone id and the next sync_version into the statement as JS numbers.
+	// Each becomes a placeholder bound to what SQLite 3.44 reads from that
+	// text (sqliteNumberText); NaN stays in the text and fails as the node's.
+	var statementArgs []any
+	spell := func(n float64) string {
+		text, args := sqliteNumberText(n)
+		statementArgs = append(statementArgs, args...)
+		return text
 	}
+	userID := float64(input.userID)
 	var action string
-	var nextSyncVersion int64
+	var nextSyncVersion float64
 	var effectiveGatewayEUI string
 	var statement string
-	var effectiveZone *int64
+	var effectiveZone *float64
 	if input.existing.Kind == jsvalue.Object {
 		existingType := jsOrText(input.existing.Get("type_id"))
 		if existingType != "" && existingType != input.typeID {
@@ -668,9 +684,11 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 			message(w, 409, "Device already claimed by another user")
 			return
 		}
-		currentVersion := int64(0)
-		if version := input.existing.Get("sync_version"); version.Kind == jsvalue.Number {
-			currentVersion = int64(version.Num)
+		// Number(existing.sync_version || 0) + 1: REAL 2.5 gives 3.5, TEXT
+		// 'abc' NaN, 123456789012345696 the double 123456789012345700.
+		currentVersion := float64(0)
+		if version := input.existing.Get("sync_version"); version.Truthy() {
+			currentVersion = version.MustNumber()
 		}
 		nextSyncVersion = currentVersion + 1
 		effectiveGatewayEUI = upperTrim(jsOrText(input.existing.Get("gateway_device_eui")))
@@ -680,15 +698,19 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 		if input.zoneID != nil {
 			effectiveZone = input.zoneID
 		} else if z := input.existing.Get("irrigation_zone_id"); z.Kind == jsvalue.Number {
-			id := int64(z.Num)
+			id := z.Num
 			effectiveZone = &id
 		}
-		statement = "UPDATE devices SET user_id = " + fmt.Sprintf("%d", input.userID) +
-			", irrigation_zone_id = COALESCE(irrigation_zone_id, " + zoneLiteral + ")" +
+		statement = "UPDATE devices SET user_id = " + spell(userID)
+		zoneLiteral := "NULL"
+		if input.zoneID != nil {
+			zoneLiteral = spell(*input.zoneID)
+		}
+		statement += ", irrigation_zone_id = COALESCE(irrigation_zone_id, " + zoneLiteral + ")" +
 			", name = '" + strings.ReplaceAll(input.name, "'", "''") + "'" +
 			", gateway_device_eui = '" + strings.ReplaceAll(effectiveGatewayEUI, "'", "''") + "'" +
 			", chirpstack_app_id = '" + strings.ReplaceAll(applicationID, "'", "''") + "'" +
-			", sync_version = " + fmt.Sprintf("%d", nextSyncVersion) +
+			", sync_version = " + spell(nextSyncVersion) +
 			", claimed_at = COALESCE(claimed_at, '" + now + "')" +
 			", updated_at = '" + now + "'" +
 			", deleted_at = NULL" +
@@ -705,8 +727,13 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 		if input.typeID == "STREGA_VALVE" {
 			valveState = "'CLOSED'"
 		}
+		zoneLiteral := "NULL"
+		userLiteral := spell(userID)
+		if input.zoneID != nil {
+			zoneLiteral = spell(*input.zoneID)
+		}
 		statement = "INSERT INTO devices (deveui,name,type_id,user_id,irrigation_zone_id,current_state,target_state,gateway_device_eui,chirpstack_app_id,sync_version,deleted_at,created_at,updated_at,claimed_at) VALUES ('" +
-			strings.ReplaceAll(input.deveui, "'", "''") + "','" + strings.ReplaceAll(input.name, "'", "''") + "','" + input.typeID + "'," + fmt.Sprintf("%d", input.userID) + "," +
+			strings.ReplaceAll(input.deveui, "'", "''") + "','" + strings.ReplaceAll(input.name, "'", "''") + "','" + input.typeID + "'," + userLiteral + "," +
 			zoneLiteral + "," +
 			valveState + "," + valveState + ",'" + strings.ReplaceAll(effectiveGatewayEUI, "'", "''") + "','" + strings.ReplaceAll(applicationID, "'", "''") + "',1,NULL,'" +
 			now + "','" + now + "','" + now + "')"
@@ -720,7 +747,7 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 	defer radio.conn.Close()
 	provisioned, provErr := radio.ensureDeviceProvisioned(ctx, input, profileID, applicationID, joinEUI)
 	if provErr == nil {
-		if err := b.applyClaim(ctx, input, statement, generation, now); err != nil {
+		if err := b.applyClaim(ctx, input, statement, statementArgs, generation, now); err != nil {
 			provErr = &provisioningError{err: errors.New(zoneDBMessage(err)), step: "db"}
 		}
 	}
@@ -746,15 +773,16 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 	}
 	zoneField := jsvalue.Nil()
 	if effectiveZone != nil {
-		zoneField = jsvalue.Num(float64(*effectiveZone))
+		zoneField = jsvalue.Num(*effectiveZone)
 	} else if input.zoneID != nil {
-		zoneField = jsvalue.Num(float64(*input.zoneID))
+		zoneField = jsvalue.Num(*input.zoneID)
 	}
 	responseFields = append(responseFields,
 		jsvalue.Property("irrigation_zone_id", zoneField),
 		jsvalue.Property("irrigation_zone_uuid", jsvalue.Nil()),
 		jsvalue.Property("gateway_device_eui", jsvalue.Str(effectiveGatewayEUI)),
-		jsvalue.Property("sync_version", jsvalue.Num(float64(nextSyncVersion))),
+		// Number(flow.get('device_next_sync_version') || 0)
+		jsvalue.Property("sync_version", jsvalue.Num(jsOrZero(nextSyncVersion))),
 		jsvalue.Property("deleted_at", jsvalue.Nil()),
 		jsvalue.Property("provisioned_in_chirpstack", jsvalue.Bool(true)),
 		jsvalue.Property("chirpstack", provisioned.wire()),
@@ -1040,7 +1068,7 @@ func (radio *valveRadio) deleteDeviceBestEffort(ctx context.Context, eui string)
 	}
 }
 
-func (b *backend) applyClaim(ctx context.Context, input claimInput, statement, generation, now string) error {
+func (b *backend) applyClaim(ctx context.Context, input claimInput, statement string, statementArgs []any, generation, now string) error {
 	if input.typeID == "STREGA_VALVE" {
 		// applyStregaClaim takes dispatch.withValveWriter(eui), whose
 		// normalizeDevice throws before the transaction opens.
@@ -1069,7 +1097,7 @@ func (b *backend) applyClaim(ctx context.Context, input claimInput, statement, g
 	if problem := assertClaimFence(fence, before, beforeSettings); problem != nil {
 		return problem
 	}
-	if _, err := tx.ExecContext(ctx, statement); err != nil {
+	if _, err := tx.ExecContext(ctx, statement, statementArgs...); err != nil {
 		return err
 	}
 	if strega {
@@ -1106,7 +1134,7 @@ type claimState struct {
 	zoneID      storedValue
 	deletedAt   *string
 	typeID      string
-	syncVersion float64
+	syncVersion float64 // Number(before.sync_version || 0)
 	generation  *string
 }
 
@@ -1114,7 +1142,7 @@ func readClaimState(ctx context.Context, tx *sql.Tx, eui string, strega bool) (*
 	var id sql.NullInt64
 	var userID, zoneID storedValue
 	var deletedAt, typeID sql.NullString
-	var syncVersion sql.NullFloat64
+	var syncVersion storedValue
 	err := tx.QueryRowContext(ctx,
 		"SELECT id, user_id, irrigation_zone_id, CAST(deleted_at AS TEXT), type_id, sync_version FROM devices WHERE UPPER(deveui)=UPPER(?)", eui).
 		Scan(&id, &userID, &zoneID, &deletedAt, &typeID, &syncVersion)
@@ -1124,7 +1152,11 @@ func readClaimState(ctx context.Context, tx *sql.Tx, eui string, strega bool) (*
 		}
 		return nil, nil, err
 	}
-	state := &claimState{typeID: typeID.String, syncVersion: syncVersion.Float64, userID: userID, zoneID: zoneID}
+	version := float64(0)
+	if syncVersion.truthy() {
+		version = syncVersion.number()
+	}
+	state := &claimState{typeID: typeID.String, syncVersion: version, userID: userID, zoneID: zoneID}
 	if id.Valid {
 		value := id.Int64
 		state.id = &value
@@ -1175,8 +1207,9 @@ func claimFenceFrom(existing jsvalue.Value, typeID string) claimFence {
 		value := jsOrText(deleted)
 		fence.deletedAt = &value
 	}
-	if version := existing.Get("sync_version"); version.Kind == jsvalue.Number {
-		fence.syncVersion = version.Num
+	// claimFence.sync_version: Number(existing.sync_version || 0).
+	if version := existing.Get("sync_version"); version.Truthy() {
+		fence.syncVersion = version.MustNumber()
 	}
 	if typeID == "STREGA_VALVE" {
 		generation := "GEN1"
@@ -1256,7 +1289,9 @@ func assertClaimFence(fence claimFence, before, beforeSettings *claimState) erro
 	if !sameClaimText(before.deletedAt, fence.deletedAt) {
 		return errors.New("claim_state_changed")
 	}
-	if before.syncVersion != fence.syncVersion {
+	// Number(before.sync_version || 0) !== Number(fence.sync_version || 0):
+	// a stored 'abc' is NaN on the left and 0 on the right.
+	if before.syncVersion != jsOrZero(fence.syncVersion) {
 		return errors.New("claim_state_changed")
 	}
 	if fence.stregaGeneration != nil {

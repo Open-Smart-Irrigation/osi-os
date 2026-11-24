@@ -220,7 +220,7 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		commanded_duration_seconds, expected_close_at, flow_rate_lpm, flow_rate_source,
 		estimated_gross_liters, volume_source, created_at, transport_json, trigger)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			expectationID, valve.eui, valve.zone, commandID, commandedAt,
+			expectationID, valve.eui, zoneDouble(valve.zone), commandID, commandedAt,
 			minutes*60, valveISO(anchor.Add(duration)), flowRate, flowSource,
 			volume, volumeSource, valveISO(now), valveJSON(transport), trigger)
 		if err != nil {
@@ -411,7 +411,7 @@ func (b *backend) valveFlowRate(ctx context.Context, valve valveDevice) (sql.Nul
 	var source sql.NullString
 	if valve.zone.Valid {
 		err := b.db.QueryRowContext(ctx, `SELECT measured_flow_rate_lpm, measurement_method
-			FROM zone_irrigation_calibration WHERE zone_id=?`, valve.zone).Scan(&rate, &source)
+			FROM zone_irrigation_calibration WHERE zone_id=?`, zoneDouble(valve.zone)).Scan(&rate, &source)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) && !strings.Contains(err.Error(), "no such table: zone_irrigation_calibration") {
 			return rate, source, err
 		}
@@ -502,7 +502,7 @@ func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, 
 		jsvalue.Property("detail", jsvalue.Nil()),
 	)
 	_, auditErr := b.db.ExecContext(ctx, `INSERT INTO actuator_log(deveui, action, duration_minutes, reason, created_at, irrigation_zone_id)
-		VALUES (?, ?, ?, 'manual_gui', ?, ?)`, valve.eui, action, loggedMinutes, at, valve.zone)
+		VALUES (?, ?, ?, 'manual_gui', ?, ?)`, valve.eui, action, loggedMinutes, at, actuatorLogZone(valve.zone))
 	var ledgerErr error
 	if actor == "" || action != valveOpen {
 		_, ledgerErr = b.db.ExecContext(ctx, `INSERT INTO applied_commands
