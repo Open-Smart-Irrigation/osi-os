@@ -218,7 +218,12 @@ binaries built from `git archive`:
 | B2 claim DevEUI spliced by `check-existing-device` | `040` device-add-kiwi, `body.deveui` | TIER-B-FAIL ×3 (Go calls ChirpStack `get`, `create`, keys, `delete`) | OK ×3 |
 
 Both controls (the unmutated step plus the rest) were OK at both heads, so
-every flag is attributable. A carried mutant of `030` took about 70 s, one
+every flag is attributable. These runs used legacy mode only.
+
+Commands in this file without `--operators` now also generate `nul-char`
+mutants. Existing mutant ids are unchanged, but counts such as the 76 of the
+valve matrix above, and any `--limit` selection, include the new mutants.
+Pass `--operators` with the six earlier names to reproduce those runs. A carried mutant of `030` took about 70 s, one
 of `040` about 30 s.
 
 ```bash
