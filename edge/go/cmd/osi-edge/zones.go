@@ -109,8 +109,7 @@ func (b *backend) scopedZoneOwner(ctx context.Context, session auth.Session, raw
 	if !valid {
 		return 0, &zoneFailure{400, "Invalid zone ID"}
 	}
-	var owner int64
-	var zoneUUID storedValue
+	var owner, zoneUUID storedValue
 	err := b.db.QueryRowContext(ctx, `SELECT user_id, zone_uuid FROM irrigation_zones
 		WHERE id=? AND deleted_at IS NULL LIMIT 1`, id).Scan(&owner, &zoneUUID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !zoneUUID.truthy()) {
@@ -128,7 +127,9 @@ func (b *backend) scopedZoneOwner(ctx context.Context, session auth.Session, raw
 	}
 	// Set.has: a Buffer zone_uuid matches nothing.
 	if scopeKeyHas(scope.zoneKeys, zoneUUID) {
-		return float64(owner), nil
+		// msg._scopedZoneOwnerId = Number(zone.user_id): TEXT, REAL and BLOB
+		// owners keep what Number() makes of them, NaN included.
+		return owner.number(), nil
 	}
 	return 0, &zoneFailure{404, "Zone not found"}
 }

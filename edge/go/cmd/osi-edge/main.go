@@ -110,7 +110,7 @@ func openDBContext(parent context.Context, path string) (*sql.DB, error) {
 		"mode":    {"rw"},
 		"_pragma": {"busy_timeout(5000)", "synchronous(NORMAL)", "foreign_keys(ON)"},
 	}.Encode()
-	db, err := sql.Open("sqlite", dsn.String())
+	db, err := sql.Open(nodeTextDriver, dsn.String())
 	if err != nil {
 		return nil, err
 	}

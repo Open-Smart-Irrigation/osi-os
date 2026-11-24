@@ -338,7 +338,7 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 	case valve.kind != valveType:
 		reply(409, "Device "+eui+" is not a STREGA_VALVE")
 		return
-	case !scoped && valve.user.Valid && float64(valve.user.Int64) != session.UserID:
+	case !scoped && ownedByOther(valve.owner, session.UserID):
 		reply(403, "Valve is claimed by another user")
 		return
 	}

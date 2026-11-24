@@ -120,8 +120,11 @@ func (b *backend) configureZone(w http.ResponseWriter, r *http.Request, path par
 	}
 	var timezone string
 	// The flow embeds zone and owner ids as SQL literals in all three statements.
+	// A scoped owner is Number(zone.user_id); when that is NaN or ±Infinity the
+	// flow's text reads `user_id=NaN`, which SQLite refuses as a column name.
+	ownerSQL, ownerArgs := sqliteNumberText(owner)
 	err = b.db.QueryRowContext(ctx, `SELECT timezone FROM irrigation_zones
-		WHERE id=? AND user_id=? AND deleted_at IS NULL`, sqliteNumberLiteral(id), sqliteNumberLiteral(owner)).Scan(&timezone)
+		WHERE id=? AND user_id=`+ownerSQL+` AND deleted_at IS NULL`, append([]any{sqliteNumberLiteral(id)}, ownerArgs...)...).Scan(&timezone)
 	if errors.Is(err, sql.ErrNoRows) {
 		configResponseError(w, 404, "Zone not found or access denied", handler)
 		return
@@ -145,16 +148,16 @@ func (b *backend) configureZone(w http.ResponseWriter, r *http.Request, path par
 		update.sets = append(update.sets, "sync_version=COALESCE(sync_version,0)+1")
 		// The existing SQLite trigger owns payload_json. Its key order and
 		// REAL rendering are part of the on-disk sync contract.
-		_, err = b.db.ExecContext(ctx, "UPDATE irrigation_zones SET "+strings.Join(update.sets, ",")+" WHERE id=? AND user_id=?",
-			append(update.args, sqliteNumberLiteral(id), sqliteNumberLiteral(owner))...)
+		_, err = b.db.ExecContext(ctx, "UPDATE irrigation_zones SET "+strings.Join(update.sets, ",")+" WHERE id=? AND user_id="+ownerSQL,
+			append(append(update.args, sqliteNumberLiteral(id)), ownerArgs...)...)
 		if err != nil {
 			configResponseError(w, 500, zoneDBMessage(err), handler)
 			return
 		}
 	}
 
-	rows, err := queryZones(ctx, b.db, "SELECT iz.id, iz.name, "+zoneConfigColumns+" FROM irrigation_zones iz WHERE iz.id=? AND iz.user_id=?",
-		sqliteNumberLiteral(id), sqliteNumberLiteral(owner))
+	rows, err := queryZones(ctx, b.db, "SELECT iz.id, iz.name, "+zoneConfigColumns+" FROM irrigation_zones iz WHERE iz.id=? AND iz.user_id="+ownerSQL,
+		append([]any{sqliteNumberLiteral(id)}, ownerArgs...)...)
 	if err != nil {
 		configResponseError(w, 500, zoneDBMessage(err), handler)
 		return

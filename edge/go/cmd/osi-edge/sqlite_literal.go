@@ -35,3 +35,14 @@ func sqliteNumberLiteral(value any) any {
 	}
 	return real
 }
+
+// sqliteNumberText is `${n}` in SQL text as a placeholder and its argument.
+// String(NaN), 'Infinity' and '-Infinity' are not number literals: SQLite
+// reads them as column names, so they stay in the text and the statement
+// fails as the flow's does ("no such column: NaN").
+func sqliteNumberText(n float64) (string, []any) {
+	if math.IsNaN(n) || math.IsInf(n, 0) {
+		return jsvalue.Num(n).MustString(), nil
+	}
+	return "?", []any{sqliteNumberLiteral(n)}
+}

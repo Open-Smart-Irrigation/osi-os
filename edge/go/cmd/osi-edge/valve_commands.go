@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +36,16 @@ type valveDevice struct {
 	eui, kind      string
 	user, zone     sql.NullInt64
 	state, updated sql.NullString
+	// owner is devices.user_id as node-sqlite3 hands it over (findValve only),
+	// so the ownership checks can apply Number() as the JS does.
+	owner storedValue
+}
+
+// ownedByOther is the JS ownership refusal `owner != null && Number(owner)
+// !== userId`: TEXT "0xA0", " 160" and "160.0" are owner 160, an empty TEXT or
+// Buffer is 0, and a value whose Number() is NaN ("abc") never matches.
+func ownedByOther(owner storedValue, userID float64) bool {
+	return owner.notNull() && owner.number() != userID
 }
 
 func (b *backend) findValve(ctx context.Context, eui string, cancel bool) (valveDevice, error) {
@@ -45,7 +56,7 @@ func (b *backend) findValve(ctx context.Context, eui string, cancel bool) (valve
 	}
 	err := b.db.QueryRowContext(ctx, `SELECT deveui, type_id, user_id, irrigation_zone_id,
 		current_state, updated_at FROM devices WHERE `+where, eui).
-		Scan(&valve.eui, &valve.kind, &valve.user, &valve.zone, &valve.state, &valve.updated)
+		Scan(&valve.eui, &valve.kind, &valve.owner, &valve.zone, &valve.state, &valve.updated)
 	return valve, err
 }
 
@@ -131,7 +142,7 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 		valveServerError(w, err)
 	case valve.kind != valveType:
 		message(w, 409, "Device "+eui+" is not a STREGA_VALVE")
-	case valve.user.Valid && float64(valve.user.Int64) != session.UserID:
+	case ownedByOther(valve.owner, session.UserID):
 		message(w, 403, "Valve is claimed by another user")
 	default:
 		// live-authorize: String(msg.actor_user_uuid || '').trim() || null. A
@@ -167,7 +178,10 @@ func (b *backend) valveDispatchScopeProblem(ctx context.Context, eui, actor stri
 	user, problem := b.assertFreshDeviceAccess(ctx, storedOf(actor), eui)
 	if problem != nil {
 		if problem.status == 500 {
-			return &valveDispatchRefusal{503, "write_failed", problem.message}
+			// A scope error without statusCode is rethrown to the outer catch:
+			// { error: error.code || 'write_failed', message } with 503, where a
+			// node-sqlite3 error's code is its SQLITE_* name.
+			return &valveDispatchRefusal{503, jsErrorCode(problem.message), problem.message}
 		}
 		return &valveDispatchRefusal{problem.status, "scope_denied", problem.message}
 	}
@@ -203,7 +217,12 @@ func (b *backend) refuseValveDispatch(ctx context.Context, w http.ResponseWriter
 			(command_id, device_eui, command_type, applied_at, result, result_detail, originator)
 			VALUES (?, ?, ?, ?, 'REJECTED_PERMANENT', ?, 'edge')`, commandID, eui, valveOpen, at, valveJSON(detail))
 		if err != nil {
+			// queueCommandAck's throw escapes the scope catch and reaches the
+			// outer catch, which replaces the refusal with a 503.
 			log.Printf("STREGA scope refusal ack: %v", err)
+			text := zoneDBMessage(err)
+			respond(w, 503, jsvalue.Property("error", jsvalue.Str(jsErrorCode(text))), jsvalue.Property("message", jsvalue.Str(text)))
+			return
 		}
 	}
 	respond(w, refusal.status, jsvalue.Property("error", jsvalue.Str(refusal.code)), jsvalue.Property("message", jsvalue.Str(refusal.message)))
@@ -367,4 +386,14 @@ func valveStoredJSON(s string) (jsvalue.Value, error) {
 		err = errors.New("expected a valve JSON object")
 	}
 	return value, err
+}
+
+// jsErrorCode is `error.code || 'write_failed'` for an error whose message
+// zoneDBMessage rendered: node-sqlite3 sets code to the SQLITE_* name that
+// prefixes its message; any other error has no code.
+func jsErrorCode(message string) string {
+	if code, _, ok := strings.Cut(message, ": "); ok && strings.HasPrefix(code, "SQLITE_") && !strings.ContainsAny(code, " ") {
+		return code
+	}
+	return "write_failed"
 }

@@ -200,7 +200,7 @@ func authorizeValveSchedule(ctx context.Context, db scheduleQueryer, eui string,
 		}
 	}
 	var kind string
-	var owner sql.NullInt64
+	var owner storedValue
 	var tz sql.NullString
 	err := db.QueryRowContext(ctx, `SELECT d.type_id,d.user_id,z.timezone FROM devices d
 		LEFT JOIN irrigation_zones z ON z.id=d.irrigation_zone_id
@@ -212,7 +212,8 @@ func authorizeValveSchedule(ctx context.Context, db scheduleQueryer, eui string,
 		return "", err
 	case kind != valveType:
 		return "", scheduleRefusal(409, "not_a_valve", "Device is not a STREGA valve")
-	case owner.Valid && float64(owner.Int64) != session.UserID:
+	case ownedByOther(owner, session.UserID):
+		// api.js: row.user_id != null && Number(row.user_id) !== Number(userId).
 		return "", scheduleRefusal(403, "forbidden", "Valve is claimed by another user")
 	}
 	return tz.String, nil

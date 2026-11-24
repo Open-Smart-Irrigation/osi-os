@@ -160,7 +160,7 @@ func loadScopeUser(ctx context.Context, db scopeQuerier, userUUID storedValue) (
 		if errors.Is(err, sql.ErrNoRows) {
 			return scopeUser{}, &scopeProblem{403, "unknown user"}
 		}
-		return scopeUser{}, &scopeProblem{500, err.Error()}
+		return scopeUser{}, &scopeProblem{500, zoneDBMessage(err)}
 	}
 	userID, _ := id.raw.(int64)
 	return scopeUser{id: userID, role: role, disabled: disabled.truthy()}, nil
@@ -220,13 +220,13 @@ func zoneScopeKeys(ctx context.Context, db scopeQuerier, user scopeUser, userUUI
 	} {
 		rows, err := db.QueryContext(ctx, q.query, q.arg)
 		if err != nil {
-			return nil, &scopeProblem{500, err.Error()}
+			return nil, &scopeProblem{500, zoneDBMessage(err)}
 		}
 		for rows.Next() {
 			var uuid storedValue
 			if err := rows.Scan(&uuid); err != nil {
 				rows.Close()
-				return nil, &scopeProblem{500, err.Error()}
+				return nil, &scopeProblem{500, zoneDBMessage(err)}
 			}
 			if key, ok := uuid.key(); ok {
 				zones[key] = true
@@ -235,7 +235,7 @@ func zoneScopeKeys(ctx context.Context, db scopeQuerier, user scopeUser, userUUI
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return nil, &scopeProblem{500, err.Error()}
+			return nil, &scopeProblem{500, zoneDBMessage(err)}
 		}
 	}
 	return zones, nil
@@ -283,7 +283,7 @@ func assertFreshDeviceAccess(ctx context.Context, db scopeQuerier, userUUID stor
 		if errors.Is(err, sql.ErrNoRows) {
 			return scopeUser{}, &scopeProblem{404, "device not found"}
 		}
-		return scopeUser{}, &scopeProblem{500, err.Error()}
+		return scopeUser{}, &scopeProblem{500, zoneDBMessage(err)}
 	}
 	user, problem := loadScopeUser(ctx, db, userUUID)
 	if problem != nil {
@@ -660,8 +660,11 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 			message(w, 409, "Device exists with different type_id ("+existingType+")")
 			return
 		}
+		// post-devices-insert: existingUserId !== null && Number(existingUserId)
+		// !== userId. TEXT '0xA0' or BLOB ' 160' is user 160; 'abc' is NaN.
 		existingUser := input.existing.Get("user_id")
-		if existingUser.Kind == jsvalue.Number && existingUser.Num != float64(input.userID) {
+		existingOwned := existingUser.Kind != jsvalue.Null && existingUser.Kind != jsvalue.Undefined
+		if existingOwned && existingUser.MustNumber() != float64(input.userID) {
 			message(w, 409, "Device already claimed by another user")
 			return
 		}
@@ -690,7 +693,7 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 			", updated_at = '" + now + "'" +
 			", deleted_at = NULL" +
 			" WHERE deveui = '" + strings.ReplaceAll(input.deveui, "'", "''") + "'"
-		if existingUser.Kind == jsvalue.Number {
+		if existingOwned {
 			action = "updated"
 		} else {
 			action = "claimed"
@@ -1082,8 +1085,9 @@ func (b *backend) applyClaim(ctx context.Context, input claimInput, statement, g
 	if err != nil {
 		return err
 	}
+	// Number(after.user_id) !== Number(registration.userId)
 	if after == nil || after.typeID != input.typeID || after.deletedAt != nil ||
-		after.userID == nil || *after.userID != input.userID {
+		after.userID.number() != float64(input.userID) {
 		return errors.New("claim_write_not_applied")
 	}
 	if strega && expectedBindingChanged(before, after, beforeSettings, afterSettings) {
@@ -1094,10 +1098,12 @@ func (b *backend) applyClaim(ctx context.Context, input claimInput, statement, g
 	return tx.Commit()
 }
 
+// claimState holds the devices row as node-sqlite3 returns it: the fence
+// compares ids with String() and Number(), and the binding check with ===.
 type claimState struct {
 	id          *int64
-	userID      *int64
-	zoneID      *int64
+	userID      storedValue
+	zoneID      storedValue
 	deletedAt   *string
 	typeID      string
 	syncVersion float64
@@ -1105,7 +1111,8 @@ type claimState struct {
 }
 
 func readClaimState(ctx context.Context, tx *sql.Tx, eui string, strega bool) (*claimState, *claimState, error) {
-	var id, userID, zoneID sql.NullInt64
+	var id sql.NullInt64
+	var userID, zoneID storedValue
 	var deletedAt, typeID sql.NullString
 	var syncVersion sql.NullFloat64
 	err := tx.QueryRowContext(ctx,
@@ -1117,18 +1124,10 @@ func readClaimState(ctx context.Context, tx *sql.Tx, eui string, strega bool) (*
 		}
 		return nil, nil, err
 	}
-	state := &claimState{typeID: typeID.String, syncVersion: syncVersion.Float64}
+	state := &claimState{typeID: typeID.String, syncVersion: syncVersion.Float64, userID: userID, zoneID: zoneID}
 	if id.Valid {
 		value := id.Int64
 		state.id = &value
-	}
-	if userID.Valid {
-		value := userID.Int64
-		state.userID = &value
-	}
-	if zoneID.Valid {
-		value := zoneID.Int64
-		state.zoneID = &value
 	}
 	if deletedAt.Valid {
 		value := deletedAt.String
@@ -1154,8 +1153,8 @@ type claimFence struct {
 	exists           bool
 	id               *int64
 	typeID           string
-	userID           *int64
-	zoneID           *int64
+	userID           *float64 // existing.user_id == null ? null : Number(existing.user_id)
+	zoneID           *float64
 	deletedAt        *string
 	syncVersion      float64
 	stregaGeneration *string
@@ -1170,14 +1169,8 @@ func claimFenceFrom(existing jsvalue.Value, typeID string) claimFence {
 		value := int64(id.Num)
 		fence.id = &value
 	}
-	if user := existing.Get("user_id"); user.Kind == jsvalue.Number {
-		value := int64(user.Num)
-		fence.userID = &value
-	}
-	if zone := existing.Get("irrigation_zone_id"); zone.Kind == jsvalue.Number {
-		value := int64(zone.Num)
-		fence.zoneID = &value
-	}
+	fence.userID = claimFenceNumber(existing.Get("user_id"))
+	fence.zoneID = claimFenceNumber(existing.Get("irrigation_zone_id"))
 	if deleted := existing.Get("deleted_at"); deleted.Kind == jsvalue.String {
 		value := jsOrText(deleted)
 		fence.deletedAt = &value
@@ -1205,14 +1198,22 @@ func sameClaimText(left, right *string) bool {
 	return *left == *right
 }
 
-func sameClaimInt(left, right *int64) bool {
-	if left == nil && right == nil {
-		return true
+func claimFenceNumber(value jsvalue.Value) *float64 {
+	if value.Kind == jsvalue.Null || value.Kind == jsvalue.Undefined {
+		return nil
 	}
-	if left == nil || right == nil {
-		return false
+	n := value.MustNumber()
+	return &n
+}
+
+// sameClaimValue is the flows' fence comparison: both null, or
+// String(stored) === String(Number(existing)). A TEXT '0xA0' owner reads
+// back as '0xA0' against the fence's '160', so the claim is refused.
+func sameClaimValue(stored storedValue, fence *float64) bool {
+	if !stored.notNull() || fence == nil {
+		return !stored.notNull() && fence == nil
 	}
-	return *left == *right
+	return stored.jsString() == jsvalue.Num(*fence).MustString()
 }
 
 func assertClaimAuthorization(ctx context.Context, tx *sql.Tx, userID int64) error {
@@ -1246,10 +1247,10 @@ func assertClaimFence(fence claimFence, before, beforeSettings *claimState) erro
 	if before.typeID != fence.typeID {
 		return errors.New("claim_state_changed")
 	}
-	if !sameClaimInt(before.userID, fence.userID) {
+	if !sameClaimValue(before.userID, fence.userID) {
 		return errors.New("claim_state_changed")
 	}
-	if !sameClaimInt(before.zoneID, fence.zoneID) {
+	if !sameClaimValue(before.zoneID, fence.zoneID) {
 		return errors.New("claim_state_changed")
 	}
 	if !sameClaimText(before.deletedAt, fence.deletedAt) {
@@ -1277,8 +1278,8 @@ func expectedBindingChanged(before, after, beforeSettings, afterSettings *claimS
 	generationChanged := beforeSettings != nil && afterSettings != nil &&
 		beforeSettings.generation != nil && afterSettings.generation != nil &&
 		*beforeSettings.generation != *afterSettings.generation
-	return !sameClaimInt(before.userID, after.userID) ||
-		!sameClaimInt(before.zoneID, after.zoneID) ||
+	return !storedStrictEqual(before.userID, after.userID) ||
+		!storedStrictEqual(before.zoneID, after.zoneID) ||
 		!sameClaimText(before.deletedAt, after.deletedAt) ||
 		generationChanged
 }
@@ -1381,7 +1382,7 @@ func (b *backend) scopedRenameGuard(w http.ResponseWriter, r *http.Request, p pa
 	if deveui == "" {
 		return 0, &scopeProblem{400, "Device EUI is required"}, false
 	}
-	var ownerID sql.NullInt64
+	var ownerID storedValue
 	err = b.db.QueryRowContext(ctx,
 		"SELECT user_id FROM devices WHERE deveui=? AND deleted_at IS NULL LIMIT 1", deveui).Scan(&ownerID)
 	if err != nil {
@@ -1393,11 +1394,10 @@ func (b *backend) scopedRenameGuard(w http.ResponseWriter, r *http.Request, p pa
 	if _, problem := b.assertFreshDeviceAccess(ctx, userUUID, deveui); problem != nil {
 		return 0, problem, false
 	}
-	owner := 0.0
-	if ownerID.Valid {
-		owner = float64(ownerID.Int64)
-	}
-	return owner, nil, false
+	// msg._scopedDeviceOwnerId = Number(device.user_id): NULL is 0, TEXT
+	// '0xA0' is 160, 'abc' or an empty Buffer is NaN (bound as NULL, so the
+	// owned-row check finds nothing), and a REAL keeps its value.
+	return ownerID.number(), nil, false
 }
 
 type renameOutcome struct {
