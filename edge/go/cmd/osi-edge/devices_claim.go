@@ -1472,7 +1472,8 @@ func (b *backend) renameDeviceRow(ctx context.Context, deveui, name string) (ren
 		return renameOutcome{}, "", &scopeProblem{500, zoneDBMessage(err)}
 	}
 	defer tx.Rollback()
-	var rowDeveui, rowName sql.NullString
+	var rowDeveui sql.NullString
+	var rowName storedValue
 	var syncVersion sql.NullFloat64
 	err = tx.QueryRowContext(ctx,
 		"SELECT deveui, name, sync_version FROM devices WHERE deveui=? AND deleted_at IS NULL LIMIT 1", deveui).Scan(&rowDeveui, &rowName, &syncVersion)
@@ -1486,8 +1487,11 @@ func (b *backend) renameDeviceRow(ctx context.Context, deveui, name string) (ren
 	if syncVersion.Valid {
 		current = syncVersion.Float64
 	}
-	outcome := renameOutcome{deveui: rowDeveui.String, name: rowName.String, syncVersion: current, changed: false}
-	if rowName.Valid && rowName.String == name {
+	// osi-entity-name renameDeviceInTransaction: row.name === name is strict,
+	// so a BLOB name (a Buffer) is always renamed, and TEXT compares as its
+	// decoded string.
+	outcome := renameOutcome{deveui: rowDeveui.String, name: name, syncVersion: current, changed: false}
+	if rowName.is(name) {
 		return outcome, "skipped", nil
 	}
 	if _, err := tx.ExecContext(ctx,

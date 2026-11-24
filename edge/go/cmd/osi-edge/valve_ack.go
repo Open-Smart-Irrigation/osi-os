@@ -219,11 +219,12 @@ func settleValvePushACK(ctx context.Context, tx *sql.Tx, eui, generation, stamp 
 	var matches []candidate
 	for rows.Next() {
 		var id, state, payload string
-		var problem, raw sql.NullString
+		var raw sql.NullString
+		var problem storedValue
 		if err := rows.Scan(&id, &state, &problem, &payload, &raw); err != nil {
 			return false, err
 		}
-		if state == "FAILED" && !valvePushLost(state, problem.String) {
+		if state == "FAILED" && !valvePushLostStored(state, problem) {
 			continue
 		}
 		transport, err := valveStoredJSON(raw.String)

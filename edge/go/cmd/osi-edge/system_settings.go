@@ -150,19 +150,18 @@ func validateTimezone(value jsvalue.Value, label string) (string, *settingsError
 	return text, nil
 }
 
-func (b *backend) readGatewayTimezone(ctx context.Context) string {
-	var value sql.NullString
+// readGatewayTimezone is `(row && row.value) || 'UTC'`, as read: a BLOB setting
+// is a truthy Buffer, answered as Buffer JSON and bound back as a BLOB.
+func (b *backend) readGatewayTimezone(ctx context.Context) storedValue {
+	var value storedValue
 	err := b.db.QueryRowContext(ctx, "SELECT value FROM app_settings WHERE key = 'gateway_timezone'").Scan(&value)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) && !settingsTableMissing(err) {
 			log.Printf("[sys-settings] gateway_timezone read failed: %v", err)
 		}
-		return "UTC"
+		return storedTimezoneUTC
 	}
-	if !value.Valid || value.String == "" {
-		return "UTC"
-	}
-	return jsvalue.DecodeUTF8(value.String)
+	return timezoneChain(value)
 }
 
 func (b *backend) readFieldTesterPresent(ctx context.Context) bool {
@@ -241,7 +240,7 @@ func (b *backend) getSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 	gatewayTimezone := b.readGatewayTimezone(ctx)
 	modules := b.readModuleSettings(ctx, fieldTesterPresent)
 	fields := append([]jsvalue.Field{
-		jsvalue.Property("gatewayTimezone", jsvalue.Str(gatewayTimezone)),
+		jsvalue.Property("gatewayTimezone", gatewayTimezone.json()),
 		jsvalue.Property("moduleDefaults", moduleDefaults()),
 	}, modules...)
 	settingsRespond(w, 200, fields...)
@@ -293,12 +292,12 @@ func (b *backend) putSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 		return
 	}
 	_, hasTimezone := objectField(body.Value, "gatewayTimezone")
-	var gatewayTimezone string
+	var gatewayTimezone storedValue
 	if len(moduleWrites) > 0 && !hasTimezone {
 		gatewayTimezone = b.readGatewayTimezone(ctx)
 	} else {
-		var tzErr *settingsError
-		gatewayTimezone, tzErr = validateTimezone(body.Value.Get("gatewayTimezone"), "gatewayTimezone")
+		validated, tzErr := validateTimezone(body.Value.Get("gatewayTimezone"), "gatewayTimezone")
+		gatewayTimezone = storedOf(validated)
 		if tzErr != nil {
 			if tzErr.status == 500 {
 				log.Printf("[sys-settings] PUT failed: %s", tzErr.message)
@@ -317,7 +316,7 @@ func (b *backend) putSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 	if writeTimezone {
 		_, err := b.db.ExecContext(ctx,
 			"INSERT INTO app_settings(key, value, updated_at) VALUES ('gateway_timezone', ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-			gatewayTimezone, now)
+			gatewayTimezone.bindJS(), now)
 		if err != nil {
 			b.settingsWriteFailed(w, err)
 			return
@@ -356,7 +355,7 @@ func (b *backend) putSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 	}
 	modules := b.readModuleSettings(ctx, fieldTesterPresent)
 	fields := append([]jsvalue.Field{
-		jsvalue.Property("gatewayTimezone", jsvalue.Str(gatewayTimezone)),
+		jsvalue.Property("gatewayTimezone", gatewayTimezone.json()),
 		jsvalue.Property("zonesUpdated", jsvalue.Num(float64(zonesUpdated))),
 		jsvalue.Property("moduleDefaults", moduleDefaults()),
 	}, modules...)
@@ -379,7 +378,11 @@ func settingsTableMissing(err error) bool {
 	return strings.Contains(err.Error(), "no such table: app_settings")
 }
 
-func (b *backend) applyTimezoneToZones(ctx context.Context, userID float64, gatewayTimezone, now string) (int, error) {
+// applyTimezoneToZones binds the timezone as the PUT holds it: a module-only
+// PUT re-reads the stored setting, so a BLOB setting is written to the zones
+// as a BLOB.
+func (b *backend) applyTimezoneToZones(ctx context.Context, userID float64, setting storedValue, now string) (int, error) {
+	gatewayTimezone := setting.bindJS()
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err

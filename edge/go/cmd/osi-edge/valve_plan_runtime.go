@@ -118,16 +118,20 @@ func emitPlanRuntime(ctx context.Context, tx planWriter, eui string, now time.Ti
 		active.Set(p("trigger", zoneFallback(row.Get("trigger"), jsvalue.Nil())))
 		break
 	}
-	var stale sql.NullString
+	// store.js recentStaleState answers row.reconciliation_state as read (a
+	// BLOB matching LIKE 'STALE_%' is a Buffer in the payload), null without
+	// a row. modernc builds SQLite with SQLITE_LIKE_DOESNT_MATCH_BLOBS; the
+	// gateway's sqlite3 matches a BLOB as its text, which the CAST restores.
+	var stale storedValue
 	err = tx.QueryRowContext(ctx, `SELECT reconciliation_state FROM valve_actuation_expectations
-		WHERE UPPER(device_eui)=? AND reconciliation_state LIKE 'STALE_%' AND datetime(commanded_at)>datetime('now','-1 day')
+		WHERE UPPER(device_eui)=? AND CAST(reconciliation_state AS TEXT) LIKE 'STALE_%' AND datetime(commanded_at)>datetime('now','-1 day')
 		ORDER BY commanded_at DESC LIMIT 1`, eui).Scan(&stale)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	nowText := valveISO(time.Now())
 	payload := jsvalue.Obj(p("contract_version", jsvalue.Num(1)), p("device_eui", jsvalue.Str(eui)),
-		p("active_actuation", active), p("recent_stale_state", nullableText(stale)), p("push_state", push),
+		p("active_actuation", active), p("recent_stale_state", stale.json()), p("push_state", push),
 		p("as_of", jsvalue.Str(nowText)))
 	_, err = tx.ExecContext(ctx, `INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,
 		sync_version,occurred_at,gateway_device_eui) VALUES (?,'VALVE_RUNTIME',?,'VALVE_RUNTIME_CHANGED',?,0,?,?)`,

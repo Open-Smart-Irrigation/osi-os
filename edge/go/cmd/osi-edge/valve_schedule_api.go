@@ -128,17 +128,15 @@ func (b *backend) valveSchedules(w http.ResponseWriter, r *http.Request, _ param
 		replyScheduleError(w, err)
 		return
 	}
-	fallback := scheduleGatewaySetting(ctx, b.db, "gateway_timezone")
-	if fallback == "" {
-		fallback = "UTC"
-	}
-	if tz == "" {
-		tz = fallback
-	}
+	// api.js: tzFallback = gateway_timezone setting || 'UTC' and the new row's
+	// timezone = device.zone_timezone || tzFallback, both as read: a BLOB is a
+	// truthy Buffer even when empty, answered as Buffer JSON and bound back as
+	// a BLOB.
+	fallback := timezoneChain(storedGatewaySetting(ctx, b.db, "gateway_timezone"))
 	p := jsvalue.Property
 	row = jsvalue.Obj(append([]jsvalue.Field{
 		p("schedule_uuid", jsvalue.Str(uuid.NewString())), p("device_eui", jsvalue.Str(eui)),
-		p("timezone", jsvalue.Str(tz)),
+		p("timezone", timezoneChain(tz, fallback).json()),
 	}, row.Fields...)...)
 	b.writes.RLock()
 	defer b.writes.RUnlock()
@@ -153,10 +151,7 @@ func (b *backend) valveSchedules(w http.ResponseWriter, r *http.Request, _ param
 }
 
 func (b *backend) resendValvePlan(w http.ResponseWriter, ctx context.Context, eui string, session auth.Session, scoped bool, now time.Time) {
-	fallback := scheduleGatewaySetting(ctx, b.db, "gateway_timezone")
-	if fallback == "" {
-		fallback = "UTC"
-	}
+	fallback := timezoneChain(storedGatewaySetting(ctx, b.db, "gateway_timezone")).jsString()
 	b.writes.RLock()
 	defer b.writes.RUnlock()
 	valveWriter.Lock()
@@ -175,7 +170,9 @@ func (b *backend) resendValvePlan(w http.ResponseWriter, ctx context.Context, eu
 		p("conversion_waits_for", waitsFor))
 }
 
-func authorizeValveSchedule(ctx context.Context, db scheduleQueryer, eui string, session auth.Session, scoped bool) (string, error) {
+// authorizeValveSchedule is api.js authorizedValve; it returns the device's
+// zone_timezone with its storage class.
+func authorizeValveSchedule(ctx context.Context, db scheduleQueryer, eui string, session auth.Session, scoped bool) (storedValue, error) {
 	if scoped {
 		// freshValveScope (osi-valve-control api.js): the actor's uuid keeps its
 		// storage class, then assertFreshDeviceAccess and canMutate.
@@ -183,40 +180,40 @@ func authorizeValveSchedule(ctx context.Context, db scheduleQueryer, eui string,
 		err := db.QueryRowContext(ctx, "SELECT user_uuid, role FROM users WHERE id=? AND username=? LIMIT 1",
 			session.UserID, session.Username.MustString()).Scan(&user, &role)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && !user.truthy()) {
-			return "", scheduleRefusal(401, "unauthorized", "Unauthorized")
+			return storedValue{}, scheduleRefusal(401, "unauthorized", "Unauthorized")
 		}
 		if err != nil {
-			return "", err
+			return storedValue{}, err
 		}
 		actorScope, problem := assertFreshDeviceAccess(ctx, db, user, eui)
 		if problem != nil {
 			if problem.status == 500 {
-				return "", errors.New(problem.message)
+				return storedValue{}, errors.New(problem.message)
 			}
-			return "", scheduleRefusal(problem.status, "error", problem.message)
+			return storedValue{}, scheduleRefusal(problem.status, "error", problem.message)
 		}
 		if !scopeCanMutate(actorScope.role) {
-			return "", scheduleRefusal(403, "forbidden", "insufficient role")
+			return storedValue{}, scheduleRefusal(403, "forbidden", "insufficient role")
 		}
 	}
 	var kind string
 	var owner storedValue
-	var tz sql.NullString
+	var tz storedValue
 	err := db.QueryRowContext(ctx, `SELECT d.type_id,d.user_id,z.timezone FROM devices d
 		LEFT JOIN irrigation_zones z ON z.id=d.irrigation_zone_id
 		WHERE UPPER(d.deveui)=? AND d.deleted_at IS NULL`, eui).Scan(&kind, &owner, &tz)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return "", scheduleRefusal(404, "not_found", "Valve not found")
+		return storedValue{}, scheduleRefusal(404, "not_found", "Valve not found")
 	case err != nil:
-		return "", err
+		return storedValue{}, err
 	case kind != valveType:
-		return "", scheduleRefusal(409, "not_a_valve", "Device is not a STREGA valve")
+		return storedValue{}, scheduleRefusal(409, "not_a_valve", "Device is not a STREGA valve")
 	case ownedByOther(owner, session.UserID):
 		// api.js: row.user_id != null && Number(row.user_id) !== Number(userId).
-		return "", scheduleRefusal(403, "forbidden", "Valve is claimed by another user")
+		return storedValue{}, scheduleRefusal(403, "forbidden", "Valve is claimed by another user")
 	}
-	return tz.String, nil
+	return tz, nil
 }
 
 func scheduleGatewaySetting(ctx context.Context, db scheduleQueryer, key string) string {

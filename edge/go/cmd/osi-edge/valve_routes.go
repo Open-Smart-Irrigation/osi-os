@@ -67,6 +67,9 @@ func respondValveAPIProblem(w http.ResponseWriter, problem *valveScopeProblem) {
 	respond(w, problem.status, jsvalue.Property("error", jsvalue.Str(problem.code)), jsvalue.Property("message", jsvalue.Str(problem.message)))
 }
 
+// valveListSQL is store.js VALVE_LIST_SQL. Its LIKE matches a BLOB as text on
+// the gateway's sqlite3; modernc is built with SQLITE_LIKE_DOESNT_MATCH_BLOBS,
+// so the stale-state filter casts first.
 const valveListSQL = `
 	SELECT d.deveui, d.name, d.irrigation_zone_id, z.name, z.zone_uuid, z.timezone,
 		d.current_state, d.target_state, COALESCE(s.strega_generation,'GEN1'),
@@ -82,7 +85,7 @@ const valveListSQL = `
 		(SELECT MAX(recorded_at) FROM device_data WHERE deveui=d.deveui AND (ambient_temperature IS NOT NULL OR relative_humidity IS NOT NULL)
 			AND recorded_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 day')),
 		(SELECT reconciliation_state FROM valve_actuation_expectations WHERE device_eui=d.deveui
-			AND reconciliation_state LIKE 'STALE_%' AND datetime(commanded_at) > datetime('now','-1 day')
+			AND CAST(reconciliation_state AS TEXT) LIKE 'STALE_%' AND datetime(commanded_at) > datetime('now','-1 day')
 			ORDER BY commanded_at DESC LIMIT 1),
 		(SELECT COUNT(*) FROM valve_schedules WHERE UPPER(device_eui)=UPPER(d.deveui) AND deleted_at IS NULL),
 		s.last_clock_sync_acked_at
@@ -94,12 +97,15 @@ const valveListSQL = `
 	ORDER BY COALESCE(z.name,'~'), d.name`
 
 type valveListRow struct {
-	eui, generation, scheduler string
-	name, zoneName, zoneUUID, timezone, current, target, flowSource, skipDate,
-	lastUplink, measuredAt, staleState, clockAck sql.NullString
-	zoneID, defaultMinutes      sql.NullInt64
-	rate, temperature, humidity sql.NullFloat64
-	scheduleCount               int
+	eui, generation, scheduler  string
+	current, target, flowSource sql.NullString
+	// Echoed as read: api.js shapeValve answers row.name and `row.x || null`
+	// for the others, so a BLOB answers as Buffer JSON.
+	name, zoneName, zoneUUID, skipDate, lastUplink, measuredAt, staleState, clockAck storedValue
+	timezone                                                                         storedValue
+	zoneID, defaultMinutes                                                           sql.NullInt64
+	rate, temperature, humidity                                                      sql.NullFloat64
+	scheduleCount                                                                    int
 }
 
 func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
@@ -121,15 +127,9 @@ func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, _
 		valveServerError(w, err)
 		return
 	}
-	fallback := "UTC"
-	var configured sql.NullString
-	err = b.db.QueryRowContext(ctx, "SELECT value FROM app_settings WHERE key='gateway_timezone'").Scan(&configured)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		log.Printf("valve list timezone: %v", err)
-	}
-	if configured.String != "" {
-		fallback = configured.String
-	}
+	// api.js: tzFallback = gatewayTimezone setting || 'UTC', kept as read (a
+	// BLOB setting is a Buffer).
+	fallback := timezoneChain(storedGatewaySetting(ctx, b.db, "gateway_timezone"))
 	result := make([]jsvalue.Value, 0, len(valves))
 	for _, row := range valves {
 		if scoped {
@@ -151,10 +151,9 @@ func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, _
 		if len(active) > 0 {
 			actuation = active[0].wire()
 		}
-		timezone := row.timezone.String
-		if timezone == "" {
-			timezone = fallback
-		}
+		// shapeValve: row.zone_timezone || tzFallback, answered as read and
+		// passed to nextRun as its fallback.
+		timezone := timezoneChain(row.timezone, fallback)
 		next, err := b.nextValveRun(ctx, row.eui, timezone, now)
 		if err != nil {
 			valveServerError(w, err)
@@ -193,14 +192,14 @@ func (b *backend) valveListRows(ctx context.Context, userID float64) ([]valveLis
 	return valves, rows.Err()
 }
 
-func (row valveListRow) wire(timezone string, actuation, next, pushes jsvalue.Value) jsvalue.Value {
+func (row valveListRow) wire(timezone storedValue, actuation, next, pushes jsvalue.Value) jsvalue.Value {
 	return jsvalue.Obj(
 		jsvalue.Property("device_eui", jsvalue.Str(row.eui)),
-		jsvalue.Property("name", nullableText(row.name)),
+		jsvalue.Property("name", row.name.json()),
 		jsvalue.Property("zone_id", valveInt(row.zoneID)),
-		jsvalue.Property("zone_name", valveText(row.zoneName)),
-		jsvalue.Property("zone_uuid", valveText(row.zoneUUID)),
-		jsvalue.Property("timezone", jsvalue.Str(timezone)),
+		jsvalue.Property("zone_name", row.zoneName.orNull()),
+		jsvalue.Property("zone_uuid", row.zoneUUID.orNull()),
+		jsvalue.Property("timezone", timezone.json()),
 		jsvalue.Property("current_state", valveText(row.current)),
 		jsvalue.Property("target_state", valveText(row.target)),
 		jsvalue.Property("strega_generation", jsvalue.Str(row.generation)),
@@ -208,17 +207,17 @@ func (row valveListRow) wire(timezone string, actuation, next, pushes jsvalue.Va
 		jsvalue.Property("flow_rate_source", valveText(row.flowSource)),
 		jsvalue.Property("default_open_minutes", valveInt(row.defaultMinutes)),
 		jsvalue.Property("scheduler_status", jsvalue.Str(row.scheduler)),
-		jsvalue.Property("skip_today_date", valveText(row.skipDate)),
-		jsvalue.Property("last_uplink_at", valveText(row.lastUplink)),
+		jsvalue.Property("skip_today_date", row.skipDate.orNull()),
+		jsvalue.Property("last_uplink_at", row.lastUplink.orNull()),
 		jsvalue.Property("enclosure_temperature_c", valveFloat(row.temperature)),
 		jsvalue.Property("enclosure_humidity_pct", valveFloat(row.humidity)),
-		jsvalue.Property("enclosure_measured_at", valveText(row.measuredAt)),
+		jsvalue.Property("enclosure_measured_at", row.measuredAt.orNull()),
 		jsvalue.Property("active_actuation", actuation),
-		jsvalue.Property("recent_stale_state", valveText(row.staleState)),
+		jsvalue.Property("recent_stale_state", row.staleState.orNull()),
 		jsvalue.Property("next_run", next),
 		jsvalue.Property("schedule_count", jsvalue.Num(float64(row.scheduleCount))),
 		jsvalue.Property("push_state", pushes),
-		jsvalue.Property("last_clock_sync_acked_at", valveText(row.clockAck)),
+		jsvalue.Property("last_clock_sync_acked_at", row.clockAck.orNull()),
 	)
 }
 

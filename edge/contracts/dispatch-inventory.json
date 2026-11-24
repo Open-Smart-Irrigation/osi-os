@@ -1249,7 +1249,7 @@
         "aliases": [
           "POST /api/v1/valves/:deveui/cancel"
         ],
-        "go": "edge/go/cmd/osi-edge/valve_routes.go:280",
+        "go": "edge/go/cmd/osi-edge/valve_routes.go:279",
         "goExcerpt": "func (b *backend) cancelValve("
       },
       "effects": [
@@ -1267,7 +1267,7 @@
           "what": "Bearer token present and valid",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/cancel-ingress.js:68-71",
           "jsExcerpt": "function verifyBearer(authHeader) { delete msg._osiAuthFailure;",
-          "go": "edge/go/cmd/osi-edge/valve_routes.go:280-299",
+          "go": "edge/go/cmd/osi-edge/valve_routes.go:279-298",
           "goExcerpt": "func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, ",
           "order": 1,
           "probe": "edge/harness/scenarios/078-valve-cancel-v1.json#missing-bearer",
@@ -1279,7 +1279,7 @@
           "what": "Scoped actor; device by UPPER(deveui), not deleted; STREGA; owner (unscoped only)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/cancel-ingress.js:120-163",
           "jsExcerpt": "const auth = verifyBearer(msg.req && msg.req.headers && msg.req.headers.authoriz",
-          "go": "edge/go/cmd/osi-edge/valve_routes.go:302-345",
+          "go": "edge/go/cmd/osi-edge/valve_routes.go:301-344",
           "goExcerpt": "// cancel-ingress: `!actor.user_uuid` is JS truthiness, and the uuid is",
           "order": 2,
           "probe": "edge/harness/scenarios/078-valve-cancel-v1.json#other-owner",
@@ -1290,7 +1290,7 @@
           "what": "Unscoped ownership compares Number(devices.user_id): TEXT 'abc' is NaN (403) before any flush",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/cancel-ingress.js:171",
           "jsExcerpt": "Number(device.user_id) !== auth.userId) {",
-          "go": "edge/go/cmd/osi-edge/valve_routes.go:341",
+          "go": "edge/go/cmd/osi-edge/valve_routes.go:340",
           "goExcerpt": "case !scoped && ownedByOther(valve.owner, session.UserID):",
           "order": 2,
           "probe": "edge/harness/scenarios/r7-auth-owner-legacy.json#dev-text-abc-cancel",
@@ -1322,7 +1322,7 @@
           "what": "cancel-ingress passes transport: cs() into cancelActuation, so the ChirpStack client is built after the device, type and owner checks and before target selection or any write; the helper constructor throws on an empty or invalid CHIRPSTACK_API_KEY (createMetadata) and the outer catch answers 500 { message } with its text, writing nothing",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/cancel-ingress.js:192",
           "jsExcerpt": "transport: cs(),",
-          "go": "edge/go/cmd/osi-edge/valve_routes.go:349-352",
+          "go": "edge/go/cmd/osi-edge/valve_routes.go:348-351",
           "goExcerpt": "\tif err := chirpstackClientConfigError(); err != nil {",
           "refs": [
             {
@@ -1401,7 +1401,7 @@
           "what": "cancelActuation: writer only for a 16-hex key; device and type; selection of the active open",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/cancel.js:392-398",
           "jsExcerpt": "async function cancelActuation(args) {",
-          "go": "edge/go/cmd/osi-edge/valve_routes.go:354-384",
+          "go": "edge/go/cmd/osi-edge/valve_routes.go:353-383",
           "goExcerpt": "var expectation string",
           "order": 4,
           "probe": "edge/harness/scenarios/dispatch/rd-cancel-nonhex.json#cancel-nonhex",
@@ -1520,7 +1520,7 @@
       "entry": {
         "kind": "timer",
         "name": "valve-clock-tick",
-        "go": "edge/go/cmd/osi-edge/valve_timers.go:24",
+        "go": "edge/go/cmd/osi-edge/valve_timers.go:23",
         "goExcerpt": "func (b *backend) valveClockTick("
       },
       "effects": [
@@ -1536,15 +1536,38 @@
           "what": "Scheduled STREGA, not deleted; last = Date.parse(stamp); due after 7 d or on an offset change; skip otherwise",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1207-1219",
           "jsExcerpt": "const valves = await db.all(`SELECT d.deveui, iz.timezone AS zone_timezone, vs.s",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:58-95",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:57-94",
           "goExcerpt": "rows, err := b.db.QueryContext(ctx, `SELECT d.deveui, z.timezone, v.strega_gener",
           "order": 1,
           "probe": "edge/harness/scenarios/074-valve-timers.json#clock-with-weekly",
           "status": "ok",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_timers.go:274-282",
+              "at": "edge/go/cmd/osi-edge/valve_timers.go:269-277",
               "excerpt": "func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no"
+            }
+          ]
+        },
+        {
+          "id": "timezone-storage-class",
+          "what": "The clock is formatted in v.schedule_timezone || v.zone_timezone || gatewayTimezone || 'UTC' with each value as node-sqlite3 returns it: an empty TEXT falls through, a BLOB is a truthy Buffer even when empty, and Intl takes String(value), refusing '' or invalid UTF-8 (plan.js formatter() then uses UTC)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1219",
+          "jsExcerpt": "const tz = v.schedule_timezone || v.zone_timezone || gatewayTimezone || 'UTC';",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:88",
+          "goExcerpt": "loc := timezoneChain(v.schedule, v.zone, fallback).location()",
+          "order": 1,
+          "probe": "edge/harness/scenarios/r4-q4-clock-blob-tz.json#west-tick",
+          "status": "ok",
+          "finding": "B2 (review A2)",
+          "note": "Go read the timezones as strings, so an empty BLOB fell through to the zone or the gateway: the clock carried Tokyo or gateway digits where Node-RED sends UTC. The east phase is step east-tick. Base d69c9bbbe1 RED 5/7.",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/plan.js:160",
+              "excerpt": "function formatter(timeZone) {"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/stored_timezone.go:24",
+              "excerpt": "func timezoneChain(values ...storedValue) storedValue {"
             }
           ]
         },
@@ -1554,7 +1577,7 @@
           "what": "An unparseable stamp gives NaN in JS, so the valve is never due",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1220-1223",
           "jsExcerpt": "const last = v.last_clock_sync_queued_at ? Date.parse(v.last_clock_sync_queued_a",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:95-98",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:91-94",
           "order": 2,
           "probe": "edge/harness/scenarios/dispatch/rd-clock-invalid-last.json#clock-tick",
           "status": "ok",
@@ -1568,7 +1591,7 @@
           "what": "A previous CLOCK_SYNC not settled (with a phase, or QUEUED) skips the valve",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1233-1240",
           "jsExcerpt": "// fresh clock sync becomes a new intent 24 h after an unacknowledged one, never",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:283-295",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:278-290",
           "goExcerpt": "var priorJSON sql.NullString",
           "order": 3,
           "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#clock-tick",
@@ -1580,7 +1603,7 @@
           "what": "normalizeDevice in queuePushes before the enqueue",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1131",
           "jsExcerpt": "const device = normalizeDevice(deviceEui || (item && item.devEui));",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:300",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:295",
           "order": 4,
           "probe": "edge/harness/scenarios/dispatch/rd-once-clock-nonhex.json#clock-tick",
           "status": "ok",
@@ -1593,7 +1616,7 @@
           "what": "queuePushes marks every QUEUED CLOCK_SYNC row of the valve SUPERSEDED in the transaction that inserts the new row, before any dispatch check",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:996",
           "jsExcerpt": "for (const purpose of new Set(pushes.map((p) => p.purpose))) await store.supersedeOutstanding(tx, eui, [purpose]);",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:336-354",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:331-349",
           "goExcerpt": "func (b *backend) insertClockPush(",
           "probe": "edge/harness/scenarios/r2-dispatch-clock-supersede.json#clock-tick",
           "finding": "clock-supersede",
@@ -1606,7 +1629,7 @@
           "what": "runClockTick queues the clock push (supersede, insert) and sends it through the tick's lazy client: a client that cannot be built leaves the row phase UNKNOWN with error chirpstack_transport_unavailable, records a transport failure and goes on with the next valve; the tick does not throw",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1243",
           "jsExcerpt": "    const q = await push.queuePushes({ db, deviceEui: v.deveui, appId, pushes: [push.buildClockPush(",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:305-318",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:300-313",
           "goExcerpt": "\tradio, err := openValveRadioLazy()\n\tif err != nil {\n\t\treturn err\n\t}\n\tdefer radio.conn.Close()\n\ttransport := jsvalue.Obj()",
           "refs": [
             {
@@ -1629,7 +1652,7 @@
           "what": "A clock push the transport does not accept is recorded (push row phase from the enqueue, transportFailures, a warning) and runClockTick goes on with the next valve without throwing; last_clock_sync_queued_at is not stamped",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1244-1249",
           "jsExcerpt": "    const failure = push.transportFailure(q);\n    if (failure) {\n      warn && warn('[valve-control] clock transport result ",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:320-326",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:315-321",
           "goExcerpt": "\tif phase != \"ACCEPTED\" {\n\t\t// runClockTick records a transport failure",
           "order": 7,
           "probe": "edge/harness/scenarios/dispatch/r4-dispatch-clock-enqueue-fault.json#clock-tick",
@@ -1649,7 +1672,7 @@
       "entry": {
         "kind": "timer",
         "name": "valve-clock-tick",
-        "go": "edge/go/cmd/osi-edge/valve_timers.go:24",
+        "go": "edge/go/cmd/osi-edge/valve_timers.go:23",
         "goExcerpt": "func (b *backend) valveClockTick("
       },
       "effects": [
@@ -1667,7 +1690,7 @@
           "what": "Snapshot due, debounce, cap, blocking observation, raw compare",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1172-1236",
           "jsExcerpt": "async function emitPendingSnapshots({ db, now, appId, warn, debounceMs, transpor",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:281-341",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:280-340",
           "goExcerpt": "func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro",
           "order": 1,
           "probe": "edge/harness/scenarios/053-valve-frame-limits.json#send-snapshots",
@@ -1678,7 +1701,7 @@
           "what": "emitPendingSnapshots: when a due, unblocked snapshot needs the transport and the client cannot be built (ensure() false), it and every later snapshot stay pending (transportDown) and the tick goes on",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1191",
           "jsExcerpt": "      if (via && typeof via.ensure === 'function' && !via.ensure()) { out.transportDown = true; break; }",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:315-318",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:314-317",
           "goExcerpt": "\t\t\tif configErr := chirpstackClientConfigError(); configErr != nil {",
           "order": 1,
           "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-clock-plans.json#clock-with-pending-fixed-plan",
@@ -1726,7 +1749,7 @@
           "what": "Decommission query (same SQL), then queueSnapshot",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1320-1330",
           "jsExcerpt": "const q = await push.queueSnapshot({ db, deviceEui: g.deveui, appId, pushes, flu",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:134-155",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:130-151",
           "goExcerpt": "func (b *backend) decommissionValvePlans(ctx context.Context, now time.Time) err",
           "order": 3,
           "probe": "edge/harness/scenarios/07I-decommission.json#clock-tick-decommissions-gen1",
@@ -1738,7 +1761,7 @@
           "what": "queueSnapshot runs normalizeDevice before the decommission enqueue",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1131",
           "jsExcerpt": "const device = normalizeDevice(deviceEui || (item && item.devEui));",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:191",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:187",
           "order": 4,
           "probe": "edge/harness/scenarios/r1-dispatch-decommission.json#clock-tick-decommission",
           "status": "ok",
@@ -1751,7 +1774,7 @@
           "what": "queueSnapshot writes the decommission rows and sends through the tick's lazy client: a client that cannot be built leaves them phase UNKNOWN with error chirpstack_transport_unavailable",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1320",
           "jsExcerpt": "    const q = await push.queueSnapshot({ db, deviceEui: g.deveui, appId, pushes, flu",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:194",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:190",
           "goExcerpt": "\tradio, err := openValveRadioLazy()\n\tif err != nil {\n\t\treturn err\n\t}\n\tdefer radio.conn.Close()\n\tvar failures error",
           "order": 4,
           "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-decommission.json#clock-tick-decommissions-gen1",
@@ -1765,18 +1788,31 @@
           "what": "SKIP_TODAY reset when !date or today > date",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1300-1305",
           "jsExcerpt": "out.clearsSent = clears.sent;",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:212-239",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:208-235",
           "goExcerpt": "rows, err := b.db.QueryContext(ctx, `SELECT v.device_eui,v.skip_today_date,z.timezone FROM valve_settings v",
           "order": 5,
           "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#clock-tick",
           "status": "ok"
         },
         {
+          "id": "skip-today-timezone-class",
+          "what": "The SKIP_TODAY reset compares today in s.zone_timezone || gatewayTimezone || 'UTC', each as read: an empty-BLOB zone timezone is a truthy Buffer and Intl falls back to UTC, so the valve's today is the UTC day, not the gateway's",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1303",
+          "jsExcerpt": "const lp = P.localParts(nowDate, s.zone_timezone || gatewayTimezone || 'UTC');",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:225",
+          "goExcerpt": "loc := timezoneChain(tz, fallback).location()",
+          "order": 5,
+          "probe": "edge/harness/scenarios/r4-q4-skip-blob-tz.json#west-tick",
+          "status": "ok",
+          "finding": "B2 (review A2)",
+          "note": "Go fell through to the gateway timezone: west of UTC it kept a valve Node-RED resets, east of UTC it reset one Node-RED keeps (Go did more). The probe's west phase (Etc/GMT+12) splits a gateway-day backend while UTC is before 12:00 and its east phase (step east-tick, Pacific/Kiritimati) from 10:00, so it is red at base at every hour; base d69c9bbbe1 RED 6/8 at 10:52 UTC."
+        },
+        {
           "id": "skip-today-fk",
           "what": "The SKIP_TODAY reset runs store.js upsertSettings: INSERT OR IGNORE of the upper-cased decoded key, then the UPDATE. A lowercase or invalid-UTF-8 key with no devices row under that spelling fails on the foreign key (OR IGNORE does not cover it); the throw leaves runHousekeeping, so the tick resets nothing more, skips the decommission sweep and sends no CLOCK_SYNC",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:361",
           "jsExcerpt": "await db.run('INSERT OR IGNORE INTO valve_settings(device_eui) VALUES (?)', [eui]);\n  c",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:264-273",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:259-268",
           "goExcerpt": "func resetValveSkipToday(ctx context.Context, db *sql.DB, storedKey string) error {",
           "order": 5,
           "probe": "edge/harness/scenarios/r3-q3-skip-lower-clock.json#clock-tick-1",
@@ -1789,17 +1825,56 @@
               "excerpt": "} catch (e) { node.error('valve-clock: ' + (e && e.message ? e.message : e)); return []; }"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_timers.go:43",
+              "at": "edge/go/cmd/osi-edge/valve_timers.go:42",
               "excerpt": "log.Printf(\"valve housekeeping: %v\", err)"
             }
           ]
+        },
+        {
+          "id": "skip-today-fk-twin",
+          "what": "The reset's INSERT OR IGNORE of the upper-cased key succeeds when an uppercase devices twin exists: a new valve_settings row (with its outbox trigger) is created and that row, not the stored lowercase one, is reset",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:357-370",
+          "jsExcerpt": "async function upsertSettings(",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:259",
+          "goExcerpt": "func resetValveSkipToday(ctx context.Context, db *sql.DB, storedKey string) error {",
+          "order": 5,
+          "probe": "edge/harness/scenarios/r3-q3-skip-lower-twin-clock.json#clock-tick-1",
+          "status": "ok",
+          "finding": "B2 (confirm-A); S1 (review A2)",
+          "note": "Q3 scenario, referenced from a row in fix round Q4."
+        },
+        {
+          "id": "skip-today-fk-valid-first",
+          "what": "A valid SKIP_TODAY row reset before the failing lowercase key stays reset: the throw ends the tick after it, not before",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1305",
+          "jsExcerpt": "if (!s.skip_today_date || today > s.skip_today_date) { await store.upsertSettings(db, s.device_eui, { scheduler_status: 'ACTIVE', skip_today_date: null }); out.resets += 1; }",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:234",
+          "goExcerpt": "if err := resetValveSkipToday(ctx, b.db, eui); err != nil {",
+          "order": 5,
+          "probe": "edge/harness/scenarios/r3-q3-skip-valid-first-clock.json#clock-tick-1",
+          "status": "ok",
+          "finding": "B2 (confirm-A); S1 (review A2)",
+          "note": "Q3 scenario, referenced from a row in fix round Q4."
+        },
+        {
+          "id": "skip-today-fk-bad",
+          "what": "An invalid-UTF-8 SKIP_TODAY key upper-cases to a key with no devices row: the reset throws on the foreign key and the tick sends no CLOCK_SYNC",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:357",
+          "jsExcerpt": "async function upsertSettings(",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:260",
+          "goExcerpt": "eui := jsvalue.Upper(storedKey)",
+          "order": 5,
+          "probe": "edge/harness/scenarios/r3-q3-skip-bad-clock.json#clock-tick-1",
+          "status": "ok",
+          "finding": "B2 (confirm-A); S1 (review A2)",
+          "note": "Q3 scenario, previously named only in a note."
         },
         {
           "id": "clock-jump",
           "what": "After the SKIP_TODAY resets, a tick more than 6 h after the previous one or more than 1 min before it clears last_clock_sync_queued_at of every valve with a live schedule; the previous-tick stamp then moves to now. A throw earlier in the tick (a clear or reset) leaves the stamp unchanged",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1307-1313",
           "jsExcerpt": "  const tickDeltaMs = lastClockTickMs != null ? nowDate.getTime() - lastClockTickMs : null;",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:243-253",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:238-248",
           "goExcerpt": "\tlast := b.valveClockLastTick",
           "order": 6,
           "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#clock-tick",
@@ -1888,7 +1963,7 @@
           "what": "Scoped: freshValveScope for the valve",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:192-203",
           "jsExcerpt": "async function freshValveScope(db, auth, eui) {",
-          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:178-220",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:175-217",
           "goExcerpt": "func authorizeValveSchedule(ctx context.Context, db scheduleQueryer, eui string,",
           "order": 3,
           "probe": "edge/harness/scenarios/050-valve-schedules.json#viewer-post",
@@ -1938,7 +2013,7 @@
           "what": "Unscoped ownership compares Number(devices.user_id): TEXT '0xF0' or BLOB '240' is user 240 (201), TEXT 'abc' is NaN (403) before any write or push",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:186",
           "jsExcerpt": "if (row.user_id != null && Number(row.user_id) !== Number(userId)) throw apiError(403, 'forbidden', 'Valve is claimed by another user');",
-          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:215",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:212",
           "goExcerpt": "case ownedByOther(owner, session.UserID):",
           "order": 3,
           "probe": "edge/harness/scenarios/r3-q3-auth-rows.json#schedule-owner-text-abc",
@@ -1952,11 +2027,47 @@
           "what": "Schedule body validation before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:250-281",
           "jsExcerpt": "if ((match = m(/^\\/api\\/valves\\/([0-9A-Fa-f]{16})\\/schedules$/)) && (method === ",
-          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:240-303",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:237-300",
           "goExcerpt": "func parseValveSchedule(body jsvalue.Value) (jsvalue.Value, error) {",
           "order": 4,
           "probe": "edge/harness/scenarios/050-valve-schedules.json#schedule-post-bad-kind",
           "status": "ok"
+        },
+        {
+          "id": "stored-timezone",
+          "what": "A new schedule's timezone is device.zone_timezone || tzFallback (the gateway setting || 'UTC'), stored as bound and answered as read: a BLOB is a truthy Buffer even when empty, written back as a BLOB and answered as Buffer JSON",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:271",
+          "jsExcerpt": "row.timezone = freshDevice.zone_timezone || tzFallback;",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:50",
+          "goExcerpt": "timezone := timezoneChain(tz, fallback)",
+          "order": 4,
+          "probe": "edge/harness/scenarios/r4-q4-route-blob-tz.json#create-b1",
+          "status": "ok",
+          "finding": "B2, S1 (review A2)",
+          "note": "Go stored the gateway timezone as TEXT for an empty-BLOB zone timezone. The same probe covers a BLOB zone timezone with text (create-b3), an empty-BLOB gateway setting (create-b6) and a BLOB gateway setting with text (create-b7), west and east of UTC, plus the valve list, the schedule read, a resend and the clock that follow. Base d69c9bbbe1 RED 13/27 both modes.",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:227",
+              "excerpt": "const tzFallback = environment.gatewayTimezone || (await store.getGatewaySetting(db, 'gateway_timezone', warn)) || 'UTC';"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_schedule_api.go:139",
+              "excerpt": "p(\"timezone\", timezoneChain(tz, fallback).json()),"
+            }
+          ]
+        },
+        {
+          "id": "stored-timezone-linked",
+          "what": "On a linked gateway the valve_schedules outbox trigger builds json_object(..., 'timezone', NEW.timezone), which throws on a BLOB: the create of a schedule whose zone timezone is a BLOB fails with 500 and writes, queues and sends nothing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:379",
+          "jsExcerpt": "'INSERT INTO valve_schedules(schedule_uuid, device_eui, kind, label, weekdays_mask, start_time, fire_at, duration_minutes, timezone, enabled, once_state) VALUES (?,?,?,?,?,?,?,?,?,?,?)',",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:56",
+          "goExcerpt": "timezone.bindJS(), row.Get(\"enabled\").Num, state)",
+          "order": 4,
+          "probe": "edge/harness/scenarios/r4-q4-route-blob-tz-linked.json#create-c1",
+          "status": "ok",
+          "finding": "B2 (review A2)",
+          "note": "Go bound the gateway text, so it wrote the schedule, a pending snapshot and an outbox row and later sent the clock, where Node-RED answered 500 (Go did more). Base d69c9bbbe1 RED 4/12 both modes."
         },
         {
           "id": "compile-queue",
@@ -1964,7 +2075,7 @@
           "what": "Compile the plan and queue pushes; the frame limit refuses a fifth window",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1486",
           "jsExcerpt": "module.exports = { buildPlanPushes, buildDownlinkMessage, buildStatusPush, build",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:383",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:382",
           "goExcerpt": "func enqueuePlanPush(ctx context.Context, db *sql.DB, radio *valveRadio, eui str",
           "order": 5,
           "probe": "edge/harness/scenarios/053-valve-frame-limits.json#fifth-refused-0",
@@ -1976,7 +2087,7 @@
           "what": "Resend flushes the queue first and refuses when the flush is unavailable",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:332",
           "jsExcerpt": "if ((match = m(/^\\/api\\/valves\\/([0-9A-Fa-f]{16})\\/plan\\/resend$/)) && method ==",
-          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:155-176",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:153-174",
           "goExcerpt": "func (b *backend) resendValvePlan(w http.ResponseWriter, ctx context.Context, eu",
           "order": 6,
           "probe": "edge/harness/scenarios/053-fixed-resend-fault.json#flush-unavailable",
@@ -2054,7 +2165,7 @@
           "what": "Unscoped ownership compares Number(devices.user_id): TEXT 'abc' is NaN (403) before the read confirms any one-time outcome",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:186",
           "jsExcerpt": "if (row.user_id != null && Number(row.user_id) !== Number(userId)) throw apiError(403, 'forbidden', 'Valve is claimed by another user');",
-          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:215",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:212",
           "goExcerpt": "case ownedByOther(owner, session.UserID):",
           "order": 2,
           "probe": "edge/harness/scenarios/r7-auth-owner-legacy.json#dev-text-abc-schedules",
@@ -2086,7 +2197,7 @@
           "what": "Reading a one-time schedule confirms its settled outcome (expectation update, history row)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:254-281",
           "jsExcerpt": "if (method === 'GET') {",
-          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:304",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:301",
           "goExcerpt": "func (b *backend) readValveSchedule(ctx context.Context, eui string, now time.Ti",
           "order": 3,
           "probe": "edge/harness/scenarios/054-schedule-imported-once-due.json#read-imported-once-outcome",
@@ -2158,6 +2269,19 @@
             }
           ],
           "note": "Round 2: a ChirpStack devEui is always 16 hex, so only a synthetic uplink naming a non-16-hex stored device reaches this path (r2-dispatch-gen2-nonhex). See gen2-nonhex-prepare."
+        },
+        {
+          "id": "snapshot-clock-timezone",
+          "what": "The fixed GEN2 transition stores source_schedule_snapshot.clock_timezone = String(String(schedule.timezone || fallback || 'UTC') || 'UTC'): a BLOB schedule timezone is stored as its decoded text, an empty one as 'UTC'; each schedule entry keeps the Buffer",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:406",
+          "jsExcerpt": "return String((tzSchedule && tzSchedule.timezone) || fallback || 'UTC');",
+          "go": "edge/go/cmd/osi-edge/valve_plan.go:471",
+          "goExcerpt": "clock := storedOfJS(timezone).jsString()",
+          "order": 3,
+          "probe": "edge/harness/scenarios/r4-q4-gen2-blob-tz-text.json#first-gen2-clock-ack-with-weekly-plan",
+          "status": "ok",
+          "finding": "B2 sweep (fix round Q4)",
+          "note": "Go stored the Buffer object itself as clock_timezone. r4-q4-gen2-blob-tz-empty covers X''. Base d69c9bbbe1 RED 5/6 for each."
         },
         {
           "id": "gen2-client",
@@ -2254,6 +2378,44 @@
           "status": "ok",
           "finding": "B2 (confirm-B)",
           "note": "Round 3: Go resolved it in SQL with NULLIF(trim(x),'') and linked=1; SQLite trim strips only spaces, so a tab, NBSP or BOM gateway wrote a VALVE_RUNTIME_CHANGED row Node-RED skips, and a padded value was stamped untrimmed. Go now reads both rows as node-sqlite3 returns them and applies jsvalue.Trim and storedValue.number. Probe steps: tab, NBSP, BOM+LF (no row), NEL (row with U+0085), spaces, padded device and link gateways (stamped trimmed), linked as text \" 1 \". Base RED 6/15. Earlier probe: 07I-linked-stale-plan.json#clock-tick-ages-linked-plan; the reviewer probe dispatch/cb-runtime-gateway-ws.json."
+        },
+        {
+          "id": "stale-state-class",
+          "what": "recent_stale_state is store.js recentStaleState's row.reconciliation_state as read. Its LIKE 'STALE_%' matches a BLOB as text on the gateway's sqlite3 (modernc is built with SQLITE_LIKE_DOESNT_MATCH_BLOBS, so Go casts first), and the payload carries the Buffer",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:948",
+          "jsExcerpt": "async function recentStaleState(db, deviceEui) {",
+          "go": "edge/go/cmd/osi-edge/valve_plan_runtime.go:127",
+          "goExcerpt": "WHERE UPPER(device_eui)=? AND CAST(reconciliation_state AS TEXT) LIKE 'STALE_%'",
+          "order": 2,
+          "probe": "edge/harness/scenarios/r4-q4-route-blob-tz-linked.json#create-c2",
+          "status": "ok",
+          "finding": "stored-text sweep (fix round Q4)",
+          "note": "Go sent null. The valve list has the same subquery (r4-q4-stored-text-sweep#list).",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_routes.go:88",
+              "excerpt": "AND CAST(reconciliation_state AS TEXT) LIKE 'STALE_%'"
+            }
+          ]
+        },
+        {
+          "id": "lost-reason-class",
+          "what": "push_state counts a push as lost by store.js isLostRow, r.state === 'FAILED' && LOST_REASONS.includes(r.error): strict, so a BLOB error is never a lost reason (also in ackPush's candidate filter)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:464",
+          "jsExcerpt": "function isLostRow(r) { return !!r && r.state === 'FAILED' && LOST_REASONS.includes(r.error); }",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_list.go:115",
+          "goExcerpt": "func valvePushLostStored(state string, reason storedValue) bool {",
+          "order": 2,
+          "probe": "edge/harness/scenarios/r4-q4-lost-reason-blob.json#list-failed",
+          "status": "ok",
+          "finding": "stored-text sweep (fix round Q4)",
+          "note": "Go compared the BLOB's text and counted the push as lost. The probe reads the shared push summary through the valve list; its ACK steps do not reach ackPush's candidate loop (valve_ack.go), which has the unit test TestValvePushLostStored only.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_ack.go:227",
+              "excerpt": "if state == \"FAILED\" && !valvePushLostStored(state, problem) {"
+            }
+          ]
         }
       ]
     },
@@ -2265,7 +2427,7 @@
       "entry": {
         "kind": "shared",
         "name": "emitValveActuationArchive",
-        "go": "edge/go/cmd/osi-edge/valve_plan_runtime.go:163",
+        "go": "edge/go/cmd/osi-edge/valve_plan_runtime.go:167",
         "goExcerpt": "func emitValveActuationArchive("
       },
       "effects": [
@@ -2279,7 +2441,7 @@
           "what": "linked and a resolvable gateway EUI before the archive event, resolved as outbox-valve-runtime linked-gateway (String.prototype.trim, device before link, stamped trimmed)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/runtime.js:168-174",
           "jsExcerpt": "async function emitRuntimeChanged(db, deviceEui, warn, now) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_runtime.go:163-215",
+          "go": "edge/go/cmd/osi-edge/valve_plan_runtime.go:167-219",
           "goExcerpt": "func emitValveActuationArchive(ctx context.Context, db planWriter, eui, id strin",
           "order": 1,
           "probe": "edge/harness/scenarios/r3-dispatch-archive-gateway-ws.json#cancel-tab",
@@ -2652,6 +2814,19 @@
           "note": "zsd r4 B1. The gateway-timezone fallback: step zone-create-nul-gateway-timezone. Scoped mode binds and writes the row (same steps, --scoped)."
         },
         {
+          "id": "gateway-timezone-class",
+          "what": "Without a requested timezone the zone gets (row && row.value) || 'UTC' from the gateway setting, spliced into the INSERT as String(timezone): an empty-BLOB setting is a truthy Buffer and writes ''",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1092",
+          "jsExcerpt": "timezone = (row && row.value) || 'UTC';",
+          "go": "edge/go/cmd/osi-edge/zones.go:320",
+          "goExcerpt": "timezone = timezoneChain(setting).jsString()",
+          "order": 5,
+          "probe": "edge/harness/scenarios/r4-q4-stored-text-sweep.json#zone-create-blob-gateway",
+          "status": "ok",
+          "finding": "stored-text sweep (fix round Q4)",
+          "note": "Go wrote 'UTC'. Legacy create only (scoped create takes the column default). Base d69c9bbbe1 RED 9/19 legacy."
+        },
+        {
           "id": "insert",
           "what": "Insert the zone (outbox through trg_sync_zones_outbox_ai when linked)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1092",
@@ -2791,11 +2966,24 @@
           "what": "Update the name (outbox through trg_sync_zones_outbox_au when linked)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15143",
           "jsExcerpt": "renameZone(",
-          "go": "edge/go/cmd/osi-edge/zones.go:457",
+          "go": "edge/go/cmd/osi-edge/zones.go:460",
           "goExcerpt": "_, err := tx.ExecContext(ctx, `UPDATE irrigation_zones SET name=?, updated_at=?,",
           "order": 5,
           "probe": "edge/harness/scenarios/030-zones.json#zone-rename-ok",
           "status": "ok"
+        },
+        {
+          "id": "name-strict",
+          "what": "renameZoneInTransaction skips only when row.name === name: a BLOB name (a Buffer) is always renamed with a sync_version bump, and TEXT compares as its decoded string; the response echoes row.zone_uuid as read",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-entity-name/index.js:117",
+          "jsExcerpt": "'SELECT id, zone_uuid, name, sync_version FROM irrigation_zones WHERE id=? AND deleted_at IS NULL LIMIT 1',",
+          "go": "edge/go/cmd/osi-edge/zones.go:456",
+          "goExcerpt": "changed = !previous.is(name)",
+          "order": 4,
+          "probe": "edge/harness/scenarios/r4-q4-stored-text-sweep.json#rename-zone-1-same",
+          "status": "ok",
+          "finding": "stored-text sweep (fix round Q4)",
+          "note": "Go compared the BLOB's text and skipped the write (Go did less); an invalid-UTF-8 TEXT name is step rename-zone-2-decoded."
         }
       ]
     },
@@ -2947,7 +3135,7 @@
       "entry": {
         "kind": "http",
         "name": "PUT /api/irrigation-zones/:id/schedule",
-        "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:26",
+        "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:27",
         "goExcerpt": "func (b *backend) saveDailySchedule("
       },
       "effects": [
@@ -2961,7 +3149,7 @@
           "what": "Bearer token present and valid",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1875",
           "jsExcerpt": " 4) value += '=';\\n  return Buffer.from(value, 'base64');\\n}\\nfunction verifyBearer(authHeader) { delete msg._osiAuthFailure;\\n  if (!authHeader || !authHeader.startsWith('Bearer ')) {\\n    const err = new Error('Unauthorized');\\n    err.statusCode = 401;\\n    msg._osiAuthFailure = { format: 1, code: 'MISSING_BEARER', sourceId: '70fcbea336",
-          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:27-32",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:28-33",
           "goExcerpt": "session, authFailure := b.zoneBearer(r)",
           "order": 1,
           "probe": "edge/harness/scenarios/dispatch/dc-route-refusals.json#schedule-no-token",
@@ -3004,7 +3192,7 @@
           "what": "Token user row exists, else 401",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1927",
           "jsExcerpt": "msg.payload = { message: 'Invalid user ID' };",
-          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:189-196",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:190-197",
           "goExcerpt": "// The flow's user lookup only checks that the row exists; the scoped",
           "order": 2,
           "probe": "edge/harness/scenarios/093-daily-imported-legacy-values.json#valid-body-after-actor-rename",
@@ -3015,7 +3203,7 @@
           "what": "schedule-save.js decodeToken splices the token username into the user lookup, after the scoped guard and in both modes; a NUL fails the statement (500) with no write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/schedule-save.js:58",
           "jsExcerpt": "msg.topic = `SELECT id FROM users WHERE id = ${auth.userId} AND username = ",
-          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:47",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:48",
           "goExcerpt": "if err := legacyUserLookupError(session); err != nil {",
           "order": 2,
           "probe": "edge/harness/scenarios/r5-zsd-nul-username.json#forged-nul-schedule-save",
@@ -3028,7 +3216,7 @@
           "what": "The user lookup spells ${auth.userId}; token id 123456789012345696 names user …700, so the save answers 401 User not found",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/schedule-save.js:58",
           "jsExcerpt": "msg.topic = `SELECT id FROM users WHERE id = ${auth.userId} AND username = ",
-          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:194",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:195",
           "goExcerpt": "legacyUserLookupID(session), session.Username.MustString()).Scan(&userID)",
           "order": 2,
           "probe": "edge/harness/scenarios/r2-ids-user-gate.json#schedule-put",
@@ -3041,7 +3229,7 @@
           "what": "trigger_metric, threshold_kpa, duration_minutes, response_mode validation answers 400",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1927",
           "jsExcerpt": "msg.payload = { message: 'Invalid threshold_kpa (0 < x ≤ 300)' };",
-          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:201-208",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:202-209",
           "goExcerpt": "id, err := strconv.ParseFloat(zoneIDPrefix.FindString(jsvalue.Trim(rawID)), 64)",
           "order": 3,
           "probe": "edge/harness/scenarios/dispatch/dc-route-refusals.json#schedule-bad-threshold",
@@ -3052,7 +3240,7 @@
           "what": "Zone owned by the user (or in scope), else 404",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1971",
           "jsExcerpt": "g.payload) || msg.payload.length === 0) {\\n  msg.statusCode = 404;\\n  msg.payload = { message: 'Zone not found or access denied' };\\n  return [null, msg];\\n}\\n\\nconst zone = msg.payload[0];\\nconst requ",
-          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:215-215",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:217",
           "goExcerpt": "sqliteNumberLiteral(id), scoped, sqliteNumberLiteral(float64(userID))).Scan(&zone",
           "order": 4,
           "probe": "edge/harness/scenarios/090-daily-schedule.json#schedule-1",
@@ -3063,7 +3251,7 @@
           "what": "Inside the lifecycle writer, authorizeAfterWriters re-reads the actor by the bound double (Number(row id)) and username (an empty name: by id alone) and the zone; legacy then re-checks ownership, scoped repeats assertFreshRole, canMutate and assertFreshZoneAccess; failures answer with reason lifecycle_error and write nothing",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/routes.js:528",
           "jsExcerpt": "authorizeAfterWriters: async function(freshDb) {\n        const scoped",
-          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:222",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:224",
           "goExcerpt": "if err := authorizeLegacyScheduleWrite(ctx, tx, float64(userID), session.Username.MustString(), id, scoped); err != nil {",
           "order": 4,
           "probe": "edge/harness/scenarios/r2-ids-user-spelled.json#schedule-put",
@@ -3072,7 +3260,7 @@
           "note": "ids r2 added the legacy part (user …700: 401 lifecycle_error; zone …700: r2-ids-zone-spelled#schedule-put, 404). Fix round Q3 added the scoped re-check, which Go skipped; it only differs under a role or grant change between the two checks, which the harness cannot interleave, so the probe exercises the path and the ordering is covered by TestAuthorizeLegacyScheduleWriteRechecksScope (red at 7e8bb54071). Round 4 (confirm-B2 S2e): the ref now spans the whole in-writer re-check (lines 289-335), legacy and scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/daily_schedule_route.go:289-335",
+              "at": "edge/go/cmd/osi-edge/daily_schedule_route.go:296-342",
               "excerpt": "func authorizeLegacyScheduleWrite(ctx context.Context, tx *sql.Conn, actorID float64, username string, zoneID float64, scoped bool) error {"
             }
           ]
@@ -3093,7 +3281,7 @@
           "what": "The managed-policy lookup binds the zone_uuid the save read (the decoded string), so a zone_uuid stored with invalid UTF-8 finds no policy and the legacy schedule is written",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:121",
           "jsExcerpt": "const policy = await db.get('SELECT * FROM irrigation_policies WHERE zone_uuid=? AND deleted_at IS NULL LIMIT 1'",
-          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:235",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:238",
           "goExcerpt": "err = tx.QueryRowContext(ctx, \"SELECT policy_uuid FROM irrigation_policies WHERE zone_uuid=? AND deleted_at IS NULL LIMIT 1\",",
           "order": 5,
           "probe": "edge/harness/scenarios/r7-auth-utf8-legacy.json#zone-daily-save",
@@ -3108,11 +3296,30 @@
           ]
         },
         {
+          "id": "policy-blob-zone",
+          "what": "lifecycle.js zoneState binds the zone_uuid it read to find the conditional policy: a BLOB zone_uuid (a Buffer) matches only a BLOB policy key, never TEXT with the same characters. The response answers zone.zone_uuid || null and zone.gateway_device_eui || String(DEVICE_EUI || 'UNKNOWN').toUpperCase() as read (Buffer JSON for a BLOB)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:121",
+          "jsExcerpt": "const policy = await db.get('SELECT * FROM irrigation_policies WHERE zone_uuid=? AND deleted_at IS NULL LIMIT 1', [zone.zone_uuid]);",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:239",
+          "goExcerpt": "zone.bindJS()).Scan(&policy)",
+          "order": 5,
+          "probe": "edge/harness/scenarios/r4-q4-schedule-gw-shapes.json#put-6",
+          "status": "ok",
+          "finding": "L1 (review A2); stored-text sweep (fix round Q4)",
+          "note": "Go bound the zone_uuid as TEXT: a BLOB zone found a TEXT policy and was refused or paused as managed, and a BLOB policy key was missed (put-7, put-7-disabled). L1, the Buffer JSON response, is steps put-1 to put-3. Base d69c9bbbe1 RED 5/12 legacy, 9/12 scoped (scoped answers the policy cases alike).",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/routes.js:557",
+              "excerpt": "gateway_device_eui: zone.gateway_device_eui || String(env.get('DEVICE_EUI') || 'UNKNOWN').toUpperCase(),"
+            }
+          ]
+        },
+        {
           "id": "upsert",
           "what": "Upsert the schedule (outbox through trg_sync_schedules_outbox_ai/au when linked)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1971",
           "jsExcerpt": "request;\\nif (!request || request.kind !== 'zone_schedule_put' || Number",
-          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:251-256",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:254-259",
           "goExcerpt": "err = tx.QueryRowContext(ctx, `INSERT INTO irrigation_schedules(irrigation_zone_",
           "order": 6,
           "probe": "edge/harness/scenarios/090-daily-schedule.json#schedule-1",
@@ -3126,7 +3333,7 @@
       "entry": {
         "kind": "http",
         "name": "PUT /api/system/settings",
-        "go": "edge/go/cmd/osi-edge/system_settings.go:272",
+        "go": "edge/go/cmd/osi-edge/system_settings.go:271",
         "goExcerpt": "func (b *backend) putSystemSettings("
       },
       "effects": [
@@ -3140,7 +3347,7 @@
           "what": "Bearer token present and valid",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-system-settings/api.js:26-50",
           "jsExcerpt": "function verifyBearer(authorization, secret, nowMs) {",
-          "go": "edge/go/cmd/osi-edge/system_settings.go:272-299",
+          "go": "edge/go/cmd/osi-edge/system_settings.go:271-298",
           "goExcerpt": "func (b *backend) putSystemSettings(w http.ResponseWriter, r *http.Request, _ pa",
           "order": 1,
           "probe": "edge/harness/scenarios/020-settings.json#settings-put-no-token",
@@ -3151,8 +3358,8 @@
           "what": "gatewayTimezone must be a known IANA zone",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-system-settings/api.js:109-121",
           "jsExcerpt": "function validateTimezone(rawValue, fieldName) {",
-          "go": "edge/go/cmd/osi-edge/system_settings.go:301-305",
-          "goExcerpt": "gatewayTimezone, tzErr = validateTimezone(body.Value.Get(\"gatewayTimezone\"), \"ga",
+          "go": "edge/go/cmd/osi-edge/system_settings.go:299-303",
+          "goExcerpt": "validated, tzErr := validateTimezone(body.Value.Get(\"gatewayTimezone\"), \"gatewayT",
           "order": 2,
           "probe": "edge/harness/scenarios/020-settings.json#settings-put-bad-timezone",
           "status": "ok"
@@ -3162,7 +3369,7 @@
           "what": "Upsert gateway_timezone and module settings",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-system-settings/api.js:296",
           "jsExcerpt": "\"INSERT INTO app_settings(key, value, updated_at) VALUES ('gateway_timezone', ?,",
-          "go": "edge/go/cmd/osi-edge/system_settings.go:319",
+          "go": "edge/go/cmd/osi-edge/system_settings.go:318",
           "goExcerpt": "\"INSERT INTO app_settings(key, value, updated_at) VALUES ('gateway_timezone', ?,",
           "order": 3,
           "probe": "edge/harness/scenarios/020-settings.json#settings-put-ok",
@@ -3173,11 +3380,24 @@
           "what": "applyToAllZones === true updates the user's live zones whose timezone differs",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-system-settings/api.js:332-341",
           "jsExcerpt": "if (applyToAllZones) {",
-          "go": "edge/go/cmd/osi-edge/system_settings.go:382-396",
-          "goExcerpt": "func (b *backend) applyTimezoneToZones(ctx context.Context, userID float64, gate",
+          "go": "edge/go/cmd/osi-edge/system_settings.go:384-399",
+          "goExcerpt": "func (b *backend) applyTimezoneToZones(ctx context.Context, userID float64, sett",
           "order": 4,
           "probe": "edge/harness/scenarios/020-settings.json#settings-put-apply-zones",
           "status": "ok"
+        },
+        {
+          "id": "apply-all-stored",
+          "what": "readGatewayTimezone is (row && row.value) || 'UTC' as read: GET answers a BLOB as Buffer JSON, and a module-only PUT with applyToAllZones writes that value to the zones as it is (a BLOB stays a BLOB)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-system-settings/api.js:287",
+          "jsExcerpt": "const gatewayTimezone = (moduleWrites.length > 0 && !hasTimezone)",
+          "go": "edge/go/cmd/osi-edge/system_settings.go:155",
+          "goExcerpt": "func (b *backend) readGatewayTimezone(ctx context.Context) storedValue {",
+          "order": 4,
+          "probe": "edge/harness/scenarios/r4-q4-stored-text-sweep.json#settings-module-apply-all",
+          "status": "ok",
+          "finding": "stored-text sweep (fix round Q4)",
+          "note": "Go decoded the setting and wrote TEXT to the zones."
         }
       ]
     },
@@ -3438,6 +3658,19 @@
               "excerpt": "func claimGatewayEUI() string {"
             }
           ]
+        },
+        {
+          "id": "empty-device-eui",
+          "what": "A new device is inserted with String(env.get('DEVICE_EUI') || 'UNKNOWN').trim().toUpperCase(): an empty DEVICE_EUI gives UNKNOWN",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
+          "jsExcerpt": "const gatewayDeviceEui = String(env.get('DEVICE_EUI') || 'UNKNOWN').trim().toUpperCase();",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:811",
+          "goExcerpt": "func claimGatewayEUI() string {",
+          "order": 6,
+          "probe": "edge/harness/scenarios/r3-q3-claim-empty-device-eui.json#claim-43",
+          "status": "ok",
+          "finding": "Q3 (new); S1 (review A2)",
+          "note": "Record with OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-empty-eui-node.sh; replay Go with env DEVICE_EUI=. Previously named only in a note."
         },
         {
           "id": "provision",
@@ -3762,12 +3995,25 @@
           "status": "ok"
         },
         {
+          "id": "name-strict",
+          "what": "renameDeviceInTransaction skips only when row.name === name: a BLOB name is always renamed (sync_version bump, ChirpStack update), TEXT compares as its decoded string",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-entity-name/index.js:155",
+          "jsExcerpt": "'SELECT deveui, name, sync_version FROM devices WHERE deveui=? AND deleted_at IS NULL LIMIT 1',",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:1494",
+          "goExcerpt": "if rowName.is(name) {",
+          "order": 2,
+          "probe": "edge/harness/scenarios/r4-q4-stored-text-sweep.json#rename-device-a1-same",
+          "status": "ok",
+          "finding": "stored-text sweep (fix round Q4)",
+          "note": "Go compared the BLOB's text and skipped the write and the ChirpStack update (Go did less); rename-device-a2-decoded is the invalid-UTF-8 TEXT case."
+        },
+        {
           "id": "chirpstack-on-change",
           "row": 43,
           "what": "ChirpStack name update only when the local name changed",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15237",
           "jsExcerpt": "let chirpstackOutcome = 'skipped';",
-          "go": "edge/go/cmd/osi-edge/devices_claim.go:1501-1516",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:1505-1520",
           "goExcerpt": "outcome.changed = true",
           "order": 4,
           "probe": "edge/harness/scenarios/040-devices.json#device-rename-same-name",

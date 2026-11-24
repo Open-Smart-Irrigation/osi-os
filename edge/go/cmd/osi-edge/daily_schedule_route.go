@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -206,7 +207,8 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 		if problem != "" {
 			return scheduleRefusal(400, "", problem)
 		}
-		var zone, gateway, lastApplied, policy sql.NullString
+		var lastApplied, policy sql.NullString
+		var zone, gateway storedValue
 		// schedule-save.js verifyZoneOwnership embeds zone and user ids as SQL
 		// literals; the row itself is written with bound values (lifecycle.js).
 		err = tx.QueryRowContext(ctx, `SELECT z.zone_uuid,z.gateway_device_eui,CAST(s.last_applied_at AS TEXT)
@@ -230,10 +232,11 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 		if jsvalue.Trim(linkAttempt.String) != "" {
 			return scheduleRefusal(409, "link_in_progress", "gateway account linking is in progress")
 		}
-		// lifecycle.js zoneState binds the zone_uuid it read (the decoded
-		// string), so a zone_uuid stored with invalid UTF-8 finds no policy.
+		// lifecycle.js zoneState binds the zone_uuid it read: TEXT as the
+		// decoded string (so a zone_uuid stored with invalid UTF-8 finds no
+		// policy), a BLOB as a Buffer, which matches only a BLOB policy key.
 		err = tx.QueryRowContext(ctx, "SELECT policy_uuid FROM irrigation_policies WHERE zone_uuid=? AND deleted_at IS NULL LIMIT 1",
-			zone).Scan(&policy)
+			zone.bindJS()).Scan(&policy)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -257,16 +260,20 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 		if err != nil {
 			return err
 		}
-		if gateway.String == "" {
-			gateway.String = os.Getenv("DEVICE_EUI")
-			if gateway.String == "" {
-				gateway.String = "UNKNOWN"
-			}
-			gateway = sql.NullString{String: jsvalue.Upper(gateway.String), Valid: true}
+		// routes.js answers the zone row as read: zone.zone_uuid || null and
+		// zone.gateway_device_eui || String(DEVICE_EUI || 'UNKNOWN').toUpperCase();
+		// a BLOB is a truthy Buffer, answered as Buffer JSON.
+		gatewayEUI := gateway.json()
+		if !gateway.truthy() {
+			gatewayEUI = jsvalue.Str(jsvalue.Upper(cmp.Or(os.Getenv("DEVICE_EUI"), "UNKNOWN")))
+		}
+		zoneUUID := jsvalue.Nil()
+		if zone.truthy() {
+			zoneUUID = zone.json()
 		}
 		p := jsvalue.Property
-		result = jsvalue.Obj(p("irrigation_zone_id", jsvalue.Num(id)), p("zone_uuid", nullableText(zone)),
-			p("gateway_device_eui", nullableText(gateway)), p("trigger_metric", jsvalue.Str(patch.metric)),
+		result = jsvalue.Obj(p("irrigation_zone_id", jsvalue.Num(id)), p("zone_uuid", zoneUUID),
+			p("gateway_device_eui", gatewayEUI), p("trigger_metric", jsvalue.Str(patch.metric)),
 			p("threshold_kpa", jsvalue.Num(patch.threshold)), p("duration_minutes", jsvalue.Num(patch.duration)),
 			p("enabled", jsvalue.Bool(patch.enabled != 0)), p("response_mode", jsvalue.Str(patch.mode)),
 			p("sync_version", jsvalue.Num(float64(version))), p("deleted_at", jsvalue.Nil()),

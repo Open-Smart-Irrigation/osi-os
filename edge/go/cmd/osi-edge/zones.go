@@ -309,15 +309,15 @@ func (b *backend) createLegacyZone(ctx context.Context, w http.ResponseWriter, u
 		timezone = jsvalue.Trim(requestedTZ.MustString())
 	}
 	if timezone == "" {
-		var setting sql.NullString
+		// post-zone-insert: (row && row.value) || 'UTC', spliced into the
+		// INSERT as String(timezone): a BLOB setting is a truthy Buffer, so an
+		// empty one writes '' and any other its decoded text.
+		var setting storedValue
 		err := b.db.QueryRowContext(ctx, "SELECT value FROM app_settings WHERE key='gateway_timezone'").Scan(&setting)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) && !strings.Contains(err.Error(), "no such table: app_settings") {
 			log.Printf("zone create gateway timezone: %v", err)
 		}
-		timezone = setting.String
-		if timezone == "" {
-			timezone = "UTC"
-		}
+		timezone = timezoneChain(setting).jsString()
 	}
 	if err := splicedLiteralError(timezone); err != nil {
 		deviceAPISQLFailure(w, err)
@@ -440,17 +440,20 @@ func (b *backend) renameZone(w http.ResponseWriter, r *http.Request, path params
 		return
 	}
 
-	var zoneUUID sql.NullString
+	var zoneUUID storedValue
 	var version float64
 	var changed bool
 	err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) error {
 		row := tx.QueryRowContext(ctx, `SELECT zone_uuid, name, COALESCE(sync_version,0) FROM irrigation_zones
 			WHERE id=? AND user_id=? AND deleted_at IS NULL LIMIT 1`, id, owner)
-		var previous string
+		// osi-entity-name renameZoneInTransaction: row.name === name is strict,
+		// so a BLOB name (a Buffer) is always renamed, and TEXT compares as
+		// its decoded string. The response echoes row.zone_uuid as read.
+		var previous storedValue
 		if err := row.Scan(&zoneUUID, &previous, &version); err != nil {
 			return err
 		}
-		changed = previous != name
+		changed = !previous.is(name)
 		if !changed {
 			return nil
 		}
@@ -468,7 +471,7 @@ func (b *backend) renameZone(w http.ResponseWriter, r *http.Request, path params
 		return
 	}
 	p := jsvalue.Property
-	respond(w, 200, p("id", jsvalue.Num(id)), p("zone_uuid", nullableText(zoneUUID)), p("name", jsvalue.Str(name)),
+	respond(w, 200, p("id", jsvalue.Num(id)), p("zone_uuid", zoneUUID.json()), p("name", jsvalue.Str(name)),
 		p("sync_version", jsvalue.Num(version)), p("changed", jsvalue.Bool(changed)))
 }
 

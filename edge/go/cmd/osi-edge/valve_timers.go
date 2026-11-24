@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"osi-edge/internal/jsdate"
-	"osi-edge/internal/jstimezone"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -35,7 +34,7 @@ func (b *backend) valveClockTick(ctx context.Context) error {
 		log.Printf("valve pending clears: %v", err)
 		return nil
 	}
-	fallback := b.valveGatewayTimezone(ctx)
+	fallback := storedGatewaySetting(ctx, b.db, "gateway_timezone")
 	// A throw here (upsertSettings' foreign-key failure on a SKIP_TODAY
 	// reset) leaves runHousekeeping; the flow node catches the rejection, so
 	// the tick logs and stops before the decommission sweep and runClockTick.
@@ -66,8 +65,9 @@ func (b *backend) valveClockTick(ctx context.Context) error {
 	}
 	defer rows.Close()
 	type target struct {
-		eui                              string
-		zone, generation, last, schedule sql.NullString
+		eui              string
+		generation, last sql.NullString
+		zone, schedule   storedValue
 	}
 	var valves []target
 	for rows.Next() {
@@ -82,14 +82,10 @@ func (b *backend) valveClockTick(ctx context.Context) error {
 	}
 	var tickErr error
 	for _, v := range valves {
-		tz := v.schedule.String
-		if tz == "" {
-			tz = v.zone.String
-		}
-		if tz == "" {
-			tz = fallback
-		}
-		loc := jstimezone.Location(tz)
+		// workers.js: v.schedule_timezone || v.zone_timezone || gatewayTimezone
+		// || 'UTC', each with its storage class (an empty BLOB is a truthy
+		// Buffer, which Intl refuses, so the clock is formatted in UTC).
+		loc := timezoneChain(v.schedule, v.zone, fallback).location()
 		// workers.js runClockTick: Date.parse of a non-empty stamp that does
 		// not parse is NaN, so the valve is neither due nor in a DST window.
 		last, parsed := jsdate.Parse(v.last.String, dailyScheduleLocation())
@@ -208,7 +204,7 @@ func (b *backend) sendDecommissionedValve(ctx context.Context, eui string, rows 
 // clears and the decommission sweep, in its order: the SKIP_TODAY resets,
 // then the clock-jump detector, whose previous-tick stamp moves only once the
 // resets are through.
-func (b *backend) maintainValveClockSettings(ctx context.Context, now time.Time, fallback string) error {
+func (b *backend) maintainValveClockSettings(ctx context.Context, now time.Time, fallback storedValue) error {
 	rows, err := b.db.QueryContext(ctx, `SELECT v.device_eui,v.skip_today_date,z.timezone FROM valve_settings v
 		JOIN devices d ON d.deveui=v.device_eui LEFT JOIN irrigation_zones z ON z.id=d.irrigation_zone_id
 		WHERE v.scheduler_status='SKIP_TODAY'`)
@@ -219,15 +215,14 @@ func (b *backend) maintainValveClockSettings(ctx context.Context, now time.Time,
 	var expired []string
 	for rows.Next() {
 		var eui string
-		var date, tz sql.NullString
+		var date sql.NullString
+		var tz storedValue
 		if err := rows.Scan(&eui, &date, &tz); err != nil {
 			return err
 		}
-		name := tz.String
-		if name == "" {
-			name = fallback
-		}
-		loc := jstimezone.Location(name)
+		// workers.js: P.localParts(nowDate, s.zone_timezone || gatewayTimezone
+		// || 'UTC'); an empty-BLOB zone timezone is truthy and formats in UTC.
+		loc := timezoneChain(tz, fallback).location()
 		if now.In(loc).Format("2006-01-02") > date.String {
 			expired = append(expired, eui)
 		}

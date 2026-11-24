@@ -465,7 +465,14 @@ func fixedValveSnapshot(schedules []jsvalue.Value, fallback string) jsvalue.Valu
 	sort.SliceStable(active, func(i, j int) bool {
 		return active[i].Get("schedule_uuid").MustString() < active[j].Get("schedule_uuid").MustString()
 	})
-	return jsvalue.Obj(p("schedules", jsvalue.Arr(active...)), p("clock_timezone", timezone))
+	// push.js resolvedClockTimezone is String(timezone || fallback || 'UTC'),
+	// and fixedScheduleSnapshot writes String(that || 'UTC'): a Buffer
+	// timezone is stored as its decoded text, an empty one as 'UTC'.
+	clock := storedOfJS(timezone).jsString()
+	if clock == "" {
+		clock = "UTC"
+	}
+	return jsvalue.Obj(p("schedules", jsvalue.Arr(active...)), p("clock_timezone", jsvalue.Str(clock)))
 }
 
 func sameFixedValveSnapshot(transition jsvalue.Value, schedules []jsvalue.Value, fallback string) bool {

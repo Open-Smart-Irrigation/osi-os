@@ -22,7 +22,7 @@ const emittedValvePlan = "valve_snapshot_emitted:"
 const planPushPurposes = "('WEEKDAY_PLAN','DAYMASK_PLAN','SCHEDULER_STATUS')"
 const planRowsSQL = "SELECT * FROM valve_schedules WHERE UPPER(device_eui)=? AND deleted_at IS NULL ORDER BY kind,start_time,fire_at"
 
-func (b *backend) createValveSchedule(ctx context.Context, eui, fallback string, session auth.Session, scoped bool, row jsvalue.Value, now time.Time) (jsvalue.Value, error) {
+func (b *backend) createValveSchedule(ctx context.Context, eui string, fallback storedValue, session auth.Session, scoped bool, row jsvalue.Value, now time.Time) (jsvalue.Value, error) {
 	p := jsvalue.Property
 	kind := row.Get("kind").MustString()
 	var state any
@@ -46,15 +46,14 @@ func (b *backend) createValveSchedule(ctx context.Context, eui, fallback string,
 	if err != nil {
 		return jsvalue.Value{}, err
 	}
-	if tz == "" {
-		tz = fallback
-	}
-	row.Set(p("timezone", jsvalue.Str(tz)))
+	// row.timezone = freshDevice.zone_timezone || tzFallback, bound as read.
+	timezone := timezoneChain(tz, fallback)
+	row.Set(p("timezone", timezone.json()))
 	_, err = tx.ExecContext(ctx, `INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,label,weekdays_mask,
 		start_time,fire_at,duration_minutes,timezone,enabled,once_state) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		row.Get("schedule_uuid").MustString(), eui, kind, scheduleSQLValue(row.Get("label")), scheduleSQLValue(row.Get("weekdays_mask")),
 		scheduleSQLValue(row.Get("start_time")), scheduleSQLValue(row.Get("fire_at")), row.Get("duration_minutes").Num,
-		row.Get("timezone").MustString(), row.Get("enabled").Num, state)
+		timezone.bindJS(), row.Get("enabled").Num, state)
 	if err != nil {
 		return jsvalue.Value{}, err
 	}
@@ -78,7 +77,7 @@ func (b *backend) createValveSchedule(ctx context.Context, eui, fallback string,
 		if conditional {
 			count, err = b.compileConditionalClear(ctx, eui, "conversion", now)
 		} else {
-			count, waitsFor, err = b.queueFixedPlan(ctx, eui, fallback, now)
+			count, waitsFor, err = b.queueFixedPlan(ctx, eui, fallback.jsString(), now)
 		}
 		if err != nil {
 			return jsvalue.Value{}, err

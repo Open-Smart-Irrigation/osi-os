@@ -180,3 +180,12 @@ func (s storedValue) number() float64 {
 	}
 	return jsvalue.Str(s.jsString()).MustNumber()
 }
+
+// orNull is `value || null` as it serializes: a falsy value is null, a Buffer
+// is truthy even when empty and answers as Buffer JSON.
+func (s storedValue) orNull() jsvalue.Value {
+	if !s.truthy() {
+		return jsvalue.Nil()
+	}
+	return s.json()
+}
