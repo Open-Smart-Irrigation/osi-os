@@ -6,6 +6,8 @@ START=99
 STOP=10
 USE_PROCD=1
 PROG=/usr/bin/osi-edge
+EXTRA_COMMANDS="tls_check"
+EXTRA_HELP="	tls_check	Cloud broker TLS verification with the edge verifier (osi-backend runs it before a switch)"
 
 [ -f /usr/libexec/osi-gateway-identity.sh ] && . /usr/libexec/osi-gateway-identity.sh
 
@@ -86,6 +88,11 @@ edge_runtime_eui() {
         16) [ "$raw" = "0101010101010101" ] || printf '%s\n' "$raw" ;;
         12) printf '%sFFFE%s\n' "${raw%??????}" "${raw#??????}" ;;
     esac
+}
+
+# The same broker URL and database the service uses.
+tls_check() {
+    OSI_EDGE_DB=/data/db/farming.db OSI_CLOUD_BROKER_URL="$(edge_cloud_broker_url)" "$PROG" tls-check
 }
 
 start_service() {

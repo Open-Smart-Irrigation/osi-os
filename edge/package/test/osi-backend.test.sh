@@ -13,6 +13,7 @@ setup() {
 #!/bin/sh
 echo "\$1 $svc" >> "$R/calls"
 case "\$1" in
+  tls_check) [ -e "$R/tls-fail" ] && { echo "osi-edge tls-check: cloud broker cloud.example.test:443 failed: certificate not signed by a trusted root"; exit 1; }; exit 0 ;;
   start) touch "$R/run/$name" ;;
   stop) [ -e "$R/run/$name.stuck" ] || rm -f "$R/run/$name" ;;
 esac
@@ -27,7 +28,7 @@ setup 1
 [ "$("$BIN" status | head -n1)" = node-red ] || fail "default choice"
 "$BIN" use edge 2>/dev/null
 [ "$(cat "$R/etc/osi-backend")" = edge ] || fail "choice not recorded"
-[ "$(tr '\n' ' ' < "$R/calls")" = "stop node-red disable node-red enable osi-edge start osi-edge " ] || fail "order: $(cat "$R/calls")"
+[ "$(tr '\n' ' ' < "$R/calls")" = "tls_check osi-edge stop node-red disable node-red enable osi-edge start osi-edge " ] || fail "order: $(cat "$R/calls")"
 [ -e "$R/run/edge" ] && [ ! -e "$R/run/node-red" ] || fail "end state"
 # 2. and back
 : > "$R/calls"; "$BIN" use node-red 2>/dev/null
@@ -47,4 +48,17 @@ if "$BIN" use edge 2>/dev/null; then fail "missing init accepted"; fi
 setup 5; exec 8>"$R/var/lock/osi-backend.lock"; flock -n 8
 set +e; "$BIN" use edge 2>/dev/null; rc=$?; set -e
 [ "$rc" = 75 ] || fail "lock not honoured (rc=$rc)"
+# 6. a failed cloud broker TLS verification refuses the switch: the choice
+#    file and both services stay untouched; the switch back needs no check
+setup 6; touch "$R/tls-fail"; echo node-red > "$R/etc/osi-backend"
+set +e; msg=$("$BIN" use edge 2>&1); rc=$?; set -e
+[ "$rc" = 1 ] || fail "TLS failure not refused (rc=$rc)"
+[ "$(cat "$R/etc/osi-backend")" = node-red ] || fail "choice file changed"
+[ "$(cat "$R/calls")" = "tls_check osi-edge" ] || fail "services touched: $(cat "$R/calls")"
+[ -e "$R/run/node-red" ] && [ ! -e "$R/run/edge" ] || fail "running state changed"
+[ "$(printf '%s\n' "$msg" | wc -l)" = 1 ] || fail "message is not one line: $msg"
+case "$msg" in *"edge refused: cloud broker TLS verification failed"*"still on node-red"*) ;; *) fail "message: $msg" ;; esac
+: > "$R/calls"; rm "$R/run/node-red"; touch "$R/run/edge"; echo edge > "$R/etc/osi-backend"
+"$BIN" use node-red 2>/dev/null
+grep -q tls_check "$R/calls" && fail "the switch to node-red ran the check"
 echo "osi-backend tests: PASS"

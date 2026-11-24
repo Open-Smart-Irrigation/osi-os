@@ -22,6 +22,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "tls-check" {
+		os.Exit(runTLSCheck(os.Stdout, nil))
+	}
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}

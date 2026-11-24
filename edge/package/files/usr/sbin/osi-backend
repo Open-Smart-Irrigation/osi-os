@@ -6,6 +6,8 @@
 # backends use the same database, the same MQTT client ids and the same
 # port, so the old one is stopped and disabled, and seen gone, before the
 # new one is enabled and started. No database change happens here.
+# Before a switch to edge, `osi-edge tls-check` (cloud broker TLS
+# verification) must pass; otherwise nothing changes.
 set -eu
 ROOT="${OSI_BACKEND_ROOT:-}"
 CHOICE="$ROOT/etc/osi-backend"
@@ -34,6 +36,14 @@ use() {
     mkdir -p "$(dirname "$LOCK")"
     exec 9>"$LOCK"
     flock -n 9 || { log "another osi-backend run holds $LOCK"; exit 75; }
+    # 0. The edge verifies the cloud TLS endpoints before anything changes.
+    if [ "$target" = edge ]; then
+        if ! check="$("$INIT/osi-edge" tls_check 2>&1)"; then
+            reason="$(printf '%s\n' "$check" | grep -m1 'failed' || printf '%s\n' "$check" | tail -n1)"
+            log "edge refused: cloud broker TLS verification failed (${reason#osi-edge tls-check: }); still on $(current), nothing changed"
+            exit 1
+        fi
+    fi
     log "switching $(current) -> $target"
     # 1. Record the choice first: a reboot in the middle starts the target only.
     tmp="$CHOICE.tmp.$$"
