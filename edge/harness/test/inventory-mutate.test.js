@@ -155,8 +155,9 @@ test('row 41 derives the gateway columns from its own code lines', () => {
   const p = planCheck(check, { root: ROOT, go: new Map(), depth: 0, columnsOf, tables, operators: loadOperators(OPERATORS), quick: true });
   assert.strictEqual(p.source, 'derived');
   const ids = [...p.mutants, ...p.columns.flatMap((c) => c.mutants)].map((m) => m.id);
-  assert.ok(ids.includes('linked-stale-plan/link-gateway-for-cancel/sql.sync_link_state.gateway_device_eui#1/whitespace-trim/only-feff'), ids.join('\n'));
-  assert.ok(ids.includes('linked-stale-plan/col-clock-tick-ages-linked-plan-devices.gateway_device_eui/column.devices.gateway_device_eui/whitespace-trim/pad-tab'), ids.join('\n'));
+  // Row 41's probe moved to r3-dispatch-runtime-gateway-ws in dispatch r3.
+  assert.ok(ids.includes('r3-dispatch-runtime-gateway-ws/col-schedule-tab-sync_link_state.gateway_device_eui/column.sync_link_state.gateway_device_eui/whitespace-trim/only-feff'), ids.join('\n'));
+  assert.ok(ids.includes('r3-dispatch-runtime-gateway-ws/setup/sql.devices.gateway_device_eui#1/whitespace-trim/pad-tab'), ids.join('\n'));
   // An explicit skip is reported, not derived.
   assert.strictEqual(planCheck({ ...check, mutation: { skip: 'why' } }, { root: ROOT, go: new Map(), depth: 0, columnsOf, tables, operators: [], quick: true }).source, 'skip');
   assert.strictEqual(planCheck({ ...check, probe: null }, { root: ROOT, go: new Map(), depth: 0, columnsOf, tables, operators: [], quick: true }).source, 'no-probe');
