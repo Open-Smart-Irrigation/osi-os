@@ -218,27 +218,31 @@ func zoneScopeKeys(ctx context.Context, db scopeQuerier, user scopeUser, userUUI
 		{`SELECT zone_uuid FROM irrigation_zones WHERE user_id = ? AND deleted_at IS NULL AND zone_uuid IS NOT NULL`, user.id},
 		{`SELECT zone_uuid FROM user_zone_assignments WHERE user_uuid = ? AND deleted_at IS NULL`, userUUID.arg()},
 	} {
-		rows, err := db.QueryContext(ctx, q.query, q.arg)
-		if err != nil {
-			return nil, &scopeProblem{500, zoneDBMessage(err)}
-		}
-		for rows.Next() {
-			var uuid storedValue
-			if err := rows.Scan(&uuid); err != nil {
-				rows.Close()
-				return nil, &scopeProblem{500, zoneDBMessage(err)}
-			}
-			if key, ok := uuid.key(); ok {
-				zones[key] = true
-			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+		if err := addZoneScopeKeys(ctx, db, q.query, q.arg, zones); err != nil {
 			return nil, &scopeProblem{500, zoneDBMessage(err)}
 		}
 	}
 	return zones, nil
+}
+
+// addZoneScopeKeys reads one zone_uuid list into keys. The deferred Close
+// releases the shared connection on every exit, a recovered panic included.
+func addZoneScopeKeys(ctx context.Context, db scopeQuerier, query string, arg any, keys map[string]bool) error {
+	rows, err := db.QueryContext(ctx, query, arg)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uuid storedValue
+		if err := rows.Scan(&uuid); err != nil {
+			return err
+		}
+		if key, ok := uuid.key(); ok {
+			keys[key] = true
+		}
+	}
+	return rows.Err()
 }
 
 func scopeKeyHas(keys map[string]bool, value storedValue) bool {

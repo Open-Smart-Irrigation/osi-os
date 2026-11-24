@@ -1,7 +1,11 @@
 // Package store is the SQLite adapter for the farm database, mirroring
-// osi-db-helper's shared writer (WAL, synchronous=NORMAL, busy_timeout=5000,
-// foreign_keys=ON, wal_autocheckpoint=1000) plus the separate evidence
-// ledger connection (synchronous=FULL, busy_timeout=15000).
+// osi-db-helper's ONE shared connection (WAL, synchronous=NORMAL,
+// foreign_keys=ON, busy_timeout=5000, wal_autocheckpoint=1000), which serves
+// every read and write of the flows, the command ledger's included, plus the
+// separate evidence connection of isolatedFarmingTransaction (the same
+// pragmas, then busy_timeout=15000 and synchronous=FULL), which Node-RED
+// opens fresh for each SDI-12 archive record. osi-command-ledger itself runs
+// on the shared connection: every caller passes it a new osiDb.Database.
 package store
 
 import (
@@ -20,7 +24,7 @@ import (
 	"modernc.org/sqlite"
 )
 
-// Store owns the shared writer pool and the single ledger connection.
+// Store owns the shared connection and the evidence connection.
 type Store struct {
 	db     *sql.DB
 	ledger *sql.Conn
@@ -37,19 +41,21 @@ func dsn(path string, pragmas [][2]string) string {
 	return uri.String()
 }
 
+// writerPragmas are osi-db-helper's PRAGMAS in its order (index.js:14-20).
 var writerPragmas = [][2]string{
-	{"busy_timeout", "5000"},
+	{"journal_mode", "WAL"},
 	{"synchronous", "NORMAL"},
 	{"foreign_keys", "ON"},
+	{"busy_timeout", "5000"},
 	{"wal_autocheckpoint", "1000"},
 }
 
-var ledgerPragmas = [][2]string{
-	{"busy_timeout", "15000"},
-	{"synchronous", "FULL"},
-	{"foreign_keys", "ON"},
-	{"wal_autocheckpoint", "1000"},
-}
+// ledgerPragmas are isolatedFarmingTransaction's: PRAGMAS, then
+// busy_timeout=15000 and synchronous=FULL (index.js:433-435).
+var ledgerPragmas = append(append([][2]string{}, writerPragmas...),
+	[2]string{"busy_timeout", "15000"},
+	[2]string{"synchronous", "FULL"},
+)
 
 // Open enables WAL on the database at path (asserting the mode took effect)
 // and returns the store with its dedicated ledger connection.
@@ -62,7 +68,10 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(4)
+	// One connection for reads and writes, kept open, as osi-db-helper's
+	// ensureSharedDatabase: statements queue for it instead of opening more.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var mode string
@@ -79,8 +88,8 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	// The ledger is one connection so evidence commits serialise on it and
-	// its FULL/15000 pragmas cannot leak into the writer pool.
+	// The evidence connection is one connection so its commits serialise on
+	// it and its FULL/15000 pragmas cannot leak into the shared one.
 	ledgerPool.SetMaxOpenConns(1)
 	ledgerPool.SetMaxIdleConns(1)
 	ledger, err := ledgerPool.Conn(ctx)
@@ -92,10 +101,10 @@ func Open(path string) (*Store, error) {
 	return &Store{db: db, ledger: ledger, path: absolute}, nil
 }
 
-// DB exposes the shared writer pool.
+// DB exposes the shared connection (a pool of exactly one).
 func (s *Store) DB() *sql.DB { return s.db }
 
-// Ledger exposes the dedicated evidence connection.
+// Ledger exposes the evidence connection (isolatedFarmingTransaction).
 func (s *Store) Ledger() *sql.Conn { return s.ledger }
 
 // SQLiteVersion reports SELECT sqlite_version().
@@ -107,16 +116,17 @@ func (s *Store) SQLiteVersion() (string, error) {
 	return version, nil
 }
 
-// Close releases the ledger connection and the writer pool.
+// Close releases the evidence connection and the shared connection.
 func (s *Store) Close() error {
 	ledgerErr := s.ledger.Close()
 	dbErr := s.db.Close()
 	return errors.Join(ledgerErr, dbErr)
 }
 
-// Tx runs fn inside one BEGIN IMMEDIATE transaction on a dedicated writer
+// Tx runs fn inside one BEGIN IMMEDIATE transaction on the shared
 // connection: commit on success, rollback on any failure (a failed rollback
 // is joined onto the original error, as the JS attaches rollbackError).
+// fn must use only tx: the pool has one connection, and fn holds it.
 func (s *Store) Tx(ctx context.Context, fn func(tx *sql.Conn) error) error {
 	return WithImmediateTx(ctx, s.db, fn)
 }

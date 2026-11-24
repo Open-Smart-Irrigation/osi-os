@@ -47,6 +47,7 @@ func TestEnvParityWithNodeRed(t *testing.T) {
 	unsetOnDevice := map[string]string{
 		"OSI_EDGE_TEST_HOOKS":             "T1 harness seam",
 		"OSI_EDGE_TEST_NONCE":             "T1 harness seam",
+		"OSI_EDGE_DB_WATCHDOG":            "deadlock detector for replays; off on a device",
 		"OSI_EDGE_PROC_ROOT":              "test seam for the backend selection",
 		"OSI_EDGE_DATA_ROOT":              "test seam for device paths",
 		"GATEWAY_DEVICE_EUI":              "a Node-RED fallback name; neither init sets it",

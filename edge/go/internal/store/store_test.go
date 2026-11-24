@@ -87,6 +87,15 @@ func TestOpenSetsWriterAndLedgerPragmas(t *testing.T) {
 	if got := pragma(t, conn, "busy_timeout"); got != "5000" {
 		t.Errorf("writer busy_timeout = %q, want 5000", got)
 	}
+	if got := pragma(t, conn, "foreign_keys"); got != "1" {
+		t.Errorf("writer foreign_keys = %q, want 1", got)
+	}
+	if got := pragma(t, conn, "wal_autocheckpoint"); got != "1000" {
+		t.Errorf("writer wal_autocheckpoint = %q, want 1000", got)
+	}
+	if got := store.DB().Stats().MaxOpenConnections; got != 1 {
+		t.Errorf("writer MaxOpenConnections = %d, want 1 (osi-db-helper's single shared connection)", got)
+	}
 	if got := pragma(t, store.Ledger(), "synchronous"); got != "2" { // FULL
 		t.Errorf("ledger synchronous = %q, want 2 (FULL)", got)
 	}
@@ -188,7 +197,11 @@ func TestTxBeginImmediateFailsBusyAfterShortTimeout(t *testing.T) {
 	}
 }
 
-func TestBackupWhileWritingIsAConsistentSnapshot(t *testing.T) {
+// TestBackupQueuesBehindAnOpenTransaction: the shared connection is the only
+// one, so a backup asked for while a transaction is open waits for it, as an
+// osi-db-helper operation queues behind db.transaction, and then copies the
+// committed state, both writes included.
+func TestBackupQueuesBehindAnOpenTransaction(t *testing.T) {
 	store, dir := openCopy(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -201,7 +214,7 @@ func TestBackupWhileWritingIsAConsistentSnapshot(t *testing.T) {
 		_, err := tx.ExecContext(ctx, "INSERT INTO app_settings(key, value, updated_at) VALUES(?, 'x', '2026-01-01T00:00:00.000Z')", key)
 		return err
 	}
-	const first = "osi-store-test-0001"
+	const first, second = "osi-store-test-0001", "osi-store-test-0002"
 	if err := store.Tx(ctx, func(tx *sql.Conn) error { return insert(tx, first) }); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +228,7 @@ func TestBackupWhileWritingIsAConsistentSnapshot(t *testing.T) {
 			}
 		}()
 		writerDone <- store.Tx(ctx, func(tx *sql.Conn) error {
-			if err := insert(tx, "osi-store-test-0002"); err != nil {
+			if err := insert(tx, second); err != nil {
 				return err
 			}
 			close(staged)
@@ -227,8 +240,6 @@ func TestBackupWhileWritingIsAConsistentSnapshot(t *testing.T) {
 			}
 		})
 	}()
-
-	// Keep the second write uncommitted until the backup has finished.
 	select {
 	case <-staged:
 	case err := <-writerDone:
@@ -236,17 +247,36 @@ func TestBackupWhileWritingIsAConsistentSnapshot(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	path, err := store.Backup(ctx, backupDir)
+
+	type result struct {
+		path string
+		err  error
+	}
+	backupDone := make(chan result, 1)
+	go func() {
+		path, err := store.Backup(ctx, backupDir)
+		backupDone <- result{path, err}
+	}()
+	select {
+	case r := <-backupDone:
+		close(release)
+		t.Fatalf("backup finished while the transaction held the only connection: %v", r.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if open := store.DB().Stats().OpenConnections; open != 1 {
+		t.Errorf("open connections = %d, want 1", open)
+	}
 	close(release)
-	writerErr := <-writerDone
+	if err := <-writerDone; err != nil {
+		t.Fatalf("writer failed: %v", err)
+	}
+	r := <-backupDone
+	path, err := r.path, r.err
 	if err != nil {
-		t.Fatalf("backup during concurrent writes: %v", err)
+		t.Fatalf("backup after the transaction: %v", err)
 	}
 	if filepath.Base(path) != "farming.db" {
 		t.Errorf("backup path = %q, want farming.db inside destDir", path)
-	}
-	if writerErr != nil {
-		t.Fatalf("writer failed: %v", writerErr)
 	}
 
 	copy, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
@@ -270,8 +300,8 @@ func TestBackupWhileWritingIsAConsistentSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows.Close()
-	if len(keys) != 1 || keys[0] != first {
-		t.Fatalf("backup rows = %q, want only the committed %q", keys, first)
+	if len(keys) != 2 || keys[0] != first || keys[1] != second {
+		t.Fatalf("backup rows = %q, want both committed writes", keys)
 	}
 
 	var live int

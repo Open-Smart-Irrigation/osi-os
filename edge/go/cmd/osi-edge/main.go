@@ -50,6 +50,7 @@ func runActive(ctx context.Context, beforeDial func() error) error {
 		return err
 	}
 	defer closeOnCancellation(ctx, "SQLite", db.Close)()
+	startDBWatchdog(ctx, db)
 	refreshSessionsOnce(ctx, db)
 
 	address := os.Getenv("OSI_EDGE_HTTP_ADDR")
@@ -114,13 +115,20 @@ func openDBContext(parent context.Context, path string) (*sql.DB, error) {
 	dsn := url.URL{Scheme: "file", Path: absolute}
 	dsn.RawQuery = url.Values{
 		"mode":    {"rw"},
-		"_pragma": {"busy_timeout(5000)", "synchronous(NORMAL)", "foreign_keys(ON)"},
+		"_pragma": sharedConnectionPragmas,
 	}.Encode()
 	db, err := sql.Open(nodeTextDriver, dsn.String())
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(4)
+	// osi-db-helper serves every farming.db statement of the flows, the
+	// command ledger's included, on ONE shared connection through a FIFO
+	// queue (ensureSharedDatabase + enqueueOperation). The backend copies
+	// that topology: one connection for reads and writes, kept open.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
+	db.SetConnMaxIdleTime(0)
 
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
@@ -140,6 +148,16 @@ func openDBContext(parent context.Context, path string) (*sql.DB, error) {
 		log.Printf("SQLite version query: %v", err)
 	}
 	return db, nil
+}
+
+// sharedConnectionPragmas are osi-db-helper's PRAGMAS, in its order, applied
+// by the driver to the connection when it opens (osi-db-helper/index.js:14-20).
+var sharedConnectionPragmas = []string{
+	"journal_mode(WAL)",
+	"synchronous(NORMAL)",
+	"foreign_keys(ON)",
+	"busy_timeout(5000)",
+	"wal_autocheckpoint(1000)",
 }
 
 func imagePath(path string) string {

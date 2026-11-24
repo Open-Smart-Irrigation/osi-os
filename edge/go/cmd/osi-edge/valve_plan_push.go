@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"log"
 	"slices"
-	"strings"
 	"time"
+	"unicode/utf16"
 
 	"google.golang.org/grpc/status"
 
@@ -278,7 +278,11 @@ func planBlockingObservation(ctx context.Context, db scheduleQueryer, eui string
 }
 
 func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) error {
-	pending, err := queryZones(ctx, b.db, "SELECT key,value FROM app_settings WHERE key LIKE 'valve_snapshot_pending:%' ORDER BY key")
+	// store.js listSnapshotPending. The gateway's sqlite3 matches a BLOB key
+	// with LIKE as text; modernc is built with SQLITE_LIKE_DOESNT_MATCH_BLOBS,
+	// so the key is cast first. ORDER BY key still sorts by storage class
+	// (TEXT keys before BLOB keys), as on the gateway.
+	pending, err := queryZones(ctx, b.db, "SELECT key,value FROM app_settings WHERE CAST(key AS TEXT) LIKE 'valve_snapshot_pending:%' ORDER BY key")
 	if err != nil {
 		return err
 	}
@@ -289,9 +293,9 @@ func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro
 		}
 	}()
 	for _, row := range pending {
-		key, raw := row.Get("key").MustString(), row.Get("value").MustString()
+		raw := row.Get("value").MustString()
 		pendingPlan, _ := valveStoredJSON(raw)
-		eui := jsvalue.Upper(strings.TrimPrefix(key, pendingValvePlan))
+		eui := pendingPlanDevice(row.Get("key"))
 		edited := valveInstant(pendingPlan.Get("edited_at").MustString())
 		first := valveInstant(zoneFallback(pendingPlan.Get("first_edited_at"), pendingPlan.Get("edited_at")).MustString())
 		capReached := !first.IsZero() && now.Sub(first) >= 5*time.Minute
@@ -325,7 +329,7 @@ func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro
 		if _, valid := normalizeValveDispatchEUI(eui); !valid {
 			return fmt.Errorf("valve snapshot %s: %w", eui, errInvalidValveEUI)
 		}
-		rows, err := takeValvePlan(ctx, b.db, eui, key, raw, pendingPlan.Get("push_ids").List)
+		rows, err := takeValvePlan(ctx, b.db, eui, raw, pendingPlan.Get("push_ids").List)
 		if err != nil {
 			return err
 		}
@@ -340,13 +344,52 @@ func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro
 	return nil
 }
 
-func takeValvePlan(ctx context.Context, db *sql.DB, eui, key, raw string, pendingIDs []jsvalue.Value) ([]jsvalue.Value, error) {
+// pendingPlanDevice is parsePending's key.slice(SNAPSHOT_PENDING_PREFIX.length)
+// followed by emitPendingSnapshots' String(p.device_eui).toUpperCase(). The
+// slice cuts at the prefix length whatever the key's first characters are
+// (LIKE is case-insensitive and its _ matches any character): a TEXT key in
+// UTF-16 units, a BLOB key (a Buffer) in bytes, decoded as UTF-8 by String().
+func pendingPlanDevice(key jsvalue.Value) string {
+	n := len(pendingValvePlan)
+	if data, ok := storedBufferBytes(key); ok {
+		if len(data) <= n {
+			return ""
+		}
+		return jsvalue.Upper(string(jsvalue.DecodeUTF8(data[n:])))
+	}
+	units := utf16.Encode([]rune(key.MustString()))
+	if len(units) <= n {
+		return ""
+	}
+	return jsvalue.Upper(string(utf16.Decode(units[n:])))
+}
+
+// storedBufferBytes reads back the bytes of a BLOB that queryZones turned into
+// the Buffer object node-sqlite3 hands the flows.
+func storedBufferBytes(v jsvalue.Value) ([]byte, bool) {
+	if v.Kind != jsvalue.Object || v.Get("type").Kind != jsvalue.String || v.Get("type").MustString() != "Buffer" {
+		return nil, false
+	}
+	list := v.Get("data").List
+	data := make([]byte, len(list))
+	for i, b := range list {
+		data[i] = byte(b.Num)
+	}
+	return data, true
+}
+
+// takeValvePlan is emitPendingSnapshots' transaction: getSnapshotPending and
+// clearSnapshotPending address the marker by SNAPSHOT_PENDING_PREFIX + eui,
+// not by the listed key, so a listed key in another case or storage class
+// (a BLOB) clears and sends nothing unless that TEXT marker holds the same
+// value.
+func takeValvePlan(ctx context.Context, db *sql.DB, eui, raw string, pendingIDs []jsvalue.Value) ([]jsvalue.Value, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	deleted, err := tx.ExecContext(ctx, "DELETE FROM app_settings WHERE key=? AND value=?", key, raw)
+	deleted, err := tx.ExecContext(ctx, "DELETE FROM app_settings WHERE key=? AND value=?", pendingValvePlan+eui, raw)
 	if err != nil {
 		return nil, err
 	}
