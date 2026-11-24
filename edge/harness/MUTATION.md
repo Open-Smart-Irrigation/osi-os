@@ -209,13 +209,22 @@ Build a binary with `git archive <sha> edge/go | tar -x -C <dir>` and
 
 The zones, settings and devices confirming review (B1, B2) found two
 NUL-splice blockers that no operator could see. Run against `827c92eb5d`
-(before the fix) and the fix head, with the same mutant ids; binaries built
-from `git archive`:
+(before the fix) and `b7fd7146f8` (the fix), with the same mutant ids;
+binaries built from `git archive`:
 
 | Blocker | Mutant (base scenario, step, site) | 827c92eb5d | fix head |
 |---|---|---|---|
-| B1 username spliced by the legacy auth nodes | see the zsd r4 fix report | | |
-| B2 claim DevEUI spliced by `check-existing-device` | see the zsd r4 fix report | | |
+| B1 username spliced by the legacy auth nodes | `030` register, `body.username` (carried into login; the rest of the scenario runs) | TIER-B-FAIL ×3 (Go inserts the `irrigation_zones` row of `zone-create-ok` and later rows) | OK ×3 |
+| B2 claim DevEUI spliced by `check-existing-device` | `040` device-add-kiwi, `body.deveui` | TIER-B-FAIL ×3 (Go calls ChirpStack `get`, `create`, keys, `delete`) | OK ×3 |
+
+Both controls (the unmutated step plus the rest) were OK at both heads, so
+every flag is attributable. A carried mutant of `030` took about 70 s, one
+of `040` about 30 s.
+
+```bash
+node edge/harness/mutate.js --scenario edge/harness/scenarios/030-zones.json --operators nul-char --steps register --sites username --backend-cmd <bin> --out <dir>
+node edge/harness/mutate.js --scenario edge/harness/scenarios/040-devices.json --operators nul-char --steps device-add-kiwi --sites deveui --backend-cmd <bin> --out <dir>
+```
 
 ## Not covered
 
