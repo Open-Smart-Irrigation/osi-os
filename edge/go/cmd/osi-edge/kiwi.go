@@ -187,6 +187,12 @@ func kiwiSQLNumber(value jsvalue.Value) any {
 	}
 	// The shipped flow inserts JS decimal literals. Let SQLite's REAL
 	// affinity parse the same decimal text instead of binding a binary double.
+	// Exception: this driver's text-to-REAL conversion misrounds subnormals
+	// ("1e-309" -> 9.99999999999997e-310); the gateway's SQLite stores the
+	// correctly rounded double, which is the JS number itself.
+	if value.Kind == jsvalue.Number && value.Num != 0 && math.Abs(value.Num) < 0x1p-1022 {
+		return value.Num
+	}
 	return value.MustString()
 }
 

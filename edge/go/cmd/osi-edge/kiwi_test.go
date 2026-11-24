@@ -118,3 +118,21 @@ func testKiwiBackend(t *testing.T) *backend {
 	}
 	return &backend{db: db}
 }
+
+// Review confirm-kiwi: the driver misrounds subnormal decimal text, so a
+// subnormal reading must store the correctly rounded double, as the gateway's
+// SQLite does for the flow's literal.
+func TestKiwiSubnormalReadingStoresCorrectDouble(t *testing.T) {
+	b := testKiwiBackend(t)
+	body := `{"deviceInfo":{"devEui":"sample","deviceProfileName":"KIWI"},"object":{"light_intensity":"1e-309","ambient_temperature":"-1e-310","relative_humidity":21.5}}`
+	if err := (&kiwiIngest{}).handle(b, context.Background(), ingest.Uplink{Payload: []byte(body)}); err != nil {
+		t.Fatal(err)
+	}
+	var light, temperature, humidity float64
+	if err := b.db.QueryRow("SELECT light_lux, ambient_temperature, relative_humidity FROM device_data").Scan(&light, &temperature, &humidity); err != nil {
+		t.Fatal(err)
+	}
+	if light != 1e-309 || temperature != -1e-310 || humidity != 21.5 {
+		t.Errorf("stored %v, %v, %v", light, temperature, humidity)
+	}
+}
