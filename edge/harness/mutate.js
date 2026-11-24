@@ -141,6 +141,11 @@ async function main() {
   const recordsDir = path.join(o.out, 'records');
   fs.mkdirSync(recordsDir, { recursive: true });
   let n = 0;
+  // A column step (inventory-mutate.js) is harness input: its own row changes
+  // are left out of the verdict. They differ between the sides whenever the
+  // boot from the snapshot changed that column on one side only.
+  const harnessSteps = new Set(scenario.steps.filter((s) => s.column).map((s) => s.id));
+  const judged = (side) => (harnessSteps.size ? { ...side, records: side.records.filter((rec) => !harnessSteps.has(rec.id)) } : side);
   const run = async (label, steps, snap) => {
     const common = { snapshot: snap.db, steps, vars: snap.vars, ticks, rounds: o.rounds, scoped: o.scoped, cloud: scenario.cloud === true,
       scenarioName: scenario.name, keep: o.keep };
@@ -162,7 +167,7 @@ async function main() {
       if (!o.control) { controls[cont] = null; continue; }
       const label = 'control-' + String(stepIndex).padStart(3, '0') + (cont ? '-cont' : '');
       const r = await run(label, [original, ...rest], snap);
-      const v = verdict(r.oracle, r.go, null);
+      const v = verdict(judged(r.oracle), judged(r.go), null);
       saveRecords(label, r);
       controls[cont] = v;
       const prefixRec = prefix.records.find((x) => x.id === scenario.name + '/' + original.id) || prefix.records[stepIndex];
@@ -177,7 +182,7 @@ async function main() {
       const rest = restOf(m, scenario, o);
       const label = 'm' + String(++n).padStart(4, '0');
       const r = await run(label, [m.step, ...rest], snap);
-      const v = verdict(r.oracle, r.go, controls[cont]);
+      const v = verdict(judged(r.oracle), judged(r.go), controls[cont]);
       // A sql mutant the schema refuses (CHECK, foreign key) never reached a
       // backend: report it apart instead of counting it as OK.
       const rejected = r.oracle.sqlRejected.some((e) => e.startsWith(m.stepId + ':'));

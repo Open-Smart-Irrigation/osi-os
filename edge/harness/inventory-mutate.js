@@ -187,9 +187,39 @@ function report(o, checks, groups, sha, wallMs) {
     overhead.set(g.name, { ms, controls: parts.controls });
   }
   const byId = (row, id) => results.get(row.group + '\u0000' + id) || null;
+  // A column mutant is vacuous when the prefix snapshot before its step has
+  // no row (blank variants) or no non-NULL value (the others) to rewrite.
+  const vacuous = new Set();
+  for (const g of groups) {
+    const sc = groupScenario(g);
+    const dir = path.join(o.out, 'groups', g.name);
+    sc.steps.forEach((st, i) => {
+      if (!st.column) return;
+      const snap = fs.existsSync(dir) ? fs.readdirSync(dir).filter((d) => /^part-\d+$/.test(d)).map((d) => path.join(dir, d, 'snap-' + String(i).padStart(3, '0') + '.db')).find((f) => fs.existsSync(f)) : null;
+      if (!snap) return;
+      let rows = 0, values = 0;
+      try {
+        const db = new DatabaseSync(snap, { readOnly: true });
+        const q = (x) => '"' + String(x).replace(/"/g, '""') + '"';
+        const r = db.prepare('SELECT count(*) AS rows, count(' + q(st.column.column) + ') AS vals FROM ' + q(st.column.table)).get();
+        rows = r.rows; values = r.vals;
+        db.close();
+      } catch { return; }
+      for (const id of g.ids) {
+        if (!id.startsWith(g.scenario.name + '/' + st.id + '/')) continue;
+        const blank = /\/only-[a-z]+$/.test(id);
+        if (blank ? rows === 0 : values === 0) vacuous.add(g.name + '\u0000' + id);
+      }
+    });
+  }
   const rows = [];
   for (const c of checks) {
-    const ms = c.mutantIds.map((id) => byId(c, id)).filter(Boolean);
+    const all = c.mutantIds.map((id) => byId(c, id)).filter(Boolean);
+    // Only an OK can be vacuous: a boot from the snapshot may fill the column
+    // on one side (Node-RED's installation helper does), so a flag stays.
+    const isVacuous = (m) => m.verdict === 'OK' && vacuous.has(c.group + '\u0000' + m.id);
+    const empty = all.filter(isVacuous);
+    const ms = all.filter((m) => !isVacuous(m));
     const counts = {};
     for (const m of ms) counts[m.verdict] = (counts[m.verdict] || 0) + 1;
     const fails = ms.filter((m) => m.verdict === 'TIER-B-FAIL');
@@ -197,7 +227,7 @@ function report(o, checks, groups, sha, wallMs) {
     const verdicts = ms.map((m) => m.verdict);
     const covered = verdicts.some((v) => v === 'OK' || v === 'LOGGED' || v === 'TIER-B-FAIL');
     const controls = (c.group ? (overhead.get(c.group) || {}).controls || [] : []).map((x) => x.stepId + ':' + x.verdict);
-    rows.push({ ...c, planned: c.mutantIds.length, ran: ms.length, counts, verdict: c.source === 'no-probe' ? 'NO-PROBE' : !c.mutantIds.length ? 'NOT-COVERED' : !ms.length ? 'NOT-RUN' : worst(verdicts),
+    rows.push({ ...c, planned: c.mutantIds.length, ran: all.length, vacuous: empty.length, counts, verdict: c.source === 'no-probe' ? 'NO-PROBE' : c.source === 'skip' ? 'SKIP' : !c.mutantIds.length ? 'NOT-COVERED' : !all.length ? 'NOT-RUN' : !ms.length ? 'NOT-COVERED' : worst(verdicts),
       covered, controls: [...new Set(controls)], attributableFails: fails.filter((m) => m.attributable !== false).length, baseFails: fails.filter((m) => m.attributable === false).length,
       failures: fails.map((m) => ({ id: m.id, attributable: m.attributable !== false, at: failAt(m), more: m.more, lessCount: m.lessCount, group: m.group, label: m.label, part: m.part })),
       runtimeS: Math.round(runtime / 1000) });
@@ -222,7 +252,8 @@ function table(out) {
   L.push('| Row | Check | Probe | Source | Operators | Mutants | OK | LOGGED | TIER-B-FAIL | Other | Verdict | s |');
   L.push('|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const r of out.rows) {
-    const other = Object.entries(r.counts).filter(([k]) => !['OK', 'LOGGED', 'TIER-B-FAIL'].includes(k)).map(([k, v]) => k + ' ' + v).join(', ');
+    const other = Object.entries(r.counts).filter(([k]) => !['OK', 'LOGGED', 'TIER-B-FAIL'].includes(k)).map(([k, v]) => k + ' ' + v)
+      .concat(r.vacuous ? ['vacuous ' + r.vacuous] : []).join(', ');
     const fail = r.counts['TIER-B-FAIL'] ? r.counts['TIER-B-FAIL'] + (r.baseFails ? ' (' + r.baseFails + ' base)' : '') : '';
     L.push(`| ${cell(r.row)} | ${cell(r.key)} | ${cell((r.probe || '').replace(/^edge\/harness\/scenarios\//, ''))} | ${cell(r.source)}${r.columns.length ? ' + ' + r.columns.length + ' col' : ''} | ${cell(r.operators && r.operators.join(', '))} | ${r.ran}/${r.planned} | ${r.counts.OK || ''} | ${r.counts.LOGGED || ''} | ${fail} | ${cell(other)} | ${r.verdict} | ${r.runtimeS} |`);
   }
