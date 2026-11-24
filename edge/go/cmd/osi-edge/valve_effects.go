@@ -13,12 +13,19 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
+// conditionalValveHold is dispatch.js findConflict for an ordinary candidate,
+// in its order: the device's expectations ORDER BY rowid DESC, each with its
+// occurrence, then the active occurrences without an expectation in the order
+// the gateway's SQLite returns findConflict's occurrence read (it scans
+// idx_irrigation_occurrences_command, so by command_id). The first owner that
+// holds, or the first malformed one, decides.
 func (b *backend) conditionalValveHold(ctx context.Context, valve valveDevice, id string, now time.Time) (bool, error) {
 	rows, err := b.db.QueryContext(ctx, `SELECT o.expires_at,o.reservation_end_at,o.decision_evidence_json,
 		e.expectation_id,e.transport_json,e.observed_open_at,e.observed_close_at
 		FROM irrigation_occurrences o LEFT JOIN valve_actuation_expectations e
 		ON e.command_id=o.command_id AND UPPER(e.device_eui)=UPPER(o.device_eui)
-		WHERE UPPER(o.device_eui)=? AND o.command_id<>? AND o.state IN ('RESERVED','ATTEMPTED','SENT','UNKNOWN')`,
+		WHERE UPPER(o.device_eui)=? AND o.command_id<>? AND o.state IN ('RESERVED','ATTEMPTED','SENT','UNKNOWN')
+		ORDER BY e.rowid IS NULL, e.rowid DESC, o.command_id`,
 		valve.eui, id)
 	if err != nil {
 		return false, err

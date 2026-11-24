@@ -374,11 +374,24 @@
               "excerpt": "async function findConflict(tx, deviceEui, id, nowMs, effectContext = {}) {"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_effects.go:16-70",
+              "at": "edge/go/cmd/osi-edge/valve_effects.go:22-77",
               "excerpt": "func (b *backend) conditionalValveHold(ctx context.Context, valve valveDevice, i"
             }
           ],
           "note": "Round 3 trim: the enqueue reply id is tested as osi-chirpstack-helper queueId(): /uuid/.test(String(id).trim()) with jsvalue.Trim, the raw id stored. Not probed: the stand-in returns plain UUIDs."
+        },
+        {
+          "id": "conflict-order",
+          "what": "findConflict meets the owners in its order: the device's expectations ORDER BY rowid DESC with their occurrences, then the active occurrences without an expectation as the engine returns them (idx_irrigation_occurrences_command, by command_id); the first holding owner answers valve_busy, the first malformed transport_json refuses",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:410",
+          "jsExcerpt": "const expectations = await tx.all('SELECT * FROM valve_actuation_expectations WHERE UPPER(device_eui)=UPPER(?) ORDER BY rowid DESC', [deviceEui]);",
+          "go": "edge/go/cmd/osi-edge/valve_effects.go:28",
+          "goExcerpt": "ORDER BY e.rowid IS NULL, e.rowid DESC, o.command_id`,",
+          "order": 10,
+          "probe": "edge/harness/scenarios/r5-conn-conflict-order.json#open-c1",
+          "status": "ok",
+          "finding": "fix round connections, item 6 (unordered-result audit)",
+          "note": "Go's join returned the occurrences by command_id: an older malformed owner refused the open (503) where Node-RED meets the newer holding owner first (409 valve_busy); base RED. The occurrence order was read with EXPLAIN QUERY PLAN on SQLite 3.45.1 (modernc) and 3.51.2. The reverse case also differs in the refusal itself (503 transport_state_malformed and no ack on Node-RED; 503 UNKNOWN and a REJECTED_PERMANENT applied_commands row on Go): reported, not fixed."
         },
         {
           "id": "trim-queue-id",
@@ -1092,7 +1105,7 @@
               "excerpt": "  const commandedAt = command.commanded_at || now;"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_effects.go:220-249",
+              "at": "edge/go/cmd/osi-edge/valve_effects.go:227-256",
               "excerpt": "func valveEffectInstant(value jsvalue.Value) time.Time {"
             },
             {
@@ -2243,6 +2256,19 @@
           "order": 3,
           "probe": "edge/harness/scenarios/054-schedule-imported-once-due.json#read-imported-once-outcome",
           "status": "ok"
+        },
+        {
+          "id": "confirmation-uplinks",
+          "what": "The confirmation window's uplink interval is the median gap of the last ten uplinks before the attempt, selected with recorded_at >= the since date AND recorded_at < the next day AND julianday(recorded_at) in the 48-hour window, ORDER BY julianday DESC LIMIT 10: the text bounds drop a recorded_at julianday() alone admits (a Julian day number in text) before LIMIT takes its ten rows",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:81",
+          "jsExcerpt": "const rows = await db.all('SELECT recorded_at FROM device_data WHERE deveui=? AND recorded_at >= ? AND recorded_at < ? AND julianday(recorded_at) BETWEEN julianday(?) AND julianday(?) ORDER BY julianday(recorded_at) DESC LIMIT 10', [deviceEui, since.slice(0, 10), nextDay, since, nowDate.toISOString()]);",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:385-389",
+          "goExcerpt": "since := valveISO(asOf.Add(-48 * time.Hour))",
+          "order": 3,
+          "probe": "edge/harness/scenarios/r5-conn-once-uplinks.json#read-schedules",
+          "status": "ok",
+          "finding": "fix round connections, item 6 (unordered-result audit)",
+          "note": "Go had only the julianday bound; four Julian-day-text rows took LIMIT slots and the stored once_interval_minutes was 10 instead of 50 (base RED). The same window feeds the once tick's SKIP decision (valve-once)."
         }
       ]
     },

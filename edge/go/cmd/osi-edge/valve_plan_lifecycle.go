@@ -219,7 +219,13 @@ func readValveLifecycleBinding(ctx context.Context, db scheduleQueryer, eui stri
 	const columns = `SELECT schedule_uuid,UPPER(device_eui) AS device_eui,kind,label,weekdays_mask,start_time,fire_at,
 		duration_minutes,timezone,enabled,once_state,once_fired_at,COALESCE(sync_version,0) AS sync_version,
 		deleted_at,condition_policy_uuid,effective_from FROM valve_schedules WHERE UPPER(device_eui)=?`
-	const order = " ORDER BY schedule_uuid COLLATE NOCASE"
+	// push.js sorts both lists with lifecycleScheduleSort, a stable
+	// String.prototype.localeCompare sort. For UUID-shaped values that is
+	// NOCASE order with lower case first between values equal but for case,
+	// which the BINARY descending tie-break gives (schedule_uuid is unique, so
+	// the order is total). Text outside [0-9A-Fa-f-] can still collate apart
+	// from ICU (punctuation sorts before digits there).
+	const order = " ORDER BY schedule_uuid COLLATE NOCASE, schedule_uuid DESC"
 	live, err := queryZones(ctx, db, columns+" AND deleted_at IS NULL"+order, eui)
 	if err != nil {
 		return jsvalue.Value{}, err

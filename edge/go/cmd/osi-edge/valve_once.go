@@ -379,9 +379,14 @@ func (b *backend) valveOnceConfirmation(ctx context.Context, row valveOnceIntent
 	if !valid {
 		return valveOnceDeadline{}, errors.New("one-time confirmation needs an attempt or fire time")
 	}
+	// store.js recentUplinkTimes: the text bounds (the since date and the
+	// next day) drop a recorded_at that julianday() alone would admit, such
+	// as a Julian day number in text, before LIMIT 10 takes its rows.
+	since := valveISO(asOf.Add(-48 * time.Hour))
 	rows, err := b.db.QueryContext(ctx, `SELECT recorded_at FROM device_data WHERE deveui=?
+		AND recorded_at >= ? AND recorded_at < ?
 		AND julianday(recorded_at) BETWEEN julianday(?) AND julianday(?) ORDER BY julianday(recorded_at) DESC LIMIT 10`,
-		row.valve.eui, valveISO(asOf.Add(-48*time.Hour)), valveISO(asOf))
+		row.valve.eui, since[:10], valveISO(asOf.Add(24 * time.Hour))[:10], since, valveISO(asOf))
 	if err != nil {
 		return valveOnceDeadline{}, err
 	}
