@@ -28,7 +28,9 @@ const { loadOperators } = require('./lib/mutate-ops');
 const { OPERATORS, planCheck, goIndex } = require('./lib/inventory-derive');
 
 const ROOT = path.resolve(__dirname, '../..');
-const RANK = { 'TIER-B-FAIL': 5, ERROR: 4, LOGGED: 3, REJECTED: 2, OK: 1 };
+// A row's verdict is its worst mutant. REJECTED (the schema refused the
+// value) ranks below OK: it is no pass, but coverage is counted apart.
+const RANK = { 'TIER-B-FAIL': 5, ERROR: 4, LOGGED: 3, OK: 2, REJECTED: 1 };
 
 function args(argv) {
   const o = { quick: false, jobs: 2, chunk: 40, depth: 1, rounds: 3, list: false, reportOnly: false, inventory: 'edge/contracts/dispatch-inventory.json' };
@@ -321,7 +323,8 @@ function report(o, checks, groups, sha, wallMs) {
     const covered = verdicts.some((v) => v === 'OK' || v === 'LOGGED' || v === 'TIER-B-FAIL');
     const controls = (c.group ? (overhead.get(c.group) || {}).controls || [] : []).map((x) => x.stepId + ':' + x.verdict);
     rows.push({ ...c, planned: c.mutantIds.length, ran: all.length, vacuous: empty.length, counts, verdict: c.source === 'no-probe' ? 'NO-PROBE' : c.source === 'skip' ? 'SKIP' : !c.mutantIds.length ? 'NOT-COVERED' : !all.length ? 'NOT-RUN' : !ms.length ? 'NOT-COVERED' : worst(verdicts),
-      covered, controls: [...new Set(controls)], attributableFails: fails.filter((m) => m.attributable !== false).length, baseFails: fails.filter((m) => m.attributable === false).length,
+      covered, controls: [...new Set(controls)],
+      ...(fails.length && !fails.some((m) => m.attributable !== false) ? { verdictNote: 'base' } : {}), attributableFails: fails.filter((m) => m.attributable !== false).length, baseFails: fails.filter((m) => m.attributable === false).length,
       failures: fails.map((m) => ({ id: m.id, attributable: m.attributable !== false, at: failAt(m), diff: pairDiff(m.more, m.less), more: m.more, less: m.less, lessCount: m.lessCount, group: m.group, label: m.label, part: m.part })),
       runtimeS: Math.round(runtime / 1000) });
   }
@@ -348,7 +351,7 @@ function table(out) {
     const other = Object.entries(r.counts).filter(([k]) => !['OK', 'LOGGED', 'TIER-B-FAIL'].includes(k)).map(([k, v]) => k + ' ' + v)
       .concat(r.vacuous ? ['vacuous ' + r.vacuous] : []).join(', ');
     const fail = r.counts['TIER-B-FAIL'] ? r.counts['TIER-B-FAIL'] + (r.baseFails ? ' (' + r.baseFails + ' base)' : '') : '';
-    L.push(`| ${cell(r.row)} | ${cell(r.key)} | ${cell((r.probe || '').replace(/^edge\/harness\/scenarios\//, ''))} | ${cell(r.source)}${r.columns.length ? ' + ' + r.columns.length + ' col' : ''} | ${cell(r.operators && r.operators.join(', '))} | ${r.ran}/${r.planned} | ${r.counts.OK || ''} | ${r.counts.LOGGED || ''} | ${fail} | ${cell(other)} | ${r.verdict} | ${r.runtimeS} |`);
+    L.push(`| ${cell(r.row)} | ${cell(r.key)} | ${cell((r.probe || '').replace(/^edge\/harness\/scenarios\//, ''))} | ${cell(r.source)}${r.columns.length ? ' + ' + r.columns.length + ' col' : ''} | ${cell(r.operators && r.operators.join(', '))} | ${r.ran}/${r.planned} | ${r.counts.OK || ''} | ${r.counts.LOGGED || ''} | ${fail} | ${cell(other)} | ${r.verdict}${r.verdictNote ? ' (' + r.verdictNote + ')' : ''} | ${r.runtimeS} |`);
   }
   L.push('');
   return L.join('\n');

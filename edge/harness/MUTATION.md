@@ -37,6 +37,10 @@ and/or `pair(p, site)` function; the runner has no per-case code.
 | `nul-char` | a U+0000 at the end, in the middle and at the start of a string (sql sites store it through `char(0)`) | same, as the value |
 | `malformed-valve-eui` | a 16-hex key written into `devices.deveui` or a valve table's `device_eui` (sql sites only): non-hex first digit (`nonhex`), last digit dropped (`short`), lower case (`lower`, only when the key has a letter); the rewrite is carried, see below | none |
 | `unparseable-timestamp` | `garbage` in place of a string that `Date.parse` reads, written into a column whose name ends in `_at` (sql sites only) | none |
+| `whitespace-trim` | for strings: the value padded with a tab (`pad-tab`), NBSP, U+FEFF, U+2028, CRLF or NEL, and each of those characters alone (`only-*`); body values carry like `nul-char`, a 16-hex sql key carries like `malformed-valve-eui` | same, as the value |
+| `case-flip` | every ASCII letter of a string swaps case (`flip`); the valve key columns are left to `malformed-valve-eui` `lower`; carries as `whitespace-trim` | same |
+| `blob-text` | a sql string literal stored as a BLOB with the same bytes (`X'…'`) | none |
+| `numeric-text` | numbers and decimal strings as text that `Number()` reads as the same value: `pad-space`, `pad-tab` (tab and LF), `nbsp`, `plus`, `hex`, `exp`; in an INTEGER, REAL or NUMERIC column only `nbsp` and `hex`, because SQLite converts the others back to the number | same |
 
 `malformed-valve-eui` stands for a stored device key that a hostile import
 or an older claim path wrote. Every Node-RED valve radio writer passes the key
@@ -55,6 +59,15 @@ backend that matches the stored key exactly does less, which the pass logs.
 Node-RED's due tests then compare NaN and are false (`workers.js`
 `runClockTick`), while a parser that falls back to the zero time treats the
 row as never stamped.
+
+`whitespace-trim` targets the three trims in play. JavaScript's `trim()`
+strips tab, LF, CR, NBSP, U+FEFF and the line separators; SQLite's `trim()`
+strips only U+0020; Go's `strings.TrimSpace` strips NEL (U+0085), which
+JavaScript keeps, and keeps U+FEFF. A Go port that moves a JavaScript trim
+into SQL reads `\tKEY\t` or a lone tab differently (dispatch review B2: a tab
+gateway EUI that Node-RED treats as missing). `numeric-text` differs from
+`numeric-string` in that every form keeps the original value, so a difference
+can only come from parsing.
 
 The mixed spelling `key=v&key[]=v` matters: qs folds it into a two-element
 array, while a backend that reads only the plain key sees one scalar.
@@ -294,6 +307,123 @@ operators' mutants; pass `--operators` with the earlier names to reproduce the
 earlier counts. One mutant took 40 to 120 s on a loaded host; the two r1 bases took about 25
 and 45 minutes in parallel with other runs.
 
+## Inventory pass
+
+`inventory-mutate.js` runs every check of `edge/contracts/dispatch-inventory.json`
+through its probe under the operators that fit its inputs: `whitespace-trim`,
+`nul-char`, `case-flip`, `blob-text`, `numeric-text`, `malformed-valve-eui` and
+`unparseable-timestamp` (CTO ruling: a row is ok only through its probe, and the
+probe must hold under these too).
+
+```bash
+source /home/phil/builds/edge-rewrite-20261123/spike/env.sh
+node edge/harness/inventory-mutate.js --list --quick          # derivation and counts, no run
+node edge/harness/inventory-mutate.js --quick --jobs 8 --backend-cmd /abs/osi-edge --out /abs/scratch/dir
+node edge/harness/inventory-mutate.js --rows '^outbox-valve-runtime/' --backend-cmd … --out …   # full mode, one entry
+```
+
+Options: `--rows REGEX` (matches `entry/check` or `row41`), `--jobs N`
+(default 2), `--chunk N` (mutants per mutate.js run, default 40), `--depth N`,
+`--rounds N`, `--inventory FILE`, `--report-only`. The run writes
+`inventory-mutation.json` and `REPORT-TABLE.md` and exits 1 when a mutant is
+TIER-B-FAIL or ERROR.
+
+### Which inputs a check gets
+
+`lib/inventory-derive.js` reads the check's `js`, `go` and `refs` line
+ranges, plus the bodies of the functions those lines call (Go: any function
+under `edge/go`; JavaScript: functions of the module a ref points into, and
+for `flows.json` only the referenced node). Every identifier in that text is
+a name. A site fits when its name (sql column, last JSON key, query or form
+key) is one of them:
+
+- probe step sites: request fields, query and form keys, uplink payload
+  leaves. A step with several uplinks keeps one uplink per payload field.
+  When no probe step site matches a name, all of them are kept.
+- stored literals: the values earlier sql steps of the probe scenario write.
+- stored columns: a table and one of its columns that the code both names,
+  that no earlier sql literal writes, and that is not a key (`id`, `deveui`,
+  `device_eui`, `*_id`, `*_uuid`) or the outbox. The driver puts a column
+  step just before the probe step: `UPDATE t SET c = c WHERE 0` in the
+  control (no row, so no trigger fires), and in a mutant an SQL expression of
+  the stored value (`char(9) || c || char(9)`, `CAST(c AS BLOB)`, `'garbage'`
+  for an `_at` column, …). This reaches values that HTTP steps or the boot
+  wrote. The `only-*` variants also fill NULL rows, which is B2's input
+  (`devices.gateway_device_eui` set to a tab).
+
+An optional `mutation` field on a check replaces the derivation:
+`{"sites": "REGEX", "steps": ["id"], "operators": ["name"], "columns":
+[{"table": "t", "column": "c"}]}`, or `{"skip": "why"}` when no operator can
+rewrite the input (an environment variable, the HTTP method). The field is
+additive; the verifier and the generated DISPATCH-INVENTORY.md ignore it.
+
+Each probe scenario is one group: its steps up to the last probe step that
+any check names, with each check's column steps in place. Mutant ids keep
+the `scenario/step/site/operator/variant` form (a column step's id is
+`col-<probe step>-<table>.<column>`), so a mutant that several checks share
+runs once. The noapp probes run with `CHIRPSTACK_APP_ACTUATORS` blank on both
+sides (oracle through `scenarios/dispatch/oracle-noapp-node.sh`, Go through
+`env -u`).
+
+`mutate.js` leaves a column step's own row changes out of the verdict: they
+are harness input, and they differ between the sides whenever the boot from
+the snapshot changed the column on one side only. A column mutant that ends
+OK while the snapshot before it had no row (`only-*`) or no non-NULL value
+(the other variants) is counted as vacuous, not as coverage.
+
+### Full and quick mode
+
+| | Full | Quick (`--quick`, review rounds) |
+|---|---|---|
+| Code read | check lines and their callees (`--depth 1`) | check lines; callees only when those name no input |
+| Stored literals | every literal | the first literal per column and JSON path |
+| Variants | all | `whitespace-trim` `only-feff`, `pad-tab`; one each for the rest (`QUICK` in `lib/inventory-derive.js`) |
+| Tick rounds | 3 | 2 |
+| Mutants at `5ae283e4d3` | 26,176 | 3,450 |
+
+A mutant takes about 14 s (12.6 s of it the oracle: 3.8 s boot plus steps and
+ticks). Full mode over every row is about 100 hours of runs, so use it per
+entry with `--rows`. The run resumes: a mutant id already in a group's
+summaries for the same binary is not run again.
+
+A row's verdict is the worst of its mutants (TIER-B-FAIL, ERROR, LOGGED,
+REJECTED, OK). A row is covered when at least one non-vacuous mutant ended OK,
+LOGGED or TIER-B-FAIL. NO-PROBE, SKIP and NOT-COVERED rows are listed.
+
+### Evidence at `5ae283e4d3` (24 Nov 2026)
+
+Binary built from `git archive 5ae283e4d3 edge/go` (sha256 `9ad93b75…`). Quick
+mode over all 122 checks: 3,450 mutants in about 2 h 40 min wall at 8 to 10
+jobs, 113 rows covered. The other 9: two have no probe, two carry a `skip`
+(the noapp environment variable, the HTTP method), and five lost every
+fitting mutant to a CHECK or foreign-key refusal (rows 16, 29, 30, 35 and
+`valve-once/late-duration`).
+
+Review B2 (row 41) is caught mechanically, and only through mutants the
+derivation chose on its own (no explicit field on row 41):
+
+| Mutant (`07I-linked-stale-plan`) | Result |
+|---|---|
+| `link-gateway-for-cancel`, `sql.sync_link_state.gateway_device_eui#1`, `only-feff` and `pad-tab` | TIER-B-FAIL, attributable, twice: Go writes a `VALVE_RUNTIME_CHANGED` outbox row stamped with the raw value, Node-RED stamps `0016C001F1000001` |
+| column step `devices.gateway_device_eui`, `only-feff` (B2's own input column, set on every row just before the clock tick) | TIER-B-FAIL, attributable, twice: Go stamps `\ufeff`, Node-RED trims it away and falls back to the link gateway |
+| full mode, same check: 240 mutants in 7.6 min at 10 jobs | 25 TIER-B-FAIL: every `whitespace-trim` variant on the link gateway, NUL in the middle and at the start, the case flip, and a BLOB `valve_schedule_pushes.device_eui` that Go renders as `[OBJECT OBJECT]` |
+
+The second inventory row 41 check (`outbox-valve-archive`, which review B2
+listed as affected by reading only) fails the same way through
+`07I-linked-observed-close`. The other failures the pass found, and the base
+and timing classes it separates out, are in the run report
+(`runs/inventory-mutation/REPORT.md` in the spike scratch, not in the
+repository).
+
+Two harness differences show up in this pass and are not Go defects. After a
+restart from the snapshot, Go writes `irrigation_events.event_uuid` NULL where
+Node-RED writes `irrig-<gateway>-<n>` (the 074 note above). Controls inherit
+it, and so do mutants that only change which event is written. The other is
+Node-RED's installation helper, which on every boot fills empty
+`devices.gateway_device_eui` values (`osi-installation-helper/index.js:532`).
+Go does not, so a case-flipped gateway EUI ends up in different columns on
+the two sides.
+
 ## Not covered
 
 - Cloud REST calls: the harness has no REST stand-in. Outbox rows, which
@@ -315,3 +445,12 @@ and 45 minutes in parallel with other runs.
   mutated. A path segment changes only as part of a carried device key.
 - A missing oracle effect can cancel a different-time backend effect with the
   same normalised content, because the multiset spans the whole run.
+- A Gen1 clock frame (radio call or `CLOCK_SYNC` push) is compared without
+  its time, so a wrong clock offset is invisible here; cassette replay checks it.
+- Inventory pass: a check whose code names none of its inputs needs the
+  explicit field. A key column is never a column step. Earlier HTTP steps
+  are not mutated for a later probe. A stored key is carried only forward,
+  so a key that an earlier step also wrote can lose its foreign key and end
+  REJECTED. Day-boundary and age fields (`analytics_age_hours`) can flip
+  between the two sides' runs: re-run a daily-scheduler failure before
+  calling it.
