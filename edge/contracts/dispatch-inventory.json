@@ -31,8 +31,8 @@
     "`r2-dispatch-manual-cloud`, `-manual-cloud-fault` and `-manual-cloud-scoped` set `\"cloud\": true`; `-manual-cloud-scoped` needs `--scoped`.",
     "Round 3 probes are `r3-dispatch-*.json`, recorded at fix/dispatch-r3 (the Node-RED payload is the one at 5ae283e4d3). `r3-dispatch-audit-fault`, `-encoder-write-faults`, `-encoder-write-faults-scoped` and `-blank-device-eui` set `\"cloud\": true`; `-encoder-write-faults-scoped` needs `--scoped`. The reviewer probes of confirm-B are committed as `dispatch/cb-*.json`; `cb-noapp-cloud-ticks` needs the no-app wrappers and `cb-cloud-r6-scoped` needs `--scoped`.",
     "Round 3: `r3-dispatch-blank-device-eui` needs DEVICE_EUI as three spaces on both sides. Record with `OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-blank-eui-node.sh`; the wrapper starts the pinned Node with `oracle-blank-eui-preload.cjs`. Replay Go through a wrapper that runs `env DEVICE_EUI=\"   \" <osi-edge> \"$@\"`.",
-    "Fix round Q3 probes are `r3-q3-*.json`, recorded at fix/q3 (the Node-RED payload is the one at 5ae283e4d3), each legacy and with --scoped. `r3-q3-claim-empty-device-eui` needs DEVICE_EUI empty on both sides: record with `OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-empty-eui-node.sh` and replay Go through a wrapper that runs `env DEVICE_EUI= <osi-edge> \"$@\"`. The reviewer probes of confirm-A are committed as `dispatch/ca-*.json`.",
-    "The auth rows of fix round Q3 reference the r5-zsd-*, r7-auth-* and r2-ids-* scenarios; `r7-auth-utf8-scoped`, `r7-auth-owner-scoped` and `r2-ids-scoped-claim-zone` need --scoped (their descriptions say so). The `decoded-text` checks stand for auth r5's nodeTextDriver (sqlite_text.go): every TEXT value any query returns is decoded as node-sqlite3 decodes it, so the inputs of every effect path are the decoded strings, not only the scoped account lookups those checks probe."
+    "Fix round Q3 probes are `r3-q3-*.json`, recorded at fix/q3 (the Node-RED payload is the one at 5ae283e4d3), each legacy and with --scoped (`r3-q3-dispatch-ack-fault` reaches its 503 only with --scoped). `r3-q3-claim-empty-device-eui` needs DEVICE_EUI empty on both sides: record with `OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-empty-eui-node.sh` and replay Go through a wrapper that runs `env DEVICE_EUI= <osi-edge> \"$@\"`. The reviewer probes of confirm-A are committed as `dispatch/ca-*.json`.",
+    "The auth rows of fix round Q3 reference the r5-zsd-*, r7-auth-* and r2-ids-* scenarios; `r7-auth-utf8-scoped`, `r7-auth-owner-scoped` and `r2-ids-scoped-claim-zone` need --scoped (their descriptions say so). The `decoded-text` and `decoded-collision` checks stand for auth r5's nodeTextDriver (sqlite_text.go): every TEXT value any query returns is decoded as node-sqlite3 decodes it, so the inputs of every effect path are the decoded strings, not only the scoped account lookups those checks probe."
   ],
   "probeEvidence": [
     "`rd-nonhex-eui`: Node-RED answers 503 `invalid_device_eui` to all five manual commands (open, CLOSE, CLOSE_FOR_DURATION, a 6-character EUI, a 15-hex EUI) with no radio call and no row; the one-time tick writes only its intent row.",
@@ -59,7 +59,7 @@
     "`r2-dispatch-clock-supersede`: the clock tick marks the older QUEUED CLOCK_SYNC rows SUPERSEDED, for the non-16-hex key too. Go at 133b622009: RED 4/5.",
     "`r2-dispatch-gen2-nonhex`: a synthetic GEN2 clock ACK for a non-16-hex stored valve; Node-RED writes the promotion (transition PENDING) and nothing else. Go at 133b622009: RED 4/5 (prepared plan rows, transition and clock stamp).",
     "Round 3 fail-first, base 5ae283e4d3 against the final head: `r3-dispatch-audit-fault` RED 5/10 → GREEN 10/10; `-encoder-write-faults` RED 11/20 → GREEN 20/20; `-encoder-write-faults-scoped` RED 5/8 → GREEN 8/8; `-runtime-gateway-ws` RED 6/15 → GREEN 15/15; `-archive-gateway-ws` RED 6/11 → GREEN 11/11; `-once-fire-at` RED 5/6 → GREEN 6/6; `-blank-device-eui` RED 3/5 → GREEN 5/5; `-once-transport-malformed` GREEN 5/5 at both (inventory row only). The confirm-B cassettes `cb-*` replay GREEN at head, `cb-noapp-cloud-ticks` 9/9 with the re-sent clock frame normalised (N3).",
-    "Fix round Q3 fail-first, base 7e8bb54071 against the final head, legacy and --scoped: `r3-q3-daily-nul-valve` RED 4/5 → GREEN 5/5; `-skip-lower-clock`, `-skip-bad-clock` and `-skip-valid-first-clock` RED 4/5 → GREEN 5/5; `-skip-lower-twin-clock` RED 3/5 → GREEN 5/5; `-claim-gateway-text` RED 8/10 → GREEN 10/10; `-claim-empty-device-eui` RED 3/6 → GREEN 6/6; `-auth-rows` GREEN 13/13 at both (inventory rows only). Review A's `dispatch/ca-*` at base: `ca-daily-nul-valve` RED 12/13, `ca-skip-bad`, `-lower`, `-bad-clock` and `-lower-clock` RED 4/5, `ca-skip-reset-keys` RED 5/6, `ca-claim-gateway-text` RED 7/8; all GREEN at head, the controls GREEN at both. The scoped schedule re-check (zone-schedule/writer-recheck) cannot be interleaved in T1; `TestAuthorizeLegacyScheduleWriteRechecksScope` is red at base and green at head."
+    "Fix round Q3 fail-first, base 7e8bb54071 against the final head, legacy and --scoped: `r3-q3-daily-nul-valve` RED 4/5 → GREEN 5/5; `-skip-lower-clock`, `-skip-bad-clock` and `-skip-valid-first-clock` RED 4/5 → GREEN 5/5; `-skip-lower-twin-clock` RED 3/5 → GREEN 5/5; `-claim-gateway-text` RED 8/10 → GREEN 10/10; `-claim-empty-device-eui` RED 3/6 → GREEN 6/6; `-auth-rows` (13/13) and `-dispatch-ack-fault` (4/4) GREEN at both (inventory rows only). Review A's `dispatch/ca-*` at base: `ca-daily-nul-valve` RED 12/13, `ca-skip-bad`, `-lower`, `-bad-clock` and `-lower-clock` RED 4/5, `ca-skip-reset-keys` RED 5/6, `ca-claim-gateway-text` RED 7/8; all GREEN at head, the controls GREEN at both. The scoped schedule re-check (zone-schedule/writer-recheck) cannot be interleaved in T1; `TestAuthorizeLegacyScheduleWriteRechecksScope` is red at base and green at head."
   ],
   "sinkNotes": [
     "ChirpStack DeviceService requests, keyed by the `api.<X>Request{` literal: Enqueue (enqueue), FlushDeviceQueue (flush), CreateDevice (device-create), CreateDeviceKeys and UpdateDeviceKeys (device-keys), UpdateDevice (device-update), DeleteDevice (device-delete). Get and List requests are reads. Any other request type fails the scan until it gets a class in `edge/harness/lib/dispatch-scan.js`.",
@@ -128,6 +128,44 @@
           "order": 2,
           "probe": "edge/harness/scenarios/r6-auth-valve-actor-scoped.json#blob-empty-open",
           "status": "ok"
+        },
+        {
+          "id": "decoded-text",
+          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back to the scope helper's account lookup; a uuid stored with invalid UTF-8 finds no account, so the valve command is refused before any write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
+          "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
+          "order": 2,
+          "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-valve-open",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
+        },
+        {
+          "id": "decoded-collision",
+          "what": "Scoped: an actor whose stored user_uuid decodes to another account's uuid (TEXT 'u-a' + 0xFF against a stored 'u-a' + U+FFFD) acts with that account's grants, as Node-RED does, so the valve command goes ahead",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
+          "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
+          "order": 2,
+          "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#col-a-open-target-valve",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "auth r5 (colliding decoding). Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
         },
         {
           "id": "action-duration",
@@ -204,19 +242,6 @@
           ]
         },
         {
-          "id": "decoded-text",
-          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back; a uuid stored with invalid UTF-8 finds no account, so the valve command is refused before any write",
-          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
-          "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
-          "go": "edge/go/cmd/osi-edge/sqlite_text.go:154",
-          "goExcerpt": "dest[i] = jsvalue.DecodeUTF8(text)",
-          "order": 5,
-          "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-valve-open",
-          "status": "ok",
-          "finding": "S1 (confirm-A)",
-          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go), which decodes every TEXT value a query returns. Probe recorded with --scoped."
-        },
-        {
           "id": "dispatch-scope",
           "row": 6,
           "what": "Dispatch scope re-check for timed opens: trimmed actor; scope_actor_required / scope_denied with a REJECTED_PERMANENT ACK",
@@ -231,6 +256,25 @@
             {
               "at": "edge/go/cmd/osi-edge/valve_commands.go:176-223",
               "excerpt": "func (b *backend) valveDispatchScopeProblem(ctx context.Context, eui, actor stri"
+            }
+          ]
+        },
+        {
+          "id": "dispatch-ack-failure",
+          "what": "Scoped timed open: when the dispatch re-check refuses, queueCommandAck writes a REJECTED_PERMANENT ACK; if that write throws, manual-ingress's outer catch answers 503 with error.code (the SQLITE_* name) and nothing is sent",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:530",
+          "jsExcerpt": "msg._stregaDispatchError = { code: error && error.code ? error.code : 'write_failed'",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:226",
+          "goExcerpt": "respond(w, 503, jsvalue.Property(\"error\", jsvalue.Str(jsErrorCode(text))), jsvalue.Property(\"message\", jsvalue.Str(text)))\n\t\t\treturn\n\t\t}\n\t}",
+          "order": 6,
+          "probe": "edge/harness/scenarios/r3-q3-dispatch-ack-fault.json#padded-open-ack-fault",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "auth r5. A scope-helper SQLite failure inside the re-check takes the same 503 (valveDispatchScopeProblem); T1 cannot fail only the second of the two scope reads. Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:429",
+              "excerpt": "func jsErrorCode(message string) string {"
             }
           ]
         },
@@ -503,6 +547,29 @@
           "status": "ok",
           "finding": "S1 (round 3, found while probing)",
           "note": "Round 3. Go read the calibration after the key check and the conditional hold, both of which publish a FAILED ACK (G2), and answered write_failed with the generic message. Probe steps: open-calibration-fault, open-calibration-fault-held, open-calibration-fault-nonhex (503 SQLITE_ERROR, nothing published), close-calibration-fault (a CLOSE reads no calibration and is sent). The 06:00 path reads it first in dispatchValve as well. Not recorded: CLOSE_FOR_DURATION with a failing calibration read (a CLOSE reads none, close-calibration-fault)."
+        },
+        {
+          "id": "zone-double",
+          "what": "The expectation row and the zone calibration lookup bind the zone id as the double node-sqlite3 read back (zone 123456789012345700 is bound as …696: the lookup misses, the expectation stores …696)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:318",
+          "jsExcerpt": "return await db.get('SELECT measured_flow_rate_lpm, measurement_method FROM zone_irrigation_calibration WHERE zone_id = ?', [zoneId]);",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:480",
+          "goExcerpt": "FROM zone_irrigation_calibration WHERE zone_id=?`, zoneDouble(valve.zone)).Scan(&rate, &source)",
+          "order": 18,
+          "probe": "edge/harness/scenarios/r2-ids-actuator-zone.json#valve-open",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "ids r2 F2b.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:271",
+              "excerpt": "expectationID, valve.eui, zoneDouble(valve.zone), commandID, commandedAt,"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_literal.go:64",
+              "excerpt": "func zoneDouble(zone sql.NullInt64) any {"
+            }
+          ]
         },
         {
           "id": "cloud-recovery-gate",
@@ -1097,16 +1164,22 @@
         },
         {
           "id": "decoded-text",
-          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back; a uuid stored with invalid UTF-8 finds no account, so the cancel is refused before any write",
+          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back to the scope helper's account lookup; a uuid stored with invalid UTF-8 finds no account, so the cancel is refused before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
           "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
-          "go": "edge/go/cmd/osi-edge/sqlite_text.go:154",
-          "goExcerpt": "dest[i] = jsvalue.DecodeUTF8(text)",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
           "order": 2,
           "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-valve-cancel",
           "status": "ok",
           "finding": "S1 (confirm-A)",
-          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go), which decodes every TEXT value a query returns. Probe recorded with --scoped."
+          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
         },
         {
           "id": "selection",
@@ -1469,6 +1542,44 @@
           "note": "Record with --scoped; unscoped, the step answers 422 from validation."
         },
         {
+          "id": "decoded-text",
+          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back to the scope helper's account lookup; a uuid stored with invalid UTF-8 finds no account, so the schedule write is refused before any write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
+          "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
+          "order": 3,
+          "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-weekly-create",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
+        },
+        {
+          "id": "decoded-collision",
+          "what": "Scoped: an actor whose stored user_uuid decodes to another account's uuid (TEXT 'u-a' + 0xFF against a stored 'u-a' + U+FFFD) acts with that account's grants, as Node-RED does, so the schedule write goes ahead",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
+          "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
+          "order": 3,
+          "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#col-a-weekly-target-valve",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "auth r5 (colliding decoding). Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
+        },
+        {
           "id": "owner-number",
           "what": "Unscoped ownership compares Number(devices.user_id): TEXT '0xF0' or BLOB '240' is user 240 (201), TEXT 'abc' is NaN (403) before any write or push",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:186",
@@ -1480,19 +1591,6 @@
           "status": "ok",
           "finding": "S1 (confirm-A)",
           "note": "auth r5. Steps schedule-owner-text-hex and -blob-num are accepted."
-        },
-        {
-          "id": "decoded-text",
-          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back; a uuid stored with invalid UTF-8 finds no account, so the schedule write is refused before any write",
-          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
-          "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
-          "go": "edge/go/cmd/osi-edge/sqlite_text.go:154",
-          "goExcerpt": "dest[i] = jsvalue.DecodeUTF8(text)",
-          "order": 3,
-          "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-weekly-create",
-          "status": "ok",
-          "finding": "S1 (confirm-A)",
-          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go), which decodes every TEXT value a query returns. Probe recorded with --scoped."
         },
         {
           "id": "validation",
@@ -1586,16 +1684,22 @@
         },
         {
           "id": "decoded-text",
-          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back; a uuid stored with invalid UTF-8 finds no account, so the schedule read is refused before any write",
+          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back to the scope helper's account lookup; a uuid stored with invalid UTF-8 finds no account, so the schedule read is refused before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
           "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
-          "go": "edge/go/cmd/osi-edge/sqlite_text.go:154",
-          "goExcerpt": "dest[i] = jsvalue.DecodeUTF8(text)",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
           "order": 2,
           "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-schedules",
           "status": "ok",
           "finding": "S1 (confirm-A)",
-          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go), which decodes every TEXT value a query returns. Probe recorded with --scoped."
+          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
         },
         {
           "id": "once-confirmation",
@@ -2019,16 +2123,41 @@
         },
         {
           "id": "decoded-text",
-          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back; a uuid stored with invalid UTF-8 finds no account, so the zone create is refused before any write",
+          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back to the scope helper's account lookup; a uuid stored with invalid UTF-8 finds no account, so the zone create is refused before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
           "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
-          "go": "edge/go/cmd/osi-edge/sqlite_text.go:154",
-          "goExcerpt": "dest[i] = jsvalue.DecodeUTF8(text)",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
           "order": 2,
           "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-zone-create",
           "status": "ok",
           "finding": "S1 (confirm-A)",
-          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go), which decodes every TEXT value a query returns. Probe recorded with --scoped."
+          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
+        },
+        {
+          "id": "decoded-collision",
+          "what": "Scoped: an actor whose stored user_uuid decodes to another account's uuid (TEXT 'u-a' + 0xFF against a stored 'u-a' + U+FFFD) acts with that account's grants, as Node-RED does, so the zone create goes ahead",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
+          "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
+          "order": 2,
+          "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#col-a-zone-create",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "auth r5 (colliding decoding). Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
         },
         {
           "id": "name",
@@ -2085,7 +2214,7 @@
           "jsExcerpt": "String(timezone).replace(/'/g",
           "go": "edge/go/cmd/osi-edge/zones.go:322",
           "goExcerpt": "if err := splicedLiteralError(timezone); err != nil {",
-          "order": 4,
+          "order": 5,
           "probe": "edge/harness/scenarios/r3-q3-auth-rows.json#zone-create-nul-timezone",
           "status": "ok",
           "finding": "S1 (confirm-A)",
@@ -2155,16 +2284,22 @@
         },
         {
           "id": "decoded-text",
-          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back; a uuid stored with invalid UTF-8 finds no account, so the rename is refused before any write",
+          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back to the scope helper's account lookup; a uuid stored with invalid UTF-8 finds no account, so the rename is refused before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
           "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
-          "go": "edge/go/cmd/osi-edge/sqlite_text.go:154",
-          "goExcerpt": "dest[i] = jsvalue.DecodeUTF8(text)",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
           "order": 2,
           "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-zone-rename",
           "status": "ok",
           "finding": "S1 (confirm-A)",
-          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go), which decodes every TEXT value a query returns. Probe recorded with --scoped."
+          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
         },
         {
           "id": "owner-number",
@@ -2178,6 +2313,25 @@
           "status": "ok",
           "finding": "S1 (confirm-A)",
           "note": "auth r5. Probe recorded with --scoped."
+        },
+        {
+          "id": "decoded-collision",
+          "what": "Scoped: an actor whose stored user_uuid decodes to another account's uuid (TEXT 'u-a' + 0xFF against a stored 'u-a' + U+FFFD) acts with that account's grants, as Node-RED does, so the rename goes ahead",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
+          "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
+          "order": 2,
+          "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#col-a-rename-target-zone",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "auth r5 (colliding decoding). Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
         },
         {
           "id": "zone-id",
@@ -2278,16 +2432,22 @@
         },
         {
           "id": "decoded-text",
-          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back; a uuid stored with invalid UTF-8 finds no account, so the config write is refused before any write",
+          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back to the scope helper's account lookup; a uuid stored with invalid UTF-8 finds no account, so the config write is refused before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
           "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
-          "go": "edge/go/cmd/osi-edge/sqlite_text.go:154",
-          "goExcerpt": "dest[i] = jsvalue.DecodeUTF8(text)",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
           "order": 2,
           "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-zone-config",
           "status": "ok",
           "finding": "S1 (confirm-A)",
-          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go), which decodes every TEXT value a query returns. Probe recorded with --scoped."
+          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
         },
         {
           "id": "owner-number",
@@ -2391,16 +2551,22 @@
         },
         {
           "id": "decoded-text",
-          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back; a uuid stored with invalid UTF-8 finds no account, so the schedule save is refused before any write",
+          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back to the scope helper's account lookup; a uuid stored with invalid UTF-8 finds no account, so the schedule save is refused before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
           "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
-          "go": "edge/go/cmd/osi-edge/sqlite_text.go:154",
-          "goExcerpt": "dest[i] = jsvalue.DecodeUTF8(text)",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
           "order": 1,
           "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-daily-save",
           "status": "ok",
           "finding": "S1 (confirm-A)",
-          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go), which decodes every TEXT value a query returns. Probe recorded with --scoped."
+          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
         },
         {
           "id": "user-row",
@@ -2490,6 +2656,25 @@
           "order": 5,
           "probe": "edge/harness/scenarios/091-daily-managed-clear.json#managed-enable-refused",
           "status": "ok"
+        },
+        {
+          "id": "policy-decoded-zone",
+          "what": "The managed-policy lookup binds the zone_uuid the save read (the decoded string), so a zone_uuid stored with invalid UTF-8 finds no policy and the legacy schedule is written",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:121",
+          "jsExcerpt": "const policy = await db.get('SELECT * FROM irrigation_policies WHERE zone_uuid=? AND deleted_at IS NULL LIMIT 1'",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:235",
+          "goExcerpt": "err = tx.QueryRowContext(ctx, \"SELECT policy_uuid FROM irrigation_policies WHERE zone_uuid=? AND deleted_at IS NULL LIMIT 1\",",
+          "order": 5,
+          "probe": "edge/harness/scenarios/r7-auth-utf8-legacy.json#zone-daily-save",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "auth r5. Go joined the policy in SQL on the raw bytes before.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
         },
         {
           "id": "upsert",
@@ -2599,6 +2784,19 @@
           "status": "ok"
         },
         {
+          "id": "null-payload",
+          "what": "Legacy: a validly signed token whose payload is JSON null throws a TypeError reading payload.userId outside verifyBearer's try: 500 before any lookup or ChirpStack call",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:695",
+          "jsExcerpt": "const userId = Number(payload.userId);\\n  const username = String(payload.username || '').trim();\\n  const exp = Number(payload.exp || 0);\\n  if (!Number.isFinite(userId) || !username) {\\n    const err = new Error('Invalid token');\\n    err.statusCode = 401;\\n    msg._osiAuthFailure = { format: 1, code: 'INVALID_TOKEN', sourceId: 'post-dev",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:482",
+          "goExcerpt": "if signedNullPayload(failure) {",
+          "order": 1,
+          "probe": "edge/harness/scenarios/r3-q3-auth-rows.json#null-device-claim",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "zsd r4 S1. JSON.parse decides null, not trim; scoped mode answers 401 Invalid token (same step, --scoped)."
+        },
+        {
           "id": "fields",
           "row": 43,
           "what": "deveui, name, type_id present; known type_id; strega_generation GEN1 or GEN2; device name normalisation",
@@ -2611,13 +2809,63 @@
           "status": "ok"
         },
         {
+          "id": "scoped-role",
+          "row": 43,
+          "what": "Scoped: actor, canMutate, zone_id must be an allowed integer zone",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14192",
+          "jsExcerpt": ");\\n  });\\n};\\ntry {\\nconst scopeLoad = osiLib.require('scope');\\nif (!scopeLoad.ok) {\\n  node.error('scoped provisioning: scope module unavailable: ' + scopeLoad.error, msg);\\n  throw Object.assign(new Error('scope resolver unavailable'), { statusCode: 500 });\\n}\\",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:517-549",
+          "goExcerpt": "message(w, 401, \"Unauthorized\")",
+          "order": 3,
+          "probe": "edge/harness/scenarios/041-devices-scoped.json#device-add-scoped-viewer",
+          "status": "ok"
+        },
+        {
+          "id": "decoded-text",
+          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back to the scope helper's account lookup; a uuid stored with invalid UTF-8 finds no account, so the claim is refused before any write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
+          "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
+          "order": 3,
+          "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-device-claim",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
+        },
+        {
+          "id": "decoded-collision",
+          "what": "Scoped: an actor whose stored user_uuid decodes to another account's uuid (TEXT 'u-a' + 0xFF against a stored 'u-a' + U+FFFD) acts with that account's grants, as Node-RED does, so the claim goes ahead",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
+          "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
+          "order": 3,
+          "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#col-a-claim",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "auth r5 (colliding decoding). Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
+        },
+        {
           "id": "user-nul-splice",
           "what": "Legacy: post-devices-auth splices the token username into the user lookup; a NUL ends the statement, so the claim answers 500 (device-api-catch) before any ChirpStack call",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:695",
           "jsExcerpt": "n_norm);\\nmsg.topic = `SELECT id FROM users WHERE id = ${auth.userId} AND username = ",
           "go": "edge/go/cmd/osi-edge/devices_claim.go:424",
           "goExcerpt": "if err := legacyUserLookupError(session); err != nil {",
-          "order": 2,
+          "order": 3,
           "probe": "edge/harness/scenarios/r5-zsd-nul-username.json#forged-nul-device-claim",
           "status": "ok",
           "finding": "S1 (confirm-A)",
@@ -2636,24 +2884,11 @@
           "jsExcerpt": "n_norm);\\nmsg.topic = `SELECT id FROM users WHERE id = ${auth.userId} AND username = ",
           "go": "edge/go/cmd/osi-edge/devices_claim.go:431",
           "goExcerpt": "legacyUserLookupID(session), session.Username.MustString()).Scan(&userID)",
-          "order": 2,
+          "order": 3,
           "probe": "edge/harness/scenarios/r2-ids-user-gate.json#claim",
           "status": "ok",
           "finding": "S1 (confirm-A)",
           "note": "ids r2 N1. legacyUserLookupID (sql_splice.go) binds sqliteNumberLiteral of the double."
-        },
-        {
-          "id": "null-payload",
-          "what": "Legacy: a validly signed token whose payload is JSON null throws a TypeError reading payload.userId outside verifyBearer's try: 500 before any lookup or ChirpStack call",
-          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:695",
-          "jsExcerpt": "const userId = Number(payload.userId);\\n  const username = String(payload.username || '').trim();\\n  const exp = Number(payload.exp || 0);\\n  if (!Number.isFinite(userId) || !username) {\\n    const err = new Error('Invalid token');\\n    err.statusCode = 401;\\n    msg._osiAuthFailure = { format: 1, code: 'INVALID_TOKEN', sourceId: 'post-dev",
-          "go": "edge/go/cmd/osi-edge/devices_claim.go:482",
-          "goExcerpt": "if signedNullPayload(failure) {",
-          "order": 2,
-          "probe": "edge/harness/scenarios/r3-q3-auth-rows.json#null-device-claim",
-          "status": "ok",
-          "finding": "S1 (confirm-A)",
-          "note": "zsd r4 S1. JSON.parse decides null, not trim; scoped mode answers 401 Invalid token (same step, --scoped)."
         },
         {
           "id": "deveui-nul-splice",
@@ -2662,49 +2897,11 @@
           "jsExcerpt": "WHERE d.deveui = '${deveui.replace(",
           "go": "edge/go/cmd/osi-edge/devices_claim.go:441",
           "goExcerpt": "if err := splicedLiteralError(deveui); err != nil {",
-          "order": 2,
+          "order": 3,
           "probe": "edge/harness/scenarios/r5-zsd-nul-claim-eui.json#claim-eui-nul-tail",
           "status": "ok",
           "finding": "S1 (confirm-A)",
           "note": "zsd r4 B2."
-        },
-        {
-          "id": "scoped-role",
-          "row": 43,
-          "what": "Scoped: actor, canMutate, zone_id must be an allowed integer zone",
-          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14192",
-          "jsExcerpt": ");\\n  });\\n};\\ntry {\\nconst scopeLoad = osiLib.require('scope');\\nif (!scopeLoad.ok) {\\n  node.error('scoped provisioning: scope module unavailable: ' + scopeLoad.error, msg);\\n  throw Object.assign(new Error('scope resolver unavailable'), { statusCode: 500 });\\n}\\",
-          "go": "edge/go/cmd/osi-edge/devices_claim.go:517-549",
-          "goExcerpt": "message(w, 401, \"Unauthorized\")",
-          "order": 3,
-          "probe": "edge/harness/scenarios/041-devices-scoped.json#device-add-scoped-viewer",
-          "status": "ok"
-        },
-        {
-          "id": "decoded-text",
-          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back; a uuid stored with invalid UTF-8 finds no account, so the claim is refused before any write",
-          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
-          "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
-          "go": "edge/go/cmd/osi-edge/sqlite_text.go:154",
-          "goExcerpt": "dest[i] = jsvalue.DecodeUTF8(text)",
-          "order": 3,
-          "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-device-claim",
-          "status": "ok",
-          "finding": "S1 (confirm-A)",
-          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go), which decodes every TEXT value a query returns. Probe recorded with --scoped."
-        },
-        {
-          "id": "scoped-zone-spelled",
-          "what": "Scoped claim: the zone id is compared as a double and spelled into the claim statement as the JS number (zone 123456789012345696 is written as …700)",
-          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
-          "jsExcerpt": "const requestedZoneId = Number.isInteger(msg._deviceZoneId) ? msg._deviceZoneId : 'NULL';",
-          "go": "edge/go/cmd/osi-edge/devices_claim.go:713-717",
-          "goExcerpt": "statement = \"UPDATE devices SET user_id = \" + spell(userID)",
-          "order": 3,
-          "probe": "edge/harness/scenarios/r2-ids-scoped-claim-zone.json#claim-existing-into-big-zone",
-          "status": "ok",
-          "finding": "S1 (confirm-A)",
-          "note": "ids r2 N2. Probe recorded with --scoped."
         },
         {
           "id": "strega-eui",
@@ -2750,6 +2947,19 @@
           "status": "ok"
         },
         {
+          "id": "scoped-zone-spelled",
+          "what": "Scoped claim: the zone id is compared as a double and spelled into the claim statement as the JS number (zone 123456789012345696 is written as …700)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
+          "jsExcerpt": "const requestedZoneId = Number.isInteger(msg._deviceZoneId) ? msg._deviceZoneId : 'NULL';",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:713-717",
+          "goExcerpt": "statement = \"UPDATE devices SET user_id = \" + spell(userID)",
+          "order": 6,
+          "probe": "edge/harness/scenarios/r2-ids-scoped-claim-zone.json#claim-existing-into-big-zone",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "ids r2 N2. The scoped guard also compares the requested zone with the stored one as doubles (claim-existing-assigned-spelled). Probe recorded with --scoped."
+        },
+        {
           "id": "owner-number",
           "what": "An existing row whose stored user_id is not null and whose Number(user_id) differs from the user answers 409 before any ChirpStack call (TEXT 'abc' is NaN: claimed by another user)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
@@ -2760,7 +2970,7 @@
           "probe": "edge/harness/scenarios/r7-auth-owner-legacy.json#dev-text-abc-kiwi-claim",
           "status": "ok",
           "finding": "S1 (confirm-A)",
-          "note": "auth r5: Number() ownership and the 409 before provisioning. The existing-owner row's probe (040-devices) covers an INTEGER owner only."
+          "note": "auth r5: Number() ownership and the 409 before provisioning; an owned existing row is answered as \"updated\". The existing-owner row's probe (040-devices) covers an INTEGER owner only."
         },
         {
           "id": "sync-version",
@@ -2860,6 +3070,25 @@
           ]
         },
         {
+          "id": "fence-sync-version",
+          "what": "The claim fence compares Number(before.sync_version || 0) with Number(fence.sync_version || 0): a stored TEXT 'abc' is NaN on the left and 0 on the right, so the claim is refused (500 claim_state_changed) and the ChirpStack device rolled back",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/claim.js:54",
+          "jsExcerpt": "|| Number(before.sync_version || 0) !== Number(fence.sync_version || 0)",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:1315",
+          "goExcerpt": "if before.syncVersion != jsOrZero(fence.syncVersion) {",
+          "order": 7,
+          "probe": "edge/harness/scenarios/r2-ids-claim-sync-version.json#claim-24",
+          "status": "ok",
+          "finding": "S1 (confirm-A)",
+          "note": "ids r2 N3. The binding re-check after the write compares the stored ids with === (storedStrictEqual); no probe reaches it separately.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/devices_claim.go:1337",
+              "excerpt": "return !storedStrictEqual(before.userID, after.userID) ||"
+            }
+          ]
+        },
+        {
           "id": "rollback-delete",
           "row": 43,
           "what": "Delete the ChirpStack device only when this claim created it and the local write failed",
@@ -2929,16 +3158,22 @@
         },
         {
           "id": "decoded-text",
-          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back; a uuid stored with invalid UTF-8 finds no account, so the rename is refused before any write",
+          "what": "Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back to the scope helper's account lookup; a uuid stored with invalid UTF-8 finds no account, so the rename is refused before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:102",
           "jsExcerpt": "'SELECT id, username, role, disabled_at, user_uuid FROM users WHERE user_uuid = ?',",
-          "go": "edge/go/cmd/osi-edge/sqlite_text.go:154",
-          "goExcerpt": "dest[i] = jsvalue.DecodeUTF8(text)",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:158",
+          "goExcerpt": "err := db.QueryRowContext(ctx, \"SELECT id, role, disabled_at FROM users WHERE user_uuid = ?\", userUUID.arg())",
           "order": 2,
           "probe": "edge/harness/scenarios/r7-auth-utf8-scoped.json#bad-device-rename",
           "status": "ok",
           "finding": "S1 (confirm-A)",
-          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go), which decodes every TEXT value a query returns. Probe recorded with --scoped."
+          "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
+            }
+          ]
         },
         {
           "id": "owner-number",
