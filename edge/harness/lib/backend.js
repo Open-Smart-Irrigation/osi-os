@@ -49,6 +49,15 @@ async function waitFile(file, child, label, ms = 120000) {
   throw new Error(label + ' not ready in ' + ms + ' ms');
 }
 
+// Opt-in V8 coverage of the oracle process (read by ../coverage-report.js):
+// one directory per run, named after the recording's output directory.
+function coverageEnv(run) {
+  if (!process.env.OSI_ORACLE_COVERAGE_DIR) return {};
+  const dir = path.join(path.resolve(process.env.OSI_ORACLE_COVERAGE_DIR), path.basename(path.dirname(run)));
+  fs.mkdirSync(dir, { recursive: true });
+  return { NODE_V8_COVERAGE: dir };
+}
+
 async function startNodeRed({ run, scoped = false, cloud = false, log }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
   const seed = spawnSync(process.execPath, ['scripts/build-seed-db.js', '--out', path.join(run, 'data/db/farming.db')], { cwd: ROOT, encoding: 'utf8' });
@@ -68,8 +77,9 @@ async function startNodeRed({ run, scoped = false, cloud = false, log }) {
     cwd: ROOT, stdio: ['ignore', out, out],
     env: { PATH: process.env.PATH, HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: '4',
       OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: scoped ? '1' : '0',
-      OSI_HARNESS_CLOUD: cloud ? '1' : '0', OSI_HARNESS_PODMAN_HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR },
-  });
+      OSI_HARNESS_CLOUD: cloud ? '1' : '0', OSI_HARNESS_PODMAN_HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+      ...coverageEnv(run) },
+    });
   const info = await waitFile(ready, child, 'node-red oracle');
   return {
     name: 'node-red', http: info.http, mqtt: info.mqtt, db: info.db, info, child,
