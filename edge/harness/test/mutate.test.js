@@ -11,7 +11,7 @@ const op = (name) => loadOperators([name])[0];
 
 test('registry loads one operator per mutate-op file, names unique', () => {
   const names = loadOperators().map((o) => o.name);
-  assert.deepStrictEqual([...names].sort(), ['array-wrap', 'bracket-index', 'legacy-date', 'numeric-string', 'real-in-integer', 'tostring-object']);
+  assert.deepStrictEqual([...names].sort(), ['array-wrap', 'bracket-index', 'legacy-date', 'nul-char', 'numeric-string', 'real-in-integer', 'tostring-object']);
   assert.throws(() => loadOperators(['nope']), /unknown operator/);
 });
 
@@ -84,6 +84,45 @@ test('sql: only whole literals that a statement writes into a column', () => {
   const real = mutantsOf({ name: 'n', steps: [{ id: 'q', sql }] }, loadOperators(['real-in-integer']), { columnsOf: cols });
   assert.deepStrictEqual(real.map((m) => m.site), ['sql.devices.user_id#1', 'sql.devices.user_id#2']);
   assert.ok(real[0].step.sql.includes("('A1','It''s',126.5,"));
+});
+
+test('nul-char: three positions, carried into later steps that echo the value', () => {
+  assert.deepStrictEqual(op('nul-char').value('farmer').map((v) => [v.label, v.value, v.carry]),
+    [['nul-tail', 'farmer\u0000', true], ['nul-mid', 'far\u0000mer', true], ['nul-lead', '\u0000farmer', true]]);
+  assert.deepStrictEqual(op('nul-char').value('').map((v) => v.value), ['\u0000']);
+  assert.deepStrictEqual(op('nul-char').value(15), []);
+  const p = parsePairs('timezone=UTC')[0];
+  assert.deepStrictEqual(op('nul-char').pair(p).map((v) => v.pairs[0][1]), ['UTC\u0000', 'U\u0000TC', '\u0000UTC']);
+  const scenario = { name: 'n', steps: [
+    { id: 'register', http: { method: 'POST', path: '/auth/register', body: { username: 'farmer', password: 'p' } } },
+    { id: 'login', http: { method: 'POST', path: '/auth/login', body: { username: 'farmer', password: 'p' } }, capture: { token: 'json.token' } },
+    { id: 'zone', http: { method: 'POST', path: '/api/irrigation-zones', auth: 'token', body: { name: 'farmer' } } },
+    { id: 'claim', http: { method: 'POST', path: '/api/devices', auth: 'token', body: { deveui: 'A840410000000001' } } },
+  ] };
+  const ms = mutantsOf(scenario, loadOperators(['nul-char']));
+  const reg = ms.find((m) => m.id === 'n/register/body.username/nul-char/nul-tail');
+  assert.deepStrictEqual(reg.step.http.body, { username: 'farmer\u0000', password: 'p' });
+  // login echoes the username under the same key; the zone name "farmer" is a different key.
+  assert.deepStrictEqual(reg.rest.map((s) => s.http.body), [{ username: 'farmer\u0000', password: 'p' }, { name: 'farmer' }, { deveui: 'A840410000000001' }]);
+  assert.strictEqual(reg.rest[0].capture.token, 'json.token');
+  assert.deepStrictEqual(scenario.steps[1].http.body, { username: 'farmer', password: 'p' });
+  // No later echo: no rest, the runner's --continue rule applies.
+  assert.ok(!ms.find((m) => m.id === 'n/claim/body.deveui/nul-char/nul-tail').rest);
+  assert.strictEqual(ms.find((m) => m.id === 'n/register/body.password/nul-char/nul-tail').rest[0].http.body.password, 'p\u0000');
+  // Other operators never carry.
+  assert.ok(mutantsOf(scenario, loadOperators(['tostring-object'])).every((m) => !m.rest));
+});
+
+test('sql literal with a NUL stores it through char(0), never a raw NUL', () => {
+  assert.strictEqual(sqlLiteral('a\u0000b'), "('a' || char(0) || 'b')");
+  assert.strictEqual(sqlLiteral("o'k\u0000"), "('o''k' || char(0) || '')");
+  const step = { id: 'q', sql: "INSERT INTO users(username) VALUES ('farmer');" };
+  const ms = mutantsOf({ name: 'n', steps: [step] }, loadOperators(['nul-char']));
+  assert.deepStrictEqual(ms.map((m) => m.step.sql), [
+    "INSERT INTO users(username) VALUES (('farmer' || char(0) || ''));",
+    "INSERT INTO users(username) VALUES (('far' || char(0) || 'mer'));",
+    "INSERT INTO users(username) VALUES (('' || char(0) || 'farmer'));"]);
+  assert.ok(ms.every((m) => !m.step.sql.includes('\u0000') && !m.rest));
 });
 
 // Effect comparison: run.js-shaped records.

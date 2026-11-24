@@ -62,7 +62,7 @@ function sitesOf(step, columnsOf) {
     if (body === undefined && typeof h.rawBody === 'string' && !isForm(h)) { try { body = JSON.parse(h.rawBody); raw = true; } catch { body = undefined; } }
     if (body !== null && typeof body === 'object') {
       for (const l of leaves(body)) {
-        sites.push({ kind: 'value', container: 'body', label: 'body.' + pathText(l.path), value: l.value,
+        sites.push({ kind: 'value', container: 'body', label: 'body.' + pathText(l.path), value: l.value, path: l.path,
           build: (v) => { const b = setAt(body, l.path, v); return { ...step, http: raw ? { ...h, rawBody: JSON.stringify(b) } : { ...h, body: b } }; } });
       }
     }
@@ -103,8 +103,27 @@ function sitesOf(step, columnsOf) {
   return sites;
 }
 
+// A carried body value: the later steps with a body leaf under the same key
+// and with the same value get the mutated value too. Returns the rewritten
+// rest of the scenario, or null when no later step echoes the value.
+function carriedRest(scenario, stepIndex, site, value) {
+  const key = site.path[site.path.length - 1];
+  let echoed = false;
+  const rest = scenario.steps.slice(stepIndex + 1).map((step) => {
+    const body = step.http && step.http.body;
+    if (body === null || typeof body !== 'object') return step;
+    let next = body;
+    for (const l of leaves(body)) {
+      if (l.path.length && l.path[l.path.length - 1] === key && l.value === site.value) { next = setAt(next, l.path, value); echoed = true; }
+    }
+    return next === body ? step : { ...step, http: { ...step.http, body: next } };
+  });
+  return echoed ? rest : null;
+}
+
 // Mutants of a whole scenario, in step order. Ids are stable across heads:
-// scenario/step/site/operator/variant.
+// scenario/step/site/operator/variant. A mutant with `rest` (a carried value)
+// runs the rewritten rest of the scenario after its step.
 function mutantsOf(scenario, operators, { columnsOf = () => [] } = {}) {
   const out = [];
   scenario.steps.forEach((step, stepIndex) => {
@@ -114,8 +133,11 @@ function mutantsOf(scenario, operators, { columnsOf = () => [] } = {}) {
         for (const v of variants) {
           const mutated = site.build(site.kind === 'pair' ? v.pairs : v.value);
           if (JSON.stringify(mutated) === JSON.stringify(step)) continue;
-          out.push({ id: [scenario.name, step.id, site.label, op.name, v.label].join('/'), stepIndex, stepId: step.id,
-            site: site.label, container: site.container, operator: op.name, variant: v.label, step: mutated });
+          const m = { id: [scenario.name, step.id, site.label, op.name, v.label].join('/'), stepIndex, stepId: step.id,
+            site: site.label, container: site.container, operator: op.name, variant: v.label, step: mutated };
+          const rest = v.carry && site.container === 'body' ? carriedRest(scenario, stepIndex, site, v.value) : null;
+          if (rest) m.rest = rest;
+          out.push(m);
         }
       }
     }

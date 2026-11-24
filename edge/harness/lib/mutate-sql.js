@@ -126,7 +126,10 @@ function sqlLiteral(v) {
   if (typeof v === 'number') return Number.isFinite(v) ? String(v) : 'NULL';
   if (v === null) return 'NULL';
   const s = typeof v === 'string' ? v : JSON.stringify(v);
-  return "'" + s.replace(/'/g, "''") + "'";
+  const quoted = (t) => "'" + t.replace(/'/g, "''") + "'";
+  // A raw NUL would end the harness's own statement; char(0) stores it.
+  if (s.includes('\u0000')) return '(' + s.split('\u0000').map(quoted).join(" || char(0) || ") + ')';
+  return quoted(s);
 }
 
 module.exports = { tokenize, findWrittenLiterals, sqlLiteral };

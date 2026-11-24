@@ -55,9 +55,10 @@ func zoneLegacyAuthFailure(w http.ResponseWriter, failure *auth.AuthError) {
 		return
 	}
 	status, text := failure.Status, failure.Message
-	const nullUserID = "Cannot read properties of null (reading 'userId')"
-	if failure.SignedPayload != nil && jsvalue.Trim(*failure.SignedPayload) == "null" {
-		status, text = http.StatusInternalServerError, nullUserID
+	if signedNullPayload(failure) {
+		// The uncaught TypeError reaches device-api-catch, which reports
+		// err.toString(), name included.
+		status, text = http.StatusInternalServerError, "TypeError: "+nullPayloadMessage
 	}
 	kind := "Unauthorized"
 	if status == http.StatusInternalServerError {
@@ -66,7 +67,8 @@ func zoneLegacyAuthFailure(w http.ResponseWriter, failure *auth.AuthError) {
 	respond(w, status, jsvalue.Property("error", jsvalue.Str(kind)), jsvalue.Property("message", jsvalue.Str(text)))
 }
 
-func zoneLegacyDBFailure(w http.ResponseWriter, err error) {
+// deviceAPISQLFailure is device-api-catch's answer to a failed SQLite node.
+func deviceAPISQLFailure(w http.ResponseWriter, err error) {
 	respond(w, 500, jsvalue.Property("error", jsvalue.Str("device-api failed")),
 		jsvalue.Property("message", jsvalue.Str("Error: "+zoneDBMessage(err))))
 }
@@ -142,6 +144,11 @@ func (b *backend) listZones(w http.ResponseWriter, r *http.Request, _ params, _ 
 		zoneLegacyAuthFailure(w, authFailure)
 		return
 	}
+	// get-zones-auth splices the username, in both modes.
+	if err := legacyUserLookupError(session); err != nil {
+		deviceAPISQLFailure(w, err)
+		return
+	}
 	ctx := r.Context()
 	actor, err := b.zoneAccount(ctx, session)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -149,7 +156,7 @@ func (b *backend) listZones(w http.ResponseWriter, r *http.Request, _ params, _ 
 		return
 	}
 	if err != nil {
-		zoneLegacyDBFailure(w, err)
+		deviceAPISQLFailure(w, err)
 		return
 	}
 
@@ -265,13 +272,19 @@ func (b *backend) createZone(w http.ResponseWriter, r *http.Request, _ params, r
 		b.createScopedZone(ctx, w, actor, name)
 		return
 	}
+	// post-zone-auth splices the username after validating the name; the
+	// scoped router answers before that node with a bound lookup.
+	if err := legacyUserLookupError(session); err != nil {
+		deviceAPISQLFailure(w, err)
+		return
+	}
 	actor, err := b.zoneAccount(ctx, session)
 	if errors.Is(err, sql.ErrNoRows) {
 		message(w, 401, "User not found")
 		return
 	}
 	if err != nil {
-		zoneLegacyDBFailure(w, err)
+		deviceAPISQLFailure(w, err)
 		return
 	}
 	b.createLegacyZone(ctx, w, actor.id, name, request.Value.Get("timezone"))
@@ -293,8 +306,8 @@ func (b *backend) createLegacyZone(ctx context.Context, w http.ResponseWriter, u
 			timezone = "UTC"
 		}
 	}
-	if err := zoneSQLLiteralError(timezone); err != nil {
-		zoneLegacyDBFailure(w, err)
+	if err := splicedLiteralError(timezone); err != nil {
+		deviceAPISQLFailure(w, err)
 		return
 	}
 	id, err := uuid.NewRandom()
@@ -308,13 +321,13 @@ func (b *backend) createLegacyZone(ctx context.Context, w http.ResponseWriter, u
 		(name,user_id,zone_uuid,gateway_device_eui,sync_version,timezone,created_at,updated_at)
 		VALUES (?,?,?,?,1,?,?,?)`, name, userID, zoneUUID, gateway, timezone, now, now)
 	if err != nil {
-		zoneLegacyDBFailure(w, err)
+		deviceAPISQLFailure(w, err)
 		return
 	}
 	rows, err := queryZones(ctx, b.db, `SELECT id,name,zone_uuid,gateway_device_eui,sync_version,deleted_at,created_at,updated_at
 		FROM irrigation_zones WHERE zone_uuid=? LIMIT 1`, zoneUUID)
 	if err != nil {
-		zoneLegacyDBFailure(w, err)
+		deviceAPISQLFailure(w, err)
 		return
 	}
 	if len(rows) == 0 {
@@ -386,8 +399,8 @@ func (b *backend) renameZone(w http.ResponseWriter, r *http.Request, path params
 	scoped := scopedAccess()
 	session, authFailure := b.zoneBearer(r)
 	if authFailure != nil {
-		if !scoped && authFailure.SignedPayload != nil && jsvalue.Trim(*authFailure.SignedPayload) == "null" {
-			message(w, 500, "Cannot read properties of null (reading 'userId')")
+		if !scoped && signedNullPayload(authFailure) {
+			message(w, 500, nullPayloadMessage)
 		} else {
 			message(w, authFailure.Status, authFailure.Message)
 		}
@@ -576,13 +589,4 @@ func zoneDBMessage(err error) string {
 		text = detail
 	}
 	return code + ": " + text
-}
-
-// The legacy SQLite node parsed quoted literals. A NUL stopped its C-string
-// SQL parser. Preserve that error while binding every value on the Go path.
-func zoneSQLLiteralError(text string) error {
-	if before, _, found := strings.Cut(text, "\x00"); found {
-		return fmt.Errorf("SQLITE_ERROR: unrecognized token: \"'%s\"", strings.ReplaceAll(before, "'", "''"))
-	}
-	return nil
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"osi-edge/internal/httpbody"
 	"osi-edge/internal/jsdate"
@@ -91,7 +92,9 @@ func (b *backend) configureZone(w http.ResponseWriter, r *http.Request, path par
 	scoped := scopedAccess()
 	session, authFailure := b.zoneBearer(r)
 	if authFailure != nil {
-		if !scoped && authFailure.SignedPayload != nil {
+		if !scoped && signedNullPayload(authFailure) {
+			configResponseError(w, 500, nullPayloadMessage, handler)
+		} else if !scoped && authFailure.SignedPayload != nil {
 			configResponseError(w, 500, legacyConfigTokenError(*authFailure.SignedPayload), handler)
 		} else {
 			configResponseError(w, authFailure.Status, authFailure.Message, !scoped)
@@ -185,7 +188,7 @@ func (u *zoneConfigUpdate) text(column string, value jsvalue.Value) {
 	default:
 		text := value.MustString()
 		if u.literalError == nil {
-			u.literalError = zoneSQLLiteralError(text)
+			u.literalError = splicedLiteralError(text)
 		}
 		u.set(column, text)
 	}
@@ -425,16 +428,15 @@ func (u *zoneConfigUpdate) setStageStart(requestTZ jsvalue.Value, timezone strin
 // messages are surfaced only after the token signature has been checked.
 func legacyConfigTokenError(raw string) string {
 	trimmed := jsvalue.Trim(raw)
-	if trimmed == "null" {
-		return "Cannot read properties of null (reading 'userId')"
-	}
 	var payload json.RawMessage
 	err := json.Unmarshal([]byte(raw), &payload)
 	var syntax *json.SyntaxError
 	if !errors.As(err, &syntax) {
 		return "Invalid token"
 	}
-	pos := int(syntax.Offset) - 1
+	// The offset follows the offending character; step back over all of it.
+	_, size := utf8.DecodeLastRuneInString(raw[:syntax.Offset])
+	pos := int(syntax.Offset) - size
 	detail := syntax.Error()
 	if detail == "unexpected end of JSON input" {
 		if !strings.HasSuffix(trimmed, "{") && !strings.HasSuffix(trimmed, ",") {
@@ -453,10 +455,44 @@ func legacyConfigTokenError(raw string) string {
 		return "Expected property name or '}'" + where
 	case strings.Contains(detail, "looking for beginning of object key string"):
 		return "Expected double-quoted property name" + where
+	case strings.Contains(detail, "after object key:value pair"):
+		return "Expected ',' or '}' after property value" + where
 	case strings.Contains(detail, "after object key"):
 		return "Expected ':' after property name" + where
 	case strings.Contains(detail, "after top-level value"):
 		return "Unexpected non-whitespace character after JSON at position " + strings.TrimPrefix(where, " in JSON at position ")
+	case strings.Contains(detail, "after array element"):
+		return "Expected ',' or ']' after array element" + where
+	case strings.Contains(detail, "looking for beginning of value"):
+		return v8UnexpectedToken(raw, len(utf16.Encode([]rune(before))))
 	}
 	return "Unexpected end of JSON input"
+}
+
+// v8UnexpectedToken is V8 11.3's JsonParser::ReportUnexpectedToken for a
+// character token at UTF-16 position pos: the whole source when it is short,
+// otherwise ten units of context on each side of the character.
+func v8UnexpectedToken(source string, pos int) string {
+	switch source {
+	case "NaN", "Infinity", "undefined", "[object Object]":
+		return "\"" + source + "\" is not valid JSON"
+	}
+	const context = 10
+	units := utf16.Encode([]rune(source))
+	if pos >= len(units) {
+		return "Unexpected end of JSON input"
+	}
+	token := string(utf16.Decode(units[pos : pos+1]))
+	text := func(from, to int) string { return string(utf16.Decode(units[from:min(to, len(units))])) }
+	prefix := "Unexpected token '" + token + "', "
+	switch n := len(units); {
+	case n < 2*context+1:
+		return prefix + "\"" + source + "\" is not valid JSON"
+	case pos < context:
+		return prefix + "\"" + text(0, pos+context) + "\"... is not valid JSON"
+	case pos < n-context:
+		return prefix + "...\"" + text(pos-context, pos+context) + "\"... is not valid JSON"
+	default:
+		return prefix + "...\"" + text(pos-context, n) + "\" is not valid JSON"
+	}
 }

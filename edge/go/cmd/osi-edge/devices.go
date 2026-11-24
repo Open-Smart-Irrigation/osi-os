@@ -435,6 +435,11 @@ func (b *backend) listDevices(w http.ResponseWriter, r *http.Request, _ params, 
 		deviceAPIFailure(w, failure)
 		return
 	}
+	// get-devices-auth splices the username, in both modes.
+	if err := legacyUserLookupError(session); err != nil {
+		deviceAPISQLFailure(w, err)
+		return
+	}
 	ctx := r.Context()
 	var userID int64
 	err := b.db.QueryRowContext(ctx, "SELECT id FROM users WHERE id = ? AND username = ?",

@@ -75,9 +75,12 @@ function ticksFor(scenario, o) {
 }
 
 const continues = (mutantOrContainer, o) => {
+  if (typeof mutantOrContainer === 'object' && mutantOrContainer.rest && o.continue !== 'none') return true;
   const c = typeof mutantOrContainer === 'string' ? mutantOrContainer : mutantOrContainer.container;
   return o.continue === 'all' || (o.continue === 'sql' && (c === 'sql' || c === 'sql-json'));
 };
+// The steps after a mutant: a carried value's rewritten rest, or the scenario's.
+const restOf = (m, scenario, o) => (!continues(m, o) ? [] : m.rest || scenario.steps.slice(m.stepIndex + 1));
 
 // The control's oracle record for the step against the continuous prefix
 // pass: differences show what a restart from the snapshot loses (in-memory
@@ -162,7 +165,7 @@ async function main() {
     }
     for (const m of atStep) {
       const cont = continues(m, o);
-      const rest = cont ? scenario.steps.slice(stepIndex + 1) : [];
+      const rest = restOf(m, scenario, o);
       const label = 'm' + String(++n).padStart(4, '0');
       const r = await run(label, [m.step, ...rest], snap);
       const v = verdict(r.oracle, r.go, controls[cont]);
@@ -172,7 +175,7 @@ async function main() {
       if (rejected && (v.verdict === 'OK' || v.verdict === 'LOGGED')) v.verdict = 'REJECTED';
       if (v.verdict !== 'OK') saveRecords(label, r);
       summary.mutants.push({ n, label, id: m.id, stepId: m.stepId, site: m.site, operator: m.operator, variant: m.variant, continued: cont,
-        verdict: v.verdict, attributable: v.attributable, controlVerdict: controls[cont] ? controls[cont].verdict : null,
+        carried: Boolean(m.rest && cont), verdict: v.verdict, attributable: v.attributable, controlVerdict: controls[cont] ? controls[cont].verdict : null,
         more: v.more, lessCount: v.less.length, less: v.less.slice(0, 20), lessUnportedCount: v.lessUnported.length, responseDiffs: v.responseDiffs.slice(0, 5), errors: v.errors,
         oracle: brief(r.oracle), go: brief(r.go) });
       console.log(v.verdict.padEnd(11), (v.attributable === false ? '[base] ' : '') + m.id, v.more.length ? JSON.stringify(v.more).slice(0, 300) : v.less.length ? '(less ' + v.less.length + ')' : '');

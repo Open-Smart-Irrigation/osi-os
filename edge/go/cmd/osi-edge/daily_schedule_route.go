@@ -42,6 +42,12 @@ func (b *backend) saveDailySchedule(w http.ResponseWriter, r *http.Request, p pa
 			return
 		}
 	}
+	// schedule-save.js decodeToken splices the username after the scoped
+	// guard, in both modes.
+	if err := legacyUserLookupError(session); err != nil {
+		deviceAPISQLFailure(w, err)
+		return
+	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
 	valveWriter.Lock()

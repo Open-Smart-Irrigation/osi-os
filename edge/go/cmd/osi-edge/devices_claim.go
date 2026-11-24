@@ -418,6 +418,13 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 		respond(w, 400, nameProblem.body()...)
 		return
 	}
+	// post-devices-auth splices the username after its field checks (the
+	// scoped router before it binds); check-existing-device then splices the
+	// DevEUI. Both fail before any ChirpStack call.
+	if err := legacyUserLookupError(session); err != nil {
+		deviceAPISQLFailure(w, err)
+		return
+	}
 	ctx := r.Context()
 	var userID int64
 	err := b.db.QueryRowContext(ctx, "SELECT id FROM users WHERE id = ? AND username = ?",
@@ -429,6 +436,10 @@ func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, 
 	if err != nil {
 		log.Printf("post-devices: %v", err)
 		message(w, 500, "device-api failed")
+		return
+	}
+	if err := splicedLiteralError(deveui); err != nil {
+		deviceAPISQLFailure(w, err)
 		return
 	}
 	existingRows, err := queryValues(ctx, b.db, `SELECT d.id,d.user_id,d.irrigation_zone_id,d.type_id,d.sync_version,
@@ -465,6 +476,15 @@ func deviceAPICoercionFailure(w http.ResponseWriter) {
 func deviceAPIFailure(w http.ResponseWriter, failure *auth.AuthError) {
 	if failure.Coercion {
 		deviceAPICoercionFailure(w)
+		return
+	}
+	if signedNullPayload(failure) {
+		// get-devices-auth and post-devices-auth throw the TypeError outside
+		// their try; device-api-catch reports err.toString().
+		respond(w, 500,
+			jsvalue.Property("error", jsvalue.Str("device-api failed")),
+			jsvalue.Property("message", jsvalue.Str("TypeError: "+nullPayloadMessage)),
+		)
 		return
 	}
 	if failure.Status == 401 {
@@ -1018,6 +1038,13 @@ func (radio *valveRadio) deleteDeviceBestEffort(ctx context.Context, eui string)
 }
 
 func (b *backend) applyClaim(ctx context.Context, input claimInput, statement, generation, now string) error {
+	if input.typeID == "STREGA_VALVE" {
+		// applyStregaClaim takes dispatch.withValveWriter(eui), whose
+		// normalizeDevice throws before the transaction opens.
+		if _, err := valveWriterDevice(input.deveui); err != nil {
+			return err
+		}
+	}
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
 	tx, err := b.db.BeginTx(ctx, nil)
@@ -1277,6 +1304,10 @@ func (b *backend) renameDevice(w http.ResponseWriter, r *http.Request, p params,
 			statusCode = 500
 		}
 		text := failure.Message
+		if !scoped && signedNullPayload(failure) {
+			// device-rename-fn catches the TypeError and answers its message.
+			statusCode, text = 500, nullPayloadMessage
+		}
 		if statusCode == 404 {
 			text = "Device not found"
 		}
@@ -1472,4 +1503,15 @@ func serializeDeviceName(eui string, task func() error) error {
 	lock.Lock()
 	defer lock.Unlock()
 	return task()
+}
+
+// valveWriterDevice is osi-valve-control dispatch.js normalizeDevice: every
+// valve writer key must be a 16-digit hexadecimal EUI after String(),
+// trim and toUpperCase.
+func valveWriterDevice(eui string) (string, error) {
+	device := upperTrim(eui)
+	if len(device) != 16 || strings.Trim(device, "0123456789ABCDEF") != "" {
+		return "", errors.New("device_eui must be a 16-character hexadecimal EUI")
+	}
+	return device, nil
 }

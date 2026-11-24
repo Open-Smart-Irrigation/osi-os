@@ -34,9 +34,20 @@ and/or `pair(p, site)` function; the runner has no per-case code.
 | `bracket-index` | none | `key[0]`, `key[20]`, `key[21]`, `key[a]` |
 | `legacy-date` | for ISO dates and epoch-millisecond numbers: `Y/M/D h:m:s GMT`, `Y-M-DZ`, an RFC 1123 PST time, minutes-only ISO, all the same instant | same |
 | `real-in-integer` | `126.5` in an INTEGER column of a sql setup step | none |
+| `nul-char` | a U+0000 at the end, in the middle and at the start of a string (sql sites store it through `char(0)`) | same, as the value |
 
 The mixed spelling `key=v&key[]=v` matters: qs folds it into a two-element
 array, while a backend that reads only the plain key sees one scalar.
+
+`nul-char` covers the legacy nodes that splice a value into SQL text as a
+quoted literal: SQLite reads the statement as a C string, so the node fails at
+the NUL, while a backend that binds the value goes on. Its body variants
+*carry*: when a later step's body holds the same value under the same key (the
+username of `register` echoed by `login`), that step gets the same rewrite and
+the mutant runs the rest of the scenario, captures included, so the value
+reaches the routes that use it. A carried mutant continues unless
+`--continue none`; its control runs the unmutated rest. Mutants without an
+echo follow the `--continue` rule.
 
 ## Input sites
 
@@ -193,6 +204,18 @@ node edge/harness/mutate.js --scenario <spike>/runs/mutation/scenarios/097-daily
 
 Build a binary with `git archive <sha> edge/go | tar -x -C <dir>` and
 `CGO_ENABLED=0 go build -trimpath ./cmd/osi-edge` inside `<dir>/edge/go`.
+
+## Fail-first evidence for `nul-char` (24 Nov 2026)
+
+The zones, settings and devices confirming review (B1, B2) found two
+NUL-splice blockers that no operator could see. Run against `827c92eb5d`
+(before the fix) and the fix head, with the same mutant ids; binaries built
+from `git archive`:
+
+| Blocker | Mutant (base scenario, step, site) | 827c92eb5d | fix head |
+|---|---|---|---|
+| B1 username spliced by the legacy auth nodes | see the zsd r4 fix report | | |
+| B2 claim DevEUI spliced by `check-existing-device` | see the zsd r4 fix report | | |
 
 ## Not covered
 
