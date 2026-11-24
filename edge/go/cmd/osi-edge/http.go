@@ -27,6 +27,9 @@ type backend struct {
 	secrets            sync.Mutex
 	scopes             sync.Map
 	valveClockLastTick time.Time
+	// One duplicate-uplink guard for every decoder, as Node-RED's
+	// osi-uplink-dedup-guard singleton.
+	dedup ingest.DedupGuard
 }
 
 func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {

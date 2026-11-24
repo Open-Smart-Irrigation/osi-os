@@ -58,6 +58,14 @@ func (b *backend) reportSTREGA(ctx context.Context, event, info jsvalue.Value, i
 	if eui == "" {
 		return nil
 	}
+	if stregaProfileKind(info) != valveType {
+		return nil
+	}
+	// The shared guard records the key before the device lookup, so a
+	// STREGA-named uplink for any device takes a slot in the KIWI capacity.
+	if b.dedup.IsDuplicate("strega", event, eui, time.Now().UnixMilli()) {
+		return nil
+	}
 	decoded := event.Get("object")
 	if len(decoded.Fields) == 0 && len(decoded.List) == 0 {
 		if isGen2 {
@@ -133,6 +141,25 @@ func (b *backend) ingestValveReport(ctx context.Context, eui string, event, deco
 		return b.observeValveCloseEvidence(ctx, eui, report, clock)
 	}
 	return nil
+}
+
+// stregaProfileKind is Process STREGA's getProfileKind: the KIWI, Clover and
+// LSN50 checks come before the STREGA one.
+func stregaProfileKind(info jsvalue.Value) string {
+	name := jsvalue.Upper(info.Get("deviceProfileName").OrEmpty().MustString())
+	id := jsvalue.Trim(info.Get("deviceProfileId").OrEmpty().MustString())
+	is := func(value string) bool { return value != "" && value == id }
+	switch {
+	case is(envValveValue("CHIRPSTACK_PROFILE_KIWI")) || id == kiwiLegacyProfileID || strings.Contains(name, "KIWI"):
+		return "KIWI_SENSOR"
+	case is(envValveValue("CHIRPSTACK_PROFILE_CLOVER")) || id == cloverLegacyProfileID || strings.Contains(name, "CLOVER"):
+		return "TEKTELIC_CLOVER"
+	case is(envValveValue("CHIRPSTACK_PROFILE_LSN50")) || strings.Contains(name, "LSN50") || strings.Contains(name, "DRAGINO"):
+		return "DRAGINO_LSN50"
+	case is(envValveValue("CHIRPSTACK_PROFILE_STREGA")) || is(envValveValue("CHIRPSTACK_PROFILE_STREGA_GEN2")) || strings.Contains(name, "STREGA"):
+		return valveType
+	}
+	return ""
 }
 
 func envValveValue(key string) string {

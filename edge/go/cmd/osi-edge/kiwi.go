@@ -1,7 +1,6 @@
 package main
 
 import (
-	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -19,16 +18,12 @@ import (
 const (
 	kiwiLegacyProfileID   = "ae4194a5-56f8-4ca0-a129-8ad958505e1e"
 	cloverLegacyProfileID = "46bdcc01-86db-41bd-bbf8-78cc439edae5"
-	kiwiDedupTTL          = 10 * time.Minute
-	kiwiDedupCapacity     = 2000
 )
 
 var kiwiTimestampFloor = time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // The history lane calls this handler serially in broker arrival order.
-type kiwiIngest struct {
-	dedup kiwiDedup
-}
+type kiwiIngest struct{}
 
 func parseKiwiUplink(uplink ingest.Uplink) (event, info jsvalue.Value, err error) {
 	event, err = jsvalue.Parse(uplink.Payload)
@@ -90,7 +85,7 @@ func (k *kiwiIngest) store(b *backend, ctx context.Context, event, info jsvalue.
 
 	eui := jsvalue.Upper(jsvalue.Trim(rawEUI.MustString()))
 	key := ingest.EventKey("kiwi", event)
-	if k.dedup.duplicate(eui, key, now) {
+	if b.dedup.IsDuplicate("kiwi", event, eui, now.UnixMilli()) {
 		return nil
 	}
 
@@ -200,43 +195,4 @@ func kiwiSQLKey(key string) any {
 		return nil
 	}
 	return key
-}
-
-type kiwiDedupEntry struct {
-	key string
-	at  time.Time
-}
-
-type kiwiDedup struct {
-	order list.List
-	seen  map[string]struct{}
-}
-
-func (d *kiwiDedup) duplicate(eui, key string, now time.Time) bool {
-	for oldest := d.order.Front(); oldest != nil; oldest = d.order.Front() {
-		entry := oldest.Value.(kiwiDedupEntry)
-		if now.Sub(entry.at) <= kiwiDedupTTL {
-			break
-		}
-		delete(d.seen, entry.key)
-		d.order.Remove(oldest)
-	}
-	if key == "" {
-		return false
-	}
-	scoped := eui + ":" + key
-	if _, found := d.seen[scoped]; found {
-		return true
-	}
-	if d.seen == nil {
-		d.seen = make(map[string]struct{})
-	}
-	d.seen[scoped] = struct{}{}
-	d.order.PushBack(kiwiDedupEntry{scoped, now})
-	if d.order.Len() > kiwiDedupCapacity {
-		oldest := d.order.Front()
-		delete(d.seen, oldest.Value.(kiwiDedupEntry).key)
-		d.order.Remove(oldest)
-	}
-	return false
 }

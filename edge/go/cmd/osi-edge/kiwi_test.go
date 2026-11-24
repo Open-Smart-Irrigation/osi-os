@@ -13,12 +13,12 @@ func TestKiwiIngestProfileAndDurableKey(t *testing.T) {
 	t.Setenv("CHIRPSTACK_PROFILE_KIWI", "configured-kiwi")
 	t.Setenv("CHIRPSTACK_APP_FIELD_TESTER", "field-test")
 	b := testKiwiBackend(t)
-	first := &kiwiIngest{}
-	restarted := &kiwiIngest{}
+	first := b
+	restarted := &backend{db: b.db}
 
 	deliveries := []struct {
 		description string
-		handler     *kiwiIngest
+		backend     *backend
 		body        string
 	}{
 		{"unknown profile", first, `{"deviceInfo":{"devEui":"sample","deviceProfileName":"SDI12"},"object":{"input5_frequency":485}}`},
@@ -28,7 +28,7 @@ func TestKiwiIngestProfileAndDurableKey(t *testing.T) {
 		{"repeat after restart", restarted, `{"deduplicationId":"x","devEui":"sample","deviceProfileName":"KIWI","object":{"input5_frequency":6500}}`},
 	}
 	for _, delivery := range deliveries {
-		err := delivery.handler.handle(b, context.Background(), ingest.Uplink{Payload: []byte(delivery.body)})
+		err := (&kiwiIngest{}).handle(delivery.backend, context.Background(), ingest.Uplink{Payload: []byte(delivery.body)})
 		if err != nil {
 			t.Fatalf("%s: %v", delivery.description, err)
 		}
@@ -68,7 +68,7 @@ func TestCloverHistoryProfilesAndDates(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Replay without the in-memory cache so SQLite must deduplicate.
-		if err := (&kiwiIngest{}).handle(b, ctx, uplink); err != nil {
+		if err := handler.handle(&backend{db: b.db}, ctx, uplink); err != nil {
 			t.Fatal(err)
 		}
 		var count int
