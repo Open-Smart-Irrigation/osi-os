@@ -155,7 +155,10 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 	}
 	phase := state.Get("phase").MustString()
 	if phase == "ACCEPTED" && state.Get("queue_id").Truthy() {
-		if !valveOnceSnapshotMatches(state, row.valve.eui, row.minutes) {
+		// workers.js sends an accepted replay through executeValveAttempt,
+		// whose normalizeDevice refuses a malformed key: the intent goes UNKNOWN.
+		_, validEUI := normalizeValveDispatchEUI(row.valve.eui)
+		if !validEUI || !valveOnceSnapshotMatches(state, row.valve.eui, row.minutes) {
 			_, err := b.db.ExecContext(ctx, "UPDATE valve_once_dispatch_intents SET state='UNKNOWN',updated_at=datetime('now') WHERE schedule_uuid=? AND state IN ('PENDING','ATTEMPTED','UNKNOWN')", row.id)
 			return errors.Join(err, errors.New("accepted one-time reservation has no matching effect snapshot"))
 		}
@@ -191,7 +194,13 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 	return errors.Join(err, dispatchErr, fmt.Errorf("transport result %s", phase))
 }
 
+// setValveOnceSchedule is store.js updateSchedule, whose scheduleScope
+// refuses a key that is not 16 hex digits; the caller's transaction then
+// rolls back every write it made with it.
 func setValveOnceSchedule(ctx context.Context, tx *sql.Tx, row valveOnceIntent, state string, firedAt any) error {
+	if _, valid := normalizeValveDispatchEUI(row.valve.eui); !valid {
+		return fmt.Errorf("updateSchedule: %w", errInvalidValveEUI)
+	}
 	_, err := tx.ExecContext(ctx, `UPDATE valve_schedules SET once_state=?,once_fired_at=COALESCE(?,once_fired_at),
 		sync_version=COALESCE(sync_version,0)+1,updated_at=datetime('now') WHERE schedule_uuid=? AND UPPER(device_eui)=?
 		AND once_state='PENDING' AND deleted_at IS NULL`, state, firedAt, row.id, jsvalue.Upper(row.valve.eui))
@@ -468,6 +477,11 @@ func readValveOnceQueue(ctx context.Context, eui string) valveOnceQueue {
 }
 
 func (b *backend) settleUncertainValveOnce(ctx context.Context, row valveOnceIntent, state jsvalue.Value, now time.Time, queues map[string]valveOnceQueue) error {
+	// workers.js readQueue takes withValveWriter(device_eui) first, which
+	// refuses a malformed key before the queue read or any write.
+	if _, valid := normalizeValveDispatchEUI(row.valve.eui); !valid {
+		return errInvalidValveEUI
+	}
 	queue, seen := queues[row.valve.eui]
 	if !seen {
 		queue = readValveOnceQueue(ctx, row.valve.eui)

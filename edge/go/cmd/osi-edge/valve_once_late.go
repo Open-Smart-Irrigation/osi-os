@@ -88,6 +88,11 @@ func (b *backend) correctLateValveOnceIntent(ctx context.Context, row valveOnceI
 }
 
 func (b *backend) finalizeLateValveOnce(ctx context.Context, row valveOnceIntent, transport jsvalue.Value, deadline valveOnceDeadline, observed valveOnceObserved, now time.Time) error {
+	// The JS correction finalises through store.js updateSchedule, which
+	// refuses a key that is not 16 hex digits before its transaction commits.
+	if _, valid := normalizeValveDispatchEUI(row.valve.eui); !valid {
+		return errInvalidValveEUI
+	}
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
