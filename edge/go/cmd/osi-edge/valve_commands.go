@@ -87,8 +87,16 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	ctx := r.Context()
 	scoped := scopedAccess()
 	if scoped {
-		if status, detail := b.valveScope(ctx, session, eui, true); status != 0 {
-			message(w, status, detail)
+		// manual-ingress: 404 says "device not found", 403 says "Forbidden".
+		if problem := b.valveScope(ctx, session, eui); problem != nil {
+			detail := problem.message
+			switch problem.status {
+			case 404:
+				detail = "device not found"
+			case 403:
+				detail = "Forbidden"
+			}
+			message(w, problem.status, detail)
 			return
 		}
 	}
@@ -104,7 +112,7 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	defer b.writes.RUnlock()
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
-	var actor sql.NullString
+	var actor storedValue
 	err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=?",
 		session.UserID, session.Username.MustString()).Scan(&actor)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -126,11 +134,79 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	case valve.user.Valid && float64(valve.user.Int64) != session.UserID:
 		message(w, 403, "Valve is claimed by another user")
 	default:
-		if !scoped {
-			actor = sql.NullString{}
+		// live-authorize: String(msg.actor_user_uuid || '').trim() || null. A
+		// Buffer uuid becomes its decoded text here, and an empty one null.
+		actorText := ""
+		if scoped {
+			actorText = jsvalue.Trim(actor.orString(""))
+			if action == valveOpen {
+				if problem := b.valveDispatchScopeProblem(ctx, valve.eui, actorText); problem != nil {
+					b.refuseValveDispatch(ctx, w, valve.eui, problem)
+					return
+				}
+			}
 		}
-		b.sendValveCommand(w, r, valve, action, minutes, actor.String)
+		b.sendValveCommand(w, r, valve, action, minutes, actorText)
 	}
+}
+
+// valveDispatchRefusal is a refusal from liveWriteExpectation's scope block.
+type valveDispatchRefusal struct {
+	status        int
+	code, message string
+}
+
+// valveDispatchScopeProblem is the scoped timed-open check in
+// osi-valve-control live-authorize liveWriteExpectation: no actor gives
+// scope_actor_required; otherwise assertFreshDeviceAccess(actor) and canMutate
+// run again with the actor as a string, and a refusal is scope_denied.
+func (b *backend) valveDispatchScopeProblem(ctx context.Context, eui, actor string) *valveDispatchRefusal {
+	if actor == "" {
+		return &valveDispatchRefusal{403, "scope_actor_required", "STREGA command requires an authenticated actor"}
+	}
+	user, problem := b.assertFreshDeviceAccess(ctx, storedOf(actor), eui)
+	if problem != nil {
+		if problem.status == 500 {
+			return &valveDispatchRefusal{503, "write_failed", problem.message}
+		}
+		return &valveDispatchRefusal{problem.status, "scope_denied", problem.message}
+	}
+	if !scopeCanMutate(user.role) {
+		return &valveDispatchRefusal{403, "scope_denied", "insufficient role"}
+	}
+	return nil
+}
+
+// refuseValveDispatch answers as localDispatchFailure does and queues the
+// terminal REJECTED_PERMANENT ACK (osi-command-ledger queueCommandAck) for the
+// new command id.
+func (b *backend) refuseValveDispatch(ctx context.Context, w http.ResponseWriter, eui string, refusal *valveDispatchRefusal) {
+	if refusal.code != "write_failed" {
+		commandID := uuid.NewString()
+		at := valveISO(time.Now())
+		detail := jsvalue.Obj(
+			jsvalue.Property("commandId", jsvalue.Str(commandID)),
+			jsvalue.Property("eventUuid", jsvalue.Nil()),
+			jsvalue.Property("aggregateType", jsvalue.Nil()),
+			jsvalue.Property("aggregateKey", jsvalue.Nil()),
+			jsvalue.Property("commandType", jsvalue.Str(valveOpen)),
+			jsvalue.Property("status", jsvalue.Str("NACKED")),
+			jsvalue.Property("result", jsvalue.Str("REJECTED_PERMANENT")),
+			jsvalue.Property("appliedAt", jsvalue.Str(at)),
+			jsvalue.Property("requestedSyncVersion", jsvalue.Nil()),
+			jsvalue.Property("appliedSyncVersion", jsvalue.Nil()),
+			jsvalue.Property("duplicate", jsvalue.Bool(false)),
+			jsvalue.Property("reason", jsvalue.Str(refusal.code)),
+			jsvalue.Property("detail", jsvalue.Str(refusal.code)),
+		)
+		_, err := b.db.ExecContext(ctx, `INSERT INTO applied_commands
+			(command_id, device_eui, command_type, applied_at, result, result_detail, originator)
+			VALUES (?, ?, ?, ?, 'REJECTED_PERMANENT', ?, 'edge')`, commandID, eui, valveOpen, at, valveJSON(detail))
+		if err != nil {
+			log.Printf("STREGA scope refusal ack: %v", err)
+		}
+	}
+	respond(w, refusal.status, jsvalue.Property("error", jsvalue.Str(refusal.code)), jsvalue.Property("message", jsvalue.Str(refusal.message)))
 }
 
 func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes int, refusal string) {

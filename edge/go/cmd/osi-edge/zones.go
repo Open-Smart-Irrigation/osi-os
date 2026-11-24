@@ -32,10 +32,12 @@ func init() {
 	registerWithCatch("PUT", "/api/irrigation-zones/:zone_id/config", (*backend).configureZone, configCoercionCatch)
 }
 
+// zoneActor keeps user_uuid and role in their storage classes: the flows bind
+// the uuid back as read and compare the role with ===.
 type zoneActor struct {
 	id   int64
-	uuid string
-	role string
+	uuid storedValue
+	role storedValue
 }
 
 type zoneFailure struct {
@@ -71,17 +73,15 @@ func zoneLegacyDBFailure(w http.ResponseWriter, err error) {
 
 func (b *backend) zoneAccount(ctx context.Context, session auth.Session) (zoneActor, error) {
 	var actor zoneActor
-	var uuid sql.NullString
 	err := b.db.QueryRowContext(ctx, `SELECT id, user_uuid, role FROM users WHERE id=? AND username=? LIMIT 1`,
-		session.UserID, session.Username.MustString()).Scan(&actor.id, &uuid, &actor.role)
-	actor.uuid = uuid.String
+		session.UserID, session.Username.MustString()).Scan(&actor.id, &actor.uuid, &actor.role)
 	return actor, err
 }
 
 // The write guards refresh the role and zone grants on every request.
 func (b *backend) zoneWriter(ctx context.Context, session auth.Session) (zoneActor, *zoneFailure) {
 	actor, err := b.zoneAccount(ctx, session)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && actor.uuid == "") {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !actor.uuid.truthy()) {
 		return zoneActor{}, &zoneFailure{401, "Unauthorized"}
 	}
 	if err != nil {
@@ -91,8 +91,8 @@ func (b *backend) zoneWriter(ctx context.Context, session auth.Session) (zoneAct
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return zoneActor{}, &zoneFailure{500, zoneDBMessage(err)}
 	}
-	if errors.Is(err, sql.ErrNoRows) || scope.disabled || scope.role.MustString() != actor.role ||
-		(actor.role != "admin" && actor.role != "researcher") {
+	if errors.Is(err, sql.ErrNoRows) || scope.disabled || !storedStrictEqual(scope.roleValue, actor.role) ||
+		!scopeCanMutate(scope.roleValue) {
 		return zoneActor{}, &zoneFailure{403, "Forbidden"}
 	}
 	return actor, nil
@@ -108,10 +108,10 @@ func (b *backend) scopedZoneOwner(ctx context.Context, session auth.Session, raw
 		return 0, &zoneFailure{400, "Invalid zone ID"}
 	}
 	var owner int64
-	var zoneUUID sql.NullString
+	var zoneUUID storedValue
 	err := b.db.QueryRowContext(ctx, `SELECT user_id, zone_uuid FROM irrigation_zones
 		WHERE id=? AND deleted_at IS NULL LIMIT 1`, id).Scan(&owner, &zoneUUID)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && zoneUUID.String == "") {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !zoneUUID.truthy()) {
 		return 0, &zoneFailure{404, "Zone not found"}
 	}
 	if err != nil {
@@ -124,10 +124,9 @@ func (b *backend) scopedZoneOwner(ctx context.Context, session auth.Session, raw
 	if errors.Is(err, sql.ErrNoRows) || scope.disabled {
 		return 0, &zoneFailure{403, "Forbidden"}
 	}
-	for _, allowed := range scope.zones.List {
-		if allowed.Kind == jsvalue.String && allowed.MustString() == zoneUUID.String {
-			return float64(owner), nil
-		}
+	// Set.has: a Buffer zone_uuid matches nothing.
+	if scopeKeyHas(scope.zoneKeys, zoneUUID) {
+		return float64(owner), nil
 	}
 	return 0, &zoneFailure{404, "Zone not found"}
 }
@@ -347,14 +346,14 @@ func (b *backend) createScopedZone(ctx context.Context, w http.ResponseWriter, a
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO user_zone_assignments
 			(assignment_uuid,user_uuid,zone_uuid,assigned_by_user_uuid,gateway_device_eui,sync_version,created_at,updated_at)
-			VALUES (?,?,?,?,?,1,?,?)`, assignmentUUID, actor.uuid, zoneUUID, actor.uuid, gateway, now, now)
+			VALUES (?,?,?,?,?,1,?,?)`, assignmentUUID, actor.uuid.arg(), zoneUUID, actor.uuid.arg(), gateway, now, now)
 		return err
 	})
 	if err != nil {
 		message(w, 500, zoneDBMessage(err))
 		return
 	}
-	b.scopes.Delete(actor.uuid)
+	b.invalidateScope(actor.uuid)
 	p := jsvalue.Property
 	respondCreatedZone(w, jsvalue.Obj(
 		p("id", jsvalue.Num(float64(id))), p("name", jsvalue.Str(name)),

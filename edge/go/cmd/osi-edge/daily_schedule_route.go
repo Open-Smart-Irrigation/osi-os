@@ -32,16 +32,13 @@ func (b *backend) saveDailySchedule(w http.ResponseWriter, r *http.Request, p pa
 	ctx := r.Context()
 	scoped := scopedAccess()
 	if scoped {
-		if _, valid := zoneIntegerID(p["id"]); !valid {
+		zoneNumber, valid := zoneIntegerID(p["id"])
+		if !valid {
 			message(w, 400, "Invalid zone ID")
 			return
 		}
-		if _, failure := b.scopedZoneOwner(ctx, session, p["id"]); failure != nil {
-			text := failure.text
-			if failure.status == 404 {
-				text = "zone not found"
-			}
-			message(w, failure.status, text)
+		if status, text := b.dailyScheduleScope(ctx, session, zoneNumber); status != 0 {
+			message(w, status, text)
 			return
 		}
 	}
@@ -143,24 +140,56 @@ func parseDailySchedulePatch(body jsvalue.Value) (dailySchedulePatch, string) {
 	return dailySchedulePatch{metric, mode, threshold, jsnum.Round(duration), enabled}, ""
 }
 
+// dailyScheduleScope is osi-daily-scheduler decodeToken's scoped branch: the
+// actor's uuid (JS truthiness, bound back with its storage class), the zone
+// uuid by Number(id), assertFreshZoneAccess, then canMutate.
+func (b *backend) dailyScheduleScope(ctx context.Context, session auth.Session, zoneNumber float64) (int, string) {
+	reply := func(problem *scopeProblem) (int, string) {
+		switch problem.status {
+		case 404:
+			return 404, "zone not found"
+		case 403:
+			return 403, "Forbidden"
+		}
+		return problem.status, problem.message
+	}
+	var actor storedValue
+	err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id = ? AND username = ? LIMIT 1",
+		session.UserID, session.Username.MustString()).Scan(&actor)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !actor.truthy()) {
+		return 401, "Unauthorized"
+	}
+	if err != nil {
+		return 500, err.Error()
+	}
+	zoneUUID, found := b.resolveZoneUUIDByID(ctx, zoneNumber)
+	if !found {
+		return 404, "zone not found"
+	}
+	user, problem := assertFreshZoneAccess(ctx, b.db, actor, zoneUUID)
+	if problem != nil {
+		return reply(problem)
+	}
+	if !scopeCanMutate(user.role) {
+		return 403, "Forbidden"
+	}
+	return 0, ""
+}
+
 func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session auth.Session, scoped bool, body jsvalue.Value) (jsvalue.Value, error) {
 	var result jsvalue.Value
 	err := store.WithImmediateTx(ctx, b.db, func(tx *sql.Conn) (err error) {
 		defer jsvalue.CatchConversion(&err)
-		var actorUUID, role, disabled sql.NullString
-		err = tx.QueryRowContext(ctx, "SELECT user_uuid,role,disabled_at FROM users WHERE id=? AND username=?",
-			session.UserID, session.Username.MustString()).Scan(&actorUUID, &role, &disabled)
+		// The flow's user lookup only checks that the row exists; the scoped
+		// account checks ran before (dailyScheduleScope).
+		var userID int64
+		err = tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? AND username=?",
+			session.UserID, session.Username.MustString()).Scan(&userID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return scheduleRefusal(401, "unauthorized", "User not found")
 		}
 		if err != nil {
 			return err
-		}
-		if actorUUID.String == "" {
-			return scheduleRefusal(401, "unauthorized", "Unauthorized")
-		}
-		if scoped && (disabled.String != "" || (role.String != "admin" && role.String != "researcher")) {
-			return scheduleRefusal(403, "lifecycle_error", "Forbidden")
 		}
 		id, err := strconv.ParseFloat(zoneIDPrefix.FindString(jsvalue.Trim(rawID)), 64)
 		if err != nil {
@@ -174,9 +203,8 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 		err = tx.QueryRowContext(ctx, `SELECT z.zone_uuid,z.gateway_device_eui,CAST(s.last_applied_at AS TEXT),
 			(SELECT p.policy_uuid FROM irrigation_policies p WHERE p.zone_uuid=z.zone_uuid AND p.deleted_at IS NULL)
 			FROM irrigation_zones z LEFT JOIN irrigation_schedules s ON s.irrigation_zone_id=z.id
-			WHERE z.id=? AND z.deleted_at IS NULL AND (z.user_id=? OR (? AND
-				EXISTS(SELECT 1 FROM user_zone_assignments a WHERE a.zone_uuid=z.zone_uuid AND a.user_uuid=? AND a.deleted_at IS NULL)))`,
-			id, session.UserID, scoped, actorUUID.String).Scan(&zone, &gateway, &lastApplied, &policy)
+			WHERE z.id=? AND z.deleted_at IS NULL AND (? OR z.user_id=?)`,
+			id, scoped, session.UserID).Scan(&zone, &gateway, &lastApplied, &policy)
 		if errors.Is(err, sql.ErrNoRows) {
 			return scheduleRefusal(404, "not_found", "Zone not found or access denied")
 		}

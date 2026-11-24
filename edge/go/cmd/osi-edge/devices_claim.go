@@ -135,29 +135,42 @@ func scopeRespond(w http.ResponseWriter, problem *scopeProblem) {
 	respond(w, problem.status, jsvalue.Property("message", jsvalue.Str(problem.publicMessage())))
 }
 
+// scopeUser is osi-scope-helper loadUser's row. role keeps its storage class:
+// the helpers compare it with === and canMutate's Set.has.
 type scopeUser struct {
 	id       int64
-	role     string
+	role     storedValue
 	disabled bool
 }
 
-func (b *backend) loadScopeUser(ctx context.Context, userUUID string) (scopeUser, *scopeProblem) {
-	if userUUID == "" {
+// scopeQuerier is *sql.DB, *sql.Tx or *sql.Conn.
+type scopeQuerier = scheduleQueryer
+
+// loadScopeUser is osi-scope-helper loadUser: `if (!userUuid)` throws 500,
+// the uuid is bound back with its storage class (a Buffer binds as a BLOB),
+// and disabled is Boolean(user.disabled_at).
+func loadScopeUser(ctx context.Context, db scopeQuerier, userUUID storedValue) (scopeUser, *scopeProblem) {
+	if !userUUID.truthy() {
 		return scopeUser{}, &scopeProblem{500, "resolveScope called without user_uuid"}
 	}
-	var id int64
-	var role, disabled sql.NullString
-	err := b.db.QueryRowContext(ctx, "SELECT id, role, disabled_at FROM users WHERE user_uuid = ?", userUUID).Scan(&id, &role, &disabled)
+	var id storedValue
+	var role, disabled storedValue
+	err := db.QueryRowContext(ctx, "SELECT id, role, disabled_at FROM users WHERE user_uuid = ?", userUUID.arg()).Scan(&id, &role, &disabled)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return scopeUser{}, &scopeProblem{403, "unknown user"}
 		}
 		return scopeUser{}, &scopeProblem{500, err.Error()}
 	}
-	return scopeUser{id: id, role: role.String, disabled: disabled.Valid && disabled.String != ""}, nil
+	userID, _ := id.raw.(int64)
+	return scopeUser{id: userID, role: role, disabled: disabled.truthy()}, nil
 }
 
-func (b *backend) assertEnabledAccount(ctx context.Context, userUUID string) *scopeProblem {
+func (b *backend) loadScopeUser(ctx context.Context, userUUID storedValue) (scopeUser, *scopeProblem) {
+	return loadScopeUser(ctx, b.db, userUUID)
+}
+
+func (b *backend) assertEnabledAccount(ctx context.Context, userUUID storedValue) *scopeProblem {
 	scope, err := b.resolveScope(ctx, userUUID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &scopeProblem{403, "unknown user"}
@@ -171,117 +184,142 @@ func (b *backend) assertEnabledAccount(ctx context.Context, userUUID string) *sc
 	return nil
 }
 
-func (b *backend) assertFreshRole(ctx context.Context, userUUID, role string) *scopeProblem {
-	user, problem := b.loadScopeUser(ctx, userUUID)
+// assertFreshRole: account disabled, then scope.role !== role.
+func assertFreshRole(ctx context.Context, db scopeQuerier, userUUID, role storedValue) (scopeUser, *scopeProblem) {
+	user, problem := loadScopeUser(ctx, db, userUUID)
 	if problem != nil {
-		return problem
+		return user, problem
 	}
 	if user.disabled {
-		return &scopeProblem{403, "account disabled"}
+		return user, &scopeProblem{403, "account disabled"}
 	}
-	if user.role != role {
-		return &scopeProblem{403, "insufficient role"}
+	if !storedStrictEqual(user.role, role) {
+		return user, &scopeProblem{403, "insufficient role"}
 	}
-	return nil
+	return user, nil
 }
 
-func scopeCanMutate(role string) bool {
-	return role == "admin" || role == "researcher"
+func (b *backend) assertFreshRole(ctx context.Context, userUUID, role storedValue) (scopeUser, *scopeProblem) {
+	return assertFreshRole(ctx, b.db, userUUID, role)
 }
 
-func (b *backend) zoneScopeUUIDs(ctx context.Context, user scopeUser, userUUID string) (map[string]bool, *scopeProblem) {
+// scopeCanMutate is canMutate: a Set of the two role strings.
+func scopeCanMutate(role storedValue) bool {
+	return role.is("admin") || role.is("researcher")
+}
+
+// zoneScopeKeys is loadScope's zoneUuids Set, keyed as Set.has compares.
+func zoneScopeKeys(ctx context.Context, db scopeQuerier, user scopeUser, userUUID storedValue) (map[string]bool, *scopeProblem) {
 	zones := make(map[string]bool)
-	for _, query := range []string{
-		`SELECT zone_uuid FROM irrigation_zones WHERE user_id = ? AND deleted_at IS NULL AND zone_uuid IS NOT NULL`,
-		`SELECT zone_uuid FROM user_zone_assignments WHERE user_uuid = ? AND deleted_at IS NULL`,
+	for _, q := range []struct {
+		query string
+		arg   any
+	}{
+		{`SELECT zone_uuid FROM irrigation_zones WHERE user_id = ? AND deleted_at IS NULL AND zone_uuid IS NOT NULL`, user.id},
+		{`SELECT zone_uuid FROM user_zone_assignments WHERE user_uuid = ? AND deleted_at IS NULL`, userUUID.arg()},
 	} {
-		var arg any
-		if strings.Contains(query, "user_id = ?") {
-			arg = user.id
-		} else {
-			arg = userUUID
-		}
-		rows, err := b.db.QueryContext(ctx, query, arg)
+		rows, err := db.QueryContext(ctx, q.query, q.arg)
 		if err != nil {
 			return nil, &scopeProblem{500, err.Error()}
 		}
 		for rows.Next() {
-			var uuid sql.NullString
+			var uuid storedValue
 			if err := rows.Scan(&uuid); err != nil {
 				rows.Close()
 				return nil, &scopeProblem{500, err.Error()}
 			}
-			if uuid.Valid {
-				zones[uuid.String] = true
+			if key, ok := uuid.key(); ok {
+				zones[key] = true
 			}
 		}
+		err = rows.Err()
 		rows.Close()
+		if err != nil {
+			return nil, &scopeProblem{500, err.Error()}
+		}
 	}
 	return zones, nil
 }
 
-func (b *backend) assertFreshZoneAccess(ctx context.Context, userUUID, zoneUUID string) *scopeProblem {
-	user, problem := b.loadScopeUser(ctx, userUUID)
-	if problem != nil {
-		return problem
-	}
-	if user.disabled {
-		return &scopeProblem{403, "account disabled"}
-	}
-	zones, problem := b.zoneScopeUUIDs(ctx, user, userUUID)
-	if problem != nil {
-		return problem
-	}
-	if !zones[zoneUUID] {
-		return &scopeProblem{404, "zone not found"}
-	}
-	return nil
+func scopeKeyHas(keys map[string]bool, value storedValue) bool {
+	key, ok := value.key()
+	return ok && keys[key]
 }
 
-func (b *backend) assertFreshDeviceAccess(ctx context.Context, userUUID, deveui string) *scopeProblem {
-	var typeID, zoneUUID sql.NullString
+func assertFreshZoneAccess(ctx context.Context, db scopeQuerier, userUUID, zoneUUID storedValue) (scopeUser, *scopeProblem) {
+	user, problem := loadScopeUser(ctx, db, userUUID)
+	if problem != nil {
+		return user, problem
+	}
+	if user.disabled {
+		return user, &scopeProblem{403, "account disabled"}
+	}
+	zones, problem := zoneScopeKeys(ctx, db, user, userUUID)
+	if problem != nil {
+		return user, problem
+	}
+	if !scopeKeyHas(zones, zoneUUID) {
+		return user, &scopeProblem{404, "zone not found"}
+	}
+	return user, nil
+}
+
+func (b *backend) assertFreshZoneAccess(ctx context.Context, userUUID, zoneUUID storedValue) *scopeProblem {
+	_, problem := assertFreshZoneAccess(ctx, b.db, userUUID, zoneUUID)
+	return problem
+}
+
+// assertFreshDeviceAccess (without allowUnassignedOwner): device not found,
+// then the account, then weather stations, then zone membership.
+func assertFreshDeviceAccess(ctx context.Context, db scopeQuerier, userUUID storedValue, deveui string) (scopeUser, *scopeProblem) {
+	var typeID, zoneUUID storedValue
 	var zoneID sql.NullInt64
-	err := b.db.QueryRowContext(ctx,
+	err := db.QueryRowContext(ctx,
 		`SELECT d.type_id, d.irrigation_zone_id, iz.zone_uuid
 		   FROM devices d LEFT JOIN irrigation_zones iz
 		     ON iz.id = d.irrigation_zone_id AND iz.deleted_at IS NULL
 		  WHERE d.deveui = ? AND d.deleted_at IS NULL`, deveui).Scan(&typeID, &zoneID, &zoneUUID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return &scopeProblem{404, "device not found"}
+			return scopeUser{}, &scopeProblem{404, "device not found"}
 		}
-		return &scopeProblem{500, err.Error()}
+		return scopeUser{}, &scopeProblem{500, err.Error()}
 	}
-	user, problem := b.loadScopeUser(ctx, userUUID)
+	user, problem := loadScopeUser(ctx, db, userUUID)
 	if problem != nil {
-		return problem
+		return user, problem
 	}
 	if user.disabled {
-		return &scopeProblem{403, "account disabled"}
+		return user, &scopeProblem{403, "account disabled"}
 	}
-	if typeID.String == "SENSECAP_S2120" || typeID.String == "AQUASCOPE_LORAIN" {
-		return nil
+	if typeID.is("SENSECAP_S2120") || typeID.is("AQUASCOPE_LORAIN") {
+		return user, nil
 	}
-	if !zoneUUID.Valid || zoneUUID.String == "" {
-		return &scopeProblem{404, "device not found"}
+	if !zoneUUID.truthy() {
+		return user, &scopeProblem{404, "device not found"}
 	}
-	zones, problem := b.zoneScopeUUIDs(ctx, user, userUUID)
+	zones, problem := zoneScopeKeys(ctx, db, user, userUUID)
 	if problem != nil {
-		return problem
+		return user, problem
 	}
-	if !zones[zoneUUID.String] {
-		return &scopeProblem{404, "device not found"}
+	if !scopeKeyHas(zones, zoneUUID) {
+		return user, &scopeProblem{404, "device not found"}
 	}
-	return nil
+	return user, nil
 }
 
-func (b *backend) resolveZoneUUIDByID(ctx context.Context, zoneID int64) (string, bool) {
-	var uuid sql.NullString
+func (b *backend) assertFreshDeviceAccess(ctx context.Context, userUUID storedValue, deveui string) (scopeUser, *scopeProblem) {
+	return assertFreshDeviceAccess(ctx, b.db, userUUID, deveui)
+}
+
+// resolveZoneUuidById: `row && row.zone_uuid ? row.zone_uuid : null`.
+func (b *backend) resolveZoneUUIDByID(ctx context.Context, zoneID any) (storedValue, bool) {
+	var uuid storedValue
 	err := b.db.QueryRowContext(ctx, "SELECT zone_uuid FROM irrigation_zones WHERE id = ? AND deleted_at IS NULL", zoneID).Scan(&uuid)
-	if err != nil || !uuid.Valid || uuid.String == "" {
-		return "", false
+	if err != nil || !uuid.truthy() {
+		return storedValue{}, false
 	}
-	return uuid.String, true
+	return uuid, true
 }
 
 var validDeviceTypes = map[string]bool{
@@ -450,19 +488,20 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 	}
 	ctx := r.Context()
 	var id int64
-	var userUUID, role sql.NullString
+	var userUUID, role storedValue
 	err := b.db.QueryRowContext(ctx,
 		"SELECT id, user_uuid, role FROM users WHERE id = ? AND username = ? LIMIT 1",
 		session.UserID, session.Username.MustString()).Scan(&id, &userUUID, &role)
-	if err != nil || !userUUID.Valid || userUUID.String == "" {
+	if err != nil || !userUUID.truthy() {
 		message(w, 401, "Unauthorized")
 		return nil, "", false
 	}
-	if problem := b.assertFreshRole(ctx, userUUID.String, role.String); problem != nil {
+	actorScope, problem := b.assertFreshRole(ctx, userUUID, role)
+	if problem != nil {
 		scopeRespond(w, problem)
 		return nil, "", false
 	}
-	if !scopeCanMutate(role.String) {
+	if !scopeCanMutate(actorScope.role) {
 		scopeRespond(w, &scopeProblem{403, "insufficient role"})
 		return nil, "", false
 	}
@@ -495,14 +534,15 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 			scopeRespond(w, &scopeProblem{404, "zone not found"})
 			return nil, "", false
 		}
-		if problem := b.assertFreshZoneAccess(ctx, userUUID.String, zoneUUID); problem != nil {
+		if problem := b.assertFreshZoneAccess(ctx, userUUID, zoneUUID); problem != nil {
 			scopeRespond(w, problem)
 			return nil, "", false
 		}
 		zoneID = &id64
 	}
 	var existingZoneID sql.NullInt64
-	var existingZoneUUID, existingZoneName sql.NullString
+	var existingZoneUUID storedValue
+	var existingZoneName sql.NullString
 	err = b.db.QueryRowContext(ctx,
 		"SELECT d.irrigation_zone_id, iz.zone_uuid, iz.name AS current_zone_name FROM devices d "+
 			"LEFT JOIN irrigation_zones iz ON iz.id = d.irrigation_zone_id "+
@@ -511,8 +551,8 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 		scopeRespond(w, &scopeProblem{500, err.Error()})
 		return nil, "", false
 	}
-	if err == nil && existingZoneUUID.Valid && existingZoneUUID.String != "" {
-		if problem := b.assertFreshDeviceAccess(ctx, userUUID.String, deveui); problem != nil {
+	if err == nil && existingZoneUUID.truthy() {
+		if _, problem := b.assertFreshDeviceAccess(ctx, userUUID, deveui); problem != nil {
 			scopeRespond(w, problem)
 			return nil, "", false
 		}
@@ -534,7 +574,7 @@ func (b *backend) scopedClaimGuard(w http.ResponseWriter, r *http.Request, body 
 		)
 		return nil, "", false
 	}
-	return zoneID, userUUID.String, true
+	return zoneID, userUUID.jsString(), true
 }
 
 func isEmptyString(v jsvalue.Value) bool {
@@ -1292,17 +1332,18 @@ func (b *backend) scopedRenameGuard(w http.ResponseWriter, r *http.Request, p pa
 		return 0, nil, true
 	}
 	ctx := r.Context()
-	var userUUID, role sql.NullString
+	var userUUID, role storedValue
 	err := b.db.QueryRowContext(ctx,
 		"SELECT user_uuid, role FROM users WHERE id=? AND username=? LIMIT 1",
 		session.UserID, session.Username.MustString()).Scan(&userUUID, &role)
-	if err != nil || !userUUID.Valid || userUUID.String == "" {
+	if err != nil || !userUUID.truthy() {
 		return 0, &scopeProblem{401, "Unauthorized"}, false
 	}
-	if problem := b.assertFreshRole(ctx, userUUID.String, role.String); problem != nil {
+	actorScope, problem := b.assertFreshRole(ctx, userUUID, role)
+	if problem != nil {
 		return 0, problem, false
 	}
-	if !scopeCanMutate(role.String) {
+	if !scopeCanMutate(actorScope.role) {
 		return 0, &scopeProblem{403, "insufficient role"}, false
 	}
 	deveui := upperTrim(p["deveui"])
@@ -1318,7 +1359,7 @@ func (b *backend) scopedRenameGuard(w http.ResponseWriter, r *http.Request, p pa
 		}
 		return 0, &scopeProblem{500, zoneDBMessage(err)}, false
 	}
-	if problem := b.assertFreshDeviceAccess(ctx, userUUID.String, deveui); problem != nil {
+	if _, problem := b.assertFreshDeviceAccess(ctx, userUUID, deveui); problem != nil {
 		return 0, problem, false
 	}
 	owner := 0.0

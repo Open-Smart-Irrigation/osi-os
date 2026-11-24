@@ -177,34 +177,25 @@ func (b *backend) resendValvePlan(w http.ResponseWriter, ctx context.Context, eu
 
 func authorizeValveSchedule(ctx context.Context, db scheduleQueryer, eui string, session auth.Session, scoped bool) (string, error) {
 	if scoped {
-		var user, role, disabled sql.NullString
-		err := db.QueryRowContext(ctx, "SELECT user_uuid, role, disabled_at FROM users WHERE id=? AND username=?",
-			session.UserID, session.Username.MustString()).Scan(&user, &role, &disabled)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && user.String == "") {
+		// freshValveScope (osi-valve-control api.js): the actor's uuid keeps its
+		// storage class, then assertFreshDeviceAccess and canMutate.
+		var user, role storedValue
+		err := db.QueryRowContext(ctx, "SELECT user_uuid, role FROM users WHERE id=? AND username=? LIMIT 1",
+			session.UserID, session.Username.MustString()).Scan(&user, &role)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !user.truthy()) {
 			return "", scheduleRefusal(401, "unauthorized", "Unauthorized")
 		}
 		if err != nil {
 			return "", err
 		}
-		var accessible bool
-		err = db.QueryRowContext(ctx, `SELECT d.type_id IN ('SENSECAP_S2120','AQUASCOPE_LORAIN') OR
-			(COALESCE(z.zone_uuid,'')<>'' AND (z.user_id=? OR EXISTS(
-			SELECT 1 FROM user_zone_assignments a WHERE a.user_uuid=? AND a.zone_uuid=z.zone_uuid AND a.deleted_at IS NULL)))
-			FROM devices d LEFT JOIN irrigation_zones z ON z.id=d.irrigation_zone_id AND z.deleted_at IS NULL
-			WHERE d.deveui=? AND d.deleted_at IS NULL`, session.UserID, user.String, eui).Scan(&accessible)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", scheduleRefusal(404, "error", "device not found")
+		actorScope, problem := assertFreshDeviceAccess(ctx, db, user, eui)
+		if problem != nil {
+			if problem.status == 500 {
+				return "", errors.New(problem.message)
+			}
+			return "", scheduleRefusal(problem.status, "error", problem.message)
 		}
-		if err != nil {
-			return "", err
-		}
-		if disabled.String != "" {
-			return "", scheduleRefusal(403, "error", "account disabled")
-		}
-		if !accessible {
-			return "", scheduleRefusal(404, "error", "device not found")
-		}
-		if role.String != "admin" && role.String != "researcher" {
+		if !scopeCanMutate(actorScope.role) {
 			return "", scheduleRefusal(403, "forbidden", "insufficient role")
 		}
 	}

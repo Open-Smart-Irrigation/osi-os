@@ -19,41 +19,52 @@ func init() {
 	registerWithCatch("POST", "/api/v1/valves/:deveui/cancel", (*backend).cancelValve, cancelCoercionCatch)
 }
 
-func (b *backend) valveScope(ctx context.Context, session auth.Session, eui string, mutate bool) (int, string) {
-	var userUUID, disabled sql.NullString
-	var role string
-	err := b.db.QueryRowContext(ctx, `SELECT user_uuid, role, disabled_at FROM users WHERE id=? AND username=?`,
-		session.UserID, session.Username.MustString()).Scan(&userUUID, &role, &disabled)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && userUUID.String == "") {
-		return 401, "Unauthorized"
+// valveScopeProblem is an error thrown by freshValveScope (osi-valve-control
+// api.js) or the manual-command boundary (osi-command-ingress): code is the
+// error.code the valve API router reports (osi-scope-helper errors have none).
+type valveScopeProblem struct {
+	status        int
+	code, message string
+}
+
+// valveScope reads the actor's user_uuid and role, refuses a falsy uuid with
+// 401, then runs assertFreshDeviceAccess (with a device) or assertFreshRole
+// (without one), and finally canMutate on the scope's role. Every column keeps
+// the storage class node-sqlite3 hands to the flows.
+func (b *backend) valveScope(ctx context.Context, session auth.Session, eui string) *valveScopeProblem {
+	var userUUID, role storedValue
+	err := b.db.QueryRowContext(ctx, `SELECT user_uuid, role FROM users WHERE id=? AND username=? LIMIT 1`,
+		session.UserID, session.Username.MustString()).Scan(&userUUID, &role)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !userUUID.truthy()) {
+		return &valveScopeProblem{401, "unauthorized", "Unauthorized"}
 	}
 	if err != nil {
 		log.Printf("valve scope user: %v", err)
-		return 500, "unable to resolve scope"
+		return &valveScopeProblem{500, "error", err.Error()}
 	}
-	if disabled.String != "" {
-		return 403, "Forbidden"
-	}
+	var actorScope scopeUser
+	var problem *scopeProblem
 	if eui != "" {
-		var allowed bool
-		err = b.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM devices d
-			JOIN irrigation_zones z ON z.id=d.irrigation_zone_id AND z.deleted_at IS NULL
-			WHERE d.deveui=? AND d.deleted_at IS NULL AND z.zone_uuid IS NOT NULL
-			AND (z.user_id=? OR EXISTS(SELECT 1 FROM user_zone_assignments a
-				WHERE a.zone_uuid=z.zone_uuid AND a.user_uuid=? AND a.deleted_at IS NULL)))`,
-			eui, session.UserID, userUUID).Scan(&allowed)
-		if err != nil {
-			log.Printf("valve scope device: %v", err)
-			return 500, "unable to resolve scope"
-		}
-		if !allowed {
-			return 404, "device not found"
-		}
+		actorScope, problem = b.assertFreshDeviceAccess(ctx, userUUID, eui)
+	} else {
+		actorScope, problem = b.assertFreshRole(ctx, userUUID, role)
 	}
-	if mutate && role != "admin" && role != "researcher" {
-		return 403, "Forbidden"
+	if problem != nil {
+		return &valveScopeProblem{problem.status, "error", problem.message}
 	}
-	return 0, ""
+	if !scopeCanMutate(actorScope.role) {
+		return &valveScopeProblem{403, "forbidden", "insufficient role"}
+	}
+	return nil
+}
+
+// respondValveAPIProblem is the valve API router's catch block.
+func respondValveAPIProblem(w http.ResponseWriter, problem *valveScopeProblem) {
+	if problem.status == 500 {
+		respond(w, 500, jsvalue.Property("error", jsvalue.Str("internal_error")), jsvalue.Property("message", jsvalue.Str("Valve request failed")))
+		return
+	}
+	respond(w, problem.status, jsvalue.Property("error", jsvalue.Str(problem.code)), jsvalue.Property("message", jsvalue.Str(problem.message)))
 }
 
 const valveListSQL = `
@@ -100,15 +111,8 @@ func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, _
 	ctx := r.Context()
 	scoped := scopedAccess()
 	if scoped {
-		if status, detail := b.valveScope(ctx, session, "", true); status != 0 {
-			label := "forbidden"
-			if status == 401 {
-				label = "unauthorized"
-			}
-			if status == 403 && detail == "Forbidden" {
-				detail = "insufficient role"
-			}
-			respond(w, status, jsvalue.Property("error", jsvalue.Str(label)), jsvalue.Property("message", jsvalue.Str(detail)))
+		if problem := b.valveScope(ctx, session, ""); problem != nil {
+			respondValveAPIProblem(w, problem)
 			return
 		}
 	}
@@ -129,12 +133,12 @@ func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, _
 	result := make([]jsvalue.Value, 0, len(valves))
 	for _, row := range valves {
 		if scoped {
-			status, detail := b.valveScope(ctx, session, jsvalue.Upper(row.eui), false)
-			if status == 404 {
+			problem := b.valveScope(ctx, session, jsvalue.Upper(row.eui))
+			if problem != nil && problem.status == 404 {
 				continue
 			}
-			if status != 0 {
-				message(w, status, detail)
+			if problem != nil {
+				respondValveAPIProblem(w, problem)
 				return
 			}
 		}
@@ -295,10 +299,12 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 	ctx := r.Context()
 	scoped := scopedAccess()
 	if scoped {
-		var actor sql.NullString
+		// cancel-ingress: `!actor.user_uuid` is JS truthiness, and the uuid is
+		// bound back with its storage class.
+		var actor storedValue
 		err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=?",
 			session.UserID, session.Username.MustString()).Scan(&actor)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && actor.String == "") {
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !actor.truthy()) {
 			reply(401, "Unauthorized")
 			return
 		}
@@ -306,11 +312,7 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 			reply(500, err.Error())
 			return
 		}
-		if problem := b.assertFreshDeviceAccess(ctx, actor.String, eui); problem != nil {
-			reply(problem.status, problem.message)
-			return
-		}
-		user, problem := b.loadScopeUser(ctx, actor.String)
+		user, problem := b.assertFreshDeviceAccess(ctx, actor, eui)
 		if problem != nil {
 			reply(problem.status, problem.message)
 			return

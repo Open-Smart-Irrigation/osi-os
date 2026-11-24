@@ -103,7 +103,17 @@ type account struct {
 	// Credential, mode and disabled columns keep their storage class: the
 	// shipped code tests typeof and truthiness on what node-sqlite3 returns.
 	passwordHash, mode, disabledAt, serverPasswordHash, offlineVerifier any
-	serverUsername, syncToken, verifierVersion, installationUUID        sql.NullString
+	// String(v || '') and Number(v || 1) read these: a Buffer decodes as
+	// UTF-8 with replacement, and a number keeps its value.
+	serverUsername, syncToken, verifierVersion, installationUUID storedValue
+}
+
+// verifierVersionNumber is Number(user.server_offline_verifier_version || 1).
+func (a account) verifierVersionNumber() float64 {
+	if !a.verifierVersion.truthy() {
+		return 1
+	}
+	return a.verifierVersion.number()
 }
 
 // linkedMode is flows.json auth-process-result:176,
@@ -200,9 +210,11 @@ func (b *backend) matchingAccounts(ctx context.Context, username string) ([]acco
 		if err != nil {
 			return nil, err
 		}
-		if jsvalue.Trim(row.username) == username {
+		// String(row.username || '').trim(): node-sqlite3 decodes TEXT, and
+		// String(Buffer) decodes a BLOB, as UTF-8 with replacement.
+		if jsvalue.Trim(jsvalue.DecodeUTF8(row.username)) == username {
 			local = append(local, row)
-		} else if jsvalue.Trim(row.serverUsername.String) == username {
+		} else if jsvalue.Trim(row.serverUsername.orString("")) == username {
 			linked = append(linked, row)
 		}
 	}
@@ -217,7 +229,7 @@ func linkedPasswordMatches(user account, password jsvalue.Value) (bool, error) {
 	verifier, _ := storedText(user.offlineVerifier)
 	verifier = jsvalue.Trim(verifier)
 	if verifier != "" {
-		subject, err := auth.VerifierSubject(password, jsvalue.Str(user.verifierVersion.String), user.installationUUID.String, linkedGateway(user))
+		subject, err := auth.VerifierSubject(password, jsvalue.Num(user.verifierVersionNumber()), user.installationUUID.orString(""), linkedGateway(user))
 		if err == nil {
 			return auth.ComparePassword(subject, verifier), nil
 		}
@@ -240,7 +252,7 @@ func linkedGateway(user account) string {
 	if eui := auth.GatewayEUI(os.Getenv("LINK_GATEWAY_DEVICE_EUI")); eui != "" {
 		return eui
 	}
-	parts := strings.Split(jsvalue.Trim(user.syncToken.String), ".")
+	parts := strings.Split(jsvalue.Trim(user.syncToken.orString("")), ".")
 	if len(parts) >= 2 && parts[1] != "" {
 		payload, err := auth.DecodeTokenPart(parts[1])
 		if err != nil {

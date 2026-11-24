@@ -248,19 +248,22 @@ func (b *backend) getSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 }
 
 func (b *backend) assertSettingsAdmin(ctx context.Context, session auth.Session) *settingsError {
-	var role, userUUID, disabled sql.NullString
+	// osi-scope-helper assertAuthenticatedRole: `!user.user_uuid` and
+	// `user.disabled_at` are JS truthiness (a Buffer is truthy, even empty),
+	// and `user.role !== 'admin'` holds for anything but the TEXT value.
+	var role, userUUID, disabled storedValue
 	err := b.db.QueryRowContext(ctx, "SELECT role, disabled_at, user_uuid FROM users WHERE id = ? AND username = ? LIMIT 1",
 		session.UserID, session.Username.MustString()).Scan(&role, &disabled, &userUUID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return &settingsError{status: 500, message: "authorization database read failed"}
 	}
-	if errors.Is(err, sql.ErrNoRows) || !userUUID.Valid || userUUID.String == "" {
+	if errors.Is(err, sql.ErrNoRows) || !userUUID.truthy() {
 		return &settingsError{status: 401, message: "Unauthorized"}
 	}
-	if disabled.Valid && disabled.String != "" {
+	if disabled.truthy() {
 		return &settingsError{status: 403, message: "account disabled"}
 	}
-	if role.String != "admin" {
+	if !role.is("admin") {
 		return &settingsError{status: 403, message: "insufficient role"}
 	}
 	return nil

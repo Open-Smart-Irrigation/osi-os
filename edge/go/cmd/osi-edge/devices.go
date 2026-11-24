@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"log"
 	"net/http"
@@ -260,6 +261,7 @@ func listDevicesQuery(scoped bool) string {
 	}
 	return `
     SELECT d.*, iz.zone_uuid AS irrigation_zone_uuid,
+      CASE WHEN typeof(iz.zone_uuid) = 'blob' THEN hex(iz.zone_uuid) END AS __irrigation_zone_uuid_blob,
       (SELECT vae.expectation_id FROM valve_actuation_expectations vae WHERE UPPER(vae.device_eui) = UPPER(d.deveui) AND vae.reconciliation_state IN ('PENDING_OBSERVATION','OBSERVED_RUNNING') ORDER BY vae.commanded_at DESC LIMIT 1) AS active_valve_expectation_id,
       (SELECT vae.reconciliation_state FROM valve_actuation_expectations vae WHERE UPPER(vae.device_eui) = UPPER(d.deveui) AND vae.reconciliation_state IN ('PENDING_OBSERVATION','OBSERVED_RUNNING') ORDER BY vae.commanded_at DESC LIMIT 1) AS active_valve_reconciliation_state,
       (SELECT vae.commanded_at FROM valve_actuation_expectations vae WHERE UPPER(vae.device_eui) = UPPER(d.deveui) AND vae.reconciliation_state IN ('PENDING_OBSERVATION','OBSERVED_RUNNING') ORDER BY vae.commanded_at DESC LIMIT 1) AS active_valve_commanded_at,
@@ -451,17 +453,19 @@ func (b *backend) listDevices(w http.ResponseWriter, r *http.Request, _ params, 
 	if !scoped {
 		args = append(args, session.UserID)
 	} else {
-		var userUUID sql.NullString
+		// assertEnabledAccount(db, user && user.user_uuid): the value keeps
+		// its storage class, and loadUser refuses a falsy one with 500.
+		var userUUID storedValue
 		err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id = ?", userID).Scan(&userUUID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			message(w, 500, err.Error())
 			return
 		}
-		if !userUUID.Valid || userUUID.String == "" {
+		if !userUUID.truthy() {
 			message(w, 500, "resolveScope called without user_uuid")
 			return
 		}
-		if problem := b.assertEnabledAccount(ctx, userUUID.String); problem != nil {
+		if problem := b.assertEnabledAccount(ctx, userUUID); problem != nil {
 			scopeRespond(w, problem)
 			return
 		}
@@ -526,6 +530,17 @@ func nullish(value jsvalue.Value) jsvalue.Value {
 		return jsvalue.Nil()
 	}
 	return value
+}
+
+// irrigationZoneUUID is `d.irrigation_zone_uuid || null`; a BLOB zone_uuid is
+// a Buffer, which is truthy and serializes as {"type":"Buffer","data":[...]}.
+func irrigationZoneUUID(d jsvalue.Value) jsvalue.Value {
+	if blob := d.Get("__irrigation_zone_uuid_blob"); blob.Kind == jsvalue.String {
+		if raw, err := hex.DecodeString(blob.MustString()); err == nil {
+			return storedOf(raw).json()
+		}
+	}
+	return orNil(d.Get("irrigation_zone_uuid"))
 }
 
 func orNil(value jsvalue.Value) jsvalue.Value {
@@ -636,7 +651,7 @@ func (b *backend) deviceWireObject(d, latest jsvalue.Value) jsvalue.Value {
 		jsvalue.Property("sdi12_layout_status", layoutStatus),
 		jsvalue.Property("updated_at", nullish(d.Get("updated_at"))),
 		jsvalue.Property("irrigation_zone_id", nullish(d.Get("irrigation_zone_id"))),
-		jsvalue.Property("irrigation_zone_uuid", orNil(d.Get("irrigation_zone_uuid"))),
+		jsvalue.Property("irrigation_zone_uuid", irrigationZoneUUID(d)),
 		jsvalue.Property("strega_model", orNil(d.Get("strega_model"))),
 		jsvalue.Property("active_valve_actuation", actuation),
 		jsvalue.Property("activeValveActuation", camelActuation),
