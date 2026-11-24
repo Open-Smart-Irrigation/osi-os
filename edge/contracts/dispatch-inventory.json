@@ -1,0 +1,2029 @@
+{
+  "schema": "osi-dispatch-inventory/1",
+  "description": "Dispatch boundaries of the Go port (edge/go) against the shipped Node-RED backend. Seeded from the 24 Nov dispatch review (44 rows) and extended to every Go entry point that reaches an effect sink. Verified by edge/harness/verify-dispatch-inventory.js.",
+  "checkedAt": "54def6ca17",
+  "rules": [
+    "1. A change that adds or alters a Go path ending in an effect (a ChirpStack call, a cloud publish, an outbox row, a history row, a file write, a hold file) adds or updates its entry in `edge/contracts/dispatch-inventory.json` in the same pull request, before review. The verifier finds Go entry points that reach a sink with no entry and fails on them.",
+    "2. Reviewers check the diff against the inventory. For each entry the diff touches, they confirm that every check still has its Go line, that the Go line still makes the same test as the JavaScript line, and that the probe still covers it. They do not rediscover the boundaries from scratch.",
+    "3. A check with no Go line (`go: null`), no probe (`probe: null`) or `status: \"open\"` blocks the merge. `node edge/harness/verify-dispatch-inventory.js` exits 1 while any such check exists."
+  ],
+  "reviewerSteps": [
+    "Run `node edge/harness/verify-dispatch-inventory.js`. A FAIL line names the entry, the check and the reason; \"reaches ... but no inventory entry lists it\" prints the Go call chain from the entry point to the sink.",
+    "For each entry point in the diff, open its section below and read the JS and Go lines of every check side by side. A Go change that moves a check after a write, drops it or widens it is the finding.",
+    "Replay the listed probe against the Go build (`node edge/harness/record.js --replay <oracle cassette> --out <dir> --backend-cmd <osi-edge>`). A red step on a check marked ok is a regression.",
+    "Run `node edge/harness/verify-dispatch-inventory.js --scan` to see every entry point and the effects the static scan reaches from it."
+  ],
+  "updateProcedure": [
+    "Every reference is `path:line` or `path:start-end` plus an excerpt. The excerpt must occur exactly once in the file, on the first line of the range.",
+    "When code above a reference moves, the verifier reports \"excerpt is now at line N\". Run `node edge/harness/verify-dispatch-inventory.js --fix-lines` to shift those references, check the diff of the JSON, then regenerate this file with `--write-markdown`.",
+    "When the excerpt itself changes or stops being unique, edit the reference by hand: pick a new excerpt from the first line of the range that occurs once in the file.",
+    "In `flows.json` a function node keeps its whole body on its `\"func\"` line, so a reference to a flow node is that line plus an excerpt from the body.",
+    "When a fix lands for an open check, set its `go`, `goExcerpt` and `status: \"ok\"`, keep `finding` for the record, and regenerate this file. `node --test edge/harness/test/dispatch-inventory.test.js` fails if this file is stale."
+  ],
+  "probeNotes": [
+    "Probes are T1 scenarios. Record on the Node-RED oracle with `node edge/harness/record.js <scenario.json> --out <dir>` and replay on Go with `--replay <dir> --backend-cmd <osi-edge>`. The recorder needs `scripts/fixtures/release-smoke/node_modules` (npm ci in that directory) and the pinned oracle Node.",
+    "The review probes live in `edge/harness/scenarios/dispatch/rd-*.json`; the probes added with this contract are `dc-*.json`. All of them were recorded once on Node-RED at 54def6ca17.",
+    "`rd-noapp-manual` and `dc-noapp-daily` need CHIRPSTACK_APP_ACTUATORS empty on both sides. Record with `OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-noapp-node.sh node edge/harness/record.js ...`; the wrapper starts the pinned Node with `oracle-noapp-preload.cjs`, which blanks the variable after the release-smoke runtime assigns it. Replay Go through a wrapper that runs `env -u CHIRPSTACK_APP_ACTUATORS <osi-edge> \"$@\"`.",
+    "`dc-cloud-status` sets `\"cloud\": true`, so the cassette holds the cloud broker traffic of a manual open, a one-time open and a 06:00 open.",
+    "Scenarios whose description says \"Record with --scoped\" (for example r6-auth-valve-actor-scoped) need `--scoped` on the record command."
+  ],
+  "probeEvidence": [
+    "`rd-nonhex-eui`: Node-RED answers 503 `invalid_device_eui` to all five manual commands (open, CLOSE, CLOSE_FOR_DURATION, a 6-character EUI, a 15-hex EUI) with no radio call and no row; the one-time tick writes only its intent row.",
+    "`rd-once-clock-nonhex`: the one-time tick writes one intent row and the clock tick one push row; neither calls the radio.",
+    "`rd-daily-nonhex`: the 06:00 tick enqueues `4114` to the lowercase-stored valve and nothing to `NOTAHEXEUI000002`.",
+    "`rd-clock-invalid-last`: neither clock tick writes a row or calls the radio.",
+    "`rd-daily-blob-valve`: the 06:00 tick writes one `irrigation_events` row and nothing else.",
+    "`rd-noapp-manual` (no-app wrapper): three 503 `transport_unavailable` answers, no radio call, no row.",
+    "`rd-once-real-duration`: one enqueue `4107` to the valid valve; the schedule with the REAL duration is refused on its own.",
+    "`rd-cancel-nonhex` and `rd-cancel-nonhex-flush`: each cancel answers 200 `cancelled` with no radio call, because the stand-in queue holds no item.",
+    "`dc-cloud-status` (cloud captured): the manual open publishes `command_ack` twice and `status`; the one-time tick publishes nothing; the 06:00 tick publishes `status`. Go at 54def6ca17 replays RED 7/9: the manual open sends none of the three messages, and the 06:00 step differs only in the MQTT message id.",
+    "`dc-valve-user-missing`: 401 `User not found` with no row and no radio call; after the username is restored the open is accepted. Go replays GREEN 7/7.",
+    "`dc-noapp-daily` (no-app wrapper): the 06:00 tick writes its event row and schedule stamp and makes no radio call. Go, run with the variable unset, replays GREEN 6/6.",
+    "`dc-scoped-zone-create` (`--scoped`): the admin create answers 201; after the role becomes viewer the create answers 403 with no row. Go replays GREEN 5/5."
+  ],
+  "sinkNotes": [
+    "ChirpStack DeviceService requests, keyed by the `api.<X>Request{` literal: Enqueue (enqueue), FlushDeviceQueue (flush), CreateDevice (device-create), CreateDeviceKeys and UpdateDeviceKeys (device-keys), UpdateDevice (device-update), DeleteDevice (device-delete). Get and List requests are reads. Any other request type fails the scan until it gets a class in `edge/harness/lib/dispatch-scan.js`.",
+    "Cloud MQTT: `.cloud.Publish(` and `cloudmqtt.Start(` (cloud-mqtt).",
+    "Outbox: `INSERT INTO sync_outbox`, and any INSERT, UPDATE, DELETE or upsert on a table whose trigger in `database/seed-blank.sql` inserts into sync_outbox (outbox). History: writes to a table whose trigger inserts into sync_history_dirty_keys (history).",
+    "Files: `os.WriteFile`, `os.CreateTemp`, `os.Rename`, `os.Remove` and similar (file-write; hold-file when the path names a recovery hold or lock).",
+    "Expected absent: local MQTT publishes and hold-file writes. A Go site for either fails the scan.",
+    "The call graph is name-based and over-approximates: a function name resolves to every Go function the call form allows. An entry that shares a handler with another route (GET schedules, login) therefore has an entry of its own whose checks show the branch that keeps it away from the effect.",
+    "Shared entries (kind shared) cover a sink function many entry points reach, such as the auth secret write. The walk stops at a shared function and the shared entry carries its checks."
+  ],
+  "entries": [
+    {
+      "id": "valve-manual",
+      "rows": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/valve/:deveui",
+        "go": "edge/go/cmd/osi-edge/valve_commands.go:77",
+        "goExcerpt": "func (b *backend) commandValve("
+      },
+      "effects": [
+        "enqueue",
+        "history",
+        "outbox",
+        "actuator-log",
+        "ledger",
+        "valve-state",
+        "cloud-mqtt"
+      ],
+      "boundary": "ChirpStack enqueue; valve_actuation_expectations, actuator_log, applied_commands, devices.target_state; cloud status and command_ack.",
+      "checks": [
+        {
+          "id": "bearer",
+          "row": 1,
+          "what": "Bearer token present and valid; deveui non-empty",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/manual-ingress.js:119-123",
+          "jsExcerpt": "const auth = verifyBearer(msg.req?.headers?.authorization);",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:78-86",
+          "goExcerpt": "session, ok := b.valveUser(w, r, false)",
+          "order": 1,
+          "probe": "edge/harness/scenarios/070-timed-open.json#open-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "scoped-actor",
+          "row": 2,
+          "what": "Scoped: actor row, non-empty user_uuid, fresh device access, canMutate; before action parsing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/manual-ingress.js:126-172",
+          "jsExcerpt": "if (String(env.get('OSI_SCOPED_ACCESS') || '') === '1') {",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:88-102",
+          "goExcerpt": "scoped := scopedAccess()",
+          "order": 2,
+          "probe": "edge/harness/scenarios/r6-auth-valve-actor-scoped.json#blob-empty-open",
+          "status": "ok"
+        },
+        {
+          "id": "action-duration",
+          "row": 3,
+          "what": "Action and duration validation (integer 1-255 for timed actions)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/manual-ingress.js:174-217",
+          "jsExcerpt": "const body = (msg.payload && typeof msg.payload === 'object') ? msg.payload : {}",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:104-110",
+          "goExcerpt": "body := request.Value",
+          "order": 3,
+          "probe": "edge/harness/scenarios/070-timed-open.json#open-zero-refused",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:212-273",
+              "excerpt": "func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes in"
+            }
+          ]
+        },
+        {
+          "id": "user-exists",
+          "row": 4,
+          "what": "Token user row exists (id and username), else 401",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/manual-ingress.js:220-230",
+          "jsExcerpt": "msg.topic = 'SELECT id FROM users WHERE id = ' + auth.userId + ' AND username = ",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:115-125",
+          "goExcerpt": "var actor storedValue",
+          "order": 4,
+          "probe": "edge/harness/scenarios/dispatch/dc-valve-user-missing.json#open-user-missing",
+          "status": "ok"
+        },
+        {
+          "id": "device-row",
+          "row": 5,
+          "what": "Device row exists (404), is STREGA (409), is owned by the user (403)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/manual-ingress.js:247-278",
+          "jsExcerpt": "const rows = Array.isArray(msg.payload) ? msg.payload : [];",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:126-135",
+          "goExcerpt": "valve, err := b.findValve(ctx, eui, false)",
+          "order": 5,
+          "probe": "edge/harness/scenarios/070-timed-open.json#open-unknown-device",
+          "status": "ok"
+        },
+        {
+          "id": "dispatch-scope",
+          "row": 6,
+          "what": "Dispatch scope re-check for timed opens: trimmed actor; scope_actor_required / scope_denied with a REJECTED_PERMANENT ACK",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:336-432",
+          "jsExcerpt": "const actorUuid = String(",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:137-148",
+          "goExcerpt": "// live-authorize: String(msg.actor_user_uuid || '').trim() || null. A",
+          "order": 6,
+          "probe": "edge/harness/scenarios/r6-auth-valve-actor-scoped.json#text-padded-open",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:163-210",
+              "excerpt": "func (b *backend) valveDispatchScopeProblem(ctx context.Context, eui, actor stri"
+            }
+          ]
+        },
+        {
+          "id": "actuators-app",
+          "row": 7,
+          "what": "Encoder refuses with 503 transport_unavailable when CHIRPSTACK_APP_ACTUATORS is empty, before any write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:165-170",
+          "jsExcerpt": "if (!actuatorsAppId) {",
+          "go": null,
+          "order": 7,
+          "probe": "edge/harness/scenarios/dispatch/rd-noapp-manual.json#open",
+          "status": "open",
+          "finding": "B4",
+          "note": "Being fixed on fix/dispatch-r1. Go checks the variable only on the 06:00 path."
+        },
+        {
+          "id": "dispatch-error",
+          "row": 8,
+          "what": "_stregaDispatchError short-circuit: a transport refusal answers 503 with no write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:183-188",
+          "jsExcerpt": "if (msg._stregaDispatchError) {",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:143-145",
+          "goExcerpt": "if problem := b.valveDispatchScopeProblem(ctx, valve.eui, actorText); problem !=",
+          "order": 8,
+          "probe": "edge/harness/scenarios/dispatch/rd-nonhex-eui.json#open-nonhex",
+          "status": "ok",
+          "note": "The probe turns green on Go once B1 lands; it is the only probe that reaches this short-circuit."
+        },
+        {
+          "id": "hex-eui",
+          "row": 9,
+          "what": "normalizeDevice: deveui must match ^[0-9A-F]{16}$ after trim and upper-case (executeValveAttempt, enqueueValveCommandWithRetry)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:56-60",
+          "jsExcerpt": "function normalizeDevice(value) {",
+          "go": null,
+          "order": 9,
+          "probe": "edge/harness/scenarios/dispatch/rd-nonhex-eui.json#open-nonhex",
+          "status": "open",
+          "finding": "B1",
+          "note": "Being fixed on fix/dispatch-r1.",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1236",
+              "excerpt": "const device = normalizeDevice(deviceEui || (command && (command.device_eui || c"
+            },
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1131",
+              "excerpt": "const device = normalizeDevice(deviceEui || (item && item.devEui));"
+            }
+          ]
+        },
+        {
+          "id": "reservation",
+          "row": 10,
+          "what": "Per-device writer; findByCommand replay; findConflict with the ordinary rule (stored conditional owner only) answers valve_busy",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1245",
+          "jsExcerpt": "return withValveWriter(device, async () => {\n    const firstContext = runtimeAttemptContext(trustedContext, now);",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:113",
+          "goExcerpt": "valveWriter.Lock()",
+          "order": 10,
+          "probe": "edge/harness/scenarios/071-valve-hold.json#conditional-busy",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:409-469",
+              "excerpt": "async function findConflict(tx, deviceEui, id, nowMs, effectContext = {}) {"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_effects.go:16-70",
+              "excerpt": "func (b *backend) conditionalValveHold(ctx context.Context, valve valveDevice, i"
+            }
+          ]
+        },
+        {
+          "id": "state-read-in-lock",
+          "row": 11,
+          "what": "The reservation reads devices.current_state inside its transaction",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1267-1269",
+          "jsExcerpt": "const liveDevice = await tx.get('SELECT current_state, updated_at FROM devices W",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:126",
+          "goExcerpt": "valve, err := b.findValve(ctx, eui, false)",
+          "order": 11,
+          "probe": "edge/harness/scenarios/070-timed-open.json#open-again",
+          "status": "ok",
+          "note": "Ordering property. The probe exercises the read on both backends; a race between the read and the lock is not deterministic under the harness."
+        },
+        {
+          "id": "command-mutated",
+          "row": 12,
+          "what": "command_mutated refusal; Go bounds the route duration to an integer 1-255 instead",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:297-307",
+          "jsExcerpt": "if (timedOpen && msg._stregaDispatchCommand) {",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:212-273",
+          "goExcerpt": "func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes in",
+          "order": 12,
+          "probe": "edge/harness/scenarios/070-timed-open.json#open-256-refused",
+          "status": "ok"
+        },
+        {
+          "id": "target-state",
+          "row": 13,
+          "what": "devices.target_state written only when ACCEPTED and not replayed",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:355-367",
+          "jsExcerpt": "if (action && transportResult && transportResult.phase === 'ACCEPTED' && transpo",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:253-258",
+          "goExcerpt": "if phase == \"ACCEPTED\" && options.scheduleID == \"\" {",
+          "order": 13,
+          "probe": "edge/harness/scenarios/072-valve-cancel.json#single-open",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:475-484",
+              "excerpt": "func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, "
+            }
+          ]
+        },
+        {
+          "id": "cloud-status",
+          "what": "After an accepted manual open Node-RED publishes devices/{eui}/command_ack twice and devices/{eui}/status to the cloud broker",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4158",
+          "jsExcerpt": "var statusMsg = {",
+          "go": null,
+          "order": 14,
+          "probe": "edge/harness/scenarios/dispatch/dc-cloud-status.json#open-manual",
+          "status": "open",
+          "finding": "D1",
+          "note": "New in this contract: Go does less. Go publishes status only for schedulerReason (valve_transport.go:254), so a manual open sends neither message (replay RED 7/9 on Go at 54def6ca17)."
+        }
+      ]
+    },
+    {
+      "id": "daily-0600",
+      "rows": [
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        44
+      ],
+      "entry": {
+        "kind": "timer",
+        "name": "daily-schedule-0600",
+        "go": "edge/go/cmd/osi-edge/daily_schedule.go:30",
+        "goExcerpt": "func (b *backend) dailyScheduleTick("
+      },
+      "effects": [
+        "enqueue",
+        "history",
+        "outbox",
+        "schedule-state",
+        "actuator-log",
+        "cloud-mqtt"
+      ],
+      "boundary": "ChirpStack enqueue; irrigation_events, irrigation_schedules.last_triggered_at; cloud devices/{eui}/status.",
+      "checks": [
+        {
+          "id": "zone-query",
+          "row": 14,
+          "what": "Zone query: enabled, not deleted, no live policy, first owner-matching STREGA",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/queries.js:8-62",
+          "jsExcerpt": "iz.id AS zone_id,",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_queries.go:7-60",
+          "goExcerpt": "const dailyZonesQuery = `SELECT",
+          "order": 1,
+          "probe": "edge/harness/scenarios/090-daily-schedule.json#swt-and-dendro-skips",
+          "status": "ok"
+        },
+        {
+          "id": "scope-holders",
+          "row": 15,
+          "what": "Scoped: enabled_scope_holders < 1 disables the schedule",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:106-121",
+          "jsExcerpt": "if (String(env.get('OSI_SCOPED_ACCESS') || '') === '1' &&",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:63-67",
+          "goExcerpt": "if scopedAccess() && zone.Get(\"enabled_scope_holders\").MustNumber() < 1 {",
+          "order": 2,
+          "probe": "edge/harness/scenarios/090-daily-schedule.json#without-enabled-scope-holders",
+          "status": "ok"
+        },
+        {
+          "id": "valve-string",
+          "row": 16,
+          "what": "valveOk requires typeof valve_deveui === 'string' with length > 0",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:124",
+          "jsExcerpt": "const valveOk = (typeof valveDevEui === 'string' && valveDevEui.length > 0);",
+          "go": null,
+          "order": 3,
+          "probe": "edge/harness/scenarios/dispatch/rd-daily-blob-valve.json#daily-tick",
+          "status": "open",
+          "finding": "B3",
+          "note": "Being fixed on fix/dispatch-r1. Go uses valve.Truthy() (daily_schedule.go:160, 242), which passes a BLOB.",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:204",
+              "excerpt": "if (!valveOk) {\n    const payloadJson = {"
+            },
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:331",
+              "excerpt": "if (!valveOk) {\n  const payloadJson = {"
+            }
+          ]
+        },
+        {
+          "id": "debounce-threshold",
+          "row": 17,
+          "what": "Same-UTC-day debounce; threshold; duration clamp",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:37-56",
+          "jsExcerpt": "const __scheduleDebounce = sameLogicalWindow(Date.now(), zone.last_triggered_at)",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:127-139",
+          "goExcerpt": "minutes = min(240, minutes)",
+          "order": 4,
+          "probe": "edge/harness/scenarios/090-daily-schedule.json#swt-same-utc-day",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:354-368",
+              "excerpt": "// Decision rule: irrigate when mean_kpa >= threshold"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/daily_schedule.go:161-167",
+              "excerpt": "reason = \"missing_valve\""
+            }
+          ]
+        },
+        {
+          "id": "system-actuation",
+          "row": 18,
+          "what": "_systemActuation with source scheduler is exempt from the scope gate",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:303",
+          "jsExcerpt": "return [{ payload: cmd, _systemActuation: true, _stregaInternalSource: \"schedule",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:113-114",
+          "goExcerpt": "_, _, err = b.dispatchValve(ctx, found, uuid.NewString(), valveOpen, int(d.minut",
+          "order": 5,
+          "probe": "edge/harness/scenarios/090-daily-schedule.json#dendro-10",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:352-353",
+              "excerpt": "const systemActuation = msg._systemActuation === true && (msg._stregaInternalSou"
+            }
+          ]
+        },
+        {
+          "id": "actuators-app",
+          "row": 19,
+          "what": "Encoder refuses when CHIRPSTACK_APP_ACTUATORS is empty",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:165",
+          "jsExcerpt": "if (!actuatorsAppId) {",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:98-100",
+          "goExcerpt": "if jsvalue.Trim(os.Getenv(\"CHIRPSTACK_APP_ACTUATORS\")) == \"\" {",
+          "order": 6,
+          "probe": "edge/harness/scenarios/dispatch/dc-noapp-daily.json#daily-tick",
+          "status": "ok",
+          "note": "Record with the no-app oracle wrapper (see Running the probes)."
+        },
+        {
+          "id": "command-mutated",
+          "row": 20,
+          "what": "command_mutated for a fractional stored duration",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:297-307",
+          "jsExcerpt": "if (timedOpen && msg._stregaDispatchCommand) {",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:101-104",
+          "goExcerpt": "// A fractional legacy duration fails the encoder's frame/authorization comparis",
+          "order": 7,
+          "probe": "edge/harness/scenarios/092-daily-data-edges.json#fractional-legacy-swt-duration",
+          "status": "ok"
+        },
+        {
+          "id": "state-read-order",
+          "row": 21,
+          "what": "The reservation reads the device's current_state inside its transaction; Go reads it in findValve before taking valveWriter",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1267",
+          "jsExcerpt": "const liveDevice = await tx.get('SELECT current_state, updated_at FROM devices W",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:106",
+          "goExcerpt": "found, err := b.findValve(ctx, eui, false)",
+          "order": 8,
+          "probe": "edge/harness/scenarios/090-daily-schedule.json#swt-and-dendro-skips",
+          "status": "ok",
+          "note": "Ordering property. The probe exercises the read on both backends; a race between the read and the lock is not deterministic under the harness. The review accepted this reorder as timing-only."
+        },
+        {
+          "id": "hex-eui",
+          "row": 22,
+          "what": "normalizeDevice: the encoder trims and upper-cases the stored deveui and refuses non-16-hex",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:101",
+          "jsExcerpt": "const devEui = msg.payload.device && msg.payload.device.devEui ? String(msg.payl",
+          "go": null,
+          "order": 9,
+          "probe": "edge/harness/scenarios/dispatch/rd-daily-nonhex.json#daily-tick",
+          "status": "open",
+          "finding": "B1",
+          "note": "Being fixed on fix/dispatch-r1. Go opens NOTAHEXEUI000002.",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:56-60",
+              "excerpt": "function normalizeDevice(value) {"
+            }
+          ]
+        },
+        {
+          "id": "lowercase-eui",
+          "row": 22,
+          "what": "executeValveAttempt matches the stored deveui with UPPER(deveui), so a lowercase stored EUI still opens",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1267",
+          "jsExcerpt": "const liveDevice = await tx.get('SELECT current_state, updated_at FROM devices W",
+          "go": null,
+          "order": 10,
+          "probe": "edge/harness/scenarios/dispatch/rd-daily-nonhex.json#daily-tick",
+          "status": "open",
+          "finding": "S1",
+          "note": "Being fixed on fix/dispatch-r1. Go matches deveui = ? exactly (valve_commands.go:46) and sends nothing to a840410000000099."
+        },
+        {
+          "id": "conflict",
+          "row": 23,
+          "what": "Conflict check answers valve_busy",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:409-469",
+          "jsExcerpt": "async function findConflict(tx, deviceEui, id, nowMs, effectContext = {}) {",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:140",
+          "goExcerpt": "busy, err := b.conditionalValveHold(ctx, valve, commandID, time.Now())",
+          "order": 11,
+          "probe": "edge/harness/scenarios/090-daily-schedule.json#swt-and-dendro-skips",
+          "status": "ok"
+        },
+        {
+          "id": "schedule-stamp",
+          "what": "An IRRIGATE decision stamps irrigation_schedules.last_triggered_at (outbox row through trg_sync_schedules_outbox_au when linked)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:303",
+          "jsExcerpt": "return [{ payload: cmd, _systemActuation: true, _stregaInternalSource: \"schedule",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:93-97",
+          "goExcerpt": "at := valveISO(now)",
+          "order": 12,
+          "probe": "edge/harness/scenarios/090-daily-schedule.json#swt-and-dendro-skips",
+          "status": "ok"
+        },
+        {
+          "id": "cloud-status",
+          "row": 44,
+          "what": "An accepted 06:00 open publishes devices/{eui}/status to the cloud broker",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4158",
+          "jsExcerpt": "var statusMsg = {",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:294-301",
+          "goExcerpt": "gateway := jsvalue.Upper(jsvalue.Trim(os.Getenv(\"DEVICE_EUI\")))",
+          "order": 13,
+          "probe": "edge/harness/scenarios/dispatch/dc-cloud-status.json#daily-tick",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "valve-once",
+      "rows": [
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "entry": {
+        "kind": "timer",
+        "name": "valve-once-tick",
+        "go": "edge/go/cmd/osi-edge/valve_once.go:36",
+        "goExcerpt": "func (b *backend) valveOnceTick("
+      },
+      "effects": [
+        "enqueue",
+        "history",
+        "outbox",
+        "schedule-state",
+        "actuator-log",
+        "cloud-mqtt"
+      ],
+      "boundary": "ChirpStack enqueue; once intents, valve_schedules.once_state, actuator_log, irrigation_events.",
+      "checks": [
+        {
+          "id": "due-rows",
+          "row": 24,
+          "what": "Stale ATTEMPTED becomes UNKNOWN; due rows; intent insert",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:983-990",
+          "jsExcerpt": "// (I3) AND d.deleted_at IS NULL: a soft-deleted device's PENDING ONCE rows must",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:43-74",
+          "goExcerpt": "_, err := b.db.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='U",
+          "order": 1,
+          "probe": "edge/harness/scenarios/054-schedule-imported-once-due.json#dispatch-due-imported-once",
+          "status": "ok"
+        },
+        {
+          "id": "historical-marker",
+          "row": 25,
+          "what": "A historical actuator_log marker marks the schedule FIRED with no send",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1000-1007",
+          "jsExcerpt": "const historical = await tx.get(\"SELECT created_at FROM actuator_log WHERE actio",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:123-139",
+          "goExcerpt": "if _, err := tx.ExecContext(ctx, \"DELETE FROM valve_once_dispatch_intents WHERE ",
+          "order": 2,
+          "probe": "edge/harness/scenarios/074-valve-timers.json#tick-with-previous-attempts",
+          "status": "ok"
+        },
+        {
+          "id": "replay-settlement",
+          "row": 26,
+          "what": "Accepted replay or uncertain settlement",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1008-1018",
+          "jsExcerpt": "let transportState = null;",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:146-155",
+          "goExcerpt": "if phase == \"ATTEMPTED\" || phase == \"UNKNOWN\" || state.Get(\"attempted_at\").Truth",
+          "order": 3,
+          "probe": "edge/harness/scenarios/054-schedule-imported-once-due.json#retry-does-not-duplicate-imported-once",
+          "status": "ok"
+        },
+        {
+          "id": "grace-cutoff",
+          "row": 27,
+          "what": "10-minute grace and snapshot cutoff mark the schedule SKIPPED",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1019-1030",
+          "jsExcerpt": "const fireMs = Date.parse(current.fire_at);",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:157-163",
+          "goExcerpt": "if row.minutes < 1 || row.minutes > 255 {",
+          "order": 4,
+          "probe": "edge/harness/scenarios/074-valve-timers.json#tick-due-once",
+          "status": "ok"
+        },
+        {
+          "id": "reservation-recheck",
+          "row": 28,
+          "what": "Re-check in the reservation transaction: intent state, ONCE, PENDING, enabled, not deleted, device not deleted. Go holds valveWriter for the whole tick instead",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1256-1263",
+          "jsExcerpt": "if (onceScheduleUuid) {",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:38",
+          "goExcerpt": "defer valveWriter.Unlock()",
+          "order": 5,
+          "probe": "edge/harness/scenarios/074-valve-timers.json#tick-due-once",
+          "status": "ok",
+          "note": "Equal by construction: the schedule routes take valveWriter too (valve_schedule_api.go). Ordering property. The probe exercises the read on both backends; a race between the read and the lock is not deterministic under the harness."
+        },
+        {
+          "id": "duration-integer",
+          "row": 29,
+          "what": "durationMinutes must be an integer 1-255, else invalid_duration for that one schedule only",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:79-83",
+          "jsExcerpt": "function durationMinutes(command) {",
+          "go": null,
+          "order": 6,
+          "probe": "edge/harness/scenarios/dispatch/rd-once-real-duration.json#once-tick",
+          "status": "open",
+          "finding": "L1",
+          "note": "Being fixed on fix/dispatch-r1. Go scans the column into int (valve_once.go:103), so one REAL fails the whole tick."
+        },
+        {
+          "id": "hex-eui",
+          "row": 30,
+          "what": "normalizeDevice before the one-time open",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1236",
+          "jsExcerpt": "const device = normalizeDevice(deviceEui || (command && (command.device_eui || c",
+          "go": null,
+          "order": 7,
+          "probe": "edge/harness/scenarios/dispatch/rd-once-clock-nonhex.json#once-tick",
+          "status": "open",
+          "finding": "B1",
+          "note": "Being fixed on fix/dispatch-r1."
+        },
+        {
+          "id": "no-status",
+          "what": "A one-time open does not publish devices/{eui}/status (the worker calls executeValveAttempt directly, not the status node)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1054",
+          "jsExcerpt": "command.transportResult = await dispatch.executeValveAttempt({",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:253",
+          "goExcerpt": "if phase == \"ACCEPTED\" && options.scheduleID == \"\" {",
+          "order": 8,
+          "probe": "edge/harness/scenarios/dispatch/dc-cloud-status.json#once-tick",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "valve-cancel",
+      "rows": [
+        31,
+        32
+      ],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/valve/:deveui/cancel",
+        "aliases": [
+          "POST /api/v1/valves/:deveui/cancel"
+        ],
+        "go": "edge/go/cmd/osi-edge/valve_routes.go:280",
+        "goExcerpt": "func (b *backend) cancelValve("
+      },
+      "effects": [
+        "flush",
+        "enqueue",
+        "history",
+        "outbox",
+        "valve-state"
+      ],
+      "boundary": "ChirpStack flush and restore enqueue; CANCELLED expectation; outbox.",
+      "checks": [
+        {
+          "id": "bearer",
+          "row": 31,
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/cancel-ingress.js:68-71",
+          "jsExcerpt": "function verifyBearer(authHeader) { delete msg._osiAuthFailure;",
+          "go": "edge/go/cmd/osi-edge/valve_routes.go:280-299",
+          "goExcerpt": "func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, ",
+          "order": 1,
+          "probe": "edge/harness/scenarios/078-valve-cancel-v1.json#missing-bearer",
+          "status": "ok"
+        },
+        {
+          "id": "device-owner",
+          "row": 31,
+          "what": "Scoped actor; device by UPPER(deveui), not deleted; STREGA; owner (unscoped only)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/cancel-ingress.js:120-163",
+          "jsExcerpt": "const auth = verifyBearer(msg.req && msg.req.headers && msg.req.headers.authoriz",
+          "go": "edge/go/cmd/osi-edge/valve_routes.go:302-345",
+          "goExcerpt": "// cancel-ingress: `!actor.user_uuid` is JS truthiness, and the uuid is",
+          "order": 2,
+          "probe": "edge/harness/scenarios/078-valve-cancel-v1.json#other-owner",
+          "status": "ok"
+        },
+        {
+          "id": "selection",
+          "row": 32,
+          "what": "cancelActuation: writer only for a 16-hex key; device and type; selection of the active open",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/cancel.js:392-398",
+          "jsExcerpt": "async function cancelActuation(args) {",
+          "go": "edge/go/cmd/osi-edge/valve_routes.go:346-376",
+          "goExcerpt": "var expectation string",
+          "order": 3,
+          "probe": "edge/harness/scenarios/dispatch/rd-cancel-nonhex.json#cancel-nonhex",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/cancel.js:446-471",
+              "excerpt": "async function cancelActuationLocked({ db, deviceEui, expectationId, all, reason"
+            }
+          ]
+        },
+        {
+          "id": "ordinary-flush",
+          "row": 32,
+          "what": "Ordinary cancel flushes the queue and re-enqueues the other items (flushDeviceQueue, no hex gate)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/cancel.js:325-375",
+          "jsExcerpt": "async function removeTargetDownlink({ eui, target, active, flushQueue, readQueue",
+          "go": "edge/go/cmd/osi-edge/valve_cancel.go:89-92",
+          "goExcerpt": "func (radio *valveRadio) flushValveQueue(ctx context.Context, eui string) error ",
+          "order": 4,
+          "probe": "edge/harness/scenarios/072-valve-cancel.json#cancel-single",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_cancel.go:246",
+              "excerpt": "reply, err := radio.Enqueue(callCtx, &api.EnqueueDeviceQueueItemRequest{"
+            }
+          ]
+        },
+        {
+          "id": "conditional-flush-hex",
+          "row": 32,
+          "what": "Conditional cancel flushes through dispatch.flushValveQueue, which refuses a non-16-hex deveui",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1811",
+          "jsExcerpt": "const device = normalizeDevice(deviceEui);\n  if (!db || !transport) throw new TypeError('flushValveQueue requires db and transport');",
+          "go": null,
+          "order": 5,
+          "probe": "edge/harness/scenarios/dispatch/rd-cancel-nonhex-flush.json#cancel-conditional-nonhex",
+          "status": "open",
+          "finding": "B1-cancel",
+          "note": "Not in the review's B1 fix list. Go's cancelConditionalValve (valve_cancel_conditional.go:108) has no gate; the probe makes no radio call on Node-RED because the stand-in queue is empty, so the flush branch is unprobed."
+        }
+      ]
+    },
+    {
+      "id": "valve-clock-sync",
+      "rows": [
+        33,
+        34,
+        35
+      ],
+      "entry": {
+        "kind": "timer",
+        "name": "valve-clock-tick",
+        "go": "edge/go/cmd/osi-edge/valve_timers.go:23",
+        "goExcerpt": "func (b *backend) valveClockTick("
+      },
+      "effects": [
+        "enqueue",
+        "outbox",
+        "push-state"
+      ],
+      "boundary": "ChirpStack enqueue on FPort 12/13; valve_schedule_pushes, valve_settings.",
+      "checks": [
+        {
+          "id": "due-or-dst",
+          "row": 33,
+          "what": "Scheduled STREGA, not deleted; last = Date.parse(stamp); due after 7 d or on an offset change; skip otherwise",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1207-1219",
+          "jsExcerpt": "const valves = await db.all(`SELECT d.deveui, iz.timezone AS zone_timezone, vs.s",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:43-80",
+          "goExcerpt": "rows, err := b.db.QueryContext(ctx, `SELECT d.deveui, z.timezone, v.strega_gener",
+          "order": 1,
+          "probe": "edge/harness/scenarios/074-valve-timers.json#clock-with-weekly",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_timers.go:224-232",
+              "excerpt": "func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no"
+            }
+          ]
+        },
+        {
+          "id": "unparseable-stamp",
+          "row": 33,
+          "what": "An unparseable stamp gives NaN in JS, so the valve is never due",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1220-1223",
+          "jsExcerpt": "const last = v.last_clock_sync_queued_at ? Date.parse(v.last_clock_sync_queued_a",
+          "go": null,
+          "order": 2,
+          "probe": "edge/harness/scenarios/dispatch/rd-clock-invalid-last.json#clock-tick",
+          "status": "open",
+          "finding": "B2",
+          "note": "Being fixed on fix/dispatch-r1. Go turns it into the zero time and sends (valve_timers.go:78, 225)."
+        },
+        {
+          "id": "previous-unsettled",
+          "row": 34,
+          "what": "A previous CLOCK_SYNC not settled (with a phase, or QUEUED) skips the valve",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1233-1240",
+          "jsExcerpt": "// fresh clock sync becomes a new intent 24 h after an unacknowledged one, never",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:233-245",
+          "goExcerpt": "var priorJSON sql.NullString",
+          "order": 3,
+          "probe": "edge/harness/scenarios/070-timed-open.json#tick-clock",
+          "status": "ok"
+        },
+        {
+          "id": "hex-eui",
+          "row": 35,
+          "what": "normalizeDevice in queuePushes before the enqueue",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1131",
+          "jsExcerpt": "const device = normalizeDevice(deviceEui || (item && item.devEui));",
+          "go": null,
+          "order": 4,
+          "probe": "edge/harness/scenarios/dispatch/rd-once-clock-nonhex.json#clock-tick",
+          "status": "open",
+          "finding": "B1",
+          "note": "Being fixed on fix/dispatch-r1."
+        }
+      ]
+    },
+    {
+      "id": "valve-clock-housekeeping",
+      "rows": [
+        36,
+        37,
+        38
+      ],
+      "entry": {
+        "kind": "timer",
+        "name": "valve-clock-tick",
+        "go": "edge/go/cmd/osi-edge/valve_timers.go:23",
+        "goExcerpt": "func (b *backend) valveClockTick("
+      },
+      "effects": [
+        "enqueue",
+        "flush",
+        "outbox",
+        "push-state",
+        "schedule-state"
+      ],
+      "boundary": "Plan snapshot enqueue; pending clears (flush and enqueue); SKIP_TODAY reset; decommission.",
+      "checks": [
+        {
+          "id": "snapshot",
+          "row": 36,
+          "what": "Snapshot due, debounce, cap, blocking observation, raw compare",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1172-1236",
+          "jsExcerpt": "async function emitPendingSnapshots({ db, now, appId, warn, debounceMs, transpor",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:280-340",
+          "goExcerpt": "func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro",
+          "order": 1,
+          "probe": "edge/harness/scenarios/053-valve-frame-limits.json#send-snapshots",
+          "status": "ok"
+        },
+        {
+          "id": "pending-clears",
+          "what": "Lifecycle and conversion clears that could not be sent at commit are retried by the tick (flush, then enqueue)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1298-1299",
+          "jsExcerpt": "// R19 finding 1: lifecycle and conversion clears that could not be sent at comm",
+          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:264",
+          "goExcerpt": "func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time",
+          "order": 2,
+          "probe": "edge/harness/scenarios/07I-lifecycle-clear-retry.json#clock-tick-gets-definitive-clear-rejection",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1240",
+              "excerpt": "async function emitPendingClears({ db, now, warn, transport, transportFactory })"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:93",
+              "excerpt": "func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con"
+            }
+          ]
+        },
+        {
+          "id": "decommission",
+          "row": 37,
+          "what": "Decommission query (same SQL), then queueSnapshot",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1320-1330",
+          "jsExcerpt": "const q = await push.queueSnapshot({ db, deviceEui: g.deveui, appId, pushes, flu",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:107-128",
+          "goExcerpt": "func (b *backend) decommissionValvePlans(ctx context.Context, now time.Time) err",
+          "order": 3,
+          "probe": "edge/harness/scenarios/07I-decommission.json#clock-tick-decommissions-gen1",
+          "status": "ok"
+        },
+        {
+          "id": "decommission-hex",
+          "row": 37,
+          "what": "queueSnapshot runs normalizeDevice before the decommission enqueue",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1131",
+          "jsExcerpt": "const device = normalizeDevice(deviceEui || (item && item.devEui));",
+          "go": null,
+          "order": 4,
+          "probe": null,
+          "status": "open",
+          "finding": "B1",
+          "note": "Being fixed on fix/dispatch-r1. Inferred from reading; no probe yet for a non-hex retired valve."
+        },
+        {
+          "id": "skip-today",
+          "row": 38,
+          "what": "SKIP_TODAY reset when !date or today > date",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1300-1305",
+          "jsExcerpt": "out.clearsSent = clears.sent;",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:178-215",
+          "goExcerpt": "if !last.IsZero() && (elapsed < -time.Minute || elapsed > 6*time.Hour) {",
+          "order": 5,
+          "probe": "edge/harness/scenarios/070-timed-open.json#tick-clock",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "valve-schedules-write",
+      "rows": [
+        39
+      ],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/valves/:deveui/schedules",
+        "aliases": [
+          "POST /api/valves/:deveui/plan/resend"
+        ],
+        "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:89",
+        "goExcerpt": "func (b *backend) valveSchedules("
+      },
+      "effects": [
+        "enqueue",
+        "flush",
+        "outbox",
+        "history",
+        "push-state",
+        "schedule-state"
+      ],
+      "boundary": "Plan pushes and flush; valve_schedules rows.",
+      "checks": [
+        {
+          "id": "route-eui",
+          "row": 39,
+          "what": "Route regex accepts only a 16-hex deveui",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:250",
+          "jsExcerpt": "if ((match = m(/^\\/api\\/valves\\/([0-9A-Fa-f]{16})\\/schedules$/)) && (method === ",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:96",
+          "goExcerpt": "if path == nil || r.Method == http.MethodHead {",
+          "order": 1,
+          "probe": "edge/harness/scenarios/050-valve-schedules.json#invalid-eui",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:110",
+              "excerpt": "const EUI_RE = /^[0-9A-F]{16}$/;"
+            }
+          ]
+        },
+        {
+          "id": "bearer",
+          "row": 39,
+          "what": "Bearer token valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:214-230",
+          "jsExcerpt": "const method = String(msg.req && msg.req.method || '').toUpperCase();",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:73-88",
+          "goExcerpt": "func valveAPISession(w http.ResponseWriter, r *http.Request, now time.Time) (aut",
+          "order": 2,
+          "probe": "edge/harness/scenarios/050-valve-schedules.json#schedule-post-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "fresh-scope",
+          "row": 39,
+          "what": "Scoped: freshValveScope for the valve",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:192-203",
+          "jsExcerpt": "async function freshValveScope(db, auth, eui) {",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:178-220",
+          "goExcerpt": "func authorizeValveSchedule(ctx context.Context, db scheduleQueryer, eui string,",
+          "order": 3,
+          "probe": "edge/harness/scenarios/050-valve-schedules.json#viewer-post",
+          "status": "ok"
+        },
+        {
+          "id": "validation",
+          "row": 39,
+          "what": "Schedule body validation before any write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:250-281",
+          "jsExcerpt": "if ((match = m(/^\\/api\\/valves\\/([0-9A-Fa-f]{16})\\/schedules$/)) && (method === ",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:239-302",
+          "goExcerpt": "func parseValveSchedule(body jsvalue.Value) (jsvalue.Value, error) {",
+          "order": 4,
+          "probe": "edge/harness/scenarios/050-valve-schedules.json#schedule-post-bad-kind",
+          "status": "ok"
+        },
+        {
+          "id": "compile-queue",
+          "row": 39,
+          "what": "Compile the plan and queue pushes; the frame limit refuses a fifth window",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1486",
+          "jsExcerpt": "module.exports = { buildPlanPushes, buildDownlinkMessage, buildStatusPush, build",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:370",
+          "goExcerpt": "func enqueuePlanPush(ctx context.Context, db *sql.DB, radio *valveRadio, eui str",
+          "order": 5,
+          "probe": "edge/harness/scenarios/053-valve-frame-limits.json#fifth-refused-0",
+          "status": "ok"
+        },
+        {
+          "id": "resend-flush",
+          "row": 39,
+          "what": "Resend flushes the queue first and refuses when the flush is unavailable",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:332",
+          "jsExcerpt": "if ((match = m(/^\\/api\\/valves\\/([0-9A-Fa-f]{16})\\/plan\\/resend$/)) && method ==",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:155-176",
+          "goExcerpt": "func (b *backend) resendValvePlan(w http.ResponseWriter, ctx context.Context, eu",
+          "order": 6,
+          "probe": "edge/harness/scenarios/053-fixed-resend-fault.json#flush-unavailable",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "valve-schedules-read",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "GET /api/valves/:deveui/schedules",
+        "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:89",
+        "goExcerpt": "func (b *backend) valveSchedules("
+      },
+      "effects": [
+        "history",
+        "enqueue",
+        "flush",
+        "outbox"
+      ],
+      "boundary": "Shares the POST handler. The static scan reaches the POST effects through the shared function; the method branch keeps GET to the read and the one-time confirmation.",
+      "checks": [
+        {
+          "id": "method-branch",
+          "what": "GET returns the schedule list; only POST creates or queues",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:254",
+          "jsExcerpt": "if (method === 'GET') {",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:113-118",
+          "goExcerpt": "if r.Method == http.MethodGet {",
+          "order": 1,
+          "probe": "edge/harness/scenarios/050-valve-schedules.json#valve-schedules-get-empty",
+          "status": "ok"
+        },
+        {
+          "id": "route-eui",
+          "what": "Route regex accepts only a 16-hex deveui",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:250",
+          "jsExcerpt": "if ((match = m(/^\\/api\\/valves\\/([0-9A-Fa-f]{16})\\/schedules$/)) && (method === ",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:96",
+          "goExcerpt": "if path == nil || r.Method == http.MethodHead {",
+          "order": 2,
+          "probe": "edge/harness/scenarios/050-valve-schedules.json#invalid-eui",
+          "status": "ok"
+        },
+        {
+          "id": "once-confirmation",
+          "what": "Reading a one-time schedule confirms its settled outcome (expectation update, history row)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:254-281",
+          "jsExcerpt": "if (method === 'GET') {",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:303",
+          "goExcerpt": "func (b *backend) readValveSchedule(ctx context.Context, eui string, now time.Ti",
+          "order": 3,
+          "probe": "edge/harness/scenarios/054-schedule-imported-once-due.json#read-imported-once-outcome",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "strega-uplink",
+      "rows": [
+        40
+      ],
+      "entry": {
+        "kind": "uplink",
+        "name": "strega",
+        "go": "edge/go/cmd/osi-edge/valve_uplink.go:25",
+        "goExcerpt": "func (b *backend) ingestSTREGA("
+      },
+      "effects": [
+        "device-update",
+        "enqueue",
+        "flush",
+        "outbox",
+        "history",
+        "valve-state",
+        "device-data"
+      ],
+      "boundary": "uplink_effect_receipts, valve_settings GEN2, push ACKs, device_data, devices.current_state; GEN2 profile swap and fixed-plan transition.",
+      "checks": [
+        {
+          "id": "profile",
+          "row": 40,
+          "what": "Only STREGA profiles are handled",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:9303",
+          "jsExcerpt": "ata = msg.payload;\\nconst fieldTesterApp = String(",
+          "go": "edge/go/cmd/osi-edge/valve_uplink.go:33-36",
+          "goExcerpt": "strega, gen2 := envValveValue(\"CHIRPSTACK_PROFILE_STREGA\"), envValveValue(\"CHIRP",
+          "order": 1,
+          "probe": "edge/harness/scenarios/07E-valve-gen1.json#gen1-raw-empty-object",
+          "status": "ok"
+        },
+        {
+          "id": "dedup-claim",
+          "row": 40,
+          "what": "Durable dedup claim; GEN2 promotion (FK on devices); ACK match",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:525-603",
+          "jsExcerpt": "async function handleUplink({ db, deviceEui, decoded, fPort, rawBytes, receivedA",
+          "go": "edge/go/cmd/osi-edge/valve_ack.go:90-170",
+          "goExcerpt": "func (b *backend) recordValveACK(ctx context.Context, event jsvalue.Value, recei",
+          "order": 2,
+          "probe": "edge/harness/scenarios/07D-valve-observation.json#initial-closed",
+          "status": "ok"
+        },
+        {
+          "id": "gen2-transition",
+          "row": 40,
+          "what": "A first GEN2 ACK promotes the valve, repoints its ChirpStack profile and sends the fixed-plan transition",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:536-547",
+          "jsExcerpt": "if (generationHint === 'GEN2') {",
+          "go": "edge/go/cmd/osi-edge/valve_plan_generation.go:28",
+          "goExcerpt": "func (b *backend) reconcileValveGeneration(ctx context.Context, eui, currentProf",
+          "order": 3,
+          "probe": "edge/harness/scenarios/07I-gen2-fixed-transition.json#first-gen2-clock-ack-with-weekly-plan",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_plan_generation.go:77",
+              "excerpt": "swapped, problem := radio.setDeviceProfile(ctx, eui, targetProfile)"
+            }
+          ]
+        },
+        {
+          "id": "observation",
+          "row": 40,
+          "what": "Observation writes device_data and devices.current_state",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:9331",
+          "jsExcerpt": "te; } */\\nconst live=osiLib.require('osi-valve-control');\\nif(!live",
+          "go": "edge/go/cmd/osi-edge/valve_uplink.go:25-120",
+          "goExcerpt": "func (b *backend) ingestSTREGA(ctx context.Context, uplink ingest.Uplink) error ",
+          "order": 4,
+          "probe": "edge/harness/scenarios/070-timed-open.json#report-open",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "outbox-valve-runtime",
+      "rows": [
+        41
+      ],
+      "entry": {
+        "kind": "shared",
+        "name": "emitPlanRuntime",
+        "go": "edge/go/cmd/osi-edge/valve_plan_runtime.go:38",
+        "goExcerpt": "func emitPlanRuntime("
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "sync_outbox VALVE_RUNTIME_CHANGED. Reached from the schedule routes, the clock tick and the STREGA uplink.",
+      "checks": [
+        {
+          "id": "linked-gateway",
+          "row": 41,
+          "what": "linked and a resolvable gateway EUI; Go uses SQL linked=1, JS Number(linked)===1",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/runtime.js:49-58",
+          "jsExcerpt": "async function resolveLinkAndGateway(db, deviceEui) {",
+          "go": "edge/go/cmd/osi-edge/valve_plan_runtime.go:19-41",
+          "goExcerpt": "func valveRuntimeGateway(ctx context.Context, db scheduleQueryer, eui string) (s",
+          "order": 1,
+          "probe": "edge/harness/scenarios/07I-linked-stale-plan.json#clock-tick-ages-linked-plan",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "outbox-valve-archive",
+      "rows": [
+        41
+      ],
+      "entry": {
+        "kind": "shared",
+        "name": "emitValveActuationArchive",
+        "go": "edge/go/cmd/osi-edge/valve_plan_runtime.go:148",
+        "goExcerpt": "func emitValveActuationArchive("
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "sync_outbox VALVE_ACTUATION_ARCHIVED. Reached from cancel and the STREGA uplink.",
+      "checks": [
+        {
+          "id": "linked-gateway",
+          "row": 41,
+          "what": "linked and a resolvable gateway EUI before the archive event",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/runtime.js:168-174",
+          "jsExcerpt": "async function emitRuntimeChanged(db, deviceEui, warn, now) {",
+          "go": "edge/go/cmd/osi-edge/valve_plan_runtime.go:148-200",
+          "goExcerpt": "func emitValveActuationArchive(ctx context.Context, db planWriter, eui, id strin",
+          "order": 1,
+          "probe": "edge/harness/scenarios/07I-linked-observed-close.json#reported-close-completes-a-linked-open",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "startup",
+      "rows": [
+        42
+      ],
+      "entry": {
+        "kind": "startup",
+        "name": "main",
+        "go": "edge/go/cmd/osi-edge/main.go:24",
+        "goExcerpt": "func main() {"
+      },
+      "effects": [
+        "cloud-mqtt",
+        "file-write",
+        "process-start"
+      ],
+      "boundary": "Process start; cloud broker connect; one-time session secret refresh.",
+      "checks": [
+        {
+          "id": "hold-files",
+          "row": 42,
+          "what": "The init script refuses to start while .osi-recovery or a legacy FK repair lock or hold exists",
+          "js": "feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.init:429",
+          "jsExcerpt": "for recovery_suffix in .osi-recovery .legacy-device-fk-repair.lock .legacy-devic",
+          "go": "edge/package/files/etc/init.d/osi-edge:105-108",
+          "goExcerpt": "# The same recovery holds Node-RED honours (node-red.init start_service).",
+          "order": 1,
+          "probe": null,
+          "status": "open",
+          "finding": "no-probe",
+          "note": "Process start is outside the T1 harness. Equal by reading; neither side reads a hold file at dispatch time, and Go writes none."
+        },
+        {
+          "id": "cloud-broker-config",
+          "what": "The cloud broker connects only when OSI_CLOUD_BROKER_URL is set",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:3773",
+          "jsExcerpt": "\"broker\": \"${OSI_CLOUD_BROKER_URL}\",",
+          "go": "edge/go/internal/cloudmqtt/client.go:28-30",
+          "goExcerpt": "if broker == \"\" {",
+          "order": 2,
+          "probe": "edge/harness/scenarios/080-cloud-mqtt.json#connected-uplink",
+          "status": "ok"
+        },
+        {
+          "id": "session-refresh",
+          "what": "One-time session secret refresh at start: only when the marker is absent and an affected account exists; never when the secret is configured",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-local-password-reset/index.js:401-440",
+          "jsExcerpt": "async function refreshSessionsOnce(options) {",
+          "go": "edge/go/cmd/osi-edge/session_refresh.go:19-30",
+          "goExcerpt": "func refreshSessionsOnce(parent context.Context, db *sql.DB) {",
+          "order": 3,
+          "probe": null,
+          "status": "open",
+          "finding": "no-probe",
+          "note": "Runs before HTTP accepts a token; the T1 harness has no step for it. scripts/test-session-refresh.js covers the JS side only."
+        }
+      ]
+    },
+    {
+      "id": "auth-secret",
+      "rows": [],
+      "entry": {
+        "kind": "shared",
+        "name": "(backend).authSecret",
+        "go": "edge/go/cmd/osi-edge/secret.go:43",
+        "goExcerpt": "func (b *backend) authSecret() (string, error) {"
+      },
+      "effects": [
+        "file-write"
+      ],
+      "boundary": "Writes osi_auth_token_secret on first use when no secret is configured or stored. Reached from every authenticated route.",
+      "checks": [
+        {
+          "id": "generate-once",
+          "what": "Generate and write the secret only when neither the environment nor a stored file has one",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-scope-helper/index.js:31-55",
+          "jsExcerpt": "function resolveAuthSecret(options = {}) {",
+          "go": "edge/go/cmd/osi-edge/secret.go:43-60",
+          "goExcerpt": "func (b *backend) authSecret() (string, error) {",
+          "order": 1,
+          "probe": "edge/harness/scenarios/010-auth.json#login-ok",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "auth-register",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /auth/register",
+        "go": "edge/go/cmd/osi-edge/login.go:26",
+        "goExcerpt": "func (b *backend) authRoute("
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "users insert (outbox row through trg_dp_users_outbox_ai when linked).",
+      "checks": [
+        {
+          "id": "fields",
+          "what": "Username and password present; password at least 6 characters",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:155",
+          "jsExcerpt": "msg.payload = { message: 'Password must be at least 6 characters' };",
+          "go": "edge/go/cmd/osi-edge/login.go:46-54",
+          "goExcerpt": "length := password.Get(\"length\").MustNumber()",
+          "order": 1,
+          "probe": "edge/harness/scenarios/010-auth.json#register-short",
+          "status": "ok"
+        },
+        {
+          "id": "exists",
+          "what": "Username already exists answers 400",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:246",
+          "jsExcerpt": "msg.payload = { message: 'Username already exists' };",
+          "go": "edge/go/cmd/osi-edge/login.go:61",
+          "goExcerpt": "message(w, 400, \"Username already exists\")",
+          "order": 2,
+          "probe": "edge/harness/scenarios/010-auth.json#register-again",
+          "status": "ok"
+        },
+        {
+          "id": "first-account",
+          "what": "Only the first account registers (INSERT ... WHERE NOT EXISTS); later ones get 403",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:246",
+          "jsExcerpt": "if (checkType === 'register') {",
+          "go": "edge/go/cmd/osi-edge/login.go:76-94",
+          "goExcerpt": "scoped := scopedAccess()",
+          "order": 3,
+          "probe": "edge/harness/scenarios/010-auth.json#register-again",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "auth-login",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /auth/login",
+        "go": "edge/go/cmd/osi-edge/login.go:26",
+        "goExcerpt": "func (b *backend) authRoute("
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "Shares authRoute with register. The scan reaches the users insert through the shared handler; login itself only reads and may rehash a stored value.",
+      "checks": [
+        {
+          "id": "path-branch",
+          "what": "Login never inserts a user: authRoute dispatches /auth/login to the login path",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:194",
+          "jsExcerpt": ": \"// Extract username and password from request\\nconst { username, password } = msg.payload || {};\\n\\nif (!us",
+          "go": "edge/go/cmd/osi-edge/login.go:26-34",
+          "goExcerpt": "func (b *backend) authRoute(w http.ResponseWriter, r *http.Request, _ params, bo",
+          "order": 1,
+          "probe": "edge/harness/scenarios/010-auth.json#login-ok",
+          "status": "ok"
+        },
+        {
+          "id": "credentials",
+          "what": "Unknown user or wrong password answers 401 with no write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:246",
+          "jsExcerpt": "msg.payload = { message: 'Multiple accounts match this username. Please contact support.' };",
+          "go": "edge/go/cmd/osi-edge/login.go:26-34",
+          "goExcerpt": "func (b *backend) authRoute(w http.ResponseWriter, r *http.Request, _ params, bo",
+          "order": 2,
+          "probe": "edge/harness/scenarios/010-auth.json#login-wrong",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "zone-create",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/irrigation-zones",
+        "go": "edge/go/cmd/osi-edge/zones.go:244",
+        "goExcerpt": "func (b *backend) createZone("
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "irrigation_zones insert (and user_zone_assignments when scoped); outbox rows through the zone triggers when linked.",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1048",
+          "jsExcerpt": "node.error('Zone create name helper unavailable: ' + nameLoad.error);",
+          "go": "edge/go/cmd/osi-edge/zones.go:246-256",
+          "goExcerpt": "session, authFailure := b.zoneBearer(r)\n\tif authFailure != nil {\n\t\tif scoped {",
+          "order": 1,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-create-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "scoped-role",
+          "what": "Scoped: actor row with user_uuid, fresh role, canMutate",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14120",
+          "jsExcerpt": "node.error('zone lifecycle: scope module unavailable: ' + scopeLoad.error, msg);",
+          "go": "edge/go/cmd/osi-edge/zones.go:260-263",
+          "goExcerpt": "actor, failure = b.zoneWriter(ctx, session)",
+          "order": 2,
+          "probe": "edge/harness/scenarios/dispatch/dc-scoped-zone-create.json#create-as-viewer",
+          "status": "ok"
+        },
+        {
+          "id": "name",
+          "what": "Zone name normalisation (empty, too long, control characters, invalid Unicode) answers 400",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1048",
+          "jsExcerpt": "') {\\n          node.warn('post-zone-auth auth secret read f",
+          "go": "edge/go/cmd/osi-edge/zones.go:268-270",
+          "goExcerpt": "zoneNameFailure(w, reason, true)",
+          "order": 3,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-create-blank-name",
+          "status": "ok"
+        },
+        {
+          "id": "user-row",
+          "what": "User row lookup; a missing user answers 401",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1092",
+          "jsExcerpt": "node.error('post-zone-insert failed: ' + (error && error.stack || error), msg);",
+          "go": "edge/go/cmd/osi-edge/zones.go:276-284",
+          "goExcerpt": "// scoped router answers before that node with a bound lookup.",
+          "order": 4,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-create-ok",
+          "status": "ok"
+        },
+        {
+          "id": "insert",
+          "what": "Insert the zone (outbox through trg_sync_zones_outbox_ai when linked)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1092",
+          "jsExcerpt": ");\\n\\n    msg.topic = \\\"INSERT INTO irrigation_zones (name, user_id, zone_uuid, gate",
+          "go": "edge/go/cmd/osi-edge/zones.go:320",
+          "goExcerpt": "_, err = b.db.ExecContext(ctx, `INSERT INTO irrigation_zones",
+          "order": 5,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-create-ok",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "zone-rename",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/irrigation-zones/:id/name",
+        "go": "edge/go/cmd/osi-edge/zones.go:398",
+        "goExcerpt": "func (b *backend) renameZone("
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "irrigation_zones name update (outbox through trg_sync_zones_outbox_au when linked).",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15143",
+          "jsExcerpt": "ode !== 'ENOENT') {\\n          node.warn('zone-rename-fn aut",
+          "go": "edge/go/cmd/osi-edge/zones.go:402-407",
+          "goExcerpt": "if !scoped && signedNullPayload(authFailure) {",
+          "order": 1,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-rename-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "scoped-owner",
+          "what": "Scoped: zone write authorised for the actor, else 403",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15143",
+          "jsExcerpt": "opedZoneWriteAuthorized !== true) {",
+          "go": "edge/go/cmd/osi-edge/zones.go:413-417",
+          "goExcerpt": "owner, failure = b.scopedZoneOwner(ctx, session, path[\"id\"])",
+          "order": 2,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-rename-bad-token",
+          "status": "ok"
+        },
+        {
+          "id": "zone-id",
+          "what": "Zone id must parse; unknown zone answers 404",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15143",
+          "jsExcerpt": "ode !== 'ENOENT') {\\n          node.warn('zone-rename-fn aut",
+          "go": "edge/go/cmd/osi-edge/zones.go:419-422",
+          "goExcerpt": "id, valid := zoneIntegerID(path[\"id\"])",
+          "order": 3,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-rename-unknown",
+          "status": "ok"
+        },
+        {
+          "id": "name",
+          "what": "Name normalisation answers 400",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15143",
+          "jsExcerpt": "opedZoneWriteAuthorized !== true) {",
+          "go": "edge/go/cmd/osi-edge/zones.go:426-430",
+          "goExcerpt": "zoneNameFailure(w, reason, false)",
+          "order": 4,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-rename-blank-name",
+          "status": "ok"
+        },
+        {
+          "id": "update",
+          "what": "Update the name (outbox through trg_sync_zones_outbox_au when linked)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15143",
+          "jsExcerpt": "opedZoneWriteAuthorized !== true) {",
+          "go": "edge/go/cmd/osi-edge/zones.go:444",
+          "goExcerpt": "_, err := tx.ExecContext(ctx, `UPDATE irrigation_zones SET name=?, updated_at=?,",
+          "order": 5,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-rename-ok",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "zone-config",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/irrigation-zones/:zone_id/config",
+        "go": "edge/go/cmd/osi-edge/zones_config.go:86",
+        "goExcerpt": "func (b *backend) configureZone("
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "irrigation_zones config update (outbox through trg_sync_zones_outbox_au when linked).",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:6242",
+          "jsExcerpt": "ror.code !== 'ENOENT') {\\n          node.warn('zone-config-f",
+          "go": "edge/go/cmd/osi-edge/zones_config.go:93-102",
+          "goExcerpt": "session, authFailure := b.zoneBearer(r)",
+          "order": 1,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-config-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "scoped-owner",
+          "what": "Scoped: zone owner check through the config guard",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14475",
+          "jsExcerpt": "t routes = [{\\\"method\\\":\\\"PUT\\\",\\\"routePath\\\":\\\"/a",
+          "go": "edge/go/cmd/osi-edge/zones_config.go:107-115",
+          "goExcerpt": "if scoped {",
+          "order": 2,
+          "probe": "edge/harness/scenarios/047-devices-scoped-disabled.json#config-after-disable",
+          "status": "ok"
+        },
+        {
+          "id": "zone-id",
+          "what": "Zone id must parse (400); unknown or foreign zone answers 404",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:6242",
+          "jsExcerpt": "ror.code !== 'ENOENT') {\\n          node.warn('zone-config-f",
+          "go": "edge/go/cmd/osi-edge/zones_config.go:118-126",
+          "goExcerpt": "configResponseError(w, 400, \"Invalid zone ID\", handler)",
+          "order": 3,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-config-unknown",
+          "status": "ok"
+        },
+        {
+          "id": "fields",
+          "what": "Field validation (area, efficiency, scheduling mode, weather source, dates) answers 400 before any write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:6242",
+          "jsExcerpt": "ror.code !== 'ENOENT') {\\n          node.warn('zone-config-f",
+          "go": "edge/go/cmd/osi-edge/zones_config.go:136",
+          "goExcerpt": "configResponseError(w, 400, invalid, handler)",
+          "order": 4,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-config-bad-area",
+          "status": "ok"
+        },
+        {
+          "id": "update",
+          "what": "Update only the sent fields, scoped to user_id (outbox through trg_sync_zones_outbox_au when linked)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:6242",
+          "jsExcerpt": "await exec(\\\"UPDATE irrigation_zones SET \\\"+sets.join(\\\",\\\")+\\\" WHE",
+          "go": "edge/go/cmd/osi-edge/zones_config.go:148",
+          "goExcerpt": "_, err = b.db.ExecContext(ctx, \"UPDATE irrigation_zones SET \"+strings.Join(updat",
+          "order": 5,
+          "probe": "edge/harness/scenarios/030-zones.json#zone-config-unlinked-write",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "zone-schedule",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/irrigation-zones/:id/schedule",
+        "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:26",
+        "goExcerpt": "func (b *backend) saveDailySchedule("
+      },
+      "effects": [
+        "outbox",
+        "schedule-state"
+      ],
+      "boundary": "irrigation_schedules upsert (outbox through the schedule triggers when linked).",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1875",
+          "jsExcerpt": "if (!scheduler.ok) { node.warn('daily-scheduler unavailable: ' + scheduler.error); msg.statusCode = 503; msg.payload = { message: 'Daily scheduler unavailable' }; return [null, msg]; }\\nreturn scheduler.value.decod",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:27-32",
+          "goExcerpt": "session, authFailure := b.zoneBearer(r)",
+          "order": 1,
+          "probe": "edge/harness/scenarios/093-daily-imported-legacy-values.json#invalid-body-after-actor-rename",
+          "status": "ok"
+        },
+        {
+          "id": "user-row",
+          "what": "Token user row exists, else 401",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1927",
+          "jsExcerpt": "msg.payload = { message: 'Invalid user ID' };",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:189-196",
+          "goExcerpt": "// The flow's user lookup only checks that the row exists; the scoped",
+          "order": 2,
+          "probe": "edge/harness/scenarios/093-daily-imported-legacy-values.json#valid-body-after-actor-rename",
+          "status": "ok"
+        },
+        {
+          "id": "validation",
+          "what": "trigger_metric, threshold_kpa, duration_minutes, response_mode validation answers 400",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1927",
+          "jsExcerpt": "msg.payload = { message: 'Invalid threshold_kpa (0 < x ≤ 300)' };",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:200-207",
+          "goExcerpt": "id, err := strconv.ParseFloat(zoneIDPrefix.FindString(jsvalue.Trim(rawID)), 64)",
+          "order": 3,
+          "probe": "edge/harness/scenarios/093-daily-imported-legacy-values.json#invalid-body-after-actor-rename",
+          "status": "ok"
+        },
+        {
+          "id": "zone-owner",
+          "what": "Zone owned by the user (or in scope), else 404",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1971",
+          "jsExcerpt": "g.payload) || msg.payload.length === 0) {\\n  msg.statusCode = 404;\\n  msg.payload = { message: 'Zone not found or access denied' };\\n  return [null, msg];\\n}\\n\\nconst zone = msg.payload[0];\\nconst requ",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:215-217",
+          "goExcerpt": "sqliteNumberLiteral(id), scoped, sqliteNumberLiteral(session.UserID)).Scan(&zone",
+          "order": 4,
+          "probe": "edge/harness/scenarios/090-daily-schedule.json#schedule-1",
+          "status": "ok"
+        },
+        {
+          "id": "managed-policy",
+          "what": "A zone under a live conditional policy refuses enable; pause clears the managed plan",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15667",
+          "jsExcerpt": "return lifecycleLoad.value.routes.conditionalLegacySchedule(",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_managed.go:15-25",
+          "goExcerpt": "paused, err := tx.ExecContext(ctx, `UPDATE irrigation_policies SET enabled=0,upd",
+          "order": 5,
+          "probe": "edge/harness/scenarios/091-daily-managed-clear.json#managed-enable-refused",
+          "status": "ok"
+        },
+        {
+          "id": "upsert",
+          "what": "Upsert the schedule (outbox through trg_sync_schedules_outbox_ai/au when linked)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1971",
+          "jsExcerpt": "request;\\nif (!request || request.kind !== 'zone_schedule_put' || Number",
+          "go": "edge/go/cmd/osi-edge/daily_schedule_route.go:241-246",
+          "goExcerpt": "err = tx.QueryRowContext(ctx, `INSERT INTO irrigation_schedules(irrigation_zone_",
+          "order": 6,
+          "probe": "edge/harness/scenarios/090-daily-schedule.json#schedule-1",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "system-settings",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/system/settings",
+        "go": "edge/go/cmd/osi-edge/system_settings.go:272",
+        "goExcerpt": "func (b *backend) putSystemSettings("
+      },
+      "effects": [
+        "outbox",
+        "settings-state"
+      ],
+      "boundary": "app_settings upserts; applyToAllZones updates irrigation_zones.timezone (outbox through trg_sync_zones_outbox_au when linked).",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-system-settings/api.js:26-50",
+          "jsExcerpt": "function verifyBearer(authorization, secret, nowMs) {",
+          "go": "edge/go/cmd/osi-edge/system_settings.go:272-299",
+          "goExcerpt": "func (b *backend) putSystemSettings(w http.ResponseWriter, r *http.Request, _ pa",
+          "order": 1,
+          "probe": "edge/harness/scenarios/020-settings.json#settings-put-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "timezone",
+          "what": "gatewayTimezone must be a known IANA zone",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-system-settings/api.js:109-121",
+          "jsExcerpt": "function validateTimezone(rawValue, fieldName) {",
+          "go": "edge/go/cmd/osi-edge/system_settings.go:301-305",
+          "goExcerpt": "gatewayTimezone, tzErr = validateTimezone(body.Value.Get(\"gatewayTimezone\"), \"ga",
+          "order": 2,
+          "probe": "edge/harness/scenarios/020-settings.json#settings-put-bad-timezone",
+          "status": "ok"
+        },
+        {
+          "id": "settings-write",
+          "what": "Upsert gateway_timezone and module settings",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-system-settings/api.js:296",
+          "jsExcerpt": "\"INSERT INTO app_settings(key, value, updated_at) VALUES ('gateway_timezone', ?,",
+          "go": "edge/go/cmd/osi-edge/system_settings.go:319",
+          "goExcerpt": "\"INSERT INTO app_settings(key, value, updated_at) VALUES ('gateway_timezone', ?,",
+          "order": 3,
+          "probe": "edge/harness/scenarios/020-settings.json#settings-put-ok",
+          "status": "ok"
+        },
+        {
+          "id": "apply-zones",
+          "what": "applyToAllZones === true updates the user's live zones whose timezone differs",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-system-settings/api.js:332-341",
+          "jsExcerpt": "if (applyToAllZones) {",
+          "go": "edge/go/cmd/osi-edge/system_settings.go:382-396",
+          "goExcerpt": "func (b *backend) applyTimezoneToZones(ctx context.Context, userID float64, gate",
+          "order": 4,
+          "probe": "edge/harness/scenarios/020-settings.json#settings-put-apply-zones",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "device-claim",
+      "rows": [
+        43
+      ],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/devices",
+        "go": "edge/go/cmd/osi-edge/devices_claim.go:382",
+        "goExcerpt": "func (b *backend) claimDevice("
+      },
+      "effects": [
+        "device-create",
+        "device-keys",
+        "device-update",
+        "device-delete",
+        "outbox",
+        "device-row"
+      ],
+      "boundary": "ChirpStack create, keys, profile and name; delete on rollback; devices row (outbox through trg_sync_devices_outbox_au when linked).",
+      "checks": [
+        {
+          "id": "bearer",
+          "row": 43,
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:695",
+          "jsExcerpt": "msg.payload = { message: 'strega_generation must be GEN1 or GEN2' };",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:382-398",
+          "goExcerpt": "func (b *backend) claimDevice(w http.ResponseWriter, r *http.Request, _ params, ",
+          "order": 1,
+          "probe": "edge/harness/scenarios/040-devices.json#device-add-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "fields",
+          "row": 43,
+          "what": "deveui, name, type_id present; known type_id; strega_generation GEN1 or GEN2; device name normalisation",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:695",
+          "jsExcerpt": "msg.payload = { message: 'Missing required fields: deveui, name, type_id' };",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:399-418",
+          "goExcerpt": "message(w, 400, \"Missing required fields: deveui, name, type_id\")",
+          "order": 2,
+          "probe": "edge/harness/scenarios/040-devices.json#device-add-bad-type",
+          "status": "ok"
+        },
+        {
+          "id": "scoped-role",
+          "row": 43,
+          "what": "Scoped: actor, canMutate, zone_id must be an allowed integer zone",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14192",
+          "jsExcerpt": ");\\n  });\\n};\\ntry {\\nconst scopeLoad = osiLib.require('scope');\\nif (!scopeLoad.ok) {\\n  node.error('scoped provisioning: scope module unavailable: ' + scopeLoad.error, msg);\\n  throw Object.assign(new Error('scope resolver unavailable'), { statusCode: 500 });\\n}\\",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:516-548",
+          "goExcerpt": "message(w, 401, \"Unauthorized\")",
+          "order": 3,
+          "probe": "edge/harness/scenarios/041-devices-scoped.json#device-add-scoped-viewer",
+          "status": "ok"
+        },
+        {
+          "id": "strega-eui",
+          "row": 43,
+          "what": "A STREGA claim needs a 16-hex deveui",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
+          "jsExcerpt": "if (!Number.isFinite(userId) || !deveui || !name || !type_id) {",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:407-410",
+          "goExcerpt": "stregaGeneration := \"\"",
+          "order": 4,
+          "probe": "edge/harness/scenarios/r5-zsd-strega-eui.json#strega-non-hex",
+          "status": "ok"
+        },
+        {
+          "id": "mapping-appkey",
+          "row": 43,
+          "what": "ChirpStack application and profile mapping present (503); AppKey 32 hex (400)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
+          "jsExcerpt": "msg.payload = { message: 'Unsupported device type or missing ChirpStack application/profile mapping' };",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:626-630",
+          "goExcerpt": "message(w, 503, \"Unsupported device type or missing ChirpStack application/profi",
+          "order": 5,
+          "probe": "edge/harness/scenarios/040-devices.json#device-add-short-appkey",
+          "status": "ok"
+        },
+        {
+          "id": "existing-owner",
+          "row": 43,
+          "what": "Existing row with another type_id or another owner answers 409 before any radio call",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
+          "jsExcerpt": "msg.payload = { message: 'Device already claimed by another user' };",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:660-665",
+          "goExcerpt": "message(w, 409, \"Device exists with different type_id (\"+existingType+\")\")",
+          "order": 6,
+          "probe": "edge/harness/scenarios/040-devices.json#device-add-claimed-by-other",
+          "status": "ok"
+        },
+        {
+          "id": "provision",
+          "row": 43,
+          "what": "ensureDeviceProvisioned: refuse an all-zero key; create only a missing device; repoint profile and name only when they differ; create or update keys only when they differ",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:449",
+          "jsExcerpt": "async ensureDeviceProvisioned(input) {",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:927",
+          "goExcerpt": "func (radio *valveRadio) ensureDeviceProvisioned(ctx context.Context, input clai",
+          "order": 7,
+          "probe": "edge/harness/scenarios/042-devices-radio-faults.json#create-keys-unavailable",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:470",
+              "excerpt": "if (appKey === UNSET_KEY_ZEROS) {"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/devices_claim.go:942",
+              "excerpt": "if appKey == strings.Repeat(\"0\", 32) {"
+            }
+          ]
+        },
+        {
+          "id": "rollback-delete",
+          "row": 43,
+          "what": "Delete the ChirpStack device only when this claim created it and the local write failed",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:552",
+          "jsExcerpt": "if (deviceCreated) {",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:726",
+          "goExcerpt": "radio.deleteDeviceBestEffort(context.WithoutCancel(ctx), input.deveui)",
+          "order": 8,
+          "probe": "edge/harness/scenarios/046-devices-disabled.json#new-device-db-fault",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "device-rename",
+      "rows": [
+        43
+      ],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/devices/:deveui/name",
+        "go": "edge/go/cmd/osi-edge/devices_claim.go:1286",
+        "goExcerpt": "func (b *backend) renameDevice("
+      },
+      "effects": [
+        "device-update",
+        "outbox"
+      ],
+      "boundary": "devices name update (outbox through trg_sync_devices_outbox_au when linked); ChirpStack name update when the name changed.",
+      "checks": [
+        {
+          "id": "bearer",
+          "row": 43,
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15237",
+          "jsExcerpt": "ode !== 'ENOENT') {\\n          node.warn('device-rename-fn a",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:1302-1315",
+          "goExcerpt": "statusCode := failure.Status",
+          "order": 1,
+          "probe": "edge/harness/scenarios/040-devices.json#device-rename-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "scoped-owner",
+          "row": 43,
+          "what": "Scoped: device write authorised for the actor, else 403",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15237",
+          "jsExcerpt": "edDeviceWriteAuthorized !== true) {",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:1371-1389",
+          "goExcerpt": "return 0, &scopeProblem{401, \"Unauthorized\"}, false",
+          "order": 2,
+          "probe": "edge/harness/scenarios/041-devices-scoped.json#device-rename-scoped-viewer",
+          "status": "ok"
+        },
+        {
+          "id": "name-row",
+          "row": 43,
+          "what": "Name normalisation (400); device row must exist and be owned (404)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15237",
+          "jsExcerpt": "edDeviceWriteAuthorized !== true) {",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:1319-1336",
+          "goExcerpt": "message(w, 400, \"Device EUI is required\")",
+          "order": 3,
+          "probe": "edge/harness/scenarios/040-devices.json#device-rename-unowned",
+          "status": "ok"
+        },
+        {
+          "id": "chirpstack-on-change",
+          "row": 43,
+          "what": "ChirpStack name update only when the local name changed",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15237",
+          "jsExcerpt": "let chirpstackOutcome = 'skipped';",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:1445-1460",
+          "goExcerpt": "outcome.changed = true",
+          "order": 4,
+          "probe": "edge/harness/scenarios/040-devices.json#device-rename-same-name",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "kiwi-uplink",
+      "rows": [
+        44
+      ],
+      "entry": {
+        "kind": "uplink",
+        "name": "kiwi",
+        "go": "edge/go/cmd/osi-edge/kiwi.go:41",
+        "goExcerpt": "func (k *kiwiIngest) handle("
+      },
+      "effects": [
+        "outbox",
+        "device-data"
+      ],
+      "boundary": "device_data insert (outbox through trg_dp_device_data_outbox_ai when linked).",
+      "checks": [
+        {
+          "id": "profile",
+          "row": 44,
+          "what": "Only KIWI and CLOVER profiles (by id or name) are handled",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:2784",
+          "jsExcerpt": "function convertHzToKPa(input_frequency) {",
+          "go": "edge/go/cmd/osi-edge/kiwi.go:57-63",
+          "goExcerpt": "func isKiwiProfile(id, name jsvalue.Value) bool {",
+          "order": 1,
+          "probe": "edge/harness/scenarios/061-clover-ingest.json#missing-profile",
+          "status": "ok"
+        },
+        {
+          "id": "dedup-insert",
+          "row": 44,
+          "what": "Uplink dedup key, then device_data insert; unknown devices are left to the triggers",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:2810",
+          "jsExcerpt": "const uplinkKey = keyLoad.ok && typeof keyLoad.value.eventKey === 'function' ? keyLoad.value.eventKey('kiwi', rawUplink) : null;",
+          "go": "edge/go/cmd/osi-edge/kiwi.go:76-118",
+          "goExcerpt": "func (k *kiwiIngest) store(b *backend, ctx context.Context, event, info jsvalue.",
+          "order": 2,
+          "probe": "edge/harness/scenarios/061-clover-ingest.json#keyed-repeat",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "kiwi-telemetry",
+      "rows": [
+        44
+      ],
+      "entry": {
+        "kind": "uplink",
+        "name": "kiwi telemetry",
+        "go": "edge/go/cmd/osi-edge/kiwi_telemetry.go:14",
+        "goExcerpt": "func (b *backend) publishKiwiTelemetry("
+      },
+      "effects": [
+        "cloud-mqtt"
+      ],
+      "boundary": "Cloud devices/{eui}/telemetry publish.",
+      "checks": [
+        {
+          "id": "build",
+          "row": 44,
+          "what": "Telemetry built from sensor uplinks; field-tester application frames skipped",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:3963",
+          "jsExcerpt": "a = msg.payload || {};\\nconst fieldTesterApp = Str",
+          "go": "edge/go/cmd/osi-edge/kiwi_telemetry.go:14-47",
+          "goExcerpt": "func (b *backend) publishKiwiTelemetry(_ context.Context, uplink ingest.Uplink) ",
+          "order": 1,
+          "probe": "edge/harness/scenarios/080-cloud-mqtt.json#connected-uplink",
+          "status": "ok"
+        },
+        {
+          "id": "recovery-gate",
+          "row": 44,
+          "what": "No cloud publish while account recovery or an identity restart is pending (gatewayWorkBlocked)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:1008-1030",
+          "jsExcerpt": "function gatewayWorkBlocked({fs, warn, accountConfig = true}) {",
+          "go": "edge/go/internal/cloudmqtt/client.go:126-129",
+          "goExcerpt": "blocked, err := recoveryBlocked(c.imagePath)",
+          "order": 2,
+          "probe": "edge/harness/scenarios/080-cloud-mqtt.json#gated-uplink",
+          "status": "ok",
+          "note": "Node-RED calls it from the guard node in front of every cloud MQTT out node (account-cloud-guard-*); Go calls it inside Client.Publish."
+        }
+      ]
+    }
+  ]
+}
