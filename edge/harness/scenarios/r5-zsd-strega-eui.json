@@ -1,6 +1,6 @@
 {
  "name": "r5-zsd-strega-eui",
- "description": "B3 (zsd confirming review): STREGA claims whose DevEUI is not 16 hex digits after String(), trim and upper case. osi-valve-control refuses them in withValveWriter after provisioning; the node deletes the new ChirpStack device and answers 500 with no rows. Valid spellings and other types are controls.",
+ "description": "B3 (zsd confirming review): STREGA claims whose DevEUI is not 16 hex digits after String(), trim and upper case. osi-valve-control refuses them in withValveWriter after provisioning; the node deletes the new ChirpStack device and answers 500 with no rows. Valid spellings and other types are controls; the list with only non-canonical EUIs still shows those devices.",
  "steps": [
   {
    "id": "register",
@@ -116,6 +116,56 @@
    }
   },
   {
+   "id": "strega-number-17-digits",
+   "http": {
+    "method": "POST",
+    "path": "/api/devices",
+    "auth": "token",
+    "body": {
+     "deveui": 12345678901234568,
+     "name": "Number",
+     "type_id": "STREGA_VALVE",
+     "appkey": "00112233445566778899AABBCCDDEEFF"
+    }
+   }
+  },
+  {
+   "id": "kiwi-15-hex",
+   "http": {
+    "method": "POST",
+    "path": "/api/devices",
+    "auth": "token",
+    "body": {
+     "deveui": "A84041000000601",
+     "name": "Kiwi fifteen",
+     "type_id": "KIWI_SENSOR",
+     "appkey": "00112233445566778899AABBCCDDEEFF"
+    }
+   }
+  },
+  {
+   "id": "uc512-non-hex",
+   "http": {
+    "method": "POST",
+    "path": "/api/devices",
+    "auth": "token",
+    "body": {
+     "deveui": "A84041000000601Z",
+     "name": "Uc512 non hex",
+     "type_id": "MILESIGHT_UC512",
+     "appkey": "00112233445566778899AABBCCDDEEFF"
+    }
+   }
+  },
+  {
+   "id": "devices-only-noncanonical",
+   "http": {
+    "method": "GET",
+    "path": "/api/devices",
+    "auth": "token"
+   }
+  },
+  {
    "id": "strega-number",
    "http": {
     "method": "POST",
@@ -169,34 +219,6 @@
      ],
      "name": "Array single",
      "type_id": "STREGA_VALVE",
-     "appkey": "00112233445566778899AABBCCDDEEFF"
-    }
-   }
-  },
-  {
-   "id": "kiwi-15-hex",
-   "http": {
-    "method": "POST",
-    "path": "/api/devices",
-    "auth": "token",
-    "body": {
-     "deveui": "A84041000000601",
-     "name": "Kiwi fifteen",
-     "type_id": "KIWI_SENSOR",
-     "appkey": "00112233445566778899AABBCCDDEEFF"
-    }
-   }
-  },
-  {
-   "id": "uc512-non-hex",
-   "http": {
-    "method": "POST",
-    "path": "/api/devices",
-    "auth": "token",
-    "body": {
-     "deveui": "A84041000000601Z",
-     "name": "Uc512 non hex",
-     "type_id": "MILESIGHT_UC512",
      "appkey": "00112233445566778899AABBCCDDEEFF"
     }
    }

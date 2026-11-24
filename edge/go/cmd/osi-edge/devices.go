@@ -496,19 +496,21 @@ func (b *backend) listDevices(w http.ResponseWriter, r *http.Request, _ params, 
 			validEuis = append(validEuis, eui)
 		}
 	}
-	if len(validEuis) == 0 {
-		respondValue(w, 200, jsvalue.Arr())
-		return
-	}
-	quoted := make([]string, len(validEuis))
-	for i, eui := range validEuis {
-		quoted[i] = "'" + eui + "'"
-	}
-	sensorRows, err := queryValues(ctx, b.db, latestDataQuery(strings.Join(quoted, ",")))
-	if err != nil {
-		log.Printf("merge-device-data: %v", err)
-		message(w, 500, "device-api failed")
-		return
+	// With no canonical EUI, format-devices swaps the latest-data query for
+	// `SELECT NULL AS deveui WHERE 0`; merge-device-data still formats every
+	// device it kept in msg.devices_to_format.
+	var sensorRows []jsvalue.Value
+	if len(validEuis) > 0 {
+		quoted := make([]string, len(validEuis))
+		for i, eui := range validEuis {
+			quoted[i] = "'" + eui + "'"
+		}
+		sensorRows, err = queryValues(ctx, b.db, latestDataQuery(strings.Join(quoted, ",")))
+		if err != nil {
+			log.Printf("merge-device-data: %v", err)
+			message(w, 500, "device-api failed")
+			return
+		}
 	}
 	dataMap := make(map[string]jsvalue.Value, len(sensorRows))
 	for _, row := range sensorRows {
