@@ -14,6 +14,7 @@ const { execSync } = require('node:child_process');
 const { startNodeRed, startCommand } = require('./lib/backend');
 const { runScenario } = require('./lib/run');
 const { compare } = require('./lib/compare');
+const { stagedFixture, discardStaged, commitRecording, checkReplayFixture } = require('./lib/fixture');
 const ROOT = path.resolve(__dirname, '../..');
 const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 
@@ -44,6 +45,13 @@ async function main() {
     scenarios = expected.scenarios;
     o.scoped = expected.meta.scoped;
     fixtureDb = path.join(o.replay, 'fixture.db');
+    const integrity = checkReplayFixture(o.replay, expected.meta);
+    if (!integrity.ok) {
+      console.error('REFUSED replay:', integrity.reason);
+      process.exitCode = 2;
+      return;
+    }
+    if (integrity.warning) console.warn('WARNING', integrity.warning);
   } else scenarios = o.scenarios.map((f) => ({ file: path.relative(ROOT, f), ...JSON.parse(fs.readFileSync(f, 'utf8')) }));
   const started = Date.now();
   // Anchor for scenario date tokens and date normalisation: the run's start
@@ -58,13 +66,15 @@ async function main() {
   const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped, cloud, useInitEnv: o.initEnv })
     : await startNodeRed({ run, scoped: o.scoped, cloud });
   const out = { meta: {}, scenarios, steps: [] };
+  // The oracle's fixture is staged and only replaces fixture.db when the
+  // cassette is written, so a refused recording keeps the old pair.
+  const staged = backend.name === 'node-red' ? stagedFixture(o.out).staged : null;
   try {
     if (cloud) await backend.control.cloud('connected');
-    if (backend.name === 'node-red') {
+    if (staged) {
       await backend.control.settle();
-      const fx = path.join(o.out, 'fixture.db');
-      fs.rmSync(fx, { force: true });
-      await backend.control.backup(fx);
+      discardStaged(o.out);
+      await backend.control.backup(staged);
     }
     let cloudSeen = 0;
     for (const sc of scenarios) {
@@ -79,7 +89,7 @@ async function main() {
   const flows = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json');
   out.meta = { backend: backend.name, recordedAt: new Date().toISOString(), anchorDay, anchorMs, seconds: (Date.now() - started) / 1000, scoped: o.scoped,
     gitHead: execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim(), flowsSha256: sha(flows),
-    fixtureSha256: fs.existsSync(path.join(o.out, 'fixture.db')) ? sha(path.join(o.out, 'fixture.db')) : (fixtureDb ? sha(fixtureDb) : null),
+    fixtureSha256: staged && fs.existsSync(staged) ? sha(staged) : (fixtureDb ? sha(fixtureDb) : null),
     node: process.versions.node, nodeRed: backend.info ? backend.info.metadata.nodeRed : undefined,
     oracleNode: backend.info ? backend.info.nodeVersion : undefined, oracleSqlite: backend.info ? backend.info.sqliteVersion : undefined };
   // A setup SQL step that fails on the oracle tests nothing (both sides would
@@ -88,10 +98,11 @@ async function main() {
     && !scenarios.flatMap((sc) => sc.steps)[i]?.expectSqlError);
   if (badSetup.length) {
     for (const st of badSetup) console.error('REFUSED setup SQL failed:', st.id, st.error);
+    discardStaged(o.out);
     process.exitCode = 2;
     return;
   }
-  fs.writeFileSync(path.join(o.out, 'cassette.json'), JSON.stringify(out, null, 1) + '\n');
+  commitRecording(o.out, JSON.stringify(out, null, 1) + '\n');
   console.log('RECORDED', out.steps.length, 'steps in', out.meta.seconds.toFixed(1), 's ->', o.out);
   if (expected) {
     const c = compare(expected, out, { ignore: o.ignore || [] });
