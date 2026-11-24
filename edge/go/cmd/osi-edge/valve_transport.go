@@ -38,7 +38,7 @@ type valveRadio struct {
 }
 
 func openValveRadio() (*valveRadio, error) {
-	address := strings.TrimSpace(os.Getenv("CHIRPSTACK_API_URL"))
+	address := jsvalue.Trim(os.Getenv("CHIRPSTACK_API_URL"))
 	if !strings.Contains(address, "://") {
 		address = "http://" + address
 	}
@@ -46,7 +46,7 @@ func openValveRadio() (*valveRadio, error) {
 	if err != nil || endpoint.Hostname() == "" {
 		return nil, errors.New("invalid CHIRPSTACK_API_URL")
 	}
-	key := strings.TrimSpace(os.Getenv("CHIRPSTACK_API_KEY"))
+	key := jsvalue.Trim(os.Getenv("CHIRPSTACK_API_KEY"))
 	if key == "" || strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r > 0x7e }) {
 		return nil, errors.New("missing or invalid CHIRPSTACK_API_KEY")
 	}
@@ -89,7 +89,7 @@ func readValveReceipt() valveClockReceipt {
 	boot, bootErr := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	uptime, uptimeErr := os.ReadFile("/proc/uptime")
 	fields := strings.Fields(string(uptime))
-	bootID := strings.TrimSpace(string(boot))
+	bootID := jsvalue.Trim(string(boot))
 	if bootErr != nil || uptimeErr != nil || bootID == "" || len(fields) == 0 {
 		return valveClockReceipt{}
 	}
@@ -120,6 +120,16 @@ type valveDispatchOptions struct {
 	existingID      string
 	fireAt          time.Time
 	fireAtText      string
+	// flow carries a calibration read the caller already made (the manual
+	// route reads it before the encoder's checks, as write-strega-expectation).
+	flow *valveFlow
+}
+
+// valveFlow is the zone calibration write-strega-expectation reads for a
+// timed open before the encoder runs.
+type valveFlow struct {
+	rate   sql.NullFloat64
+	source sql.NullString
 }
 
 var valveQueueID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -154,13 +164,24 @@ func refuseMissingActuators(w http.ResponseWriter) bool {
 // Dispatch owns the journal before sending and keeps the acceptance decision
 // even when writing the radio receipt fails. The caller holds valveWriter.
 func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandID, action string, minutes int, options valveDispatchOptions) (phase, queueID string, err error) {
+	var flowRate sql.NullFloat64
+	var flowSource sql.NullString
+	if action == valveOpen && options.scheduleID == "" {
+		// write-strega-expectation reads the calibration before the encoder
+		// checks the key and the conditional hold.
+		flow := options.flow
+		if flow == nil {
+			if flow, err = b.valveFlowRate(ctx, valve); err != nil {
+				return "write_failed", "", err
+			}
+		}
+		flowRate, flowSource = flow.rate, flow.source
+	}
 	eui, valid := normalizeValveDispatchEUI(valve.eui)
 	if !valid {
 		return "invalid_device_eui", "", errInvalidValveEUI
 	}
 	valve.eui = eui
-	var flowRate sql.NullFloat64
-	var flowSource sql.NullString
 	expectationID := commandID
 	port, frame := uint32(2), []byte{0x41, byte(minutes)}
 	switch action {
@@ -176,12 +197,6 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		}
 		if busy {
 			return "valve_busy", "", nil
-		}
-		if options.scheduleID == "" {
-			flowRate, flowSource, err = b.valveFlowRate(ctx, valve)
-			if err != nil {
-				return "write_failed", "", err
-			}
 		}
 	default:
 		return "unsupported_command", "", nil
@@ -304,7 +319,7 @@ func (radio *valveRadio) enqueueValveFrame(ctx context.Context, eui string, port
 	at := jsvalue.Str(valveISO(time.Now()))
 	queueID = reply.GetId()
 	switch {
-	case err == nil && valveQueueID.MatchString(strings.TrimSpace(queueID)):
+	case err == nil && valveQueueID.MatchString(jsvalue.Trim(queueID)):
 		phase = "ACCEPTED"
 		transport.Set(jsvalue.Property("queue_id", jsvalue.Str(queueID)))
 		transport.Set(jsvalue.Property("accepted_at", at))
@@ -451,23 +466,29 @@ func (b *backend) recoverValveAcceptance(ctx context.Context, eui, id, commandID
 	return tx.Commit()
 }
 
-func (b *backend) valveFlowRate(ctx context.Context, valve valveDevice) (sql.NullFloat64, sql.NullString, error) {
+// live-authorize loadZoneIrrigationCalibration treats only this message as
+// "no calibration"; every other read error is rethrown.
+var missingCalibrationTable = regexp.MustCompile(`(?i)no such table:\s*zone_irrigation_calibration\b`)
+
+// valveFlowRate is write-strega-expectation's calibration read. A read error
+// other than the missing table is a valvePreEncoderError.
+func (b *backend) valveFlowRate(ctx context.Context, valve valveDevice) (*valveFlow, error) {
 	var rate sql.NullFloat64
 	var source sql.NullString
 	if valve.zone.Valid {
 		err := b.db.QueryRowContext(ctx, `SELECT measured_flow_rate_lpm, measurement_method
 			FROM zone_irrigation_calibration WHERE zone_id=?`, zoneDouble(valve.zone)).Scan(&rate, &source)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) && !strings.Contains(err.Error(), "no such table: zone_irrigation_calibration") {
-			return rate, source, err
+		if err != nil && !errors.Is(err, sql.ErrNoRows) && !missingCalibrationTable.MatchString(zoneDBMessage(err)) {
+			return nil, valvePreEncoderError{err}
 		}
 		if rate.Valid && rate.Float64 > 0 {
 			if source.String == "" {
 				source = sql.NullString{String: "calibrated", Valid: true}
 			}
-			return rate, source, nil
+			return &valveFlow{rate, source}, nil
 		}
 	}
-	return sql.NullFloat64{}, sql.NullString{String: "none", Valid: true}, nil
+	return &valveFlow{source: sql.NullString{String: "none", Valid: true}}, nil
 }
 
 func valveEffectSnapshot(eui string, port uint32, frame []byte, anchor time.Time, duration time.Duration) jsvalue.Value {
@@ -555,8 +576,29 @@ func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, 
 			VALUES (?, ?, ?, ?, 'APPLIED', ?, 'edge') ON CONFLICT(command_id) DO NOTHING`,
 			commandID, valve.eui, commandType, at, valveJSON(detail))
 	}
+	if auditErr != nil {
+		auditErr = valveAuditError{auditErr}
+	}
 	return errors.Join(targetErr, auditErr, ledgerErr)
 }
+
+// valveAuditError marks a failed actuator_log insert. In the flows the status
+// message and the second command_ack ("Build Status + ACK") run only after the
+// sqlite node "DB: insert actuator_log" succeeded, so the caller publishes
+// them only without this error.
+type valveAuditError struct{ err error }
+
+func (e valveAuditError) Error() string { return e.err.Error() }
+func (e valveAuditError) Unwrap() error { return e.err }
+
+// valvePreEncoderError marks a failure the flows raise in
+// write-strega-expectation, before the encoder runs executeValveAttempt (the
+// calibration read). Its catch answers HTTP 503 with error.code and the
+// message, and an HTTP request gets no command_ack.
+type valvePreEncoderError struct{ err error }
+
+func (e valvePreEncoderError) Error() string { return e.err.Error() }
+func (e valvePreEncoderError) Unwrap() error { return e.err }
 
 func recordScopedValveIntent(ctx context.Context, tx *sql.Tx, eui, id, actor string, now time.Time) error {
 	detail := jsvalue.Obj(
@@ -571,6 +613,17 @@ func recordScopedValveIntent(ctx context.Context, tx *sql.Tx, eui, id, actor str
 		VALUES (?,?,?,?,'IN_PROGRESS',?,?) ON CONFLICT(command_id) DO UPDATE SET originator=excluded.originator`,
 		id, eui, valveOpen, valveISO(now), valveJSON(detail), actor)
 	return err
+}
+
+// settleScopedValveFault is the encoder's ledger update for a scoped open
+// whose local write failed inside the encoder after the reservation committed
+// the IN_PROGRESS row: result UNKNOWN, transportPhase the error code and error
+// its message. Without a row (the reservation rolled back) nothing changes.
+func (b *backend) settleScopedValveFault(ctx context.Context, id, phase, message string) {
+	err := b.settleScopedValveIntent(ctx, id, phase, errors.New(message))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		log.Printf("STREGA command %s scoped ledger settle: %v", id, err)
+	}
 }
 
 func (b *backend) settleScopedValveIntent(ctx context.Context, id, phase string, problem error) error {

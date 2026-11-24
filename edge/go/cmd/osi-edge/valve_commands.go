@@ -297,18 +297,44 @@ func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes in
 }
 
 func (b *backend) sendValveCommand(w http.ResponseWriter, r *http.Request, valve valveDevice, action string, minutes int, actor string) {
+	// Once a radio attempt is in flight, retain its outcome even if the HTTP client goes away.
+	ctx := context.WithoutCancel(r.Context())
+	options := valveDispatchOptions{actor: actor}
+	if action == valveOpen {
+		// write-strega-expectation reads the calibration before the encoder
+		// checks the actuators app, the key and the hold. Its catch answers
+		// 503 { error: error.code || 'write_failed', message }, and an HTTP
+		// request gets no command_ack.
+		flow, err := b.valveFlowRate(ctx, valve)
+		var preEncoder valvePreEncoderError
+		if errors.As(err, &preEncoder) {
+			log.Printf("STREGA calibration read for %s: %v", valve.eui, err)
+			text := zoneDBMessage(preEncoder.err)
+			respond(w, 503, jsvalue.Property("error", jsvalue.Str(jsErrorCode(text))), jsvalue.Property("message", jsvalue.Str(text)))
+			return
+		}
+		options.flow = flow
+	}
 	if refuseMissingActuators(w) {
 		return
 	}
 	requestedAt := time.Now()
-	// Once a radio attempt is in flight, retain its outcome even if the HTTP client goes away.
-	ctx := context.WithoutCancel(r.Context())
 	commandID := uuid.NewString()
-	phase, queueID, err := b.dispatchValve(ctx, valve, commandID, action, minutes, valveDispatchOptions{actor: actor})
+	phase, queueID, err := b.dispatchValve(ctx, valve, commandID, action, minutes, options)
 	if err != nil {
 		log.Printf("STREGA command %s: %v", commandID, err)
 	}
-	b.publishManualValveOutcome(ctx, valve, commandID, action, phase, err)
+	var detail string
+	if phase == "write_failed" {
+		phase, detail = valveEncoderFault(err)
+		if actor != "" && action == valveOpen {
+			b.settleScopedValveFault(ctx, commandID, phase, detail)
+		}
+	} else {
+		detail = manualValveFailureDetail(phase, err)
+	}
+	var audit valveAuditError
+	b.publishManualValveOutcome(ctx, valve, commandID, action, phase, detail, !errors.As(err, &audit))
 	if phase != "ACCEPTED" {
 		status, detail := 503, "STREGA transport did not accept the command"
 		switch phase {

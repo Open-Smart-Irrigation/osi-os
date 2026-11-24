@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 	"unicode/utf16"
 
@@ -253,7 +252,7 @@ func (b *backend) cancelSelectedValve(w http.ResponseWriter, ctx context.Context
 				QueueItem: &api.DeviceQueueItem{DevEui: eui, FPort: item.GetFPort(), Data: item.GetData(), Confirmed: item.GetConfirmed()},
 			})
 			stop()
-			if err != nil || !valveQueueID.MatchString(strings.TrimSpace(reply.GetId())) {
+			if err != nil || !valveQueueID.MatchString(jsvalue.Trim(reply.GetId())) {
 				log.Printf("cancel valve %s: queue item restore was not confirmed: %v", eui, err)
 			}
 		}

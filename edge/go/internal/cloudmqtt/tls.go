@@ -7,8 +7,8 @@ import (
 	"errors"
 	"net"
 	"net/url"
-	"strings"
 
+	"osi-edge/internal/jsvalue"
 	"osi-edge/internal/noderoots"
 )
 
@@ -44,7 +44,7 @@ func BrokerTarget(raw string) (Target, error) {
 
 // RESTTarget reads a cloud REST base URL (users.server_url).
 func RESTTarget(raw string) (Target, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	u, err := url.Parse(jsvalue.Trim(raw))
 	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return Target{}, errors.New("invalid cloud REST URL")
 	}

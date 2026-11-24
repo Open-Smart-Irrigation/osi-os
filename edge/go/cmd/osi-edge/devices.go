@@ -104,7 +104,9 @@ func parseJSONObject(value jsvalue.Value) jsvalue.Value {
 		return jsvalue.Nil()
 	}
 	text := string(utf16.Decode(value.Text))
-	if strings.TrimSpace(text) == "" {
+	// parseJsonObject: only '' is null without a parse; whitespace goes to
+	// JSON.parse, which fails and warns.
+	if text == "" {
 		return jsvalue.Nil()
 	}
 	parsed, err := jsvalue.Parse([]byte(text))

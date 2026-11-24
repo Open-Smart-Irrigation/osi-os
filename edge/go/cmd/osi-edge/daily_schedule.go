@@ -103,13 +103,15 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 		return errors.New("authorized STREGA duration no longer matches the encoded frame")
 	}
 	eui := jsvalue.Upper(jsvalue.Trim(valve.MustString()))
+	// dispatch.js reads current_state inside the reservation under
+	// withValveWriter: the state the hold decision uses is read under the lock.
+	valveWriter.Lock()
+	defer valveWriter.Unlock()
 	found, err := b.findValve(ctx, eui, true)
 	if err != nil {
 		return err
 	}
 	found.zone = sql.NullInt64{Int64: int64(id), Valid: true}
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
 	_, _, err = b.dispatchValve(ctx, found, uuid.NewString(), valveOpen, int(d.minutes),
 		valveDispatchOptions{schedulerReason: d.reason})
 	return err
@@ -299,10 +301,7 @@ func (b *backend) recordDailyValveAcceptance(ctx context.Context, valve valveDev
 	if auditErr != nil {
 		return errors.Join(targetErr, auditErr)
 	}
-	gateway := jsvalue.Upper(jsvalue.Trim(os.Getenv("DEVICE_EUI")))
-	if gateway == "" {
-		gateway = "UNKNOWN"
-	}
+	gateway := valveGatewayTopicEUI()
 	p := jsvalue.Property
 	payload := jsvalue.Obj(p("deviceEui", jsvalue.Str(valve.eui)), p("gatewayDeviceEui", jsvalue.Str(gateway)),
 		p("state", jsvalue.Str("OPEN")), p("timestamp", jsvalue.Str(valveISO(time.Now()))))

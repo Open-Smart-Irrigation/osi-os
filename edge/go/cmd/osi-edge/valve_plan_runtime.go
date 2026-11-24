@@ -16,23 +16,38 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
+// valveRuntimeGateway is runtime.js resolveLinkAndGateway: the cloud link row
+// and the device row are read as node-sqlite3 returns them; the link counts
+// when Number(linked) === 1; the gateway is String(value).trim() of the
+// device's truthy gateway_device_eui, else of the link's, with JavaScript's
+// whitespace (not SQLite trim, which strips only spaces). An unlinked gateway
+// gives "" and no error; a linked one without a gateway gives an error (the
+// JS warns and writes nothing).
 func valveRuntimeGateway(ctx context.Context, db scheduleQueryer, eui string) (string, error) {
-	var gateway sql.NullString
-	err := db.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(trim(
-		(SELECT d.gateway_device_eui FROM devices d WHERE UPPER(d.deveui)=? AND d.deleted_at IS NULL)), ''),
-		NULLIF(trim(l.gateway_device_eui),''))
-		FROM sync_link_state l WHERE l.peer_node='cloud' AND l.linked=1`, eui).Scan(&gateway)
-	if errors.Is(err, sql.ErrNoRows) {
+	var linked, linkGateway, deviceGateway storedValue
+	linkErr := db.QueryRowContext(ctx, "SELECT linked, gateway_device_eui FROM sync_link_state WHERE peer_node = 'cloud'").
+		Scan(&linked, &linkGateway)
+	deviceErr := db.QueryRowContext(ctx, "SELECT gateway_device_eui FROM devices WHERE UPPER(deveui) = UPPER(?) AND deleted_at IS NULL", eui).
+		Scan(&deviceGateway)
+	for _, err := range []error{linkErr, deviceErr} {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+	}
+	if linkErr != nil || linked.number() != 1 {
 		return "", nil
 	}
-	if err != nil {
-		return "", err
+	gateway := ""
+	if deviceGateway.truthy() {
+		gateway = jsvalue.Trim(deviceGateway.jsString())
 	}
-	if gateway.String == "" {
+	if gateway == "" && linkGateway.truthy() {
+		gateway = jsvalue.Trim(linkGateway.jsString())
+	}
+	if gateway == "" {
 		return "", errors.New("no gateway EUI for valve runtime event")
 	}
-
-	return gateway.String, nil
+	return gateway, nil
 }
 
 func emitPlanRuntime(ctx context.Context, tx planWriter, eui string, now time.Time) error {

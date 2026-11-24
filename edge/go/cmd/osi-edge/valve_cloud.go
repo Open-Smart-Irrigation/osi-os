@@ -23,17 +23,27 @@ import (
 
 const valveBusyMessage = "valve has an active or unresolved command"
 
-// publishManualValveOutcome publishes what Node-RED publishes once the
-// encoder has run executeValveAttempt for a manual command: for an accepted,
-// non-replayed frame the ledger ACK, the status and the ledger ACK again
-// (encoder output 3, then Build Status + ACK); for any other phase one FAILED
-// ACK. Refusals before the encoder (missing actuators app, scope) publish
-// nothing and never reach here.
-func (b *backend) publishManualValveOutcome(ctx context.Context, valve valveDevice, commandID, action, phase string, dispatchErr error) {
-	gateway := jsvalue.Upper(jsvalue.Trim(os.Getenv("DEVICE_EUI")))
-	if gateway == "" {
-		gateway = "UNKNOWN"
+// valveGatewayTopicEUI is the flows' String(env.get('DEVICE_EUI') ||
+// 'UNKNOWN').trim().toUpperCase(): only an empty value falls back, and a
+// whitespace-only one trims to "" (topic devices//...).
+func valveGatewayTopicEUI() string {
+	raw := os.Getenv("DEVICE_EUI")
+	if raw == "" {
+		return "UNKNOWN"
 	}
+	return jsvalue.Upper(jsvalue.Trim(raw))
+}
+
+// publishManualValveOutcome publishes what Node-RED publishes once the
+// encoder has run executeValveAttempt for a manual command. For an accepted,
+// non-replayed frame: the ledger ACK (encoder output 3), then the status and
+// the ledger ACK again ("Build Status + ACK"), which the flows reach only
+// after the actuator_log insert succeeded (audited). For any other phase one
+// FAILED ACK whose detail is the encoder's transportResult.error.message.
+// Refusals before the encoder (missing actuators app, scope, the calibration
+// read) publish nothing and never reach here.
+func (b *backend) publishManualValveOutcome(ctx context.Context, valve valveDevice, commandID, action, phase, failureDetail string, audited bool) {
+	gateway := valveGatewayTopicEUI()
 	ackTopic := "devices/" + gateway + "/command_ack"
 	type message struct {
 		topic   string
@@ -64,17 +74,7 @@ func (b *backend) publishManualValveOutcome(ctx context.Context, valve valveDevi
 		}()
 	}()
 	if phase != "ACCEPTED" {
-		// Only phases the encoder's transportResult is recorded to carry
-		// publish (r2-dispatch-manual-cloud-fault). A failure Node-RED raises
-		// before the encoder (write-strega-expectation's catch sets
-		// _stregaDispatchError) answers HTTP without an ACK, and Go's
-		// write_failed cannot be told apart from it: it publishes nothing.
-		switch phase {
-		case "UNKNOWN", "enqueue_rejected", "invalid_device_eui", "valve_busy":
-		default:
-			return
-		}
-		ack, err := b.queueManualValveFailure(ctx, valve, commandID, phase, dispatchErr)
+		ack, err := b.queueManualValveFailure(ctx, valve, commandID, failureDetail)
 		if err != nil {
 			log.Printf("STREGA command %s failure ACK: %v", commandID, err)
 			return
@@ -86,6 +86,12 @@ func (b *backend) publishManualValveOutcome(ctx context.Context, valve valveDevi
 	if err != nil || !found {
 		log.Printf("STREGA command %s ledger ACK unavailable: found=%v err=%v", commandID, found, err)
 	}
+	if found {
+		publish(ackTopic, ack)
+	}
+	if !audited {
+		return
+	}
 	state := "CLOSED"
 	if action == valveOpen {
 		state = "OPEN"
@@ -93,9 +99,6 @@ func (b *backend) publishManualValveOutcome(ctx context.Context, valve valveDevi
 	p := jsvalue.Property
 	statusMessage := jsvalue.Obj(p("deviceEui", jsvalue.Str(valve.eui)), p("gatewayDeviceEui", jsvalue.Str(gateway)),
 		p("state", jsvalue.Str(state)), p("timestamp", jsvalue.Str(valveISO(time.Now()))))
-	if found {
-		publish(ackTopic, ack)
-	}
 	publish("devices/"+gateway+"/status", statusMessage)
 	if found {
 		publish(ackTopic, ack)
@@ -170,8 +173,7 @@ func ledgerReplayStatus(result string) string {
 // when the detail names an invalid, unsupported or missing device, which is
 // terminal and lands in the ledger (or replays the row already there);
 // otherwise FAILED_RETRYABLE, which a local command id never stores.
-func (b *backend) queueManualValveFailure(ctx context.Context, valve valveDevice, commandID, phase string, dispatchErr error) (jsvalue.Value, error) {
-	detail := manualValveFailureDetail(phase, dispatchErr)
+func (b *backend) queueManualValveFailure(ctx context.Context, valve valveDevice, commandID, detail string) (jsvalue.Value, error) {
 	lower := jsvalue.Lower(detail)
 	result := "FAILED_RETRYABLE"
 	if strings.Contains(lower, "invalid") || strings.Contains(lower, "unsupported") ||
@@ -226,6 +228,18 @@ func manualValveFailureDetail(phase string, err error) string {
 		return valveRPCMessage(err)
 	}
 	return "STREGA transport did not accept the command"
+}
+
+// valveEncoderFault is the encoder's outcome for a local write failure inside
+// executeValveAttempt or enqueueValveCommand. Its catch sets phase
+// error.code || 'UNKNOWN', a node-sqlite3 code for a database error, and the
+// FAILED command_ack carries error.message, node-sqlite3's "SQLITE_CODE: text".
+func valveEncoderFault(err error) (phase, detail string) {
+	detail = zoneDBMessage(err)
+	if phase = jsErrorCode(detail); phase == "write_failed" {
+		phase = "UNKNOWN"
+	}
+	return phase, detail
 }
 
 // valveRPCMessage is what osi-chirpstack-helper toGrpcError keeps of a gRPC

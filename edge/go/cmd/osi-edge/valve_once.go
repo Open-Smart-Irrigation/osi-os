@@ -178,21 +178,30 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 	if phase == "ATTEMPTED" || phase == "UNKNOWN" || state.Get("attempted_at").Truthy() || state.Get("attempt_receipt").Truthy() {
 		return b.settleUncertainValveOnce(ctx, row, state, now, queues)
 	}
-	fire := valveInstant(row.fireAt)
-	if fire.IsZero() {
-		return errors.New("invalid one-time fire_at")
-	}
+	// workers.js: Date.parse(fire_at) is NaN for an unreadable stamp, which is
+	// neither past the grace window nor late, so the claim goes on to dispatch.
+	fire, fireParsed := jsdate.Parse(row.fireAt, dailyScheduleLocation())
 	cutoff := valveInstant(state.Get("effect_snapshot").Get("queue_expires_at").MustString())
-	if now.Sub(fire) > 10*time.Minute || !cutoff.IsZero() && !now.Before(cutoff) {
+	if fireParsed && now.Sub(fire) > 10*time.Minute || !cutoff.IsZero() && !now.Before(cutoff) {
 		return b.skipValveOnce(ctx, row, state, now, "missed", nil)
 	}
-	// An invalid stored duration is refused like an EUI the dispatcher
-	// rejects: the intent goes UNKNOWN and the next tick retries it.
+	// executeValveAttempt reserves with commanded_at = fire_at || now. A
+	// non-empty stamp its reservation cannot read (parseInstant: ISO, or the
+	// SQLite form with seconds) throws before any write; like an invalid
+	// stored duration or an EUI the dispatcher rejects, the intent goes
+	// UNKNOWN and the next tick retries it.
+	anchor, anchorText := now, valveISO(now)
+	if row.fireAt != "" {
+		anchor, anchorText = valveEffectInstant(jsvalue.Str(row.fireAt)), row.fireAt
+	}
 	phase = "invalid_duration"
 	var dispatchErr error
-	if row.minutes != 0 {
+	switch {
+	case anchor.IsZero():
+		phase = "invalid_timestamp"
+	case row.minutes != 0:
 		phase, _, dispatchErr = b.dispatchValve(ctx, row.valve, row.command, valveOpen, row.minutes,
-			valveDispatchOptions{scheduleID: row.id, fireAt: fire, fireAtText: row.fireAt, existingID: row.expectation.String})
+			valveDispatchOptions{scheduleID: row.id, fireAt: anchor, fireAtText: anchorText, existingID: row.expectation.String})
 	}
 	if phase == "ACCEPTED" {
 		if dispatchErr != nil {

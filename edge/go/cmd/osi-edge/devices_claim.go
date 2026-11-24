@@ -330,11 +330,11 @@ var validDeviceTypes = map[string]bool{
 func deviceApplicationID(typeID string) string {
 	switch typeID {
 	case "STREGA_VALVE", "MILESIGHT_UC512":
-		return strings.TrimSpace(os.Getenv("CHIRPSTACK_APP_ACTUATORS"))
+		return jsvalue.Trim(os.Getenv("CHIRPSTACK_APP_ACTUATORS"))
 	case "RAK10701_FIELD_TESTER":
-		return strings.TrimSpace(os.Getenv("CHIRPSTACK_APP_FIELD_TESTER"))
+		return jsvalue.Trim(os.Getenv("CHIRPSTACK_APP_FIELD_TESTER"))
 	case "KIWI_SENSOR", "DRAGINO_LSN50", "TEKTELIC_CLOVER", "SENSECAP_S2120", "AQUASCOPE_LORAIN", "DRAGINO_SDI12":
-		return strings.TrimSpace(os.Getenv("CHIRPSTACK_APP_SENSORS"))
+		return jsvalue.Trim(os.Getenv("CHIRPSTACK_APP_SENSORS"))
 	}
 	return ""
 }
@@ -363,7 +363,7 @@ func deviceProfileID(typeID string) string {
 	default:
 		return ""
 	}
-	return strings.TrimSpace(os.Getenv(env))
+	return jsvalue.Trim(os.Getenv(env))
 }
 
 func hex32(text string) bool {
@@ -648,7 +648,7 @@ func (b *backend) claimDeviceRow(w http.ResponseWriter, ctx context.Context, inp
 		generation = "GEN2"
 	}
 	if input.typeID == "STREGA_VALVE" && generation == "GEN2" {
-		if gen2 := strings.TrimSpace(os.Getenv("CHIRPSTACK_PROFILE_STREGA_GEN2")); gen2 != "" {
+		if gen2 := jsvalue.Trim(os.Getenv("CHIRPSTACK_PROFILE_STREGA_GEN2")); gen2 != "" {
 			profileID = gen2
 		} else {
 			log.Printf("[devices] CHIRPSTACK_PROFILE_STREGA_GEN2 unset; registering %s on the Gen1 profile", input.deveui)
@@ -849,7 +849,7 @@ func (p *provisioningResult) wire() jsvalue.Value {
 }
 
 func canonicalStoredKey(value string) string {
-	trimmed := jsvalue.Upper(strings.TrimSpace(value))
+	trimmed := jsvalue.Upper(jsvalue.Trim(value))
 	if trimmed == "" {
 		return strings.Repeat("0", 32)
 	}
@@ -857,7 +857,7 @@ func canonicalStoredKey(value string) string {
 }
 
 func euiUpper(value string) string {
-	return jsvalue.Upper(strings.TrimSpace(value))
+	return jsvalue.Upper(jsvalue.Trim(value))
 }
 
 var deviceRPCStatusNames = [...]string{
@@ -957,8 +957,8 @@ func (radio *valveRadio) setDeviceName(ctx context.Context, eui, name, step stri
 
 func (radio *valveRadio) ensureDeviceProvisioned(ctx context.Context, input claimInput, profileID, applicationID, joinEUI string) (*provisioningResult, *provisioningError) {
 	devEui := euiUpper(input.deveui)
-	appKey := jsvalue.Upper(strings.TrimSpace(input.appkey))
-	name := strings.TrimSpace(input.name)
+	appKey := jsvalue.Upper(jsvalue.Trim(input.appkey))
+	name := jsvalue.Trim(input.name)
 	providedName := name
 	result := &provisioningResult{devEui: devEui, keysAction: "unchanged", profileAction: "unchanged", nameAction: "unchanged"}
 	if devEui == "" {
@@ -990,7 +990,7 @@ func (radio *valveRadio) ensureDeviceProvisioned(ctx context.Context, input clai
 			IsDisabled:      false,
 		}
 		if joinEUI != "" {
-			device.JoinEui = jsvalue.Upper(strings.TrimSpace(joinEUI))
+			device.JoinEui = jsvalue.Upper(jsvalue.Trim(joinEUI))
 		}
 		callCtx, stop := radio.request(ctx)
 		_, err := radio.Create(callCtx, &api.CreateDeviceRequest{Device: device})
