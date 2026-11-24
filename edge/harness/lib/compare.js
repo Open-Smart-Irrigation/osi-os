@@ -77,7 +77,11 @@ function cloudView() {
   });
 }
 
-function view(step, n, cloud = cloudView()) {
+// clocks holds one side's Gen1 clock push rows from earlier steps. A radio
+// frame re-sent byte for byte in a later step (a queue flush restores it) is
+// normalised against that backend's own earlier row for the same device, with
+// the same 5 s bound against the row's intent_at; anything else stays literal.
+function view(step, n, cloud = cloudView(), clocks = []) {
   const v = { kind: step.kind };
   if (step.response) {
     v.status = step.response.status;
@@ -91,9 +95,11 @@ function view(step, n, cloud = cloudView()) {
     added: pushes.added.map((p) => clockPushes.includes(p) ? { ...p, payload_hex: clockPayload(p.payload_hex, p.transport_json, p.queued_at) } : p) } } : step.db;
   v.db = dropVolatileChanges(n.value(db));
   v.radio = n.value((step.radio || []).map(({ id, ...r }) => {
-    const push = r.fn === 'enqueue' && r.port === 12 && clockPushes.find((p) => p.device_eui === r.eui && p.payload_hex === r.hex);
+    const same = (p) => p.device_eui === r.eui && p.payload_hex === r.hex;
+    const push = r.fn === 'enqueue' && r.port === 12 && (clockPushes.find(same) || clocks.findLast(same));
     return push ? { ...r, hex: clockPayload(r.hex, push.transport_json) } : r;
   }));
+  clocks.push(...clockPushes);
   v.mqtt = n.value((step.mqtt || []).map((m) => { let p; try { p = JSON.parse(m.payload); } catch { p = m.payload; } return { topic: m.topic, payload: p }; }));
   v.cloud = cloud(step.cloud, n);
   return v;
@@ -102,6 +108,7 @@ function view(step, n, cloud = cloudView()) {
 function compare(expected, actual, { ignore = [] } = {}) {
   const ne = make(anchorDayOf(expected)), na = make(anchorDayOf(actual));
   const ce = cloudView(), ca = cloudView();
+  const ke = [], ka = [];
   const results = [];
   const byId = new Map(actual.steps.map((s) => [s.id, s]));
   for (const e of expected.steps) {
@@ -111,8 +118,8 @@ function compare(expected, actual, { ignore = [] } = {}) {
     // dates are relative to its own local day there, so the result does not
     // depend on the hour of either run.
     const zone = e.anchorTimeZone || a.anchorTimeZone;
-    const ve = zone ? ne.withAnchorDay(localDay(anchorInstantOf(expected), zone), () => view(e, ne, ce)) : view(e, ne, ce);
-    const va = zone ? na.withAnchorDay(localDay(anchorInstantOf(actual), zone), () => view(a, na, ca)) : view(a, na, ca);
+    const ve = zone ? ne.withAnchorDay(localDay(anchorInstantOf(expected), zone), () => view(e, ne, ce, ke)) : view(e, ne, ce, ke);
+    const va = zone ? na.withAnchorDay(localDay(anchorInstantOf(actual), zone), () => view(a, na, ca, ka)) : view(a, na, ca, ka);
     const failures = [];
     if (a.error || e.error) failures.push({ area: 'step-error', expected: e.error || null, actual: a.error || null });
     for (const area of ['status', 'headers', 'body', 'bomUtf8', 'db', 'radio', 'mqtt', 'cloud']) {

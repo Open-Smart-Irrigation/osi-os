@@ -64,3 +64,60 @@ test('compare negative control: a different local offset is a failure', () => {
   assert.strictEqual(r.pass, false);
   assert.match(JSON.stringify(r.results[0].failures), /payload_hex/);
 });
+
+// N3 (dispatch r3): a queue flush re-sends a clock frame whose push row was
+// added in an earlier step. Each side's frame is tied to its own earlier row.
+const resent = (at, { eui = 'A840410000000051', resendHex, resendEui = eui, row = true } = {}) => {
+  const hex = frame(at);
+  const transport = JSON.stringify({ intent_at: at });
+  return { steps: [
+    { id: 'clock-tick', kind: 'timer', db: row ? { valve_schedule_pushes: { added: [
+      { __rowid: 1, push_id: 'p1', device_eui: eui, purpose: 'CLOCK_SYNC', fport: 12, payload_hex: hex, state: 'QUEUED',
+        queued_at: at.slice(0, 19).replace('T', ' '), transport_json: transport },
+    ], removed: [], changed: [] } } : {}, radio: row ? [{ fn: 'enqueue', eui, port: 12, hex, id: 'q1' }] : [], mqtt: [] },
+    { id: 'cancel', kind: 'http', response: { status: 409, headers: {}, json: {}, text: null, bomUtf8: false }, db: {},
+      radio: [{ fn: 'enqueue', eui: resendEui, port: 12, hex: resendHex || hex, id: 'q2' }], mqtt: [] },
+  ] };
+};
+
+test('compare: a clock frame re-sent in a later step matches its own earlier push row', () => {
+  const r = compare(resent('2026-11-24T04:47:04.120Z'), resent('2026-11-24T04:49:33.480Z'));
+  assert.strictEqual(r.pass, true, JSON.stringify(r.results));
+});
+
+test('compare negative control: a re-sent frame without an earlier push row stays literal', () => {
+  const e = resent('2026-11-24T04:47:04.120Z', { row: false, resendHex: frame('2026-11-24T04:47:04Z') });
+  const a = resent('2026-11-24T04:49:33.480Z', { row: false, resendHex: frame('2026-11-24T04:49:33Z') });
+  const r = compare(e, a);
+  assert.strictEqual(r.pass, false);
+  assert.match(JSON.stringify(r.results[1].failures), /radio/);
+});
+
+test('compare negative control: a re-sent frame for another device stays literal', () => {
+  const e = resent('2026-11-24T04:47:04.120Z', { resendEui: 'A840410000000052' });
+  const a = resent('2026-11-24T04:49:33.480Z', { resendEui: 'A840410000000052' });
+  const r = compare(e, a);
+  assert.strictEqual(r.pass, false);
+  assert.match(JSON.stringify(r.results[1].failures), /radio/);
+});
+
+test('compare negative control: a re-sent frame more than 5 s off its earlier row stays literal', () => {
+  // The row's intent_at says 04:49:33.480 but the re-sent frame (also the row's bytes) says 04:49:43.
+  const at = '2026-11-24T04:49:33.480Z';
+  const a = resent(at);
+  const late = frame('2026-11-24T04:49:43Z');
+  a.steps[0].db.valve_schedule_pushes.added[0].payload_hex = late;
+  a.steps[0].radio[0].hex = late;
+  a.steps[1].radio[0].hex = late;
+  const r = compare(resent('2026-11-24T04:47:04.120Z'), a);
+  assert.strictEqual(r.pass, false);
+  assert.match(JSON.stringify(r.results[1].failures), /radio/);
+});
+
+test('compare negative control: a re-sent frame whose non-time bytes changed stays literal', () => {
+  const at = '2026-11-24T04:49:33.480Z';
+  const changed = frame(at).replace(/^0[0-9]/, '01').slice(0, -2) + '09';
+  const r = compare(resent('2026-11-24T04:47:04.120Z'), resent(at, { resendHex: changed }));
+  assert.strictEqual(r.pass, false);
+  assert.match(JSON.stringify(r.results[1].failures), /radio/);
+});
