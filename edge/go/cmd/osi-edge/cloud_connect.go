@@ -20,18 +20,42 @@ type cloudConnect struct {
 
 func resolveCloudConnect(eui, password string) (cloudConnect, error) {
 	file := imagePath("/data/db/osi-edge-cloud-connect.json")
-	var previous cloudConnect
+	nodeRed, err := readNodeRedCloudConnect()
+	if err != nil {
+		return cloudConnect{}, err
+	}
+	state := cloudConnectState{cloudConnect: nodeRed}
 	data, err := os.ReadFile(file)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		previous, err = readNodeRedCloudConnect()
-	case err == nil:
-		if json.Unmarshal(data, &previous) != nil || previous.ClientID == "" {
+	case err != nil:
+		return cloudConnect{}, err
+	default:
+		state = cloudConnectState{}
+		if json.Unmarshal(data, &state) != nil || state.ClientID == "" {
 			return cloudConnect{}, errors.New("invalid edge cloud CONNECT state")
 		}
 	}
-	if err != nil {
-		return cloudConnect{}, err
+
+	previous := state.cloudConnect
+	if len(data) != 0 {
+		baseline := state.NodeRed
+		// Older Go stores have no snapshot. Bootstrap their ordering using
+		// the target files' timestamps, independently for each write guard.
+		if baseline == nil {
+			baseline, err = legacyCloudBaseline(file, previous, nodeRed)
+			if err != nil {
+				return cloudConnect{}, err
+			}
+		}
+		// A change in either Node-RED value supersedes only that part of
+		// the Go store. Unrelated flow and credential edits have no effect.
+		if nodeRed.ClientID != baseline.ClientID {
+			previous.ClientID = nodeRed.ClientID
+		}
+		if nodeRed.cloudCredentials != baseline.cloudCredentials {
+			previous.cloudCredentials = nodeRed.cloudCredentials
+		}
 	}
 
 	next := previous
@@ -41,8 +65,8 @@ func resolveCloudConnect(eui, password string) (cloudConnect, error) {
 	if eui != "" && password != "" {
 		next.cloudCredentials = cloudCredentials{User: eui, Password: password}
 	}
-	if next != previous {
-		data, err := json.Marshal(next)
+	if state.NodeRed == nil || *state.NodeRed != nodeRed || next != state.cloudConnect {
+		data, err := json.Marshal(cloudConnectState{cloudConnect: next, NodeRed: &nodeRed})
 		if err != nil {
 			return cloudConnect{}, err
 		}
@@ -51,6 +75,36 @@ func resolveCloudConnect(eui, password string) (cloudConnect, error) {
 		}
 	}
 	return next, nil
+}
+
+type cloudConnectState struct {
+	cloudConnect
+	NodeRed *cloudConnect `json:"nodeRed"`
+}
+
+func legacyCloudBaseline(file string, previous, nodeRed cloudConnect) (*cloudConnect, error) {
+	store, err := os.Stat(file)
+	if err != nil {
+		return nil, err
+	}
+	baseline := nodeRed
+	for _, path := range []string{"/srv/node-red/flows.json", "/srv/node-red/flows_cred.json"} {
+		info, err := os.Stat(imagePath(path))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.ModTime().After(store.ModTime()) {
+			if path == "/srv/node-red/flows.json" {
+				baseline.ClientID = previous.ClientID
+			} else {
+				baseline.cloudCredentials = previous.cloudCredentials
+			}
+		}
+	}
+	return &baseline, nil
 }
 
 func readNodeRedCloudConnect() (cloudConnect, error) {

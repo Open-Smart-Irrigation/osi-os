@@ -159,6 +159,10 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
     fs.writeFileSync(path.join(dir, 'flows.json'), JSON.stringify([{ id: CLOUD_BROKER_ID, clientid: 'device_' + eui }]));
     fs.writeFileSync(path.join(dir, 'flows_cred.json'), JSON.stringify({ [CLOUD_BROKER_ID]: { user: eui, password } }), { mode: 0o600 });
   }
+  if (cloudConnect?.edgeStore) {
+    fs.writeFileSync(path.join(run, 'data/db/osi-edge-cloud-connect.json'),
+      JSON.stringify(cloudConnect.edgeStore), { mode: 0o600 });
+  }
   if (cloudConnect) extraEnv = { ...extraEnv, ...connectEnv(cloudConnect) };
   const fr = path.join(run, 'fakes-ready.json');
   fs.rmSync(fr, { force: true });
