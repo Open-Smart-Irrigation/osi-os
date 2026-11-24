@@ -57,7 +57,13 @@ func runActive(ctx context.Context, beforeDial func() error) error {
 		address = ":1880"
 	}
 	b := &backend{db: db, testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1", ingest: ingest.New()}
-	b.cloud, err = cloudmqtt.Start(ctx, beforeDial, os.Getenv("OSI_CLOUD_BROKER_URL"), os.Getenv("DEVICE_EUI"), os.Getenv("DEVICE_MQTT_PASSWORD"), imagePath)
+	if broker := os.Getenv("OSI_CLOUD_BROKER_URL"); broker != "" {
+		var connect cloudConnect
+		connect, err = resolveCloudConnect(os.Getenv("DEVICE_EUI"), os.Getenv("DEVICE_MQTT_PASSWORD"))
+		if err == nil {
+			b.cloud, err = cloudmqtt.Start(ctx, beforeDial, broker, connect.ClientID, connect.User, connect.Password, imagePath)
+		}
+	}
 	if err != nil {
 		log.Printf("cloud MQTT: %v", err)
 	}

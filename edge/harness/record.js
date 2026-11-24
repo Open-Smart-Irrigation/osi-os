@@ -63,8 +63,10 @@ async function main() {
     : started;
   const anchorDay = new Date(Math.floor(anchorMs / 86400000) * 86400000).toISOString().slice(0, 10);
   const cloud = scenarios.some((s) => s.cloud === true);
-  const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped, cloud, useInitEnv: o.initEnv })
-    : await startNodeRed({ run, scoped: o.scoped, cloud });
+  const cloudConnect = scenarios.find((s) => s.cloudConnect)?.cloudConnect;
+  if (cloudConnect && (!cloud || scenarios.length !== 1)) throw new Error('cloudConnect requires one cloud scenario');
+  const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped, cloud, cloudConnect, useInitEnv: o.initEnv })
+    : await startNodeRed({ run, scoped: o.scoped, cloud, cloudConnect });
   const out = { meta: {}, scenarios, steps: [] };
   // The oracle's fixture is staged and only replaces fixture.db when the
   // cassette is written, so a refused recording keeps the old pair.

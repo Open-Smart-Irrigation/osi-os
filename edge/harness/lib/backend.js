@@ -63,7 +63,10 @@ function oracleExecutable() {
   return { pinned, oracleNode: process.env.OSI_ORACLE_NODE || path.join(process.env.HOME || '', '.local/node-v' + pinned + '-linux-x64/bin/node') };
 }
 
-async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb = false, brokers }) {
+const CLOUD_BROKER_ID = 'ec43625ea99685a6';
+const connectEnv = ({ eui, password }) => ({ DEVICE_EUI: eui, DEVICE_MQTT_PASSWORD: password });
+
+async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb = false, brokers, cloudConnect }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
   if (reuseDb) fs.accessSync(path.join(run, 'data/db/farming.db'));
   else {
@@ -87,6 +90,7 @@ async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb =
       OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: scoped ? '1' : '0',
       OSI_HARNESS_CLOUD: cloud ? '1' : '0', OSI_HARNESS_PODMAN_HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
       ...(brokers && { OSI_HARNESS_LOCAL_PORT: String(brokers.local), OSI_HARNESS_CLOUD_URL: brokers.cloud }),
+      ...(cloudConnect && { OSI_HARNESS_CLOUD_CONNECT: JSON.stringify(cloudConnect) }),
       ...coverageEnv(run) },
     });
   fs.closeSync(out);
@@ -143,17 +147,25 @@ function initEnv(run, { radio, scoped }) {
   return env;
 }
 
-async function startCommand({ run, command, fixtureDb, scoped = false, cloud = false, extraEnv = {}, useInitEnv = false, reuseDb = false, brokers }) {
+async function startCommand({ run, command, fixtureDb, scoped = false, cloud = false, extraEnv = {}, useInitEnv = false, reuseDb = false, brokers, cloudConnect }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
   const db = path.join(run, 'data/db/farming.db');
   if (reuseDb) fs.accessSync(db);
   else fs.copyFileSync(fixtureDb, db);
+  if (cloudConnect?.previous) {
+    const { eui, password } = cloudConnect.previous;
+    const dir = path.join(run, 'srv/node-red');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'flows.json'), JSON.stringify([{ id: CLOUD_BROKER_ID, clientid: 'device_' + eui }]));
+    fs.writeFileSync(path.join(dir, 'flows_cred.json'), JSON.stringify({ [CLOUD_BROKER_ID]: { user: eui, password } }), { mode: 0o600 });
+  }
+  if (cloudConnect) extraEnv = { ...extraEnv, ...connectEnv(cloudConnect) };
   const fr = path.join(run, 'fakes-ready.json');
   fs.rmSync(fr, { force: true });
   const fout = fs.openSync(path.join(run, 'fakes.log'), 'w');
   const fakes = spawn(process.execPath, [path.join(__dirname, '../fakes.js')], { cwd: ROOT, stdio: ['ignore', fout, fout],
     env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
-      TMPDIR: run, OSI_FAKES_READY_FILE: fr, OSI_HARNESS_CLOUD: cloud ? '1' : '0' } });
+      TMPDIR: run, OSI_HARNESS_CONNECT_DETAILS: cloudConnect ? '1' : '0', OSI_FAKES_READY_FILE: fr, OSI_HARNESS_CLOUD: cloud ? '1' : '0' } });
   fs.closeSync(fout);
   const f = await waitFile(fr, fakes, 'fakes');
   const mqtt = brokers?.local || f.mqtt;

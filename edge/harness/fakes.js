@@ -11,7 +11,7 @@ const READY = process.env.OSI_FAKES_READY_FILE;
 const { startCloud } = require('./lib/cloud');
 let cloud;
 (async () => {
-  if (process.env.OSI_HARNESS_CLOUD === '1') cloud = await startCloud(path.dirname(READY));
+  if (process.env.OSI_HARNESS_CLOUD === '1') cloud = await startCloud(path.dirname(READY), { connectDetails: process.env.OSI_HARNESS_CONNECT_DETAILS === '1' });
   const state = { cs: { queue: {}, calls: [] }, mqtt: [] };
   const { broker, port: mqtt } = await require('./lib/local-broker').startLocalBroker();
   broker.on('publish', (packet, client) => { if (client) state.mqtt.push({ topic: packet.topic, payload: packet.payload.toString() }); });

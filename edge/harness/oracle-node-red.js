@@ -20,7 +20,8 @@ let cloud;
 (async () => {
   const externalCloud = process.env.OSI_HARNESS_CLOUD_URL;
   const localPort = process.env.OSI_HARNESS_LOCAL_PORT;
-  if (!externalCloud && process.env.OSI_HARNESS_CLOUD === '1') cloud = await startCloud(RUN);
+  const connect = JSON.parse(process.env.OSI_HARNESS_CLOUD_CONNECT || 'null');
+  if (!externalCloud && process.env.OSI_HARNESS_CLOUD === '1') cloud = await startCloud(RUN, { connectDetails: !!connect });
   if (cloud || externalCloud) {
     // Loading runtime sets the smoke defaults. Override them before RED.start().
     process.env.OSI_CLOUD_BROKER_URL = externalCloud || cloud.url;
@@ -31,11 +32,22 @@ let cloud;
     const flows = JSON.parse(fs.readFileSync(flowsFile, 'utf8'));
     const broker = flows.find((n) => n.type === 'mqtt-broker' && n.name === 'OSI Cloud Broker');
     if (!broker) throw new Error('OSI Cloud Broker is missing');
-    broker.clientid = 'device_' + process.env.DEVICE_EUI;
+    const credentials = {};
+    if (connect) {
+      process.env.DEVICE_EUI = connect.eui;
+      process.env.DEVICE_MQTT_PASSWORD = connect.password;
+      if (connect.previous) {
+        broker.clientid = 'device_' + connect.previous.eui;
+        credentials[broker.id] = { user: connect.previous.eui, password: connect.previous.password };
+      }
+    }
+    const { DEVICE_EUI: eui, DEVICE_MQTT_PASSWORD: password } = process.env;
+    if (!connect || eui) broker.clientid = 'device_' + eui;
+    if (!connect || (eui && password)) credentials[broker.id] = { user: eui, password };
     fs.writeFileSync(flowsFile, JSON.stringify(flows));
-    fs.writeFileSync(path.join(RUN, 'flows_cred.json'), JSON.stringify({
-      [broker.id]: { user: process.env.DEVICE_EUI, password: process.env.DEVICE_MQTT_PASSWORD },
-    }), { mode: 0o600 });
+    if (Object.keys(credentials).length) {
+      fs.writeFileSync(path.join(RUN, 'flows_cred.json'), JSON.stringify(credentials), { mode: 0o600 });
+    }
   }
   if (localPort) {
     // Point the disposable copy at the shared Aedes instance. The smoke

@@ -141,7 +141,9 @@ for (const profile of ['bcm2709', 'bcm2712']) {
 }
 assert.match(read('edge/go/cmd/osi-edge/main.go'), /ingest\.Start\(ctx, broker, "nodered",/);
 assert.match(read('edge/go/internal/ingest/ingest.go'), /SetProtocolVersion\(4\)\.SetCleanSession\(false\)/);
-assert.match(read('edge/go/internal/cloudmqtt/client.go'), /ClientID:\s*"device_" \+ eui/);
+assert.match(read('edge/go/cmd/osi-edge/cloud_connect.go'), /next\.ClientID = "device_" \+ eui/);
+assert.match(read('edge/go/cmd/osi-edge/main.go'), /cloudmqtt\.Start\(ctx, beforeDial, broker, connect\.ClientID, connect\.User, connect\.Password,/);
+assert.match(read('edge/go/internal/cloudmqtt/client.go'), /ClientID:\s*clientID,/);
 // The cloud client uses the MQTT 5 autopaho defaults pinned by its wire test.
 assert.match(read('edge/go/internal/cloudmqtt/wire_test.go'), /c.ProtocolVersion != 5 \|\| c.CleanStart/);
 JS

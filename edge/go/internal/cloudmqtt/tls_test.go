@@ -181,7 +181,7 @@ func TestBrokerFailingVerificationDropsLikeUnreachable(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	root := t.TempDir()
-	c, err := Start(ctx, func() error { return nil }, "mqtts://127.0.0.1:"+port, "0016C001F1000001", "synthetic", func(p string) string { return root + p })
+	c, err := Start(ctx, func() error { return nil }, "mqtts://127.0.0.1:"+port, "device_0016C001F1000001", "0016C001F1000001", "synthetic", func(p string) string { return root + p })
 	if err != nil {
 		t.Fatal(err)
 	}

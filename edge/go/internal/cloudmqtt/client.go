@@ -24,7 +24,7 @@ type Client struct {
 	connected atomic.Bool
 }
 
-func Start(ctx context.Context, beforeDial func() error, broker, eui, password string, imagePath func(string) string) (*Client, error) {
+func Start(ctx context.Context, beforeDial func() error, broker, clientID, username, password string, imagePath func(string) string) (*Client, error) {
 	if broker == "" {
 		return nil, nil
 	}
@@ -64,15 +64,14 @@ func Start(ctx context.Context, beforeDial func() error, broker, eui, password s
 		},
 		Errors: log.Default(),
 		ClientConfig: paho.ClientConfig{
-			ClientID:      "device_" + eui,
+			ClientID:      clientID,
 			PingHandler:   &idlePinger{},
 			PacketTimeout: 30 * time.Second,
 			Session:       &outgoingSession{State: state.NewInMemory()},
 		},
 	}
-	// node-red.init provisions the two credentials together.
-	if eui != "" && password != "" {
-		cfg.ConnectUsername = eui
+	cfg.ConnectUsername = username
+	if password != "" {
 		cfg.ConnectPassword = []byte(password)
 	}
 	c.manager, err = autopaho.NewConnection(ctx, cfg)

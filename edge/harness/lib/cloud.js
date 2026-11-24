@@ -1,6 +1,7 @@
 'use strict';
 // Real MQTT 5 broker behind a loopback, packet-recording TCP relay.
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const net = require('node:net');
 const path = require('node:path');
 const { promisify } = require('node:util');
@@ -15,7 +16,7 @@ const podman = (...args) => promisify(execFile)('podman', args, {
 });
 const IMAGE = 'docker.io/library/eclipse-mosquitto@sha256:09b62ff32c2e7b64d4b431b9a89236073289b68db273de2b089edeb9b0d92b5c'; // 2.0.22
 
-function observation(p, direction) {
+function observation(p, direction, connectDetails) {
   const fields = { direction, cmd: p.cmd };
   if (p.messageId !== undefined) fields.messageId = p.messageId;
   if (p.reasonCode !== undefined || p.returnCode !== undefined) fields.reasonCode = p.reasonCode ?? p.returnCode;
@@ -23,7 +24,9 @@ function observation(p, direction) {
   switch (p.cmd) {
     case 'connect':
       return { ...fields, protocolVersion: p.protocolVersion, cleanStart: p.clean, keepalive: p.keepalive,
-        clientId: p.clientId, usernamePresent: p.username !== undefined, passwordPresent: p.password !== undefined };
+        clientId: p.clientId, usernamePresent: p.username !== undefined, passwordPresent: p.password !== undefined,
+        ...(connectDetails && p.username !== undefined && { username: p.username }),
+        ...(connectDetails && p.password !== undefined && { passwordSha256: createHash('sha256').update(p.password).digest('hex') }) };
     case 'connack':
       return { ...fields, sessionPresent: p.sessionPresent };
     case 'publish':
@@ -80,7 +83,7 @@ async function startCloud(run, options = {}) {
   let server, online = false, hold = false, held = 0, successfulConnections = 0;
 
   function observe(p, direction) {
-    const rec = observation(p, direction);
+    const rec = observation(p, direction, options.connectDetails);
     packets.push(rec);
     options.observe?.(rec);
     if (direction === 'broker' && p.cmd === 'connack' && rec.reasonCode === 0) successfulConnections++;

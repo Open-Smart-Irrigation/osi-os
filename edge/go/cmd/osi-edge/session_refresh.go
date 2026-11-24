@@ -45,7 +45,7 @@ func refreshSessionFiles(ctx context.Context, db *sql.DB, marker, now string) er
 		case path == "":
 			status = "no_secret"
 		default:
-			if err := writeSessionFile(path, []byte(newAuthSecret()+"\n")); err != nil {
+			if err := writePrivateFile(path, []byte(newAuthSecret()+"\n")); err != nil {
 				return err
 			}
 			status = "rotated"
@@ -59,7 +59,7 @@ func refreshSessionFiles(ctx context.Context, db *sql.DB, marker, now string) er
 	if err != nil {
 		return err
 	}
-	if err := writeSessionFile(marker, append(record, '\n')); err != nil {
+	if err := writePrivateFile(marker, append(record, '\n')); err != nil {
 		return err
 	}
 	if status == "rotated" {
@@ -83,7 +83,7 @@ func sessionRefreshNeeded(ctx context.Context, db *sql.DB) (bool, error) {
 	return affected, err
 }
 
-func writeSessionFile(path string, data []byte) error {
+func writePrivateFile(path string, data []byte) error {
 	temp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
