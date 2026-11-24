@@ -7,7 +7,7 @@
 // "Inventory pass".
 //
 //   node edge/harness/inventory-mutate.js --backend-cmd BIN --out DIR
-//        [--quick] [--rows REGEX] [--jobs N] [--depth N] [--rounds N]
+//        [--quick] [--rows REGEX] [--jobs N] [--chunk N] [--depth N] [--rounds N]
 //
 // Full mode reads each check's js, go and refs lines plus the functions they
 // call (--depth, default 1), keeps every literal and every variant. --quick
@@ -31,7 +31,7 @@ const ROOT = path.resolve(__dirname, '../..');
 const RANK = { 'TIER-B-FAIL': 5, ERROR: 4, LOGGED: 3, REJECTED: 2, OK: 1 };
 
 function args(argv) {
-  const o = { quick: false, jobs: 2, depth: 1, rounds: 3, list: false, reportOnly: false, inventory: 'edge/contracts/dispatch-inventory.json' };
+  const o = { quick: false, jobs: 2, chunk: 40, depth: 1, rounds: 3, list: false, reportOnly: false, inventory: 'edge/contracts/dispatch-inventory.json' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], next = () => argv[++i];
     if (a === '--backend-cmd') o.cmd = path.resolve(next());
@@ -39,6 +39,7 @@ function args(argv) {
     else if (a === '--quick') o.quick = true;
     else if (a === '--rows') o.rows = new RegExp(next());
     else if (a === '--jobs') o.jobs = Number(next());
+    else if (a === '--chunk') o.chunk = Number(next());
     else if (a === '--depth') o.depth = Number(next());
     else if (a === '--rounds') o.rounds = Number(next());
     else if (a === '--inventory') o.inventory = next();
@@ -139,30 +140,44 @@ function readParts(dir, sha) {
   return out;
 }
 
-function runGroup(g, o, sha) {
+// The mutate.js runs a group still needs: its ids not yet in a summary for
+// this binary, sorted by step and cut into chunks of --chunk ids, each its
+// own run (prefix pass and controls included) so a large group runs in
+// parallel. Part numbers are taken here, before any run starts.
+function tasksOf(g, o, sha) {
   const dir = path.join(o.out, 'groups', g.name);
   fs.mkdirSync(dir, { recursive: true });
   const done = readParts(dir, sha);
-  const todo = [...g.ids].filter((id) => !done.mutants.has(id));
-  if (!todo.length) return Promise.resolve({ g, skipped: true });
   const scenario = groupScenario(g);
+  const order = new Map(scenario.steps.map((st, i) => [st.id, i]));
+  const todo = [...g.ids].filter((id) => !done.mutants.has(id)).sort((x, y) => order.get(x.split('/')[1]) - order.get(y.split('/')[1]));
+  if (!todo.length) return [];
   const scenarioFile = path.join(dir, 'scenario.json');
   fs.writeFileSync(scenarioFile, JSON.stringify(scenario, null, 1) + '\n');
-  const n = fs.readdirSync(dir).filter((x) => /^part-\d+$/.test(x)).length + 1;
-  const part = path.join(dir, 'part-' + n);
-  const idsFile = path.join(dir, 'ids-' + n + '.json');
-  fs.writeFileSync(idsFile, JSON.stringify(todo) + '\n');
+  let n = fs.readdirSync(dir).filter((x) => /^part-\d+$/.test(x) || /^ids-\d+\.json$/.test(x)).map((x) => Number(/\d+/.exec(x)[0])).reduce((a, x) => Math.max(a, x), 0);
+  const tasks = [];
+  for (let i = 0; i < todo.length; i += o.chunk) {
+    n++;
+    const ids = todo.slice(i, i + o.chunk);
+    fs.writeFileSync(path.join(dir, 'ids-' + n + '.json'), JSON.stringify(ids) + '\n');
+    tasks.push({ g, dir, n, ids, scenarioFile });
+  }
+  return tasks;
+}
+
+function runTask(t, o) {
+  const { g, dir, n, ids, scenarioFile } = t;
   const cmd = NOAPP(g.scenario) ? 'env -u CHIRPSTACK_APP_ACTUATORS ' + o.cmd : o.cmd;
   const env = { ...process.env };
   if (NOAPP(g.scenario)) env.OSI_ORACLE_NODE = path.join(__dirname, 'scenarios/dispatch/oracle-noapp-node.sh');
-  const argv = [path.join(__dirname, 'mutate.js'), '--scenario', scenarioFile, '--operators', OPERATORS.join(','), '--ids-file', idsFile,
-    '--rounds', String(o.rounds), '--backend-cmd', cmd, '--out', part];
+  const argv = [path.join(__dirname, 'mutate.js'), '--scenario', scenarioFile, '--operators', OPERATORS.join(','), '--ids-file', path.join(dir, 'ids-' + n + '.json'),
+    '--rounds', String(o.rounds), '--backend-cmd', cmd, '--out', path.join(dir, 'part-' + n)];
   return new Promise((resolve) => {
     const log = fs.openSync(path.join(dir, 'part-' + n + '.log'), 'w');
     const t0 = Date.now();
-    console.log('START', g.name, todo.length, 'mutants');
+    console.log('START', g.name + '#' + n, ids.length, 'mutants');
     const child = spawn(process.execPath, argv, { cwd: ROOT, env, stdio: ['ignore', log, log] });
-    child.on('exit', (code) => { console.log('DONE ', g.name, 'exit', code, ((Date.now() - t0) / 1000).toFixed(0) + 's'); resolve({ g, code }); });
+    child.on('exit', (code) => { console.log('DONE ', g.name + '#' + n, 'exit', code, ((Date.now() - t0) / 1000).toFixed(0) + 's'); resolve({ g, code }); });
   });
 }
 
@@ -279,8 +294,9 @@ async function main() {
   let wall = 0; try { wall = JSON.parse(fs.readFileSync(prev, 'utf8')).ms || 0; } catch { /* first run */ }
   if (!o.reportOnly) {
     // Largest groups first, so the pool's tail is short.
-    const order = [...groups].sort((a, b) => b.ids.size - a.ids.size);
-    await pool(order, o.jobs, (g) => runGroup(g, o, sha));
+    const tasks = [...groups].sort((a, b) => b.ids.size - a.ids.size).flatMap((g) => tasksOf(g, o, sha));
+    console.log('TASKS', tasks.length, 'mutants', tasks.reduce((a, t) => a + t.ids.length, 0), 'jobs', o.jobs);
+    await pool(tasks, o.jobs, (t) => runTask(t, o));
     wall += Date.now() - t0;
     fs.writeFileSync(prev, JSON.stringify({ ms: wall }) + '\n');
   }
