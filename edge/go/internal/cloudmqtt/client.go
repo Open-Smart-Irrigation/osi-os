@@ -39,7 +39,7 @@ func Start(ctx context.Context, beforeDial func() error, broker, eui, password s
 		ServerUrls: []*url.URL{u},
 		KeepAlive:  60,
 		// Cloud broker TLS verification with exactly Node's bundled roots.
-		TlsCfg: clientTLS(brokerRoots()),
+		TlsCfg: brokerTLS(),
 		// Both the initial and subsequent CONNECT use clean start false and
 		// omit the expiry property (effective expiry zero).
 		ConnectTimeout: 30 * time.Second,

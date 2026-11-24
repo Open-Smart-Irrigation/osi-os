@@ -93,3 +93,39 @@ func TestTLSCheckUsesBrokerAndCloudLink(t *testing.T) {
 		t.Errorf("an unreadable database must refuse: %d %s", status, out.String())
 	}
 }
+
+// On a gateway Node-RED holds farming.db in WAL mode while the check runs;
+// the read-only open must still read the cloud link.
+func TestTLSCheckReadsWALDatabaseWhileAWriterHoldsIt(t *testing.T) {
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "farming.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	var mode string
+	if err := db.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("journal_mode %q, %v", mode, err)
+	}
+	if _, err := db.Exec(`CREATE TABLE users(id INTEGER PRIMARY KEY, server_url TEXT, server_linked_at TEXT);
+		INSERT INTO users VALUES (1, 'https://127.0.0.1:1', '2026-02-01')`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("INSERT INTO users VALUES (2, 'https://uncommitted.invalid', '2026-03-01')"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OSI_EDGE_DATA_ROOT", root)
+	t.Setenv("OSI_EDGE_DB", dbPath)
+	t.Setenv("OSI_CLOUD_BROKER_URL", "")
+	server, err := cloudServerURL()
+	if err != nil || server != "https://127.0.0.1:1" {
+		t.Fatalf("cloud link %q, %v; want the committed row", server, err)
+	}
+}

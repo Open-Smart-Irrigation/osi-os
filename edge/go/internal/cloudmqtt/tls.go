@@ -22,6 +22,9 @@ func clientTLS(roots *x509.CertPool) *tls.Config {
 	return &tls.Config{RootCAs: roots}
 }
 
+// brokerTLS is the configuration Start gives dial for wss and mqtts.
+func brokerTLS() *tls.Config { return clientTLS(brokerRoots()) }
+
 // Target is one TLS endpoint to verify before a backend switch.
 type Target struct {
 	Name    string // what it is, for the one-line result

@@ -142,4 +142,20 @@ grep -Fxq 'CHIRPSTACK_PROFILE_CLOVER=legacy-clover' "$root/edge-env" || { echo '
 grep -Fxq 'CHIRPSTACK_PROFILE_RAK10701=' "$root/edge-env" || { echo 'FAIL: a commented key must stay unset' >&2; exit 1; }
 grep -Fxq 'OSI_WEATHER_PROVIDER_DEFAULT=open_meteo' "$root/edge-env" || { echo 'FAIL: weather provider normalisation' >&2; exit 1; }
 if grep -q '^TZ=' "$root/edge-env"; then echo 'FAIL: edge exports TZ' >&2; exit 1; fi
+# tls_check (osi-backend's switch precondition) runs the binary's tls-check
+# with the broker URL and database start_service gives the service.
+cat > "$root/fake-edge" <<'FAKE'
+#!/bin/sh
+printf 'args=%s\n' "$*"
+printf 'OSI_CLOUD_BROKER_URL=%s\n' "$OSI_CLOUD_BROKER_URL"
+printf 'OSI_EDGE_DB=%s\n' "$OSI_EDGE_DB"
+FAKE
+chmod +x "$root/fake-edge"
+PROG="$root/fake-edge"
+tls_check > "$root/tls-check"
+grep -Fxq 'args=tls-check' "$root/tls-check" || { echo 'FAIL: tls_check does not run tls-check' >&2; exit 1; }
+for name in OSI_CLOUD_BROKER_URL OSI_EDGE_DB; do
+    [ "$(grep "^$name=" "$root/tls-check")" = "$(grep "^$name=" "$root/edge-env")" ] ||
+        { printf 'FAIL: tls_check %s differs from the service\n' "$name" >&2; exit 1; }
+done
 echo 'osi-edge init tests: PASS'

@@ -2,6 +2,10 @@ package cloudmqtt
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,6 +13,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"github.com/eclipse/paho.golang/autopaho"
+	"github.com/gorilla/websocket"
 	"math/big"
 	"net"
 	"testing"
@@ -187,5 +193,47 @@ func TestBrokerFailingVerificationDropsLikeUnreachable(t *testing.T) {
 	// Publish returns before PublishViaQueue while disconnected.
 	if err := c.Publish("devices/0016C001F1000001/telemetry", []byte("{}")); err != nil {
 		t.Fatalf("Publish = %v, want the unreachable-broker drop (nil)", err)
+	}
+}
+
+// The service path: Start's TLS configuration through dial() over wss, the
+// production scheme. Accepted only when the pool holds the broker's root.
+func TestBrokerWebSocketDialUsesPinnedRoots(t *testing.T) {
+	root := issue(t, "OSI Test Root", nil, nil, true)
+	leaf := issue(t, "broker.test", nil, root, false)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{Subprotocols: []string{"mqtt"}}
+		if conn, err := upgrader.Upgrade(w, r, nil); err == nil {
+			conn.Close()
+		}
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{leaf.cert.Raw, root.cert.Raw}, PrivateKey: leaf.key}}}
+	server.StartTLS()
+	defer server.Close()
+	_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
+	u, _ := url.Parse("wss://broker.test:" + port + "/mqtt")
+	// Dial the test server by address; the certificate must name broker.test.
+	dialWith := func() error {
+		cfg := autopaho.ClientConfig{ConnectTimeout: 5 * time.Second, TlsCfg: brokerTLS()}
+		local := *u
+		local.Host = "127.0.0.1:" + port
+		cfg.TlsCfg.ServerName = "broker.test"
+		conn, err := dial(context.Background(), cfg, &local)
+		if err == nil {
+			conn.Close()
+		}
+		return err
+	}
+	wantUnknownAuthority(t, dialWith())
+
+	previous := brokerRoots
+	t.Cleanup(func() { brokerRoots = previous })
+	brokerRoots = func() *x509.CertPool {
+		pool := x509.NewCertPool()
+		pool.AddCert(root.cert)
+		return pool
+	}
+	if err := dialWith(); err != nil {
+		t.Fatalf("wss dial with the test root: %v", err)
 	}
 }
