@@ -235,6 +235,10 @@ func manualValveFailureDetail(phase string, err error) string {
 // error.code || 'UNKNOWN', a node-sqlite3 code for a database error, and the
 // FAILED command_ack carries error.message, node-sqlite3's "SQLITE_CODE: text".
 func valveEncoderFault(err error) (phase, detail string) {
+	var coded valveCodedError
+	if errors.As(err, &coded) {
+		return coded.code, coded.message
+	}
 	detail = zoneDBMessage(err)
 	if phase = jsErrorCode(detail); phase == "write_failed" {
 		phase = "UNKNOWN"

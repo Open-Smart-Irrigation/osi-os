@@ -41,7 +41,7 @@ func (b *backend) conditionalValveHold(ctx context.Context, valve valveDevice, i
 		}
 		transport, err := valveStoredJSON(raw.String)
 		if err != nil {
-			return false, err
+			return false, valveSafetyJSONError("transport_state_malformed")
 		}
 		opened, closed := valveInstant(open.String), valveInstant(close.String)
 		if snapshot := transport.Get("effect_snapshot"); snapshot.Truthy() {
@@ -55,7 +55,7 @@ func (b *backend) conditionalValveHold(ctx context.Context, valve valveDevice, i
 		}
 		decision, err := valveStoredJSON(evidence.String)
 		if err != nil {
-			return false, err
+			return false, valveSafetyJSONError("decision_evidence_malformed")
 		}
 		gap := decision.Get("minimum_gap_minutes")
 		end, exclusion := valveInstant(reservation.String), valveInstant(decision.Get("exclusion_end_at").MustString())
@@ -74,6 +74,19 @@ func (b *backend) conditionalValveHold(ctx context.Context, valve valveDevice, i
 		}
 	}
 	return false, rows.Err()
+}
+
+// valveCodedError is dispatch.js errorWithCode(code, message): the encoder's
+// catch answers error.code as the transport phase and keeps error.message as
+// the detail.
+type valveCodedError struct{ code, message string }
+
+func (e valveCodedError) Error() string { return e.message }
+
+// valveSafetyJSONError is parsePersistedJson's refusal of stored JSON that is
+// not an object.
+func valveSafetyJSONError(code string) error {
+	return valveCodedError{code, "persisted safety JSON is malformed"}
 }
 
 func valveInstant(s string) time.Time {

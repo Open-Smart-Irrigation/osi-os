@@ -19,6 +19,12 @@ import (
 
 const pendingValvePlan = "valve_snapshot_pending:"
 const emittedValvePlan = "valve_snapshot_emitted:"
+
+// pendingPlansSQL is store.js listSnapshotPending. The gateway's sqlite3
+// matches a BLOB key with LIKE as text; modernc is built with
+// SQLITE_LIKE_DOESNT_MATCH_BLOBS, so the key is cast first. ORDER BY key still
+// sorts by storage class (TEXT keys before BLOB keys), as on the gateway.
+const pendingPlansSQL = "SELECT key,value FROM app_settings WHERE CAST(key AS TEXT) LIKE 'valve_snapshot_pending:%' ORDER BY key"
 const planPushPurposes = "('WEEKDAY_PLAN','DAYMASK_PLAN','SCHEDULER_STATUS')"
 const planRowsSQL = "SELECT * FROM valve_schedules WHERE UPPER(device_eui)=? AND deleted_at IS NULL ORDER BY kind,start_time,fire_at"
 
@@ -278,11 +284,7 @@ func planBlockingObservation(ctx context.Context, db scheduleQueryer, eui string
 }
 
 func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) error {
-	// store.js listSnapshotPending. The gateway's sqlite3 matches a BLOB key
-	// with LIKE as text; modernc is built with SQLITE_LIKE_DOESNT_MATCH_BLOBS,
-	// so the key is cast first. ORDER BY key still sorts by storage class
-	// (TEXT keys before BLOB keys), as on the gateway.
-	pending, err := queryZones(ctx, b.db, "SELECT key,value FROM app_settings WHERE CAST(key AS TEXT) LIKE 'valve_snapshot_pending:%' ORDER BY key")
+	pending, err := queryZones(ctx, b.db, pendingPlansSQL)
 	if err != nil {
 		return err
 	}

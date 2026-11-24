@@ -391,7 +391,30 @@
           "probe": "edge/harness/scenarios/r5-conn-conflict-order.json#open-c1",
           "status": "ok",
           "finding": "fix round connections, item 6 (unordered-result audit)",
-          "note": "Go's join returned the occurrences by command_id: an older malformed owner refused the open (503) where Node-RED meets the newer holding owner first (409 valve_busy); base RED. The occurrence order was read with EXPLAIN QUERY PLAN on SQLite 3.45.1 (modernc) and 3.51.2. The reverse case also differs in the refusal itself (503 transport_state_malformed and no ack on Node-RED; 503 UNKNOWN and a REJECTED_PERMANENT applied_commands row on Go): reported, not fixed."
+          "note": "Go's join returned the occurrences by command_id: an older malformed owner refused an open (503) that Node-RED answers with 409 valve_busy (open-c1, base RED). The occurrence order was read with EXPLAIN QUERY PLAN on SQLite 3.45.1 (modernc) and 3.51.2. The refusal itself is the next check."
+        },
+        {
+          "id": "conflict-malformed-refusal",
+          "what": "A malformed transport_json (or decision_evidence_json) of a conditional owner is parsePersistedJson's errorWithCode: the encoder's catch answers the code as the 503's error and the FAILED ack carries 'persisted safety JSON is malformed', which classifyAckResult keeps retryable, so a local command writes no applied_commands row",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:328",
+          "jsExcerpt": "transportResult = { accepted: false, phase: error && error.code ? error.code : 'UNKNOWN', error: error };",
+          "go": "edge/go/cmd/osi-edge/valve_cloud.go:239",
+          "goExcerpt": "if errors.As(err, &coded) {",
+          "order": 10,
+          "probe": "edge/harness/scenarios/r5-conn-conflict-order.json#open-c2",
+          "status": "ok",
+          "finding": "fix round connections, item 6 (found by the conflict-order probe)",
+          "note": "Go answered UNKNOWN and, because the JSON parser's message contains 'invalid', wrote a REJECTED_PERMANENT applied_commands row (base RED).",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:91",
+              "excerpt": "function parsePersistedJson(value, code, fallback = {}) {"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_effects.go:88",
+              "excerpt": "func valveSafetyJSONError(code string) error {"
+            }
+          ]
         },
         {
           "id": "trim-queue-id",
@@ -1105,7 +1128,7 @@
               "excerpt": "  const commandedAt = command.commanded_at || now;"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_effects.go:227-256",
+              "at": "edge/go/cmd/osi-edge/valve_effects.go:240-269",
               "excerpt": "func valveEffectInstant(value jsvalue.Value) time.Time {"
             },
             {
@@ -1704,7 +1727,7 @@
           "what": "Snapshot due, debounce, cap, blocking observation, raw compare",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1172-1236",
           "jsExcerpt": "async function emitPendingSnapshots({ db, now, appId, warn, debounceMs, transpor",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:280-340",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:286-346",
           "goExcerpt": "func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro",
           "order": 1,
           "probe": "edge/harness/scenarios/053-valve-frame-limits.json#send-snapshots",
@@ -1715,13 +1738,13 @@
           "what": "The snapshot markers are every app_settings key LIKE 'valve_snapshot_pending:%', ORDER BY key: the gateway's sqlite3 matches a BLOB key as text (modernc is built with SQLITE_LIKE_DOESNT_MATCH_BLOBS, so Go casts the key first), and TEXT keys sort before BLOB keys. The device is the key sliced at the prefix length (TEXT in UTF-16 units, a BLOB in bytes decoded by String()) and upper-cased, whatever case the prefix has",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:910",
           "jsExcerpt": "try { rows = await db.all(\"SELECT key, value FROM app_settings WHERE key LIKE 'valve_snapshot_pending:%' ORDER BY key\"); }",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:285",
-          "goExcerpt": "pending, err := queryZones(ctx, b.db, \"SELECT key,value FROM app_settings WHERE CAST(key AS TEXT) LIKE 'valve_snapshot_pending:%' ORDER BY key\")",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:27",
+          "goExcerpt": "const pendingPlansSQL = \"SELECT key,value FROM app_settings WHERE CAST(key AS TEXT) LIKE 'valve_snapshot_pending:%' ORDER BY key\"",
           "order": 1,
           "probe": "edge/harness/scenarios/r5-conn-snapshot-key.json#clock-tick-1",
           "status": "ok",
           "finding": "fix round connections, item 5",
-          "note": "Before the fix an upper-case prefix (TEXT 'VALVE_SNAPSHOT_PENDING:...', sorted first) left strings.TrimPrefix with the whole key, an invalid EUI that ended the tick before the ordinary markers were sent (r5-conn-snapshot-key clock-tick-1 and -2 RED on base). A BLOB key changes no effect: it sorts last and cannot be claimed (next check).",
+          "note": "Before the fix an upper-case prefix (TEXT 'VALVE_SNAPSHOT_PENDING:...', sorted first) left strings.TrimPrefix with the whole key, an invalid EUI that ended the tick before the ordinary markers were sent (r5-conn-snapshot-key clock-tick-1 and -2 RED on base). A BLOB key changes no effect: it sorts last and cannot be claimed (next check). The BLOB match and its place after the TEXT keys are unit-tested (TestPendingPlansListMatchesBlobKeys).",
           "refs": [
             {
               "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:878",
@@ -1732,7 +1755,7 @@
               "excerpt": "const eui = String(p.device_eui).toUpperCase();"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_plan_push.go:352",
+              "at": "edge/go/cmd/osi-edge/valve_plan_push.go:354",
               "excerpt": "func pendingPlanDevice(key jsvalue.Value) string {"
             }
           ]
@@ -1742,7 +1765,7 @@
           "what": "The marker is claimed in the emit transaction by the TEXT key SNAPSHOT_PENDING_PREFIX + eui and only with the listed value (current.raw === p.raw), not by the listed key: a marker under a lower-case EUI or a BLOB key clears and sends nothing; a BLOB twin of a TEXT marker finds it already cleared",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1198",
           "jsExcerpt": "const current = await store.getSnapshotPending(tx, eui);",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:392",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:394",
           "goExcerpt": "deleted, err := tx.ExecContext(ctx, \"DELETE FROM app_settings WHERE key=? AND value=?\", pendingValvePlan+eui, raw)",
           "order": 1,
           "probe": "edge/harness/scenarios/r5-conn-snapshot-key.json#clock-tick-2",
@@ -1755,7 +1778,7 @@
           "what": "emitPendingSnapshots: when a due, unblocked snapshot needs the transport and the client cannot be built (ensure() false), it and every later snapshot stay pending (transportDown) and the tick goes on",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1191",
           "jsExcerpt": "      if (via && typeof via.ensure === 'function' && !via.ensure()) { out.transportDown = true; break; }",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:318-321",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:320-323",
           "goExcerpt": "\t\t\tif configErr := chirpstackClientConfigError(); configErr != nil {",
           "order": 1,
           "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-clock-plans.json#clock-with-pending-fixed-plan",
@@ -2092,7 +2115,7 @@
           "what": "A new schedule's timezone is device.zone_timezone || tzFallback (the gateway setting || 'UTC'), stored as bound and answered as read: a BLOB is a truthy Buffer even when empty, written back as a BLOB and answered as Buffer JSON",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:271",
           "jsExcerpt": "row.timezone = freshDevice.zone_timezone || tzFallback;",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:50",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:56",
           "goExcerpt": "timezone := timezoneChain(tz, fallback)",
           "order": 4,
           "probe": "edge/harness/scenarios/r4-q4-route-blob-tz.json#create-b1",
@@ -2115,7 +2138,7 @@
           "what": "On a linked gateway the valve_schedules outbox trigger builds json_object(..., 'timezone', NEW.timezone), which throws on a BLOB: the create of a schedule whose zone timezone is a BLOB fails with 500 and writes, queues and sends nothing",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:379",
           "jsExcerpt": "'INSERT INTO valve_schedules(schedule_uuid, device_eui, kind, label, weekdays_mask, start_time, fire_at, duration_minutes, timezone, enabled, once_state) VALUES (?,?,?,?,?,?,?,?,?,?,?)',",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:56",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:62",
           "goExcerpt": "timezone.bindJS(), row.Get(\"enabled\").Num, state)",
           "order": 4,
           "probe": "edge/harness/scenarios/r4-q4-route-blob-tz-linked.json#create-c1",
@@ -2129,7 +2152,7 @@
           "what": "Compile the plan and queue pushes; the frame limit refuses a fifth window",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1486",
           "jsExcerpt": "module.exports = { buildPlanPushes, buildDownlinkMessage, buildStatusPush, build",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:425",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:427",
           "goExcerpt": "func enqueuePlanPush(ctx context.Context, db *sql.DB, radio *valveRadio, eui str",
           "order": 5,
           "probe": "edge/harness/scenarios/053-valve-frame-limits.json#fifth-refused-0",
@@ -3391,6 +3414,19 @@
           "order": 6,
           "probe": "edge/harness/scenarios/090-daily-schedule.json#schedule-1",
           "status": "ok"
+        },
+        {
+          "id": "lifecycle-snapshot-order",
+          "what": "The lifecycle binding's retired and live schedule lists are sorted with lifecycleScheduleSort (a stable String.prototype.localeCompare sort): of two schedule_uuid equal but for case the lower-case one comes first",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:94",
+          "jsExcerpt": "function lifecycleScheduleSort(a, b) {",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:228",
+          "goExcerpt": "const order = \" ORDER BY schedule_uuid COLLATE NOCASE, schedule_uuid DESC\"",
+          "order": 6,
+          "probe": "edge/harness/scenarios/r5-conn-lifecycle-case.json#managed-pause",
+          "status": "ok",
+          "finding": "fix round connections, item 6 (unordered-result audit)",
+          "note": "COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). The tie-break reproduces localeCompare for UUID-shaped text only; text with punctuation other than '-' (ICU sorts it before digits) can still differ."
         }
       ]
     },
