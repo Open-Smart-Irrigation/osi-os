@@ -32,7 +32,8 @@
     "Round 3 probes are `r3-dispatch-*.json`, recorded at fix/dispatch-r3 (the Node-RED payload is the one at 5ae283e4d3). `r3-dispatch-audit-fault`, `-encoder-write-faults`, `-encoder-write-faults-scoped` and `-blank-device-eui` set `\"cloud\": true`; `-encoder-write-faults-scoped` needs `--scoped`. The reviewer probes of confirm-B are committed as `dispatch/cb-*.json`; `cb-noapp-cloud-ticks` needs the no-app wrappers and `cb-cloud-r6-scoped` needs `--scoped`.",
     "Round 3: `r3-dispatch-blank-device-eui` needs DEVICE_EUI as three spaces on both sides. Record with `OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-blank-eui-node.sh`; the wrapper starts the pinned Node with `oracle-blank-eui-preload.cjs`. Replay Go through a wrapper that runs `env DEVICE_EUI=\"   \" <osi-edge> \"$@\"`.",
     "Fix round Q3 probes are `r3-q3-*.json`, recorded at fix/q3 (the Node-RED payload is the one at 5ae283e4d3), each legacy and with --scoped (`r3-q3-dispatch-ack-fault` reaches its 503 only with --scoped). `r3-q3-claim-empty-device-eui` needs DEVICE_EUI empty on both sides: record with `OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-empty-eui-node.sh` and replay Go through a wrapper that runs `env DEVICE_EUI= <osi-edge> \"$@\"`. The reviewer probes of confirm-A are committed as `dispatch/ca-*.json`.",
-    "The auth rows of fix round Q3 reference the r5-zsd-*, r7-auth-* and r2-ids-* scenarios; `r7-auth-utf8-scoped`, `r7-auth-owner-scoped` and `r2-ids-scoped-claim-zone` need --scoped (their descriptions say so). The `decoded-text` and `decoded-collision` checks stand for auth r5's nodeTextDriver (sqlite_text.go): every TEXT value any query returns is decoded as node-sqlite3 decodes it, so the inputs of every effect path are the decoded strings, not only the scoped account lookups those checks probe."
+    "The auth rows of fix round Q3 reference the r5-zsd-*, r7-auth-* and r2-ids-* scenarios; `r7-auth-utf8-scoped`, `r7-auth-owner-scoped` and `r2-ids-scoped-claim-zone` need --scoped (their descriptions say so). The `decoded-text` and `decoded-collision` checks stand for auth r5's nodeTextDriver (sqlite_text.go): every TEXT value any query returns is decoded as node-sqlite3 decodes it, so the inputs of every effect path are the decoded strings, not only the scoped account lookups those checks probe.",
+    "Round 4 probes: the reviewer probes of confirm-B2 are committed as `dispatch/cb2-*.json`, and round 4's own as `dispatch/cb2-nourl-cancel.json` and `dispatch/r4-dispatch-*.json`, recorded at fix/dispatch-r4 (the Node-RED payload is the one at 5ae283e4d3). Environment wrappers: `cb2-nokey-cancel` and the client-construction sweep probes `r4-dispatch-nokey-*` (copies of existing scenarios) need CHIRPSTACK_API_KEY empty on both sides (OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`); `cb2-nourl-cancel` needs CHIRPSTACK_API_URL empty (oracle-nourl-node.sh; `exec env CHIRPSTACK_API_URL= <osi-edge> \"$@\"`); `cb2-noapp-calibration-fault` needs the no-app wrappers; `r4-dispatch-uplink-field-tester` needs CHIRPSTACK_APP_FIELD_TESTER=synthetic-field-tester-app (oracle-fieldtester-node.sh; `exec env CHIRPSTACK_APP_FIELD_TESTER=synthetic-field-tester-app <osi-edge> \"$@\"`). `cb2-daily-calibration-fault` replays GREEN legacy and --scoped. `cb2-once-fire-at-shapes` is committed for the record and is referenced by no row: its non-ISO literal stamps carry the recording second, so it replays RED 2/4 by design (confirm-B2 N2)."
   ],
   "probeEvidence": [
     "`rd-nonhex-eui`: Node-RED answers 503 `invalid_device_eui` to all five manual commands (open, CLOSE, CLOSE_FOR_DURATION, a 6-character EUI, a 15-hex EUI) with no radio call and no row; the one-time tick writes only its intent row.",
@@ -273,7 +274,7 @@
           "note": "auth r5. A scope-helper SQLite failure inside the re-check takes the same 503 (valveDispatchScopeProblem); T1 cannot fail only the second of the two scope reads. Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_commands.go:429",
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:435",
               "excerpt": "func jsErrorCode(message string) string {"
             }
           ]
@@ -284,7 +285,7 @@
           "what": "Encoder refuses with 503 transport_unavailable when CHIRPSTACK_APP_ACTUATORS is empty, before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:165-170",
           "jsExcerpt": "if (!actuatorsAppId) {",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:155-165",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:228-238",
           "order": 7,
           "probe": "edge/harness/scenarios/dispatch/rd-noapp-manual.json#open",
           "status": "ok",
@@ -313,12 +314,31 @@
           "note": "Its probes (rd-nonhex-eui, rd-noapp-manual) replay GREEN since round 1 fixed B1 and B4."
         },
         {
+          "id": "client-construction",
+          "what": "The encoder builds the ChirpStack client inside its try, before executeValveAttempt or enqueueValveCommand: a constructor throw gives phase 'UNKNOWN' (no code) before normalizeDevice's hex check and the conditional hold and answers 503 { error: 'UNKNOWN' }. The database is opened only after the client, so the applied_commands update (data.commandId && db) is skipped and nothing is written",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:284",
+          "jsExcerpt": "  const client = chirpstack.createProvisioningClientFromEnv(env);\n  const timedOpen",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:259-261",
+          "goExcerpt": "\t\tif err := chirpstackClientConfigError(); err != nil {\n\t\t\treturn \"UNKNOWN\", \"\", err",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:48",
+              "excerpt": "func chirpstackClientConfig() (*url.URL, string, error) {"
+            }
+          ],
+          "order": 8,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-valve-hold.json#conditional-busy",
+          "status": "ok",
+          "finding": "client-construction sweep (dispatch round 4)",
+          "note": "Dispatch round 4 sweep. Go checked the hex key and the hold before opening the radio, so with no key a held valve answered 409 valve_busy and a non-hex key invalid_device_eui where Node-RED answers 503 UNKNOWN; openValveRadio's own message ('missing or invalid CHIRPSTACK_API_KEY') differed from the helper's. Also r4-dispatch-nokey-nonhex (open, close, timed close, short key). Probe needs CHIRPSTACK_API_KEY empty on both sides (oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`). Base e0e1328a98: valve-hold RED 6/8, nonhex RED 8/13. Cloud variants replayed under the nokey wrappers: dc-cloud-status, r2-dispatch-manual-cloud (GREEN), -manual-cloud-fault and -manual-cloud-scoped (--scoped), cb-cloud-write-faults legacy and --scoped: equal, the only failing steps are radio faults that neither side consumes."
+        },
+        {
           "id": "hex-eui",
           "row": 9,
           "what": "normalizeDevice: deveui must match ^[0-9A-F]{16}$ after trim and upper-case (executeValveAttempt, enqueueValveCommandWithRetry)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:56-60",
           "jsExcerpt": "function normalizeDevice(value) {",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:180-183",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:263-266",
           "order": 9,
           "probe": "edge/harness/scenarios/dispatch/rd-nonhex-eui.json#open-nonhex",
           "status": "ok",
@@ -360,6 +380,32 @@
           "note": "Round 3 trim: the enqueue reply id is tested as osi-chirpstack-helper queueId(): /uuid/.test(String(id).trim()) with jsvalue.Trim, the raw id stored. Not probed: the stand-in returns plain UUIDs."
         },
         {
+          "id": "trim-queue-id",
+          "what": "The enqueue reply id is accepted as osi-chirpstack-helper queueId(): String(v == null ? '' : v).trim() matching the UUID pattern; the raw id is stored",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:155-158",
+          "jsExcerpt": "function queueId(value) {",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:407",
+          "goExcerpt": "\tcase err == nil && valveQueueID.MatchString(jsvalue.Trim(queueID)):",
+          "order": 8,
+          "probe": "edge/harness/scenarios/070-timed-open.json#open-again",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c); was a note on reservation. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
+          "id": "trim-boot-id",
+          "what": "The runtime receipt reads /proc/sys/kernel/random/boot_id trimmed (readRuntimeClock); an empty id gives no receipt",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/clock.js:56",
+          "jsExcerpt": "  try { bootId = fs.readFileSync(bootPath, 'utf8').trim() || null; } catch (_) { /* untrusted */ }",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:165",
+          "goExcerpt": "\tbootID := jsvalue.Trim(string(boot))",
+          "order": 8,
+          "probe": "edge/harness/scenarios/070-timed-open.json#open-again",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c). The kernel writes ASCII hex and a newline, so only the newline is ever trimmed. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
           "id": "state-read-in-lock",
           "row": 11,
           "what": "The reservation reads devices.current_state inside its transaction",
@@ -390,14 +436,14 @@
           "what": "devices.target_state written only when ACCEPTED and not replayed",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:355-367",
           "jsExcerpt": "if (action && transportResult && transportResult.phase === 'ACCEPTED' && transpo",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:301-306",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:386-391",
           "goExcerpt": "if phase == \"ACCEPTED\" && options.scheduleID == \"\" {",
           "order": 13,
           "probe": "edge/harness/scenarios/072-valve-cancel.json#single-open",
           "status": "ok",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:541-550",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:626-635",
               "excerpt": "func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, "
             }
           ]
@@ -407,7 +453,7 @@
           "what": "actuator_log spells the zone id as run-log-adapters.js does: a positive Number(zone) in the text (zone 123456789012345696 logs as …700), else NULL",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/run-log-adapters.js:75",
           "jsExcerpt": "if (Number.isFinite(Number(ctx.zone_id)) && Number(ctx.zone_id) > 0) {",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:571",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:656",
           "goExcerpt": "VALUES (?, ?, ?, 'manual_gui', ?, ?)`, valve.eui, action, loggedMinutes, at, actuatorLogZone(valve.zone))",
           "order": 13,
           "probe": "edge/harness/scenarios/r2-ids-actuator-zone.json#valve-open",
@@ -435,7 +481,7 @@
           "goExcerpt": "func (b *backend) publishManualValveOutcome(ctx context.Context, valve valveDevi",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_commands.go:337",
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:343",
               "excerpt": "\tb.publishManualValveOutcome(ctx, valve, commandID, action, phase, detail, !erro"
             },
             {
@@ -461,11 +507,11 @@
               "excerpt": "    \"id\": \"c8628cffe45f64f7\","
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:580",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:665",
               "excerpt": "\t\tauditErr = valveAuditError{auditErr}"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_commands.go:336",
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:342",
               "excerpt": "\tvar audit valveAuditError"
             }
           ],
@@ -503,7 +549,7 @@
           "what": "A local write failure inside the encoder (conditional-hold read, reservation and expectation insert, scoped ledger insert, attempt claim, opaque CLOSE_FOR_DURATION journal) is transportResult { phase: error.code || UNKNOWN, error }: 503 { error: phase, message: \"STREGA transport did not accept the command\" }, a FAILED_RETRYABLE command_ack whose reason and detail are the node-sqlite3 message, and for a scoped open whose IN_PROGRESS ledger row exists the row settled UNKNOWN with transportPhase and error",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:328-328",
           "jsExcerpt": "  transportResult = { accepted: false, phase: error && error.code ? error.code :",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:328-333",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:334-339",
           "goExcerpt": "\tif phase == \"write_failed\" {",
           "refs": [
             {
@@ -511,7 +557,7 @@
               "excerpt": "func valveEncoderFault(err error) (phase, detail string) {"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:622-627",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:707-712",
               "excerpt": "func (b *backend) settleScopedValveFault(ctx context.Context, id, phase, message"
             },
             {
@@ -534,7 +580,7 @@
           "goExcerpt": "\t\tflow, err := b.valveFlowRate(ctx, valve)",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:475-492",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:560-577",
               "excerpt": "func (b *backend) valveFlowRate(ctx context.Context, valve valveDevice) (*valveF"
             },
             {
@@ -549,11 +595,30 @@
           "note": "Round 3. Go read the calibration after the key check and the conditional hold, both of which publish a FAILED ACK (G2), and answered write_failed with the generic message. Probe steps: open-calibration-fault, open-calibration-fault-held, open-calibration-fault-nonhex (503 SQLITE_ERROR, nothing published), close-calibration-fault (a CLOSE reads no calibration and is sent). The 06:00 path reads it first in dispatchValve as well. Not recorded: CLOSE_FOR_DURATION with a failing calibration read (a CLOSE reads none, close-calibration-fault)."
         },
         {
+          "id": "calibration-noapp-order",
+          "what": "A calibration read error sets _stregaDispatchError and a 503, but the message still reaches the encoder, whose first check (CHIRPSTACK_APP_ACTUATORS empty) answers completeFailure('transport_unavailable'), replacing the reply; nothing is written or published either way",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:165-170",
+          "jsExcerpt": "if (!actuatorsAppId) {",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:315-317",
+          "goExcerpt": "\t\t\tif refuseMissingActuators(w) {\n\t\t\t\treturn\n\t\t\t}\n\t\t\ttext := zoneDBMessage(preEncoder.err)",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:530",
+              "excerpt": "    msg._stregaDispatchError = { code: error && error.code ? error.code : 'write"
+            }
+          ],
+          "order": 18,
+          "probe": "edge/harness/scenarios/dispatch/cb2-noapp-calibration-fault.json#open-noapp-calibration-fault",
+          "status": "ok",
+          "finding": "S1 (confirm-B2)",
+          "note": "Dispatch round 4. Round 3 answered the calibration error (503 SQLITE_ERROR) before refuseMissingActuators. Probe needs the no-app wrappers on both sides (oracle-noapp-node.sh; Go `env CHIRPSTACK_APP_ACTUATORS= <osi-edge>`). Base e0e1328a98 RED 7/8 on this step only; 5ae283e4d3 GREEN (confirm-B2)."
+        },
+        {
           "id": "zone-double",
           "what": "The expectation row and the zone calibration lookup bind the zone id as the double node-sqlite3 read back (zone 123456789012345700 is bound as …696: the lookup misses, the expectation stores …696)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:318",
           "jsExcerpt": "return await db.get('SELECT measured_flow_rate_lpm, measurement_method FROM zone_irrigation_calibration WHERE zone_id = ?', [zoneId]);",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:480",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:565",
           "goExcerpt": "FROM zone_irrigation_calibration WHERE zone_id=?`, zoneDouble(valve.zone)).Scan(&rate, &source)",
           "order": 18,
           "probe": "edge/harness/scenarios/r2-ids-actuator-zone.json#valve-open",
@@ -562,7 +627,7 @@
           "note": "ids r2 F2b.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:271",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:356",
               "excerpt": "expectationID, valve.eui, zoneDouble(valve.zone), commandID, commandedAt,"
             },
             {
@@ -765,6 +830,38 @@
           ]
         },
         {
+          "id": "calibration-read",
+          "what": "The scheduler reaches write-strega-expectation through the scheduler/manual link with device.zone_id set, so the calibration is read before the encoder's key, hex and hold checks; a read error sets _stregaDispatchError and the encoder sends nothing (no commandId, so no ACK)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:315-327",
+          "jsExcerpt": "    async function loadZoneIrrigationCalibration(db, zoneId) {",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:247",
+          "goExcerpt": "\t\t\tif flow, err = b.valveFlowRate(ctx, valve); err != nil {",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:303",
+              "excerpt": "return [{ payload: cmd, _systemActuation: true, _stregaInternalSource: \"schedule"
+            }
+          ],
+          "order": 6,
+          "probe": "edge/harness/scenarios/dispatch/cb2-daily-calibration-fault.json#daily-tick",
+          "status": "ok",
+          "finding": "S2a (confirm-B2)",
+          "note": "Dispatch round 4: row added. Round 3 moved the read before the hex and hold checks on every non-schedule open (dispatchValve), which includes this path. The confirm-B2 probe (16-hex and non-hex valve, cloud captured) is GREEN legacy and --scoped; Node-RED wrote both IRRIGATE events and made no radio call."
+        },
+        {
+          "id": "client-construction",
+          "what": "The 06:00 open reaches the same encoder, so the client is built after the calibration read and before the hex check and the hold; a throw sends nothing and writes nothing (no commandId, no ACK)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:284",
+          "jsExcerpt": "  const client = chirpstack.createProvisioningClientFromEnv(env);\n  const timedOpen",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:259-261",
+          "goExcerpt": "\t\tif err := chirpstackClientConfigError(); err != nil {\n\t\t\treturn \"UNKNOWN\", \"\", err",
+          "order": 8,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-timer-states.json#daily-tick",
+          "status": "ok",
+          "finding": "client-construction sweep (dispatch round 4)",
+          "note": "Dispatch round 4 sweep. No observable difference before the change (neither side writes); the order now matches the encoder. Probe needs CHIRPSTACK_API_KEY empty on both sides (oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`)."
+        },
+        {
           "id": "actuators-app",
           "row": 19,
           "what": "Encoder refuses when CHIRPSTACK_APP_ACTUATORS is empty",
@@ -815,7 +912,7 @@
           "what": "normalizeDevice: the encoder trims and upper-cases the stored deveui and refuses non-16-hex",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:101",
           "jsExcerpt": "const devEui = msg.payload.device && msg.payload.device.devEui ? String(msg.payl",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:180-183",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:263-266",
           "order": 9,
           "probe": "edge/harness/scenarios/dispatch/rd-daily-nonhex.json#daily-tick",
           "status": "ok",
@@ -849,7 +946,7 @@
           "what": "Conflict check: a valve held by a reserved conditional occurrence gets no 06:00 downlink (valve_busy)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:409-469",
           "jsExcerpt": "async function findConflict(tx, deviceEui, id, nowMs, effectContext = {}) {",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:194",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:277",
           "goExcerpt": "busy, err := b.conditionalValveHold(ctx, valve, commandID, time.Now())",
           "order": 11,
           "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#daily-tick",
@@ -984,13 +1081,17 @@
             {
               "at": "edge/go/cmd/osi-edge/valve_effects.go:220-249",
               "excerpt": "func valveEffectInstant(value jsvalue.Value) time.Time {"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_once.go:200-205",
+              "excerpt": "\tcase anchor.IsZero():\n\t\tphase = \"invalid_timestamp\""
             }
           ],
           "order": 5,
           "probe": "edge/harness/scenarios/r3-dispatch-once-fire-at.json#once-tick",
           "status": "ok",
           "finding": "N2 (confirm-B)",
-          "note": "Round 3. Go returned \"invalid one-time fire_at\" for every unreadable stamp: it did not send the empty-fire_at open Node-RED sends and left the refused intents PENDING where Node-RED sets UNKNOWN. Probe: empty (sent, marker one_time_open:<uuid>:), \"!\", hour 25 and \"+002030-01-01T00:00:00.000Z\" (Date.parse reads it as a future time, parseInstant does not: refused) and a healthy open; the second tick rewrites the refused intents UNKNOWN on both. Base RED 5/6."
+          "note": "Round 3. Go returned \"invalid one-time fire_at\" for every unreadable stamp: it did not send the empty-fire_at open Node-RED sends and left the refused intents PENDING where Node-RED sets UNKNOWN. Probe: empty (sent, marker one_time_open:<uuid>:), \"!\", hour 25 and \"+002030-01-01T00:00:00.000Z\" (Date.parse reads it as a future time, parseInstant does not: refused) and a healthy open; the second tick rewrites the refused intents UNKNOWN on both. Base RED 5/6. Round 4 (confirm-B2 S2d): the invalid_timestamp branch and the dispatch call after it are anchored as a ref."
         },
         {
           "id": "transport-malformed",
@@ -1038,7 +1139,7 @@
           "what": "normalizeDevice before the one-time open",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1236",
           "jsExcerpt": "const device = normalizeDevice(deviceEui || (command && (command.device_eui || c",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:180-183",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:263-266",
           "order": 9,
           "probe": "edge/harness/scenarios/dispatch/rd-once-clock-nonhex.json#once-tick",
           "status": "ok",
@@ -1053,11 +1154,34 @@
           ]
         },
         {
+          "id": "lazy-transport",
+          "what": "runOnceTickLazy builds the client through lazyTransport, only at the first transport call: with a client that cannot be built the reservation still writes (intent ATTEMPTED, INTENT expectation), the enqueue rejects with chirpstack_transport_unavailable (phase UNKNOWN), and the next tick settles the open as uncertain",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:522",
+          "jsExcerpt": "const transportFactory=function(){return chirpstack.createProvisioningClientFromEnv(env);};",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:289",
+          "goExcerpt": "\tradio, err := openValveRadioLazy()",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1113-1133",
+              "excerpt": "function lazyTransport(transportFactory, warn) {"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:97",
+              "excerpt": "func openValveRadioLazy() (*valveRadio, error) {"
+            }
+          ],
+          "order": 9,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-valve-timers.json#tick-due-once",
+          "status": "ok",
+          "finding": "client-construction sweep (dispatch round 4)",
+          "note": "Dispatch round 4 sweep. Go opened the radio before the reservation and wrote nothing, so the second tick recorded one_time_missed where Node-RED records one_time_uncertain (Go did less). openValveRadioLazy returns a radio whose every call fails with chirpstack_transport_unavailable. Probe needs CHIRPSTACK_API_KEY empty on both sides (oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`). Base and f8e0cae0bf RED 7/11."
+        },
+        {
           "id": "no-status",
           "what": "A one-time open does not publish devices/{eui}/status (the worker calls executeValveAttempt directly, not the status node)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1054",
           "jsExcerpt": "command.transportResult = await dispatch.executeValveAttempt({",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:301",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:386",
           "goExcerpt": "if phase == \"ACCEPTED\" && options.scheduleID == \"\" {",
           "order": 10,
           "probe": "edge/harness/scenarios/dispatch/dc-cloud-status.json#once-tick",
@@ -1182,14 +1306,92 @@
           ]
         },
         {
+          "id": "client-construction",
+          "what": "cancel-ingress passes transport: cs() into cancelActuation, so the ChirpStack client is built after the device, type and owner checks and before target selection or any write; the helper constructor throws on an empty or invalid CHIRPSTACK_API_KEY (createMetadata) and the outer catch answers 500 { message } with its text, writing nothing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/cancel-ingress.js:192",
+          "jsExcerpt": "transport: cs(),",
+          "go": "edge/go/cmd/osi-edge/valve_routes.go:349-352",
+          "goExcerpt": "\tif err := chirpstackClientConfigError(); err != nil {",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/cancel-ingress.js:183",
+              "excerpt": "const cs = function () { return csClient || (csClient = chirpstack.createProvisioningClientFromEnv(env)); };"
+            },
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:286",
+              "excerpt": "    this.metadata = createMetadata(this.apiKey);"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:48",
+              "excerpt": "func chirpstackClientConfig() (*url.URL, string, error) {"
+            }
+          ],
+          "order": 3,
+          "probe": "edge/harness/scenarios/dispatch/cb2-nokey-cancel.json#cancel-cond-intent",
+          "status": "ok",
+          "finding": "C1 (confirm-B2)",
+          "note": "Dispatch round 4. Go built no client before selection: a conditional INTENT or enqueue_rejected open was marked CANCELLED (expectation, devices.target_state, sync_version, cancel events) and answered 200; a conditional ACCEPTED open recorded a flush intent in valve_settings and answered 503; an ordinary open answered 500 with another message. chirpstackClientConfig runs the constructor's checks in its order (URL, then key) and its messages. Probe needs CHIRPSTACK_API_KEY empty on both sides: record with OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-nokey-node.sh, replay Go through `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`. Base e0e1328a98 RED 4/8 (also 5ae283e4d3, confirm-B2). Unit test: TestChirpstackClientConfigMatchesHelperConstructor."
+        },
+        {
+          "id": "client-construction-url",
+          "what": "The same constructor reads the URL first: normalizeApiUrl throws 'CHIRPSTACK_API_URL is required' for an empty trimmed URL (and new URL()'s 'Invalid URL' for one it cannot parse) before the key is read",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:43-49",
+          "jsExcerpt": "function normalizeApiUrl(apiUrl) {",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:51",
+          "goExcerpt": "\t\treturn nil, \"\", errors.New(\"CHIRPSTACK_API_URL is required\")",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:284",
+              "excerpt": "    this.apiUrl = normalizeApiUrl(config && config.apiUrl);"
+            }
+          ],
+          "order": 3,
+          "probe": "edge/harness/scenarios/dispatch/cb2-nourl-cancel.json#cancel-cond-intent",
+          "status": "ok",
+          "finding": "C1 (confirm-B2)",
+          "note": "Dispatch round 4. Probe needs CHIRPSTACK_API_URL empty on both sides: record with OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-nourl-node.sh (blanks the URL after the stand-in assigns it), replay Go through `exec env CHIRPSTACK_API_URL= <osi-edge> \"$@\"`. Base RED 4/8. An unparseable URL ('Invalid URL') is covered by the unit test only; Go's url.Parse approximates the WHATWG parser for hostile shapes."
+        },
+        {
+          "id": "trim-chirpstack-url",
+          "what": "normalizeApiUrl trims CHIRPSTACK_API_URL with String(x || '').trim()",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:44",
+          "jsExcerpt": "  const raw = String(apiUrl || '').trim();",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:49",
+          "goExcerpt": "\traw := jsvalue.Trim(os.Getenv(\"CHIRPSTACK_API_URL\"))",
+          "order": 3,
+          "probe": "edge/harness/scenarios/dispatch/cb2-nourl-cancel.json#cancel-cond-intent",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4: each JS trim site is its own check (S2c). Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
+          "id": "trim-chirpstack-key",
+          "what": "createMetadata trims CHIRPSTACK_API_KEY with String(x || '').trim() (the constructor also stores the trimmed key)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:61",
+          "jsExcerpt": "  const token = String(apiKey || '').trim();",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:69",
+          "goExcerpt": "\tkey := jsvalue.Trim(os.Getenv(\"CHIRPSTACK_API_KEY\"))",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:285",
+              "excerpt": "    this.apiKey = String(config && config.apiKey || '').trim();"
+            }
+          ],
+          "order": 3,
+          "probe": "edge/harness/scenarios/dispatch/cb2-nokey-cancel.json#cancel-cond-intent",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c). Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
           "id": "selection",
           "row": 32,
           "what": "cancelActuation: writer only for a 16-hex key; device and type; selection of the active open",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/cancel.js:392-398",
           "jsExcerpt": "async function cancelActuation(args) {",
-          "go": "edge/go/cmd/osi-edge/valve_routes.go:346-376",
+          "go": "edge/go/cmd/osi-edge/valve_routes.go:354-384",
           "goExcerpt": "var expectation string",
-          "order": 3,
+          "order": 4,
           "probe": "edge/harness/scenarios/dispatch/rd-cancel-nonhex.json#cancel-nonhex",
           "status": "ok",
           "refs": [
@@ -1200,6 +1402,19 @@
           ]
         },
         {
+          "id": "target-selection",
+          "what": "No open named and several active: onlyQueuedOpen refuses ambiguous_actuation with conditional_irrigation (any candidate involves a conditional occurrence), queue_unreadable (no reader or a read failure), several_queued or none_queued; exactly one candidate whose stored queue id is an unsent queue item becomes the target",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/cancel.js:427-444",
+          "jsExcerpt": "async function onlyQueuedOpen({ db, eui, candidates, readQueue, warn }) {",
+          "go": "edge/go/cmd/osi-edge/valve_cancel.go:43-72",
+          "goExcerpt": "\tfor _, candidate := range active {\n\t\tif candidate.conditional {",
+          "order": 4,
+          "probe": "edge/harness/scenarios/078-valve-cancel-v1.json#ambiguous-no-queue-items",
+          "status": "ok",
+          "finding": "N1 (confirm-B2)",
+          "note": "Dispatch round 4: row added (audit). The probe reaches none_queued; conditional_irrigation and the read failure are by reading."
+        },
+        {
           "id": "ordinary-flush",
           "row": 32,
           "what": "Ordinary cancel flushes the queue and re-enqueues the other items (flushDeviceQueue, no hex gate)",
@@ -1207,7 +1422,7 @@
           "jsExcerpt": "async function removeTargetDownlink({ eui, target, active, flushQueue, readQueue",
           "go": "edge/go/cmd/osi-edge/valve_cancel.go:88-91",
           "goExcerpt": "func (radio *valveRadio) flushValveQueue(ctx context.Context, eui string) error ",
-          "order": 4,
+          "order": 5,
           "probe": "edge/harness/scenarios/072-valve-cancel.json#cancel-single",
           "status": "ok",
           "refs": [
@@ -1219,13 +1434,52 @@
           "note": "Round 3 trim: the restore enqueue reply id is tested with jsvalue.Trim, as queueId(). Not probed."
         },
         {
+          "id": "flush-choice",
+          "what": "Ordinary cancel: an unreadable queue is flushed whole (full_flush, dropped null); a target not found in the queue is flushed whole when its duration has no known open frame or the queue holds more opens than active actuations, otherwise answered not_queued with no flush",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/cancel.js:343-364",
+          "jsExcerpt": "  if (!items) {\n    const flushed = await flushQueue(eui);",
+          "go": "edge/go/cmd/osi-edge/valve_cancel.go:232-237",
+          "goExcerpt": "\tcase !known:\n\t\tscope, dropped = \"full_flush\", jsvalue.Nil()",
+          "order": 5,
+          "probe": "edge/harness/scenarios/072-valve-cancel.json#cancel-single",
+          "status": "ok",
+          "finding": "N1 (confirm-B2)",
+          "note": "Dispatch round 4: row added (audit). The probe reaches target_only; full_flush on an unreadable queue is covered by rd-cancel-nonhex-flush#cancel-ordinary-nonhex only for a non-hex key, the other branches by reading."
+        },
+        {
+          "id": "restore-filter",
+          "what": "target_only: after the flush every other item is queued again except pending items, opens (never queued twice), unbounded moves and encrypted items (counted lost); a restore failure is logged, not fatal",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/cancel.js:365-380",
+          "jsExcerpt": "  const keep = items.filter((item, i) => i !== index && !item.isPending && !isOpenItem(item) && !isUnboundedMoveItem(item));",
+          "go": "edge/go/cmd/osi-edge/valve_cancel.go:247",
+          "goExcerpt": "\t\t\tif i == index || item.GetIsPending() || item.GetIsEncrypted() || valveIsQueuedOpen(item) || valveIsUnboundedQueueItem(item) {",
+          "order": 5,
+          "probe": "edge/harness/scenarios/072-valve-cancel.json#cancel-single",
+          "status": "ok",
+          "finding": "N1 (confirm-B2)",
+          "note": "Dispatch round 4: row added (audit). The stand-in queue holds no pending or encrypted items, so those branches are by reading."
+        },
+        {
+          "id": "trim-restore-queue-id",
+          "what": "The restore enqueue's reply id is tested as osi-chirpstack-helper queueId(): String(v == null ? '' : v).trim() against the UUID pattern",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:156",
+          "jsExcerpt": "  const id = String(value == null ? '' : value).trim();",
+          "go": "edge/go/cmd/osi-edge/valve_cancel.go:255",
+          "goExcerpt": "\t\t\tif err != nil || !valveQueueID.MatchString(jsvalue.Trim(reply.GetId())) {",
+          "order": 5,
+          "probe": "edge/harness/scenarios/072-valve-cancel.json#cancel-single",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c); was a note on ordinary-flush. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
           "id": "conditional-flush-hex",
           "row": 32,
           "what": "Conditional cancel flushes through dispatch.flushValveQueue, which refuses a non-16-hex deveui",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1811",
           "jsExcerpt": "const device = normalizeDevice(deviceEui);\n  if (!db || !transport) throw new TypeError('flushValveQueue requires db and transport');",
-          "go": "edge/go/cmd/osi-edge/valve_plan_flush.go:112-114",
-          "order": 5,
+          "go": "edge/go/cmd/osi-edge/valve_plan_flush.go:116-118",
+          "order": 6,
           "probe": "edge/harness/scenarios/r2-dispatch-cancel-conditional-flush.json#cancel-accepted-nonhex",
           "status": "ok",
           "finding": "B1-cancel",
@@ -1327,13 +1581,49 @@
           "what": "queuePushes marks every QUEUED CLOCK_SYNC row of the valve SUPERSEDED in the transaction that inserts the new row, before any dispatch check",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:996",
           "jsExcerpt": "for (const purpose of new Set(pushes.map((p) => p.purpose))) await store.supersedeOutstanding(tx, eui, [purpose]);",
-          "go": "edge/go/cmd/osi-edge/valve_timers.go:330-348",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:336-354",
           "goExcerpt": "func (b *backend) insertClockPush(",
           "probe": "edge/harness/scenarios/r2-dispatch-clock-supersede.json#clock-tick",
           "finding": "clock-supersede",
           "note": "New in round 2: Go left an older QUEUED row (one below a later settled row, younger than the 24 h stale sweep) QUEUED. Also for a non-16-hex key, whose row is then refused.",
           "order": 5,
           "status": "ok"
+        },
+        {
+          "id": "lazy-transport",
+          "what": "runClockTick queues the clock push (supersede, insert) and sends it through the tick's lazy client: a client that cannot be built leaves the row phase UNKNOWN with error chirpstack_transport_unavailable, records a transport failure and goes on with the next valve; the tick does not throw",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1243",
+          "jsExcerpt": "    const q = await push.queuePushes({ db, deviceEui: v.deveui, appId, pushes: [push.buildClockPush(",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:305-318",
+          "goExcerpt": "\tradio, err := openValveRadioLazy()\n\tif err != nil {\n\t\treturn err\n\t}\n\tdefer radio.conn.Close()\n\ttransport := jsvalue.Obj()",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1113-1133",
+              "excerpt": "function lazyTransport(transportFactory, warn) {"
+            },
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:543",
+              "excerpt": "const transportFactory = function () { return chirpstack.createProvisioningClientFromEnv(env); };"
+            }
+          ],
+          "order": 6,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-timer-states.json#clock-tick",
+          "status": "ok",
+          "finding": "client-construction sweep (dispatch round 4)",
+          "note": "Dispatch round 4 sweep. Go opened the radio first, wrote no push row and failed the tick. A non-ACCEPTED clock enqueue is now logged and the tick goes on, as runClockTick only collects transportFailures (also with a key: a radio fault on a clock sync no longer fails the Go tick). Probe needs CHIRPSTACK_API_KEY empty on both sides (oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`). Base and f8e0cae0bf RED 7/8. The standard-environment side of the change: r4-dispatch-clock-enqueue-fault#clock-tick (an UNAVAILABLE enqueue on a clock sync) is GREEN at head, base RED 6/7 (Go's tick answered 500)."
+        },
+        {
+          "id": "transport-failure-continues",
+          "what": "A clock push the transport does not accept is recorded (push row phase from the enqueue, transportFailures, a warning) and runClockTick goes on with the next valve without throwing; last_clock_sync_queued_at is not stamped",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1244-1249",
+          "jsExcerpt": "    const failure = push.transportFailure(q);\n    if (failure) {\n      warn && warn('[valve-control] clock transport result ",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:320-326",
+          "goExcerpt": "\tif phase != \"ACCEPTED\" {\n\t\t// runClockTick records a transport failure",
+          "order": 7,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-clock-enqueue-fault.json#clock-tick",
+          "status": "ok",
+          "finding": "client-construction sweep (dispatch round 4)",
+          "note": "Dispatch round 4. Go returned the enqueue error from the tick (test hook 500, a red step where Node-RED's flow node only logs). Base e0e1328a98 RED 6/7. Standard environment, recorded on Node-RED."
         }
       ]
     },
@@ -1372,6 +1662,19 @@
           "status": "ok"
         },
         {
+          "id": "snapshot-transport-gate",
+          "what": "emitPendingSnapshots: when a due, unblocked snapshot needs the transport and the client cannot be built (ensure() false), it and every later snapshot stay pending (transportDown) and the tick goes on",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1191",
+          "jsExcerpt": "      if (via && typeof via.ensure === 'function' && !via.ensure()) { out.transportDown = true; break; }",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:315-318",
+          "goExcerpt": "\t\t\tif configErr := chirpstackClientConfigError(); configErr != nil {",
+          "order": 1,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-clock-plans.json#clock-with-pending-fixed-plan",
+          "status": "ok",
+          "finding": "client-construction sweep (dispatch round 4)",
+          "note": "Dispatch round 4 sweep. Go returned the open error (logged) and the tick went on; the step also shows the clock sync after it. Probe needs CHIRPSTACK_API_KEY empty on both sides (oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`). Base and f8e0cae0bf RED 4/5."
+        },
+        {
           "id": "pending-clears",
           "what": "Lifecycle and conversion clears that could not be sent at commit are retried by the tick (flush, then enqueue)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1298-1299",
@@ -1391,6 +1694,19 @@
               "excerpt": "func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con"
             }
           ]
+        },
+        {
+          "id": "clears-transport-gate",
+          "what": "emitPendingClears: after the parse pass, with candidates and a client that cannot be built (ensure() false), nothing is sent or written",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1278",
+          "jsExcerpt": "    if (!via || (typeof via.ensure === 'function' && !via.ensure())) return out;",
+          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:322-325",
+          "goExcerpt": "\tif configErr := chirpstackClientConfigError(); len(candidates) > 0 && configErr != nil {",
+          "order": 2,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-clock-lifecycle.json#clock-with-pending-lifecycle",
+          "status": "ok",
+          "finding": "client-construction sweep (dispatch round 4)",
+          "note": "Dispatch round 4 sweep. Go reached sendPendingLifecycleClear and rewrote the stored control. Probe needs CHIRPSTACK_API_KEY empty on both sides (oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`). Base and f8e0cae0bf RED 4/5."
         },
         {
           "id": "decommission",
@@ -1417,6 +1733,19 @@
           "finding": "B1",
           "note": "Fixed in round 1 (B1): sendDecommissionedValve refuses after the rows are written, as queueSnapshot does, and the tick ends before stale-fail and clock. r1-dispatch-decommission replays GREEN.",
           "goExcerpt": "\tif _, valid := normalizeValveDispatchEUI(eui); !valid && len(rows) > 0 {"
+        },
+        {
+          "id": "decommission-lazy",
+          "what": "queueSnapshot writes the decommission rows and sends through the tick's lazy client: a client that cannot be built leaves them phase UNKNOWN with error chirpstack_transport_unavailable",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1320",
+          "jsExcerpt": "    const q = await push.queueSnapshot({ db, deviceEui: g.deveui, appId, pushes, flu",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:194",
+          "goExcerpt": "\tradio, err := openValveRadioLazy()\n\tif err != nil {\n\t\treturn err\n\t}\n\tdefer radio.conn.Close()\n\tvar failures error",
+          "order": 4,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-decommission.json#clock-tick-decommissions-gen1",
+          "status": "ok",
+          "finding": "client-construction sweep (dispatch round 4)",
+          "note": "Dispatch round 4 sweep. Go wrote the rows with no transport_json and failed the tick. Probe needs CHIRPSTACK_API_KEY empty on both sides (oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`). Base and f8e0cae0bf RED 5/6."
         },
         {
           "id": "skip-today",
@@ -1452,6 +1781,19 @@
               "excerpt": "log.Printf(\"valve housekeeping: %v\", err)"
             }
           ]
+        },
+        {
+          "id": "clock-jump",
+          "what": "After the SKIP_TODAY resets, a tick more than 6 h after the previous one or more than 1 min before it clears last_clock_sync_queued_at of every valve with a live schedule; the previous-tick stamp then moves to now. A throw earlier in the tick (a clear or reset) leaves the stamp unchanged",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1307-1313",
+          "jsExcerpt": "  const tickDeltaMs = lastClockTickMs != null ? nowDate.getTime() - lastClockTickMs : null;",
+          "go": "edge/go/cmd/osi-edge/valve_timers.go:243-253",
+          "goExcerpt": "\tlast := b.valveClockLastTick",
+          "order": 6,
+          "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#clock-tick",
+          "status": "ok",
+          "finding": "S2b (confirm-B2)",
+          "note": "Dispatch round 4: row added; equal by construction. The detector compares process-local tick times (lastClockTickMs, b.valveClockLastTick), and the harness cannot make two ticks of one process more than 6 h apart or step the clock back, so no probe reaches the clear: the probe exercises the tick around it (first tick: no previous stamp, no clear). Order in both: resets, detector, stamp (Q3 moved Go's stamp after the resets)."
         },
         {
           "id": "incident-malformed",
@@ -1610,7 +1952,7 @@
           "what": "Compile the plan and queue pushes; the frame limit refuses a fifth window",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1486",
           "jsExcerpt": "module.exports = { buildPlanPushes, buildDownlinkMessage, buildStatusPush, build",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:376",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:383",
           "goExcerpt": "func enqueuePlanPush(ctx context.Context, db *sql.DB, radio *valveRadio, eui str",
           "order": 5,
           "probe": "edge/harness/scenarios/053-valve-frame-limits.json#fifth-refused-0",
@@ -1627,6 +1969,29 @@
           "order": 6,
           "probe": "edge/harness/scenarios/053-fixed-resend-fault.json#flush-unavailable",
           "status": "ok"
+        },
+        {
+          "id": "lazy-transport-flush",
+          "what": "The valve API builds its client lazily (liveValveApiRouter transportFactory, lazyTransport): a schedule save that flushes stores the flush intent, the queue read rejects with chirpstack_transport_unavailable (intent UNKNOWN, that error) and the 503 transport_uncertain answer carries details.error = { code: 'transport_unavailable' }",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:479",
+          "jsExcerpt": "const transportFactory = function () {\n  try { return chirpstack.createProvisioningClientFromEnv(env); }",
+          "go": "edge/go/cmd/osi-edge/valve_plan_flush.go:150",
+          "goExcerpt": "\tradio, openErr := openValveRadioLazy()",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1113-1133",
+              "excerpt": "function lazyTransport(transportFactory, warn) {"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_plan_flush.go:59",
+              "excerpt": "\tif errors.Is(err, errValveTransportUnavailable) {"
+            }
+          ],
+          "order": 6,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-schedules.json#gen2-empty",
+          "status": "ok",
+          "finding": "client-construction sweep (dispatch round 4)",
+          "note": "Dispatch round 4 sweep. Go stored the constructor message and answered without details.error. The same flush serves the resend route (052-valve-resend replays GREEN under the nokey wrappers). Probe needs CHIRPSTACK_API_KEY empty on both sides (oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`). Base and f8e0cae0bf RED 10/19."
         }
       ]
     },
@@ -1773,11 +2138,50 @@
           "status": "ok",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_plan_generation.go:82",
+              "at": "edge/go/cmd/osi-edge/valve_plan_generation.go:88",
               "excerpt": "swapped, problem := radio.setDeviceProfile(ctx, eui, targetProfile)"
             }
           ],
           "note": "Round 2: a ChirpStack devEui is always 16 hex, so only a synthetic uplink naming a non-16-hex stored device reaches this path (r2-dispatch-gen2-nonhex). See gen2-nonhex-prepare."
+        },
+        {
+          "id": "gen2-client",
+          "what": "valve-ack-fn builds the client once GEN2 reconciliation is needed, before the profile swap and the transition or clear sends; a throw ends the reconciliation (the prepared transition stays, nothing is flushed or sent)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:13570",
+          "jsExcerpt": "const client = chirpstack.createProvisioningClientFromEnv(env);\\n   ",
+          "go": "edge/go/cmd/osi-edge/valve_plan_generation.go:79-81",
+          "goExcerpt": "\tif err := chirpstackClientConfigError(); err != nil {\n\t\treturn err\n\t}\n\tif currentProfile != targetProfile {",
+          "order": 3,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-gen2-transition.json#first-gen2-clock-ack-with-weekly-plan",
+          "status": "ok",
+          "finding": "client-construction sweep (dispatch round 4)",
+          "note": "Dispatch round 4 sweep. With the uplink already on the GEN2 profile Go skipped the radio and ran the transition flush, storing a flush UNKNOWN. Probe needs CHIRPSTACK_API_KEY empty on both sides (oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`). Base and f8e0cae0bf RED 4/5."
+        },
+        {
+          "id": "field-tester-skip",
+          "what": "Process STREGA returns before any write for an uplink whose deviceInfo.applicationId, trimmed and lower-cased, equals CHIRPSTACK_APP_FIELD_TESTER (trimmed, lower-cased, non-empty)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:9303",
+          "jsExcerpt": "const fieldTesterApp = String(env.get('CHIRPSTACK_APP_FIELD_TESTER') || '').trim().toLowerCase();\\nconst uplinkApp = String((msg.payload && msg.payload.deviceInfo && msg.payload.deviceInfo.applicationId) || '').trim().toLowerCase();\\n// The RAK10701 shares the Clover profile id by design (chirpstack-bootstrap.js aliases them),\\n// so the application is the only stable discriminator. Radio capture handles these frames.\\nif (fieldTesterApp && uplinkApp === fieldTesterApp) return null;\\ni",
+          "go": "edge/go/cmd/osi-edge/valve_uplink.go:52-57",
+          "goExcerpt": "\tapp := jsvalue.Lower(envValveValue(\"CHIRPSTACK_APP_FIELD_TESTER\"))",
+          "order": 4,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-uplink-field-tester.json#field-tester-open",
+          "status": "ok",
+          "finding": "N1 (confirm-B2)",
+          "note": "Dispatch round 4: row added. The harness leaves CHIRPSTACK_APP_FIELD_TESTER unset, so the probe needs it set on both sides: record with OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-fieldtester-node.sh, replay Go through `exec env CHIRPSTACK_APP_FIELD_TESTER=synthetic-field-tester-app <osi-edge> \"$@\"`. field-tester-open-padded sends the id upper-cased with a space and a tab. Neither side writes for either step (the Valve ACK ledger wire writes nothing for these frames either)."
+        },
+        {
+          "id": "uplink-dedup",
+          "what": "Process STREGA's in-memory uplink dedup (uplink-dedup isDuplicateUplink, source strega, keyed by the event) drops a repeat of the same uplink before the decoder, after the field-tester, devEui and profile-kind checks",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:9303",
+          "jsExcerpt": "var _dedupIsDup = false;\\nvar _dedupRes = null;\\ntry {\\n  _dedupRes = osiLib.require('uplink-dedup');\\n  if (_dedupRes.ok && typeof _dedupRes.value.isDuplicateUplink === 'function') {\\n    _dedupIsDup = !!_dedupRes.value.isDuplicateUplink({\\n      source: 's",
+          "go": "edge/go/cmd/osi-edge/valve_uplink.go:66",
+          "goExcerpt": "\tif b.dedup.IsDuplicate(\"strega\", event, eui, time.Now().UnixMilli()) {",
+          "order": 4,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-uplink-field-tester.json#report-open-repeat",
+          "status": "ok",
+          "finding": "N1 (confirm-B2)",
+          "note": "Dispatch round 4: row added. The repeat writes nothing on either side. Profile-kind precedence (stregaProfileKind) sits between the two checks and is covered by the profile row."
         },
         {
           "id": "observation",
@@ -2650,10 +3054,10 @@
           "probe": "edge/harness/scenarios/r2-ids-user-spelled.json#schedule-put",
           "status": "ok",
           "finding": "N1 (confirm-A)",
-          "note": "ids r2 added the legacy part (user …700: 401 lifecycle_error; zone …700: r2-ids-zone-spelled#schedule-put, 404). Fix round Q3 added the scoped re-check, which Go skipped; it only differs under a role or grant change between the two checks, which the harness cannot interleave, so the probe exercises the path and the ordering is covered by TestAuthorizeLegacyScheduleWriteRechecksScope (red at 7e8bb54071).",
+          "note": "ids r2 added the legacy part (user …700: 401 lifecycle_error; zone …700: r2-ids-zone-spelled#schedule-put, 404). Fix round Q3 added the scoped re-check, which Go skipped; it only differs under a role or grant change between the two checks, which the harness cannot interleave, so the probe exercises the path and the ordering is covered by TestAuthorizeLegacyScheduleWriteRechecksScope (red at 7e8bb54071). Round 4 (confirm-B2 S2e): the ref now spans the whole in-writer re-check (lines 289-335), legacy and scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/daily_schedule_route.go:289",
+              "at": "edge/go/cmd/osi-edge/daily_schedule_route.go:289-335",
               "excerpt": "func authorizeLegacyScheduleWrite(ctx context.Context, tx *sql.Conn, actorID float64, username string, zoneID float64, scoped bool) error {"
             }
           ]
@@ -3044,6 +3448,136 @@
           "note": "Round 3 trim: ensureDeviceProvisioned's DevEUI, AppKey, name and JoinEUI, and canonicalStoredKey, trim with jsvalue.Trim as osi-chirpstack-helper's String(...).trim(). Not probed. JS takes String(input.name || devEui).trim(), so a whitespace-only name becomes \"\" where Go falls back to the DevEUI; post-devices-insert trims the name before, so that input cannot reach it."
         },
         {
+          "id": "trim-app-actuators",
+          "what": "The STREGA/UC512 application id: String(env.get('CHIRPSTACK_APP_ACTUATORS') || '').trim()",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
+          "jsExcerpt": "String(env.get('CHIRPSTACK_APP_ACTUATORS') || '').trim(),\\n  DRAGINO_LSN50: String(env.get('CHIRPSTACK_APP_SENSORS') || '').trim(),\\n  TEKTELIC_CLOVER: String(env.get('CHIRPSTACK_APP_SENSORS') || '').trim(),\\n  SENSECAP_S2120: String(env.get('CHIRPSTACK_APP_SENSORS') || '').trim(),\\n  AQUASCOPE_LORAIN: String(env.get('CHIRPSTACK_APP_SENSORS') || '').trim(),\\n  MILESIGHT_UC512: String(env.get('CHIRPSTACK_APP_ACTUATORS') || '').trim(),\\n  DRAGINO_SDI12: String(env.get('CHIRPSTACK_APP_SENSORS') || '').trim(),\\n  RAK10701_FIELD_TESTER: String(env.get('CHIRPSTACK_APP_FIELD_TESTER') || '').trim()\\n};\\nc",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:334",
+          "goExcerpt": "\t\treturn jsvalue.Trim(os.Getenv(\"CHIRPSTACK_APP_ACTUATORS\"))",
+          "order": 7,
+          "probe": "edge/harness/scenarios/040-devices.json#device-add-strega",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c): was one of the notes on mapping-appkey and provision. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
+          "id": "trim-app-field-tester",
+          "what": "The RAK10701 application id: String(env.get('CHIRPSTACK_APP_FIELD_TESTER') || '').trim()",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
+          "jsExcerpt": "String(env.get('CHIRPSTACK_APP_FIELD_TESTER') || '').trim()\\n};\\nc",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:336",
+          "goExcerpt": "\t\treturn jsvalue.Trim(os.Getenv(\"CHIRPSTACK_APP_FIELD_TESTER\"))",
+          "order": 7,
+          "probe": "edge/harness/scenarios/040-devices.json#device-add-kiwi",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c): was one of the notes on mapping-appkey and provision. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): no probe claims a RAK10701_FIELD_TESTER, so the probe exercises deviceApplicationID on another branch, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
+          "id": "trim-app-sensors",
+          "what": "The sensor application id: String(env.get('CHIRPSTACK_APP_SENSORS') || '').trim()",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
+          "jsExcerpt": "String(env.get('CHIRPSTACK_APP_SENSORS') || '').trim(),\\n  STREGA_VALVE: String(env.get('CHIRPSTACK_APP_ACTUATORS') || '').trim(),\\n  DRAGINO_LSN50: String(env.get('CHIRPSTACK_APP_SENSORS') || '').trim(),\\n  TEKTELIC_CLOVER: String(env.get('CHIRPSTACK_APP_SENSORS') || '').trim(),\\n  SENSECAP_S2120: String(env.get('CHIRPSTACK_APP_SENSORS') || '').trim(),\\n  AQUASCOPE_LORAIN: String(env.get('CHIRPSTACK_APP_SENSORS') || '').trim(),\\n  MILESIGHT_UC512: String(env.get('CHIRPSTACK_APP_ACTUATORS') || '').trim(),\\n  DRAGINO_SDI12: String(env.get('CHIRPSTACK_APP_SENSORS') || '').trim(),\\n  RAK10701_FIELD_TESTER: String(env.get('CHIRPSTACK_APP_FIELD_TESTER') || '').trim()\\n};\\nc",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:338",
+          "goExcerpt": "\t\treturn jsvalue.Trim(os.Getenv(\"CHIRPSTACK_APP_SENSORS\"))",
+          "order": 7,
+          "probe": "edge/harness/scenarios/040-devices.json#device-add-kiwi",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c): was one of the notes on mapping-appkey and provision. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
+          "id": "trim-profile",
+          "what": "The device profile id per type: String(env.get('CHIRPSTACK_PROFILE_<TYPE>') || '').trim()",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
+          "jsExcerpt": "String(env.get('CHIRPSTACK_PROFILE_STREGA') || '').trim(),\\n  DRAGINO_LSN50: String(env.get('CHIRPSTACK_PROFILE_LSN50') || '').trim(),\\n  TEKTELIC_CLOVER: String(env.get('CHIRPSTACK_PROFILE_CLOVER') || '').trim(),\\n  SENSECAP_S2120: String(env.get('CHIRPSTACK_PROFILE_S2120') || '').trim(),\\n  AQUASCOPE_LORAIN: String(env.get('CHIRPSTACK_PROFILE_LORAIN') || '').trim(),\\n  MILESIGHT_UC512: String(env.get('CHIRPSTACK_PROFILE_UC512') || '').trim(),\\n  DRAGINO_SDI12: String(env.get('CHIRPSTACK_PROFILE_SDI12') || '').trim(),\\n  RAK10701_FIELD_TESTER: String(env.get('CHIRPSTACK_PROFILE_RAK10701') || '').trim()\\n};\\nc",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:367",
+          "goExcerpt": "\treturn jsvalue.Trim(os.Getenv(env))",
+          "order": 7,
+          "probe": "edge/harness/scenarios/040-devices.json#device-add-strega",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c): was one of the notes on mapping-appkey and provision. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
+          "id": "trim-profile-gen2",
+          "what": "The GEN2 STREGA profile id: String(env.get('CHIRPSTACK_PROFILE_STREGA_GEN2') || '').trim()",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:777",
+          "jsExcerpt": "String(env.get('CHIRPSTACK_PROFILE_STREGA_GEN2') || '').trim();\\n  if (gen2Profile)",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:655",
+          "goExcerpt": "\t\tif gen2 := jsvalue.Trim(os.Getenv(\"CHIRPSTACK_PROFILE_STREGA_GEN2\")); gen2 != \"\" {",
+          "order": 7,
+          "probe": "edge/harness/scenarios/043-devices-lifecycle.json#strega-promote-and-supersede",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c): was one of the notes on mapping-appkey and provision. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
+          "id": "trim-hex-key",
+          "what": "canonicalStoredKey: normalizeHexKey String(v || '').trim().toUpperCase(), '' read as 32 zeros",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:26-28",
+          "jsExcerpt": "function normalizeHexKey(value) {",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:870",
+          "goExcerpt": "\ttrimmed := jsvalue.Upper(jsvalue.Trim(value))",
+          "order": 7,
+          "probe": "edge/harness/scenarios/042-devices-radio-faults.json#create-keys-unavailable",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c): was one of the notes on mapping-appkey and provision. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
+          "id": "trim-dev-eui",
+          "what": "normalizeDevEui: String(v || '').trim().toUpperCase()",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:22-24",
+          "jsExcerpt": "function normalizeDevEui(value) {",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:878",
+          "goExcerpt": "\treturn jsvalue.Upper(jsvalue.Trim(value))\n}",
+          "order": 7,
+          "probe": "edge/harness/scenarios/040-devices.json#device-add-strega",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c): was one of the notes on mapping-appkey and provision. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
+          "id": "trim-provision-appkey",
+          "what": "ensureDeviceProvisioned: appKey = normalizeHexKey(input.appKey)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:451",
+          "jsExcerpt": "    const appKey = normalizeHexKey(input.appKey);",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:978",
+          "goExcerpt": "\tappKey := jsvalue.Upper(jsvalue.Trim(input.appkey))",
+          "order": 7,
+          "probe": "edge/harness/scenarios/040-devices.json#device-add-strega",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c): was one of the notes on mapping-appkey and provision. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
+          "id": "trim-provision-name",
+          "what": "ensureDeviceProvisioned: name = String(input.name || devEui).trim()",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:458",
+          "jsExcerpt": "    const name = String(input.name || devEui).trim();",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:979",
+          "goExcerpt": "\tname := jsvalue.Trim(input.name)",
+          "order": 7,
+          "probe": "edge/harness/scenarios/040-devices.json#device-add-strega",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c): was one of the notes on mapping-appkey and provision. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
+          "id": "trim-join-eui",
+          "what": "createDevice: setJoinEui(String(input.joinEui).trim().toUpperCase())",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:343",
+          "jsExcerpt": "      device.setJoinEui(String(input.joinEui).trim().toUpperCase());",
+          "go": "edge/go/cmd/osi-edge/devices_claim.go:1011",
+          "goExcerpt": "\t\t\tdevice.JoinEui = jsvalue.Upper(jsvalue.Trim(joinEUI))",
+          "order": 7,
+          "probe": "edge/harness/scenarios/040-devices.json#device-add-strega",
+          "status": "ok",
+          "finding": "S2c (confirm-B2)",
+          "note": "Dispatch round 4 (S2c): was one of the notes on mapping-appkey and provision. Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+        },
+        {
           "id": "claim-authorization",
           "what": "STREGA claim: claim.js assertAuthorizationTx re-reads the user by Number(authorization.userId), the double read back for the row; user 123456789012345700 passes the spelled gate and is refused (500 claim_authorization_changed, the new ChirpStack device deleted, no row)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/claim.js:33",
@@ -3254,6 +3788,32 @@
           "order": 1,
           "probe": "edge/harness/scenarios/061-clover-ingest.json#missing-profile",
           "status": "ok"
+        },
+        {
+          "id": "field-tester-skip",
+          "what": "The KIWI storage node returns before any write for an uplink whose deviceInfo.applicationId, trimmed and lower-cased, equals CHIRPSTACK_APP_FIELD_TESTER (trimmed, lower-cased, non-empty)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:2784",
+          "jsExcerpt": "const fieldTesterApp = String(env.get('CHIRPSTACK_APP_FIELD_TESTER') || '').trim().toLowerCase();\\n   ",
+          "go": "edge/go/cmd/osi-edge/kiwi.go:35",
+          "goExcerpt": "\tif testerApp := jsvalue.Lower(jsvalue.Trim(os.Getenv(\"CHIRPSTACK_APP_FIELD_TESTER\"))); testerApp != \"\" && testerApp == application {",
+          "order": 1,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-uplink-field-tester.json#kiwi-field-tester",
+          "status": "ok",
+          "finding": "N1 (confirm-B2)",
+          "note": "Dispatch round 4: row added. Needs the field-tester wrappers (see strega-uplink field-tester-skip). 061-clover-ingest#kiwi-field-tester sends such an uplink with the variable unset, so it does not reach the skip. The KIWI uplink key (dedup-insert) is already a row; kiwi-report-repeat in the same probe shows it."
+        },
+        {
+          "id": "uplink-dedup",
+          "what": "The KIWI storage node's in-memory uplink dedup (uplink-dedup isDuplicateUplink, source kiwi, keyed by the event) drops a repeat before the insert; it runs after the field-tester skip and the devEui check and is separate from the uplink key the insert carries (dedup-insert)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:2784",
+          "jsExcerpt": "_dedupIsDup = !!_dedupRes.value.isDuplicateUplink({\\n           ",
+          "go": "edge/go/cmd/osi-edge/kiwi.go:88",
+          "goExcerpt": "\tif b.dedup.IsDuplicate(\"kiwi\", event, eui, now.UnixMilli()) {",
+          "order": 2,
+          "probe": "edge/harness/scenarios/dispatch/r4-dispatch-uplink-field-tester.json#kiwi-report-repeat",
+          "status": "ok",
+          "finding": "N1 (confirm-B2)",
+          "note": "Dispatch round 4: row added. The repeat writes nothing on either side, but the step cannot tell this in-memory guard from the keyed insert (dedup-insert) that would also refuse it: both are in place on both sides, and the probe shows only their combined effect. Needs the field-tester wrappers (see strega-uplink field-tester-skip)."
         },
         {
           "id": "dedup-insert",

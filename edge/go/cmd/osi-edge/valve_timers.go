@@ -191,7 +191,7 @@ func (b *backend) sendDecommissionedValve(ctx context.Context, eui string, rows 
 	if _, valid := normalizeValveDispatchEUI(eui); !valid && len(rows) > 0 {
 		return errInvalidValveEUI
 	}
-	radio, err := openValveRadio()
+	radio, err := openValveRadioLazy()
 	if err != nil {
 		return err
 	}
@@ -302,7 +302,7 @@ func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no
 		err := b.insertClockPush(ctx, id, eui, port, frame, nil)
 		return errors.Join(err, errInvalidValveEUI)
 	}
-	radio, err := openValveRadio()
+	radio, err := openValveRadioLazy()
 	if err != nil {
 		return err
 	}
@@ -314,8 +314,14 @@ func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no
 	}
 	phase, _, rpcErr := radio.enqueueValveFrame(ctx, device, port, frame, &transport)
 	_, err = b.db.ExecContext(ctx, "UPDATE valve_schedule_pushes SET transport_json=? WHERE push_id=?", valveJSON(transport), id)
-	if phase != "ACCEPTED" || err != nil {
+	if err != nil {
 		return errors.Join(rpcErr, err)
+	}
+	if phase != "ACCEPTED" {
+		// runClockTick records a transport failure (warn, transportFailures)
+		// and goes on with the next valve; the flow node logs it.
+		log.Printf("valve clock %s: transport result %s: %v", eui, phase, rpcErr)
+		return nil
 	}
 	_, err = b.db.ExecContext(ctx, `INSERT INTO valve_settings(device_eui,last_clock_sync_queued_at) VALUES (?,?)
 		ON CONFLICT(device_eui) DO UPDATE SET last_clock_sync_queued_at=excluded.last_clock_sync_queued_at,

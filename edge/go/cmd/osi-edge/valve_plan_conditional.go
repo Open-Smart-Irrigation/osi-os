@@ -317,6 +317,12 @@ func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time
 			candidates = append(candidates, candidate{eui: eui, mode: mode, control: control, required: required, retry: true})
 		}
 	}
+	// push.js emitPendingClears: with candidates, a transport that cannot be
+	// built sends nothing and writes nothing (ensure() before the loop).
+	if configErr := chirpstackClientConfigError(); len(candidates) > 0 && configErr != nil {
+		log.Printf("valve pending clears not sent: %v", configErr)
+		return nil
+	}
 	for _, c := range candidates {
 		eui := c.eui
 		if _, valid := normalizeValveDispatchEUI(jsvalue.Upper(eui)); !valid {

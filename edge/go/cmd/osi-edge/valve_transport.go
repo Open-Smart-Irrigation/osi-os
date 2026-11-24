@@ -17,6 +17,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chirpstack/chirpstack/api/go/v4/api"
@@ -37,18 +38,90 @@ type valveRadio struct {
 	key  string
 }
 
-func openValveRadio() (*valveRadio, error) {
-	address := jsvalue.Trim(os.Getenv("CHIRPSTACK_API_URL"))
+// chirpstackClientConfig runs the checks of the osi-chirpstack-helper
+// ChirpStackClient constructor (index.js:283-286), in its order, and returns
+// the error it throws: normalizeApiUrl (an empty trimmed URL, then a URL
+// new URL() refuses) and createMetadata (an empty trimmed key, then a key
+// grpc-js refuses as a metadata value: anything outside printable ASCII).
+// Node-RED callers that build the client eagerly (cancel-ingress, the
+// encoder) fail with this message before their first write.
+func chirpstackClientConfig() (*url.URL, string, error) {
+	raw := jsvalue.Trim(os.Getenv("CHIRPSTACK_API_URL"))
+	if raw == "" {
+		return nil, "", errors.New("CHIRPSTACK_API_URL is required")
+	}
+	address := raw
 	if !strings.Contains(address, "://") {
 		address = "http://" + address
 	}
 	endpoint, err := url.Parse(address)
-	if err != nil || endpoint.Hostname() == "" {
-		return nil, errors.New("invalid CHIRPSTACK_API_URL")
+	if err != nil {
+		return nil, "", errors.New("Invalid URL")
+	}
+	// new URL() also refuses a special scheme without a host. Go's
+	// url.Parse is the approximation; hostile URL shapes are not probed.
+	switch endpoint.Scheme { // url.Parse lower-cases the scheme
+	case "http", "https", "ws", "wss", "ftp":
+		if endpoint.Hostname() == "" {
+			return nil, "", errors.New("Invalid URL")
+		}
 	}
 	key := jsvalue.Trim(os.Getenv("CHIRPSTACK_API_KEY"))
-	if key == "" || strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r > 0x7e }) {
-		return nil, errors.New("missing or invalid CHIRPSTACK_API_KEY")
+	if key == "" {
+		return nil, "", errors.New("CHIRPSTACK_API_KEY is required")
+	}
+	if strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r > 0x7e }) {
+		return nil, "", errors.New("CHIRPSTACK_API_KEY contains characters not allowed in gRPC metadata")
+	}
+	return endpoint, key, nil
+}
+
+func chirpstackClientConfigError() error {
+	_, _, err := chirpstackClientConfig()
+	return err
+}
+
+// errValveTransportUnavailable is push.js lazyTransport's rejection when its
+// factory cannot build the ChirpStack client: Error(
+// 'chirpstack_transport_unavailable') with code 'transport_unavailable'.
+var errValveTransportUnavailable = errors.New("chirpstack_transport_unavailable")
+
+var lazyRadioWarned sync.Once
+
+// openValveRadioLazy is the radio of a Node-RED path that builds its client
+// through push.js lazyTransport (the valve API, the one-time and clock
+// ticks, the decommission sweep): a client that cannot be built does not
+// throw; every call rejects with errValveTransportUnavailable, so the writes
+// before the first call still happen. Warned once per process, as
+// lazyTransport warns once per runtime.
+func openValveRadioLazy() (*valveRadio, error) {
+	err := chirpstackClientConfigError()
+	if err == nil {
+		return openValveRadio()
+	}
+	lazyRadioWarned.Do(func() {
+		log.Printf("[valve-control] ChirpStack client unavailable; STREGA writes fail closed and plan snapshots stay pending: %v", err)
+	})
+	refuse := func(context.Context, string, any, any, *grpc.ClientConn, grpc.UnaryInvoker, ...grpc.CallOption) error {
+		return errValveTransportUnavailable
+	}
+	conn, err := grpc.NewClient("passthrough:///chirpstack-unavailable",
+		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithUnaryInterceptor(refuse))
+	if err != nil {
+		return nil, err
+	}
+	return &valveRadio{DeviceServiceClient: api.NewDeviceServiceClient(conn), conn: conn}, nil
+}
+
+func openValveRadio() (*valveRadio, error) {
+	endpoint, key, err := chirpstackClientConfig()
+	if err != nil {
+		return nil, err
+	}
+	if endpoint.Hostname() == "" {
+		// A non-special scheme with no host: the JS constructor accepts it
+		// and the first call fails; Go refuses it here.
+		return nil, errors.New("invalid CHIRPSTACK_API_URL")
 	}
 	port := endpoint.Port()
 	creds := insecure.NewCredentials()
@@ -177,6 +250,16 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		}
 		flowRate, flowSource = flow.rate, flow.source
 	}
+	if options.scheduleID == "" {
+		// The encoder (live-transport.js) builds the ChirpStack client
+		// before executeValveAttempt, so a constructor throw comes before
+		// normalizeDevice's hex check and the conditional hold, with phase
+		// 'UNKNOWN' (the error has no code). A one-time open builds it
+		// lazily at its first transport call instead.
+		if err := chirpstackClientConfigError(); err != nil {
+			return "UNKNOWN", "", err
+		}
+	}
 	eui, valid := normalizeValveDispatchEUI(valve.eui)
 	if !valid {
 		return "invalid_device_eui", "", errInvalidValveEUI
@@ -201,7 +284,9 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	default:
 		return "unsupported_command", "", nil
 	}
-	radio, err := openValveRadio()
+	// The encoder's client was validated above; a one-time open uses
+	// runOnceTickLazy's lazy client, whose failure surfaces at the enqueue.
+	radio, err := openValveRadioLazy()
 	if err != nil {
 		return "UNKNOWN", "", err
 	}

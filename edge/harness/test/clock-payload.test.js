@@ -121,3 +121,31 @@ test('compare negative control: a re-sent frame whose non-time bytes changed sta
   assert.strictEqual(r.pass, false);
   assert.match(JSON.stringify(r.results[1].failures), /radio/);
 });
+
+// S3 (confirm-B2): both sides hold an older clock row for the device (two
+// hours earlier, an earlier generation) and the latest row. Node-RED re-sends
+// the latest frame; a backend that re-sends the superseded older frame must
+// not pass by matching its own older row.
+const superseded = (at, { resendOlder = false } = {}) => {
+  const c = resent(at);
+  const older = new Date(Date.parse(at) - 2 * 3600000).toISOString();
+  const olderHex = frame(older);
+  c.steps.unshift({ id: 'older-tick', kind: 'timer', db: { valve_schedule_pushes: { added: [
+    { __rowid: 9, push_id: 'p0', device_eui: 'A840410000000051', purpose: 'CLOCK_SYNC', fport: 12, payload_hex: olderHex, state: 'QUEUED',
+      queued_at: older.slice(0, 19).replace('T', ' '), transport_json: JSON.stringify({ intent_at: older }) },
+  ], removed: [], changed: [] } }, radio: [{ fn: 'enqueue', eui: 'A840410000000051', port: 12, hex: olderHex, id: 'q0' }], mqtt: [] });
+  if (resendOlder) c.steps[2].radio[0].hex = olderHex;
+  return c;
+};
+
+test('compare: with an older row present, re-sending the latest frame still matches', () => {
+  const r = compare(superseded('2026-11-24T04:47:04.120Z'), superseded('2026-11-24T04:49:33.480Z'));
+  assert.strictEqual(r.pass, true, JSON.stringify(r.results));
+});
+
+test('compare negative control: re-sending a superseded clock frame stays literal', () => {
+  const r = compare(superseded('2026-11-24T04:47:04.120Z'), superseded('2026-11-24T04:49:33.480Z', { resendOlder: true }));
+  assert.strictEqual(r.pass, false);
+  assert.strictEqual(r.results[2].pass, false);
+  assert.match(JSON.stringify(r.results[2].failures), /radio/);
+});

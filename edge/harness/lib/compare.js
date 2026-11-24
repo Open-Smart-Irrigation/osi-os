@@ -78,9 +78,12 @@ function cloudView() {
 }
 
 // clocks holds one side's Gen1 clock push rows from earlier steps. A radio
-// frame re-sent byte for byte in a later step (a queue flush restores it) is
-// normalised against that backend's own earlier row for the same device, with
-// the same 5 s bound against the row's intent_at; anything else stays literal.
+// frame re-sent in a later step (a queue flush restores it) is normalised
+// against that backend's own latest earlier CLOCK_SYNC row for the device,
+// only when the frame equals that row byte for byte, with the same 5 s bound
+// against the row's intent_at. A frame equal only to an older, superseded row
+// stays literal, so a backend that re-sends a stale frame cannot pass by
+// matching its own older row (confirm-B2 S3).
 function view(step, n, cloud = cloudView(), clocks = []) {
   const v = { kind: step.kind };
   if (step.response) {
@@ -96,7 +99,8 @@ function view(step, n, cloud = cloudView(), clocks = []) {
   v.db = dropVolatileChanges(n.value(db));
   v.radio = n.value((step.radio || []).map(({ id, ...r }) => {
     const same = (p) => p.device_eui === r.eui && p.payload_hex === r.hex;
-    const push = r.fn === 'enqueue' && r.port === 12 && (clockPushes.find(same) || clocks.findLast(same));
+    const latest = clocks.findLast((p) => p.device_eui === r.eui);
+    const push = r.fn === 'enqueue' && r.port === 12 && (clockPushes.find(same) || (latest && same(latest) ? latest : null));
     return push ? { ...r, hex: clockPayload(r.hex, push.transport_json) } : r;
   }));
   clocks.push(...clockPushes);

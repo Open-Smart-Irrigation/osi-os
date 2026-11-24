@@ -476,7 +476,7 @@ type valveOnceQueue struct {
 }
 
 func readValveOnceQueue(ctx context.Context, eui string) valveOnceQueue {
-	radio, err := openValveRadio()
+	radio, err := openValveRadioLazy()
 	if err != nil {
 		log.Printf("one-time queue %s: %v", eui, err)
 		return valveOnceQueue{}

@@ -309,6 +309,12 @@ func (b *backend) sendValveCommand(w http.ResponseWriter, r *http.Request, valve
 		var preEncoder valvePreEncoderError
 		if errors.As(err, &preEncoder) {
 			log.Printf("STREGA calibration read for %s: %v", valve.eui, err)
+			// write-strega-expectation's catch sets the 503, but the message
+			// still reaches the encoder, whose first check (no actuators
+			// app) rewrites the reply as transport_unavailable.
+			if refuseMissingActuators(w) {
+				return
+			}
 			text := zoneDBMessage(preEncoder.err)
 			respond(w, 503, jsvalue.Property("error", jsvalue.Str(jsErrorCode(text))), jsvalue.Property("message", jsvalue.Str(text)))
 			return

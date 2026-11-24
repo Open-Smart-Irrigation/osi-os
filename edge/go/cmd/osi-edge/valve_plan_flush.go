@@ -56,6 +56,10 @@ func (f planFlushResult) failureWire() jsvalue.Value {
 // ChirpStack's Node adapter retains the RPC details and trailers on the
 // enumerable error object it exposes in transport failures.
 func planQueueRPCError(err error, step string, header, trailer metadata.MD) (error, jsvalue.Value) {
+	if errors.Is(err, errValveTransportUnavailable) {
+		// lazyTransport's rejection serialises as its one enumerable field.
+		return err, jsvalue.Obj(jsvalue.Property("code", jsvalue.Str("transport_unavailable")))
+	}
 	st, ok := status.FromError(err)
 	if err == nil || !ok {
 		return err, jsvalue.Value{}
@@ -143,7 +147,7 @@ func (b *backend) executePlanFlush(ctx context.Context, eui, reason string, save
 		}
 	}
 
-	radio, openErr := openValveRadio()
+	radio, openErr := openValveRadioLazy()
 	if openErr == nil {
 		defer radio.conn.Close()
 	}

@@ -309,6 +309,13 @@ func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro
 			}
 		}
 		if radio == nil {
+			// push.js: a transport that cannot be built leaves this and
+			// every later snapshot pending (transportDown) and the tick
+			// goes on.
+			if configErr := chirpstackClientConfigError(); configErr != nil {
+				log.Printf("valve snapshots stay pending: %v", configErr)
+				return nil
+			}
 			radio, err = openValveRadio()
 			if err != nil {
 				return err

@@ -73,6 +73,12 @@ func (b *backend) reconcileValveGeneration(ctx context.Context, eui, currentProf
 			return err
 		}
 	}
+	// valve-ack-fn builds the client once reconciliation is needed, before
+	// the profile swap and the transition or clear sends; a throw there
+	// ends the reconciliation (its catch warns).
+	if err := chirpstackClientConfigError(); err != nil {
+		return err
+	}
 	if currentProfile != targetProfile {
 		radio, err := openValveRadio()
 		if err != nil {

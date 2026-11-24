@@ -342,6 +342,14 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 		reply(403, "Valve is claimed by another user")
 		return
 	}
+	// cancel-ingress passes `transport: cs()` into cancelActuation, so the
+	// ChirpStack client is built before any target selection or write; its
+	// constructor throws on an empty or invalid URL or key, and the outer
+	// catch answers 500 with that message.
+	if err := chirpstackClientConfigError(); err != nil {
+		reply(500, err.Error())
+		return
+	}
 	rawExpectation := body.Get("expectation_id")
 	var expectation string
 	if rawExpectation.Kind != jsvalue.Undefined && rawExpectation.Kind != jsvalue.Null {
