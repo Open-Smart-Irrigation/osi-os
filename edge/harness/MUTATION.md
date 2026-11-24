@@ -35,6 +35,26 @@ and/or `pair(p, site)` function; the runner has no per-case code.
 | `legacy-date` | for ISO dates and epoch-millisecond numbers: `Y/M/D h:m:s GMT`, `Y-M-DZ`, an RFC 1123 PST time, minutes-only ISO, all the same instant | same |
 | `real-in-integer` | `126.5` in an INTEGER column of a sql setup step | none |
 | `nul-char` | a U+0000 at the end, in the middle and at the start of a string (sql sites store it through `char(0)`) | same, as the value |
+| `malformed-valve-eui` | a 16-hex key written into `devices.deveui` or a valve table's `device_eui` (sql sites only): non-hex first digit (`nonhex`), last digit dropped (`short`), lower case (`lower`, only when the key has a letter); the rewrite is carried, see below | none |
+| `unparseable-timestamp` | `garbage` in place of a string that `Date.parse` reads, written into a column whose name ends in `_at` (sql sites only) | none |
+
+`malformed-valve-eui` stands for a stored device key that a hostile import
+or an older claim path wrote. Every Node-RED valve radio writer passes the key
+through `normalizeDevice` (`osi-valve-control/dispatch.js`: trim, upper case,
+`/^[0-9A-F]{16}$/`) and refuses before its first write. One literal on its
+own would only break the joins between the device row and its schedules or
+settings, so the variant *carries the key*: every quoted literal equal to the
+original key in the mutated sql step and in later sql steps, and every later
+`http.path` segment equal to it, takes the same rewrite
+(`lib/mutate-sites.js` `carriedKey`). Sites that name the same key give one
+mutant per variant, under the id of the first site. `lower` checks the other
+direction: Node-RED upper-cases the key and matches `UPPER(deveui)`, so a
+backend that matches the stored key exactly does less, which the pass logs.
+
+`unparseable-timestamp` stands for stored text that `Date.parse` cannot read.
+Node-RED's due tests then compare NaN and are false (`workers.js`
+`runClockTick`), while a parser that falls back to the zero time treats the
+row as never stamped.
 
 The mixed spelling `key=v&key[]=v` matters: qs folds it into a two-element
 array, while a backend that reads only the plain key sees one scalar.
@@ -231,6 +251,44 @@ node edge/harness/mutate.js --scenario edge/harness/scenarios/030-zones.json --o
 node edge/harness/mutate.js --scenario edge/harness/scenarios/040-devices.json --operators nul-char --steps device-add-kiwi --sites deveui --backend-cmd <bin> --out <dir>
 ```
 
+## Fail-first evidence for `malformed-valve-eui` and `unparseable-timestamp` (24 Nov 2026)
+
+The dispatch-boundary review (runs/review-dispatch, B1 and B2) found that Go
+dispatched to stored STREGA keys that Node-RED refuses and sent a clock frame
+for an unparseable `last_clock_sync_queued_at`. Both operators were run against
+`54def6ca17` (before the fix; binary built in a clean detached worktree) and the
+fix head, with the same mutant ids:
+
+| Blocker | Mutant (base scenario, step, site, variant) | 54def6ca17 | fix head |
+|---|---|---|---|
+| B1, 06:00 tick | `r1-dispatch-mutation-eui` seed, `devices.deveui#1`, `nonhex` and `short` | TIER-B-FAIL ×2 (Go writes `actuator_log`, `devices.target_state`, an expectation and enqueues `4114`) | OK ×2 |
+| S1, 06:00 tick | same site, `lower` | LOGGED, less 4 (Node-RED opens the valve, Go does not) | OK |
+| B1, one-time tick | `074-valve-timers` setup-extra, `devices.deveui#2` (the ONCE valve), `nonhex` and `short` | TIER-B-FAIL ×2 (Go opens it and marks the schedule FIRED) | OK ×2 |
+| B2, clock tick | `r1-dispatch-mutation-clock` setup, `valve_settings.last_clock_sync_queued_at#1` and `#2`, `garbage` | TIER-B-FAIL ×2 (Go inserts a CLOCK_SYNC push, enqueues FPort 12 or 13 and stamps `valve_settings`) | OK ×2 |
+
+Every other mutant of `r1-dispatch-mutation-eui` (10) and
+`r1-dispatch-mutation-clock` (22) was OK at both heads, and both controls were
+OK. A first head of the fix still failed the `074` `nonhex` and `short`
+mutants: Node-RED's `store.updateSchedule` also refuses a non-hex key, which
+rolls back the one-time skip, fire and settlement writes. The pass found it
+and the fix head carries it.
+
+The `074` control from setup-extra is TIER-B-FAIL at both heads, and so are
+the mutants that inherit it (marked `[base]`) plus `devices.deveui#2/lower`.
+Every flagged effect there is the same `irrigation_events` row with
+`event_uuid` NULL on Go against `irrig-<gateway>-<n>` on the oracle after the
+restart from the snapshot. The continuous cassette replay of `074` is GREEN,
+and the difference is not in a dispatch path. It is listed here, not fixed.
+
+```bash
+node edge/harness/mutate.js --scenario edge/harness/scenarios/r1-dispatch-mutation-eui.json --operators malformed-valve-eui,unparseable-timestamp --backend-cmd <bin> --out <dir>
+node edge/harness/mutate.js --scenario edge/harness/scenarios/r1-dispatch-mutation-clock.json --operators malformed-valve-eui,unparseable-timestamp --backend-cmd <bin> --out <dir>
+node edge/harness/mutate.js --scenario edge/harness/scenarios/074-valve-timers.json --operators malformed-valve-eui --steps setup-extra --backend-cmd <bin> --out <dir>
+```
+
+One mutant took 40 to 120 s on a loaded host; the two r1 bases took about 25
+and 45 minutes in parallel with other runs.
+
 ## Not covered
 
 - Cloud REST calls: the harness has no REST stand-in. Outbox rows, which
@@ -249,6 +307,6 @@ node edge/harness/mutate.js --scenario edge/harness/scenarios/040-devices.json -
 - `cloud-heartbeat`, gateway health, weather, retention and rollup timers are
   not part of the quiescence set.
 - Headers, path segments and literals inside SQL expressions are not
-  mutated.
+  mutated. A path segment changes only as part of a carried device key.
 - A missing oracle effect can cancel a different-time backend effect with the
   same normalised content, because the multiset spans the whole run.
