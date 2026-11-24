@@ -45,7 +45,7 @@
   },
   {
    "id": "seed-command-as-conditional",
-   "sql": "INSERT INTO irrigation_occurrences(schedule_uuid,local_date,local_time,device_eui,due_at,command_id,state) SELECT 'a3100000-0000-4000-8000-000000000001','2026-11-23','06:00',device_eui,commanded_at,command_id,'SENT' FROM valve_actuation_expectations WHERE device_eui='A840410000000001' AND reconciliation_state='PENDING_OBSERVATION';"
+   "sql": "INSERT INTO irrigation_occurrences(schedule_uuid,local_date,local_time,device_eui,due_at,command_id,state) SELECT 'a3100000-0000-4000-8000-000000000001','{{date:+0}}','06:00',device_eui,commanded_at,command_id,'SENT' FROM valve_actuation_expectations WHERE device_eui='A840410000000001' AND reconciliation_state='PENDING_OBSERVATION';"
   },
   {
    "id": "cancel-conditional",

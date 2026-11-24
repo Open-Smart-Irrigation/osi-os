@@ -767,7 +767,7 @@
         "topic": "application/synthetic-sensors-app/device/a840410000000003/event/up",
         "payload": {
           "deduplicationId": "kiwi-coercion-legacy-date-control",
-          "time": "2026/11/23 00:00:00 GMT",
+          "time": "{{date:+0:/}} 00:00:00 GMT",
           "deviceInfo": {
             "tenantId": "00000000-0000-4000-8000-00000000aaaa",
             "tenantName": "synthetic",

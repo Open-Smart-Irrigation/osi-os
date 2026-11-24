@@ -2,7 +2,7 @@
 // Compares two cassettes step by step after normalisation. Each step is
 // judged on: status, contract headers, body, database diff, radio calls and
 // MQTT publications. A difference anywhere fails the step.
-const { make, clockPayload } = require('./normalize');
+const { make, clockPayload, anchorDayOf } = require('./normalize');
 const { isDeepStrictEqual } = require('node:util');
 
 function firstDiff(a, b, p = '$') {
@@ -80,7 +80,7 @@ function view(step, n, cloud = cloudView()) {
 }
 
 function compare(expected, actual, { ignore = [] } = {}) {
-  const ne = make(), na = make();
+  const ne = make(anchorDayOf(expected)), na = make(anchorDayOf(actual));
   const ce = cloudView(), ca = cloudView();
   const results = [];
   const byId = new Map(actual.steps.map((s) => [s.id, s]));

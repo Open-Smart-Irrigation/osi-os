@@ -10,10 +10,47 @@ const BCRYPT = /^\$(2[abxy]?)\$(\d{2})\$[./A-Za-z0-9]{53}$/;
 const TOKEN = /^[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{43}$/;
 const EPOCH_MS = [1.5e12, 2.5e12];
 const EPOCH_S = [1.5e9, 2.5e9];
+const DAY_MS = 86400000;
+// Calendar-relative day window: a date-only string this close to a side's
+// anchor day means "N days from the run"; anything farther is an absolute
+// date and must stay literal.
+const DAY_WINDOW = 30;
+const DAY_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DATE_SLASH = /(\d{4})\/(\d{2})\/(\d{2})/g;
 
-function make() {
+// The UTC day a cassette side ran on: explicit meta.anchorDay, else the UTC
+// date of meta.recordedAt. Null when neither is present (no day normalisation).
+function anchorDayOf(cassette) {
+  const m = cassette && cassette.meta;
+  if (!m) return null;
+  if (typeof m.anchorDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(m.anchorDay)) return m.anchorDay;
+  if (typeof m.recordedAt === 'string') { const d = new Date(m.recordedAt); if (Number.isNaN(d.getTime())) return null; return d.toISOString().slice(0, 10); }
+  return null;
+}
+
+function make(anchorDay) {
+  const anchor = anchorDay ? Date.parse(anchorDay + 'T00:00:00Z') : null;
   const ids = new Map();
   const id = (kind, v) => { const k = kind + ':' + v; if (!ids.has(k)) ids.set(k, ids.size + 1); return `<${kind}#${ids.get(k)}>`; };
+  const dayRel = (y, mo, d) => {
+    if (anchor === null || !Number.isFinite(anchor)) return null;
+    const t = Date.parse(`${y}-${mo}-${d}T00:00:00Z`);
+    if (!Number.isFinite(t)) return null;
+    const n = Math.round((t - anchor) / DAY_MS);
+    return Math.abs(n) <= DAY_WINDOW ? `<day${n >= 0 ? '+' : ''}${n}>` : null;
+  };
+  // Calendar-relative dates near the anchor become <day±N>. Dash dates only
+  // as the whole value (a bare YYYY-MM-DD field); slash dates also embedded
+  // in longer text, because the scheduler stores backend-computed legacy
+  // "YYYY/MM/DD 00:00:00 GMT" stamps. Embedded dash dates (an echo of a
+  // scenario literal inside a longer string, e.g. "eui|YYYY-MM-DDTHH:MMZ")
+  // stay absolute: both sides echo the same text. JSON-looking text is left
+  // for the json-text branch.
+  const daySub = (s) => {
+    if (anchor === null || s.startsWith('{') || s.startsWith('[')) return s;
+    if (DAY_ONLY.test(s)) { const r = dayRel(...DAY_ONLY.exec(s).slice(1)); if (r) return r; return s; }
+    return s.replace(DATE_SLASH, (whole, y, mo, d) => dayRel(y, mo, d) || whole);
+  };
   function str(s, key) {
     if (key === 'reason' && s.startsWith('one_time_open:')) {
       const [, schedule, at] = /^one_time_open:([^:]+):(.+)$/.exec(s) || [];
@@ -27,7 +64,8 @@ function make() {
     m = BCRYPT.exec(s);
     if (m) return `<bcrypt:${m[1]}:${m[2]}>`;
     if (TOKEN.test(s)) return '<token>';
-    return s;
+    const d = daySub(s);
+    return d === s ? s : d;
   }
   function num(n, key) {
     // Monotonic uptime (clock-derived, differs per boot and run); keeps the integer type.
@@ -77,4 +115,4 @@ function clockPayload(hex, transport) {
   if (!Number.isFinite(delta) || Math.abs(offset) > 14 * 60 || Math.abs(delta - offset * 60000) > 5000) return hex;
   return `<gen1-clock-offset-minutes:${offset}>`;
 }
-module.exports = { make, clockPayload };
+module.exports = { make, clockPayload, anchorDayOf };

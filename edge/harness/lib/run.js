@@ -12,6 +12,71 @@ const CONTRACT_HEADERS = ['content-type', 'content-disposition', 'location', 'ca
 
 function pick(obj, dotted) { return dotted.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 
+// Scenario date tokens, expanded against the run's anchor instant so a
+// scenario means "today"/"tomorrow" whichever day it runs:
+//   {{date:+N}} / {{date:-N}}     YYYY-MM-DD in UTC, N days from the anchor day
+//   {{date:+N:/}}                 same, slash-separated (legacy "YYYY/MM/DD"
+//                                 stamp fixtures keep their textual form)
+//   {{datetime:+Nh}} / {{datetime:+Nd}}   ISO with milliseconds, Z
+//   {{epochms:+Nd}}               epoch milliseconds as a string
+// The anchor is the run's start instant, or OSI_T1_ANCHOR_DAY (UTC midnight
+// of that day) when set for a faked-anchor replay.
+const TOKEN = /\{\{(date|datetime|epochms):([+-]\d+)(d|h)?(:\/)?\}\}/g;
+const TOKEN_LIKE = /\{\{\s*(date|datetime|epochms)\s*:/i;
+const DAY_MS = 86400000;
+const utcDay = (ms) => new Date(Math.floor(ms / DAY_MS) * DAY_MS).toISOString().slice(0, 10);
+
+function makeExpander(anchorMs) {
+  return function expand(s) {
+    if (typeof s !== 'string' || !TOKEN_LIKE.test(s)) return s;
+    const out = s.replace(TOKEN, (whole, kind, n, unit, slashSep) => {
+      const k = Number(n);
+      const at = unit === 'h' ? anchorMs + k * 3600000 : anchorMs + k * DAY_MS;
+      if (kind === 'date') return utcDay(at).replace(/-/g, slashSep ? '/' : '-');
+      if (kind === 'epochms') return String(Math.round(at));
+      return new Date(at).toISOString();
+    });
+    if (TOKEN_LIKE.test(out)) throw new Error('unexpandable date token in: ' + s);
+    return out;
+  };
+}
+
+function expandDeep(v, expand) {
+  if (typeof v === 'string') return expand(v);
+  if (Array.isArray(v)) return v.map((x) => expandDeep(x, expand));
+  if (v && typeof v === 'object') {
+    const o = {};
+    for (const k of Object.keys(v)) o[k] = expandDeep(v[k], expand);
+    return o;
+  }
+  return v;
+}
+
+// Expand every sent string of a step (http path, headers, body in all raw
+// forms, sql, uplink topic/payload). auth is a captured-variable reference,
+// not sent content, and is left alone.
+function expandStep(step, expand) {
+  const s = { ...step };
+  if (s.http) {
+    s.http = { ...s.http };
+    if (s.http.path !== undefined) s.http.path = expand(s.http.path);
+    if (s.http.headers !== undefined) s.http.headers = expandDeep(s.http.headers, expand);
+    if (s.http.body !== undefined) s.http.body = expandDeep(s.http.body, expand);
+    if (s.http.rawBody !== undefined) s.http.rawBody = expand(s.http.rawBody);
+    if (s.http.rawBodyBase64 !== undefined) {
+      s.http.rawBodyBase64 = Buffer.from(expand(Buffer.from(s.http.rawBodyBase64, 'base64').toString('utf8')), 'utf8').toString('base64');
+    }
+    if (s.http.rawBodyGzipJson !== undefined) s.http.rawBodyGzipJson = expandDeep(s.http.rawBodyGzipJson, expand);
+  }
+  if (s.sql !== undefined) s.sql = expand(s.sql);
+  for (const key of ['uplink', 'uplinks']) {
+    if (!s[key]) continue;
+    const one = (u) => expandDeep(u, expand);
+    s[key] = Array.isArray(s[key]) ? s[key].map(one) : one(s[key]);
+  }
+  return s;
+}
+
 async function mqttClient(port) {
   const mqtt = fixtureRequire('mqtt');
   const c = mqtt.connect('mqtt://127.0.0.1:' + port, { clientId: 't1-recorder', clean: true });
@@ -19,9 +84,25 @@ async function mqttClient(port) {
   return c;
 }
 
-async function runScenario(backend, scenario, { onStep, cloudSeen = 0 } = {}) {
+// The sent strings of a step, for keeping the pre-expansion template beside
+// the expanded request recorded in the cassette.
+function sentParts(st) {
+  const h = st.http;
+  if (h) {
+    const body = h.body !== undefined ? h.body : h.rawBody !== undefined ? { rawBody: h.rawBody }
+      : h.rawBodyBase64 !== undefined ? { rawBodyBase64: h.rawBodyBase64 } : { rawBodyGzipJson: h.rawBodyGzipJson };
+    return { path: h.path, ...(h.headers !== undefined && { headers: h.headers }), body };
+  }
+  if (st.sql !== undefined) return { sql: st.sql };
+  if (st.uplink) return { topic: st.uplink.topic, payload: st.uplink.payload };
+  if (st.uplinks) return { uplinks: st.uplinks.map((u) => ({ topic: u.topic, payload: u.payload })) };
+  return null;
+}
+
+async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs = Date.now() } = {}) {
   const vars = {};
   const steps = [];
+  const expand = makeExpander(anchorMs);
   let snap = snapshot(backend.db);
   let radioSeen = (await backend.control.radio()).length;
   let mqttSeen = (await backend.control.mqtt()).length;
@@ -32,7 +113,8 @@ async function runScenario(backend, scenario, { onStep, cloudSeen = 0 } = {}) {
     await new Promise((res, rej) => client.publish(u.topic, payload, { qos: 1 }, (e) => e ? rej(e) : res()));
   }
   try {
-    for (const step of scenario.steps) {
+    for (const rawStep of scenario.steps) {
+      const step = expandStep(rawStep, expand);
       const rec = { id: step.id, kind: null, cloud: [] };
       try {
       if (step.http) {
@@ -101,6 +183,10 @@ async function runScenario(backend, scenario, { onStep, cloudSeen = 0 } = {}) {
         if (/unknown step/.test(String(error && error.message))) throw error;
         rec.error = String(error && error.message || error).slice(0, 500);
       }
+      // The cassette records the expanded request (as sent today) and keeps
+      // the scenario's token template beside it.
+      const template = sentParts(rawStep);
+      if (rec.request && template && JSON.stringify(template) !== JSON.stringify(sentParts(step))) rec.template = template;
       const next = snapshot(backend.db);
       rec.db = jsonable(diff(snap, next));
       snap = next;

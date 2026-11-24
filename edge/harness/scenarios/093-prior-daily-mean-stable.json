@@ -77,7 +77,7 @@
     {
       "id": "import-parseable-utc-stamp",
       "why": "Review fixture data for the paired parity probe.",
-      "sql": "UPDATE irrigation_schedules SET last_triggered_at='2026/11/23 00:00:00 GMT' WHERE irrigation_zone_id=1"
+      "sql": "UPDATE irrigation_schedules SET last_triggered_at='{{date:+0}} 00:00:00 GMT' WHERE irrigation_zone_id=1"
     },
     {
       "id": "same-day-imported-stamp",

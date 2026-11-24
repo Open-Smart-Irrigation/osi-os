@@ -46,6 +46,14 @@ async function main() {
     fixtureDb = path.join(o.replay, 'fixture.db');
   } else scenarios = o.scenarios.map((f) => ({ file: path.relative(ROOT, f), ...JSON.parse(fs.readFileSync(f, 'utf8')) }));
   const started = Date.now();
+  // Anchor for scenario date tokens and date normalisation: the run's start
+  // instant, or the faked day set for a day-independence replay.
+  const anchorMs = process.env.OSI_T1_ANCHOR_DAY
+    ? (Number.isFinite(Date.parse(process.env.OSI_T1_ANCHOR_DAY + 'T00:00:00Z'))
+      ? Date.parse(process.env.OSI_T1_ANCHOR_DAY + 'T00:00:00Z')
+      : (() => { throw new Error('bad OSI_T1_ANCHOR_DAY: ' + process.env.OSI_T1_ANCHOR_DAY); })())
+    : started;
+  const anchorDay = new Date(Math.floor(anchorMs / 86400000) * 86400000).toISOString().slice(0, 10);
   const cloud = scenarios.some((s) => s.cloud === true);
   const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped, cloud, useInitEnv: o.initEnv })
     : await startNodeRed({ run, scoped: o.scoped, cloud });
@@ -62,14 +70,14 @@ async function main() {
     for (const sc of scenarios) {
       const steps = sc.steps.map((s) => ({ ...s, id: sc.name + '/' + s.id }));
       const onStep = armRadioFaults(run, steps);
-      const r = await runScenario(backend, { ...sc, steps }, { cloudSeen, onStep });
+      const r = await runScenario(backend, { ...sc, steps }, { cloudSeen, onStep, anchorMs });
       cloudSeen = r.cloudSeen;
       out.steps.push(...r.steps); out.finalSchema = r.finalSchema;
     }
     if (backend.control.logs) out.errors = (await backend.control.logs()).filter((l) => l.level === 'error');
   } finally { await backend.stop(); }
   const flows = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json');
-  out.meta = { backend: backend.name, recordedAt: new Date().toISOString(), seconds: (Date.now() - started) / 1000, scoped: o.scoped,
+  out.meta = { backend: backend.name, recordedAt: new Date().toISOString(), anchorDay, seconds: (Date.now() - started) / 1000, scoped: o.scoped,
     gitHead: execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim(), flowsSha256: sha(flows),
     fixtureSha256: fs.existsSync(path.join(o.out, 'fixture.db')) ? sha(path.join(o.out, 'fixture.db')) : (fixtureDb ? sha(fixtureDb) : null),
     node: process.versions.node, nodeRed: backend.info ? backend.info.metadata.nodeRed : undefined,

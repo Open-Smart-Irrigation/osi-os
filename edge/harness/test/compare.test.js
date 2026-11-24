@@ -124,3 +124,44 @@ test('one-time audit reasons retain the referenced schedule and timestamp form',
   assert.strictEqual(compare(a, mk(uuid, '2026-11-24T10:02:03Z')).pass, false);
   assert.strictEqual(compare(a, mk('1' + uuid.slice(1), '2026-11-24T10:02:03.456Z')).pass, false);
 });
+
+// Anchor-relative day normalisation: each cassette side normalises date-only
+// strings against its own anchor day (meta.anchorDay, else recordedAt's UTC
+// date) inside a ±30-day window.
+const dayCassette = (anchorDay, stage, stamp) => ({ meta: anchorDay ? { anchorDay } : {}, steps: [{
+  id: 's', kind: 'sql',
+  db: { irrigation_zones: { added: [{ __rowid: 1, stage_started_on: stage, last_triggered_at: stamp ?? null }], removed: [], changed: [] } },
+}] });
+test('the same relative day on different anchors stays green', () => {
+  const a = dayCassette('2026-11-23', '2026-11-23');
+  assert.strictEqual(compare(a, dayCassette('2026-11-24', '2026-11-24')).pass, true);
+  assert.strictEqual(compare(a, dayCassette('2026-12-14', '2026-12-14')).pass, true);
+});
+test('a one-day shift goes red', () => {
+  const a = dayCassette('2026-11-23', '2026-11-23');
+  assert.strictEqual(compare(a, dayCassette('2026-11-23', '2026-11-24')).pass, false);
+  assert.strictEqual(compare(dayCassette('2026-11-23', '2026-11-24'), dayCassette('2026-11-24', '2026-11-24')).pass, false);
+});
+test('an absolute date far from the anchor is not normalised', () => {
+  assert.strictEqual(compare(dayCassette('2026-11-23', '2026-03-15'), dayCassette('2026-11-23', '2026-03-16')).pass, false);
+  assert.strictEqual(compare(dayCassette('2026-11-23', '2026-03-15'), dayCassette('2026-11-24', '2026-03-15')).pass, true);
+});
+test('a date at the window edge normalises, one past it does not', () => {
+  assert.strictEqual(compare(dayCassette('2026-11-23', '2026-12-23'), dayCassette('2026-11-24', '2026-12-24')).pass, true);
+  assert.strictEqual(compare(dayCassette('2026-11-23', '2026-12-24'), dayCassette('2026-11-24', '2026-12-25')).pass, false);
+});
+test('legacy slash-date stamps normalise with their surrounding text', () => {
+  const a = dayCassette('2026-11-23', null, '2026/11/23 00:00:00 GMT');
+  assert.strictEqual(compare(a, dayCassette('2026-11-24', null, '2026/11/24 00:00:00 GMT')).pass, true);
+  assert.strictEqual(compare(a, dayCassette('2026-11-23', null, '2026/11/24 00:00:00 GMT')).pass, false);
+  assert.strictEqual(compare(a, dayCassette('2026-11-24', null, '2026/11/24 00:00:01 GMT')).pass, false);
+});
+test('without an anchor (no meta) date-only strings stay literal', () => {
+  assert.strictEqual(compare(dayCassette(null, '2026-11-23'), dayCassette(null, '2026-11-24')).pass, false);
+  assert.strictEqual(compare(dayCassette(null, '2026-11-23'), dayCassette(null, '2026-11-23')).pass, true);
+});
+test('recordedAt supplies the anchor when anchorDay is absent', () => {
+  const mk = (recordedAt, stage) => ({ meta: { recordedAt }, steps: dayCassette(null, stage).steps });
+  assert.strictEqual(compare(mk('2026-11-23T18:36:45.392Z', '2026-11-23'), mk('2026-11-24T09:00:00.000Z', '2026-11-24')).pass, true);
+  assert.strictEqual(compare(mk('2026-11-23T18:36:45.392Z', '2026-11-23'), mk('2026-11-24T09:00:00.000Z', '2026-11-25')).pass, false);
+});

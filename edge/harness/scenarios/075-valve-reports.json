@@ -38,7 +38,7 @@
   },
   {
    "id": "seed-conditional",
-   "sql": "INSERT INTO irrigation_occurrences(schedule_uuid,local_date,local_time,device_eui,due_at,command_id,state) VALUES ('a1100000-0000-4000-8000-000000000005','2026-11-23','06:00','A840410000000005','2026-11-23T06:00:00.000Z','a1200000-0000-4000-8000-000000000005','RESERVED'); INSERT INTO valve_settings(device_eui,conditional_control_json) VALUES ('A840410000000005','{\"mode\":\"CONDITIONAL\"}');"
+   "sql": "INSERT INTO irrigation_occurrences(schedule_uuid,local_date,local_time,device_eui,due_at,command_id,state) VALUES ('a1100000-0000-4000-8000-000000000005','{{date:+0}}','06:00','A840410000000005','2026-11-23T06:00:00.000Z','a1200000-0000-4000-8000-000000000005','RESERVED'); INSERT INTO valve_settings(device_eui,conditional_control_json) VALUES ('A840410000000005','{\"mode\":\"CONDITIONAL\"}');"
   },
   {
    "id": "conditional-closed-report",
