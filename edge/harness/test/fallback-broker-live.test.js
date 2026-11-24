@@ -120,6 +120,7 @@ test('persistent MQTT sessions survive Go → Node-RED → Go without overlap', 
     await once(publisher, 'connect');
 
     let previousDisconnect;
+    const cloudConnects = [];
     async function start(which, index) {
       backend = await (which === 'Go' ? go() : startNodeRed({ run, reuseDb: true, brokers }));
       assert.equal(backend.db, dbFile);
@@ -145,8 +146,13 @@ test('persistent MQTT sessions survive Go → Node-RED → Go without overlap', 
       assert.equal(cloudConnect.protocolVersion, 5);
       assert.equal(cloudConnect.cleanStart, false);
       check(() => assert.equal(localAck.sessionPresent, index !== 0, which + ' local sessionPresent'));
-      check(() => assert.equal(cloudAck.sessionPresent, index !== 0, which + ' cloud sessionPresent'));
-      check(() => assert(expiry > 0, which + ' cloud CONNECT must keep the session after disconnect'));
+      // Parity, not the charter's premise: the shipped Node-RED cloud client sends
+      // MQTT 5 clean start off WITHOUT a Session Expiry Interval, so the broker
+      // drops the session at disconnect (sessionPresent 0 after every switch).
+      // Go must match that, never do more. Finding F-MQTT-1 (lead ledger), a
+      // Node-RED item. Both backends' CONNECTs are compared below.
+      cloudConnects.push({ which, expiry, sessionPresent: cloudAck.sessionPresent });
+      check(() => assert.equal(cloudAck.sessionPresent, expiry > 0 && index !== 0, which + ' cloud sessionPresent follows the sent expiry'));
       if (previousDisconnect) {
         assert(localConnect.at > previousDisconnect.local);
         assert(cloudConnectTimes[index] > previousDisconnect.cloud);
@@ -209,6 +215,8 @@ test('persistent MQTT sessions survive Go → Node-RED → Go without overlap', 
     const cloudLog = await cloud.logs();
     fs.writeFileSync(path.join(run, 'mosquitto.log'), cloudLog);
     assert.doesNotMatch(cloudLog, /already connected|session taken over/i);
+    // Both backends send the same cloud session expiry (parity of the CONNECT).
+    check(() => assert.equal(new Set(cloudConnects.map((c) => c.expiry)).size, 1, 'cloud session expiry differs between backends: ' + JSON.stringify(cloudConnects)));
     assert.deepEqual(failures, []);
   } finally {
     try {
