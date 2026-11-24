@@ -183,6 +183,16 @@ func (v Value) numberWithoutThrow() float64 {
 // Trim implements ECMAScript's WhiteSpace and LineTerminator sets.
 func Trim(s string) string { return strings.TrimFunc(s, jsSpace) }
 
+// Latin1 decodes raw bytes one code unit per byte, as Node decodes HTTP
+// header values, and returns the result as UTF-8.
+func Latin1(raw string) string {
+	runes := make([]rune, len(raw))
+	for i := 0; i < len(raw); i++ {
+		runes[i] = rune(raw[i])
+	}
+	return string(runes)
+}
+
 func (v Value) TrimmedString() Value { return must(v.CoerceTrimmedString()) }
 
 func (v Value) CoerceTrimmedString() (Value, error) {

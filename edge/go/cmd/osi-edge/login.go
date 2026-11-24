@@ -98,11 +98,19 @@ func (b *backend) register(w http.ResponseWriter, r *http.Request, body jsvalue.
 }
 
 type account struct {
-	id                                                             int64
-	username                                                       string
-	passwordHash, mode, disabledAt                                 sql.NullString
-	serverUsername, serverPasswordHash, offlineVerifier, syncToken sql.NullString
-	verifierVersion, installationUUID                              sql.NullString
+	id       int64
+	username string
+	// Credential, mode and disabled columns keep their storage class: the
+	// shipped code tests typeof and truthiness on what node-sqlite3 returns.
+	passwordHash, mode, disabledAt, serverPasswordHash, offlineVerifier any
+	serverUsername, syncToken, verifierVersion, installationUUID        sql.NullString
+}
+
+// linkedMode is flows.json auth-process-result:176,
+// (user.auth_mode || 'local') === 'server': only the TEXT value 'server'.
+func (a account) linkedMode() bool {
+	mode, _ := storedText(a.mode)
+	return mode == "server"
 }
 
 func (b *backend) login(w http.ResponseWriter, r *http.Request, body jsvalue.Value) {
@@ -134,9 +142,9 @@ func (b *backend) login(w http.ResponseWriter, r *http.Request, body jsvalue.Val
 	}
 
 	user := matches[0]
-	blocked := scopedAccess() && user.disabledAt.String != ""
+	blocked := scopedAccess() && storedTruthy(user.disabledAt)
 	var verdict loginVerdict
-	if user.mode.String == "server" {
+	if user.linkedMode() {
 		verdict.valid, err = linkedPasswordMatches(user, password)
 		if err != nil {
 			log.Print("linked password comparison failed")
@@ -205,7 +213,9 @@ func (b *backend) matchingAccounts(ctx context.Context, username string) ([]acco
 }
 
 func linkedPasswordMatches(user account, password jsvalue.Value) (bool, error) {
-	verifier := jsvalue.Trim(user.offlineVerifier.String)
+	// auth-process-result:177 ignores a verifier that is not a string.
+	verifier, _ := storedText(user.offlineVerifier)
+	verifier = jsvalue.Trim(verifier)
 	if verifier != "" {
 		subject, err := auth.VerifierSubject(password, jsvalue.Str(user.verifierVersion.String), user.installationUUID.String, linkedGateway(user))
 		if err == nil {
@@ -213,14 +223,17 @@ func linkedPasswordMatches(user account, password jsvalue.Value) (bool, error) {
 		}
 		log.Printf("linked verifier subject unavailable: %v", err)
 	}
-	if user.serverPasswordHash.String == "" {
+	// flows.json auth-process-result:181: !!user.server_password_hash &&
+	// bcrypt.compareSync(password, user.server_password_hash). compareSync
+	// throws unless both arguments are strings; a BLOB is a truthy Buffer.
+	if !storedTruthy(user.serverPasswordHash) {
 		return false, nil
 	}
-	// flows.json auth-process-result:181 passes the original value to bcryptjs.
-	if password.Kind != jsvalue.String {
-		return false, errors.New("linked password must be a string")
+	hash, ok := storedText(user.serverPasswordHash)
+	if !ok || password.Kind != jsvalue.String {
+		return false, errors.New("linked password comparison needs two strings")
 	}
-	return auth.ComparePassword(password, user.serverPasswordHash.String), nil
+	return auth.ComparePassword(password, hash), nil
 }
 
 func linkedGateway(user account) string {

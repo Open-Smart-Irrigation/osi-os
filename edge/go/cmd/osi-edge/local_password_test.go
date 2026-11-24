@@ -1,14 +1,14 @@
 package main
 
 import (
-	"database/sql"
 	"testing"
 
 	"osi-edge/internal/jsvalue"
 )
 
 func TestLegacyPasswordPreservesUTF16Equality(t *testing.T) {
-	stored := sql.NullString{String: "legacy\ufffdpassword", Valid: true}
+	// A TEXT column scanned into any arrives as a Go string.
+	var stored any = "legacy\ufffdpassword"
 	for _, tc := range []struct {
 		input string
 		match bool

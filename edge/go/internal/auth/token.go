@@ -86,6 +86,9 @@ func coercionAuthError(err error) *AuthError {
 // VerifyBearerPayload verifies the signature and decodes the signed JSON.
 // Routes with their own claim rules validate the returned payload themselves.
 func VerifyBearerPayload(header string, resolveSecret func() (string, error)) (jsvalue.Value, *AuthError) {
+	// Node reads the header as latin1, so String.prototype.trim removes a
+	// 0xA0 byte, and the HMAC input is the UTF-8 encoding of that string.
+	header = jsvalue.Latin1(header)
 	if !strings.HasPrefix(header, "Bearer ") {
 		return jsvalue.Value{}, &AuthError{Status: 401, Message: "Unauthorized"}
 	}

@@ -15,7 +15,9 @@ func configuredAuthSecret() string {
 	if configured == "" {
 		configured = os.Getenv("JWT_SECRET")
 	}
-	return jsvalue.Trim(configured)
+	// Node decodes process.env and readFileSync(path, 'utf8') as UTF-8,
+	// replacing invalid bytes with U+FFFD before trim() and the HMAC.
+	return jsvalue.Trim(jsvalue.DecodeUTF8(configured))
 }
 
 func authSecretPaths() []string {
@@ -31,7 +33,7 @@ func existingAuthSecret(paths []string) (path, secret string) {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("read auth secret: %v", err)
 		}
-		if secret := jsvalue.Trim(string(data)); err == nil && secret != "" {
+		if secret := jsvalue.Trim(jsvalue.DecodeUTF8(string(data))); err == nil && secret != "" {
 			return path, secret
 		}
 	}

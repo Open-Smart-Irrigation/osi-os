@@ -23,20 +23,26 @@ type loginVerdict struct {
 	fields []jsvalue.Field
 }
 
-func isBcrypt(stored sql.NullString) bool {
-	return stored.Valid && strings.HasPrefix(stored.String, "$2")
+// isBcrypt is osi-local-password-reset isBcryptValue: a string only, so a
+// BLOB or number never takes the bcrypt path.
+func isBcrypt(stored any) bool {
+	text, ok := storedText(stored)
+	return ok && strings.HasPrefix(text, "$2")
 }
 
-func localPasswordMatches(stored sql.NullString, password jsvalue.Value) bool {
-	if !stored.Valid || password.Kind != jsvalue.String {
+// localPasswordMatches is verifyLocalLogin's comparison: bcrypt for a bcrypt
+// string, storedValueMatches (typeof stored === 'string') otherwise.
+func localPasswordMatches(stored any, password jsvalue.Value) bool {
+	text, ok := storedText(stored)
+	if !ok || password.Kind != jsvalue.String {
 		return false
 	}
 	if isBcrypt(stored) {
-		return auth.ComparePassword(password, stored.String)
+		return auth.ComparePassword(password, text)
 	}
-	expected := sha256.Sum256([]byte(stored.String))
+	expected := sha256.Sum256([]byte(text))
 	actual := sha256.Sum256(password.UTF8(false))
-	return subtle.ConstantTimeCompare(expected[:], actual[:]) == 1 && string(password.UTF8(true)) == stored.String
+	return subtle.ConstantTimeCompare(expected[:], actual[:]) == 1 && string(password.UTF8(true)) == text
 }
 
 func changeKey(id int64) string { return "local_password_change_required:" + strconv.FormatInt(id, 10) }
@@ -116,7 +122,7 @@ func (b *backend) verifyLocalLogin(ctx context.Context, user account, password, 
 	return result
 }
 
-func newPasswordProblem(candidate, password jsvalue.Value, stored sql.NullString) (string, string) {
+func newPasswordProblem(candidate, password jsvalue.Value, stored any) (string, string) {
 	if candidate.Kind != jsvalue.String || len(candidate.Text) < 6 {
 		return "password_too_short", "Password must be at least 6 characters"
 	}
@@ -124,14 +130,14 @@ func newPasswordProblem(candidate, password jsvalue.Value, stored sql.NullString
 		return "password_too_long", "Password must be at most 72 bytes"
 	}
 	if string(candidate.UTF8(true)) == string(password.UTF8(true)) ||
-		isBcrypt(stored) && auth.ComparePassword(candidate, stored.String) {
+		isBcrypt(stored) && auth.ComparePassword(candidate, stored.(string)) {
 		return "password_unchanged", "Choose a password that differs from the current one"
 	}
 	return "", ""
 }
 
 func (b *backend) currentPasswordMatches(ctx context.Context, id int64, password jsvalue.Value) bool {
-	var stored, mode sql.NullString
+	var stored, mode any
 	err := b.db.QueryRowContext(ctx, "SELECT password_hash, auth_mode FROM users WHERE id=? LIMIT 1", id).Scan(&stored, &mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false
@@ -140,7 +146,9 @@ func (b *backend) currentPasswordMatches(ctx context.Context, id int64, password
 		log.Printf("local sign-in: account re-read failed for user %d: %v", id, err)
 		return true
 	}
-	return mode.String != "server" && localPasswordMatches(stored, password)
+	// currentValueAccepts: row.auth_mode === 'server' refuses.
+	linked, _ := storedText(mode)
+	return linked != "server" && localPasswordMatches(stored, password)
 }
 
 func (b *backend) writePassword(ctx context.Context, user account, password jsvalue.Value, now string, changed, markChange bool) error {

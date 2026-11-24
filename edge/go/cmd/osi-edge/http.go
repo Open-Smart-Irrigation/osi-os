@@ -107,6 +107,7 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func mustChangePassword(header string) bool {
+	header = jsvalue.Latin1(header)
 	if !strings.HasPrefix(header, "Bearer ") {
 		return false
 	}

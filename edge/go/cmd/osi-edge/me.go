@@ -41,10 +41,12 @@ func (b *backend) me(w http.ResponseWriter, r *http.Request, _ params, _ httpbod
 
 	ctx := r.Context()
 	var username string
-	var uuid, disabled sql.NullString
+	var uuid sql.NullString
+	var disabled any
 	err := b.db.QueryRowContext(ctx, "SELECT username, user_uuid, disabled_at FROM users WHERE id = ? AND username = ?",
 		int64(id), session.Username.MustString()).Scan(&username, &uuid, &disabled)
-	if errors.Is(err, sql.ErrNoRows) || disabled.String != "" {
+	// api-me-fn: if (!user || user.disabled_at), JavaScript truthiness.
+	if errors.Is(err, sql.ErrNoRows) || storedTruthy(disabled) {
 		message(w, 403, "Forbidden")
 		return
 	}
@@ -104,12 +106,13 @@ func (b *backend) resolveScope(ctx context.Context, uuid string) (userScope, err
 
 func (b *backend) loadScope(ctx context.Context, uuid string) (userScope, error) {
 	var id int64
-	var role, disabled sql.NullString
+	var role sql.NullString
+	var disabled any
 	if err := b.db.QueryRowContext(ctx, "SELECT id, role, disabled_at FROM users WHERE user_uuid = ?", uuid).
 		Scan(&id, &role, &disabled); err != nil {
 		return userScope{}, err
 	}
-	scope := userScope{role: nullableText(role), zones: jsvalue.Arr(), plots: jsvalue.Arr(), disabled: disabled.String != ""}
+	scope := userScope{role: nullableText(role), zones: jsvalue.Arr(), plots: jsvalue.Arr(), disabled: storedTruthy(disabled)}
 	if !scope.disabled {
 		var err error
 		scope.zones, err = b.scopeIDs(ctx, `
