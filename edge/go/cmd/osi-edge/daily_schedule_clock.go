@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -37,36 +38,36 @@ func dailyScheduleLocation() *time.Location {
 	return resolveProcessZone()
 }
 
-// resolveProcessZone finds the zone Node-RED's process runs in. node-red.init
-// sets no TZ, so OpenWrt's musl reads /etc/TZ (its 110-read_timezone_from_fs
-// patch, also for an empty TZ); /etc/TZ holds system.timezone, a POSIX rule,
-// unless a zoneinfo package let system.init link /etc/localtime instead.
-func resolveProcessZone() *time.Location {
-	if zone, set := os.LookupEnv("TZ"); set && zone != "" {
-		if strings.HasPrefix(zone, "/") || strings.HasPrefix(zone, ":/") {
-			return time.Local
-		}
-		return dailyNamedLocation(strings.TrimPrefix(zone, ":"))
-	}
-	// OpenWrt can expose either a zoneinfo symlink or a POSIX rule.
-	if data, err := os.ReadFile(imagePath("/etc/localtime")); err == nil {
-		if loc, err := time.LoadLocationFromTZData("Local", data); err == nil {
-			return loc
-		}
-	}
-	if data, err := os.ReadFile(imagePath("/etc/TZ")); err == nil {
-		return dailyNamedLocation(strings.TrimSpace(string(data)))
-	}
-	return time.UTC
+// resolveProcessZone finds the zone Node-RED's process runs in, as V8 does
+// at start: from ICU's host detection over musl (jstimezone.HostZone).
+// node-red.init sets no TZ, so on the gateway musl reads /etc/TZ, which holds
+// system.timezone (a POSIX rule; the image ships no zoneinfo).
+func resolveProcessZone() *time.Location { return resolveProcessZoneAt(time.Now()) }
+
+func resolveProcessZoneAt(now time.Time) *time.Location {
+	loc, _ := jstimezone.HostZone(processHost(), now)
+	return loc
 }
 
-func dailyNamedLocation(zone string) *time.Location {
-	if jstimezone.Canonical(zone) != "" {
-		return jstimezone.Location(zone)
+// processHost reads TZ and the image's files (OSI_EDGE_DATA_ROOT in tests).
+func processHost() jstimezone.Host {
+	host := jstimezone.Host{
+		Read: func(path string) ([]byte, error) { return os.ReadFile(imagePath(path)) },
+		Resolve: func(path string) (string, error) {
+			real, err := filepath.EvalSymlinks(imagePath(path))
+			if err != nil {
+				return "", err
+			}
+			if root := os.Getenv("OSI_EDGE_DATA_ROOT"); root != "" {
+				if rel, err := filepath.Rel(root, real); err == nil && !strings.HasPrefix(rel, "..") {
+					real = "/" + rel
+				}
+			}
+			return real, nil
+		},
 	}
-	loc, err := jstimezone.POSIX("Local", zone)
-	if err != nil {
-		return time.UTC
+	if zone, set := os.LookupEnv("TZ"); set {
+		host.TZ = &zone
 	}
-	return loc
+	return host
 }

@@ -33,18 +33,22 @@ type nodeTimezoneCorpus struct {
 	Cases [][3]string
 }
 
-var nodeTimezones = func() map[string]string {
+// nodeTimezones maps a lower-cased name to the canonical name Intl gives it;
+// nodeTimezoneNames holds the corpus names as spelled.
+var nodeTimezones, nodeTimezoneNames = func() (map[string]string, map[string]bool) {
 	var corpus nodeTimezoneCorpus
 	if err := json.Unmarshal(nodeTimezoneVectors, &corpus); err != nil {
 		panic(err)
 	}
 	zones := make(map[string]string)
+	names := make(map[string]bool)
 	for _, entry := range corpus.Cases {
+		names[entry[0]] = true
 		if entry[1] != "" {
 			zones[strings.ToLower(entry[0])] = entry[1]
 		}
 	}
-	return zones
+	return zones, names
 }()
 
 // Canonical returns the name Intl accepts, or an empty string if rejected.

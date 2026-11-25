@@ -4,9 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsdate"
+	"osi-edge/internal/jstimezone"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -101,9 +103,12 @@ func TestDailyScheduleStoredDatesMatchDateParse(t *testing.T) {
 	}
 }
 
-// node-red.init sets no TZ; OpenWrt's musl then reads /etc/TZ, also for an
-// empty TZ. The resolved zone governs every offset-free date (KIWI's legacy
-// "2024-01-01 00:15:00" clamps under CET and is kept under UTC).
+// node-red.init sets no TZ; OpenWrt's musl then reads /etc/TZ, and ICU maps
+// its abbreviations to a zone (jstimezone.HostZone). An empty TZ is ICU's
+// Etc/Unknown (GMT) whatever /etc/TZ holds. The resolved zone governs every
+// offset-free date (KIWI's legacy "2024-01-01 00:15:00" clamps under CET and is
+// kept under UTC). Started in winter: a CET rule resolves Europe/Brussels;
+// started in summer it is a fixed UTC zone (ICU's raw offset on musl).
 func TestProcessZoneFollowsOpenWrtTZFile(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "etc"), 0o755); err != nil {
@@ -121,10 +126,11 @@ func TestProcessZoneFollowsOpenWrtTZFile(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		tz, file, want string
-		unset          bool
+		unset, summer  bool
 	}{
 		{unset: true, file: "CET-1CEST,M3.5.0,M10.5.0/3\n", want: "2023-12-31T23:15:00.000Z"},
-		{tz: "", file: "CET-1CEST,M3.5.0,M10.5.0/3\n", want: "2023-12-31T23:15:00.000Z"},
+		{tz: "", file: "CET-1CEST,M3.5.0,M10.5.0/3\n", want: "2024-01-01T00:15:00.000Z"},
+		{unset: true, file: "CET-1CEST,M3.5.0,M10.5.0/3\n", summer: true, want: "2024-01-01T00:15:00.000Z"},
 		{unset: true, file: "UTC\n", want: "2024-01-01T00:15:00.000Z"},
 		{unset: true, file: "EAT-3\n", want: "2023-12-31T21:15:00.000Z"},
 		{unset: true, want: "2024-01-01T00:15:00.000Z"}, // no /etc/TZ: musl uses UTC
@@ -141,10 +147,26 @@ func TestProcessZoneFollowsOpenWrtTZFile(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		jsdate.SetProcessZone(resolveProcessZone())
+		start := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+		if tc.summer {
+			start = time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+		}
+		jsdate.SetProcessZone(resolveProcessZoneAt(start))
 		at, ok := ingest.EventTime(jsvalue.Str("2024-01-01 00:15:00"))
 		if !ok || jsdate.ISOString(at) != tc.want {
 			t.Errorf("TZ=%q unset=%t /etc/TZ=%q: %s, want %s", tc.tz, tc.unset, tc.file, jsdate.ISOString(at), tc.want)
 		}
 	}
+}
+
+// dailyNamedLocation is a zone by IANA name, or a POSIX rule applied as written.
+func dailyNamedLocation(zone string) *time.Location {
+	if jstimezone.Canonical(zone) != "" {
+		return jstimezone.Location(zone)
+	}
+	loc, err := jstimezone.POSIX("Local", zone)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
 }

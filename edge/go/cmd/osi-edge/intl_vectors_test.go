@@ -37,6 +37,7 @@ type intlVectors struct {
 	Sections struct {
 		Facts struct {
 			Versions map[string]string `json:"versions"`
+			Arch     string            `json:"arch"`
 			EtcTZ    any               `json:"etc_TZ"`
 		} `json:"facts"`
 		DateTimeFormat struct {
@@ -205,13 +206,18 @@ func processZoneCases(t *testing.T, v intlVectors) []processZoneCase {
 
 // The process zone: V8 takes local time from ICU, which reads TZ and then the
 // system files; osi-edge resolves the same inputs once at start
-// (resolveProcessZone). Only gateway vectors carry /etc/TZ rows; the x86
-// oracle's rows depend on its host and are skipped.
+// (resolveProcessZone). The TZ rows run with the gateway's own /etc/TZ;
+// only the emulator guest also rewrites /etc/TZ (--etc-tz). The x86
+// oracle's rows depend on its host's zone files and are skipped.
 func TestProcessZoneMatchesGateway(t *testing.T) {
 	v := loadIntlVectors(t)
-	if v.Sections.ProcessZoneEtcTZ == nil || strings.Contains(string(v.Sections.ProcessZoneEtcTZ), "skipped") {
-		t.Skip("vectors without /etc/TZ rows (not the gateway guest)")
+	if v.Sections.Facts.Arch != "arm64" {
+		t.Skip("not gateway vectors: process-zone rows depend on the generating host")
 	}
+	// ICU resolves at process start; the generator's last instant is the
+	// UTC day it ran (Date.now() floored), close enough for DST status.
+	instants := v.Sections.DateTimeFormat.Instants
+	start := time.UnixMilli(int64(instants[len(instants)-1]) + 12*3600*1000)
 	for _, c := range processZoneCases(t, v) {
 		t.Run(c.label, func(t *testing.T) {
 			if c.result.Error != "" {
@@ -233,13 +239,18 @@ func TestProcessZoneMatchesGateway(t *testing.T) {
 			} else {
 				os.Setenv("TZ", *c.tz)
 			}
-			loc := resolveProcessZone()
+			loc, name := jstimezone.HostZone(processHost(), start)
+			if want := c.result.Resolved; name != want && !(name == "" && want == "undefined") {
+				t.Errorf("resolvedOptions().timeZone %q on the gateway, Go %q", want, name)
+			}
 			for _, row := range c.result.Rows {
 				ms := int64(row[0].(float64))
 				local := time.UnixMilli(ms).In(loc)
 				_, offset := local.Zone()
-				if want := row[1].(float64); float64(-offset)/60 != want {
-					t.Errorf("%d: getTimezoneOffset %v on the gateway, Go %v (zone %s)", ms, want, float64(-offset)/60, c.result.Resolved)
+				// V8's DateCache::TimezoneOffset divides whole minutes
+				// (int64 division), so sub-minute LMT offsets truncate.
+				if want := row[1].(float64); float64(-offset/60) != want {
+					t.Errorf("%d: getTimezoneOffset %v on the gateway, Go %d (zone %s)", ms, want, -offset/60, c.result.Resolved)
 				}
 				if want := row[5].(float64); float64(local.Hour()) != want {
 					t.Errorf("%d: getHours %v on the gateway, Go %d", ms, want, local.Hour())
