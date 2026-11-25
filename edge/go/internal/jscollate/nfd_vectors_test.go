@@ -31,13 +31,13 @@ func TestNFDMatchesGateway(t *testing.T) {
 	}
 	d := tables()
 	for _, c := range v.Sections.Normalize.Vectors {
-		if got := string(d.nfd(c["input"])); got != c["NFD"] {
+		if got := string(d.nfd(wtf8Runes(c["input"]))); got != c["NFD"] {
 			t.Errorf("nfd(%+q) = %+q, gateway %+q", c["input"], got, c["NFD"])
 		}
 	}
 	var text strings.Builder
 	line := func(c rune) {
-		if n := d.nfd(string(c)); string(n) != string(c) {
+		if n := d.nfd([]rune{c}); string(n) != string(c) {
 			parts := make([]string, len(n))
 			for i, r := range n {
 				parts[i] = fmt.Sprintf("%04X", r)

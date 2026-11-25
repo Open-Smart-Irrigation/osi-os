@@ -401,19 +401,23 @@ func (b *backend) supersedeLifecycleClear(ctx context.Context, eui string, contr
 // edge/vectors/intl-gateway.vectors.json records it); jscollate reproduces it.
 func lifecycleScheduleSort(rows []jsvalue.Value) {
 	type keyed struct {
-		key string
+		key []uint16 // String(value)'s UTF-16 code units, lone surrogates kept
 		row jsvalue.Value
 	}
 	list := make([]keyed, len(rows))
 	for i, row := range rows {
 		id := row.Get("schedule_uuid")
 		if raw, ok := storedBufferBytes(id); ok {
-			list[i] = keyed{jsvalue.DecodeUTF8(string(raw)), row}
+			list[i] = keyed{jsvalue.Str(string(raw)).Text, row}
 		} else {
-			list[i] = keyed{id.MustString(), row}
+			text, err := id.StringValue()
+			if err != nil {
+				panic(err) // as MustString: String() throws out of the sort
+			}
+			list[i] = keyed{text.Text, row}
 		}
 	}
-	slices.SortStableFunc(list, func(a, b keyed) int { return jscollate.Compare(a.key, b.key) })
+	slices.SortStableFunc(list, func(a, b keyed) int { return jscollate.CompareUTF16(a.key, b.key) })
 	for i := range list {
 		rows[i] = list[i].row
 	}

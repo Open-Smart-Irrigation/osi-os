@@ -226,9 +226,9 @@ func hangul(out []rune, r rune) []rune {
 }
 
 // nfd is the canonical decomposition with canonical reordering.
-func (d *data) nfd(s string) []rune {
-	runes := make([]rune, 0, utf8.RuneCountInString(s))
-	for _, r := range s {
+func (d *data) nfd(input []rune) []rune {
+	runes := make([]rune, 0, len(input))
+	for _, r := range input {
 		if parts, ok := d.decompose[r]; ok {
 			runes = append(runes, parts...)
 		} else {
@@ -252,8 +252,8 @@ func (d *data) nfd(s string) []rune {
 	return runes
 }
 
-func (d *data) elements(s string) []element {
-	runes := d.nfd(s)
+func (d *data) elements(input []rune) []element {
+	runes := d.nfd(input)
 	var out []element
 	for len(runes) > 0 {
 		// S2.1: the longest contiguous match.
@@ -329,14 +329,64 @@ func compareLevel(a, b []element, weight func(element) uint16) int {
 }
 
 // Compare returns the sign of a.localeCompare(b) on the gateway: -1, 0 or 1.
-// The inputs are UTF-8; Go strings cannot carry the lone surrogates a JS
-// string can, and the callers' text never has them.
+// The inputs are UTF-8, or WTF-8 where a JS string had a lone surrogate (the
+// three-byte form jsvalue's encoder writes). ICU 75.1 collates a lone
+// surrogate as its own code point with the UCA implicit weight of an
+// unassigned code point (below U+FFFD, above U+0378), not as U+FFFD.
 func Compare(a, b string) int {
 	if a == b {
 		return 0
 	}
 	d := tables()
-	return compareElements(d.elements(a), d.elements(b))
+	return compareElements(d.elements(wtf8Runes(a)), d.elements(wtf8Runes(b)))
+}
+
+// CompareUTF16 is Compare over JS strings' UTF-16 code units, lone
+// surrogates included.
+func CompareUTF16(a, b []uint16) int {
+	if slices.Equal(a, b) {
+		return 0
+	}
+	d := tables()
+	return compareElements(d.elements(utf16Runes(a)), d.elements(utf16Runes(b)))
+}
+
+// utf16Runes pairs surrogates and keeps unpaired ones as code points, as
+// ICU's UTF-16 collation iterator does.
+func utf16Runes(text []uint16) []rune {
+	out := make([]rune, 0, len(text))
+	for i := 0; i < len(text); i++ {
+		r := rune(text[i])
+		if r >= 0xD800 && r <= 0xDBFF && i+1 < len(text) && text[i+1] >= 0xDC00 && text[i+1] <= 0xDFFF {
+			r = 0x10000 + (r-0xD800)<<10 + rune(text[i+1]-0xDC00)
+			i++
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// wtf8Runes decodes UTF-8, reading the three-byte encoding of a surrogate
+// (ED A0..BF 80..BF) as that surrogate and joining a high one followed by a
+// low one; any other invalid byte is U+FFFD, as Go's decoder reads it.
+func wtf8Runes(s string) []rune {
+	units := make([]uint16, 0, len(s))
+	for i := 0; i < len(s); {
+		if i+2 < len(s) && s[i] == 0xED && s[i+1] >= 0xA0 && s[i+1] <= 0xBF && s[i+2] >= 0x80 && s[i+2] <= 0xBF {
+			units = append(units, uint16(0xD000|rune(s[i+1]&0x3F)<<6|rune(s[i+2]&0x3F)))
+			i += 3
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r >= 0x10000 {
+			hi, lo := 0xD800+(r-0x10000)>>10, 0xDC00+(r-0x10000)&0x3FF
+			units = append(units, uint16(hi), uint16(lo))
+		} else {
+			units = append(units, uint16(r))
+		}
+		i += size
+	}
+	return utf16Runes(units)
 }
 
 func compareElements(ea, eb []element) int {

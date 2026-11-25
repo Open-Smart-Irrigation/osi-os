@@ -134,6 +134,14 @@ const MORE = [
   '2026-03-29T02:30:00Z', '2026-03-29 02:30', '2026-03-29T01:30:00.000Z', '2026-10-25T00:59:59.999Z',
 ];
 const LONE = ['\ud800', '\udc00', 'a\ud800b', '􏿿'];
+const LONE_PAIRS = [
+  '\ud800', '\ud801', '\udbfe', '\udbff', '\udc00', '\udc01', '\udffe', '\udfff',
+  '\ud7fb', '\ud7fc', '\ud7ff', '\ue000', '\uf8ff', '\ufdd0', '\ufffd', '\ufffe', '\uffff', '\u0378',
+  '\ud800\udc00', '\udbff\udfff', '\ud83d\ude00', '\ud840\udc00',
+  '', '\u0000', ' ', '0', '9', 'A', 'a', 'z', '~', '\u4e00',
+  'a\ud800', '\ud800a', 'a\udc00b', '\udc00\ud800', '\ud800\ud800', '\udfff\udfff', '\ud800\u0301', '\u0301\ud800',
+  'x\ud800', 'x\ufffd', 'x\ud800y', 'x\ufffdy',
+];
 function collationStrings() { return Array.from(new Set([...PROBES, ...MORE])); }
 
 section('collation', () => {
@@ -146,7 +154,13 @@ section('collation', () => {
   const sorted = [...strings].sort((a, b) => a.localeCompare(b));
   const probesSorted = [...PROBES].sort((a, b) => a.localeCompare(b));
   const lone = LONE.map((a) => ({ input: a.split('').map((u) => u.charCodeAt(0).toString(16)), vs: strings.slice(0, 40).map((b) => sign(a.localeCompare(b))).join('') }));
-  return { strings, signs, sorted, probes_sorted: probesSorted, collator_compare_agrees: viaCollator, locale_en_agrees: viaEn, lone_surrogates: lone };
+  // Lone surrogates against their neighbours, U+FFFD, paired surrogates and
+  // ASCII. JSON cannot carry a lone surrogate to Go, so each string is its
+  // UTF-16 code units in hex; signs[i][j] = sign(units_i.localeCompare(units_j)).
+  const pairs = LONE_PAIRS.map((s) => s.split('').map((u) => u.charCodeAt(0).toString(16)));
+  const pairSigns = LONE_PAIRS.map((a) => LONE_PAIRS.map((b) => sign(a.localeCompare(b))).join(''));
+  return { strings, signs, sorted, probes_sorted: probesSorted, collator_compare_agrees: viaCollator, locale_en_agrees: viaEn, lone_surrogates: lone,
+    lone_surrogate_pairs: { units: pairs, signs: pairSigns } };
 });
 
 section('collation_sweep', () => {

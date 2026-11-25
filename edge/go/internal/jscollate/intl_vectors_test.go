@@ -115,7 +115,7 @@ func TestCompareMatchesGatewayCodePointSweep(t *testing.T) {
 	}
 	elements := make([][]element, len(cps))
 	for i, c := range cps {
-		elements[i] = d.elements(string(c))
+		elements[i] = d.elements([]rune{c})
 	}
 	order := make([]int, len(cps))
 	for i := range order {
