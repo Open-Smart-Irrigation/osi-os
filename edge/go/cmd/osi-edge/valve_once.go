@@ -262,8 +262,11 @@ func (b *backend) finalizeValveOnce(ctx context.Context, row valveOnceIntent, no
 	}
 	defer tx.Rollback()
 	var stored sql.NullString
+	// workers.js finalizeOnceAccepted reads the expectation by command_id
+	// alone: a stored key with padding (the dispatch wrote the expectation
+	// under the trimmed key) still gets its proof.
 	err = tx.QueryRowContext(ctx, `SELECT transport_json,commanded_duration_seconds FROM valve_actuation_expectations
-		WHERE command_id=? AND UPPER(device_eui)=?`, row.command, jsvalue.Upper(row.valve.eui)).Scan(&stored, &row.seconds)
+		WHERE command_id=?`, row.command).Scan(&stored, &row.seconds)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}

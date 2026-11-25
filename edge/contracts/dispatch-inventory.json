@@ -1255,7 +1255,7 @@
           "what": "The one-time rows (actuator_log, irrigation_events: open, missed and uncertain SKIP, late correction) bind the zone id node-sqlite3 read back as a double: zone 123456789012345699 is written as 123456789012345696, which must exist for the irrigation_events foreign key",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:639",
           "jsExcerpt": "await tx.run(\"INSERT INTO actuator_log(deveui, irrigation_zone_id, action, duration_minutes, reason, created_at) VALUES (?,?,?,?,?,?)\", [row.device_eui, row.irrigation_zone_id, 'OPEN_FOR_DURATION', row.duration_minutes, marker, nowDate.toISOString()]);",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:296",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:299",
           "goExcerpt": "\t\trow.valve.eui, zoneDouble(row.valve.zone), row.minutes, row.marker(), valveISO(now), row.marker()); err != nil {",
           "refs": [
             {
@@ -1325,6 +1325,19 @@
           "finding": "mutation-triage-once-blob-uuid",
           "note": "Found by the inventory mutation pass (blob-text on valve_schedules.schedule_uuid, rows 24 and 27 probes 054 and dc-timer-states). Go scanned the uuid as text: its TEXT intent joined no BLOB schedule, so the one-time open (Node-RED opens) and the grace skip (Node-RED skips) did not happen and a stray PENDING intent stayed.",
           "order": 14,
+          "status": "ok"
+        },
+        {
+          "id": "accepted-proof-by-command",
+          "what": "An accepted one-time open records its proof on the expectation found by command_id alone, so a valve whose stored key is padded still gets proof 'receipt'",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:615",
+          "jsExcerpt": "    const expectation = await tx.get('SELECT * FROM valve_actuation_expectations WHERE command_id=?', [row.command_id]);",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:269",
+          "goExcerpt": "\t\tWHERE command_id=?`, row.command).Scan(&stored, &row.seconds)",
+          "probe": "edge/harness/scenarios/r6-mut-once-padded-key.json#once-tick",
+          "finding": "mutation-triage-once-padded-key",
+          "note": "Found by the inventory mutation pass (whitespace-trim pad-tab on devices.deveui, probe r2-dispatch-once-zone, row valve-once/zone-bound-double) once schedule-scope-trimmed was fixed: Go read the expectation by command_id and the raw padded key, found none, and wrote no proof.",
+          "order": 15,
           "status": "ok"
         }
       ]
@@ -2340,7 +2353,7 @@
           "what": "The confirmation window's uplink interval is the median gap of the last ten uplinks before the attempt, selected with recorded_at >= the since date AND recorded_at < the next day AND julianday(recorded_at) in the 48-hour window, ORDER BY julianday DESC LIMIT 10: the text bounds drop a recorded_at julianday() alone admits (a Julian day number in text) before LIMIT takes its ten rows",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:81",
           "jsExcerpt": "const rows = await db.all('SELECT recorded_at FROM device_data WHERE deveui=? AND recorded_at >= ? AND recorded_at < ? AND julianday(recorded_at) BETWEEN julianday(?) AND julianday(?) ORDER BY julianday(recorded_at) DESC LIMIT 10', [deviceEui, since.slice(0, 10), nextDay, since, nowDate.toISOString()]);",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:413-417",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:416-420",
           "goExcerpt": "since := valveISO(asOf.Add(-48 * time.Hour))",
           "order": 3,
           "probe": "edge/harness/scenarios/r5-conn-once-uplinks.json#read-schedules",
