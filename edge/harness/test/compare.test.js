@@ -156,6 +156,15 @@ test('legacy slash-date stamps normalise with their surrounding text', () => {
   assert.strictEqual(compare(a, dayCassette('2026-11-23', null, '2026/11/24 00:00:00 GMT')).pass, false);
   assert.strictEqual(compare(a, dayCassette('2026-11-24', null, '2026/11/24 00:00:01 GMT')).pass, false);
 });
+test('the dash form of the legacy GMT stamp normalises as a whole value only', () => {
+  const a = dayCassette('2026-11-24', null, '2026-11-24 00:00:00 GMT');
+  assert.strictEqual(compare(a, dayCassette('2026-11-25', null, '2026-11-25 00:00:00 GMT')).pass, true);
+  assert.strictEqual(compare(a, dayCassette('2026-11-24', null, '2026-11-25 00:00:00 GMT')).pass, false);
+  assert.strictEqual(compare(a, dayCassette('2026-11-25', null, '2026-11-25 00:00:01 GMT')).pass, false);
+  // Embedded in longer text a dash date stays absolute.
+  const b = dayCassette('2026-11-24', null, 'x 2026-11-24 00:00:00 GMT');
+  assert.strictEqual(compare(b, dayCassette('2026-11-25', null, 'x 2026-11-25 00:00:00 GMT')).pass, false);
+});
 test('without an anchor (no meta) date-only strings stay literal', () => {
   assert.strictEqual(compare(dayCassette(null, '2026-11-23'), dayCassette(null, '2026-11-24')).pass, false);
   assert.strictEqual(compare(dayCassette(null, '2026-11-23'), dayCassette(null, '2026-11-23')).pass, true);

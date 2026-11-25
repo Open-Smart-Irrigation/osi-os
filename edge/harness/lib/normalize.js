@@ -18,6 +18,10 @@ const DAY_WINDOW = 30;
 const DAY_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DATE_SLASH = /(\d{4})\/(\d{2})\/(\d{2})/g;
 const DATE_DASH_TIME = /(\d{4})-(\d{2})-(\d{2})(?= \d{2}:\d{2})/g;
+// The legacy scheduler stamp with dashes ("YYYY-MM-DD hh:mm:ss GMT", as
+// Date.parse reads it) is the whole value; scenarios write it from a date
+// token, so the date is the run's day on each side.
+const DASH_GMT = /^(\d{4})-(\d{2})-(\d{2})( \d{2}:\d{2}:\d{2} GMT)$/;
 
 // The UTC day a cassette side ran on: explicit meta.anchorDay, else the UTC
 // date of meta.recordedAt. Null when neither is present (no day normalisation).
@@ -74,6 +78,8 @@ function make(anchorDay) {
   const daySub = (s) => {
     if (anchor === null || s.startsWith('{') || s.startsWith('[')) return s;
     if (DAY_ONLY.test(s)) { const r = dayRel(...DAY_ONLY.exec(s).slice(1)); if (r) return r; return s; }
+    const g = DASH_GMT.exec(s);
+    if (g) { const r = dayRel(g[1], g[2], g[3]); return r ? r + g[4] : s; }
     const slashed = s.replace(DATE_SLASH, (whole, y, mo, d) => dayRel(y, mo, d) || whole);
     return stampDays ? slashed.replace(DATE_DASH_TIME, (whole, y, mo, d) => dayRel(y, mo, d) || whole) : slashed;
   };
