@@ -37,6 +37,21 @@ const clockCall = (r) => (r && Number(r.port) === 12 && CLOCK_FRAME.test(String(
 const clockRow = (table, row) => (table === 'valve_schedule_pushes' && row && Number(row.fport) === 12 && CLOCK_FRAME.test(String(row.payload_hex || ''))
   ? { ...row, payload_hex: '<gen1-clock-frame>' } : row);
 
+// Ages a backend computes against its own wall clock, from a stamp that the
+// snapshot froze: the oracle and the backend run the same steps minutes
+// apart, so `analytics_age_hours` (osi-daily-scheduler decision.js, rounded
+// to 0.1 h) reads 48 on one side and 48.1 on the other. The pass compares
+// that a finite age was written, not its value; a decision the age changes
+// (stale past 36 h) still differs in action and reason. null stays null.
+const WALL_CLOCK_AGES = new Set(['analytics_age_hours']);
+function wallClockAges(v) {
+  if (Array.isArray(v)) return v.map(wallClockAges);
+  if (!v || typeof v !== 'object') return v;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) out[k] = WALL_CLOCK_AGES.has(k) && typeof x === 'number' && Number.isFinite(x) ? '<wall-clock-age>' : wallClockAges(x);
+  return out;
+}
+
 // records: raw run.js step records of one run; files: fileDiff() output.
 function effectsOf(records, files = []) {
   const n = make();
@@ -60,7 +75,7 @@ function effectsOf(records, files = []) {
     for (let i = tokenCount(v.body); i > 0; i--) items.push({ at, k: 'token' });
   }
   for (const f of files) items.push({ at: 'files', k: 'file', op: f.op, path: f.path });
-  return items.map((it) => ({ ...denumber(it), key: stable(denumber({ ...it, at: undefined })) }));
+  return items.map(wallClockAges).map((it) => ({ ...denumber(it), key: stable(denumber({ ...it, at: undefined })) }));
 }
 
 // Multiset a − b on the identity-free key.

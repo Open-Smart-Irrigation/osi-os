@@ -179,3 +179,12 @@ test('a column step with `where` rewrites only the rows it names', () => {
   assert.ok(ms.find((m) => m.variant === 'pad-tab').step.sql.endsWith('WHERE (type_id = \'STREGA_VALVE\') AND "deveui" IS NOT NULL;'));
   assert.strictEqual(columnStep('tick', col).sql, 'UPDATE "devices" SET "deveui" = "deveui" WHERE 0;');
 });
+
+test('a wall-clock age read minutes apart is the same effect; null and other fields stay literal', () => {
+  const event = (age, reason = 'stale_dendro_recommendation') => ({ id: 'dendro-10', kind: 'timer', db: { irrigation_events: { added: [{ id: 1, action: 'SKIP', reason,
+    payload_json: JSON.stringify({ zone_id: 8, analytics_age_hours: age }) }], removed: [], changed: [] } } });
+  const side = (rec) => ({ records: [rec], files: [], errors: [], timeouts: [], unregistered: [] });
+  assert.strictEqual(verdict(side(event(48)), side(event(48.1)), null).verdict, 'OK');
+  assert.strictEqual(verdict(side(event(null)), side(event(48.1)), null).verdict, 'TIER-B-FAIL');
+  assert.strictEqual(verdict(side(event(48)), side(event(48.1, 'other')), null).verdict, 'TIER-B-FAIL');
+});
