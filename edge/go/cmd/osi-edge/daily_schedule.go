@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,8 +42,32 @@ func (b *backend) dailyScheduleTick(ctx context.Context) error {
 	return nil
 }
 
+// dailyZoneStoredText gives the zone row's columns that decision.js coerces
+// with String() or Number() their JavaScript value when SQLite stored them as
+// a BLOB: node-sqlite3 hands over a Buffer, and String(buffer) and
+// Number(buffer) read its bytes as UTF-8 text, where the Buffer-shaped object
+// queryZones builds would read "[object Object]" and NaN. A BLOB
+// last_triggered_at of today then debounces, a BLOB scheduling_mode
+// 'server_preferred' selects the server recommendation, and a BLOB
+// threshold or duration counts as its number. shared_environment_json stays
+// a Buffer (decision.js takes it only when typeof is 'string').
+func dailyZoneStoredText(zone jsvalue.Value) jsvalue.Value {
+	if zone.Kind != jsvalue.Object {
+		return zone
+	}
+	out := zone
+	out.Fields = slices.Clone(zone.Fields)
+	for _, name := range []string{"scheduling_mode", "last_triggered_at", "trigger_metric", "threshold_kpa", "duration_minutes"} {
+		if raw, ok := storedBufferBytes(zone.Get(name)); ok {
+			out.Set(jsvalue.Property(name, jsvalue.Str(jsvalue.DecodeUTF8(string(raw)))))
+		}
+	}
+	return out
+}
+
 func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now time.Time) (err error) {
 	defer jsvalue.CatchConversion(&err)
+	zone = dailyZoneStoredText(zone)
 	id := zone.Get("zone_id").MustNumber()
 	user := zone.Get("user_id").MustNumber()
 	if math.IsNaN(id) || math.IsNaN(user) || math.IsInf(id, 0) || math.IsInf(user, 0) {

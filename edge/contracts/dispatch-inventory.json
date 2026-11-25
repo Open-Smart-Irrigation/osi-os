@@ -719,7 +719,7 @@
       "entry": {
         "kind": "timer",
         "name": "daily-schedule-0600",
-        "go": "edge/go/cmd/osi-edge/daily_schedule.go:30",
+        "go": "edge/go/cmd/osi-edge/daily_schedule.go:31",
         "goExcerpt": "func (b *backend) dailyScheduleTick("
       },
       "effects": [
@@ -750,7 +750,7 @@
           "what": "Scoped: enabled_scope_holders < 1 disables the schedule",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:106-121",
           "jsExcerpt": "if (String(env.get('OSI_SCOPED_ACCESS') || '') === '1' &&",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:63-67",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:88-92",
           "goExcerpt": "if scopedAccess() && zone.Get(\"enabled_scope_holders\").MustNumber() < 1 {",
           "order": 2,
           "probe": "edge/harness/scenarios/090-daily-schedule.json#without-enabled-scope-holders",
@@ -762,7 +762,7 @@
           "what": "valveOk requires typeof valve_deveui === 'string' with length > 0",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:124",
           "jsExcerpt": "const valveOk = (typeof valveDevEui === 'string' && valveDevEui.length > 0);",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:139-149",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:164-174",
           "order": 3,
           "probe": "edge/harness/scenarios/dispatch/rd-daily-blob-valve.json#daily-tick",
           "status": "ok",
@@ -794,7 +794,7 @@
           "what": "decision.js splices the stored valve deveui into every irrigation_events INSERT that names a valve (quotes doubled only); a NUL ends that statement, so no event row is written. The schedule stamp of an IRRIGATE decision is a separate statement and is still written; dispatch refuses the non-16-hex key",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:432",
           "jsExcerpt": "(${userId}, ${zoneId}, 'IRRIGATE', 'scheduler_threshold', ${meanKpa}",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:80",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:105",
           "goExcerpt": "} else if spliceErr := dailyEventSpliceError(valve); spliceErr != nil {",
           "order": 3,
           "probe": "edge/harness/scenarios/r3-q3-daily-nul-valve.json#daily-tick",
@@ -831,7 +831,7 @@
               "excerpt": "(${userId}, ${zoneId}, 'SKIP', 'below_threshold', ${meanKpa}"
             },
             {
-              "at": "edge/go/cmd/osi-edge/daily_schedule.go:132",
+              "at": "edge/go/cmd/osi-edge/daily_schedule.go:157",
               "excerpt": "func dailyEventSpliceError(valve jsvalue.Value) error {"
             }
           ]
@@ -842,7 +842,7 @@
           "what": "Same-UTC-day debounce; threshold; duration clamp",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:37-56",
           "jsExcerpt": "const __scheduleDebounce = sameLogicalWindow(Date.now(), zone.last_triggered_at)",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:156-168",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:181-193",
           "goExcerpt": "minutes = min(240, minutes)",
           "order": 4,
           "probe": "edge/harness/scenarios/090-daily-schedule.json#swt-same-utc-day",
@@ -853,7 +853,7 @@
               "excerpt": "// Decision rule: irrigate when mean_kpa >= threshold"
             },
             {
-              "at": "edge/go/cmd/osi-edge/daily_schedule.go:190-196",
+              "at": "edge/go/cmd/osi-edge/daily_schedule.go:215-221",
               "excerpt": "reason = \"missing_valve\""
             }
           ]
@@ -864,7 +864,7 @@
           "what": "_systemActuation with source scheduler is exempt from the scope gate",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:303",
           "jsExcerpt": "return [{ payload: cmd, _systemActuation: true, _stregaInternalSource: \"schedule",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:122-123",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:147-148",
           "goExcerpt": "_, _, err = b.dispatchValve(ctx, found, uuid.NewString(), valveOpen, int(d.minut",
           "order": 5,
           "probe": "edge/harness/scenarios/090-daily-schedule.json#dendro-10",
@@ -914,7 +914,7 @@
           "what": "Encoder refuses when CHIRPSTACK_APP_ACTUATORS is empty",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:165",
           "jsExcerpt": "if (!actuatorsAppId) {",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:105-107",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:130-132",
           "goExcerpt": "if jsvalue.Trim(os.Getenv(\"CHIRPSTACK_APP_ACTUATORS\")) == \"\" {",
           "order": 6,
           "probe": "edge/harness/scenarios/dispatch/dc-noapp-daily.json#daily-tick",
@@ -930,7 +930,7 @@
           "what": "command_mutated for a fractional stored duration",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:297-307",
           "jsExcerpt": "if (timedOpen && msg._stregaDispatchCommand) {",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:108-111",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:133-136",
           "goExcerpt": "// A fractional legacy duration fails the encoder's frame/authorization comparis",
           "order": 7,
           "probe": "edge/harness/scenarios/092-daily-data-edges.json#fractional-legacy-swt-duration",
@@ -942,7 +942,7 @@
           "what": "The reservation reads the device current_state inside its transaction under withValveWriter; Go takes valveWriter before findValve reads the state the hold decision uses",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1267",
           "jsExcerpt": "const liveDevice = await tx.get('SELECT current_state, updated_at FROM devices W",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:115-118",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:140-143",
           "goExcerpt": "\tvalveWriter.Lock()",
           "order": 8,
           "probe": "edge/harness/scenarios/090-daily-schedule.json#swt-and-dendro-skips",
@@ -950,7 +950,7 @@
           "note": "Round 3: Go read the valve in findValve before valveWriter.Lock(), so a STREGA report that landed while the tick waited for the lock (a manual command holds it for up to the 20 s gRPC deadline) left a stale state; valveEffectHolds holds on OPEN, so a stale non-OPEN read could release a hold Node-RED keeps. The lock now comes first, as on the manual path (state-read-in-lock). The probe exercises the read on both backends; the race itself is not deterministic under the harness, so the fix is by construction.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/daily_schedule.go:117",
+              "at": "edge/go/cmd/osi-edge/daily_schedule.go:142",
               "excerpt": "\tfound, err := b.findValve(ctx, eui, true)"
             }
           ],
@@ -982,7 +982,7 @@
           "what": "executeValveAttempt matches the stored deveui with UPPER(deveui), so a lowercase stored EUI still opens",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1267",
           "jsExcerpt": "const liveDevice = await tx.get('SELECT current_state, updated_at FROM devices W",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:117",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:142",
           "order": 10,
           "probe": "edge/harness/scenarios/dispatch/rd-daily-nonhex.json#daily-tick",
           "status": "ok",
@@ -1007,7 +1007,7 @@
           "what": "An IRRIGATE decision stamps irrigation_schedules.last_triggered_at (outbox row through trg_sync_schedules_outbox_au when linked)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:303",
           "jsExcerpt": "return [{ payload: cmd, _systemActuation: true, _stregaInternalSource: \"schedule",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:100-104",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:125-129",
           "goExcerpt": "at := valveISO(now)",
           "order": 12,
           "probe": "edge/harness/scenarios/090-daily-schedule.json#swt-and-dendro-skips",
@@ -1019,7 +1019,7 @@
           "what": "An accepted 06:00 open publishes devices/{eui}/status to the cloud broker",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4158",
           "jsExcerpt": "var statusMsg = {",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:323-327",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:348-352",
           "goExcerpt": "\tgateway := valveGatewayTopicEUI()",
           "order": 13,
           "probe": "edge/harness/scenarios/dispatch/dc-cloud-status-daily.json#daily-tick",
@@ -1031,13 +1031,40 @@
           "what": "The 06:00 acceptance logs actuator_log with the zone spelled as run-log-adapters.js does (zone 123456789012345696 logs as …700)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/run-log-adapters.js:75",
           "jsExcerpt": "if (Number.isFinite(Number(ctx.zone_id)) && Number(ctx.zone_id) > 0) {",
-          "go": "edge/go/cmd/osi-edge/daily_schedule.go:319",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:344",
           "goExcerpt": "VALUES (?,'OPEN_FOR_DURATION',?,?,?,?)`, valve.eui, minutes, reason, valveISO(time.Now()), actuatorLogZone(valve.zone))",
           "order": 13,
           "probe": "edge/harness/scenarios/r2-ids-daily-actuator-zone.json#tick",
           "status": "ok",
           "finding": "S1 (confirm-A)",
           "note": "ids r2 F2b."
+        },
+        {
+          "id": "zone-stored-text",
+          "what": "The zone row's scheduling_mode, last_triggered_at, threshold_kpa and duration_minutes are read through String() and Number(), so a value stored as a BLOB counts as its UTF-8 text: a BLOB stamp of today debounces, a BLOB 'server_preferred' takes the shared recommendation, a BLOB threshold or duration is its number",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:30",
+          "jsExcerpt": "const schedulingMode = String(zone.scheduling_mode || 'local').trim().toLowerCase() === 'server_preferred'",
+          "go": "edge/go/cmd/osi-edge/daily_schedule.go:54",
+          "goExcerpt": "func dailyZoneStoredText(zone jsvalue.Value) jsvalue.Value {",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:5",
+              "excerpt": "  const t = Date.parse(String(lastTriggeredIso));"
+            },
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-daily-scheduler/decision.js:28",
+              "excerpt": "const threshold = Number(zone.threshold_kpa);"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/daily_schedule.go:70",
+              "excerpt": "\tzone = dailyZoneStoredText(zone)"
+            }
+          ],
+          "probe": "edge/harness/scenarios/r6-mut-daily-blob-text.json#daily-tick",
+          "finding": "mutation-triage-daily-blob-text",
+          "note": "Found by the inventory mutation pass (blob-text on irrigation_schedules.last_triggered_at in r3-q3-daily-nul-valve, on irrigation_zones.scheduling_mode in 090). Go read the Buffer-shaped value as '[object Object]' or NaN and opened a valve a second time in one UTC day. trigger_metric has a CHECK that refuses a BLOB.",
+          "order": 14,
+          "status": "ok"
         }
       ]
     },
