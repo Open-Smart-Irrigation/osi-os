@@ -59,6 +59,19 @@ let cloud;
     broker.port = localPort;
     fs.writeFileSync(flowsFile, JSON.stringify(flows));
   }
+  // The smoke runtime disables httpStatic. Reattach the shipped CLI's
+  // Express mount to its app with the image settings and the synthetic root.
+  const RED = fixtureLoad('node-red');
+  const init = RED.init;
+  RED.init = function (server, settings) {
+    RED.init = init;
+    const result = init.call(this, server, settings);
+    if (process.env.OSI_EDGE_GUI_DIR) {
+      const app = server.listeners('request')[0];
+      app.use(settings.httpStaticRoot, fixtureLoad('express').static(process.env.OSI_EDGE_GUI_DIR));
+    }
+    return result;
+  };
   const h = await runtime.start();
   // The fuller ChirpStack stand-in on the same state object. The helper reads
   // CHIRPSTACK_API_URL per call through env.get, so repointing it after

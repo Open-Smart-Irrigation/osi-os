@@ -15,6 +15,7 @@ starts the backend with the environment below and waits for it to be ready.
 |---|---|
 | `OSI_EDGE_DB` | Absolute path of `farming.db`. Open it; never replace it. |
 | `OSI_EDGE_DATA_ROOT` | Scratch root. Map the image paths `/data/...` and `/srv/node-red/...` under it when you touch files. |
+| `OSI_EDGE_GUI_DIR` | Static root for `/gui`. Defaults to `/usr/lib/node-red/gui` on the gateway. T1 stages the same synthetic files and fixed modification times for both backends. |
 | `OSI_EDGE_HTTP_ADDR` | `host:port` to listen on (the `:1880` equivalent). |
 | `OSI_EDGE_MQTT_URL` | Local broker (ChirpStack MQTT), `tcp://host:port`. MQTT 3.1.1, client id `nodered`, clean session off, QoS 1 subscription to `application/+/device/+/event/up`. |
 | `OSI_CLOUD_BROKER_URL` | For a scenario with `"cloud": true`, loopback MQTT 5 proxy backed by a persistent Mosquitto container. |

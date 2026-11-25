@@ -66,6 +66,8 @@ function oracleExecutable() {
 const CLOUD_BROKER_ID = 'ec43625ea99685a6';
 const connectEnv = ({ eui, password }) => ({ DEVICE_EUI: eui, DEVICE_MQTT_PASSWORD: password });
 
+const { guiFixture } = require('./gui-fixture');
+
 async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb = false, brokers, cloudConnect }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
   if (reuseDb) fs.accessSync(path.join(run, 'data/db/farming.db'));
@@ -87,7 +89,7 @@ async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb =
   const child = spawn(oracleNode, ['--max-old-space-size=1536', path.join(__dirname, '../oracle-node-red.js')], {
     cwd: ROOT, stdio: ['ignore', out, out],
     env: { PATH: process.env.PATH, HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: '4',
-      OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: scoped ? '1' : '0',
+      OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_EDGE_GUI_DIR: guiFixture(run), OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: scoped ? '1' : '0',
       OSI_HARNESS_CLOUD: cloud ? '1' : '0', OSI_HARNESS_PODMAN_HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
       ...(brokers && { OSI_HARNESS_LOCAL_PORT: String(brokers.local), OSI_HARNESS_CLOUD_URL: brokers.cloud }),
       ...(cloudConnect && { OSI_HARNESS_CLOUD_CONNECT: JSON.stringify(cloudConnect) }),
@@ -180,15 +182,16 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
   const nonce = require('node:crypto').randomUUID();
   const out = fs.openSync(path.join(run, 'backend.log'), 'w');
   const [cmd, ...args] = command;
+  const gui = guiFixture(run);
   const child = spawn(cmd, args, {
     cwd: run, stdio: ['ignore', out, out],
     env: useInitEnv ? { PATH: process.env.PATH, HOME: run, ...initEnv(run, { radio: f.radio, scoped }),
-      OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
+      OSI_EDGE_GUI_DIR: gui, OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
       OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + mqtt, OSI_EDGE_TEST_HOOKS: '1', OSI_EDGE_TEST_NONCE: nonce,
       // Never the init's real default broker: the cloud stand-in, or none.
       OSI_CLOUD_BROKER_URL: cloudUrl || '', ...extraEnv }
       : { PATH: process.env.PATH, HOME: run, ...SHARED_ENV, OSI_SCOPED_ACCESS: scoped ? '1' : '0',
-      OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
+      OSI_EDGE_GUI_DIR: gui, OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
       OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + mqtt, CHIRPSTACK_API_URL: f.radio, OSI_EDGE_TEST_HOOKS: '1', OSI_EDGE_TEST_NONCE: nonce,
       ...(cloudUrl && { OSI_CLOUD_BROKER_URL: cloudUrl }), ...extraEnv },
   });

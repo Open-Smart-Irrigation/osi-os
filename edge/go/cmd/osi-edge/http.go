@@ -18,6 +18,7 @@ import (
 )
 
 type backend struct {
+	guiDir    string
 	db        *farmDB
 	testHooks bool
 	ingest    *ingest.Service
@@ -72,6 +73,10 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			sendJSON(w, 200, jsvalue.Obj(jsvalue.Property("ok", jsvalue.Bool(true))))
 			return
 		}
+	}
+
+	if b.serveGUI(w, r) {
+		return
 	}
 
 	rt, p, allow, malformed := lookup(r.Method, requestTargetPath(r))

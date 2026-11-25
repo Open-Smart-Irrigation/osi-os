@@ -10,6 +10,9 @@ const fixtureRequire = Module.createRequire(path.resolve(__dirname, '../../../sc
 const CONTRACT_HEADERS = ['content-type', 'content-disposition', 'location', 'cache-control',
   'access-control-allow-origin', 'access-control-allow-methods', 'access-control-allow-headers', 'access-control-allow-credentials'];
 
+const GUI_HEADERS = ['accept-ranges', 'content-length', 'content-range', 'etag', 'last-modified',
+  'content-security-policy', 'x-content-type-options', 'x-powered-by'];
+
 function pick(obj, dotted) { return dotted.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 
 // Scenario date tokens, expanded against the run's anchor instant so a
@@ -127,10 +130,12 @@ async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs 
           : s.rawBody !== undefined ? s.rawBody : s.body;
         const r = await request(backend.http, s.method, s.path, body, headers, s.timeout || 15000);
         const text = r.raw.toString('utf8');
+        const gui = /^\/gui(?:[/?]|$)/i.test(s.path);
+        const selectedHeaders = gui ? [...CONTRACT_HEADERS, ...GUI_HEADERS] : CONTRACT_HEADERS;
         let json; try { json = JSON.parse(text); } catch { json = undefined; }
         rec.request = { method: s.method, path: s.path, body: body === undefined ? null : Buffer.isBuffer(body) ? { base64: body.toString('base64') } : body, auth: s.auth || 'none' };
-        rec.response = { status: r.status, headers: Object.fromEntries(CONTRACT_HEADERS.filter((h) => r.headers[h] !== undefined).map((h) => [h, r.headers[h]])),
-          json: json === undefined ? null : json, text: json === undefined ? text : null, bomUtf8: r.raw.slice(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) };
+        rec.response = { status: r.status, headers: Object.fromEntries(selectedHeaders.filter((h) => r.headers[h] !== undefined).map((h) => [h, r.headers[h]])),
+          json: gui || json === undefined ? null : json, text: gui ? r.raw.toString('base64') : json === undefined ? text : null, bomUtf8: r.raw.slice(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) };
         for (const [name, p] of Object.entries(step.capture || {})) vars[name] = pick({ json }, p);
         // Writes may finish after the response; attribute them to this step.
         await backend.control.settle();

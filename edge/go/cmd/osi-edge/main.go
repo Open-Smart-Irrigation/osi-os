@@ -57,7 +57,11 @@ func runActive(ctx context.Context, beforeDial func() error) error {
 	if address == "" {
 		address = ":1880"
 	}
-	b := &backend{db: db, testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1", ingest: ingest.New()}
+	guiDir := os.Getenv("OSI_EDGE_GUI_DIR")
+	if guiDir == "" {
+		guiDir = "/usr/lib/node-red/gui"
+	}
+	b := &backend{guiDir: guiDir, db: db, testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1", ingest: ingest.New()}
 	if broker := os.Getenv("OSI_CLOUD_BROKER_URL"); broker != "" {
 		var connect cloudConnect
 		connect, err = resolveCloudConnect(os.Getenv("DEVICE_EUI"), os.Getenv("DEVICE_MQTT_PASSWORD"))
