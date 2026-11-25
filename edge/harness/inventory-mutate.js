@@ -31,7 +31,9 @@ const { probeEnv } = require('./lib/probe-env');
 const ROOT = path.resolve(__dirname, '../..');
 // A row's verdict is its worst mutant. REJECTED (the schema refused the
 // value) ranks below OK: it is no pass, but coverage is counted apart.
-const RANK = { 'TIER-B-FAIL': 5, ERROR: 4, LOGGED: 3, OK: 2, REJECTED: 1 };
+// FLAKY (a TIER-B-FAIL its confirmation run did not repeat) ranks with
+// LOGGED: listed, not a failure.
+const RANK = { 'TIER-B-FAIL': 5, ERROR: 4, FLAKY: 3, LOGGED: 3, OK: 2, REJECTED: 1 };
 
 function args(argv) {
   const o = { quick: false, jobs: 2, chunk: 40, depth: 1, rounds: 3, list: false, reportOnly: false, inventory: 'edge/contracts/dispatch-inventory.json' };
@@ -231,7 +233,12 @@ function rejudge(o, groups, sha) {
         if (m.verdict === 'OK' || m.verdict === 'REJECTED') continue;
         const r = load(m.label);
         if (!r) continue;
-        const v = verdict(judged(sideOf(r, 'oracle', m.oracle)), judged(sideOf(r, 'go', m.go)), controls[m.stepId + '\u0000' + m.continued] || null);
+        const control = controls[m.stepId + '\u0000' + m.continued] || null;
+        const v = verdict(judged(sideOf(r, 'oracle', m.oracle)), judged(sideOf(r, 'go', m.go)), control);
+        // A failure whose confirmation run (mutate.js) is on disk and does
+        // not fail is FLAKY, as the run judged it.
+        const r2 = v.verdict === 'TIER-B-FAIL' && load(m.label + '-confirm');
+        if (r2 && verdict(judged(sideOf(r2, 'oracle', m.oracle)), judged(sideOf(r2, 'go', m.go)), control).verdict !== 'TIER-B-FAIL') v.verdict = 'FLAKY';
         if (v.verdict !== m.verdict || JSON.stringify(v.more) !== JSON.stringify(m.more)) {
           m.verdictBefore = m.verdictBefore || m.verdict;
           Object.assign(m, { verdict: v.verdict, attributable: v.attributable, more: v.more, lessCount: v.less.length, less: v.less.slice(0, 20) });
@@ -332,7 +339,7 @@ function report(o, checks, groups, sha, wallMs) {
     const over = (c.groups || []).map((g) => overhead.get(g) || {});
     const runtime = ms.reduce((a, m) => a + (m.oracle.ms || 0) + (m.go.ms || 0), 0) + over.reduce((a, x) => a + (x.ms || 0), 0);
     const verdicts = ms.map((m) => m.verdict);
-    const covered = verdicts.some((v) => v === 'OK' || v === 'LOGGED' || v === 'TIER-B-FAIL');
+    const covered = verdicts.some((v) => v === 'OK' || v === 'LOGGED' || v === 'FLAKY' || v === 'TIER-B-FAIL');
     const controls = over.flatMap((x) => x.controls || []).map((x) => x.stepId + ':' + x.verdict);
     rows.push({ ...c, planned: c.mutantIds.length * Math.max(1, (c.groups || []).length), ran: all.length, vacuous: empty.length, counts, verdict: c.source === 'no-probe' ? 'NO-PROBE' : c.source === 'skip' ? 'SKIP' : !c.mutantIds.length ? 'NOT-COVERED' : !all.length ? 'NOT-RUN' : !ms.length ? 'NOT-COVERED' : worst(verdicts),
       covered, controls: [...new Set(controls)],

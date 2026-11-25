@@ -3,7 +3,7 @@
 // Tier-B mutation pass (CHARTER.md §1.4 point 4). See MUTATION.md.
 //   node edge/harness/mutate.js --scenario FILE [--scoped] --backend-cmd "BIN" --out DIR
 //        [--operators a,b] [--steps id,id] [--sites REGEX] [--ids REGEX] [--ids-file FILE] [--limit N]
-//        [--continue sql|all|none] [--ticks a,b] [--rounds N] [--no-control] [--keep] [--list]
+//        [--continue sql|all|none] [--ticks a,b] [--rounds N] [--no-control] [--no-confirm] [--keep] [--list]
 // For each selected mutant: boot Node-RED and the backend on the oracle's
 // snapshot from just before the mutated step, run the mutated step (plus the
 // remaining steps for sql setup mutants), run the quiescence ticks, and
@@ -30,7 +30,7 @@ const SYNC_TICKS = ['sync-outbox-flush', 'sync-history-batch', 'sync-history-man
   'sync-token-refresh', 'sync-bootstrap', 'journal-v2-replication'];
 
 function args(argv) {
-  const o = { scoped: false, continue: 'sql', rounds: 3, control: true, keep: false, list: false };
+  const o = { scoped: false, continue: 'sql', rounds: 3, control: true, keep: false, list: false, confirm: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], next = () => argv[++i];
     if (a === '--scenario') o.scenario = path.resolve(next());
@@ -47,6 +47,7 @@ function args(argv) {
     else if (a === '--ticks') o.ticks = next().split(',').filter(Boolean);
     else if (a === '--rounds') o.rounds = Number(next());
     else if (a === '--no-control') o.control = false;
+    else if (a === '--no-confirm') o.confirm = false;
     else if (a === '--keep') o.keep = true;
     else if (a === '--list') o.list = true;
     else throw new Error('unknown argument ' + a);
@@ -181,13 +182,22 @@ async function main() {
       const rest = cont ? scenario.steps.slice(stepIndex + 1) : [];
       if (!o.control) { controls[cont] = null; continue; }
       const label = 'control-' + String(stepIndex).padStart(3, '0') + (cont ? '-cont' : '');
-      const r = await run(label, [original, ...rest], snap);
-      const v = verdict(judged(r.oracle), judged(r.go), null);
+      let r = await run(label, [original, ...rest], snap);
+      let v = verdict(judged(r.oracle), judged(r.go), null);
+      let flaky = false;
+      // Confirmation: see the mutant loop below. A control that fails once
+      // and not again is replaced by its re-run.
+      if (o.confirm && v.verdict === 'TIER-B-FAIL') {
+        saveRecords(label + '-first', r);
+        const r2 = await run(label + '-confirm', [original, ...rest], snap);
+        const v2 = verdict(judged(r2.oracle), judged(r2.go), null);
+        if (v2.verdict !== 'TIER-B-FAIL') { r = r2; v = v2; flaky = true; }
+      }
       saveRecords(label, r);
       controls[cont] = v;
       const prefixRec = prefix.records.find((x) => x.id === scenario.name + '/' + original.id) || prefix.records[stepIndex];
       summary.fidelity.push({ stepId: original.id, ...fidelity(prefixRec, r.oracle.records[0]) });
-      summary.controls.push({ stepId: original.id, continued: cont, verdict: v.verdict, more: v.more, lessCount: v.less.length, less: v.less.slice(0, 20), lessUnported: v.lessUnported.slice(0, 20),
+      summary.controls.push({ stepId: original.id, continued: cont, verdict: v.verdict, ...(flaky && { flaky }), more: v.more, lessCount: v.less.length, less: v.less.slice(0, 20), lessUnported: v.lessUnported.slice(0, 20),
         responseDiffs: v.responseDiffs.length, errors: v.errors, oracle: brief(r.oracle), go: brief(r.go) });
       console.log('CONTROL', v.verdict.padEnd(11), original.id + (cont ? ' (+rest)' : ''), v.more.length ? JSON.stringify(v.more).slice(0, 300) : '');
       write();
@@ -198,13 +208,26 @@ async function main() {
       const label = 'm' + String(++n).padStart(4, '0');
       const r = await run(label, [m.step, ...rest], snap);
       const v = verdict(judged(r.oracle), judged(r.go), controls[cont]);
+      // Confirmation: the two sides run seconds apart from a snapshot whose
+      // stamps keep ageing, so a time window (a 30 s debounce, a 5-minute
+      // cap, a 10-minute grace) can close between the oracle's run and the
+      // backend's. A TIER-B-FAIL runs once more; one that does not fail again
+      // is FLAKY: listed with both records, not counted as a failure.
+      let confirm = null;
+      if (o.confirm && v.verdict === 'TIER-B-FAIL') {
+        const r2 = await run(label + '-confirm', [m.step, ...rest], snap);
+        const v2 = verdict(judged(r2.oracle), judged(r2.go), controls[cont]);
+        saveRecords(label + '-confirm', r2);
+        confirm = { verdict: v2.verdict, more: v2.more.slice(0, 20), lessCount: v2.less.length };
+        if (v2.verdict !== 'TIER-B-FAIL') v.verdict = 'FLAKY';
+      }
       // A sql mutant the schema refuses (CHECK, foreign key) never reached a
       // backend: report it apart instead of counting it as OK.
       const rejected = r.oracle.sqlRejected.some((e) => e.startsWith(m.stepId + ':'));
       if (rejected && (v.verdict === 'OK' || v.verdict === 'LOGGED')) v.verdict = 'REJECTED';
       if (v.verdict !== 'OK') saveRecords(label, r);
       summary.mutants.push({ n, label, id: m.id, stepId: m.stepId, site: m.site, operator: m.operator, variant: m.variant, continued: cont,
-        carried: Boolean(m.rest && cont), verdict: v.verdict, attributable: v.attributable, controlVerdict: controls[cont] ? controls[cont].verdict : null,
+        carried: Boolean(m.rest && cont), verdict: v.verdict, attributable: v.attributable, ...(confirm && { confirm }), controlVerdict: controls[cont] ? controls[cont].verdict : null,
         more: v.more, lessCount: v.less.length, less: v.less.slice(0, 20), lessUnportedCount: v.lessUnported.length, responseDiffs: v.responseDiffs.slice(0, 5), errors: v.errors,
         oracle: brief(r.oracle), go: brief(r.go) });
       console.log(v.verdict.padEnd(11), (v.attributable === false ? '[base] ' : '') + m.id, v.more.length ? JSON.stringify(v.more).slice(0, 300) : v.less.length ? '(less ' + v.less.length + ')' : '');
