@@ -1286,11 +1286,11 @@
           "goExcerpt": "\t\trow.valve.eui, zoneDouble(row.valve.zone), row.minutes, row.marker(), valveISO(now), row.marker()); err != nil {",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_once_late.go:141",
+              "at": "edge/go/cmd/osi-edge/valve_once_late.go:151",
               "excerpt": "\t\tzoneDouble(row.valve.zone), row.writtenMinutes(), row.marker(), valveISO(now), row.marker()); err != nil {"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_once_late.go:173",
+              "at": "edge/go/cmd/osi-edge/valve_once_late.go:183",
               "excerpt": "\t\trow.valve.user, zoneDouble(row.valve.zone), reason, row.writtenMinutes(), row.valve.eui, valveJSON(payload), reason, row.id)"
             }
           ],
@@ -1302,7 +1302,7 @@
         },
         {
           "id": "schedule-scope-trimmed",
-          "what": "The one-time schedule writes (FIRED, missed and uncertain SKIPPED) go through store.js updateSchedule, which binds the trimmed, upper-cased key: a stored key padded with whitespace matches no valve_schedules row, so the schedule keeps its state and sync_version while the intent and event writes go on",
+          "what": "The one-time schedule writes (FIRED, missed and uncertain SKIPPED, the late correction's FIRED) go through store.js updateSchedule, which binds the trimmed, upper-cased key: a stored key padded with whitespace matches no valve_schedules row, so the schedule keeps its state and sync_version while the intent and event writes go on",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:423",
           "jsExcerpt": "await db.run('UPDATE valve_schedules SET ' + cols.map((c) => c + '=?').join(', ') + \", sync_version = COALESCE(sync_version,0)+1, updated_at=datetime('now') WHERE schedule_uuid=? AND UPPER(device_eui)=? AND deleted_at IS NULL\" + terminalFence, params);",
           "go": "edge/go/cmd/osi-edge/valve_once.go:248",
@@ -1315,11 +1315,19 @@
             {
               "at": "edge/go/cmd/osi-edge/valve_once.go:254",
               "excerpt": "\t\tAND once_state='PENDING' AND deleted_at IS NULL`, state, firedAt, row.uuidArg(), scope)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_once_late.go:127",
+              "excerpt": "\t\tAND once_state='SKIPPED' AND deleted_at IS NULL`, row.fireAt, row.uuidArg(), scope); err != nil {"
+            },
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:919",
+              "excerpt": "        await dispatch.updateOwnerTransportTx(tx, { type: 'expectation', id: own.expectation_id }, { proof: 'observed_open' });"
             }
           ],
           "probe": "edge/harness/scenarios/r6-mut-once-padded-key.json#once-tick",
           "finding": "mutation-triage-once-padded-key",
-          "note": "Found by the inventory mutation pass (whitespace-trim pad-tab on devices.deveui and valve_schedules.device_eui, rows 27, 33, 34 probes). Go bound the raw stored key and marked the late schedule SKIPPED.",
+          "note": "Found by the inventory mutation pass (whitespace-trim pad-tab on devices.deveui and valve_schedules.device_eui, rows 27, 33, 34 probes). Go bound the raw stored key and marked the late schedule SKIPPED. The late correction (valve_once_late.go) updated the schedule without any device scope; found by the same pass (pad-tab carried on valve_once_dispatch_intents.device_eui in r2-dispatch-once-zone).",
           "order": 13,
           "status": "ok"
         },

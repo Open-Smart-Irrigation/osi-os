@@ -98,8 +98,11 @@ func (b *backend) correctLateValveOnceIntent(ctx context.Context, row valveOnceI
 
 func (b *backend) finalizeLateValveOnce(ctx context.Context, row valveOnceIntent, transport jsvalue.Value, deadline valveOnceDeadline, observed valveOnceObserved, now time.Time) error {
 	// The JS correction finalises through store.js updateSchedule, which
-	// refuses a key that is not 16 hex digits before its transaction commits.
-	if _, valid := normalizeValveDispatchEUI(row.valve.eui); !valid {
+	// refuses a key that is not 16 hex digits before its transaction commits,
+	// and binds the trimmed, upper-cased key: a stored key with padding
+	// matches no schedule row, while the proof, event and log writes go on.
+	scope, valid := normalizeValveDispatchEUI(row.valve.eui)
+	if !valid {
 		return errInvalidValveEUI
 	}
 	tx, err := b.db.BeginTx(ctx, nil)
@@ -107,14 +110,21 @@ func (b *backend) finalizeLateValveOnce(ctx context.Context, row valveOnceIntent
 		return err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE valve_schedules SET once_state='FIRED',once_fired_at=?,
-		sync_version=COALESCE(sync_version,0)+1,updated_at=datetime('now') WHERE schedule_uuid=? AND once_state='SKIPPED'
+	// workers.js re-reads the candidate under the writer: the schedule and
+	// its intent must still be SKIPPED.
+	var still int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM valve_schedules WHERE schedule_uuid=? AND once_state='SKIPPED'
 		AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM valve_once_dispatch_intents WHERE schedule_uuid=? AND state='SKIPPED')`,
-		row.fireAt, row.uuidArg(), row.uuidArg())
+		row.uuidArg(), row.uuidArg()).Scan(&still)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if changed, err := result.RowsAffected(); err != nil || changed == 0 {
+	if _, err := tx.ExecContext(ctx, `UPDATE valve_schedules SET once_state='FIRED',once_fired_at=?,
+		sync_version=COALESCE(sync_version,0)+1,updated_at=datetime('now') WHERE schedule_uuid=? AND UPPER(device_eui)=?
+		AND once_state='SKIPPED' AND deleted_at IS NULL`, row.fireAt, row.uuidArg(), scope); err != nil {
 		return err
 	}
 	transport.Set(jsvalue.Property("proof", jsvalue.Str("observed_open")))
