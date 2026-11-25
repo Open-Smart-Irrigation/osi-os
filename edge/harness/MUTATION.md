@@ -107,7 +107,22 @@ backend heads, so two runs with the same filters cover the same mutants.
    both backends. Each mutant then runs the mutated step from the same
    snapshot. `lib/mutate-backend.js` boots the oracle on the snapshot (the same
    environment as `startNodeRed` in `lib/backend.js`) and the backend through
-   `startCommand`.
+   `startCommand`, which first runs the boot runner (`edge/boot/run-sync-init.js`)
+   on the database, as the osi-edge init does on a device. Node-RED's boot node
+   repairs the database on every start (the zone and device gateway EUI
+   backfills among others); without the runner, Go started on a snapshot that
+   only the oracle had repaired and wrote `irrigation_events.event_uuid` NULL
+   where Node-RED wrote `irrig-<gateway>-<n>`. `OSI_HARNESS_NO_BOOT_RUNNER=1`
+   starts Go on the database as it is. The runner needs the release-smoke Node
+   and `npm ci --prefix scripts/fixtures/release-smoke`.
+   The probe's recording environment applies to the prefix pass and both
+   sides (`lib/probe-env.js`): the noapp, nokey, nourl, blank-EUI, empty-EUI
+   and field-tester probes get the oracle's `OSI_ORACLE_NODE` wrapper
+   (`scenarios/dispatch/oracle-*-node.sh`) and the same variable change on the
+   Go side, and a probe whose name says "scoped" runs scoped. The profile
+   comes from the scenario name. `DUAL` lists the probes recorded both legacy
+   and `--scoped`; `mutate.js` runs them in the mode `--scoped` picks, and
+   the inventory pass runs both (the scoped group is `<group>@scoped`).
 3. Mutants of a sql setup step also run the rest of the scenario: setup values
    are read by later steps, and a tick alone does not reach them (in
    `090-daily-schedule` the DENDRO zones are enabled after the seed step).
@@ -149,6 +164,16 @@ oracle is "less".
 | OK | Same effects and responses. |
 | ERROR | A boot failure, crash, harness error or tick panic: no verdict. Never counted as a pass. |
 | REJECTED | The schema refused the mutated sql setup step (CHECK, foreign key), so no backend saw the value. Not a pass. |
+| FLAKY | A TIER-B-FAIL that its confirmation run did not repeat. Listed with both records (`<label>` and `<label>-confirm`), not counted as a failure. |
+
+Every TIER-B-FAIL, control or mutant, runs once more (`--no-confirm` skips
+this). The two sides run seconds apart from a snapshot whose stamps keep
+ageing, so a time window can close between the oracle's run and the
+backend's: the 30-second snapshot debounce and its 5-minute cap, the
+10-minute one-time grace. A control that fails once and not again is
+replaced by its re-run. Both sides of one control or mutant expand the
+scenario's date tokens (`{{datetime:-1h}}`) from the same instant, and an
+operator variant that does not keep a token verbatim is not generated.
 
 Oracle effects from ticks the backend does not register are listed as
 `lessUnported` and do not make a mutant LOGGED.
@@ -294,7 +319,8 @@ the mutants that inherit it (marked `[base]`, among them every
 Every flagged effect there is the same `irrigation_events` row with
 `event_uuid` NULL on Go against `irrig-<gateway>-<n>` on the oracle after the
 restart from the snapshot. The continuous cassette replay of `074` is GREEN,
-and the difference is not in a dispatch path. It is listed here, not fixed.
+and the difference is not in a dispatch path. It came from the restart: the
+harness now runs the boot runner before Go (How one mutant runs, step 2).
 
 ```bash
 node edge/harness/mutate.js --scenario edge/harness/scenarios/r1-dispatch-mutation-eui.json --operators malformed-valve-eui,unparseable-timestamp --backend-cmd <bin> --out <dir>
@@ -362,9 +388,9 @@ Each probe scenario is one group: its steps up to the last probe step that
 any check names, with each check's column steps in place. Mutant ids keep
 the `scenario/step/site/operator/variant` form (a column step's id is
 `col-<probe step>-<table>.<column>`), so a mutant that several checks share
-runs once. The noapp probes run with `CHIRPSTACK_APP_ACTUATORS` blank on both
-sides (oracle through `scenarios/dispatch/oracle-noapp-node.sh`, Go through
-`env -u`).
+runs once. `mutate.js` runs each probe in its recording environment and mode
+(`lib/probe-env.js`, above). `--groups REGEX` limits a run to the probe
+groups whose name matches.
 
 `mutate.js` leaves a column step's own row changes out of the verdict: they
 are harness input, and they differ between the sides whenever the boot from
@@ -418,16 +444,15 @@ and timing classes it separates out, are in the run report
 (`runs/inventory-mutation/REPORT.md` in the spike scratch, not in the
 repository).
 
-Two restart differences between the backends show up across the pass. They
-lie outside the checks under test and are listed, not fixed. After a restart
-from the snapshot, Go writes `irrigation_events.event_uuid` NULL where
-Node-RED writes `irrig-<gateway>-<n>` (the 074 note above). Controls inherit
-it, and so do mutants that only change which event is written. The second is
-the boot node `sync-init-fn` ("Sync Init Schema + Triggers"), which on every
-start runs `UPDATE devices SET gateway_device_eui = … WHERE
-gateway_device_eui IS NULL OR gateway_device_eui = ''`. Go has no such
-backfill, so a case-flipped gateway EUI ends up in different columns on the
-two sides.
+Two restart differences between the backends showed up across the pass at
+`5ae283e4d3`: Go wrote `irrigation_events.event_uuid` NULL where Node-RED
+wrote `irrig-<gateway>-<n>` (the 074 note above), and a case-flipped or
+blank gateway EUI ended up in different `devices` columns. Both came from the
+boot node `sync-init-fn` ("Sync Init Schema + Triggers"), whose backfills
+(`UPDATE irrigation_zones SET gateway_device_eui = … WHERE gateway_device_eui
+IS NULL OR gateway_device_eui = ''` and the same for `devices`) ran on the
+oracle's restart only. Since 25 Nov 2026 the harness runs the boot runner
+before every Go start (How one mutant runs, step 2), as the device does.
 
 ## Not covered
 
@@ -456,6 +481,8 @@ two sides.
   explicit field. A key column is a column step only through the explicit
   field. Earlier HTTP steps are not mutated for a later probe. Only a 16-hex
   key is carried, so a probe whose key is deliberately not hex (the nonhex
-  probes) loses the foreign key and ends REJECTED. Day-boundary and age fields (`analytics_age_hours`) can flip
-  between the two sides' runs: re-run a daily-scheduler failure before
-  calling it.
+  probes) loses the foreign key and ends REJECTED. Day-boundary fields can
+  flip between the two sides' runs: re-run a daily-scheduler failure before
+  calling it. `analytics_age_hours` is compared as present or null, not by
+  value (`lib/mutate-effects.js` `WALL_CLOCK_AGES`): the oracle and the
+  backend compute it from the frozen snapshot minutes apart.
