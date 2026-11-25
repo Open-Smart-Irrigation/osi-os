@@ -8,9 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"golang.org/x/text/collate"
-	"golang.org/x/text/language"
 
+	"osi-edge/internal/jscollate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -397,11 +396,9 @@ func (b *backend) supersedeLifecycleClear(ctx context.Context, eui string, contr
 
 // lifecycleScheduleSort is push.js lifecycleScheduleSort:
 // String(a.schedule_uuid).localeCompare(String(b.schedule_uuid)), a stable
-// sort; fixedScheduleSnapshot sorts with the same comparator. Node's localeCompare is ICU's root collation (the oracle resolves
-// en-US); golang.org/x/text/collate implements the same CLDR root order:
-// punctuation and spaces before digits, digits before letters, lower case
-// before upper case, U+0000 and U+FEFF ignorable. A collator is not safe for
-// concurrent use, so each sort builds its own.
+// sort; fixedScheduleSnapshot sorts with the same comparator. The parity
+// target is the gateway's Node (small ICU 75.1, CLDR 45 root collation, as
+// edge/vectors/intl-gateway.vectors.json records it); jscollate reproduces it.
 func lifecycleScheduleSort(rows []jsvalue.Value) {
 	type keyed struct {
 		key string
@@ -416,8 +413,7 @@ func lifecycleScheduleSort(rows []jsvalue.Value) {
 			list[i] = keyed{id.MustString(), row}
 		}
 	}
-	c := collate.New(language.Und)
-	slices.SortStableFunc(list, func(a, b keyed) int { return c.CompareString(a.key, b.key) })
+	slices.SortStableFunc(list, func(a, b keyed) int { return jscollate.Compare(a.key, b.key) })
 	for i := range list {
 		rows[i] = list[i].row
 	}

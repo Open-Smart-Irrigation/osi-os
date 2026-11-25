@@ -714,16 +714,22 @@ func (b *backend) enrichRainDays(ctx context.Context, result []jsvalue.Value) {
 			if latest.Kind != jsvalue.Object {
 				break
 			}
-			local := stamp.In(loc)
-			year := local.Year()
-			if year <= 0 {
-				year = 1 - year // Intl's Gregorian year-of-era, with no era field requested.
-			}
-			day := strconv.Itoa(year) + local.Format("-01-02")
-			latest.Set(jsvalue.Property("rain_day", jsvalue.Str(day)))
+			latest.Set(jsvalue.Property("rain_day", jsvalue.Str(intlRainDay(stamp.In(loc)))))
 			latest.Set(jsvalue.Property("rain_day_timezone", jsvalue.Str(tz.timezone)))
 			latest.Set(jsvalue.Property("rain_day_timezone_basis", jsvalue.Str(tz.basis)))
 			break
 		}
 	}
+}
+
+// intlRainDay is merge-device-data's p.year + '-' + p.month + '-' + p.day
+// over Intl.DateTimeFormat('en-CA', {year: 'numeric', month: '2-digit',
+// day: '2-digit'}).formatToParts. The gateway has no en_CA data and resolves
+// en (MM/DD/YYYY order), but the parts, and so this string, are the same.
+func intlRainDay(local time.Time) string {
+	year := local.Year()
+	if year <= 0 {
+		year = 1 - year // Intl's Gregorian year-of-era, with no era field requested.
+	}
+	return strconv.Itoa(year) + local.Format("-01-02")
 }
