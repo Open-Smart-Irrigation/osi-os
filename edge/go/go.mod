@@ -9,6 +9,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	golang.org/x/crypto v0.54.0
+	golang.org/x/text v0.40.0
 	google.golang.org/grpc v1.79.3
 	modernc.org/sqlite v1.29.0 // SQLite 3.45.1: closest to the gateway's 3.44.2; edge/vectors/sqlite-engine.vectors.json (9 quote/printf-%!.17g diffs, unused by the schema). 3.54.x renders JSON REALs with 17 digits.
 )
@@ -22,7 +23,6 @@ require (
 	golang.org/x/net v0.56.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
-	golang.org/x/text v0.40.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20251202230838-ff82c1b0f217 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20251202230838-ff82c1b0f217 // indirect
 	google.golang.org/protobuf v1.36.10 // indirect

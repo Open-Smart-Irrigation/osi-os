@@ -1870,7 +1870,7 @@
               "excerpt": "async function emitPendingClears({ db, now, warn, transport, transportFactory })"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:91",
+              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:93",
               "excerpt": "func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con"
             }
           ]
@@ -3494,7 +3494,26 @@
           "probe": "edge/harness/scenarios/r5-conn-lifecycle-case.json#managed-pause",
           "status": "ok",
           "finding": "fix round connections, item 6 (unordered-result audit)",
-          "note": "COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). The tie-break reproduces localeCompare for UUID-shaped text only; text with punctuation other than '-' (ICU sorts it before digits) can still differ."
+          "note": "COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). Since the mutation triage the lists are sorted with golang.org/x/text/collate (CLDR root, as ICU's localeCompare): ignorable NUL and BOM, punctuation before digits, digits before letters (probe r6-mut-lifecycle-collation). Two ids that collate equal keep the SQL order, where Node-RED keeps its query's row order.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:405",
+              "excerpt": "func lifecycleScheduleSort(rows []jsvalue.Value) {"
+            }
+          ]
+        },
+        {
+          "id": "lifecycle-collation",
+          "what": "lifecycleScheduleSort's localeCompare order for schedule_uuid text outside the UUID alphabet (a leading NUL, punctuation, digits against letters)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:94",
+          "jsExcerpt": "function lifecycleScheduleSort(a, b) {",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:405",
+          "goExcerpt": "func lifecycleScheduleSort(rows []jsvalue.Value) {",
+          "probe": "edge/harness/scenarios/r6-mut-lifecycle-collation.json#managed-pause",
+          "finding": "mutation-triage-lifecycle-collation",
+          "note": "Found by the inventory mutation pass (nul-char nul-lead on valve_schedules.schedule_uuid, r5-conn-lifecycle-case): Go's NOCASE order put the NUL-led id first, ICU ignores the NUL.",
+          "order": 7,
+          "status": "ok"
         }
       ]
     },

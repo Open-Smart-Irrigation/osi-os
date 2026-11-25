@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 
 	"osi-edge/internal/jsvalue"
 )
@@ -218,16 +220,15 @@ func readValveLifecycleBinding(ctx context.Context, db scheduleQueryer, eui stri
 		duration_minutes,timezone,enabled,once_state,once_fired_at,COALESCE(sync_version,0) AS sync_version,
 		deleted_at,condition_policy_uuid,effective_from FROM valve_schedules WHERE UPPER(device_eui)=?`
 	// push.js sorts both lists with lifecycleScheduleSort, a stable
-	// String.prototype.localeCompare sort. For UUID-shaped values that is
-	// NOCASE order with lower case first between values equal but for case,
-	// which the BINARY descending tie-break gives (schedule_uuid is unique, so
-	// the order is total). Text outside [0-9A-Fa-f-] can still collate apart
-	// from ICU (punctuation sorts before digits there).
+	// String.prototype.localeCompare sort (lifecycleScheduleSort below). The
+	// SQL order is the base: for UUID-shaped values it is already NOCASE
+	// order with lower case first between values equal but for case.
 	const order = " ORDER BY schedule_uuid COLLATE NOCASE, schedule_uuid DESC"
 	live, err := queryZones(ctx, db, columns+" AND deleted_at IS NULL"+order, eui)
 	if err != nil {
 		return jsvalue.Value{}, err
 	}
+	lifecycleScheduleSort(live)
 	retired := live
 	if !retireLive {
 		retired, err = queryZones(ctx, db, columns+" AND schedule_uuid IN (SELECT value FROM json_each(?))"+order,
@@ -235,6 +236,7 @@ func readValveLifecycleBinding(ctx context.Context, db scheduleQueryer, eui stri
 		if err != nil || len(retired) != len(retiredIDs) {
 			return jsvalue.Value{}, err
 		}
+		lifecycleScheduleSort(retired)
 	}
 	p := jsvalue.Property
 	return jsvalue.Obj(p("device", device), p("generation", settings.Get("strega_generation")), p("zone", zone),
@@ -391,4 +393,32 @@ func (b *backend) supersedeLifecycleClear(ctx context.Context, eui string, contr
 		}
 	}
 	return tx.Commit()
+}
+
+// lifecycleScheduleSort is push.js lifecycleScheduleSort:
+// String(a.schedule_uuid).localeCompare(String(b.schedule_uuid)), a stable
+// sort. Node's localeCompare is ICU's root collation (the oracle resolves
+// en-US); golang.org/x/text/collate implements the same CLDR root order:
+// punctuation and spaces before digits, digits before letters, lower case
+// before upper case, U+0000 and U+FEFF ignorable. A collator is not safe for
+// concurrent use, so each sort builds its own.
+func lifecycleScheduleSort(rows []jsvalue.Value) {
+	type keyed struct {
+		key string
+		row jsvalue.Value
+	}
+	list := make([]keyed, len(rows))
+	for i, row := range rows {
+		id := row.Get("schedule_uuid")
+		if raw, ok := storedBufferBytes(id); ok {
+			list[i] = keyed{jsvalue.DecodeUTF8(string(raw)), row}
+		} else {
+			list[i] = keyed{id.MustString(), row}
+		}
+	}
+	c := collate.New(language.Und)
+	slices.SortStableFunc(list, func(a, b keyed) int { return c.CompareString(a.key, b.key) })
+	for i := range list {
+		rows[i] = list[i].row
+	}
 }

@@ -87,7 +87,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-24 entries, 246 checks: 244 ok, 2 open. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+24 entries, 247 checks: 245 ok, 2 open. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 | Entry | Check | Finding | Note |
 |---|---|---|---|
@@ -118,7 +118,7 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [zone-create](#zone-create) | http | `POST /api/irrigation-zones` | `GO/zones.go:256` | outbox | 12 ok / 0 open |
 | [zone-rename](#zone-rename) | http | `PUT /api/irrigation-zones/:id/name` | `GO/zones.go:410` | outbox | 10 ok / 0 open |
 | [zone-config](#zone-config) | http | `PUT /api/irrigation-zones/:zone_id/config` | `GO/zones_config.go:86` | outbox | 10 ok / 0 open |
-| [zone-schedule](#zone-schedule) | http | `PUT /api/irrigation-zones/:id/schedule` | `GO/daily_schedule_route.go:26` | outbox, schedule-state | 14 ok / 0 open |
+| [zone-schedule](#zone-schedule) | http | `PUT /api/irrigation-zones/:id/schedule` | `GO/daily_schedule_route.go:26` | outbox, schedule-state | 15 ok / 0 open |
 | [system-settings](#system-settings) | http | `PUT /api/system/settings` | `GO/system_settings.go:271` | outbox, settings-state | 5 ok / 0 open |
 | [device-claim](#device-claim) | http | `POST /api/devices` | `GO/devices_claim.go:386` | device-create, device-keys, device-update, device-delete, outbox, device-row | 32 ok / 0 open |
 | [device-rename](#device-rename) | http | `PUT /api/devices/:deveui/name` | `GO/devices_claim.go:1347` | device-update, outbox | 8 ok / 0 open |
@@ -451,7 +451,8 @@ http `PUT /api/irrigation-zones/:id/schedule`, Go `GO/daily_schedule_route.go:26
 | 5 | — | The managed-policy lookup binds the zone_uuid the save read (the decoded string), so a zone_uuid stored with invalid UTF-8 finds no policy and the legacy schedule is written *auth r5. Go joined the policy in SQL on the raw bytes before.* | `NR/osi-irrigation-policy/lifecycle.js:121` | `GO/daily_schedule_route.go:237` | `r7-auth-utf8-legacy.json#zone-daily-save` | ok |
 | 5 | — | lifecycle.js zoneState binds the zone_uuid it read to find the conditional policy: a BLOB zone_uuid (a Buffer) matches only a BLOB policy key, never TEXT with the same characters. The response answers zone.zone_uuid \|\| null and zone.gateway_device_eui \|\| String(DEVICE_EUI \|\| 'UNKNOWN').toUpperCase() as read (Buffer JSON for a BLOB) *Go bound the zone_uuid as TEXT: a BLOB zone found a TEXT policy and was refused or paused as managed, and a BLOB policy key was missed (put-7, put-7-disabled). L1, the Buffer JSON response, is steps put-1 to put-3. Base d69c9bbbe1 RED 5/12 legacy, 9/12 scoped (scoped answers the policy cases alike).* | `NR/osi-irrigation-policy/lifecycle.js:121` | `GO/daily_schedule_route.go:238` | `r4-q4-schedule-gw-shapes.json#put-6` | ok |
 | 6 | — | Upsert the schedule (outbox through trg_sync_schedules_outbox_ai/au when linked) | `flows.json:1971` | `GO/daily_schedule_route.go:253-258` | `090-daily-schedule.json#schedule-1` | ok |
-| 6 | — | The lifecycle binding's retired and live schedule lists are sorted with lifecycleScheduleSort (a stable String.prototype.localeCompare sort): of two schedule_uuid equal but for case the lower-case one comes first *COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). The tie-break reproduces localeCompare for UUID-shaped text only; text with punctuation other than '-' (ICU sorts it before digits) can still differ.* | `NR/osi-valve-control/push.js:94` | `GO/valve_plan_lifecycle.go:226` | `r5-conn-lifecycle-case.json#managed-pause` | ok |
+| 6 | — | The lifecycle binding's retired and live schedule lists are sorted with lifecycleScheduleSort (a stable String.prototype.localeCompare sort): of two schedule_uuid equal but for case the lower-case one comes first *COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). Since the mutation triage the lists are sorted with golang.org/x/text/collate (CLDR root, as ICU's localeCompare): ignorable NUL and BOM, punctuation before digits, digits before letters (probe r6-mut-lifecycle-collation). Two ids that collate equal keep the SQL order, where Node-RED keeps its query's row order.* | `NR/osi-valve-control/push.js:94` | `GO/valve_plan_lifecycle.go:226` | `r5-conn-lifecycle-case.json#managed-pause` | ok |
+| 7 | — | lifecycleScheduleSort's localeCompare order for schedule_uuid text outside the UUID alphabet (a leading NUL, punctuation, digits against letters) *Found by the inventory mutation pass (nul-char nul-lead on valve_schedules.schedule_uuid, r5-conn-lifecycle-case): Go's NOCASE order put the NUL-led id first, ICU ignores the NUL.* | `NR/osi-valve-control/push.js:94` | `GO/valve_plan_lifecycle.go:405` | `r6-mut-lifecycle-collation.json#managed-pause` | ok |
 
 ### system-settings
 
