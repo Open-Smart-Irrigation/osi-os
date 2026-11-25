@@ -216,14 +216,17 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 
 // setValveOnceSchedule is store.js updateSchedule, whose scheduleScope
 // refuses a key that is not 16 hex digits; the caller's transaction then
-// rolls back every write it made with it.
+// rolls back every write it made with it. The scope it binds is the trimmed,
+// upper-cased key, so a stored key with padding (`\tKEY\t`) matches no row
+// and the schedule stays as it is, while the caller's other writes go on.
 func setValveOnceSchedule(ctx context.Context, tx *farmTx, row valveOnceIntent, state string, firedAt any) error {
-	if _, valid := normalizeValveDispatchEUI(row.valve.eui); !valid {
+	scope, valid := normalizeValveDispatchEUI(row.valve.eui)
+	if !valid {
 		return fmt.Errorf("updateSchedule: %w", errInvalidValveEUI)
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE valve_schedules SET once_state=?,once_fired_at=COALESCE(?,once_fired_at),
 		sync_version=COALESCE(sync_version,0)+1,updated_at=datetime('now') WHERE schedule_uuid=? AND UPPER(device_eui)=?
-		AND once_state='PENDING' AND deleted_at IS NULL`, state, firedAt, row.id, jsvalue.Upper(row.valve.eui))
+		AND once_state='PENDING' AND deleted_at IS NULL`, state, firedAt, row.id, scope)
 	return err
 }
 

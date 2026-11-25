@@ -1255,7 +1255,7 @@
           "what": "The one-time rows (actuator_log, irrigation_events: open, missed and uncertain SKIP, late correction) bind the zone id node-sqlite3 read back as a double: zone 123456789012345699 is written as 123456789012345696, which must exist for the irrigation_events foreign key",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:639",
           "jsExcerpt": "await tx.run(\"INSERT INTO actuator_log(deveui, irrigation_zone_id, action, duration_minutes, reason, created_at) VALUES (?,?,?,?,?,?)\", [row.device_eui, row.irrigation_zone_id, 'OPEN_FOR_DURATION', row.duration_minutes, marker, nowDate.toISOString()]);",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:268",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:271",
           "goExcerpt": "\t\trow.valve.eui, zoneDouble(row.valve.zone), row.minutes, row.marker(), valveISO(now), row.marker()); err != nil {",
           "refs": [
             {
@@ -1271,6 +1271,29 @@
           "finding": "ids-once-zone",
           "note": "New in round 2 (fix-ids-r2 \"Not fixed\"). The brief asked for sqliteNumberLiteral (a spelled literal, ...700); the recording shows bound doubles (...696) at every site, so the fix is zoneDouble. Without a zone ...696 Node-RED's irrigation_events insert fails its foreign key and rolls back the actuator_log row with it; that variant is not probed (see the round 2 report).",
           "order": 12,
+          "status": "ok"
+        },
+        {
+          "id": "schedule-scope-trimmed",
+          "what": "The one-time schedule writes (FIRED, missed and uncertain SKIPPED) go through store.js updateSchedule, which binds the trimmed, upper-cased key: a stored key padded with whitespace matches no valve_schedules row, so the schedule keeps its state and sync_version while the intent and event writes go on",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:423",
+          "jsExcerpt": "await db.run('UPDATE valve_schedules SET ' + cols.map((c) => c + '=?').join(', ') + \", sync_version = COALESCE(sync_version,0)+1, updated_at=datetime('now') WHERE schedule_uuid=? AND UPPER(device_eui)=? AND deleted_at IS NULL\" + terminalFence, params);",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:223",
+          "goExcerpt": "\tscope, valid := normalizeValveDispatchEUI(row.valve.eui)",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:404",
+              "excerpt": "  const eui = String(deviceEui == null ? '' : deviceEui).trim().toUpperCase();"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_once.go:229",
+              "excerpt": "\t\tAND once_state='PENDING' AND deleted_at IS NULL`, state, firedAt, row.id, scope)"
+            }
+          ],
+          "probe": "edge/harness/scenarios/r6-mut-once-padded-key.json#once-tick",
+          "finding": "mutation-triage-once-padded-key",
+          "note": "Found by the inventory mutation pass (whitespace-trim pad-tab on devices.deveui and valve_schedules.device_eui, rows 27, 33, 34 probes). Go bound the raw stored key and marked the late schedule SKIPPED.",
+          "order": 13,
           "status": "ok"
         }
       ]
@@ -2286,7 +2309,7 @@
           "what": "The confirmation window's uplink interval is the median gap of the last ten uplinks before the attempt, selected with recorded_at >= the since date AND recorded_at < the next day AND julianday(recorded_at) in the 48-hour window, ORDER BY julianday DESC LIMIT 10: the text bounds drop a recorded_at julianday() alone admits (a Julian day number in text) before LIMIT takes its ten rows",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:81",
           "jsExcerpt": "const rows = await db.all('SELECT recorded_at FROM device_data WHERE deveui=? AND recorded_at >= ? AND recorded_at < ? AND julianday(recorded_at) BETWEEN julianday(?) AND julianday(?) ORDER BY julianday(recorded_at) DESC LIMIT 10', [deviceEui, since.slice(0, 10), nextDay, since, nowDate.toISOString()]);",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:385-389",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:388-392",
           "goExcerpt": "since := valveISO(asOf.Add(-48 * time.Hour))",
           "order": 3,
           "probe": "edge/harness/scenarios/r5-conn-once-uplinks.json#read-schedules",
