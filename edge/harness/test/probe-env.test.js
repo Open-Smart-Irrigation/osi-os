@@ -5,7 +5,7 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
-const { probeEnv, PROFILES, SCOPED } = require('../lib/probe-env');
+const { probeEnv, PROFILES, DUAL } = require('../lib/probe-env');
 const { runBootRunner, oracleExecutable } = require('../lib/backend');
 
 const ROOT = path.resolve(__dirname, '../../..');
@@ -41,19 +41,20 @@ test('probe scenarios get their profile and mode; others run as recorded by defa
   const expect = {
     'rd-noapp-manual': ['noapp', false], 'dc-noapp-daily': ['noapp', false], 'r1-dispatch-noapp-manual-scoped': ['noapp', true],
     'cb2-nokey-cancel': ['nokey', false], 'r4-dispatch-nokey-timer-states': ['nokey', false], 'cb2-nourl-cancel': ['nourl', false],
-    'r3-dispatch-blank-device-eui': ['blank-eui', false], 'r3-q3-claim-empty-device-eui': ['empty-eui', true],
+    'r3-dispatch-blank-device-eui': ['blank-eui', false], 'r3-q3-claim-empty-device-eui': ['empty-eui', false, ['legacy', 'scoped']],
     'r4-dispatch-uplink-field-tester': ['fieldtester', false],
-    'devices-scoped': [null, true], 'r7-auth-utf8-scoped': [null, true], 'r5-conn-snapshot-key': [null, true],
-    'timed-open': [null, false], 'connect-blank-eui-fresh': [null, false],
+    'devices-scoped': [null, true, ['scoped']], 'r7-auth-utf8-scoped': [null, true], 'r5-conn-snapshot-key': [null, false, ['legacy', 'scoped']],
+    'timed-open': [null, false, ['legacy']], 'connect-blank-eui-fresh': [null, false],
   };
-  for (const [name, [profile, scoped]] of Object.entries(expect)) {
+  for (const [name, [profile, scoped, modes]] of Object.entries(expect)) {
     assert.ok(names.has(name), 'no scenario named ' + name);
     const e = probeEnv(name);
     assert.equal(e.profile, profile, name);
     assert.equal(e.scoped, scoped, name);
+    if (modes) assert.deepEqual(e.modes, modes, name);
     assert.equal(Boolean(e.oracleNode), Boolean(profile), name);
   }
-  for (const name of SCOPED) assert.ok(names.has(name), 'SCOPED lists a missing scenario: ' + name);
+  for (const name of DUAL) assert.ok(names.has(name), 'DUAL lists a missing scenario: ' + name);
   // noapp unsets the variable (Node's spawn drops undefined values).
   assert.ok('CHIRPSTACK_APP_ACTUATORS' in probeEnv('rd-noapp-manual').goEnv);
   assert.equal(probeEnv('rd-noapp-manual').goEnv.CHIRPSTACK_APP_ACTUATORS, undefined);

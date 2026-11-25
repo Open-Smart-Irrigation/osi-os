@@ -108,8 +108,9 @@ async function main() {
   const scenario = JSON.parse(fs.readFileSync(o.scenario, 'utf8'));
   // The probe's recording environment (lib/probe-env.js) on both sides: the
   // oracle wrapper for the prefix pass and the oracle side, the same variable
-  // change for the backend, and --scoped. A caller's OSI_ORACLE_NODE stays
-  // the Node the wrapper runs.
+  // change for the backend, and scoped mode for a probe recorded only scoped
+  // (a probe recorded both ways runs in the mode --scoped picks). A caller's
+  // OSI_ORACLE_NODE stays the Node the wrapper runs.
   const env = probeEnv(scenario.name);
   if (env.scoped) o.scoped = true;
   if (env.oracleNode) {
@@ -129,7 +130,7 @@ async function main() {
   if (o.limit) selected = selected.slice(0, o.limit);
   if (o.list) { for (const m of selected) console.log(m.id); console.log('MUTANTS', selected.length, 'of', all.length); return; }
   if (scenario.cloud === true) console.log('NOTE scenario uses the cloud broker (Podman required)');
-  if (env.profile || env.scoped) console.log('PROBE ENV', env.profile || 'default', env.scoped ? 'scoped' : 'legacy');
+  if (env.profile || o.scoped) console.log('PROBE ENV', env.profile || 'default', o.scoped ? 'scoped' : 'legacy');
   fs.mkdirSync(o.out, { recursive: true });
   const t0 = Date.now();
   const ticks = ticksFor(scenario, o);

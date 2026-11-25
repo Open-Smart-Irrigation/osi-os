@@ -26,6 +26,7 @@ const { spawn, execSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { loadOperators } = require('./lib/mutate-ops');
 const { OPERATORS, planCheck, goIndex } = require('./lib/inventory-derive');
+const { probeEnv } = require('./lib/probe-env');
 
 const ROOT = path.resolve(__dirname, '../..');
 // A row's verdict is its worst mutant. REJECTED (the schema refused the
@@ -90,28 +91,38 @@ function plan(o) {
       let depth = o.quick ? 0 : o.depth;
       let p = planCheck(c, { root: ROOT, go, depth, columnsOf, tables, operators, quick: o.quick });
       if (p.source === 'none' && depth < o.depth) { depth = o.depth; p = planCheck(c, { root: ROOT, go, depth, columnsOf, tables, operators, quick: o.quick }); }
-      if (o.groups && !(p.scenarioFile && o.groups.test(groupName(p.scenarioFile)))) continue;
+      // A probe recorded legacy and scoped runs as two groups; the scoped one
+      // is named <group>@scoped (lib/probe-env.js).
+      const modes = p.scenario ? probeEnv(p.scenario.name).modes : ['legacy'];
+      const named = p.scenarioFile ? modes.map((mode) => ({ mode, name: groupName(p.scenarioFile) + (mode === 'scoped' && modes.length > 1 ? '@scoped' : '') })) : [];
+      const wanted = o.groups ? named.filter((x) => o.groups.test(x.name)) : named;
+      if (o.groups && !wanted.length) continue;
       const row = { key, entry: e.id, check: c.id, row: c.row ?? null, probe: c.probe, status: c.status, source: p.source, why: p.why, depth,
-        mutantIds: [], columns: [], group: null };
+        mutantIds: [], columns: [], group: null, groups: [] };
       checks.push(row);
       const ms = [...p.mutants, ...(p.columns || []).flatMap((x) => x.mutants)];
       row.sites = [...new Set(ms.map((m) => (m.container === 'sql-column' ? '' : m.stepId + ':') + m.site))];
       row.operators = [...new Set(ms.map((m) => m.operator))];
       row.columns = (p.columns || []).map((x) => x.table + '.' + x.column);
       if (!ms.length) continue;
-      if (!groups.has(p.scenarioFile)) {
-        groups.set(p.scenarioFile, { key: p.scenarioFile, name: groupName(p.scenarioFile),
-          scenarioFile: p.scenarioFile, scenario: p.scenario, cut: -1, columnSteps: new Map(), ids: new Set() });
+      for (const m of ms) row.mutantIds.push(m.id);
+      for (const { mode, name } of wanted) {
+        const gkey = p.scenarioFile + '#' + mode;
+        if (!groups.has(gkey)) {
+          groups.set(gkey, { key: gkey, name, scoped: mode === 'scoped',
+            scenarioFile: p.scenarioFile, scenario: p.scenario, cut: -1, columnSteps: new Map(), ids: new Set() });
+        }
+        const g = groups.get(gkey);
+        g.cut = Math.max(g.cut, p.probeIndex);
+        for (const x of p.columns || []) {
+          const list = g.columnSteps.get(p.probeIndex) || [];
+          if (!list.some((s) => s.id === x.step.id)) list.push(x.step);
+          g.columnSteps.set(p.probeIndex, list);
+        }
+        for (const m of ms) g.ids.add(m.id);
+        row.groups.push(g.name);
       }
-      const g = groups.get(p.scenarioFile);
-      g.cut = Math.max(g.cut, p.probeIndex);
-      for (const x of p.columns || []) {
-        const list = g.columnSteps.get(p.probeIndex) || [];
-        if (!list.some((s) => s.id === x.step.id)) list.push(x.step);
-        g.columnSteps.set(p.probeIndex, list);
-      }
-      for (const m of ms) { g.ids.add(m.id); row.mutantIds.push(m.id); }
-      row.group = g.name;
+      row.group = row.groups[0] || null;
     }
   }
   return { checks, groups: [...groups.values()] };
@@ -130,14 +141,14 @@ function groupScenario(g) {
 }
 
 // Summaries already written for a group with this binary, merged.
-function readParts(dir, sha) {
+function readParts(dir, sha, scoped = false) {
   const out = { mutants: new Map(), controls: [], parts: [] };
   if (!fs.existsSync(dir)) return out;
   for (const d of fs.readdirSync(dir).filter((x) => /^part-\d+$/.test(x)).sort()) {
     const f = path.join(dir, d, 'summary.json');
     if (!fs.existsSync(f)) continue;
     let s; try { s = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { continue; }
-    if (s.meta.backendSha256 !== sha) continue;
+    if (s.meta.backendSha256 !== sha || Boolean(s.meta.scoped) !== Boolean(scoped)) continue;
     out.parts.push({ dir: path.join(dir, d), meta: s.meta });
     out.controls.push(...s.controls.map((c) => ({ ...c, part: d })));
     // A later part's result replaces an earlier one (a re-run ERROR).
@@ -153,7 +164,7 @@ function readParts(dir, sha) {
 function tasksOf(g, o, sha) {
   const dir = path.join(o.out, 'groups', g.name);
   fs.mkdirSync(dir, { recursive: true });
-  const done = readParts(dir, sha);
+  const done = readParts(dir, sha, g.scoped);
   const scenario = groupScenario(g);
   const order = new Map(scenario.steps.map((st, i) => [st.id, i]));
   const todo = [...g.ids].filter((id) => !done.mutants.has(id) || (o.retryErrors && done.mutants.get(id).verdict === 'ERROR')).sort((x, y) => order.get(x.split('/')[1]) - order.get(y.split('/')[1]));
@@ -176,7 +187,7 @@ function runTask(t, o) {
   // mutate.js applies the probe's environment and mode (lib/probe-env.js).
   const env = { ...process.env };
   const argv = [path.join(__dirname, 'mutate.js'), '--scenario', scenarioFile, '--operators', OPERATORS.join(','), '--ids-file', path.join(dir, 'ids-' + n + '.json'),
-    '--rounds', String(o.rounds), '--backend-cmd', o.cmd, '--out', path.join(dir, 'part-' + n)];
+    '--rounds', String(o.rounds), '--backend-cmd', o.cmd, '--out', path.join(dir, 'part-' + n), ...(g.scoped ? ['--scoped'] : [])];
   return new Promise((resolve) => {
     const log = fs.openSync(path.join(dir, 'part-' + n + '.log'), 'w');
     const t0 = Date.now();
@@ -276,12 +287,12 @@ function pairDiff(more, less) {
 function report(o, checks, groups, sha, wallMs) {
   const results = new Map(), overhead = new Map();
   for (const g of groups) {
-    const parts = readParts(path.join(o.out, 'groups', g.name), sha);
+    const parts = readParts(path.join(o.out, 'groups', g.name), sha, g.scoped);
     for (const [id, m] of parts.mutants) results.set(g.name + '\u0000' + id, { ...m, group: g.name });
     const ms = parts.parts.reduce((a, p) => a + (p.meta.prefixMs || 0), 0) + parts.controls.reduce((a, c) => a + (c.oracle.ms || 0) + (c.go.ms || 0), 0);
     overhead.set(g.name, { ms, controls: parts.controls });
   }
-  const byId = (row, id) => results.get(row.group + '\u0000' + id) || null;
+  const byIds = (row, id) => (row.groups || []).map((g) => results.get(g + '\u0000' + id)).filter(Boolean);
   // A column mutant is vacuous when the prefix snapshot before its step has
   // no row (blank variants) or no non-NULL value (the others) to rewrite.
   const vacuous = new Set();
@@ -309,20 +320,21 @@ function report(o, checks, groups, sha, wallMs) {
   }
   const rows = [];
   for (const c of checks) {
-    const all = c.mutantIds.map((id) => byId(c, id)).filter(Boolean);
+    const all = c.mutantIds.flatMap((id) => byIds(c, id));
     // Only an OK can be vacuous: a boot from the snapshot may fill the column
     // on one side (Node-RED's installation helper does), so a flag stays.
-    const isVacuous = (m) => m.verdict === 'OK' && vacuous.has(c.group + '\u0000' + m.id);
+    const isVacuous = (m) => m.verdict === 'OK' && vacuous.has(m.group + '\u0000' + m.id);
     const empty = all.filter(isVacuous);
     const ms = all.filter((m) => !isVacuous(m));
     const counts = {};
     for (const m of ms) counts[m.verdict] = (counts[m.verdict] || 0) + 1;
     const fails = ms.filter((m) => m.verdict === 'TIER-B-FAIL');
-    const runtime = ms.reduce((a, m) => a + (m.oracle.ms || 0) + (m.go.ms || 0), 0) + (c.group ? (overhead.get(c.group) || {}).ms || 0 : 0);
+    const over = (c.groups || []).map((g) => overhead.get(g) || {});
+    const runtime = ms.reduce((a, m) => a + (m.oracle.ms || 0) + (m.go.ms || 0), 0) + over.reduce((a, x) => a + (x.ms || 0), 0);
     const verdicts = ms.map((m) => m.verdict);
     const covered = verdicts.some((v) => v === 'OK' || v === 'LOGGED' || v === 'TIER-B-FAIL');
-    const controls = (c.group ? (overhead.get(c.group) || {}).controls || [] : []).map((x) => x.stepId + ':' + x.verdict);
-    rows.push({ ...c, planned: c.mutantIds.length, ran: all.length, vacuous: empty.length, counts, verdict: c.source === 'no-probe' ? 'NO-PROBE' : c.source === 'skip' ? 'SKIP' : !c.mutantIds.length ? 'NOT-COVERED' : !all.length ? 'NOT-RUN' : !ms.length ? 'NOT-COVERED' : worst(verdicts),
+    const controls = over.flatMap((x) => x.controls || []).map((x) => x.stepId + ':' + x.verdict);
+    rows.push({ ...c, planned: c.mutantIds.length * Math.max(1, (c.groups || []).length), ran: all.length, vacuous: empty.length, counts, verdict: c.source === 'no-probe' ? 'NO-PROBE' : c.source === 'skip' ? 'SKIP' : !c.mutantIds.length ? 'NOT-COVERED' : !all.length ? 'NOT-RUN' : !ms.length ? 'NOT-COVERED' : worst(verdicts),
       covered, controls: [...new Set(controls)],
       ...(fails.length && !fails.some((m) => m.attributable !== false) ? { verdictNote: 'base' } : {}), attributableFails: fails.filter((m) => m.attributable !== false).length, baseFails: fails.filter((m) => m.attributable === false).length,
       failures: fails.map((m) => ({ id: m.id, attributable: m.attributable !== false, at: failAt(m), diff: pairDiff(m.more, m.less), more: m.more, less: m.less, lessCount: m.lessCount, group: m.group, label: m.label, part: m.part })),

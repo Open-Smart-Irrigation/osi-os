@@ -31,10 +31,11 @@ const ENV_BY_NAME = [
   [/field-tester/, 'fieldtester'],
 ];
 
-// Probes recorded with --scoped (OSI_SCOPED_ACCESS=1). The scenario names
-// containing "scoped" are scoped; the others are listed. A probe recorded
-// "legacy and --scoped" is run in the mode its inventory replay uses.
-const SCOPED = new Set([
+// Modes: a scenario whose name says "scoped" is recorded with --scoped
+// (OSI_SCOPED_ACCESS=1) only. DUAL lists the probes recorded both ways
+// ("Record legacy and --scoped" in their descriptions); the inventory pass
+// runs them in both modes. Every other probe is legacy.
+const DUAL = new Set([
   'r2-ids-user-gate', 'r2-ids-user-spelled', 'r3-q3-auth-rows', 'r3-q3-claim-empty-device-eui', 'r3-q3-claim-gateway-text',
   'r3-q3-daily-nul-valve', 'r3-q3-dispatch-ack-fault', 'r3-q3-skip-bad-clock', 'r3-q3-skip-lower-clock', 'r3-q3-skip-lower-twin-clock',
   'r3-q3-skip-valid-first-clock', 'r4-q4-lost-reason-blob', 'r4-q4-route-blob-tz-linked', 'r4-q4-route-blob-tz',
@@ -47,12 +48,15 @@ function probeEnv(name) {
   const hit = ENV_BY_NAME.find(([re]) => re.test(n));
   const profile = hit ? hit[1] : null;
   const p = profile ? PROFILES[profile] : null;
+  const modes = /scoped/.test(n) ? ['scoped'] : DUAL.has(n) ? ['legacy', 'scoped'] : ['legacy'];
   return {
     profile,
-    scoped: /scoped/.test(n) || SCOPED.has(n),
+    modes,
+    // Scoped only: mutate.js runs it scoped without --scoped.
+    scoped: modes.length === 1 && modes[0] === 'scoped',
     oracleNode: p ? path.join(WRAPPERS, p.oracle) : null,
     goEnv: p ? { ...p.go } : {},
   };
 }
 
-module.exports = { probeEnv, PROFILES, ENV_BY_NAME, SCOPED };
+module.exports = { probeEnv, PROFILES, ENV_BY_NAME, DUAL };
