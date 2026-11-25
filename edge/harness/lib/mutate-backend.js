@@ -88,7 +88,10 @@ async function runSteps(backend, run, scenarioName, steps, vars, state) {
   const records = [];
   for (const step of steps) {
     armRadioFault(run, step);
-    const r = await runScenario(backend, { name: scenarioName, steps: [resolveAuth(step, vars)] }, { cloudSeen: state.cloudSeen });
+    // One anchor for a whole run (state.anchorMs): the date tokens of the
+    // oracle side and the backend side expand to the same text.
+    const r = await runScenario(backend, { name: scenarioName, steps: [resolveAuth(step, vars)] },
+      { cloudSeen: state.cloudSeen, ...(state.anchorMs !== undefined && { anchorMs: state.anchorMs }) });
     state.cloudSeen = r.cloudSeen;
     const rec = r.steps[0];
     for (const [name, p] of Object.entries(step.capture || {})) vars[name] = pick({ json: rec.response ? rec.response.json : undefined }, p);
@@ -114,7 +117,7 @@ async function runTicks(backend, run, ticks, rounds, state) {
 }
 
 // One side of one mutant: boot on the snapshot, run steps and ticks, stop.
-async function runSide({ side, goCmd, goEnv = {}, snapshot, steps, vars, ticks, rounds = 3, scoped, cloud, run, scenarioName, keep }) {
+async function runSide({ side, goCmd, goEnv = {}, snapshot, steps, vars, ticks, rounds = 3, scoped, cloud, run, scenarioName, keep, anchorMs }) {
   fs.rmSync(run, { recursive: true, force: true });
   fs.mkdirSync(run, { recursive: true });
   const t0 = Date.now();
@@ -127,7 +130,7 @@ async function runSide({ side, goCmd, goEnv = {}, snapshot, steps, vars, ticks, 
     if (cloud) await backend.control.cloud('connected');
     res.bootMs = Date.now() - t0;
     const before = fileSnapshot(run);
-    const state = { cloudSeen: backend.control.cloud ? (await backend.control.cloud()).length : 0 };
+    const state = { cloudSeen: backend.control.cloud ? (await backend.control.cloud()).length : 0, anchorMs };
     const v = { ...vars };
     res.records.push(...await runSteps(backend, run, scenarioName, steps, v, state));
     res.records.push(...await runTicks(backend, run, ticks, rounds, state));

@@ -158,6 +158,19 @@ function carriedKey(scenario, stepIndex, step, original, value) {
   return { step: mutated, rest: echoed ? rest : null };
 }
 
+// A scenario date token ({{datetime:-1h}}, lib/run.js) is expanded at run
+// time. A variant must keep every token of the original value verbatim:
+// a case flip or a NUL inside the token leaves text the expander refuses
+// (an ERROR on both sides), and a BLOB of the token's bytes is not the
+// value's bytes.
+const DATE_TOKEN = /\{\{(?:date|datetime|epochms):[^}]*\}\}/g;
+function keepsDateTokens(original, variant) {
+  const tokens = typeof original === 'string' ? original.match(DATE_TOKEN) : null;
+  if (!tokens) return true;
+  const text = typeof variant === 'string' ? variant : JSON.stringify(variant === undefined ? null : variant);
+  return tokens.every((t) => text.includes(t));
+}
+
 // Mutants of a whole scenario, in step order. Ids are stable across heads:
 // scenario/step/site/operator/variant. A mutant with `rest` (a carried value)
 // runs the rewritten rest of the scenario after its step. `keep(site, step,
@@ -174,6 +187,8 @@ function mutantsOf(scenario, operators, { columnsOf = () => [], keep = null } = 
           : site.kind === 'column' ? (op.column ? op.column(site) : [])
             : (op.value ? op.value(site.value, site) : []);
         for (const v of variants) {
+          if (site.kind === 'pair' ? !keepsDateTokens(site.pair && site.pair.value, v.pairs)
+            : site.kind !== 'column' && !keepsDateTokens(site.value, v.value)) continue;
           let mutated = site.build(site.kind === 'pair' ? v.pairs : site.kind === 'column' ? v : v.value);
           let rest = v.carry === true && site.container === 'body' ? carriedRest(scenario, stepIndex, site, v.value) : null;
           if (v.carry === 'key' && site.container === 'sql') ({ step: mutated, rest } = carriedKey(scenario, stepIndex, step, site.value, v.value));
@@ -193,4 +208,4 @@ function mutantsOf(scenario, operators, { columnsOf = () => [], keep = null } = 
   return out;
 }
 
-module.exports = { sitesOf, mutantsOf, parsePairs, leaves };
+module.exports = { sitesOf, mutantsOf, parsePairs, leaves, keepsDateTokens };

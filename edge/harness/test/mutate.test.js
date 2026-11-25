@@ -229,3 +229,15 @@ test('unparseable-timestamp replaces a parseable _at literal with garbage', () =
   assert.deepStrictEqual(mutants.map((m) => [m.site, m.variant]), [['sql.valve_settings.last_clock_sync_queued_at#1', 'garbage']]);
   assert.match(mutants[0].step.sql, /last_clock_sync_queued_at='garbage'/);
 });
+
+test('a variant keeps every scenario date token verbatim, or it is dropped', () => {
+  const { keepsDateTokens } = require('../lib/mutate-sites');
+  assert.strictEqual(keepsDateTokens('{{datetime:-1h}}', '\t{{datetime:-1h}}\t'), true);
+  assert.strictEqual(keepsDateTokens('{{datetime:-1h}}', '{{DATETIME:-1H}}'), false);
+  assert.strictEqual(keepsDateTokens('{{datetime:-1h}}', '{{datet\u0000ime:-1h}}'), false);
+  assert.strictEqual(keepsDateTokens('Zone A', 'zONE a'), true);
+  const scenario = { name: 's', steps: [{ id: 'seed', sql: "INSERT INTO valve_actuation_expectations(expectation_id,device_eui,created_at) VALUES ('e1','A840410000000001','{{datetime:-1h}}')" }] };
+  const ids = mutantsOf(scenario, loadOperators(['case-flip', 'whitespace-trim']), { columnsOf: () => [] }).map((m) => m.id);
+  assert.ok(!ids.some((id) => /created_at.*case-flip/.test(id)), ids.join('\n'));
+  assert.ok(ids.some((id) => /created_at.*whitespace-trim\/pad-tab/.test(id)), ids.join('\n'));
+});

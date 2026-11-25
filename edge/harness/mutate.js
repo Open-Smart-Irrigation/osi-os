@@ -160,8 +160,10 @@ async function main() {
   const harnessSteps = new Set(scenario.steps.filter((s) => s.column).map((s) => s.id));
   const judged = (side) => (harnessSteps.size ? { ...side, records: side.records.filter((rec) => !harnessSteps.has(rec.id)) } : side);
   const run = async (label, steps, snap) => {
+    // Both sides expand the scenario's date tokens from the instant this
+    // control or mutant starts, so a time-relative literal is the same text.
     const common = { snapshot: snap.db, steps, vars: snap.vars, ticks, rounds: o.rounds, scoped: o.scoped, cloud: scenario.cloud === true,
-      scenarioName: scenario.name, keep: o.keep };
+      scenarioName: scenario.name, keep: o.keep, anchorMs: Date.now() };
     const oracle = await runSide({ ...common, side: 'oracle', run: path.join(work, label + '-oracle') });
     const go = await runSide({ ...common, side: 'go', goCmd: o.cmd, goEnv: env.goEnv, run: path.join(work, label + '-go') });
     return { oracle, go };
