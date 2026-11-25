@@ -180,3 +180,51 @@ test('anchorTimeZone: a zone-local "today" stays green at any hour of either run
   // The zone applies only to that step's dates; other steps keep the UTC day.
   assert.strictEqual(compare(mk(Date.parse('2026-11-23T19:00:00Z'), '2026-11-23'), mk(Date.parse('2026-11-24T19:00:00Z'), '2026-11-24')).pass, true);
 });
+
+// A date-time stamp that opens with a dash date ("2026-11-24 00:00:00 GMT",
+// the imported form of the scheduler's last_triggered_at) is the run's own
+// day in a step marked anchorTimeZone. Anywhere else it may be an echoed
+// scenario literal and stays absolute.
+const stampCassette = (anchorMs, stamp, tz, secondStamp) => ({ meta: { anchorDay: new Date(anchorMs).toISOString().slice(0, 10), anchorMs },
+  steps: [{ id: 's', kind: 'sql', ...(tz && { anchorTimeZone: tz }),
+    db: { irrigation_schedules: { added: [], removed: [], changed: [{ __rowid: 1, cols: { last_triggered_at: { from: null, to: stamp } } }] } } },
+  ...(secondStamp === undefined ? [] : [{ id: 'echo', kind: 'sql',
+    db: { app_settings: { added: [{ __rowid: 1, value: JSON.stringify({ time: secondStamp }) }], removed: [], changed: [] } } }])] });
+test('anchorTimeZone: an imported dash-date stamp is the run\'s own day', () => {
+  const a = stampCassette(Date.parse('2026-11-24T01:11:45Z'), '2026-11-24 00:00:00 GMT', 'UTC');
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-25T11:40:57Z'), '2026-11-25 00:00:00 GMT', 'UTC')).pass, true);
+  // Controls: a one-day shift, another time of day, or the ISO form of the same instant go red.
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-25T11:40:57Z'), '2026-11-24 00:00:00 GMT', 'UTC')).pass, false);
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-25T11:40:57Z'), '2026-11-25 00:00:01 GMT', 'UTC')).pass, false);
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-25T11:40:57Z'), '2026-11-25T00:00:00.000Z', 'UTC')).pass, false);
+});
+test('control: an unmarked step keeps a dash-date stamp absolute, also under a faked anchor', () => {
+  // An uplink echoes the scenario's own literal on both sides (recorded 24 Nov, the same text replayed with any anchor).
+  const a = stampCassette(Date.parse('2026-11-24T01:11:45Z'), '2026-11-20 00:00:00 UTC');
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-25T11:40:57Z'), '2026-11-20 00:00:00 UTC')).pass, true);
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-26T00:00:00Z'), '2026-11-20 00:00:00 UTC')).pass, true);
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-25T11:40:57Z'), '2026-11-21 00:00:00 UTC')).pass, false);
+});
+test('anchorTimeZone: a dash-date stamp far from the anchor stays absolute', () => {
+  const a = stampCassette(Date.parse('2026-11-24T01:11:45Z'), '2026-01-01 00:00:00 GMT', 'UTC');
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-26T01:11:45Z'), '2026-01-01 00:00:00 GMT', 'UTC')).pass, true);
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-26T01:11:45Z'), '2026-01-02 00:00:00 GMT', 'UTC')).pass, false);
+});
+test('anchorTimeZone: the stamp rule ends with the marked step', () => {
+  // The marked step's stamp follows the anchor; the next, unmarked step's echoed stamp does not.
+  const a = stampCassette(Date.parse('2026-11-24T01:11:45Z'), '2026-11-24 00:00:00 GMT', 'UTC', '2026-11-20 00:00:00 UTC');
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-25T11:40:57Z'), '2026-11-25 00:00:00 GMT', 'UTC', '2026-11-20 00:00:00 UTC')).pass, true);
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-26T00:00:00Z'), '2026-11-26 00:00:00 GMT', 'UTC', '2026-11-20 00:00:00 UTC')).pass, true);
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-25T11:40:57Z'), '2026-11-25 00:00:00 GMT', 'UTC', '2026-11-21 00:00:00 UTC')).pass, false);
+});
+test('anchorTimeZone: a stamp is anchored on the zone\'s local day', () => {
+  const zone = 'Europe/Zurich';
+  // Recorded 23:30Z (00:30 the next day in the zone), replayed two days later at 22:30Z (23:30 local).
+  const a = stampCassette(Date.parse('2026-11-23T23:30:00Z'), '2026-11-24 00:00:00 GMT', zone);
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-25T22:30:00Z'), '2026-11-25 00:00:00 GMT', zone)).pass, true);
+  // Control: without the zone the UTC days of the two stamps differ by one, and by two from the anchors.
+  assert.strictEqual(compare(stampCassette(Date.parse('2026-11-23T23:30:00Z'), '2026-11-24 00:00:00 GMT'),
+    stampCassette(Date.parse('2026-11-25T22:30:00Z'), '2026-11-25 00:00:00 GMT')).pass, false);
+  // A real one-day difference in the zone still goes red.
+  assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-25T22:30:00Z'), '2026-11-26 00:00:00 GMT', zone)).pass, false);
+});

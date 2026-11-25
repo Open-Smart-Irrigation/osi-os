@@ -76,6 +76,7 @@
     },
     {
       "id": "import-parseable-utc-stamp",
+      "anchorTimeZone": "UTC",
       "why": "Review fixture data for the paired parity probe.",
       "sql": "UPDATE irrigation_schedules SET last_triggered_at='{{date:+0}} 00:00:00 GMT' WHERE irrigation_zone_id=1"
     },
@@ -85,6 +86,7 @@
     },
     {
       "id": "seed-duration-or-invalid-threshold",
+      "anchorTimeZone": "UTC",
       "why": "Review fixture data for the paired parity probe.",
       "sql": "UPDATE irrigation_schedules SET last_triggered_at=NULL,duration_minutes=20.5 WHERE irrigation_zone_id=1"
     },

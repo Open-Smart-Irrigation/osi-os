@@ -17,6 +17,7 @@ const DAY_MS = 86400000;
 const DAY_WINDOW = 30;
 const DAY_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DATE_SLASH = /(\d{4})\/(\d{2})\/(\d{2})/g;
+const DATE_DASH_TIME = /(\d{4})-(\d{2})-(\d{2})(?= \d{2}:\d{2})/g;
 
 // The UTC day a cassette side ran on: explicit meta.anchorDay, else the UTC
 // date of meta.recordedAt. Null when neither is present (no day normalisation).
@@ -62,14 +63,19 @@ function make(anchorDay) {
   // Calendar-relative dates near the anchor become <day±N>. Dash dates only
   // as the whole value (a bare YYYY-MM-DD field); slash dates also embedded
   // in longer text, because the scheduler stores backend-computed legacy
-  // "YYYY/MM/DD 00:00:00 GMT" stamps. Embedded dash dates (an echo of a
-  // scenario literal inside a longer string, e.g. "eui|YYYY-MM-DDTHH:MMZ")
-  // stay absolute: both sides echo the same text. JSON-looking text is left
-  // for the json-text branch.
+  // "YYYY/MM/DD 00:00:00 GMT" stamps. A dash date that opens a date-time
+  // stamp ("2026-11-25 00:00:00 GMT") is a calendar day only in a step marked
+  // anchorTimeZone, whose dates are the run's own day. Elsewhere an embedded
+  // dash date (an echo of a scenario literal inside a longer string, e.g.
+  // "eui|YYYY-MM-DDTHH:MMZ" or an uplink's "2026-11-20 00:00:00 UTC") stays
+  // absolute: both sides echo the same text. JSON-looking text is left for
+  // the json-text branch.
+  let stampDays = false;
   const daySub = (s) => {
     if (anchor === null || s.startsWith('{') || s.startsWith('[')) return s;
     if (DAY_ONLY.test(s)) { const r = dayRel(...DAY_ONLY.exec(s).slice(1)); if (r) return r; return s; }
-    return s.replace(DATE_SLASH, (whole, y, mo, d) => dayRel(y, mo, d) || whole);
+    const slashed = s.replace(DATE_SLASH, (whole, y, mo, d) => dayRel(y, mo, d) || whole);
+    return stampDays ? slashed.replace(DATE_DASH_TIME, (whole, y, mo, d) => dayRel(y, mo, d) || whole) : slashed;
   };
   function str(s, key) {
     if (key === 'reason' && s.startsWith('one_time_open:')) {
@@ -114,11 +120,13 @@ function make(anchorDay) {
     }
     return v;
   }
-  // Normalise one step against another day (a zone-local "today"), keeping
-  // the identifier numbering shared with every other step.
+  // Normalise one step against another day (a zone-local "today"), reading
+  // its date-time stamps as calendar days, and keeping the identifier
+  // numbering shared with every other step.
   function withAnchorDay(day, fn) {
     anchor = day ? Date.parse(day + 'T00:00:00Z') : defaultAnchor;
-    try { return fn(); } finally { anchor = defaultAnchor; }
+    stampDays = true;
+    try { return fn(); } finally { anchor = defaultAnchor; stampDays = false; }
   }
   return { value, withAnchorDay };
 }
