@@ -25,6 +25,11 @@ const valveOnceEligible = `s.kind='ONCE' AND s.once_state='PENDING' AND s.enable
 	AND s.deleted_at IS NULL AND d.deleted_at IS NULL`
 
 type valveOnceIntent struct {
+	// id is String(schedule_uuid); uuid is the stored value, which the
+	// one-time path binds back as node-sqlite3 does (a BLOB stays a BLOB, so
+	// a BLOB schedule_uuid still joins its intent) and JSON payloads write
+	// as JSON.stringify does.
+	uuid                              storedValue
 	id, command, state, fireAt        string
 	minutes, seconds                  int
 	attempted, expectation, transport sql.NullString
@@ -56,6 +61,22 @@ func (r valveOnceIntent) storedMinutes() any {
 
 func (r valveOnceIntent) marker() string { return "one_time_open:" + r.id + ":" + r.fireAt }
 
+// uuidArg binds the schedule's stored uuid; a row built without one binds id.
+func (r valveOnceIntent) uuidArg() any {
+	if r.uuid.raw != nil {
+		return r.uuid.arg()
+	}
+	return r.id
+}
+
+// uuidJSON is the schedule_uuid a one-time event payload writes.
+func (r valveOnceIntent) uuidJSON() jsvalue.Value {
+	if r.uuid.raw != nil {
+		return r.uuid.json()
+	}
+	return jsvalue.Str(r.id)
+}
+
 func (b *backend) valveOnceTick(ctx context.Context) error {
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
@@ -76,7 +97,10 @@ func (b *backend) valveOnceTick(ctx context.Context) error {
 		return err
 	}
 	defer rows.Close()
-	type due struct{ id, eui string }
+	type due struct {
+		id  storedValue
+		eui string
+	}
 	var schedules []due
 	for rows.Next() {
 		var r due
@@ -90,7 +114,7 @@ func (b *backend) valveOnceTick(ctx context.Context) error {
 	}
 	for _, r := range schedules {
 		_, err := b.db.ExecContext(ctx, `INSERT INTO valve_once_dispatch_intents(schedule_uuid,device_eui,command_id,state)
-			VALUES (?,?,?,'PENDING') ON CONFLICT(schedule_uuid) DO NOTHING`, r.id, r.eui, uuid.NewString())
+			VALUES (?,?,?,'PENDING') ON CONFLICT(schedule_uuid) DO NOTHING`, r.id.arg(), r.eui, uuid.NewString())
 		if err != nil {
 			return err
 		}
@@ -123,11 +147,12 @@ func (b *backend) valveOnceIntents(ctx context.Context, now time.Time) ([]valveO
 	var intents []valveOnceIntent
 	for rows.Next() {
 		var row valveOnceIntent
-		if err := rows.Scan(&row.id, &row.command, &row.state, &row.attempted, &row.fireAt, &row.duration,
+		if err := rows.Scan(&row.uuid, &row.command, &row.state, &row.attempted, &row.fireAt, &row.duration,
 			&row.valve.eui, &row.valve.user, &row.valve.zone, &row.valve.state, &row.valve.updated,
 			&row.expectation, &row.transport, &row.seconds); err != nil {
 			return nil, err
 		}
+		row.id = row.uuid.jsString()
 		// dispatch.js durationMinutes refuses one schedule, not the tick:
 		// Number(value) must be an integer from 1 to 255. INTEGER affinity
 		// stores an integral REAL as an integer, so only int64 can pass.
@@ -149,7 +174,7 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 			return err
 		}
 		defer tx.Rollback()
-		if _, err := tx.ExecContext(ctx, "DELETE FROM valve_once_dispatch_intents WHERE schedule_uuid=? AND state='PENDING'", row.id); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM valve_once_dispatch_intents WHERE schedule_uuid=? AND state='PENDING'", row.uuidArg()); err != nil {
 			return err
 		}
 		if err := setValveOnceSchedule(ctx, tx, row, "FIRED", loggedAt); err != nil {
@@ -170,7 +195,7 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 		// whose normalizeDevice refuses a malformed key: the intent goes UNKNOWN.
 		_, validEUI := normalizeValveDispatchEUI(row.valve.eui)
 		if !validEUI || !valveOnceSnapshotMatches(state, row.valve.eui, row.minutes) {
-			_, err := b.db.ExecContext(ctx, "UPDATE valve_once_dispatch_intents SET state='UNKNOWN',updated_at=datetime('now') WHERE schedule_uuid=? AND state IN ('PENDING','ATTEMPTED','UNKNOWN')", row.id)
+			_, err := b.db.ExecContext(ctx, "UPDATE valve_once_dispatch_intents SET state='UNKNOWN',updated_at=datetime('now') WHERE schedule_uuid=? AND state IN ('PENDING','ATTEMPTED','UNKNOWN')", row.uuidArg())
 			return errors.Join(err, errors.New("accepted one-time reservation has no matching effect snapshot"))
 		}
 		return b.finalizeValveOnce(ctx, row, now, "receipt", "", "")
@@ -201,7 +226,7 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 		phase = "invalid_timestamp"
 	case row.minutes != 0:
 		phase, _, dispatchErr = b.dispatchValve(ctx, row.valve, row.command, valveOpen, row.minutes,
-			valveDispatchOptions{scheduleID: row.id, fireAt: anchor, fireAtText: anchorText, existingID: row.expectation.String})
+			valveDispatchOptions{scheduleID: row.id, scheduleArg: row.uuidArg(), fireAt: anchor, fireAtText: anchorText, existingID: row.expectation.String})
 	}
 	if phase == "ACCEPTED" {
 		if dispatchErr != nil {
@@ -210,7 +235,7 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 		return b.finalizeValveOnce(ctx, row, now, "receipt", "", "")
 	}
 	_, err = b.db.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='UNKNOWN',updated_at=datetime('now')
-		WHERE schedule_uuid=? AND state IN ('PENDING','ATTEMPTED','UNKNOWN')`, row.id)
+		WHERE schedule_uuid=? AND state IN ('PENDING','ATTEMPTED','UNKNOWN')`, row.uuidArg())
 	return errors.Join(err, dispatchErr, fmt.Errorf("transport result %s", phase))
 }
 
@@ -226,7 +251,7 @@ func setValveOnceSchedule(ctx context.Context, tx *farmTx, row valveOnceIntent, 
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE valve_schedules SET once_state=?,once_fired_at=COALESCE(?,once_fired_at),
 		sync_version=COALESCE(sync_version,0)+1,updated_at=datetime('now') WHERE schedule_uuid=? AND UPPER(device_eui)=?
-		AND once_state='PENDING' AND deleted_at IS NULL`, state, firedAt, row.id, scope)
+		AND once_state='PENDING' AND deleted_at IS NULL`, state, firedAt, row.uuidArg(), scope)
 	return err
 }
 
@@ -260,7 +285,7 @@ func (b *backend) finalizeValveOnce(ctx context.Context, row valveOnceIntent, no
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='SENT',updated_at=datetime('now')
-		WHERE schedule_uuid=? AND state IN ('PENDING','ATTEMPTED','UNKNOWN','SENT')`, row.id); err != nil {
+		WHERE schedule_uuid=? AND state IN ('PENDING','ATTEMPTED','UNKNOWN','SENT')`, row.uuidArg()); err != nil {
 		return err
 	}
 	if err := setValveOnceSchedule(ctx, tx, row, "FIRED", row.fireAt); err != nil {
@@ -273,7 +298,7 @@ func (b *backend) finalizeValveOnce(ctx context.Context, row valveOnceIntent, no
 	}
 	if row.valve.user.Valid && row.valve.zone.Valid {
 		payload := jsvalue.Obj(
-			jsvalue.Property("schedule_uuid", jsvalue.Str(row.id)),
+			jsvalue.Property("schedule_uuid", row.uuidJSON()),
 			jsvalue.Property("command_id", jsvalue.Str(row.command)),
 			jsvalue.Property("fire_at", jsvalue.Str(row.fireAt)),
 			jsvalue.Property("proof", jsvalue.Str(proof)),
@@ -296,7 +321,7 @@ func (b *backend) skipValveOnce(ctx context.Context, row valveOnceIntent, state 
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='SKIPPED',updated_at=datetime('now')
-		WHERE schedule_uuid=? AND command_id=? AND state IN ('PENDING','ATTEMPTED','UNKNOWN','SENT')`, row.id, row.command)
+		WHERE schedule_uuid=? AND command_id=? AND state IN ('PENDING','ATTEMPTED','UNKNOWN','SENT')`, row.uuidArg(), row.command)
 	if err != nil {
 		return err
 	}
@@ -314,7 +339,7 @@ func (b *backend) skipValveOnce(ctx context.Context, row valveOnceIntent, state 
 		return err
 	}
 	if row.valve.user.Valid && row.valve.zone.Valid {
-		payload := jsvalue.Obj(jsvalue.Property("schedule_uuid", jsvalue.Str(row.id)), jsvalue.Property("fire_at", jsvalue.Str(row.fireAt)))
+		payload := jsvalue.Obj(jsvalue.Property("schedule_uuid", row.uuidJSON()), jsvalue.Property("fire_at", jsvalue.Str(row.fireAt)))
 		var created any
 		if deadline != nil {
 			phase := state.Get("phase").OrEmpty().MustString()

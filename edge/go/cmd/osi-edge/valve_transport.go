@@ -190,12 +190,22 @@ type valveDispatchOptions struct {
 	actor           string
 	schedulerReason string
 	scheduleID      string
+	scheduleArg     any // the stored schedule_uuid the intent claim binds (a BLOB stays a BLOB)
 	existingID      string
 	fireAt          time.Time
 	fireAtText      string
 	// flow carries a calibration read the caller already made (the manual
 	// route reads it before the encoder's checks, as write-strega-expectation).
 	flow *valveFlow
+}
+
+// scheduleBind is the stored schedule_uuid the one-time intent claim binds
+// (a BLOB stays a BLOB), or scheduleID when the caller has no stored value.
+func (o valveDispatchOptions) scheduleBind() any {
+	if o.scheduleArg != nil {
+		return o.scheduleArg
+	}
+	return o.scheduleID
 }
 
 // valveFlow is the zone calibration write-strega-expectation reads for a
@@ -326,7 +336,7 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	if options.scheduleID != "" {
 		result, err := tx.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='ATTEMPTED',
 			attempted_at=COALESCE(attempted_at, ?), updated_at=datetime('now') WHERE schedule_uuid=? AND state IN ('PENDING','UNKNOWN')`,
-			valveISO(now), options.scheduleID)
+			valveISO(now), options.scheduleBind())
 		if err != nil {
 			return "write_failed", "", err
 		}

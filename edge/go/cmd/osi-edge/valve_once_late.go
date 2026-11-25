@@ -30,10 +30,11 @@ func (b *backend) correctLateValveOnce(ctx context.Context, now time.Time) error
 	var candidates []valveOnceIntent
 	for rows.Next() {
 		var r valveOnceIntent
-		if err := rows.Scan(&r.expectation, &r.transport, &r.seconds, &r.id, &r.command, &r.attempted,
+		if err := rows.Scan(&r.expectation, &r.transport, &r.seconds, &r.uuid, &r.command, &r.attempted,
 			&r.fireAt, &r.duration, &r.valve.eui, &r.valve.user, &r.valve.zone); err != nil {
 			return err
 		}
+		r.id = r.uuid.jsString()
 		candidates = append(candidates, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -60,7 +61,7 @@ func (b *backend) correctLateValveOnceIntent(ctx context.Context, row valveOnceI
 			AND json_extract(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END,'$.schedule_uuid')=?
 			AND json_extract(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END,'$.fire_at')=?
 			ORDER BY created_at DESC LIMIT 1`, recent[:10], valveISO(now.Add(24 * time.Hour))[:10], recent,
-			valveISO(now), row.valve.eui, row.id, row.fireAt).Scan(&raw)
+			valveISO(now), row.valve.eui, row.uuidArg(), row.fireAt).Scan(&raw)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -109,7 +110,7 @@ func (b *backend) finalizeLateValveOnce(ctx context.Context, row valveOnceIntent
 	result, err := tx.ExecContext(ctx, `UPDATE valve_schedules SET once_state='FIRED',once_fired_at=?,
 		sync_version=COALESCE(sync_version,0)+1,updated_at=datetime('now') WHERE schedule_uuid=? AND once_state='SKIPPED'
 		AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM valve_once_dispatch_intents WHERE schedule_uuid=? AND state='SKIPPED')`,
-		row.fireAt, row.id, row.id)
+		row.fireAt, row.uuidArg(), row.uuidArg())
 	if err != nil {
 		return err
 	}
@@ -123,7 +124,7 @@ func (b *backend) finalizeLateValveOnce(ctx context.Context, row valveOnceIntent
 	}
 	if row.valve.user.Valid && row.valve.zone.Valid {
 		payload := jsvalue.Obj(
-			jsvalue.Property("schedule_uuid", jsvalue.Str(row.id)),
+			jsvalue.Property("schedule_uuid", row.uuidJSON()),
 			jsvalue.Property("fire_at", jsvalue.Str(row.fireAt)),
 			jsvalue.Property("expectation_id", jsvalue.Str(observed.id)),
 			jsvalue.Property("proof", jsvalue.Str("observed_open")),
