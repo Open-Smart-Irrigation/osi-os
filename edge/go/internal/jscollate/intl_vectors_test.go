@@ -139,11 +139,11 @@ func TestCompareMatchesGatewayCodePointSweep(t *testing.T) {
 		}
 		text.WriteString(strconv.FormatInt(int64(cps[i]), 16))
 	}
+	if dump := os.Getenv("OSI_INTL_SWEEP_DUMP"); dump != "" {
+		_ = os.WriteFile(dump, []byte(text.String()), 0o644)
+	}
 	sum := sha256.Sum256([]byte(text.String()))
 	if got := hex.EncodeToString(sum[:]); got != want.SHA256 {
-		if dump := os.Getenv("OSI_INTL_SWEEP_DUMP"); dump != "" {
-			_ = os.WriteFile(dump, []byte(text.String()), 0o644)
-		}
 		t.Errorf("code-point sweep digest %s, gateway %s", got, want.SHA256)
 	}
 }

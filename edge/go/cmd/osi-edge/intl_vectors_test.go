@@ -24,6 +24,16 @@ func intlVectorsPath() string {
 	return "../../../vectors/intl-gateway.vectors.json"
 }
 
+// The process-zone rows of every gateway run: the emulator guest (with
+// /etc/TZ rows), its repeat with the guest clock in July, and the Pi 5 board.
+func intlGatewayRuns() []string {
+	if p := os.Getenv("OSI_INTL_VECTORS"); p != "" {
+		return []string{p}
+	}
+	return []string{"../../../vectors/intl-gateway.vectors.json", "../../../vectors/intl-gateway-summer.vectors.json",
+		"../../../vectors/intl-pi5.vectors.json"}
+}
+
 // One child node's view of its process zone (generate-intl.js PROCESS_PROBE).
 type intlProbe struct {
 	Error    string         `json:"error"`
@@ -60,9 +70,11 @@ type intlVectors struct {
 	} `json:"sections"`
 }
 
-func loadIntlVectors(t *testing.T) intlVectors {
+func loadIntlVectors(t *testing.T) intlVectors { return loadIntlVectorsFile(t, intlVectorsPath()) }
+
+func loadIntlVectorsFile(t *testing.T, path string) intlVectors {
 	t.Helper()
-	raw, err := os.ReadFile(intlVectorsPath())
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +222,12 @@ func processZoneCases(t *testing.T, v intlVectors) []processZoneCase {
 // only the emulator guest also rewrites /etc/TZ (--etc-tz). The x86
 // oracle's rows depend on its host's zone files and are skipped.
 func TestProcessZoneMatchesGateway(t *testing.T) {
-	v := loadIntlVectors(t)
+	for _, path := range intlGatewayRuns() {
+		t.Run(filepath.Base(path), func(t *testing.T) { checkProcessZoneRun(t, loadIntlVectorsFile(t, path)) })
+	}
+}
+
+func checkProcessZoneRun(t *testing.T, v intlVectors) {
 	if v.Sections.Facts.Arch != "arm64" {
 		t.Skip("not gateway vectors: process-zone rows depend on the generating host")
 	}
@@ -269,5 +286,60 @@ func TestProcessZoneMatchesGateway(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The guest and the Pi 5 board run the same image's node: every section but
+// the facts and the process zone (host-specific) agrees, apart from the last
+// date instant, which is the day each generator ran.
+func TestGatewayRunsAgree(t *testing.T) {
+	if os.Getenv("OSI_INTL_VECTORS") != "" {
+		t.Skip("one vector file given")
+	}
+	read := func(path string) map[string]json.RawMessage {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v struct {
+			Sections map[string]json.RawMessage `json:"sections"`
+		}
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatal(err)
+		}
+		return v.Sections
+	}
+	guest, board := read("../../../vectors/intl-gateway.vectors.json"), read("../../../vectors/intl-pi5.vectors.json")
+	for _, name := range []string{"collation", "collation_sweep", "collation_fuzz", "case", "case_sweep", "normalize", "zone_names"} {
+		if string(guest[name]) != string(board[name]) {
+			t.Errorf("section %s differs between the guest and the Pi 5", name)
+		}
+	}
+	dropLast := func(raw json.RawMessage) string {
+		var d struct {
+			Instants []float64 `json:"instants"`
+			Formats  map[string]struct {
+				Rows []struct {
+					Zone   string   `json:"zone"`
+					Values []string `json:"values"`
+				} `json:"rows"`
+			} `json:"formats"`
+		}
+		if err := json.Unmarshal(raw, &d); err != nil {
+			t.Fatal(err)
+		}
+		d.Instants = d.Instants[:len(d.Instants)-1]
+		for _, f := range d.Formats {
+			for i := range f.Rows {
+				if n := len(f.Rows[i].Values); n > 0 {
+					f.Rows[i].Values = f.Rows[i].Values[:n-1]
+				}
+			}
+		}
+		out, _ := json.Marshal(d)
+		return string(out)
+	}
+	if dropLast(guest["date_time_format"]) != dropLast(board["date_time_format"]) {
+		t.Errorf("date_time_format differs between the guest and the Pi 5")
 	}
 }

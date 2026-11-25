@@ -17,8 +17,9 @@ type Host struct {
 // (TimeZone::detectHostTimeZone and putil.cpp uprv_tzname/uprv_timezone),
 // over OpenWrt's musl 1.2.5 (src/time/__tz.c with OpenWrt's
 // 110-read_timezone_from_fs.patch). name is what
-// Intl.DateTimeFormat().resolvedOptions().timeZone reports ("" when ICU
-// built a fixed zone from a non-IANA ID, which JS sees as undefined).
+// Intl.DateTimeFormat().resolvedOptions().timeZone reports: the canonical
+// form of the host ID, also for a fixed zone, or "" (JS undefined) when Intl
+// does not know the ID.
 //
 // The steps, in ICU's order:
 //  1. TZ, when set and Olson-shaped (isValidOlsonID, which an empty TZ passes),
@@ -33,7 +34,8 @@ type Host struct {
 // Without U_TIMEZONE (musl) libc's raw offset is computed from mktime at
 // start and moves by an hour when the start instant is in DST, so a CET rule
 // in /etc/TZ gives Europe/Brussels to a Node started in winter and a fixed UTC
-// zone to one started in summer. Not modelled: ICU's search of
+// zone (still reported as Europe/Brussels) to one started in DST;
+// edge/vectors/intl-pi5 and intl-gateway*.vectors.json show both. Not modelled: ICU's search of
 // /usr/share/zoneinfo for a copy of a non-symlinked /etc/localtime (the image
 // ships no zoneinfo).
 func HostZone(h Host, now time.Time) (loc *time.Location, name string) {
@@ -75,7 +77,9 @@ func HostZone(h Host, now time.Time) (loc *time.Location, name string) {
 			return zone, Canonical(id)
 		}
 	}
-	return time.FixedZone(id, raw), ""
+	// A fixed zone keeps the host ID, which Intl still canonicalises: "CET"
+	// reports Europe/Brussels while every Date offset is libc's raw offset.
+	return time.FixedZone(id, raw), Canonical(id)
 }
 
 type libcZone struct {
