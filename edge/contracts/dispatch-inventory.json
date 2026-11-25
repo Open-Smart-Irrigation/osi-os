@@ -1905,7 +1905,7 @@
               "excerpt": "async function emitPendingClears({ db, now, warn, transport, transportFactory })"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:93",
+              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:92",
               "excerpt": "func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con"
             }
           ]
@@ -3536,16 +3536,16 @@
           "what": "The lifecycle binding's retired and live schedule lists are sorted with lifecycleScheduleSort (a stable String.prototype.localeCompare sort): of two schedule_uuid equal but for case the lower-case one comes first",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:94",
           "jsExcerpt": "function lifecycleScheduleSort(a, b) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:226",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:225",
           "goExcerpt": "const order = \" ORDER BY schedule_uuid COLLATE NOCASE, schedule_uuid DESC\"",
           "order": 6,
           "probe": "edge/harness/scenarios/r5-conn-lifecycle-case.json#managed-pause",
           "status": "ok",
           "finding": "fix round connections, item 6 (unordered-result audit)",
-          "note": "COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). Since the mutation triage the lists are sorted with golang.org/x/text/collate (CLDR root, as ICU's localeCompare): ignorable NUL and BOM, punctuation before digits, digits before letters (probe r6-mut-lifecycle-collation). Two ids that collate equal keep the SQL order, where Node-RED keeps its query's row order.",
+          "note": "COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). Since the mutation triage the lists are sorted as ICU's localeCompare: ignorable NUL and BOM, punctuation before digits, digits before letters (probe r6-mut-lifecycle-collation). Since the ICU parity task the comparator is internal/jscollate (the gateway's small ICU 75.1, CLDR 45 root: radical-stroke Han, Unicode 15.1 symbols, canonical equivalence; probe r7-icu-lifecycle-collation, RED with golang.org/x/text/collate). Two ids that collate equal keep the SQL order, where Node-RED keeps its query's row order.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:405",
+              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:402",
               "excerpt": "func lifecycleScheduleSort(rows []jsvalue.Value) {"
             }
           ]
@@ -3555,7 +3555,7 @@
           "what": "lifecycleScheduleSort's localeCompare order for schedule_uuid text outside the UUID alphabet (a leading NUL, punctuation, digits against letters)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:94",
           "jsExcerpt": "function lifecycleScheduleSort(a, b) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:405",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:402",
           "goExcerpt": "func lifecycleScheduleSort(rows []jsvalue.Value) {",
           "probe": "edge/harness/scenarios/r6-mut-lifecycle-collation.json#managed-pause",
           "finding": "mutation-triage-lifecycle-collation",
