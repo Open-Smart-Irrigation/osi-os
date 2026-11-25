@@ -397,7 +397,7 @@ func (b *backend) supersedeLifecycleClear(ctx context.Context, eui string, contr
 
 // lifecycleScheduleSort is push.js lifecycleScheduleSort:
 // String(a.schedule_uuid).localeCompare(String(b.schedule_uuid)), a stable
-// sort. Node's localeCompare is ICU's root collation (the oracle resolves
+// sort; fixedScheduleSnapshot sorts with the same comparator. Node's localeCompare is ICU's root collation (the oracle resolves
 // en-US); golang.org/x/text/collate implements the same CLDR root order:
 // punctuation and spaces before digits, digits before letters, lower case
 // before upper case, U+0000 and U+FEFF ignorable. A collator is not safe for

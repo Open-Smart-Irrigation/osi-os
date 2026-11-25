@@ -2539,6 +2539,19 @@
           "status": "ok",
           "finding": "GEN2-prepare",
           "note": "New in round 2: Go prepared the transition (three QUEUED plan rows, the stored transition, last_clock_sync_queued_at) and refused only at the flush. Since the refusal now comes first, the skipped-flush path (JS enqueueValveCommand throws, Go used to log and apply) is no longer reachable with such a key."
+        },
+        {
+          "id": "fixed-snapshot-collation",
+          "what": "The fixed transition's source_schedule_snapshot is sorted with String(a.schedule_uuid).localeCompare(...): of ids equal but for case the lower-case one first, '_' before '-'",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:414",
+          "jsExcerpt": "    .sort((a, b) => String(a.schedule_uuid).localeCompare(String(b.schedule_uuid))), clock_timezone: String(clockTimezone || 'UTC') };",
+          "go": "edge/go/cmd/osi-edge/valve_plan.go:467",
+          "goExcerpt": "\tlifecycleScheduleSort(active)",
+          "probe": "edge/harness/scenarios/r6-mut-fixed-snapshot-collation.json#first-gen2-clock-ack-with-weekly-plan",
+          "finding": "mutation-triage-lifecycle-collation",
+          "note": "The second localeCompare sort of push.js, found while fixing zone-schedule/lifecycle-collation; Go sorted by bytes.",
+          "order": 6,
+          "status": "ok"
         }
       ]
     },

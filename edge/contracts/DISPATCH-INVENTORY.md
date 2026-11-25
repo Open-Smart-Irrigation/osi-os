@@ -87,7 +87,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-24 entries, 248 checks: 246 ok, 2 open. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+24 entries, 249 checks: 247 ok, 2 open. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 | Entry | Check | Finding | Note |
 |---|---|---|---|
@@ -108,7 +108,7 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [valve-clock-housekeeping](#valve-clock-housekeeping) | timer | `valve-clock-tick` | `GO/valve_timers.go:23` | enqueue, flush, outbox, push-state, schedule-state | 17 ok / 0 open |
 | [valve-schedules-write](#valve-schedules-write) | http | `POST /api/valves/:deveui/schedules`, `POST /api/valves/:deveui/plan/resend` | `GO/valve_schedule_api.go:89` | enqueue, flush, outbox, history, push-state, schedule-state | 12 ok / 0 open |
 | [valve-schedules-read](#valve-schedules-read) | http | `GET /api/valves/:deveui/schedules` | `GO/valve_schedule_api.go:89` | history, enqueue, flush, outbox | 6 ok / 0 open |
-| [strega-uplink](#strega-uplink) | uplink | `strega` | `GO/valve_uplink.go:25` | device-update, enqueue, flush, outbox, history, valve-state, device-data | 9 ok / 0 open |
+| [strega-uplink](#strega-uplink) | uplink | `strega` | `GO/valve_uplink.go:25` | device-update, enqueue, flush, outbox, history, valve-state, device-data | 10 ok / 0 open |
 | [outbox-valve-runtime](#outbox-valve-runtime) | shared | `emitPlanRuntime` | `GO/valve_plan_runtime.go:53` | outbox | 3 ok / 0 open |
 | [outbox-valve-archive](#outbox-valve-archive) | shared | `emitValveActuationArchive` | `GO/valve_plan_runtime.go:167` | outbox | 1 ok / 0 open |
 | [startup](#startup) | startup | `main` | `GO/main.go:24` | cloud-mqtt, file-write, process-start | 2 ok / 2 open |
@@ -321,6 +321,7 @@ uplink `strega`, Go `GO/valve_uplink.go:25`. Effects: device-update, enqueue, fl
 | 4 | — | Process STREGA's in-memory uplink dedup (uplink-dedup isDuplicateUplink, source strega, keyed by the event) drops a repeat of the same uplink before the decoder, after the field-tester, devEui and profile-kind checks *Dispatch round 4: row added. The repeat writes nothing on either side. Profile-kind precedence (stregaProfileKind) sits between the two checks and is covered by the profile row.* | `flows.json:9303` | `GO/valve_uplink.go:66` | `dispatch/r4-dispatch-uplink-field-tester.json#report-open-repeat` | ok |
 | 4 | 40 | Observation writes device_data and devices.current_state | `flows.json:9331` | `GO/valve_uplink.go:25-120` | `070-timed-open.json#report-open` | ok |
 | 5 | — | The fixed-plan transition is prepared under withValveWriter, whose normalizeDevice refuses a non-16-hex key before any write: the promotion row (transition PENDING) stays, and no plan row, clock stamp or prepared transition is written *New in round 2: Go prepared the transition (three QUEUED plan rows, the stored transition, last_clock_sync_queued_at) and refused only at the flush. Since the refusal now comes first, the skipped-flush path (JS enqueueValveCommand throws, Go used to log and apply) is no longer reachable with such a key.* | `NR/osi-valve-control/push.js:538-541` | `GO/valve_plan_generation.go:57-59` | `r2-dispatch-gen2-nonhex.json#first-gen2-clock-ack-with-weekly-plan` | ok |
+| 6 | — | The fixed transition's source_schedule_snapshot is sorted with String(a.schedule_uuid).localeCompare(...): of ids equal but for case the lower-case one first, '_' before '-' *The second localeCompare sort of push.js, found while fixing zone-schedule/lifecycle-collation; Go sorted by bytes.* | `NR/osi-valve-control/push.js:414` | `GO/valve_plan.go:467` | `r6-mut-fixed-snapshot-collation.json#first-gen2-clock-ack-with-weekly-plan` | ok |
 
 ### outbox-valve-runtime
 

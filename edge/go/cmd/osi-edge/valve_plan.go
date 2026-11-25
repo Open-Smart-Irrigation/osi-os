@@ -462,9 +462,9 @@ func fixedValveSnapshot(schedules []jsvalue.Value, fallback string) jsvalue.Valu
 			break
 		}
 	}
-	sort.SliceStable(active, func(i, j int) bool {
-		return active[i].Get("schedule_uuid").MustString() < active[j].Get("schedule_uuid").MustString()
-	})
+	// .sort((a, b) => String(a.schedule_uuid).localeCompare(String(b.schedule_uuid))),
+	// the comparator of lifecycleScheduleSort.
+	lifecycleScheduleSort(active)
 	// push.js resolvedClockTimezone is String(timezone || fallback || 'UTC'),
 	// and fixedScheduleSnapshot writes String(that || 'UTC'): a Buffer
 	// timezone is stored as its decoded text, an empty one as 'UTC'.
