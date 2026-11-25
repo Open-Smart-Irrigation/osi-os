@@ -149,7 +149,41 @@ function initEnv(run, { radio, scoped }) {
   return env;
 }
 
-async function startCommand({ run, command, fixtureDb, scoped = false, cloud = false, extraEnv = {}, useInitEnv = false, reuseDb = false, brokers, cloudConnect }) {
+// The boot runner (edge/boot/run-sync-init.js) before every Go start, as the
+// osi-edge init runs it on a device (edge/package/files/etc/init.d/osi-edge,
+// run_boot_runner): the frozen Node-RED boot node "Sync Init Schema +
+// Triggers" with its data repairs (zone and device gateway EUI backfills,
+// irrigation event uuids), on the database Go is about to open, with the
+// DEVICE_EUI Go gets. Like the init, exit 0 or 1 goes on and any other status
+// refuses the start. OSI_HARNESS_NO_BOOT_RUNNER=1 (or bootRunner: false)
+// starts Go on the database as it is.
+const BOOT_DIR = path.join(ROOT, 'edge/boot');
+const BOOT_SQLITE_NODE = path.join(ROOT, 'scripts/fixtures/release-smoke/node_modules/node-red-node-sqlite');
+function bootNode() {
+  const { pinned } = oracleExecutable();
+  // Never a preload wrapper (OSI_ORACLE_NODE may name one): the runner gets
+  // its DEVICE_EUI from this environment, like the init passes it.
+  const bin = process.env.OSI_ORACLE_NODE_REAL || path.join(process.env.HOME || '', '.local/node-v' + pinned + '-linux-x64/bin/node');
+  const got = spawnSync(bin, ['-p', 'process.versions.node'], { encoding: 'utf8' });
+  if (got.status !== 0 || got.stdout.trim() !== pinned) throw new Error('boot runner needs Node ' + pinned + ' at ' + bin + ' (set OSI_ORACLE_NODE_REAL)');
+  return bin;
+}
+function runBootRunner(run, db, deviceEui) {
+  if (!fs.existsSync(path.join(BOOT_SQLITE_NODE, 'sqlite.js'))) throw new Error('boot runner needs `npm ci --prefix scripts/fixtures/release-smoke` (' + BOOT_SQLITE_NODE + ')');
+  const node = bootNode();
+  // The Node-RED user directory the runner imports osi-db-helper from.
+  const userDir = require('../../boot/parity').makeUserDir(path.join(run, 'boot-userdir'));
+  const env = { PATH: process.env.PATH, TZ: 'UTC', LANG: 'C.UTF-8', OSI_BOOT_DB: db, OSI_BOOT_NODE_RED_DIR: userDir, OSI_BOOT_SQLITE_NODE_DIR: BOOT_SQLITE_NODE };
+  if (deviceEui !== undefined) env.DEVICE_EUI = deviceEui;
+  const t0 = Date.now();
+  const r = spawnSync(node, [path.join(BOOT_DIR, 'run-sync-init.js')], { encoding: 'utf8', env, timeout: 120000, killSignal: 'SIGKILL' });
+  fs.writeFileSync(path.join(run, 'boot-runner.log'), (r.stdout || '') + (r.stderr || '') + 'exit=' + r.status + ' signal=' + r.signal + ' ms=' + (Date.now() - t0) + '\n');
+  if (r.status !== 0 && r.status !== 1) throw new Error('boot runner exit ' + r.status + (r.signal ? ' (' + r.signal + ')' : '') + '; see ' + path.join(run, 'boot-runner.log'));
+  return r.status;
+}
+
+async function startCommand({ run, command, fixtureDb, scoped = false, cloud = false, extraEnv = {}, useInitEnv = false, reuseDb = false, brokers, cloudConnect,
+  bootRunner = process.env.OSI_HARNESS_NO_BOOT_RUNNER !== '1' }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
   const db = path.join(run, 'data/db/farming.db');
   if (reuseDb) fs.accessSync(db);
@@ -183,9 +217,7 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
   const out = fs.openSync(path.join(run, 'backend.log'), 'w');
   const [cmd, ...args] = command;
   const gui = guiFixture(run);
-  const child = spawn(cmd, args, {
-    cwd: run, stdio: ['ignore', out, out],
-    env: useInitEnv ? { PATH: process.env.PATH, HOME: run, ...initEnv(run, { radio: f.radio, scoped }),
+  const env = useInitEnv ? { PATH: process.env.PATH, HOME: run, ...initEnv(run, { radio: f.radio, scoped }),
       OSI_EDGE_GUI_DIR: gui, OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
       OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + mqtt, OSI_EDGE_TEST_HOOKS: '1', OSI_EDGE_TEST_NONCE: nonce,
       // Never the init's real default broker: the cloud stand-in, or none.
@@ -193,8 +225,16 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
       : { PATH: process.env.PATH, HOME: run, ...SHARED_ENV, OSI_SCOPED_ACCESS: scoped ? '1' : '0',
       OSI_EDGE_GUI_DIR: gui, OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
       OSI_EDGE_MQTT_URL: 'tcp://127.0.0.1:' + mqtt, CHIRPSTACK_API_URL: f.radio, OSI_EDGE_TEST_HOOKS: '1', OSI_EDGE_TEST_NONCE: nonce,
-      ...(cloudUrl && { OSI_CLOUD_BROKER_URL: cloudUrl }), ...extraEnv },
-  });
+      ...(cloudUrl && { OSI_CLOUD_BROKER_URL: cloudUrl }), ...extraEnv };
+  if (bootRunner) {
+    try { runBootRunner(run, db, env.DEVICE_EUI); }
+    catch (error) {
+      try { await ctl(f.control, '/stop'); } catch { fakes.kill('SIGKILL'); }
+      fs.closeSync(out);
+      throw error;
+    }
+  }
+  const child = spawn(cmd, args, { cwd: run, stdio: ['ignore', out, out], env });
   fs.closeSync(out);
   async function stop() {
     child.kill('SIGTERM');
@@ -234,4 +274,4 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
     stop,
   };
 }
-module.exports = { startNodeRed, startCommand, request, SHARED_ENV, oracleExecutable };
+module.exports = { startNodeRed, startCommand, request, SHARED_ENV, oracleExecutable, runBootRunner };

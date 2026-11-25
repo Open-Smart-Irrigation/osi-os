@@ -7,7 +7,7 @@
 // "Inventory pass".
 //
 //   node edge/harness/inventory-mutate.js --backend-cmd BIN --out DIR
-//        [--quick] [--rows REGEX] [--jobs N] [--chunk N] [--depth N] [--rounds N]
+//        [--quick] [--rows REGEX] [--groups REGEX] [--jobs N] [--chunk N] [--depth N] [--rounds N]
 //
 // Full mode reads each check's js, go and refs lines plus the functions they
 // call (--depth, default 1), keeps every literal and every variant. --quick
@@ -40,6 +40,7 @@ function args(argv) {
     else if (a === '--out') o.out = path.resolve(next());
     else if (a === '--quick') o.quick = true;
     else if (a === '--rows') o.rows = new RegExp(next());
+    else if (a === '--groups') o.groups = new RegExp(next());
     else if (a === '--jobs') o.jobs = Number(next());
     else if (a === '--chunk') o.chunk = Number(next());
     else if (a === '--depth') o.depth = Number(next());
@@ -69,8 +70,7 @@ function columnsReader() {
   };
 }
 
-// The noapp probes need CHIRPSTACK_APP_ACTUATORS blank on both sides.
-const NOAPP = (scenario) => /noapp/.test(scenario.name);
+const groupName = (scenarioFile) => scenarioFile.replace(/^edge\/harness\/scenarios\//, '').replace(/\.json$/, '').replace(/[^A-Za-z0-9._-]+/g, '_');
 
 // Groups: one mutate.js run per probe scenario, cut after its last probe
 // step, with each check's column steps put just before its probe step.
@@ -90,6 +90,7 @@ function plan(o) {
       let depth = o.quick ? 0 : o.depth;
       let p = planCheck(c, { root: ROOT, go, depth, columnsOf, tables, operators, quick: o.quick });
       if (p.source === 'none' && depth < o.depth) { depth = o.depth; p = planCheck(c, { root: ROOT, go, depth, columnsOf, tables, operators, quick: o.quick }); }
+      if (o.groups && !(p.scenarioFile && o.groups.test(groupName(p.scenarioFile)))) continue;
       const row = { key, entry: e.id, check: c.id, row: c.row ?? null, probe: c.probe, status: c.status, source: p.source, why: p.why, depth,
         mutantIds: [], columns: [], group: null };
       checks.push(row);
@@ -99,7 +100,7 @@ function plan(o) {
       row.columns = (p.columns || []).map((x) => x.table + '.' + x.column);
       if (!ms.length) continue;
       if (!groups.has(p.scenarioFile)) {
-        groups.set(p.scenarioFile, { key: p.scenarioFile, name: p.scenarioFile.replace(/^edge\/harness\/scenarios\//, '').replace(/\.json$/, '').replace(/[^A-Za-z0-9._-]+/g, '_'),
+        groups.set(p.scenarioFile, { key: p.scenarioFile, name: groupName(p.scenarioFile),
           scenarioFile: p.scenarioFile, scenario: p.scenario, cut: -1, columnSteps: new Map(), ids: new Set() });
       }
       const g = groups.get(p.scenarioFile);
@@ -172,11 +173,10 @@ function tasksOf(g, o, sha) {
 
 function runTask(t, o) {
   const { g, dir, n, ids, scenarioFile } = t;
-  const cmd = NOAPP(g.scenario) ? 'env -u CHIRPSTACK_APP_ACTUATORS ' + o.cmd : o.cmd;
+  // mutate.js applies the probe's environment and mode (lib/probe-env.js).
   const env = { ...process.env };
-  if (NOAPP(g.scenario)) env.OSI_ORACLE_NODE = path.join(__dirname, 'scenarios/dispatch/oracle-noapp-node.sh');
   const argv = [path.join(__dirname, 'mutate.js'), '--scenario', scenarioFile, '--operators', OPERATORS.join(','), '--ids-file', path.join(dir, 'ids-' + n + '.json'),
-    '--rounds', String(o.rounds), '--backend-cmd', cmd, '--out', path.join(dir, 'part-' + n)];
+    '--rounds', String(o.rounds), '--backend-cmd', o.cmd, '--out', path.join(dir, 'part-' + n)];
   return new Promise((resolve) => {
     const log = fs.openSync(path.join(dir, 'part-' + n + '.log'), 'w');
     const t0 = Date.now();

@@ -114,7 +114,7 @@ async function runTicks(backend, run, ticks, rounds, state) {
 }
 
 // One side of one mutant: boot on the snapshot, run steps and ticks, stop.
-async function runSide({ side, goCmd, snapshot, steps, vars, ticks, rounds = 3, scoped, cloud, run, scenarioName, keep }) {
+async function runSide({ side, goCmd, goEnv = {}, snapshot, steps, vars, ticks, rounds = 3, scoped, cloud, run, scenarioName, keep }) {
   fs.rmSync(run, { recursive: true, force: true });
   fs.mkdirSync(run, { recursive: true });
   const t0 = Date.now();
@@ -122,7 +122,7 @@ async function runSide({ side, goCmd, snapshot, steps, vars, ticks, rounds = 3, 
   let backend;
   try {
     backend = side === 'oracle' ? await startOracleFrom({ run, snapshot, scoped, cloud })
-      : await startCommand({ run, command: goCmd, fixtureDb: snapshot, scoped, cloud });
+      : await startCommand({ run, command: goCmd, fixtureDb: snapshot, scoped, cloud, extraEnv: goEnv });
     if (backend.name === 'node-red') await backend.control.settle();
     if (cloud) await backend.control.cloud('connected');
     res.bootMs = Date.now() - t0;

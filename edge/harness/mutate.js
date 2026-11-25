@@ -16,6 +16,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { loadOperators } = require('./lib/mutate-ops');
 const { mutantsOf } = require('./lib/mutate-sites');
 const { runSide, prefixPass } = require('./lib/mutate-backend');
+const { probeEnv } = require('./lib/probe-env');
 const { verdict, effectsOf, minus, stable, denumber } = require('./lib/mutate-effects');
 const { view } = require('./lib/compare');
 const { make } = require('./lib/normalize');
@@ -105,6 +106,16 @@ function brief(side) {
 async function main() {
   const o = args(process.argv.slice(2));
   const scenario = JSON.parse(fs.readFileSync(o.scenario, 'utf8'));
+  // The probe's recording environment (lib/probe-env.js) on both sides: the
+  // oracle wrapper for the prefix pass and the oracle side, the same variable
+  // change for the backend, and --scoped. A caller's OSI_ORACLE_NODE stays
+  // the Node the wrapper runs.
+  const env = probeEnv(scenario.name);
+  if (env.scoped) o.scoped = true;
+  if (env.oracleNode) {
+    if (process.env.OSI_ORACLE_NODE && !process.env.OSI_ORACLE_NODE_REAL) process.env.OSI_ORACLE_NODE_REAL = process.env.OSI_ORACLE_NODE;
+    process.env.OSI_ORACLE_NODE = env.oracleNode;
+  }
   const operators = loadOperators(o.operators);
   // With --ids-file, only the sites those ids name are expanded.
   let keep = null;
@@ -118,13 +129,14 @@ async function main() {
   if (o.limit) selected = selected.slice(0, o.limit);
   if (o.list) { for (const m of selected) console.log(m.id); console.log('MUTANTS', selected.length, 'of', all.length); return; }
   if (scenario.cloud === true) console.log('NOTE scenario uses the cloud broker (Podman required)');
+  if (env.profile || env.scoped) console.log('PROBE ENV', env.profile || 'default', env.scoped ? 'scoped' : 'legacy');
   fs.mkdirSync(o.out, { recursive: true });
   const t0 = Date.now();
   const ticks = ticksFor(scenario, o);
   const wanted = new Set(selected.map((m) => m.stepIndex));
   // `env -u NAME BIN` runs the backend without a variable (the noapp probes).
   const binary = fs.realpathSync(o.cmd[0] === 'env' ? o.cmd[o.cmd.length - 1] : o.cmd[0]);
-  const meta = { scenario: path.relative(ROOT, o.scenario), scenarioName: scenario.name, scoped: o.scoped, backendCmd: o.cmd.join(' '),
+  const meta = { scenario: path.relative(ROOT, o.scenario), scenarioName: scenario.name, scoped: o.scoped, probeEnv: env.profile, backendCmd: o.cmd.join(' '),
     backendSha256: crypto.createHash('sha256').update(fs.readFileSync(binary)).digest('hex'),
     harnessHead: execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim(),
     operators: operators.map((x) => x.name), ticks, rounds: o.rounds, continue: o.continue,
@@ -150,7 +162,7 @@ async function main() {
     const common = { snapshot: snap.db, steps, vars: snap.vars, ticks, rounds: o.rounds, scoped: o.scoped, cloud: scenario.cloud === true,
       scenarioName: scenario.name, keep: o.keep };
     const oracle = await runSide({ ...common, side: 'oracle', run: path.join(work, label + '-oracle') });
-    const go = await runSide({ ...common, side: 'go', goCmd: o.cmd, run: path.join(work, label + '-go') });
+    const go = await runSide({ ...common, side: 'go', goCmd: o.cmd, goEnv: env.goEnv, run: path.join(work, label + '-go') });
     return { oracle, go };
   };
   const saveRecords = (label, r) => fs.writeFileSync(path.join(recordsDir, label + '.json'),
