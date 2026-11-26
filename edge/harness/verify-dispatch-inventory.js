@@ -297,7 +297,7 @@ function markdown(inventory, result) {
     }
     L.push('');
   }
-  return L.join('\n');
+  return L.join('\n').trimEnd();
 }
 
 function scanText(result) {

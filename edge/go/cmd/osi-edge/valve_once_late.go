@@ -42,7 +42,7 @@ func (b *backend) correctLateValveOnce(ctx context.Context, now time.Time) error
 	}
 	for _, r := range candidates {
 		if err := b.correctLateValveOnceIntent(ctx, r, now, recent); err != nil {
-			log.Printf("late one-time correction %s: %v", r.expectation.String, err)
+			log.Printf("late one-time correction %s: %v", r.expectation.jsString(), err)
 		}
 	}
 	return nil
@@ -90,7 +90,7 @@ func (b *backend) correctLateValveOnceIntent(ctx context.Context, row valveOnceI
 	end := deadline.at.Add(time.Duration(minutes * float64(time.Minute)))
 	attempted, _ := valveAckInstant(deadline.attempted)
 	observed, err := b.valveOnceObservation(ctx, row, attempted, end)
-	if err != nil || observed.id == "" {
+	if err != nil || !observed.found() {
 		return err
 	}
 	return b.finalizeLateValveOnce(ctx, row, transport, deadline, observed, now)
@@ -129,14 +129,14 @@ func (b *backend) finalizeLateValveOnce(ctx context.Context, row valveOnceIntent
 	}
 	transport.Set(jsvalue.Property("proof", jsvalue.Str("observed_open")))
 	if _, err := tx.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
-		valveJSON(transport), row.expectation.String); err != nil {
+		valveJSON(transport), row.expectation.arg()); err != nil {
 		return err
 	}
 	if row.valve.user.Valid && row.valve.zone.Valid {
 		payload := jsvalue.Obj(
 			jsvalue.Property("schedule_uuid", row.uuidJSON()),
 			jsvalue.Property("fire_at", jsvalue.Str(row.fireAt)),
-			jsvalue.Property("expectation_id", jsvalue.Str(observed.id)),
+			jsvalue.Property("expectation_id", observed.id.json()),
 			jsvalue.Property("proof", jsvalue.Str("observed_open")),
 			jsvalue.Property("message", jsvalue.Str("Valve reported open")),
 			jsvalue.Property("observed_open_at", jsvalue.Str(valveISO(observed.at))),
@@ -154,13 +154,13 @@ func (b *backend) finalizeLateValveOnce(ctx context.Context, row valveOnceIntent
 	return tx.Commit()
 }
 
-func recordValveOnceEvent(ctx context.Context, tx *farmTx, row valveOnceIntent, reason string, payload jsvalue.Value, observedID string) error {
-	if observedID != "" {
+func recordValveOnceEvent(ctx context.Context, tx *farmTx, row valveOnceIntent, reason string, payload jsvalue.Value, observedID storedValue) error {
+	if observedID.notNull() {
 		var id int64
 		var raw sql.NullString
 		err := tx.QueryRowContext(ctx, `SELECT id,payload_json FROM irrigation_events
 			WHERE action='IRRIGATE' AND valve_deveui=? AND json_extract(CASE WHEN json_valid(payload_json)
-			THEN payload_json ELSE '{}' END,'$.expectation_id')=? LIMIT 1`, row.valve.eui, observedID).Scan(&id, &raw)
+			THEN payload_json ELSE '{}' END,'$.expectation_id')=? LIMIT 1`, row.valve.eui, observedID.arg()).Scan(&id, &raw)
 		if err == nil {
 			merged, err := valveStoredJSON(raw.String)
 			if err != nil {

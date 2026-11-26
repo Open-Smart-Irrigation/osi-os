@@ -906,7 +906,13 @@
           "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-timer-states.json#daily-tick",
           "status": "ok",
           "finding": "client-construction sweep (dispatch round 4)",
-          "note": "Dispatch round 4 sweep. No observable difference before the change (neither side writes); the order now matches the encoder. Probe needs CHIRPSTACK_API_KEY empty on both sides (oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`)."
+          "note": "Dispatch round 4 sweep. No observable difference before the change (neither side writes); the order now matches the encoder. Probe needs CHIRPSTACK_API_KEY empty on both sides (oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`).",
+          "mutation": {
+            "sites": "^sql\\.(devices\\.deveui#4$|(irrigation_occurrences\\.(device_eui|state|due_at)|valve_settings\\.conditional_control_json)#)",
+            "steps": [
+              "seed"
+            ]
+          }
         },
         {
           "id": "actuators-app",
@@ -1082,7 +1088,7 @@
       "entry": {
         "kind": "timer",
         "name": "valve-once-tick",
-        "go": "edge/go/cmd/osi-edge/valve_once.go:80",
+        "go": "edge/go/cmd/osi-edge/valve_once.go:84",
         "goExcerpt": "func (b *backend) valveOnceTick("
       },
       "effects": [
@@ -1101,7 +1107,7 @@
           "what": "Stale ATTEMPTED becomes UNKNOWN; due rows; intent insert",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:983-990",
           "jsExcerpt": "// (I3) AND d.deleted_at IS NULL: a soft-deleted device's PENDING ONCE rows must",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:87-118",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:91-122",
           "goExcerpt": "_, err := b.db.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='U",
           "order": 1,
           "probe": "edge/harness/scenarios/054-schedule-imported-once-due.json#dispatch-due-imported-once",
@@ -1113,7 +1119,7 @@
           "what": "A historical actuator_log marker marks the schedule FIRED with no send",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1000-1007",
           "jsExcerpt": "const historical = await tx.get(\"SELECT created_at FROM actuator_log WHERE actio",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:177-193",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:181-197",
           "goExcerpt": "if _, err := tx.ExecContext(ctx, \"DELETE FROM valve_once_dispatch_intents WHERE ",
           "order": 2,
           "probe": "edge/harness/scenarios/074-valve-timers.json#tick-with-previous-attempts",
@@ -1125,7 +1131,7 @@
           "what": "Accepted replay or uncertain settlement",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1008-1018",
           "jsExcerpt": "let transportState = null;",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:203-212",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:207-216",
           "goExcerpt": "if phase == \"ATTEMPTED\" || phase == \"UNKNOWN\" || state.Get(\"attempted_at\").Truth",
           "order": 3,
           "probe": "edge/harness/scenarios/054-schedule-imported-once-due.json#retry-does-not-duplicate-imported-once",
@@ -1137,7 +1143,7 @@
           "what": "10-minute grace and snapshot cutoff mark the schedule SKIPPED",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1019-1030",
           "jsExcerpt": "const fireMs = Date.parse(current.fire_at);",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:210-212",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:214-216",
           "goExcerpt": "\tif fireParsed && now.Sub(fire) > 10*time.Minute || !cutoff.IsZero() && !now.Bef",
           "order": 4,
           "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#once-tick",
@@ -1148,7 +1154,7 @@
           "what": "Date.parse(fire_at) NaN is neither late nor past the grace, so the claim dispatches; executeValveAttempt reserves with commanded_at = fire_at || now: an empty fire_at is sent at the tick time, a non-empty stamp parseInstant cannot read (not ISO, not SQLite form with seconds) throws before any write and the intent goes UNKNOWN",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1019-1019",
           "jsExcerpt": "        const fireMs = Date.parse(current.fire_at);",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:218-221",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:222-225",
           "goExcerpt": "\tanchor, anchorText := now, valveISO(now)",
           "refs": [
             {
@@ -1160,7 +1166,7 @@
               "excerpt": "func valveEffectInstant(value jsvalue.Value) time.Time {"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_once.go:225-230",
+              "at": "edge/go/cmd/osi-edge/valve_once.go:229-234",
               "excerpt": "\tcase anchor.IsZero():\n\t\tphase = \"invalid_timestamp\""
             }
           ],
@@ -1175,7 +1181,7 @@
           "what": "An existing expectation whose transport_json does not parse throws transport_state_malformed inside the claim transaction: that intent is left as it is and the tick goes on",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1010-1010",
           "jsExcerpt": "          try { transportState = JSON.parse(current.transport_json); } catch (_)",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:188-191",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:192-195",
           "goExcerpt": "\tstate, err := valveStoredJSON(row.transport.String)",
           "order": 6,
           "probe": "edge/harness/scenarios/r3-dispatch-once-transport-malformed.json#once-tick",
@@ -1189,7 +1195,7 @@
           "what": "Re-check in the reservation transaction: intent state, ONCE, PENDING, enabled, not deleted, device not deleted. Go holds valveWriter for the whole tick instead",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1256-1263",
           "jsExcerpt": "if (onceScheduleUuid) {",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:82",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:86",
           "goExcerpt": "defer valveWriter.Unlock()",
           "order": 7,
           "probe": "edge/harness/scenarios/074-valve-timers.json#tick-due-once",
@@ -1202,7 +1208,7 @@
           "what": "durationMinutes must be an integer 1-255, else invalid_duration for that one schedule only",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:79-83",
           "jsExcerpt": "function durationMinutes(command) {",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:159-161",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:163-165",
           "order": 8,
           "probe": "edge/harness/scenarios/dispatch/rd-once-real-duration.json#once-tick",
           "status": "ok",
@@ -1225,7 +1231,7 @@
           "goExcerpt": "\teui, valid := normalizeValveDispatchEUI(valve.eui)",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_once.go:196",
+              "at": "edge/go/cmd/osi-edge/valve_once.go:200",
               "excerpt": "\t\t_, validEUI := normalizeValveDispatchEUI(row.valve.eui)"
             }
           ]
@@ -1282,7 +1288,7 @@
           "what": "The one-time rows (actuator_log, irrigation_events: open, missed and uncertain SKIP, late correction) bind the zone id node-sqlite3 read back as a double: zone 123456789012345699 is written as 123456789012345696, which must exist for the irrigation_events foreign key",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:639",
           "jsExcerpt": "await tx.run(\"INSERT INTO actuator_log(deveui, irrigation_zone_id, action, duration_minutes, reason, created_at) VALUES (?,?,?,?,?,?)\", [row.device_eui, row.irrigation_zone_id, 'OPEN_FOR_DURATION', row.duration_minutes, marker, nowDate.toISOString()]);",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:299",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:303",
           "goExcerpt": "\t\trow.valve.eui, zoneDouble(row.valve.zone), row.minutes, row.marker(), valveISO(now), row.marker()); err != nil {",
           "refs": [
             {
@@ -1305,7 +1311,7 @@
           "what": "The one-time schedule writes (FIRED, missed and uncertain SKIPPED, the late correction's FIRED) go through store.js updateSchedule, which binds the trimmed, upper-cased key: a stored key padded with whitespace matches no valve_schedules row, so the schedule keeps its state and sync_version while the intent and event writes go on",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:423",
           "jsExcerpt": "await db.run('UPDATE valve_schedules SET ' + cols.map((c) => c + '=?').join(', ') + \", sync_version = COALESCE(sync_version,0)+1, updated_at=datetime('now') WHERE schedule_uuid=? AND UPPER(device_eui)=? AND deleted_at IS NULL\" + terminalFence, params);",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:248",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:252",
           "goExcerpt": "\tscope, valid := normalizeValveDispatchEUI(row.valve.eui)",
           "refs": [
             {
@@ -1313,7 +1319,7 @@
               "excerpt": "  const eui = String(deviceEui == null ? '' : deviceEui).trim().toUpperCase();"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_once.go:254",
+              "at": "edge/go/cmd/osi-edge/valve_once.go:258",
               "excerpt": "\t\tAND once_state='PENDING' AND deleted_at IS NULL`, state, firedAt, row.uuidArg(), scope)"
             },
             {
@@ -1336,7 +1342,7 @@
           "what": "The one-time path binds schedule_uuid back as node-sqlite3 read it: a BLOB uuid writes a BLOB intent, which joins its schedule, so the claim, the FIRED or SKIPPED update and the event payload ({\"type\":\"Buffer\",...}) follow the BLOB",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:989",
           "jsExcerpt": "    await db.run(\"INSERT INTO valve_once_dispatch_intents(schedule_uuid,device_eui,command_id,state) VALUES (?,?,?,'PENDING') ON CONFLICT(schedule_uuid) DO NOTHING\", [r.schedule_uuid, r.device_eui, crypto.randomUUID()]);",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:117",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:121",
           "goExcerpt": "\t\t\tVALUES (?,?,?,'PENDING') ON CONFLICT(schedule_uuid) DO NOTHING`, r.id.arg(), r.eui, uuid.NewString())",
           "refs": [
             {
@@ -1344,7 +1350,7 @@
               "excerpt": "        await tx.run(\"UPDATE valve_once_dispatch_intents SET state='ATTEMPTED', attempted_at=COALESCE(attempted_at, ?), updated_at=datetime('now') WHERE schedule_uuid=? AND state IN ('PENDING','UNKNOWN')\", [nowIso(reservationNow), once.schedule_uuid]);"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_once.go:65",
+              "at": "edge/go/cmd/osi-edge/valve_once.go:69",
               "excerpt": "func (r valveOnceIntent) uuidArg() any {"
             },
             {
@@ -1367,7 +1373,7 @@
           "what": "An accepted one-time open records its proof on the expectation found by command_id alone, so a valve whose stored key is padded still gets proof 'receipt'",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:615",
           "jsExcerpt": "    const expectation = await tx.get('SELECT * FROM valve_actuation_expectations WHERE command_id=?', [row.command_id]);",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:269",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:273",
           "goExcerpt": "\t\tWHERE command_id=?`, row.command).Scan(&stored, &row.seconds)",
           "probe": "edge/harness/scenarios/r6-mut-once-padded-key.json#once-tick",
           "finding": "mutation-triage-once-padded-key",
@@ -1514,7 +1520,10 @@
           "probe": "edge/harness/scenarios/dispatch/cb2-nourl-cancel.json#cancel-cond-intent",
           "status": "ok",
           "finding": "S2c (confirm-B2)",
-          "note": "Dispatch round 4: each JS trim site is its own check (S2c). Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+          "note": "Dispatch round 4: each JS trim site is its own check (S2c). Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift.",
+          "mutation": {
+            "skip": "the input is the CHIRPSTACK_API_URL environment variable, which no operator rewrites; TestTrimMatchesStringPrototypeTrim pins jsvalue.Trim to String.prototype.trim"
+          }
         },
         {
           "id": "trim-chirpstack-key",
@@ -1533,7 +1542,10 @@
           "probe": "edge/harness/scenarios/dispatch/cb2-nokey-cancel.json#cancel-cond-intent",
           "status": "ok",
           "finding": "S2c (confirm-B2)",
-          "note": "Dispatch round 4 (S2c). Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift."
+          "note": "Dispatch round 4 (S2c). Not probed with a whitespace value (only a hostile environment or ChirpStack reply holds one): the probe exercises the path, and TestTrimMatchesStringPrototypeTrim (edge/go/internal/jsvalue) pins jsvalue.Trim to String.prototype.trim over the BMP, so the verifier sees this Go line drift.",
+          "mutation": {
+            "skip": "the input is the CHIRPSTACK_API_KEY environment variable, which no operator rewrites; TestTrimMatchesStringPrototypeTrim pins jsvalue.Trim to String.prototype.trim"
+          }
         },
         {
           "id": "selection",
@@ -2388,7 +2400,7 @@
           "what": "The confirmation window's uplink interval is the median gap of the last ten uplinks before the attempt, selected with recorded_at >= the since date AND recorded_at < the next day AND julianday(recorded_at) in the 48-hour window, ORDER BY julianday DESC LIMIT 10: the text bounds drop a recorded_at julianday() alone admits (a Julian day number in text) before LIMIT takes its ten rows",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:81",
           "jsExcerpt": "const rows = await db.all('SELECT recorded_at FROM device_data WHERE deveui=? AND recorded_at >= ? AND recorded_at < ? AND julianday(recorded_at) BETWEEN julianday(?) AND julianday(?) ORDER BY julianday(recorded_at) DESC LIMIT 10', [deviceEui, since.slice(0, 10), nextDay, since, nowDate.toISOString()]);",
-          "go": "edge/go/cmd/osi-edge/valve_once.go:416-420",
+          "go": "edge/go/cmd/osi-edge/valve_once.go:420-424",
           "goExcerpt": "since := valveISO(asOf.Add(-48 * time.Hour))",
           "order": 3,
           "probe": "edge/harness/scenarios/r5-conn-once-uplinks.json#read-schedules",

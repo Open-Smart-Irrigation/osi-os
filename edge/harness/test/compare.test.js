@@ -123,6 +123,15 @@ test('one-time audit reasons retain the referenced schedule and timestamp form',
   assert.strictEqual(compare(a, mk(uuid, '2026-11-24T10:02:03.456Z')).pass, true);
   assert.strictEqual(compare(a, mk(uuid, '2026-11-24T10:02:03Z')).pass, false);
   assert.strictEqual(compare(a, mk('1' + uuid.slice(1), '2026-11-24T10:02:03.456Z')).pass, false);
+  // A schedule text that is not a bare UUID stays literal; its fire_at is
+  // still the run's time (inventory mutation pass, whitespace-trim on
+  // valve_schedules.schedule_uuid).
+  for (const id of ['\t' + uuid + '\t', '\ufeff', '']) {
+    const b = mk(id, '2026-11-23T17:51:00.123Z');
+    assert.strictEqual(compare(b, mk(id, '2026-11-24T10:02:03.456Z')).pass, true, JSON.stringify(id));
+    assert.strictEqual(compare(b, mk(id, '2026-11-24T10:02:03Z')).pass, false, JSON.stringify(id));
+    assert.strictEqual(compare(b, mk(id + ' ', '2026-11-24T10:02:03.456Z')).pass, false, JSON.stringify(id));
+  }
 });
 
 // Anchor-relative day normalisation: each cassette side normalises date-only

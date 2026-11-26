@@ -85,8 +85,12 @@ function make(anchorDay) {
   };
   function str(s, key) {
     if (key === 'reason' && s.startsWith('one_time_open:')) {
-      const [, schedule, at] = /^one_time_open:([^:]+):(.+)$/.exec(s) || [];
-      if (UUID.test(schedule) && ISO.test(at)) return 'one_time_open:' + str(schedule) + ':' + str(at);
+      // The marker is String(schedule_uuid) + ':' + fire_at. The fire_at is
+      // the run's time on each side whatever the schedule text is, so it is
+      // normalised even when the schedule part is not a bare UUID (a padded
+      // or BOM-only uuid stays literal and must still match exactly).
+      const [, schedule, at] = /^one_time_open:([^:]*):(.+)$/.exec(s) || [];
+      if (schedule !== undefined && ISO.test(at)) return 'one_time_open:' + str(schedule) + ':' + str(at);
     }
     if (UUID.test(s)) return id('uuid', s.toLowerCase()) + (s === s.toLowerCase() ? '' : ':upper');
     if (HEX32.test(s)) return id('hex32', s);
