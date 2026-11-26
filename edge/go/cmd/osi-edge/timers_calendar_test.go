@@ -82,7 +82,11 @@ func (r cronRun) String() string {
 
 // Node-RED job names (node-main.js) of the Go calendar timer names.
 var cronJobOfTimer = map[string]string{
-	"daily-schedule-0600": "scheduler",
+	"daily-schedule-0600":        "scheduler",
+	"dendro-daily-inject":        "dendro",
+	"outbox-retention-tick":      "outbox-retention",
+	"gateway-health-rollup-tick": "gateway-health-rollup",
+	"history-rollups-schedule":   "history-rollups",
 }
 
 const cronSimulatedSpan = 6 * 24 * time.Hour
@@ -242,5 +246,109 @@ func TestDailyScheduleMatchesNodeRedSharedCronTimer(t *testing.T) {
 			}
 		}
 		t.Logf("%s: %d histories, %d differ", zone, len(histories), bad)
+	}
+}
+
+// All five crontab tasks, the four Go keeps only as wake sources included,
+// run in the same order at the same instants as on Node-RED: every batch
+// wake, every start pass and dendro's once-run.
+func TestNodeRedCronWakeSourcesMatchSharedCronTimer(t *testing.T) {
+	for _, file := range cronHistoryFiles(t) {
+		zone, histories := loadCronHistories(t, file)
+		loc := dailyNamedLocation(zone)
+		withProcessZone(t, loc)
+		bad := 0
+		for _, h := range histories {
+			want := nodeCronRuns(t, h, func(string) bool { return true })
+			got := simulateCalendar(t, h.Events, loc, 0)
+			if !compareCronRuns(t, zone, h.Name, got, want) {
+				bad++
+			}
+		}
+		t.Logf("%s: %d histories, %d differ", zone, len(histories), bad)
+	}
+}
+
+// The 06:00 cron Go runs is the timer it registers, not a wake source.
+func TestNodeRedCronsPortOnlyTheDailySchedule(t *testing.T) {
+	var ported []string
+	for _, cron := range nodeRedCrons {
+		if timer, ok := timers[cron.name]; ok {
+			if timer.next == nil {
+				t.Errorf("%s is registered without a calendar", cron.name)
+			}
+			ported = append(ported, cron.name)
+		}
+	}
+	if !slices.Equal(ported, []string{"daily-schedule-0600"}) {
+		t.Fatalf("ported crons = %v", ported)
+	}
+	for name, timer := range timers {
+		if timer.next != nil && !slices.ContainsFunc(nodeRedCrons, func(c nodeRedCron) bool { return c.name == name }) {
+			t.Errorf("calendar timer %s is not a Node-RED crontab inject", name)
+		}
+	}
+}
+
+// cronosDailyNext against CronosExpression.nextDate of the real cronosjs
+// 1.7.1 (the spike's runs/cron-shared-timer/node/next-vectors.js): every
+// 10 minutes for two days around each DST transition of 2026, and around
+// each transition and cron time to the second. OSI_CRON_NEXT_DIR points at
+// other vector sets (the year sweep). A POSIX rule in /etc/TZ must give the
+// same dates as the named zone Node-RED's ICU maps it to (F-TZ-1).
+func TestCronosDailyNextMatchesCronosjs(t *testing.T) {
+	dir := os.Getenv("OSI_CRON_NEXT_DIR")
+	if dir == "" {
+		dir = filepath.Join("testdata", "cron-next")
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	if len(files) == 0 {
+		t.Fatalf("no vectors in %s", dir)
+	}
+	posix := map[string]string{
+		"Europe/Brussels":     "CET-1CEST,M3.5.0,M10.5.0/3",
+		"America/Los_Angeles": "PST8PDT,M3.2.0,M11.1.0",
+	}
+	exprs := []struct{ hour, minute int }{{6, 0}, {8, 0}, {2, 0}, {2, 10}}
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data struct {
+			TZ          string     `json:"tz"`
+			Expressions []string   `json:"expressions"`
+			Rows        [][]*int64 `json:"rows"`
+		}
+		if err := json.Unmarshal(raw, &data); err != nil {
+			t.Fatal(err)
+		}
+		zones := []string{data.TZ}
+		if rule, ok := posix[data.TZ]; ok {
+			zones = append(zones, rule)
+		}
+		for _, zone := range zones {
+			loc := dailyNamedLocation(zone)
+			bad := 0
+			for _, row := range data.Rows {
+				after := time.UnixMilli(*row[0]).UTC()
+				for i, e := range exprs {
+					got := cronosDailyNext(after, loc, e.hour, e.minute)
+					if e.hour == 6 {
+						if daily := nextDailyScheduleIn(after, loc); !daily.Equal(got) {
+							t.Errorf("%s after %s: nextDailyScheduleIn %s, cronosDailyNext %s", zone, after.Format(time.RFC3339Nano), daily, got)
+						}
+					}
+					want := time.UnixMilli(*row[i+1]).UTC()
+					if !got.Equal(want) {
+						if bad < 10 {
+							t.Errorf("%s %q after %s: got %s, cronosjs %s", zone, data.Expressions[i], after.Format(time.RFC3339Nano), got.UTC().Format(time.RFC3339), want.Format(time.RFC3339))
+						}
+						bad++
+					}
+				}
+			}
+			t.Logf("%s (%s): %d instants x %d expressions, %d differ", zone, filepath.Base(file), len(data.Rows), len(exprs), bad)
+		}
 	}
 }
