@@ -71,3 +71,48 @@ func processHost() jstimezone.Host {
 	}
 	return host
 }
+
+// cronosDailyNext is CronosExpression.nextDate (cronosjs 1.7.1,
+// dist-node/index.js:626-698) for "minute hour * * *" with no timezone
+// option, as an inject node gives it: the defaults skipRepeatedHour true and
+// missingHour "insert", local time in the process zone loc, second
+// resolution. Node-RED's other four crontab injects use it; Go keeps them
+// only as wake sources of the shared timer.
+func cronosDailyNext(after time.Time, loc *time.Location, hour, minute int) time.Time {
+	const hourMs = time.Hour
+	fields := func(at time.Time) time.Time {
+		y, mo, d := at.In(loc).Date()
+		h, mi, s := at.In(loc).Clock()
+		return time.Date(y, mo, d, h, mi, s, 0, time.UTC)
+	}
+	from := fields(after)
+	// skipRepeatedHour: in the second pass of a repeated hour, search from
+	// the end of that hour without the extra second.
+	if from.Equal(fields(after.Add(-hourMs))) {
+		next := cronosDailyField(from.Truncate(time.Hour).Add(59*time.Minute+60*time.Second), hour, minute, false)
+		return jsdate.LocalWall(next, loc)
+	}
+	next := cronosDailyField(from, hour, minute, true)
+	at := jsdate.LocalWall(next, loc)
+	// missingHour "insert": an occurrence in a skipped hour runs at the
+	// start of that hour, as new Date(...hour, 0, 0) gives it.
+	if jsdate.LocalWall(next.Add(hourMs), loc).Equal(at) {
+		return jsdate.LocalWall(next.Truncate(time.Hour), loc)
+	}
+	return at
+}
+
+// cronosDailyField is CronosExpression._next on calendar fields (a UTC
+// time.Time stands for the local fields): the first hour:minute:00 at or
+// after from, or strictly after it (from plus one second) when strict.
+func cronosDailyField(from time.Time, hour, minute int, strict bool) time.Time {
+	if strict {
+		from = from.Add(time.Second)
+	}
+	y, mo, d := from.Date()
+	at := time.Date(y, mo, d, hour, minute, 0, 0, time.UTC)
+	if at.Before(from) {
+		at = at.AddDate(0, 0, 1)
+	}
+	return at
+}

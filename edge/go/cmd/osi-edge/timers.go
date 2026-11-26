@@ -66,7 +66,11 @@ func (b *backend) startTimers(parent context.Context) (stop func()) {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	var workers sync.WaitGroup
+	stopCalendar := b.startCalendarTimers(ctx, &workers)
 	for name, timer := range timers {
+		if timer.next != nil {
+			continue
+		}
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -75,10 +79,6 @@ func (b *backend) startTimers(parent context.Context) (stop func()) {
 					log.Printf("timer %s scheduler panic: %v\n%s", name, p, debug.Stack())
 				}
 			}()
-			if timer.next != nil {
-				b.runCalendarTimer(ctx, name, timer.next)
-				return
-			}
 			if timer.boot > 0 {
 				initial := time.NewTimer(timer.boot)
 				defer initial.Stop()
@@ -116,30 +116,7 @@ func (b *backend) startTimers(parent context.Context) (stop func()) {
 	}
 	return func() {
 		cancel()
+		stopCalendar()
 		workers.Wait()
-	}
-}
-
-func (b *backend) runCalendarTimer(ctx context.Context, name string, next func(time.Time) time.Time) {
-	wake := time.NewTimer(time.Hour)
-	defer wake.Stop()
-	for ctx.Err() == nil {
-		at := next(time.Now())
-		for {
-			wake.Reset(time.Until(at))
-			select {
-			case <-ctx.Done():
-				return
-			case <-wake.C:
-			}
-			// A backward wall-clock correction can wake the timer before
-			// the requested local time. Wait again for the same occurrence.
-			if !time.Now().Before(at) {
-				break
-			}
-		}
-		if err := b.tick(ctx, name); err != nil {
-			log.Printf("timer %s: %v", name, err)
-		}
 	}
 }

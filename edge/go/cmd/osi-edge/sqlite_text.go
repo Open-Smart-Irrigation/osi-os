@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	"osi-edge/internal/jsvalue"
+	"osi-edge/internal/procfence"
 )
 
 // nodeTextDriver is the driver the backend opens farming.db with. It is
@@ -18,6 +19,14 @@ import (
 // the stored bytes were invalid, and binds back as its UTF-8 encoding. Valid
 // UTF-8 is returned unchanged; BLOBs, numbers and NULL are not touched, and
 // comparisons evaluated by SQLite itself still see the stored bytes.
+//
+// Every statement also passes the process fence (procfence.Admit) before it
+// starts: prepare, exec, query, begin, commit and rollback. After a fatal
+// scheduler fault closes the fence, no new statement starts, including the
+// next statement or the COMMIT of a transaction that is already open. A
+// statement already inside modernc completes, as a node-sqlite3 statement
+// already in the libuv thread pool does. Reading the rows of a query that
+// started before the fence also completes (it writes nothing).
 const nodeTextDriver = "sqlite-node-text"
 
 func init() {
@@ -62,6 +71,7 @@ func (c *textConn) base() moderncConn { return c.Conn.(moderncConn) }
 func (c *textConn) Unwrap() driver.Conn { return c.Conn }
 
 func (c *textConn) Prepare(query string) (driver.Stmt, error) {
+	procfence.Admit()
 	stmt, err := c.Conn.Prepare(query)
 	if err != nil {
 		return nil, err
@@ -72,10 +82,29 @@ func (c *textConn) Prepare(query string) (driver.Stmt, error) {
 func (c *textConn) Ping(ctx context.Context) error { return c.base().Ping(ctx) }
 
 func (c *textConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	return c.base().BeginTx(ctx, opts)
+	procfence.Admit()
+	tx, err := c.base().BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return fencedTx{tx}, nil
+}
+
+// fencedTx admits COMMIT and ROLLBACK through the fence.
+type fencedTx struct{ driver.Tx }
+
+func (tx fencedTx) Commit() error {
+	procfence.Admit()
+	return tx.Tx.Commit()
+}
+
+func (tx fencedTx) Rollback() error {
+	procfence.Admit()
+	return tx.Tx.Rollback()
 }
 
 func (c *textConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	procfence.Admit()
 	stmt, err := c.base().PrepareContext(ctx, query)
 	if err != nil {
 		return nil, err
@@ -84,10 +113,12 @@ func (c *textConn) PrepareContext(ctx context.Context, query string) (driver.Stm
 }
 
 func (c *textConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	procfence.Admit()
 	return c.base().ExecContext(ctx, query, args)
 }
 
 func (c *textConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	procfence.Admit()
 	rows, err := c.base().QueryContext(ctx, query, args)
 	if err != nil {
 		return nil, err
@@ -107,7 +138,13 @@ var _ moderncStmt = (*textStmt)(nil)
 
 func (s *textStmt) base() moderncStmt { return s.Stmt.(moderncStmt) }
 
+func (s *textStmt) Exec(args []driver.Value) (driver.Result, error) {
+	procfence.Admit()
+	return s.Stmt.Exec(args)
+}
+
 func (s *textStmt) Query(args []driver.Value) (driver.Rows, error) {
+	procfence.Admit()
 	rows, err := s.Stmt.Query(args)
 	if err != nil {
 		return nil, err
@@ -116,10 +153,12 @@ func (s *textStmt) Query(args []driver.Value) (driver.Rows, error) {
 }
 
 func (s *textStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	procfence.Admit()
 	return s.base().ExecContext(ctx, args)
 }
 
 func (s *textStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	procfence.Admit()
 	rows, err := s.base().QueryContext(ctx, args)
 	if err != nil {
 		return nil, err
