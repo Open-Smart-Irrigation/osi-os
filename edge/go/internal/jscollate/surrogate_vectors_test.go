@@ -9,14 +9,14 @@ import (
 )
 
 // generate-intl.js collation.lone_surrogate_pairs: UTF-16 code units in hex
-// and the sign matrix. The x86 oracle's run always has it; a gateway run has
-// it once the board runs the round-2 generator.
+// and the sign matrix. Every committed vector file must carry it, so a refresh
+// with an older generator cannot drop the gateway's surrogate coverage.
 func TestLoneSurrogatePairsMatchNode(t *testing.T) {
 	paths := []string{"../../../vectors/intl-x86.vectors.json", vectorsPath(),
 		"../../../vectors/intl-gateway-summer.vectors.json", "../../../vectors/intl-gateway-winter.vectors.json",
 		"../../../vectors/intl-pi5.vectors.json"}
 	checked := 0
-	for i, path := range paths {
+	for _, path := range paths {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
@@ -36,11 +36,7 @@ func TestLoneSurrogatePairsMatchNode(t *testing.T) {
 		}
 		p := v.Sections.Collation.Pairs
 		if p == nil {
-			if i == 0 {
-				t.Fatalf("%s has no lone_surrogate_pairs", path)
-			}
-			t.Logf("%s: no lone_surrogate_pairs yet (pre-round-2 generator)", path)
-			continue
+			t.Fatalf("%s has no lone_surrogate_pairs; regenerate it with edge/vectors/generate-intl.js", path)
 		}
 		texts := make([][]uint16, len(p.Units))
 		for k, units := range p.Units {
