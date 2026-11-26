@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -350,5 +352,63 @@ func TestCronosDailyNextMatchesCronosjs(t *testing.T) {
 			}
 			t.Logf("%s (%s): %d instants x %d expressions, %d differ", zone, filepath.Base(file), len(data.Rows), len(exprs), bad)
 		}
+	}
+}
+
+// The production wiring: startTimers runs the shared scheduler on the system
+// clock, a ported cron's occurrence runs its registered tick, a wake source
+// runs nothing, and stop waits for a running tick.
+func TestCalendarTimersRunRegisteredTickOnSystemClock(t *testing.T) {
+	const name = "test-calendar-system-clock"
+	target := time.Now().Add(50 * time.Millisecond)
+	ran := make(chan struct{}, 4)
+	release := make(chan struct{})
+	var finished atomic.Bool
+	registerCalendarTimer(name, func(now time.Time) time.Time {
+		if now.Before(target) {
+			return target
+		}
+		return now.Add(time.Hour)
+	}, func(_ *backend, _ context.Context) error {
+		ran <- struct{}{}
+		<-release
+		finished.Store(true)
+		return nil
+	})
+	saved := nodeRedCrons
+	nodeRedCrons = []nodeRedCron{{name: name}, {name: "test-wake-source", hour: 2}}
+	t.Cleanup(func() {
+		nodeRedCrons = saved
+		delete(timers, name)
+	})
+	stop := (&backend{}).startTimers(context.Background())
+	select {
+	case <-ran:
+	case <-time.After(5 * time.Second):
+		stop()
+		t.Fatal("calendar tick did not run on the system clock")
+	}
+	if time.Now().Before(target) {
+		t.Fatal("calendar tick ran before its occurrence")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("stop returned while the tick was running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-stopped
+	if !finished.Load() {
+		t.Fatal("stop returned before the tick finished")
+	}
+	select {
+	case <-ran:
+		t.Fatal("calendar tick ran twice for one occurrence")
+	default:
 	}
 }
