@@ -1,0 +1,246 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"osi-edge/internal/jsdate"
+)
+
+// fakeCalendarClock is one controlled clock with a monotonic part and a wall
+// offset, as in the Node side of the differential (node-main.js): AfterFunc
+// counts monotonic time, Now reads monotonic time plus the wall offset, and a
+// clock step changes only the offset.
+type fakeCalendarClock struct {
+	mono, off time.Duration
+	seq       int
+	pending   []*fakeCalendarTimer
+}
+
+type fakeCalendarTimer struct {
+	at time.Duration
+	id int
+	f  func()
+}
+
+func (c *fakeCalendarClock) Now() time.Time {
+	return time.Unix(0, 0).UTC().Add(c.mono + c.off)
+}
+
+func (c *fakeCalendarClock) AfterFunc(d time.Duration, f func()) func() bool {
+	c.seq++
+	t := &fakeCalendarTimer{at: c.mono + max(d, 0), id: c.seq, f: f}
+	c.pending = append(c.pending, t)
+	return func() bool {
+		i := slices.Index(c.pending, t)
+		if i < 0 {
+			return false
+		}
+		c.pending = slices.Delete(c.pending, i, i+1)
+		return true
+	}
+}
+
+func (c *fakeCalendarClock) advanceTo(target time.Duration) {
+	for {
+		sort.SliceStable(c.pending, func(i, j int) bool {
+			a, b := c.pending[i], c.pending[j]
+			return a.at < b.at || a.at == b.at && a.id < b.id
+		})
+		if len(c.pending) == 0 || c.pending[0].at > target {
+			c.mono = target
+			return
+		}
+		t := c.pending[0]
+		c.pending = c.pending[1:]
+		c.mono = t.at
+		t.f()
+	}
+}
+
+type cronHistory struct {
+	Name   string   `json:"name"`
+	Events [][3]any `json:"events"`
+	Runs   [][3]any `json:"runs"`
+}
+
+type cronRun struct {
+	job        string
+	mono, wall int64 // milliseconds
+}
+
+func (r cronRun) String() string {
+	return fmt.Sprintf("%s@%.3fs/%s", r.job, float64(r.mono)/1000, time.UnixMilli(r.wall).UTC().Format("2006-01-02T15:04:05.000"))
+}
+
+// Node-RED job names (node-main.js) of the Go calendar timer names.
+var cronJobOfTimer = map[string]string{
+	"daily-schedule-0600": "scheduler",
+}
+
+const cronSimulatedSpan = 6 * 24 * time.Hour
+
+// simulateCalendar replays one clock history through startCalendarSchedule.
+// Every occurrence takes tick of monotonic time before its done callback
+// runs, so a clock step can land inside a running occurrence.
+func simulateCalendar(t *testing.T, events [][3]any, loc *time.Location, tick time.Duration) []cronRun {
+	t.Helper()
+	clock := &fakeCalendarClock{}
+	var runs []cronRun
+	fire := func(name string, done func()) {
+		job, ok := cronJobOfTimer[name]
+		if !ok {
+			job = name
+		}
+		runs = append(runs, cronRun{job, clock.mono.Milliseconds(), clock.Now().UnixMilli()})
+		if tick > 0 {
+			clock.AfterFunc(tick, done)
+		} else {
+			done()
+		}
+	}
+	// node-main.js sorts the events by uptime (Array.prototype.sort is stable).
+	events = slices.Clone(events)
+	sort.SliceStable(events, func(i, j int) bool { return cronMillis(t, events[i][1]) < cronMillis(t, events[j][1]) })
+	var stop func()
+	for _, e := range events {
+		up := cronMillis(t, e[1])
+		value := cronMillis(t, e[2])
+		clock.advanceTo(time.Duration(up) * time.Millisecond)
+		switch e[0] {
+		case "boot":
+			// A fresh process: nothing of the earlier scheduler survives.
+			if stop != nil {
+				stop()
+			}
+			clock.pending = nil
+			clock.off = time.Duration(value)*time.Millisecond - clock.mono
+			stop = startCalendarSchedule(clock, loc, fire)
+		case "step":
+			clock.off = time.Duration(value)*time.Millisecond - clock.mono
+		default:
+			t.Fatalf("unknown event %v", e)
+		}
+	}
+	clock.advanceTo(cronSimulatedSpan)
+	if stop != nil {
+		stop()
+	}
+	return runs
+}
+
+func nodeCronRuns(t *testing.T, h cronHistory, keep func(string) bool) []cronRun {
+	t.Helper()
+	var out []cronRun
+	for _, r := range h.Runs {
+		job, _ := r[0].(string)
+		if keep(job) {
+			out = append(out, cronRun{job, cronMillis(t, r[1]), cronMillis(t, r[2])})
+		}
+	}
+	return out
+}
+
+// cronMillis reads an integer millisecond count from the Node-side JSON.
+func cronMillis(t *testing.T, v any) int64 {
+	t.Helper()
+	n, ok := v.(json.Number)
+	if !ok {
+		t.Fatalf("not a number: %v", v)
+	}
+	ms, err := n.Int64()
+	if err != nil {
+		t.Fatalf("not an integer millisecond count: %v", v)
+	}
+	return ms
+}
+
+func loadCronHistories(t *testing.T, file string) (string, []cronHistory) {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data struct {
+		TZ        string        `json:"tz"`
+		Histories []cronHistory `json:"histories"`
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if err := dec.Decode(&data); err != nil {
+		t.Fatal(err)
+	}
+	return data.TZ, data.Histories
+}
+
+func cronHistoryFiles(t *testing.T) []string {
+	t.Helper()
+	// OSI_CRON_DIFF_DIR points at the full Node-side run (all generator
+	// histories); the committed testdata holds the named histories and the
+	// first 12 of each generator set.
+	dir := os.Getenv("OSI_CRON_DIFF_DIR")
+	if dir == "" {
+		dir = filepath.Join("testdata", "cron-shared-timer")
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no cron histories in %s: %v", dir, err)
+	}
+	return files
+}
+
+func compareCronRuns(t *testing.T, zone, name string, got, want []cronRun) bool {
+	t.Helper()
+	if slices.Equal(got, want) {
+		return true
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s / %s:\n  Node-RED:", zone, name)
+	for _, r := range want {
+		b.WriteString(" " + r.String())
+	}
+	b.WriteString("\n  Go:      ")
+	for _, r := range got {
+		b.WriteString(" " + r.String())
+	}
+	t.Error(b.String())
+	return false
+}
+
+func withProcessZone(t *testing.T, loc *time.Location) {
+	t.Helper()
+	before := jsdate.ConfiguredProcessZone()
+	jsdate.SetProcessZone(loc)
+	t.Cleanup(func() { jsdate.SetProcessZone(before) })
+}
+
+// Node-RED main runs its five crontab injects on one shared cronosjs timer:
+// a wake dispatches every overdue task, and dendro's task, created 30 s after
+// the flows start, dispatches the overdue ones when it starts. The 06:00
+// daily schedule is the one of the five that Go ports; it must fire at the
+// same monotonic and wall instants as on Node-RED, also when an occurrence
+// is still running when the clock steps.
+func TestDailyScheduleMatchesNodeRedSharedCronTimer(t *testing.T) {
+	for _, file := range cronHistoryFiles(t) {
+		zone, histories := loadCronHistories(t, file)
+		loc := dailyNamedLocation(zone)
+		withProcessZone(t, loc)
+		bad := 0
+		for _, h := range histories {
+			want := nodeCronRuns(t, h, func(job string) bool { return job == "scheduler" })
+			got := simulateCalendar(t, h.Events, loc, 2*time.Minute)
+			got = slices.DeleteFunc(got, func(r cronRun) bool { return r.job != "scheduler" })
+			if !compareCronRuns(t, zone, h.Name, got, want) {
+				bad++
+			}
+		}
+		t.Logf("%s: %d histories, %d differ", zone, len(histories), bad)
+	}
+}

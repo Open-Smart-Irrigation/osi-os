@@ -66,7 +66,11 @@ func (b *backend) startTimers(parent context.Context) (stop func()) {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	var workers sync.WaitGroup
+	stopCalendar := b.startCalendarTimers(ctx, &workers)
 	for name, timer := range timers {
+		if timer.next != nil {
+			continue
+		}
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -75,10 +79,6 @@ func (b *backend) startTimers(parent context.Context) (stop func()) {
 					log.Printf("timer %s scheduler panic: %v\n%s", name, p, debug.Stack())
 				}
 			}()
-			if timer.next != nil {
-				b.runCalendarTimer(ctx, name, timer.next)
-				return
-			}
 			if timer.boot > 0 {
 				initial := time.NewTimer(timer.boot)
 				defer initial.Stop()
@@ -116,30 +116,108 @@ func (b *backend) startTimers(parent context.Context) (stop func()) {
 	}
 	return func() {
 		cancel()
+		stopCalendar()
 		workers.Wait()
 	}
 }
 
-func (b *backend) runCalendarTimer(ctx context.Context, name string, next func(time.Time) time.Time) {
-	wake := time.NewTimer(time.Hour)
-	defer wake.Stop()
-	for ctx.Err() == nil {
-		at := next(time.Now())
-		for {
-			wake.Reset(time.Until(at))
-			select {
-			case <-ctx.Done():
+// calendarClock is the calendar timers' view of time: Now reads the wall
+// clock, and AfterFunc arms a monotonic delay, as Node's Date.now and
+// setTimeout do. Tests drive it with a fake clock that can step the wall
+// clock without moving the monotonic one.
+type calendarClock interface {
+	Now() time.Time
+	AfterFunc(d time.Duration, f func()) (stop func() bool)
+}
+
+type systemCalendarClock struct{}
+
+func (systemCalendarClock) Now() time.Time { return time.Now() }
+
+func (systemCalendarClock) AfterFunc(d time.Duration, f func()) func() bool {
+	return time.AfterFunc(d, f).Stop
+}
+
+// calendarFire runs one calendar occurrence of the named timer; done is
+// called when the occurrence has finished.
+type calendarFire func(name string, done func())
+
+func (b *backend) startCalendarTimers(ctx context.Context, workers *sync.WaitGroup) (stop func()) {
+	var gate sync.Mutex
+	closed := false
+	stopSchedule := startCalendarSchedule(systemCalendarClock{}, dailyScheduleLocation(), func(name string, done func()) {
+		gate.Lock()
+		if closed {
+			gate.Unlock()
+			return
+		}
+		workers.Add(1)
+		gate.Unlock()
+		defer workers.Done()
+		defer done()
+		if err := b.tick(ctx, name); err != nil {
+			log.Printf("timer %s: %v", name, err)
+		}
+	})
+	return func() {
+		gate.Lock()
+		closed = true
+		gate.Unlock()
+		stopSchedule()
+	}
+}
+
+// startCalendarSchedule runs every registered calendar timer on its own
+// monotonic timer toward next(now), computed again after each occurrence
+// has finished.
+func startCalendarSchedule(clock calendarClock, _ *time.Location, fire calendarFire) (stop func()) {
+	var mu sync.Mutex
+	closed := false
+	var cancels []*func() bool
+	for name, timer := range timers {
+		if timer.next == nil {
+			continue
+		}
+		cancel := new(func() bool)
+		cancels = append(cancels, cancel)
+		var at time.Time
+		var arm, wait, wake func()
+		wait = func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if !closed {
+				*cancel = clock.AfterFunc(at.Sub(clock.Now()), wake)
+			}
+		}
+		arm = func() {
+			at = timer.next(clock.Now())
+			wait()
+		}
+		wake = func() {
+			mu.Lock()
+			done := closed
+			mu.Unlock()
+			if done {
 				return
-			case <-wake.C:
 			}
 			// A backward wall-clock correction can wake the timer before
 			// the requested local time. Wait again for the same occurrence.
-			if !time.Now().Before(at) {
-				break
+			if clock.Now().Before(at) {
+				wait()
+				return
 			}
+			fire(name, arm)
 		}
-		if err := b.tick(ctx, name); err != nil {
-			log.Printf("timer %s: %v", name, err)
+		arm()
+	}
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		closed = true
+		for _, cancel := range cancels {
+			if *cancel != nil {
+				(*cancel)()
+			}
 		}
 	}
 }
