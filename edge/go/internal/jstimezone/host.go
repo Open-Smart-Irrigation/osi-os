@@ -34,8 +34,11 @@ type Host struct {
 // Without U_TIMEZONE (musl) libc's raw offset is computed from mktime at
 // start and moves by an hour when the start instant is in DST, so a CET rule
 // in /etc/TZ gives Europe/Brussels to a Node started in winter and a fixed UTC
-// zone (still reported as Europe/Brussels) to one started in DST;
-// edge/vectors/intl-pi5 and intl-gateway*.vectors.json show both. Not modelled: ICU's search of
+// zone (still reported as Europe/Brussels) to one started in DST. Measured
+// with /etc/TZ in the guest: intl-gateway-winter.vectors.json (January
+// start) and intl-gateway.vectors.json and intl-gateway-summer.vectors.json
+// (April and July starts); intl-pi5.vectors.json has the board's TZ rows,
+// started in November. Not modelled: ICU's search of
 // /usr/share/zoneinfo for a copy of a non-symlinked /etc/localtime (the image
 // ships no zoneinfo).
 func HostZone(h Host, now time.Time) (loc *time.Location, name string) {

@@ -13,7 +13,8 @@ import (
 // it once the board runs the round-2 generator.
 func TestLoneSurrogatePairsMatchNode(t *testing.T) {
 	paths := []string{"../../../vectors/intl-x86.vectors.json", vectorsPath(),
-		"../../../vectors/intl-gateway-summer.vectors.json", "../../../vectors/intl-pi5.vectors.json"}
+		"../../../vectors/intl-gateway-summer.vectors.json", "../../../vectors/intl-gateway-winter.vectors.json",
+		"../../../vectors/intl-pi5.vectors.json"}
 	checked := 0
 	for i, path := range paths {
 		raw, err := os.ReadFile(path)
