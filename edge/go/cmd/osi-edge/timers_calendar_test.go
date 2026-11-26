@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -32,6 +34,7 @@ type virtualLoopClock struct {
 	idle      chan *loopSleep
 	pending   *loopSleep
 	jitter    *rand.Rand
+	dead      chan struct{} // closed when the loop's process exited (calendarExit)
 }
 
 type loopSleep struct {
@@ -40,7 +43,7 @@ type loopSleep struct {
 }
 
 func newVirtualLoopClock(jitter *rand.Rand) *virtualLoopClock {
-	return &virtualLoopClock{idle: make(chan *loopSleep), jitter: jitter}
+	return &virtualLoopClock{idle: make(chan *loopSleep), jitter: jitter, dead: make(chan struct{})}
 }
 
 func (c *virtualLoopClock) Now() time.Time {
@@ -68,10 +71,14 @@ func (c *virtualLoopClock) Sleep(ctx context.Context, until time.Duration) {
 	}
 }
 
-// waitIdle returns the loop's current sleep, waiting until it sleeps.
+// waitIdle returns the loop's current sleep, waiting until it sleeps, or nil
+// once the loop's process has exited.
 func (c *virtualLoopClock) waitIdle() *loopSleep {
 	if c.pending == nil {
-		c.pending = <-c.idle
+		select {
+		case c.pending = <-c.idle:
+		case <-c.dead:
+		}
 	}
 	return c.pending
 }
@@ -93,6 +100,12 @@ func (c *virtualLoopClock) release(s *loopSleep) {
 func (c *virtualLoopClock) advanceTo(target time.Duration) {
 	for {
 		s := c.waitIdle()
+		if s == nil { // the process exited: time goes on without it
+			c.mu.Lock()
+			c.mono = max(c.mono, target)
+			c.mu.Unlock()
+			return
+		}
 		if c.jitter != nil && c.jitter.Intn(5) == 0 {
 			c.release(s) // an early wake: the loop must find nothing due and sleep again
 			continue
@@ -162,6 +175,7 @@ type cronFault struct {
 
 func simulateCalendarFault(t *testing.T, events [][3]any, loc *time.Location, seed int64, fault *cronFault) []cronRun {
 	t.Helper()
+	defer func() { calendarExit = unexpectedCalendarExit }()
 	var nextCalls, emits map[string]int
 	var rearms int
 	if fault != nil {
@@ -212,6 +226,17 @@ func simulateCalendarFault(t *testing.T, events [][3]any, loc *time.Location, se
 			c.mono = mono
 			c.off = value - mono
 			clock = c
+			// procd's respawn is the next boot event; the exit itself ends
+			// this process's run and is recorded as Node's EXIT.
+			calendarExit = func(code int) {
+				if code != 1 {
+					t.Errorf("calendar exit status %d, want 1", code)
+				}
+				mu.Lock()
+				runs = append(runs, cronRun{"EXIT", c.Mono().Milliseconds(), c.Now().UnixMilli()})
+				mu.Unlock()
+				close(c.dead)
+			}
 			stop = startCalendarLoop(context.Background(), c, loc, nodeRedCrons, func(name string) {
 				job, ok := cronJobOfTimer[name]
 				if !ok {
@@ -554,13 +579,15 @@ func TestCalendarTimersStopOnParentCancel(t *testing.T) {
 	}
 }
 
-// A panic in the calendar callback itself (here in the cron's next) is
-// recovered and logged like the other timer scheduler panics, not left to
-// crash the process.
+// A panic in the calendar callback itself (here in the cron's next, right
+// after the emit) is a scheduler fault: logged, then the process exits with
+// status 1 through calendarExit, as Node-RED's uncaughtException handler
+// does, before the emit's delivery.
 func TestCalendarCallbackPanicIsRecovered(t *testing.T) {
 	const name = "test-calendar-panic"
 	target := time.Now().Add(50 * time.Millisecond)
 	ran := make(chan struct{}, 4)
+	exited := make(chan int, 1)
 	var calls atomic.Int32
 	registerCalendarTimer(name, func(now time.Time) time.Time {
 		if calls.Add(1) > 1 {
@@ -573,25 +600,47 @@ func TestCalendarCallbackPanicIsRecovered(t *testing.T) {
 	})
 	saved := nodeRedCrons
 	nodeRedCrons = []nodeRedCron{{name: name}}
+	calendarExit = func(code int) { exited <- code }
 	t.Cleanup(func() {
 		nodeRedCrons = saved
 		delete(timers, name)
+		calendarExit = unexpectedCalendarExit
 	})
 	stop := (&backend{}).startTimers(context.Background())
+	defer stop()
+	select {
+	case code := <-exited:
+		if code != 1 {
+			t.Fatalf("exit status %d, want 1", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a fault in next did not exit")
+	}
+	// The emit's delivery was queued for the check phase of the pass that
+	// faulted: like Node-RED's setImmediate after process.exit, it never runs.
+	time.Sleep(100 * time.Millisecond)
 	select {
 	case <-ran:
-	case <-time.After(5 * time.Second):
-		t.Fatal("calendar tick did not run")
+		t.Fatal("the faulting pass's tick was delivered")
+	default:
 	}
-	time.Sleep(50 * time.Millisecond)
-	stop()
 }
 
 // Every test in the package runs the calendar loop strictly: a scheduler
 // callback or timer call off the loop goroutine panics.
 func TestMain(m *testing.M) {
 	calendarLoopStrict = true
+	if os.Getenv("OSI_CALENDAR_EXIT_CHILD") == "" {
+		calendarExit = unexpectedCalendarExit
+	} // the exit child keeps the production os.Exit
 	os.Exit(m.Run())
+}
+
+// unexpectedCalendarExit ends the test binary loudly: a scheduler fault that
+// no test expected.
+func unexpectedCalendarExit(code int) {
+	fmt.Fprintf(os.Stderr, "UNEXPECTED CALENDAR EXIT(%d) in a test\n", code)
+	os.Exit(3)
 }
 
 // The full history sets under -race with real-time jitter on the virtual
@@ -760,4 +809,61 @@ func TestCalendarFaultsMatchNodeRed(t *testing.T) {
 			t.Logf("seed %d %s: %d fault histories, %d differ", seed, data.TZ, len(data.Histories), bad)
 		}
 	}
+}
+
+// The production exit, in a child process. The scheduler fault here is in
+// next, during the pass of the second occurrence, right after its emit. The
+// fault logs, then exits with status 1 at once. The first occurrence's tick,
+// delivered after its own pass, ran. The second's was queued for the check
+// phase and never runs, as Node-RED's setImmediate delivery never runs after
+// process.exit. The child's deferred print never runs either (no deferred
+// function, no SIGTERM path).
+func TestCalendarSchedulerFaultExitsProcess(t *testing.T) {
+	if os.Getenv("OSI_CALENDAR_EXIT_CHILD") != "" {
+		calendarExitChild()
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCalendarSchedulerFaultExitsProcess$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "OSI_CALENDAR_EXIT_CHILD=1")
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("child exit: %v (want status 1)\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "CALENDAR SCHEDULER FAULT") || !strings.Contains(stderr.String(), "exiting with status 1") {
+		t.Errorf("child did not log the scheduler fault:\n%s", stderr.String())
+	}
+	if got := strings.Count(stdout.String(), "TICK\n"); got != 1 {
+		t.Errorf("child ticks = %d, want 1\n%s", got, stdout.String())
+	}
+	if strings.Contains(stdout.String(), "DEFERRED") {
+		t.Errorf("a deferred function ran after the exit:\n%s", stdout.String())
+	}
+}
+
+func calendarExitChild() {
+	const name = "test-calendar-exit-child"
+	first := time.Now().Add(50 * time.Millisecond)
+	second := first.Add(300 * time.Millisecond)
+	var calls atomic.Int32
+	registerCalendarTimer(name, func(now time.Time) time.Time {
+		switch calls.Add(1) {
+		case 1:
+			return first
+		case 2:
+			return second
+		}
+		panic("calendar next panicked")
+	}, func(_ *backend, _ context.Context) error {
+		fmt.Print("TICK\n")
+		return nil
+	})
+	nodeRedCrons = []nodeRedCron{{name: name}}
+	defer fmt.Print("DEFERRED\n")
+	stop := (&backend{}).startTimers(context.Background())
+	defer stop()
+	time.Sleep(3 * time.Second) // the fault exits long before
+	fmt.Print("NO EXIT\n")
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -117,13 +118,20 @@ type calendarTask struct {
 
 // calendarLoop is Node's event loop for the calendar crons.
 type calendarLoop struct {
-	clock  loopClock
-	loc    *time.Location
-	crons  []nodeRedCron
-	fire   func(name string)
-	gid    uint64
-	lists  map[int64]*nodeTimerList
-	listID int64
+	clock loopClock
+	loc   *time.Location
+	crons []nodeRedCron
+	fire  func(name string) // the inject's emit (its input handler)
+	// deliver hands an emitted message to the flow: the daily tick. Node-RED
+	// delivers with setImmediate (runtime/lib/flows/Flow.js:817-818; the
+	// shipped settings.js leaves runtimeSyncDelivery unset), so it runs in
+	// the check phase after the whole timers pass. Emits of a pass that ends
+	// in a scheduler fault are never delivered: the process exits first.
+	deliver    func(name string)
+	immediates []string
+	gid        uint64
+	lists      map[int64]*nodeTimerList
+	listID     int64
 
 	// cronosjs module state: scheduledTasks (descending timestamp) and
 	// runningTimer.
@@ -142,6 +150,7 @@ func (l *calendarLoop) run(ctx context.Context) {
 		l.gid = id
 	}
 	l.runCallback("flow start", l.flowStart)
+	l.checkPhase()
 	for ctx.Err() == nil {
 		until := time.Duration(math.MaxInt64)
 		if list := l.peek(); list != nil {
@@ -152,6 +161,30 @@ func (l *calendarLoop) run(ctx context.Context) {
 			return
 		}
 		l.processTimers(l.monoMs())
+		l.checkPhase()
+	}
+}
+
+// checkPhase runs the setImmediate deliveries queued during the timers pass.
+// A delivery that panics is the downstream node's error: logged, the others
+// still run.
+func (l *calendarLoop) checkPhase() {
+	l.assertLoop("check phase")
+	queued := l.immediates
+	l.immediates = nil
+	for _, name := range queued {
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					switch p.(type) {
+					case calendarLoopViolation, calendarLoopExited:
+						panic(p)
+					}
+					log.Printf("CALENDAR HANDLER PANIC delivering %s (logged, the cron goes on): %v\n%s", name, p, debug.Stack())
+				}
+			}()
+			l.deliver(name)
+		}()
 	}
 }
 
@@ -179,7 +212,8 @@ func (l *calendarLoop) flowStart() {
 func (l *calendarLoop) constructNode(task *calendarTask) {
 	defer func() {
 		if p := recover(); p != nil {
-			if _, violation := p.(calendarLoopViolation); violation {
+			switch p.(type) {
+			case calendarLoopViolation, calendarLoopExited:
 				panic(p)
 			}
 			log.Printf("CALENDAR SCHEDULER FAULT constructing %s (node not created): %v\n%s", task.name, p, debug.Stack())
@@ -215,27 +249,44 @@ func (l *calendarLoop) assertLoop(what string) {
 }
 
 // runCallback runs one loop callback to completion. A panic escaping it is
-// a fault inside the scheduler: in Node it is an exception escaping the
-// timer callback, after which the remaining due timers still run
-// (Environment::RunTimers calls processTimers again). Whatever state the
-// scheduler was left in stays: a cronosjs pass that threw has not
-// re-inserted the rest of its due tasks and has not re-armed the shared
-// wake, so the cron tasks stay dormant until the next task start (boot or
-// dendro's once start). On the shipped image Node-RED's uncaughtException
-// handler then exits and procd restarts it (red.js:499-514, node-red.init
-// respawn); Go keeps the process and stays dormant, which never dispatches
-// more than the restart would.
+// a fault inside the scheduler: in Node an exception escaping the timer
+// callback, which reaches Node-RED's uncaughtException handler. That handler
+// logs the error and calls process.exit(1) (node-red/red.js:499-514), and
+// procd respawns the service. Go does the same (schedulerFault).
 func (l *calendarLoop) runCallback(what string, cb func()) {
 	l.assertLoop(what)
 	defer func() {
 		if p := recover(); p != nil {
-			if _, violation := p.(calendarLoopViolation); violation {
+			switch p.(type) {
+			case calendarLoopViolation, calendarLoopExited:
 				panic(p)
 			}
-			log.Printf("CALENDAR SCHEDULER FAULT in %s: %v (cron tasks dormant until the next task start)\n%s", what, p, debug.Stack())
+			l.schedulerFault(what, p)
 		}
 	}()
 	cb()
+}
+
+// calendarExit ends the process after a scheduler fault. Tests replace it.
+var calendarExit = func(code int) { os.Exit(code) }
+
+// calendarLoopExited unwinds the loop goroutine after calendarExit returned
+// (only a test's calendarExit returns).
+type calendarLoopExited struct{}
+
+// schedulerFault is Node-RED's uncaughtException handler: log the error,
+// then exit(1) at once. Like Node's process.exit it runs nothing else: no
+// deferred function, no shutdown hook, no SIGTERM path, no further dispatch
+// or calendar write. procd respawns the service (respawn 3600 5 -1).
+// In-flight work is cut off as in Node-RED's exit: an open SQLite
+// transaction is never committed (SQLite discards it when the database is
+// next opened), MQTT connections drop without a DISCONNECT, and pending
+// HTTP requests and responses are reset.
+func (l *calendarLoop) schedulerFault(what string, p any) {
+	log.Printf("CALENDAR SCHEDULER FAULT in %s: %v (exiting with status 1; procd respawns the service)\n%s", what, p, debug.Stack())
+	_ = os.Stderr.Sync()
+	calendarExit(1)
+	panic(calendarLoopExited{})
 }
 
 // setTimeout is Node's setTimeout plus timers.js insert.
@@ -393,13 +444,17 @@ func (l *calendarLoop) dispatch(name string) {
 	l.assertLoop("dispatch " + name)
 	defer func() {
 		if p := recover(); p != nil {
-			if _, violation := p.(calendarLoopViolation); violation {
+			switch p.(type) {
+			case calendarLoopViolation, calendarLoopExited:
 				panic(p)
 			}
 			log.Printf("CALENDAR HANDLER PANIC in %s (logged, the cron goes on): %v\n%s", name, p, debug.Stack())
 		}
 	}()
 	l.fire(name)
+	if l.deliver != nil {
+		l.immediates = append(l.immediates, name) // Node.send -> setImmediate
+	}
 }
 
 // goroutineID reads the current goroutine's id from its stack header
@@ -425,21 +480,38 @@ func goroutineID() (id uint64, ok bool) {
 // startCalendarLoop starts the loop goroutine. stop cancels it and waits
 // until it has returned.
 func startCalendarLoop(ctx context.Context, clock loopClock, loc *time.Location, crons []nodeRedCron, fire func(name string)) (stop func()) {
+	return startCalendarLoopDelivering(ctx, clock, loc, crons, fire, nil)
+}
+
+// startCalendarLoopDelivering is startCalendarLoop with a check-phase
+// delivery of every emit (see calendarLoop.deliver).
+func startCalendarLoopDelivering(ctx context.Context, clock loopClock, loc *time.Location, crons []nodeRedCron, fire, deliver func(name string)) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	l := newCalendarLoop(clock, loc, crons, fire)
+	l.deliver = deliver
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer func() {
-			if p := recover(); p != nil {
-				log.Printf("CALENDAR LOOP PANIC: %v\n%s", p, debug.Stack())
-				if calendarLoopStrict {
-					panic(p)
-				}
+			p := recover()
+			switch p.(type) {
+			case nil, calendarLoopExited:
+				return
+			case calendarLoopViolation:
+				panic(p)
 			}
+			// A fault in the loop's own bookkeeping is a scheduler fault too.
+			func() {
+				defer func() {
+					if q := recover(); q != nil {
+						if _, ok := q.(calendarLoopExited); !ok {
+							panic(q)
+						}
+					}
+				}()
+				l.schedulerFault("calendar loop", p)
+			}()
 		}()
-		// A fault in the loop's own bookkeeping ends the loop: no cron
-		// dispatches until the next boot (Node-RED would exit and restart).
 		l.run(ctx)
 	}()
 	return func() {
@@ -451,7 +523,8 @@ func startCalendarLoop(ctx context.Context, clock loopClock, loc *time.Location,
 func (b *backend) startCalendarTimers(ctx context.Context, workers *sync.WaitGroup) (stop func()) {
 	var gate sync.Mutex
 	closed := false
-	stopLoop := startCalendarLoop(ctx, systemLoopClock{start: time.Now()}, dailyScheduleLocation(), nodeRedCrons, func(name string) {
+	emit := func(string) {}
+	stopLoop := startCalendarLoopDelivering(ctx, systemLoopClock{start: time.Now()}, dailyScheduleLocation(), nodeRedCrons, emit, func(name string) {
 		if timer, ok := timers[name]; !ok || timer.next == nil {
 			return // a Node-RED cron Go does not port: a wake source only
 		}
@@ -462,8 +535,9 @@ func (b *backend) startCalendarTimers(ctx context.Context, workers *sync.WaitGro
 		if closed || ctx.Err() != nil {
 			return
 		}
-		// The tick runs off the loop, as Node-RED delivers the inject's
-		// message to the flow after the timer callback has returned.
+		// The tick runs off the loop, handed over in the check phase after
+		// the timers pass, as Node-RED delivers the inject's message with
+		// setImmediate.
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
