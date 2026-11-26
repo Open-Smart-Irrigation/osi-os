@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"osi-edge/internal/procfence"
 )
 
 // Node-RED main runs its five crontab injects as tasks of one cronosjs 1.7.1
@@ -114,6 +116,12 @@ type calendarTask struct {
 	name string
 	next func(time.Time) time.Time
 	at   int64 // ms since the epoch; cronosjs's _timestamp
+	// deaf: the node's constructor threw after scheduleTask had inserted
+	// the task. 20-inject.js registers its input handler (:97) after the
+	// cron setup (:84-95), so the task still wakes the shared timer and
+	// keeps its timestamps, but its emits reach no handler and nothing is
+	// delivered.
+	deaf bool
 }
 
 // calendarLoop is Node's event loop for the calendar crons.
@@ -191,17 +199,23 @@ func (l *calendarLoop) checkPhase() {
 func (l *calendarLoop) flowStart() {
 	for _, cron := range l.crons {
 		task := &calendarTask{name: cron.name, next: nodeRedCronNext(cron, l.loc)}
-		if cron.once <= 0 {
-			l.constructNode(task) // 20-inject.js:94 repeaterSetup -> scheduleTask
-			continue
-		}
-		// 20-inject.js:88-92: emit once, then create the cron task. An error in
-		// the emit is the input handler's and is caught there (dispatch); a
-		// fault in the task start escapes the timer callback (runCallback).
-		l.setTimeout(func() {
-			l.dispatch(task.name)
-			l.startTask(task)
-		}, cron.once.Milliseconds())
+		l.constructNode(task, func() {
+			if cron.once <= 0 {
+				l.startTask(task) // 20-inject.js:94 repeaterSetup -> scheduleTask
+				return
+			}
+			// 20-inject.js:88-92: arm the once timer in the constructor; it
+			// emits once, then creates the cron task. An error in the emit is
+			// the input handler's and is caught there (dispatch); a fault in
+			// the task start escapes the timer callback (runCallback).
+			if calendarFaultHook != nil {
+				calendarFaultHook("oncearm", task.name)
+			}
+			l.setTimeout(func() {
+				l.dispatch(task)
+				l.startTask(task)
+			}, cron.once.Milliseconds())
+		})
 	}
 }
 
@@ -209,17 +223,18 @@ func (l *calendarLoop) flowStart() {
 // createNode catches a throw from a node constructor, logs it and goes on
 // with the next node (runtime/lib/flows/util.js:190-197); whatever the
 // failed scheduleTask had already done to the shared scheduler stays.
-func (l *calendarLoop) constructNode(task *calendarTask) {
+func (l *calendarLoop) constructNode(task *calendarTask, construct func()) {
 	defer func() {
 		if p := recover(); p != nil {
 			switch p.(type) {
 			case calendarLoopViolation, calendarLoopExited:
 				panic(p)
 			}
-			log.Printf("CALENDAR SCHEDULER FAULT constructing %s (node not created): %v\n%s", task.name, p, debug.Stack())
+			task.deaf = true
+			log.Printf("CALENDAR SCHEDULER FAULT constructing %s (node not created; a task it already inserted still wakes the shared timer but delivers nothing): %v\n%s", task.name, p, debug.Stack())
 		}
 	}()
-	l.startTask(task)
+	construct()
 }
 
 func (l *calendarLoop) monoMs() int64 { return int64(l.clock.Mono() / time.Millisecond) }
@@ -245,7 +260,9 @@ func (l *calendarLoop) assertLoop(what string) {
 	if calendarLoopStrict {
 		panic(calendarLoopViolation(msg))
 	}
-	log.Print(msg)
+	// Production: the scheduler can no longer be trusted to run Node's
+	// order, so the violation is a scheduler fault: fence, log, exit.
+	l.schedulerFault(what, msg)
 }
 
 // runCallback runs one loop callback to completion. A panic escaping it is
@@ -267,6 +284,10 @@ func (l *calendarLoop) runCallback(what string, cb func()) {
 	cb()
 }
 
+// calendarFence closes the process effect fence. Tests replace it so a
+// simulated fault does not fence the test binary's other tests.
+var calendarFence = procfence.Close
+
 // calendarExit ends the process after a scheduler fault. Tests replace it.
 var calendarExit = func(code int) { os.Exit(code) }
 
@@ -283,6 +304,10 @@ type calendarLoopExited struct{}
 // next opened), MQTT connections drop without a DISCONNECT, and pending
 // HTTP requests and responses are reset.
 func (l *calendarLoop) schedulerFault(what string, p any) {
+	// First, before anything that can take time (the log write), close the
+	// effect fence: no new SQLite statement, radio call or MQTT publish
+	// starts in any goroutine from here on (procfence).
+	calendarFence()
 	log.Printf("CALENDAR SCHEDULER FAULT in %s: %v (exiting with status 1; procd respawns the service)\n%s", what, p, debug.Stack())
 	_ = os.Stderr.Sync()
 	calendarExit(1)
@@ -433,15 +458,19 @@ func (l *calendarLoop) runScheduledTasks() {
 // runCallback); the caller has not re-inserted this task or the ones after
 // it, as in cronosjs.
 func (l *calendarLoop) runTask(task *calendarTask) {
-	l.dispatch(task.name)
+	l.dispatch(task)
 	task.at = l.nextOf(task)
 }
 
 // dispatch is the inject node's emit: the cron's occurrence. A panic in it
 // is the input handler's: Node-RED's Node._emitInput catches and logs it
 // (runtime/lib/nodes/Node.js:213-221), and cronosjs goes on.
-func (l *calendarLoop) dispatch(name string) {
+func (l *calendarLoop) dispatch(task *calendarTask) {
+	name := task.name
 	l.assertLoop("dispatch " + name)
+	if task.deaf {
+		return // the node never registered its input handler
+	}
 	defer func() {
 		if p := recover(); p != nil {
 			switch p.(type) {

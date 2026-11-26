@@ -13,6 +13,8 @@ import (
 	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/eclipse/paho.golang/paho/session/state"
+
+	"osi-edge/internal/procfence"
 )
 
 const reconnectPeriod = 15 * time.Second
@@ -123,6 +125,7 @@ func (c *Client) PublishAwait(ctx context.Context, topic string, payload []byte)
 	if c == nil {
 		return nil
 	}
+	procfence.Admit() // no new publish after a fatal scheduler fault
 	blocked, err := recoveryBlocked(c.imagePath)
 	if err != nil || blocked || !c.connected.Load() {
 		return err
@@ -137,6 +140,7 @@ func (c *Client) Publish(topic string, payload []byte) error {
 	if c == nil {
 		return nil
 	}
+	procfence.Admit() // no new publish after a fatal scheduler fault
 	blocked, err := recoveryBlocked(c.imagePath)
 	if err != nil || blocked || !c.connected.Load() {
 		return err

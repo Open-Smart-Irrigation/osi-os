@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -18,7 +21,11 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+
+	"osi-edge/internal/cloudmqtt"
 	"osi-edge/internal/jsdate"
+	"osi-edge/internal/procfence"
 )
 
 // virtualLoopClock drives the calendar loop goroutine on virtual time, as
@@ -182,7 +189,11 @@ func simulateCalendarFault(t *testing.T, events [][3]any, loc *time.Location, se
 		calendarFaultHook = func(site, task string) {
 			job := cronJobOfTimer[task]
 			switch {
-			case site == "next" && fault.Site == "next":
+			case site == "oncearm" && fault.Site == "oncearm":
+				if job == "dendro" {
+					panic("injected once-arm fault")
+				}
+			case site == "next" && (fault.Site == "next" || fault.Site == "mixed"):
 				nextCalls[job]++
 				if job == fault.Job && nextCalls[job] == fault.N {
 					panic("injected next fault")
@@ -237,7 +248,19 @@ func simulateCalendarFault(t *testing.T, events [][3]any, loc *time.Location, se
 				mu.Unlock()
 				close(c.dead)
 			}
-			stop = startCalendarLoop(context.Background(), c, loc, nodeRedCrons, func(name string) {
+			// The emit runs the inject's input handler (where the handler
+			// fault is injected); the run is recorded at delivery, in the
+			// check phase after the pass, as Node-RED's setImmediate router
+			// hands it to the next node.
+			stop = startCalendarLoopDelivering(context.Background(), c, loc, nodeRedCrons, func(name string) {
+				job := cronJobOfTimer[name]
+				if fault != nil && ((fault.Site == "handler" && fault.Job == job) || (fault.Site == "mixed" && job == "dendro")) {
+					emits[job]++
+					if emits[job] == fault.N {
+						panic("injected handler fault")
+					}
+				}
+			}, func(name string) {
 				job, ok := cronJobOfTimer[name]
 				if !ok {
 					job = name
@@ -245,12 +268,6 @@ func simulateCalendarFault(t *testing.T, events [][3]any, loc *time.Location, se
 				mu.Lock()
 				runs = append(runs, cronRun{job, c.Mono().Milliseconds(), c.Now().UnixMilli()})
 				mu.Unlock()
-				if fault != nil && fault.Site == "handler" && fault.Job == job {
-					emits[job]++
-					if emits[job] == fault.N {
-						panic("injected handler fault")
-					}
-				}
 			})
 			c.waitIdle() // the flows have started
 		case "step":
@@ -632,7 +649,9 @@ func TestMain(m *testing.M) {
 	calendarLoopStrict = true
 	if os.Getenv("OSI_CALENDAR_EXIT_CHILD") == "" {
 		calendarExit = unexpectedCalendarExit
-	} // the exit child keeps the production os.Exit
+		// A simulated fault must not fence the database of later tests.
+		calendarFence = func() {}
+	} // the exit children keep the production fence and os.Exit
 	os.Exit(m.Run())
 }
 
@@ -696,7 +715,7 @@ func TestCalendarLoopRejectsOffLoopCalls(t *testing.T) {
 		"task start": func() {
 			l.startTask(&calendarTask{name: "x", next: func(now time.Time) time.Time { return now.Add(time.Hour) }})
 		},
-		"dispatch": func() { l.dispatch("x") },
+		"dispatch": func() { l.dispatch(&calendarTask{name: "x"}) },
 		"callback": func() { l.runCallback("timer callback", func() {}) },
 	} {
 		func() {
@@ -866,4 +885,213 @@ func calendarExitChild() {
 	defer stop()
 	time.Sleep(3 * time.Second) // the fault exits long before
 	fmt.Print("NO EXIT\n")
+}
+
+// The write window between a scheduler fault and the exit (Sol's round-5
+// probe, window.txt), in a child process with the production fence and
+// os.Exit. A transaction that began before the fault tries to commit while
+// the fault is being logged, and an autocommit INSERT starts in the same
+// window: neither may commit. A statement already running when the fence
+// closes would complete, as in node-sqlite3's thread pool; these start
+// after it.
+func TestCalendarFaultFencesWritesBeforeExit(t *testing.T) {
+	if path := os.Getenv("OSI_CALENDAR_WINDOW_DB"); path != "" {
+		calendarWindowChild(path)
+		return
+	}
+	path := filepath.Join(t.TempDir(), "window.db")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCalendarFaultFencesWritesBeforeExit$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "OSI_CALENDAR_EXIT_CHILD=1", "OSI_CALENDAR_WINDOW_DB="+path)
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("child exit: %v (want status 1)\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "WINDOW READY") {
+		t.Fatalf("the child did not reach the window:\n%s", out)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var rows int
+	if err := db.QueryRow("SELECT COUNT(*) FROM effects").Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Fatalf("effects rows after the exit = %d, want 1 (only the row committed before the fault)\n%s", rows, out)
+	}
+}
+
+// windowWriter stands for the log write of the fault path: it lets the two
+// writers go, gives them time to reach the database, then writes.
+type windowWriter struct{ entered chan struct{} }
+
+func (w windowWriter) Write(p []byte) (int, error) {
+	select {
+	case <-w.entered:
+	default:
+		close(w.entered)
+		time.Sleep(300 * time.Millisecond)
+	}
+	return os.Stderr.Write(p)
+}
+
+func calendarWindowChild(path string) {
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		panic(err)
+	}
+	db, err := openDB(path)
+	if err != nil {
+		panic(err)
+	}
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, "CREATE TABLE effects (id INTEGER)"); err != nil {
+		panic(err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO effects VALUES (0)"); err != nil {
+		panic(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		panic(err)
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO effects VALUES (1)"); err != nil {
+		panic(err)
+	}
+	w := windowWriter{entered: make(chan struct{})}
+	log.SetOutput(w)
+	go func() {
+		<-w.entered
+		fmt.Fprintln(os.Stderr, "WINDOW READY")
+		if err := tx.Commit(); err != nil { // the open transaction's COMMIT
+			panic(err)
+		}
+		fmt.Fprintln(os.Stderr, "COMMITTED IN THE WINDOW")
+	}()
+	go func() {
+		<-w.entered
+		time.Sleep(50 * time.Millisecond) // the transaction holds the gate first
+		db.ExecContext(ctx, "INSERT INTO effects VALUES (2)")
+	}()
+	(&calendarLoop{}).schedulerFault("window probe", "synthetic fault")
+}
+
+// Production mode (not strict): an off-loop call is a scheduler fault. The
+// fence closes first, then the process exits with status 1.
+func TestCalendarLoopViolationExitsInProduction(t *testing.T) {
+	var order []string
+	calendarLoopStrict = false
+	calendarFence = func() { order = append(order, "fence") }
+	calendarExit = func(code int) { order = append(order, fmt.Sprintf("exit %d", code)) }
+	t.Cleanup(func() {
+		calendarLoopStrict = true
+		calendarFence = func() {}
+		calendarExit = unexpectedCalendarExit
+	})
+	for _, name := range []string{"wrong goroutine", "unset loop id"} {
+		order = nil
+		l := newCalendarLoop(newVirtualLoopClock(nil), time.UTC, nil, func(string) {})
+		if name == "wrong goroutine" {
+			id, _ := goroutineID()
+			l.gid = id + 1
+		}
+		func() {
+			defer func() {
+				if _, ok := recover().(calendarLoopExited); !ok {
+					t.Errorf("%s: no exit unwind", name)
+				}
+			}()
+			l.setTimeout(func() {}, 10)
+			t.Errorf("%s: setTimeout returned in production after a violation", name)
+		}()
+		if !slices.Equal(order, []string{"fence", "exit 1"}) {
+			t.Errorf("%s: fault path %v, want [fence exit 1]", name, order)
+		}
+	}
+}
+
+// The effect fence covers the database because every production connection
+// to farming.db is opened through nodeTextDriver (sqlite_text.go). The bare
+// modernc driver is used only to look up the driver for registration and by
+// the tls-check mode, a separate process that never runs the scheduler.
+func TestFarmDatabaseOpensOnlyThroughTheFencedDriver(t *testing.T) {
+	allowed := map[string]string{
+		"sqlite_text.go": `sql.Open("sqlite", "")`,
+		"tls_check.go":   `sql.Open("sqlite", dsn.String())`,
+	}
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(src), "\n") {
+			if !strings.Contains(line, "sql.Open(") || strings.Contains(line, "sql.Open(nodeTextDriver,") {
+				continue
+			}
+			if want, ok := allowed[file]; !ok || !strings.Contains(line, want) {
+				t.Errorf("%s:%d opens a database outside the fenced driver: %s", file, i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+	// internal/store opens its own pool (Open, integrityCheck); the backend
+	// uses only these two helpers from it, neither of which opens a database.
+	used := map[string]bool{}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		src, _ := os.ReadFile(file)
+		for _, m := range regexp.MustCompile(`\bstore\.([A-Z]\w*)`).FindAllStringSubmatch(string(src), -1) {
+			used[m[1]] = true
+		}
+	}
+	for name := range used {
+		if name != "ImmediateTxOnConn" && name != "ModTime" {
+			t.Errorf("the backend uses store.%s; check that it does not open farming.db outside the fenced driver", name)
+		}
+	}
+}
+
+// After the fence closes no new radio call (the ChirpStack gRPC
+// interceptor) or cloud MQTT publish starts. Child process: the fence is
+// process-wide and does not reopen.
+func TestProcessFenceStopsRadioAndCloudPublish(t *testing.T) {
+	if os.Getenv("OSI_CALENDAR_FENCE_CHILD") != "" {
+		procfence.Close()
+		var started atomic.Int32
+		go radioFence(context.Background(), "/api.DeviceService/Enqueue", nil, nil, nil,
+			func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
+				started.Add(1)
+				return nil
+			})
+		go func() {
+			(&cloudmqtt.Client{}).Publish("devices/x/status", []byte("{}"))
+			started.Add(1)
+		}()
+		go func() {
+			(&cloudmqtt.Client{}).PublishAwait(context.Background(), "devices/x/status", []byte("{}"))
+			started.Add(1)
+		}()
+		time.Sleep(200 * time.Millisecond)
+		fmt.Printf("STARTED %d\n", started.Load())
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestProcessFenceStopsRadioAndCloudPublish$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "OSI_CALENDAR_FENCE_CHILD=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "STARTED 0") {
+		t.Fatalf("an effect started after the fence closed:\n%s", out)
+	}
 }

@@ -30,7 +30,16 @@ import (
 	"google.golang.org/grpc/status"
 
 	"osi-edge/internal/jsvalue"
+	"osi-edge/internal/procfence"
 )
+
+// radioFence admits every ChirpStack call through the process fence: after
+// a fatal scheduler fault no new radio call starts (procfence). A call
+// already sent completes.
+func radioFence(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+	procfence.Admit()
+	return invoker(ctx, method, req, reply, cc, opts...)
+}
 
 type valveRadio struct {
 	api.DeviceServiceClient
@@ -106,7 +115,7 @@ func openValveRadioLazy() (*valveRadio, error) {
 		return errValveTransportUnavailable
 	}
 	conn, err := grpc.NewClient("passthrough:///chirpstack-unavailable",
-		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithUnaryInterceptor(refuse))
+		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithChainUnaryInterceptor(radioFence, refuse))
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +142,8 @@ func openValveRadio() (*valveRadio, error) {
 	} else if port == "" {
 		port = "80"
 	}
-	conn, err := grpc.NewClient(net.JoinHostPort(endpoint.Hostname(), port), grpc.WithTransportCredentials(creds), grpc.WithDisableRetry())
+	conn, err := grpc.NewClient(net.JoinHostPort(endpoint.Hostname(), port), grpc.WithTransportCredentials(creds), grpc.WithDisableRetry(),
+		grpc.WithUnaryInterceptor(radioFence))
 	if err != nil {
 		return nil, err
 	}
