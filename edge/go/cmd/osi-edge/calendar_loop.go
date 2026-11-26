@@ -157,7 +157,7 @@ func (l *calendarLoop) run(ctx context.Context) {
 	if id, ok := goroutineID(); ok {
 		l.gid = id
 	}
-	l.runCallback("flow start", l.flowStart)
+	l.timersPass(func() { l.runCallback("flow start", l.flowStart) })
 	l.checkPhase()
 	for ctx.Err() == nil {
 		until := time.Duration(math.MaxInt64)
@@ -168,9 +168,22 @@ func (l *calendarLoop) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		l.processTimers(l.monoMs())
+		l.timersPass(func() { l.processTimers(l.monoMs()) })
 		l.checkPhase()
 	}
+}
+
+// timersPass runs one timers pass (or the flow start) holding the process
+// pass lock exclusively: no new fenced operation (farming.db statement,
+// radio call, cloud publish) starts in any goroutine while it runs, as no
+// other JavaScript runs during Node's timers pass. A fault inside the pass
+// closes the fence and exits before the lock would be released. The pass
+// itself performs no fenced operation: the daily tick is handed over in the
+// check phase, after the lock is released.
+func (l *calendarLoop) timersPass(pass func()) {
+	procfence.PassBegin(l.gid)
+	defer procfence.PassEnd()
+	pass()
 }
 
 // checkPhase runs the setImmediate deliveries queued during the timers pass.

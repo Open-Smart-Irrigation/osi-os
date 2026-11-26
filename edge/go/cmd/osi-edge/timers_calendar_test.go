@@ -647,6 +647,9 @@ func TestCalendarCallbackPanicIsRecovered(t *testing.T) {
 // callback or timer call off the loop goroutine panics.
 func TestMain(m *testing.M) {
 	calendarLoopStrict = true
+	// A fenced operation on the loop goroutine during its own timers pass
+	// would deadlock in production; every test panics on it instead.
+	procfence.ReentryCheck = func() uint64 { id, _ := goroutineID(); return id }
 	if os.Getenv("OSI_CALENDAR_EXIT_CHILD") == "" {
 		calendarExit = unexpectedCalendarExit
 		// A simulated fault must not fence the database of later tests.
