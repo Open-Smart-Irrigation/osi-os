@@ -146,7 +146,7 @@
           "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -165,7 +165,7 @@
           "note": "auth r5 (colliding decoding). Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -287,7 +287,7 @@
           "what": "Encoder refuses with 503 transport_unavailable when CHIRPSTACK_APP_ACTUATORS is empty, before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:165-170",
           "jsExcerpt": "if (!actuatorsAppId) {",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:238-248",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:248-258",
           "order": 7,
           "probe": "edge/harness/scenarios/dispatch/rd-noapp-manual.json#open",
           "status": "ok",
@@ -320,11 +320,11 @@
           "what": "The encoder builds the ChirpStack client inside its try, before executeValveAttempt or enqueueValveCommand: a constructor throw gives phase 'UNKNOWN' (no code) before normalizeDevice's hex check and the conditional hold and answers 503 { error: 'UNKNOWN' }. The database is opened only after the client, so the applied_commands update (data.commandId && db) is skipped and nothing is written",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:284",
           "jsExcerpt": "  const client = chirpstack.createProvisioningClientFromEnv(env);\n  const timedOpen",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:269-271",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:279-281",
           "goExcerpt": "\t\tif err := chirpstackClientConfigError(); err != nil {\n\t\t\treturn \"UNKNOWN\", \"\", err",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:48",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:57",
               "excerpt": "func chirpstackClientConfig() (*url.URL, string, error) {"
             }
           ],
@@ -340,7 +340,7 @@
           "what": "normalizeDevice: deveui must match ^[0-9A-F]{16}$ after trim and upper-case (executeValveAttempt, enqueueValveCommandWithRetry)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:56-60",
           "jsExcerpt": "function normalizeDevice(value) {",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:273-276",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:283-286",
           "order": 9,
           "probe": "edge/harness/scenarios/dispatch/rd-nonhex-eui.json#open-nonhex",
           "status": "ok",
@@ -422,7 +422,7 @@
           "what": "The enqueue reply id is accepted as osi-chirpstack-helper queueId(): String(v == null ? '' : v).trim() matching the UUID pattern; the raw id is stored",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:155-158",
           "jsExcerpt": "function queueId(value) {",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:417",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:427",
           "goExcerpt": "\tcase err == nil && valveQueueID.MatchString(jsvalue.Trim(queueID)):",
           "order": 8,
           "probe": "edge/harness/scenarios/070-timed-open.json#open-again",
@@ -435,7 +435,7 @@
           "what": "The runtime receipt reads /proc/sys/kernel/random/boot_id trimmed (readRuntimeClock); an empty id gives no receipt",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/clock.js:56",
           "jsExcerpt": "  try { bootId = fs.readFileSync(bootPath, 'utf8').trim() || null; } catch (_) { /* untrusted */ }",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:165",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:175",
           "goExcerpt": "\tbootID := jsvalue.Trim(string(boot))",
           "order": 8,
           "probe": "edge/harness/scenarios/070-timed-open.json#open-again",
@@ -474,14 +474,14 @@
           "what": "devices.target_state written only when ACCEPTED and not replayed",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:355-367",
           "jsExcerpt": "if (action && transportResult && transportResult.phase === 'ACCEPTED' && transpo",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:396-401",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:406-411",
           "goExcerpt": "if phase == \"ACCEPTED\" && options.scheduleID == \"\" {",
           "order": 13,
           "probe": "edge/harness/scenarios/072-valve-cancel.json#single-open",
           "status": "ok",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:636-645",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:646-655",
               "excerpt": "func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, "
             }
           ]
@@ -491,7 +491,7 @@
           "what": "actuator_log spells the zone id as run-log-adapters.js does: a positive Number(zone) in the text (zone 123456789012345696 logs as …700), else NULL",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/run-log-adapters.js:75",
           "jsExcerpt": "if (Number.isFinite(Number(ctx.zone_id)) && Number(ctx.zone_id) > 0) {",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:666",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:676",
           "goExcerpt": "VALUES (?, ?, ?, 'manual_gui', ?, ?)`, valve.eui, action, loggedMinutes, at, actuatorLogZone(valve.zone))",
           "order": 13,
           "probe": "edge/harness/scenarios/r2-ids-actuator-zone.json#valve-open",
@@ -545,7 +545,7 @@
               "excerpt": "    \"id\": \"c8628cffe45f64f7\","
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:675",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:685",
               "excerpt": "\t\tauditErr = valveAuditError{auditErr}"
             },
             {
@@ -595,7 +595,7 @@
               "excerpt": "func valveEncoderFault(err error) (phase, detail string) {"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:717-722",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:727-732",
               "excerpt": "func (b *backend) settleScopedValveFault(ctx context.Context, id, phase, message"
             },
             {
@@ -618,7 +618,7 @@
           "goExcerpt": "\t\tflow, err := b.valveFlowRate(ctx, valve)",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:570-587",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:580-597",
               "excerpt": "func (b *backend) valveFlowRate(ctx context.Context, valve valveDevice) (*valveF"
             },
             {
@@ -656,7 +656,7 @@
           "what": "The expectation row and the zone calibration lookup bind the zone id as the double node-sqlite3 read back (zone 123456789012345700 is bound as …696: the lookup misses, the expectation stores …696)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:318",
           "jsExcerpt": "return await db.get('SELECT measured_flow_rate_lpm, measurement_method FROM zone_irrigation_calibration WHERE zone_id = ?', [zoneId]);",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:575",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:585",
           "goExcerpt": "FROM zone_irrigation_calibration WHERE zone_id=?`, zoneDouble(valve.zone)).Scan(&rate, &source)",
           "order": 18,
           "probe": "edge/harness/scenarios/r2-ids-actuator-zone.json#valve-open",
@@ -665,7 +665,7 @@
           "note": "ids r2 F2b.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:366",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:376",
               "excerpt": "expectationID, valve.eui, zoneDouble(valve.zone), commandID, commandedAt,"
             },
             {
@@ -679,7 +679,7 @@
           "what": "While the account-recovery journal exists the manual command publishes nothing to the cloud broker (Gate cloud MQTT during account recovery), and nothing is sent later for it",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:1179",
           "jsExcerpt": "function accountCloudMessage({msg, node, global}) {",
-          "go": "edge/go/internal/cloudmqtt/client.go:122-134",
+          "go": "edge/go/internal/cloudmqtt/client.go:124-136",
           "goExcerpt": "func (c *Client) PublishAwait(ctx context.Context, topic string, payload []byte) error {",
           "probe": "edge/harness/scenarios/r2-dispatch-manual-cloud.json#open-during-recovery",
           "finding": "D1",
@@ -881,7 +881,7 @@
           "what": "The scheduler reaches write-strega-expectation through the scheduler/manual link with device.zone_id set, so the calibration is read before the encoder's key, hex and hold checks; a read error sets _stregaDispatchError and the encoder sends nothing (no commandId, so no ACK)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:315-327",
           "jsExcerpt": "    async function loadZoneIrrigationCalibration(db, zoneId) {",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:257",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:267",
           "goExcerpt": "\t\t\tif flow, err = b.valveFlowRate(ctx, valve); err != nil {",
           "refs": [
             {
@@ -900,7 +900,7 @@
           "what": "The 06:00 open reaches the same encoder, so the client is built after the calibration read and before the hex check and the hold; a throw sends nothing and writes nothing (no commandId, no ACK)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:284",
           "jsExcerpt": "  const client = chirpstack.createProvisioningClientFromEnv(env);\n  const timedOpen",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:269-271",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:279-281",
           "goExcerpt": "\t\tif err := chirpstackClientConfigError(); err != nil {\n\t\t\treturn \"UNKNOWN\", \"\", err",
           "order": 8,
           "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-timer-states.json#daily-tick",
@@ -962,7 +962,7 @@
           "what": "normalizeDevice: the encoder trims and upper-cases the stored deveui and refuses non-16-hex",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:101",
           "jsExcerpt": "const devEui = msg.payload.device && msg.payload.device.devEui ? String(msg.payl",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:273-276",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:283-286",
           "order": 9,
           "probe": "edge/harness/scenarios/dispatch/rd-daily-nonhex.json#daily-tick",
           "status": "ok",
@@ -996,7 +996,7 @@
           "what": "Conflict check: a valve held by a reserved conditional occurrence gets no 06:00 downlink (valve_busy)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:409-469",
           "jsExcerpt": "async function findConflict(tx, deviceEui, id, nowMs, effectContext = {}) {",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:287",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:297",
           "goExcerpt": "busy, err := b.conditionalValveHold(ctx, valve, commandID, time.Now())",
           "order": 11,
           "probe": "edge/harness/scenarios/dispatch/dc-timer-states.json#daily-tick",
@@ -1216,7 +1216,7 @@
           "what": "normalizeDevice before the one-time open",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1236",
           "jsExcerpt": "const device = normalizeDevice(deviceEui || (command && (command.device_eui || c",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:273-276",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:283-286",
           "order": 9,
           "probe": "edge/harness/scenarios/dispatch/rd-once-clock-nonhex.json#once-tick",
           "status": "ok",
@@ -1235,7 +1235,7 @@
           "what": "runOnceTickLazy builds the client through lazyTransport, only at the first transport call: with a client that cannot be built the reservation still writes (intent ATTEMPTED, INTENT expectation), the enqueue rejects with chirpstack_transport_unavailable (phase UNKNOWN), and the next tick settles the open as uncertain",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:522",
           "jsExcerpt": "const transportFactory=function(){return chirpstack.createProvisioningClientFromEnv(env);};",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:299",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:309",
           "goExcerpt": "\tradio, err := openValveRadioLazy()",
           "refs": [
             {
@@ -1243,7 +1243,7 @@
               "excerpt": "function lazyTransport(transportFactory, warn) {"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:97",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:106",
               "excerpt": "func openValveRadioLazy() (*valveRadio, error) {"
             }
           ],
@@ -1258,7 +1258,7 @@
           "what": "A one-time open does not publish devices/{eui}/status (the worker calls executeValveAttempt directly, not the status node)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1054",
           "jsExcerpt": "command.transportResult = await dispatch.executeValveAttempt({",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:396",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:406",
           "goExcerpt": "if phase == \"ACCEPTED\" && options.scheduleID == \"\" {",
           "order": 10,
           "probe": "edge/harness/scenarios/dispatch/dc-cloud-status.json#once-tick",
@@ -1352,7 +1352,7 @@
               "excerpt": "\t\tr.id = r.uuid.jsString()"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:339",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:349",
               "excerpt": "\t\t\tvalveISO(now), options.scheduleBind())"
             }
           ],
@@ -1452,7 +1452,7 @@
           "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -1474,7 +1474,7 @@
               "excerpt": "    this.metadata = createMetadata(this.apiKey);"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_transport.go:48",
+              "at": "edge/go/cmd/osi-edge/valve_transport.go:57",
               "excerpt": "func chirpstackClientConfig() (*url.URL, string, error) {"
             }
           ],
@@ -1489,7 +1489,7 @@
           "what": "The same constructor reads the URL first: normalizeApiUrl throws 'CHIRPSTACK_API_URL is required' for an empty trimmed URL (and new URL()'s 'Invalid URL' for one it cannot parse) before the key is read",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:43-49",
           "jsExcerpt": "function normalizeApiUrl(apiUrl) {",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:51",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:60",
           "goExcerpt": "\t\treturn nil, \"\", errors.New(\"CHIRPSTACK_API_URL is required\")",
           "refs": [
             {
@@ -1508,7 +1508,7 @@
           "what": "normalizeApiUrl trims CHIRPSTACK_API_URL with String(x || '').trim()",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:44",
           "jsExcerpt": "  const raw = String(apiUrl || '').trim();",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:49",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:58",
           "goExcerpt": "\traw := jsvalue.Trim(os.Getenv(\"CHIRPSTACK_API_URL\"))",
           "order": 3,
           "probe": "edge/harness/scenarios/dispatch/cb2-nourl-cancel.json#cancel-cond-intent",
@@ -1521,7 +1521,7 @@
           "what": "createMetadata trims CHIRPSTACK_API_KEY with String(x || '').trim() (the constructor also stores the trimmed key)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:61",
           "jsExcerpt": "  const token = String(apiKey || '').trim();",
-          "go": "edge/go/cmd/osi-edge/valve_transport.go:69",
+          "go": "edge/go/cmd/osi-edge/valve_transport.go:78",
           "goExcerpt": "\tkey := jsvalue.Trim(os.Getenv(\"CHIRPSTACK_API_KEY\"))",
           "refs": [
             {
@@ -2164,7 +2164,7 @@
           "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -2183,7 +2183,7 @@
           "note": "auth r5 (colliding decoding). Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -2367,7 +2367,7 @@
           "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -2694,7 +2694,7 @@
           "what": "The cloud broker connects only when OSI_CLOUD_BROKER_URL is set",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:3773",
           "jsExcerpt": "\"broker\": \"${OSI_CLOUD_BROKER_URL}\",",
-          "go": "edge/go/internal/cloudmqtt/client.go:28-30",
+          "go": "edge/go/internal/cloudmqtt/client.go:30-32",
           "goExcerpt": "if broker == \"\" {",
           "order": 2,
           "probe": "edge/harness/scenarios/080-cloud-mqtt.json#connected-uplink",
@@ -2853,7 +2853,7 @@
           "note": "auth r5 (nodeTextDriver, sqlite_text.go).",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -2934,7 +2934,7 @@
           "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -2953,7 +2953,7 @@
           "note": "auth r5 (colliding decoding). Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -3108,7 +3108,7 @@
           "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -3140,7 +3140,7 @@
           "note": "auth r5 (colliding decoding). Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -3269,7 +3269,7 @@
           "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -3388,7 +3388,7 @@
           "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -3496,7 +3496,7 @@
           "note": "auth r5. Go joined the policy in SQL on the raw bytes before.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -3723,7 +3723,7 @@
           "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -3742,7 +3742,7 @@
           "note": "auth r5 (colliding decoding). Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -4202,7 +4202,7 @@
           "note": "auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sqlite_text.go:154",
+              "at": "edge/go/cmd/osi-edge/sqlite_text.go:193",
               "excerpt": "dest[i] = jsvalue.DecodeUTF8(text)"
             }
           ]
@@ -4362,7 +4362,7 @@
           "what": "No cloud publish while account recovery or an identity restart is pending (gatewayWorkBlocked)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:1008-1030",
           "jsExcerpt": "function gatewayWorkBlocked({fs, warn, accountConfig = true}) {",
-          "go": "edge/go/internal/cloudmqtt/client.go:136-144",
+          "go": "edge/go/internal/cloudmqtt/client.go:139-147",
           "goExcerpt": "func (c *Client) Publish(topic string, payload []byte) error {",
           "order": 2,
           "probe": "edge/harness/scenarios/080-cloud-mqtt.json#gated-uplink",
