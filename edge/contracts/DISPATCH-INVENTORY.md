@@ -541,4 +541,3 @@ uplink `kiwi telemetry`, Go `GO/kiwi_telemetry.go:14`. Effects: cloud-mqtt. Clou
 |---|---|---|---|---|---|---|
 | 1 | 44 | Telemetry built from sensor uplinks; field-tester application frames skipped | `flows.json:3963` | `GO/kiwi_telemetry.go:14-47` | `080-cloud-mqtt.json#connected-uplink` | ok |
 | 2 | 44 | No cloud publish while account recovery or an identity restart is pending (gatewayWorkBlocked) *Node-RED calls it from the guard node in front of every cloud MQTT out node (account-cloud-guard-*); Go calls it inside Client.Publish.* | `NR/osi-installation-helper/index.js:1008-1030` | `edge/go/internal/cloudmqtt/client.go:139-147` | `080-cloud-mqtt.json#gated-uplink` | ok |
-
