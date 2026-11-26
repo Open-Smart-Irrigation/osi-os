@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,55 +19,101 @@ import (
 	"osi-edge/internal/jsdate"
 )
 
-// fakeCalendarClock is one controlled clock with a monotonic part and a wall
-// offset, as in the Node side of the differential (node-main.js): AfterFunc
-// counts monotonic time, Now reads monotonic time plus the wall offset, and a
-// clock step changes only the offset.
-type fakeCalendarClock struct {
+// virtualLoopClock drives the calendar loop goroutine on virtual time, as
+// node-real.js drives Node's timers: a monotonic part and a wall offset, and
+// a clock step changes only the offset. The loop's Sleep hands control to the
+// test driver, which moves time only while the loop is idle, so callbacks
+// still run on the loop goroutine. With a jitter source the driver also
+// yields before each release, delays one release in eight by up to 100 µs
+// of real time, and wakes the loop early (time not moved) one time in five.
+type virtualLoopClock struct {
+	mu        sync.Mutex
 	mono, off time.Duration
-	seq       int
-	pending   []*fakeCalendarTimer
+	idle      chan *loopSleep
+	pending   *loopSleep
+	jitter    *rand.Rand
 }
 
-type fakeCalendarTimer struct {
-	at time.Duration
-	id int
-	f  func()
+type loopSleep struct {
+	until time.Duration
+	wake  chan struct{}
 }
 
-func (c *fakeCalendarClock) Now() time.Time {
+func newVirtualLoopClock(jitter *rand.Rand) *virtualLoopClock {
+	return &virtualLoopClock{idle: make(chan *loopSleep), jitter: jitter}
+}
+
+func (c *virtualLoopClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return time.Unix(0, 0).UTC().Add(c.mono + c.off)
 }
 
-func (c *fakeCalendarClock) AfterFunc(d time.Duration, f func()) func() bool {
-	c.seq++
-	t := &fakeCalendarTimer{at: c.mono + max(d, 0), id: c.seq, f: f}
-	c.pending = append(c.pending, t)
-	return func() bool {
-		i := slices.Index(c.pending, t)
-		if i < 0 {
-			return false
-		}
-		c.pending = slices.Delete(c.pending, i, i+1)
-		return true
+func (c *virtualLoopClock) Mono() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.mono
+}
+
+func (c *virtualLoopClock) Sleep(ctx context.Context, until time.Duration) {
+	s := &loopSleep{until: until, wake: make(chan struct{})}
+	select {
+	case c.idle <- s:
+	case <-ctx.Done():
+		return
+	}
+	select {
+	case <-s.wake:
+	case <-ctx.Done():
 	}
 }
 
-func (c *fakeCalendarClock) advanceTo(target time.Duration) {
+// waitIdle returns the loop's current sleep, waiting until it sleeps.
+func (c *virtualLoopClock) waitIdle() *loopSleep {
+	if c.pending == nil {
+		c.pending = <-c.idle
+	}
+	return c.pending
+}
+
+func (c *virtualLoopClock) release(s *loopSleep) {
+	c.pending = nil
+	if c.jitter != nil {
+		if c.jitter.Intn(8) == 0 {
+			time.Sleep(time.Duration(c.jitter.Intn(100)) * time.Microsecond)
+		}
+		runtime.Gosched()
+	}
+	close(s.wake)
+}
+
+// advanceTo runs the loop up to monotonic time target: every sleep that ends
+// at or before target is released at its end, so timers due exactly at
+// target run before a clock step at target, as in node-real.js.
+func (c *virtualLoopClock) advanceTo(target time.Duration) {
 	for {
-		sort.SliceStable(c.pending, func(i, j int) bool {
-			a, b := c.pending[i], c.pending[j]
-			return a.at < b.at || a.at == b.at && a.id < b.id
-		})
-		if len(c.pending) == 0 || c.pending[0].at > target {
-			c.mono = target
+		s := c.waitIdle()
+		if c.jitter != nil && c.jitter.Intn(5) == 0 {
+			c.release(s) // an early wake: the loop must find nothing due and sleep again
+			continue
+		}
+		if s.until > target {
+			c.mu.Lock()
+			c.mono = max(c.mono, target)
+			c.mu.Unlock()
 			return
 		}
-		t := c.pending[0]
-		c.pending = c.pending[1:]
-		c.mono = t.at
-		t.f()
+		c.mu.Lock()
+		c.mono = max(c.mono, s.until)
+		c.mu.Unlock()
+		c.release(s)
 	}
+}
+
+func (c *virtualLoopClock) step(wall time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.off = wall - c.mono
 }
 
 type cronHistory struct {
@@ -93,53 +142,63 @@ var cronJobOfTimer = map[string]string{
 
 const cronSimulatedSpan = 6 * 24 * time.Hour
 
-// simulateCalendar replays one clock history through startCalendarSchedule.
-// Every occurrence takes tick of monotonic time before its done callback
-// runs, so a clock step can land inside a running occurrence.
-func simulateCalendar(t *testing.T, events [][3]any, loc *time.Location, tick time.Duration) []cronRun {
+// simulateCalendar replays one clock history through the calendar loop on a
+// virtual clock. A boot stops the loop and starts a fresh one (a new
+// process). seed > 0 adds real-time jitter to every release.
+func simulateCalendar(t *testing.T, events [][3]any, loc *time.Location, seed int64) []cronRun {
 	t.Helper()
-	clock := &fakeCalendarClock{}
-	var runs []cronRun
-	fire := func(name string, done func()) {
-		job, ok := cronJobOfTimer[name]
-		if !ok {
-			job = name
-		}
-		runs = append(runs, cronRun{job, clock.mono.Milliseconds(), clock.Now().UnixMilli()})
-		if tick > 0 {
-			clock.AfterFunc(tick, done)
-		} else {
-			done()
-		}
+	var jitter *rand.Rand
+	if seed > 0 {
+		jitter = rand.New(rand.NewSource(seed))
 	}
 	// node-main.js sorts the events by uptime (Array.prototype.sort is stable).
 	events = slices.Clone(events)
 	sort.SliceStable(events, func(i, j int) bool { return cronMillis(t, events[i][1]) < cronMillis(t, events[j][1]) })
+	var mu sync.Mutex
+	var runs []cronRun
+	var clock *virtualLoopClock
 	var stop func()
+	var mono time.Duration
 	for _, e := range events {
-		up := cronMillis(t, e[1])
-		value := cronMillis(t, e[2])
-		clock.advanceTo(time.Duration(up) * time.Millisecond)
+		up := time.Duration(cronMillis(t, e[1])) * time.Millisecond
+		value := time.Duration(cronMillis(t, e[2])) * time.Millisecond
+		if clock != nil {
+			clock.advanceTo(up)
+		}
+		mono = up
 		switch e[0] {
 		case "boot":
-			// A fresh process: nothing of the earlier scheduler survives.
+			// A fresh process: nothing of the earlier loop survives.
 			if stop != nil {
 				stop()
 			}
-			clock.pending = nil
-			clock.off = time.Duration(value)*time.Millisecond - clock.mono
-			stop = startCalendarSchedule(clock, loc, fire)
+			c := newVirtualLoopClock(jitter)
+			c.mono = mono
+			c.off = value - mono
+			clock = c
+			stop = startCalendarLoop(context.Background(), c, loc, nodeRedCrons, func(name string) {
+				job, ok := cronJobOfTimer[name]
+				if !ok {
+					job = name
+				}
+				mu.Lock()
+				runs = append(runs, cronRun{job, c.Mono().Milliseconds(), c.Now().UnixMilli()})
+				mu.Unlock()
+			})
+			c.waitIdle() // the flows have started
 		case "step":
-			clock.off = time.Duration(value)*time.Millisecond - clock.mono
+			clock.step(value)
 		default:
 			t.Fatalf("unknown event %v", e)
 		}
 	}
-	clock.advanceTo(cronSimulatedSpan)
-	if stop != nil {
+	if clock != nil {
+		clock.advanceTo(cronSimulatedSpan)
 		stop()
 	}
-	return runs
+	mu.Lock()
+	defer mu.Unlock()
+	return slices.Clone(runs)
 }
 
 func nodeCronRuns(t *testing.T, h cronHistory, keep func(string) bool) []cronRun {
@@ -191,13 +250,18 @@ func cronHistoryFiles(t *testing.T) []string {
 	// OSI_CRON_DIFF_DIR points at the full Node-side run (all generator
 	// histories); the committed testdata holds the named histories and the
 	// first 12 of each generator set.
-	dir := os.Getenv("OSI_CRON_DIFF_DIR")
-	if dir == "" {
-		dir = filepath.Join("testdata", "cron-shared-timer")
+	// Several directories may be given, separated by ':'.
+	dirs := os.Getenv("OSI_CRON_DIFF_DIR")
+	if dirs == "" {
+		dirs = filepath.Join("testdata", "cron-shared-timer") + ":" + filepath.Join("testdata", "cron-shared-timer-ties")
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no cron histories in %s: %v", dir, err)
+	var files []string
+	for _, dir := range strings.Split(dirs, ":") {
+		found, err := filepath.Glob(filepath.Join(dir, "*.json"))
+		if err != nil || len(found) == 0 {
+			t.Fatalf("no cron histories in %s: %v", dir, err)
+		}
+		files = append(files, found...)
 	}
 	return files
 }
@@ -241,7 +305,7 @@ func TestDailyScheduleMatchesNodeRedSharedCronTimer(t *testing.T) {
 		bad := 0
 		for _, h := range histories {
 			want := nodeCronRuns(t, h, func(job string) bool { return job == "scheduler" })
-			got := simulateCalendar(t, h.Events, loc, 2*time.Minute)
+			got := simulateCalendar(t, h.Events, loc, 0)
 			got = slices.DeleteFunc(got, func(r cronRun) bool { return r.job != "scheduler" })
 			if !compareCronRuns(t, zone, h.Name, got, want) {
 				bad++
@@ -388,7 +452,8 @@ func TestCalendarTimersRunRegisteredTickOnSystemClock(t *testing.T) {
 		stop()
 		t.Fatal("calendar tick did not run on the system clock")
 	}
-	if time.Now().Before(target) {
+	// cronosjs compares Date.now() in whole milliseconds.
+	if time.Now().Before(target.Truncate(time.Millisecond)) {
 		t.Fatal("calendar tick ran before its occurrence")
 	}
 	stopped := make(chan struct{})
@@ -410,81 +475,6 @@ func TestCalendarTimersRunRegisteredTickOnSystemClock(t *testing.T) {
 	case <-ran:
 		t.Fatal("calendar tick ran twice for one occurrence")
 	default:
-	}
-}
-
-// startStaleWake reproduces Sol's round-1 review finding. The flows start at
-// 01:59:30 UTC, so the 02:00 wake and dendro's delayed start (+30 s) are due
-// at the same monotonic instant. The runtime has already started the wake's
-// callback, but it has not yet taken the scheduler mutex, so Stop cannot
-// cancel it. In the fake clock that callback is removed from the pending
-// list, which makes its Stop return false, and it is run by hand later.
-// Dendro's start then runs and replaces the timer. Node's event loop clears
-// the replaced timer, so its callback never runs.
-func startStaleWake(t *testing.T, onDaily func(clock *fakeCalendarClock, fires []time.Time)) (*fakeCalendarClock, func(), *[]time.Time, func()) {
-	t.Helper()
-	withProcessZone(t, time.UTC)
-	start := time.Date(2026, 7, 1, 1, 59, 30, 0, time.UTC)
-	clock := &fakeCalendarClock{off: time.Duration(start.UnixNano())}
-	fires := &[]time.Time{}
-	stop := startCalendarSchedule(clock, time.UTC, func(name string, _ func()) {
-		if name == "daily-schedule-0600" {
-			*fires = append(*fires, clock.Now())
-			if onDaily != nil {
-				onDaily(clock, *fires)
-			}
-		}
-	})
-	clock.mono = 30 * time.Second
-	var stale *fakeCalendarTimer
-	for _, p := range clock.pending {
-		if p.at == clock.mono && (stale == nil || p.id > stale.id) {
-			stale = p // the shared wake, re-armed by every start after dendro's once timer was armed
-		}
-	}
-	if stale == nil {
-		t.Fatal("no wake due at +30 s")
-	}
-	clock.pending = slices.DeleteFunc(clock.pending, func(p *fakeCalendarTimer) bool { return p == stale })
-	clock.advanceTo(clock.mono) // dendro's start runs and replaces the timer
-	return clock, stale.f, fires, stop
-}
-
-// Node-RED (cronosjs, the review's stale-node.log): one 06:00 run. Before
-// the round-2 fix the stale callback dispatched the overdue 06:00 at 07:00.
-func TestReplacedWakeCallbackDoesNotDispatch(t *testing.T) {
-	start := time.Date(2026, 7, 1, 1, 59, 30, 0, time.UTC)
-	clock, staleWake, fires, stop := startStaleWake(t, nil)
-	defer stop()
-	clock.mono += time.Millisecond
-	clock.off = time.Duration(time.Date(2026, 7, 1, 7, 0, 0, 0, time.UTC).UnixNano()) - clock.mono
-	staleWake() // the started callback finally takes the mutex
-	clock.mono += time.Millisecond
-	clock.off = time.Duration(start.UnixNano())
-	clock.advanceTo(5 * time.Hour)
-	if len(*fires) != 1 || (*fires)[0].Hour() != 6 {
-		t.Fatalf("want one 06:00 fire, got %v", *fires)
-	}
-}
-
-// The same stale callback, with the clock stepped back during the run it
-// dispatches: before the fix Go ran 07:00 and then 06:00 again.
-func TestReplacedWakeCallbackAddsNoOccurrence(t *testing.T) {
-	start := time.Date(2026, 7, 1, 1, 59, 30, 0, time.UTC)
-	clock, staleWake, fires, stop := startStaleWake(t, func(clock *fakeCalendarClock, fires []time.Time) {
-		if len(fires) == 1 {
-			clock.off = time.Duration(start.UnixNano())
-		}
-	})
-	defer stop()
-	clock.mono += time.Millisecond
-	clock.off = time.Duration(time.Date(2026, 7, 1, 7, 0, 0, 0, time.UTC).UnixNano()) - clock.mono
-	staleWake()
-	clock.mono += time.Millisecond
-	clock.off = time.Duration(start.UnixNano())
-	clock.advanceTo(5 * time.Hour)
-	if len(*fires) != 1 || (*fires)[0].Hour() != 6 {
-		t.Fatalf("want one 06:00 fire, got %v", *fires)
 	}
 }
 
@@ -553,4 +543,146 @@ func TestCalendarCallbackPanicIsRecovered(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 	stop()
+}
+
+// Every test in the package runs the calendar loop strictly: a scheduler
+// callback or timer call off the loop goroutine panics.
+func TestMain(m *testing.M) {
+	calendarLoopStrict = true
+	os.Exit(m.Run())
+}
+
+// The full history sets under -race with real-time jitter on the virtual
+// clock: every release of the loop is delayed by a random real-time amount
+// and sometimes the loop is woken early without time moving. The results
+// must stay exactly Node-RED's for all five jobs. OSI_CRON_JITTER_SEEDS lists
+// the seeds (comma separated); the default runs one.
+func TestSharedCronTimerUnderJitter(t *testing.T) {
+	seeds := []int64{1}
+	if env := os.Getenv("OSI_CRON_JITTER_SEEDS"); env != "" {
+		seeds = nil
+		for _, f := range strings.Split(env, ",") {
+			var seed int64
+			if _, err := fmt.Sscan(f, &seed); err != nil || seed <= 0 {
+				t.Fatalf("bad seed %q", f)
+			}
+			seeds = append(seeds, seed)
+		}
+	}
+	for _, seed := range seeds {
+		for _, file := range cronHistoryFiles(t) {
+			zone, histories := loadCronHistories(t, file)
+			loc := dailyNamedLocation(zone)
+			withProcessZone(t, loc)
+			bad := 0
+			for i, h := range histories {
+				want := nodeCronRuns(t, h, func(string) bool { return true })
+				got := simulateCalendar(t, h.Events, loc, seed*100003+int64(i))
+				if !compareCronRuns(t, zone, h.Name, got, want) {
+					bad++
+				}
+			}
+			t.Logf("seed %d %s (%s): %d histories, %d differ", seed, zone, filepath.Base(filepath.Dir(file)), len(histories), bad)
+		}
+	}
+}
+
+// Every timer call and callback asserts that it runs on the loop goroutine.
+// A call from any other goroutine panics in strict mode (all tests) and is
+// logged in production.
+func TestCalendarLoopRejectsOffLoopCalls(t *testing.T) {
+	clock := newVirtualLoopClock(nil)
+	l := newCalendarLoop(clock, time.UTC, nil, func(string) {})
+	stop := make(chan struct{})
+	go func() {
+		defer close(stop)
+		l.gid = goroutineID() // this goroutine is the loop
+	}()
+	<-stop
+	for name, call := range map[string]func(){
+		"setTimeout":   func() { l.setTimeout(func() {}, 10) },
+		"clearTimeout": func() { l.clearTimeout(&nodeTimer{}) },
+		"task start": func() {
+			l.startTask(&calendarTask{name: "x", next: func(now time.Time) time.Time { return now.Add(time.Hour) }})
+		},
+		"dispatch": func() { l.dispatch("x") },
+		"callback": func() { l.runCallback("timer callback", func() {}) },
+	} {
+		func() {
+			defer func() {
+				p := recover()
+				if s, ok := p.(string); !ok || !strings.HasPrefix(s, "CALENDAR LOOP VIOLATION: ") {
+					t.Errorf("%s off the loop: recovered %v, want a loop violation", name, p)
+				}
+			}()
+			call()
+		}()
+	}
+}
+
+// panicCron registers a calendar timer at hour:00 UTC whose next panics on
+// the calls panicOn reports, and returns the cron entry for it.
+func panicCron(t *testing.T, name string, hour int, panicOn func(call int32) bool) nodeRedCron {
+	t.Helper()
+	var calls atomic.Int32
+	registerCalendarTimer(name, func(now time.Time) time.Time {
+		if panicOn(calls.Add(1)) {
+			panic(name + " next panicked")
+		}
+		return cronosDailyNext(now, time.UTC, hour, 0)
+	}, func(*backend, context.Context) error { return nil })
+	t.Cleanup(func() { delete(timers, name) })
+	return nodeRedCron{name: name, hour: hour}
+}
+
+// runCalendarCrons runs crons on the virtual clock from wall start for span
+// and returns each cron's dispatch wall times.
+func runCalendarCrons(t *testing.T, crons []nodeRedCron, start time.Time, span time.Duration) map[string][]time.Time {
+	t.Helper()
+	clock := newVirtualLoopClock(nil)
+	clock.off = time.Duration(start.UnixNano())
+	var mu sync.Mutex
+	fires := map[string][]time.Time{}
+	stop := startCalendarLoop(context.Background(), clock, time.UTC, crons, func(name string) {
+		mu.Lock()
+		fires[name] = append(fires[name], clock.Now())
+		mu.Unlock()
+	})
+	clock.waitIdle()
+	clock.advanceTo(span)
+	stop()
+	mu.Lock()
+	defer mu.Unlock()
+	return fires
+}
+
+func cronHours(fires []time.Time) []string {
+	var out []string
+	for _, f := range fires {
+		out = append(out, f.UTC().Format("01-02T15:04"))
+	}
+	return out
+}
+
+// A panic while a task is rescheduled (its next, called right after its
+// dispatch) is logged and the loop goes on: every other task keeps its
+// schedule, and the panicking task is re-armed from now with no catch-up
+// and no extra dispatch.
+func TestCalendarTaskPanicKeepsTheLoop(t *testing.T) {
+	start := time.Date(2026, 7, 1, 0, 30, 0, 0, time.UTC)
+	steady := panicCron(t, "test-panic-steady", 2, func(int32) bool { return false })
+	once := panicCron(t, "test-panic-once", 3, func(call int32) bool { return call == 2 })
+	always := panicCron(t, "test-panic-always", 4, func(call int32) bool { return call >= 2 })
+	fires := runCalendarCrons(t, []nodeRedCron{steady, once, always}, start, 3*24*time.Hour)
+	for name, want := range map[string][]string{
+		steady.name: {"07-01T02:00", "07-02T02:00", "07-03T02:00"},
+		// next panicked at the first dispatch; the re-arm from now worked.
+		once.name: {"07-01T03:00", "07-02T03:00", "07-03T03:00"},
+		// next panics from then on: recompute-only retries every hour, never a dispatch.
+		always.name: {"07-01T04:00"},
+	} {
+		if got := cronHours(fires[name]); !slices.Equal(got, want) {
+			t.Errorf("%s fired at %v, want %v", name, got, want)
+		}
+	}
 }
