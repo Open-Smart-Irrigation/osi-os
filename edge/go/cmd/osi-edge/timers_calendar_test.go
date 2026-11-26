@@ -412,3 +412,145 @@ func TestCalendarTimersRunRegisteredTickOnSystemClock(t *testing.T) {
 	default:
 	}
 }
+
+// startStaleWake reproduces Sol's round-1 review finding. The flows start at
+// 01:59:30 UTC, so the 02:00 wake and dendro's delayed start (+30 s) are due
+// at the same monotonic instant. The runtime has already started the wake's
+// callback, but it has not yet taken the scheduler mutex, so Stop cannot
+// cancel it. In the fake clock that callback is removed from the pending
+// list, which makes its Stop return false, and it is run by hand later.
+// Dendro's start then runs and replaces the timer. Node's event loop clears
+// the replaced timer, so its callback never runs.
+func startStaleWake(t *testing.T, onDaily func(clock *fakeCalendarClock, fires []time.Time)) (*fakeCalendarClock, func(), *[]time.Time, func()) {
+	t.Helper()
+	withProcessZone(t, time.UTC)
+	start := time.Date(2026, 7, 1, 1, 59, 30, 0, time.UTC)
+	clock := &fakeCalendarClock{off: time.Duration(start.UnixNano())}
+	fires := &[]time.Time{}
+	stop := startCalendarSchedule(clock, time.UTC, func(name string, _ func()) {
+		if name == "daily-schedule-0600" {
+			*fires = append(*fires, clock.Now())
+			if onDaily != nil {
+				onDaily(clock, *fires)
+			}
+		}
+	})
+	clock.mono = 30 * time.Second
+	var stale *fakeCalendarTimer
+	for _, p := range clock.pending {
+		if p.at == clock.mono && (stale == nil || p.id > stale.id) {
+			stale = p // the shared wake, re-armed by every start after dendro's once timer was armed
+		}
+	}
+	if stale == nil {
+		t.Fatal("no wake due at +30 s")
+	}
+	clock.pending = slices.DeleteFunc(clock.pending, func(p *fakeCalendarTimer) bool { return p == stale })
+	clock.advanceTo(clock.mono) // dendro's start runs and replaces the timer
+	return clock, stale.f, fires, stop
+}
+
+// Node-RED (cronosjs, the review's stale-node.log): one 06:00 run. Before
+// the round-2 fix the stale callback dispatched the overdue 06:00 at 07:00.
+func TestReplacedWakeCallbackDoesNotDispatch(t *testing.T) {
+	start := time.Date(2026, 7, 1, 1, 59, 30, 0, time.UTC)
+	clock, staleWake, fires, stop := startStaleWake(t, nil)
+	defer stop()
+	clock.mono += time.Millisecond
+	clock.off = time.Duration(time.Date(2026, 7, 1, 7, 0, 0, 0, time.UTC).UnixNano()) - clock.mono
+	staleWake() // the started callback finally takes the mutex
+	clock.mono += time.Millisecond
+	clock.off = time.Duration(start.UnixNano())
+	clock.advanceTo(5 * time.Hour)
+	if len(*fires) != 1 || (*fires)[0].Hour() != 6 {
+		t.Fatalf("want one 06:00 fire, got %v", *fires)
+	}
+}
+
+// The same stale callback, with the clock stepped back during the run it
+// dispatches: before the fix Go ran 07:00 and then 06:00 again.
+func TestReplacedWakeCallbackAddsNoOccurrence(t *testing.T) {
+	start := time.Date(2026, 7, 1, 1, 59, 30, 0, time.UTC)
+	clock, staleWake, fires, stop := startStaleWake(t, func(clock *fakeCalendarClock, fires []time.Time) {
+		if len(fires) == 1 {
+			clock.off = time.Duration(start.UnixNano())
+		}
+	})
+	defer stop()
+	clock.mono += time.Millisecond
+	clock.off = time.Duration(time.Date(2026, 7, 1, 7, 0, 0, 0, time.UTC).UnixNano()) - clock.mono
+	staleWake()
+	clock.mono += time.Millisecond
+	clock.off = time.Duration(start.UnixNano())
+	clock.advanceTo(5 * time.Hour)
+	if len(*fires) != 1 || (*fires)[0].Hour() != 6 {
+		t.Fatalf("want one 06:00 fire, got %v", *fires)
+	}
+}
+
+// Cancelling the parent context alone stops the calendar wakes, as the
+// per-timer runner's select on ctx.Done did. No tick runs with a cancelled
+// context.
+func TestCalendarTimersStopOnParentCancel(t *testing.T) {
+	const name = "test-calendar-parent-cancel"
+	target := time.Now().Add(80 * time.Millisecond)
+	ran := make(chan struct{}, 4)
+	registerCalendarTimer(name, func(now time.Time) time.Time {
+		if now.Before(target) {
+			return target
+		}
+		return now.Add(time.Hour)
+	}, func(_ *backend, _ context.Context) error {
+		ran <- struct{}{}
+		return nil
+	})
+	saved := nodeRedCrons
+	nodeRedCrons = []nodeRedCron{{name: name}}
+	t.Cleanup(func() {
+		nodeRedCrons = saved
+		delete(timers, name)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := (&backend{}).startTimers(ctx)
+	defer stop()
+	cancel()
+	time.Sleep(250 * time.Millisecond)
+	select {
+	case <-ran:
+		t.Fatal("calendar tick ran after the parent context was cancelled")
+	default:
+	}
+}
+
+// A panic in the calendar callback itself (here in the cron's next) is
+// recovered and logged like the other timer scheduler panics, not left to
+// crash the process.
+func TestCalendarCallbackPanicIsRecovered(t *testing.T) {
+	const name = "test-calendar-panic"
+	target := time.Now().Add(50 * time.Millisecond)
+	ran := make(chan struct{}, 4)
+	var calls atomic.Int32
+	registerCalendarTimer(name, func(now time.Time) time.Time {
+		if calls.Add(1) > 1 {
+			panic("calendar next panicked")
+		}
+		return target
+	}, func(_ *backend, _ context.Context) error {
+		ran <- struct{}{}
+		return nil
+	})
+	saved := nodeRedCrons
+	nodeRedCrons = []nodeRedCron{{name: name}}
+	t.Cleanup(func() {
+		nodeRedCrons = saved
+		delete(timers, name)
+	})
+	stop := (&backend{}).startTimers(context.Background())
+	select {
+	case <-ran:
+	case <-time.After(5 * time.Second):
+		t.Fatal("calendar tick did not run")
+	}
+	time.Sleep(50 * time.Millisecond)
+	stop()
+}

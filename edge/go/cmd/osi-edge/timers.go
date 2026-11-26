@@ -176,7 +176,9 @@ func (b *backend) startCalendarTimers(ctx context.Context, workers *sync.WaitGro
 		}
 		gate.Lock()
 		defer gate.Unlock()
-		if closed {
+		// A wake that races shutdown never starts a tick on a cancelled
+		// context.
+		if closed || ctx.Err() != nil {
 			return
 		}
 		workers.Add(1)
@@ -187,12 +189,21 @@ func (b *backend) startCalendarTimers(ctx context.Context, workers *sync.WaitGro
 			}
 		}()
 	})
-	return func() {
+	stopAll := func() {
 		gate.Lock()
 		closed = true
 		gate.Unlock()
 		stopSchedule()
 	}
+	// Cancelling the parent context alone stops the wakes, as the per-timer
+	// loops' select on ctx.Done does.
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		<-ctx.Done()
+		stopAll()
+	}()
+	return stopAll
 }
 
 // cronosMaxTimeout is the longest delay cronosjs gives setTimeout.
@@ -214,6 +225,11 @@ type calendarScheduler struct {
 	mu     sync.Mutex
 	tasks  []*calendarTask
 	cancel func() bool
+	// armed counts the timers run has armed. A wake carries the value it
+	// was armed with and does nothing once a later run has replaced it:
+	// Go's Stop cannot stop a callback the runtime has already started,
+	// while Node's clearTimeout always prevents the replaced callback.
+	armed  uint64
 	closed bool
 }
 
@@ -232,19 +248,32 @@ func (s *calendarScheduler) add(task *calendarTask) {
 func (s *calendarScheduler) start(task *calendarTask) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
-		return
+	if !s.closed {
+		s.startLocked(task)
 	}
+}
+
+func (s *calendarScheduler) startLocked(task *calendarTask) {
 	task.at = task.next(s.clock.Now())
 	s.add(task)
 	s.run()
 }
 
-func (s *calendarScheduler) wake() {
+// wake is the callback of the timer run armed as number armed.
+func (s *calendarScheduler) wake(armed uint64) {
+	defer recoverCalendarPanic()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.closed {
+	if !s.closed && armed == s.armed {
 		s.run()
+	}
+}
+
+// recoverCalendarPanic logs a panic in a calendar callback, as the timer
+// goroutines' recover does; that callback's timer chain then ends.
+func recoverCalendarPanic() {
+	if p := recover(); p != nil {
+		log.Printf("calendar timer scheduler panic: %v\n%s", p, debug.Stack())
 	}
 }
 
@@ -254,6 +283,7 @@ func (s *calendarScheduler) wake() {
 // timer toward the earliest task. A wake before the earliest timestamp (the
 // wall clock went back) runs nothing and re-arms toward the same timestamp.
 func (s *calendarScheduler) run() {
+	s.armed++ // invalidates the current timer's callback even if it has started
 	if s.cancel != nil {
 		s.cancel()
 		s.cancel = nil
@@ -275,7 +305,8 @@ func (s *calendarScheduler) run() {
 	}
 	// Node's setTimeout runs a delay below 1 ms after 1 ms.
 	delay := min(s.tasks[len(s.tasks)-1].at.Sub(s.clock.Now()), cronosMaxTimeout)
-	s.cancel = s.clock.AfterFunc(max(delay, time.Millisecond), s.wake)
+	armed := s.armed
+	s.cancel = s.clock.AfterFunc(max(delay, time.Millisecond), func() { s.wake(armed) })
 }
 
 // startCalendarSchedule creates Node-RED main's crontab tasks on one shared
@@ -291,15 +322,15 @@ func startCalendarSchedule(clock calendarClock, loc *time.Location, fire calenda
 			continue
 		}
 		s.mu.Lock()
+		// The once-run and the task start are one callback, as in
+		// 20-inject.js:89-92: no wake runs between them.
 		onces = append(onces, clock.AfterFunc(cron.once, func() {
+			defer recoverCalendarPanic()
 			s.mu.Lock()
-			closed := s.closed
-			if !closed {
+			defer s.mu.Unlock()
+			if !s.closed {
 				s.fire(task.name, func() {})
-			}
-			s.mu.Unlock()
-			if !closed {
-				s.start(task)
+				s.startLocked(task)
 			}
 		}))
 		s.mu.Unlock()
@@ -308,6 +339,7 @@ func startCalendarSchedule(clock calendarClock, loc *time.Location, fire calenda
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.closed = true
+		s.armed++
 		for _, cancel := range onces {
 			cancel()
 		}
