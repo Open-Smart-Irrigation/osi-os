@@ -57,7 +57,6 @@
    "etc_TZ_link": {
     "error": "ENOENT"
    },
-   "node_red_processes": [],
    "default_locale": {
     "collator": {
      "locale": "en-US",

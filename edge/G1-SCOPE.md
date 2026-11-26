@@ -40,7 +40,7 @@ gRPC or radio frames.
 | C | One timed open end to end through the fake gRPC: INTENT, ATTEMPTED, enqueue, outcome rows and frames (route 13) | (3) | 3 |
 | D | KIWI ingest: at least 500 replayed uplinks, zero row differences | (4) | 4 |
 | E | SQLite adapter on a seed copy: WAL, `BEGIN IMMEDIATE`, online backup | (2) | 5 |
-| F | Timer: the daily 06:00 schedule tick (`4b7b6d3b8d1f0d31`) | brief | 6 |
+| F | Timer: the daily 06:00 schedule tick | brief | 6 |
 | G | armv7 and arm64 static binaries, size and RSS against Node-RED's, run in the Pi 5 emulator beside Node-RED with a switch script | (1), (6) | — |
 
 Anything not reached is reported as "not measured", never as a pass.

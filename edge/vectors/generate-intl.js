@@ -52,27 +52,9 @@ section('facts', () => {
   for (const key of ['TZ', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_COLLATE', 'LC_CTYPE', 'LC_TIME', 'NODE_ICU_DATA', 'NODE_OPTIONS']) {
     env[key] = Object.prototype.hasOwnProperty.call(process.env, key) ? process.env[key] : null;
   }
-  // The running Node-RED's environment: names only, plus the locale/zone values.
-  const nodeRed = [];
-  try {
-    for (const pid of fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p))) {
-      let cmdline;
-      try { cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch (_) { continue; }
-      if (!/red\.js/.test(cmdline) || Number(pid) === process.pid) continue;
-      const entries = fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').filter(Boolean);
-      const names = entries.map((e) => e.slice(0, e.indexOf('='))).sort();
-      const locale = {};
-      for (const e of entries) {
-        const k = e.slice(0, e.indexOf('='));
-        if (/^(TZ|LANG|LANGUAGE|LC_[A-Z]+|NODE_ICU_DATA|NODE_OPTIONS)$/.test(k)) locale[k] = e.slice(k.length + 1);
-      }
-      nodeRed.push({ cmdline: cmdline.split('\0').filter(Boolean), env_names: names, locale_env: locale });
-    }
-  } catch (e) { nodeRed.push({ error: String(e) }); }
   return {
     platform: process.platform, arch: process.arch, versions: process.versions, config_variables: config,
     env, etc_TZ: read('/etc/TZ'), etc_localtime_link: link('/etc/localtime'), etc_TZ_link: link('/etc/TZ'),
-    node_red_processes: nodeRed,
     default_locale: {
       collator: new Intl.Collator().resolvedOptions(),
       date_time_format: new Intl.DateTimeFormat().resolvedOptions(),
