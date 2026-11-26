@@ -329,8 +329,10 @@ func (b *backend) readValveSchedule(ctx context.Context, eui string, now time.Ti
 		if row.Get("kind").MustString() == "ONCE" && onceState == "PENDING" && evidence &&
 			(dispatchState == "ATTEMPTED" || dispatchState == "UNKNOWN") {
 			once := valveOnceIntent{valve: valveDevice{eui: eui}, fireAt: row.Get("fire_at").MustString(),
-				expectation: sql.NullString{String: row.Get("expectation_id").OrEmpty().MustString(), Valid: row.Get("expectation_id").Truthy()},
-				attempted:   sql.NullString{String: attempted.OrEmpty().MustString(), Valid: attempted.Truthy()}}
+				attempted: sql.NullString{String: attempted.OrEmpty().MustString(), Valid: attempted.Truthy()}}
+			if row.Get("expectation_id").Truthy() {
+				once.expectation = storedOf(row.Get("expectation_id").OrEmpty().MustString())
+			}
 			confirmation, err := b.valveOnceConfirmation(ctx, once, &state, now)
 			if err != nil {
 				return jsvalue.Value{}, err

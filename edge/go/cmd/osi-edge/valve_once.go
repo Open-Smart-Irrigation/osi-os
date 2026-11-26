@@ -29,11 +29,15 @@ type valveOnceIntent struct {
 	// one-time path binds back as node-sqlite3 does (a BLOB stays a BLOB, so
 	// a BLOB schedule_uuid still joins its intent) and JSON payloads write
 	// as JSON.stringify does.
-	uuid                              storedValue
-	id, command, state, fireAt        string
-	minutes, seconds                  int
-	attempted, expectation, transport sql.NullString
-	valve                             valveDevice
+	uuid                       storedValue
+	id, command, state, fireAt string
+	minutes, seconds           int
+	attempted, transport       sql.NullString
+	// expectation is the stored expectation_id: workers.js binds the value
+	// it read back, so a BLOB id still matches its row and JSON payloads
+	// write it as JSON.stringify writes a Buffer.
+	expectation storedValue
+	valve       valveDevice
 	// duration is the stored valve_schedules.duration_minutes as scanned;
 	// minutes stays 0 when it is not an integer from 1 to 255.
 	duration any
@@ -198,7 +202,7 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 			_, err := b.db.ExecContext(ctx, "UPDATE valve_once_dispatch_intents SET state='UNKNOWN',updated_at=datetime('now') WHERE schedule_uuid=? AND state IN ('PENDING','ATTEMPTED','UNKNOWN')", row.uuidArg())
 			return errors.Join(err, errors.New("accepted one-time reservation has no matching effect snapshot"))
 		}
-		return b.finalizeValveOnce(ctx, row, now, "receipt", "", "")
+		return b.finalizeValveOnce(ctx, row, now, "receipt", "", storedValue{})
 	}
 	if phase == "ATTEMPTED" || phase == "UNKNOWN" || state.Get("attempted_at").Truthy() || state.Get("attempt_receipt").Truthy() {
 		return b.settleUncertainValveOnce(ctx, row, state, now, queues)
@@ -226,13 +230,13 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 		phase = "invalid_timestamp"
 	case row.minutes != 0:
 		phase, _, dispatchErr = b.dispatchValve(ctx, row.valve, row.command, valveOpen, row.minutes,
-			valveDispatchOptions{scheduleID: row.id, scheduleArg: row.uuidArg(), fireAt: anchor, fireAtText: anchorText, existingID: row.expectation.String})
+			valveDispatchOptions{scheduleID: row.id, scheduleArg: row.uuidArg(), fireAt: anchor, fireAtText: anchorText, existingID: row.expectation.orString("")})
 	}
 	if phase == "ACCEPTED" {
 		if dispatchErr != nil {
 			log.Printf("one-time receipt %s: %v", row.id, dispatchErr)
 		}
-		return b.finalizeValveOnce(ctx, row, now, "receipt", "", "")
+		return b.finalizeValveOnce(ctx, row, now, "receipt", "", storedValue{})
 	}
 	_, err = b.db.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='UNKNOWN',updated_at=datetime('now')
 		WHERE schedule_uuid=? AND state IN ('PENDING','ATTEMPTED','UNKNOWN')`, row.uuidArg())
@@ -255,7 +259,7 @@ func setValveOnceSchedule(ctx context.Context, tx *farmTx, row valveOnceIntent, 
 	return err
 }
 
-func (b *backend) finalizeValveOnce(ctx context.Context, row valveOnceIntent, now time.Time, proof, queueID, observedID string) error {
+func (b *backend) finalizeValveOnce(ctx context.Context, row valveOnceIntent, now time.Time, proof, queueID string, observedID storedValue) error {
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -306,8 +310,8 @@ func (b *backend) finalizeValveOnce(ctx context.Context, row valveOnceIntent, no
 			jsvalue.Property("fire_at", jsvalue.Str(row.fireAt)),
 			jsvalue.Property("proof", jsvalue.Str(proof)),
 		)
-		if observedID != "" {
-			payload.Set(jsvalue.Property("expectation_id", jsvalue.Str(observedID)))
+		if observedID.notNull() {
+			payload.Set(jsvalue.Property("expectation_id", observedID.json()))
 			payload.Set(jsvalue.Property("message", jsvalue.Str("Valve reported open")))
 		}
 		if err := recordValveOnceEvent(ctx, tx, row, "one_time_open", payload, observedID); err != nil {
@@ -331,10 +335,10 @@ func (b *backend) skipValveOnce(ctx context.Context, row valveOnceIntent, state 
 	if count, err := result.RowsAffected(); err != nil || count == 0 {
 		return err
 	}
-	if row.expectation.Valid {
+	if row.expectation.notNull() {
 		state.Set(jsvalue.Property("once_settlement", jsvalue.Str(reason)))
 		if _, err := tx.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
-			valveJSON(state), row.expectation.String); err != nil {
+			valveJSON(state), row.expectation.arg()); err != nil {
 			return err
 		}
 	}
@@ -451,15 +455,15 @@ func (b *backend) valveOnceConfirmation(ctx context.Context, row valveOnceIntent
 	}
 	deadline := anchor.Add(time.Duration(math.Min(180, math.Max(15, 2*interval+5)) * float64(time.Minute)))
 	text := valveISO(deadline)
-	if row.expectation.Valid {
+	if row.expectation.notNull() {
 		_, err := b.db.ExecContext(ctx, `UPDATE valve_actuation_expectations SET transport_json=json_set(transport_json,
 			'$.once_confirm_by',?,'$.once_interval_minutes',?) WHERE expectation_id=? AND json_valid(transport_json)
-			AND json_extract(transport_json,'$.once_confirm_by') IS NULL`, text, interval, row.expectation.String)
+			AND json_extract(transport_json,'$.once_confirm_by') IS NULL`, text, interval, row.expectation.arg())
 		if err != nil {
 			return valveOnceDeadline{}, err
 		}
 		var raw sql.NullString
-		err = b.db.QueryRowContext(ctx, "SELECT transport_json FROM valve_actuation_expectations WHERE expectation_id=?", row.expectation.String).Scan(&raw)
+		err = b.db.QueryRowContext(ctx, "SELECT transport_json FROM valve_actuation_expectations WHERE expectation_id=?", row.expectation.arg()).Scan(&raw)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return valveOnceDeadline{}, err
 		}
@@ -546,9 +550,9 @@ func (b *backend) settleUncertainValveOnce(ctx context.Context, row valveOnceInt
 			return err
 		}
 	}
-	if row.expectation.Valid {
+	if row.expectation.notNull() {
 		var raw sql.NullString
-		if err := b.db.QueryRowContext(ctx, "SELECT transport_json FROM valve_actuation_expectations WHERE expectation_id=?", row.expectation.String).Scan(&raw); err != nil {
+		if err := b.db.QueryRowContext(ctx, "SELECT transport_json FROM valve_actuation_expectations WHERE expectation_id=?", row.expectation.arg()).Scan(&raw); err != nil {
 			return err
 		}
 		var err error
@@ -568,16 +572,16 @@ func (b *backend) settleUncertainValveOnce(ctx context.Context, row valveOnceInt
 	anchor, _ := valveAckInstant(deadline.attempted)
 	if observed, err := b.valveOnceObservation(ctx, row, anchor, minValveTime(now, deadline.at)); err != nil {
 		return err
-	} else if observed.id != "" {
+	} else if observed.found() {
 		return b.finalizeValveOnce(ctx, row, now, "observed_open", "", observed.id)
 	}
-	if validFrame && row.expectation.Valid && len(queue.items) > 0 {
+	if validFrame && row.expectation.notNull() && len(queue.items) > 0 {
 		id, err := b.valveOnceQueueMatch(ctx, row, state, queue.items, port, frame, now)
 		if err != nil {
 			return err
 		}
 		if id != "" {
-			return b.finalizeValveOnce(ctx, row, now, "queue", id, "")
+			return b.finalizeValveOnce(ctx, row, now, "queue", id, storedValue{})
 		}
 	}
 	if now.After(deadline.at) {
@@ -594,9 +598,13 @@ func minValveTime(a, b time.Time) time.Time {
 }
 
 type valveOnceObserved struct {
-	id string
+	// id is the stored expectation_id (onceOpenObservationTx keeps the
+	// value as read, so a BLOB id stays a Buffer).
+	id storedValue
 	at time.Time
 }
+
+func (o valveOnceObserved) found() bool { return o.id.notNull() }
 
 func (b *backend) valveOnceObservation(ctx context.Context, row valveOnceIntent, start, end time.Time) (valveOnceObserved, error) {
 	none := valveOnceObserved{}
@@ -617,7 +625,8 @@ func (b *backend) valveOnceObservation(ctx context.Context, row valveOnceIntent,
 	defer rows.Close()
 	var observed valveOnceObserved
 	for rows.Next() {
-		var id, rec string
+		var id storedValue
+		var rec string
 		var command, trigger, opened, raw sql.NullString
 		if err := rows.Scan(&id, &command, &trigger, &rec, &opened, &raw); err != nil {
 			return none, err
@@ -632,7 +641,7 @@ func (b *backend) valveOnceObservation(ctx context.Context, row valveOnceIntent,
 			continue
 		}
 		physical := transport.Get("physical_run")
-		if err != nil || observed.id != "" || command.String != row.command && (command.Valid ||
+		if err != nil || observed.found() || command.String != row.command && (command.Valid ||
 			trigger.String != "unexplained" || physical.Get("version").Num != 1 ||
 			physical.Get("source").MustString() != "explicit_report" || evidence.Get("untrusted").Truthy() ||
 			!evidence.Get("proof").Truthy() || evidence.Get("unattributed").MustString() == "ambiguous_owner") {
@@ -640,7 +649,7 @@ func (b *backend) valveOnceObservation(ctx context.Context, row valveOnceIntent,
 		}
 		observed = valveOnceObserved{id, at}
 	}
-	if err := rows.Err(); err != nil || observed.id == "" {
+	if err := rows.Err(); err != nil || !observed.found() {
 		return none, err
 	}
 	uncertain, err := b.onceObservationHasCompetitor(ctx, row, start, end, observed.at)
