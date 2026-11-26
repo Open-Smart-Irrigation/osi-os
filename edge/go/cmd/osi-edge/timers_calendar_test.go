@@ -147,6 +147,41 @@ const cronSimulatedSpan = 6 * 24 * time.Hour
 // process). seed > 0 adds real-time jitter to every release.
 func simulateCalendar(t *testing.T, events [][3]any, loc *time.Location, seed int64) []cronRun {
 	t.Helper()
+	return simulateCalendarFault(t, events, loc, seed, nil)
+}
+
+// cronFault is one injected fault of the round-4 differential
+// (node-real-fault.js): site "next" (the job's n-th next-time calculation),
+// "rearm" (the n-th re-arm of the shared wake) or "handler" (the job's n-th
+// emit panics in its input handler). Counts restart with every boot.
+type cronFault struct {
+	Site string `json:"site"`
+	Job  string `json:"job"`
+	N    int    `json:"n"`
+}
+
+func simulateCalendarFault(t *testing.T, events [][3]any, loc *time.Location, seed int64, fault *cronFault) []cronRun {
+	t.Helper()
+	var nextCalls, emits map[string]int
+	var rearms int
+	if fault != nil {
+		calendarFaultHook = func(site, task string) {
+			job := cronJobOfTimer[task]
+			switch {
+			case site == "next" && fault.Site == "next":
+				nextCalls[job]++
+				if job == fault.Job && nextCalls[job] == fault.N {
+					panic("injected next fault")
+				}
+			case site == "rearm" && fault.Site == "rearm":
+				rearms++
+				if rearms == fault.N {
+					panic("injected rearm fault")
+				}
+			}
+		}
+		t.Cleanup(func() { calendarFaultHook = nil })
+	}
 	var jitter *rand.Rand
 	if seed > 0 {
 		jitter = rand.New(rand.NewSource(seed))
@@ -172,6 +207,7 @@ func simulateCalendar(t *testing.T, events [][3]any, loc *time.Location, seed in
 			if stop != nil {
 				stop()
 			}
+			nextCalls, emits, rearms = map[string]int{}, map[string]int{}, 0
 			c := newVirtualLoopClock(jitter)
 			c.mono = mono
 			c.off = value - mono
@@ -184,6 +220,12 @@ func simulateCalendar(t *testing.T, events [][3]any, loc *time.Location, seed in
 				mu.Lock()
 				runs = append(runs, cronRun{job, c.Mono().Milliseconds(), c.Now().UnixMilli()})
 				mu.Unlock()
+				if fault != nil && fault.Site == "handler" && fault.Job == job {
+					emits[job]++
+					if emits[job] == fault.N {
+						panic("injected handler fault")
+					}
+				}
 			})
 			c.waitIdle() // the flows have started
 		case "step":
@@ -596,7 +638,7 @@ func TestCalendarLoopRejectsOffLoopCalls(t *testing.T) {
 	stop := make(chan struct{})
 	go func() {
 		defer close(stop)
-		l.gid = goroutineID() // this goroutine is the loop
+		l.gid, _ = goroutineID() // this goroutine is the loop
 	}()
 	<-stop
 	for name, call := range map[string]func(){
@@ -611,7 +653,7 @@ func TestCalendarLoopRejectsOffLoopCalls(t *testing.T) {
 		func() {
 			defer func() {
 				p := recover()
-				if s, ok := p.(string); !ok || !strings.HasPrefix(s, "CALENDAR LOOP VIOLATION: ") {
+				if v, ok := p.(calendarLoopViolation); !ok || !strings.HasPrefix(string(v), "CALENDAR LOOP VIOLATION: ") {
 					t.Errorf("%s off the loop: recovered %v, want a loop violation", name, p)
 				}
 			}()
@@ -620,69 +662,102 @@ func TestCalendarLoopRejectsOffLoopCalls(t *testing.T) {
 	}
 }
 
-// panicCron registers a calendar timer at hour:00 UTC whose next panics on
-// the calls panicOn reports, and returns the cron entry for it.
-func panicCron(t *testing.T, name string, hour int, panicOn func(call int32) bool) nodeRedCron {
-	t.Helper()
-	var calls atomic.Int32
-	registerCalendarTimer(name, func(now time.Time) time.Time {
-		if panicOn(calls.Add(1)) {
-			panic(name + " next panicked")
+// runTask's emit runs through dispatch, whose recover must not swallow a
+// loop violation (Sol's round-3 probe, seam.log): with the wrong loop id the
+// violation reaches the caller and nothing is emitted.
+func TestRunTaskDoesNotSwallowLoopViolation(t *testing.T) {
+	l := newCalendarLoop(newVirtualLoopClock(nil), time.UTC, nil, func(string) { t.Error("off-loop dispatch reached emit") })
+	id, _ := goroutineID()
+	l.gid = id + 1
+	defer func() {
+		if _, ok := recover().(calendarLoopViolation); !ok {
+			t.Error("strict off-loop panic swallowed by runTask")
 		}
-		return cronosDailyNext(now, time.UTC, hour, 0)
-	}, func(*backend, context.Context) error { return nil })
-	t.Cleanup(func() { delete(timers, name) })
-	return nodeRedCron{name: name, hour: hour}
+	}()
+	l.runTask(&calendarTask{name: "daily-schedule-0600", next: func(now time.Time) time.Time { return now.Add(time.Hour) }})
 }
 
-// runCalendarCrons runs crons on the virtual clock from wall start for span
-// and returns each cron's dispatch wall times.
-func runCalendarCrons(t *testing.T, crons []nodeRedCron, start time.Time, span time.Duration) map[string][]time.Time {
-	t.Helper()
-	clock := newVirtualLoopClock(nil)
-	clock.off = time.Duration(start.UnixNano())
-	var mu sync.Mutex
-	fires := map[string][]time.Time{}
-	stop := startCalendarLoop(context.Background(), clock, time.UTC, crons, func(name string) {
-		mu.Lock()
-		fires[name] = append(fires[name], clock.Now())
-		mu.Unlock()
-	})
-	clock.waitIdle()
-	clock.advanceTo(span)
-	stop()
-	mu.Lock()
-	defer mu.Unlock()
-	return fires
-}
-
-func cronHours(fires []time.Time) []string {
-	var out []string
-	for _, f := range fires {
-		out = append(out, f.UTC().Format("01-02T15:04"))
+// The goroutine check fails closed: a loop that never recorded its id
+// rejects every caller, its own goroutine included.
+func TestCalendarLoopCheckFailsClosed(t *testing.T) {
+	if id, ok := goroutineID(); !ok || id == 0 {
+		t.Fatalf("goroutineID() = %d, %t", id, ok)
 	}
-	return out
+	l := newCalendarLoop(newVirtualLoopClock(nil), time.UTC, nil, func(string) {})
+	defer func() {
+		if _, ok := recover().(calendarLoopViolation); !ok {
+			t.Error("an unset loop id accepted the caller")
+		}
+	}()
+	l.setTimeout(func() {}, 10)
 }
 
-// A panic while a task is rescheduled (its next, called right after its
-// dispatch) is logged and the loop goes on: every other task keeps its
-// schedule, and the panicking task is re-armed from now with no catch-up
-// and no extra dispatch.
-func TestCalendarTaskPanicKeepsTheLoop(t *testing.T) {
-	start := time.Date(2026, 7, 1, 0, 30, 0, 0, time.UTC)
-	steady := panicCron(t, "test-panic-steady", 2, func(int32) bool { return false })
-	once := panicCron(t, "test-panic-once", 3, func(call int32) bool { return call == 2 })
-	always := panicCron(t, "test-panic-always", 4, func(call int32) bool { return call >= 2 })
-	fires := runCalendarCrons(t, []nodeRedCron{steady, once, always}, start, 3*24*time.Hour)
-	for name, want := range map[string][]string{
-		steady.name: {"07-01T02:00", "07-02T02:00", "07-03T02:00"},
-		// next panicked at the first dispatch; the re-arm from now worked.
-		once.name: {"07-01T03:00", "07-02T03:00", "07-03T03:00"},
-		// next panics from then on: recompute-only retries every hour, never a dispatch.
-		always.name: {"07-01T04:00"},
-	} {
-		if got := cronHours(fires[name]); !slices.Equal(got, want) {
-			t.Errorf("%s fired at %v, want %v", name, got, want)
+func faultHistoryFiles(t *testing.T) []string {
+	t.Helper()
+	dir := os.Getenv("OSI_CRON_FAULT_DIR")
+	if dir == "" {
+		dir = filepath.Join("testdata", "cron-shared-timer-faults")
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	if len(files) == 0 {
+		t.Fatalf("no fault histories in %s", dir)
+	}
+	return files
+}
+
+// Faults by site, against Node 20's real timers with cronosjs 1.7.1 and the
+// same injected faults (node-real-fault.js):
+//   - next or rearm (inside the scheduler): the cronosjs pass that threw
+//     re-inserts nothing more and does not re-arm the shared wake, so every
+//     cron task stays dormant until the next task start (dendro's once start
+//     or a boot); a throw at flow start loses only that node;
+//   - handler (the inject's input handler): logged, the cron goes on.
+//
+// All five jobs, every instant, in every zone. OSI_CRON_JITTER_SEEDS adds
+// jittered runs.
+func TestCalendarFaultsMatchNodeRed(t *testing.T) {
+	seeds := []int64{0}
+	if env := os.Getenv("OSI_CRON_JITTER_SEEDS"); env != "" {
+		for _, f := range strings.Split(env, ",") {
+			var seed int64
+			fmt.Sscan(f, &seed)
+			seeds = append(seeds, seed)
+		}
+	}
+	for _, file := range faultHistoryFiles(t) {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data struct {
+			TZ        string `json:"tz"`
+			Histories []struct {
+				cronHistory
+				Fault cronFault `json:"fault"`
+			} `json:"histories"`
+		}
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.UseNumber()
+		if err := dec.Decode(&data); err != nil {
+			t.Fatal(err)
+		}
+		loc := dailyNamedLocation(data.TZ)
+		withProcessZone(t, loc)
+		for _, seed := range seeds {
+			bad := 0
+			for i, h := range data.Histories {
+				want := nodeCronRuns(t, h.cronHistory, func(string) bool { return true })
+				fault := h.Fault
+				s := int64(0)
+				if seed > 0 {
+					s = seed*100003 + int64(i)
+				}
+				got := simulateCalendarFault(t, h.Events, loc, s, &fault)
+				if !compareCronRuns(t, data.TZ, h.Name, got, want) {
+					bad++
+				}
+			}
+			t.Logf("seed %d %s: %d fault histories, %d differ", seed, data.TZ, len(data.Histories), bad)
 		}
 	}
 }

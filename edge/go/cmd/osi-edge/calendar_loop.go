@@ -110,10 +110,9 @@ type nodeTimerList struct {
 }
 
 type calendarTask struct {
-	name  string
-	next  func(time.Time) time.Time
-	at    int64 // ms since the epoch; cronosjs's _timestamp
-	retry bool  // re-armed after a panic: recompute next when due, never fire
+	name string
+	next func(time.Time) time.Time
+	at   int64 // ms since the epoch; cronosjs's _timestamp
 }
 
 // calendarLoop is Node's event loop for the calendar crons.
@@ -139,7 +138,9 @@ func newCalendarLoop(clock loopClock, loc *time.Location, crons []nodeRedCron, f
 // runCalendarLoop runs the loop until ctx is done. The flows start first:
 // the crontab injects are constructed in flows.json order.
 func (l *calendarLoop) run(ctx context.Context) {
-	l.gid = goroutineID()
+	if id, ok := goroutineID(); ok {
+		l.gid = id
+	}
 	l.runCallback("flow start", l.flowStart)
 	for ctx.Err() == nil {
 		until := time.Duration(math.MaxInt64)
@@ -158,10 +159,12 @@ func (l *calendarLoop) flowStart() {
 	for _, cron := range l.crons {
 		task := &calendarTask{name: cron.name, next: nodeRedCronNext(cron, l.loc)}
 		if cron.once <= 0 {
-			l.startTask(task) // 20-inject.js:94 repeaterSetup -> scheduleTask
+			l.constructNode(task) // 20-inject.js:94 repeaterSetup -> scheduleTask
 			continue
 		}
-		// 20-inject.js:88-92: emit once, then create the cron task.
+		// 20-inject.js:88-92: emit once, then create the cron task. An error in
+		// the emit is the input handler's and is caught there (dispatch); a
+		// fault in the task start escapes the timer callback (runCallback).
 		l.setTimeout(func() {
 			l.dispatch(task.name)
 			l.startTask(task)
@@ -169,34 +172,67 @@ func (l *calendarLoop) flowStart() {
 	}
 }
 
+// constructNode is one inject node's construction at flow start. Node-RED's
+// createNode catches a throw from a node constructor, logs it and goes on
+// with the next node (runtime/lib/flows/util.js:190-197); whatever the
+// failed scheduleTask had already done to the shared scheduler stays.
+func (l *calendarLoop) constructNode(task *calendarTask) {
+	defer func() {
+		if p := recover(); p != nil {
+			if _, violation := p.(calendarLoopViolation); violation {
+				panic(p)
+			}
+			log.Printf("CALENDAR SCHEDULER FAULT constructing %s (node not created): %v\n%s", task.name, p, debug.Stack())
+		}
+	}()
+	l.startTask(task)
+}
+
 func (l *calendarLoop) monoMs() int64 { return int64(l.clock.Mono() / time.Millisecond) }
 
 // dateNow is Date.now(): wall milliseconds.
 func (l *calendarLoop) dateNow() int64 { return l.clock.Now().UnixMilli() }
 
+// calendarLoopViolation is the panic value of a strict loop violation. No
+// recover in the loop treats it as an ordinary fault.
+type calendarLoopViolation string
+
+func (v calendarLoopViolation) String() string { return string(v) }
+
 // assertLoop reports a scheduler callback or timer call that is not running
-// on the loop goroutine.
+// on the loop goroutine. It fails closed: an unreadable goroutine id, or a
+// loop that has not recorded its own, is a violation.
 func (l *calendarLoop) assertLoop(what string) {
-	if id := goroutineID(); id != l.gid {
-		msg := fmt.Sprintf("CALENDAR LOOP VIOLATION: %s ran on goroutine %d, loop is %d", what, id, l.gid)
-		if calendarLoopStrict {
-			panic(msg)
-		}
-		log.Print(msg)
+	id, ok := goroutineID()
+	if ok && l.gid != 0 && id == l.gid {
+		return
 	}
+	msg := fmt.Sprintf("CALENDAR LOOP VIOLATION: %s ran on goroutine %d (id read: %t), loop is %d", what, id, ok, l.gid)
+	if calendarLoopStrict {
+		panic(calendarLoopViolation(msg))
+	}
+	log.Print(msg)
 }
 
-// runCallback runs one loop callback to completion. A panic is logged
-// loudly and the loop goes on, as Node-RED logs a node error and keeps the
-// shared timer.
+// runCallback runs one loop callback to completion. A panic escaping it is
+// a fault inside the scheduler: in Node it is an exception escaping the
+// timer callback, after which the remaining due timers still run
+// (Environment::RunTimers calls processTimers again). Whatever state the
+// scheduler was left in stays: a cronosjs pass that threw has not
+// re-inserted the rest of its due tasks and has not re-armed the shared
+// wake, so the cron tasks stay dormant until the next task start (boot or
+// dendro's once start). On the shipped image Node-RED's uncaughtException
+// handler then exits and procd restarts it (red.js:499-514, node-red.init
+// respawn); Go keeps the process and stays dormant, which never dispatches
+// more than the restart would.
 func (l *calendarLoop) runCallback(what string, cb func()) {
 	l.assertLoop(what)
 	defer func() {
 		if p := recover(); p != nil {
-			if s, ok := p.(string); ok && calendarLoopStrict && len(s) > 25 && s[:25] == "CALENDAR LOOP VIOLATION: " {
+			if _, violation := p.(calendarLoopViolation); violation {
 				panic(p)
 			}
-			log.Printf("CALENDAR TIMER PANIC in %s: %v\n%s", what, p, debug.Stack())
+			log.Printf("CALENDAR SCHEDULER FAULT in %s: %v (cron tasks dormant until the next task start)\n%s", what, p, debug.Stack())
 		}
 	}()
 	cb()
@@ -296,9 +332,21 @@ func (l *calendarLoop) addTask(task *calendarTask) {
 // startTask is CronosTask.start: first timestamp, add, run the scheduler.
 func (l *calendarLoop) startTask(task *calendarTask) {
 	l.assertLoop("task start")
-	task.at = task.next(time.UnixMilli(l.dateNow())).UnixMilli()
+	task.at = l.nextOf(task)
 	l.addTask(task)
 	l.runScheduledTasks()
+}
+
+// calendarFaultHook, when set by a test, is called at each scheduler fault
+// site ("next" with the task name, "rearm") and may panic there.
+var calendarFaultHook func(site, task string)
+
+// nextOf is CronosTask._updateTimestamp's nextDate(new Date()).
+func (l *calendarLoop) nextOf(task *calendarTask) int64 {
+	if calendarFaultHook != nil {
+		calendarFaultHook("next", task.name)
+	}
+	return task.next(time.UnixMilli(l.dateNow())).UnixMilli()
 }
 
 // runScheduledTasks is cronosjs runScheduledTasks (skipRun false): clear the
@@ -323,60 +371,55 @@ func (l *calendarLoop) runScheduledTasks() {
 		return
 	}
 	delay := min(l.tasks[len(l.tasks)-1].at-l.dateNow(), cronosMaxTimeout)
+	if calendarFaultHook != nil {
+		calendarFaultHook("rearm", "")
+	}
 	l.running = l.setTimeout(func() { l.runScheduledTasks() }, delay)
 }
 
-// calendarRetryDelay is how long a task whose next occurrence could not be
-// computed waits before the loop tries again.
-const calendarRetryDelay = time.Hour
-
-// runTask runs one due task and gives it its next timestamp. A panic is
-// logged loudly and the task is re-armed from now with no catch-up: next
-// from the current clock, or, if next panics again, a recompute-only retry
-// that never fires. Every other task keeps its schedule.
+// runTask is one iteration of cronosjs's task loop: emit, then the next
+// timestamp. A fault in the next-time calculation escapes the pass (see
+// runCallback); the caller has not re-inserted this task or the ones after
+// it, as in cronosjs.
 func (l *calendarLoop) runTask(task *calendarTask) {
-	defer func() {
-		if p := recover(); p != nil {
-			log.Printf("CALENDAR TASK PANIC in %s: %v\n%s", task.name, p, debug.Stack())
-			l.rearmAfterPanic(task)
-		}
-	}()
-	if task.retry {
-		task.retry = false
-	} else {
-		l.dispatch(task.name)
-	}
-	task.at = task.next(time.UnixMilli(l.dateNow())).UnixMilli()
+	l.dispatch(task.name)
+	task.at = l.nextOf(task)
 }
 
-func (l *calendarLoop) rearmAfterPanic(task *calendarTask) {
-	defer func() {
-		if p := recover(); p != nil {
-			log.Printf("CALENDAR TASK PANIC in %s (re-arm): %v; retry in %v", task.name, p, calendarRetryDelay)
-			task.at = l.dateNow() + calendarRetryDelay.Milliseconds()
-			task.retry = true
-		}
-	}()
-	task.at = task.next(time.UnixMilli(l.dateNow())).UnixMilli()
-	task.retry = false
-}
-
-// dispatch is the inject node's emit: the cron's occurrence.
+// dispatch is the inject node's emit: the cron's occurrence. A panic in it
+// is the input handler's: Node-RED's Node._emitInput catches and logs it
+// (runtime/lib/nodes/Node.js:213-221), and cronosjs goes on.
 func (l *calendarLoop) dispatch(name string) {
 	l.assertLoop("dispatch " + name)
+	defer func() {
+		if p := recover(); p != nil {
+			if _, violation := p.(calendarLoopViolation); violation {
+				panic(p)
+			}
+			log.Printf("CALENDAR HANDLER PANIC in %s (logged, the cron goes on): %v\n%s", name, p, debug.Stack())
+		}
+	}()
 	l.fire(name)
 }
 
-// goroutineID reads the current goroutine's id from its stack header.
-func goroutineID() uint64 {
+// goroutineID reads the current goroutine's id from its stack header
+// ("goroutine N [..."). ok is false when the header does not parse.
+func goroutineID() (id uint64, ok bool) {
 	var buf [64]byte
 	b := buf[:runtime.Stack(buf[:], false)]
-	b = bytes.TrimPrefix(b, []byte("goroutine "))
-	if i := bytes.IndexByte(b, ' '); i > 0 {
-		b = b[:i]
+	rest, found := bytes.CutPrefix(b, []byte("goroutine "))
+	if !found {
+		return 0, false
 	}
-	id, _ := strconv.ParseUint(string(b), 10, 64)
-	return id
+	i := bytes.IndexByte(rest, ' ')
+	if i <= 0 {
+		return 0, false
+	}
+	id, err := strconv.ParseUint(string(rest[:i]), 10, 64)
+	if err != nil || id == 0 {
+		return 0, false
+	}
+	return id, true
 }
 
 // startCalendarLoop starts the loop goroutine. stop cancels it and waits
@@ -395,6 +438,8 @@ func startCalendarLoop(ctx context.Context, clock loopClock, loc *time.Location,
 				}
 			}
 		}()
+		// A fault in the loop's own bookkeeping ends the loop: no cron
+		// dispatches until the next boot (Node-RED would exit and restart).
 		l.run(ctx)
 	}()
 	return func() {
