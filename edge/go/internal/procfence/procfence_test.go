@@ -1,13 +1,24 @@
 package procfence
 
 import (
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 )
 
-// This package's test binary is its own process, so closing the fence here
-// affects no other package's tests.
 func TestAdmitBlocksOnceClosed(t *testing.T) {
+	const child = "OSI_PROCFENCE_TEST_CLOSE_CHILD"
+	if os.Getenv(child) != "1" {
+		// Close is permanent. Isolate it from other tests and repetitions.
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAdmitBlocksOnceClosed$", "-test.timeout=5s")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("close fence in child: %v\n%s", err, output)
+		}
+		return
+	}
+
 	Admit() // open: returns
 	Close()
 	Close() // idempotent
@@ -27,8 +38,6 @@ func TestAdmitBlocksOnceClosed(t *testing.T) {
 }
 
 func TestAdmitWaitsForThePass(t *testing.T) {
-	// Tests run in source order: the fence is already closed here. Admit must
-	// not return while the pass is held, nor after it with the fence closed.
 	PassBegin(1)
 	done := make(chan struct{})
 	go func() {
@@ -37,16 +46,15 @@ func TestAdmitWaitsForThePass(t *testing.T) {
 	}()
 	select {
 	case <-done:
+		PassEnd()
 		t.Fatal("Admit returned during a timers pass")
 	case <-time.After(100 * time.Millisecond):
 	}
-	// The fence is closed (previous test): after the pass the caller still
-	// never returns.
 	PassEnd()
 	select {
 	case <-done:
-		t.Fatal("Admit returned with the fence closed")
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(time.Second):
+		t.Fatal("Admit did not return after the timers pass")
 	}
 }
 
