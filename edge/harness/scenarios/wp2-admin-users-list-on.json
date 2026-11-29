@@ -1,0 +1,187 @@
+{
+  "name": "wp2-admin-users-list-on",
+  "description": "Record with --scoped. The actor is an unlinked local admin. Rows include server and imported accounts, NULL and BLOB values, and credential sentinels. Role and disabled changes take effect on the same bearer.",
+  "steps": [
+    {
+      "id": "seed",
+      "sql": "INSERT INTO users(id,username,password_hash,created_at,user_uuid,role,disabled_at) VALUES(20,'wp2-admin','$2b$04$8genrpi8vDbNy.S5Cj1Xyer3MvIfd19sjNT0yb7/AW9QlmujB9hnG','2026-01-01T00:00:00.000Z','u-wp2-admin','admin','');\nINSERT INTO users(id,username,password_hash,created_at,user_uuid,role,disabled_at,auth_mode,server_password_hash,server_sync_token,server_offline_verifier,server_linked_at) VALUES\n(21,'wp2-viewer','synthetic-viewer-hash','2026-01-01T00:00:00.000Z','u-wp2-viewer','viewer',NULL,'local',NULL,NULL,NULL,NULL),\n(22,'wp2-disabled','synthetic-disabled-hash','2026-01-01T00:00:00.000Z','u-wp2-disabled','admin','2026-01-02T00:00:00.000Z','local',NULL,NULL,NULL,NULL),\n(23,'Z-wp2-linked','synthetic-local-hash','2026-01-01T00:00:00.000Z','u-wp2-linked','researcher',NULL,'server','synthetic-server-hash','synthetic-sync-token','synthetic-offline-verifier','2026-01-01T00:00:00.000Z'),\n(24,'a-wp2-imported','synthetic-import-hash',x'0031',x'00ff','viewer',x'',CAST('server' AS BLOB),NULL,NULL,NULL,NULL),\n(25,'wp2-legacy','synthetic-legacy-hash',CAST(x'ff' AS TEXT),'u-wp2-legacy','researcher',NULL,'legacy',NULL,NULL,NULL,NULL),\n(26,'wp2-empty-uuid','synthetic-empty-uuid-hash','2026-01-01T00:00:00.000Z','u-wp2-empty','admin',NULL,'local',NULL,NULL,NULL,NULL);\nUPDATE users SET user_uuid=NULL WHERE id=25;\nUPDATE users SET user_uuid='' WHERE id=26"
+    },
+    {
+      "id": "missing-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/users"
+      }
+    },
+    {
+      "id": "bad-signature",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOjIwLCJ1c2VybmFtZSI6IndwMi1hZG1pbiIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.QwHqTM9fG6kqSDttVpYxD0PwtzD2eESQQeVkn2YVWrA"
+      }
+    },
+    {
+      "id": "expired",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOjIwLCJ1c2VybmFtZSI6IndwMi1hZG1pbiIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjoxNzAwMDAwMDAwMDAxfQ.Wrrq4FiZ3-nqgFNGqfnSyzShug5_LNSnVsKICEX60-Q"
+      }
+    },
+    {
+      "id": "sign-in-step",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOjIwLCJ1c2VybmFtZSI6IndwMi1hZG1pbiIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwLCJtdXN0Q2hhbmdlUGFzc3dvcmQiOnRydWV9._TqQvvNlpOoT0FeHtzCs3x12eFQTENoVp-NUiHfuf6s"
+      }
+    },
+    {
+      "id": "username-mismatch",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOjIwLCJ1c2VybmFtZSI6IndwMi12aWV3ZXIiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.lYGwLjYFnZ9Dr2jTdhmcq-UVgF-x2MRINfxl_Vve8po"
+      }
+    },
+    {
+      "id": "unknown-actor",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOjk5LCJ1c2VybmFtZSI6IndwMi1hZG1pbiIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.cfCYoRx0pfNFIzETmlyOsqrnID6h0zlE5lUCfkG_xcU"
+      }
+    },
+    {
+      "id": "unmapped-actor",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOjI1LCJ1c2VybmFtZSI6IndwMi1sZWdhY3kiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.s_P8xVwR3E0oh8eP0DLyUtuT0MvBPAQhYuN95QyDJN0"
+      }
+    },
+    {
+      "id": "empty-uuid-actor",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOjI2LCJ1c2VybmFtZSI6IndwMi1lbXB0eS11dWlkIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.yy8pCu6go6twzO5PesIC9gvWNgKQkqZNx523s_Ezls0"
+      }
+    },
+    {
+      "id": "viewer",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOjIxLCJ1c2VybmFtZSI6IndwMi12aWV3ZXIiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.EZwjRks_ghnv8Vi9qukmdivrZKqQ4vjoIDhdUqXz0R8"
+      }
+    },
+    {
+      "id": "disabled-admin",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOjIyLCJ1c2VybmFtZSI6IndwMi1kaXNhYmxlZCIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.jzgid7NQQ1QjoGXNrdafVnRkUj1fYej_wPVkHlfJMOg"
+      }
+    },
+    {
+      "id": "coercion-failure",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOnsidG9TdHJpbmciOm51bGx9LCJ1c2VybmFtZSI6IndwMi1hZG1pbiIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.k_BttNslu39TGPKozmeD39nPd6lpGLkX2vrKR4IRJ7w"
+      }
+    },
+    {
+      "id": "local-admin-sign-in",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "wp2-admin",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "admin": "json.token"
+      }
+    },
+    {
+      "id": "admin-list",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "admin"
+      }
+    },
+    {
+      "id": "admin-list-query",
+      "http": {
+        "method": "GET",
+        "path": "/api/users?role=viewer",
+        "auth": "admin"
+      }
+    },
+    {
+      "id": "literal-path-case",
+      "http": {
+        "method": "GET",
+        "path": "/API/USERS",
+        "auth": "admin"
+      }
+    },
+    {
+      "id": "literal-path-slash",
+      "http": {
+        "method": "GET",
+        "path": "/api/users/",
+        "auth": "admin"
+      }
+    },
+    {
+      "id": "head-refused-by-router",
+      "http": {
+        "method": "HEAD",
+        "path": "/api/users",
+        "auth": "admin"
+      }
+    },
+    {
+      "id": "demote-actor",
+      "sql": "UPDATE users SET role='researcher' WHERE id=20"
+    },
+    {
+      "id": "demoted-admin",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "admin"
+      }
+    },
+    {
+      "id": "restore-role-disable-actor",
+      "sql": "UPDATE users SET role='admin', disabled_at=x'' WHERE id=20"
+    },
+    {
+      "id": "blob-disabled-admin",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "admin"
+      }
+    },
+    {
+      "id": "reenable-actor",
+      "sql": "UPDATE users SET disabled_at=NULL WHERE id=20"
+    },
+    {
+      "id": "reenabled-admin",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "admin"
+      }
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "name": "wp2-admin-users-list-off",
+  "description": "Record with scoped access off. The flag gates bearer checks. A password-change token is blocked by the sign-in middleware even with the flag off.",
+  "steps": [
+    {
+      "id": "seed",
+      "sql": "INSERT INTO users(id,username,password_hash,created_at,user_uuid,role,disabled_at) VALUES(20,'wp2-admin','$2b$04$8genrpi8vDbNy.S5Cj1Xyer3MvIfd19sjNT0yb7/AW9QlmujB9hnG','2026-01-01T00:00:00.000Z','u-wp2-admin','admin','')"
+    },
+    {
+      "id": "flag-off-no-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/users"
+      }
+    },
+    {
+      "id": "flag-off-expired",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOjIwLCJ1c2VybmFtZSI6IndwMi1hZG1pbiIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjoxNzAwMDAwMDAwMDAxfQ.Wrrq4FiZ3-nqgFNGqfnSyzShug5_LNSnVsKICEX60-Q"
+      }
+    },
+    {
+      "id": "flag-off-admin",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOjIwLCJ1c2VybmFtZSI6IndwMi1hZG1pbiIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.QwHqTM9fG6kqSDttVpYxD0PwtzD2eESQQeVkn2YVWrE"
+      }
+    },
+    {
+      "id": "sign-in-step-before-flag",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "Bearer eyJ1c2VySWQiOjIwLCJ1c2VybmFtZSI6IndwMi1hZG1pbiIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwLCJtdXN0Q2hhbmdlUGFzc3dvcmQiOnRydWV9._TqQvvNlpOoT0FeHtzCs3x12eFQTENoVp-NUiHfuf6s"
+      }
+    }
+  ]
+}
