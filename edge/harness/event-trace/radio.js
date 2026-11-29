@@ -1,0 +1,72 @@
+'use strict';
+
+const path = require('node:path');
+const { createRequire } = require('node:module');
+const standin = require('../chirpstack-standin');
+const load = createRequire(path.resolve(__dirname, '../../../scripts/fixtures/release-smoke/package.json'));
+const SOURCE = 'chirpstack-standin';
+
+async function startRadio(run, emit) {
+  const grpc = load('@grpc/grpc-js');
+  const { DeviceServiceService } = load('@chirpstack/chirpstack-api/api/device_grpc_pb');
+  const state = { cs: { queue: {}, calls: [] } };
+  let seen = 0, barrier;
+
+  class ObservedServer extends grpc.Server {
+    addService(service, handlers) {
+      if (service !== DeviceServiceService) return super.addService(service, handlers);
+      const wrapped = { ...handlers };
+      for (const rpc of ['enqueue', 'getQueue', 'flushQueue']) {
+        wrapped[rpc] = (call, callback) => {
+          const target = call.request.getQueueItem?.() ?? call.request;
+          const eui = target.getDevEui().toUpperCase();
+          emit({ type: 'radio-arrival', source: SOURCE, rpc, eui });
+          const gate = barrier?.rpc === rpc && barrier.eui === eui && !barrier.seen ? barrier : null;
+          if (gate) gate.seen = true;
+          handlers[rpc](call, (error, reply) => {
+            for (const effect of state.cs.calls.slice(seen)) {
+              emit({ type: 'radio-effect', source: SOURCE, effect });
+            }
+            seen = state.cs.calls.length;
+            if (!gate) return callback(error, reply);
+            gate.release = () => {
+              if (call.cancelled) throw new Error('held radio RPC expired before release');
+              emit({ type: 'barrier-release', source: SOURCE, id: gate.id, rpc });
+              gate.release = null;
+              callback(error, reply);
+            };
+            emit({ type: 'barrier-held', source: SOURCE, id: gate.id, rpc });
+          });
+        };
+      }
+      super.addService(service, wrapped);
+    }
+  }
+
+  // start() reads TMPDIR while registering its existing radio-fault handler.
+  const tmp = process.env.TMPDIR;
+  process.env.TMPDIR = run;
+  let fake;
+  try {
+    fake = await standin.start(state, name => name === '@grpc/grpc-js' ? { ...grpc, Server: ObservedServer } : load(name));
+  } finally {
+    if (tmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = tmp;
+  }
+  return {
+    url: fake.url,
+    arm(id, rpc, eui) {
+      if (barrier?.release) throw new Error('radio reply already held');
+      barrier = { id, rpc, eui };
+    },
+    held: () => typeof barrier?.release === 'function',
+    release: () => {
+      if (!barrier?.release) throw new Error('no radio reply held');
+      barrier.release();
+    },
+    queue: eui => (state.cs.queue[eui] || []).map(item => item.getId()),
+    stop: fake.stop,
+  };
+}
+
+module.exports = { startRadio };
