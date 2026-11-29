@@ -29,7 +29,9 @@ comparator takes two trace files and exits 1 at the first mismatched event.
    shows `ATTEMPTED`.
 2. `concurrent-cancel` arrives at the loopback HTTP forwarder. Both requests
    have been forwarded and neither upstream response has completed when the
-   driver records the overlap and releases the enqueue reply.
+   driver records `forwarderOverlap` and releases the enqueue reply.
+   Product ingress and writer admission require their own timestamps or
+   trace events.
 3. The fixture rejects any update that writes `ACCEPTED`. The existing
    radio fault injector rejects the first flush and leaves the frame queued.
    After both HTTP replies, the driver checks that the attempt is still
@@ -40,9 +42,12 @@ comparator takes two trace files and exits 1 at the first mismatched event.
    `CANCELLED` row, empty queue, and single enqueue.
 
 The trace preserves event and array order. The T1 normalizer masks wall-clock
-values and maps generated identifiers consistently within each side. The
-negative control exchanges the first enqueue and flush arrivals in a copy
-of the oracle trace and requires a difference at the enqueue's position.
+values. Each side records two generated IDs by stable role at the held
+timed-open checkpoint: the expectation and the queued receipt. The comparator
+uses those roles across runs and keeps unanchored UUIDs and opaque hex IDs
+literal. Standalone comparisons use the saved identity map. The negative
+control exchanges the first enqueue and flush arrivals in a copy of the
+oracle trace and requires a difference at the enqueue's position.
 
 SQLite triggers journal projected writes to expectations, applied commands,
 ACK outbox, irrigation events, and sync outbox in sequence. An aborted

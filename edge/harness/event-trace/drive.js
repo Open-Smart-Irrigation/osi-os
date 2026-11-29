@@ -13,7 +13,7 @@ const { sha256File } = require('../lib/fixture');
 const { observeSql } = require('./sql-trace');
 const { startIngress } = require('./http-ingress');
 const { startRadio } = require('./radio');
-const { firstDifference } = require('./compare');
+const { firstTraceDifference } = require('./compare');
 
 const ROOT = path.resolve(__dirname, '../../..');
 const PIN = '7f6fd15b9257faf396e1a50ef006e90b20a284d3';
@@ -75,7 +75,8 @@ async function runSide(side, run, inputs) {
       internalContinuationOrder: 'absent',
       internalAdmissionOrder: 'absent',
     },
-    overlap: false,
+    forwarderOverlap: false,
+    identities: {},
     events,
   };
   let radio, backend, sql, ingress;
@@ -127,19 +128,25 @@ async function runSide(side, run, inputs) {
     const open = send(OPEN);
     await until(HELD, () => radio.held() || open.responded || open.error);
     assert(radio.held(), 'timed open must reach the held enqueue reply');
-    assert.equal(sql.state()[0]?.phase, 'ATTEMPTED');
-    assert.equal(radio.queue(EUI).length, 1);
+    const expectations = sql.state();
+    assert.equal(expectations.length, 1);
+    const [expectation] = expectations;
+    const queue = radio.queue(EUI);
+    assert.equal(expectation?.phase, 'ATTEMPTED');
+    assert.equal(queue.length, 1);
+    trace.identities[`${OPEN.id}/expectation`] = expectation.expectation_id;
+    trace.identities[`${OPEN.id}/receipt`] = queue[0];
     checkpoint('open-held');
 
     const cancel = send(DURING);
     await until(DURING.id + ' forwarding', () => cancel.forwarded || cancel.error);
     assert(open.arrived && cancel.arrived && open.forwarded && cancel.forwarded &&
       !open.responded && !cancel.responded && radio.held(),
-      'both HTTP exchanges must be in flight with the enqueue reply still held');
+      'both HTTP exchanges must be in flight at the forwarder with the enqueue reply still held');
     assert.ifError(open.error);
     assert.ifError(cancel.error);
-    trace.overlap = true;
-    checkpoint('overlap', { inFlight: [OPEN.id, DURING.id], heldReply: HELD });
+    trace.forwarderOverlap = true;
+    checkpoint('forwarder-overlap', { inFlight: [OPEN.id, DURING.id], heldReply: HELD });
     radio.release();
 
     await Promise.all([finish(open), finish(cancel)]);
@@ -208,22 +215,23 @@ async function main() {
       }
     }
     const [oracle, oracleRepeat, candidate, candidateRepeat] = traces;
-    receipt.evidence = traces.map(({ side, overlap, evidence, error, cleanupError }) =>
-      ({ side, overlap, evidence, error, cleanupError }));
-    receipt.difference = firstDifference(oracle.events, candidate.events);
+    receipt.evidence = traces.map(({ side, forwarderOverlap, evidence, error, cleanupError }) =>
+      ({ side, forwarderOverlap, evidence, error, cleanupError }));
+    receipt.difference = firstTraceDifference(oracle, candidate);
     receipt.repeat = {
-      oracle: firstDifference(oracle.events, oracleRepeat.events),
-      candidate: firstDifference(candidate.events, candidateRepeat.events),
+      oracle: firstTraceDifference(oracle, oracleRepeat),
+      candidate: firstTraceDifference(candidate, candidateRepeat),
     };
     const swapped = structuredClone(oracle.events);
     const enqueue = swapped.findIndex(event => event.type === 'radio-arrival' && event.rpc === 'enqueue');
     const flush = swapped.findIndex(event => event.type === 'radio-arrival' && event.rpc === 'flushQueue');
     if (enqueue >= 0 && flush > enqueue) {
       [swapped[enqueue], swapped[flush]] = [swapped[flush], swapped[enqueue]];
-      write(path.join(out, 'swapped.json'), { events: swapped });
-      receipt.negativeControl = firstDifference(oracle.events, swapped);
+      const control = { events: swapped, identities: oracle.identities };
+      write(path.join(out, 'swapped.json'), control);
+      receipt.negativeControl = firstTraceDifference(oracle, control);
     }
-    if (traces.some(trace => trace.error || trace.cleanupError || !trace.overlap) ||
+    if (traces.some(trace => trace.error || trace.cleanupError || !trace.forwarderOverlap) ||
         receipt.negativeControl?.index !== enqueue) return;
     receipt.exitCode = receipt.difference || receipt.repeat.oracle || receipt.repeat.candidate ? 1 : 0;
   } catch (error) {

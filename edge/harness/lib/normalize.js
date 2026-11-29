@@ -52,7 +52,7 @@ function localDay(instant, timeZone) {
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
 
-function make(anchorDay) {
+function make(anchorDay, { opaqueId } = {}) {
   let anchor = anchorDay ? Date.parse(anchorDay + 'T00:00:00Z') : null;
   const defaultAnchor = anchor;
   const ids = new Map();
@@ -92,8 +92,8 @@ function make(anchorDay) {
       const [, schedule, at] = /^one_time_open:([^:]*):(.+)$/.exec(s) || [];
       if (schedule !== undefined && ISO.test(at)) return 'one_time_open:' + str(schedule) + ':' + str(at);
     }
-    if (UUID.test(s)) return id('uuid', s.toLowerCase()) + (s === s.toLowerCase() ? '' : ':upper');
-    if (HEX32.test(s)) return id('hex32', s);
+    if (UUID.test(s)) return opaqueId ? opaqueId('uuid', s) : id('uuid', s.toLowerCase()) + (s === s.toLowerCase() ? '' : ':upper');
+    if (HEX32.test(s)) return opaqueId ? opaqueId('hex32', s) : id('hex32', s);
     let m = ISO.exec(s);
     if (m) return `<ts:iso${m[3] ? ':frac' + (m[3].length - 1) : ''}:${m[4] === 'Z' ? 'Z' : 'offset'}>`;
     if (SQLTS.test(s)) return `<ts:sql${s.includes('.') ? ':frac' : ''}>`;
