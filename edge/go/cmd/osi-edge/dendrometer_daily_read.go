@@ -16,7 +16,7 @@ import (
 )
 
 func init() {
-	registerWithCatch(http.MethodGet, "/api/dendrometer/:deveui/daily", (*backend).readDendrometerDaily,
+	registerWithCatch("GET", "/api/dendrometer/:deveui/daily", (*backend).readDendrometerDaily,
 		func(w http.ResponseWriter, err *jsvalue.JSError) {
 			dendrometerDailyError(w, 500, err.Message)
 		})

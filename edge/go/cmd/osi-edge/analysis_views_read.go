@@ -23,7 +23,7 @@ const analysisViewsPath = "/api/analysis/views"
 
 func init() {
 	// Both routers use the same error envelope and HTTP response node.
-	registerWithCatch(http.MethodGet, analysisViewsPath, (*backend).listAnalysisViews, historyRouterCatch)
+	registerWithCatch("GET", "/api/analysis/views", (*backend).listAnalysisViews, historyRouterCatch)
 }
 
 func (b *backend) listAnalysisViews(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {

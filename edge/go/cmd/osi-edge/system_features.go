@@ -12,7 +12,7 @@ import (
 const systemFeaturesPath = "/api/system/features"
 
 func init() {
-	registerWithCatch(http.MethodGet, systemFeaturesPath, (*backend).getSystemFeatures, historyRouterCatch)
+	registerWithCatch("GET", "/api/system/features", (*backend).getSystemFeatures, historyRouterCatch)
 }
 
 func (b *backend) getSystemFeatures(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {

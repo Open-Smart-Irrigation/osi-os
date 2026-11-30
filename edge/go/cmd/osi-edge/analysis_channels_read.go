@@ -29,7 +29,7 @@ import (
 const analysisChannelsPath = "/api/analysis/channels"
 
 func init() {
-	registerWithCatch(http.MethodGet, analysisChannelsPath, (*backend).readAnalysisChannels,
+	registerWithCatch("GET", "/api/analysis/channels", (*backend).readAnalysisChannels,
 		func(w http.ResponseWriter, err *jsvalue.JSError) { analysisChannelsError(w, 500, err.Message) })
 }
 

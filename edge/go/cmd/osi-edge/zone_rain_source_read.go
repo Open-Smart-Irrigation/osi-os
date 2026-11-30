@@ -15,10 +15,8 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-const zoneRainSourcePath = "/api/irrigation-zones/:zone_id/rain-source"
-
 func init() {
-	registerWithCatch(http.MethodGet, zoneRainSourcePath, (*backend).readZoneRainSource,
+	registerWithCatch("GET", "/api/irrigation-zones/:zone_id/rain-source", (*backend).readZoneRainSource,
 		func(w http.ResponseWriter, err *jsvalue.JSError) {
 			zoneRainSourceError(w, http.StatusInternalServerError, err.Message)
 		})

@@ -17,7 +17,7 @@ const recentActuationsLimit = 50
 const recentActuationGrace = 30 * time.Minute
 
 func init() {
-	register("GET", recentActuationsPath, (*backend).recentActuations)
+	register("GET", "/api/irrigation/recent-actuations", (*backend).recentActuations)
 }
 
 func recentActuationsSecret() (string, error) {
