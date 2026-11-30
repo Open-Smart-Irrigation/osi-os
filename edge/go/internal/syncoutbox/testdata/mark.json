@@ -1,0 +1,1719 @@
+{
+  "oracle": "7f6fd15b9257faf396e1a50ef006e90b20a284d3",
+  "functionSha256": "27e515bcd7c9ee63d945bd7c72a40b2020f016ccd4015011eb6dd82f39841887",
+  "policySha256": "0a905fe67aacc4eaa77f122b648990e44db331c800596c596525ab32cbd64ff8",
+  "markAt": "2026-11-30T12:00:00.000Z",
+  "failAt": "2026-11-30T12:00:03.017Z",
+  "outboxError": {
+    "source": "outbox",
+    "message": "previous outbox error",
+    "at": "2026-11-30T11:45:00.000Z"
+  },
+  "cases": [
+    {
+      "name": "applied and duplicate clear outbox error",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a",
+          "b"
+        ],
+        "payload": {
+          "results": [
+            {
+              "event_uuid": " b﻿",
+              "status": " duplicate\t"
+            },
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a",
+              "b"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 2,
+            "lastOutboxRetryableCount": 0,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z",
+            "lastError": null
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "terminal rejected only keeps error and old freshness",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "b",
+          "c"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "c",
+              "status": "REJECTED",
+              "rejection_code": " ownership_precondition_missing ",
+              "rejection_class": "repairable",
+              "message": "claim missing"
+            },
+            {
+              "eventUuid": "b",
+              "status": "REJECTED",
+              "rejectionCode": "invalid_payload",
+              "rejectionClass": "permanent",
+              "reason": "bad farmer's record"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "b"
+            ],
+            "reason": "bad farmer's record",
+            "code": "invalid_payload",
+            "rejectionClass": "PERMANENT"
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "c"
+            ],
+            "reason": "claim missing",
+            "code": "ownership_precondition_missing",
+            "rejectionClass": "REPAIRABLE"
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 2,
+            "lastOutboxRetryableCount": 0,
+            "lastOutboxRejectedCount": 2,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "2 event(s) rejected by cloud: bad farmer's record x1; claim missing x1",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "rejection summary counts and ties retain request order",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "c",
+          "b",
+          "a",
+          "f",
+          "d",
+          "e",
+          "g",
+          "h"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": "REJECTED",
+              "rejectionCode": "unknown_op",
+              "rejectionClass": "PERMANENT",
+              "reason": "same"
+            },
+            {
+              "eventUuid": "b",
+              "status": "REJECTED",
+              "rejectionCode": "invalid_payload",
+              "rejectionClass": "permanent",
+              "reason": "bad farmer's record"
+            },
+            {
+              "eventUuid": "c",
+              "status": "REJECTED",
+              "rejection_code": " ownership_precondition_missing ",
+              "rejection_class": "repairable",
+              "message": "claim missing"
+            },
+            {
+              "eventUuid": "d",
+              "status": "REJECTED",
+              "rejectionCode": "missing_event_uuid",
+              "rejectionClass": "PERMANENT",
+              "reason": ""
+            },
+            {
+              "eventUuid": "e",
+              "status": "REJECTED",
+              "rejectionCode": "ownership_mismatch",
+              "rejectionClass": "PERMANENT",
+              "reason": "same"
+            },
+            {
+              "eventUuid": "f",
+              "status": "REJECTED",
+              "rejectionCode": "integrity_violation",
+              "rejectionClass": "PERMANENT",
+              "reason": "fifth"
+            },
+            {
+              "eventUuid": "g",
+              "status": "REJECTED",
+              "rejectionCode": "equal_version_payload_conflict",
+              "rejectionClass": "PERMANENT",
+              "reason": "equal"
+            },
+            {
+              "eventUuid": "h",
+              "status": "REJECTED",
+              "rejectionCode": "irrigation_event_identity_collision",
+              "rejectionClass": "PERMANENT",
+              "reason": "collision"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "c"
+            ],
+            "reason": "claim missing",
+            "code": "ownership_precondition_missing",
+            "rejectionClass": "REPAIRABLE"
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "b"
+            ],
+            "reason": "bad farmer's record",
+            "code": "invalid_payload",
+            "rejectionClass": "PERMANENT"
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ],
+            "reason": "same",
+            "code": "unknown_op",
+            "rejectionClass": "PERMANENT"
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "f"
+            ],
+            "reason": "fifth",
+            "code": "integrity_violation",
+            "rejectionClass": "PERMANENT"
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "d"
+            ],
+            "reason": "rejected",
+            "code": "missing_event_uuid",
+            "rejectionClass": "PERMANENT"
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "e"
+            ],
+            "reason": "same",
+            "code": "ownership_mismatch",
+            "rejectionClass": "PERMANENT"
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "g"
+            ],
+            "reason": "equal",
+            "code": "equal_version_payload_conflict",
+            "rejectionClass": "PERMANENT"
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "h"
+            ],
+            "reason": "collision",
+            "code": "irrigation_event_identity_collision",
+            "rejectionClass": "PERMANENT"
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 8,
+            "lastOutboxRetryableCount": 0,
+            "lastOutboxRejectedCount": 8,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "8 event(s) rejected by cloud: same x2; claim missing x1; bad farmer's record x1; fifth x1; rejected x1; +2 more",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "retry only clears prior outbox error without freshness",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "d"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "d",
+              "status": "retryable_error"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "retry",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "d"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 0,
+            "lastOutboxRetryableCount": 1,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastError": null
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "mixed marks run delivered then per rejection then retry",
+      "msg": {
+        "statusCode": 207,
+        "_syncEventIds": [
+          "b",
+          "a",
+          "d",
+          "c"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "d",
+              "status": "retryable_error"
+            },
+            {
+              "eventUuid": "c",
+              "status": "REJECTED",
+              "rejection_code": " ownership_precondition_missing ",
+              "rejection_class": "repairable",
+              "message": "claim missing"
+            },
+            {
+              "eventUuid": "b",
+              "status": "REJECTED",
+              "rejectionCode": "invalid_payload",
+              "rejectionClass": "permanent",
+              "reason": "bad farmer's record"
+            },
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "b"
+            ],
+            "reason": "bad farmer's record",
+            "code": "invalid_payload",
+            "rejectionClass": "PERMANENT"
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "c"
+            ],
+            "reason": "claim missing",
+            "code": "ownership_precondition_missing",
+            "rejectionClass": "REPAIRABLE"
+          },
+          {
+            "kind": "retry",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "d"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 3,
+            "lastOutboxRetryableCount": 1,
+            "lastOutboxRejectedCount": 2,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "2 event(s) rejected by cloud: bad farmer's record x1; claim missing x1",
+              "statusCode": 207
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "protocol issues take precedence over rejection summary",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a",
+          "b",
+          "c"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            },
+            {
+              "eventUuid": "b",
+              "status": "REJECTED",
+              "rejectionCode": "invalid_payload",
+              "rejectionClass": "permanent",
+              "reason": "bad farmer's record"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "b"
+            ],
+            "reason": "bad farmer's record",
+            "code": "invalid_payload",
+            "rejectionClass": "PERMANENT"
+          },
+          {
+            "kind": "retry",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "c"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 2,
+            "lastOutboxRetryableCount": 1,
+            "lastOutboxRejectedCount": 1,
+            "lastOutboxProtocolErrorCount": 1,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "protocol_response_missing_result:c",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "poll error survives clean completion",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "prior": {
+        "source": "poll",
+        "message": "previous poll error",
+        "at": "2026-11-30T11:45:00.000Z"
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 1,
+            "lastOutboxRetryableCount": 0,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z"
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "no prior error stays absent",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "prior": null,
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 1,
+            "lastOutboxRetryableCount": 0,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z"
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "an intervening poll error survives completion",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "priorDuringMarks": {
+        "source": "poll",
+        "message": "previous poll error",
+        "at": "2026-11-30T11:45:00.000Z"
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 1,
+            "lastOutboxRetryableCount": 0,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z"
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "missing results counts each requested ID",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a",
+          "b"
+        ],
+        "payload": "{\"results\":[]}"
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "retry",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a",
+              "b"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 0,
+            "lastOutboxRetryableCount": 2,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 2,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "protocol_response_missing_results",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "eventResults alias and numeric IDs",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          42
+        ],
+        "payload": {
+          "results": false,
+          "eventResults": [
+            {
+              "eventUuid": null,
+              "status": "APPLIED",
+              "event_uuid": 42
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "42"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 1,
+            "lastOutboxRetryableCount": 0,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z",
+            "lastError": null
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "empty results takes precedence over alias",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [],
+          "eventResults": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "retry",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 0,
+            "lastOutboxRetryableCount": 1,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 1,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "protocol_response_missing_result:a",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "malformed and repeated unrequested rows",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ],
+        "payload": {
+          "results": [
+            null,
+            42,
+            [],
+            {
+              "eventUuid": "unexpected",
+              "status": "APPLIED"
+            },
+            {
+              "eventUuid": "unexpected",
+              "status": "DUPLICATE"
+            },
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            },
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            },
+            {
+              "eventUuid": "b",
+              "status": "mystery"
+            },
+            {
+              "eventUuid": "c",
+              "status": ""
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "retry",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a",
+              "b",
+              "c",
+              "d"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 0,
+            "lastOutboxRetryableCount": 4,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 8,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "protocol_response_malformed_result; protocol_response_malformed_result; protocol_response_malformed_result; protocol_response_unrequested_result:unexpected; protocol_response_duplicate_result:a; +3 more",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "untyped and nonterminal rejections retry with protocol errors",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": "REJECTED"
+            },
+            {
+              "eventUuid": "b",
+              "status": "REJECTED",
+              "rejectionCode": "parent_missing",
+              "rejectionClass": "RETRYABLE",
+              "reason": "missing parent"
+            },
+            {
+              "eventUuid": "c",
+              "status": "REJECTED",
+              "rejectionCode": "invalid_payload",
+              "rejectionClass": "REPAIRABLE"
+            },
+            {
+              "eventUuid": "d",
+              "status": "REJECTED",
+              "rejectionCode": "typo",
+              "rejectionClass": "PERMANENT"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "retry",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a",
+              "b",
+              "c",
+              "d"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 0,
+            "lastOutboxRetryableCount": 4,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 4,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "protocol_response_malformed_rejection:a; protocol_response_malformed_rejection:b; protocol_response_malformed_rejection:c; protocol_response_malformed_rejection:d",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "missing helper refuses terminal rejection",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "b"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "b",
+              "status": "REJECTED",
+              "rejectionCode": "invalid_payload",
+              "rejectionClass": "permanent",
+              "reason": "bad farmer's record"
+            }
+          ]
+        }
+      },
+      "rejectionPolicy": false,
+      "expected": {
+        "marks": [
+          {
+            "kind": "retry",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "b"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 0,
+            "lastOutboxRetryableCount": 1,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 1,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "protocol_response_malformed_rejection:b",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "unrequested diagnostic limited to 500 UTF-16 units",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx🌧z",
+              "status": "APPLIED"
+            },
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 1,
+            "lastOutboxRetryableCount": 0,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 1,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "protocol_response_unrequested_result:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83c",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "rejection diagnostic limited to 500 UTF-16 units",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": "REJECTED",
+              "rejectionCode": "stale_sync_version",
+              "rejectionClass": "PERMANENT",
+              "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx🌧z"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ],
+            "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx🌧z",
+            "code": "stale_sync_version",
+            "rejectionClass": "PERMANENT"
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 1,
+            "lastOutboxRetryableCount": 0,
+            "lastOutboxRejectedCount": 1,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "1 event(s) rejected by cloud: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83c",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "HTTP failure updates only error without IDs",
+      "msg": {
+        "statusCode": 503,
+        "_syncEventIds": [],
+        "payload": {
+          "results": null
+        }
+      },
+      "prior": {
+        "source": "poll",
+        "message": "previous poll error",
+        "at": "2026-11-30T11:45:00.000Z"
+      },
+      "expected": {
+        "marks": [],
+        "patches": [
+          {
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "Outbox delivery failed",
+              "statusCode": 503
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "status string is not HTTP success",
+      "msg": {
+        "statusCode": "200",
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [],
+        "patches": [
+          {
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "Outbox delivery failed",
+              "statusCode": null
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "fractional status leaves statusCode null",
+      "msg": {
+        "statusCode": 200.5,
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [],
+        "patches": [
+          {
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "Outbox delivery failed",
+              "statusCode": null
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "null status leaves statusCode null",
+      "msg": {
+        "statusCode": null,
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [],
+        "patches": [
+          {
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "Outbox delivery failed",
+              "statusCode": null
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "missing status leaves statusCode null",
+      "msg": {
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [],
+        "patches": [
+          {
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "Outbox delivery failed",
+              "statusCode": null
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "HTTP success without request IDs leaves state untouched",
+      "msg": {
+        "statusCode": 200,
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [],
+        "patches": [],
+        "error": null
+      }
+    },
+    {
+      "name": "HTTP success with empty request IDs leaves state untouched",
+      "msg": {
+        "statusCode": 299,
+        "_syncEventIds": [],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [],
+        "patches": [],
+        "error": null
+      }
+    },
+    {
+      "name": "duplicate requested IDs throw before any mark or patch",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a",
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [],
+        "patches": [],
+        "error": "sync-outbox-mark: event a classified into more than one disposition group"
+      }
+    },
+    {
+      "name": "IDs are not trimmed on the request side",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          " a",
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          },
+          {
+            "kind": "retry",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              " a"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 1,
+            "lastOutboxRetryableCount": 1,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 1,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "protocol_response_missing_result: a",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "distinct UTF-16 IDs remain distinct",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "\ud800",
+          "\ud801"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "\ud801",
+              "status": "DUPLICATE"
+            },
+            {
+              "eventUuid": "\ud800",
+              "status": "APPLIED"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "\ud800",
+              "\ud801"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 2,
+            "lastOutboxRetryableCount": 0,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z",
+            "lastError": null
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "coercion error throws before marks",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          {
+            "toString": null
+          }
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [],
+        "patches": [],
+        "error": "Cannot convert object to primitive value"
+      }
+    },
+    {
+      "name": "stale guarded response updates only error",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "peerAccepted": false,
+      "expected": {
+        "marks": [],
+        "patches": [
+          {
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "Outbox response context is stale",
+              "statusCode": 409
+            }
+          }
+        ],
+        "error": null
+      },
+      "completed": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 1,
+            "lastOutboxRetryableCount": 0,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z",
+            "lastError": null
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "empty mark error uses the Error fallback",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            }
+          ]
+        }
+      },
+      "failMark": 1,
+      "markError": "",
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastError": {
+              "at": "2026-11-30T12:00:03.017Z",
+              "source": "outbox",
+              "message": "Error",
+              "statusCode": null
+            }
+          }
+        ],
+        "error": null
+      },
+      "completed": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 1,
+            "lastOutboxRetryableCount": 0,
+            "lastOutboxRejectedCount": 0,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z",
+            "lastError": null
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "failed first SQL mark updates only error",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a",
+          "b",
+          "d"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            },
+            {
+              "eventUuid": "b",
+              "status": "REJECTED",
+              "rejectionCode": "invalid_payload",
+              "rejectionClass": "permanent",
+              "reason": "bad farmer's record"
+            },
+            {
+              "eventUuid": "d",
+              "status": "retryable_error"
+            }
+          ]
+        }
+      },
+      "failMark": 1,
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastError": {
+              "at": "2026-11-30T12:00:03.017Z",
+              "source": "outbox",
+              "message": "synthetic SQLite mark failure",
+              "statusCode": null
+            }
+          }
+        ],
+        "error": null
+      },
+      "completed": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "b"
+            ],
+            "reason": "bad farmer's record",
+            "code": "invalid_payload",
+            "rejectionClass": "PERMANENT"
+          },
+          {
+            "kind": "retry",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "d"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 2,
+            "lastOutboxRetryableCount": 1,
+            "lastOutboxRejectedCount": 1,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "1 event(s) rejected by cloud: bad farmer's record x1",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    },
+    {
+      "name": "failed retry mark updates only error after successful prefix",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a",
+          "b",
+          "d"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            },
+            {
+              "eventUuid": "b",
+              "status": "REJECTED",
+              "rejectionCode": "invalid_payload",
+              "rejectionClass": "permanent",
+              "reason": "bad farmer's record"
+            },
+            {
+              "eventUuid": "d",
+              "status": "retryable_error"
+            }
+          ]
+        }
+      },
+      "failMark": 3,
+      "expected": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "b"
+            ],
+            "reason": "bad farmer's record",
+            "code": "invalid_payload",
+            "rejectionClass": "PERMANENT"
+          },
+          {
+            "kind": "retry",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "d"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastError": {
+              "at": "2026-11-30T12:00:03.017Z",
+              "source": "outbox",
+              "message": "synthetic SQLite mark failure",
+              "statusCode": null
+            }
+          }
+        ],
+        "error": null
+      },
+      "completed": {
+        "marks": [
+          {
+            "kind": "delivered",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "a"
+            ]
+          },
+          {
+            "kind": "rejected",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "b"
+            ],
+            "reason": "bad farmer's record",
+            "code": "invalid_payload",
+            "rejectionClass": "PERMANENT"
+          },
+          {
+            "kind": "retry",
+            "at": "2026-11-30T12:00:00.000Z",
+            "ids": [
+              "d"
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "lastOutboxBatchCount": 2,
+            "lastOutboxRetryableCount": 1,
+            "lastOutboxRejectedCount": 1,
+            "lastOutboxProtocolErrorCount": 0,
+            "updatedAt": "2026-11-30T12:00:00.000Z",
+            "lastOutboxDeliverySuccessAt": "2026-11-30T12:00:00.000Z",
+            "lastError": {
+              "at": "2026-11-30T12:00:00.000Z",
+              "source": "outbox",
+              "message": "1 event(s) rejected by cloud: bad farmer's record x1",
+              "statusCode": 200
+            }
+          }
+        ],
+        "error": null
+      }
+    }
+  ]
+}
