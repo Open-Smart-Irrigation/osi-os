@@ -118,6 +118,22 @@
       }
     },
     {
+      "id": "signed-json-bad-escape",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer eyJ4IjoiXHEifQ.nSRKlMC1bnyJfPsEE7qxeYmSjv5gwgwDVuN7GKl-0dM"
+      }
+    },
+    {
+      "id": "signed-json-bad-unicode-escape",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer eyLwn5KnIjoiXHVHMDAwIn0.jiwx7nidR4feE7XniPgni9QJg5x8AGqzIf7z38h2jlI"
+      }
+    },
+    {
       "id": "bearer-suffix-ignored",
       "http": {
         "method": "GET",

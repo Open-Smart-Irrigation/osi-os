@@ -100,6 +100,12 @@ func TestDeviceZoneAssignmentsRead(t *testing.T) {
 			check("signed null", "unknown", zoneAssignmentsToken("null"), 500, `{"error":"Cannot read properties of null (reading 'exp')"}`)
 			check("malformed signed JSON", "unknown", zoneAssignmentsToken("["), 500, `{"error":"Unexpected end of JSON input"}`)
 
+			check("invalid JSON escape", "unknown", zoneAssignmentsToken(`{"x":"\q"}`), 500,
+				`{"error":"Bad escaped character in JSON at position 7"}`)
+			check("invalid JSON Unicode escape after a supplementary character", "unknown",
+				zoneAssignmentsToken(`{"💧":"\uG000"}`), 500,
+				`{"error":"Bad Unicode escape in JSON at position 9"}`)
+
 			if scoped == "1" {
 				check("viewer can read another owner's assignments", "LEGACY-STATION", viewer, 200, stationRows)
 				check("disabled account before device lookup", "unknown", disabled, 403, `{"error":"account disabled"}`)

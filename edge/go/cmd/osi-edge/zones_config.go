@@ -456,6 +456,10 @@ func legacyConfigTokenError(raw string) string {
 	switch {
 	case strings.HasSuffix(jsvalue.Trim(before), "{"):
 		return "Expected property name or '}'" + where
+	case strings.HasSuffix(detail, " in string escape code"):
+		return "Bad escaped character" + where
+	case strings.HasSuffix(detail, ` in \u hexadecimal character escape`):
+		return "Bad Unicode escape" + where
 	case strings.Contains(detail, "looking for beginning of object key string"):
 		return "Expected double-quoted property name" + where
 	case strings.Contains(detail, "after object key:value pair"):
