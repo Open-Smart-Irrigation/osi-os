@@ -116,6 +116,42 @@
       }
     },
     {
+      "id": "admin-list-not-modified",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "auth": "admin",
+        "headers": {
+          "If-None-Match": "*"
+        }
+      }
+    },
+    {
+      "id": "conditional-unauthorized",
+      "http": {
+        "method": "GET",
+        "path": "/api/users",
+        "headers": {
+          "If-None-Match": "*"
+        }
+      }
+    },
+    {
+      "id": "admin-list-callback",
+      "http": {
+        "method": "GET",
+        "path": "/api/users?callback=show%21&callback=other",
+        "auth": "admin"
+      }
+    },
+    {
+      "id": "unauthorized-callback",
+      "http": {
+        "method": "GET",
+        "path": "/api/users?callback=show"
+      }
+    },
+    {
       "id": "admin-list-query",
       "http": {
         "method": "GET",

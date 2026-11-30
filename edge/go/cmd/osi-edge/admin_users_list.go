@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/sha1"
 	"database/sql"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,12 +25,12 @@ func init() {
 func (b *backend) adminUsersList(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
 	// The shared HTTP middleware runs the sign-in step before this flag check.
 	if !scopedAccess() {
-		message(w, http.StatusNotFound, "Not found")
+		adminUsersMessage(w, r, http.StatusNotFound, "Not found")
 		return
 	}
 	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
 	if failure != nil {
-		message(w, failure.Status, failure.Message)
+		adminUsersMessage(w, r, failure.Status, failure.Message)
 		return
 	}
 
@@ -34,11 +39,11 @@ func (b *backend) adminUsersList(w http.ResponseWriter, r *http.Request, _ param
 	err := b.db.QueryRowContext(ctx, "SELECT user_uuid, role FROM users WHERE id=? AND username=? LIMIT 1",
 		session.UserID, session.Username.MustString()).Scan(&uuid, &actorRole)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		adminUsersListDBError(w, err)
+		adminUsersListDBError(w, r, err)
 		return
 	}
 	if !uuid.truthy() {
-		message(w, http.StatusUnauthorized, "Unauthorized")
+		adminUsersMessage(w, r, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 
@@ -46,26 +51,26 @@ func (b *backend) adminUsersList(w http.ResponseWriter, r *http.Request, _ param
 	// which reloads the account and its current grants.
 	scope, err := b.loadScope(ctx, uuid)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		adminUsersListDBError(w, err)
+		adminUsersListDBError(w, r, err)
 		return
 	}
 	if err != nil || scope.disabled || !scope.roleValue.is("admin") {
-		message(w, http.StatusForbidden, "Forbidden")
+		adminUsersMessage(w, r, http.StatusForbidden, "Forbidden")
 		return
 	}
 
 	// Express also dispatches HEAD, case variants and a trailing slash to the
 	// router. The router uses a literal method and path check after auth.
 	if r.Method != http.MethodGet || requestTargetPath(r) != "/api/users" {
-		message(w, http.StatusNotFound, "Not found")
+		adminUsersMessage(w, r, http.StatusNotFound, "Not found")
 		return
 	}
 	users, err := b.readAdminUsers(ctx)
 	if err != nil {
-		adminUsersListDBError(w, err)
+		adminUsersListDBError(w, r, err)
 		return
 	}
-	respond(w, http.StatusOK, jsvalue.Property("users", users))
+	adminUsersRespond(w, r, http.StatusOK, jsvalue.Property("users", users))
 }
 
 func (b *backend) readAdminUsers(ctx context.Context) (jsvalue.Value, error) {
@@ -96,11 +101,56 @@ func (b *backend) readAdminUsers(ctx context.Context) (jsvalue.Value, error) {
 	return jsvalue.Arr(users...), rows.Err()
 }
 
-func adminUsersListDBError(w http.ResponseWriter, err error) {
+func adminUsersListDBError(w http.ResponseWriter, r *http.Request, err error) {
 	text := zoneDBMessage(err)
 	status := http.StatusInternalServerError
 	if strings.Contains(text, "SQLITE_CONSTRAINT") || strings.Contains(text, "UNIQUE constraint") {
 		status = http.StatusConflict
 	}
-	message(w, status, text)
+	adminUsersMessage(w, r, status, text)
+}
+
+var adminUsersCallbackCharacters = regexp.MustCompile(`[^\[\]A-Za-z0-9_$.]`)
+
+func adminUsersMessage(w http.ResponseWriter, r *http.Request, status int, message string) {
+	adminUsersRespond(w, r, status, jsvalue.Property("message", jsvalue.Str(message)))
+}
+
+// The pinned Node-RED HTTP Response node sends router objects with Express
+// jsonp(). Match that formatter after routing and authorization.
+func adminUsersRespond(w http.ResponseWriter, r *http.Request, status int, fields ...jsvalue.Field) {
+	serialized, err := jsvalue.Stringify(jsvalue.Obj(fields...))
+	if err != nil {
+		panic(err)
+	}
+	body, mediaType := string(serialized), "application/json"
+	callback := httpbody.ParseQuery(r.URL.RawQuery).Get("callback")
+	if callback.Kind == jsvalue.Array && len(callback.List) != 0 {
+		callback = callback.List[0]
+	}
+	if callback.Kind == jsvalue.String && len(callback.Text) != 0 {
+		name := adminUsersCallbackCharacters.ReplaceAllString(callback.MustString(), "")
+		body = strings.NewReplacer("\u2028", "\\u2028", "\u2029", "\\u2029").Replace(body)
+		body = "/**/ typeof " + name + " === 'function' && " + name + "(" + body + ");"
+		mediaType = "text/javascript"
+	}
+
+	sum := sha1.Sum([]byte(body))
+	tag := fmt.Sprintf(`W/"%x-%s"`, len(body), base64.RawStdEncoding.EncodeToString(sum[:]))
+	headers := w.Header()
+	headers.Set("ETag", tag)
+	headers.Set("X-Content-Type-Options", "nosniff")
+	headers.Set("Access-Control-Allow-Origin", "*")
+	headers.Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+	headers.Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
+
+	noneMatch := strings.Join(r.Header.Values("If-None-Match"), ",")
+	cacheControl := strings.Join(r.Header.Values("Cache-Control"), ",")
+	if status == http.StatusOK && noneMatch != "" && r.Header.Get("If-Modified-Since") == "" &&
+		!guiNoCache(cacheControl) && guiETagMatches(noneMatch, tag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	headers.Set("Content-Length", strconv.Itoa(len(body)))
+	sendText(w, status, mediaType, body)
 }
