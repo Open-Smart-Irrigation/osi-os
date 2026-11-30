@@ -206,7 +206,7 @@ func (row analysisChannelsRow) eui() string {
 	if len(eui) != 16 {
 		return ""
 	}
-	return strings.ToUpper(eui)
+	return jsvalue.Upper(eui)
 }
 
 var (
@@ -224,7 +224,7 @@ func (row analysisChannelsRow) deviceName(index int) string {
 	}
 	if deviceType := jsvalue.Trim(row["type_id"].orString("")); deviceType != "" {
 		words := jsvalue.Lower(strings.ReplaceAll(deviceType, "_", " "))
-		return analysisChannelsWord.ReplaceAllStringFunc(words, strings.ToUpper)
+		return analysisChannelsWord.ReplaceAllStringFunc(words, jsvalue.Upper)
 	}
 	return "Source " + strconv.Itoa(index+1)
 }
@@ -656,7 +656,7 @@ func (device analysisChannelsRow) analysisChannelsDepth(key string) jsvalue.Valu
 		}
 		return jsvalue.Nil()
 	}
-	for _, candidate := range []string{key, strings.Replace(key, "_", "", 1), strings.ToUpper(key)} {
+	for _, candidate := range []string{key, strings.Replace(key, "_", "", 1), jsvalue.Upper(key)} {
 		mapped := depths.Get(candidate)
 		if mapped.Kind == jsvalue.Undefined || mapped.Kind == jsvalue.Null {
 			continue

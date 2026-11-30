@@ -344,13 +344,13 @@ func analysisLocationKey(row analysisRow) string {
 			return ""
 		}
 	}
-	provider := strings.ToLower(jsvalue.Trim(row["weather_source"].value.orString("")))
+	provider := jsvalue.Lower(jsvalue.Trim(row["weather_source"].value.orString("")))
 	switch provider {
 	case "local":
 		return ""
 	case "open_meteo", "meteoswiss":
 	default:
-		provider = strings.ToLower(jsvalue.Trim(os.Getenv("OSI_WEATHER_PROVIDER_DEFAULT")))
+		provider = jsvalue.Lower(jsvalue.Trim(os.Getenv("OSI_WEATHER_PROVIDER_DEFAULT")))
 		if provider != "meteoswiss" {
 			provider = "open_meteo"
 		}
@@ -368,7 +368,7 @@ func analysisLocationKey(row analysisRow) string {
 var analysisNonHex = regexp.MustCompile("[^0-9a-fA-F]")
 
 func analysisEUI(value string) string {
-	eui := strings.ToUpper(analysisNonHex.ReplaceAllString(value, ""))
+	eui := jsvalue.Upper(analysisNonHex.ReplaceAllString(value, ""))
 	if len(eui) != 16 {
 		return ""
 	}
@@ -378,7 +378,7 @@ func analysisEUI(value string) string {
 func analysisDeviceType(row analysisRow) string {
 	for _, key := range []string{"type_id", "typeId", "type"} {
 		if value := row[key].value; value.truthy() {
-			return strings.ToUpper(jsvalue.Trim(value.jsString()))
+			return jsvalue.Upper(jsvalue.Trim(value.jsString()))
 		}
 	}
 	return ""
@@ -429,7 +429,7 @@ func (b *backend) analysisWatermarkEvidence(ctx context.Context, devices []analy
 			if !column.present {
 				continue
 			}
-			if strings.ToUpper(jsvalue.Trim(column.value.orString(""))) == "DRAGINO_LSN50" {
+			if jsvalue.Upper(jsvalue.Trim(column.value.orString(""))) == "DRAGINO_LSN50" {
 				eui := analysisEUI(analysisDeviceEUIText(row, "deveui", "device_eui", "deviceEui"))
 				if eui != "" && !seen[eui] {
 					euis = append(euis, eui)
@@ -469,7 +469,7 @@ func (ids analysisSeriesIDs) addAnalysisDevice(zone, eui string, row analysisRow
 			value = row[camel].value
 		}
 		return (value.json().Kind == jsvalue.Number && value.number() == 1) ||
-			strings.EqualFold(jsvalue.Trim(value.orString("")), "true")
+			jsvalue.Lower(jsvalue.Trim(value.orString(""))) == "true"
 	}
 	climate := []string{"ambient_temperature", "relative_humidity", "light_lux"}
 	rain := []string{"rain_count_cumulative", "rain_tips_delta", "rain_gauge_cumulative_mm",
