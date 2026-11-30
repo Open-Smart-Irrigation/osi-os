@@ -52,7 +52,7 @@ func TestAnalysisChannelsAuth(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					w := historyRequest(b, tc.method, "/api/analysis/channels"+tc.suffix, tc.auth)
-					if w.Code != tc.status || w.Body.String() != tc.body || w.Header().Get("Access-Control-Allow-Methods") != "GET,POST,DELETE,OPTIONS" {
+					if w.Code != tc.status || w.Body.String() != tc.body || w.Header().Get("Access-Control-Allow-Methods") != "GET,POST,PUT,DELETE,OPTIONS" {
 						t.Fatalf("HTTP %d %s %v, want %d %s", w.Code, w.Body.String(), w.Header(), tc.status, tc.body)
 					}
 				})

@@ -36,7 +36,7 @@ func init() {
 func analysisChannelsRespond(w http.ResponseWriter, status int, fields ...jsvalue.Field) {
 	headers := w.Header()
 	headers.Set("Access-Control-Allow-Origin", "*")
-	headers.Set("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS")
+	headers.Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
 	headers.Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
 	sendJSON(w, status, jsvalue.Obj(fields...))
 }
