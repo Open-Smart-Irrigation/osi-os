@@ -91,11 +91,19 @@ keys. **Open-circuit rule differs per version:** V1 takes the open flags from
 status bits 0x10/0x20/0x40 and the calibration helper then rejects resistances
 at or above 10,000,000 Ω; V2 sets open when the compensated value equals
 exactly 10,000,000 Ω; V3 is open when compensated or raw is at least 9,999,999 Ω
-(or its status bit is set). **Interlock:** a
-`chameleon_readings.payload_version` outside NULL/1/2 never reaches a valve.
-Both paths enforce it: the legacy scheduler (`osi-scheduler-mean-query`) and
-conditional irrigation (`osi-irrigation-policy/observations.js`, reason
-`payload_version_unqualified`). Detail: `docs/chameleon-integration.md`, "V3".
+(or its status bit is set). **SWT interlock:** a
+`chameleon_readings.payload_version` outside NULL/1/2 never feeds an SWT-based
+valve decision. Three checks enforce it: the legacy scheduler
+(`osi-scheduler-mean-query`) and, in conditional irrigation
+(`osi-irrigation-policy/observations.js`), the source gate and the
+linked-sample filter (reason `payload_version_unqualified`). They cover SWT
+only, not every valve decision. **Operator prerequisites:** keep IM6 (V3)
+devices out of irrigated zones until a separate reviewed qualification change
+ships, and read the LSN50 codec back from the device's actual ChirpStack
+profile before any V3 node joins. **Residuals:** a V3 canonical row whose
+diagnostic write failed is unlinked, so conditional irrigation can admit it
+while the source looks qualified; in MOD3 with both sensors enabled a V3 uplink
+can also persist a dendrometer sample. Detail: `docs/chameleon-integration.md`, "V3".
 
 **Status flags exposed by the decoder** (verified field names):
 V1: `Chameleon_I2C_Missing`, `Chameleon_Timeout`, `Chameleon_Temp_Fault`,
