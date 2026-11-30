@@ -1,0 +1,11 @@
+[
+  {"id": "KIWI_SENSOR", "name": "Kiwi Soil Sensor"},
+  {"id": "TEKTELIC_CLOVER", "name": "Clover Soil Sensor"},
+  {"id": "STREGA_VALVE", "name": "Strega Smart Valve"},
+  {"id": "DRAGINO_LSN50", "name": "Dragino LSN50 Sensor Node"},
+  {"id": "SENSECAP_S2120", "name": "SenseCAP S2120 Weather Station"},
+  {"id": "AQUASCOPE_LORAIN", "name": "Aqua-Scope LoRain Rain Gauge"},
+  {"id": "MILESIGHT_UC512", "name": "Milesight UC512 Valve Controller"},
+  {"id": "DRAGINO_SDI12", "name": "Dragino SDI-12 Soil Node (LB/LS)"},
+  {"id": "RAK10701_FIELD_TESTER", "name": "RAK10701 Field Tester"}
+]

@@ -1,0 +1,16 @@
+{
+  "name": "wave2-device-catalog-scoped",
+  "description": "The scoped catalog requires a bearer token whose ID and username resolve to an enabled account with a UUID.",
+  "steps": [
+    { "id": "missing-token", "http": { "method": "GET", "path": "/api/catalog" } },
+    { "id": "invalid-token", "http": { "method": "GET", "path": "/api/catalog", "auth": "Bearer abc.def" } },
+    { "id": "register", "http": { "method": "POST", "path": "/auth/register", "body": { "username": "catalog-farmer", "password": "synthetic-catalog-pass" } } },
+    { "id": "login", "http": { "method": "POST", "path": "/auth/login", "body": { "username": "catalog-farmer", "password": "synthetic-catalog-pass" } }, "capture": { "token": "json.token" } },
+    { "id": "disable-before-scope-is-cached", "sql": "UPDATE users SET disabled_at='2026-01-01T00:00:00.000Z' WHERE username='catalog-farmer'" },
+    { "id": "disabled-account", "http": { "method": "GET", "path": "/api/catalog", "auth": "token" } },
+    { "id": "enable-with-fresh-uuid", "sql": "UPDATE users SET disabled_at=NULL, user_uuid='ca7a1000-0000-4000-8000-000000000001' WHERE username='catalog-farmer'" },
+    { "id": "enabled-catalog-body", "http": { "method": "GET", "path": "/api/catalog", "auth": "token" } },
+    { "id": "rename-account", "sql": "UPDATE users SET username='catalog-renamed' WHERE username='catalog-farmer'" },
+    { "id": "token-account-mismatch", "http": { "method": "GET", "path": "/api/catalog", "auth": "token" } }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "wave2-device-catalog",
+  "description": "The public catalog returns the same ordered device types with or without an Authorization header when scoped access is off.",
+  "steps": [
+    { "id": "public-catalog-body", "http": { "method": "GET", "path": "/api/catalog" } },
+    { "id": "public-ignores-invalid-token", "http": { "method": "GET", "path": "/api/catalog", "auth": "Bearer abc.def" } },
+    { "id": "public-case-and-trailing-slash", "http": { "method": "GET", "path": "/api/CATALOG/?channels=true" } },
+    { "id": "public-head", "http": { "method": "HEAD", "path": "/api/catalog" } }
+  ]
+}
