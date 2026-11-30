@@ -1,0 +1,181 @@
+{
+  "name": "wave2-device-zone-assignments",
+  "description": "Record with scoped access off and on. The fixture covers cross-owner reads, disabled accounts, stored assignment values and SQL errors.",
+  "steps": [
+    {
+      "id": "seed",
+      "sql": "PRAGMA foreign_keys=OFF;\nINSERT INTO users(id,username,password_hash,created_at,role,user_uuid,disabled_at) VALUES\n(1,'viewer','synthetic','2026-01-01','viewer','wave2-viewer',NULL),\n(2,'owner','synthetic','2026-01-01','researcher','wave2-owner',NULL),\n(3,'disabled','synthetic','2026-01-01','viewer','wave2-disabled',x''),\n(4,'no-uuid','synthetic','2026-01-01','viewer',NULL,NULL);\nINSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,deleted_at) VALUES\n('LEGACY-STATION','Station','SENSECAP_S2120',2,'2026-01-01','2026-01-01',NULL),\n('OTHER-TYPE','Soil sensor','KIWI_SENSOR',1,'2026-01-01','2026-01-01',NULL),\n('UNASSIGNED','Station','AQUASCOPE_LORAIN',1,'2026-01-01','2026-01-01',NULL),\n('DISABLED-OWNED','Station','SENSECAP_S2120',3,'2026-01-01','2026-01-01',NULL),\n('DELETED','Station','SENSECAP_S2120',1,'2026-01-01','2026-01-01','2026-01-02');\nINSERT INTO irrigation_zones(id,name,user_id,deleted_at) VALUES\n(8,'Archived zone',2,'2026-01-02'),(2,x'5A00',2,NULL);\nINSERT INTO weather_station_zones(deveui,zone_id) VALUES\n('LEGACY-STATION',8),('LEGACY-STATION',2),('LEGACY-STATION',4.5),\n('LEGACY-STATION',9007199254740993),('LEGACY-STATION','old'),('LEGACY-STATION',x''),\n('OTHER-TYPE',8),('DELETED',8);"
+    },
+    {
+      "id": "owner-normalized-path",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/%20legacy-station%20/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOiIyIiwidXNlcm5hbWUiOnsidG9TdHJpbmciOjB9fQ.HLna077TbMFb2eQV6k4_1N0mpDCzRlSFO572nHqF-v0"
+      }
+    },
+    {
+      "id": "viewer-cross-owner",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOjF9.f_pD7dCQT780HOSxE_bqOW6s3jXrGA5Xrn0KxbUudXE"
+      }
+    },
+    {
+      "id": "non-weather-device",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/OTHER-TYPE/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOjF9.f_pD7dCQT780HOSxE_bqOW6s3jXrGA5Xrn0KxbUudXE"
+      }
+    },
+    {
+      "id": "empty-assignments",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/UNASSIGNED/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOjF9.f_pD7dCQT780HOSxE_bqOW6s3jXrGA5Xrn0KxbUudXE"
+      }
+    },
+    {
+      "id": "deleted-device",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/DELETED/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOjF9.f_pD7dCQT780HOSxE_bqOW6s3jXrGA5Xrn0KxbUudXE"
+      }
+    },
+    {
+      "id": "missing-device",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/absent/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOjF9.f_pD7dCQT780HOSxE_bqOW6s3jXrGA5Xrn0KxbUudXE"
+      }
+    },
+    {
+      "id": "disabled-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/DISABLED-OWNED/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOjN9.KS3CFpG27HEjZ_t3-aLOLcIcDrgGWFro06jaVgA1Z2U"
+      }
+    },
+    {
+      "id": "missing-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOjk5fQ.cO2_rASf2DEuk_43MkQAfNcREtyM7QOU6Gxk0VR6nS8"
+      }
+    },
+    {
+      "id": "account-without-uuid",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOjR9.S1enBjhakgsmcuO3M98mcZt6wb7u3HDRYABjjcc6u54"
+      }
+    },
+    {
+      "id": "missing-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments"
+      }
+    },
+    {
+      "id": "invalid-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer invalid.token"
+      }
+    },
+    {
+      "id": "expired-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOjIsImV4cCI6LTF9.r_lVGI6AmAXldk1IZsxjeF79Qk5d31mks8sY76p6X1A"
+      }
+    },
+    {
+      "id": "signed-null",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer bnVsbA.Sjgd8dhZe5qhjvqc8L474bTQV2UORpfNCDxX1PLUqbw"
+      }
+    },
+    {
+      "id": "signed-malformed-json",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer Ww.5oC7TwsvvODjlJNc0zqBqi3BFxurMrv3LcqOv_g9TdQ"
+      }
+    },
+    {
+      "id": "bearer-suffix-ignored",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOiIyIiwidXNlcm5hbWUiOnsidG9TdHJpbmciOjB9fQ.HLna077TbMFb2eQV6k4_1N0mpDCzRlSFO572nHqF-v0.unused"
+      }
+    },
+    {
+      "id": "signature-whitespace-with-suffix",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOiIyIiwidXNlcm5hbWUiOnsidG9TdHJpbmciOjB9fQ.HLna077TbMFb2eQV6k4_1N0mpDCzRlSFO572nHqF-v0 .unused"
+      }
+    },
+    {
+      "id": "disable-cached-viewer",
+      "sql": "UPDATE users SET disabled_at='2026-01-02' WHERE id=1"
+    },
+    {
+      "id": "warm-viewer-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/OTHER-TYPE/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOjF9.f_pD7dCQT780HOSxE_bqOW6s3jXrGA5Xrn0KxbUudXE"
+      }
+    },
+    {
+      "id": "hide-assignment-table",
+      "sql": "ALTER TABLE weather_station_zones RENAME TO wave2_wsz_hidden"
+    },
+    {
+      "id": "assignment-query-fault",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOiIyIiwidXNlcm5hbWUiOnsidG9TdHJpbmciOjB9fQ.HLna077TbMFb2eQV6k4_1N0mpDCzRlSFO572nHqF-v0"
+      }
+    },
+    {
+      "id": "device-miss-before-join",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/absent/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOiIyIiwidXNlcm5hbWUiOnsidG9TdHJpbmciOjB9fQ.HLna077TbMFb2eQV6k4_1N0mpDCzRlSFO572nHqF-v0"
+      }
+    },
+    {
+      "id": "restore-assignment-table",
+      "sql": "ALTER TABLE wave2_wsz_hidden RENAME TO weather_station_zones"
+    },
+    {
+      "id": "query-after-restore",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer eyJ1c2VySWQiOiIyIiwidXNlcm5hbWUiOnsidG9TdHJpbmciOjB9fQ.HLna077TbMFb2eQV6k4_1N0mpDCzRlSFO572nHqF-v0"
+      }
+    }
+  ]
+}
