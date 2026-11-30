@@ -1,0 +1,12 @@
+{
+  "name": "wave2-system-features",
+  "description": "Record without --scoped. The exact GET is public and reports scoped_access false. Query parameters leave the flags unchanged. Alternate path spellings and HEAD enter the History API Router's bearer check.",
+  "steps": [
+    {"id":"public-defaults","http":{"method":"GET","path":"/api/system/features"}},
+    {"id":"query-cannot-toggle","http":{"method":"GET","path":"/api/system/features?scoped_access=1&historyUxEnabled=false"}},
+    {"id":"malformed-bearer-ignored","http":{"method":"GET","path":"/api/system/features","auth":"Bearer abc.def"}},
+    {"id":"case-requires-bearer","http":{"method":"GET","path":"/API/system/features"}},
+    {"id":"slash-requires-bearer","http":{"method":"GET","path":"/api/system/features/"}},
+    {"id":"head-requires-bearer","http":{"method":"HEAD","path":"/api/system/features"}}
+  ]
+}

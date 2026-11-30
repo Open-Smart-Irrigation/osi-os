@@ -1,0 +1,10 @@
+{
+  "name": "wave2-system-features-scoped",
+  "description": "Record with --scoped. The first request expects public 200 with scoped_access true. The synthetic account token names an absent user. Path variants exercise gates that return before the history schema bootstrap.",
+  "steps": [
+    {"id":"public-scoped","http":{"method":"GET","path":"/api/system/features"}},
+    {"id":"absent-account-ignored","http":{"method":"GET","path":"/api/system/features","auth":"Bearer eyJ1c2VySWQiOjQyNDI0MiwidXNlcm5hbWUiOiJnaG9zdCIsImlhdCI6MTcwMDAwMDAwMDAwMH0.IXcr7DpqOM8pxSpo_tg8gXL-4YonzVsPh1a-3zacONI"}},
+    {"id":"slash-checks-account","http":{"method":"GET","path":"/api/system/features/","auth":"Bearer eyJ1c2VySWQiOjQyNDI0MiwidXNlcm5hbWUiOiJnaG9zdCIsImlhdCI6MTcwMDAwMDAwMDAwMH0.IXcr7DpqOM8pxSpo_tg8gXL-4YonzVsPh1a-3zacONI"}},
+    {"id":"sign-in-step-middleware","http":{"method":"GET","path":"/api/system/features","auth":"Bearer eyJtdXN0Q2hhbmdlUGFzc3dvcmQiOnRydWV9.invalid"}}
+  ]
+}
