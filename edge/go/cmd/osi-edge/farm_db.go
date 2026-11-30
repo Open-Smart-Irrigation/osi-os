@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"osi-edge/internal/store"
+	"osi-edge/internal/syncdbhealth"
 )
 
 // dbGate grants the connection in enqueue order. The front owns the gate.
@@ -54,8 +55,9 @@ func (g *dbGate) acquire(ctx context.Context) (func(), error) {
 // farmDB keeps the raw pool private. Statements hold the gate until the
 // result is consumed or closed. Transactions hold it through commit/rollback.
 type farmDB struct {
-	pool *sql.DB
-	gate dbGate
+	pool              *sql.DB
+	gate              dbGate
+	syncStartupHealth syncdbhealth.Snapshot
 }
 
 func (db *farmDB) Close() error       { return db.pool.Close() }

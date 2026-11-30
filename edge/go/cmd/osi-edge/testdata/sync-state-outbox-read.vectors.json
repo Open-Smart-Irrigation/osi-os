@@ -1,0 +1,183 @@
+{
+  "oracle": "7f6fd15b9257faf396e1a50ef006e90b20a284d3",
+  "sqlite": "3.44.2",
+  "now": "2026-11-30T20:36:00.123456+01:00",
+  "ddl": "CREATE TABLE sync_outbox (\n  event_uuid                TEXT PRIMARY KEY,\n  aggregate_type            TEXT NOT NULL,\n  aggregate_key             TEXT NOT NULL,\n  op                        TEXT NOT NULL,\n  payload_json              TEXT NOT NULL,\n  sync_version              INTEGER NOT NULL DEFAULT 0,\n  occurred_at               TEXT NOT NULL,\n  delivered_at              TEXT,\n  retry_count               INTEGER NOT NULL DEFAULT 0,\n  gateway_device_eui        TEXT,\n  rejected_at               TEXT,\n  rejection_reason          TEXT,\n  last_retryable_failure_at TEXT,\n  rejection_code            TEXT,\n  rejection_class           TEXT,\n  recovery_generation       INTEGER NOT NULL DEFAULT 0 CHECK (recovery_generation IN (0, 1))\n);\nCREATE INDEX idx_sync_outbox_pending ON sync_outbox(delivered_at, occurred_at);\nCREATE INDEX idx_sync_outbox_eviction ON sync_outbox(aggregate_type, delivered_at, occurred_at);\nCREATE TABLE sync_cursor (\n  peer_node            TEXT PRIMARY KEY,\n  last_event_at        TEXT,\n  last_event_uuid      TEXT,\n  last_full_backfill_at TEXT\n);\n",
+  "cases": [
+    {
+      "name": "empty",
+      "sql": "",
+      "want": {
+        "pendingOutboxCount": 0,
+        "pendingOutboxOldestAt": null,
+        "pendingOutboxNewestAt": null,
+        "rejectedOutboxCount": 0,
+        "rejectedLast24h": 0,
+        "lastRejection": null,
+        "lastBootstrapSuccessAt": null,
+        "lastMirroredEventAt": null
+      }
+    },
+    {
+      "name": "mixed_tied_maximum",
+      "sql": "INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,payload_json,occurred_at,delivered_at,rejected_at,op,rejection_reason) VALUES\n('p2','test','x','{}','2026-11-02',NULL,NULL,'upsert',NULL),\n('delivered','test','x','{}','0000','delivered',NULL,'delete',NULL),\n('p1','test','x','{}','2026-11-01',NULL,NULL,'upsert','stale reason'),\n('old','test','x','{}','0000',NULL,'2026-11-29T19:36:00.122Z','delete','old'),\n('boundary','test','x','{}','0000',NULL,'2026-11-29T19:36:00.123Z','delete','inclusive'),\n('future','test','x','{}','9999','delivered','2026-12-01T00:00:00.000Z','upsert','both states'),\n('tie-a','test','x','{}','9999',NULL,'2026-12-02T00:00:00.000Z','create','first maximum'),\n('tie-b','test','x','{}','9999',NULL,'2026-12-02T00:00:00.000Z','delete','second maximum'),\n('blank-delivered','test','x','{}','9999','',NULL,'delete',NULL),\n('blank-rejected','test','x','{}','9999',NULL,'','delete',NULL);\nINSERT INTO sync_cursor(peer_node,last_full_backfill_at,last_event_at) VALUES ('other','wrong','wrong'), ('cloud','bootstrap','mirrored');",
+      "want": {
+        "pendingOutboxCount": 2,
+        "pendingOutboxOldestAt": "2026-11-01",
+        "pendingOutboxNewestAt": "2026-11-02",
+        "rejectedOutboxCount": 6,
+        "rejectedLast24h": 4,
+        "lastRejection": {
+          "at": "2026-12-02T00:00:00.000Z",
+          "op": "create",
+          "reason": "first maximum"
+        },
+        "lastBootstrapSuccessAt": "bootstrap",
+        "lastMirroredEventAt": "mirrored"
+      }
+    },
+    {
+      "name": "mixed_reversed_tied_maximum",
+      "sql": "INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,payload_json,occurred_at,delivered_at,rejected_at,op,rejection_reason) VALUES\n('blank-rejected','test','x','{}','9999',NULL,'','delete',NULL),\n('blank-delivered','test','x','{}','9999','',NULL,'delete',NULL),\n('tie-b','test','x','{}','9999',NULL,'2026-12-02T00:00:00.000Z','delete','second maximum'),\n('tie-a','test','x','{}','9999',NULL,'2026-12-02T00:00:00.000Z','create','first maximum'),\n('future','test','x','{}','9999','delivered','2026-12-01T00:00:00.000Z','upsert','both states'),\n('boundary','test','x','{}','0000',NULL,'2026-11-29T19:36:00.123Z','delete','inclusive'),\n('old','test','x','{}','0000',NULL,'2026-11-29T19:36:00.122Z','delete','old'),\n('p1','test','x','{}','2026-11-01',NULL,NULL,'upsert','stale reason'),\n('delivered','test','x','{}','0000','delivered',NULL,'delete',NULL),\n('p2','test','x','{}','2026-11-02',NULL,NULL,'upsert',NULL);\nINSERT INTO sync_cursor(peer_node,last_full_backfill_at,last_event_at) VALUES ('other','wrong','wrong'), ('cloud','bootstrap','mirrored');",
+      "want": {
+        "pendingOutboxCount": 2,
+        "pendingOutboxOldestAt": "2026-11-01",
+        "pendingOutboxNewestAt": "2026-11-02",
+        "rejectedOutboxCount": 6,
+        "rejectedLast24h": 4,
+        "lastRejection": {
+          "at": "2026-12-02T00:00:00.000Z",
+          "op": "delete",
+          "reason": "second maximum"
+        },
+        "lastBootstrapSuccessAt": "bootstrap",
+        "lastMirroredEventAt": "mirrored"
+      }
+    },
+    {
+      "name": "older_rejection_only",
+      "sql": "INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,payload_json,occurred_at,delivered_at,rejected_at,op,rejection_reason) VALUES\n('old','test','x','{}','0000',NULL,'2026-11-29T19:36:00.122Z','delete','old');",
+      "want": {
+        "pendingOutboxCount": 0,
+        "pendingOutboxOldestAt": null,
+        "pendingOutboxNewestAt": null,
+        "rejectedOutboxCount": 1,
+        "rejectedLast24h": 0,
+        "lastRejection": {
+          "at": "2026-11-29T19:36:00.122Z",
+          "op": "delete",
+          "reason": "old"
+        },
+        "lastBootstrapSuccessAt": null,
+        "lastMirroredEventAt": null
+      }
+    },
+    {
+      "name": "empty_text_and_other_peer",
+      "sql": "INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,payload_json,occurred_at,delivered_at,rejected_at,op,rejection_reason) VALUES\n('pending','test','x','{}','',NULL,NULL,'',NULL),\n('blank-rejected','test','x','{}','9999',NULL,'','delete',NULL);\nINSERT INTO sync_cursor VALUES ('other','value','unused','value');",
+      "want": {
+        "pendingOutboxCount": 1,
+        "pendingOutboxOldestAt": null,
+        "pendingOutboxNewestAt": null,
+        "rejectedOutboxCount": 1,
+        "rejectedLast24h": 0,
+        "lastRejection": null,
+        "lastBootstrapSuccessAt": null,
+        "lastMirroredEventAt": null
+      }
+    },
+    {
+      "name": "blob_and_nullable_rejection",
+      "sql": "INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,payload_json,occurred_at,delivered_at,rejected_at,op,rejection_reason) VALUES\n('pending','test','x','{}',x'00ff',NULL,NULL,'upsert',NULL),\n('rejected','test','x','{}','at',NULL,x'','',NULL);\nINSERT INTO sync_cursor VALUES ('cloud',x'','unused','');",
+      "want": {
+        "pendingOutboxCount": 1,
+        "pendingOutboxOldestAt": {
+          "type": "Buffer",
+          "data": [
+            0,
+            255
+          ]
+        },
+        "pendingOutboxNewestAt": {
+          "type": "Buffer",
+          "data": [
+            0,
+            255
+          ]
+        },
+        "rejectedOutboxCount": 1,
+        "rejectedLast24h": 1,
+        "lastRejection": {
+          "at": {
+            "type": "Buffer",
+            "data": []
+          },
+          "op": null,
+          "reason": null
+        },
+        "lastBootstrapSuccessAt": null,
+        "lastMirroredEventAt": {
+          "type": "Buffer",
+          "data": []
+        }
+      }
+    },
+    {
+      "name": "lexical_cutoff_and_empty_reason",
+      "sql": "INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,payload_json,occurred_at,delivered_at,rejected_at,op,rejection_reason) VALUES\n('before','test','x','{}','at',NULL,'2026-11-29 20:00:00','upsert','before'),\n('legacy','test','x','{}','at',NULL,'2026-11-29T19:36:00Z','upsert','');\nINSERT INTO sync_cursor VALUES ('cloud','legacy value','unused',NULL);",
+      "want": {
+        "pendingOutboxCount": 0,
+        "pendingOutboxOldestAt": null,
+        "pendingOutboxNewestAt": null,
+        "rejectedOutboxCount": 2,
+        "rejectedLast24h": 1,
+        "lastRejection": {
+          "at": "2026-11-29T19:36:00Z",
+          "op": "upsert",
+          "reason": null
+        },
+        "lastBootstrapSuccessAt": null,
+        "lastMirroredEventAt": "legacy value"
+      }
+    },
+    {
+      "name": "legacy_null_occurrence",
+      "sql": "DROP TABLE sync_outbox;\nCREATE TABLE sync_outbox(occurred_at TEXT,delivered_at TEXT,rejected_at TEXT,op TEXT,rejection_reason TEXT);\nINSERT INTO sync_outbox(occurred_at) VALUES (NULL), (NULL);",
+      "want": {
+        "pendingOutboxCount": 2,
+        "pendingOutboxOldestAt": null,
+        "pendingOutboxNewestAt": null,
+        "rejectedOutboxCount": 0,
+        "rejectedLast24h": 0,
+        "lastRejection": null,
+        "lastBootstrapSuccessAt": null,
+        "lastMirroredEventAt": null
+      }
+    },
+    {
+      "name": "missing_outbox",
+      "sql": "DROP TABLE sync_outbox;",
+      "wantError": "SQLITE_ERROR: no such table: sync_outbox"
+    },
+    {
+      "name": "missing_rejected_at",
+      "sql": "ALTER TABLE sync_outbox DROP COLUMN rejected_at;",
+      "wantError": "SQLITE_ERROR: no such column: rejected_at"
+    },
+    {
+      "name": "missing_rejection_reason",
+      "sql": "ALTER TABLE sync_outbox DROP COLUMN rejection_reason;",
+      "wantError": "SQLITE_ERROR: no such column: rejection_reason"
+    },
+    {
+      "name": "missing_cursor",
+      "sql": "DROP TABLE sync_cursor;",
+      "wantError": "SQLITE_ERROR: no such table: sync_cursor"
+    },
+    {
+      "name": "missing_cursor_column",
+      "sql": "ALTER TABLE sync_cursor DROP COLUMN last_event_at;",
+      "wantError": "SQLITE_ERROR: no such column: last_event_at"
+    }
+  ]
+}
