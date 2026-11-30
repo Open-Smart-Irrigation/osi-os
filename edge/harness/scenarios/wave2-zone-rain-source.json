@@ -1,0 +1,26 @@
+{
+  "name": "wave2-zone-rain-source",
+  "description": "Legacy GET returns the zone's current gauge selection. The fixture covers no source, a single gauge, explicit and stale choices, candidate order, ownership, and zone ID coercion.",
+  "steps": [
+    {"id":"register","http":{"method":"POST","path":"/auth/register","body":{"username":"farmer","password":"synthetic-pass-1"}}},
+    {"id":"login","http":{"method":"POST","path":"/auth/login","body":{"username":"farmer","password":"synthetic-pass-1"}},"capture":{"token":"json.token"}},
+    {"id":"seed","sql":"INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(2,'other','synthetic-unused','2026-01-01','researcher','rain-other');\nINSERT INTO irrigation_zones(id,name,user_id,zone_uuid,deleted_at) VALUES (16,'Multiple',1,'rain-multiple',NULL),(17,'Empty',1,'rain-empty',NULL),(18,'Single',1,'rain-single',NULL),(19,'Other owner',2,'rain-other-zone',NULL),(20,'Deleted',1,'rain-deleted','2026-01-01'),(21,'Missing UUID',1,NULL,NULL),(22,'Padded EUI',1,'rain-padded',NULL);\nINSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,rain_gauge_enabled,created_at,updated_at,deleted_at) VALUES ('a840410000000005','Direct LoRain','AQUASCOPE_LORAIN',2,16,0,'2026-01-01','2026-01-01',NULL),('A840410000000004',x'4BFF','SENSECAP_S2120',1,16,0,'2026-01-01','2026-01-01',NULL),('A840410000000003','Counter','DRAGINO_LSN50',1,16,1,'2026-01-01','2026-01-01',NULL),('A840410000000002','Station','AQUASCOPE_LORAIN',2,19,0,'2026-01-01','2026-01-01',NULL),('A840410000000001','Station only','SENSECAP_S2120',2,19,0,'2026-01-01','2026-01-01',NULL),('A840410000000006','Not enabled','DRAGINO_LSN50',1,16,0,'2026-01-01','2026-01-01',NULL),('A840410000000007','Retired','AQUASCOPE_LORAIN',1,16,0,'2026-01-01','2026-01-01','2026-01-01'),('A840410000000009','Another LoRain','AQUASCOPE_LORAIN',1,16,0,'2026-01-01','2026-01-01',NULL),(' A840410000000010 ','Padded','AQUASCOPE_LORAIN',1,22,0,'2026-01-01','2026-01-01',NULL);\nINSERT INTO weather_station_zones(deveui,zone_id) VALUES ('A840410000000002',16),('A840410000000001',18),('A840410000000004',16);"},
+    {"id":"missing-token","http":{"method":"GET","path":"/api/irrigation-zones/16/rain-source"}},
+    {"id":"bad-token","http":{"method":"GET","path":"/api/irrigation-zones/16/rain-source","auth":"Bearer bad.signature"}},
+    {"id":"signed-null","http":{"method":"GET","path":"/api/irrigation-zones/16/rain-source","auth":"Bearer bnVsbA.Sjgd8dhZe5qhjvqc8L474bTQV2UORpfNCDxX1PLUqbw"}},
+    {"id":"absent-selection-row","http":{"method":"GET","path":"/api/irrigation-zones/0x10/rain-source","auth":"token"}},
+    {"id":"no-gauges","http":{"method":"GET","path":"/api/irrigation-zones/17/rain-source","auth":"token"}},
+    {"id":"only-station","http":{"method":"GET","path":"/api/irrigation-zones/18/rain-source","auth":"token"}},
+    {"id":"other-owner","http":{"method":"GET","path":"/api/irrigation-zones/19/rain-source","auth":"token"}},
+    {"id":"deleted-zone","http":{"method":"GET","path":"/api/irrigation-zones/20/rain-source","auth":"token"}},
+    {"id":"uuid-missing-legacy","http":{"method":"GET","path":"/api/irrigation-zones/21/rain-source","auth":"token"}},
+    {"id":"name-lookup-miss","http":{"method":"GET","path":"/api/irrigation-zones/22/rain-source","auth":"token"}},
+    {"id":"fractional-id","http":{"method":"GET","path":"/api/irrigation-zones/16.5/rain-source","auth":"token"}},
+    {"id":"set-null","sql":"INSERT INTO zone_rain_source(zone_id,selected_deveui,updated_at) VALUES(16,NULL,'2026-01-01');"},
+    {"id":"null-selection","http":{"method":"GET","path":"/api/irrigation-zones/16/rain-source","auth":"token"}},
+    {"id":"set-explicit","sql":"UPDATE zone_rain_source SET selected_deveui=' a840410000000002 ' WHERE zone_id=16;"},
+    {"id":"explicit-station","http":{"method":"GET","path":"/api/irrigation-zones/1.6e1/rain-source","auth":"token"}},
+    {"id":"set-stale","sql":"UPDATE zone_rain_source SET selected_deveui='A840410000000007' WHERE zone_id=16;"},
+    {"id":"stale-selection","http":{"method":"GET","path":"/api/irrigation-zones/16/rain-source","auth":"token"}}
+  ]
+}
