@@ -2,15 +2,11 @@ package main
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
-	"osi-edge/internal/auth"
 	"osi-edge/internal/httpbody"
 	"osi-edge/internal/jsvalue"
 )
@@ -18,7 +14,7 @@ import (
 func init() {
 	registerWithCatch("GET", "/api/dendrometer/:deveui/daily", (*backend).readDendrometerDaily,
 		func(w http.ResponseWriter, err *jsvalue.JSError) {
-			dendrometerDailyError(w, 500, err.Message)
+			dendrometerError(w, 500, err.Message)
 		})
 }
 
@@ -40,16 +36,8 @@ const dendrometerDailySelect = `SELECT d.id,d.deveui,d.date,d.d_max_um,d.d_min_u
 const dendrometerDailyOrder = " ORDER BY d.date DESC LIMIT ?"
 
 func (b *backend) readDendrometerDaily(w http.ResponseWriter, r *http.Request, p params, _ httpbody.Body) {
-	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
-	if failure != nil {
-		switch {
-		case signedNullPayload(failure):
-			dendrometerDailyError(w, 500, nullPayloadMessage)
-		case failure.SignedPayload != nil:
-			dendrometerDailyError(w, 500, legacyConfigTokenError(*failure.SignedPayload))
-		default:
-			dendrometerDailyError(w, failure.Status, failure.Message)
-		}
+	session, ok := b.dendrometerReadSession(w, r)
+	if !ok {
 		return
 	}
 
@@ -59,21 +47,7 @@ func (b *backend) readDendrometerDaily(w http.ResponseWriter, r *http.Request, p
 	query := dendrometerDailySelect
 	args := []any{deveui}
 	if scopedAccess() {
-		// The scoped route calls assertEnabledAccount, including its cached
-		// scope load. Every enabled role can read every device's daily data.
-		var uuid storedValue
-		err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id = ? AND username = ?",
-			session.UserID, session.Username.MustString()).Scan(&uuid)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			dendrometerDailyError(w, 500, zoneDBMessage(err))
-			return
-		}
-		if !uuid.truthy() {
-			dendrometerDailyError(w, 403, "forbidden")
-			return
-		}
-		if problem := b.assertEnabledAccount(ctx, uuid); problem != nil {
-			dendrometerDailyError(w, problem.status, problem.message)
+		if !b.allowScopedDendrometerRead(w, ctx, session) {
 			return
 		}
 	} else {
@@ -83,24 +57,15 @@ func (b *backend) readDendrometerDaily(w http.ResponseWriter, r *http.Request, p
 	// The flow embeds an escaped SQL literal. Keep its NUL error while
 	// binding the EUI itself.
 	if err := splicedLiteralError(deveui); err != nil {
-		dendrometerDailyError(w, 500, err.Error())
+		dendrometerError(w, 500, err.Error())
 		return
 	}
 	data, err := b.queryDendrometerDaily(ctx, query+dendrometerDailyOrder, append(args, days)...)
 	if err != nil {
-		dendrometerDailyError(w, 500, zoneDBMessage(err))
+		dendrometerError(w, 500, zoneDBMessage(err))
 		return
 	}
-	dendrometerDailyRespond(w, 200, data)
-}
-
-func dendrometerDailyRespond(w http.ResponseWriter, status int, value jsvalue.Value) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	sendJSON(w, status, value)
-}
-
-func dendrometerDailyError(w http.ResponseWriter, status int, message string) {
-	dendrometerDailyRespond(w, status, jsvalue.Obj(jsvalue.Property("error", jsvalue.Str(message))))
+	dendrometerRespond(w, 200, data)
 }
 
 var dendrometerDaysPrefix = regexp.MustCompile(`(?i)^([+-]?)(?:0x([0-9a-f]*)|([0-9]+))`)

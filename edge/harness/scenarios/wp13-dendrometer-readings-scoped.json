@@ -1,0 +1,296 @@
+{
+  "name": "wp13-dendrometer-readings-scoped",
+  "description": "Synthetic raw dendrometer reads through both source tables, including authorization, lexical bounds, the default window, ordering, and failures.",
+  "steps": [
+    {
+      "id": "seed-accounts",
+      "sql": "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid,disabled_at) VALUES\n(1,'farmer','synthetic-unused','2000-01-01','researcher','daily-farmer',NULL),\n(2,'observer','synthetic-unused','2000-01-01','viewer','daily-observer',NULL),\n(3,'administrator','synthetic-unused','2000-01-01','admin','daily-admin',NULL),\n(4,'disabled','synthetic-unused','2000-01-01','admin','daily-disabled','0'),\n(5,'unbound','synthetic-unused','2000-01-01','viewer','',NULL),\n(6,'blob-owner','synthetic-unused','2000-01-01','viewer',X'',NULL);\nUPDATE users SET user_uuid = '' WHERE id = 5;"
+    },
+    {
+      "id": "missing-auth",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z"
+      }
+    },
+    {
+      "id": "bad-signature",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer abc.def"
+      }
+    },
+    {
+      "id": "signed-expired",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjoxfQ.ywow-Ugew_qi3iEW8PEegwylhX2oNhQJ8XovBcF1W14"
+      }
+    },
+    {
+      "id": "signed-invalid-expired",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOiJiYWQiLCJ1c2VybmFtZSI6IiIsImV4cCI6MX0._S3nQihC6Gwqn1lwTnTYSEwZMi2SoDm2MQmXI-VNakc"
+      }
+    },
+    {
+      "id": "signed-invalid-id",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOiJiYWQiLCJ1c2VybmFtZSI6ImZhcm1lciJ9.qQNPRaq6PQwuJnypShisi2UxdQxtyiH2Lq5WvRl80hc"
+      }
+    },
+    {
+      "id": "signed-null",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer bnVsbA.Sjgd8dhZe5qhjvqc8L474bTQV2UORpfNCDxX1PLUqbw"
+      }
+    },
+    {
+      "id": "signed-malformed",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer dW5kZWZpbmVk.avAiXKLw1Oo1Z8h7utovZtobiRMNLyzLr4VO4YVIJVk"
+      }
+    },
+    {
+      "id": "empty-before-seed",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "seed-readings",
+      "sql": "PRAGMA foreign_keys = OFF;\nINSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,deleted_at) VALUES\n('A840410000000001','Raw primary','DRAGINO_LSN50',1,'2000-01-01','2000-01-01',NULL),\n('RAW-OTHER','Other owner, deleted','KIWI_SENSOR',2,'2000-01-01','2000-01-01','2000-01-02'),\n('RAW-DEFAULT','Default window','DRAGINO_LSN50',1,'2000-01-01','2000-01-01',NULL),\n('RAW-CAP','Result cap','DRAGINO_LSN50',1,'2000-01-01','2000-01-01',NULL),\n('LAB''STRASSE','Quoted EUI','DRAGINO_LSN50',1,'2000-01-01','2000-01-01',NULL);\n\nINSERT INTO dendrometer_readings(id,deveui,position_um,position_raw_um,adc_v,adc_ch0v,adc_ch1v,dendro_ratio,dendro_mode_used,bat_v,is_valid,is_outlier,dendro_saturated,dendro_saturation_side,recorded_at) VALUES\n(13,'A840410000000001',103,NULL,0.7,0.8,0.9,0.4,'ratio',3.1,0,1,1,'high','2000-01-01T00:01:00.000Z'),\n(11,'A840410000000001',101,110,0.5,NULL,NULL,NULL,X'00FF',3.2,1,0,NULL,NULL,'2000-01-01T00:00:00.000Z'),\n(12,'A840410000000001',102,NULL,0.7,0.6,NULL,NULL,CAST(X'E180' AS TEXT),NULL,1,0,0,NULL,'2000-01-01T00:01:00.000Z'),\n(14,'A840410000000001',104,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1,0,0,NULL,'2000-01-01T00:03:00.000Z'),\n(15,'A840410000000001',105,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1,0,0,NULL,'1999-12-31T23:59:59.999Z'),\n(16,'RAW-OTHER',201,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1,0,0,NULL,'2000-01-01T00:00:00.000Z'),\n(17,'LAB''STRASSE',301,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1,0,0,NULL,'2000-01-01T00:00:00.000Z'),\n(18,'A840410000000001',106,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1,0,0,NULL,'z''literal'),\n(19,'RAW-ORPHAN',401,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1,0,0,NULL,'2000-01-01T00:00:00.000Z');\n\nINSERT INTO device_data(id,deveui,recorded_at,adc_ch0v,adc_ch1v,dendro_ratio,dendro_position_raw_mm,dendro_position_mm,dendro_valid,dendro_saturated,dendro_saturation_side,dendro_mode_used,bat_v) VALUES\n(21,'A840410000000001','2000-01-01T00:01:00.000Z',0,NULL,NULL,0.1235,NULL,NULL,NULL,NULL,'adc',3.3),\n(22,'A840410000000001','2000-01-01T00:02:00.000Z',NULL,0.4,NULL,-0.1235,NULL,0,1,'low',NULL,NULL),\n(23,'A840410000000001','2000-01-01T00:02:01.000Z',NULL,NULL,0.1,NULL,NULL,1,0,NULL,'ratio',NULL),\n(24,'A840410000000001','2000-01-01T00:02:02.000Z',0.1,NULL,NULL,0.1,0,NULL,0,NULL,NULL,NULL),\n(25,'A840410000000001','2000-01-01T00:02:03.000Z',NULL,NULL,NULL,0.1,NULL,NULL,0,NULL,NULL,NULL),\n(26,'A840410000000001','2000-01-01T00:03:00.000Z',0.1,NULL,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL),\n(27,'RAW-OTHER','2000-01-01T00:00:01.000Z',0.2,NULL,NULL,NULL,NULL,1,0,NULL,NULL,NULL),\n(28,'RAW-ORPHAN','2000-01-01T00:00:01.000Z',0.3,NULL,NULL,NULL,NULL,1,0,NULL,NULL,NULL);\n\nINSERT INTO dendrometer_readings(id,deveui,position_um,recorded_at) VALUES\n(31,'RAW-DEFAULT',25,'{{datetime:-25h}}'),\n(32,'RAW-DEFAULT',23,'{{datetime:-23h}}'),\n(33,'RAW-DEFAULT',1,'{{datetime:-1h}}'),\n(34,'RAW-DEFAULT',-1,'{{datetime:+1h}}');\nPRAGMA foreign_keys = ON;"
+    },
+    {
+      "id": "merged-range-with-ties",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "head-range",
+      "http": {
+        "method": "HEAD",
+        "path": "/API/DENDROMETER/a840410000000001/READINGS/?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "inclusive-subrange",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:01:00.000Z&to=2000-01-01T00:02:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "reversed-range",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:03:00.000Z&to=2000-01-01T00:00:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "quoted-eui",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/lab%27stra%C3%9Fe/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "untrimmed-eui",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/%20a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "lexical-quoted-bound",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=z%27literal&to=zz",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "repeated-bounds",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&from=x&to=2000-01-01T00:03:00.000Z&to=y",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "orphan-filter",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/raw-orphan/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "default-24-hours",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/raw-default/readings",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "default-empty-bounds",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/raw-default/readings?from=&to=",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "default-lower",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/raw-default/readings?to={{datetime:+2h}}",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "default-upper",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/raw-default/readings?from={{datetime:-26h}}",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "owner-read",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/raw-other/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib2JzZXJ2ZXIifQ.qY03O2F4YZfbZ256a9hkK6R1zynG5R_JUJYS7xZeyLE"
+      }
+    },
+    {
+      "id": "cross-owner-read",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/raw-other/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "wrong-username",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibm90LWZhcm1lciJ9.XCc_sDMdNy2-Wll7X_rr0irgWdPMB-AVhYgzJGnixNw"
+      }
+    },
+    {
+      "id": "unknown-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjk5LCJ1c2VybmFtZSI6InVua25vd24ifQ.EYpZqBm1nIvS5XmLf6k1MYrkI4i8_zs9MYijnL9Mg80"
+      }
+    },
+    {
+      "id": "disabled-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjQsInVzZXJuYW1lIjoiZGlzYWJsZWQifQ.LLK8A_JPb7FxyJ9VgDoYfi-rGTieqzwes1PLkmp1_CM"
+      }
+    },
+    {
+      "id": "no-uuid",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjUsInVzZXJuYW1lIjoidW5ib3VuZCJ9.MKxRq9bg-6LM8XVzofS3fqnRcVzzAvT5YKza1MieKzc"
+      }
+    },
+    {
+      "id": "query-primitive-error",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from%5BtoString%5D=x",
+        "auth": "Bearer eyJ1c2VySWQiOjk5LCJ1c2VybmFtZSI6InVua25vd24ifQ.EYpZqBm1nIvS5XmLf6k1MYrkI4i8_zs9MYijnL9Mg80"
+      }
+    },
+    {
+      "id": "nul-upper-bound",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=z%27%00tail",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "nul-device-eui",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/lab%27s%00x/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "viewer-cross-owner",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib2JzZXJ2ZXIifQ.qY03O2F4YZfbZ256a9hkK6R1zynG5R_JUJYS7xZeyLE"
+      }
+    },
+    {
+      "id": "empty-blob-uuid-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/raw-other/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjYsInVzZXJuYW1lIjoiYmxvYi1vd25lciJ9.Adugzzqpb32ZC5kBsy1O92bD0b3WHikr2xPuHVRUVlY"
+      }
+    },
+    {
+      "id": "nul-after-authorization",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=z%27%00tail",
+        "auth": "Bearer eyJ1c2VySWQiOjk5LCJ1c2VybmFtZSI6InVua25vd24ifQ.EYpZqBm1nIvS5XmLf6k1MYrkI4i8_zs9MYijnL9Mg80"
+      }
+    },
+    {
+      "id": "remove-readings-table",
+      "sql": "ALTER TABLE dendrometer_readings RENAME TO dendrometer_readings_test_hidden;"
+    },
+    {
+      "id": "missing-readings-table",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+      }
+    },
+    {
+      "id": "missing-token-before-db-error",
+      "http": {
+        "method": "GET",
+        "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z"
+      }
+    }
+  ]
+}
