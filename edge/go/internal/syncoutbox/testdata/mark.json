@@ -1261,6 +1261,88 @@
       }
     },
     {
+      "name": "duplicate errors check delivered before retryable group",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a",
+          "b",
+          "b",
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            },
+            {
+              "eventUuid": "b",
+              "status": "RETRYABLE_ERROR"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [],
+        "patches": [],
+        "error": "sync-outbox-mark: event a classified into more than one disposition group"
+      }
+    },
+    {
+      "name": "duplicate errors name the first repeat within a group",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a",
+          "b",
+          "b",
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": " applied "
+            },
+            {
+              "event_uuid": " b﻿",
+              "status": " duplicate\t"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [],
+        "patches": [],
+        "error": "sync-outbox-mark: event b classified into more than one disposition group"
+      }
+    },
+    {
+      "name": "result status coercion throws before marks",
+      "msg": {
+        "statusCode": 200,
+        "_syncEventIds": [
+          "a"
+        ],
+        "payload": {
+          "results": [
+            {
+              "eventUuid": "a",
+              "status": {
+                "toString": null
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "marks": [],
+        "patches": [],
+        "error": "Cannot convert object to primitive value"
+      }
+    },
+    {
       "name": "IDs are not trimmed on the request side",
       "msg": {
         "statusCode": 200,

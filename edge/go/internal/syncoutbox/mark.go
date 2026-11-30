@@ -53,15 +53,15 @@ func Classify(statusCode, requestedIDs, payload jsvalue.Value, rejectionPolicyAv
 
 	requested := make([]jsvalue.Value, 0, len(requestedIDs.List))
 	requestedSet := make(map[string]bool, len(requestedIDs.List))
-	duplicate := jsvalue.Value{}
+	hasDuplicate := false
 	for _, raw := range requestedIDs.List {
 		id, err := raw.StringValue()
 		if err != nil {
 			return Plan{}, err
 		}
 		key := textKey(id)
-		if requestedSet[key] && duplicate.Kind == jsvalue.Undefined {
-			duplicate = id
+		if requestedSet[key] {
+			hasDuplicate = true
 		}
 		requestedSet[key] = true
 		requested = append(requested, id)
@@ -80,11 +80,31 @@ func Classify(statusCode, requestedIDs, payload jsvalue.Value, rejectionPolicyAv
 		plan.protocolErrors = len(requested)
 		plan.issues = []jsvalue.Value{jsvalue.Str("protocol_response_missing_results")}
 	}
-	if duplicate.Kind != jsvalue.Undefined {
-		return Plan{}, fmt.Errorf("sync-outbox-mark: event %s classified into more than one disposition group", duplicate.MustString())
+	if hasDuplicate {
+		if err := plan.checkDisjoint(); err != nil {
+			return Plan{}, err
+		}
 	}
 	plan.Phase = RequiresMarks
 	return plan, nil
+}
+
+func (p Plan) checkDisjoint() error {
+	rejected := make([]jsvalue.Value, 0, len(p.Rejected))
+	for _, item := range p.Rejected {
+		rejected = append(rejected, item.ID)
+	}
+	classified := make(map[string]bool)
+	for _, group := range [][]jsvalue.Value{p.Delivered, rejected, p.Retryable} {
+		for _, id := range group {
+			key := textKey(id)
+			if classified[key] {
+				return fmt.Errorf("sync-outbox-mark: event %s classified into more than one disposition group", id.MustString())
+			}
+			classified[key] = true
+		}
+	}
+	return nil
 }
 
 func (p *Plan) classifyResults(requested []jsvalue.Value, requestedSet map[string]bool, results []jsvalue.Value, rejectionPolicyAvailable bool) (err error) {
