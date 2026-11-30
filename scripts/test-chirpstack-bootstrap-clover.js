@@ -66,6 +66,7 @@ function makeWorld(seed = {}) {
     uci: new Map(Object.entries(seed.uci || {})),
     uciAvailable: seed.uciAvailable !== false,
     writes: [],
+    codecCalls: [],
     uciCommands: [],
     cliApiKeyCalls: 0,
     cliExecOptions: [],
@@ -154,6 +155,31 @@ function makeChirpStack(world) {
       profile.runtime = script.trim() ? JS_RUNTIME : 0;
       profile.autoDetect = Boolean(input.autoDetectMeasurements);
       world.writes.push(['updateDeviceProfile', input.name]);
+    },
+    // Stand-in for the helper's in-place codec update (its own tests cover the
+    // message-level behaviour): records the call, keeps the previous script in
+    // backupDir the way the helper does, and can fail like the real one.
+    async setDeviceProfileCodec(id, script, opts = {}) {
+      world.codecCalls.push({ id, backupDir: opts.backupDir || '' });
+      const profile = world.profiles.find((p) => p.id === id);
+      if (!profile) return { changed: false, missing: true };
+      const desired = String(script || '').replace(/\r\n/g, '\n').trim();
+      if (!desired) throw new Error('setDeviceProfileCodec: empty codec script');
+      if (profile.runtime === JS_RUNTIME && String(profile.script || '').replace(/\r\n/g, '\n').trim() === desired) {
+        return { changed: false };
+      }
+      if (opts.backupDir && world.writeBackups !== false) {
+        fs.mkdirSync(opts.backupDir, { recursive: true });
+        fs.writeFileSync(path.join(opts.backupDir, `${id}-codec-previous.js`), profile.script || '', { flag: 'wx' });
+      }
+      if (world.failCodecUpdate) throw new Error('14 UNAVAILABLE: updateDeviceProfile');
+      if (world.codecVerifyMismatch) {
+        throw new Error(`setDeviceProfileCodec: verification failed for profile ${id}: the stored codec differs from the one sent`);
+      }
+      profile.runtime = JS_RUNTIME;
+      profile.script = desired;
+      world.writes.push(['setDeviceProfileCodec', id]);
+      return { changed: true };
     },
     async getDevice(devEui) {
       const device = world.devices.get(devEui);
@@ -1059,4 +1085,93 @@ test('a symlinked env file refuses without a link-count diagnostic', async () =>
   assert.equal('linkCount' in refused, false);
   assert.equal('stagingLeftover' in refused, false);
   assert.ok(fs.lstatSync(world.envFile).isSymbolicLink(), 'the refusal removes nothing');
+});
+
+// ---------------------------------------------------- LSN50 codec delivery --
+
+const LSN50_CODEC = path.join(CODEC_DIR, 'dragino_lsn50_decoder.js');
+const STALE_LSN50_SCRIPT = 'function decodeUplink(){return {data:{}};}';
+const LSN50_CODEC_ENV = 'CHIRPSTACK_PROFILE_LSN50';
+const LSN50_UCI = 'osi-server.cloud.chirpstack_profile_lsn50';
+
+function lsn50Codec() {
+  return fs.readFileSync(LSN50_CODEC, 'utf8');
+}
+
+function backupDirFor(world, step) {
+  return path.join(world.tempDir, 'codec-backups', step);
+}
+
+function lsn50Profile(world, id) {
+  return world.profiles.find((p) => p.id === id);
+}
+
+test('full bootstrap updates the configured LSN50 profile in place, backs up first, and leaves other profiles on the old path', async () => {
+  const gw = provisionedGatewaySeed();
+  const tenantId = gw.ids.tenantId;
+  const sdi12 = nextUuid();
+  gw.seed.profiles.push({ id: sdi12, name: 'OSI SDI-12 Soil Node', tenantId, runtime: JS_RUNTIME, script: 'function decodeUplink(){return {data:{old:1}};}', autoDetect: true });
+  const world = makeWorld(gw.seed);
+  const dir = backupDirFor(world, 'gen2');
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: dir } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.deepEqual(world.codecCalls, [{ id: gw.ids.lsn50, backupDir: dir }]);
+  assert.equal(lsn50Profile(world, gw.ids.lsn50).script.trim(), lsn50Codec().trim());
+  assert.equal(fs.readFileSync(path.join(dir, `${gw.ids.lsn50}-codec-previous.js`), 'utf8'), STALE_LSN50_SCRIPT);
+  assert.ok(world.writes.some((w) => w[0] === 'setDeviceProfileCodec' && w[1] === gw.ids.lsn50));
+  assert.ok(world.writes.some((w) => w[0] === 'updateDeviceProfile' && w[1] === 'OSI SDI-12 Soil Node'),
+    'the SDI-12 profile still goes through updateDeviceProfile');
+  assert.equal(fs.existsSync(path.join(dir, `${sdi12}-codec-previous.js`)), false, 'no backup for other profiles');
+  assert.equal(parseEnv(world.files.get(ENV_FILE))[LSN50_CODEC_ENV], gw.ids.lsn50);
+  assert.equal(world.uci.get(LSN50_UCI), gw.ids.lsn50);
+});
+
+test('full bootstrap keeps a UCI-only LSN50 id that differs from the name-matched profile, and names the unpatched one', async () => {
+  const gw = provisionedGatewaySeed();
+  gw.seed.files[ENV_FILE] = gw.envText.replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}\n`, '');
+  const custom = nextUuid();
+  gw.seed.profiles.push({ id: custom, name: 'Hand made LSN50', tenantId: gw.ids.tenantId, runtime: JS_RUNTIME, script: 'function decodeUplink(){return {data:{a:1}};}', autoDetect: true });
+  gw.seed.uci[LSN50_UCI] = custom;
+  const world = makeWorld(gw.seed);
+  const dir = backupDirFor(world, 'gen2');
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: dir } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.deepEqual(world.codecCalls.map((c) => c.id), [custom]);
+  assert.equal(lsn50Profile(world, custom).script.trim(), lsn50Codec().trim());
+  assert.equal(lsn50Profile(world, gw.ids.lsn50).script, STALE_LSN50_SCRIPT, 'the name-matched profile is not patched');
+  assert.equal(parseEnv(world.files.get(ENV_FILE))[LSN50_CODEC_ENV], custom, 'the UCI id is written to env');
+  assert.equal(world.uci.get(LSN50_UCI), custom, 'and kept in UCI');
+  assert.ok(world.logs.some((l) => /NOTE/.test(l) && l.includes(gw.ids.lsn50) && /not patched/.test(l)));
+});
+
+test('full bootstrap: UCI wins over a conflicting env LSN50 id and the persisted id is the UCI one', async () => {
+  const gw = provisionedGatewaySeed();
+  const custom = nextUuid();
+  gw.seed.profiles.push({ id: custom, name: 'Hand made LSN50', tenantId: gw.ids.tenantId, runtime: JS_RUNTIME, script: STALE_LSN50_SCRIPT, autoDetect: true });
+  gw.seed.uci[LSN50_UCI] = custom;
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'gen2') } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.deepEqual(world.codecCalls.map((c) => c.id), [custom]);
+  assert.equal(parseEnv(world.files.get(ENV_FILE))[LSN50_CODEC_ENV], custom);
+  assert.equal(world.uci.get(LSN50_UCI), custom);
+});
+
+test('full bootstrap falls back to the name match when no configured LSN50 profile exists in ChirpStack', async () => {
+  const gw = provisionedGatewaySeed();
+  gw.seed.files[ENV_FILE] = gw.envText.replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}`, `CHIRPSTACK_PROFILE_LSN50=${nextUuid()}`);
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'gen2') } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.deepEqual(world.codecCalls.map((c) => c.id), [gw.ids.lsn50]);
+  assert.equal(parseEnv(world.files.get(ENV_FILE))[LSN50_CODEC_ENV], gw.ids.lsn50);
+});
+
+test('the three chirpstack-bootstrap.js copies are byte-identical', () => {
+  const copies = [
+    path.join(ROOT, 'scripts', 'chirpstack-bootstrap.js'),
+    path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/chirpstack-bootstrap.js'),
+    path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/chirpstack-bootstrap.js'),
+  ].map((file) => fs.readFileSync(file));
+  assert.ok(copies[0].equals(copies[1]) && copies[0].equals(copies[2]));
 });

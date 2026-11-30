@@ -1,5 +1,8 @@
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
+const { createHash } = require('crypto');
 const grpc = require('@grpc/grpc-js');
 const deviceGrpc = require('@chirpstack/chirpstack-api/api/device_grpc_pb');
 const devicePb = require('@chirpstack/chirpstack-api/api/device_pb');
@@ -232,6 +235,26 @@ async function paginate(buildRequest, call, listGetter) {
     offset += batch.length;
   }
   return items;
+}
+
+function normalizeCodecText(script) {
+  return String(script === undefined || script === null ? '' : script).replace(/\r\n/g, '\n').trim();
+}
+
+// Keeps the profile's previous codec before it is replaced. The backup is the
+// recovery path, so it is never overwritten (flag wx) and any failure throws
+// before the profile is touched. The directory is created only now, so a run
+// that changes nothing leaves nothing behind.
+function backupPreviousCodec(backupDir, profileId, previousScript) {
+  fs.mkdirSync(backupDir, { recursive: true });
+  const file = path.join(backupDir, `${profileId}-codec-previous.js`);
+  const bytes = Buffer.from(String(previousScript === undefined || previousScript === null ? '' : previousScript), 'utf8');
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  fs.writeFileSync(file, bytes, { flag: 'wx' });
+  fs.writeFileSync(`${file}.sha256`, `${digest}  ${path.basename(file)}\n`, { flag: 'wx' });
+  console.log(`  Previous codec saved: ${file}`);
+  console.log(`  sha256 ${digest}`);
+  return file;
 }
 
 function listItemToObject(item) {
@@ -651,6 +674,41 @@ class ChirpStackClient {
     const request = new profilePb.UpdateDeviceProfileRequest();
     request.setDeviceProfile(profile);
     return await grpcInvoke(this.deviceProfileClient, 'update', request, this.metadata, 'updateDeviceProfile');
+  }
+
+  // Replaces only the payload codec (runtime JS plus script) of an existing
+  // profile. The message ChirpStack returned is sent back with those two fields
+  // changed, so region, tags, measurements, class flags and intervals stay as
+  // the operator left them (updateDeviceProfile rebuilds the whole profile from
+  // defaults and would reset them). Returns { changed } or { changed: false,
+  // missing: true }; callers log "updated" only for changed.
+  async setDeviceProfileCodec(profileId, codecScript, opts = {}) {
+    const id = String(profileId || '').trim();
+    const desired = normalizeCodecText(codecScript);
+    if (!id) throw new Error('setDeviceProfileCodec: profile id required');
+    if (!desired) throw new Error('setDeviceProfileCodec: empty codec script');
+    const profile = await this.getDeviceProfile(id);
+    if (!profile) return { changed: false, missing: true };
+    if (Number(profile.getPayloadCodecRuntime()) === 2
+      && normalizeCodecText(profile.getPayloadCodecScript()) === desired) {
+      return { changed: false };
+    }
+    const backupDir = opts && opts.backupDir ? String(opts.backupDir) : '';
+    if (backupDir) {
+      backupPreviousCodec(backupDir, id, profile.getPayloadCodecScript());
+    }
+    profile.setPayloadCodecRuntime(2); // CodecRuntime.JS = 2
+    profile.setPayloadCodecScript(desired);
+    const request = new profilePb.UpdateDeviceProfileRequest();
+    request.setDeviceProfile(profile);
+    await grpcInvoke(this.deviceProfileClient, 'update', request, this.metadata, 'updateDeviceProfile');
+    const stored = await this.getDeviceProfile(id);
+    if (!stored
+      || Number(stored.getPayloadCodecRuntime()) !== 2
+      || normalizeCodecText(stored.getPayloadCodecScript()) !== desired) {
+      throw new Error(`setDeviceProfileCodec: verification failed for profile ${id}: the stored codec differs from the one sent`);
+    }
+    return { changed: true };
   }
 
   async getGateway(gatewayId) {

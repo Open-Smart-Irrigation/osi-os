@@ -35,6 +35,8 @@
  * /srv/node-red copy that deploy.sh installs.
  *
  * Overridable via environment variables:
+ *   OSI_CODEC_BACKUP_DIR     Where the previous LSN50 codec is saved before it is
+ *                            replaced (default: /data/db/backups/chirpstack-codecs-<UTC timestamp>)
  *   CHIRPSTACK_API_URL       ChirpStack gRPC API URL       (default: http://localhost:8080)
  *   CHIRPSTACK_API_KEY       Pre-created API key token     (skips CLI creation)
  *   CS_TENANT_NAME           Tenant name to reuse/create   (default: Open Smart Irrigation)
@@ -194,6 +196,38 @@ function readCodecScript(codecPath, label) {
   }
 }
 
+function codecBackupDir() {
+  const configured = String(process.env.OSI_CODEC_BACKUP_DIR || '').trim();
+  if (configured) return configured;
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  return `/data/db/backups/chirpstack-codecs-${stamp}`;
+}
+
+// inPlaceCodec: the profile's codec runtime and script are replaced on the
+// message ChirpStack holds (with a backup of the previous script first), so an
+// operator's region, tags, class flags and intervals survive. options.configuredProfileId
+// is the id the gateway already uses (UCI first, then env); when ChirpStack
+// has that profile it is the one updated, and a different profile that merely
+// carries the default name is left alone and named. Without a configured
+// profile the name match is updated, and without either a profile is created.
+async function updateProfileCodecInPlace(client, name, existing, desiredCodecScript, options) {
+  const configuredId = String(options.configuredProfileId || '').trim();
+  let target = null;
+  if (configuredId && (await client.getDeviceProfile(configuredId))) {
+    target = configuredId;
+    if (existing && existing.id !== configuredId) {
+      console.log(`  NOTE: profile "${name}" (${existing.id}) also matches the name; not patched, the configured profile ${configuredId} is used`);
+    }
+  } else if (existing) {
+    target = existing.id;
+  }
+  if (!target) return null;
+  const result = await client.setDeviceProfileCodec(target, desiredCodecScript, { backupDir: options.backupDir });
+  if (result.missing) return null;
+  console.log(result.changed ? `  ~ Profile codec updated in place: "${name}" (${target})` : `  ✓ Profile exists: "${name}" (${target})`);
+  return target;
+}
+
 async function getOrCreateProfileWithCodec(client, tenantId, name, description, payloadCodecScript, options = {}) {
   const desiredCodecScript = normalizeCodecScript(payloadCodecScript);
   const autoDetectMeasurements = options.autoDetectMeasurements !== undefined
@@ -201,6 +235,10 @@ async function getOrCreateProfileWithCodec(client, tenantId, name, description, 
     : desiredCodecScript.length > 0;
   const profiles = listItemsToObjects(await client.listDeviceProfiles(tenantId));
   const existing = profiles.find((profile) => profile.name === name);
+  if (options.inPlaceCodec && desiredCodecScript) {
+    const updatedId = await updateProfileCodecInPlace(client, name, existing, desiredCodecScript, options);
+    if (updatedId) return updatedId;
+  }
   if (existing) {
     if (desiredCodecScript) {
       const existingProfile = await client.getDeviceProfile(existing.id);
@@ -1041,6 +1079,7 @@ function validatePortableFlows() {
 const KIWI_ENV_KEY = 'CHIRPSTACK_PROFILE_KIWI';
 const CLOVER_ENV_KEY = 'CHIRPSTACK_PROFILE_CLOVER';
 const RAK10701_ENV_KEY = 'CHIRPSTACK_PROFILE_RAK10701';
+const LSN50_ENV_KEY = 'CHIRPSTACK_PROFILE_LSN50';
 const REPAIR_FLAG = '--repair-soil-profiles';
 const REPOINT_FLAG = '--repoint-clover-device';
 
@@ -1289,6 +1328,15 @@ async function repairSoilProfiles(options, envInput) {
   console.log('\n  Soil sensor profile repair complete\n');
 }
 
+// Resolves the LSN50 profile id like node-red.init: UCI first, then the env file.
+function resolveLsn50ProfileId(envValues) {
+  const uciId = readUciValue(LSN50_ENV_KEY);
+  if (uciId) return { id: uciId, source: 'UCI osi-server.cloud.chirpstack_profile_lsn50' };
+  const envId = String((envValues || {})[LSN50_ENV_KEY] || '').trim();
+  if (envId) return { id: envId, source: `env file ${CFG.envFile}` };
+  return { id: '', source: '' };
+}
+
 async function main(envInput) {
   console.log('\n╔══════════════════════════════════════════════╗');
   console.log('║   OSI OS  —  ChirpStack Bootstrap            ║');
@@ -1325,7 +1373,14 @@ async function main(envInput) {
   const stregaGen2CodecScript = readCodecScript(CFG.stregaGen2CodecPath, 'STREGA Gen2');
   const stregaGen2ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileStregaGen2Name, 'Strega SV2 smart irrigation valve, Gen2 scheduler (LoRaWAN 1.0.3 OTAA)', stregaGen2CodecScript);
   const lsn50CodecScript = readCodecScript(CFG.lsn50CodecPath, 'LSN50');
-  const lsn50ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileLsn50Name, 'Dragino LSN50 temperature & dendrometer ADC (LoRaWAN 1.0.3 OTAA)', lsn50CodecScript);
+  // The profile the gateway already uses wins over a name match, so a UCI-only
+  // id is updated in place and kept; see updateProfileCodecInPlace.
+  const configuredLsn50 = resolveLsn50ProfileId(envInput ? parseEnvText(envInput.text) : {});
+  const lsn50ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileLsn50Name, 'Dragino LSN50 temperature & dendrometer ADC (LoRaWAN 1.0.3 OTAA)', lsn50CodecScript, {
+    inPlaceCodec: true,
+    configuredProfileId: configuredLsn50.id,
+    backupDir: codecBackupDir()
+  });
   const rak10701ProfileId = await getOrCreateProfile(client, tenantId, CFG.profileRakName, 'RAK10701 LoRaWAN coverage field tester');
   const s2120CodecScript = readCodecScript(CFG.s2120CodecPath, 'S2120');
   const s2120ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileS2120Name, 'SenseCAP S2120 8-in-1 weather station (LoRaWAN 1.0.3 OTAA)', s2120CodecScript);

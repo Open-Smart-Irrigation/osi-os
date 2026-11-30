@@ -1105,3 +1105,175 @@ test('post-start enqueue errors and malformed success responses remain UNKNOWN',
     await assert.rejects(client.enqueueDownlink({ devEui: '00dec0de00000001', fPort: 14, data: 'AQI=' }), (error) => error.classification === 'UNKNOWN');
   }
 });
+
+// ---- setDeviceProfileCodec: in-place codec update with a backup ------------
+
+const profilePb = require('@chirpstack/chirpstack-api/api/device_profile_pb');
+const commonPb = require('@chirpstack/chirpstack-api/common/common_pb');
+const nodeFs = require('node:fs');
+const nodeOs = require('node:os');
+const nodePath = require('node:path');
+const { createHash } = require('node:crypto');
+
+const OLD_CODEC = 'function decodeUplink(input){\r\n  return { data: { old: true } };\r\n}\r\n';
+const NEW_CODEC = 'function decodeUplink(input) {\n  return { data: { v3: true } };\n}\n';
+const PROFILE_ID = '11111111-2222-4333-8444-555555555555';
+
+// A profile carrying everything the codec update must not disturb.
+function buildProfileMessage(fields) {
+  const f = Object.assign({ runtime: 2, script: OLD_CODEC }, fields || {});
+  const profile = new profilePb.DeviceProfile();
+  profile.setId(PROFILE_ID);
+  profile.setTenantId('tenant-1');
+  profile.setName('OSI Dragino LSN50');
+  profile.setDescription('hand edited description');
+  profile.setRegion(commonPb.Region.US915);
+  profile.setMacVersion(commonPb.MacVersion.LORAWAN_1_0_3);
+  profile.setRegParamsRevision(commonPb.RegParamsRevision.RP002_1_0_3);
+  profile.setAdrAlgorithmId('default');
+  profile.setSupportsOtaa(true);
+  profile.setSupportsClassC(true);
+  profile.setFlushQueueOnActivate(false);
+  profile.setUplinkInterval(900);
+  profile.setDeviceStatusReqInterval(4);
+  profile.setAutoDetectMeasurements(false);
+  profile.getTagsMap().set('site', 'north');
+  profile.getTagsMap().set('owner', 'ops');
+  profile.setPayloadCodecRuntime(f.runtime);
+  profile.setPayloadCodecScript(f.script);
+  return profile;
+}
+
+// Serves one DeviceProfile (null = NOT_FOUND). An update replaces the stored
+// message with what was sent, as ChirpStack does; `mutateOnUpdate` lets a case
+// simulate a server that drops the change.
+function stubProfileClient(state) {
+  const client = createClient({ apiUrl: 'http://localhost:8080', apiKey: 'test-key' });
+  state.calls = [];
+  state.updates = [];
+  state.stored = state.profile ? state.profile.serializeBinary() : null;
+  client.deviceProfileClient = {
+    get: (request, metadata, options, callback) => {
+      state.calls.push('get');
+      if (!state.profile) return callback(notFoundError());
+      // A server that drops the update keeps serving the stored bytes, not the
+      // message object the caller mutated.
+      const served = state.dropUpdate ? profilePb.DeviceProfile.deserializeBinary(state.stored) : state.profile;
+      callback(null, { getDeviceProfile: () => served });
+    },
+    update: (request, metadata, options, callback) => {
+      state.calls.push('update');
+      const sent = request.getDeviceProfile();
+      state.updates.push(sent.toObject());
+      state.profile = state.dropUpdate ? state.profile : sent;
+      callback(null, {});
+    }
+  };
+  return client;
+}
+
+function tempBackupDir() {
+  const root = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'osi-codec-helper-'));
+  return { root, dir: nodePath.join(root, 'nested', 'chirpstack-codecs') };
+}
+
+test('setDeviceProfileCodec changes only the codec runtime and script of the sent profile', async () => {
+  const state = { profile: buildProfileMessage({ runtime: 0, script: '' }) };
+  const before = state.profile.toObject();
+  const client = stubProfileClient(state);
+  const result = await client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC);
+  assert.deepEqual(result, { changed: true });
+  assert.equal(state.updates.length, 1);
+  const after = Object.assign({}, state.updates[0]);
+  assert.equal(after.payloadCodecRuntime, 2);
+  assert.equal(after.payloadCodecScript, NEW_CODEC.trim());
+  const expected = Object.assign({}, before, { payloadCodecRuntime: 2, payloadCodecScript: NEW_CODEC.trim() });
+  assert.deepEqual(after, expected, 'region, tags, class C, intervals, measurements and flags are untouched');
+  assert.equal(after.region, commonPb.Region.US915);
+  assert.equal(after.supportsClassC, true);
+  assert.deepEqual(after.tagsMap.slice().sort(), [['owner', 'ops'], ['site', 'north']]);
+  assert.equal(after.uplinkInterval, 900);
+  assert.equal(after.autoDetectMeasurements, false);
+});
+
+test('setDeviceProfileCodec sends nothing when runtime and normalized script already match', async () => {
+  const state = { profile: buildProfileMessage({ runtime: 2, script: NEW_CODEC.replace(/\n/g, '\r\n') + '\n' }) };
+  const client = stubProfileClient(state);
+  const { root, dir } = tempBackupDir();
+  const result = await client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC, { backupDir: dir });
+  assert.deepEqual(result, { changed: false });
+  assert.deepEqual(state.calls, ['get']);
+  assert.equal(nodeFs.existsSync(dir), false, 'a no-op creates no backup directory');
+  assert.deepEqual(nodeFs.readdirSync(root), []);
+});
+
+test('setDeviceProfileCodec treats a matching script on another runtime as stale', async () => {
+  const state = { profile: buildProfileMessage({ runtime: 0, script: NEW_CODEC }) };
+  const client = stubProfileClient(state);
+  const result = await client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC);
+  assert.equal(result.changed, true);
+  assert.equal(state.profile.getPayloadCodecRuntime(), 2);
+});
+
+test('setDeviceProfileCodec rejects an empty script before any call', async () => {
+  const state = { profile: buildProfileMessage() };
+  const client = stubProfileClient(state);
+  for (const script of ['', '   \n', undefined, null]) {
+    await assert.rejects(client.setDeviceProfileCodec(PROFILE_ID, script), /empty/i);
+  }
+  assert.deepEqual(state.calls, []);
+});
+
+test('setDeviceProfileCodec reports a missing profile and sends no update', async () => {
+  const state = { profile: null };
+  const client = stubProfileClient(state);
+  const result = await client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC, { backupDir: tempBackupDir().dir });
+  assert.deepEqual(result, { changed: false, missing: true });
+  assert.deepEqual(state.calls, ['get']);
+});
+
+test('setDeviceProfileCodec backs up the previous script byte-for-byte with a matching sha256, creating the directory', async () => {
+  const state = { profile: buildProfileMessage() };
+  const client = stubProfileClient(state);
+  const { dir } = tempBackupDir();
+  assert.equal(nodeFs.existsSync(dir), false);
+  const result = await client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC, { backupDir: dir });
+  assert.equal(result.changed, true);
+  const file = nodePath.join(dir, `${PROFILE_ID}-codec-previous.js`);
+  const saved = nodeFs.readFileSync(file);
+  assert.ok(saved.equals(Buffer.from(OLD_CODEC, 'utf8')), 'raw previous bytes, CRLF kept');
+  const digest = createHash('sha256').update(saved).digest('hex');
+  const sidecar = nodeFs.readFileSync(`${file}.sha256`, 'utf8');
+  assert.ok(sidecar.startsWith(digest), 'sidecar carries the digest of the saved bytes');
+  assert.ok(sidecar.includes(`${PROFILE_ID}-codec-previous.js`));
+  assert.deepEqual(state.calls, ['get', 'update', 'get']);
+});
+
+test('setDeviceProfileCodec refuses to overwrite an existing backup and sends no update', async () => {
+  const state = { profile: buildProfileMessage() };
+  const client = stubProfileClient(state);
+  const { dir } = tempBackupDir();
+  nodeFs.mkdirSync(dir, { recursive: true });
+  const file = nodePath.join(dir, `${PROFILE_ID}-codec-previous.js`);
+  nodeFs.writeFileSync(file, 'earlier backup');
+  await assert.rejects(client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC, { backupDir: dir }), /EEXIST/);
+  assert.equal(nodeFs.readFileSync(file, 'utf8'), 'earlier backup');
+  assert.deepEqual(state.calls, ['get']);
+});
+
+test('setDeviceProfileCodec throws and sends no update when the backup directory cannot be created', async () => {
+  const state = { profile: buildProfileMessage() };
+  const client = stubProfileClient(state);
+  const { root } = tempBackupDir();
+  const blocker = nodePath.join(root, 'blocker');
+  nodeFs.writeFileSync(blocker, 'a file where a directory is needed');
+  await assert.rejects(client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC, { backupDir: nodePath.join(blocker, 'sub') }));
+  assert.deepEqual(state.calls, ['get']);
+});
+
+test('setDeviceProfileCodec throws when the re-fetched profile does not carry the new codec', async () => {
+  const state = { profile: buildProfileMessage(), dropUpdate: true };
+  const client = stubProfileClient(state);
+  await assert.rejects(client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC), /verif/i);
+  assert.deepEqual(state.calls, ['get', 'update', 'get']);
+});
