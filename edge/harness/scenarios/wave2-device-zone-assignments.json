@@ -134,6 +134,22 @@
       }
     },
     {
+      "id": "signed-json-truncated-unicode-escape",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer eyLwn5KnIjoiXHUxMg.2wKlKbMReg6LIcWSct82jijj0W9PJh-rcS7XIQr4rgk"
+      }
+    },
+    {
+      "id": "signed-json-space-in-unicode-escape",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/LEGACY-STATION/zone-assignments",
+        "auth": "Bearer eyLwn5KnIjoiXHUxMiA.oKSHvMbIws7hGoVA4k9ABfVuc5vdPEFWLAK2jHY_nQo"
+      }
+    },
+    {
       "id": "bearer-suffix-ignored",
       "http": {
         "method": "GET",

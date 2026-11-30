@@ -105,6 +105,10 @@ func TestDeviceZoneAssignmentsRead(t *testing.T) {
 			check("invalid JSON Unicode escape after a supplementary character", "unknown",
 				zoneAssignmentsToken(`{"💧":"\uG000"}`), 500,
 				`{"error":"Bad Unicode escape in JSON at position 9"}`)
+			check("truncated JSON Unicode escape", "unknown", zoneAssignmentsToken(`{"💧":"\u12`), 500,
+				`{"error":"Bad Unicode escape in JSON at position 11"}`)
+			check("space at end of JSON Unicode escape", "unknown", zoneAssignmentsToken(`{"💧":"\u12 `), 500,
+				`{"error":"Bad Unicode escape in JSON at position 11"}`)
 
 			if scoped == "1" {
 				check("viewer can read another owner's assignments", "LEGACY-STATION", viewer, 200, stationRows)

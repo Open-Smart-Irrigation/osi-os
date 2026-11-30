@@ -447,6 +447,15 @@ func legacyConfigTokenError(raw string) string {
 		}
 		pos = len(raw)
 	}
+	if syntax.Offset == int64(len(raw)) && strings.HasSuffix(detail, ` in \u hexadecimal character escape`) {
+		// An incomplete Unicode escape reports the scanner's synthetic
+		// EOF space at the last consumed byte. An explicit space moves only
+		// that error forward, leaving a real offending final byte in place.
+		var extended *json.SyntaxError
+		if err := json.Unmarshal([]byte(raw+" "), &payload); errors.As(err, &extended) && extended.Offset > syntax.Offset {
+			pos = len(raw)
+		}
+	}
 	if pos < 0 {
 		return "Unexpected end of JSON input"
 	}
