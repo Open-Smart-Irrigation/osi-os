@@ -47,11 +47,12 @@ function hasFault(row, selectedChannel) {
 async function chameleonEligibility(db, device, dueMs, selectedChannel) {
   if (Number(device.chameleon_enabled) !== 1) return { eligible: false, reason: 'sensor_not_enabled' };
   const rows = await all(db,
-    'SELECT calibration_status, i2c_missing, timeout, temp_fault, id_fault, ch1_open, ch2_open, ch3_open, data_invalid, comp_pending, recorded_at, id FROM chameleon_readings WHERE deveui = ? AND (julianday(recorded_at) <= julianday(?) OR julianday(recorded_at) IS NULL) ORDER BY CASE WHEN julianday(recorded_at) IS NULL THEN 1 ELSE 0 END DESC, julianday(recorded_at) DESC, id DESC LIMIT 1',
+    'SELECT calibration_status, payload_version, i2c_missing, timeout, temp_fault, id_fault, ch1_open, ch2_open, ch3_open, data_invalid, comp_pending, recorded_at, id FROM chameleon_readings WHERE deveui = ? AND (julianday(recorded_at) <= julianday(?) OR julianday(recorded_at) IS NULL) ORDER BY CASE WHEN julianday(recorded_at) IS NULL THEN 1 ELSE 0 END DESC, julianday(recorded_at) DESC, id DESC LIMIT 1',
     [device.deveui, new Date(dueMs).toISOString()]);
   const latest = rows[0];
   if (latest && parseInstant(latest.recorded_at) == null) return { eligible: false, reason: 'invalid_health_timestamp' };
   if (!latest || latest.calibration_status !== 'calibrated') return { eligible: false, reason: 'calibration_unavailable' };
+  if (latest.payload_version != null && ![1, 2].includes(Number(latest.payload_version))) return { eligible: false, reason: 'payload_version_unqualified' };
   if (hasFault(latest, selectedChannel)) return { eligible: false, reason: 'sensor_fault' };
   return { eligible: true };
 }
@@ -135,13 +136,14 @@ function normalizedSamples(rows, dueMs, windowMinutes) {
         at: new Date(atMs).toISOString(),
         value: row.value,
         watermark_ineligible: Number(row.watermark_ineligible) === 1,
+        chameleon_ineligible: Number(row.chameleon_ineligible) === 1,
       });
     }
   }
   return [...best.values()]
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-    .filter((sample) => !sample.watermark_ineligible)
-    .map(({ watermark_ineligible, ...sample }) => sample);
+    .filter((sample) => !sample.watermark_ineligible && !sample.chameleon_ineligible)
+    .map(({ watermark_ineligible, chameleon_ineligible, ...sample }) => sample);
 }
 
 async function readSoilSource(db, source, condition, policyZoneId, dueMs, windowMinutes) {
@@ -155,7 +157,8 @@ async function readSoilSource(db, source, condition, policyZoneId, dueMs, window
   if (!expression) return { ...result, reason: 'channel_not_allowed' };
   const samples = await all(db,
     `SELECT dd.id, dd.deveui, dd.recorded_at, ${expression} AS value,
-      CASE WHEN EXISTS (SELECT 1 FROM watermark_readings wr WHERE wr.device_data_id = dd.id) THEN 1 ELSE 0 END AS watermark_ineligible
+      CASE WHEN EXISTS (SELECT 1 FROM watermark_readings wr WHERE wr.device_data_id = dd.id) THEN 1 ELSE 0 END AS watermark_ineligible,
+      CASE WHEN EXISTS (SELECT 1 FROM chameleon_reading_links crl JOIN chameleon_readings cr ON cr.id = crl.chameleon_reading_id WHERE crl.device_data_id = dd.id AND cr.payload_version IS NOT NULL AND cr.payload_version NOT IN (1, 2)) THEN 1 ELSE 0 END AS chameleon_ineligible
       FROM device_data dd
       WHERE dd.deveui = ? AND julianday(dd.recorded_at) >= julianday(?) AND julianday(dd.recorded_at) <= julianday(?)`,
     [normalized.device_eui, new Date(dueMs - windowMinutes * 60 * 1000).toISOString(), new Date(dueMs).toISOString()]);

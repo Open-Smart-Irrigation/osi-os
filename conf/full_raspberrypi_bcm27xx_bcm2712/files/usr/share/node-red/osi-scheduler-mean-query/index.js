@@ -60,7 +60,7 @@ function buildSwtMeanQuery(metric, zoneId, cutoffIso) {
           dd.swt_3 AS raw3,
           CASE
             WHEN ds.type_id <> 'DRAGINO_LSN50' THEN 1
-            WHEN cr.id IS NOT NULL AND cr.i2c_missing IS NOT 1 AND cr.timeout IS NOT 1 AND cr.data_invalid IS NOT 1 THEN 1
+            WHEN cr.id IS NOT NULL AND cr.i2c_missing IS NOT 1 AND cr.timeout IS NOT 1 AND cr.data_invalid IS NOT 1 AND (cr.payload_version IS NULL OR cr.payload_version IN (1, 2)) THEN 1
             ELSE 0
           END AS row_ok,
           CASE WHEN ds.type_id <> 'DRAGINO_LSN50' OR cr.ch1_open IS NOT 1 THEN 1 ELSE 0 END AS ch1_ok,
