@@ -108,7 +108,7 @@ func TestGatewayLocationRead(t *testing.T) {
 			read("/api/gateways/0016C001F1000003/location", owner, 404, `{"message":"Gateway location not found"}`)
 			read("/api/gateways/0016C001F1000004/location", owner, 404, `{"message":"Gateway location not found"}`)
 			read("/api/gateways/%20/location", owner, 400, `{"message":"Gateway device EUI is required"}`)
-			read("/api/gateways/LAB%00TAIL/location", owner, 500, `{"error":"device-api failed","message":"Error: SQLITE_ERROR: unrecognized token: \"'LAB"}`)
+			read("/api/gateways/LAB%00TAIL/location", owner, 500, `{"error":"device-api failed","message":"Error: SQLITE_ERROR: unrecognized token: \"'LAB\""}`)
 			if after := totalChanges(); after != before {
 				t.Errorf("GET changed rows: total_changes() went from %d to %d", before, after)
 			}
