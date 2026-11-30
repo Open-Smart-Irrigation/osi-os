@@ -34,6 +34,15 @@
  * this mode existed ignore the flag and provision fully: run only the
  * /srv/node-red copy that deploy.sh installs.
  *
+ * Codec repair for the LSN50 profile (deploy.sh runs it after the soil repair):
+ *   node /srv/node-red/chirpstack-bootstrap.js --repair-lsn50-codec
+ * Resolves the LSN50 profile id like node-red.init (UCI chirpstack_profile_lsn50
+ * first, then CHIRPSTACK_PROFILE_LSN50 from the env file), saves the profile's
+ * previous codec under OSI_CODEC_BACKUP_DIR and replaces only the codec runtime
+ * and script in place. Never creates an API key or a profile; a missing id or
+ * profile is a NOTE and exit 0. Exit codes: 0 ok or no-op, 1 failure, 2 usage,
+ * 74 credential env-file error. It cannot be combined with --repair-soil-profiles.
+ *
  * Overridable via environment variables:
  *   OSI_CODEC_BACKUP_DIR     Where the previous LSN50 codec is saved before it is
  *                            replaced (default: /data/db/backups/chirpstack-codecs-<UTC timestamp>)
@@ -1081,6 +1090,7 @@ const CLOVER_ENV_KEY = 'CHIRPSTACK_PROFILE_CLOVER';
 const RAK10701_ENV_KEY = 'CHIRPSTACK_PROFILE_RAK10701';
 const LSN50_ENV_KEY = 'CHIRPSTACK_PROFILE_LSN50';
 const REPAIR_FLAG = '--repair-soil-profiles';
+const REPAIR_LSN50_FLAG = '--repair-lsn50-codec';
 const REPOINT_FLAG = '--repoint-clover-device';
 
 function readTektelicCodecScript() {
@@ -1163,11 +1173,13 @@ function readUciValue(envKey) {
 }
 
 function parseRepairArgs(argv) {
-  const options = { repair: false, repointDevEuis: [] };
+  const options = { repair: false, repairLsn50Codec: false, repointDevEuis: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = String(argv[i]);
     if (arg === REPAIR_FLAG) {
       options.repair = true;
+    } else if (arg === REPAIR_LSN50_FLAG) {
+      options.repairLsn50Codec = true;
     } else if (arg === REPOINT_FLAG || arg.startsWith(REPOINT_FLAG + '=')) {
       const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : argv[(i += 1)];
       const parts = String(value === undefined ? '' : value).split(',').map((part) => part.trim()).filter(Boolean);
@@ -1178,6 +1190,7 @@ function parseRepairArgs(argv) {
       throw new UsageError();
     }
   }
+  if (options.repairLsn50Codec && options.repair) throw new UsageError();
   return options;
 }
 
@@ -1337,6 +1350,38 @@ function resolveLsn50ProfileId(envValues) {
   return { id: '', source: '' };
 }
 
+async function repairLsn50Codec(envInput) {
+  console.log('\n[ repair ] LSN50 device profile codec');
+  const envText = envInput ? envInput.text : null;
+  if (envText === null) throw new CredentialEnvError({ operation: 'repairLsn50Codec', phase: 'validate', reason: 'REQUIRED_FILE_MISSING' });
+  const envValues = parseEnvText(envText);
+  const apiKey = String(process.env.CHIRPSTACK_API_KEY || envValues.CHIRPSTACK_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error('no ChirpStack API key in the environment or the env file; repair mode never creates one');
+  }
+  const codecScript = readCodecScript(CFG.lsn50CodecPath, 'LSN50');
+  if (!normalizeCodecScript(codecScript)) {
+    throw new Error(`LSN50 codec missing at ${CFG.lsn50CodecPath}; nothing repaired`);
+  }
+  const resolved = resolveLsn50ProfileId(envValues);
+  if (!resolved.id) {
+    console.log('  NOTE: no LSN50 profile id configured (UCI or env file); nothing to repair');
+    return;
+  }
+  console.log(`  LSN50 profile ${resolved.id} (from ${resolved.source})`);
+  const apiUrl = String(process.env.CHIRPSTACK_API_URL || process.env.CS_URL || envValues.CHIRPSTACK_API_URL || CFG.url).trim();
+  const client = chirpstack.createClient({ apiUrl, apiKey });
+  const result = await client.setDeviceProfileCodec(resolved.id, codecScript, { backupDir: codecBackupDir() });
+  if (result.missing) {
+    console.log(`  NOTE: LSN50 profile ${resolved.id} not found in ChirpStack; left as it is`);
+  } else if (result.changed) {
+    console.log(`  ~ LSN50 profile ${resolved.id}: codec updated`);
+  } else {
+    console.log(`  ✓ LSN50 profile ${resolved.id} already carries the shipped codec`);
+  }
+  console.log('\n  LSN50 codec repair complete\n');
+}
+
 async function main(envInput) {
   console.log('\n╔══════════════════════════════════════════════╗');
   console.log('║   OSI OS  —  ChirpStack Bootstrap            ║');
@@ -1472,8 +1517,12 @@ async function run(argv) {
   }
   const options = parseRepairArgs(argv);
   secureEnvFiles();
-  const envInput = readEnvFileForMutation(Boolean(options.repair));
+  const envInput = readEnvFileForMutation(Boolean(options.repair || options.repairLsn50Codec));
   chirpstack = loadChirpStackHelper();
+  if (options.repairLsn50Codec) {
+    await repairLsn50Codec(envInput);
+    return;
+  }
   if (options.repair) {
     await repairSoilProfiles(options, envInput);
     return;
@@ -1505,7 +1554,7 @@ run(process.argv.slice(2)).catch((error) => {
     return;
   }
   if (error instanceof UsageError) {
-    console.error('Invalid ChirpStack bootstrap arguments. Usage: chirpstack-bootstrap.js [--repair-soil-profiles] [--repoint-clover-device=<DevEUI>] [--secure-env-file|--backup-env-file]');
+    console.error('Invalid ChirpStack bootstrap arguments. Usage: chirpstack-bootstrap.js [--repair-soil-profiles] [--repoint-clover-device=<DevEUI>] | --repair-lsn50-codec | [--secure-env-file|--backup-env-file]');
     process.exit(2);
     return;
   }

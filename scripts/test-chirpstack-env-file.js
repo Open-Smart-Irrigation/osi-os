@@ -1058,6 +1058,9 @@ if (process.geteuid() !== 0) {
         // deploy.sh sets this at the top; the bootstrap loads the staged helper (#603).
         'MODULE_STAGE=' + JSON.stringify(path.join(fx.dir, 'payloads', 'stage', 'modules')),
         'MIGRATION_MARKER=' + JSON.stringify(path.join(fx.dir, 'migration')),
+        // The Gen2 step passes <base>/gen2 to the bootstrap as the codec backup directory; bind the base to the fixture.
+        'OSI_CODEC_BACKUP_DIR=' + JSON.stringify(path.join(fx.dir, 'chirpstack-codecs')),
+        'DEPLOY_STAMP=fixture',
         'export CHIRPSTACK_ENV_FILE MIGRATION_MARKER',
         'SECURE_COUNT=0',
         'node() {',

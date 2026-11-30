@@ -1106,6 +1106,130 @@ function lsn50Profile(world, id) {
   return world.profiles.find((p) => p.id === id);
 }
 
+test('--repair-lsn50-codec resolves a UCI-only profile id, backs up the old codec and updates it in place', async () => {
+  const gw = provisionedGatewaySeed();
+  gw.seed.files[ENV_FILE] = gw.envText.replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}\n`, '');
+  gw.seed.uci[LSN50_UCI] = gw.ids.lsn50;
+  const world = makeWorld(gw.seed);
+  const dir = backupDirFor(world, 'repair');
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: dir } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.deepEqual(world.writes, [['setDeviceProfileCodec', gw.ids.lsn50]], 'one in-place update, nothing else');
+  assert.equal(lsn50Profile(world, gw.ids.lsn50).script.trim(), lsn50Codec().trim());
+  assert.equal(fs.readFileSync(path.join(dir, `${gw.ids.lsn50}-codec-previous.js`), 'utf8'), STALE_LSN50_SCRIPT);
+  assert.ok(world.logs.some((l) => l.includes(gw.ids.lsn50) && /UCI/.test(l)), 'the resolved id and its source are logged');
+  assert.ok(world.logs.some((l) => /updated/i.test(l)));
+  assert.deepEqual(world.uciCommands.filter((c) => /^(set|commit)/.test(c)), [], 'no UCI write');
+  assert.equal(world.cliApiKeyCalls, 0);
+});
+
+test('--repair-lsn50-codec resolves an env-only profile id', async () => {
+  const gw = provisionedGatewaySeed();
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'repair') } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.equal(lsn50Profile(world, gw.ids.lsn50).script.trim(), lsn50Codec().trim());
+  assert.ok(world.logs.some((l) => l.includes(gw.ids.lsn50) && /env/i.test(l)), 'source logged as the env file');
+  assert.equal(world.files.get(ENV_FILE), gw.envText, 'env file untouched');
+});
+
+test('--repair-lsn50-codec: UCI wins over a conflicting env id', async () => {
+  const gw = provisionedGatewaySeed();
+  const other = nextUuid();
+  gw.seed.profiles.push({ id: other, name: 'Hand made LSN50', tenantId: gw.ids.tenantId, runtime: JS_RUNTIME, script: 'function decodeUplink(){return {data:{a:1}};}', autoDetect: true });
+  gw.seed.uci[LSN50_UCI] = other;
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'repair') } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.deepEqual(world.writes, [['setDeviceProfileCodec', other]]);
+  assert.equal(lsn50Profile(world, gw.ids.lsn50).script, STALE_LSN50_SCRIPT, 'the env-only profile is not touched');
+  assert.equal(world.files.get(ENV_FILE), gw.envText);
+});
+
+test('--repair-lsn50-codec is a no-op with no backup directory once the codec is current', async () => {
+  const gw = provisionedGatewaySeed();
+  gw.seed.profiles.find((p) => p.id === gw.ids.lsn50).script = lsn50Codec();
+  const world = makeWorld(gw.seed);
+  const dir = backupDirFor(world, 'repair');
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: dir } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.deepEqual(world.writes, []);
+  assert.equal(fs.existsSync(dir), false);
+  assert.ok(!world.logs.some((l) => /updated/i.test(l)), 'never logs "updated" for an unchanged profile');
+});
+
+test('--repair-lsn50-codec prints a NOTE and exits 0 with no LSN50 profile id, or one ChirpStack does not know', async () => {
+  const gw = provisionedGatewaySeed();
+  gw.seed.files[ENV_FILE] = gw.envText.replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}\n`, '');
+  const none = makeWorld(gw.seed);
+  await runBootstrap(none, { args: ['--repair-lsn50-codec'] });
+  assert.equal(none.exitCode, 0, none.logs.join('\n'));
+  assert.deepEqual(none.writes, []);
+  assert.deepEqual(none.codecCalls, []);
+  assert.ok(none.logs.some((l) => /NOTE/.test(l) && /LSN50/.test(l)));
+
+  const gw2 = provisionedGatewaySeed();
+  const unknown = makeWorld(gw2.seed);
+  unknown.profiles = unknown.profiles.filter((p) => p.id !== gw2.ids.lsn50);
+  await runBootstrap(unknown, { args: ['--repair-lsn50-codec'] });
+  assert.equal(unknown.exitCode, 0, unknown.logs.join('\n'));
+  assert.deepEqual(unknown.writes, []);
+  assert.ok(unknown.logs.some((l) => /NOTE/.test(l) && l.includes(gw2.ids.lsn50)));
+});
+
+test('--repair-lsn50-codec refuses to run without an API key and mints none', async () => {
+  const gw = provisionedGatewaySeed();
+  const world = makeWorld(gw.seed);
+  world.files.set(ENV_FILE, gw.envText.replace(`CHIRPSTACK_API_KEY=${API_KEY}\n`, ''));
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { CHIRPSTACK_API_KEY: '' } });
+  assert.equal(world.exitCode, 1);
+  assert.equal(world.cliApiKeyCalls, 0);
+  assert.deepEqual(world.writes, []);
+});
+
+test('--repair-lsn50-codec on a gateway without an env file is a credential error (74)', async () => {
+  const world = makeWorld();
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'] });
+  assert.equal(world.exitCode, 74);
+  assert.deepEqual(world.writes, []);
+});
+
+test('--repair-lsn50-codec combined with another mode or an unknown option exits 2 and changes nothing', async () => {
+  for (const args of [
+    ['--repair-lsn50-codec', '--repair-soil-profiles'],
+    ['--repair-soil-profiles', '--repair-lsn50-codec'],
+    ['--repair-lsn50-codec', '--repoint-clover-device=A840410000000001'],
+    ['--repair-lsn50-codec', '--bogus'],
+  ]) {
+    const gw = provisionedGatewaySeed();
+    const world = makeWorld(gw.seed);
+    await runBootstrap(world, { args });
+    assert.equal(world.exitCode, 2, args.join(' '));
+    assert.deepEqual(world.writes, [], args.join(' '));
+    assert.deepEqual(world.codecCalls, [], args.join(' '));
+    assert.equal(world.files.get(ENV_FILE), gw.envText, args.join(' '));
+  }
+});
+
+test('--repair-lsn50-codec: a verification mismatch exits 1 and never logs "updated"', async () => {
+  const gw = provisionedGatewaySeed();
+  const world = makeWorld(gw.seed);
+  world.codecVerifyMismatch = true;
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'repair') } });
+  assert.equal(world.exitCode, 1);
+  assert.ok(world.logs.some((l) => /verification failed/.test(l)));
+  assert.ok(!world.logs.some((l) => /updated/i.test(l)));
+});
+
+test('--repair-lsn50-codec without OSI_CODEC_BACKUP_DIR defaults to a timestamped directory under /data/db/backups', async () => {
+  const gw = provisionedGatewaySeed();
+  const world = makeWorld(gw.seed);
+  world.writeBackups = false;
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: '' } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.match(world.codecCalls[0].backupDir, /^\/data\/db\/backups\/chirpstack-codecs-\d{8}T\d{6}Z$/);
+});
+
 test('full bootstrap updates the configured LSN50 profile in place, backs up first, and leaves other profiles on the old path', async () => {
   const gw = provisionedGatewaySeed();
   const tenantId = gw.ids.tenantId;
@@ -1165,6 +1289,24 @@ test('full bootstrap falls back to the name match when no configured LSN50 profi
   assert.equal(world.exitCode, 0, world.logs.join('\n'));
   assert.deepEqual(world.codecCalls.map((c) => c.id), [gw.ids.lsn50]);
   assert.equal(parseEnv(world.files.get(ENV_FILE))[LSN50_CODEC_ENV], gw.ids.lsn50);
+});
+
+test('a Gen2 backup written before a failed update does not block the same deploy\'s repair', async () => {
+  const gw = provisionedGatewaySeed();
+  const world = makeWorld(gw.seed);
+  const gen2Dir = backupDirFor(world, 'gen2');
+  const repairDir = backupDirFor(world, 'repair');
+  world.failCodecUpdate = true;
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: gen2Dir } });
+  assert.equal(world.exitCode, 1, 'the failed update fails the Gen2 bootstrap');
+  assert.ok(fs.existsSync(path.join(gen2Dir, `${gw.ids.lsn50}-codec-previous.js`)), 'the Gen2 backup was written');
+
+  world.failCodecUpdate = false;
+  world.exitCode = null;
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: repairDir } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.equal(fs.readFileSync(path.join(repairDir, `${gw.ids.lsn50}-codec-previous.js`), 'utf8'), STALE_LSN50_SCRIPT);
+  assert.equal(lsn50Profile(world, gw.ids.lsn50).script.trim(), lsn50Codec().trim());
 });
 
 test('the three chirpstack-bootstrap.js copies are byte-identical', () => {

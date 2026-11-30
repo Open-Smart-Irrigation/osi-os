@@ -952,3 +952,107 @@ test('a failed Kiwi/Clover profile repair is repeated in the closing banner with
     /if \[ "\$soil_profile_repair_failed" = 1 \]; then[\s\S]*node \$BOOTSTRAP_SCRIPT_FALLBACK --repair-soil-profiles[\s\S]*fi/,
     'the closing banner repeats the warning with the /srv/node-red command');
 });
+
+// ---- LSN50 codec delivery: deploy.sh blocks around the soil repair --------
+
+function runDeployFragment(fragment, { env = {}, nodeStatus = 0, envFileText = 'CHIRPSTACK_API_KEY=synthetic\n' } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-deploy-lsn50-'));
+  try {
+    const envFile = path.join(dir, '.chirpstack.env');
+    if (envFileText !== null) fs.writeFileSync(envFile, envFileText);
+    const log = path.join(dir, 'node.log');
+    const script = [
+      'set -eu',
+      `CHIRPSTACK_ENV_FILE=${JSON.stringify(envFile)}`,
+      `MODULE_STAGE=${JSON.stringify(path.join(dir, 'modules'))}`,
+      'DEPLOY_STAMP=20260101T000000Z',
+      'node() {',
+      '  printf "%s|ENV_FILE=%s|GRPC=%s|HELPER=%s|BACKUP=%s\\n" "$*" "${ENV_FILE:-}" "${OSI_CHIRPSTACK_GRPC_DEADLINE_MS:-}" "${OSI_CHIRPSTACK_HELPER:-}" "${OSI_CODEC_BACKUP_DIR:-}" >> "$NODE_LOG"',
+      '  case "$*" in *--backup-env-file*|*--secure-env-file*) return 0 ;; esac',
+      '  return "$NODE_STATUS"',
+      '}',
+      fragment,
+      'echo "flag=${lsn50_codec_repair_failed:-unset}"',
+    ].join('\n');
+    const result = spawnSync('/bin/sh', ['-c', script], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, NODE_LOG: log, NODE_STATUS: String(nodeStatus), ...env },
+    });
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
+    return { result, calls, dir, envFile };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const LSN50_BLOCK_BEGIN = '# issue-183 lsn50 begin';
+const LSN50_BLOCK_END = '# issue-183 lsn50 end';
+
+test('the LSN50 codec repair block sits after the soil block and before the final secure block', () => {
+  const soilEnd = DEPLOY.indexOf('# issue-183 soil end');
+  const begin = DEPLOY.indexOf(LSN50_BLOCK_BEGIN);
+  const end = DEPLOY.indexOf(LSN50_BLOCK_END);
+  const finalSecure = DEPLOY.indexOf('# issue-183 final secure begin');
+  assert.ok(soilEnd > 0 && begin > soilEnd && end > begin && finalSecure > end, 'soil end < lsn50 begin < lsn50 end < final secure begin');
+});
+
+test('the LSN50 codec repair runs without CHIRPSTACK_APP_SENSORS and passes the helper, deadline and repair backup directory', () => {
+  const block = extractBetween(LSN50_BLOCK_BEGIN, LSN50_BLOCK_END);
+  assert.doesNotMatch(block, /CHIRPSTACK_APP_SENSORS/, 'not under the soil block guard');
+  assert.doesNotMatch(block, /\bmkdir\b/, 'the CLI creates the backup directory lazily');
+  const run = runDeployFragment(block, { envFileText: 'CHIRPSTACK_API_KEY=synthetic\n' });
+  assert.equal(run.result.status, 0, run.result.stderr);
+  assert.equal(run.calls.length, 1, run.calls.join('\n'));
+  const [call] = run.calls;
+  assert.match(call, /^\/srv\/node-red\/chirpstack-bootstrap\.js --repair-lsn50-codec\|/);
+  assert.ok(call.includes(`ENV_FILE=${run.envFile}`));
+  assert.ok(call.includes('GRPC=20000'));
+  assert.ok(call.includes(`HELPER=${path.join(path.dirname(run.envFile), 'modules', 'osi-chirpstack-helper')}`));
+  assert.ok(call.endsWith('BACKUP=/data/db/backups/osi-os-20260101T000000Z/chirpstack-codecs/repair'), call);
+  assert.match(run.result.stdout, /flag=0/);
+});
+
+test('the LSN50 codec repair does nothing without the ChirpStack env file', () => {
+  const block = extractBetween(LSN50_BLOCK_BEGIN, LSN50_BLOCK_END);
+  const run = runDeployFragment(block, { envFileText: null });
+  assert.equal(run.result.status, 0, run.result.stderr);
+  assert.deepEqual(run.calls, []);
+});
+
+test('OSI_CODEC_BACKUP_DIR overrides the base for both steps, with distinct gen2 and repair subdirectories and no directory created', () => {
+  const base = path.join(os.tmpdir(), 'osi-deploy-lsn50-base-' + process.pid);
+  const repair = runDeployFragment(extractBetween(LSN50_BLOCK_BEGIN, LSN50_BLOCK_END), { env: { OSI_CODEC_BACKUP_DIR: base } });
+  assert.ok(repair.calls[0].endsWith(`BACKUP=${base}/repair`), repair.calls[0]);
+  const gen2 = runDeployFragment(extractBetween('# issue-183 Gen2 begin', '# issue-183 Gen2 end'), { env: { OSI_CODEC_BACKUP_DIR: base } });
+  const provisioning = gen2.calls.find((call) => !/--backup-env-file|--secure-env-file/.test(call));
+  assert.ok(provisioning, gen2.calls.join('\n'));
+  assert.ok(provisioning.endsWith(`BACKUP=${base}/gen2`), provisioning);
+  assert.equal(fs.existsSync(base), false, 'deploy.sh creates nothing');
+  const defaulted = runDeployFragment(extractBetween('# issue-183 Gen2 begin', '# issue-183 Gen2 end'));
+  const defaultCall = defaulted.calls.find((call) => !/--backup-env-file|--secure-env-file/.test(call));
+  assert.ok(defaultCall.endsWith('BACKUP=/data/db/backups/osi-os-20260101T000000Z/chirpstack-codecs/gen2'), defaultCall);
+});
+
+test('LSN50 codec repair exit codes mirror the soil block: 1 warns and continues, 74 and others refuse the deploy', () => {
+  const block = extractBetween(LSN50_BLOCK_BEGIN, LSN50_BLOCK_END);
+  const failed = runDeployFragment(block, { nodeStatus: 1 });
+  assert.equal(failed.result.status, 0, failed.result.stderr);
+  assert.match(failed.result.stdout, /flag=1/);
+  assert.match(failed.result.stdout, /WARN: LSN50 codec repair failed/);
+  assert.match(failed.result.stdout, /node \/srv\/node-red\/chirpstack-bootstrap\.js --repair-lsn50-codec/);
+  const credential = runDeployFragment(block, { nodeStatus: 74 });
+  assert.equal(credential.result.status, 74);
+  assert.match(credential.result.stderr, /refusing deploy/);
+  const other = runDeployFragment(block, { nodeStatus: 2 });
+  assert.equal(other.result.status, 2);
+  assert.match(other.result.stderr, /exited unexpectedly \(2\); refusing deploy/);
+});
+
+test('a failed LSN50 codec repair is repeated in the closing banner with the exact rerun command', () => {
+  const complete = DEPLOY.indexOf('echo "=== Deploy complete. ==="');
+  const begin = DEPLOY.indexOf(LSN50_BLOCK_BEGIN);
+  assert.ok(begin > 0 && complete > begin);
+  assert.match(DEPLOY.slice(begin), /lsn50_codec_repair_failed=0/);
+  assert.match(DEPLOY.slice(complete),
+    /if \[ "\$lsn50_codec_repair_failed" = 1 \]; then[\s\S]*node \$BOOTSTRAP_SCRIPT_FALLBACK --repair-lsn50-codec[\s\S]*fi/);
+});

@@ -4719,7 +4719,7 @@ if [ -f "$CHIRPSTACK_ENV_FILE" ] && \
         exit "$cs_env_rc"
     fi
     cs_api_key="$(sed -n 's/^CHIRPSTACK_API_KEY=//p' "$CHIRPSTACK_ENV_FILE" | head -1 | tr -d '\r')"
-    if ENV_FILE="$CHIRPSTACK_ENV_FILE" CHIRPSTACK_API_KEY="$cs_api_key" OSI_CHIRPSTACK_HELPER="$MODULE_STAGE/osi-chirpstack-helper" node /srv/node-red/chirpstack-bootstrap.js; then
+    if ENV_FILE="$CHIRPSTACK_ENV_FILE" CHIRPSTACK_API_KEY="$cs_api_key" OSI_CHIRPSTACK_HELPER="$MODULE_STAGE/osi-chirpstack-helper" OSI_CODEC_BACKUP_DIR="${OSI_CODEC_BACKUP_DIR:-/data/db/backups/osi-os-${DEPLOY_STAMP:-manual}/chirpstack-codecs}/gen2" node /srv/node-red/chirpstack-bootstrap.js; then
         echo "OK: Gen2 profile provisioned"
     else
         cs_bootstrap_rc=$?
@@ -4784,6 +4784,44 @@ if grep -q 'CHIRPSTACK_APP_SENSORS=[0-9a-f]\{8\}-' "$CHIRPSTACK_ENV_FILE" 2>/dev
     fi
 fi
 # issue-183 soil end
+# The LSN50 profile of an already provisioned gateway keeps the codec it was
+# created with, so the Chameleon V3 frames the shipped codec decodes would stay
+# raw. The repair mode reuses the gateway's API key, resolves the LSN50 profile
+# id like node-red.init (UCI, then the env file) and replaces only the profile's
+# codec runtime and script in place, after saving the previous script. It runs
+# whenever the env file exists (a gateway whose ids live only in UCI is
+# covered); the CLI decides whether an LSN50 profile exists. deploy.sh creates
+# no backup directory: a deploy that changes nothing leaves nothing behind. The
+# gen2 and repair steps use separate subdirectories, so a backup written before
+# a failed update cannot block the repair's own. Never fails the deploy on an
+# ordinary failure; it is repeated in the closing banner.
+# issue-183 lsn50 begin
+lsn50_codec_repair_failed=0
+if [ -f "$CHIRPSTACK_ENV_FILE" ]; then
+    echo "--- LSN50 device profile (codec) ---"
+    if ENV_FILE="$CHIRPSTACK_ENV_FILE" OSI_CHIRPSTACK_GRPC_DEADLINE_MS=20000 OSI_CHIRPSTACK_HELPER="$MODULE_STAGE/osi-chirpstack-helper" OSI_CODEC_BACKUP_DIR="${OSI_CODEC_BACKUP_DIR:-/data/db/backups/osi-os-${DEPLOY_STAMP:-manual}/chirpstack-codecs}/repair" node /srv/node-red/chirpstack-bootstrap.js --repair-lsn50-codec; then
+        echo "OK: LSN50 device profile codec checked"
+    else
+        cs_lsn50_rc=$?
+        case "$cs_lsn50_rc" in
+            1)
+                lsn50_codec_repair_failed=1
+                echo "WARN: LSN50 codec repair failed; Chameleon V3 frames may stay undecoded until it succeeds"
+                echo "NOTE: rerun exactly: node /srv/node-red/chirpstack-bootstrap.js --repair-lsn50-codec"
+                echo "NOTE: never the /usr/share/node-red copy: an older image ignores the flag and re-provisions ChirpStack fully"
+                ;;
+            74)
+                echo "ERROR: LSN50 codec credential env-file operation failed; refusing deploy; recovery backup retained" >&2
+                exit 74
+                ;;
+            *)
+                echo "ERROR: LSN50 codec repair exited unexpectedly ($cs_lsn50_rc); refusing deploy" >&2
+                exit "$cs_lsn50_rc"
+                ;;
+        esac
+    fi
+fi
+# issue-183 lsn50 end
 # issue-183 final secure begin
 if ENV_FILE="$CHIRPSTACK_ENV_FILE" node /srv/node-red/chirpstack-bootstrap.js --secure-env-file; then
     :
@@ -5039,6 +5077,12 @@ if [ "$soil_profile_repair_failed" = 1 ]; then
     echo "  WARN: the Kiwi/Clover profile repair failed (see above); Kiwi and Clover uplinks"
     echo "        may stay undecoded. Rerun exactly (the /srv/node-red copy, never /usr/share):"
     echo "        node $BOOTSTRAP_SCRIPT_FALLBACK --repair-soil-profiles"
+    echo ""
+fi
+if [ "$lsn50_codec_repair_failed" = 1 ]; then
+    echo "  WARN: the LSN50 codec repair failed (see above); Chameleon V3 frames may stay"
+    echo "        undecoded. Rerun exactly (the /srv/node-red copy, never /usr/share):"
+    echo "        node $BOOTSTRAP_SCRIPT_FALLBACK --repair-lsn50-codec"
     echo ""
 fi
 if [ -n "$tailscale_init_warning" ]; then
