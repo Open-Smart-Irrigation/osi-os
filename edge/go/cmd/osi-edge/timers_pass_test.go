@@ -97,11 +97,18 @@ func (reviewRadioServer) Enqueue(context.Context, *api.EnqueueDeviceQueueItemReq
 
 // The normal path: timers passes every 2 ms while uplink-style writers and
 // HTTP handlers use farming.db concurrently. Every statement completes, the
-// rows are exactly the ones written, and passes run throughout. The same
-// workload without the loop gives the latency baseline; the test logs both.
+// rows are exactly the ones written, and each worker sees passes between
+// batches of work. The same workload without the loop gives the latency
+// baseline; the test logs both.
 func TestTimersPassesDoNotStallConcurrentWork(t *testing.T) {
-	const name = "test-calendar-busy-passes"
-	var passes atomic.Int64
+	const (
+		name             = "test-calendar-busy-passes"
+		minPasses        = 20
+		batches          = minPasses + 1
+		uplinksPerWorker = 250
+		httpRequests     = 100
+	)
+	var passes, outsidePass atomic.Int64
 	registerCalendarTimer(name, func(now time.Time) time.Time { return now.Add(2 * time.Millisecond) },
 		func(*backend, context.Context) error { return nil })
 	saved := nodeRedCrons
@@ -123,7 +130,9 @@ func TestTimersPassesDoNotStallConcurrentWork(t *testing.T) {
 	if _, err := db.ExecContext(ctx, "CREATE TABLE effects (source TEXT, n INTEGER)"); err != nil {
 		t.Fatal(err)
 	}
-	workload := func(label string) []time.Duration {
+	workload := func(label string, withPasses bool) []time.Duration {
+		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
 		var mu sync.Mutex
 		var lat []time.Duration
 		timed := func(fn func() error) {
@@ -146,12 +155,47 @@ func TestTimersPassesDoNotStallConcurrentWork(t *testing.T) {
 			})
 		}))
 		defer srv.Close()
+		var passMu sync.Mutex
+		nextPass := make(chan struct{})
+		if withPasses {
+			stop := startCalendarLoop(ctx, systemLoopClock{start: time.Now()}, time.UTC, nodeRedCrons, func(string) {
+				if !procfence.InPass() { // every emit runs inside a held pass
+					outsidePass.Add(1)
+				}
+				passMu.Lock()
+				passes.Add(1)
+				close(nextPass)
+				nextPass = make(chan struct{})
+				passMu.Unlock()
+			})
+			defer stop()
+		}
+		// Split each worker's operations into nonempty batches. At each
+		// boundary it waits for a fresh emit, so there is real work before,
+		// between, and after the emits that satisfy its checkpoints.
+		waitBetweenBatches := func(i, total int) bool {
+			if !withPasses || i == 0 || i*batches/total == (i-1)*batches/total {
+				return ctx.Err() == nil
+			}
+			passMu.Lock()
+			pass := nextPass
+			passMu.Unlock()
+			select {
+			case <-pass:
+				return ctx.Err() == nil
+			case <-ctx.Done():
+				return false
+			}
+		}
 		var wg sync.WaitGroup
 		for w := range 4 {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				for i := range 250 {
+				for i := range uplinksPerWorker {
+					if !waitBetweenBatches(i, uplinksPerWorker) {
+						return
+					}
 					timed(func() error {
 						_, err := db.ExecContext(ctx, "INSERT INTO effects VALUES (?, ?)", label+"-uplink", w*1000+i)
 						return err
@@ -162,8 +206,17 @@ func TestTimersPassesDoNotStallConcurrentWork(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for range 100 {
-				resp, err := http.Post(srv.URL, "text/plain", nil)
+			for i := range httpRequests {
+				if !waitBetweenBatches(i, httpRequests) {
+					return
+				}
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				req.Header.Set("Content-Type", "text/plain")
+				resp, err := srv.Client().Do(req)
 				if err != nil {
 					t.Error(err)
 					return
@@ -175,21 +228,17 @@ func TestTimersPassesDoNotStallConcurrentWork(t *testing.T) {
 		go func() { wg.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(60 * time.Second):
-			t.Fatalf("%s: concurrent work stalled", label)
+		case <-ctx.Done():
 		}
+		if ctx.Err() != nil {
+			t.Fatalf("%s: concurrent work stalled after %d timers passes", label, passes.Load())
+		}
+		mu.Lock()
+		defer mu.Unlock()
 		return lat
 	}
-	baseline := workload("baseline")
-	var outsidePass atomic.Int64
-	stop := startCalendarLoop(ctx, systemLoopClock{start: time.Now()}, time.UTC, nodeRedCrons, func(string) {
-		passes.Add(1)
-		if !procfence.InPass() { // the production loop runs every emit inside a held pass
-			outsidePass.Add(1)
-		}
-	})
-	during := workload("passes")
-	stop()
+	baseline := workload("baseline", false)
+	during := workload("passes", true)
 	for _, label := range []string{"baseline", "passes"} {
 		var uplinks, httpRows int
 		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM effects WHERE source = ?", label+"-uplink").Scan(&uplinks); err != nil {
@@ -205,7 +254,7 @@ func TestTimersPassesDoNotStallConcurrentWork(t *testing.T) {
 	if outsidePass.Load() != 0 {
 		t.Errorf("%d emits ran outside a held timers pass", outsidePass.Load())
 	}
-	if passes.Load() < 20 {
+	if passes.Load() < minPasses {
 		t.Errorf("only %d timers passes ran during the workload", passes.Load())
 	}
 	pct := func(lat []time.Duration, q float64) time.Duration {
