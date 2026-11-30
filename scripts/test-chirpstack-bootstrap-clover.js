@@ -73,6 +73,7 @@ function makeWorld(seed = {}) {
     cliApiKeyOutcomes: [],
     realClientValidation: Boolean(seed.realClientValidation),
     clientApiKeys: [],
+    clientApiUrls: [],
     cliApiKeyOutput: seed.cliApiKeyOutput === undefined ? 'id: x\ntoken: minted-by-cli\n' : seed.cliApiKeyOutput,
     cliApiKeyError: seed.cliApiKeyError || null,
     logs: [],
@@ -196,6 +197,7 @@ function makeChirpStack(world) {
   return {
     createClient: (options) => {
       world.clientApiKeys.push(options.apiKey);
+      world.clientApiUrls.push(options.apiUrl);
       if (world.realClientValidation) {
         // Build (and close) a real helper client first, so its API key
         // validation runs exactly as on a gateway. ChirpStack itself stays fake.
@@ -1193,6 +1195,27 @@ test('--repair-lsn50-codec uses the env file key and ignores a conflicting ambie
   await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { CHIRPSTACK_API_KEY: 'ambient-conflicting-key', CS_API_KEY: 'ambient-cs-key', OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'repair') } });
   assert.equal(world.exitCode, 0, world.logs.join('\n'));
   assert.deepEqual(world.clientApiKeys, [API_KEY], 'only the env file key reaches the client');
+});
+
+test('--repair-lsn50-codec binds to the env file endpoint and ignores a conflicting ambient URL', async () => {
+  const gw = provisionedGatewaySeed();
+  gw.seed.files[ENV_FILE] = gw.envText.replace('CHIRPSTACK_API_URL=http://localhost:8080', 'CHIRPSTACK_API_URL=http://127.0.0.1:18080');
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { CHIRPSTACK_API_URL: 'http://attacker.invalid:8080', CS_URL: 'http://attacker2.invalid:8080', OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'repair') } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.deepEqual(world.clientApiUrls, ['http://127.0.0.1:18080'], 'only the env file endpoint reaches the client');
+  assert.ok(world.logs.some((l) => /NOTE/.test(l) && /ambient/i.test(l) && /ignored/i.test(l)), 'the ignored ambient URL is logged');
+  assert.ok(!world.logs.some((l) => l.includes(API_KEY)), 'the key is never logged');
+});
+
+test('--repair-lsn50-codec uses the local default when only an ambient URL is set', async () => {
+  const gw = provisionedGatewaySeed();
+  gw.seed.files[ENV_FILE] = gw.envText.replace('CHIRPSTACK_API_URL=http://localhost:8080\n', '');
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { CHIRPSTACK_API_URL: 'http://attacker.invalid:8080', OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'repair') } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.deepEqual(world.clientApiUrls, ['http://localhost:8080'], 'the ambient URL never receives the saved key');
+  assert.ok(world.logs.some((l) => /NOTE/.test(l) && /ignored/i.test(l)));
 });
 
 test('--repair-lsn50-codec with an ambient key but no file key exits 1 and creates no key', async () => {

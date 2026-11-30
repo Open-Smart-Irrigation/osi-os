@@ -1391,7 +1391,13 @@ async function repairLsn50Codec(envInput) {
     throw new Error(`LSN50 codec missing at ${CFG.lsn50CodecPath}; nothing repaired`);
   }
   console.log(`  LSN50 profile ${resolved.id} (from ${resolved.source})`);
-  const apiUrl = String(process.env.CHIRPSTACK_API_URL || process.env.CS_URL || envValues.CHIRPSTACK_API_URL || CFG.url).trim();
+  // The saved key goes only to the endpoint the env file names (or the local
+  // default): CFG.url may carry an ambient override, so it is not the fallback.
+  const apiUrl = String(envValues.CHIRPSTACK_API_URL || 'http://localhost:8080').trim();
+  const ambientUrl = String(process.env.CHIRPSTACK_API_URL || process.env.CS_URL || '').trim();
+  if (ambientUrl && ambientUrl !== apiUrl) {
+    console.log('  NOTE: ambient CHIRPSTACK_API_URL / CS_URL ignored; the codec repair uses the env file endpoint');
+  }
   const client = chirpstack.createClient({ apiUrl, apiKey });
   const result = await client.setDeviceProfileCodec(resolved.id, codecScript, { backupDir: codecBackupDir() });
   if (result.missing) {
