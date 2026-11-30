@@ -1163,6 +1163,8 @@ function stubProfileClient(state) {
       // A server that drops the update keeps serving the stored bytes, not the
       // message object the caller mutated.
       const served = state.dropUpdate ? profilePb.DeviceProfile.deserializeBinary(state.stored) : state.profile;
+      // afterFirstGet: another writer changes the profile once it has been read.
+      if (state.afterFirstGet && state.calls.filter((c) => c === 'get').length === 1) state.profile = state.afterFirstGet();
       callback(null, { getDeviceProfile: () => served });
     },
     update: (request, metadata, options, callback) => {
@@ -1253,7 +1255,7 @@ test('setDeviceProfileCodec backs up the previous script byte-for-byte with a ma
   const sidecar = nodeFs.readFileSync(`${file}.sha256`, 'utf8');
   assert.ok(sidecar.startsWith(digest), 'sidecar carries the digest of the saved bytes');
   assert.ok(sidecar.includes(`${PROFILE_ID}-codec-previous.js`));
-  assert.deepEqual(state.calls, ['get', 'update', 'get']);
+  assert.deepEqual(state.calls, ['get', 'get', 'update', 'get'], 'the re-fetch follows the backup');
 });
 
 test('setDeviceProfileCodec refuses to overwrite an existing backup and sends no update', async () => {
@@ -1283,4 +1285,16 @@ test('setDeviceProfileCodec throws when the re-fetched profile does not carry th
   const client = stubProfileClient(state);
   await assert.rejects(client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC), /verif/i);
   assert.deepEqual(state.calls, ['get', 'update', 'get']);
+});
+
+test('setDeviceProfileCodec refuses to update when the profile script changed after the backup was taken', async () => {
+  const state = {
+    profile: buildProfileMessage(),
+    afterFirstGet: () => buildProfileMessage({ script: 'function decodeUplink(){return {data:{edited:1}};}' })
+  };
+  const client = stubProfileClient(state);
+  const { dir } = tempBackupDir();
+  await assert.rejects(client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC, { backupDir: dir }), /changed/i);
+  assert.deepEqual(state.updates, [], 'no update was sent');
+  assert.deepEqual(state.calls, ['get', 'get']);
 });

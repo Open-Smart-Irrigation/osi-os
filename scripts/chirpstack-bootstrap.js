@@ -194,13 +194,16 @@ function normalizeCodecScript(payloadCodecScript) {
   return String(payloadCodecScript || '').replace(/\r\n/g, '\n').trim();
 }
 
-function readCodecScript(codecPath, label) {
+// The reader reports only what it saw. nextStep is the caller's own account of
+// what happens next ("creating profile without codec"); a caller that aborts
+// passes none, so the log never promises an action the caller will not take.
+function readCodecScript(codecPath, label, nextStep) {
   try {
     const payloadCodecScript = fs.readFileSync(codecPath, 'utf8');
     console.log(`  ✓ ${label} codec loaded from ${codecPath} (${payloadCodecScript.length} bytes)`);
     return payloadCodecScript;
   } catch (e) {
-    console.log(`  ⚠ ${label} codec not found at ${codecPath} — creating profile without codec`);
+    console.log(`  ⚠ ${label} codec not found at ${codecPath}${nextStep ? ` — ${nextStep}` : ''}`);
     return '';
   }
 }
@@ -222,7 +225,14 @@ function codecBackupDir() {
 async function updateProfileCodecInPlace(client, name, existing, desiredCodecScript, options) {
   const configuredId = String(options.configuredProfileId || '').trim();
   let target = null;
-  if (configuredId && (await client.getDeviceProfile(configuredId))) {
+  const configured = configuredId ? await client.getDeviceProfile(configuredId) : null;
+  if (configured) {
+    // A profile id from UCI or the env file can name a profile of another
+    // tenant that this key can see; never update or persist it.
+    const profileTenant = String(configured.getTenantId() || '').trim();
+    if (options.tenantId && profileTenant !== String(options.tenantId).trim()) {
+      throw new Error(`configured LSN50 profile ${configuredId} belongs to tenant ${profileTenant}, but bootstrap runs in tenant ${options.tenantId}; fix osi-server.cloud.chirpstack_profile_lsn50 or ${LSN50_ENV_KEY}; nothing persisted`);
+    }
     target = configuredId;
     if (existing && existing.id !== configuredId) {
       console.log(`  NOTE: profile "${name}" (${existing.id}) also matches the name; not patched, the configured profile ${configuredId} is used`);
@@ -1102,7 +1112,7 @@ const REPAIR_LSN50_FLAG = '--repair-lsn50-codec';
 const REPOINT_FLAG = '--repoint-clover-device';
 
 function readTektelicCodecScript() {
-  return readCodecScript(CFG.tektelicCodecPath, 'Tektelic KIWI/CLOVER');
+  return readCodecScript(CFG.tektelicCodecPath, 'Tektelic KIWI/CLOVER', 'creating profile without codec');
 }
 
 // A profile that already runs a JS codec keeps it (keepExistingCodec), so a
@@ -1363,9 +1373,11 @@ async function repairLsn50Codec(envInput) {
   const envText = envInput ? envInput.text : null;
   if (envText === null) throw new CredentialEnvError({ operation: 'repairLsn50Codec', phase: 'validate', reason: 'REQUIRED_FILE_MISSING' });
   const envValues = parseEnvText(envText);
-  const apiKey = String(process.env.CHIRPSTACK_API_KEY || envValues.CHIRPSTACK_API_KEY || '').trim();
+  // The key comes from the validated, secured env file only: a process
+  // environment value neither overrides nor substitutes for it.
+  const apiKey = String(envValues.CHIRPSTACK_API_KEY || '').trim();
   if (!apiKey) {
-    throw new Error('no ChirpStack API key in the environment or the env file; repair mode never creates one');
+    throw new Error('no ChirpStack API key in the env file; LSN50 codec repair never creates one and ignores the process environment');
   }
   // The id comes first: a gateway with no LSN50 profile has nothing to repair,
   // whatever state the codec file is in.
@@ -1423,9 +1435,9 @@ async function main(envInput) {
   const tektelicCodecScript = readTektelicCodecScript();
   const kiwiProfileId = await getOrCreateKiwiProfile(client, tenantId, tektelicCodecScript);
   const cloverProfileId = await getOrCreateCloverProfile(client, tenantId, tektelicCodecScript);
-  const stregaCodecScript = readCodecScript(CFG.stregaCodecPath, 'STREGA');
+  const stregaCodecScript = readCodecScript(CFG.stregaCodecPath, 'STREGA', 'creating profile without codec');
   const stregaProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileStregaName, 'Strega smart irrigation valve (LoRaWAN 1.0.3 OTAA)', stregaCodecScript);
-  const stregaGen2CodecScript = readCodecScript(CFG.stregaGen2CodecPath, 'STREGA Gen2');
+  const stregaGen2CodecScript = readCodecScript(CFG.stregaGen2CodecPath, 'STREGA Gen2', 'creating profile without codec');
   const stregaGen2ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileStregaGen2Name, 'Strega SV2 smart irrigation valve, Gen2 scheduler (LoRaWAN 1.0.3 OTAA)', stregaGen2CodecScript);
   const lsn50CodecScript = readCodecScript(CFG.lsn50CodecPath, 'LSN50');
   // The profile the gateway already uses wins over a name match, so a UCI-only
@@ -1434,16 +1446,17 @@ async function main(envInput) {
   const lsn50ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileLsn50Name, 'Dragino LSN50 temperature & dendrometer ADC (LoRaWAN 1.0.3 OTAA)', lsn50CodecScript, {
     inPlaceCodec: true,
     configuredProfileId: configuredLsn50.id,
+    tenantId,
     backupDir: codecBackupDir()
   });
   const rak10701ProfileId = await getOrCreateProfile(client, tenantId, CFG.profileRakName, 'RAK10701 LoRaWAN coverage field tester');
-  const s2120CodecScript = readCodecScript(CFG.s2120CodecPath, 'S2120');
+  const s2120CodecScript = readCodecScript(CFG.s2120CodecPath, 'S2120', 'creating profile without codec');
   const s2120ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileS2120Name, 'SenseCAP S2120 8-in-1 weather station (LoRaWAN 1.0.3 OTAA)', s2120CodecScript);
-  const lorainCodecScript = readCodecScript(CFG.lorainCodecPath, 'LoRain');
+  const lorainCodecScript = readCodecScript(CFG.lorainCodecPath, 'LoRain', 'creating profile without codec');
   const lorainProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileLorainName, 'Aqua-Scope LoRain RANLWE01 rain gauge (LoRaWAN 1.0.3 OTAA)', lorainCodecScript);
-  const uc512CodecScript = readCodecScript(CFG.uc512CodecPath, 'UC512');
+  const uc512CodecScript = readCodecScript(CFG.uc512CodecPath, 'UC512', 'creating profile without codec');
   const uc512ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileUc512Name, 'Milesight UC512 dual-valve controller (LoRaWAN 1.0.3 OTAA)', uc512CodecScript);
-  const sdi12Script = readCodecScript(CFG.sdi12CodecPath, 'SDI12');
+  const sdi12Script = readCodecScript(CFG.sdi12CodecPath, 'SDI12', 'creating profile without codec');
   const sdi12ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileSdi12Name, 'Dragino SDI-12-LB/LS soil probe converter (LoRaWAN 1.0.3 OTAA)', sdi12Script);
   assertCloverProfileDistinct(cloverProfileId, rak10701ProfileId);
 

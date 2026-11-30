@@ -1187,6 +1187,25 @@ test('--repair-lsn50-codec refuses to run without an API key and mints none', as
   assert.deepEqual(world.writes, []);
 });
 
+test('--repair-lsn50-codec uses the env file key and ignores a conflicting ambient key', async () => {
+  const gw = provisionedGatewaySeed();
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { CHIRPSTACK_API_KEY: 'ambient-conflicting-key', CS_API_KEY: 'ambient-cs-key', OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'repair') } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.deepEqual(world.clientApiKeys, [API_KEY], 'only the env file key reaches the client');
+});
+
+test('--repair-lsn50-codec with an ambient key but no file key exits 1 and creates no key', async () => {
+  const gw = provisionedGatewaySeed();
+  const world = makeWorld(gw.seed);
+  world.files.set(ENV_FILE, gw.envText.replace(`CHIRPSTACK_API_KEY=${API_KEY}\n`, ''));
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { CHIRPSTACK_API_KEY: 'ambient-only-key' } });
+  assert.equal(world.exitCode, 1);
+  assert.equal(world.cliApiKeyCalls, 0);
+  assert.deepEqual(world.clientApiKeys, []);
+  assert.deepEqual(world.writes, []);
+});
+
 test('--repair-lsn50-codec on a gateway without an env file is a credential error (74)', async () => {
   const world = makeWorld();
   await runBootstrap(world, { args: ['--repair-lsn50-codec'] });
@@ -1266,6 +1285,24 @@ test('full bootstrap keeps a UCI-only LSN50 id that differs from the name-matche
   assert.equal(parseEnv(world.files.get(ENV_FILE))[LSN50_CODEC_ENV], custom, 'the UCI id is written to env');
   assert.equal(world.uci.get(LSN50_UCI), custom, 'and kept in UCI');
   assert.ok(world.logs.some((l) => /NOTE/.test(l) && l.includes(gw.ids.lsn50) && /not patched/.test(l)));
+});
+
+test('full bootstrap refuses a configured LSN50 profile from another tenant and persists nothing', async () => {
+  const gw = provisionedGatewaySeed();
+  gw.seed.files[ENV_FILE] = gw.envText.replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}\n`, '');
+  const otherTenant = nextUuid();
+  const foreign = nextUuid();
+  gw.seed.profiles.push({ id: foreign, name: 'Foreign LSN50', tenantId: otherTenant, runtime: JS_RUNTIME, script: STALE_LSN50_SCRIPT, autoDetect: true });
+  gw.seed.uci[LSN50_UCI] = foreign;
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'gen2') } });
+  assert.equal(world.exitCode, 1, world.logs.join('\n'));
+  const out = world.logs.join('\n');
+  assert.ok(out.includes(otherTenant) && out.includes(gw.ids.tenantId), 'the message names both tenant ids');
+  assert.deepEqual(world.codecCalls, [], 'no codec update');
+  assert.equal(lsn50Profile(world, foreign).script, STALE_LSN50_SCRIPT);
+  assert.equal(world.files.get(ENV_FILE), gw.seed.files[ENV_FILE], 'env file unchanged');
+  assert.equal(world.uci.get(LSN50_UCI), foreign, 'UCI unchanged');
 });
 
 test('full bootstrap: UCI wins over a conflicting env LSN50 id and the persisted id is the UCI one', async () => {

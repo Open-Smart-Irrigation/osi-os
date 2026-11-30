@@ -687,7 +687,7 @@ class ChirpStackClient {
     const desired = normalizeCodecText(codecScript);
     if (!id) throw new Error('setDeviceProfileCodec: profile id required');
     if (!desired) throw new Error('setDeviceProfileCodec: empty codec script');
-    const profile = await this.getDeviceProfile(id);
+    let profile = await this.getDeviceProfile(id);
     if (!profile) return { changed: false, missing: true };
     if (Number(profile.getPayloadCodecRuntime()) === 2
       && normalizeCodecText(profile.getPayloadCodecScript()) === desired) {
@@ -695,7 +695,21 @@ class ChirpStackClient {
     }
     const backupDir = opts && opts.backupDir ? String(opts.backupDir) : '';
     if (backupDir) {
-      backupPreviousCodec(backupDir, id, profile.getPayloadCodecScript());
+      const backedUpRuntime = Number(profile.getPayloadCodecRuntime());
+      const backedUpScript = String(profile.getPayloadCodecScript() || '');
+      backupPreviousCodec(backupDir, id, backedUpScript);
+      // Re-fetch after the backup so the update carries the current message,
+      // and refuse if the codec moved since it was backed up. This narrows the
+      // race but cannot close it: ChirpStack rewrites mutable fields on update,
+      // and uplink measurement discovery can write the profile between this
+      // read and the update.
+      const fresh = await this.getDeviceProfile(id);
+      if (!fresh) return { changed: false, missing: true };
+      if (Number(fresh.getPayloadCodecRuntime()) !== backedUpRuntime
+        || String(fresh.getPayloadCodecScript() || '') !== backedUpScript) {
+        throw new Error(`setDeviceProfileCodec: profile ${id} codec changed after the backup was taken; nothing updated`);
+      }
+      profile = fresh;
     }
     profile.setPayloadCodecRuntime(2); // CodecRuntime.JS = 2
     profile.setPayloadCodecScript(desired);
