@@ -79,17 +79,19 @@ water sensor array, read over I2C by a Dragino LSN50 running OSI custom
 firmware (`feature/chameleon-i2c-reader`, standalone repo, not part of
 osi-os). The LSN50 uplink (FPort 2, LSN50 MOD=2 "3ADC+IIC" frame) carries a
 Chameleon extension: per-channel temperature-compensated and raw resistances,
-a status byte, soil temperature, and (V1 payload) an 8-byte array ID. Two
-payload versions exist and are both decoded —
+a status byte, soil temperature, and (V1 payload) an 8-byte array ID. Three
+payload versions exist and are all decoded —
 `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs/dragino_lsn50_decoder.js`,
-functions `decodeChameleonV1`/`decodeChameleonV2` (dispatched by
-`isChameleonV1Frame`/`isChameleonV2Frame` on byte 8 of the payload).
+functions `decodeChameleonV1`/`V2`/`V3` (dispatched by
+`isChameleonV1Frame`/`V2Frame`/`V3Frame` on byte 8 of the payload).
 
-**V3 (VIA IM6 module):** a third payload version (41 bytes, version byte 3,
-`isChameleonV3Frame`). It adds `Chameleon_Data_Invalid`, `_Module_Status`,
-`_Ref_Ohm` and `_Ref_OK` to the V1 keys. The open sentinel is per version:
-V1/V2 use 10,000,000; V3 treats a channel as open at 9,999,999 or more on the
-compensated or the raw value (or its flag). **Interlock:** a
+**V3 (VIA IM6 module):** a 41-byte frame, version byte 3. It adds
+`Chameleon_Data_Invalid`, `_Module_Status`, `_Ref_Ohm` and `_Ref_OK` to the V1
+keys. **Open-circuit rule differs per version:** V1 takes the open flags from
+status bits 0x10/0x20/0x40 and the calibration helper then rejects resistances
+at or above 10,000,000 Ω; V2 sets open when the compensated value equals
+exactly 10,000,000 Ω; V3 is open when compensated or raw is at least 9,999,999 Ω
+(or its status bit is set). **Interlock:** a
 `chameleon_readings.payload_version` outside NULL/1/2 never reaches a valve.
 Both paths enforce it: the legacy scheduler (`osi-scheduler-mean-query`) and
 conditional irrigation (`osi-irrigation-policy/observations.js`, reason
