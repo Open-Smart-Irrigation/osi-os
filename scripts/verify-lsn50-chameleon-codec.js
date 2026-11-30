@@ -206,4 +206,382 @@ assert.strictEqual(dryConnected.Chameleon_R1_Ohm_Raw, 9999999);
 assert.strictEqual(dryConnected.Chameleon_R2_Ohm_Raw, 9999999);
 assert.strictEqual(dryConnected.Chameleon_R3_Ohm_Raw, 9999999);
 
+// ---- V1/V2 snapshots, captured from the decoder before V3 support was added.
+const V1V2_SNAPSHOT = {
+  "v1_healthy": {
+    "Digital_IStatus": "L",
+    "EXTI_Trigger": "FALSE",
+    "Door_status": "OPEN",
+    "Work_mode": "3ADC+IIC",
+    "ADC_CH0V": 1.01,
+    "ADC_CH1V": 2.02,
+    "ADC_CH4V": 3.03,
+    "BatV": 3.3,
+    "Chameleon_Payload_Version": 1,
+    "Chameleon_Status_Flags": 0,
+    "Chameleon_I2C_Missing": false,
+    "Chameleon_Timeout": false,
+    "Chameleon_Temp_Fault": false,
+    "Chameleon_ID_Fault": false,
+    "Chameleon_CH1_Open": false,
+    "Chameleon_CH2_Open": false,
+    "Chameleon_CH3_Open": false,
+    "Chameleon_TempC": 19.87,
+    "Chameleon_R1_Ohm_Comp": 1100,
+    "Chameleon_R2_Ohm_Comp": 10100,
+    "Chameleon_R3_Ohm_Comp": 101200,
+    "Chameleon_R1_Ohm_Raw": 1200,
+    "Chameleon_R2_Ohm_Raw": 10200,
+    "Chameleon_R3_Ohm_Raw": 102200,
+    "Chameleon_Array_ID": "286D6ADB0F0000F1",
+    "Node_type": "LSN50"
+  },
+  "v1_9999999": {
+    "Digital_IStatus": "L",
+    "EXTI_Trigger": "FALSE",
+    "Door_status": "OPEN",
+    "Work_mode": "3ADC+IIC",
+    "ADC_CH0V": 1.01,
+    "ADC_CH1V": 2.02,
+    "ADC_CH4V": 3.03,
+    "BatV": 3.3,
+    "Chameleon_Payload_Version": 1,
+    "Chameleon_Status_Flags": 0,
+    "Chameleon_I2C_Missing": false,
+    "Chameleon_Timeout": false,
+    "Chameleon_Temp_Fault": false,
+    "Chameleon_ID_Fault": false,
+    "Chameleon_CH1_Open": false,
+    "Chameleon_CH2_Open": false,
+    "Chameleon_CH3_Open": false,
+    "Chameleon_TempC": 19.87,
+    "Chameleon_R1_Ohm_Comp": 9999999,
+    "Chameleon_R2_Ohm_Comp": 9999999,
+    "Chameleon_R3_Ohm_Comp": 9999999,
+    "Chameleon_R1_Ohm_Raw": 9999999,
+    "Chameleon_R2_Ohm_Raw": 9999999,
+    "Chameleon_R3_Ohm_Raw": 9999999,
+    "Chameleon_Array_ID": "286D6ADB0F0000F1",
+    "Node_type": "LSN50"
+  },
+  "v1_ch1open": {
+    "Digital_IStatus": "L",
+    "EXTI_Trigger": "FALSE",
+    "Door_status": "OPEN",
+    "Work_mode": "3ADC+IIC",
+    "ADC_CH0V": 1.01,
+    "ADC_CH1V": 2.02,
+    "ADC_CH4V": 3.03,
+    "BatV": 3.3,
+    "Chameleon_Payload_Version": 1,
+    "Chameleon_Status_Flags": 16,
+    "Chameleon_I2C_Missing": false,
+    "Chameleon_Timeout": false,
+    "Chameleon_Temp_Fault": false,
+    "Chameleon_ID_Fault": false,
+    "Chameleon_CH1_Open": true,
+    "Chameleon_CH2_Open": false,
+    "Chameleon_CH3_Open": false,
+    "Chameleon_TempC": 19.87,
+    "Chameleon_R1_Ohm_Comp": "NULL",
+    "Chameleon_R2_Ohm_Comp": 10100,
+    "Chameleon_R3_Ohm_Comp": 101200,
+    "Chameleon_R1_Ohm_Raw": "NULL",
+    "Chameleon_R2_Ohm_Raw": 10200,
+    "Chameleon_R3_Ohm_Raw": 102200,
+    "Chameleon_Array_ID": "286D6ADB0F0000F1",
+    "Node_type": "LSN50"
+  },
+  "v1_fault": {
+    "Digital_IStatus": "L",
+    "EXTI_Trigger": "FALSE",
+    "Door_status": "OPEN",
+    "Work_mode": "3ADC+IIC",
+    "ADC_CH0V": 1.01,
+    "ADC_CH1V": 2.02,
+    "ADC_CH4V": 3.03,
+    "BatV": 3.3,
+    "Chameleon_Payload_Version": 1,
+    "Chameleon_Status_Flags": 7,
+    "Chameleon_I2C_Missing": true,
+    "Chameleon_Timeout": true,
+    "Chameleon_Temp_Fault": true,
+    "Chameleon_ID_Fault": false,
+    "Chameleon_CH1_Open": false,
+    "Chameleon_CH2_Open": false,
+    "Chameleon_CH3_Open": false,
+    "Chameleon_TempC": "NULL",
+    "Chameleon_R1_Ohm_Comp": "NULL",
+    "Chameleon_R2_Ohm_Comp": "NULL",
+    "Chameleon_R3_Ohm_Comp": "NULL",
+    "Chameleon_R1_Ohm_Raw": "NULL",
+    "Chameleon_R2_Ohm_Raw": "NULL",
+    "Chameleon_R3_Ohm_Raw": "NULL",
+    "Chameleon_Array_ID": "NULL",
+    "Node_type": "LSN50"
+  },
+  "v2_healthy": {
+    "Digital_IStatus": "L",
+    "EXTI_Trigger": "FALSE",
+    "Door_status": "OPEN",
+    "Work_mode": "3ADC+IIC",
+    "ADC_CH0V": 1.01,
+    "ADC_CH1V": 2.02,
+    "ADC_CH4V": 3.03,
+    "BatV": 3.3,
+    "Chameleon_Payload_Version": 2,
+    "Chameleon_Status_Flags": 0,
+    "Chameleon_Data_Invalid": false,
+    "Chameleon_Temp_Fault": false,
+    "Chameleon_ID_Fault": false,
+    "Chameleon_CH1_Open": false,
+    "Chameleon_CH2_Open": false,
+    "Chameleon_CH3_Open": false,
+    "Chameleon_TempC": 19.87,
+    "Chameleon_R1_Ohm_Comp": 1100,
+    "Chameleon_R2_Ohm_Comp": 10100,
+    "Chameleon_R3_Ohm_Comp": 101200,
+    "Chameleon_Array_ID": "286D6ADB0F0000F1",
+    "Node_type": "LSN50"
+  },
+  "v2_9999999": {
+    "Digital_IStatus": "L",
+    "EXTI_Trigger": "FALSE",
+    "Door_status": "OPEN",
+    "Work_mode": "3ADC+IIC",
+    "ADC_CH0V": 1.01,
+    "ADC_CH1V": 2.02,
+    "ADC_CH4V": 3.03,
+    "BatV": 3.3,
+    "Chameleon_Payload_Version": 2,
+    "Chameleon_Status_Flags": 0,
+    "Chameleon_Data_Invalid": false,
+    "Chameleon_Temp_Fault": false,
+    "Chameleon_ID_Fault": false,
+    "Chameleon_CH1_Open": false,
+    "Chameleon_CH2_Open": false,
+    "Chameleon_CH3_Open": false,
+    "Chameleon_TempC": 19.87,
+    "Chameleon_R1_Ohm_Comp": 9999999,
+    "Chameleon_R2_Ohm_Comp": 9999999,
+    "Chameleon_R3_Ohm_Comp": 9999999,
+    "Chameleon_Array_ID": "286D6ADB0F0000F1",
+    "Node_type": "LSN50"
+  },
+  "v2_open": {
+    "Digital_IStatus": "L",
+    "EXTI_Trigger": "FALSE",
+    "Door_status": "OPEN",
+    "Work_mode": "3ADC+IIC",
+    "ADC_CH0V": 1.01,
+    "ADC_CH1V": 2.02,
+    "ADC_CH4V": 3.03,
+    "BatV": 3.3,
+    "Chameleon_Payload_Version": 2,
+    "Chameleon_Status_Flags": 0,
+    "Chameleon_Data_Invalid": false,
+    "Chameleon_Temp_Fault": false,
+    "Chameleon_ID_Fault": false,
+    "Chameleon_CH1_Open": true,
+    "Chameleon_CH2_Open": false,
+    "Chameleon_CH3_Open": false,
+    "Chameleon_TempC": 19.87,
+    "Chameleon_R1_Ohm_Comp": "NULL",
+    "Chameleon_R2_Ohm_Comp": 10100,
+    "Chameleon_R3_Ohm_Comp": 101200,
+    "Chameleon_Array_ID": "286D6ADB0F0000F1",
+    "Node_type": "LSN50"
+  },
+  "v2_fault": {
+    "Digital_IStatus": "L",
+    "EXTI_Trigger": "FALSE",
+    "Door_status": "OPEN",
+    "Work_mode": "3ADC+IIC",
+    "ADC_CH0V": 1.01,
+    "ADC_CH1V": 2.02,
+    "ADC_CH4V": 3.03,
+    "BatV": 3.3,
+    "Chameleon_Payload_Version": 2,
+    "Chameleon_Status_Flags": 7,
+    "Chameleon_Data_Invalid": true,
+    "Chameleon_Temp_Fault": true,
+    "Chameleon_ID_Fault": true,
+    "Chameleon_CH1_Open": null,
+    "Chameleon_CH2_Open": null,
+    "Chameleon_CH3_Open": null,
+    "Chameleon_TempC": "NULL",
+    "Chameleon_R1_Ohm_Comp": "NULL",
+    "Chameleon_R2_Ohm_Comp": "NULL",
+    "Chameleon_R3_Ohm_Comp": "NULL",
+    "Chameleon_Array_ID": "NULL",
+    "Node_type": "LSN50"
+  }
+};
+
+const SNAP_PREFIX = [0x03, 0xf2, 0x07, 0xe4, 0x0b, 0xd6, 0x08, 0x21];
+const SNAP_ID = [0x28, 0x6d, 0x6a, 0xdb, 0x0f, 0x00, 0x00, 0xf1];
+function be32(n) { return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]; }
+function snapV1(flags, comp, raw) {
+  return SNAP_PREFIX.concat([1, flags, 0x07, 0xc3], comp.flatMap(be32), raw.flatMap(be32), SNAP_ID);
+}
+function snapV2(flags, comp) {
+  return SNAP_PREFIX.concat([2, flags, 0x07, 0xc3], comp.flatMap(be32), SNAP_ID);
+}
+const OPEN_VALUE = 9999999;
+const snapCases = {
+  v1_healthy: snapV1(0, [1100, 10100, 101200], [1200, 10200, 102200]),
+  v1_9999999: snapV1(0, [OPEN_VALUE, OPEN_VALUE, OPEN_VALUE], [OPEN_VALUE, OPEN_VALUE, OPEN_VALUE]),
+  v1_ch1open: snapV1(0x10, [10000000, 10100, 101200], [1200, 10200, 102200]),
+  v1_fault: snapV1(7, [0, 0, 0], [0, 0, 0]),
+  v2_healthy: snapV2(0, [1100, 10100, 101200]),
+  v2_9999999: snapV2(0, [OPEN_VALUE, OPEN_VALUE, OPEN_VALUE]),
+  v2_open: snapV2(0, [10000000, 10100, 101200]),
+  v2_fault: snapV2(7, [0, 0, 0])
+};
+// v1 9999999 unchanged, v2 9999999 unchanged, v1/v2 snapshots identical
+Object.keys(snapCases).forEach((name) => {
+  assert.strictEqual(JSON.stringify(decode(snapCases[name])), JSON.stringify(V1V2_SNAPSHOT[name]), 'snapshot ' + name);
+});
+assert.strictEqual(decode(snapCases.v1_9999999).Chameleon_R1_Ohm_Comp, OPEN_VALUE, 'v1 9999999 unchanged');
+assert.strictEqual(decode(snapCases.v2_9999999).Chameleon_R2_Ohm_Comp, OPEN_VALUE, 'v2 9999999 unchanged');
+
+// ---- V3 (VIA IM6) frames.
+// V3_HEALTHY_R2_OPEN is the shared healthy vector: the Chameleon firmware task
+// copies these exact 41 bytes into its own tests. Keep it a single constant.
+// Layout: 0-7 stock prefix, 8 version 3, 9 flags, 10-11 temp x100, 12-20 comp R1-R3 (u24),
+// 21-29 raw R1-R3 (u24), 30-37 array ID, 38 IM6 status, 39-40 reference ohm (u16, 0xFFFF = not read).
+const V3_HEALTHY_R2_OPEN = [
+  0x03, 0xf2, 0x07, 0xe4, 0x0b, 0xd6, 0x08, 0x21,
+  0x03,
+  0x00,
+  0x07, 0xc3,
+  0x00, 0x04, 0x4c,
+  0x98, 0x96, 0x7f,
+  0x01, 0x8b, 0x50,
+  0x00, 0x04, 0xb0,
+  0x98, 0x96, 0x7f,
+  0x01, 0x8f, 0x38,
+  0x28, 0x6d, 0x6a, 0xdb, 0x0f, 0x00, 0x00, 0xf1,
+  0x07,
+  0x27, 0x10
+];
+assert.strictEqual(V3_HEALTHY_R2_OPEN.length, 41);
+
+function v3(mods) {
+  const f = V3_HEALTHY_R2_OPEN.slice();
+  Object.keys(mods).forEach((k) => { f[Number(k)] = mods[k]; });
+  return f;
+}
+function u24(n) { return [(n >>> 16) & 255, (n >>> 8) & 255, n & 255]; }
+function put(frame, offset, bytes) {
+  bytes.forEach((b, i) => { frame[offset + i] = b; });
+  return frame;
+}
+
+const v3Healthy = decode(V3_HEALTHY_R2_OPEN);
+assert.strictEqual(v3Healthy.Work_mode, '3ADC+IIC');
+assert.strictEqual(v3Healthy.BatV, 3.3);
+assert.strictEqual(v3Healthy.Illum, undefined);
+assert.strictEqual(v3Healthy.Chameleon_Payload_Version, 3);
+assert.strictEqual(v3Healthy.Chameleon_Status_Flags, 0);
+assert.strictEqual(v3Healthy.Chameleon_I2C_Missing, false);
+assert.strictEqual(v3Healthy.Chameleon_Timeout, false);
+assert.strictEqual(v3Healthy.Chameleon_Temp_Fault, false);
+assert.strictEqual(v3Healthy.Chameleon_ID_Fault, false);
+assert.strictEqual(v3Healthy.Chameleon_Data_Invalid, false);
+assert.strictEqual(v3Healthy.Chameleon_CH1_Open, false);
+assert.strictEqual(v3Healthy.Chameleon_CH2_Open, true, 'open detected from value although flag unset');
+assert.strictEqual(v3Healthy.Chameleon_CH3_Open, false);
+assert.strictEqual(v3Healthy.Chameleon_TempC, 19.87);
+assert.strictEqual(v3Healthy.Chameleon_R1_Ohm_Comp, 1100);
+assert.strictEqual(v3Healthy.Chameleon_R2_Ohm_Comp, 'NULL');
+assert.strictEqual(v3Healthy.Chameleon_R3_Ohm_Comp, 101200);
+assert.strictEqual(v3Healthy.Chameleon_R1_Ohm_Raw, 1200);
+assert.strictEqual(v3Healthy.Chameleon_R2_Ohm_Raw, 'NULL');
+assert.strictEqual(v3Healthy.Chameleon_R3_Ohm_Raw, 102200);
+assert.strictEqual(v3Healthy.Chameleon_Array_ID, '286D6ADB0F0000F1');
+assert.strictEqual(v3Healthy.Chameleon_Module_Status, 0x07);
+assert.strictEqual(v3Healthy.Chameleon_Ref_Ohm, 10000);
+assert.strictEqual(v3Healthy.Chameleon_Ref_OK, true);
+
+// v3 partial open (comp): only compensated reaches the open value
+const v3OpenComp = decode(put(v3({}), 21, u24(5000)));
+assert.strictEqual(v3OpenComp.Chameleon_CH2_Open, true);
+assert.strictEqual(v3OpenComp.Chameleon_R2_Ohm_Comp, 'NULL');
+assert.strictEqual(v3OpenComp.Chameleon_R2_Ohm_Raw, 'NULL');
+assert.strictEqual(v3OpenComp.Chameleon_R1_Ohm_Comp, 1100);
+
+// v3 partial open (raw only): raw reaches the open value, compensated is finite
+const v3OpenRaw = decode(put(put(v3({}), 15, u24(10100)), 24, u24(OPEN_VALUE)));
+assert.strictEqual(v3OpenRaw.Chameleon_CH2_Open, true);
+assert.strictEqual(v3OpenRaw.Chameleon_R2_Ohm_Comp, 'NULL');
+assert.strictEqual(v3OpenRaw.Chameleon_R2_Ohm_Raw, 'NULL');
+assert.strictEqual(v3OpenRaw.Chameleon_R3_Ohm_Comp, 101200);
+
+// v3 flag-open: CH1_OPEN flag with finite values still nulls CH1
+const v3FlagOpen = decode(v3({ 9: 0x10 }));
+assert.strictEqual(v3FlagOpen.Chameleon_CH1_Open, true);
+assert.strictEqual(v3FlagOpen.Chameleon_R1_Ohm_Comp, 'NULL');
+assert.strictEqual(v3FlagOpen.Chameleon_R1_Ohm_Raw, 'NULL');
+
+// v3 probe not ok: status bit0 set, bit1 (FRESH) clear => temp and ID faults
+const v3Probe = decode(v3({ 38: 0x01 }));
+assert.strictEqual(v3Probe.Chameleon_Temp_Fault, true);
+assert.strictEqual(v3Probe.Chameleon_ID_Fault, true);
+assert.strictEqual(v3Probe.Chameleon_TempC, 'NULL');
+assert.strictEqual(v3Probe.Chameleon_Array_ID, 'NULL');
+assert.strictEqual(v3Probe.Chameleon_Data_Invalid, false);
+assert.strictEqual(v3Probe.Chameleon_R1_Ohm_Comp, 1100);
+assert.strictEqual(v3Probe.Chameleon_Module_Status, 0x01);
+
+// v3 ref drift
+const v3Drift = decode(v3({ 39: 0x27, 40: 0x74 }));
+assert.strictEqual(v3Drift.Chameleon_Ref_Ohm, 10100);
+assert.strictEqual(v3Drift.Chameleon_Ref_OK, false);
+assert.strictEqual(v3Drift.Chameleon_Data_Invalid, false);
+assert.strictEqual(v3Drift.Chameleon_R1_Ohm_Comp, 1100);
+assert.strictEqual(v3Drift.Chameleon_R3_Ohm_Raw, 102200);
+
+// v3 ref gross
+const v3Gross = decode(v3({ 39: 0x2a, 40: 0xf8 }));
+assert.strictEqual(v3Gross.Chameleon_Ref_Ohm, 11000);
+assert.strictEqual(v3Gross.Chameleon_Ref_OK, false);
+assert.strictEqual(v3Gross.Chameleon_Data_Invalid, true);
+assert.strictEqual(v3Gross.Chameleon_R1_Ohm_Comp, 'NULL');
+assert.strictEqual(v3Gross.Chameleon_R3_Ohm_Comp, 'NULL');
+assert.strictEqual(v3Gross.Chameleon_R1_Ohm_Raw, 'NULL');
+assert.strictEqual(v3Gross.Chameleon_Array_ID, 'NULL');
+
+// v3 ref not read
+const v3NoRef = decode(v3({ 39: 0xff, 40: 0xff }));
+assert.strictEqual(v3NoRef.Chameleon_Ref_Ohm, 'NULL');
+assert.strictEqual(v3NoRef.Chameleon_Ref_OK, 'NULL');
+assert.strictEqual(v3NoRef.Chameleon_Data_Invalid, false);
+assert.strictEqual(v3NoRef.Chameleon_R1_Ohm_Comp, 1100);
+
+// v3 timeout: status 0x00 was read but FRESH is clear, so no probe fault is raised
+const v3Timeout = decode(v3({ 9: 0x02, 38: 0x00 }));
+assert.strictEqual(v3Timeout.Chameleon_Timeout, true);
+assert.strictEqual(v3Timeout.Chameleon_Data_Invalid, true);
+assert.strictEqual(v3Timeout.Chameleon_Temp_Fault, false);
+assert.strictEqual(v3Timeout.Chameleon_ID_Fault, false);
+assert.strictEqual(v3Timeout.Chameleon_R1_Ohm_Comp, 'NULL');
+assert.strictEqual(v3Timeout.Chameleon_Array_ID, 'NULL');
+
+// v3 i2c missing: status not read, no probe faults
+const v3Missing = decode(v3({ 9: 0x01, 38: 0x00, 39: 0xff, 40: 0xff }));
+assert.strictEqual(v3Missing.Chameleon_I2C_Missing, true);
+assert.strictEqual(v3Missing.Chameleon_Data_Invalid, true);
+assert.strictEqual(v3Missing.Chameleon_Temp_Fault, false);
+assert.strictEqual(v3Missing.Chameleon_ID_Fault, false);
+assert.strictEqual(v3Missing.Chameleon_TempC, 'NULL');
+assert.strictEqual(v3Missing.Chameleon_R2_Ohm_Comp, 'NULL');
+assert.strictEqual(v3Missing.Chameleon_Ref_Ohm, 'NULL');
+
+// v3 short frame (40 bytes): stock decode, no Chameleon keys
+const v3Short = decode(V3_HEALTHY_R2_OPEN.slice(0, 40));
+assert.strictEqual(v3Short.Chameleon_Payload_Version, undefined);
+assert.strictEqual(v3Short.Chameleon_Data_Invalid, undefined);
+assert.strictEqual(v3Short.Work_mode, '3ADC+IIC');
+
 console.log('LSN50 Chameleon codec checks passed');
