@@ -1,0 +1,123 @@
+{
+  "name": "device-installation-location-read-scoped",
+  "description": "Device installation-location reads in scoped mode with a viewer, fresh zone grants and revocation, zone ownership and the weather-device exception.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed",
+      "sql": "INSERT INTO installation_identity(singleton_id,installation_uuid,current_gateway_device_eui,created_at,updated_at)\nVALUES(1,'10000000-0000-4000-8000-000000000001','0016C001F1000001','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')\nON CONFLICT(singleton_id) DO UPDATE SET installation_uuid=excluded.installation_uuid,\ncurrent_gateway_device_eui=excluded.current_gateway_device_eui,recovery_state='ACTIVE',recovery_operation_uuid=NULL;\nINSERT INTO devices(deveui,name,type_id,created_at,updated_at,gateway_device_eui,deleted_at,sync_version) VALUES\n('A100000000000001','Synthetic located','KIWI_SENSOR','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','0016c001f1000001',NULL,1),\n('A100000000000002','Synthetic unknown','KIWI_SENSOR','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,NULL,1),\n('A100000000000003','Synthetic foreign','KIWI_SENSOR','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','0016C001F1000002',NULL,1),\n('A100000000000004','Synthetic archived','KIWI_SENSOR','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z',1),\n('A100000000000005','Synthetic weather','SENSECAP_S2120','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,NULL,1),\n('A100000000000006','Synthetic history limit','KIWI_SENSOR','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,NULL,1);\nINSERT INTO device_installation_location_revisions(revision_uuid,device_eui,installation_uuid,source_gateway_device_eui,revision_no,latitude,longitude,vertical_reference,coordinate_source,effective_from,recorded_at,supersedes_revision_uuid,created_at) VALUES\n('10000000-0000-4000-8000-000000000101','A100000000000001','10000000-0000-4000-8000-000000000001','0016C001F1000001',1,10,20,NULL,'manual','2000-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z'),\n('10000000-0000-4000-8000-000000000102','A100000000000001','10000000-0000-4000-8000-000000000001','0016C001F1000001',2,11,21,NULL,'manual','2001-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z'),\n('10000000-0000-4000-8000-000000000103','A100000000000001','10000000-0000-4000-8000-000000000001','0016C001F1000001',3,12.5,22,'msl','manual','2001-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','10000000-0000-4000-8000-000000000102','2026-01-01T00:00:00.000Z'),\n('10000000-0000-4000-8000-000000000104','A100000000000001','10000000-0000-4000-8000-000000000001','0016C001F1000001',4,13,23,NULL,'manual','9999-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z'),\n('10000000-0000-4000-8000-000000000105','A100000000000001','10000000-0000-4000-8000-000000000002',NULL,5,14,24,NULL,'manual','2001-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z'),\n('10000000-0000-4000-8000-000000000106','A100000000000001','10000000-0000-4000-8000-000000000001','0016C001F1000001',6,15,25,NULL,'manual','2000-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z'),\n('10000000-0000-4000-8000-000000000107','A100000000000002','10000000-0000-4000-8000-000000000002',NULL,1,16,26,NULL,'manual','2001-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z');\nINSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(999,'neighbour','synthetic-not-a-hash','2026-01-01T00:00:00.000Z','researcher','10000000-0000-4000-8000-000000000012');\nINSERT INTO irrigation_zones(name,user_id,timezone,zone_uuid,gateway_device_eui,created_at,updated_at,sync_version)\nVALUES('Synthetic neighbour zone',999,'UTC','10000000-0000-4000-8000-000000000011','0016C001F1000001','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',1);\nUPDATE devices SET irrigation_zone_id=(SELECT id FROM irrigation_zones WHERE zone_uuid='10000000-0000-4000-8000-000000000011') WHERE deveui='A100000000000001';\nUPDATE users SET role='viewer' WHERE username='farmer'"
+    },
+    {
+      "id": "known-out-of-scope",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000001/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "zoneless-nonweather",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000002/installation-location/revisions",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "weather-exception",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000005/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "foreign-gateway-before-scope",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000003/installation-location/revisions",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "grant-zone",
+      "sql": "INSERT INTO user_zone_assignments(assignment_uuid,user_uuid,zone_uuid,created_at) SELECT '10000000-0000-4000-8000-000000000013',user_uuid,'10000000-0000-4000-8000-000000000011','2026-01-01T00:00:00.000Z' FROM users WHERE username='farmer'"
+    },
+    {
+      "id": "viewer-granted-current",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000001/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "viewer-granted-history",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000001/installation-location/revisions",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "revoke-zone",
+      "sql": "UPDATE user_zone_assignments SET deleted_at='2026-01-01T00:00:00.000Z' WHERE zone_uuid='10000000-0000-4000-8000-000000000011'"
+    },
+    {
+      "id": "revoked-fresh",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000001/installation-location/revisions",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "transfer-zone",
+      "sql": "UPDATE irrigation_zones SET user_id=(SELECT id FROM users WHERE username='farmer') WHERE zone_uuid='10000000-0000-4000-8000-000000000011'"
+    },
+    {
+      "id": "owned-zone",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000001/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "disable-actor",
+      "sql": "UPDATE users SET disabled_at='2026-01-01T00:00:00.000Z' WHERE username='farmer'"
+    },
+    {
+      "id": "disabled-weather",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000005/installation-location",
+        "auth": "token"
+      }
+    }
+  ]
+}

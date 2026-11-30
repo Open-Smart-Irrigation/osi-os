@@ -1,0 +1,200 @@
+{
+  "name": "device-installation-location-read-legacy",
+  "description": "Device installation-location reads in legacy mode with synthetic active and foreign identities, corrections, case handling and the fixed revision limit.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed",
+      "sql": "INSERT INTO installation_identity(singleton_id,installation_uuid,current_gateway_device_eui,created_at,updated_at)\nVALUES(1,'10000000-0000-4000-8000-000000000001','0016C001F1000001','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')\nON CONFLICT(singleton_id) DO UPDATE SET installation_uuid=excluded.installation_uuid,\ncurrent_gateway_device_eui=excluded.current_gateway_device_eui,recovery_state='ACTIVE',recovery_operation_uuid=NULL;\nINSERT INTO devices(deveui,name,type_id,created_at,updated_at,gateway_device_eui,deleted_at,sync_version) VALUES\n('A100000000000001','Synthetic located','KIWI_SENSOR','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','0016c001f1000001',NULL,1),\n('A100000000000002','Synthetic unknown','KIWI_SENSOR','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,NULL,1),\n('A100000000000003','Synthetic foreign','KIWI_SENSOR','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','0016C001F1000002',NULL,1),\n('A100000000000004','Synthetic archived','KIWI_SENSOR','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z',1),\n('A100000000000005','Synthetic weather','SENSECAP_S2120','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,NULL,1),\n('A100000000000006','Synthetic history limit','KIWI_SENSOR','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,NULL,1);\nINSERT INTO device_installation_location_revisions(revision_uuid,device_eui,installation_uuid,source_gateway_device_eui,revision_no,latitude,longitude,vertical_reference,coordinate_source,effective_from,recorded_at,supersedes_revision_uuid,created_at) VALUES\n('10000000-0000-4000-8000-000000000101','A100000000000001','10000000-0000-4000-8000-000000000001','0016C001F1000001',1,10,20,NULL,'manual','2000-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z'),\n('10000000-0000-4000-8000-000000000102','A100000000000001','10000000-0000-4000-8000-000000000001','0016C001F1000001',2,11,21,NULL,'manual','2001-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z'),\n('10000000-0000-4000-8000-000000000103','A100000000000001','10000000-0000-4000-8000-000000000001','0016C001F1000001',3,12.5,22,'msl','manual','2001-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','10000000-0000-4000-8000-000000000102','2026-01-01T00:00:00.000Z'),\n('10000000-0000-4000-8000-000000000104','A100000000000001','10000000-0000-4000-8000-000000000001','0016C001F1000001',4,13,23,NULL,'manual','9999-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z'),\n('10000000-0000-4000-8000-000000000105','A100000000000001','10000000-0000-4000-8000-000000000002',NULL,5,14,24,NULL,'manual','2001-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z'),\n('10000000-0000-4000-8000-000000000106','A100000000000001','10000000-0000-4000-8000-000000000001','0016C001F1000001',6,15,25,NULL,'manual','2000-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z'),\n('10000000-0000-4000-8000-000000000107','A100000000000002','10000000-0000-4000-8000-000000000002',NULL,1,16,26,NULL,'manual','2001-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',NULL,'2026-01-01T00:00:00.000Z');\nWITH RECURSIVE revisions(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM revisions WHERE n<201)\nINSERT INTO device_installation_location_revisions(revision_uuid,device_eui,installation_uuid,revision_no,latitude,longitude,coordinate_source,effective_from,recorded_at,created_at)\nSELECT printf('10000000-0000-4000-8001-%012d',n),'A100000000000006','10000000-0000-4000-8000-000000000001',n,1,2,'manual','2000-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z' FROM revisions"
+    },
+    {
+      "id": "no-bearer-before-eui",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/bad/installation-location"
+      }
+    },
+    {
+      "id": "invalid-bearer-before-eui",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/bad/installation-location",
+        "headers": {
+          "Authorization": "Bearer invalid"
+        }
+      }
+    },
+    {
+      "id": "invalid-eui",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/bad/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "normalized-eui",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/%20a10000000000000%31%20/installation-location?at=bad",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "encoded-slash-eui",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A10000000000000%2F/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "path-case",
+      "http": {
+        "method": "GET",
+        "path": "/api/Devices/A100000000000001/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "trailing-slash",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000001/installation-location/",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "head-authenticated",
+      "http": {
+        "method": "HEAD",
+        "path": "/api/devices/A100000000000001/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "current-no-as-of-query",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000001/installation-location?at=9999-01-01T00:00:00.000Z",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "history-order-and-installation",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000001/installation-location/revisions?limit=1&offset=2",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "history-fixed-cap",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000006/installation-location/revisions?limit=201&offset=1",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "unknown",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000002/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "empty-history",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000002/installation-location/revisions",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "foreign-gateway",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000003/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "archived-device",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000004/installation-location/revisions",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "missing-device",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000099/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "supersede-current-with-future",
+      "sql": "UPDATE device_installation_location_revisions SET supersedes_revision_uuid='10000000-0000-4000-8000-000000000103' WHERE device_eui='A100000000000001' AND revision_no=4"
+    },
+    {
+      "id": "current-excludes-even-future-superseders",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000001/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "pause-installation",
+      "sql": "UPDATE installation_identity SET recovery_state='RESTORING',recovery_operation_uuid='synthetic-operation' WHERE singleton_id=1"
+    },
+    {
+      "id": "inactive-installation",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000001/installation-location",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "disable-actor",
+      "sql": "UPDATE users SET disabled_at='2026-01-01T00:00:00.000Z' WHERE username='farmer'"
+    },
+    {
+      "id": "disabled-before-identity",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A100000000000001/installation-location/revisions",
+        "auth": "token"
+      }
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+{
+  "name": "sdi12-probe-profiles",
+  "description": "Record with and without --scoped. Synthetic bearer tokens and users only. Profile reads should leave tables, radio and MQTT untouched.",
+  "steps": [
+    {
+      "id": "seed-users",
+      "sql": "INSERT INTO users (id, username, password_hash, created_at, role, user_uuid, disabled_at) VALUES (910001, 'sdi12-profile-viewer', 'synthetic-unused', '2026-01-01T00:00:00.000Z', 'viewer', '4ed3fd5d-e900-47c0-b136-3034d3000001', NULL), (910002, 'sdi12-profile-disabled', 'synthetic-unused', '2026-01-01T00:00:00.000Z', 'viewer', '4ed3fd5d-e900-47c0-b136-3034d3000002', '2026-01-02T00:00:00.000Z');"
+    },
+    {
+      "id": "missing-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/sdi12/probe-profiles"
+      }
+    },
+    {
+      "id": "bad-signature",
+      "http": {
+        "method": "GET",
+        "path": "/api/sdi12/probe-profiles",
+        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMSwidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLXZpZXdlciJ9.invalid"
+      }
+    },
+    {
+      "id": "expired",
+      "http": {
+        "method": "GET",
+        "path": "/api/sdi12/probe-profiles",
+        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMSwidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLXZpZXdlciIsImV4cCI6MX0.3N_dwYlXvalRf6yyjX8FsYBZj8sY6Kz1nG8oUKEZbUA"
+      }
+    },
+    {
+      "id": "signed-null",
+      "http": {
+        "method": "GET",
+        "path": "/api/sdi12/probe-profiles",
+        "auth": "Bearer bnVsbA.Sjgd8dhZe5qhjvqc8L474bTQV2UORpfNCDxX1PLUqbw"
+      }
+    },
+    {
+      "id": "enabled-viewer",
+      "http": {
+        "method": "GET",
+        "path": "/api/sdi12/probe-profiles",
+        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMSwidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLXZpZXdlciJ9.vmdh_6vLBOjc7BSqmuLcFk_lCt1m6rqVseFN272-zmA"
+      }
+    },
+    {
+      "id": "disabled-viewer",
+      "http": {
+        "method": "GET",
+        "path": "/api/sdi12/probe-profiles",
+        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMiwidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLWRpc2FibGVkIn0.nyeX71rmS3X9cmQlf9ElUW8SrNatVnSm9u3wkC7dCmY"
+      }
+    },
+    {
+      "id": "unknown-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/sdi12/probe-profiles",
+        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMywidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLXVua25vd24ifQ.EtcSgdrBJ9N_nuUFFfnsxZSwOggQLfWKW9zUa45epak"
+      }
+    },
+    {
+      "id": "wrong-username",
+      "http": {
+        "method": "GET",
+        "path": "/api/sdi12/probe-profiles",
+        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMSwidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLW90aGVyIn0.wIIWOPlRRrct2rwJ9Z1BMQtsdR-__CEXQloyKhKPScI"
+      }
+    },
+    {
+      "id": "case-and-trailing-slash",
+      "http": {
+        "method": "GET",
+        "path": "/api/SDI12/Probe-Profiles/?unused=1",
+        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMSwidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLXZpZXdlciJ9.vmdh_6vLBOjc7BSqmuLcFk_lCt1m6rqVseFN272-zmA"
+      }
+    },
+    {
+      "id": "head",
+      "http": {
+        "method": "HEAD",
+        "path": "/api/sdi12/probe-profiles",
+        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMSwidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLXZpZXdlciJ9.vmdh_6vLBOjc7BSqmuLcFk_lCt1m6rqVseFN272-zmA"
+      }
+    },
+    {
+      "id": "head-missing-bearer",
+      "http": {
+        "method": "HEAD",
+        "path": "/api/sdi12/probe-profiles"
+      }
+    }
+  ]
+}

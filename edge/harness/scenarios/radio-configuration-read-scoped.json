@@ -1,0 +1,225 @@
+{
+  "name": "radio-configuration-read-scoped",
+  "description": "Read-only radio configuration and revision history with scoped access.",
+  "steps": [
+    {
+      "id": "seed",
+      "sql": "INSERT INTO users (id,username,password_hash,created_at,role,user_uuid) VALUES\n  (701,'radio-viewer','synthetic-unused','2024-10-16T00:00:00.000Z','viewer','fe170000-0000-4000-8000-000000000010'),\n  (702,'radio-admin','synthetic-unused','2024-10-16T00:00:00.000Z','admin','fe170000-0000-4000-8000-000000000011');\nINSERT INTO installation_identity(singleton_id,installation_uuid,current_gateway_device_eui,created_at,updated_at)\nVALUES(1,'fe170000-0000-4000-8000-000000000001','0016C001F1000001','2024-10-16T00:00:00.000Z','2024-10-16T00:00:00.000Z')\nON CONFLICT(singleton_id) DO UPDATE SET installation_uuid=excluded.installation_uuid,\n  current_gateway_device_eui=excluded.current_gateway_device_eui,recovery_state='ACTIVE',recovery_operation_uuid=NULL;\nINSERT INTO irrigation_zones (id,name,user_id,zone_uuid) VALUES\n  (701,'Owned',701,'fe170000-0000-4000-8000-000000000021'), (702,'Assigned',702,'fe170000-0000-4000-8000-000000000022');\nINSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,gateway_device_eui,deleted_at,created_at,updated_at) VALUES\n  ('A8404100000000A1','Owned','KIWI_SENSOR',701,701,lower('0016C001F1000001'),NULL,'2024-10-16T00:00:00.000Z','2024-10-16T00:00:00.000Z'),\n  ('A8404100000000A2','Assigned','KIWI_SENSOR',702,702,'0016C001F1000001',NULL,'2024-10-16T00:00:00.000Z','2024-10-16T00:00:00.000Z'),\n  ('A8404100000000A3','Zoneless','KIWI_SENSOR',701,NULL,'',NULL,'2024-10-16T00:00:00.000Z','2024-10-16T00:00:00.000Z'),\n  ('A8404100000000A4','Weather','SENSECAP_S2120',NULL,NULL,'',NULL,'2024-10-16T00:00:00.000Z','2024-10-16T00:00:00.000Z'),\n  ('A8404100000000A5','Remote','SENSECAP_S2120',NULL,NULL,'0016C001F1000002',NULL,'2024-10-16T00:00:00.000Z','2024-10-16T00:00:00.000Z'),\n  ('A8404100000000A6','Deleted','KIWI_SENSOR',701,701,'0016C001F1000001','2024-10-16T00:00:00.000Z','2024-10-16T00:00:00.000Z','2024-10-16T00:00:00.000Z');\nINSERT INTO device_radio_configuration_revisions\n  (revision_uuid,device_eui,installation_uuid,source_gateway_device_eui,base_revision_uuid,\n   revision_no,tx_power_dbm,antenna_gain_dbi,feeder_loss_db,configuration_source,effective_from,\n   recorded_at,actor_user_uuid,supersedes_revision_uuid,sync_version,created_at)\nVALUES\n  ('past','A8404100000000A1','fe170000-0000-4000-8000-000000000001','0016C001F1000001',NULL,1,8.5,NULL,NULL,'manual','2024-10-16T00:00:00.000Z','2024-10-16T00:00:00.000Z','fe170000-0000-4000-8000-000000000010',NULL,1,'2024-10-16T00:00:00.000Z'),\n  ('before-correction','A8404100000000A1','fe170000-0000-4000-8000-000000000001','0016C001F1000001','past',2,10,1.5,0.75,'manual','2024-11-16T00:00:00.000Z','2024-11-16T00:00:00.000Z','fe170000-0000-4000-8000-000000000010',NULL,2,'2024-11-16T00:00:00.000Z'),\n  ('correction','A8404100000000A1','fe170000-0000-4000-8000-000000000001','0016C001F1000001','before-correction',3,11,1.5,0.75,'manual','2024-11-16T00:00:00.000Z','2024-11-16T00:00:00.000Z','fe170000-0000-4000-8000-000000000010','before-correction',3,'2024-11-16T00:00:00.000Z'),\n  ('future','A8404100000000A1','fe170000-0000-4000-8000-000000000001','0016C001F1000001','correction',4,12,NULL,NULL,'manual','2099-11-16T00:00:00.000Z','2024-11-16T00:00:00.000Z','fe170000-0000-4000-8000-000000000010',NULL,4,'2024-11-16T00:00:00.000Z'),\n  ('other-installation','A8404100000000A1','fe170000-0000-4000-8000-000000000002','0016C001F1000002',NULL,5,99,NULL,NULL,'manual','2024-11-16T00:00:00.000Z','2024-11-16T00:00:00.000Z','fe170000-0000-4000-8000-000000000010',NULL,5,'2024-11-16T00:00:00.000Z');\nUPDATE device_radio_configuration_revisions SET feeder_loss_db=x'00ff' WHERE revision_uuid='correction';"
+    },
+    {
+      "id": "unauthenticated",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A1/radio-configuration"
+      }
+    },
+    {
+      "id": "bad-token",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A1/radio-configuration/revisions",
+        "auth": "Bearer abc.def"
+      }
+    },
+    {
+      "id": "expired",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A1/radio-configuration",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjF9.6D4p1ic0DSlFb2oQlN1kj9-wq0xj2Wn_8ClLq9jgfps"
+      }
+    },
+    {
+      "id": "wrong-username",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A1/radio-configuration/revisions",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyZW5hbWVkIiwiZXhwIjowfQ.rMepDDeJSg-DzsQBxEPuOetoUi3m8j47M1XeZJkaNVk"
+      }
+    },
+    {
+      "id": "invalid-eui",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/bad/radio-configuration",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "literal-case",
+      "http": {
+        "method": "GET",
+        "path": "/api/Devices/A8404100000000A1/radio-configuration",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "trailing-slash",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A1/radio-configuration/revisions/",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "encoded-eui",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/%20a8404100000000a1%20/radio-configuration",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "current-ignores-query-at",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A1/radio-configuration?at=2020-01-01T00%3A00%3A00Z",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "history-ignores-client-limit",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A1/radio-configuration/revisions?limit=1",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "other-gateway",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A5/radio-configuration",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "deleted-device",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A6/radio-configuration/revisions",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "missing-device",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A7/radio-configuration",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "weather-unknown",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A4/radio-configuration",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "weather-history-empty",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A4/radio-configuration/revisions",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "scoped-unassigned-owner",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A3/radio-configuration",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "scoped-ungranted-zone",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A2/radio-configuration/revisions",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "scoped-admin-no-wildcard",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A1/radio-configuration",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMiwidXNlcm5hbWUiOiJyYWRpby1hZG1pbiIsImV4cCI6MH0.w4mgLB3ZjEQ1l7Y-V5fiwXpOe_F-Vq1ZTxZcbqU9Ms8"
+      }
+    },
+    {
+      "id": "grant-zone",
+      "sql": "INSERT INTO user_zone_assignments(assignment_uuid,user_uuid,zone_uuid,created_at)\n      VALUES('fe170000-0000-4000-8000-000000000031','fe170000-0000-4000-8000-000000000010','fe170000-0000-4000-8000-000000000022','2024-10-16T00:00:00.000Z')"
+    },
+    {
+      "id": "viewer-fresh-grant",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A2/radio-configuration",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "viewer-granted-history",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A2/radio-configuration/revisions",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "revoke-zone",
+      "sql": "UPDATE user_zone_assignments SET deleted_at='2024-10-16T00:00:00.000Z' WHERE user_uuid='fe170000-0000-4000-8000-000000000010'"
+    },
+    {
+      "id": "viewer-fresh-revoke",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A2/radio-configuration/revisions",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "delete-owned-zone",
+      "sql": "UPDATE irrigation_zones SET deleted_at='2024-10-16T00:00:00.000Z' WHERE id=701"
+    },
+    {
+      "id": "scoped-deleted-zone",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A1/radio-configuration",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "disable-viewer",
+      "sql": "UPDATE users SET disabled_at='0' WHERE id=701"
+    },
+    {
+      "id": "disabled-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A1/radio-configuration",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    },
+    {
+      "id": "enable-viewer",
+      "sql": "UPDATE users SET disabled_at='' WHERE id=701"
+    },
+    {
+      "id": "lose-active-gateway",
+      "sql": "UPDATE installation_identity SET current_gateway_device_eui=NULL"
+    },
+    {
+      "id": "no-active-gateway",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A8404100000000A1/radio-configuration/revisions",
+        "auth": "Bearer eyJ1c2VySWQiOjcwMSwidXNlcm5hbWUiOiJyYWRpby12aWV3ZXIiLCJleHAiOjB9.cKcf0ASyvS7Am8KLroOWV7FU44R-THkcj_tEc8v1fA8"
+      }
+    }
+  ]
+}
