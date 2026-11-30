@@ -7,6 +7,7 @@ semantics: the `osi-agronomy-sensors-reference` skill.
 
 - `chameleon_calibrations` — keyed by `array_id` (uppercase 16-char hex). Source via.farm; bundled into firmware seed before release.
 - `chameleon_calibration_misses` — negative cache (24h TTL) for unknown array_ids.
+- The VIA IM6 module (payload V3) is a reader change, not a calibration change: calibration is still keyed by the array ID and uses the same coefficients. Detail: [Chameleon integration](../chameleon-integration.md#v3-via-im6-module).
 - `chameleon_readings.calibration_status` — `'calibrated'`, `'pending'`, or `'unknown'`.
 - **LSN50 Chameleon wiring:** when SDA/SCL are connected directly to the LSN50 STM32 I2C pins, power the VIA Chameleon I2C reader from LSN50 `VDD` (same 3.3-3.6 V rail as the bus). Do **not** power it from switched 5 V unless a proper bidirectional I2C level shifter and power isolation are added; the reader pull-ups follow VCC and switched-off 5 V can leave the board back-powered through SDA/SCL. See the field incident analysis in [docs/hardware/chameleon-reference.md](../hardware/chameleon-reference.md#field-incident-reader-powered-from-a-different-rail-than-the-bus).
 - **Edge endpoints:** `POST /api/devices/:deveui/chameleon/refresh-calibration` (sync worker fetches from cloud), `PUT /api/devices/:deveui/chameleon/depth` (depth-only save, replaces old chameleon-config).

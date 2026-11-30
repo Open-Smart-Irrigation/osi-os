@@ -74,6 +74,16 @@ The custom firmware (`feature/chameleon-i2c-reader` in `Project-OSI/LoRa_STM32`)
 
 Earlier firmware does not include `Chameleon_Payload_Version`. The decoder falls back to the V1 path (no `data_invalid`, no `comp_pending`). Devices still running V1.5 can coexist with V2 devices on the same gateway.
 
+### V3 (VIA IM6 module)
+
+V3 is the payload of the LSN50 firmware that reads the Chameleon through the VIA IM6 module. It is a 41-byte frame on FPort 2 with `Chameleon_Payload_Version` 3. The decoder (`dragino_lsn50_decoder.js`) emits every V1 key plus `Chameleon_Data_Invalid`, `Chameleon_Module_Status` (the IM6 status byte), `Chameleon_Ref_Ohm` (the module's reference-resistor reading) and `Chameleon_Ref_OK`. A frame shorter than 41 bytes decodes as a stock LSN50 frame with no Chameleon keys.
+
+- **Open channel.** V1 and V2 treat a resistance of 10,000,000 as open. V3 treats a channel as open when its compensated or raw value is 9,999,999 or higher, or when its CH_OPEN flag is set. An open channel reports `NULL` for both resistances and `Chameleon_CHn_Open` true, so its `swt_n` stays null while the other channels keep theirs.
+- **Invalid frames.** I2C missing, a timeout, or a reference reading outside 9,500 to 10,500 Ohm sets `Chameleon_Data_Invalid`. All resistances, the temperature and the array ID are then `NULL`, and the edge stores `data_invalid = 1` with no SWT. A reference between 9,980 and 10,020 Ohm is `Chameleon_Ref_OK`; one in the gaps on either side clears `Chameleon_Ref_OK` but leaves the data valid, and a reference of 0xFFFF (not read) gives `NULL` for both. A temperature or ID probe fault nulls only `Chameleon_TempC` and `Chameleon_Array_ID`.
+- **Storage.** `chameleon_readings.payload_version` is 3. The reading goes through the same Normalize, insert, link and calibration backfill path as V1 and V2.
+- **Scheduler interlock.** A row whose `payload_version` is neither NULL, 1 nor 2 never feeds a valve decision. The threshold scheduler's SWT mean query skips it, and the conditional-irrigation eligibility checks refuse it (`payload_version_unqualified`, and the linked-sample filter). V3 data is recorded and shown, and drives no valve until a later change qualifies it.
+- **Proof.** `scripts/verify-lsn50-chameleon-persistence.js` runs the shared healthy V3 vector with R2 open through the codec, the shipped decode and apply nodes, the SQLite write and link, a calibration miss, the backfill and the history canonicalizer. It asserts `swt_1` and `swt_3` finite, `swt_2` null, and the nulls present in the history payload. The timeout and gross-reference frames must give no SWT at all.
+
 ---
 
 ## 3. kPa Conversion Formula
