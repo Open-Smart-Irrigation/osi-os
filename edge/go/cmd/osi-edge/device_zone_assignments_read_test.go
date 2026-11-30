@@ -43,6 +43,7 @@ func TestDeviceZoneAssignmentsRead(t *testing.T) {
 				(2,'owner','synthetic','2026-01-01','researcher','wave2-owner',NULL),
 				(3,'disabled','synthetic','2026-01-01','viewer','wave2-disabled',x''),
 				(4,'no-uuid','synthetic','2026-01-01','viewer',NULL,NULL)`)
+			exec("UPDATE users SET user_uuid = NULL WHERE id = 4")
 			exec(`INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,deleted_at) VALUES
 				('LEGACY-STATION','Station','SENSECAP_S2120',2,'2026-01-01','2026-01-01',NULL),
 				('OTHER-TYPE','Soil sensor','KIWI_SENSOR',1,'2026-01-01','2026-01-01',NULL),

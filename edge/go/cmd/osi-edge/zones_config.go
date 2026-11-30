@@ -441,6 +441,9 @@ func legacyConfigTokenError(raw string) string {
 	_, size := utf8.DecodeLastRuneInString(raw[:syntax.Offset])
 	pos := int(syntax.Offset) - size
 	detail := syntax.Error()
+	if message := v8JSONEscapeError(raw, detail, int(syntax.Offset)); message != "" {
+		return message
+	}
 	if detail == "unexpected end of JSON input" {
 		if !strings.HasSuffix(trimmed, "{") && !strings.HasSuffix(trimmed, ",") {
 			return "Unexpected end of JSON input"
@@ -483,6 +486,33 @@ func legacyConfigTokenError(raw string) string {
 		return v8UnexpectedToken(raw, len(utf16.Encode([]rune(before))))
 	}
 	return "Unexpected end of JSON input"
+}
+
+// encoding/json v2 reports the start of the escape sequence. V8 reports
+// the character after the backslash or the position of the first missing
+// or invalid hexadecimal digit.
+func v8JSONEscapeError(raw, detail string, offset int) string {
+	invalidEscape := strings.HasPrefix(detail, "invalid escape sequence ")
+	if (!invalidEscape && detail != "unexpected end of JSON input") ||
+		offset < 0 || offset+1 >= len(raw) || raw[offset] != '\\' {
+		return ""
+	}
+	pos := offset + 1
+	message := "Bad escaped character"
+	if raw[pos] == 'u' {
+		message = "Bad Unicode escape"
+		pos++
+		limit := pos + 4
+		for pos < limit && pos < len(raw) && strings.ContainsRune("0123456789abcdefABCDEF", rune(raw[pos])) {
+			pos++
+		}
+		if pos == limit {
+			return ""
+		}
+	} else if !invalidEscape {
+		return ""
+	}
+	return fmt.Sprintf("%s in JSON at position %d", message, len(utf16.Encode([]rune(raw[:pos]))))
 }
 
 // v8UnexpectedToken is V8 11.3's JsonParser::ReportUnexpectedToken for a
