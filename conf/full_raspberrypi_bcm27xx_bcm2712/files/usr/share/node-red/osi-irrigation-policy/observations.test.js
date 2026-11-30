@@ -310,6 +310,22 @@ test('real SQLite Chameleon V3 rows are not eligible to drive conditional irriga
   assert.equal(blocked.sources[0].eligible, false);
   assert.equal(blocked.sources[0].reason, 'payload_version_unqualified');
 
+  const uncalibrated = '0016C001F1000080';
+  insertDevice.run(uncalibrated);
+  insertData.run(uncalibrated, '2026-10-16 05:55:00', 40);
+  db.raw.prepare("INSERT INTO chameleon_readings (deveui, recorded_at, calibration_status, payload_version) VALUES (?, '2026-10-16 05:55:00', 'pending', 3)").run(uncalibrated);
+  const uncalibratedResult = await readEvidence({ db, policy: policyFor(uncalibrated), dueAt });
+  assert.equal(uncalibratedResult.sources[0].reason, 'payload_version_unqualified');
+
+  // Text-typed versions are not coerced into the whitelist ('0x1' is not 1 in SQLite).
+  const text = '0016C001F1000081';
+  insertDevice.run(text);
+  insertData.run(text, '2026-10-16 05:55:00', 40);
+  db.raw.prepare("INSERT INTO chameleon_readings (deveui, recorded_at, calibration_status, payload_version) VALUES (?, '2026-10-16 05:55:00', 'calibrated', '0x1')").run(text);
+  const textResult = await readEvidence({ db, policy: policyFor(text), dueAt });
+  assert.equal(textResult.sources[0].eligible, false);
+  assert.equal(textResult.sources[0].reason, 'payload_version_unqualified');
+
   for (const [i, version] of [null, 1, 2].entries()) {
     const eui = `0016C001F10000${60 + i}`;
     insertDevice.run(eui);

@@ -47,12 +47,12 @@ function hasFault(row, selectedChannel) {
 async function chameleonEligibility(db, device, dueMs, selectedChannel) {
   if (Number(device.chameleon_enabled) !== 1) return { eligible: false, reason: 'sensor_not_enabled' };
   const rows = await all(db,
-    'SELECT calibration_status, payload_version, i2c_missing, timeout, temp_fault, id_fault, ch1_open, ch2_open, ch3_open, data_invalid, comp_pending, recorded_at, id FROM chameleon_readings WHERE deveui = ? AND (julianday(recorded_at) <= julianday(?) OR julianday(recorded_at) IS NULL) ORDER BY CASE WHEN julianday(recorded_at) IS NULL THEN 1 ELSE 0 END DESC, julianday(recorded_at) DESC, id DESC LIMIT 1',
+    'SELECT calibration_status, CASE WHEN payload_version IS NULL OR payload_version IN (1, 2) THEN 1 ELSE 0 END AS version_ok, i2c_missing, timeout, temp_fault, id_fault, ch1_open, ch2_open, ch3_open, data_invalid, comp_pending, recorded_at, id FROM chameleon_readings WHERE deveui = ? AND (julianday(recorded_at) <= julianday(?) OR julianday(recorded_at) IS NULL) ORDER BY CASE WHEN julianday(recorded_at) IS NULL THEN 1 ELSE 0 END DESC, julianday(recorded_at) DESC, id DESC LIMIT 1',
     [device.deveui, new Date(dueMs).toISOString()]);
   const latest = rows[0];
   if (latest && parseInstant(latest.recorded_at) == null) return { eligible: false, reason: 'invalid_health_timestamp' };
+  if (latest && Number(latest.version_ok) === 0) return { eligible: false, reason: 'payload_version_unqualified' };
   if (!latest || latest.calibration_status !== 'calibrated') return { eligible: false, reason: 'calibration_unavailable' };
-  if (latest.payload_version != null && ![1, 2].includes(Number(latest.payload_version))) return { eligible: false, reason: 'payload_version_unqualified' };
   if (hasFault(latest, selectedChannel)) return { eligible: false, reason: 'sensor_fault' };
   return { eligible: true };
 }
