@@ -22,19 +22,8 @@ func radioConfigurationError(w http.ResponseWriter, status int, message string) 
 	sendJSON(w, status, jsvalue.Obj(jsvalue.Property("error", jsvalue.Str(message))))
 }
 
-// A radio configuration read resolves an already provisioned secret.
-func radioConfigurationSecret() (string, error) {
-	if secret := configuredAuthSecret(); secret != "" {
-		return secret, nil
-	}
-	if _, secret := existingAuthSecret(authSecretPaths()); secret != "" {
-		return secret, nil
-	}
-	return "", errors.New("AUTH_TOKEN_SECRET or JWT_SECRET must be configured")
-}
-
 func (b *backend) readRadioConfiguration(w http.ResponseWriter, r *http.Request, p params, _ httpbody.Body) {
-	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), radioConfigurationSecret)
+	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
 	if failure != nil {
 		radioConfigurationError(w, failure.Status, failure.Message)
 		return
@@ -167,16 +156,25 @@ func (b *backend) radioConfigurationScope(ctx context.Context, userUUID storedVa
 
 func (b *backend) radioConfigurationRows(ctx context.Context, eui string, installation storedValue, revisions bool) ([]jsvalue.Value, error) {
 	query := "SELECT * FROM device_radio_configuration_revisions WHERE device_eui=? AND installation_uuid=?"
-	args := []any{eui, installation.arg()}
+	var args []any
 	if revisions {
 		query += " ORDER BY effective_from DESC, revision_no DESC LIMIT 200"
+		args = []any{eui, installation.arg()}
 	} else {
+		// The current resolver checks the active identity after authorization.
+		err := b.db.QueryRowContext(ctx, activeInstallationUUIDSQL).Scan(&installation)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
 		// The HTTP flow passes query parameters separately and never sets at.
 		query += ` AND effective_from <= ?
 			AND revision_uuid NOT IN (SELECT supersedes_revision_uuid
 				FROM device_radio_configuration_revisions WHERE supersedes_revision_uuid IS NOT NULL)
 			ORDER BY effective_from DESC, revision_no DESC LIMIT 1`
-		args = append(args, timestamp())
+		args = []any{eui, installation.arg(), timestamp()}
 	}
 
 	rows, err := b.db.QueryContext(ctx, query, args...)

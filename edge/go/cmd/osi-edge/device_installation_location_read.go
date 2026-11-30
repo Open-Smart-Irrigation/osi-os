@@ -24,7 +24,7 @@ func deviceInstallationLocationCatch(w http.ResponseWriter, err *jsvalue.JSError
 	deviceInstallationLocationError(w, 500, err.Message)
 }
 
-const deviceInstallationLocationIdentitySQL = "SELECT installation_uuid FROM installation_identity WHERE singleton_id=1 AND recovery_state='ACTIVE'"
+const activeInstallationUUIDSQL = "SELECT installation_uuid FROM installation_identity WHERE singleton_id=1 AND recovery_state='ACTIVE'"
 
 func (b *backend) readDeviceInstallationLocation(w http.ResponseWriter, r *http.Request, p params, _ httpbody.Body) {
 	session, failure := b.zoneBearer(r)
@@ -172,7 +172,7 @@ func (b *backend) resolveDeviceInstallationLocation(ctx context.Context, eui str
 	// resolveLocation reads the ACTIVE identity again. The HTTP flow passes
 	// query through separately and leaves the helper's optional at unset.
 	var installationUUID storedValue
-	err := b.db.QueryRowContext(ctx, deviceInstallationLocationIdentitySQL).Scan(&installationUUID)
+	err := b.db.QueryRowContext(ctx, activeInstallationUUIDSQL).Scan(&installationUUID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return unknown, nil
 	}
