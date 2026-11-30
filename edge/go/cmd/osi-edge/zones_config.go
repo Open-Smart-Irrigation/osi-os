@@ -488,13 +488,29 @@ func legacyConfigTokenError(raw string) string {
 	return "Unexpected end of JSON input"
 }
 
-// encoding/json v2 reports the start of the escape sequence. V8 reports
-// the character after the backslash or the position of the first missing
-// or invalid hexadecimal digit.
+// The legacy encoding/json API reports an invalid escape's end and includes
+// its bytes in the diagnostic. At premature EOF it reports the start.
+// V8 locates the escaped character or the first missing or invalid hex digit.
 func v8JSONEscapeError(raw, detail string, offset int) string {
-	invalidEscape := strings.HasPrefix(detail, "invalid escape sequence ")
-	if (!invalidEscape && detail != "unexpected end of JSON input") ||
-		offset < 0 || offset+1 >= len(raw) || raw[offset] != '\\' {
+	const prefix = "invalid escape sequence "
+	if offset < 0 || offset > len(raw) {
+		return ""
+	}
+	rendered, invalidEscape := strings.CutPrefix(detail, prefix)
+	if invalidEscape {
+		quoted, ok := strings.CutSuffix(rendered, " in string")
+		if !ok {
+			return ""
+		}
+		escape, err := strconv.Unquote(quoted)
+		if err != nil || len(escape) > offset || raw[offset-len(escape):offset] != escape {
+			return ""
+		}
+		offset -= len(escape)
+	} else if detail != "unexpected end of JSON input" {
+		return ""
+	}
+	if offset+1 >= len(raw) || raw[offset] != '\\' {
 		return ""
 	}
 	pos := offset + 1
