@@ -504,8 +504,8 @@ assert.strictEqual(v3Healthy.Chameleon_Module_Status, 0x07);
 assert.strictEqual(v3Healthy.Chameleon_Ref_Ohm, 10000);
 assert.strictEqual(v3Healthy.Chameleon_Ref_OK, true);
 
-// v3 partial open (comp): only compensated reaches the open value
-const v3OpenComp = decode(put(v3({}), 21, u24(5000)));
+// v3 partial open (comp): R2 comp is 9999999, R2 raw is finite
+const v3OpenComp = decode(put(v3({}), 24, u24(5000)));
 assert.strictEqual(v3OpenComp.Chameleon_CH2_Open, true);
 assert.strictEqual(v3OpenComp.Chameleon_R2_Ohm_Comp, 'NULL');
 assert.strictEqual(v3OpenComp.Chameleon_R2_Ohm_Raw, 'NULL');
@@ -524,7 +524,7 @@ assert.strictEqual(v3FlagOpen.Chameleon_CH1_Open, true);
 assert.strictEqual(v3FlagOpen.Chameleon_R1_Ohm_Comp, 'NULL');
 assert.strictEqual(v3FlagOpen.Chameleon_R1_Ohm_Raw, 'NULL');
 
-// v3 probe not ok: status bit0 set, bit1 (FRESH) clear => temp and ID faults
+// v3 probe not ok: status bit0 (FRESH) set, bit1 (PROBE_OK) clear => temp and ID faults
 const v3Probe = decode(v3({ 38: 0x01 }));
 assert.strictEqual(v3Probe.Chameleon_Temp_Fault, true);
 assert.strictEqual(v3Probe.Chameleon_ID_Fault, true);
@@ -559,7 +559,7 @@ assert.strictEqual(v3NoRef.Chameleon_Ref_OK, 'NULL');
 assert.strictEqual(v3NoRef.Chameleon_Data_Invalid, false);
 assert.strictEqual(v3NoRef.Chameleon_R1_Ohm_Comp, 1100);
 
-// v3 timeout: status 0x00 was read but FRESH is clear, so no probe fault is raised
+// v3 timeout: status 0x00 was read but FRESH (bit0) is clear, so no probe fault is raised
 const v3Timeout = decode(v3({ 9: 0x02, 38: 0x00 }));
 assert.strictEqual(v3Timeout.Chameleon_Timeout, true);
 assert.strictEqual(v3Timeout.Chameleon_Data_Invalid, true);
