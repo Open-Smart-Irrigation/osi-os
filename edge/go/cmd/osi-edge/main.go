@@ -17,7 +17,6 @@ import (
 	"osi-edge/internal/cloudmqtt"
 	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsdate"
-	"osi-edge/internal/syncdbhealth"
 
 	_ "modernc.org/sqlite"
 )
@@ -147,10 +146,7 @@ func openDBContext(parent context.Context, path string) (*farmDB, error) {
 		}
 		return nil, fmt.Errorf("expected database WAL mode, got %q", mode)
 	}
-	stamp := jsdate.ISOString(time.Now())
-	db.syncStartupHealth = syncdbhealth.Snapshot{
-		DBPath: absolute, InitializedAt: stamp, LastPragmaAt: stamp, JournalMode: mode,
-	}
+	db.recordSyncStartupHealth(ctx, absolute, mode)
 	var version string
 	if err := db.QueryRowContext(ctx, "SELECT sqlite_version()").Scan(&version); err == nil {
 		log.Printf("SQLite version %s", version)

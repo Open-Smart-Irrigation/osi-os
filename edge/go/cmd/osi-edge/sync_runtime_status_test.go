@@ -72,8 +72,28 @@ func TestSyncRuntimeStatusKeepsFailedObservationsExplicit(t *testing.T) {
 		t.Fatalf("outbox observation error = %v, want canceled", err)
 	}
 	health := db.readSyncDBHealth(ctx)
-	if health.Synchronous != nil || health.LastError != nil || health.QuickCheck != "error" ||
+	if health.Synchronous == nil || *health.Synchronous != 1 || health.LastError != nil || health.QuickCheck != "error" ||
 		len(health.QuickCheckDetail) != 1 || health.QuickCheckDetail[0] != "context canceled" {
 		t.Fatalf("failed health observation: %+v", health)
+	}
+}
+
+func TestSyncRuntimeStatusReportsQuickCheckFailure(t *testing.T) {
+	db, err := openDB(copySeed(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	health := db.readSyncDBHealth(t.Context())
+	if health.QuickCheck != "error" || len(health.QuickCheckDetail) != 1 ||
+		health.LastError == nil || health.LastError.Message != health.QuickCheckDetail[0] ||
+		health.Synchronous == nil || *health.Synchronous != 1 {
+		t.Fatalf("quick check failure = %+v", health)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, health.LastError.At); err != nil {
+		t.Fatalf("invalid last error timestamp: %v", err)
 	}
 }
