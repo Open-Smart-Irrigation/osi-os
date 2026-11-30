@@ -193,7 +193,17 @@ function guardedProductFs(fx, base = fs) {
     return typeof value === 'function' ? value.bind(target) : value;
   }});
 }
+// Full bootstrap fails closed on an unreadable or empty LSN50 codec, so every
+// fixture that runs it end to end carries a readable, non-empty one.
+function ensureLsn50Codec(fx) {
+  const dir = path.join(fx.dir, 'codecs');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, 'lsn50.js');
+  if (!fs.existsSync(file)) fs.writeFileSync(file, 'function decodeUplink(input) { return { data: {} }; }\n', { mode: 0o600 });
+  return file;
+}
 function hooks(fx, opts = {}) {
+  ensureLsn50Codec(fx);
   const events = opts.events || [];
   if (opts.failApi) events.push(['fail-api']);
   const env = {
@@ -1050,6 +1060,7 @@ if (process.geteuid() !== 0) {
       const preload = path.join(fx.dir, 'publisher-preload.cjs');
       const sourceCopy = path.join(fx.dir, 'candidate-chirpstack-bootstrap.js'); fs.copyFileSync(SOURCE, sourceCopy);
       fs.writeFileSync(preload, publisherPreloadSource({ ...fx, envFile: canonical, sourceFile: sourceCopy }, opts.publisherFault, opts.publisherMode, trace));
+      ensureLsn50Codec(fx);
       fs.writeFileSync(fx.settingsJs, "'use strict';\n");
       fs.writeFileSync(fx.flowsJson, '[]\n');
       if (initial !== null) fs.writeFileSync(canonical, initial, { mode: 0o644 });
