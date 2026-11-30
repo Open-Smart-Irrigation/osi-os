@@ -64,6 +64,7 @@ function helper(events) {
       Object.assign(p, { runtime: 2, script: x.payloadCodecScript, auto: Boolean(x.autoDetectMeasurements) });
       events.push(['updateProfile', p.name]);
     },
+    async setDeviceProfileCodec() { events.push(['setCodec']); return { changed: true }; },
     async getDevice() { return null; }, async setDeviceProfile() { return false; }
   };
   return { createClient() { events.push(['client']); return client; }, listItemToObject: x => x, normalizeDevEui: x => String(x).toUpperCase() };
@@ -1038,6 +1039,7 @@ if (process.geteuid() !== 0) {
     const early = marked('early secure', 'early secure');
     const gen2 = marked('Gen2', 'Gen2');
     const soil = marked('soil', 'soil');
+    const lsn50 = marked('lsn50', 'lsn50');
     const final = marked('final secure', 'final secure');
     const realNode = process.execPath;
     const runFragments = (fx, initial, opts = {}) => {
@@ -1069,12 +1071,13 @@ if (process.geteuid() !== 0) {
         '  case "$*" in',
         '    *--secure-env-file*) SECURE_COUNT=$((SECURE_COUNT + 1)); if [ "$SECURE_FAIL_AT" -eq "$SECURE_COUNT" ]; then return "$SECURE_STATUS"; fi; ENV_FILE="$CHIRPSTACK_ENV_FILE" "$REAL_NODE" "$SOURCE" --secure-env-file ;;',
         '    *--repair-soil-profiles*) if [ "$REMOVE_TARGET_BEFORE_BOOTSTRAP" = 1 ]; then rm -f "$CHIRPSTACK_ENV_FILE"; fi; ENV_FILE="$CHIRPSTACK_ENV_FILE" "$REAL_NODE" "$SOURCE" --repair-soil-profiles $SOIL_EXTRA_ARGS ;;',
+        '    *--repair-lsn50-codec*) if [ "$REMOVE_TARGET_BEFORE_LSN50" = 1 ]; then rm -f "$CHIRPSTACK_ENV_FILE"; fi; ENV_FILE="$CHIRPSTACK_ENV_FILE" "$REAL_NODE" "$SOURCE" --repair-lsn50-codec ;;',
         '    *--backup-env-file*) if [ "$BACKUP_STATUS" -ne 0 ]; then return "$BACKUP_STATUS"; fi; ENV_FILE="$CHIRPSTACK_ENV_FILE" "$REAL_NODE" "$SOURCE" --backup-env-file ;;',
         '    *) if [ "$GEN2_STATUS" -ne 0 ]; then return "$GEN2_STATUS"; fi; if [ "$REMOVE_TARGET_BEFORE_BOOTSTRAP" = 1 ]; then rm -f "$CHIRPSTACK_ENV_FILE"; fi; ENV_FILE="$CHIRPSTACK_ENV_FILE" "$REAL_NODE" "$SOURCE"; cli_status=$?; if [ "$STOP_AFTER_BOOTSTRAP" = 1 ]; then exit "$cli_status"; fi; return "$cli_status" ;;',
         '  esac',
         '}',
         'export -f node',
-        early, gen2, soil, final,
+        early, gen2, soil, ...(opts.lsn50 ? [lsn50] : []), final,
         ': > "$MIGRATION_MARKER"'
       ].join('\n');
       const commandLog = log;
@@ -1085,7 +1088,7 @@ if (process.geteuid() !== 0) {
           COMMAND_LOG: commandLog, PUBLISHER_MODE: String(opts.publisherMode || ''),
           GEN2_STATUS: String(opts.gen2Status ?? 1), SOIL_EXTRA_ARGS: String(opts.soilExtraArgs || ''),
           SECURE_FAIL_AT: String(opts.secureFailAt ?? 0), SECURE_STATUS: String(opts.secureStatus ?? 74),
-          BACKUP_STATUS: String(opts.backupStatus ?? 0), PUBLISHER_FAULT: String(opts.publisherFault || ''), REMOVE_TARGET_BEFORE_BOOTSTRAP: opts.removeTargetBeforeBootstrap ? '1' : '0', STOP_AFTER_BOOTSTRAP: opts.stopAfterBootstrap ? '1' : '0', NODE_OPTIONS: '--require ' + preload,
+          BACKUP_STATUS: String(opts.backupStatus ?? 0), PUBLISHER_FAULT: String(opts.publisherFault || ''), REMOVE_TARGET_BEFORE_BOOTSTRAP: opts.removeTargetBeforeBootstrap ? '1' : '0', REMOVE_TARGET_BEFORE_LSN50: opts.removeTargetBeforeLsn50 ? '1' : '0', STOP_AFTER_BOOTSTRAP: opts.stopAfterBootstrap ? '1' : '0', NODE_OPTIONS: '--require ' + preload,
           ISSUE183_FIXTURE: fx.dir, ISSUE183_SOURCE: SOURCE,
           ISSUE183_OPERATION: String(opts.publisherMode || ''), ISSUE183_FAULT: String(opts.publisherFault || ''),
           ISSUE183_UCI_STATE: JSON.stringify(opts.uci || {}), ISSUE183_TRACE: trace, ISSUE183_SOIL_API_FAILURE: String(opts.soilApiFailure || ''), ISSUE183_VIRTUAL_ROOT: String(opts.virtualRoot || process.env.OSI_ISSUE183_SHADOW_ROOT || ''),
@@ -1121,6 +1124,7 @@ if (process.geteuid() !== 0) {
       assert.throws(() => assertSnapshot(control.backup, expected, 0o600, 1, 'corrupted backup control'), /exact retained bytes/);
     } finally { clean(control); }
     const sensors = 'CHIRPSTACK_APP_SENSORS=00000000-0000-4000-8000-000000000001\n';
+    const soilPrior0 = () => sensors + 'CHIRPSTACK_PROFILE_STREGA_GEN2=id\nCHIRPSTACK_API_KEY=' + API_KEY + '\n';
     for (const [label, initial] of [
       ['Gen2 present and no-op soil', sensors + 'CHIRPSTACK_PROFILE_STREGA_GEN2=id\n'],
       ['Gen2 absent and provisioning branch', sensors + 'CHIRPSTACK_API_KEY=' + API_KEY + '\nOPERATOR=é🌱\n'],
@@ -1166,6 +1170,22 @@ if (process.geteuid() !== 0) {
       assert.equal(fs.existsSync(run.migration), false);
       assert.equal(fs.readFileSync(run.log, 'utf8').split('\n').filter(line => line.includes('--secure-env-file')).length, 1, 'final safety check did not erase status 2');
     } finally { clean(soilUsage); }
+    // The LSN50 codec repair step: a credential env-file refusal (the env file
+    // vanishes before the CLI reads it, so the real CLI answers 74) must stop the
+    // deploy with 74 before the final secure step and the migration marker, and
+    // must not have updated a codec or written a codec backup.
+    const lsn50Refusal = fixture();
+    try {
+      const run = runFragments(lsn50Refusal, soilPrior0(), { lsn50: true, removeTargetBeforeLsn50: true });
+      assert.equal(run.result.status, 74, 'LSN50 repair credential refusal is fatal in deploy: ' + run.result.stderr);
+      assert.equal(fs.existsSync(run.migration), false, 'no migration marker after the refusal');
+      const calls = fs.readFileSync(run.log, 'utf8').split('\n').filter(Boolean);
+      assert.equal(calls.filter(line => line.endsWith('--repair-lsn50-codec')).length, 1, 'the real LSN50 repair CLI ran');
+      assert.equal(calls.filter(line => line.includes('--secure-env-file')).length, 1, 'only the early secure step ran; final secure was skipped');
+      assert.equal(fs.existsSync(run.trace) ? fs.readFileSync(run.trace, 'utf8').includes('setCodec') : false, false, 'no codec update');
+      assert.equal(fs.existsSync(path.join(lsn50Refusal.dir, 'chirpstack-codecs')), false, 'no codec backup directory');
+      assert.match(run.result.stderr, /LSN50 codec credential env-file operation failed/);
+    } finally { clean(lsn50Refusal); }
     const soilWarning = fixture();
     const soilPrior = sensors + 'CHIRPSTACK_PROFILE_STREGA_GEN2=id\nCHIRPSTACK_API_KEY=' + API_KEY + '\n';
     try {

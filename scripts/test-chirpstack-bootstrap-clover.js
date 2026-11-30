@@ -162,7 +162,7 @@ function makeChirpStack(world) {
     async setDeviceProfileCodec(id, script, opts = {}) {
       world.codecCalls.push({ id, backupDir: opts.backupDir || '' });
       const profile = world.profiles.find((p) => p.id === id);
-      if (!profile) return { changed: false, missing: true };
+      if (!profile || world.codecMissingId === id) return { changed: false, missing: true };
       const desired = String(script || '').replace(/\r\n/g, '\n').trim();
       if (!desired) throw new Error('setDeviceProfileCodec: empty codec script');
       if (profile.runtime === JS_RUNTIME && String(profile.script || '').replace(/\r\n/g, '\n').trim() === desired) {
@@ -1307,6 +1307,50 @@ test('a Gen2 backup written before a failed update does not block the same deplo
   assert.equal(world.exitCode, 0, world.logs.join('\n'));
   assert.equal(fs.readFileSync(path.join(repairDir, `${gw.ids.lsn50}-codec-previous.js`), 'utf8'), STALE_LSN50_SCRIPT);
   assert.equal(lsn50Profile(world, gw.ids.lsn50).script.trim(), lsn50Codec().trim());
+});
+
+for (const [label, codecPath] of [['unreadable', () => '/nonexistent/lsn50_decoder.js'], ['empty', (world) => {
+  const file = path.join(world.tempDir, 'empty-lsn50.js');
+  fs.writeFileSync(file, '  \n');
+  return file;
+}]]) {
+  test(`full bootstrap with an ${label} LSN50 codec fails before persisting any LSN50 id and rebuilds nothing`, async () => {
+    for (const configured of [true, false]) {
+      const gw = provisionedGatewaySeed();
+      if (!configured) gw.seed.files[ENV_FILE] = gw.envText.replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}\n`, '');
+      const world = makeWorld(gw.seed);
+      await runBootstrap(world, { env: { LSN50_CODEC_PATH: codecPath(world), OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'gen2') } });
+      assert.equal(world.exitCode, 1, world.logs.join('\n'));
+      assert.deepEqual(world.codecCalls, []);
+      assert.equal(lsn50Profile(world, gw.ids.lsn50).script, STALE_LSN50_SCRIPT, 'profile untouched');
+      assert.ok(!world.writes.some((w) => w[0] === 'updateDeviceProfile' && w[1] === 'OSI Dragino LSN50'), 'no legacy rebuild');
+      assert.ok(!world.profiles.some((p) => p.name === 'OSI Dragino LSN50' && p.id !== gw.ids.lsn50), 'no codec-less profile created');
+      assert.equal(world.files.get(ENV_FILE), configured ? gw.envText : gw.seed.files[ENV_FILE], 'env file unchanged');
+      assert.deepEqual(world.uciCommands.filter((c) => /^(set|commit)/.test(c)), [], 'no UCI write');
+    }
+  });
+}
+
+test('full bootstrap fails, without a legacy rebuild, when the configured LSN50 profile vanishes between the two fetches', async () => {
+  const gw = provisionedGatewaySeed();
+  const world = makeWorld(gw.seed);
+  world.codecMissingId = gw.ids.lsn50;
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'gen2') } });
+  assert.equal(world.exitCode, 1, world.logs.join('\n'));
+  assert.ok(world.logs.some((l) => /disappeared/.test(l)));
+  assert.ok(!world.writes.some((w) => w[0] === 'updateDeviceProfile' && w[1] === 'OSI Dragino LSN50'), 'no legacy rebuild');
+  assert.equal(lsn50Profile(world, gw.ids.lsn50).script, STALE_LSN50_SCRIPT);
+  assert.equal(world.files.get(ENV_FILE), gw.envText);
+});
+
+test('--repair-lsn50-codec with no LSN50 id exits 0 with a NOTE even when the codec file is unreadable', async () => {
+  const gw = provisionedGatewaySeed();
+  gw.seed.files[ENV_FILE] = gw.envText.replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}\n`, '');
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { LSN50_CODEC_PATH: '/nonexistent/lsn50_decoder.js' } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.ok(world.logs.some((l) => /NOTE/.test(l) && /LSN50/.test(l)));
+  assert.deepEqual(world.writes, []);
 });
 
 test('the three chirpstack-bootstrap.js copies are byte-identical', () => {

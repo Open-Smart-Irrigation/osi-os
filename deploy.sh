@@ -4811,7 +4811,7 @@ if [ -f "$CHIRPSTACK_ENV_FILE" ]; then
                 echo "NOTE: never the /usr/share/node-red copy: an older image ignores the flag and re-provisions ChirpStack fully"
                 ;;
             74)
-                echo "ERROR: LSN50 codec credential env-file operation failed; refusing deploy; recovery backup retained" >&2
+                echo "ERROR: LSN50 codec credential env-file operation failed; refusing deploy" >&2
                 exit 74
                 ;;
             *)

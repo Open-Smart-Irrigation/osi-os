@@ -232,7 +232,10 @@ async function updateProfileCodecInPlace(client, name, existing, desiredCodecScr
   }
   if (!target) return null;
   const result = await client.setDeviceProfileCodec(target, desiredCodecScript, { backupDir: options.backupDir });
-  if (result.missing) return null;
+  if (result.missing) {
+    // Gone between the two fetches: never rebuild it from defaults.
+    throw new Error(`LSN50 profile ${target} disappeared from ChirpStack during the codec update; nothing persisted`);
+  }
   console.log(result.changed ? `  ~ Profile codec updated in place: "${name}" (${target})` : `  ✓ Profile exists: "${name}" (${target})`);
   return target;
 }
@@ -244,7 +247,12 @@ async function getOrCreateProfileWithCodec(client, tenantId, name, description, 
     : desiredCodecScript.length > 0;
   const profiles = listItemsToObjects(await client.listDeviceProfiles(tenantId));
   const existing = profiles.find((profile) => profile.name === name);
-  if (options.inPlaceCodec && desiredCodecScript) {
+  if (options.inPlaceCodec) {
+    // An unreadable or empty codec must not let the call fall back to the
+    // legacy path, which would persist a profile id without updating anything.
+    if (!desiredCodecScript) {
+      throw new Error(`codec for profile "${name}" is missing or empty; no profile id persisted`);
+    }
     const updatedId = await updateProfileCodecInPlace(client, name, existing, desiredCodecScript, options);
     if (updatedId) return updatedId;
   }
@@ -1359,14 +1367,16 @@ async function repairLsn50Codec(envInput) {
   if (!apiKey) {
     throw new Error('no ChirpStack API key in the environment or the env file; repair mode never creates one');
   }
-  const codecScript = readCodecScript(CFG.lsn50CodecPath, 'LSN50');
-  if (!normalizeCodecScript(codecScript)) {
-    throw new Error(`LSN50 codec missing at ${CFG.lsn50CodecPath}; nothing repaired`);
-  }
+  // The id comes first: a gateway with no LSN50 profile has nothing to repair,
+  // whatever state the codec file is in.
   const resolved = resolveLsn50ProfileId(envValues);
   if (!resolved.id) {
     console.log('  NOTE: no LSN50 profile id configured (UCI or env file); nothing to repair');
     return;
+  }
+  const codecScript = readCodecScript(CFG.lsn50CodecPath, 'LSN50');
+  if (!normalizeCodecScript(codecScript)) {
+    throw new Error(`LSN50 codec missing at ${CFG.lsn50CodecPath}; nothing repaired`);
   }
   console.log(`  LSN50 profile ${resolved.id} (from ${resolved.source})`);
   const apiUrl = String(process.env.CHIRPSTACK_API_URL || process.env.CS_URL || envValues.CHIRPSTACK_API_URL || CFG.url).trim();

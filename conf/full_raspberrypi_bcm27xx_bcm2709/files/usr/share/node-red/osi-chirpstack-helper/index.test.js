@@ -1139,6 +1139,10 @@ function buildProfileMessage(fields) {
   profile.setAutoDetectMeasurements(false);
   profile.getTagsMap().set('site', 'north');
   profile.getTagsMap().set('owner', 'ops');
+  const measurement = new profilePb.Measurement();
+  measurement.setName('Soil temperature');
+  measurement.setKind(profilePb.MeasurementKind.GAUGE);
+  profile.getMeasurementsMap().set('temp_1', measurement);
   profile.setPayloadCodecRuntime(f.runtime);
   profile.setPayloadCodecScript(f.script);
   return profile;
@@ -1194,6 +1198,9 @@ test('setDeviceProfileCodec changes only the codec runtime and script of the sen
   assert.deepEqual(after.tagsMap.slice().sort(), [['owner', 'ops'], ['site', 'north']]);
   assert.equal(after.uplinkInterval, 900);
   assert.equal(after.autoDetectMeasurements, false);
+  assert.equal(after.measurementsMap.length, 1, 'the measurements map survives');
+  assert.deepEqual(after.measurementsMap, before.measurementsMap);
+  assert.equal(after.measurementsMap[0][0], 'temp_1');
 });
 
 test('setDeviceProfileCodec sends nothing when runtime and normalized script already match', async () => {
