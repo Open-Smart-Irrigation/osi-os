@@ -173,6 +173,7 @@ start_service() {
         if command -v gateway_identity_resolve >/dev/null 2>&1; then gateway_identity_resolve || true; fi
     fi
     device_eui="${GATEWAY_IDENTITY_DEVICE_EUI:-$(uci -q get osi-server.cloud.device_eui 2>/dev/null || echo "")}"
+    local device_eui_confidence="${GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE:-$(uci -q get osi-server.cloud.device_eui_confidence 2>/dev/null || echo "provisional")}"
     link_eui="$(uci -q get osi-server.cloud.link_gateway_device_eui 2>/dev/null || echo "")"
     device_eui="$(edge_runtime_eui "$device_eui")"
     run_boot_init "$device_eui" || return 1
@@ -205,6 +206,7 @@ start_service() {
         OSI_EDGE_HTTP_ADDR=0.0.0.0:1880 \
         OSI_EDGE_MQTT_URL=tcp://127.0.0.1:1883 \
         DEVICE_EUI="$device_eui" \
+        DEVICE_EUI_CONFIDENCE="$device_eui_confidence" \
         LINK_GATEWAY_DEVICE_EUI="$link_eui" \
         DEVICE_MQTT_PASSWORD="$mqtt_password" \
         OSI_CLOUD_BROKER_URL="$(edge_cloud_broker_url)" \

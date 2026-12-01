@@ -46,6 +46,7 @@ export PATH="$root/bin:$PATH" TEST_ROOT="$root"
 pgrep() { [ "${node_red_running:-}" = "$*" ]; }
 uci() {
     case "$*" in
+        *osi-server.cloud.device_eui_confidence) [ -n "${test_device_confidence:-}" ] && printf '%s' "$test_device_confidence" ;;
         *osi-server.cloud.device_eui) printf '%s' "$test_device_eui" ;;
         *osi-server.cloud.link_gateway_device_eui) printf '%s' "$test_link_eui" ;;
         *osi-server.cloud.edge_boot_timeout_seconds) printf %s "${test_timeout:-30}" ;;
@@ -72,10 +73,12 @@ expect() {
 # An older image may have the UCI keys but lack the identity helper.
 . "$root/init"
 test_device_eui=00:16:c0:01:f1:00:00:01
+test_device_confidence=persisted
 test_link_eui=00:16:c0:00:00:01
 test_host=
 start_service
 expect 'DEVICE_EUI=0016C001F1000001'
+expect 'DEVICE_EUI_CONFIDENCE=persisted'
 expect 'LINK_GATEWAY_DEVICE_EUI=0016C0FFFE000001'
 expect 'OSI_CLOUD_BROKER_URL=wss://server.opensmartirrigation.org/mqtt'
 expect 'DEVICE_MQTT_PASSWORD='
@@ -86,8 +89,11 @@ expect 'CHIRPSTACK_PROFILE_CLOVER=legacy-clover'
 [ -e "$root/procd-open" ]
 
 export TEST_RUNNER_MODE=1
+GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE=authoritative
 rm "$root/procd-open"
 start_service
+expect 'DEVICE_EUI_CONFIDENCE=authoritative'
+unset GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE
 [ -e "$root/procd-open" ]
 printf '%s\n' 'sync-init-fn ERROR  synthetic failure' '    detail' > "$root/expected-log"
 cmp "$root/expected-log" "$root/boot-log"
@@ -113,10 +119,12 @@ unset TEST_RUNNER_MODE
 unset test_timeout
 
 test_device_eui=01:01:01:01:01:01:01:01
+unset test_device_confidence
 test_link_eui=invalid
 test_host=example.invalid:443
 start_service
 expect 'DEVICE_EUI='
+expect 'DEVICE_EUI_CONFIDENCE=provisional'
 expect 'LINK_GATEWAY_DEVICE_EUI='
 expect 'OSI_CLOUD_BROKER_URL=wss://example.invalid:443/mqtt'
 [ ! -e "$root/var/run/osi-edge-boot.failed" ]

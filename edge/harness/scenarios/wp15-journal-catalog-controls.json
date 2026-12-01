@@ -1,0 +1,241 @@
+{
+  "name": "wp15-journal-catalog-controls",
+  "description": "Factory catalog query and authorization cases on a synthetic module-off gateway.",
+  "steps": [
+    {
+      "id": "synthetic-fixture",
+      "sql": "INSERT INTO app_settings(key,value,updated_at) VALUES('journal_module_enabled','false','2000-01-01') ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at;\n\nINSERT INTO users(id,username,password_hash,role,disabled_at,server_url,server_linked_at,user_uuid,created_at) VALUES\n(1,'admin','synthetic-unused','admin',NULL,NULL,'2000-01-03','10000000-0000-4000-8000-000000000001','2000-01-01'),\n(2,'owner','synthetic-unused','researcher',NULL,'local-only-fixture','2000-01-03','10000000-0000-4000-8000-000000000002','2000-01-01'),\n(3,'viewer','synthetic-unused','viewer',NULL,NULL,'2000-01-03','10000000-0000-4000-8000-000000000003','2000-01-01'),\n(4,'disabled','synthetic-unused','researcher','2000-01-01',NULL,'2000-01-03','10000000-0000-4000-8000-000000000004','2000-01-01'),\n(5,'neighbor','synthetic-unused','researcher',NULL,NULL,'2000-01-03','10000000-0000-4000-8000-000000000005','2000-01-01');\n\nINSERT INTO irrigation_zones(id,name,user_id,zone_uuid,gateway_device_eui,created_at,updated_at) VALUES\n(11,'Fixture zone',5,'20000000-0000-4000-8000-000000000005','0016C001F1000001','2000-01-01','2000-01-01');\n\nINSERT INTO journal_plots(plot_uuid,plot_code,owner_user_uuid,gateway_device_eui,created_at,updated_at) VALUES\n('30000000-0000-4000-8000-000000000002','fixture-owner-plot','10000000-0000-4000-8000-000000000002','0016C001F1000001','2000-01-01','2000-01-01'),\n('30000000-0000-4000-8000-000000000009','fixture-other-gateway-plot','10000000-0000-4000-8000-000000000002','0016C001F1999999','2000-01-01','2000-01-01');\n\nINSERT INTO user_zone_assignments(assignment_uuid,user_uuid,zone_uuid,created_at) VALUES\n('40000000-0000-4000-8000-000000000005','10000000-0000-4000-8000-000000000003','20000000-0000-4000-8000-000000000005','2000-01-01');\n\nINSERT INTO user_plot_assignments(assignment_uuid,user_uuid,plot_uuid,created_at) VALUES\n('50000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000003','30000000-0000-4000-8000-000000000002','2000-01-01');\n\nINSERT INTO journal_vocab(code,kind,value_type,labels_json,constraints_json,scope,owner_user_uuid,gateway_device_eui,active,deleted_at,created_at) VALUES\n('fixture-z_owner','attribute','text','{\"en\":\"Owner term\"}','{}','custom','10000000-0000-4000-8000-000000000002','0016C001F1000001',1,NULL,'2000-01-01'),\n('fixture-Z-owner','attribute','text','\"Scalar label\"','null','custom','10000000-0000-4000-8000-000000000002','0016C001F1000001',0,NULL,'2000-01-01'),\n('fixture-neighbor','attribute','text','{}','{','custom','10000000-0000-4000-8000-000000000005','0016C001F1000001',1,NULL,'2000-01-01'),\n('fixture-viewer','attribute','text','{}',NULL,'custom','10000000-0000-4000-8000-000000000003','0016C001F1000001',1,NULL,'2000-01-01'),\n('fixture-off-gateway','attribute','text','{}','{}','custom','10000000-0000-4000-8000-000000000002','0016C001F1999999',1,NULL,'2000-01-01'),\n('fixture-deleted','attribute','text','{}','{}','custom','10000000-0000-4000-8000-000000000002','0016C001F1000001',1,'2000-01-02','2000-01-01');\n\nINSERT INTO journal_vocab_mappings(term_code,scheme_uri,scheme_version,mapping_role,external_id) VALUES\n('fixture-z_owner','urn:fixture','1','concept','fixture-external'),\n('fixture-neighbor','urn:fixture','1','concept','fixture-external'),\n('fixture-deleted','urn:fixture','1','concept','fixture-external');\n\nINSERT INTO journal_products(product_uuid,scope,owner_user_uuid,gateway_device_eui,name,kind,composition_json,active,deleted_at,created_at) VALUES\n('60000000-0000-4000-8000-000000000002','farm','10000000-0000-4000-8000-000000000002','0016C001F1000001','Owner product','other','[12]',0,NULL,'2000-01-01'),\n('60000000-0000-4000-8000-000000000003','farm','10000000-0000-4000-8000-000000000002','0016C001F1000001','Deleted product','other','{}',1,'2000-01-02','2000-01-01'),\n('60000000-0000-4000-8000-000000000005','farm','10000000-0000-4000-8000-000000000005','0016C001F1000001','Neighbor product','other','{}',1,NULL,'2000-01-01');\n\nINSERT INTO journal_templates(code,version,labels_json,definition_json) VALUES\n('fixture-versioned-template',2,'{\"en\":\"rev2\"}','42'),\n('fixture-versioned-template',1,'{','{\"data\":1}');\n\nINSERT INTO journal_layouts(code,version,labels_json,definition_json) VALUES\n('fixture-layout',1,'null','{\"supported_templates\":[]}');"
+    },
+    {
+      "id": "missing-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog"
+      }
+    },
+    {
+      "id": "wrong-signature",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer abc.def"
+      }
+    },
+    {
+      "id": "missing-expiry",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIifQ.B3f6iPrsEaOMJrtXwrcnL17xHj7tpJ97nCJUB8SFpMU"
+      }
+    },
+    {
+      "id": "expired-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjF9.HW0IFWJhwEJDsAzSY6bIrocD6oXtmGjdCwdtrQLv8sM"
+      }
+    },
+    {
+      "id": "fractional-user-id",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjIuNSwidXNlcm5hbWUiOiJvd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.74h8ZIfRHwD2x-BoUS6wzashOhGNRIecIJxj1pfFdx4"
+      }
+    },
+    {
+      "id": "wrong-username",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoibmVpZ2hib3IiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.ATsEqQmpGIGa8xoq4Nc6ROz3tjPNKB00X-LxnbJvwlU"
+      }
+    },
+    {
+      "id": "unknown-principal",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjk5LCJ1c2VybmFtZSI6Imdob3N0IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.3W7kzttp0l1Yfu-kpeblpqeP3ucpJAm1xfHOkiwSjxQ"
+      }
+    },
+    {
+      "id": "owner-summary",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tXSEe2vPuOuYvwILStoftaAqlRU07SuAT9nPWqbA16E"
+      }
+    },
+    {
+      "id": "owner-definitions",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog?include=definitions",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tXSEe2vPuOuYvwILStoftaAqlRU07SuAT9nPWqbA16E"
+      }
+    },
+    {
+      "id": "unknown-include-keeps-summary",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog?include=Definitions",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tXSEe2vPuOuYvwILStoftaAqlRU07SuAT9nPWqbA16E"
+      }
+    },
+    {
+      "id": "array-include-keeps-summary",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog?include%5B%5D=definitions",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tXSEe2vPuOuYvwILStoftaAqlRU07SuAT9nPWqbA16E"
+      }
+    },
+    {
+      "id": "neighbor-summary",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjUsInVzZXJuYW1lIjoibmVpZ2hib3IiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.Lu_ui6qLi2qgV3sAQXWACFyceqEHSvvgCe3pZp_Ts_o"
+      }
+    },
+    {
+      "id": "viewer-own-summary",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjMsInVzZXJuYW1lIjoidmlld2VyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.g5pXS3JdPqyhBolFDL45q6pwdnAwB2gTQ3eGnpRSidc"
+      }
+    },
+    {
+      "id": "admin-summary",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiYWRtaW4iLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vtvB6sOeT0YXarTkEqtmfT3OCBHHAeXBcai9PCiMjEk"
+      }
+    },
+    {
+      "id": "disabled-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjQsInVzZXJuYW1lIjoiZGlzYWJsZWQiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.q5YRzpgTkf79k4xh6ApzybrmnRB8NVfaHbHJTCFgYKE"
+      }
+    },
+    {
+      "id": "viewer-granted-plot",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog?plot_uuid=30000000000040008000000000000002",
+        "auth": "Bearer eyJ1c2VySWQiOjMsInVzZXJuYW1lIjoidmlld2VyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.g5pXS3JdPqyhBolFDL45q6pwdnAwB2gTQ3eGnpRSidc"
+      }
+    },
+    {
+      "id": "viewer-granted-zone",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog?zone_uuid=20000000-0000-4000-8000-000000000005",
+        "auth": "Bearer eyJ1c2VySWQiOjMsInVzZXJuYW1lIjoidmlld2VyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.g5pXS3JdPqyhBolFDL45q6pwdnAwB2gTQ3eGnpRSidc"
+      }
+    },
+    {
+      "id": "plot-priority",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog?plot_uuid=30000000-0000-4000-8000-000000000002&zone_uuid=20000000-0000-4000-8000-000000000005",
+        "auth": "Bearer eyJ1c2VySWQiOjMsInVzZXJuYW1lIjoidmlld2VyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.g5pXS3JdPqyhBolFDL45q6pwdnAwB2gTQ3eGnpRSidc"
+      }
+    },
+    {
+      "id": "admin-no-plot-grant",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog?plot_uuid=30000000-0000-4000-8000-000000000002",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiYWRtaW4iLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vtvB6sOeT0YXarTkEqtmfT3OCBHHAeXBcai9PCiMjEk"
+      }
+    },
+    {
+      "id": "filtered-plot-from-other-gateway",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog?plot_uuid=30000000-0000-4000-8000-000000000009",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tXSEe2vPuOuYvwILStoftaAqlRU07SuAT9nPWqbA16E"
+      }
+    },
+    {
+      "id": "owner-grant-required-for-foreign-zone",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog?zone_uuid=20000000-0000-4000-8000-000000000005",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tXSEe2vPuOuYvwILStoftaAqlRU07SuAT9nPWqbA16E"
+      }
+    },
+    {
+      "id": "invalid-filter",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog?plot_uuid=malformed",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tXSEe2vPuOuYvwILStoftaAqlRU07SuAT9nPWqbA16E"
+      }
+    },
+    {
+      "id": "filter-shape",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog?zone_uuid%5B%5D=20000000-0000-4000-8000-000000000005",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tXSEe2vPuOuYvwILStoftaAqlRU07SuAT9nPWqbA16E"
+      }
+    },
+    {
+      "id": "case-variant",
+      "http": {
+        "method": "GET",
+        "path": "/API/JOURNAL/CATALOG",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tXSEe2vPuOuYvwILStoftaAqlRU07SuAT9nPWqbA16E"
+      }
+    },
+    {
+      "id": "trailing-slash",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog/",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tXSEe2vPuOuYvwILStoftaAqlRU07SuAT9nPWqbA16E"
+      }
+    },
+    {
+      "id": "head",
+      "http": {
+        "method": "HEAD",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tXSEe2vPuOuYvwILStoftaAqlRU07SuAT9nPWqbA16E"
+      }
+    },
+    {
+      "id": "disable-latest-linked-account",
+      "sql": "UPDATE users SET disabled_at='2000-01-02' WHERE id=2;"
+    },
+    {
+      "id": "fresh-farm-wide-hint-for-disabled-cached-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib3duZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tXSEe2vPuOuYvwILStoftaAqlRU07SuAT9nPWqbA16E"
+      }
+    },
+    {
+      "id": "remove-synthetic-catalog-state",
+      "sql": "DELETE FROM journal_catalog_state WHERE id=1;"
+    },
+    {
+      "id": "missing-catalog-state",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/catalog",
+        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiYWRtaW4iLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vtvB6sOeT0YXarTkEqtmfT3OCBHHAeXBcai9PCiMjEk"
+      }
+    }
+  ]
+}
