@@ -89,10 +89,26 @@ type scopeCacheEntry struct {
 	scope userScope
 }
 
+var errScopeChangedDuringRead = errors.New("scope changed during read")
+
 // resolveScope caches by user_uuid for 30 s, as the Map in osi-scope-helper
 // does. A Buffer key never hits that Map (node-sqlite3 returns a new Buffer
 // on every read), so a BLOB uuid always loads.
 func (b *backend) resolveScope(ctx context.Context, uuid storedValue) (userScope, error) {
+	return b.resolveScopeAttempt(ctx, uuid, false)
+}
+
+func (b *backend) resolveScopeWithInvalidationRetry(ctx context.Context, uuid storedValue) (userScope, error) {
+	for range 2 {
+		scope, err := b.resolveScopeAttempt(ctx, uuid, true)
+		if !errors.Is(err, errScopeChangedDuringRead) {
+			return scope, err
+		}
+	}
+	return userScope{}, errScopeChangedDuringRead
+}
+
+func (b *backend) resolveScopeAttempt(ctx context.Context, uuid storedValue, requireCurrent bool) (userScope, error) {
 	if !uuid.truthy() {
 		return userScope{}, errors.New("resolveScope called without user_uuid")
 	}
@@ -104,16 +120,24 @@ func (b *backend) resolveScope(ctx context.Context, uuid storedValue) (userScope
 	entry := value.(*scopeCacheEntry)
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
-	if time.Since(entry.scope.loadedAt) < 30*time.Second {
-		return entry.scope, nil
-	}
-	scope, err := b.loadScope(ctx, uuid)
-	if err == nil {
+	scope := entry.scope
+	if time.Since(scope.loadedAt) >= 30*time.Second {
+		var err error
+		scope, err = b.loadScope(ctx, uuid)
+		if err != nil {
+			return scope, err
+		}
 		// An invalidated entry may still have a load running. It can only
 		// update its detached value, so it cannot repopulate the cache.
 		entry.scope = scope
 	}
-	return scope, err
+	if requireCurrent {
+		current, _ := b.scopes.Load(key)
+		if current != entry {
+			return userScope{}, errScopeChangedDuringRead
+		}
+	}
+	return scope, nil
 }
 
 // invalidateScope is invalidateScope(userUuid) for a cached key.

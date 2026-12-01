@@ -156,7 +156,7 @@ func (b *backend) journalCatalogOwner(ctx context.Context, principal journalRead
 		field = "zone_uuid"
 	}
 	if journalFilterEmpty(filter) {
-		scope, err := b.resolveScope(ctx, storedOf(principal.actor))
+		scope, err := b.resolveScopeWithInvalidationRetry(ctx, storedOf(principal.actor))
 		if err != nil {
 			return storedValue{}, journalScopeFailure(err)
 		}
@@ -217,10 +217,14 @@ func journalFilterEmpty(value jsvalue.Value) bool {
 }
 
 func journalScopeFailure(err error) *journalReadProblem {
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return &journalReadProblem{403, "internal_error", "unknown user"}
+	case errors.Is(err, errScopeChangedDuringRead):
+		return &journalReadProblem{503, "internal_error", "scope changed during read"}
+	default:
+		return &journalReadError
 	}
-	return &journalReadError
 }
 
 func (b *backend) journalFarmWideHint(ctx context.Context, actor string, scoped bool) (bool, error) {

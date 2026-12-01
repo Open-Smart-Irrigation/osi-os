@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,9 +10,89 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"osi-edge/internal/jsvalue"
 )
+
+func TestJournalCatalogRetriesInvalidatedScope(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		twice bool
+	}{
+		{name: "single_invalidation"},
+		{name: "repeated_invalidation", twice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := openTestFarmDB("sqlite", ":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			b := &backend{db: db}
+			historyRun(t, b,
+				"CREATE TABLE users(id INTEGER, user_uuid TEXT, role TEXT, disabled_at TEXT)",
+				"INSERT INTO users VALUES(1, 'actor', 'researcher', NULL)",
+				"CREATE TABLE irrigation_zones(user_id INTEGER, zone_uuid TEXT, deleted_at TEXT)",
+				"CREATE TABLE user_zone_assignments(user_uuid TEXT, zone_uuid TEXT, deleted_at TEXT)",
+				"CREATE TABLE journal_plots(owner_user_uuid TEXT, plot_uuid TEXT, deleted_at TEXT)",
+				"CREATE TABLE user_plot_assignments(user_uuid TEXT, plot_uuid TEXT, deleted_at TEXT)",
+			)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			hold, _ := db.gate.enqueue()
+			release := func() {
+				if hold != nil {
+					db.gate.remove(hold)
+					hold = nil
+				}
+			}
+			defer release()
+
+			actor := storedOf("actor")
+			done := make(chan *journalReadProblem, 1)
+			go func() {
+				_, failure := b.journalCatalogOwner(ctx, journalReadPrincipal{actor: "actor", owner: actor}, jsvalue.Obj())
+				done <- failure
+			}()
+			waitForFarmQueue(t, ctx, db, 2)
+			b.invalidateScope(actor)
+			if tc.twice {
+				// Advance the held gate past each query in the first scope
+				// load, then hold the first query of the retry.
+				for range 3 {
+					next, ready := db.gate.enqueue()
+					release()
+					hold = next
+					select {
+					case <-ready:
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+					waitForFarmQueue(t, ctx, db, 2)
+				}
+				b.invalidateScope(actor)
+			}
+			release()
+			select {
+			case failure := <-done:
+				if tc.twice {
+					want := journalReadProblem{503, "internal_error", "scope changed during read"}
+					if failure == nil || *failure != want {
+						t.Fatalf("repeated invalidation gave %v, want %v", failure, want)
+					}
+				} else {
+					key, _ := actor.key()
+					if _, ok := b.scopes.Load(key); failure != nil || !ok {
+						t.Fatalf("single invalidation did not retry and cache the new scope: %v", failure)
+					}
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		})
+	}
+}
 
 func TestJournalCatalogControls(t *testing.T) {
 	var fixture struct {
