@@ -1,0 +1,121 @@
+{
+  "name": "wp15-journal-adapt",
+  "description": "The fixed module-off ADAPT contract and Journal admission order.",
+  "steps": [
+    {
+      "id": "seed-module-off-accounts",
+      "sql": "INSERT INTO app_settings(key,value,updated_at) VALUES('journal_module_enabled','false','2000-01-01')\nON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at;\nINSERT INTO users(id,username,password_hash,created_at,user_uuid,role,disabled_at) VALUES\n (5401,'fixture-adapt-owner','unused','2026-06-01','54010000-0000-4000-8000-000000000001','researcher',NULL),\n (5402,'fixture-adapt-disabled','unused','2026-06-01','54010000-0000-4000-8000-000000000002','viewer','2026-06-02'),\n (5403,'fixture-adapt-no-uuid','unused','2026-06-01','54010000-0000-4000-8000-000000000003','viewer',NULL);\nUPDATE users SET user_uuid='' WHERE id=5403;"
+    },
+    {
+      "id": "enabled-principal",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.adapt.json",
+        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.xC6yWNTfSXL800zQDTHv3lcRJUxNG09xiQyc-yTsJPs"
+      }
+    },
+    {
+      "id": "disabled-principal",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.adapt.json",
+        "auth": "Bearer eyJ1c2VySWQiOjU0MDIsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1kaXNhYmxlZCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.G2XdULmfvSqCc5cqDGwILLQhmoNWjV3ze0bo7mDePbc"
+      }
+    },
+    {
+      "id": "disabled-ignored-filters",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.adapt.json?status=invalid&limit=0&cursor=malformed&zone_uuid=x",
+        "auth": "Bearer eyJ1c2VySWQiOjU0MDIsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1kaXNhYmxlZCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.G2XdULmfvSqCc5cqDGwILLQhmoNWjV3ze0bo7mDePbc"
+      }
+    },
+    {
+      "id": "missing-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.adapt.json"
+      }
+    },
+    {
+      "id": "malformed-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.adapt.json",
+        "auth": "not-a-bearer"
+      }
+    },
+    {
+      "id": "bad-signature",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.adapt.json",
+        "auth": "Bearer abc.def"
+      }
+    },
+    {
+      "id": "expired-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.adapt.json",
+        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1vd25lciIsImV4cCI6MX0.yGz2K8gQWf45PZe9FmpFcQaZkti4llDpnAg3iYjqVv0"
+      }
+    },
+    {
+      "id": "missing-user",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.adapt.json",
+        "auth": "Bearer eyJ1c2VySWQiOjU0OTksInVzZXJuYW1lIjoiZml4dHVyZS1uby11c2VyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.jwDRBQhFaDksXzxoUsx1gHOdNHTrsRUbJN0jz9YTMDY"
+      }
+    },
+    {
+      "id": "wrong-username",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.adapt.json",
+        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1kaXNhYmxlZCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.D6rU-zd6ClKaO5FJ3eDqGHX-Ma14zMlvNkXRRkuNMRs"
+      }
+    },
+    {
+      "id": "empty-actor-uuid",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.adapt.json",
+        "auth": "Bearer eyJ1c2VySWQiOjU0MDMsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1uby11dWlkIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ._FLCUZPnC2h0jeuAhSwr978AmKTAA5xl8mJ6-6yJv28"
+      }
+    },
+    {
+      "id": "password-change",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.adapt.json",
+        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMCwibXVzdENoYW5nZVBhc3N3b3JkIjp0cnVlfQ.CkvBVjk0rEDYOJNVxihG6AlNlRKljuKboaRnqYIjUtE"
+      }
+    },
+    {
+      "id": "head",
+      "http": {
+        "method": "HEAD",
+        "path": "/api/journal/export.adapt.json",
+        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.xC6yWNTfSXL800zQDTHv3lcRJUxNG09xiQyc-yTsJPs"
+      }
+    },
+    {
+      "id": "case",
+      "http": {
+        "method": "GET",
+        "path": "/api/Journal/Export.ADAPt.JSON",
+        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.xC6yWNTfSXL800zQDTHv3lcRJUxNG09xiQyc-yTsJPs"
+      }
+    },
+    {
+      "id": "trailing-slash",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.adapt.json/",
+        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.xC6yWNTfSXL800zQDTHv3lcRJUxNG09xiQyc-yTsJPs"
+      }
+    }
+  ]
+}
