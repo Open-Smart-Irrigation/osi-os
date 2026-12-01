@@ -1,0 +1,117 @@
+{
+  "name": "wp15-journal-plots",
+  "description": "Module-off settings join, access, weather assignments and active crop projections.",
+  "steps": [
+    {
+      "id": "seed-accounts",
+      "sql": "INSERT INTO app_settings(key,value,updated_at) VALUES('journal_module_enabled','false','2000-01-01')\nON CONFLICT(key) DO UPDATE SET value=excluded.value;\nINSERT INTO users(id,username,password_hash,created_at,user_uuid,role,disabled_at) VALUES\n  (5301,'fixture-plot-owner','unused','2026-06-01','53010000-0000-4000-8000-000000000001','researcher',NULL),\n  (5302,'fixture-plot-neighbor','unused','2026-06-01','53010000-0000-4000-8000-000000000002','researcher',NULL),\n  (5303,'fixture-plot-viewer','unused','2026-06-01','53010000-0000-4000-8000-000000000003','viewer',NULL),\n  (5304,'fixture-plot-disabled','unused','2026-06-01','53010000-0000-4000-8000-000000000004','viewer','2026-06-02');"
+    },
+    {
+      "id": "empty-gateway",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plots",
+        "auth": "Bearer eyJ1c2VySWQiOjUzMDEsInVzZXJuYW1lIjoiZml4dHVyZS1wbG90LW93bmVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.1ax89vIXaufDe2BSN8nNCwWBTVmR10-a-AiPjsYWWys"
+      }
+    },
+    {
+      "id": "seed-plots",
+      "sql": "WITH zones(n,owner,gateway,deleted) AS (\n  VALUES (1,5301,'0016C001F1000001',NULL),(2,5301,NULL,NULL),\n         (3,5301,'0016C001F1000001',NULL),(4,5301,'0016C001F1000001',NULL),\n         (5,5302,'0016C001F1000001',NULL),(6,5301,'0016C001F1999999',NULL),\n         (7,5301,'0016C001F1000001','2026-06-02T00:00:00.000Z'),\n         (8,5301,'0016C001F1000001',NULL)\n)\nINSERT INTO irrigation_zones(id,name,user_id,zone_uuid,gateway_device_eui,created_at,updated_at,deleted_at)\nSELECT 6300+n,printf('Fixture zone %d',n),owner,printf('53030000-0000-4000-8000-%012d',n),\n       gateway,'2026-06-01','2026-06-01',deleted FROM zones;\n\nWITH fixtures(n,modeled_type,zone,deleted) AS (\n  VALUES (1,'SENSECAP_S2120',6301,NULL),(3,'DRAGINO_LSN50',6303,NULL),\n         (4,'SENSECAP_S2120',6304,'2026-06-02T00:00:00.000Z'),\n         (5,'SENSECAP_S2120',6305,NULL),(6,'SENSECAP_S2120',6306,NULL),\n         (7,'SENSECAP_S2120',6307,NULL),(8,'AQUASCOPE_LORAIN',6308,NULL)\n)\nINSERT INTO devices(deveui,name,type_id,irrigation_zone_id,deleted_at,user_id,created_at,updated_at)\nSELECT printf('A84041000000%04d',n),printf('Fixture device %d',n),modeled_type,\n       zone,deleted,5301,'2026-06-01','2026-06-01' FROM fixtures;\nINSERT INTO weather_station_zones(deveui,zone_id,created_at)\nVALUES ('A840410000000001',6302,'2026-06-01');\n\nWITH plots(n,code,owner,zone,gateway,deleted) AS (\n  VALUES (1,'Alpha',1,1,'0016C001F1000001',NULL),\n         (2,'alpha',1,2,'0016C001F1000001',NULL),\n         (3,'soil-only',1,3,'0016C001F1000001',NULL),\n         (4,'deleted-device',1,4,'0016C001F1000001',NULL),\n         (5,'foreign-zone',1,5,'0016C001F1000001',NULL),\n         (6,'other-gateway-zone',1,6,'0016C001F1000001',NULL),\n         (7,'deleted-zone',1,7,'0016C001F1000001',NULL),\n         (8,'rain-only',1,8,'0016C001F1000001',NULL),\n         (9,'zulu-unzoned',1,NULL,'0016C001F1000001',NULL),\n         (10,'missing-settings',1,NULL,'0016C001F1000001',NULL),\n         (11,'other-gateway-plot',1,NULL,'0016C001F1999999',NULL),\n         (12,'deleted-plot',1,NULL,'0016C001F1000001','2026-06-02T00:00:00.000Z'),\n         (13,'foreign-owner',2,5,'0016C001F1000001',NULL),\n         (14,'missing-zone',1,9,'0016C001F1000001',NULL),\n         (15,'inactive-unzoned',1,NULL,'0016C001F1000001',NULL)\n)\nINSERT INTO journal_plots(plot_uuid,plot_code,name,zone_uuid,station_code,crop_hint,area_m2,active,\n                          sync_version,gateway_device_eui,created_at,updated_at,deleted_at,owner_user_uuid)\nSELECT printf('53020000-0000-4000-8000-%012d',n), code,\n       CASE WHEN n=1 THEN 'Fixture Alpha' END,\n       CASE WHEN zone IS NOT NULL THEN printf('53030000-0000-4000-8000-%012d',zone) END,\n       CASE WHEN n=1 THEN 'A1' END,CASE WHEN n=1 THEN 'barley' END,\n       CASE n WHEN 1 THEN 12.5 WHEN 2 THEN 0 END,\n       CASE WHEN n=15 THEN 0 ELSE 1 END,n,gateway,'2026-06-01T00:00:00.000Z',\n       '2026-06-01T00:00:00.000Z',deleted,printf('53010000-0000-4000-8000-%012d',owner)\nFROM plots;\n\nINSERT INTO journal_plot_settings(plot_uuid,layout_code,updated_at,updated_by_principal_uuid,context_json)\nSELECT plot_uuid,'farmer_quick','2026-06-01T01:00:00.000Z',owner_user_uuid,\n       CASE WHEN plot_code='Alpha' THEN '{\"b\":2,\"a\":1}' END\nFROM journal_plots WHERE plot_uuid LIKE '53020000-%' AND plot_code<>'missing-settings';\nUPDATE journal_plot_settings SET layout_code='fixture-layout',sync_version=8\nWHERE plot_uuid='53020000-0000-4000-8000-000000000001';\n\nINSERT INTO journal_entries(\n  entry_uuid,owner_user_uuid,user_id,author_principal_uuid,plot_uuid,activity_code,\n  template_code,template_version,layout_code,layout_version,catalog_version,\n  occurred_start,occurred_timezone,occurred_utc_offset_minutes,recorded_at,\n  origin,status,gateway_device_eui,created_at,updated_at)\nVALUES ('53040000-0000-4000-8000-000000000001','53010000-0000-4000-8000-000000000001',\n        5301,'53010000-0000-4000-8000-000000000001','53020000-0000-4000-8000-000000000001',\n        (SELECT code FROM journal_vocab WHERE kind='activity' ORDER BY code LIMIT 1),\n        'fixture',1,'fixture',1,1,'2026-06-01T00:00:00.000Z','UTC',0,'2026-06-01T00:00:00.000Z',\n        'edge-ui','final','0016C001F1000001','2026-06-01T00:00:00.000Z','2026-06-01T00:00:00.000Z');\n\nWITH cycles(n,start,variety,deleted) AS (\n  VALUES (1,'2025-01-01','oldest',NULL),(2,'2026-06-01','before-change',NULL),\n         (3,'2026-06-01',NULL,NULL),(4,'2999-01-01','future',NULL),\n         (5,'2026-06-01','deleted','2026-06-02T00:00:00.000Z'),\n         (6,'2026-06-01','closed',NULL)\n)\nINSERT INTO journal_crop_cycles(cycle_uuid,crop_code,variety,opened_by_entry_uuid,starts_on,gateway_device_eui,\n                                created_by_principal_uuid,created_at,updated_at,deleted_at)\nSELECT printf('53050000-0000-4000-8000-%012d',n),'agroscope.crop.barley_spring',variety,\n       '53040000-0000-4000-8000-000000000001',start,'0016C001F1000001',\n       '53010000-0000-4000-8000-000000000001','2026-06-01T00:00:00.000Z','2026-06-01T00:00:00.000Z',deleted\nFROM cycles;\n\nINSERT INTO journal_crop_cycle_plots(cycle_uuid,plot_uuid,ends_on)\nSELECT cycle_uuid,'53020000-0000-4000-8000-000000000001',\n       CASE WHEN cycle_uuid='53050000-0000-4000-8000-000000000006' THEN '2026-06-02' END\nFROM journal_crop_cycles WHERE cycle_uuid LIKE '53050000-%';"
+    },
+    {
+      "id": "missing-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plots"
+      }
+    },
+    {
+      "id": "bad-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plots",
+        "auth": "Bearer abc.def"
+      }
+    },
+    {
+      "id": "unknown-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plots",
+        "auth": "Bearer eyJ1c2VySWQiOjUzOTksInVzZXJuYW1lIjoidW5rbm93biIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.4STC_RjejZXhFb3mbmzAdwoVRutKKn1AqNuVtbWRgB8"
+      }
+    },
+    {
+      "id": "password-change",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plots",
+        "auth": "Bearer eyJ1c2VySWQiOjUzMDEsInVzZXJuYW1lIjoiZml4dHVyZS1wbG90LW93bmVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwLCJtdXN0Q2hhbmdlUGFzc3dvcmQiOnRydWV9.V3r7hok0W6jgKQe4GT3mGMqfB9K1noOROi5O6My_dfc"
+      }
+    },
+    {
+      "id": "owner-plots",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plots",
+        "auth": "Bearer eyJ1c2VySWQiOjUzMDEsInVzZXJuYW1lIjoiZml4dHVyZS1wbG90LW93bmVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.1ax89vIXaufDe2BSN8nNCwWBTVmR10-a-AiPjsYWWys"
+      }
+    },
+    {
+      "id": "viewer-no-grants",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plots",
+        "auth": "Bearer eyJ1c2VySWQiOjUzMDMsInVzZXJuYW1lIjoiZml4dHVyZS1wbG90LXZpZXdlciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.9xC7XRS1LRm2z88MR22UfL1mvB-ARiEu3oxAzu7To7k"
+      }
+    },
+    {
+      "id": "neighbor-plots",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plots",
+        "auth": "Bearer eyJ1c2VySWQiOjUzMDIsInVzZXJuYW1lIjoiZml4dHVyZS1wbG90LW5laWdoYm9yIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.mYju9ooBqUePEP4qJovlEtqWj5k8UI0TJPioEvqhuGA"
+      }
+    },
+    {
+      "id": "disabled-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plots",
+        "auth": "Bearer eyJ1c2VySWQiOjUzMDQsInVzZXJuYW1lIjoiZml4dHVyZS1wbG90LWRpc2FibGVkIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.mgzoNywN-K8dYhHDQ9QHuVefE1iI9tKczWmuU49Ltds"
+      }
+    },
+    {
+      "id": "ignored-query",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plots?limit=1&owner_user_uuid=ignored&include=none",
+        "auth": "Bearer eyJ1c2VySWQiOjUzMDEsInVzZXJuYW1lIjoiZml4dHVyZS1wbG90LW93bmVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.1ax89vIXaufDe2BSN8nNCwWBTVmR10-a-AiPjsYWWys"
+      }
+    },
+    {
+      "id": "head",
+      "http": {
+        "method": "HEAD",
+        "path": "/api/journal/plots",
+        "auth": "Bearer eyJ1c2VySWQiOjUzMDEsInVzZXJuYW1lIjoiZml4dHVyZS1wbG90LW93bmVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.1ax89vIXaufDe2BSN8nNCwWBTVmR10-a-AiPjsYWWys"
+      }
+    },
+    {
+      "id": "case",
+      "http": {
+        "method": "GET",
+        "path": "/api/Journal/Plots",
+        "auth": "Bearer eyJ1c2VySWQiOjUzMDEsInVzZXJuYW1lIjoiZml4dHVyZS1wbG90LW93bmVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.1ax89vIXaufDe2BSN8nNCwWBTVmR10-a-AiPjsYWWys"
+      }
+    },
+    {
+      "id": "trailing-slash",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plots/",
+        "auth": "Bearer eyJ1c2VySWQiOjUzMDEsInVzZXJuYW1lIjoiZml4dHVyZS1wbG90LW93bmVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.1ax89vIXaufDe2BSN8nNCwWBTVmR10-a-AiPjsYWWys"
+      }
+    }
+  ]
+}
