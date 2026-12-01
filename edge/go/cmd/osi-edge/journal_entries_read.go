@@ -53,53 +53,9 @@ func (b *backend) getJournalEntries(w http.ResponseWriter, r *http.Request, _ pa
 }
 
 func (b *backend) listJournalEntries(ctx context.Context, q farmReadQueries, p journalReadPrincipal, scoped bool, sel journalEntrySelection) (jsvalue.Value, error) {
-	if scoped {
-		scope, err := b.resolveScopeWithInvalidationRetry(ctx, q, storedOf(p.actor))
-		if err != nil {
-			return jsvalue.Value{}, journalScopeFailure(err)
-		}
-		if scope.disabled {
-			return jsvalue.Value{}, &journalReadProblem{403, "forbidden", "Account is disabled"}
-		}
-	}
-	where := "e.gateway_device_eui=? AND e.deleted_at IS NULL"
-	args := []any{p.gateway}
-	if !scoped {
-		where = "e.owner_user_uuid=? AND e.user_id=? AND " + where
-		args = []any{p.owner.arg(), p.userID, p.gateway}
-	}
-	clause, plotArgs, err := resolveJournalEntryPlots(ctx, q, p, scoped, sel)
+	where, args, err := b.journalEntryWhere(ctx, q, p, scoped, sel)
 	if err != nil {
 		return jsvalue.Value{}, err
-	}
-	where += clause
-	args = append(args, plotArgs...)
-	if status := sel.filters["status"]; status != "all" {
-		where += " AND e.status=?"
-		args = append(args, status)
-	}
-	if zone := sel.filters["zone_uuid"]; zone != "" {
-		zoneID, err := resolveJournalEntryZone(ctx, q, p, scoped, zone)
-		if err != nil {
-			return jsvalue.Value{}, err
-		}
-		where += " AND e.zone_id=?"
-		args = append(args, zoneID)
-	}
-	for _, field := range []string{"entry_uuid", "activity_code", "campaign_uuid", "protocol_code",
-		"protocol_version", "observation_unit_code", "batch_uuid", "pass_uuid"} {
-		if value := sel.filters[field]; value != "" {
-			where += " AND e." + field + "=?"
-			args = append(args, value)
-		}
-	}
-	if sel.from != "" {
-		where += " AND e.occurred_start>=?"
-		args = append(args, sel.from)
-	}
-	if sel.to != "" {
-		where += " AND e.occurred_start<=?"
-		args = append(args, sel.to)
 	}
 	if sel.cursor != nil {
 		where += " AND (e.occurred_start<? OR (e.occurred_start=? AND e.entry_uuid>?))"
@@ -128,6 +84,59 @@ func (b *backend) listJournalEntries(ctx context.Context, q farmReadQueries, p j
 	}
 	return jsvalue.Obj(jsvalue.Property("entries", jsvalue.Arr(entries...)),
 		jsvalue.Property("next_cursor", next)), nil
+}
+
+// journalEntryWhere shares the authorized row selection between entries and CSV.
+func (b *backend) journalEntryWhere(ctx context.Context, q farmReadQueries, p journalReadPrincipal, scoped bool, sel journalEntrySelection) (string, []any, error) {
+	if scoped {
+		scope, err := b.resolveScopeWithInvalidationRetry(ctx, q, storedOf(p.actor))
+		if err != nil {
+			return "", nil, journalScopeFailure(err)
+		}
+		if scope.disabled {
+			return "", nil, &journalReadProblem{403, "forbidden", "Account is disabled"}
+		}
+	}
+	where := "e.gateway_device_eui=? AND e.deleted_at IS NULL"
+	args := []any{p.gateway}
+	if !scoped {
+		where = "e.owner_user_uuid=? AND e.user_id=? AND " + where
+		args = []any{p.owner.arg(), p.userID, p.gateway}
+	}
+	clause, plotArgs, err := resolveJournalEntryPlots(ctx, q, p, scoped, sel)
+	if err != nil {
+		return "", nil, err
+	}
+	where += clause
+	args = append(args, plotArgs...)
+	if status := sel.filters["status"]; status != "all" {
+		where += " AND e.status=?"
+		args = append(args, status)
+	}
+	if zone := sel.filters["zone_uuid"]; zone != "" {
+		zoneID, err := resolveJournalEntryZone(ctx, q, p, scoped, zone)
+		if err != nil {
+			return "", nil, err
+		}
+		where += " AND e.zone_id=?"
+		args = append(args, zoneID)
+	}
+	for _, field := range []string{"entry_uuid", "activity_code", "campaign_uuid", "protocol_code",
+		"protocol_version", "observation_unit_code", "batch_uuid", "pass_uuid"} {
+		if value := sel.filters[field]; value != "" {
+			where += " AND e." + field + "=?"
+			args = append(args, value)
+		}
+	}
+	if sel.from != "" {
+		where += " AND e.occurred_start>=?"
+		args = append(args, sel.from)
+	}
+	if sel.to != "" {
+		where += " AND e.occurred_start<=?"
+		args = append(args, sel.to)
+	}
+	return where, args, nil
 }
 
 var journalScopeNotFound = &journalReadProblem{404, "scope_not_found", "Journal scope was not found"}

@@ -1,0 +1,165 @@
+{
+  "name": "wp15-journal-csv",
+  "description": "Pinned export authorization, keyset paging, CSV bytes and both preflight guards.",
+  "steps": [
+    {
+      "id": "seed-entries",
+      "sql": "INSERT INTO users(id, username, password_hash, created_at, user_uuid, role)\nVALUES (5101, 'snapshot-fixture', 'fixture-unused', '2026-06-02T07:00:00.000Z', '51010000-0000-4000-8000-000000000001', 'viewer');\n\nWITH plots(n) AS (VALUES (1), (2))\nINSERT INTO journal_plots(plot_uuid, plot_code, owner_user_uuid, gateway_device_eui)\nSELECT printf('51020000-0000-4000-8000-%012d', n), printf('fixture-plot-%d', n),\n       '51010000-0000-4000-8000-000000000001', '0016C001F1000001'\nFROM plots;\n\nWITH entries(n, minute, plot) AS (VALUES (1, '30', 1), (2, '00', 2), (3, '00', NULL))\nINSERT INTO journal_entries(\n  entry_uuid, owner_user_uuid, user_id, author_principal_uuid, plot_uuid, activity_code,\n  template_code, template_version, layout_code, layout_version, catalog_version,\n  occurred_start, occurred_timezone, occurred_utc_offset_minutes, recorded_at,\n  origin, status, note, gateway_device_eui, created_at, updated_at)\nSELECT printf('51030000-0000-4000-8000-%012d', n), '51010000-0000-4000-8000-000000000001',\n       5101, '51010000-0000-4000-8000-000000000001',\n       CASE WHEN plot IS NOT NULL THEN printf('51020000-0000-4000-8000-%012d', plot) END,\n       (SELECT code FROM journal_vocab WHERE kind='activity' ORDER BY code LIMIT 1),\n       'fixture', 1, 'fixture', 1, 1,\n       CASE WHEN n=3 THEN '2026-05-31T22:00:00.000Z' ELSE '2026-06-01T22:' || minute || ':00.000Z' END,\n       'Europe/Zurich', 120, '2026-06-02T07:00:00.000Z', 'edge-ui', 'final', 'old-note',\n       '0016C001F1000001', '2026-06-02T07:00:00.000Z', '2026-06-02T07:00:00.000Z'\nFROM entries;\n\nINSERT INTO journal_entry_values(entry_uuid, attribute_code, value_text)\nSELECT entry_uuid, 'attr.observation_text', 'old-value'\nFROM journal_entries WHERE user_id=5101 AND plot_uuid IS NOT NULL;\n\nWITH cycles(n, variety) AS (VALUES (1, 'old-live'), (2, 'old-closed'))\nINSERT INTO journal_crop_cycles(\n  cycle_uuid, crop_code, variety, opened_by_entry_uuid, starts_on, gateway_device_eui,\n  created_by_principal_uuid, created_at, updated_at)\nSELECT printf('51040000-0000-4000-8000-%012d', n), 'agroscope.crop.barley_spring', variety,\n       '51030000-0000-4000-8000-000000000003', '2026-06-02', '0016C001F1000001',\n       '51010000-0000-4000-8000-000000000001', '2026-06-02T07:00:00.000Z', '2026-06-02T07:00:00.000Z'\nFROM cycles;\n\nINSERT INTO journal_crop_cycle_plots(cycle_uuid, plot_uuid, ends_on, closed_by_entry_uuid, close_reason)\nVALUES\n  ('51040000-0000-4000-8000-000000000001', '51020000-0000-4000-8000-000000000001', NULL, NULL, NULL),\n  ('51040000-0000-4000-8000-000000000002', '51020000-0000-4000-8000-000000000002', '2026-06-02',\n   '51030000-0000-4000-8000-000000000002', 'harvest');"
+    },
+    {
+      "id": "seed-selection-controls",
+      "sql": "INSERT INTO app_settings(key,value,updated_at) VALUES('journal_module_enabled','false','2000-01-01')\nON CONFLICT(key) DO UPDATE SET value=excluded.value;\nINSERT INTO users(id,username,password_hash,created_at,user_uuid,role,disabled_at) VALUES\n  (5102,'fixture-neighbor','unused','2026-06-01','51010000-0000-4000-8000-000000000002','researcher',NULL),\n  (5103,'fixture-disabled','unused','2026-06-01','51010000-0000-4000-8000-000000000003','viewer','2026-06-02');\nINSERT INTO irrigation_zones(id,name,user_id,zone_uuid,gateway_device_eui,created_at,updated_at) VALUES\n  (6101,'Fixture NULL gateway',5101,'51060000-0000-4000-8000-000000000001',NULL,'2026-06-01','2026-06-01'),\n  (6102,'Fixture neighbor zone',5102,'51060000-0000-4000-8000-000000000002','0016C001F1000001','2026-06-01','2026-06-01'),\n  (6103,'Fixture off gateway zone',5101,'51060000-0000-4000-8000-000000000003','0016C001F1999999','2026-06-01','2026-06-01');\nUPDATE journal_plots SET station_code='F1' WHERE plot_uuid='51020000-0000-4000-8000-000000000001';\nUPDATE journal_plots SET station_code='F2',deleted_at='2026-06-03' WHERE plot_uuid='51020000-0000-4000-8000-000000000002';\nINSERT INTO journal_plots(plot_uuid,plot_code,owner_user_uuid,gateway_device_eui,station_code)\nVALUES('51020000-0000-4000-8000-000000000003','fixture-foreign-plot','51010000-0000-4000-8000-000000000002','0016C001F1000001','F1');\nINSERT INTO journal_plot_groups(group_uuid,label,gateway_device_eui,created_by_principal_uuid,owner_user_uuid) VALUES\n  ('51050000-0000-4000-8000-000000000001','Fixture mixed group','0016C001F1000001','51010000-0000-4000-8000-000000000001','51010000-0000-4000-8000-000000000001'),\n  ('51050000-0000-4000-8000-000000000002','Fixture empty group','0016C001F1000001','51010000-0000-4000-8000-000000000001','51010000-0000-4000-8000-000000000001');\nINSERT INTO journal_plot_group_members(group_uuid,plot_uuid) VALUES\n  ('51050000-0000-4000-8000-000000000001','51020000-0000-4000-8000-000000000001'),('51050000-0000-4000-8000-000000000001','51020000-0000-4000-8000-000000000002'),('51050000-0000-4000-8000-000000000001','51020000-0000-4000-8000-000000000003');\nUPDATE journal_entries SET zone_id=6101,zone_uuid='51060000-0000-4000-8000-000000000001',protocol_code='fixture-protocol',\n  protocol_version='007',campaign_uuid='51050000-0000-4000-8000-000000000001',batch_uuid='51050000-0000-4000-8000-000000000002',pass_uuid='51050000-0000-4000-8000-000000000003',\n  observation_unit_code='fixture-observation', context_json='{\"b\":2,\"a\":1}'\nWHERE entry_uuid='51030000-0000-4000-8000-000000000001';\nINSERT INTO journal_entry_values(entry_uuid,attribute_code,group_index,value_text)\nVALUES('51030000-0000-4000-8000-000000000001','attr.observation_text',2,'second fixture cell');\nWITH controls(n, owner, user, plot, zone, gateway, status, deleted) AS (\n  VALUES (4,'51010000-0000-4000-8000-000000000002',5102,'51020000-0000-4000-8000-000000000003',6102,'0016C001F1000001','final',NULL),\n         (5,'51010000-0000-4000-8000-000000000001',5102,NULL,NULL,'0016C001F1000001','final',NULL),\n         (6,'51010000-0000-4000-8000-000000000002',5101,NULL,NULL,'0016C001F1000001','final',NULL),\n         (7,'51010000-0000-4000-8000-000000000001',5101,NULL,NULL,'0016C001F1999999','final',NULL),\n         (8,'51010000-0000-4000-8000-000000000001',5101,NULL,NULL,'0016C001F1000001','final','2026-06-03T00:00:00.000Z'),\n         (9,'51010000-0000-4000-8000-000000000001',5101,NULL,NULL,'0016C001F1000001','draft',NULL),\n         (10,'51010000-0000-4000-8000-000000000001',5101,NULL,NULL,'0016C001F1000001','voided',NULL)\n)\nINSERT INTO journal_entries(\n  entry_uuid, owner_user_uuid, user_id, author_principal_uuid, plot_uuid, zone_id,\n  activity_code, template_code, template_version, layout_code, layout_version, catalog_version,\n  occurred_start, occurred_timezone, occurred_utc_offset_minutes, recorded_at, origin, status, note,\n  gateway_device_eui, created_at, updated_at, deleted_at)\nSELECT printf('51030000-0000-4000-8000-%012d', n),owner,user,owner,plot,zone,\n       (SELECT code FROM journal_vocab WHERE kind='activity' ORDER BY code LIMIT 1),\n       'fixture',1,'fixture',1,1,\n       CASE WHEN n=4 THEN '2026-06-01T22:30:00.000Z' ELSE '2026-06-01T21:00:00.000Z' END,\n       'Europe/Zurich',120,'2026-06-02T07:00:00.000Z','edge-ui',status,\n       printf('fixture-note-%d',n),gateway,'2026-06-02T07:00:00.000Z','2026-06-02T07:00:00.000Z',deleted\nFROM controls;"
+    },
+    {
+      "id": "csv-pages-and-cells",
+      "sql": "WITH RECURSIVE n(i) AS (VALUES (1001) UNION ALL SELECT i+1 FROM n WHERE i<1052)\nINSERT INTO journal_entries(entry_uuid,owner_user_uuid,user_id,author_principal_uuid,plot_uuid,zone_id,zone_uuid,activity_code,\n      template_code,template_version,layout_code,layout_version,catalog_version,occurred_start,occurred_timezone,\n      occurred_utc_offset_minutes,recorded_at,origin,status,note,pass_uuid,gateway_device_eui,created_at,updated_at)\nSELECT printf('51030000-0000-4000-8000-%012d',n.i),\n       e.owner_user_uuid,e.user_id,e.author_principal_uuid,e.plot_uuid,e.zone_id,e.zone_uuid,e.activity_code,\n       e.template_code,e.template_version,e.layout_code,e.layout_version,e.catalog_version,e.occurred_start,e.occurred_timezone,\n       e.occurred_utc_offset_minutes,e.recorded_at,e.origin,e.status,\n       CASE i WHEN 1001 THEN ' =SUM(1,2)' WHEN 1002 THEN ' @text' WHEN 1003 THEN char(9)||'text'\n         WHEN 1004 THEN 'comma, quote \"' || char(10) || 'line' ELSE printf('csv-fixture-%d',i) END,\n       CASE WHEN i IN (1001,1052) THEN '51050000-0000-4000-8000-000000000004'\n            WHEN i=1002 THEN '51050000-0000-4000-8000-000000000005' END,\n       e.gateway_device_eui,e.created_at,e.updated_at\nFROM n,journal_entries e WHERE e.entry_uuid='51030000-0000-4000-8000-000000000001';\n\nINSERT INTO journal_vocab(code,kind,value_type,labels_json,created_at)\nVALUES ('fixture-','attribute','text','{}','2026-06-01'),('fixture-𐀀','attribute','text','{}','2026-06-01');\nINSERT INTO journal_entry_values(entry_uuid,attribute_code,group_index,value_text,value_num,unit_code)\nVALUES ('51030000-0000-4000-8000-000000001001','fixture-',0,'-text',NULL,NULL),\n       ('51030000-0000-4000-8000-000000001001','fixture-𐀀',0,'a\"b',NULL,NULL),\n       ('51030000-0000-4000-8000-000000001001','attr.irrigation_depth',1,NULL,-3.125,'unit.mm_water');"
+    },
+    {
+      "id": "missing-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv"
+      }
+    },
+    {
+      "id": "wrong-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv",
+        "auth": "Bearer abc.def"
+      }
+    },
+    {
+      "id": "password-change",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMCwibXVzdENoYW5nZVBhc3N3b3JkIjp0cnVlfQ.GgH7-o8XHsqiRNe3jOzv_CTFMHzXoTfoi2shfxpV6OA"
+      }
+    },
+    {
+      "id": "head",
+      "http": {
+        "method": "HEAD",
+        "path": "/api/journal/export.csv",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.dWmSAO-hPDH-8Wjsx3ksPy5vf5JE1-_eIv3bPCm00UQ"
+      }
+    },
+    {
+      "id": "trailing-slash",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv/",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.dWmSAO-hPDH-8Wjsx3ksPy5vf5JE1-_eIv3bPCm00UQ"
+      }
+    },
+    {
+      "id": "disabled-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDMsInVzZXJuYW1lIjoiZml4dHVyZS1kaXNhYmxlZCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.HPrDjjFYWA0oCCWlRCjveOAytblwph0Y9JEXPsOLVOE"
+      }
+    },
+    {
+      "id": "invalid-filter-first",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv?status=invalid",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDMsInVzZXJuYW1lIjoiZml4dHVyZS1kaXNhYmxlZCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.HPrDjjFYWA0oCCWlRCjveOAytblwph0Y9JEXPsOLVOE"
+      }
+    },
+    {
+      "id": "multi-page",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.dWmSAO-hPDH-8Wjsx3ksPy5vf5JE1-_eIv3bPCm00UQ"
+      }
+    },
+    {
+      "id": "ignored-page-controls",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv?cursor=bad&limit=0",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.dWmSAO-hPDH-8Wjsx3ksPy5vf5JE1-_eIv3bPCm00UQ"
+      }
+    },
+    {
+      "id": "filtered-owned-plot",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv?plot_uuid=51020000-0000-4000-8000-000000000001",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.dWmSAO-hPDH-8Wjsx3ksPy5vf5JE1-_eIv3bPCm00UQ"
+      }
+    },
+    {
+      "id": "filtered-foreign-plot",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv?plot_uuid=51020000-0000-4000-8000-000000000003",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.dWmSAO-hPDH-8Wjsx3ksPy5vf5JE1-_eIv3bPCm00UQ"
+      }
+    },
+    {
+      "id": "filtered-fields",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv?occurred_from=2026-06-01T22%3A30%3A00.000Z&occurred_to=2026-06-01T22%3A30%3A00.000Z&status=final",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.dWmSAO-hPDH-8Wjsx3ksPy5vf5JE1-_eIv3bPCm00UQ"
+      }
+    },
+    {
+      "id": "empty-export",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv?entry_uuid=51030000-0000-4000-8000-000000009999",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.dWmSAO-hPDH-8Wjsx3ksPy5vf5JE1-_eIv3bPCm00UQ"
+      }
+    },
+    {
+      "id": "seed-width-cases",
+      "sql": "WITH n(i) AS (VALUES (9001),(9002))\nINSERT INTO journal_entries(entry_uuid,owner_user_uuid,user_id,author_principal_uuid,plot_uuid,zone_id,zone_uuid,activity_code,\n      template_code,template_version,layout_code,layout_version,catalog_version,occurred_start,occurred_timezone,\n      occurred_utc_offset_minutes,recorded_at,origin,status,note,pass_uuid,gateway_device_eui,created_at,updated_at)\nSELECT printf('51030000-0000-4000-8000-%012d',n.i),\n       e.owner_user_uuid,e.user_id,e.author_principal_uuid,e.plot_uuid,e.zone_id,e.zone_uuid,e.activity_code,\n       e.template_code,e.template_version,e.layout_code,e.layout_version,e.catalog_version,e.occurred_start,e.occurred_timezone,\n       e.occurred_utc_offset_minutes,e.recorded_at,e.origin,e.status,'width-fixture',NULL,e.gateway_device_eui,e.created_at,e.updated_at\nFROM n,journal_entries e WHERE e.entry_uuid='51030000-0000-4000-8000-000000000001';\nWITH RECURSIVE cells(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM cells WHERE i<255)\nINSERT INTO journal_entry_values(entry_uuid,attribute_code,group_index,value_text)\nSELECT '51030000-0000-4000-8000-000000009001','attr.observation_text',i,CASE WHEN i=0 THEN printf('%070000d',0) ELSE 'cell' END FROM cells;\n\nINSERT INTO journal_vocab(code,kind,value_type,labels_json,created_at)\nVALUES (printf('%021722d',0),'attribute','text','{}','2026-06-01'),\n       (printf('%021723d',0),'attribute','text','{}','2026-06-01');\nINSERT INTO journal_entry_values(entry_uuid,attribute_code,group_index,value_text)\nVALUES ('51030000-0000-4000-8000-000000009002',printf('%021722d',0),0,'one');"
+    },
+    {
+      "id": "pivot-256",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv?entry_uuid=51030000-0000-4000-8000-000000009001",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.dWmSAO-hPDH-8Wjsx3ksPy5vf5JE1-_eIv3bPCm00UQ"
+      }
+    },
+    {
+      "id": "increase-pivot",
+      "sql": "INSERT INTO journal_entry_values(entry_uuid,attribute_code,group_index,value_text) VALUES ('51030000-0000-4000-8000-000000009001','attr.observation_text',256,'cell');"
+    },
+    {
+      "id": "pivot-257",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv?entry_uuid=51030000-0000-4000-8000-000000009001",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.dWmSAO-hPDH-8Wjsx3ksPy5vf5JE1-_eIv3bPCm00UQ"
+      }
+    },
+    {
+      "id": "header-65534",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv?entry_uuid=51030000-0000-4000-8000-000000009002",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.dWmSAO-hPDH-8Wjsx3ksPy5vf5JE1-_eIv3bPCm00UQ"
+      }
+    },
+    {
+      "id": "increase-header",
+      "sql": "UPDATE journal_entry_values SET attribute_code=printf('%021723d',0) WHERE entry_uuid='51030000-0000-4000-8000-000000009002';"
+    },
+    {
+      "id": "header-65537",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/export.csv?entry_uuid=51030000-0000-4000-8000-000000009002",
+        "auth": "Bearer eyJ1c2VySWQiOjUxMDEsInVzZXJuYW1lIjoic25hcHNob3QtZml4dHVyZSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.dWmSAO-hPDH-8Wjsx3ksPy5vf5JE1-_eIv3bPCm00UQ"
+      }
+    }
+  ]
+}

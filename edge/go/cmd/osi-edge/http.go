@@ -39,6 +39,9 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var matched *route
 	defer func() {
 		if problem := recover(); problem != nil {
+			if problem == http.ErrAbortHandler {
+				panic(problem)
+			}
 			if exception, ok := problem.(*jsvalue.JSError); ok && matched != nil {
 				log.Printf("HTTP %s conversion: %s", r.Method, exception.Name)
 				matched.catch(w, exception)
