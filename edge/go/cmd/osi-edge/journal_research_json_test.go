@@ -43,13 +43,12 @@ func TestJournalResearchJSONReleasesSnapshot(t *testing.T) {
 
 			rec := httptest.NewRecorder()
 			w := &journalJSONTestWriter{journalCSVWire: journalCSVWire{ResponseWriter: rec}}
+			var peer net.Conn
 			if cause != "request-cancelled" {
-				socket, peer := net.Pipe()
+				var socket net.Conn
+				socket, peer = net.Pipe()
 				defer socket.Close()
 				defer peer.Close()
-				if cause == "disconnect" {
-					peer.Close()
-				}
 				w.socket = socket
 			}
 			w.beforeWrite = func() {
@@ -59,8 +58,11 @@ func TestJournalResearchJSONReleasesSnapshot(t *testing.T) {
 				if _, err := db.ExecContext(ctx, "UPDATE journal_entries SET note=? WHERE user_id=5101", cause); err != nil {
 					t.Fatal(err)
 				}
-				if cause == "request-cancelled" {
+				switch cause {
+				case "request-cancelled":
 					cancel()
+				case "disconnect":
+					peer.Close()
 				}
 			}
 
