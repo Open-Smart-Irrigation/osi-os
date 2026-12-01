@@ -19,13 +19,15 @@ import (
 const journalCatalogPath = "/api/journal/catalog"
 
 func init() {
-	registerWithCatch("GET", "/api/journal/catalog", (*backend).getJournalCatalog, journalCatalogCatch)
+	registerWithCatch("GET", "/api/journal/catalog", (*backend).getJournalCatalog, journalReadCatch)
 }
 
 type journalReadProblem struct {
 	status        int
 	code, message string
 }
+
+func (p *journalReadProblem) Error() string { return p.message }
 
 var (
 	journalUnauthorized = journalReadProblem{401, "unauthorized", "Unauthorized"}
@@ -35,6 +37,7 @@ var (
 )
 
 type journalReadPrincipal struct {
+	userID  float64
 	actor   string
 	owner   storedValue
 	gateway string
@@ -48,10 +51,7 @@ func (b *backend) getJournalCatalog(w http.ResponseWriter, r *http.Request, _ pa
 		return
 	}
 	if r.Method != http.MethodGet || requestTargetPath(r) != journalCatalogPath {
-		sendJournalJSON(w, 404, jsvalue.Obj(
-			jsvalue.Property("error", jsvalue.Str("not_found")),
-			jsvalue.Property("message", jsvalue.Str("Journal endpoint was not found")),
-		))
+		sendJournalNotFound(w)
 		return
 	}
 
@@ -101,8 +101,9 @@ func (b *backend) journalPrincipal(ctx context.Context, header string) (journalR
 		return journalReadPrincipal{}, &journalNoIdentity
 	}
 	var uuid storedValue
-	err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=? LIMIT 1",
-		id, name.MustString()).Scan(&uuid)
+	var userID float64
+	err := b.db.QueryRowContext(ctx, "SELECT id,user_uuid FROM users WHERE id=? AND username=? LIMIT 1",
+		id, name.MustString()).Scan(&userID, &uuid)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return journalReadPrincipal{}, &journalUnauthorized
@@ -112,7 +113,7 @@ func (b *backend) journalPrincipal(ctx context.Context, header string) (journalR
 		return journalReadPrincipal{}, &journalUnauthorized
 	}
 	actor := uuid.jsString()
-	return journalReadPrincipal{actor: actor, owner: storedOf(actor), gateway: gateway}, nil
+	return journalReadPrincipal{userID: userID, actor: actor, owner: storedOf(actor), gateway: gateway}, nil
 }
 
 func journalReadSecret() (string, error) {
@@ -165,11 +166,13 @@ func (b *backend) journalCatalogOwner(ctx context.Context, principal journalRead
 		}
 		return principal.owner, nil
 	}
-	if filter.Kind != jsvalue.String || !journalUUIDPattern.MatchString(filter.MustString()) {
+	if filter.Kind != jsvalue.String {
 		return storedValue{}, &journalReadProblem{400, "invalid_uuid", field + " must be a UUID"}
 	}
-	hex := jsvalue.Lower(strings.ReplaceAll(filter.MustString(), "-", ""))
-	uuid := hex[:8] + "-" + hex[8:12] + "-" + hex[12:16] + "-" + hex[16:20] + "-" + hex[20:]
+	uuid, ok := canonicalJournalUUID(filter.MustString())
+	if !ok {
+		return storedValue{}, &journalReadProblem{400, "invalid_uuid", field + " must be a UUID"}
+	}
 	scope, err := b.loadScope(ctx, storedOf(principal.actor))
 	if err != nil {
 		return storedValue{}, journalScopeFailure(err)
@@ -257,8 +260,15 @@ func (b *backend) journalFarmWideHint(ctx context.Context, actor string, scoped 
 	return owner.truthy() && !disabled.notNull() && owner.jsString() == actor, nil
 }
 
-func journalCatalogCatch(w http.ResponseWriter, _ *jsvalue.JSError) {
+func journalReadCatch(w http.ResponseWriter, _ *jsvalue.JSError) {
 	sendJournalProblem(w, journalReadError)
+}
+
+func sendJournalNotFound(w http.ResponseWriter) {
+	sendJournalJSON(w, 404, jsvalue.Obj(
+		jsvalue.Property("error", jsvalue.Str("not_found")),
+		jsvalue.Property("message", jsvalue.Str("Journal endpoint was not found")),
+	))
 }
 
 func sendJournalProblem(w http.ResponseWriter, p journalReadProblem) {

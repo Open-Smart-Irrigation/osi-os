@@ -127,9 +127,11 @@ func (b *backend) resolveScopeAttempt(ctx context.Context, db farmReadQueries, u
 		if err != nil {
 			return scope, err
 		}
-		// An invalidated entry may still have a load running. It can only
-		// update its detached value, so it cannot repopulate the cache.
-		entry.scope = scope
+		// A request snapshot may predate a committed authorization change.
+		// Only shared-connection loads may publish into the shared cache.
+		if db == b.db {
+			entry.scope = scope
+		}
 	}
 	if requireCurrent {
 		current, _ := b.scopes.Load(key)
