@@ -16,34 +16,38 @@ import (
 )
 
 const journalResearchJSONPath = "/api/journal/export.json"
-const journalResearchJSONType = "application/json; charset=utf-8"
 
 func init() {
 	registerWithCatch("GET", "/api/journal/export.json", (*backend).getJournalResearchJSON, journalReadCatch)
 }
 
 func (b *backend) getJournalResearchJSON(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
+	b.serveJournalResearch(w, r, journalResearchJSONPath, "application/json; charset=utf-8", ".json", (*journalResearch).writeJSON)
+}
+
+func (b *backend) serveJournalResearch(w http.ResponseWriter, r *http.Request, path, mediaType, extension string,
+	render func(*journalResearch, context.Context, journalResearchStamp, func(string) error) error) {
 	ctx := r.Context()
 	principal, failure := b.journalPrincipal(ctx, r.Header.Get("Authorization"))
 	if failure != nil {
 		sendJournalProblem(w, *failure)
 		return
 	}
-	if r.Method != http.MethodGet || requestTargetPath(r) != journalResearchJSONPath {
+	if r.Method != http.MethodGet || requestTargetPath(r) != path {
 		sendJournalNotFound(w)
 		return
 	}
 
 	// The factory stages these headers before selection and commits them
-	// only when the first JSON chunk is written.
-	w.Header().Set("Content-Type", journalResearchJSONType)
+	// only when the first export chunk is written.
+	w.Header().Set("Content-Type", mediaType)
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Content-Disposition", `attachment; filename="journal-`+time.Now().UTC().Format(time.DateOnly)+`.json"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="journal-`+time.Now().UTC().Format(time.DateOnly)+extension+`"`)
 	started := false
 	defer func() {
 		if problem := recover(); problem != nil {
 			if started && problem != http.ErrAbortHandler {
-				log.Printf("Journal JSON stream aborted (%T)", problem)
+				log.Printf("Journal export %s aborted (%T)", extension, problem)
 				panic(http.ErrAbortHandler)
 			}
 			panic(problem)
@@ -63,7 +67,7 @@ func (b *backend) getJournalResearchJSON(w http.ResponseWriter, r *http.Request,
 			DatasetID: dataset.String(), ExportID: export.String(), GeneratedAt: jsdate.ISOString(time.Now()),
 			Build: os.Getenv("FIRMWARE_VERSION"), Commit: os.Getenv("FIRMWARE_COMMIT"),
 		}
-		return reader.writeJSON(ctx, stamp, func(chunk string) error {
+		return render(reader, ctx, stamp, func(chunk string) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -78,7 +82,7 @@ func (b *backend) getJournalResearchJSON(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if started {
-		log.Printf("Journal JSON stream aborted (%T)", err)
+		log.Printf("Journal export %s aborted (%T)", extension, err)
 		panic(http.ErrAbortHandler)
 	}
 	var problem *journalReadProblem

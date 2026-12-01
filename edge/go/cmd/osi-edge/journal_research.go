@@ -110,11 +110,13 @@ func journalResearchValueRows(entry jsvalue.Value) []jsvalue.Value {
 	return rows
 }
 
+var journalResearchMappingColumns = []string{
+	"term_code", "scheme_uri", "scheme_version", "mapping_role", "external_id",
+	"external_parent_id", "mapping_relation", "source_uri", "active",
+}
+
 func (r *journalResearch) mappingRows() []jsvalue.Value {
-	columns := []string{
-		"term_code", "scheme_uri", "scheme_version", "mapping_role", "external_id",
-		"external_parent_id", "mapping_relation", "source_uri", "active",
-	}
+	columns := journalResearchMappingColumns
 	rows := make([]jsvalue.Value, len(r.catalog.mappings))
 	for i, mapping := range r.catalog.mappings {
 		fields := make([]jsvalue.Field, len(columns))

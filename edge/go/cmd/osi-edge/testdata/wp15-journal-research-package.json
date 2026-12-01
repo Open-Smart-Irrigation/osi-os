@@ -1,0 +1,46 @@
+{
+  "disabled-legacy": {
+    "bytes": 8893,
+    "sha256": "97fc1b23dddd54f5ddbdd8492096dd55c654258d7c89796846600ffb5dc9da66"
+  },
+  "empty": {
+    "bytes": 9916,
+    "sha256": "c0dbcd41d13fd84008c2b6fd307c4d979892857ca00418cfbae843f11bb8194a"
+  },
+  "filtered-owner-date": {
+    "bytes": 92493,
+    "sha256": "4250966662005006d3188d07723d971347f2ab7e908ac9693df4b1cc722f28c2"
+  },
+  "large-row": {
+    "bytes": 158510,
+    "sha256": "c0ae80fd41579d8aecde611a9d425d5fb965b5f6ab0e3e45f579df5f166a2a07"
+  },
+  "legacy-all": {
+    "bytes": 95515,
+    "sha256": "9e9aa68e7ce0924092a0952db0ebc5d9a3f0a3e40c1196620551a4952cfe59cd"
+  },
+  "neighbor-legacy": {
+    "bytes": 11271,
+    "sha256": "1a70acff67da57b4a682cff0531ac58d8eb78f3f05db617c4a77eed8ed78569a"
+  },
+  "other-gateway": {
+    "bytes": 10641,
+    "sha256": "66bb546d805b68b1698b2946116c1a0323949dcb6a548da3b714456a11f5f414"
+  },
+  "scoped-all": {
+    "bytes": 99645,
+    "sha256": "09851f8eca7469bee10aa518494e7c6d32ccc629c01df585ee7f6db2a3bff8c3"
+  },
+  "scoped-selected-neighbor": {
+    "bytes": 11707,
+    "sha256": "e46ebbc2497bae505e2f7fb96ac7a40cfed50ae7daffb2ab5ff417cb76d384a0"
+  },
+  "writer-during": {
+    "bytes": 95515,
+    "sha256": "9e9aa68e7ce0924092a0952db0ebc5d9a3f0a3e40c1196620551a4952cfe59cd"
+  },
+  "writer-fresh": {
+    "bytes": 96542,
+    "sha256": "2e735b98f90c34ae41dd91ff374fb278901f632ffd4be7d405cb828b83912eb6"
+  }
+}

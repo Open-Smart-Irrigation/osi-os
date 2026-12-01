@@ -9,7 +9,8 @@ const path = require('node:path');
 
 const repo = path.resolve(__dirname, '../..');
 const modules = path.join(repo, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
-const { Database } = require(path.join(modules, 'osi-db-helper'));
+const dbHelper = require.resolve(path.join(modules, 'osi-db-helper'));
+const { Database } = require(dbHelper);
 const journal = require(path.join(modules, 'osi-journal/api'));
 const scope = require(path.join(modules, 'osi-scope-helper'));
 const scenario = require('./scenarios/wp15-journal-csv.json');
@@ -17,6 +18,7 @@ const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const json = value => JSON.stringify(value);
 const output = process.argv[2];
 const jsonWireOutput = process.argv[3];
+const packageDir = process.argv[4];
 assert(output, 'pass the output file');
 assert.equal(process.versions.node, '20.18.3');
 
@@ -72,12 +74,12 @@ function members(zip) {
 
 const RealDate = Date;
 const realUUID = crypto.randomUUID;
-async function frozen(work) {
+async function frozen(work, generated = stamp.generated_at) {
   let next = 0;
   const ids = [stamp.dataset_uuid, stamp.export_uuid];
   global.Date = class extends RealDate {
-    constructor(...args) { super(...(args.length ? args : [stamp.generated_at])); }
-    static now() { return RealDate.parse(stamp.generated_at); }
+    constructor(...args) { super(...(args.length ? args : [generated])); }
+    static now() { return RealDate.parse(generated); }
   };
   crypto.randomUUID = () => {
     assert(next < ids.length);
@@ -91,19 +93,56 @@ async function frozen(work) {
   }
 }
 
+async function seed(file, Facade) {
+  fs.copyFileSync(path.join(repo,'database/farming.db'), file);
+  const db = new Facade(file);
+  for (const step of scenario.steps) {
+    if (step.id === 'seed-width-cases') break;
+    if (step.sql) await db.exec(step.sql);
+  }
+  await db.exec(fs.readFileSync(path.join(__dirname,'fixtures/wp15-journal-research.sql'), 'utf8'));
+  assert.equal((await db.get('SELECT sqlite_version() AS version')).version, '3.44.2');
+  assert.equal((await db.get('PRAGMA journal_mode')).journal_mode, 'wal');
+  return db;
+}
+
+async function packageWriterProof(scratch, principal, change) {
+  delete require.cache[dbHelper];
+  const db = await seed(path.join(scratch, 'zip-writer.db'), require(dbHelper).Database);
+  const chunks = [];
+  const sink = new EventEmitter();
+  let writer;
+  sink.write = chunk => {
+    chunks.push(Buffer.from(chunk));
+    if (chunks.length !== 1) return true;
+    writer = db.transaction(tx => tx.exec(change)).then(
+      () => sink.emit('drain'), error => sink.emit('error', error));
+    return false;
+  };
+  sink.end = () => { sink.writableEnded = true; };
+  await frozen(() => journal.exportResearchPackage(db, {}, principal, sink, stamp));
+  await writer;
+  assert(sink.writableEnded);
+  const during = Buffer.concat(chunks);
+  const fresh = await frozen(() => journal.exportResearchPackage(db, {}, principal, null, stamp));
+  assert.deepEqual(during, fs.readFileSync(path.join(packageDir, 'legacy-all.zip')));
+  assert.notDeepEqual(during, fresh);
+  fs.writeFileSync(path.join(packageDir, 'writer-during.zip'), during);
+  fs.writeFileSync(path.join(packageDir, 'writer-fresh.zip'), fresh);
+
+  const entry = '51030000-0000-4000-8000-000000001001';
+  await db.run('UPDATE journal_entries SET note=? WHERE entry_uuid=?', [' =' + '漢'.repeat(24000), entry]);
+  const large = await frozen(
+    () => journal.exportResearchPackage(db, { entry_uuid: entry }, principal, null, stamp),
+    '2026-07-12T09:14:59.999Z');
+  fs.writeFileSync(path.join(packageDir, 'large-row.zip'), large);
+}
+
 async function run() {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'wp15-research-'));
   try {
     const file = path.join(scratch,'fixture.db');
-    fs.copyFileSync(path.join(repo,'database/farming.db'), file);
-    const db = new Database(file);
-    for (const step of scenario.steps) {
-      if (step.id === 'seed-width-cases') break;
-      if (step.sql) await db.exec(step.sql);
-    }
-    await db.exec(fs.readFileSync(path.join(__dirname,'fixtures/wp15-journal-research.sql'), 'utf8'));
-    assert.equal((await db.get('SELECT sqlite_version() AS version')).version, '3.44.2');
-    assert.equal((await db.get('PRAGMA journal_mode')).journal_mode, 'wal');
+    const db = await seed(file, Database);
     const jsonWireVectors = {};
     const wire = raw => ({ bytes: Buffer.byteLength(raw), sha256: sha(raw) });
     for (const vector of vectors) {
@@ -129,7 +168,9 @@ async function run() {
       const raw = await frozen(() => journal.exportJson(db, vector.filters, principal, null, stamp));
       jsonWireVectors[vector.id] = wire(raw);
       const doc = JSON.parse(raw);
-      const zip = members(await frozen(() => journal.exportResearchPackage(db, vector.filters, principal, null, stamp)));
+      const rawZip = await frozen(() => journal.exportResearchPackage(db, vector.filters, principal, null, stamp));
+      if (packageDir) fs.writeFileSync(path.join(packageDir, vector.id + '.zip'), rawZip);
+      const zip = members(rawZip);
       const manifest = JSON.parse(zip.get('manifest.json'));
       assert.equal(json(doc.research_metadata), json(manifest.research_metadata), vector.id);
       assert.deepEqual(doc.record_counts, manifest.record_counts);
@@ -165,6 +206,7 @@ async function run() {
     assert.equal(vectors[1].counts.entries,58);
     const principal = { user_id:5101, owner_user_uuid:actor(1), gateway_device_eui:gateway };
     const change = fs.readFileSync(path.join(__dirname,'fixtures/wp15-research-writer.sql'), 'utf8');
+    if (packageDir) await packageWriterProof(scratch, principal, change);
     const chunks = [];
     const sink = new EventEmitter();
     let writer;

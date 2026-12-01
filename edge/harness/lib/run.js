@@ -131,11 +131,14 @@ async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs 
         const r = await request(backend.http, s.method, s.path, body, headers, s.timeout || 15000);
         const text = r.raw.toString('utf8');
         const gui = /^\/gui(?:[/?]|$)/i.test(s.path);
+        // ZIP downloads opt into lossless capture. Error JSON still follows
+        // the ordinary response path for those same requests.
+        const binary = gui || (s.captureZip && r.headers['content-type'] === 'application/zip');
         const selectedHeaders = gui ? [...CONTRACT_HEADERS, ...GUI_HEADERS] : CONTRACT_HEADERS;
-        let json; try { json = JSON.parse(text); } catch { json = undefined; }
+        let json; if (!binary) { try { json = JSON.parse(text); } catch { json = undefined; } }
         rec.request = { method: s.method, path: s.path, body: body === undefined ? null : Buffer.isBuffer(body) ? { base64: body.toString('base64') } : body, auth: s.auth || 'none' };
         rec.response = { status: r.status, headers: Object.fromEntries(selectedHeaders.filter((h) => r.headers[h] !== undefined).map((h) => [h, r.headers[h]])),
-          json: gui || json === undefined ? null : json, text: gui ? r.raw.toString('base64') : json === undefined ? text : null, bomUtf8: r.raw.slice(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) };
+          json: json === undefined ? null : json, text: binary ? r.raw.toString('base64') : json === undefined ? text : null, bomUtf8: r.raw.slice(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) };
         for (const [name, p] of Object.entries(step.capture || {})) vars[name] = pick({ json }, p);
         // Writes may finish after the response; attribute them to this step.
         await backend.control.settle();
