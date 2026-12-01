@@ -168,7 +168,7 @@ func (b *backend) journalCatalogOwner(ctx context.Context, principal journalRead
 	if filter.Kind != jsvalue.String || !journalUUIDPattern.MatchString(filter.MustString()) {
 		return storedValue{}, &journalReadProblem{400, "invalid_uuid", field + " must be a UUID"}
 	}
-	hex := strings.ToLower(strings.ReplaceAll(filter.MustString(), "-", ""))
+	hex := jsvalue.Lower(strings.ReplaceAll(filter.MustString(), "-", ""))
 	uuid := hex[:8] + "-" + hex[8:12] + "-" + hex[12:16] + "-" + hex[16:20] + "-" + hex[20:]
 	scope, err := b.loadScope(ctx, storedOf(principal.actor))
 	if err != nil {
