@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,4 +127,33 @@ func TestJournalResearchPackageOracle(t *testing.T) {
 		}
 		verify(t, "large-row", body)
 	})
+}
+
+func TestJournalResearchZIPDirectoryBoundary(t *testing.T) {
+	var body strings.Builder
+	generated := time.Date(2026, 7, 12, 9, 14, 59, 0, time.UTC)
+	write := func(chunk string) error {
+		body.WriteString(chunk)
+		return nil
+	}
+	archive, err := newJournalStoredZIP(generated, write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate bytes already sent. Only the tail needs to be retained.
+	archive.offset = math.MaxUint32
+	archive.members = []journalZIPMember{{name: "entries.csv", offset: math.MaxUint32 - 64}}
+	if err := archive.finish(); err != nil {
+		t.Fatal(err)
+	}
+	end := []byte(body.String()[body.Len()-22:])
+	if got := binary.LittleEndian.Uint32(end[16:]); got != math.MaxUint32 {
+		t.Fatalf("directory offset = %d", got)
+	}
+	if err := archive.finish(); !errors.Is(err, errJournalZIPSize) {
+		t.Fatalf("unrepresentable directory start returned %v", err)
+	}
+	if _, err := newJournalStoredZIP(generated.AddDate(82, 0, 0), write); err == nil {
+		t.Fatal("unrepresentable DOS year accepted")
+	}
 }

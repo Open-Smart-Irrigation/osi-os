@@ -43,7 +43,10 @@ func (r *journalResearch) writePackage(ctx context.Context, stamp journalResearc
 	if err != nil {
 		return err
 	}
-	archive := newJournalStoredZIP(generated, write)
+	archive, err := newJournalStoredZIP(generated, write)
+	if err != nil {
+		return err
+	}
 	members := make([]jsvalue.Value, 0, 4)
 	valuesKey := jsvalue.Str("values").Text
 	walkEntries := func(visit func(jsvalue.Value) error) error {

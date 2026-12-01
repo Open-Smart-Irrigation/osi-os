@@ -35,19 +35,19 @@ type journalStoredZIP struct {
 	members          []journalZIPMember
 }
 
-func newJournalStoredZIP(generated time.Time, write func(string) error) journalStoredZIP {
+func newJournalStoredZIP(generated time.Time, write func(string) error) (journalStoredZIP, error) {
 	utc := generated.UTC()
+	if utc.Year() > 2107 {
+		return journalStoredZIP{}, errors.New("Journal export timestamp exceeds the DOS date range")
+	}
 	return journalStoredZIP{
 		write:   write,
 		dosDate: uint16((max(1980, utc.Year())-1980)<<9 | int(utc.Month())<<5 | utc.Day()),
 		dosTime: uint16(utc.Hour()<<11 | utc.Minute()<<5 | utc.Second()/2),
-	}
+	}, nil
 }
 
 func (z *journalStoredZIP) output(data string) error {
-	if uint64(len(data)) > math.MaxUint32-z.offset {
-		return errJournalZIPSize
-	}
 	if err := z.write(data); err != nil {
 		return err
 	}
@@ -58,6 +58,9 @@ func (z *journalStoredZIP) output(data string) error {
 func (z *journalStoredZIP) member(name string, writeData func(func(string) error) error) (jsvalue.Value, error) {
 	if len(name) > 255 {
 		return jsvalue.Value{}, errors.New("ZIP member name exceeds 255 UTF-8 bytes")
+	}
+	if z.offset > math.MaxUint32 {
+		return jsvalue.Value{}, errJournalZIPSize
 	}
 	le := binary.LittleEndian
 	member := journalZIPMember{name: name, offset: uint32(z.offset)}
@@ -73,6 +76,9 @@ func (z *journalStoredZIP) member(name string, writeData func(func(string) error
 	}
 	crc, digest := crc32.NewIEEE(), sha256.New()
 	err := writeData(func(data string) error {
+		if uint64(len(data)) > math.MaxUint32-uint64(member.size) {
+			return errJournalZIPSize
+		}
 		if err := z.output(data); err != nil {
 			return err
 		}
@@ -106,6 +112,11 @@ func (z *journalStoredZIP) member(name string, writeData func(func(string) error
 func (z *journalStoredZIP) finish() error {
 	le := binary.LittleEndian
 	centralOffset := z.offset
+	// Only the directory's start and size are stored in ZIP32. The
+	// directory and end record may extend beyond the largest offset.
+	if centralOffset > math.MaxUint32 {
+		return errJournalZIPSize
+	}
 	for _, member := range z.members {
 		var header [46]byte
 		le.PutUint32(header[:], journalZIPCentralSignature)
