@@ -1,0 +1,117 @@
+{
+  "name": "wp15-journal-plot-groups",
+  "description": "Module-off Plot Groups reads across group and member ownership and gateway boundaries.",
+  "steps": [
+    {
+      "id": "seed-accounts",
+      "sql": "INSERT INTO app_settings(key,value,updated_at) VALUES('journal_module_enabled','false','2000-01-01')\nON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at;\nINSERT INTO users(id,username,password_hash,created_at,user_uuid,role,disabled_at) VALUES\n  (5201,'fixture-group-owner','unused','2026-06-01','52010000-0000-4000-8000-000000000001','researcher',NULL),\n  (5202,'fixture-group-neighbor','unused','2026-06-01','52010000-0000-4000-8000-000000000002','researcher',NULL),\n  (5203,'fixture-group-viewer','unused','2026-06-01','52010000-0000-4000-8000-000000000003','viewer',NULL),\n  (5204,'fixture-group-disabled','unused','2026-06-01','52010000-0000-4000-8000-000000000004','viewer','2026-06-02');"
+    },
+    {
+      "id": "empty-gateway",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plot-groups",
+        "auth": "Bearer eyJ1c2VySWQiOjUyMDEsInVzZXJuYW1lIjoiZml4dHVyZS1ncm91cC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.mIqiFf31zfad0jbKNIk5Hrc2QzyzCs4CZBVe8EgUGYs"
+      }
+    },
+    {
+      "id": "seed-groups-and-members",
+      "sql": "WITH plots(n, owner, gateway, active, deleted) AS (\n  VALUES (1,1,'0016C001F1000001',1,NULL),\n         (2,1,'0016C001F1000001',0,'2026-06-02T00:00:00.000Z'),\n         (3,2,'0016C001F1000001',1,NULL),\n         (4,1,'0016C001F1999999',1,NULL),\n         (5,1,'0016C001F1000001',0,NULL),\n         (6,1,NULL,1,NULL),\n         (7,2,'0016C001F1000001',0,'2026-06-02T00:00:00.000Z')\n)\nINSERT INTO journal_plots(plot_uuid,plot_code,owner_user_uuid,gateway_device_eui,active,deleted_at,created_at,updated_at)\nSELECT printf('52020000-0000-4000-8000-%012d',n),printf('fixture-plot-%d',n),\n       printf('52010000-0000-4000-8000-%012d',owner),gateway,active,deleted,'2026-06-01','2026-06-01'\nFROM plots;\n\nWITH groups(n,label,owner,gateway,resolved,deleted) AS (\n  VALUES (1,'Same',1,'0016C001F1000001',NULL,NULL),\n         (2,'Same',1,'0016C001F1000001',NULL,NULL),\n         (3,'zulu',1,'0016C001F1000001',NULL,NULL),\n         (4,'Aardvark resolved',1,'0016C001F1000001','2026-06-02T00:00:00.000Z',NULL),\n         (5,'Deleted group',1,'0016C001F1000001',NULL,'2026-06-02T00:00:00.000Z'),\n         (6,'Neighbor group',2,'0016C001F1000001',NULL,NULL),\n         (7,'Wrong gateway group',1,'0016C001F1999999',NULL,NULL),\n         (8,'Empty-string resolved',1,'0016C001F1000001','',NULL),\n         (9,'Null gateway group',1,NULL,NULL,NULL)\n)\nINSERT INTO journal_plot_groups(group_uuid,label,owner_user_uuid,gateway_device_eui,created_by_principal_uuid,\n                                created_at,resolved_at,resolved_by_principal_uuid,sync_version,deleted_at)\nSELECT printf('52030000-0000-4000-8000-%012d',n),label,printf('52010000-0000-4000-8000-%012d',owner),gateway,\n       '52010000-0000-4000-8000-000000000001','2026-06-01T00:00:00.000Z',resolved,\n       CASE WHEN n=4 THEN '52010000-0000-4000-8000-000000000002' END,n,deleted\nFROM groups;\n\nWITH links(group_id,plot_id) AS (\n  VALUES (1,7),(1,6),(1,5),(1,4),(1,3),(1,2),(1,1),\n         (3,4),(3,6),(4,1),(4,2),(5,1),(6,1),(6,3),(7,1),(9,1)\n)\nINSERT INTO journal_plot_group_members(group_uuid,plot_uuid)\nSELECT printf('52030000-0000-4000-8000-%012d',group_id),printf('52020000-0000-4000-8000-%012d',plot_id)\nFROM links;"
+    },
+    {
+      "id": "missing-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plot-groups"
+      }
+    },
+    {
+      "id": "bad-bearer",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plot-groups",
+        "auth": "Bearer abc.def"
+      }
+    },
+    {
+      "id": "unknown-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plot-groups",
+        "auth": "Bearer eyJ1c2VySWQiOjUyOTksInVzZXJuYW1lIjoibWlzc2luZy11c2VyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.gONOBIe0Vbn92vor3czuA11dM-1hHjB7cOaWrjLnjaI"
+      }
+    },
+    {
+      "id": "password-change",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plot-groups",
+        "auth": "Bearer eyJ1c2VySWQiOjUyMDEsInVzZXJuYW1lIjoiZml4dHVyZS1ncm91cC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMCwibXVzdENoYW5nZVBhc3N3b3JkIjp0cnVlfQ.u0UW9oODuxIg0fYf0tti1QrptSZQvjW4YMV_YNClEN8"
+      }
+    },
+    {
+      "id": "owner-groups",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plot-groups",
+        "auth": "Bearer eyJ1c2VySWQiOjUyMDEsInVzZXJuYW1lIjoiZml4dHVyZS1ncm91cC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.mIqiFf31zfad0jbKNIk5Hrc2QzyzCs4CZBVe8EgUGYs"
+      }
+    },
+    {
+      "id": "viewer-no-grants",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plot-groups",
+        "auth": "Bearer eyJ1c2VySWQiOjUyMDMsInVzZXJuYW1lIjoiZml4dHVyZS1ncm91cC12aWV3ZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.KWF-sn9x5ODHc-dwh9N0_H4G67B_hfC8hB9MMFWAEPs"
+      }
+    },
+    {
+      "id": "neighbor-groups",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plot-groups",
+        "auth": "Bearer eyJ1c2VySWQiOjUyMDIsInVzZXJuYW1lIjoiZml4dHVyZS1ncm91cC1uZWlnaGJvciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.PqrD-xHV-Ou6ZpiktiI-83S8S4p5KRZTs4BuDjxJ0g4"
+      }
+    },
+    {
+      "id": "disabled-account",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plot-groups",
+        "auth": "Bearer eyJ1c2VySWQiOjUyMDQsInVzZXJuYW1lIjoiZml4dHVyZS1ncm91cC1kaXNhYmxlZCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.Yz2nnwWlmjyxGLczBoMJJg_BnRGvFJFUOykXqKqZWf4"
+      }
+    },
+    {
+      "id": "ignored-query",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plot-groups?resolved=false&owner_user_uuid=ignored&limit=1",
+        "auth": "Bearer eyJ1c2VySWQiOjUyMDEsInVzZXJuYW1lIjoiZml4dHVyZS1ncm91cC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.mIqiFf31zfad0jbKNIk5Hrc2QzyzCs4CZBVe8EgUGYs"
+      }
+    },
+    {
+      "id": "head",
+      "http": {
+        "method": "HEAD",
+        "path": "/api/journal/plot-groups",
+        "auth": "Bearer eyJ1c2VySWQiOjUyMDEsInVzZXJuYW1lIjoiZml4dHVyZS1ncm91cC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.mIqiFf31zfad0jbKNIk5Hrc2QzyzCs4CZBVe8EgUGYs"
+      }
+    },
+    {
+      "id": "case",
+      "http": {
+        "method": "GET",
+        "path": "/api/Journal/Plot-Groups",
+        "auth": "Bearer eyJ1c2VySWQiOjUyMDEsInVzZXJuYW1lIjoiZml4dHVyZS1ncm91cC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.mIqiFf31zfad0jbKNIk5Hrc2QzyzCs4CZBVe8EgUGYs"
+      }
+    },
+    {
+      "id": "trailing-slash",
+      "http": {
+        "method": "GET",
+        "path": "/api/journal/plot-groups/",
+        "auth": "Bearer eyJ1c2VySWQiOjUyMDEsInVzZXJuYW1lIjoiZml4dHVyZS1ncm91cC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.mIqiFf31zfad0jbKNIk5Hrc2QzyzCs4CZBVe8EgUGYs"
+      }
+    }
+  ]
+}
