@@ -100,7 +100,7 @@ func (b *backend) dendrometerReadSession(w http.ResponseWriter, r *http.Request)
 		case signedNullPayload(failure):
 			dendrometerError(w, 500, nullPayloadMessage)
 		case failure.SignedPayload != nil:
-			dendrometerError(w, 500, legacyConfigTokenError(*failure.SignedPayload))
+			dendrometerError(w, 500, legacyConfigTokenError(jsvalue.DecodeUTF8(*failure.SignedPayload)))
 		default:
 			dendrometerError(w, failure.Status, failure.Message)
 		}

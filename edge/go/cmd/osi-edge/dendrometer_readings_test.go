@@ -127,6 +127,13 @@ func TestDendrometerReadings(t *testing.T) {
 			for _, path := range []string{readingsPath, dailyOwnedPath} {
 				badExpired := historySignedToken(`{"userId":"bad","username":"","exp":1}`)
 				dailyCheck(t, historyRequest(b, http.MethodGet, path, badExpired), 401, `{"error":"Token expired"}`)
+
+				route := path[strings.LastIndexByte(path, '/')+1:]
+				t.Run(route+"-utf8-diagnostic", func(t *testing.T) {
+					malformed := historySignedToken("{\"s\":\"\xe2\x82\",}")
+					dailyCheck(t, historyRequest(b, http.MethodGet, path, malformed), http.StatusInternalServerError,
+						`{"error":"Expected double-quoted property name in JSON at position 9"}`)
+				})
 			}
 		})
 	}
