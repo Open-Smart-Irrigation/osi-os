@@ -54,6 +54,7 @@ func TestEnvParityWithNodeRed(t *testing.T) {
 		"GATEWAY_DEVICE_EUI":              "a Node-RED fallback name; neither init sets it",
 		"AUTH_TOKEN_SECRET":               "neither init sets it; both use the secret file",
 		"JWT_SECRET":                      "neither init sets it; both use the secret file",
+		"FIRMWARE_COMMIT":                 "optional Journal export metadata; neither init sets it",
 		"OSI_CHIRPSTACK_GRPC_DEADLINE_MS": "osi-chirpstack-helper tunable; neither init sets it",
 		"TZ":                              "neither init sets it; the zone comes from /etc/TZ",
 	}
