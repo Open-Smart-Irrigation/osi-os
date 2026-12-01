@@ -156,7 +156,7 @@ func (b *backend) journalCatalogOwner(ctx context.Context, principal journalRead
 		field = "zone_uuid"
 	}
 	if journalFilterEmpty(filter) {
-		scope, err := b.resolveScopeWithInvalidationRetry(ctx, storedOf(principal.actor))
+		scope, err := b.resolveScopeWithInvalidationRetry(ctx, b.db, storedOf(principal.actor))
 		if err != nil {
 			return storedValue{}, journalScopeFailure(err)
 		}

@@ -4,8 +4,10 @@ import (
 	"container/list"
 	"context"
 	"database/sql"
+	"net/url"
 	"sync"
 
+	"osi-edge/internal/procfence"
 	"osi-edge/internal/store"
 	"osi-edge/internal/syncdbhealth"
 )
@@ -55,6 +57,7 @@ func (g *dbGate) acquire(ctx context.Context) (func(), error) {
 // farmDB keeps the raw pool private. Statements hold the gate until the
 // result is consumed or closed. Transactions hold it through commit/rollback.
 type farmDB struct {
+	path              string
 	pool              *sql.DB
 	gate              dbGate
 	syncStartupHealth syncdbhealth.Snapshot
@@ -126,6 +129,56 @@ func (db *farmDB) withImmediateTx(ctx context.Context, fn func(*farmConn) error)
 	}
 	defer conn.Close()
 	return store.ImmediateTxOnConn(ctx, conn.Conn, func(*sql.Conn) error { return fn(conn) })
+}
+
+type farmReadQueries interface {
+	QueryContext(context.Context, string, ...any) (*farmRows, error)
+	QueryRowContext(context.Context, string, ...any) *farmRow
+}
+
+type farmReadSnapshot struct{ tx *sql.Tx }
+
+func (s farmReadSnapshot) QueryContext(ctx context.Context, query string, args ...any) (*farmRows, error) {
+	rows, err := s.tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return &farmRows{Rows: rows}, nil
+}
+
+func (s farmReadSnapshot) QueryRowContext(ctx context.Context, query string, args ...any) *farmRow {
+	return &farmRow{row: s.tx.QueryRowContext(ctx, query, args...)}
+}
+
+// withReadSnapshot mirrors DatabaseFacade.readSnapshot. Its deferred read
+// transaction pins a WAL generation on the first read, on a private connection.
+func (db *farmDB) withReadSnapshot(ctx context.Context, read func(farmReadQueries) error) (err error) {
+	dsn := url.URL{Scheme: "file", Path: db.path}
+	dsn.RawQuery = url.Values{
+		"mode":    {"ro"},
+		"_pragma": {"query_only(ON)", "foreign_keys(ON)", "busy_timeout(5000)"},
+	}.Encode()
+	pool, err := sql.Open(nodeTextDriver, dsn.String())
+	if err != nil {
+		return err
+	}
+	pool.SetMaxOpenConns(1)
+	defer func() {
+		if closeErr := pool.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+
+	procfence.Admit() // BeginTx may open the connection and run its pragmas.
+	tx, err := pool.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := read(farmReadSnapshot{tx: tx}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type farmRows struct {

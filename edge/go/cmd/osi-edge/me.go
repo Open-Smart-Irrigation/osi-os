@@ -95,12 +95,12 @@ var errScopeChangedDuringRead = errors.New("scope changed during read")
 // does. A Buffer key never hits that Map (node-sqlite3 returns a new Buffer
 // on every read), so a BLOB uuid always loads.
 func (b *backend) resolveScope(ctx context.Context, uuid storedValue) (userScope, error) {
-	return b.resolveScopeAttempt(ctx, uuid, false)
+	return b.resolveScopeAttempt(ctx, b.db, uuid, false)
 }
 
-func (b *backend) resolveScopeWithInvalidationRetry(ctx context.Context, uuid storedValue) (userScope, error) {
+func (b *backend) resolveScopeWithInvalidationRetry(ctx context.Context, db farmReadQueries, uuid storedValue) (userScope, error) {
 	for range 2 {
-		scope, err := b.resolveScopeAttempt(ctx, uuid, true)
+		scope, err := b.resolveScopeAttempt(ctx, db, uuid, true)
 		if !errors.Is(err, errScopeChangedDuringRead) {
 			return scope, err
 		}
@@ -108,13 +108,13 @@ func (b *backend) resolveScopeWithInvalidationRetry(ctx context.Context, uuid st
 	return userScope{}, errScopeChangedDuringRead
 }
 
-func (b *backend) resolveScopeAttempt(ctx context.Context, uuid storedValue, requireCurrent bool) (userScope, error) {
+func (b *backend) resolveScopeAttempt(ctx context.Context, db farmReadQueries, uuid storedValue, requireCurrent bool) (userScope, error) {
 	if !uuid.truthy() {
 		return userScope{}, errors.New("resolveScope called without user_uuid")
 	}
 	key, cacheable := uuid.key()
 	if !cacheable {
-		return b.loadScope(ctx, uuid)
+		return loadUserScope(ctx, db, uuid)
 	}
 	value, _ := b.scopes.LoadOrStore(key, &scopeCacheEntry{})
 	entry := value.(*scopeCacheEntry)
@@ -123,7 +123,7 @@ func (b *backend) resolveScopeAttempt(ctx context.Context, uuid storedValue, req
 	scope := entry.scope
 	if time.Since(scope.loadedAt) >= 30*time.Second {
 		var err error
-		scope, err = b.loadScope(ctx, uuid)
+		scope, err = loadUserScope(ctx, db, uuid)
 		if err != nil {
 			return scope, err
 		}
@@ -148,13 +148,17 @@ func (b *backend) invalidateScope(uuid storedValue) {
 }
 
 func (b *backend) loadScope(ctx context.Context, uuid storedValue) (userScope, error) {
+	return loadUserScope(ctx, b.db, uuid)
+}
+
+func loadUserScope(ctx context.Context, db farmReadQueries, uuid storedValue) (userScope, error) {
 	if !uuid.truthy() {
 		return userScope{}, errors.New("resolveScope called without user_uuid")
 	}
 	var id int64
 	var role storedValue
 	var disabled any
-	if err := b.db.QueryRowContext(ctx, "SELECT id, role, disabled_at FROM users WHERE user_uuid = ?", uuid.arg()).
+	if err := db.QueryRowContext(ctx, "SELECT id, role, disabled_at FROM users WHERE user_uuid = ?", uuid.arg()).
 		Scan(&id, &role, &disabled); err != nil {
 		return userScope{}, err
 	}
@@ -162,14 +166,14 @@ func (b *backend) loadScope(ctx context.Context, uuid storedValue) (userScope, e
 		zoneKeys: map[string]bool{}, disabled: storedTruthy(disabled)}
 	if !scope.disabled {
 		var err error
-		scope.zones, scope.zoneKeys, err = b.scopeIDs(ctx, `
+		scope.zones, scope.zoneKeys, err = scopeIDs(ctx, db, `
 			SELECT zone_uuid FROM irrigation_zones WHERE user_id = ? AND deleted_at IS NULL AND zone_uuid IS NOT NULL
 			UNION ALL
 			SELECT zone_uuid FROM user_zone_assignments WHERE user_uuid = ? AND deleted_at IS NULL`, id, uuid.arg())
 		if err != nil {
 			return userScope{}, err
 		}
-		scope.plots, _, err = b.scopeIDs(ctx, `
+		scope.plots, _, err = scopeIDs(ctx, db, `
 			SELECT plot_uuid FROM journal_plots WHERE owner_user_uuid = ? AND deleted_at IS NULL
 			UNION ALL
 			SELECT plot_uuid FROM user_plot_assignments WHERE user_uuid = ? AND deleted_at IS NULL`, uuid.arg(), uuid.arg())
@@ -183,8 +187,8 @@ func (b *backend) loadScope(ctx context.Context, uuid storedValue) (userScope, e
 
 // scopeIDs builds a Set: equal strings collapse, every Buffer is its own
 // member.
-func (b *backend) scopeIDs(ctx context.Context, query string, args ...any) (jsvalue.Value, map[string]bool, error) {
-	rows, err := b.db.QueryContext(ctx, query, args...)
+func scopeIDs(ctx context.Context, db farmReadQueries, query string, args ...any) (jsvalue.Value, map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return jsvalue.Value{}, nil, err
 	}

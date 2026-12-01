@@ -134,7 +134,7 @@ func openDBContext(parent context.Context, path string) (*farmDB, error) {
 	pool.SetConnMaxLifetime(0)
 	pool.SetConnMaxIdleTime(0)
 
-	db := &farmDB{pool: pool}
+	db := &farmDB{path: absolute, pool: pool}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	var mode string
