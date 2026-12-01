@@ -28,11 +28,15 @@ type journalEntrySelection struct {
 	cursor   *journalEntryCursor
 }
 
+var journalEntryFilterKeys = []string{
+	"entry_uuid", "plot_uuid", "station_code", "group_uuid", "zone_uuid",
+	"activity_code", "occurred_from", "occurred_to", "campaign_uuid", "protocol_code",
+	"protocol_version", "observation_unit_code", "batch_uuid", "pass_uuid",
+}
+
 func parseJournalEntrySelection(raw jsvalue.Value) (journalEntrySelection, error) {
 	sel := journalEntrySelection{filters: make(map[string]string), limit: 50}
-	for _, field := range []string{"entry_uuid", "plot_uuid", "station_code", "group_uuid", "zone_uuid",
-		"activity_code", "occurred_from", "occurred_to", "campaign_uuid", "protocol_code",
-		"protocol_version", "observation_unit_code", "batch_uuid", "pass_uuid"} {
+	for _, field := range journalEntryFilterKeys {
 		rawValue := raw.Get(field)
 		if journalFilterEmpty(rawValue) {
 			continue

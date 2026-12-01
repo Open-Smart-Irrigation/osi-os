@@ -18,24 +18,30 @@ type journalCatalogRows struct {
 }
 
 func (b *backend) readJournalCatalog(ctx context.Context, principal journalReadPrincipal, includeDefinitions bool) (jsvalue.Value, error) {
-	state, catalog, err := stableJournalCore(
-		func() (journalCatalogState, error) { return readJournalCatalogState(ctx, b.db) },
-		func() (journalCatalogRows, error) { return readJournalCoreRows(ctx, b.db) },
-	)
+	state, catalog, err := readJournalCatalogRows(ctx, b.db, principal)
 	if err != nil {
-		return jsvalue.Value{}, err
-	}
-	owner, isText := principal.owner.text()
-	if !isText || owner == "" {
-		return jsvalue.Value{}, errors.New("Journal catalog requires a text owner UUID")
-	}
-	if err := appendJournalScopedRows(ctx, b.db, &catalog, owner, principal.gateway); err != nil {
 		return jsvalue.Value{}, err
 	}
 	return journalCatalogDTO(state, catalog, includeDefinitions)
 }
 
-func readJournalCatalogState(ctx context.Context, db *farmDB) (journalCatalogState, error) {
+func readJournalCatalogRows(ctx context.Context, db farmReadQueries, principal journalReadPrincipal) (journalCatalogState, journalCatalogRows, error) {
+	state, catalog, err := stableJournalCore(
+		func() (journalCatalogState, error) { return readJournalCatalogState(ctx, db) },
+		func() (journalCatalogRows, error) { return readJournalCoreRows(ctx, db) },
+	)
+	if err != nil {
+		return state, catalog, err
+	}
+	owner, isText := principal.owner.text()
+	if !isText || owner == "" {
+		return state, catalog, errors.New("Journal catalog requires a text owner UUID")
+	}
+	err = appendJournalScopedRows(ctx, db, &catalog, owner, principal.gateway)
+	return state, catalog, err
+}
+
+func readJournalCatalogState(ctx context.Context, db farmReadQueries) (journalCatalogState, error) {
 	var state journalCatalogState
 	err := db.QueryRowContext(ctx, "SELECT catalog_version, catalog_hash FROM journal_catalog_state WHERE id = 1").
 		Scan(&state.version, &state.hash)
@@ -71,7 +77,7 @@ func stableJournalCore(
 
 const journalMappingsOrder = " ORDER BY m.term_code,m.scheme_uri,m.mapping_role,m.external_id"
 
-func readJournalCoreRows(ctx context.Context, db *farmDB) (journalCatalogRows, error) {
+func readJournalCoreRows(ctx context.Context, db farmReadQueries) (journalCatalogRows, error) {
 	var catalog journalCatalogRows
 	for _, query := range []struct {
 		sql string
@@ -93,7 +99,7 @@ func readJournalCoreRows(ctx context.Context, db *farmDB) (journalCatalogRows, e
 	return catalog, nil
 }
 
-func appendJournalScopedRows(ctx context.Context, db *farmDB, catalog *journalCatalogRows, owner, gateway string) error {
+func appendJournalScopedRows(ctx context.Context, db farmReadQueries, catalog *journalCatalogRows, owner, gateway string) error {
 	vocab, err := queryZones(ctx, db, "SELECT * FROM journal_vocab WHERE scope='custom' AND owner_user_uuid=? AND gateway_device_eui=? ORDER BY code",
 		owner, gateway)
 	if err != nil {

@@ -35,7 +35,7 @@ func (b *backend) getJournalCSV(w http.ResponseWriter, r *http.Request, _ params
 	}
 
 	query := httpbody.ParseQuery(r.URL.RawQuery)
-	query.Fields = journalCSVFilters(query.Fields)
+	query.Fields = journalExportFilters(query.Fields)
 	started := false
 	defer func() {
 		if problem := recover(); problem != nil {
@@ -84,8 +84,8 @@ func (b *backend) getJournalCSV(w http.ResponseWriter, r *http.Request, _ params
 	}
 }
 
-func journalCSVFilters(fields []jsvalue.Field) []jsvalue.Field {
-	out := fields[:0]
+func journalExportFilters(fields []jsvalue.Field) []jsvalue.Field {
+	out := make([]jsvalue.Field, 0, len(fields))
 	for _, field := range fields {
 		switch string(utf16.Decode(field.Key)) {
 		case "cursor", "limit":
