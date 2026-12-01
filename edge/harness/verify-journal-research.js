@@ -16,6 +16,7 @@ const scenario = require('./scenarios/wp15-journal-csv.json');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const json = value => JSON.stringify(value);
 const output = process.argv[2];
+const jsonWireOutput = process.argv[3];
 assert(output, 'pass the output file');
 assert.equal(process.versions.node, '20.18.3');
 
@@ -103,6 +104,8 @@ async function run() {
     await db.exec(fs.readFileSync(path.join(__dirname,'fixtures/wp15-journal-research.sql'), 'utf8'));
     assert.equal((await db.get('SELECT sqlite_version() AS version')).version, '3.44.2');
     assert.equal((await db.get('PRAGMA journal_mode')).journal_mode, 'wal');
+    const jsonWireVectors = {};
+    const wire = raw => ({ bytes: Buffer.byteLength(raw), sha256: sha(raw) });
     for (const vector of vectors) {
       const principal = {
         user_id: 5100 + vector.actor,
@@ -123,7 +126,9 @@ async function run() {
           error => journal.errorResponse(error).statusCode === vector.error);
         continue;
       }
-      const doc = JSON.parse(await frozen(() => journal.exportJson(db, vector.filters, principal, null, stamp)));
+      const raw = await frozen(() => journal.exportJson(db, vector.filters, principal, null, stamp));
+      jsonWireVectors[vector.id] = wire(raw);
+      const doc = JSON.parse(raw);
       const zip = members(await frozen(() => journal.exportResearchPackage(db, vector.filters, principal, null, stamp)));
       const manifest = JSON.parse(zip.get('manifest.json'));
       assert.equal(json(doc.research_metadata), json(manifest.research_metadata), vector.id);
@@ -174,14 +179,19 @@ async function run() {
     await frozen(() => journal.exportJson(db, {}, principal, sink, stamp));
     await writer;
     assert(sink.writableEnded);
-    const during = JSON.parse(Buffer.concat(chunks));
-    const fresh = JSON.parse(await frozen(() => journal.exportJson(db, {}, principal, null, stamp)));
+    const duringRaw = Buffer.concat(chunks);
+    const freshRaw = await frozen(() => journal.exportJson(db, {}, principal, null, stamp));
+    const during = JSON.parse(duringRaw);
+    const fresh = JSON.parse(freshRaw);
+    jsonWireVectors['writer-during'] = wire(duringRaw);
+    jsonWireVectors['writer-fresh'] = wire(freshRaw);
     assert.deepEqual(during.checksums, vectors[0].checksums);
     assert.equal(fresh.record_counts.values, during.record_counts.values + 1);
     assert.equal(fresh.record_counts.vocab_mappings, during.record_counts.vocab_mappings + 1);
     assert(fresh.entries.some(row => row.note === 'committed-during-research'));
     const writerProof = { before:during.checksums, after:fresh.checksums, counts:fresh.record_counts };
     fs.writeFileSync(output, json({stamp,vectors,writerProof}) + '\n');
+    if (jsonWireOutput) fs.writeFileSync(jsonWireOutput, JSON.stringify(jsonWireVectors, null, 2) + '\n');
     console.log('Journal research oracles: ' + vectors.length + ' JSON and package cases');
   } finally {
     fs.rmSync(scratch,{recursive:true,force:true});

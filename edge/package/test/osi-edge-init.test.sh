@@ -82,6 +82,7 @@ expect 'DEVICE_EUI_CONFIDENCE=persisted'
 expect 'LINK_GATEWAY_DEVICE_EUI=0016C0FFFE000001'
 expect 'OSI_CLOUD_BROKER_URL=wss://server.opensmartirrigation.org/mqtt'
 expect 'DEVICE_MQTT_PASSWORD='
+expect 'FIRMWARE_VERSION=0.8.3'
 expect 'CHIRPSTACK_PROFILE_CLOVER=legacy-clover'
 
 [ "$(cat "$root/runner-eui")" = '0016C001F1000001' ]
@@ -153,6 +154,7 @@ osi-server.cloud.link_gateway_device_eui=00:16:c0:01:f1:00:00:01
 osi-server.cloud.mqtt_password=synthetic-pw
 osi-server.cloud.server_host=example.invalid:443
 osi-server.cloud.scoped_access_enabled=1
+osi-server.cloud.firmware_version=fixture-release
 osi-server.cloud.weather_provider_default=bogus
 osi-server.cloud.chirpstack_app_sensors=uci-sensors
 osi-server.cloud.chirpstack_profile_kiwi=uci-kiwi
@@ -207,6 +209,7 @@ grep -Fxq 'CHIRPSTACK_PROFILE_LSN50=11111111-1111-4111-8111-111111111113' "$root
 grep -Fxq 'CHIRPSTACK_PROFILE_KIWI=uci-kiwi' "$root/edge-env" || { echo 'FAIL: UCI wins over the env file' >&2; exit 1; }
 grep -Fxq 'CHIRPSTACK_PROFILE_CLOVER=legacy-clover' "$root/edge-env" || { echo 'FAIL: env-file fallback' >&2; exit 1; }
 grep -Fxq 'CHIRPSTACK_PROFILE_RAK10701=' "$root/edge-env" || { echo 'FAIL: a commented key must stay unset' >&2; exit 1; }
+grep -Fxq 'FIRMWARE_VERSION=fixture-release' "$root/edge-env"
 grep -Fxq 'OSI_WEATHER_PROVIDER_DEFAULT=open_meteo' "$root/edge-env" || { echo 'FAIL: weather provider normalisation' >&2; exit 1; }
 if grep -q '^TZ=' "$root/edge-env"; then echo 'FAIL: edge exports TZ' >&2; exit 1; fi
 # tls_check (osi-backend's switch precondition) runs the binary's tls-check

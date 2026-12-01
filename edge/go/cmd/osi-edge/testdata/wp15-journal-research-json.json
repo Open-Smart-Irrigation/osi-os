@@ -1,0 +1,42 @@
+{
+  "legacy-all": {
+    "bytes": 62713,
+    "sha256": "96919d75b40db4bb7b7ff26f214ab3f5505bc1663bb3d32e4bc62ef0ea3ac933"
+  },
+  "scoped-all": {
+    "bytes": 65805,
+    "sha256": "2cfb364221130437a4a5203fa960a841b6e4b707f0fdaa8208555ae1be8b3c51"
+  },
+  "neighbor-legacy": {
+    "bytes": 4660,
+    "sha256": "81b0cd8697bed1a64f374783625ee601e919693b55d72ec24df7f93f5ff9441e"
+  },
+  "scoped-selected-neighbor": {
+    "bytes": 4695,
+    "sha256": "c9f25b1001cbede1f406644b6f159a70703bef8870586369f168a212ed4a5783"
+  },
+  "filtered-owner-date": {
+    "bytes": 60575,
+    "sha256": "b6b75e04845c9203711308524ba8d167a8aed41ce1945fdd343e235909d29ee1"
+  },
+  "empty": {
+    "bytes": 3275,
+    "sha256": "93d70326826aae3582fd63304fdfedcb1d1455afd84219dd3bf58cb50288fe66"
+  },
+  "other-gateway": {
+    "bytes": 4439,
+    "sha256": "647be428ddbed6c10539cf4b1bab2e6712d847061a2d886dbc24cd60a5ee9831"
+  },
+  "disabled-legacy": {
+    "bytes": 3026,
+    "sha256": "000833498aa0ca4623e1cb306e7936a8cef1ecc762af126ca12e2b4af50ee58a"
+  },
+  "writer-during": {
+    "bytes": 62713,
+    "sha256": "96919d75b40db4bb7b7ff26f214ab3f5505bc1663bb3d32e4bc62ef0ea3ac933"
+  },
+  "writer-fresh": {
+    "bytes": 63152,
+    "sha256": "3f8349fbd1b2e2944c143b66e4181db2986b46c3a3808b36dd3be2cc491362b5"
+  }
+}

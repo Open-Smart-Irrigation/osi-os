@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,6 +81,18 @@ func researchObserved(ctx context.Context, r *journalResearch, stamp journalRese
 	return outcome, err
 }
 
+type journalResearchJSONWire struct {
+	Bytes  int
+	SHA256 string
+}
+
+func requireJournalResearchJSON(t *testing.T, wire journalResearchJSONWire, raw string) {
+	t.Helper()
+	if len(raw) != wire.Bytes || journalResearchSHA([]byte(raw)) != wire.SHA256 {
+		t.Fatalf("JSON body: got %d bytes sha256 %s, want %+v", len(raw), journalResearchSHA([]byte(raw)), wire)
+	}
+}
+
 func TestJournalResearchOracle(t *testing.T) {
 	var expected struct {
 		Stamp   journalResearchStamp
@@ -98,6 +111,10 @@ func TestJournalResearchOracle(t *testing.T) {
 	}
 	raw := readFixture(t, "testdata/wp15-journal-research.json")
 	if err := json.Unmarshal(raw, &expected); err != nil {
+		t.Fatal(err)
+	}
+	wire := map[string]journalResearchJSONWire{}
+	if err := json.Unmarshal(readFixture(t, "testdata/wp15-journal-research-json.json"), &wire); err != nil {
 		t.Fatal(err)
 	}
 	db := journalCSVFixture(t)
@@ -120,15 +137,25 @@ func TestJournalResearchOracle(t *testing.T) {
 				t.Fatal(err)
 			}
 			var observed journalResearchResult
+			var body strings.Builder
 			err = b.withJournalResearch(ctx, principal, vector.Scoped, filters, func(r *journalResearch) error {
 				var err error
 				observed, err = researchObserved(ctx, r, expected.Stamp)
-				return err
+				if err != nil {
+					return err
+				}
+				return r.writeJSON(ctx, expected.Stamp, func(chunk string) error {
+					body.WriteString(chunk)
+					return nil
+				})
 			})
 			if vector.Error != 0 {
 				var problem *journalReadProblem
 				if !errors.As(err, &problem) || problem.status != vector.Error {
 					t.Fatalf("expected %d, got %v", vector.Error, err)
+				}
+				if body.Len() != 0 {
+					t.Fatal("preflight failure emitted JSON")
 				}
 				var response struct{ Error, Message string }
 				if err := json.Unmarshal(vector.Response, &response); err != nil {
@@ -142,6 +169,7 @@ func TestJournalResearchOracle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			requireJournalResearchJSON(t, wire[vector.ID], body.String())
 			var wantCounts bytes.Buffer
 			if err := json.Compact(&wantCounts, vector.Counts); err != nil {
 				t.Fatal(err)
@@ -168,13 +196,22 @@ func TestJournalResearchOracle(t *testing.T) {
 		writer := string(readFixture(t, "../../../harness/fixtures/wp15-research-writer.sql"))
 		var during, fresh journalResearchResult
 		err := b.withJournalResearch(ctx, p, false, jsvalue.Obj(), func(r *journalResearch) error {
-			if err := db.withImmediateTx(ctx, func(conn *farmConn) error {
-				_, err := conn.ExecContext(ctx, writer)
-				return err
-			}); err != nil {
+			var body strings.Builder
+			err := r.writeJSON(ctx, expected.Stamp, func(chunk string) error {
+				first := body.Len() == 0
+				body.WriteString(chunk)
+				if !first {
+					return nil
+				}
+				return db.withImmediateTx(ctx, func(conn *farmConn) error {
+					_, err := conn.ExecContext(ctx, writer)
+					return err
+				})
+			})
+			if err != nil {
 				return err
 			}
-			var err error
+			requireJournalResearchJSON(t, wire["writer-during"], body.String())
 			during, err = researchObserved(ctx, r, expected.Stamp)
 			return err
 		})
@@ -184,7 +221,18 @@ func TestJournalResearchOracle(t *testing.T) {
 		err = b.withJournalResearch(ctx, p, false, jsvalue.Obj(), func(r *journalResearch) error {
 			var err error
 			fresh, err = researchObserved(ctx, r, expected.Stamp)
-			return err
+			if err != nil {
+				return err
+			}
+			var body strings.Builder
+			if err := r.writeJSON(ctx, expected.Stamp, func(chunk string) error {
+				body.WriteString(chunk)
+				return nil
+			}); err != nil {
+				return err
+			}
+			requireJournalResearchJSON(t, wire["writer-fresh"], body.String())
+			return nil
 		})
 		if err != nil {
 			t.Fatal(err)

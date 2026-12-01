@@ -110,7 +110,7 @@ func TestJournalCSVWriteChunks(t *testing.T) {
 	rec := httptest.NewRecorder()
 	w := &journalCSVWire{ResponseWriter: rec}
 	want := strings.Repeat("漢", 24000)
-	if err := writeJournalCSVChunks(context.Background(), w, time.Second, want); err != nil {
+	if err := writeJournalExportChunks(context.Background(), w, time.Second, want); err != nil {
 		t.Fatal(err)
 	}
 	if len(w.writes) != 2 || w.writes[0] != 65536 || rec.Body.String() != want {
@@ -139,7 +139,7 @@ func TestJournalCSVStreamDeadlineAndSnapshotCleanup(t *testing.T) {
 			_, err := db.ExecContext(ctx, "UPDATE journal_entries SET note='after-header' WHERE user_id=5101")
 			return err
 		}, func(data string) error {
-			return writeJournalCSVChunks(ctx, w, 40*time.Millisecond, data)
+			return writeJournalExportChunks(ctx, w, 40*time.Millisecond, data)
 		})
 	})
 	if !errors.Is(err, os.ErrDeadlineExceeded) || len(w.writes) != 1 {

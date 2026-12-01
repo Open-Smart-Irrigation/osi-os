@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	journalCSVChunkSize  = 64 * 1024
-	journalCSVWriteStall = 30 * time.Second
+	journalExportChunkSize  = 64 * 1024
+	journalExportWriteStall = 30 * time.Second
 )
 
 func init() {
@@ -62,7 +62,7 @@ func (b *backend) getJournalCSV(w http.ResponseWriter, r *http.Request, _ params
 			started = true
 			return nil
 		}, func(chunk string) error {
-			return writeJournalCSVChunks(ctx, w, journalCSVWriteStall, chunk)
+			return writeJournalExportChunks(ctx, w, journalExportWriteStall, chunk)
 		})
 	})
 	if err == nil {
@@ -96,7 +96,7 @@ func journalExportFilters(fields []jsvalue.Field) []jsvalue.Field {
 	return out
 }
 
-func writeJournalCSVChunks(ctx context.Context, w http.ResponseWriter, stall time.Duration, data string) error {
+func writeJournalExportChunks(ctx context.Context, w http.ResponseWriter, stall time.Duration, data string) error {
 	control := http.NewResponseController(w)
 	for len(data) != 0 {
 		if err := ctx.Err(); err != nil {
@@ -105,7 +105,7 @@ func writeJournalCSVChunks(ctx context.Context, w http.ResponseWriter, stall tim
 		if err := control.SetWriteDeadline(time.Now().Add(stall)); err != nil {
 			return err
 		}
-		length := min(len(data), journalCSVChunkSize)
+		length := min(len(data), journalExportChunkSize)
 		n, err := io.WriteString(w, data[:length])
 		if err != nil {
 			return err

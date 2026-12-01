@@ -211,6 +211,7 @@ start_service() {
         DEVICE_MQTT_PASSWORD="$mqtt_password" \
         OSI_CLOUD_BROKER_URL="$(edge_cloud_broker_url)" \
         OSI_SCOPED_ACCESS="$(uci -q get osi-server.cloud.scoped_access_enabled 2>/dev/null || echo 0)" \
+        FIRMWARE_VERSION="$(uci -q get osi-server.cloud.firmware_version 2>/dev/null || echo 0.8.3)" \
         OSI_WEATHER_PROVIDER_DEFAULT="$weather_provider_default" \
         CHIRPSTACK_APP_SENSORS="$cs_app_sensors" \
         CHIRPSTACK_APP_ACTUATORS="$cs_app_actuators" \
