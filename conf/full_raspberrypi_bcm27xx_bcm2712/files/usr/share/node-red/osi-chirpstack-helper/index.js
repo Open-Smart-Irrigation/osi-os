@@ -247,8 +247,17 @@ function normalizeCodecText(script) {
 // under backupDir, so a retry with the same backupDir after a failed update
 // keeps the earlier backup and does not collide with it. Nothing is created
 // until now, so a run that changes nothing leaves nothing behind.
-function fsyncPath(target) {
-  const fd = fs.openSync(target, 'r');
+// An ancestor the caller may not open (EACCES/EPERM) cannot have been created by
+// this process: mkdir gives its creator rwx on it. Only such ancestors may be
+// skipped; every other failure throws.
+function fsyncPath(target, skipIfNotOpenable) {
+  let fd;
+  try {
+    fd = fs.openSync(target, 'r');
+  } catch (error) {
+    if (skipIfNotOpenable && error && (error.code === 'EACCES' || error.code === 'EPERM')) return;
+    throw error;
+  }
   try {
     fs.fsyncSync(fd);
   } finally {
@@ -256,46 +265,43 @@ function fsyncPath(target) {
   }
 }
 
+// Writes every byte (writeSync may write fewer than asked) and fsyncs.
 function writeFileSynced(file, bytes) {
   const fd = fs.openSync(file, 'wx');
   try {
-    fs.writeSync(fd, bytes, 0, bytes.length);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
+      if (!(written > 0)) throw new Error(`short write to ${file}`);
+      offset += written;
+    }
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
   }
 }
 
-// Directories mkdirSync(recursive) is about to create, outermost first.
-function missingDirectories(dir) {
-  const missing = [];
-  let current = path.resolve(dir);
-  while (!fs.existsSync(current)) {
-    missing.unshift(current);
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
-  }
-  return missing;
-}
-
-// The backup must be durable before the update RPC: both files and every
-// directory entry that leads to them (the attempt directory, the backup
-// directory, newly created ancestors and the parent of the outermost one) are
-// fsynced, and any failure throws so the update never runs.
+// The backup must be durable before the update RPC: both files, the attempt
+// directory, the backup directory and every ancestor up to the filesystem root
+// are fsynced, and any failure throws so the update never runs. Ancestors are
+// synced on EVERY attempt, not only when this attempt created them: an earlier
+// attempt may have created a directory and failed its sync, and the retry would
+// otherwise find it present and skip it.
 function backupPreviousCodec(backupDir, profileId, previousScript) {
-  const created = missingDirectories(backupDir);
-  fs.mkdirSync(backupDir, { recursive: true });
-  const attemptDir = fs.mkdtempSync(path.join(backupDir, 'attempt-'));
+  const resolved = path.resolve(backupDir);
+  fs.mkdirSync(resolved, { recursive: true });
+  const attemptDir = fs.mkdtempSync(path.join(resolved, 'attempt-'));
   const file = path.join(attemptDir, `${profileId}-codec-previous.js`);
   const bytes = Buffer.from(String(previousScript === undefined || previousScript === null ? '' : previousScript), 'utf8');
   const digest = createHash('sha256').update(bytes).digest('hex');
   writeFileSynced(file, bytes);
   writeFileSynced(`${file}.sha256`, Buffer.from(`${digest}  ${path.basename(file)}\n`, 'utf8'));
   fsyncPath(attemptDir);
-  fsyncPath(backupDir);
-  for (const dir of created.slice().reverse()) fsyncPath(dir);
-  if (created.length) fsyncPath(path.dirname(created[0]));
+  fsyncPath(resolved);
+  for (let dir = path.dirname(resolved); ; dir = path.dirname(dir)) {
+    fsyncPath(dir, true);
+    if (path.dirname(dir) === dir) break;
+  }
   console.log(`  Previous codec saved: ${file}`);
   console.log(`  sha256 ${digest}`);
   return file;

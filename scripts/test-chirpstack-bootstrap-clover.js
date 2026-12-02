@@ -174,7 +174,8 @@ function makeChirpStack(world) {
       }
       if (opts.backupDir && world.writeBackups !== false) {
         fs.mkdirSync(opts.backupDir, { recursive: true });
-        fs.writeFileSync(path.join(opts.backupDir, `${id}-codec-previous.js`), profile.script || '', { flag: 'wx' });
+        const attemptDir = fs.mkdtempSync(path.join(opts.backupDir, 'attempt-'));
+        fs.writeFileSync(path.join(attemptDir, `${id}-codec-previous.js`), profile.script || '', { flag: 'wx' });
       }
       if (world.failCodecUpdate) throw new Error('14 UNAVAILABLE: updateDeviceProfile');
       if (world.codecVerifyMismatch) {
@@ -1103,6 +1104,16 @@ function lsn50Codec() {
   return fs.readFileSync(LSN50_CODEC, 'utf8');
 }
 
+// The helper writes each backup into its own attempt-* directory under the backup dir.
+function backupFile(dir, id) {
+  if (!fs.existsSync(dir)) return null;
+  for (const entry of fs.readdirSync(dir)) {
+    const candidate = path.join(dir, entry, `${id}-codec-previous.js`);
+    if (/^attempt-/.test(entry) && fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 function backupDirFor(world, step) {
   return path.join(world.tempDir, 'codec-backups', step);
 }
@@ -1121,7 +1132,7 @@ test('--repair-lsn50-codec resolves a UCI-only profile id, backs up the old code
   assert.equal(world.exitCode, 0, world.logs.join('\n'));
   assert.deepEqual(world.writes, [['setDeviceProfileCodec', gw.ids.lsn50]], 'one in-place update, nothing else');
   assert.equal(lsn50Profile(world, gw.ids.lsn50).script.trim(), lsn50Codec().trim());
-  assert.equal(fs.readFileSync(path.join(dir, `${gw.ids.lsn50}-codec-previous.js`), 'utf8'), STALE_LSN50_SCRIPT);
+  assert.equal(fs.readFileSync(backupFile(dir, gw.ids.lsn50), 'utf8'), STALE_LSN50_SCRIPT);
   assert.ok(world.logs.some((l) => l.includes(gw.ids.lsn50) && /UCI/.test(l)), 'the resolved id and its source are logged');
   assert.ok(world.logs.some((l) => /updated/i.test(l)));
   assert.deepEqual(world.uciCommands.filter((c) => /^(set|commit)/.test(c)), [], 'no UCI write');
@@ -1363,11 +1374,11 @@ test('full bootstrap updates the configured LSN50 profile in place, backs up fir
   assert.equal(world.exitCode, 0, world.logs.join('\n'));
   assert.deepEqual(world.codecCalls, [{ id: gw.ids.lsn50, backupDir: dir }]);
   assert.equal(lsn50Profile(world, gw.ids.lsn50).script.trim(), lsn50Codec().trim());
-  assert.equal(fs.readFileSync(path.join(dir, `${gw.ids.lsn50}-codec-previous.js`), 'utf8'), STALE_LSN50_SCRIPT);
+  assert.equal(fs.readFileSync(backupFile(dir, gw.ids.lsn50), 'utf8'), STALE_LSN50_SCRIPT);
   assert.ok(world.writes.some((w) => w[0] === 'setDeviceProfileCodec' && w[1] === gw.ids.lsn50));
   assert.ok(world.writes.some((w) => w[0] === 'updateDeviceProfile' && w[1] === 'OSI SDI-12 Soil Node'),
     'the SDI-12 profile still goes through updateDeviceProfile');
-  assert.equal(fs.existsSync(path.join(dir, `${sdi12}-codec-previous.js`)), false, 'no backup for other profiles');
+  assert.equal(backupFile(dir, sdi12), null, 'no backup for other profiles');
   assert.equal(parseEnv(world.files.get(ENV_FILE))[LSN50_CODEC_ENV], gw.ids.lsn50);
   assert.equal(world.uci.get(LSN50_UCI), gw.ids.lsn50);
 });
@@ -1439,13 +1450,13 @@ test('a Gen2 backup written before a failed update does not block the same deplo
   world.failCodecUpdate = true;
   await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: gen2Dir } });
   assert.equal(world.exitCode, 1, 'the failed update fails the Gen2 bootstrap');
-  assert.ok(fs.existsSync(path.join(gen2Dir, `${gw.ids.lsn50}-codec-previous.js`)), 'the Gen2 backup was written');
+  assert.ok(fs.existsSync(backupFile(gen2Dir, gw.ids.lsn50)), 'the Gen2 backup was written');
 
   world.failCodecUpdate = false;
   world.exitCode = null;
   await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: repairDir } });
   assert.equal(world.exitCode, 0, world.logs.join('\n'));
-  assert.equal(fs.readFileSync(path.join(repairDir, `${gw.ids.lsn50}-codec-previous.js`), 'utf8'), STALE_LSN50_SCRIPT);
+  assert.equal(fs.readFileSync(backupFile(repairDir, gw.ids.lsn50), 'utf8'), STALE_LSN50_SCRIPT);
   assert.equal(lsn50Profile(world, gw.ids.lsn50).script.trim(), lsn50Codec().trim());
 });
 
@@ -1500,4 +1511,56 @@ test('the three chirpstack-bootstrap.js copies are byte-identical', () => {
     path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/chirpstack-bootstrap.js'),
   ].map((file) => fs.readFileSync(file));
   assert.ok(copies[0].equals(copies[1]) && copies[0].equals(copies[2]));
+});
+
+// ------------------------------------- LSN50 target vs every other type --
+
+// A gateway whose LSN50 mapping points at the field-tester profile, with no
+// RAK10701/CLOVER mapping configured, so RAK is known only by its default name.
+function lsn50OnRakSeed() {
+  const gw = provisionedGatewaySeed();
+  gw.seed.files[ENV_FILE] = gw.envText
+    .replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}`, `CHIRPSTACK_PROFILE_LSN50=${gw.ids.rak}`)
+    .replace(`CHIRPSTACK_PROFILE_CLOVER=${gw.ids.rak}\n`, '')
+    .replace(`CHIRPSTACK_PROFILE_RAK10701=${gw.ids.rak}\n`, '');
+  delete gw.seed.uci['osi-server.cloud.chirpstack_profile_clover'];
+  delete gw.seed.uci['osi-server.cloud.chirpstack_profile_rak10701'];
+  return gw;
+}
+
+test('full bootstrap refuses an LSN50 id equal to the RAK profile that is resolved only by name, and persists nothing', async () => {
+  const gw = lsn50OnRakSeed();
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'gen2') } });
+  assert.equal(world.exitCode, 1, world.logs.join('\n'));
+  assert.deepEqual(world.codecCalls, [], 'no codec write');
+  assert.equal(world.profiles.find((p) => p.id === gw.ids.rak).script, '', 'the RAK profile is untouched');
+  assert.equal(world.files.get(ENV_FILE), gw.seed.files[ENV_FILE], 'env file untouched');
+  assert.equal(world.uci.get(LSN50_UCI), undefined, 'no UCI persisted');
+  assert.ok(world.logs.some((l) => /RAK10701/.test(l)), 'the message names the clashing type');
+});
+
+test('full bootstrap refuses the name-matched LSN50 profile when another type is configured with that id (stale LSN50 id)', async () => {
+  const gw = provisionedGatewaySeed();
+  gw.seed.files[ENV_FILE] = gw.envText
+    .replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}`, `CHIRPSTACK_PROFILE_LSN50=${nextUuid()}`)
+    + `CHIRPSTACK_PROFILE_S2120=${gw.ids.lsn50}\n`;
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'gen2') } });
+  assert.equal(world.exitCode, 1, world.logs.join('\n'));
+  assert.deepEqual(world.codecCalls, []);
+  assert.equal(lsn50Profile(world, gw.ids.lsn50).script, STALE_LSN50_SCRIPT, 'the name-matched profile is untouched');
+  assert.equal(world.files.get(ENV_FILE), gw.seed.files[ENV_FILE], 'env file untouched');
+  assert.equal(world.uci.get(LSN50_UCI), undefined, 'no UCI persisted');
+});
+
+test('--repair-lsn50-codec refuses a configured LSN50 id whose profile carries another type\'s default name', async () => {
+  const gw = lsn50OnRakSeed();
+  const world = makeWorld(gw.seed);
+  const dir = backupDirFor(world, 'repair');
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: dir } });
+  assert.equal(world.exitCode, 1, world.logs.join('\n'));
+  assert.deepEqual(world.codecCalls, []);
+  assert.equal(fs.existsSync(dir), false, 'no backup directory');
+  assert.equal(world.profiles.find((p) => p.id === gw.ids.rak).script, '');
 });

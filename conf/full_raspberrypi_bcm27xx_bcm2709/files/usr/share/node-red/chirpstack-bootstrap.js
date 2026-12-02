@@ -44,7 +44,11 @@
  * required). The profile must belong to the ChirpStack tenant the full
  * bootstrap would use (findTenantId); another tenant, or a tenant that cannot
  * be established (listTenants fails or is empty), is refused: exit 1, no backup,
- * nothing written. An LSN50 id equal (case-insensitively) to any other configured
+ * nothing written. The full bootstrap resolves every other profile first and
+ * checks the profile it is about to rewrite (configured or name-matched)
+ * against all of them just before the write. The profile's ChirpStack name
+ * must not be another device type's default profile name either (repair and
+ * full bootstrap). An LSN50 id equal (case-insensitively) to any other configured
  * CHIRPSTACK_PROFILE_* id, UCI or env file, is refused before any codec write:
  * exit 1. Exit codes: 0 ok or no-op, 1 failure, 2 usage,
  * 74 credential env-file error. It cannot be combined with --repair-soil-profiles.
@@ -251,6 +255,14 @@ async function updateProfileCodecInPlace(client, name, existing, desiredCodecScr
     target = existing.id;
   }
   if (!target) return null;
+  // The profile actually about to be rewritten, whether configured or matched
+  // by name, is checked here, immediately before its codec write.
+  if (typeof options.assertTarget === 'function') {
+    const targetName = configured && target === configuredId && typeof configured.getName === 'function'
+      ? configured.getName()
+      : existing && existing.name;
+    options.assertTarget(target, targetName);
+  }
   const result = await client.setDeviceProfileCodec(target, desiredCodecScript, { backupDir: options.backupDir });
   if (result.missing) {
     // Gone between the two fetches: never rebuild it from defaults.
@@ -1402,6 +1414,22 @@ function assertLsn50ProfileDistinct(lsn50Id, envValues, extraIds) {
   }
 }
 
+// The actual codec target, immediately before its write: its id must not be the
+// id of any other device type (configured or resolved this run), and its
+// ChirpStack name must not be another type's default profile name, which
+// catches a type known to ChirpStack only by name.
+function assertLsn50TargetSafe(targetId, targetName, envValues, extraIds) {
+  assertLsn50ProfileDistinct(targetId, envValues, extraIds);
+  const name = String(targetName || '');
+  const otherNames = [
+    CFG.profileKiwiName, CFG.profileCloverName, CFG.profileStregaName, CFG.profileStregaGen2Name,
+    CFG.profileRakName, CFG.profileS2120Name, CFG.profileLorainName, CFG.profileUc512Name, CFG.profileSdi12Name
+  ].filter((other) => other !== CFG.profileLsn50Name);
+  if (name && otherNames.includes(name)) {
+    throw new Error(`LSN50 profile ${targetId} is the "${name}" profile of another device type; the LSN50 codec would overwrite that decoder; fix ${LSN50_ENV_KEY}; nothing persisted`);
+  }
+}
+
 async function repairLsn50Codec(envInput) {
   console.log('\n[ repair ] LSN50 device profile codec');
   const envText = envInput ? envInput.text : null;
@@ -1439,6 +1467,7 @@ async function repairLsn50Codec(envInput) {
   const tenantId = await findTenantId(client);
   const existing = await client.getDeviceProfile(resolved.id);
   if (existing) assertLsn50ProfileInTenant(existing, resolved.id, tenantId, 'the codec repair uses');
+  if (existing) assertLsn50TargetSafe(resolved.id, existing.getName(), envValues);
   const result = await client.setDeviceProfileCodec(resolved.id, codecScript, { backupDir: codecBackupDir() });
   if (result.missing) {
     console.log(`  NOTE: LSN50 profile ${resolved.id} not found in ChirpStack; left as it is`);
@@ -1485,23 +1514,6 @@ async function main(envInput) {
   const stregaProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileStregaName, 'Strega smart irrigation valve (LoRaWAN 1.0.3 OTAA)', stregaCodecScript);
   const stregaGen2CodecScript = readCodecScript(CFG.stregaGen2CodecPath, 'STREGA Gen2', 'creating profile without codec');
   const stregaGen2ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileStregaGen2Name, 'Strega SV2 smart irrigation valve, Gen2 scheduler (LoRaWAN 1.0.3 OTAA)', stregaGen2CodecScript);
-  const lsn50CodecScript = readCodecScript(CFG.lsn50CodecPath, 'LSN50');
-  // The profile the gateway already uses wins over a name match, so a UCI-only
-  // id is updated in place and kept; see updateProfileCodecInPlace.
-  const envValuesNow = envInput ? parseEnvText(envInput.text) : {};
-  const configuredLsn50 = resolveLsn50ProfileId(envValuesNow);
-  assertLsn50ProfileDistinct(configuredLsn50.id, envValuesNow, {
-    CHIRPSTACK_PROFILE_KIWI: kiwiProfileId,
-    CHIRPSTACK_PROFILE_CLOVER: cloverProfileId,
-    CHIRPSTACK_PROFILE_STREGA: stregaProfileId,
-    CHIRPSTACK_PROFILE_STREGA_GEN2: stregaGen2ProfileId
-  });
-  const lsn50ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileLsn50Name, 'Dragino LSN50 temperature & dendrometer ADC (LoRaWAN 1.0.3 OTAA)', lsn50CodecScript, {
-    inPlaceCodec: true,
-    configuredProfileId: configuredLsn50.id,
-    tenantId,
-    backupDir: codecBackupDir()
-  });
   const rak10701ProfileId = await getOrCreateProfile(client, tenantId, CFG.profileRakName, 'RAK10701 LoRaWAN coverage field tester');
   const s2120CodecScript = readCodecScript(CFG.s2120CodecPath, 'S2120', 'creating profile without codec');
   const s2120ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileS2120Name, 'SenseCAP S2120 8-in-1 weather station (LoRaWAN 1.0.3 OTAA)', s2120CodecScript);
@@ -1511,6 +1523,32 @@ async function main(envInput) {
   const uc512ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileUc512Name, 'Milesight UC512 dual-valve controller (LoRaWAN 1.0.3 OTAA)', uc512CodecScript);
   const sdi12Script = readCodecScript(CFG.sdi12CodecPath, 'SDI12', 'creating profile without codec');
   const sdi12ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileSdi12Name, 'Dragino SDI-12-LB/LS soil probe converter (LoRaWAN 1.0.3 OTAA)', sdi12Script);
+  const lsn50CodecScript = readCodecScript(CFG.lsn50CodecPath, 'LSN50');
+  // Last among the profile steps: every other type's id is resolved first, so
+  // the LSN50 codec target is checked against all of them.
+  // The profile the gateway already uses wins over a name match, so a UCI-only
+  // id is updated in place and kept; see updateProfileCodecInPlace.
+  const envValuesNow = envInput ? parseEnvText(envInput.text) : {};
+  const configuredLsn50 = resolveLsn50ProfileId(envValuesNow);
+  const resolvedIds = {
+    CHIRPSTACK_PROFILE_KIWI: kiwiProfileId,
+    CHIRPSTACK_PROFILE_CLOVER: cloverProfileId,
+    CHIRPSTACK_PROFILE_STREGA: stregaProfileId,
+    CHIRPSTACK_PROFILE_STREGA_GEN2: stregaGen2ProfileId,
+    CHIRPSTACK_PROFILE_RAK10701: rak10701ProfileId,
+    CHIRPSTACK_PROFILE_S2120: s2120ProfileId,
+    CHIRPSTACK_PROFILE_LORAIN: lorainProfileId,
+    CHIRPSTACK_PROFILE_UC512: uc512ProfileId,
+    CHIRPSTACK_PROFILE_SDI12: sdi12ProfileId
+  };
+  assertLsn50ProfileDistinct(configuredLsn50.id, envValuesNow, resolvedIds);
+  const lsn50ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileLsn50Name, 'Dragino LSN50 temperature & dendrometer ADC (LoRaWAN 1.0.3 OTAA)', lsn50CodecScript, {
+    inPlaceCodec: true,
+    configuredProfileId: configuredLsn50.id,
+    tenantId,
+    assertTarget: (targetId, targetName) => assertLsn50TargetSafe(targetId, targetName, envValuesNow, resolvedIds),
+    backupDir: codecBackupDir()
+  });
   assertCloverProfileDistinct(cloverProfileId, rak10701ProfileId);
 
   console.log('\n[ 5/5 ] Writing configuration');
