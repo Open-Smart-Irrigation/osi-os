@@ -94,16 +94,19 @@ exactly 10,000,000 Ω; V3 is open when compensated or raw is at least 9,999,999 
 (or its status bit is set). **SWT interlock:** the legacy
 scheduler (`osi-scheduler-mean-query`) admits only linked rows whose
 `chameleon_readings.payload_version` is NULL, 1 or 2. Conditional irrigation
-(`osi-irrigation-policy/observations.js`) excludes linked rows with another
-version at both its latest-row gate and its sample window (reason
-`payload_version_unqualified`). An unlinked V3 canonical row, from a failed
-diagnostic write, is not excluded. These checks cover SWT only, not every
+(`osi-irrigation-policy/observations.js`) checks the device's latest
+diagnostic row, linked or not, and rejects the source with
+`payload_version_unqualified` unless its version is NULL, 1 or 2; its sample
+window separately drops canonical samples linked to any other version. An
+unlinked V3 canonical row, from a failed diagnostic write, is not dropped from
+the sample window. These checks cover SWT only, not every
 valve decision. **Operator prerequisites:** keep IM6 (V3)
 devices out of irrigated zones until a separate reviewed qualification change
 ships, and read the LSN50 codec back from the device's actual ChirpStack
 profile before any V3 node joins. **Residuals:** a V3 canonical row whose
-diagnostic write failed is unlinked, so conditional irrigation can admit it
-while the source looks qualified; in MOD3 with both sensors enabled a V3 uplink
+diagnostic write failed is unlinked, so the linked-sample window filter cannot
+see it and conditional irrigation can admit it while the source looks
+qualified; in MOD3 with both sensors enabled a V3 uplink
 can also persist a dendrometer sample. Detail: `docs/chameleon-integration.md`, "V3".
 
 **Status flags exposed by the decoder** (verified field names):
