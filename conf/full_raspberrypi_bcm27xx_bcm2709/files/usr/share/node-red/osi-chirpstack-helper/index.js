@@ -247,14 +247,55 @@ function normalizeCodecText(script) {
 // under backupDir, so a retry with the same backupDir after a failed update
 // keeps the earlier backup and does not collide with it. Nothing is created
 // until now, so a run that changes nothing leaves nothing behind.
+function fsyncPath(target) {
+  const fd = fs.openSync(target, 'r');
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function writeFileSynced(file, bytes) {
+  const fd = fs.openSync(file, 'wx');
+  try {
+    fs.writeSync(fd, bytes, 0, bytes.length);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Directories mkdirSync(recursive) is about to create, outermost first.
+function missingDirectories(dir) {
+  const missing = [];
+  let current = path.resolve(dir);
+  while (!fs.existsSync(current)) {
+    missing.unshift(current);
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return missing;
+}
+
+// The backup must be durable before the update RPC: both files and every
+// directory entry that leads to them (the attempt directory, the backup
+// directory, newly created ancestors and the parent of the outermost one) are
+// fsynced, and any failure throws so the update never runs.
 function backupPreviousCodec(backupDir, profileId, previousScript) {
+  const created = missingDirectories(backupDir);
   fs.mkdirSync(backupDir, { recursive: true });
   const attemptDir = fs.mkdtempSync(path.join(backupDir, 'attempt-'));
   const file = path.join(attemptDir, `${profileId}-codec-previous.js`);
   const bytes = Buffer.from(String(previousScript === undefined || previousScript === null ? '' : previousScript), 'utf8');
   const digest = createHash('sha256').update(bytes).digest('hex');
-  fs.writeFileSync(file, bytes, { flag: 'wx' });
-  fs.writeFileSync(`${file}.sha256`, `${digest}  ${path.basename(file)}\n`, { flag: 'wx' });
+  writeFileSynced(file, bytes);
+  writeFileSynced(`${file}.sha256`, Buffer.from(`${digest}  ${path.basename(file)}\n`, 'utf8'));
+  fsyncPath(attemptDir);
+  fsyncPath(backupDir);
+  for (const dir of created.slice().reverse()) fsyncPath(dir);
+  if (created.length) fsyncPath(path.dirname(created[0]));
   console.log(`  Previous codec saved: ${file}`);
   console.log(`  sha256 ${digest}`);
   return file;

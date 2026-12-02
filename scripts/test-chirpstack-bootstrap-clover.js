@@ -103,7 +103,10 @@ function profileView(profile) {
 
 function makeChirpStack(world) {
   const client = {
-    async listTenants() { return world.tenants.map((t) => ({ id: t.id, name: t.name })); },
+    async listTenants() {
+      if (world.failListTenants) throw new Error('14 UNAVAILABLE: listTenants');
+      return world.tenants.map((t) => ({ id: t.id, name: t.name }));
+    },
     async createTenant(input) {
       const id = nextUuid();
       world.tenants.push({ id, name: input.name });
@@ -1221,6 +1224,39 @@ test('full bootstrap refuses an LSN50 id equal to the configured STREGA id and p
   assert.ok(!world.writes.some((w) => w[0] === 'setDeviceProfileCodec'));
   assert.equal(world.files.get(ENV_FILE), gw.envText, 'env file untouched');
   assert.equal(world.uci.get(LSN50_UCI), undefined, 'no UCI persisted');
+});
+
+test('--repair-lsn50-codec refuses a profile of another tenant before any backup or write, exit 1', async () => {
+  const gw = provisionedGatewaySeed();
+  const foreign = nextUuid();
+  gw.seed.tenants.push({ id: nextUuid(), name: 'Other tenant' });
+  gw.seed.profiles.push({ id: foreign, name: 'Foreign LSN50', tenantId: 'foreign-tenant', runtime: JS_RUNTIME, script: STALE_LSN50_SCRIPT, autoDetect: true });
+  gw.seed.files[ENV_FILE] = gw.envText.replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}`, `CHIRPSTACK_PROFILE_LSN50=${foreign}`);
+  const world = makeWorld(gw.seed);
+  const dir = backupDirFor(world, 'repair');
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: dir } });
+  assert.equal(world.exitCode, 1, world.logs.join('\n'));
+  assert.deepEqual(world.codecCalls, []);
+  assert.deepEqual(world.writes, []);
+  assert.equal(fs.existsSync(dir), false, 'no backup');
+  assert.equal(lsn50Profile(world, foreign).script, STALE_LSN50_SCRIPT, 'codec untouched');
+});
+
+test('--repair-lsn50-codec refuses when the tenant cannot be established (list fails or is empty), exit 1', async () => {
+  for (const mode of ['empty', 'fails']) {
+    const gw = provisionedGatewaySeed();
+    const world = makeWorld(gw.seed);
+    if (mode === 'empty') world.tenants = [];
+    const dir = backupDirFor(world, 'repair-' + mode);
+    const failing = mode === 'fails';
+    if (failing) world.failListTenants = true;
+    await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: dir } });
+    assert.equal(world.exitCode, 1, mode + ': ' + world.logs.join('\n'));
+    assert.deepEqual(world.codecCalls, [], mode);
+    assert.deepEqual(world.writes, [], mode);
+    assert.equal(fs.existsSync(dir), false, mode + ': no backup');
+    assert.equal(lsn50Profile(world, gw.ids.lsn50).script, STALE_LSN50_SCRIPT, mode);
+  }
 });
 
 test('--repair-lsn50-codec refuses to run without an API key and mints none', async () => {

@@ -1280,6 +1280,50 @@ test('setDeviceProfileCodec retries with the same backup directory after a faile
   assert.equal(nodeFs.readFileSync(firstFile, 'utf8'), OLD_CODEC, 'the earlier backup is untouched');
 });
 
+test('setDeviceProfileCodec syncs both backup files and every new directory before the update', async () => {
+  const state = { profile: buildProfileMessage() };
+  const client = stubProfileClient(state);
+  const { root } = tempBackupDir();
+  const dir = nodePath.join(root, 'a', 'b');
+  const synced = [];
+  const realFsync = nodeFs.fsyncSync;
+  nodeFs.fsyncSync = (fd) => { synced.push(nodeFs.fstatSync(fd).isDirectory() ? 'dir' : 'file'); return realFsync(fd); };
+  try {
+    await client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC, { backupDir: dir });
+  } finally {
+    nodeFs.fsyncSync = realFsync;
+  }
+  // two files; attempt dir, b, a (new), then root (parent of the outermost new directory)
+  assert.deepEqual(synced.filter((k) => k === 'file'), ['file', 'file']);
+  assert.equal(synced.filter((k) => k === 'dir').length, 5);
+});
+
+test('setDeviceProfileCodec sends no update when any backup sync fails, and leaves no open descriptor', async () => {
+  for (const failAt of [1, 2, 3, 4, 5]) {
+    const state = { profile: buildProfileMessage() };
+    const client = stubProfileClient(state);
+    const { root } = tempBackupDir();
+    const dir = nodePath.join(root, 'x', 'y');
+    const realFsync = nodeFs.fsyncSync;
+    const realClose = nodeFs.closeSync;
+    let count = 0;
+    let opened = 0;
+    const realOpen = nodeFs.openSync;
+    nodeFs.openSync = (...args) => { opened += 1; return realOpen(...args); };
+    nodeFs.closeSync = (fd) => { opened -= 1; return realClose(fd); };
+    nodeFs.fsyncSync = (fd) => { count += 1; if (count === failAt) throw Object.assign(new Error('EIO injected'), { code: 'EIO' }); return realFsync(fd); };
+    try {
+      await assert.rejects(client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC, { backupDir: dir }), /EIO injected/, 'sync ' + failAt);
+    } finally {
+      nodeFs.fsyncSync = realFsync;
+      nodeFs.closeSync = realClose;
+      nodeFs.openSync = realOpen;
+    }
+    assert.ok(!state.calls.includes('update'), 'no update after sync failure ' + failAt);
+    assert.equal(opened, 0, 'descriptors closed after sync failure ' + failAt);
+  }
+});
+
 test('setDeviceProfileCodec throws and sends no update when the backup directory cannot be created', async () => {
   const state = { profile: buildProfileMessage() };
   const client = stubProfileClient(state);

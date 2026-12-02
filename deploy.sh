@@ -4725,7 +4725,7 @@ if [ -f "$CHIRPSTACK_ENV_FILE" ] && \
         cs_bootstrap_rc=$?
         case "$cs_bootstrap_rc" in
             1)
-                echo "WARN: Gen2 profile provisioning failed; valves will register on the Gen1 profile"
+                echo "WARN: Gen2 profile provisioning failed; valves will register on the Gen1 profile (an LSN50 profile or codec problem reported above can also be the cause)"
                 echo "NOTE: pre-provisioning env backup kept at $cs_env_backup"
                 ;;
             74)
@@ -4792,8 +4792,9 @@ fi
 # whenever the env file exists (a gateway whose ids live only in UCI is
 # covered); the CLI decides whether an LSN50 profile exists. deploy.sh creates
 # no backup directory: a deploy that changes nothing leaves nothing behind. The
-# gen2 and repair steps use separate subdirectories, so a backup written before
-# a failed update cannot block the repair's own. Never fails the deploy on an
+# gen2 and repair steps keep separate subdirectories to tell their backups
+# apart; each backup attempt gets its own unique directory, so an earlier
+# backup cannot block a later one. Never fails the deploy on an
 # ordinary failure; it is repeated in the closing banner.
 # issue-183 lsn50 begin
 lsn50_codec_repair_failed=0

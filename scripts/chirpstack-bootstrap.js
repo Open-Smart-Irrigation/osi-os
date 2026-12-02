@@ -41,7 +41,10 @@
  * previous codec under OSI_CODEC_BACKUP_DIR and replaces only the codec runtime
  * and script in place. Never creates an API key or a profile; a missing id or
  * profile is a NOTE and exit 0 (the id is resolved before the API key is
- * required). An LSN50 id equal (case-insensitively) to any other configured
+ * required). The profile must belong to the ChirpStack tenant the full
+ * bootstrap would use (findTenantId); another tenant, or a tenant that cannot
+ * be established (listTenants fails or is empty), is refused: exit 1, no backup,
+ * nothing written. An LSN50 id equal (case-insensitively) to any other configured
  * CHIRPSTACK_PROFILE_* id, UCI or env file, is refused before any codec write:
  * exit 1. Exit codes: 0 ok or no-op, 1 failure, 2 usage,
  * 74 credential env-file error. It cannot be combined with --repair-soil-profiles.
@@ -218,6 +221,15 @@ function codecBackupDir() {
   return `/data/db/backups/chirpstack-codecs-${stamp}`;
 }
 
+// A profile id from UCI or the env file can name a profile of another tenant
+// that this key can see; such a profile is never updated or persisted.
+function assertLsn50ProfileInTenant(profile, profileId, tenantId, context) {
+  const profileTenant = String(profile.getTenantId() || '').trim();
+  if (profileTenant !== String(tenantId || '').trim()) {
+    throw new Error(`configured LSN50 profile ${profileId} belongs to tenant ${profileTenant}, but ${context} tenant ${tenantId}; fix osi-server.cloud.chirpstack_profile_lsn50 or ${LSN50_ENV_KEY}; nothing persisted`);
+  }
+}
+
 // inPlaceCodec: the profile's codec runtime and script are replaced on the
 // message ChirpStack holds (with a backup of the previous script first), so an
 // operator's region, tags, class flags and intervals survive. options.configuredProfileId
@@ -230,12 +242,7 @@ async function updateProfileCodecInPlace(client, name, existing, desiredCodecScr
   let target = null;
   const configured = configuredId ? await client.getDeviceProfile(configuredId) : null;
   if (configured) {
-    // A profile id from UCI or the env file can name a profile of another
-    // tenant that this key can see; never update or persist it.
-    const profileTenant = String(configured.getTenantId() || '').trim();
-    if (options.tenantId && profileTenant !== String(options.tenantId).trim()) {
-      throw new Error(`configured LSN50 profile ${configuredId} belongs to tenant ${profileTenant}, but bootstrap runs in tenant ${options.tenantId}; fix osi-server.cloud.chirpstack_profile_lsn50 or ${LSN50_ENV_KEY}; nothing persisted`);
-    }
+    if (options.tenantId) assertLsn50ProfileInTenant(configured, configuredId, options.tenantId, 'bootstrap runs in');
     target = configuredId;
     if (existing && existing.id !== configuredId) {
       console.log(`  NOTE: profile "${name}" (${existing.id}) also matches the name; not patched, the configured profile ${configuredId} is used`);
@@ -1427,6 +1434,11 @@ async function repairLsn50Codec(envInput) {
     console.log('  NOTE: ambient CHIRPSTACK_API_URL / CS_URL ignored; the codec repair uses the env file endpoint');
   }
   const client = chirpstack.createClient({ apiUrl, apiKey });
+  // Same tenant rule as the full bootstrap: an unestablished tenant or a
+  // profile of another tenant is refused before the backup and the update.
+  const tenantId = await findTenantId(client);
+  const existing = await client.getDeviceProfile(resolved.id);
+  if (existing) assertLsn50ProfileInTenant(existing, resolved.id, tenantId, 'the codec repair uses');
   const result = await client.setDeviceProfileCodec(resolved.id, codecScript, { backupDir: codecBackupDir() });
   if (result.missing) {
     console.log(`  NOTE: LSN50 profile ${resolved.id} not found in ChirpStack; left as it is`);
