@@ -1409,7 +1409,7 @@ function assertLsn50ProfileDistinct(lsn50Id, envValues, extraIds) {
   ]).concat(Object.entries(extraIds || {}).map(([key, id]) => [key, 'this run', id]));
   for (const [key, source, id] of candidates) {
     if (String(id || '').trim().toLowerCase() === wanted) {
-      throw new Error(`LSN50 profile ${lsn50Id} is also the configured ${key} (${source}); the LSN50 codec would overwrite that decoder; fix ${LSN50_ENV_KEY}; nothing persisted`);
+      throw new Error(`LSN50 profile ${lsn50Id} is also the configured ${key} (${source}); the LSN50 codec would overwrite that decoder; check ${LSN50_ENV_KEY} and ${key}; nothing written`);
     }
   }
 }
@@ -1426,8 +1426,47 @@ function assertLsn50TargetSafe(targetId, targetName, envValues, extraIds) {
     CFG.profileRakName, CFG.profileS2120Name, CFG.profileLorainName, CFG.profileUc512Name, CFG.profileSdi12Name
   ].filter((other) => other !== CFG.profileLsn50Name);
   if (name && otherNames.includes(name)) {
-    throw new Error(`LSN50 profile ${targetId} is the "${name}" profile of another device type; the LSN50 codec would overwrite that decoder; fix ${LSN50_ENV_KEY}; nothing persisted`);
+    throw new Error(`LSN50 profile ${targetId} is the "${name}" profile of another device type; the LSN50 codec would overwrite that decoder; check ${LSN50_ENV_KEY} and the CS_PROFILE_*_NAME of that type; nothing written`);
   }
+}
+
+// Each other type's profile-name setting, keyed like its profile id.
+const OTHER_PROFILE_NAME_KEYS = {
+  CHIRPSTACK_PROFILE_KIWI: ['CS_PROFILE_KIWI_NAME', 'profileKiwiName'],
+  CHIRPSTACK_PROFILE_CLOVER: ['CS_PROFILE_CLOVER_NAME', 'profileCloverName'],
+  CHIRPSTACK_PROFILE_STREGA: ['CS_PROFILE_STREGA_NAME', 'profileStregaName'],
+  CHIRPSTACK_PROFILE_STREGA_GEN2: ['CS_PROFILE_STREGA_GEN2_NAME', 'profileStregaGen2Name'],
+  CHIRPSTACK_PROFILE_RAK10701: ['CS_PROFILE_RAK_NAME', 'profileRakName'],
+  CHIRPSTACK_PROFILE_S2120: ['CS_PROFILE_S2120_NAME', 'profileS2120Name'],
+  CHIRPSTACK_PROFILE_LORAIN: ['CS_PROFILE_LORAIN_NAME', 'profileLorainName'],
+  CHIRPSTACK_PROFILE_UC512: ['CS_PROFILE_UC512_NAME', 'profileUc512Name'],
+  CHIRPSTACK_PROFILE_SDI12: ['CS_PROFILE_SDI12_NAME', 'profileSdi12Name']
+};
+
+// Read-only, before any application or profile write: the LSN50 codec target
+// this run would reach (the configured id when ChirpStack has it, else the
+// name match) must not be another type's profile. The other types are resolved
+// the way their getOrCreate step resolves them: first profile with the name.
+async function preflightLsn50Target(client, tenantId, envValues) {
+  const profiles = listItemsToObjects(await client.listDeviceProfiles(tenantId));
+  const nameIds = {};
+  for (const [key, [nameKey, cfgField]] of Object.entries(OTHER_PROFILE_NAME_KEYS)) {
+    if (CFG[cfgField] === CFG.profileLsn50Name) {
+      throw new Error(`${nameKey} and CS_PROFILE_LSN50_NAME are both "${CFG.profileLsn50Name}"; the LSN50 codec would overwrite that other decoder; check both names; nothing written`);
+    }
+    const match = profiles.find((profile) => profile.name === CFG[cfgField]);
+    if (match) nameIds[key] = match.id;
+  }
+  const configured = resolveLsn50ProfileId(envValues);
+  assertLsn50ProfileDistinct(configured.id, envValues, nameIds);
+  const configuredProfile = configured.id ? await client.getDeviceProfile(configured.id) : null;
+  if (configuredProfile) {
+    const name = typeof configuredProfile.getName === 'function' ? configuredProfile.getName() : '';
+    assertLsn50TargetSafe(configured.id, name, envValues, nameIds);
+    return;
+  }
+  const byName = profiles.find((profile) => profile.name === CFG.profileLsn50Name);
+  if (byName) assertLsn50TargetSafe(byName.id, byName.name, envValues, nameIds);
 }
 
 async function repairLsn50Codec(envInput) {
@@ -1500,6 +1539,8 @@ async function main(envInput) {
 
   console.log('\n[ 2/5 ] Tenant');
   const tenantId = await getOrCreateTenant(client);
+  const envValuesNow = envInput ? parseEnvText(envInput.text) : {};
+  await preflightLsn50Target(client, tenantId, envValuesNow);
 
   console.log('\n[ 3/5 ] Applications');
   const sensorsAppId = await getOrCreateApp(client, tenantId, CFG.appSensorsName, 'KIWI soil sensors and Dragino LSN50 dendrometers');
@@ -1528,7 +1569,6 @@ async function main(envInput) {
   // the LSN50 codec target is checked against all of them.
   // The profile the gateway already uses wins over a name match, so a UCI-only
   // id is updated in place and kept; see updateProfileCodecInPlace.
-  const envValuesNow = envInput ? parseEnvText(envInput.text) : {};
   const configuredLsn50 = resolveLsn50ProfileId(envValuesNow);
   const resolvedIds = {
     CHIRPSTACK_PROFILE_KIWI: kiwiProfileId,

@@ -1564,3 +1564,79 @@ test('--repair-lsn50-codec refuses a configured LSN50 id whose profile carries a
   assert.equal(fs.existsSync(dir), false, 'no backup directory');
   assert.equal(world.profiles.find((p) => p.id === gw.ids.rak).script, '');
 });
+
+// ------------------------- LSN50 collision preflight: before any write --
+
+function assertNothingWritten(world, gw, label) {
+  assert.equal(world.exitCode, 1, `${label}: ${world.logs.join('\n')}`);
+  assert.deepEqual(world.writes, [], `${label}: no createApplication/createDeviceProfile/updateDeviceProfile/setDeviceProfileCodec`);
+  assert.deepEqual(world.codecCalls, [], `${label}: no codec call`);
+  const lsn50 = lsn50Profile(world, gw.ids.lsn50);
+  assert.equal(lsn50.script, 'function decodeUplink(){return {data:{}};}', `${label}: LSN50 codec untouched`);
+  assert.equal(lsn50.uplinkInterval, undefined, `${label}: uplink interval unchanged`);
+  assert.equal(world.files.get(ENV_FILE), gw.seed.files[ENV_FILE], `${label}: env file untouched`);
+  assert.deepEqual([...world.uci.entries()], Object.entries(gw.seed.uci), `${label}: UCI untouched`);
+  assert.ok(world.logs.some((l) => /nothing written/.test(l)), `${label}: message says nothing written`);
+}
+
+for (const [label, where] of [['UCI', 'uci'], ['env', 'env']]) {
+  test(`full bootstrap refuses an installed LSN50 profile whose id is also the ${label} S2120 id before any write`, async () => {
+    const gw = provisionedGatewaySeed();
+    if (where === 'uci') gw.seed.uci['osi-server.cloud.chirpstack_profile_s2120'] = gw.ids.lsn50.toUpperCase();
+    else gw.seed.files[ENV_FILE] = `${gw.envText}CHIRPSTACK_PROFILE_S2120=${gw.ids.lsn50}\n`;
+    const world = makeWorld(gw.seed);
+    await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'pre') } });
+    assertNothingWritten(world, gw, label);
+    assert.ok(world.logs.some((l) => /CHIRPSTACK_PROFILE_S2120/.test(l) && /CHIRPSTACK_PROFILE_LSN50/.test(l)), 'names both keys');
+    assert.equal(fs.existsSync(backupDirFor(world, 'pre')), false, 'no backup directory');
+  });
+}
+
+test('full bootstrap refuses when the S2120 profile name resolves to the installed LSN50 profile, before any write', async () => {
+  const gw = provisionedGatewaySeed();
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { env: { CS_PROFILE_S2120_NAME: 'OSI Dragino LSN50', OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'pre') } });
+  assertNothingWritten(world, gw, 'name');
+});
+
+test('full bootstrap refuses when LSN50 and another type share one configured profile name, before any write', async () => {
+  const gw = provisionedGatewaySeed();
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { env: { CS_PROFILE_LORAIN_NAME: 'OSI Dragino LSN50', OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'pre') } });
+  assertNothingWritten(world, gw, 'name clash');
+  assert.ok(world.logs.some((l) => /CS_PROFILE_LORAIN_NAME/.test(l) && /CS_PROFILE_LSN50_NAME/.test(l)), 'names both settings');
+});
+
+test('full bootstrap refuses the name-fallback LSN50 profile when another type is configured with its id, before any write', async () => {
+  const gw = provisionedGatewaySeed();
+  gw.seed.files[ENV_FILE] = gw.envText.replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}`, `CHIRPSTACK_PROFILE_LSN50=${nextUuid()}`)
+    + `CHIRPSTACK_PROFILE_S2120=${gw.ids.lsn50}\n`;
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'pre') } });
+  assertNothingWritten(world, gw, 'stale id');
+});
+
+test('full bootstrap refuses the RAK-by-name LSN50 target before any write', async () => {
+  const gw = lsn50OnRakSeed();
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'pre') } });
+  assert.equal(world.exitCode, 1, world.logs.join('\n'));
+  assert.deepEqual(world.writes, []);
+  assert.deepEqual(world.codecCalls, []);
+});
+
+test('full bootstrap on a gateway with no profiles at all still provisions', async () => {
+  const tenantId = nextUuid();
+  const world = makeWorld({ tenants: [{ id: tenantId, name: 'Open Smart Irrigation' }] });
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'pre') } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.ok(world.profiles.some((p) => p.name === 'OSI Dragino LSN50'));
+});
+
+test('the LSN50 target is still checked immediately before its codec write', () => {
+  const source = fs.readFileSync(SCRIPT, 'utf8');
+  const call = source.indexOf('options.assertTarget(target, targetName)');
+  const write = source.indexOf('client.setDeviceProfileCodec(target, desiredCodecScript');
+  assert.ok(call > 0 && write > call, 'assertTarget runs before setDeviceProfileCodec');
+  assert.ok(/assertTarget: \(targetId, targetName\) => assertLsn50TargetSafe\(/.test(source), 'main wires the final check');
+});
