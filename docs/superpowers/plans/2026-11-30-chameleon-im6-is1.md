@@ -179,17 +179,17 @@ Firmware repo: `/home/phil/Repos/LoRa_STM32-claude`. `FW` = `STM32CubeExpansion_
   - `test_im6_probe_bounded`: `via_chameleon_im6_probe()` against a stuck bus returns failure within 100 ms of mock time, inside a tick scope.
   - `test_im6_ref_nack`: a reference NACK gives `ref_read == 0`; other fields intact; no `I2C_MISSING`.
   - `test_im6_recovers_next_cycle`: a timeout cycle followed by a healthy cycle gives a healthy second sample.
-  - `test_payload_v3_layout`: the shared vector `V3_HEALTHY_R2_OPEN` (status `0x07`, ref 10000, R2 comp `9999999`) encodes to the exact 41 bytes written in the test.
+  - `test_payload_v3_layout`: the shared vector `V3_HEALTHY_R2_OPEN` (flags `0x20`, status `0x07`, ref 10000, R2 comp `9999999`; the encoder derives the open bits from the values) encodes to the exact 41 bytes written in the test.
   - `test_payload_v3_saturation`: ref 75536 encodes as `0xFFFE`, not-read as `0xFFFF`, and a resistance of 20 000 000 as `0xFFFFFF` with the open bit set.
 - [ ] **Step 2: Run** `make -C tests test`. Expected: the build fails on the missing IM6 symbols, and the legacy tests are untouched.
 - [ ] **Step 3: Implement** to the Interfaces and Global Constraints, using Rule A and the 250 ms settle. Task 1 case a may later justify removing the settle.
   - Read `0x24` last.
   - Never read `0x42` in the uplink path (the diagnostic image is not an uplink image).
-  - The `chameleon-im6-diag` image (`-DCHAMELEON_IM6 -DCHAMELEON_IM6_DIAG`) is for the bench only. For each uplink cycle in mode 3 it prints over UART, before the ordinary acquire:
-    - the trigger result, then every `0x41` read with its elapsed ms at ~50 ms spacing for 3000 ms, without stopping at FRESH, so clearing and setting are both visible;
-    - `0x01`, `0x11–0x13`, `0x21–0x23`, `0x24`, `0x30`, `0x42`, then the same registers again 500 ms later.
+  - The `chameleon-im6-diag` image (`-DCHAMELEON_IM6 -DCHAMELEON_IM6_DIAG`) is for the bench only. It never runs the ordinary acquire and never sends an uplink, and it needs no LoRaWAN join. At boot it logs status only, before any trigger (case e). It then runs one capture cycle every 60 s (case f). Each cycle prints over UART:
+    - the trigger result, then every `0x41` read with its elapsed ms at ~50 ms spacing for 3000 ms;
+    - at the first FRESH clear→set, the registers `0x01`, `0x11–0x13`, `0x21–0x23`, `0x24`, `0x30` and `0x42`, and the same registers again 500 ms later, while status logging continues around them. If no transition is seen in 3000 ms, it says so and dumps once.
 
-    At boot it logs status only, before any trigger (case e). It uses the same scoped, bounded transactions, and every print is compiled out of the other images. The whole dump stays well inside the IWDG window, and a bus fault ends it early.
+    Transactions are scoped and bounded as in the acquire. Any bus fault ends the whole cycle. Print retries are bounded, so a stalled UART cannot hold the node until the watchdog resets it. All of this is compiled out of the other images.
   - The dummy image sends `V3_HEALTHY_R2_OPEN` with R2 connected (10000).
 - [ ] **Step 4: Run** `make -C tests test`. Expected: `all host tests passed`.
 - [ ] **Step 5: Build** with `build/build.sh` for `chameleon`, `chameleon-im6`, `chameleon-im6-dummy` and `chameleon-im6-diag`. Expected:
