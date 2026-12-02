@@ -515,15 +515,16 @@ assert.strictEqual(v3ZeroFlag.Chameleon_R2_Ohm_Raw, 'NULL');
 assert.strictEqual(v3ZeroFlag.Chameleon_R1_Ohm_Comp, 1100);
 assert.strictEqual(v3ZeroFlag.Chameleon_R3_Ohm_Comp, 101200);
 
-// v3 partial open (comp): R2 comp is 9999999, R2 raw is finite
-const v3OpenComp = decode(put(v3({}), 24, u24(5000)));
+// v3 partial open (comp): R2 comp is 9999999, R2 raw is finite. Flags byte 0: the open is
+// detected from the value, not inherited from the healthy fixture's CH2_OPEN bit.
+const v3OpenComp = decode(put(v3({ 9: 0x00 }), 24, u24(5000)));
 assert.strictEqual(v3OpenComp.Chameleon_CH2_Open, true);
 assert.strictEqual(v3OpenComp.Chameleon_R2_Ohm_Comp, 'NULL');
 assert.strictEqual(v3OpenComp.Chameleon_R2_Ohm_Raw, 'NULL');
 assert.strictEqual(v3OpenComp.Chameleon_R1_Ohm_Comp, 1100);
 
-// v3 partial open (raw only): raw reaches the open value, compensated is finite
-const v3OpenRaw = decode(put(put(v3({}), 15, u24(10100)), 24, u24(OPEN_VALUE)));
+// v3 partial open (raw only): raw reaches the open value, compensated is finite. Flags byte 0.
+const v3OpenRaw = decode(put(put(v3({ 9: 0x00 }), 15, u24(10100)), 24, u24(OPEN_VALUE)));
 assert.strictEqual(v3OpenRaw.Chameleon_CH2_Open, true);
 assert.strictEqual(v3OpenRaw.Chameleon_R2_Ohm_Comp, 'NULL');
 assert.strictEqual(v3OpenRaw.Chameleon_R2_Ohm_Raw, 'NULL');
