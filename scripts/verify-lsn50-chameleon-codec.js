@@ -448,12 +448,13 @@ assert.strictEqual(decode(snapCases.v2_9999999).Chameleon_R2_Ohm_Comp, OPEN_VALU
 // ---- V3 (VIA IM6) frames.
 // V3_HEALTHY_R2_OPEN is the shared healthy vector: the Chameleon firmware task
 // copies these exact 41 bytes into its own tests. Keep it a single constant.
+// Flags 0x20 = CH2_OPEN: the firmware encoder derives the open bits from the values.
 // Layout: 0-7 stock prefix, 8 version 3, 9 flags, 10-11 temp x100, 12-20 comp R1-R3 (u24),
 // 21-29 raw R1-R3 (u24), 30-37 array ID, 38 IM6 status, 39-40 reference ohm (u16, 0xFFFF = not read).
 const V3_HEALTHY_R2_OPEN = [
   0x03, 0xf2, 0x07, 0xe4, 0x0b, 0xd6, 0x08, 0x21,
   0x03,
-  0x00,
+  0x20,
   0x07, 0xc3,
   0x00, 0x04, 0x4c,
   0x98, 0x96, 0x7f,
@@ -483,14 +484,14 @@ assert.strictEqual(v3Healthy.Work_mode, '3ADC+IIC');
 assert.strictEqual(v3Healthy.BatV, 3.3);
 assert.strictEqual(v3Healthy.Illum, undefined);
 assert.strictEqual(v3Healthy.Chameleon_Payload_Version, 3);
-assert.strictEqual(v3Healthy.Chameleon_Status_Flags, 0);
+assert.strictEqual(v3Healthy.Chameleon_Status_Flags, 0x20);
 assert.strictEqual(v3Healthy.Chameleon_I2C_Missing, false);
 assert.strictEqual(v3Healthy.Chameleon_Timeout, false);
 assert.strictEqual(v3Healthy.Chameleon_Temp_Fault, false);
 assert.strictEqual(v3Healthy.Chameleon_ID_Fault, false);
 assert.strictEqual(v3Healthy.Chameleon_Data_Invalid, false);
 assert.strictEqual(v3Healthy.Chameleon_CH1_Open, false);
-assert.strictEqual(v3Healthy.Chameleon_CH2_Open, true, 'open detected from value although flag unset');
+assert.strictEqual(v3Healthy.Chameleon_CH2_Open, true);
 assert.strictEqual(v3Healthy.Chameleon_CH3_Open, false);
 assert.strictEqual(v3Healthy.Chameleon_TempC, 19.87);
 assert.strictEqual(v3Healthy.Chameleon_R1_Ohm_Comp, 1100);
@@ -503,6 +504,16 @@ assert.strictEqual(v3Healthy.Chameleon_Array_ID, '286D6ADB0F0000F1');
 assert.strictEqual(v3Healthy.Chameleon_Module_Status, 0x07);
 assert.strictEqual(v3Healthy.Chameleon_Ref_Ohm, 10000);
 assert.strictEqual(v3Healthy.Chameleon_Ref_OK, true);
+
+// Decoder regression: a frame whose flags byte is zero (flag not set by the sender)
+// still reads R2 as open from the value alone.
+const v3ZeroFlag = decode(v3({ 9: 0x00 }));
+assert.strictEqual(v3ZeroFlag.Chameleon_Status_Flags, 0);
+assert.strictEqual(v3ZeroFlag.Chameleon_CH2_Open, true, 'open detected from value although flag unset');
+assert.strictEqual(v3ZeroFlag.Chameleon_R2_Ohm_Comp, 'NULL');
+assert.strictEqual(v3ZeroFlag.Chameleon_R2_Ohm_Raw, 'NULL');
+assert.strictEqual(v3ZeroFlag.Chameleon_R1_Ohm_Comp, 1100);
+assert.strictEqual(v3ZeroFlag.Chameleon_R3_Ohm_Comp, 101200);
 
 // v3 partial open (comp): R2 comp is 9999999, R2 raw is finite
 const v3OpenComp = decode(put(v3({}), 24, u24(5000)));
