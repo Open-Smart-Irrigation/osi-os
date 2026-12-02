@@ -243,11 +243,14 @@ function normalizeCodecText(script) {
 
 // Keeps the profile's previous codec before it is replaced. The backup is the
 // recovery path, so it is never overwritten (flag wx) and any failure throws
-// before the profile is touched. The directory is created only now, so a run
-// that changes nothing leaves nothing behind.
+// before the profile is touched. Each attempt gets its own unique directory
+// under backupDir, so a retry with the same backupDir after a failed update
+// keeps the earlier backup and does not collide with it. Nothing is created
+// until now, so a run that changes nothing leaves nothing behind.
 function backupPreviousCodec(backupDir, profileId, previousScript) {
   fs.mkdirSync(backupDir, { recursive: true });
-  const file = path.join(backupDir, `${profileId}-codec-previous.js`);
+  const attemptDir = fs.mkdtempSync(path.join(backupDir, 'attempt-'));
+  const file = path.join(attemptDir, `${profileId}-codec-previous.js`);
   const bytes = Buffer.from(String(previousScript === undefined || previousScript === null ? '' : previousScript), 'utf8');
   const digest = createHash('sha256').update(bytes).digest('hex');
   fs.writeFileSync(file, bytes, { flag: 'wx' });

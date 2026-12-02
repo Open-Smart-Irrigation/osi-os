@@ -1241,33 +1241,43 @@ test('setDeviceProfileCodec reports a missing profile and sends no update', asyn
   assert.deepEqual(state.calls, ['get']);
 });
 
-test('setDeviceProfileCodec backs up the previous script byte-for-byte with a matching sha256, creating the directory', async () => {
+// One unique attempt directory per backup keeps a retry with the same
+// OSI_CODEC_BACKUP_DIR from colliding with an earlier, kept backup.
+function attemptBackups(dir) {
+  return nodeFs.readdirSync(dir).map((name) => nodePath.join(dir, name));
+}
+
+test('setDeviceProfileCodec backs up the previous script byte-for-byte with a matching sha256 in a unique attempt directory', async () => {
   const state = { profile: buildProfileMessage() };
   const client = stubProfileClient(state);
   const { dir } = tempBackupDir();
   assert.equal(nodeFs.existsSync(dir), false);
   const result = await client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC, { backupDir: dir });
   assert.equal(result.changed, true);
-  const file = nodePath.join(dir, `${PROFILE_ID}-codec-previous.js`);
+  const attempts = attemptBackups(dir);
+  assert.equal(attempts.length, 1);
+  const file = nodePath.join(attempts[0], `${PROFILE_ID}-codec-previous.js`);
   const saved = nodeFs.readFileSync(file);
   assert.ok(saved.equals(Buffer.from(OLD_CODEC, 'utf8')), 'raw previous bytes, CRLF kept');
   const digest = createHash('sha256').update(saved).digest('hex');
   const sidecar = nodeFs.readFileSync(`${file}.sha256`, 'utf8');
-  assert.ok(sidecar.startsWith(digest), 'sidecar carries the digest of the saved bytes');
-  assert.ok(sidecar.includes(`${PROFILE_ID}-codec-previous.js`));
+  assert.equal(sidecar, `${digest}  ${PROFILE_ID}-codec-previous.js\n`);
   assert.deepEqual(state.calls, ['get', 'get', 'update', 'get'], 'the re-fetch follows the backup');
 });
 
-test('setDeviceProfileCodec refuses to overwrite an existing backup and sends no update', async () => {
-  const state = { profile: buildProfileMessage() };
+test('setDeviceProfileCodec retries with the same backup directory after a failed update and keeps the earlier backup', async () => {
+  const state = { profile: buildProfileMessage(), dropUpdate: true };
   const client = stubProfileClient(state);
   const { dir } = tempBackupDir();
-  nodeFs.mkdirSync(dir, { recursive: true });
-  const file = nodePath.join(dir, `${PROFILE_ID}-codec-previous.js`);
-  nodeFs.writeFileSync(file, 'earlier backup');
-  await assert.rejects(client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC, { backupDir: dir }), /EEXIST/);
-  assert.equal(nodeFs.readFileSync(file, 'utf8'), 'earlier backup');
-  assert.deepEqual(state.calls, ['get']);
+  await assert.rejects(client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC, { backupDir: dir }), /verif/i);
+  const [first] = attemptBackups(dir);
+  const firstFile = nodePath.join(first, `${PROFILE_ID}-codec-previous.js`);
+  assert.equal(nodeFs.readFileSync(firstFile, 'utf8'), OLD_CODEC);
+  state.dropUpdate = false;
+  const result = await client.setDeviceProfileCodec(PROFILE_ID, NEW_CODEC, { backupDir: dir });
+  assert.equal(result.changed, true);
+  assert.equal(attemptBackups(dir).length, 2, 'the retry has its own attempt directory');
+  assert.equal(nodeFs.readFileSync(firstFile, 'utf8'), OLD_CODEC, 'the earlier backup is untouched');
 });
 
 test('setDeviceProfileCodec throws and sends no update when the backup directory cannot be created', async () => {

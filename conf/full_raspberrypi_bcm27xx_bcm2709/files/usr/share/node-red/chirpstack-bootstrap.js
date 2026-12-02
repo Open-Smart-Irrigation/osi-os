@@ -40,7 +40,10 @@
  * first, then CHIRPSTACK_PROFILE_LSN50 from the env file), saves the profile's
  * previous codec under OSI_CODEC_BACKUP_DIR and replaces only the codec runtime
  * and script in place. Never creates an API key or a profile; a missing id or
- * profile is a NOTE and exit 0. Exit codes: 0 ok or no-op, 1 failure, 2 usage,
+ * profile is a NOTE and exit 0 (the id is resolved before the API key is
+ * required). An LSN50 id equal (case-insensitively) to any other configured
+ * CHIRPSTACK_PROFILE_* id, UCI or env file, is refused before any codec write:
+ * exit 1. Exit codes: 0 ok or no-op, 1 failure, 2 usage,
  * 74 credential env-file error. It cannot be combined with --repair-soil-profiles.
  *
  * Overridable via environment variables:
@@ -1368,23 +1371,48 @@ function resolveLsn50ProfileId(envValues) {
   return { id: '', source: '' };
 }
 
+// The LSN50 codec replaces a profile's decoder, so the LSN50 id must not be the
+// id of any other device type. Every other CHIRPSTACK_PROFILE_* key counts, in
+// UCI and in the env file; extraIds are ids this run already resolved. A
+// distinct custom LSN50 profile stays allowed, and an unset id never matches.
+const OTHER_PROFILE_ENV_KEYS = [
+  'CHIRPSTACK_PROFILE_KIWI', 'CHIRPSTACK_PROFILE_STREGA', 'CHIRPSTACK_PROFILE_STREGA_GEN2',
+  'CHIRPSTACK_PROFILE_CLOVER', 'CHIRPSTACK_PROFILE_RAK10701', 'CHIRPSTACK_PROFILE_S2120',
+  'CHIRPSTACK_PROFILE_LORAIN', 'CHIRPSTACK_PROFILE_UC512', 'CHIRPSTACK_PROFILE_SDI12'
+];
+
+function assertLsn50ProfileDistinct(lsn50Id, envValues, extraIds) {
+  const wanted = String(lsn50Id || '').trim().toLowerCase();
+  if (!wanted) return;
+  const candidates = OTHER_PROFILE_ENV_KEYS.flatMap((key) => [
+    [key, 'UCI', readUciValue(key)],
+    [key, 'env file', (envValues || {})[key]]
+  ]).concat(Object.entries(extraIds || {}).map(([key, id]) => [key, 'this run', id]));
+  for (const [key, source, id] of candidates) {
+    if (String(id || '').trim().toLowerCase() === wanted) {
+      throw new Error(`LSN50 profile ${lsn50Id} is also the configured ${key} (${source}); the LSN50 codec would overwrite that decoder; fix ${LSN50_ENV_KEY}; nothing persisted`);
+    }
+  }
+}
+
 async function repairLsn50Codec(envInput) {
   console.log('\n[ repair ] LSN50 device profile codec');
   const envText = envInput ? envInput.text : null;
   if (envText === null) throw new CredentialEnvError({ operation: 'repairLsn50Codec', phase: 'validate', reason: 'REQUIRED_FILE_MISSING' });
   const envValues = parseEnvText(envText);
+  // The id comes first: a gateway with no LSN50 profile has nothing to repair,
+  // whatever state the key or the codec file is in.
+  const resolved = resolveLsn50ProfileId(envValues);
+  if (!resolved.id) {
+    console.log('  NOTE: no LSN50 profile id configured (UCI or env file); nothing to repair');
+    return;
+  }
+  assertLsn50ProfileDistinct(resolved.id, envValues);
   // The key comes from the validated, secured env file only: a process
   // environment value neither overrides nor substitutes for it.
   const apiKey = String(envValues.CHIRPSTACK_API_KEY || '').trim();
   if (!apiKey) {
     throw new Error('no ChirpStack API key in the env file; LSN50 codec repair never creates one and ignores the process environment');
-  }
-  // The id comes first: a gateway with no LSN50 profile has nothing to repair,
-  // whatever state the codec file is in.
-  const resolved = resolveLsn50ProfileId(envValues);
-  if (!resolved.id) {
-    console.log('  NOTE: no LSN50 profile id configured (UCI or env file); nothing to repair');
-    return;
   }
   const codecScript = readCodecScript(CFG.lsn50CodecPath, 'LSN50');
   if (!normalizeCodecScript(codecScript)) {
@@ -1448,7 +1476,14 @@ async function main(envInput) {
   const lsn50CodecScript = readCodecScript(CFG.lsn50CodecPath, 'LSN50');
   // The profile the gateway already uses wins over a name match, so a UCI-only
   // id is updated in place and kept; see updateProfileCodecInPlace.
-  const configuredLsn50 = resolveLsn50ProfileId(envInput ? parseEnvText(envInput.text) : {});
+  const envValuesNow = envInput ? parseEnvText(envInput.text) : {};
+  const configuredLsn50 = resolveLsn50ProfileId(envValuesNow);
+  assertLsn50ProfileDistinct(configuredLsn50.id, envValuesNow, {
+    CHIRPSTACK_PROFILE_KIWI: kiwiProfileId,
+    CHIRPSTACK_PROFILE_CLOVER: cloverProfileId,
+    CHIRPSTACK_PROFILE_STREGA: stregaProfileId,
+    CHIRPSTACK_PROFILE_STREGA_GEN2: stregaGen2ProfileId
+  });
   const lsn50ProfileId = await getOrCreateProfileWithCodec(client, tenantId, CFG.profileLsn50Name, 'Dragino LSN50 temperature & dendrometer ADC (LoRaWAN 1.0.3 OTAA)', lsn50CodecScript, {
     inPlaceCodec: true,
     configuredProfileId: configuredLsn50.id,

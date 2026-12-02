@@ -1179,6 +1179,50 @@ test('--repair-lsn50-codec prints a NOTE and exits 0 with no LSN50 profile id, o
   assert.ok(unknown.logs.some((l) => /NOTE/.test(l) && l.includes(gw2.ids.lsn50)));
 });
 
+test('--repair-lsn50-codec with a secured env file holding neither a key nor an LSN50 id is the no-op NOTE, exit 0', async () => {
+  const gw = provisionedGatewaySeed();
+  const world = makeWorld(gw.seed);
+  world.files.set(ENV_FILE, gw.envText.replace(`CHIRPSTACK_API_KEY=${API_KEY}\n`, '').replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}\n`, ''));
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { CHIRPSTACK_API_KEY: '' } });
+  assert.equal(world.exitCode, 0, world.logs.join('\n'));
+  assert.equal(world.cliApiKeyCalls, 0);
+  assert.deepEqual(world.writes, []);
+  assert.ok(world.logs.some((l) => /NOTE/.test(l) && /LSN50/.test(l)));
+});
+
+for (const [label, where, key] of [
+  ['UCI STREGA', 'uci', 'chirpstack_profile_strega'],
+  ['env STREGA', 'env', 'CHIRPSTACK_PROFILE_STREGA'],
+  ['UCI STREGA_GEN2', 'uci', 'chirpstack_profile_strega_gen2'],
+  ['env UC512', 'env', 'CHIRPSTACK_PROFILE_UC512'],
+  ['UCI SDI12', 'uci', 'chirpstack_profile_sdi12'],
+]) {
+  test(`--repair-lsn50-codec refuses an LSN50 id equal to the configured ${label} id (case-insensitive) before any codec write, exit 1`, async () => {
+    const gw = provisionedGatewaySeed();
+    const shared = gw.ids.lsn50.toUpperCase();
+    if (where === 'uci') gw.seed.uci[`osi-server.cloud.${key}`] = gw.ids.lsn50;
+    else gw.seed.files[ENV_FILE] = gw.envText.replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}`, `CHIRPSTACK_PROFILE_LSN50=${shared}`) + `${key}=${gw.ids.lsn50}\n`;
+    const world = makeWorld(gw.seed);
+    await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'repair') } });
+    assert.equal(world.exitCode, 1, world.logs.join('\n'));
+    assert.deepEqual(world.codecCalls, []);
+    assert.deepEqual(world.writes, []);
+    assert.equal(fs.existsSync(backupDirFor(world, 'repair')), false);
+  });
+}
+
+test('full bootstrap refuses an LSN50 id equal to the configured STREGA id and persists nothing', async () => {
+  const gw = provisionedGatewaySeed();
+  gw.seed.uci['osi-server.cloud.chirpstack_profile_strega'] = gw.ids.lsn50;
+  const world = makeWorld(gw.seed);
+  await runBootstrap(world, { env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'gen2') } });
+  assert.equal(world.exitCode, 1, world.logs.join('\n'));
+  assert.deepEqual(world.codecCalls, []);
+  assert.ok(!world.writes.some((w) => w[0] === 'setDeviceProfileCodec'));
+  assert.equal(world.files.get(ENV_FILE), gw.envText, 'env file untouched');
+  assert.equal(world.uci.get(LSN50_UCI), undefined, 'no UCI persisted');
+});
+
 test('--repair-lsn50-codec refuses to run without an API key and mints none', async () => {
   const gw = provisionedGatewaySeed();
   const world = makeWorld(gw.seed);
