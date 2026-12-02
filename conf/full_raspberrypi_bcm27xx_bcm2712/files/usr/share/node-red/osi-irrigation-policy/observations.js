@@ -129,6 +129,8 @@ function normalizedSamples(rows, dueMs, windowMinutes) {
   for (const row of rows || []) {
     const atMs = parseInstant(row.recorded_at);
     if (atMs == null || atMs > dueMs || atMs < lower) continue;
+    // An unqualified Chameleon row is not evidence and must not displace a qualified row at its instant.
+    if (Number(row.chameleon_ineligible) === 1) continue;
     const previous = best.get(atMs);
     if (!previous || (Number(row.id) || 0) >= (Number(previous.id) || 0)) {
       best.set(atMs, {
@@ -136,14 +138,13 @@ function normalizedSamples(rows, dueMs, windowMinutes) {
         at: new Date(atMs).toISOString(),
         value: row.value,
         watermark_ineligible: Number(row.watermark_ineligible) === 1,
-        chameleon_ineligible: Number(row.chameleon_ineligible) === 1,
       });
     }
   }
   return [...best.values()]
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-    .filter((sample) => !sample.watermark_ineligible && !sample.chameleon_ineligible)
-    .map(({ watermark_ineligible, chameleon_ineligible, ...sample }) => sample);
+    .filter((sample) => !sample.watermark_ineligible)
+    .map(({ watermark_ineligible, ...sample }) => sample);
 }
 
 async function readSoilSource(db, source, condition, policyZoneId, dueMs, windowMinutes) {

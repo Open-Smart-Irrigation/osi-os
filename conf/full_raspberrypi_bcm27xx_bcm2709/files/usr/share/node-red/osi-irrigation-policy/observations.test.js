@@ -347,3 +347,30 @@ test('real SQLite Chameleon V3 rows are not eligible to drive conditional irriga
   assert.deepEqual(mixedResult.sources[0].samples.map((sample) => sample.value), [40]);
   db.raw.close();
 });
+
+test('a linked V3 row at the same instant never displaces a qualified sample, whatever the id order', async () => {
+  for (const v3First of [false, true]) {
+    const db = realDb();
+    db.raw.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'u', 'x', '2026-01-01T00:00:00Z')").run();
+    db.raw.prepare("INSERT INTO irrigation_zones (id, user_id, name, zone_uuid) VALUES (7, 1, 'Zone 7', 'zone-7')").run();
+    const eui = '0016C001F1000090';
+    db.raw.prepare("INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, chameleon_enabled, created_at, updated_at) VALUES (?, 'SWT', 'DRAGINO_LSN50', 1, 7, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')").run(eui);
+    const insertReading = db.raw.prepare("INSERT INTO chameleon_readings (deveui, recorded_at, calibration_status, payload_version) VALUES (?, ?, 'calibrated', ?)");
+    const insertData = db.raw.prepare('INSERT INTO device_data (deveui, recorded_at, swt_1) VALUES (?, ?, ?)');
+    const link = db.raw.prepare('INSERT INTO chameleon_reading_links (chameleon_reading_id, device_data_id) VALUES (?, ?)');
+    const add = (at, value, version) => {
+      const dataId = insertData.run(eui, at, value).lastInsertRowid;
+      link.run(insertReading.run(eui, at, version).lastInsertRowid, dataId);
+    };
+    if (v3First) add('2026-10-16 05:30:00', 99, 3);
+    add('2026-10-16 05:30:00', 20, 1);
+    if (!v3First) add('2026-10-16 05:30:00', 99, 3);
+    add('2026-10-16 05:55:00', 60, 1);
+    const policy = { zone_id: 7, condition: { kind: 'SWT', threshold_kpa: 50, sources: [{ device_eui: eui, channel: 'swt_1' }] } };
+    const dueAt = '2026-10-16T06:00:00Z';
+    const evidence = await readEvidence({ db, policy, dueAt });
+    assert.deepEqual(evidence.sources[0].samples.map((sample) => sample.value), [20, 60], 'v3First=' + v3First);
+    assert.equal(evaluateCondition(policy.condition, evidence, dueAt, 60).status, 'NOT_MET', 'v3First=' + v3First);
+    db.raw.close();
+  }
+});
