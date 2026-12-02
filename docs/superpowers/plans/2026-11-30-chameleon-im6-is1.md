@@ -23,7 +23,7 @@ The datasheet text is in `via-parcel-review/im6.txt` and `is1.txt`; the original
 
 ## Global Constraints
 
-- **IM6 status `0x41`** is a bitfield: `0x01` FRESH, `0x02` PROBE_OK, `0x04` RES_OK. A healthy module reads `0x07`. FRESH means a reading exists and is less than 300 s old. Readiness follows the rule Task 1 establishes, never `status == 0x01`.
+- **IM6 status `0x41`** is a bitfield: `0x01` FRESH, `0x02` PROBE_OK, `0x04` RES_OK. A healthy module reads `0x07`. FRESH means a reading exists and is less than 300 s old. Readiness is Rule A (Task 1), tested on the FRESH bit, never `status == 0x01`.
 - **PROBE_OK clear on a FRESH status that was actually read** means the temperature and the ROM are invalid. The firmware then sets `TEMP_FAULT|ID_FAULT` and suppresses the array ID, so no SWT is computed; the channel ohms stay diagnostic only. RES_OK is diagnostic and never nulls a connected channel.
 - **Open circuit:** the IM6 open value is exactly `9999999` Ω. A V3 channel is open when its compensated or raw value is ≥ `9999999`. Both of that channel's resistance fields then become `"NULL"`.
 - **Legacy frames:** V1/V2 frames, including a finite `9999999`, decode exactly as today. The legacy firmware image builds to the same `.bin`/`.hex` as before; every firmware addition sits inside `#ifdef CHAMELEON_IM6`.
@@ -74,13 +74,13 @@ The datasheet text is in `via-parcel-review/im6.txt` and `is1.txt`; the original
 
 ## Track 0: Bench evidence
 
-### Task 1: IM6 bench evidence (blocks Task 2)
+### Task 1: IM6 bench evidence (after Task 2, before Task 4 step 4)
 
-The output is captures that later tests replay; no product code changes. IS1 evidence is Task 6.
+**Amended 2026-12-02 (owner decision).** The IM6 is taken to keep the operating contract of VIA's existing `VIAChameleonI2C` library (`/home/phil/kDrive/OSI OS/Hardware/Chameleon/VIAChameleonI2CMaster`): a trigger clears the ready state while the module measures, and completion sets it again. Where the IM6 datasheet differs (status bitfield, `9999999` open value, `0x24`), the datasheet wins. Firmware therefore uses Rule A and no longer waits for register captures; this task confirms the assumption on hardware. If it is wrong, Rule A reports `TIMEOUT` on every cycle and never sends old values. No USB-I²C adapter is needed. IS1 evidence is Task 6.
 
 **Files:** `/home/phil/.local/share/osi-research/chameleon-2026-11-27/bench/im6-<board>-<date>.txt` (one per board) and `bench/README.txt`.
 
-- [ ] **Step 1: Register transcripts.** Use a 3.3 V USB-I²C adapter that supports clock stretching. Not the Pi's I²C, and not the v1.5 firmware.
+- [ ] **Step 1: Register transcripts.** Flash the `chameleon-im6-diag` image (Task 2) on the LSN50 and capture its UART log. Do not use the v1.5 firmware.
 
   For each board: trigger `0x40`, then log `0x41` every 50 ms from the first poll, with timestamps. At FRESH, read `0x01`, `0x11–0x13`, `0x21–0x23`, `0x24`, `0x30` and `0x42`, then read them again 500 ms later. Cases:
 
@@ -103,11 +103,9 @@ The output is captures that later tests replay; no product code changes. IS1 evi
   Record the meter, range and battery type.
 - [ ] **Step 4: Provenance.** Record the board markings. Record VIA's statement of the delivered firmware (v4.1 expected; there is no version register), and ask VIA if it is unclear.
 - [ ] **Step 5: Decision record in the README.**
-  - **(i) Readiness.**
-    - **Rule A**, if case f shows FRESH clearing after an acknowledged trigger: poll from the trigger. Accept only after seeing FRESH clear and then set again. A FRESH that never clears ends in `TIMEOUT`.
-    - **Rule B**, if FRESH does not clear: read status only after 2100 ms (the datasheet maximum of 2 s plus margin). If FRESH is set, accept; if not, keep polling until the budget runs out, then report `TIMEOUT`. Rule B is allowed only with VIA's written confirmation that an acknowledged trigger always starts a new measurement and that the registers are updated atomically on completion. Without that confirmation, stop Track A and wait for VIA.
+  - **(i) Readiness: Rule A.** Poll from the trigger. Accept only after seeing FRESH clear and then set again. A FRESH that never clears ends in `TIMEOUT`. Case f on the bench confirms that FRESH clears after the second trigger. If it does not, Track A stops: a fixed-wait rule needs VIA's written confirmation that a trigger always starts a new measurement and that the registers update atomically on completion, and a reviewed plan change.
     - The wake counter `0x42` and value comparisons are not readiness evidence.
-  - **(ii) Settle.** Keep the 250 ms post-ready settle unless case a's two reads were identical. Nominal Rule B timing is 2100 + 250 + 10 transactions of a few ms, about 2.4 s. Slow transactions are cut off by the 3000 ms budget and reported as `TIMEOUT`.
+  - **(ii) Settle.** Keep the 250 ms post-ready settle unless case a's two reads were identical. Slow transactions are cut off by the 3000 ms budget and reported as `TIMEOUT`.
   - **(iii)** Open-channel comp behaviour (case g).
   - **(iv)** Mapping result.
   - **(v)** Measured currents.
@@ -133,7 +131,7 @@ Firmware repo: `/home/phil/Repos/LoRa_STM32-claude`. `FW` = `STM32CubeExpansion_
 - Modify: `FW/src/main.c` (in the mode-3 Chameleon branch, under `CHAMELEON_IM6`, call `chameleon_payload_encode_v3`)
 - Modify: `FW/inc/bsp.h` (under `CHAMELEON_IM6`, include `via_chameleon_im6.h` and declare `bsp_chameleon_last_sample` returning the IM6 sample)
 - Modify: `FW/inc/chameleon_payload.h`, `FW/src/chameleon_payload.c` (V3 encoder under `#ifdef CHAMELEON_IM6`)
-- Modify: `build/build.sh` (`chameleon-im6` and `chameleon-im6-dummy` targets, each with its own output name)
+- Modify: `build/build.sh` (`chameleon-im6`, `chameleon-im6-dummy` and `chameleon-im6-diag` targets, each with its own output name)
 - Create: `tests/mock_chameleon_im6.c/.h`, `tests/test_chameleon_im6.c`; Modify: `tests/Makefile`
 - Modify: `README-chameleon-claude.md` (IM6 wiring and image names; the legacy image is for IM1/IM5, the IM6 image is for IM6)
 
@@ -162,21 +160,20 @@ Firmware repo: `/home/phil/Repos/LoRa_STM32-claude`. `FW` = `STM32CubeExpansion_
   2. `build(chameleon): regenerate v1.5 images with the parser fix` (`build/LSN50-chameleon.*`)
 
   `make -C tests test` must print `all host tests passed`. Then create the branch `feature/chameleon-im6`.
-- [ ] **Step 1: Write failing tests** in `tests/test_chameleon_im6.c`, using values from the Task 1 transcripts.
+- [ ] **Step 1: Write failing tests** in `tests/test_chameleon_im6.c`, using values constructed from the datasheet. Task 1 captures are compared against them later.
   - The mock clock advances on sleeps and on each I²C call by its simulated duration. A timed-out call costs its full bound plus 25 ms of bus-busy wait.
   - The mock models the RTC ms modulus 4 194 304 000.
   - The mock implements `chameleon_board_tick_scope` and records whether each I²C call ran inside a scope.
-  - `test_im6_ready_healthy`: from the case a sequence, `module_status == 0x07`, three channels, `ref_ohm == 10000`, no flags.
+  - `test_im6_ready_healthy`: from a datasheet-conformant cycle (FRESH clears at the trigger, sets at ~1 s), `module_status == 0x07`, three channels, `ref_ohm == 10000`, no flags.
   - `test_im6_probe_not_ok`: FRESH with PROBE_OK clear sets `TEMP_FAULT|ID_FAULT` and zeroes the ID; ohms populated; returns 1.
   - `test_im6_all_ff_rom`: a healthy status with an all-`FF` ROM sets `ID_FAULT`.
   - `test_im6_partial_open`: comp R2 `9999999` sets only `CH2_OPEN`. `test_im6_partial_open_raw_only`: raw R2 `9999999` with a finite comp sets `CH2_OPEN`.
   - `test_im6_equal_raw_comp_ok`: equal raw and comp on a connected channel sets no flag and causes no retry.
-  - `test_im6_stale_fresh_not_accepted` depends on the readiness rule.
-    - **Rule A:** (1) status `0x07` continuously and pre-trigger values throughout gives `TIMEOUT` with no values accepted. (2) The case f sequence (FRESH clears at the trigger and sets again with new values at ~1 s) returns the post-trigger set.
-    - **Rule B:** status `0x07` from the first poll, with pre-trigger values until 2000 ms and post-trigger after, returns the post-trigger set.
+  - `test_im6_stale_fresh_not_accepted`:
+    - (1) status `0x07` continuously and pre-trigger values throughout gives `TIMEOUT` with no values accepted. (2) The sequence (FRESH clears at the trigger and sets again with new values at ~1 s) returns the post-trigger set.
   - `test_im6_fresh_timeout`: status stuck `0x00` sets `TIMEOUT`. The acquire returns at mock time ≤ 3000 ms, with `status_read` true and `ref_read` false.
-  - `test_im6_late_ready_slow_reads`: ready (Rule A clear→set, or Rule B FRESH) first at 2700 ms, with every read taking 45 ms. With or without the settle, the acquire starts no transaction with less than 75 ms left, sets `TIMEOUT`, and never exceeds 3000 ms.
-  - `test_im6_budget_across_rtc_wrap`: under the chosen rule, the RTC rollover is placed inside the first status read that sees readiness, and the mock simulates a 20 ms HAL wait in that call. The test asserts that this transaction's start and end straddle the rollover. A healthy cycle completes with no early or late timeout, and the scoped tick seen inside that transaction stays below 100.
+  - `test_im6_late_ready_slow_reads`: ready (clear→set) first at 2700 ms, with every read taking 45 ms. The acquire starts no transaction with less than 75 ms left, sets `TIMEOUT`, and never exceeds 3000 ms.
+  - `test_im6_budget_across_rtc_wrap`: the RTC rollover is placed inside the first status read that sees readiness, and the mock simulates a 20 ms HAL wait in that call. The test asserts that this transaction's start and end straddle the rollover. A healthy cycle completes with no early or late timeout, and the scoped tick seen inside that transaction stays below 100.
   - `test_im6_tick_override_scoped`: every I²C call runs inside a scope, no scope is open between calls, and none is left open after each exit path (healthy, timeout, bus error, probe failure).
   - `test_im6_bus_timeout_aborts`: the first status read times out, so `I2C_MISSING` is set, the I²C re-init hook is called once, the acquire returns within 100 ms of the failing call's start, and `status_read` is false.
   - `test_im6_probe_bounded`: `via_chameleon_im6_probe()` against a stuck bus returns failure within 100 ms of mock time, inside a tick scope.
@@ -185,12 +182,17 @@ Firmware repo: `/home/phil/Repos/LoRa_STM32-claude`. `FW` = `STM32CubeExpansion_
   - `test_payload_v3_layout`: the shared vector `V3_HEALTHY_R2_OPEN` (status `0x07`, ref 10000, R2 comp `9999999`) encodes to the exact 41 bytes written in the test.
   - `test_payload_v3_saturation`: ref 75536 encodes as `0xFFFE`, not-read as `0xFFFF`, and a resistance of 20 000 000 as `0xFFFFFF` with the open bit set.
 - [ ] **Step 2: Run** `make -C tests test`. Expected: the build fails on the missing IM6 symbols, and the legacy tests are untouched.
-- [ ] **Step 3: Implement** to the Interfaces and Global Constraints, using readiness Rule A or B and the settle choice from Task 1.
+- [ ] **Step 3: Implement** to the Interfaces and Global Constraints, using Rule A and the 250 ms settle. Task 1 case a may later justify removing the settle.
   - Read `0x24` last.
-  - Never read `0x42` in the uplink path.
+  - Never read `0x42` in the uplink path (the diagnostic image is not an uplink image).
+  - The `chameleon-im6-diag` image (`-DCHAMELEON_IM6 -DCHAMELEON_IM6_DIAG`) is for the bench only. For each uplink cycle in mode 3 it prints over UART, before the ordinary acquire:
+    - the trigger result, then every `0x41` read with its elapsed ms at ~50 ms spacing for 3000 ms, without stopping at FRESH, so clearing and setting are both visible;
+    - `0x01`, `0x11–0x13`, `0x21–0x23`, `0x24`, `0x30`, `0x42`, then the same registers again 500 ms later.
+
+    At boot it logs status only, before any trigger (case e). It uses the same scoped, bounded transactions, and every print is compiled out of the other images. The whole dump stays well inside the IWDG window, and a bus fault ends it early.
   - The dummy image sends `V3_HEALTHY_R2_OPEN` with R2 connected (10000).
 - [ ] **Step 4: Run** `make -C tests test`. Expected: `all host tests passed`.
-- [ ] **Step 5: Build** with `build/build.sh` for `chameleon` and `chameleon-im6`. Expected:
+- [ ] **Step 5: Build** with `build/build.sh` for `chameleon`, `chameleon-im6`, `chameleon-im6-dummy` and `chameleon-im6-diag`. Expected:
   - The legacy `.bin`/`.hex` are byte-identical to Step 0's (the `.elf` may differ in debug info).
   - The IM6 map file shows exactly one strong `HAL_GetTick`, from `bsp.o`.
 
