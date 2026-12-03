@@ -494,9 +494,9 @@ const SAMPLES = {
   zone_daily_environment: 'SELECT zone_id, date, rainfall_mm, flow_liters, rain_source, computed_at, sync_version FROM zone_daily_environment ORDER BY zone_id, date',
   sync_outbox: 'SELECT event_uuid, aggregate_type, aggregate_key, op, payload_json FROM sync_outbox ORDER BY rowid',
 };
-function samples(db) {
+function samples(db, rows = SAMPLES) {
   const out = {};
-  for (const [name, sql] of Object.entries(SAMPLES)) {
+  for (const [name, sql] of Object.entries(rows)) {
     out[name] = JSON.parse(spawnSync('sqlite3', ['-json', db, sql], { encoding: 'utf8' }).stdout || '[]');
   }
   return out;
@@ -515,10 +515,10 @@ function assertHazardsStamped(g) {
   }
 }
 
-async function factoryGateway({ origin = 'v0.8.0', layout = 'factory' } = {}) {
-  const root = fs.mkdtempSync(path.join(scratch, 'factory-'));
-  const guiRoot = path.join(root, 'gui');
-  const db = path.join(root, 'farming.db');
+async function factoryGateway({ origin = 'v0.8.0', layout = 'factory', real = null } = {}) {
+  const root = real ? real.srv : fs.mkdtempSync(path.join(scratch, 'factory-'));
+  const guiRoot = real ? real.gui : path.join(root, 'gui');
+  const db = real ? real.db : path.join(root, 'farming.db');
   fs.copyFileSync(stockFile(origin, 'seed'), db);
   assert.equal(spawnSync('sqlite3', ['-bail', db], { input: FACTORY_ROWS, encoding: 'utf8' }).status, 0);
   assert.deepEqual((await runBootNode(db, FACTORY_EUI, stockFile(origin, 'flows'))).errors, []);
@@ -620,7 +620,7 @@ function factoryRetryCompletes(g, stamp, { oldBodies = false } = {}) {
   assert.equal(after.started, true, after.log);
   assert.equal(swap.readPayloadState(g.root).state, 'healthy');
   assert.ok(!fs.existsSync(path.join(g.root, 'DEPLOY-HELD')));
-  assert.deepEqual(swap.readPendingSwitches(g.root), []);
+  assert.deepEqual(swap.readPendingSwitches(g.root), [], 'the boot on the active payload removed what was left');
   assert.deepEqual(samples(g.db), g.data);
   if (!oldBodies) {
     assert.equal(hazardFingerprints(g.db), hazardFingerprints(path.join(REPO, 'database/farming.db')));
@@ -977,6 +977,355 @@ test('factory: the target ledger is committed, the hazard list is empty and the 
   assertHazardsStamped(g);
   factoryRetryCompletes(g, RETRY);
 });
+
+// --- Council round 1 --------------------------------------------------------
+const shellFn = (name) => new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}\\n`, 'm').exec(DEPLOY_SH)[0];
+const shellEnv = (g, extra) => ({ ...process.env, SWAP_ROOT: g.root, SWAP_JS: path.join(__dirname, 'deploy-payload-swap.js'), DB_PATH: g.db, GUI_ROOT: g.guiRoot,
+  TMP_DIR: REPO, migrations_dir: MIGRATIONS, ...extra });
+
+// deploy.sh's record_pending_switch, as it runs just before migrate-cli.
+function deployRecordsAttempt(g, stamp, servedStamp) {
+  const run = spawnSync('sh', ['-eu', '-c', `${['swap_call', 'schema_compatibility_metadata', 'record_pending_switch'].map(shellFn).join('\n')}\nrecord_pending_switch\necho RECORDED`], {
+    encoding: 'utf8', env: shellEnv(g, { DEPLOY_STAMP: stamp, SERVED_STAMP: servedStamp }),
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /RECORDED/);
+}
+
+// (d) At the target, deploy.sh records no attempt and removes no record.
+test('factory fixture: an attempt at the target leaves the records as deploy.sh does', async () => {
+  const build = async () => {
+    const g = await factoryGateway();
+    factoryAttempt(g, FIRST);
+    assert.equal(migrate(g.db, { stamp: PENDING.length }).signal, 'SIGKILL');
+    swap.markFailed(g.root, FIRST, 'fixture');
+    return g;
+  };
+  const records = (g) => pendingOf(g).map(([file, text]) => [path.relative(g.root, file), text]);
+  const deployed = await build();
+  const before = records(deployed);
+  stage(deployed.root, RETRY);
+  deployRecordsAttempt(deployed, RETRY, SERVED);
+  assert.deepEqual(records(deployed), before, 'deploy.sh returns before it writes or clears');
+  const fixture = await build();
+  const own = records(fixture);
+  factoryAttempt(fixture, RETRY);
+  assert.deepEqual(records(fixture).map(([file]) => file), own.map(([file]) => file), 'the fixture does the same');
+  assert.deepEqual(records(fixture), own);
+});
+
+// (c) deploy.sh's exit handler for a deploy refused before its first commit that
+// found Node-RED stopped: the branch as it is, with the service calls stubbed.
+// <helper>: the swap helper the deploy ran with.
+function ordinaryAbort(g, stamp, prev, helper = path.join(__dirname, 'deploy-payload-swap.js')) {
+  const begin = DEPLOY_SH.indexOf('        # A pre-activation failure still has the old pair live; remove only');
+  const end = DEPLOY_SH.indexOf('    if [ "${DEPLOY_HOLD_SERVICES:-0}" != "1" ] && ! restore_identityd_prior_state', begin);
+  assert.ok(begin !== -1 && end > begin);
+  const run = spawnSync('sh', ['-c', `${['swap_call', 'schema_compatibility_metadata', 'verify_payload_db_compatibility', 'restore_as_found', 'restart_previous_payload'].map(shellFn).join('\n')}
+repair_health_start() { echo "(stub) start"; }
+wait_for_node_red_health() { return 0; }
+restore_previous_firmware_version() { :; }
+restart_node_red() { echo "(stub) restart"; }
+hold_node_red_stopped() { :; }
+hold_identityd_stopped() { :; }
+PRE_STOP_SCHEMA="$(schema_compatibility_metadata)"
+PRE_STOP_ACTIVE="$(swap_call currentStamp)"
+if false; then :; else
+${DEPLOY_SH.slice(begin, end)}
+echo ABORTED`], { encoding: 'utf8', env: shellEnv(g, { SWAP_JS: helper, DEPLOY_STAMP: stamp, PREV_STAMP: prev, PRE_STOP_RUNNING: '0', PAYLOAD_FLIPPED: '0', node_red_restart_needed: '1', TMP_DIR: path.join(g.root, 'no-tmp') }) });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /ABORTED/);
+  assert.match(run.stderr, /Node-RED was not running when this deploy began; left as found/);
+  assert.ok(!fs.existsSync(path.join(g.root, 'payloads', stamp, 'flows.json')), 'the handler discards the stage');
+}
+
+// The helper of main before this change: it discards a stage with its record.
+function olderHelper() {
+  const file = path.join(scratch, 'older-payload-swap.js');
+  if (!fs.existsSync(file)) fs.writeFileSync(file, execFileSync('git', ['-C', REPO, 'show', `${BASE_BEFORE_FACTORY_HOLD}:scripts/deploy-payload-swap.js`], { maxBuffer: 8 * 1024 * 1024 }));
+  return file;
+}
+
+const UNACCOUNTED = /the record of an earlier attempt is gone/;
+const CARRIED = /migration 73's new body of trigger trg_dp_zone_env_outbox_a[iu] is stamped/;
+for (const [who, helper, reason] of [['this helper', () => undefined, CARRIED], ['an older helper, which drops the record', olderHelper, UNACCOUNTED]]) {
+  for (const [label, advance] of [['before its first commit', null], ['after its first commit', { commit: 1 }]]) {
+    test(`factory: a retry of ${who} exits on its own, the next one is cut ${label}: held; the deploy completes`, async () => {
+      const g = await cutRetryAt73();
+      ordinaryAbort(g, RETRY, SERVED, helper());
+      const left = swap.readPendingSwitches(g.root).map((r) => r.boot_owned);
+      assert.equal(swap.readPayloadState(g.root), null, 'the handler left no hold');
+      factoryAttempt(g, RETRY2);
+      if (advance) assert.equal(migrate(g.db, advance).signal, 'SIGKILL');
+      assertFactoryHeld(g, reason, { head: advance ? '74' : '73' });
+      assert.deepEqual(left, reason === CARRIED ? [g.owned] : []);
+      factoryRetryCompletes(g, '20261204T000000Z');
+    });
+    test(`(g) linked: a retry of ${who} exits on its own, the next one is cut ${label}: held; the deploy completes`, async () => {
+      const g = await gateway();
+      assert.equal(migrate(g.db, { stamp: 3 }).signal, 'SIGKILL');
+      recordAttempt(g, 'retry1');
+      ordinaryAbort(g, 'retry1', 'old', helper());
+      recordAttempt(g, 'retry2');
+      if (advance) assert.equal(migrate(g.db, advance).signal, 'SIGKILL');
+      const r = boot(g);
+      assert.equal(r.started, false, r.log || 'the init gate approved the start');
+      assert.match(r.log, reason);
+      assert.equal(swap.currentStamp(g.root), 'old');
+      assert.equal(swap.readPayloadState(g.root).state, 'held');
+      finishAttempt(g, 'retry3');
+    });
+  }
+}
+
+test('(g) a refused first attempt leaves no record behind; a retry over an advanced database leaves only its record', async () => {
+  const first = await gateway();
+  ordinaryAbort(first, 'new', 'old');
+  assert.ok(!fs.existsSync(path.join(first.root, 'payloads', 'new')));
+  const g = await gateway();
+  assert.equal(migrate(g.db, { stamp: 1 }).signal, 'SIGKILL');
+  recordAttempt(g, 'retry1');
+  ordinaryAbort(g, 'retry1', 'old');
+  assert.deepEqual(fs.readdirSync(path.join(g.root, 'payloads', 'retry1')), ['pending-switch.json']);
+  recordAttempt(g, 'retry2');
+  assert.ok(!fs.existsSync(path.join(g.root, 'payloads', 'retry1')), 'the next attempt takes the record over and removes what was left');
+  assert.equal(swap.readPendingSwitches(g.root).length, 1);
+});
+
+// Controls: a complete chain of records is not held by that rule.
+test('(g) linked: an unstamped cut and two recorded retries: the chain is complete, starts unverified', async () => {
+  const g = await gateway();
+  assert.equal(migrate(g.db, { stamp: 1 }).signal, 'SIGKILL');
+  recordAttempt(g, 'retry1');
+  recordAttempt(g, 'retry2');
+  const r = boot(g);
+  assert.equal(r.started, true, r.log);
+  assert.equal(swap.readPayloadState(g.root).state, 'unverified');
+});
+
+// (b) One checksum of the original record disagrees with the database.
+const contradict = (g) => rewriteJson(compat(g), (c) => ({ ...c, schema_ledger: c.schema_ledger.replace(/(^|,)5:./, (m, p) => `${p}5:${m.endsWith('a') ? 'b' : 'a'}`) }));
+const CONTRADICTED = new RegExp(`payloads/${SERVED}'s schema record contradicts the database at migration 5`);
+for (const [label, make] of [
+  ['a named retry that carries a stamped 0073', () => cutRetryAt73()],
+  ['a first cut with nothing stamped', async () => { const g = await factoryGateway(); factoryAttempt(g, FIRST); assert.equal(migrate(g.db, { stamp: 1 }).signal, 'SIGKILL'); return g; }],
+  ['a record at the live ledger with an unavailable hazard list', async () => { const g = await cutRetryAt73(); rewriteJson(payload(g, RETRY, 'pending-switch.json'), (r) => ({ ...r, boot_owned: null })); return g; }],
+]) {
+  test(`factory: the original record contradicts the database, ${label}: held, named`, async () => {
+    const g = await make();
+    contradict(g);
+    assert.notEqual(JSON.parse(fs.readFileSync(compat(g), 'utf8')).schema_ledger, g.from.ledger);
+    assertFactoryHeld(g, CONTRADICTED, { head: schema(g.db).head });
+  });
+}
+test('factory: the original record exchanges two checksums of the database: a contradiction, not a renumber', async () => {
+  const g = await cutRetryAt73();
+  rewriteJson(compat(g), (c) => {
+    const entries = new Map(c.schema_ledger.split(',').map((e) => e.split(':')));
+    const [five, six] = [entries.get('5'), entries.get('6')];
+    entries.set('5', six).set('6', five);
+    return { ...c, schema_ledger: [...entries].map((e) => e.join(':')).join(',') };
+  });
+  assertFactoryHeld(g, CONTRADICTED);
+});
+test('factory: the original record contradicts the database and no attempt is recorded: starts', async () => {
+  const g = await factoryGateway();
+  contradict(g);
+  assert.equal(boot(g).started, true);
+  assert.equal(swap.readPayloadState(g.root), null);
+});
+
+// --- Held, then the ordinary deploy run again -------------------------------
+// deploy.sh from its first line (scripts/lib/deploy-real-prefix.js), then its own
+// run_schema_migration, switch, start check and commit of the payload. Real: the
+// capture and record steps, reconciliation probe, migrate-cli, verify-head-cli,
+// flipTo, and node-red.init's start decision, which the service stand-in runs on
+// every start. Not run: the module, ChirpStack and npm steps between, Node-RED.
+const { gateway: realGateway, runPrefix } = require('./lib/deploy-real-prefix');
+const REAL_MARKER = 'fetch_required "Node-RED init script"';
+
+function realFixture() {
+  const real = realGateway({ layout: 'image' });
+  fs.rmSync(real.gui, { recursive: true });
+  fs.rmSync(path.join(real.srv, 'flows.json'));
+  fs.rmSync(real.db);
+  const gate = path.join(real.root, 'gate.log');
+  const begin = INIT.indexOf('# payload switch repair begin');
+  const end = INIT.indexOf('# payload switch repair end');
+  const block = INIT.slice(begin, end).split('/srv/$PACKAGE_NAME').join(real.srv).split('/usr/lib/node-red/gui').join(real.gui);
+  const q = JSON.stringify;
+  fs.writeFileSync(path.join(real.gw, 'etc/init.d/node-red'), `#!/bin/sh
+state=${q(path.join(real.root, 'node-red.state'))}
+case "$1" in
+  stop) echo 0 > "$state"; exit 0 ;;
+  start|restart) ;;
+  *) exit 0 ;;
+esac
+OSI_DB_PATH=${q(real.db)}
+logger() { shift 2; echo "$*" >> ${q(gate)}; }
+${block}
+payload_switch_repair
+if payload_schema_check && payload_hold_check; then
+  echo "STARTS note=$([ -e ${q(path.join(real.srv, 'DEPLOY-HELD'))} ] && echo present || echo absent) state=$(sed -n 's/.*"state":"\\([a-z]*\\)".*/\\1/p' ${q(path.join(real.srv, 'payload-state.json'))})" >> ${q(gate)}
+  echo 1 > "$state"
+  echo "node-red: sync-init: schema init complete" >> ${q(path.join(real.root, 'syslog'))}
+else
+  echo HELD >> ${q(gate)}
+  echo 0 > "$state"
+fi
+exit 0
+`, { mode: 0o755 });
+  real.gate = () => (fs.existsSync(gate) ? fs.readFileSync(gate, 'utf8') : '');
+  real.setRunning = (on) => fs.writeFileSync(path.join(real.root, 'node-red.state'), on ? '1' : '0');
+  return real;
+}
+
+function redeploy(g) {
+  const from = DEPLOY_SH.indexOf("if ! write_payload_compatibility \"$DEPLOY_STAMP\"; then\n    echo \"ERROR: could not record the payload's schema compatibility; refusing activation\"");
+  const to = DEPLOY_SH.indexOf('elif [ "$PROBE_OK" = "unverified" ]; then', from);
+  assert.ok(from !== -1 && to > from);
+  return runPrefix(g.real, REAL_MARKER, `DISCARD_STAGE_ON_EXIT=0
+install_deploy_exit_trap
+stage_command_ledger_dependency
+run_schema_migration || exit 1
+activate_command_ledger_dependency || exit 1
+${DEPLOY_SH.slice(from, to)}fi
+echo "COMMITTED $DEPLOY_STAMP"`, { OSI_BASELINE_RUNNER: 'node-sqlite' });
+}
+
+const heldNow = (g) => ({ state: fs.readFileSync(path.join(g.root, 'payload-state.json'), 'utf8'), note: fs.readFileSync(path.join(g.root, 'DEPLOY-HELD'), 'utf8') });
+
+// The deploy run again completes: migrations, verify-head, switch, start, commit.
+function assertRedeployed(g, { rows = SAMPLES, before } = {}) {
+  const hold = heldNow(g);
+  assert.equal(JSON.parse(hold.state).state, 'held');
+  const r = redeploy(g);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const stamp = /COMMITTED (\S+)/.exec(r.stdout)[1];
+  assert.match(r.stdout, /OK: verify-head-cli confirmed the post-migration ledger and schema fingerprints/);
+  // The hold's note is there until the payload is committed: at the start the
+  // switch has been made and its check is pending.
+  assert.match(g.real.gate().trim().split('\n').at(-1), /^STARTS note=present state=unverified$/);
+  assert.match(r.stdout, /OK: local health self-check PASSED/);
+  assert.match(r.stdout, new RegExp(`OK: committing payload ${stamp}`));
+  assert.ok(!fs.existsSync(path.join(g.root, 'DEPLOY-HELD')));
+  assert.equal(swap.readPayloadState(g.root).state, 'healthy');
+  assert.equal(swap.readPayloadState(g.root).active, stamp);
+  assert.equal(swap.currentStamp(g.root), stamp);
+  assert.equal(swap.guiStamp(g.root, g.guiRoot), stamp);
+  assert.equal(swap.verifyPair(g.root, stamp, g.guiRoot), true);
+  assert.equal(sha(fs.readFileSync(path.join(g.root, 'flows.json'))), sha(fs.readFileSync(path.join(REPO, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json'))), 'the release\'s flows are served');
+  assert.deepEqual(schema(g.db), g.to);
+  const verify = spawnSync(process.execPath, [path.join(REPO, 'scripts/verify-head-cli.js'), g.db, '--migrations-dir', MIGRATIONS], { encoding: 'utf8', env: { ...process.env, OSI_BASELINE_RUNNER: 'node-sqlite' } });
+  assert.equal(verify.status, 0, verify.stdout + verify.stderr);
+  assert.equal(hazardFingerprints(g.db), hazardFingerprints(path.join(REPO, 'database/farming.db')));
+  for (const name of HAZARDS) {
+    const body = (db) => fingerprintOf('trigger', sqlite(db, `SELECT sql FROM sqlite_master WHERE type='trigger' AND name='${name}'`));
+    assert.equal(body(g.db), body(path.join(REPO, 'database/farming.db')), `${name}: live body`);
+  }
+  assert.deepEqual(samples(g.db, rows), before || g.data);
+  assert.equal(sqlite(g.db, 'PRAGMA integrity_check'), 'ok');
+  assert.equal(sqlite(g.db, 'PRAGMA foreign_key_check'), '');
+  const again = boot(g);
+  assert.equal(again.started, true, again.log);
+  assert.deepEqual(swap.readPendingSwitches(g.root), []);
+}
+
+async function heldOnRealDeploy(make) {
+  const real = realFixture();
+  const g = await make(real);
+  g.real = real;
+  real.setRunning(false);
+  return g;
+}
+
+test('real deploy: the original record contradicts the database: held; the deploy run again activates and ends the hold', async () => {
+  const g = await heldOnRealDeploy((real) => cutRetryAt73({ real }));
+  try {
+    contradict(g);
+    assertFactoryHeld(g, CONTRADICTED);
+    assertRedeployed(g);
+  } finally { g.real.cleanup(); }
+});
+
+test('real deploy: linked, the record of an earlier attempt is gone: held; the deploy run again activates and ends the hold', async () => {
+  const g = await heldOnRealDeploy((real) => cutRetryAt73({ real, layout: 'linked' }));
+  try {
+    ordinaryAbort(g, RETRY, SERVED, olderHelper());
+    factoryAttempt(g, RETRY2);
+    const r = boot(g);
+    assert.equal(r.started, false, r.log || 'the init gate approved the start');
+    assert.match(r.log, UNACCOUNTED);
+    assert.equal(swap.currentStamp(g.root), SERVED);
+    assertRedeployed(g);
+  } finally { g.real.cleanup(); }
+});
+
+// A foreign lineage whose reconcile rewrites checksums: the original record names
+// checksums the renumbered ledger no longer holds at any version.
+test('real deploy: factory, a foreign lineage with rewritten checksums: held after the reconcile; the deploy run again activates and ends the hold', async () => {
+  const rows = {
+    users: 'SELECT id, username, user_uuid FROM users ORDER BY id',
+    irrigation_zones: 'SELECT id, name, zone_uuid, gateway_device_eui FROM irrigation_zones ORDER BY id',
+    devices: 'SELECT id, deveui, name, type_id, irrigation_zone_id FROM devices ORDER BY id',
+    device_data: 'SELECT id, deveui, recorded_at, swt_wm1, swt_wm2, bat_v FROM device_data ORDER BY id',
+  };
+  const g = await heldOnRealDeploy(async (real) => {
+    const { buildEarlierLineageGatewayDb } = require('./fixtures/earlier-lineage-gateway-db');
+    const { runReconcile } = require('./reconcile-ledger-numbering');
+    await buildEarlierLineageGatewayDb(real.db, { scratchDir: fs.mkdtempSync(path.join(scratch, 'lineage-')) });
+    fs.writeFileSync(path.join(real.srv, 'flows.json'), JSON.stringify(INSTALLED_FLOWS));
+    fs.mkdirSync(real.gui, { recursive: true });
+    fs.writeFileSync(path.join(real.gui, 'index.html'), '<title>earlier line</title>\n');
+    fs.copyFileSync(path.join(__dirname, 'deploy-payload-swap.js'), path.join(real.srv, '.payload-swap.js'));
+    const it = { root: real.srv, guiRoot: real.gui, db: real.db, flowsPath: path.join(real.srv, 'flows.json'), from: schema(real.db), to: target(), stock: INSTALLED_FLOWS };
+    swap.captureExisting(it.root, SERVED, it.flowsPath, it.guiRoot);
+    swap.writeCompatibility(it.root, SERVED, it.from.head, it.from.ledger);
+    it.before = samples(it.db, rows);
+    for (const [name, found] of Object.entries(it.before)) assert.ok(found.length > 0, `${name}: the lineage fixture has rows`);
+    it.data = samples(it.db);
+    const res = await runReconcile({ dbPath: it.db, migrationsDir: MIGRATIONS, backupDir: path.join(scratch, 'lineage-backups'), apply: true, writersStopped: true, log: () => {} });
+    assert.equal(res.applied, true);
+    const now = schema(it.db);
+    const live = new Set(now.ledger.split(',').map((e) => e.split(':')[1]));
+    assert.ok(it.from.ledger.split(',').some((e) => !live.has(e.split(':')[1])), 'the reconcile rewrote a checksum');
+    factoryAttempt(it, FIRST);
+    it.heldHead = now.head;
+    return it;
+  });
+  try {
+    assertFactoryHeld(g, new RegExp(`payloads/${SERVED}'s schema record contradicts the database at migration \\d+`), { head: g.heldHead });
+    assertRedeployed(g, { rows, before: g.before });
+  } finally { g.real.cleanup(); }
+});
+
+// A refusal at the migration step: the hold, the capture, the records and the
+// database stay; once the cause is gone the ordinary deploy completes.
+for (const layout of ['factory', 'linked']) {
+  test(`real deploy: ${layout}, the deploy run again is refused by a schema drift: hold and evidence stay; then it completes`, async () => {
+    const g = await heldOnRealDeploy((real) => cutRetryAt73({ real, layout }));
+    try {
+      const first = boot(g);
+      assert.equal(first.started, false, first.log || 'the init gate approved the start');
+      const index = sqlite(g.db, "SELECT sql FROM sqlite_master WHERE name='idx_device_data_deveui_recorded_at'");
+      sqlite(g.db, 'DROP INDEX idx_device_data_deveui_recorded_at');
+      const before = { ...heldNow(g), ledger: schema(g.db), compat: fs.readFileSync(compat(g), 'utf8'), marker: fs.readFileSync(marker(g), 'utf8'), flows: sha(fs.readFileSync(g.flowsPath)), current: swap.currentStamp(g.root) };
+      const [record] = swap.readPendingSwitches(g.root);
+      const r = redeploy(g);
+      assert.notEqual(r.status, 0, r.stdout + r.stderr);
+      assert.doesNotMatch(r.stdout, /COMMITTED|activated flows\+GUI/);
+      assert.match(r.stdout + r.stderr, /schema drift detected before applying migrations/);
+      assert.deepEqual({ ...heldNow(g), ledger: schema(g.db), compat: fs.readFileSync(compat(g), 'utf8'), marker: fs.readFileSync(marker(g), 'utf8'), flows: sha(fs.readFileSync(g.flowsPath)), current: swap.currentStamp(g.root) }, before, 'the hold and the evidence stay');
+      assert.deepEqual(samples(g.db), g.data);
+      const kept = swap.readPendingSwitches(g.root);
+      assert.equal(kept.length, 1, 'an attempt\'s record is left');
+      assert.deepEqual([kept[0].boot_owned, kept[0].since_ledger, kept[0].from_ledger, kept[0].served_stamp], [record.boot_owned, record.since_ledger, record.from_ledger, record.served_stamp]);
+      assert.equal(boot(g).started, false, 'held at the next boot');
+      sqlite(g.db, index);
+      assertRedeployed(g);
+    } finally { g.real.cleanup(); }
+  });
+}
 
 // deploy.sh's own block, with the real swap helper and sqlite3.
 function captureCompatibilityBlock(g) {
