@@ -50,7 +50,7 @@ process.on('exit', () => {
 });
 function nextUuid() {
   uuidCounter += 1;
-  return `00000000-0000-4000-8000-${String(uuidCounter).padStart(12, '0')}`;
+  return `0000abcd-0000-4000-8000-${String(uuidCounter).padStart(12, '0')}`;
 }
 
 // ------------------------------------------------------------ fake world --
@@ -1214,7 +1214,8 @@ for (const [label, where, key] of [
   test(`--repair-lsn50-codec refuses an LSN50 id equal to the configured ${label} id (case-insensitive) before any codec write, exit 1`, async () => {
     const gw = provisionedGatewaySeed();
     const shared = gw.ids.lsn50.toUpperCase();
-    if (where === 'uci') gw.seed.uci[`osi-server.cloud.${key}`] = gw.ids.lsn50;
+    assert.notEqual(shared, gw.ids.lsn50, 'the ids must differ in case');
+    if (where === 'uci') gw.seed.uci[`osi-server.cloud.${key}`] = shared;
     else gw.seed.files[ENV_FILE] = gw.envText.replace(`CHIRPSTACK_PROFILE_LSN50=${gw.ids.lsn50}`, `CHIRPSTACK_PROFILE_LSN50=${shared}`) + `${key}=${gw.ids.lsn50}\n`;
     const world = makeWorld(gw.seed);
     await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: backupDirFor(world, 'repair') } });
