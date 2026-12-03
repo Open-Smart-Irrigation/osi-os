@@ -545,14 +545,14 @@ async function factoryGateway({ origin = 'v0.8.0', layout = 'factory' } = {}) {
 
 // What deploy.sh does before migrate-cli: stage, derive the hazards from the
 // served flows, record the attempt, and remove the older records.
-function factoryAttempt(g, stamp, { clear = true, servedStamp = SERVED } = {}) {
+function factoryAttempt(g, stamp, { clear = true, servedStamp = SERVED, hazards = null } = {}) {
   stage(g.root, stamp);
   const from = schema(g.db);
   const owned = pendingBootOwnedFingerprints({
     flows: g.stock, migrations: loadMigrationCorpus(MIGRATIONS).migrations, appliedHead: Number(from.head), current: storedFingerprints(g.db),
   });
   if (!g.owned) g.owned = owned;
-  swap.writePendingSwitch(g.root, stamp, g.to.head, g.to.ledger, from.head, from.ledger, JSON.stringify(owned), servedStamp);
+  swap.writePendingSwitch(g.root, stamp, g.to.head, g.to.ledger, from.head, from.ledger, JSON.stringify(hazards || owned), servedStamp);
   if (clear) swap.clearOtherPendingSwitches(g.root, stamp);
 }
 
@@ -598,7 +598,7 @@ function assertFactoryHeld(g, pattern, { head = '73' } = {}) {
 
 // The deploy run again, with the real migrate CLI, verify-head, and the switch
 // through the served capture.
-function factoryRetryCompletes(g, stamp) {
+function factoryRetryCompletes(g, stamp, { oldBodies = false } = {}) {
   factoryAttempt(g, stamp);
   const run = migrate(g.db);
   assert.equal(run.status, 0, run.stdout + run.stderr);
@@ -622,8 +622,10 @@ function factoryRetryCompletes(g, stamp) {
   assert.ok(!fs.existsSync(path.join(g.root, 'DEPLOY-HELD')));
   assert.deepEqual(swap.readPendingSwitches(g.root), []);
   assert.deepEqual(samples(g.db), g.data);
-  assert.equal(hazardFingerprints(g.db), hazardFingerprints(path.join(REPO, 'database/farming.db')));
-  assertHazardsStamped(g);
+  if (!oldBodies) {
+    assert.equal(hazardFingerprints(g.db), hazardFingerprints(path.join(REPO, 'database/farming.db')));
+    assertHazardsStamped(g);
+  }
   assert.equal(sqlite(g.db, 'PRAGMA integrity_check'), 'ok');
   assert.equal(sqlite(g.db, 'PRAGMA foreign_key_check'), '');
 }
@@ -714,7 +716,20 @@ test('factory: cut after commit 73 before its stamp: starts unverified; after th
   assert.equal(swap.currentStamp(g.root), null);
   assert.deepEqual((await runBootNode(g.db, FACTORY_EUI, stockFile('v0.8.0', 'flows'))).errors, []);
   assert.equal(boot(g).started, true, 'a second boot starts it too');
-  factoryRetryCompletes(g, RETRY);
+  // 0073 is in the ledger and the 0.8.0 boot node put its own bodies back: they
+  // stay until the new payload's boot node writes its own, which are 0073's.
+  const liveBody = (name) => fingerprintOf('trigger', sqlite(g.db, `SELECT sql FROM sqlite_master WHERE type='trigger' AND name='${name}'`));
+  const old = HAZARDS.map(liveBody);
+  const wanted = HAZARDS.map((name) => g.owned.find((o) => o.name === name).fingerprint);
+  HAZARDS.forEach((name, i) => assert.notEqual(old[i], wanted[i], `${name}: the 0.8.0 body`));
+  factoryRetryCompletes(g, RETRY, { oldBodies: true });
+  assert.deepEqual(HAZARDS.map(liveBody), old);
+  assert.deepEqual((await runBootNode(g.db, FACTORY_EUI, path.join(REPO, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json'))).errors, []);
+  assert.deepEqual(HAZARDS.map(liveBody), wanted);
+  const verify = spawnSync(process.execPath, [path.join(REPO, 'scripts/verify-head-cli.js'), g.db, '--migrations-dir', MIGRATIONS], { encoding: 'utf8', env: { ...process.env, OSI_BASELINE_RUNNER: 'node-sqlite' } });
+  assert.equal(verify.status, 0, verify.stdout + verify.stderr);
+  assert.equal(hazardFingerprints(g.db), hazardFingerprints(path.join(REPO, 'database/farming.db')));
+  assert.deepEqual(samples(g.db), g.data);
 });
 
 test('factory: the unstamped cut, then a retry cut before its first commit: starts unverified; the next retry completes', async () => {
@@ -908,8 +923,8 @@ test('factory: a hold the deploy wrote stays in force', async () => {
   assert.deepEqual(pendingOf(g), kept);
 });
 
-for (const [why, spoil, names] of [
-  ['its GUI is missing', (g) => fs.rmSync(payload(g, FIRST, 'gui'), { recursive: true }), /its flows or GUI are missing/],
+for (const [why, spoil, names, cut = { stamp: PENDING.length }] of [
+  ['its GUI is missing', (g) => fs.rmSync(payload(g, FIRST, 'gui'), { recursive: true }), /its flows or GUI are missing/, { commit: PENDING.length }],
   ['its flows are missing', (g) => fs.rmSync(payload(g, FIRST, 'flows.json')), /its flows or GUI are missing/],
   ['a module is incomplete', (g) => fs.rmSync(payload(g, FIRST, 'modules/osi-a'), { recursive: true }), /its helper modules are incomplete/],
   ['its health check failed', (g) => swap.markFailed(g.root, FIRST, 'fixture'), /its health check failed/],
@@ -918,7 +933,7 @@ for (const [why, spoil, names] of [
     test(`factory: the target ledger is reached, ${why}, original compatibility ${original}: held, naming the target`, async () => {
       const g = await factoryGateway();
       factoryAttempt(g, FIRST);
-      assert.equal(migrate(g.db, { commit: PENDING.length }).signal, 'SIGKILL');
+      assert.equal(migrate(g.db, cut).signal, 'SIGKILL');
       spoil(g);
       if (original === 'unreadable') fs.writeFileSync(compat(g), '{');
       assertFactoryHeld(g, new RegExp(`payloads/${FIRST}[^\\n]*${names.source}`), { head: g.to.head });
@@ -926,6 +941,42 @@ for (const [why, spoil, names] of [
     });
   }
 }
+
+// EB22: the same boundary for an upgrade that gives the old boot node nothing to
+// undo. The base before this fix started the old files there.
+const BASE_BEFORE_FACTORY_HOLD = '42b10f4968ad19f68abe8c77144727a37e2c0685';
+test('factory: the target ledger is committed, the hazard list is empty and the candidate cannot activate: the base started the old files, now held', async () => {
+  const g = await factoryGateway();
+  factoryAttempt(g, FIRST, { hazards: [] });
+  assert.equal(migrate(g.db, { stamp: PENDING.length }).signal, 'SIGKILL');
+  assert.deepEqual(schema(g.db), g.to);
+  swap.markFailed(g.root, FIRST, 'fixture');
+  const [record] = swap.readPendingSwitches(g.root);
+  assert.deepEqual([record.payload_stamp, record.served_stamp, record.from_ledger, record.schema_ledger, record.boot_owned],
+    [FIRST, SERVED, g.from.ledger, g.to.ledger, []]);
+  assert.equal(swap.legacyCaptureStamp(g.root, g.flowsPath, g.guiRoot), SERVED, 'the original capture is verified');
+  assert.equal(swap.verifyCompatibility(g.root, SERVED, g.from.head, g.from.ledger), true);
+  const kept = pendingOf(g);
+
+  const helper = path.join(g.root, '.payload-swap.js');
+  const fixed = fs.readFileSync(helper);
+  fs.writeFileSync(helper, execFileSync('git', ['-C', REPO, 'show', `${BASE_BEFORE_FACTORY_HOLD}:scripts/deploy-payload-swap.js`], { maxBuffer: 8 * 1024 * 1024 }));
+  const base = boot(g);
+  assert.equal(base.started, true, 'the base approved the start');
+  assert.equal(swap.readPayloadState(g.root), null);
+  assert.ok(!fs.existsSync(path.join(g.root, 'DEPLOY-HELD')));
+  assert.deepEqual(pendingOf(g), kept);
+
+  fs.writeFileSync(helper, fixed);
+  assertFactoryHeld(g, new RegExp(`payloads/${FIRST} fits the database and cannot be started: its health check failed`), { head: g.to.head });
+  assert.equal(sha(fs.readFileSync(g.flowsPath)), STOCK[g.origin].flows, 'the old flows are the stock bytes');
+  assert.ok(fs.lstatSync(g.flowsPath).isFile() && fs.lstatSync(g.guiRoot).isDirectory(), 'the old files are still regular');
+  assert.equal(swap.legacyCaptureStamp(g.root, g.flowsPath, g.guiRoot), SERVED, 'the capture is kept');
+  assert.equal(swap.verifyCompatibility(g.root, SERVED, g.from.head, g.from.ledger), true);
+  assert.equal(swap.readHealth(g.root, FIRST).state, 'failed');
+  assertHazardsStamped(g);
+  factoryRetryCompletes(g, RETRY);
+});
 
 // deploy.sh's own block, with the real swap helper and sqlite3.
 function captureCompatibilityBlock(g) {
