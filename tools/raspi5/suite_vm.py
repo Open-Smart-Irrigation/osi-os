@@ -16,6 +16,7 @@ from run import prepare
 
 
 FLOWS_COMMITTED = rb'node-red\.init: committed flows\.json digest=(?P<digest>[0-9a-f]{64}) stamp=(?P<stamp>[A-Za-z0-9_-]+)\r?\n'
+POWER_DOWN = rb'(?m)^(?:\[[^\r\n]+\][ \t]*)?reboot: Power down\r?\n'
 
 
 def external_path(path, *, off_tmp=False):
@@ -221,14 +222,18 @@ class Guest:
     # Starts QEMU and the bridge for the next boot and returns at once. The
     # console must then be read without a pause: a pipe nobody reads fills,
     # and the guest blocks on its next console write.
-    def launch(self, *, inspection=False, flow_cut=None):
+    def launch(self, *, inspection=False, flow_cut=None, control=False):
         if self.process is not None or self.bridge is not None:
             raise RuntimeError('previous guest or bridge has not been reaped')
+        if control and (inspection or flow_cut is not None or not self.direct_io):
+            raise RuntimeError('invalid disposable control boot')
         self.boots += 1
         d = self.work
         self.buf = b''
         self.started = time.monotonic()
         image = 'inspect.img' if inspection else 'sd.img'
+        if control:
+            image = 'control.img'
         cache = ',cache=none' if self.direct_io else ''
         disk = f'if=sd,format=raw,file={image}{cache}'
         cmdline = (d/'cmdline.txt').read_text().strip() + ' ' + self.console_args
@@ -427,10 +432,25 @@ class Guest:
     def wait_for_reboot(self):
         self.process.wait(timeout=600)
 
+    def poweroff(self):
+        self.buf = b''
+        self.send(b'sync && poweroff\n')
+        with timed(self, 'clean poweroff', 600):
+            self.expect(POWER_DOWN, 600)
+            self.wait_for_reboot()
+            self.stop()
+            self.require_poweroff()
+
+    def require_poweroff(self):
+        self.require_qemu_exit(0)
+        serial = (self.receipts/f'qemu-{self.boots}.serial').read_bytes()
+        if not re.search(POWER_DOWN, serial):
+            raise RuntimeError(f'boot {self.boots}: missing guest power-down receipt')
+
     # launch_only returns once the next boot runs, before any console
     # marker: a boot that is held before its shell needs its console read
     # by the caller instead.
-    def upgrade_reboot(self, shell, *, before_console=None, launch_only=False, inspect_before_launch=None):
+    def upgrade_reboot(self, shell, *, before_console=None, launch_only=False):
         self.send((shell+'\n').encode())
         self.wait_for_reboot()
         self.stop()
@@ -441,9 +461,6 @@ class Guest:
                            self.qemu.with_name('dtmerge'), quiet=self.private)
             for name in self.boot_files:
                 (Path(tmp)/name).replace(self.work/name)
-        if inspect_before_launch is not None:
-            self.require_qemu_exit(0)
-            self.inspect_cut(inspect_before_launch)
         if launch_only:
             self.launch()
             return None

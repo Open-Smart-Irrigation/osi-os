@@ -6,7 +6,7 @@ import secrets
 import shlex
 import sqlite3
 
-from suite_vm import SLOW_BOOT_SECONDS, timed
+from suite_vm import timed
 from upgrade_suite import CANDIDATE_INSTALL, OFFLINE_DEPLOY_PORT, READ, checked, sql, wait_for_api, wait_for_login
 
 
@@ -72,94 +72,20 @@ TRIGGER_QUERY = """SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AN
 HOLD_INSTRUCTION = 'You must re-run the deploy for this release before Node-RED can start.'
 
 
-BOOTSTRAP_RESTART_FENCE = r"""set -eu
-run=/var/run
-sentinel="$run/osi-identity-restart.json"
-service_pid() {
-    services=$(ubus call service list "{\"name\":\"$1\"}") || return 1
-    jsonfilter -s "$services" -e "@[\"$1\"].instances.*.pid" || true
-}
-drained() {
-    for f in "$sentinel" "$run/osi-identity-restart-complete.json" "$run"/osi-node-red-restart-requests/*.json; do
-        if [ -e "$f" ] || [ -L "$f" ]; then return 1; fi
-    done
-}
-pending_bootstrap() {
-    test -f /etc/osi-bootstrap.done &&
-    logread | grep -Fq 'osi-bootstrap: bootstrap completed successfully' &&
-    logread | grep -Fq 'osi-bootstrap: Node-RED restart requested after bootstrap' &&
-    [ "$(jsonfilter -i "$sentinel" -e '@.phase' 2>/dev/null)" = restart_pending ] &&
-    [ "$(jsonfilter -i "$sentinel" -e '@.reason' 2>/dev/null)" = chirpstack_bootstrap ]
-}
-budget="$1"
-deadline=$(( $(cut -d. -f1 /proc/uptime) + budget ))
-time_left() { [ "$(cut -d. -f1 /proc/uptime)" -lt "$deadline" ]; }
-before=
-while time_left; do
-    pid=$(service_pid node-red)
-    if [ -n "$pid" ] && pending_bootstrap; then before=$pid; break; fi
-    sleep 1
-done
-test -n "$before"
-after=
-while time_left; do
-    pid=$(service_pid node-red)
-    if [ -n "$pid" ] && [ "$pid" != "$before" ] && ! kill -0 "$before" 2>/dev/null && drained &&
-        [ "$(curl -s --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:1880/api/me)" = 401 ] &&
-        [ "$(service_pid node-red)" = "$pid" ] && drained; then
-        after=$pid
-        break
-    fi
-    sleep 1
-done
-test -n "$after"
-# Quiesce restart dispatch before stopping the flows writer. The test edits
-# only after these services are stopped and the restart state is still drained.
-stop_service() {
-    name=$1
-    pid=$2
-    "/etc/init.d/$name" stop
-    while kill -0 "$pid" 2>/dev/null && time_left; do sleep 1; done
-    if kill -0 "$pid" 2>/dev/null; then return 1; fi
-    remaining=$(service_pid "$name") || return 1
-    test -z "$remaining"
-}
-identity_pid=$(service_pid osi-identityd)
-test -n "$identity_pid"
-stop_service osi-identityd "$identity_pid"
-drained
-stop_service node-red "$after"
-drained
-printf '%s %s %s\n' "$(cat /proc/sys/kernel/random/boot_id)" "$before" "$after"
-"""
-
-
-def fence_bootstrap_restart(vm):
-    with timed(vm, 'bootstrap restart and writer fence', SLOW_BOOT_SECONDS):
-        result = checked(vm, f"sh -s {SLOW_BOOT_SECONDS - 10} <<'FENCE'\n{BOOTSTRAP_RESTART_FENCE}FENCE",
-                         SLOW_BOOT_SECONDS)
-        if not re.fullmatch(r'[0-9a-f-]{36} [1-9][0-9]* [1-9][0-9]*', result):
-            raise RuntimeError('missing bootstrap restart and writer fence receipt')
-        boot, before, after = result.split()
-        if before == after:
-            raise RuntimeError('bootstrap restart did not replace the serving instance')
-    vm.note(f'chirpstack_bootstrap restart drained and fenced: kernel_boot={boot} replaced_pid={before} serving_pid={after}',
-            name='later-boot.log')
-
-
 STALE_BROKER = 'device_emulator_stale'
 LATER_FLOWS_JS = r"""
 const fs = require('node:fs');
 const { createHash } = require('node:crypto');
-const [root, rom, mode, eui] = process.argv.slice(2);
+const [root, rom, mode, eui, romDigest] = process.argv.slice(2);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const read = file => fs.readFileSync(file, 'utf8');
 const live = root + '/flows.json';
 const active = root + '/payloads/active';
 const exists = file => fs.lstatSync(file, { throwIfNoEntry: false });
 if (!exists(live)?.isFile() || exists(active)) throw new Error('expected factory flows topology');
-const origin = read(root + '/.image-flows-origin').trim();
-if (digest(fs.readFileSync(rom)) !== origin) throw new Error('factory origin differs from ROM');
+const originBytes = fs.readFileSync(root + '/.image-flows-origin');
+const origin = originBytes.toString('utf8').trim();
+if ((romDigest || digest(fs.readFileSync(rom))) !== origin) throw new Error('factory origin differs from ROM');
 const bytes = read(live);
 const nodes = JSON.parse(bytes);
 if (!Array.isArray(nodes) || nodes.some(node => !node || typeof node.id !== 'string' || typeof node.type !== 'string')) {
@@ -168,7 +94,8 @@ if (!Array.isArray(nodes) || nodes.some(node => !node || typeof node.id !== 'str
 const brokers = nodes.filter(node => node.type === 'mqtt-broker' && node.name === 'OSI Cloud Broker');
 if (brokers.length !== 1 || !/^[0-9A-F]{16}$/.test(eui)) throw new Error('invalid broker or gateway identity');
 const broker = brokers[0];
-const state = { digest: digest(bytes), origin, active: 'image', broker: broker.clientid, eui, nodes: nodes.length };
+const state = { digest: digest(bytes), origin, originBytes: digest(originBytes), active: 'image',
+                broker: broker.clientid, eui, nodes: nodes.length };
 const good = 'device_' + eui;
 if (mode === 'stale') {
     if (broker.clientid !== good) throw new Error('live broker differs from gateway identity');
@@ -185,11 +112,10 @@ if (mode === 'stale') {
 """
 
 
-def later_flows_state(vm, *, stale=False):
-    mode = 'stale' if stale else 'inspect'
+def later_flows_state(vm):
     return json.loads(checked(vm, f"""set -e
 eui=$(uci -q get osi-server.cloud.device_eui)
-node - /srv/node-red /rom/usr/share/flows.json {mode} "$eui" <<'JS'
+node - /srv/node-red /rom/usr/share/flows.json inspect "$eui" <<'JS'
 {LATER_FLOWS_JS}
 JS"""))
 

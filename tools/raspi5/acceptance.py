@@ -20,9 +20,10 @@ import suite_vm
 from suite_vm import FLOWS_COMMITTED, SLOW_BOOT_SECONDS, Guest, external_path, timed
 from upgrade_suite import build_media, checked, run as upgrade, sql, wait_for_api
 from boot_safety import (
-    STALE_BROKER, TRANSFER_TARGETS, fence_bootstrap_restart, later_flows_state,
+    TRANSFER_TARGETS, later_flows_state,
     verify_zero_recovery, verify_missing_pristine_hold,
 )
+import offline_flows
 import tailscale_boot
 
 HERE = Path(__file__).resolve().parent
@@ -308,12 +309,22 @@ for i in $(seq 1 30); do test -f /tmp/transaction-open && exit 0; sleep 1; done;
 
 
 def cut_on_later_boot(vm):
-    fence_bootstrap_restart(vm)
+    geometry = offline_flows.finish_first_boot(vm)
     boot_one = vm.boots
-    good, stale = later_flows_state(vm, stale=True)
-    if stale['digest'] == good['digest'] or stale['broker'] != STALE_BROKER:
-        raise RuntimeError('later-boot fixture did not change the broker')
+    good = later_flows_state(vm)
     expected = good['digest'].encode(), b'image'
+    vm.poweroff()
+    disk = vm.work/'sd.img'
+    with offline_flows.mounted_overlay(vm, disk, geometry, writable=True) as upper:
+        stale = offline_flows.stage_offline_flows(upper, good)
+        stamp = offline_flows.stamp_receipt(upper)
+        log_before = offline_flows.upper_file(upper, offline_flows.LOG).read_bytes()
+    vm.note(f'offline staging after clean exit: geometry={geometry}', name='later-boot.log')
+    offline_flows.run_no_cut_control(vm, disk, geometry, good, stamp, log_before)
+    with offline_flows.mounted_overlay(vm, disk, geometry) as upper:
+        offline_flows.verify_factory_flows(upper, stale)
+        if offline_flows.stamp_receipt(upper) != stamp:
+            raise RuntimeError('staged disk bootstrap stamp differs before Boot 2')
 
     def check_disk(guest, phase, state):
         observed = later_flows_state(guest)
@@ -323,8 +334,7 @@ def cut_on_later_boot(vm):
 
     vm.note(f'known good: {json.dumps(good, sort_keys=True)}', name='later-boot.log')
     vm.note(f'expected stale: {json.dumps(stale, sort_keys=True)}', name='later-boot.log')
-    receipt = vm.upgrade_reboot('sync && reboot', before_console=FLOWS_COMMITTED,
-                                inspect_before_launch=lambda guest: check_disk(guest, 'before Boot 2', stale))
+    receipt = vm.start(before_console=FLOWS_COMMITTED)
     if vm.boots <= boot_one or receipt != expected:
         raise RuntimeError('later boot did not publish the expected corrected flows digest and stamp')
     # The commit marker came from this QEMU boot. Cut before another guest command.

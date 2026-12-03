@@ -29,6 +29,7 @@ import customer_fixture
 import minimal_flows
 import radio_suite
 from r8_controls import R8Controls
+from offline_flows_controls import OfflineLaterBootControls
 import run
 import suite_vm
 from suite_vm import FLOWS_COMMITTED, SLOW_BOOT_SECONDS, Guest, external_path
@@ -42,7 +43,7 @@ DIGEST = b'a' * 64
 COMMIT = b'node-red.init: committed flows.json digest=' + DIGEST + b' stamp=20261120T000000Z\r\n'
 
 
-class Pi5R8Tests(R8Controls, unittest.TestCase):
+class Pi5R8Tests(R8Controls, OfflineLaterBootControls, unittest.TestCase):
     guest_class = Guest
 
 

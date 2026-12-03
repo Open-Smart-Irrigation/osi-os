@@ -1,5 +1,5 @@
 """Host-only controls shared by the Pi 4 and Pi 5 acceptance tests."""
-from contextlib import closing
+from contextlib import closing, nullcontext
 import hashlib
 import json
 import os
@@ -15,6 +15,7 @@ from unittest.mock import Mock, call, patch
 
 import acceptance
 import boot_safety
+import offline_flows
 import suite_vm
 
 
@@ -114,59 +115,6 @@ exports.chromium = { launch: async () => ({ newPage: async () => page, close: as
                         self.assertNotEqual(result.returncode, 0)
                         self.assertEqual(result.stdout, '')
 
-    def test_bootstrap_fence_requires_the_coordinated_restart_and_drained_requests(self):
-        for fault in ('none', 'undrained', 'invalid sentinel', 'same pid', 'no api'):
-            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
-                run = Path(directory)
-                sentinel = run/'osi-identity-restart.json'
-                sentinel.write_text('pending')
-                (run/'stamp').touch()
-                requests = run/'osi-node-red-restart-requests'
-                requests.mkdir()
-                if fault == 'undrained':
-                    (requests/'one.json').write_text('queued')
-                fence = (boot_safety.BOOTSTRAP_RESTART_FENCE.replace('/var/run', str(run))
-                         .replace('/etc/osi-bootstrap.done', str(run/'stamp'))
-                         .replace('"/etc/init.d/$name" stop', 'stop_fixture "$name"'))
-                setup = f"""
-clock=0
-pid=10
-identity=9
-cut() {{ printf '%s\\n' "$clock"; }}
-sleep() {{
-    clock=$((clock + 1))
-    if [ '{fault}' != 'same pid' ]; then pid=11; fi
-    rm -f {sentinel}
-}}
-ubus() {{ printf '%s\\n' "$*"; }}
-jsonfilter() {{
-    case "$*" in
-        *phase*) [ -f {sentinel} ] && printf restart_pending ;;
-        *reason*) [ '{fault}' != 'invalid sentinel' ] && [ -f {sentinel} ] && printf chirpstack_bootstrap ;;
-        *osi-identityd*) printf '%s' "$identity" ;;
-        *) printf '%s' "$pid" ;;
-    esac
-}}
-logread() {{
-    echo 'osi-bootstrap: bootstrap completed successfully'
-    echo 'osi-bootstrap: Node-RED restart requested after bootstrap'
-}}
-curl() {{ [ '{fault}' = 'no api' ] && printf 000 || printf 401; }}
-stop_fixture() {{
-    if [ "$1" = osi-identityd ]; then identity=; touch {run/'stopped'}; else pid=; fi
-}}
-kill() {{ return 1; }}
-"""
-                result = subprocess.run(['sh', '-c', setup + fence, 'fence', '4'],
-                                        capture_output=True, text=True, timeout=5)
-                if fault == 'none':
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertTrue(result.stdout.endswith(' 10 11\n'))
-                    self.assertTrue((run/'stopped').exists())
-                else:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertFalse((run/'stopped').exists())
-
     def test_boot_one_serial_cannot_satisfy_the_later_boot(self):
         with tempfile.TemporaryDirectory() as directory:
             vm = self.guest()
@@ -184,15 +132,19 @@ kill() {{ return 1; }}
             self.assertEqual(vm.boots, 2)
 
     def test_later_boot_checks_stale_disk_real_markers_cut_exit_and_recovery(self):
-        for fault in ('none', 'no-op', 'boot one', 'missing stale', 'wrong digest', 'wrong stamp', 'wrong exit', 'wrong disk'):
+        faults = ('none', 'no-op', 'boot one', 'missing stale', 'wrong digest', 'wrong stamp',
+                  'bad control', 'wrong exit', 'wrong disk')
+        for fault in faults:
             with self.subTest(fault=fault):
                 vm = self.guest()
-                vm.start, vm.stop, vm.verify_flows_receipt = Mock(), Mock(), Mock()
+                vm.work = Path('/disposable-scratch')
+                vm.stop, vm.poweroff, vm.verify_flows_receipt = Mock(), Mock(), Mock()
 
-                def reboot(_shell, *, before_console, inspect_before_launch):
-                    inspect_before_launch(vm)
+                def start(*, before_console=None):
+                    if before_console is None:
+                        return None
                     if fault != 'boot one':
-                        vm.boots = 3  # the pre-init clone used launch 2
+                        vm.boots = 3  # the separate no-cut control was launch 2
                     marker = COMMIT
                     if fault == 'wrong digest':
                         marker = marker.replace(GOOD['digest'].encode(), b'd'*64)
@@ -200,27 +152,37 @@ kill() {{ return 1; }}
                         marker = marker.replace(b'stamp=image', b'stamp=deployed')
                     return re.search(before_console, marker).groups()
 
-                vm.upgrade_reboot = Mock(side_effect=reboot)
+                vm.start = Mock(side_effect=start)
                 vm.require_qemu_exit = Mock(side_effect=RuntimeError('expected QEMU exit -9') if fault == 'wrong exit' else None)
                 vm.verify_cut_disk = Mock(side_effect=lambda _phase, _expected, *, inspect: inspect(vm))
-                inspected = GOOD if fault == 'missing stale' else STALE
-                recovered = STALE if fault == 'wrong disk' else GOOD
-                setup = (GOOD, GOOD if fault == 'no-op' else STALE)
-                with (patch.object(acceptance, 'fence_bootstrap_restart') as fence,
-                      patch.object(acceptance, 'later_flows_state', side_effect=[setup, inspected, recovered, GOOD]) as state,
+                with (patch.object(offline_flows, 'finish_first_boot', return_value=(1, 2, 3)) as finish,
+                      patch.object(offline_flows, 'mounted_overlay', side_effect=lambda *_a, **_kw: nullcontext(Path('/upper'))),
+                      patch.object(offline_flows, 'stage_offline_flows', return_value=STALE,
+                                   side_effect=RuntimeError('no-op') if fault == 'no-op' else None) as stage,
+                      patch.object(offline_flows, 'stamp_receipt'),
+                      patch.object(offline_flows, 'upper_file'),
+                      patch.object(offline_flows, 'run_no_cut_control',
+                                   side_effect=RuntimeError('duplicate start') if fault == 'bad control' else None) as control,
+                      patch.object(offline_flows, 'verify_factory_flows',
+                                   side_effect=RuntimeError('missing stale') if fault == 'missing stale' else None),
+                      patch.object(acceptance, 'later_flows_state',
+                                   side_effect=[GOOD, STALE if fault == 'wrong disk' else GOOD, GOOD]),
                       patch.object(acceptance, 'wait_for_api') as api, patch.object(acceptance, 'ready') as ready):
                     if fault == 'none':
                         acceptance.cut_on_later_boot(vm)
                         vm.verify_cut_disk.assert_called_once()
-                        vm.start.assert_called_once_with()
+                        self.assertEqual(vm.start.call_args_list, [call(before_console=suite_vm.FLOWS_COMMITTED), call()])
                         api.assert_called_once_with(vm)
                         ready.assert_called_once_with(vm)
                     else:
                         with self.assertRaises(RuntimeError):
                             acceptance.cut_on_later_boot(vm)
-                        vm.start.assert_not_called()
-                    fence.assert_called_once_with(vm)
-                    self.assertEqual(state.call_args_list[0], call(vm, stale=True))
+                        self.assertNotIn(call(), vm.start.call_args_list)
+                    finish.assert_called_once_with(vm)
+                    vm.poweroff.assert_called_once_with()
+                    stage.assert_called_once_with(Path('/upper'), GOOD)
+                    if fault != 'no-op':
+                        control.assert_called_once()
                     if fault in ('wrong exit', 'wrong disk', 'none'):
                         vm.stop.assert_called_once_with(cut=True)
                         vm.require_qemu_exit.assert_called_once_with(-9)
@@ -229,11 +191,13 @@ kill() {{ return 1; }}
 
     def test_undrained_restart_prevents_the_stale_edit(self):
         vm = self.guest()
-        with (patch.object(acceptance, 'fence_bootstrap_restart', side_effect=RuntimeError('undrained restart')),
-              patch.object(acceptance, 'later_flows_state') as state,
+        vm.poweroff = Mock()
+        with (patch.object(offline_flows, 'finish_first_boot', side_effect=RuntimeError('undrained restart')),
+              patch.object(offline_flows, 'stage_offline_flows') as stage,
               self.assertRaisesRegex(RuntimeError, 'undrained restart')):
             acceptance.cut_on_later_boot(vm)
-        state.assert_not_called()
+        vm.poweroff.assert_not_called()
+        stage.assert_not_called()
 
     def test_stale_edit_changes_only_the_broker_and_preserves_the_factory_origin(self):
         with tempfile.TemporaryDirectory() as directory:
