@@ -65,7 +65,7 @@ test('atlas and font bytes reproduce locally and the atlas layout and pixels mat
   assert.deepEqual(first.fontPng, second.fontPng);
   assert.equal(JSON.stringify(first.atlas), JSON.stringify(second.atlas));
   assert.equal(JSON.stringify(first.font), JSON.stringify(second.font));
-  assert.equal(first.atlas.hash, 'OXyTeFnfcA76XjRmNfarpBrgaN1fbSRaCuOKFO-Utho');
+  assert.equal(first.atlas.hash, '46v3rlp2IZcybdIRXht3QdiK5mq36EVutXPuIiXnK_8');
   assert.equal(first.atlas.image, `atlas-${first.atlas.hash}.png`);
   assert.deepEqual([first.png.readUInt32BE(16), first.png.readUInt32BE(20)], [2048, 2048]);
   assert.deepEqual([first.png[24], first.png[25]], [8, 6]);
@@ -99,7 +99,7 @@ test('each M1 asset is addressable in the atlas and both font sizes cover printa
     ...['down', 'up', 'right', 'left'].flatMap(dir =>
       Object.entries(actions).flatMap(([action, count]) => ids(`player.${dir}.${action}`, count))),
     ...['hoe', 'can', 'jerrycan', 'basket', 'seedling', 'tomato', 'phone', 'energy', 'water', 'probe', 'valve', 'report'].map(id => `icon.${id}`),
-    'ui.signboard', 'ui.phone-bezel',
+    'ui.signboard', 'ui.phone-bezel', 'ui.cursor.ready', 'ui.cursor.blocked',
   ];
 
   const blobMasks = new Set<number>();
@@ -146,5 +146,23 @@ test('each M1 asset is addressable in the atlas and both font sizes cover printa
       assert.equal(glyphs.get(id)?.rows.some(row => row.includes('K')), code !== 32 && code !== 160);
     }
     assert.notDeepEqual(glyphs.get(`font.${face}.244`)?.rows, glyphs.get(`font.${face}.246`)?.rows);
+  }
+});
+
+test('rolled leaves narrow and wilted tips drop in both fruiting forms and in transplants', () => {
+  const crops = new Map(spriteFamilies.crop.map(frame => [frame.id, frame]));
+  for (const stage of ['transplant', 'green-fruit', 'ripe-fruit']) {
+    for (const form of stage === 'transplant' ? [''] : ['', '.truss']) {
+      const canopy = (state: string) => {
+        const frame = crops.get(`crop.tomato.${stage}.${state}.0${form}`)!;
+        const leaves = frame.rows.flatMap((row, y) => Array.from(row, (key, x) => ({key, x, y})))
+          .filter(pixel => !'.JjIDE'.includes(pixel.key)); // Exclude stakes, ties and soil.
+        const xs = leaves.map(pixel => pixel.x);
+        return {width: Math.max(...xs) - Math.min(...xs) + 1, top: Math.min(...leaves.map(pixel => pixel.y))};
+      };
+      const healthy = canopy('turgid');
+      assert.ok(canopy('rolling').width < healthy.width, stage + form + ' rolled width');
+      assert.ok(canopy('wilted').top > healthy.top, stage + form + ' wilt height');
+    }
   }
 });

@@ -1,6 +1,6 @@
 import {Container, RenderTexture, Sprite, type WebGLRenderer} from 'pixi.js';
 import {TILE_SIZE} from './camera';
-import {CHUNK_SIZE, chunkInputs, crackFrame, sameTerrain, terrainFrames, tileAt} from './terrain';
+import {CHUNK_SIZE, chunkInputs, crackFrame, marginGrass, sameTerrain, terrainFrames, tileAt} from './terrain';
 import type {FarmAtlas} from './atlas';
 import type {ViewModel} from './view-model';
 
@@ -55,6 +55,11 @@ export class TerrainChunk {
         if (!tile) continue;
         const cracks = crackFrame(tile, wetting);
         if (cracks) layer.addChild(tileSprite(atlas, cracks, x * TILE_SIZE, y * TILE_SIZE));
+        const grass = marginGrass(tile, map);
+        if (grass) {
+          const [ax, ay] = atlas.frame(grass.id).anchor;
+          layer.addChild(tileSprite(atlas, grass.id, x * TILE_SIZE + grass.x - ax, y * TILE_SIZE + grass.y - ay));
+        }
       }
     }
     renderer.render({container: layer, target: this.target, clear: true});

@@ -172,7 +172,18 @@ phone.rect(40, 5, 16, 2, 'K');
 phone.rect(41, 5, 14, 1, 'R');
 phone.rect(46, 170, 4, 1, 'g');
 
+function tileCursor(blocked: boolean) {
+  // Reflect a quarter tile around its open centre so the crop and hose stay visible.
+  const corner = blocked ? ['KKKK.', 'KxxK.', 'KxK..', 'KK.K.', '....x'] : ['KKKKKK', 'KFFFFK', 'KFKKK.', 'KFK...', 'KFK...', 'KK....'];
+  const top = Array.from({length: 8}, (_, y) => {
+    const left = (corner[y] ?? '').padEnd(8, '.');
+    return left + [...left].reverse().join('');
+  });
+  return sprite({id: 'ui.cursor.' + (blocked ? 'blocked' : 'ready'), size: [16, 16], rows: [...top, ...top.slice().reverse()]});
+}
+
 export const uiSprites = [
+  tileCursor(false), tileCursor(true),
   sprite({id: 'ui.signboard', size: signboard.size, slice: [3, 3, 3, 3], rows: signboard.rows()}),
   sprite({id: 'ui.phone-bezel', size: phone.size, slice: [8, 12, 8, 10], rows: phone.rows()}),
 ];

@@ -10,6 +10,7 @@ export const BED_A_ZONE = 1;
 export const BED_A_TOP_LEFT: TileRef = Object.freeze({x: 12, y: 3});
 export const BED_B_TOP_LEFT: TileRef = Object.freeze({x: 22, y: 4});
 export const HOUSE_TOP_LEFT: TileRef = Object.freeze({x: 2, y: 3});
+const HOUSE_SIZE = 4;
 /** The tank stands on the yard west of bed A; its outlet feeds the header through a short supply pipe. */
 export const TANK_TILE: TileRef = Object.freeze({x: 9, y: 10});
 /** The main path runs east from the house door and leaves the farm through a gap in the east hedge. */
@@ -33,6 +34,10 @@ const at = (x: number, y: number): TileRef => ({x, y});
 
 function inRect(tile: TileRef, origin: TileRef, width: number, height: number): boolean {
   return tile.x >= origin.x && tile.x < origin.x + width && tile.y >= origin.y && tile.y < origin.y + height;
+}
+
+export function isFarmhouseTile(tile: TileRef): boolean {
+  return inRect(tile, HOUSE_TOP_LEFT, HOUSE_SIZE, HOUSE_SIZE);
 }
 
 const FEATURES: readonly {at: TileRef; feature: TileFeature; tier?: Tier; walkable?: boolean}[] = [
@@ -75,7 +80,7 @@ export function farmMap(tier: Tier): readonly TileView[] {
       const bed = inRect(here, BED_A_TOP_LEFT, 8, 8) ? 'A' : inRect(here, BED_B_TOP_LEFT, 6, 4) ? 'B' : null;
       const hedge = y === 0 || y === FARM_HEIGHT - 1 || x === 0 || (x === FARM_WIDTH - 1 && y !== PATH_ROW);
       const object = FEATURES.find(item => item.at.x === x && item.at.y === y && (item.tier ?? 0) <= tier);
-      const houseWall = inRect(here, HOUSE_TOP_LEFT, 4, 4)
+      const houseWall = isFarmhouseTile(here)
         && !inRect(here, at(HOUSE_TOP_LEFT.x + 1, HOUSE_TOP_LEFT.y + 1), 2, 2);
       const path = (y === PATH_ROW && x >= DOOR.x) || (x === DOOR.x && y >= DOOR.y && y <= PATH_ROW);
       const yard = inRect(here, at(2, 2), 29, 15);

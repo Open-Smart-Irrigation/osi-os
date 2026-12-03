@@ -1,24 +1,50 @@
 import {render} from 'preact';
-import {FARM_SITES, BED_A_AREA_M2} from './core/map';
-import {createRun, loadRun, type FarmRun} from './core/replay';
+import {basketTarget} from './view/market-basket';
+import {FieldBook} from './ui/field-book';
+import {setPolish} from './ui/language';
+import {choreSound} from './view/chore-sound';
+import {clockLabel} from './ui/field-observations';
+import {FARM_SITES, BED_A_AREA_M2, isFarmhouseTile} from './core/map';
+import {createRun, loadRun, TICK_MS, type FarmRun} from './core/replay';
 import {defaultHeader, scenarioById, SCENARIOS} from './core/scenario';
 import {irrigationLiters} from './core/report';
 import {rollingTransplant} from './core/tutorial';
 import type {ReplayHeader, TileRef} from './core/types';
 import {inputController} from './input/controller';
+import {facingTile} from './input/mapping';
 import {startLoop} from './loop';
 import {createReplayFileLoader} from './replay-file';
 import {SleepJump} from './sleep-jump';
+import {completedChore, CUE_MS, type ChoreCue} from './view/chore-cue';
 import {createFarmRenderer} from './view/renderer';
 import {download, LogExport} from './ui/export';
-import {FarmHud, frameDelta, GameControls, PhoneControls, ToolBelt} from './ui/game';
-import {tutorialHint} from './ui/hints';
+import {deepComparison, observeLeaves, rainChoice, ValveNotes, type LeafChecks, type RainChoice} from './ui/field-observations';
+import {DAY_MS, HOUR_MS, localDate, localDayStart} from './core/time';
+import {PROBE_EUI, ZONE_PATH} from './core/osi/farm-builder';
+import {FarmHud, frameDelta, GameControls, PhoneNotes, ToolBelt} from './ui/game';
+import {pointerTile} from './input/pointer';
+import {fieldAim, harvestAim, pointerMark, toolMark, type FieldMark} from './ui/field-guide';
+import {morningDecision, type MorningDecision} from './ui/water-notes';
+import {cursorStyles, FieldMarks} from './ui/field-marks';
+import {tutorialAdvice} from './ui/hints';
 import {About, Bedtime, Facilitator, Report} from './ui/overlays';
 import {createPhoneHost, type PhoneHost} from './phone-host';
 
 const BUILD = import.meta.env.PROD ? new URL(import.meta.url).pathname.split('/').pop()! : 'm1-dev';
 
 export async function bootGame(root: HTMLElement, facilitator: boolean) {
+  const query = new URLSearchParams(location.search);
+  const language = query.get('lang') ?? 'en';
+  if (language === 'pl') await setPolish();
+  const compact = query.get('hud') !== 'full' && (query.has('android') || matchMedia('(pointer: coarse)').matches);
+  root.classList.toggle('farm-compact', compact);
+  const sounds = choreSound();
+  root.addEventListener('pointerdown', sounds.unlock);
+  window.addEventListener('keydown', sounds.unlock);
+  let tray: 'tools' | 'actions' | undefined;
+  const slot = 'osi-farm.place.' + BUILD;
+  let saved: string | undefined;
+  try { saved = JSON.parse(localStorage.getItem(slot) ?? 'null')?.stamp; } catch { /* file export remains available */ }
   const scene = document.createElement('div');
   scene.id = 'farm-scene';
   const phone = document.createElement('div');
@@ -29,10 +55,14 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   root.append(scene, phone, ui);
   const generated = new URL('generated/', document.baseURI);
   const renderer = await createFarmRenderer(scene, generated);
+  const marks = scene.appendChild(document.createElement('div'));
+  const cursors = cursorStyles(renderer, generated);
+  const aim = fieldAim(renderer.canvas);
   // ?perf loads the section 12 probe for tests/e2e/perf.spec.ts; without it nothing extra loads.
   if (new URLSearchParams(location.search).has('perf')) (await import('./render-review')).installPerfProbe(renderer);
-  const toolIcon = Object.fromEntries(['hoe', 'seedling', 'can', 'jerrycan', 'basket'].map(tool => {
-    const {frame, image, width, height} = renderer.atlasRegion('icon.' + tool);
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const toolIcon = Object.fromEntries(['hoe', 'seedling', 'can', 'jerrycan', 'basket', 'tomato', 'water', 'report', 'rolling', 'turgid'].map(tool => {
+    const {frame, image, width, height} = renderer.atlasRegion(tool === 'rolling' || tool === 'turgid' ? 'crop.tomato.transplant.' + tool + '.0' : 'icon.' + tool);
     return [tool, {
       backgroundImage: 'url("' + new URL(image, generated).href + '")',
       backgroundPosition: `-${frame.x * 2}px -${frame.y * 2}px`,
@@ -43,40 +73,103 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   let run: FarmRun;
   let host: PhoneHost;
   let eventExport: LogExport;
-  let panel: 'facilitator' | 'about' | undefined = facilitator ? 'facilitator' : undefined;
+  let panel: 'facilitator' | 'about' | 'receipt' | 'book' | undefined = facilitator ? 'facilitator' : saved ? 'book' : undefined;
   let problem: string | undefined;
   let sleep: {until: number; expectedCount: number; dispatched: boolean; jump?: SleepJump} | undefined;
+  let decision: MorningDecision | undefined;
+  let valves: ValveNotes;
+  let forecast: RainChoice | undefined;
+  let deepReading: string | undefined;
+  let historyReadAt = -Infinity;
+  let probeUntil = 0;
   let roll: TileRef | undefined;
+  let leaves: LeafChecks | undefined;
+  let pick: {tile: TileRef; kg: number; until: number; filled: boolean} | undefined;
   let revision: number;
   let session = 0;
+  let lastView: ReturnType<FarmRun['viewModel']>;
+  let lastTap = false;
+  let cue: ChoreCue | undefined;
+  let restUntil = 0;
+  let workingTile: TileRef | undefined;
+  let returnUntil = 0;
   const togglePhone = () => {
-    if (panel || sleep || (run.complete && !run.isPhoneOpen()) || run.header.tier === 0) return;
+    if (panel || sleep || restUntil || (run.complete && !run.isPhoneOpen()) || run.header.tier === 0) return;
+    tray = undefined;
     input.clear();
     run.apply({kind: run.isPhoneOpen() ? 'phoneClose' : 'phoneOpen'});
   };
-  const controls = () => !!run.pendingWork || panel !== undefined || sleep !== undefined || run.isPhoneOpen() || run.complete;
+  const controls = () => !!run.pendingWork || restUntil !== 0 || panel !== undefined || sleep !== undefined || run.isPhoneOpen() || run.complete;
   const input = inputController(renderer.canvas, {
-    view: () => run.viewModel(), send: cmd => run.apply(cmd), isBlocked: controls, openPhone: togglePhone,
+    view: () => run.viewModel(), send: cmd => run.apply(cmd), isBlocked: controls, openPhone: togglePhone, openBook: () => openBook(),
+    rest() {
+      const vm = run.viewModel();
+      if (vm.sky.hour >= vm.sky.sunsetHour) return;
+      input.clear();
+      restUntil = localDayStart(vm.simNow) + vm.sky.sunsetHour * HOUR_MS;
+    },
     sleep() {
       if (!run.viewModel().hud.canSleep) return;
       input.clear();
       sleep = {until: performance.now() + 220, expectedCount: run.feedback().sleepCount + 1, dispatched: false};
     },
     toggleFacilitator() {
-      if (run.pendingWork || sleep || run.isPhoneOpen()) return;
+      if (run.pendingWork || sleep || restUntil || run.isPhoneOpen()) return;
       input.clear();
       panel = panel === 'facilitator' ? undefined : 'facilitator';
     },
   });
 
+  renderer.canvas.addEventListener('pointerup', event => {
+    if (controls() || event.button !== 0 || !event.isPrimary) return;
+    const vm = run.viewModel();
+    const tile = pointerTile(vm, renderer.canvas.getBoundingClientRect(), event.clientX, event.clientY);
+    if (!tile) return;
+    const mark = pointerMark(vm, tile, input.selected, event.shiftKey);
+    if (mark.label !== 'Blocked') aim.approach(vm, mark);
+  });
+  window.addEventListener('keydown', event => {
+    if (!event.defaultPrevented || controls() || (event.code !== 'KeyB' && event.code !== 'KeyE')) return;
+    const vm = run.viewModel();
+    if (event.code === 'KeyB' || isFarmhouseTile(facingTile(vm.player))) {
+      aim.approach(vm, pointerMark(vm, FARM_SITES.houseDoor, input.selected, false));
+    }
+  });
+  window.addEventListener('blur', () => aim.clear());
+
   function start(next: FarmRun) {
     host?.dispose();
     input.clear();
-    input.select('can');
+    aim.clear();
+    input.select(next.header.hints && next.viewModel().sky.day === 1 ? 'basket' : 'can');
+    restUntil = 0;
+    workingTile = undefined;
+    returnUntil = 0;
+    tray = undefined;
     run = next;
+    lastView = run.viewModel();
+    lastTap = run.feedback().manualTapOpen;
+    cue = undefined;
+    decision = undefined;
     eventExport = new LogExport(run.header, performance.now());
-    host = createPhoneHost(phone, next, {language: new URLSearchParams(location.search).get('lang') ?? 'en'});
+    valves = new ValveNotes();
+    forecast = undefined;
+    deepReading = undefined;
+    historyReadAt = -Infinity;
+    probeUntil = 0;
+    host = createPhoneHost(phone, {
+      isPhoneOpen: () => next.isPhoneOpen(), phoneNow: () => next.phoneNow(),
+      request(method, path, body) {
+        const response = next.request(method, path, body);
+        if (next.header.tier === 2 && method.toUpperCase() === 'GET' && path.split('?')[0] === ZONE_PATH + '/environment-summary') {
+          forecast = response.status === 200 ? rainChoice(response.data, localDate(next.now)) : undefined;
+        }
+        return response;
+      },
+    }, {onLower: togglePhone, language});
     roll = undefined;
+    leaves = undefined;
+    pick = undefined;
     sleep = undefined;
     revision = run.phoneRevision;
     problem = undefined;
@@ -85,6 +178,31 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
 
   start(createRun(defaultHeader(BUILD)));
   const close = () => { panel = undefined; problem = undefined; };
+  const openBook = () => {
+    if (controls()) return;
+    input.clear();
+    panel = 'book';
+    problem = undefined;
+    tray = undefined;
+  };
+  renderer.canvas.addEventListener('pointerdown', () => { tray = undefined; returnUntil = 0; });
+  window.addEventListener('farmback', event => {
+    if (run.isPhoneOpen()) togglePhone();
+    else if (panel) close();
+    else if (restUntil) restUntil = 0;
+    else if (tray) tray = undefined;
+    else if (!sleep) return;
+    event.preventDefault();
+  });
+  function keep() {
+    const vm = run.viewModel();
+    const stamp = 'D' + vm.sky.day + ' · ' + clockLabel(vm.sky.hour) + ' · ' + Math.round(vm.today.pickedKg * 1000) + ' g';
+    try {
+      localStorage.setItem(slot, JSON.stringify({stamp, replay: run.save()}));
+      saved = stamp;
+      problem = 'Saved on this device.';
+    } catch { problem = 'Could not save on this device. You can export a replay below.'; }
+  }
   const restart = () => { close(); start(createRun(run.header)); };
   const exportLog = () => download('farm-log.jsonl', eventExport.jsonl(), 'application/x-ndjson');
   const exportSave = () => download('farm-replay.json', JSON.stringify(run.save()), 'application/json');
@@ -93,7 +211,10 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     session: () => session,
     load(save) {
       start(loadRun(save));
-      eventExport.replayLoad(run.eventsSince(0), run.now, performance.now());
+      const history = run.eventsSince(0);
+      valves.receive(history, run.feedback().tutorial.deepDrying?.sampledAt);
+      if (run.header.tier === 4) decision = morningDecision(history);
+      eventExport.replayLoad(history, run.now, performance.now());
       close();
     },
     fail(message) { problem = message; },
@@ -138,41 +259,128 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     input.update(now);
     const realMs = frameDelta(delta + deferredMs, panel, sleep !== undefined);
     deferredMs = 0;
-    if (!run.step(realMs, true)) {
+    // The porch changes wall-clock pacing only. Run ordinary ticks, with the normal checkpoint yields.
+    if (restUntil) {
+      const deadline = performance.now() + 4;
+      for (let batch = 0; batch < 5 && performance.now() < deadline && run.now < restUntil && !run.complete; batch++) {
+        const real = Math.min(400, Math.ceil((restUntil - run.now) / (TICK_MS * run.header.pace)) * TICK_MS);
+        if (!run.step(real, true)) { continuation.port2.postMessage(null); return; }
+      }
+      if (run.now >= restUntil || run.complete) restUntil = 0;
+    } else if (!run.step(realMs, true)) {
       continuation.port2.postMessage(null);
       return;
     }
     const feedback = run.feedback();
-    eventExport.receive(run.eventsSince(eventExport.sequence), now);
+    const events = run.eventsSince(eventExport.sequence);
+    eventExport.receive(events, now);
+    if (run.header.tier === 4 && events.length) decision = morningDecision(events) ?? decision;
+    valves.receive(events, feedback.tutorial.deepDrying?.sampledAt);
     const vm = run.viewModel();
-    if (vm.phoneOpen !== host.isOpen()) {
-      if (vm.phoneOpen) host.raise();
-      else host.lower();
+    const {valve, morning} = valves.notes(vm, decision);
+    const deepRun = valves.deepRunAt;
+    const tomorrow = deepRun === undefined ? undefined : localDayStart(deepRun) + DAY_MS;
+    if (deepRun !== undefined && tomorrow !== undefined && vm.phoneOpen && vm.simNow >= tomorrow + 5 * HOUR_MS && !deepReading
+      && vm.simNow - historyReadAt >= HOUR_MS / 2) {
+      historyReadAt = vm.simNow;
+      const response = run.request('GET', '/api/devices/' + PROBE_EUI + '/sensor-history?field=swt_2&hours=168');
+      if (response.status === 200) deepReading = deepComparison(response.data, deepRun);
     }
+    const deepCheck = deepReading ? '40 cm · ' + deepReading : tomorrow === undefined ? undefined
+      : vm.simNow < tomorrow ? '40 cm · Compare the next morning’s probe reading on ' + localDate(tomorrow) + '.'
+      : historyReadAt >= tomorrow ? '40 cm · No paired phone readings yet for the run and the morning of ' + localDate(tomorrow) + '.'
+      : '40 cm · Raise the phone to check the morning samples for ' + localDate(tomorrow) + '.';
+    const lowered = host.isOpen() && !vm.phoneOpen;
+    if (vm.phoneOpen && !host.isOpen()) host.raise();
+    if (lowered) { host.lower(); returnUntil = elapsed + 3500; }
     if (revision !== run.phoneRevision) host.notify(sleep?.dispatched);
     revision = run.phoneRevision;
-    renderer.render(vm, elapsed, quality);
+    const stroke = events.length ? completedChore(lastView, vm, events, lastTap !== feedback.manualTapOpen, elapsed) : undefined;
+    let filled = false;
+    if (stroke) {
+      cue = stroke;
+      workingTile = stroke.target;
+      const goal = basketTarget(vm);
+      filled = stroke.kind === 'harvest' && Math.round(lastView.today.pickedKg * 1000) < goal && Math.round(vm.today.pickedKg * 1000) >= goal;
+      sounds.play(stroke.kind, filled);
+    }
+    if (cue && (elapsed - cue.started >= CUE_MS || controls())) cue = undefined;
+    lastView = vm;
+    lastTap = feedback.manualTapOpen;
+    for (const event of events) {
+      if (event.type === 'harvest') pick = {...event.payload, until: elapsed + 1800, filled};
+      if (event.type === 'command' && ['interact', 'useTool', 'sleep'].includes(event.payload.cmd.kind)) {
+        aim.clear();
+        if (event.payload.cmd.kind === 'interact') workingTile = event.payload.cmd.tile;
+        pick = undefined;
+      }
+    }
+    if (pick && (elapsed >= pick.until || controls())) pick = undefined;
+    renderer.render(vm, elapsed, quality, undefined, reducedMotion.matches ? undefined : cue);
 
-    if (vm.sky.day === 2) roll ??= rollingTransplant(vm);
-    const hints = vm.hud.sliceComplete || !run.header.hints || !feedback.tutorial.enabled
-      ? undefined : tutorialHint(vm, feedback, roll);
+    if (vm.sky.day === 2 && !controls() && run.header.hints && feedback.tutorial.enabled) {
+      roll ??= rollingTransplant(vm);
+      if (roll) leaves = observeLeaves(vm, roll, renderer.fieldFrame, leaves);
+    }
+    const advice = vm.hud.sliceComplete || !run.header.hints || !feedback.tutorial.enabled
+      ? undefined : tutorialAdvice(vm, feedback, roll);
+    const hints = pick ? undefined : typeof advice === 'object' && advice.mark?.action === 'basket' && input.selected === 'basket'
+      ? 'Sweep across ripe tomatoes. Lift to pick the row.' : typeof advice === 'string' ? advice : advice?.text;
+    const guides: FieldMark[] = [];
+    if (!controls()) {
+      const probe = vm.tier >= 1 && (performance.now() < probeUntil || (hints && vm.sky.day === 3) || deepCheck)
+        ? vm.map.tiles.find(tile => tile.feature === 'probe') : undefined;
+      if (lowered || elapsed < returnUntil) {
+        if (workingTile) guides.push({tile: workingTile, label: 'Last worked here'});
+      } else if (probe) guides.push({tile: probe.at, label: 'Bed A · Probe'});
+      else if (pick) guides.push({tile: pick.tile, label: '+' + Math.round(pick.kg * 1000) + ' g', picked: true});
+      else if (vm.hud.canSleep && vm.sky.day === 1) guides.push({tile: FARM_SITES.houseDoor, label: 'Home · Sleep', action: 'sleep'});
+      else if (typeof advice === 'object' && advice.mark) guides.push(advice.mark);
+      else if (vm.hud.canSleep) guides.push({tile: FARM_SITES.houseDoor, label: 'Home · Sleep', action: 'sleep'});
+    }
+    if (vm.phoneOpen) guides.push({tile: FARM_SITES.tank, label: 'Tank'});
+    if (controls()) aim.clear();
+    const targetMark = controls() ? undefined : harvestAim(aim(vm, input.selected), pick);
     const pickedKg = vm.daily.reduce((value, day) => value + day.pickedKg, vm.today.pickedKg);
     const used = vm.daily.reduce((value, day) => value + irrigationLiters(day), irrigationLiters(vm.today));
     render(<>
-      <FarmHud vm={vm} pickedKg={pickedKg} used={used} about={() => {
-        if (!run.pendingWork && !run.isPhoneOpen() && !sleep) { input.clear(); panel = 'about'; }
+      <FarmHud vm={vm} pickedKg={pickedKg} pickCredit={pick?.kg} used={used} icons={toolIcon} book={openBook} paused={!!panel || !!sleep || (vm.phoneOpen && run.header.pauseWhilePhoneOpen)} about={() => {
+        if (!controls()) { input.clear(); panel = 'about'; }
       }} />
       {!controls() && <>
-        <ToolBelt vm={vm} icons={toolIcon} selected={input.selected} select={tool => input.select(tool)} />
-        <GameControls vm={vm} feedback={feedback} hint={hints} sites={FARM_SITES} target={input.target}
-          openPhone={togglePhone} direction={input.setStick} useSelected={input.useSelected} />
-      </>}
-      {vm.phoneOpen && <>
-        <PhoneControls lower={togglePhone} />
-        {feedback.report && <div class="field-note phone-notice" role="status">
-          game · Lower the phone to see the farm report.
+        {compact && <div class="mobile-dock" data-tray={tray}>
+          <div class="mobile-row"><span class="mobile-chip">Day {vm.sky.day} · {clockLabel(vm.sky.hour)}</span>
+            <button aria-label="Field book" onClick={openBook}><span class="tool-icon" style={toolIcon.report}/></button></div>
+          <div class="mobile-row"><button aria-label="Tools" aria-expanded={tray === 'tools'} onClick={() => { tray = tray === 'tools' ? undefined : 'tools'; }}>
+            <span class="tool-icon" style={toolIcon[input.selected]}/></button>
+            <button class="mobile-actions" aria-label="Actions" aria-expanded={tray === 'actions'} onClick={() => { tray = tray === 'actions' ? undefined : 'actions'; }}>⋯</button></div>
         </div>}
+        <ToolBelt vm={vm} icons={toolIcon} selected={input.selected} select={tool => { input.select(tool); tray = undefined; }} />
+        <GameControls vm={vm} feedback={feedback} hint={hints} decision={morning} valve={valve} book={openBook}
+          deepCheck={deepCheck} locateProbe={vm.tier >= 1 ? () => {probeUntil = performance.now() + 12000;} : undefined}
+          forecast={hints && vm.sky.day === 4 && forecast && localDate(forecast.at) === vm.sky.date ? forecast : undefined}
+          sites={FARM_SITES} leaves={vm.sky.day === 2 && leaves ? {...leaves, icons: toolIcon} : undefined}
+          receipt={feedback.bedtime ? () => { input.clear(); panel = 'receipt'; } : undefined}
+          aimLabel={targetMark?.label} target={(tile, action) => {
+            const mark = action === 'interact' || action === 'sleep' ? pointerMark(vm, tile, input.selected, true) : toolMark(vm, tile, action);
+            tray = undefined;
+            aim.approach(vm, mark);
+            input.target(tile, action);
+          }}
+          openPhone={togglePhone} direction={direction => { if (direction.dx || direction.dy) aim.clear(); input.setStick(direction); }} selected={input.selected} />
       </>}
+      {!!restUntil && <div class="porch"><b>Resting on the step</b><time>{clockLabel(vm.sky.hour)}</time>
+        <button onClick={() => { restUntil = 0; }}>Stand up</button></div>}
+      {panel === 'book' && <FieldBook vm={vm} icons={toolIcon} saved={saved} message={problem} keep={keep} resume={() => {
+        void load({async text() {
+          const place = JSON.parse(localStorage.getItem(slot) ?? 'null');
+          if (!place) throw new Error('Saved farm unavailable.');
+          return JSON.stringify(place.replay);
+        }});
+      }} close={close} rest={() => { close(); input.target(FARM_SITES.houseDoor, 'rest'); }} settings={() => { problem = undefined; panel = 'facilitator'; }}
+        sound={sounds.enabled} toggleSound={sounds.toggle} exportSave={exportSave} load={load} />}
+      {panel === 'receipt' && feedback.bedtime && <div class="sleep-screen">
+        <Bedtime card={feedback.bedtime} recall close={close} /></div>}
       {panel === 'about' && <About tier={vm.tier} area={BED_A_AREA_M2} close={close} />}
       {panel === 'facilitator' && <Facilitator key={session} header={run.header} scenarios={SCENARIOS}
         close={close} exportLog={exportLog} exportSave={exportSave} load={file => { void load(file); }} problem={problem}
@@ -182,9 +390,23 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
           start(createRun(header));
           close();
         }} />}
-      {sleep && <div class="sleep-screen">{sleep.dispatched && feedback.bedtime &&
-        <Bedtime card={feedback.bedtime} close={() => { sleep = undefined; }} />}</div>}
+      {sleep && <div class="sleep-screen">{sleep.dispatched && feedback.bedtime
+        ? <Bedtime card={feedback.bedtime} nextGoal={basketTarget(vm)} close={() => { sleep = undefined; }} />
+        : <p class="game-panel" role="status">Sleeping…</p>}</div>}
       {feedback.report && !sleep && !panel && !vm.phoneOpen && <Report report={feedback.report} restart={restart} exportLog={exportLog} />}
     </>, ui);
+    if (lowered) ui.querySelector<HTMLButtonElement>(compact ? '.mobile-actions' : '.raise-phone')?.focus({preventScroll: true});
+    if (vm.phoneOpen) {
+      host.updateClock();
+      render(<PhoneNotes decision={morning} valve={valve} report={!!feedback.report} />, host.notes);
+    }
+    render(<FieldMarks cursors={cursors} frame={renderer.fieldFrame} canvas={renderer.canvas}
+      follow={compact && !controls() ? mark => {
+        if (!mark.action || controls()) return;
+        tray = undefined;
+        if (mark.action !== 'interact' && mark.action !== 'sleep') input.select(mark.action);
+        aim.approach(vm, mark);
+        input.target(mark.tile, mark.action);
+      } : undefined} picks={input.pickingTiles} credit={pick && {tile: pick.tile, grams: Math.round(pick.kg * 1000), filled: pick.filled}} guides={guides} aim={targetMark} />, marks);
   });
 }

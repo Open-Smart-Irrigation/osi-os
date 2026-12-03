@@ -76,13 +76,15 @@ export function Report({report, restart, exportLog}: {report: SliceReport; resta
   </section>;
 }
 
-export function Bedtime({card, close}: {card: NonNullable<RunFeedback['bedtime']>; close(): void}) {
+export function Bedtime({card, close, recall, nextGoal}: {card: NonNullable<RunFeedback['bedtime']>; recall?: boolean; nextGoal?: number; close(): void}) {
   return <section class="game-panel bedtime" aria-label="Bedtime card">
-    <h2>Bedtime <small>game</small></h2>
+    <h2>{recall ? 'Last bedtime receipt' : 'Bedtime'} <small>game</small></h2>
     <dl><div><dt>Litres applied</dt><dd>{card.appliedLiters}</dd></div>
       <div><dt>Kilograms picked</dt><dd>{card.pickedKg}</dd></div>
       <div><dt>Energy left</dt><dd>{card.energyLeft}</dd></div></dl>
-    <button autoFocus onClick={close}>Wake at 05:50</button>
+    <p>Net water for the day, after drip losses. The HUD shows gross water used over the whole run.</p>
+    {nextGoal !== undefined && <p class="basket-tomorrow"><strong>Next basket</strong> {nextGoal} g</p>}
+    <button autoFocus onClick={close}>{recall ? 'Back to farm' : 'Wake at 05:50'}</button>
   </section>;
 }
 

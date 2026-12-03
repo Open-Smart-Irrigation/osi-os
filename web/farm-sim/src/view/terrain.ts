@@ -62,6 +62,20 @@ export function crackFrame(tile: Tile, wetting = 0) {
   return shownBand(tile.surfaceBand, wetting) === 'very-dry' ? `terrain.crack.${tile.variant % 4}` : null;
 }
 
+/** Low, walk-through grass along the boundaries. Clumps stop at the path and
+ * the marked beds; the open centre stays clear around the working equipment. */
+export function marginGrass(tile: Tile, map: MapView) {
+  if (tile.feature || tile.bed || tile.terrain === 'path' || tile.terrain === 'tilled') return null;
+  const {x, y} = tile.at;
+  const bank = x <= 2 || y < 2 || x >= map.width - 3;
+  const south = y >= map.height - 4 && ((x + y) % 12 < 6 || x > map.width / 2);
+  if (!bank && !south) return null;
+  const hash = (Math.imul(x + 1, 467) ^ Math.imul(y + 3, 331) ^ Math.imul(x + 11, y + 13)) >>> 0;
+  if (hash % 8 > (south ? 4 : 3)) return null;
+  return {id: hash % 5 === 0 ? 'yard.seed-heads' : 'nature.tuft.' + (hash >>> 3) % 2,
+    x: 7 + (hash >>> 2) % 3, y: 10 + (hash >>> 5) % 5};
+}
+
 export function hedgeMask(map: MapView, x: number, y: number) {
   return HEDGE_NEIGHBORS.reduce((mask, [dx, dy], i) =>
     tileAt(map, x + dx, y + dy)?.feature === 'hedge' ? mask | (1 << i) : mask, 0);
@@ -80,7 +94,8 @@ export function chunkInputs(map: MapView, left: number, top: number) {
 }
 
 export function sameTerrain(a: Tile, b: Tile) {
-  return a === b || (a.terrain === b.terrain && a.variant === b.variant && a.surfaceBand === b.surfaceBand);
+  return a === b || (a.terrain === b.terrain && a.variant === b.variant && a.surfaceBand === b.surfaceBand
+    && a.feature === b.feature && a.bed === b.bed);
 }
 
 const PIPE_DIRECTIONS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;

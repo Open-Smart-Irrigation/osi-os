@@ -1,4 +1,7 @@
 import {Container, Matrix, Sprite} from 'pixi.js';
+import {basketTarget, WEIGH_TABLE} from './market-basket';
+import {facingFor} from '../core/labour';
+import type {ChoreCue} from './chore-cue';
 import {palette} from '../../art/palette';
 import {diskTexture, type FarmAtlas} from './atlas';
 import {TILE_SIZE, tileFoot} from './camera';
@@ -16,12 +19,8 @@ type Prop = {feature: Tile['feature']; id: string; foot: Point; pose: Pose};
 const DIRECTION = {north: 'up', south: 'down', east: 'right', west: 'left'} as const;
 const PLAYER_FPS = {idle: 2, walk: 8, carry: 8, hoe: 12, pour: 10, pump: 10, harvest: 10};
 const CASTERS: ReadonlySet<Tile['feature']> = new Set(['house', 'acacia', 'tank', 'well', 'shared-well', 'gateway']);
-// Plants stand a little north of their tile centre so the hose on the drip rows shows
-// just in front of the plant bases instead of running through the stems.
-const CROP_RISE = 3;
-// The top row of a bed stands just south of its hose instead, so a grown canopy does not
-// reach far over the bed's north edge; the hose then runs behind the stems.
-const TOP_ROW_DROP = 7;
+// Put staked fruit over its own clickable square. A short seedling leaves the hose in view.
+const STAKE_FOOT_DROP = 5;
 // Light from the lit farmhouse, in its emissive order (window, window, door gap, lantern):
 // the glow at the opening and the light it throws on the ground as [kind, strength, px in
 // front of the wall foot, px east of the opening]. The door pool stays about as wide as the
@@ -160,6 +159,15 @@ export class Actors {
   }
 
   private propFrame(prop: Prop, vm: ViewModel, light: Lighting, ms: number): string | undefined {
+    if (prop.id === 'yard.weigh.0') {
+      const grams = Math.round(vm.today.pickedKg * 1000);
+      const fill = grams === 0 ? 0 : Math.min(4, 1 + Math.floor(grams * 3 / basketTarget(vm)));
+      return 'yard.weigh.' + fill;
+    }
+    if (prop.id === 'yard.hen.0') {
+      const beat = Math.floor(ms / 210 + prop.foot.x) % 13;
+      return 'yard.hen.' + Number(beat === 2 || beat === 3 || beat === 6);
+    }
     switch (prop.feature) {
       case 'house': return light.windowGlow > .15 ? 'structure.farmhouse.lit' : prop.id;
       case 'tank': return tankFrame(vm.water);
@@ -204,6 +212,29 @@ export class Actors {
       this.place(pose, id, foot, light, 2, mirror);
       this.props.push({feature: tile.feature, id, foot, pose});
     }
+    // Small domestic details cluster around their use sites and leave the main paths clear.
+    for (const prop of [...this.props]) {
+      const detail = (id: string, dx: number, dy: number) => {
+        const foot = {x: prop.foot.x + dx, y: prop.foot.y + dy};
+        const pose = this.addPose(true);
+        this.place(pose, id, foot, light);
+        this.props.push({feature: null, id, foot, pose});
+      };
+      if (prop.feature === 'house') {
+        detail('yard.wash-line', 49, -5);
+        detail('yard.hen.0', 38, 13);
+        detail('yard.hen.0', 52, 19);
+      }
+      if (prop.feature === 'nursery') detail('yard.pots', 24, 2);
+    }
+    for (const bed of ['A', 'B'] as const) {
+      const first = map.tiles.find(tile => tile.bed === bed);
+      if (!first) continue;
+      const foot = {x: first.at.x * TILE_SIZE - 5, y: first.at.y * TILE_SIZE - 2};
+      const id = 'yard.marker.' + bed.toLowerCase();
+      this.props.push({feature: null, id, foot, pose: this.addPose(false)});
+    }
+    this.props.push({feature: null, id: 'yard.weigh.0', foot: tileFoot(WEIGH_TABLE), pose: this.addPose(true)});
     this.markBeds(map, light);
   }
 
@@ -246,12 +277,17 @@ export class Actors {
     }
   }
 
-  private syncProps(vm: ViewModel, light: Lighting, ms: number) {
+  private syncProps(vm: ViewModel, light: Lighting, ms: number, cue?: ChoreCue) {
     this.prepareProps(vm.map, light);
     for (const prop of this.props) {
       if (prop.feature === 'hedge') continue;
       const {pose, foot} = prop;
-      const id = this.propFrame(prop, vm, light, ms);
+      let id = this.propFrame(prop, vm, light, ms);
+      if (prop.feature === 'pump' && cue?.kind === 'pump') {
+        const beat = Math.floor((ms - cue.started) / 100);
+        if (beat === 1 || beat === 3) id = 'water.hand-pump.7';
+        if (beat === 2) id = 'water.hand-pump.11';
+      }
       pose.sprite.visible = id !== undefined;
       if (pose.blob) pose.blob.visible = id !== undefined;
       if (!id) continue;
@@ -280,18 +316,18 @@ export class Actors {
       const hash = tileHash(x, y, tileAt(vm.map, x, y)?.variant ?? 0);
       const mirror = (hash & 1) === 1;
       const foot = tileFoot(plant.at);
-      // Transplants are short enough to stay inside the bed and keep the even grid.
-      const topRow = plant.stage !== 'transplant' && tileAt(vm.map, x, y - 1)?.bed !== tileAt(vm.map, x, y)?.bed;
+      const staked = plant.stage !== 'transplant' && plant.stage !== 'vegetative';
       foot.x += (hash >>> 1) % 3 - 1;
-      foot.y += (topRow ? TOP_ROW_DROP : 0) - CROP_RISE - ((hash >>> 3) % 2);
+      foot.y += (staked ? STAKE_FOOT_DROP : -3) - ((hash >>> 3) % 2);
       const clip = this.atlas.data.clips.tomatoes[plant.stage][plant.stress];
       const rate = plant.stress === 'turgid' ? 4 : 2;
       const phase = plant.stress === 'wilted' || plant.stress === 'dead' ? 0
         : (Math.floor(ms * rate / 1_000) + (hash >>> 5)) % clip.length;
       const pose = this.crops[i] ??= this.addPose(true);
       pose.sprite.visible = pose.blob!.visible = true;
-      this.place(pose, clip[phase], foot, light, 0, mirror);
-      if (plant.ripeKg > 0 && plant.stress !== 'dead') {
+      const sideTruss = (plant.stage === 'ripe-fruit' || plant.stage === 'green-fruit') && (hash & 16) !== 0;
+      this.place(pose, clip[phase] + (sideTruss ? '.truss' : ''), foot, light, 0, mirror);
+      if (plant.ripeKg > 0 && plant.stress === 'turgid' && !sideTruss) {
         const fruit = this.fruit[i] ??= this.addPose(false);
         fruit.sprite.visible = true;
         this.place(fruit, 'crop.tomato.ripe-overlay', foot, light, 1, mirror);
@@ -331,18 +367,18 @@ export class Actors {
           texture: this.wetTexture, tint: palette.E,
         }), 0);
         const wetness = Math.max(0, Math.min(1, soil.wetness ?? 0));
-        const width = 4 + Math.round(4 * wetness);
+        const width = 5 + Math.round(4 * wetness);
         spot.width = width;
-        spot.height = 4;
-        spot.position.set(point.x - Math.floor(width / 2), point.y);
+        spot.height = 3;
+        spot.position.set(point.x - Math.floor(width / 2), point.y + 3);
         spot.visible = true;
         // Sparse sheen on some of the wet patches: a fixed choice per emitter, more when wetter.
         const hash = tileHash(point.x, point.y, 5);
         if (hash % 8 >= 2 + Math.round(4 * wetness)) continue;
         const sheen = this.sheens[sheens++] ??= this.wetGround.addChild(new Sprite());
         sheen.texture = this.atlas.texture('effect.sheen.' + (hash >>> 3) % 3);
-        // The hose covers the emitter row and the row below it; the sheen starts one row further south.
-        sheen.position.set(point.x - 3 + (hash >>> 5) % 6, point.y + 2 + (hash >>> 8) % 2);
+        // The bead lands on the exposed furrow just below the lateral.
+        sheen.position.set(point.x - 1, point.y + 4);
         sheen.visible = true;
       }
     }
@@ -352,23 +388,37 @@ export class Actors {
     for (let i = sheens; i < this.sheens.length; i++) this.sheens[i].visible = false;
   }
 
-  sync(vm: ViewModel, light: Lighting, ms: number, playerElapsedMs?: number) {
+  sync(vm: ViewModel, light: Lighting, ms: number, playerElapsedMs?: number, cue?: ChoreCue) {
     this.lights.length = 0;
-    this.syncProps(vm, light, ms);
+    this.syncProps(vm, light, ms, cue);
     this.syncPipes(vm);
     const hose = HOSE_NIGHT.reduce((tint, drop) => tint * 256 + Math.round(255 * (1 - drop * light.darkness)), 0);
     for (const pipe of this.pipeSprites) pipe.tint = hose;
     this.syncCrops(vm, light, ms);
 
-    const {activity, facing, at} = vm.player;
+    let {activity, facing} = vm.player;
+    const {at} = vm.player;
+    // Let a completed stroke finish on screen while the farmer stands here. Walking
+    // cancels the pose immediately and remains governed by the simulation.
+    const posed = cue && cue.kind !== 'tap' && at.x === cue.player.x && at.y === cue.player.y;
+    if (posed) {
+      // The alias narrows cue but not cue.kind; 'tap' is excluded by the condition above.
+      activity = cue.kind as Exclude<typeof cue.kind, 'tap'>;
+      if (cue.target.x !== at.x || cue.target.y !== at.y) facing = facingFor(cue.target.x - at.x, cue.target.y - at.y);
+    }
     if (playerElapsedMs === undefined && (activity !== this.playerActivity || ms < this.activityStart)) {
       this.playerActivity = activity;
       this.activityStart = ms;
     }
     const clip = this.atlas.data.clips.player[DIRECTION[facing]][activity];
-    const frame = Math.floor((playerElapsedMs ?? ms - this.activityStart) * PLAYER_FPS[activity] / 1_000);
-    const looping = activity === 'idle' || activity === 'walk' || activity === 'carry' || activity === 'pump';
+    const frame = Math.floor((playerElapsedMs ?? (ms - (posed ? cue.started : this.activityStart))) * PLAYER_FPS[activity] / 1_000);
+    const looping = activity === 'idle' || activity === 'walk' || activity === 'carry' || (activity === 'pump' && !posed);
     const foot = tileFoot(at);
+    if (posed && (activity === 'pump' || activity === 'harvest')) {
+      const reach = [1, 3, 3, 1, 0][Math.min(4, Math.floor((ms - cue.started) / 100))];
+      foot.x += Math.sign(cue.target.x - at.x) * reach;
+      foot.y += Math.sign(cue.target.y - at.y) * reach;
+    }
     foot.x = Math.floor(foot.x);
     foot.y = Math.floor(foot.y);
     this.place(this.player, clip[looping ? frame % clip.length : Math.min(frame, clip.length - 1)], foot, light, 3);

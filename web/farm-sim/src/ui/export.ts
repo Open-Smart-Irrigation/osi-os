@@ -42,6 +42,8 @@ export class LogExport {
 }
 
 export function download(filename: string, content: string, type: string): void {
+  const host = (window as Window & {FarmFiles?: {save(name: string, value: string): void}}).FarmFiles;
+  if (host) { host.save(filename, content); return; }
   const url = URL.createObjectURL(new Blob([content], {type}));
   const anchor = document.createElement('a');
   anchor.href = url;

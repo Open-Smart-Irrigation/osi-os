@@ -284,3 +284,19 @@ test('refuses to boot the phone without a parent bridge', async ({page}) => {
   await expect(page.getByText('Open the phone from OSI Farm Sim.')).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem('auth_token'))).toBeNull();
 });
+
+test('the standalone case follows farm time and fits after rotation', async ({page}) => {
+  await page.setViewportSize({width: 1920, height: 1080});
+  await raisePhone(page);
+  const screen = page.locator('.phone-screen');
+  await expect(screen).toHaveCSS('width', '390px');
+  await expect(screen).toHaveCSS('height', '844px');
+  const clock = page.locator('.phone-clock');
+  await expect(clock).toHaveText('06:30');
+  await page.evaluate(() => window.__farmSim!.advance(60_000));
+  await expect(clock).toHaveText('06:31');
+  await page.setViewportSize({width: 390, height: 844});
+  expect(await page.locator('.phone-case').boundingBox()).toEqual({x: 0, y: 0, width: 390, height: 844});
+  await page.getByRole('button', {name: 'Lower phone'}).click();
+  await expect(page.getByRole('button', {name: 'Raise phone'})).toBeFocused();
+});

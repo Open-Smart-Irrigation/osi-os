@@ -9,6 +9,8 @@ import {World} from '../../src/core/world';
 import {Actors} from '../../src/view/actors';
 import {FarmAtlas} from '../../src/view/atlas';
 import {fitViewport, followCamera, TILE_SIZE} from '../../src/view/camera';
+import {FARM_SITES} from '../../src/core/map';
+import {completedChore} from '../../src/view/chore-cue';
 import {gradePixel, lightingAt, shadowPixel, silhouetteFrame} from '../../src/view/lighting';
 import {FrameQuality, frameSlot} from '../../src/view/quality';
 import {chunkInputs, crackFrame, dripEmitters, hedgeMask, sameTerrain, terrainFrames} from '../../src/view/terrain';
@@ -327,4 +329,20 @@ test('the quality probe still restarts after a gap spent outside frame work', ()
   for (let ms = 0; ms <= 1_900; ms += 100) quality.observe(ms, 9);
   for (let ms = 2_200; ms <= 4_200; ms += 20) quality.observe(ms, 2);
   assert.equal(quality.current, 'standard');
+});
+
+test('a short pour finishes on screen only when the can actually lost water', () => {
+  const header = defaultHeader('view-test');
+  const world = new World(header, TUTORIAL_SCENARIO);
+  const tile = FARM_SITES.firstBed;
+  const initial = world.viewModel(header.start);
+  const before = {...initial, player: {...initial.player, at: tile}, hud: {...initial.hud, canLiters: 10}};
+  const after = {...before, hud: {...before.hud, canLiters: 8}};
+  const command = {seq: 1, sim_time: header.start, type: 'command', payload: {tick: 1, seq: 1,
+    cmd: {kind: 'useTool', tool: 'can', tile}}} as const;
+  assert.equal(after.player.activity, 'idle');
+  assert.deepEqual(completedChore(before, after, [command], false, 16),
+    {kind: 'pour', target: tile, player: tile, started: 16});
+  assert.equal(completedChore(before, before, [command], false, 16), undefined);
+  assert.equal(completedChore(before, initial, [command], false, 16), undefined);
 });
