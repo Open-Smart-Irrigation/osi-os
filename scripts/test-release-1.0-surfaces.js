@@ -6,7 +6,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { executeFunction, makeAuthHeader, profilePaths, seedScopedDb } = require('./lib/scoped-access-harness');
-const { stageGx4Flows } = require('./fixtures/release-1.0/stage-gx4-flows');
 const { removeRoutes, editFunction } = require('./fixtures/release-1.0/gx4-flows.patch.json');
 
 const EUI = 'A840410000000001';
@@ -47,18 +46,16 @@ function requestHandler(flows, method, url) {
   return handler;
 }
 
-const stagedProfiles = [];
+const shippedProfiles = [];
 for (const profile of ['bcm2712', 'bcm2709']) {
   const { flowsPath, nodeRedModules } = profilePaths(profile);
   const source = fs.readFileSync(flowsPath, 'utf8');
   const flows = JSON.parse(source);
   const run = (node, db, msg, overrides = {}) => executeFunction(node, { db, msg, env, nodeRedModules, ...overrides });
   const node = (id) => flows.find((candidate) => candidate.id === id);
-  // The lead can remove the staging call after landing both rewired profiles.
-  const staged = stageGx4Flows(source);
-  stagedProfiles.push(JSON.stringify(staged));
-  async function http(flow, db, msg) {
-    const handler = requestHandler(flow, msg.req.method, msg.req.path);
+  shippedProfiles.push(source);
+  async function http(db, msg) {
+    const handler = requestHandler(flows, msg.req.method, msg.req.path);
     if (!handler) return { statusCode: 404 }; // No registered Node-RED HTTP input.
     const { result, errors } = await run(handler, db, msg);
     assert.deepEqual(errors, []);
@@ -211,7 +208,7 @@ for (const profile of ['bcm2712', 'bcm2709']) {
       ];
 
       for (const { scope, base, zoneId, params, gatewayEui } of scopes) {
-        const summary = await http(staged, db, request('GET', `${base}/cards`, params));
+        const summary = await http(db, request('GET', `${base}/cards`, params));
         assert.equal(summary.statusCode, 200);
         assert.ok(summary.payload.cards.length);
         for (const card of summary.payload.cards) {
@@ -223,7 +220,7 @@ for (const profile of ['bcm2712', 'bcm2709']) {
         const cardPath = `${base}/cards/${card.cardId}`;
 
         // A new mixed write applies the pin while ignoring the deferred view.
-        const newPin = await http(staged, db, request('PUT', `${cardPath}/preferences`, cardParams, {},
+        const newPin = await http(db, request('PUT', `${cardPath}/preferences`, cardParams, {},
           { pinned: true, last_view_mode: 'advanced' }));
         assert.equal(newPin.statusCode, 200);
         assert.equal(newPin.payload.pinned, true);
@@ -239,12 +236,12 @@ for (const profile of ['bcm2712', 'bcm2709']) {
           WHERE user_id = 2 AND scope_type = ? AND zone_id IS ? AND gateway_eui IS ? AND card_id = ?
         `).run(scope, zoneId, gatewayEui, card.cardId);
 
-        const pin = await http(staged, db, request('PUT', `${cardPath}/preferences`, cardParams, {},
+        const pin = await http(db, request('PUT', `${cardPath}/preferences`, cardParams, {},
           { pinned: false, lastViewMode: ' advanced ' }));
         assert.equal(pin.statusCode, 200);
         assert.equal(pin.payload.pinned, false);
         assert.equal(pin.payload.lastViewMode, null);
-        const opened = await http(staged, db, request('POST', `${cardPath}/opened`, cardParams, {},
+        const opened = await http(db, request('POST', `${cardPath}/opened`, cardParams, {},
           { last_view_mode: card.defaultView }));
         assert.equal(opened.statusCode, 200);
         assert.equal(opened.payload.openCount, 1);
@@ -253,7 +250,7 @@ for (const profile of ['bcm2712', 'bcm2709']) {
         assert.deepEqual({ ...getPreference.get(scope, card.cardId) },
           { pinned: 0, open_count: 1, last_view_mode: 'advanced' });
 
-        const updatedSummary = await http(staged, db, request('GET', `${base}/cards`, params));
+        const updatedSummary = await http(db, request('GET', `${base}/cards`, params));
         const updatedCard = updatedSummary.payload.cards.find((item) => item.cardId === card.cardId);
         assert.equal(updatedCard.ordering.pinned, false);
         assert.ok(!updatedCard.views.includes('advanced'));
@@ -263,9 +260,9 @@ for (const profile of ['bcm2712', 'bcm2709']) {
     }
   });
 
-  test(`${profile}: staged GX4 cut refuses deferred HTTP requests and keeps the ordinary paths`, async () => {
-    assert.equal(staged.find((entry) => entry.id === editFunction.id).type, 'function');
-    for (const entry of staged.filter((candidate) => candidate.type === 'http in')) {
+  test(`${profile}: shipped GX4 cut refuses deferred HTTP requests and keeps the ordinary paths`, async () => {
+    assert.equal(flows.find((entry) => entry.id === editFunction.id).type, 'function');
+    for (const entry of flows.filter((candidate) => candidate.type === 'http in')) {
       assert.doesNotMatch(entry.url, unavailable);
     }
     const db = seedScopedDb(EUI);
@@ -293,7 +290,7 @@ for (const profile of ['bcm2712', 'bcm2709']) {
       `).run(soilSourceKey);
       for (const route of removeRoutes) {
         const url = route.url.replaceAll(/:[a-zA-Z]+/g, '1');
-        const result = await http(staged, db, request(route.method.toUpperCase(), url, {}, {}, {
+        const result = await http(db, request(route.method.toUpperCase(), url, {}, {}, {
           name: 'Existing view', workspace: { layout: 'stacked' }, viewJson: { mode: 'correlation' },
         }));
         assert.equal(result.statusCode, 404, `${route.method} ${url}`);
@@ -302,41 +299,41 @@ for (const profile of ['bcm2712', 'bcm2709']) {
       assert.equal(db.prepare('SELECT view_json FROM analysis_views WHERE id = 1').get().view_json, '{"mode":"correlation"}');
       const card = { zoneId: '1', cardId: 'z-1:soil:root-zone' };
       const url = `/api/history/zones/1/cards/${card.cardId}/data`;
-      const denied = await http(staged, db, request('GET', url, card, { view: ' advanced ' }));
+      const denied = await http(db, request('GET', url, card, { view: ' advanced ' }));
       assert.equal(denied.statusCode, 404);
       assert.equal(denied.payload.error, 'Not found');
       const gatewayCard = { gatewayEui: GATEWAY, cardId: 'gateway-hub' };
       const gateway = `/api/history/gateways/${GATEWAY}/cards/${gatewayCard.cardId}/data`;
-      const gatewayDenied = await http(staged, db, request('GET', gateway, gatewayCard, { view: 'advanced' }));
+      const gatewayDenied = await http(db, request('GET', gateway, gatewayCard, { view: 'advanced' }));
       assert.equal(gatewayDenied.statusCode, 404);
       assert.equal(gatewayDenied.payload.error, 'Not found');
 
-      const cards = await http(staged, db, request('GET', '/api/history/zones/1/cards', { zoneId: '1' }));
+      const cards = await http(db, request('GET', '/api/history/zones/1/cards', { zoneId: '1' }));
       assert.equal(cards.statusCode, 200);
       assert.ok(cards.payload.cards.length);
       const range = { range: 'custom', from: '2026-11-19T00:00:00Z', to: '2026-11-20T00:00:00Z' };
       const irrigation = cards.payload.cards.find((entry) => entry.cardType === 'irrigation');
-      const events = await http(staged, db, request('GET', `/api/history/zones/1/cards/${irrigation.cardId}/data`,
+      const events = await http(db, request('GET', `/api/history/zones/1/cards/${irrigation.cardId}/data`,
         { zoneId: '1', cardId: irrigation.cardId }, { ...range, view: 'event-timeline' }));
       assert.equal(events.statusCode, 200);
       assert.deepEqual(events.payload.events.map((entry) => [entry.label, entry.metadata.durationMinutes]), [['OPEN_FOR_DURATION', 2]]);
       const soil = cards.payload.cards.find((entry) => entry.cardType === 'soil');
-      const rollups = await http(staged, db, request('GET', `/api/history/zones/1/cards/${soil.cardId}/data`,
+      const rollups = await http(db, request('GET', `/api/history/zones/1/cards/${soil.cardId}/data`,
         { zoneId: '1', cardId: soil.cardId }, { ...range, view: 'line-chart', aggregation: 'daily' }));
       assert.equal(rollups.statusCode, 200);
       assert.equal(rollups.payload.series.find((entry) => entry.channelKey === 'swt_1').points[0].mean, 32);
 
-      const catalog = await http(staged, db, request('GET', '/api/analysis/channels'));
+      const catalog = await http(db, request('GET', '/api/analysis/channels'));
       assert.equal(catalog.statusCode, 200);
       assert.ok(Array.isArray(catalog.payload.channels));
-      const series = await http(staged, db, request('POST', '/api/analysis/series', {}, {}, {
+      const series = await http(db, request('POST', '/api/analysis/series', {}, {}, {
         selectors: [{ seriesId: catalog.payload.channels.find((entry) => entry.availability === 'available').seriesId }],
         range: { mode: 'relative', label: '24h', from: '2026-11-19T00:00:00Z', to: '2026-11-20T00:00:00Z' }, aggregation: 'auto',
       }));
       assert.equal(series.statusCode, 200, JSON.stringify(series.payload));
       assert.equal(series.payload.series.length, 1);
       for (const exportUrl of ['/api/history/zones/1/export.csv', '/api/history/export.csv']) {
-        const exported = await http(staged, db, request('GET', exportUrl, { zoneId: '1' }, {
+        const exported = await http(db, request('GET', exportUrl, { zoneId: '1' }, {
           from: '2026-11-20', to: '2026-11-20', scope: 'allZones',
         }));
         assert.equal(exported.statusCode, 200, JSON.stringify(exported.payload));
@@ -348,6 +345,6 @@ for (const profile of ['bcm2712', 'bcm2709']) {
   });
 }
 
-test('the two staged flows remain byte-identical', () => {
-  assert.equal(stagedProfiles[0], stagedProfiles[1]);
+test('the two shipped flows remain byte-identical', () => {
+  assert.equal(shippedProfiles[0], shippedProfiles[1]);
 });
