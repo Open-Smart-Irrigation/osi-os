@@ -1,15 +1,17 @@
 import type {Save} from './core/types';
 
+export type ReplaySource = 'file' | {savedPlace: string};
+
 interface ReplayFileTarget {
   build: string;
   session(): number;
-  load(save: Save, source: 'file' | 'resume'): void;
+  load(save: Save, source: ReplaySource): void;
   fail(message: string): void;
 }
 
 export function createReplayFileLoader(target: ReplayFileTarget) {
   let latestSelection = 0;
-  return async (file: Pick<File, 'text'>, source: 'file' | 'resume' = 'file') => {
+  return async (file: Pick<File, 'text'>, source: ReplaySource = 'file') => {
     const selection = ++latestSelection;
     const session = target.session();
     const isCurrent = () => selection === latestSelection && session === target.session();

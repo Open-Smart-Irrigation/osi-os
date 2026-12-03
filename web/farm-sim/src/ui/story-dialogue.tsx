@@ -1,8 +1,8 @@
 import type {StoryBeat} from '../core/story-scenes';
 import type {MorningDecision} from './water-notes';
 
-export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, close}: {
-  beat: StoryBeat | 'greeting'; crate: boolean; mobile: boolean; moved: boolean; atWell: boolean; morning?: MorningDecision; close(): void;
+export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, notice, close}: {
+  beat: StoryBeat | 'greeting'; crate: boolean; mobile: boolean; moved: boolean; atWell: boolean; morning?: MorningDecision; notice?: string; close(): void;
 }) {
   const who = beat === 'scale' ? 'Deni' : 'Mara';
   const scene: Record<typeof beat, {lines: readonly string[]; reply?: string; afterReply?: string; action: string; instruction?: string}> = {
@@ -86,6 +86,7 @@ export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, clos
     {reply && <p><b>You</b> · {reply}</p>}
     {afterReply && <p>{afterReply}</p>}
     {instruction && <p>{instruction}</p>}
+    {notice && <p role="alert">{notice}</p>}
     <button autoFocus onClick={close}>{action}</button>
   </section>;
 }

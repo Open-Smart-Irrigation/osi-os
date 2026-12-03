@@ -255,15 +255,15 @@ test('closing the book discards a delayed replay selection', async ({page}) => {
   await expect(book.getByRole('status')).toHaveCount(0);
 });
 
-async function storyReplay(page: Page, actions: string[]) {
+async function storyReplay(page: Page, actions: string[], practice = false) {
   const entry = await page.locator('script[type=module]').getAttribute('src');
   const build = entry!.split('/').pop()!;
   const buffer = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', [
     'import {createRun} from "./src/core/replay.ts";',
-    'import {defaultStoryHeader} from "./src/core/scenario.ts";',
+    'import {defaultHeader, defaultStoryHeader} from "./src/core/scenario.ts";',
     'import {START_TILE} from "./src/core/map.ts";',
-    'import {advanceUntil, queueWalk} from "./tests/integration/run-replay-session.ts";',
-    'const run = createRun({...defaultStoryHeader(process.argv[1]), pace: 300});',
+    'import {advanceUntil, evening, house, queueWalk} from "./tests/integration/run-replay-session.ts";',
+    `const run = createRun({...${practice ? 'defaultHeader' : 'defaultStoryHeader'}(process.argv[1]), pace: 300});`,
     ...actions,
     'process.stdout.write(JSON.stringify(run.save()));',
   ].join(' '), build]);
@@ -294,4 +294,132 @@ test('an open order weighs available tomatoes and ends without an errand for the
   await expect(counter).not.toContainText('Nothing today');
   await button('See Mara at her table').click();
   await expect(page.getByRole('dialog', {name: 'Mara'})).toContainText('I’ll put this bolt back in the tin.');
+});
+
+const savedPlace = (page: Page, story: boolean) => page.evaluate(findStory => {
+  const key = Object.keys(localStorage).find(key =>
+    key.startsWith('osi-farm.place.') && key.endsWith('.blue-crate') === findStory);
+  return key ? localStorage.getItem(key) : null;
+}, story);
+
+async function denyPlaceWrites(page: Page) {
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith('osi-farm.place.')) throw new DOMException('Test quota failure', 'QuotaExceededError');
+      return write.call(this, key, value);
+    };
+    window.addEventListener('restore-test-storage', () => { Storage.prototype.setItem = write; }, {once: true});
+  });
+}
+
+test('a stale tab preserves newer practice and story saves in another tab', async ({page, context}) => {
+  const newer = await context.newPage();
+  for (const tab of [page, newer]) await tab.goto('./index.html');
+  await newer.getByRole('button', {name: 'Keep this place'}).click();
+  await expect(newer.getByRole('status')).toHaveText('Saved on this device.');
+  const practice = await savedPlace(newer, false);
+  expect(practice).not.toBeNull();
+  await page.getByRole('button', {name: 'Back to farm', exact: true}).click();
+  await page.keyboard.down('ArrowRight');
+  await page.waitForTimeout(200);
+  await page.keyboard.up('ArrowRight');
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  expect(await savedPlace(newer, false)).toBe(practice);
+
+  const replay = await storyReplay(newer, ['advanceUntil(run, run.marketHours().bookingOpen);']);
+  await newer.getByLabel('Load replay').setInputFiles(replay);
+  await expect(newer.getByRole('dialog', {name: 'Field book'})).toBeHidden();
+  const story = await savedPlace(newer, true);
+  expect(story).not.toBeNull();
+
+  const book = page.getByRole('dialog', {name: 'Field book'});
+  if (!await book.isVisible()) await page.getByRole('button', {name: 'Field book', exact: true}).click();
+  await page.getByRole('button', {name: 'Start The Blue Crate', exact: true}).click();
+  const confirm = page.getByRole('dialog', {name: 'Replace saved story'});
+  const keepPractice = page.getByRole('button', {name: 'Continue without saving'});
+  await expect(confirm.or(keepPractice)).toBeVisible();
+  if (await keepPractice.isVisible()) await keepPractice.click();
+  await expect(confirm).toBeVisible();
+  expect(await savedPlace(newer, true)).toBe(story);
+  await newer.keyboard.down('ArrowRight');
+  await newer.waitForTimeout(200);
+  await newer.keyboard.up('ArrowRight');
+  await newer.getByRole('button', {name: 'Field book', exact: true}).click();
+  await newer.getByRole('button', {name: 'Keep this place'}).click();
+  await expect(newer.getByRole('status')).toHaveText('Saved on this device.');
+  const updated = await savedPlace(newer, true);
+  expect(updated).not.toBe(story);
+  await confirm.getByRole('button', {name: 'Start a new story'}).click();
+  await expect(confirm.getByRole('alert')).toContainText('saved place changed');
+  expect(await savedPlace(newer, true)).toBe(updated);
+  await newer.close();
+});
+
+for (const practice of [false, true]) {
+  test(`${practice ? 'practice' : 'story'} can sleep when storage refuses a write`, async ({page}) => {
+    await page.goto('./index.html');
+    const replay = await storyReplay(page, [
+      ...(practice ? [] : ['run.apply({kind:"storyRead", place:"farm", beat:"tank"}); run.step(0);']),
+      'queueWalk(run, START_TILE, house);',
+      'advanceUntil(run, evening);',
+    ], practice);
+    await page.getByLabel('Load replay').setInputFiles(replay);
+    const fieldBook = page.getByRole('dialog', {name: 'Field book'});
+    await expect(fieldBook).toBeHidden();
+    await page.getByRole('button', {name: 'Field book', exact: true}).click();
+    await fieldBook.getByRole('button', {name: 'Keep this place'}).click();
+    await expect(fieldBook.getByRole('status')).toHaveText('Saved on this device.');
+    const before = await savedPlace(page, !practice);
+    await denyPlaceWrites(page);
+    await fieldBook.getByRole('button', {name: 'Back to farm'}).click();
+    await page.getByRole('button', {name: 'Sleep', exact: true}).click();
+    await page.getByRole('button', {name: 'Wake at 05:50', exact: true}).click();
+    await expect(fieldBook).toContainText('Could not save on this device.');
+    await fieldBook.getByRole('button', {name: 'Back to farm'}).click();
+    await expect(page.getByText(/Day 2/).first()).toBeVisible();
+    expect(await savedPlace(page, !practice)).toBe(before);
+  });
+}
+
+for (const useFile of [false, true]) {
+  test(`confirmed story ${useFile ? 'import' : 'restart'} retries its first rejected save`, async ({page}) => {
+    await page.goto('./index.html');
+    const replay = await storyReplay(page, ['advanceUntil(run, run.marketHours().bookingOpen);']);
+    await page.getByLabel('Load replay').setInputFiles(replay);
+    const book = page.getByRole('dialog', {name: 'Field book'});
+    await expect(book).toBeHidden();
+    const earlier = await savedPlace(page, true);
+    await page.reload();
+    if (useFile) await page.getByLabel('Load replay').setInputFiles(replay);
+    else await page.getByRole('button', {name: 'Start The Blue Crate'}).click();
+    await denyPlaceWrites(page);
+    await page.getByRole('button', {name: useFile ? 'Replace with this replay' : 'Start a new story'}).click();
+    await expect(page.getByText('Could not save on this device.', {exact: false})).toBeVisible();
+    expect(await savedPlace(page, true)).toBe(earlier);
+    await page.evaluate(() => window.dispatchEvent(new Event('restore-test-storage')));
+    if (useFile) {
+      await book.getByRole('button', {name: 'Back to farm'}).click();
+      await page.keyboard.down('ArrowRight');
+      await page.waitForTimeout(200);
+      await page.keyboard.up('ArrowRight');
+    } else await page.getByRole('button', {name: 'To the tank'}).click();
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    await expect.poll(() => savedPlace(page, true)).not.toBe(earlier);
+  });
+}
+
+test('leaving a replay confirmation discards the file choice', async ({page}) => {
+  await page.goto('./index.html');
+  const replay = await storyReplay(page, ['advanceUntil(run, run.marketHours().bookingOpen);']);
+  await page.getByLabel('Load replay').setInputFiles(replay);
+  await expect(page.getByRole('dialog', {name: 'Field book'})).toBeHidden();
+  await page.reload();
+  await page.getByLabel('Load replay').setInputFiles(replay);
+  await expect(page.getByRole('button', {name: 'Replace with this replay'})).toBeVisible();
+  await page.keyboard.press('Shift+KeyF');
+  await page.getByRole('button', {name: 'Close', exact: true}).click();
+  await page.getByRole('button', {name: 'Field book', exact: true}).click();
+  await page.getByRole('button', {name: 'Start The Blue Crate'}).click();
+  await expect(page.getByRole('button', {name: 'Start a new story', exact: true})).toBeVisible();
 });
