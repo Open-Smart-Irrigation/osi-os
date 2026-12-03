@@ -1,7 +1,8 @@
 import type {StoryBeat} from '../core/story-scenes';
+import type {MorningDecision} from './water-notes';
 
-export function StoryDialogue({beat, crate, mobile, moved, close}: {
-  beat: StoryBeat; crate: boolean; mobile: boolean; moved: boolean; close(): void;
+export function StoryDialogue({beat, crate, mobile, moved, morning, close}: {
+  beat: StoryBeat; crate: boolean; mobile: boolean; moved: boolean; morning?: MorningDecision; close(): void;
 }) {
   const who = beat === 'scale' ? 'Deni' : 'Mara';
   const scene: Record<StoryBeat, {lines: readonly string[]; action: string; instruction?: string}> = {
@@ -43,6 +44,27 @@ export function StoryDialogue({beat, crate, mobile, moved, close}: {
       lines: ['I’m washing chalk out of somebody’s trousers. I’ll fill this when you’re done. How much do you need before morning?',
         'The book’s on the step. Write down what you put on the bed. The amount is the part you’ll forget.'],
       action: 'Back to the well',
+    },
+    'soil-phone': {
+      lines: ['Deni put the probe by the third drip row. Show me what it says farther down when you’ve had a look.'],
+      instruction: 'Raise the phone and open the tomato bed’s soil readings.',
+      action: 'Raise the phone',
+    },
+    'morning-started': {
+      lines: ['You’re early, and your sleeves are dry. Who watered?',
+        'The valve did, at six. It’s on the phone.',
+        'Show me how much went through, if it’s finished.'],
+      instruction: morning?.detail,
+      action: 'Back to the market',
+    },
+    'morning-skipped': {
+      lines: ['Did you water before you left?', 'The valve stayed shut. Here, look.'],
+      instruction: morning?.detail,
+      action: 'Back to the market',
+    },
+    'morning-hand': {
+      lines: ['I know that mark on your sleeve. It’ll wash out.'],
+      action: 'Back to the market',
     },
     repair: {
       lines: crate ? ['Hold it there. I can get a hand inside now.', 'Try the handle this time.']

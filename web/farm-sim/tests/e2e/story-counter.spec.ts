@@ -1,4 +1,5 @@
 import {expect, test, type Page} from '@playwright/test';
+import {showZoneDevices} from './phone-fixture';
 
 async function visibleField(page: Page) {
   return page.locator('.farm-canvas').evaluate(canvas => {
@@ -88,3 +89,51 @@ for (const mobile of [false, true]) {
     });
   });
 }
+
+test('a weighed harvest buys a soil probe and raises the OSI phone in the same chapter', async ({page}) => {
+  await page.setViewportSize({width: 1280, height: 800});
+  await page.goto('./index.html');
+  const press = (name: string | RegExp) => page.getByRole('button', {name, exact: typeof name === 'string'}).click();
+  await press('Field book');
+  await press('Start The Blue Crate');
+  await press('To the tank');
+  await press(/Basket/);
+  const point = (x: number, y: number) => page.locator('.farm-canvas').evaluate((canvas: HTMLCanvasElement, [x, y]) => {
+    const bounds = canvas.getBoundingClientRect();
+    const [width, height] = canvas.dataset.view!.split('x').map(Number);
+    const [cx, cy] = canvas.dataset.camera!.split(',').map(Number);
+    return {x: bounds.left + ((x + .5) * 16 - cx) * bounds.width / width,
+      y: bounds.top + ((y + .5) * 16 - cy) * bounds.height / height};
+  }, [x, y]);
+  for (const [index, y] of [9, 8, 7].entries()) {
+    const first = await point(12, y), last = await point(19, y);
+    await page.mouse.move(first.x, first.y);
+    await page.mouse.down();
+    await page.mouse.move(last.x, last.y, {steps: 14});
+    await page.mouse.up();
+    await expect(page.getByTestId('picked')).toHaveText(((index + 1) * .216).toFixed(2), {timeout: 12000});
+  }
+  await press('Field book');
+  await press('Go to Deni’s counter');
+  await press('Put it on the scale');
+  const stall = page.getByRole('dialog', {name: 'Deni’s counter'});
+  await press('Weigh sale');
+  await press('Confirm');
+  await expect(stall).toContainText('64.80 credits');
+  await press('Buy');
+  await stall.getByText('Soil kit · 60.00 credits', {exact: true}).click();
+  await press('Review soil kit');
+  await press('Confirm');
+  await expect(stall).toContainText('Installation');
+  await expect(stall).toContainText('4.80 credits');
+  await press('Back to farm');
+  const raise = page.getByRole('dialog', {name: 'Mara'}).getByRole('button', {name: 'Raise the phone'});
+  await expect(raise).toBeVisible({timeout: 20000});
+  await raise.click();
+  const phone = page.frameLocator('iframe[title="OSI OS phone"]');
+  await expect(phone.getByRole('heading', {name: 'Tomato bed', exact: true})).toBeVisible();
+  await showZoneDevices(phone, 'en');
+  await expect(phone.getByText(/Bed soil probe/).first()).toBeVisible();
+  await press('Lower phone');
+  await expect(page.locator('iframe[title="OSI OS phone"]')).toBeHidden();
+});

@@ -17,7 +17,7 @@ import {
   daylightFraction, localDate, localDayStart, localHour, nextLocalMidnight, nextSoilGridAt,
   seasonAt, sleepUntil,
 } from './time';
-import type {CutoffView, ReplayHeader, Scenario, TileRef, TileView, ToolId, ViewModel, WorldDayView} from './types';
+import type {CutoffView, ReplayHeader, Scenario, Tier, TileRef, TileView, ToolId, ViewModel, WorldDayView} from './types';
 import {hundredths, round2} from './units';
 import {
   debitTank, drawCanPour, fillContainer, pourIntoTank, projectedSegmentDelivery, pumpWater,
@@ -126,7 +126,8 @@ interface ViewOptions {
 
 export class World {
   readonly weather: WeatherSource;
-  private readonly map: ReturnType<typeof farmMap>;
+  private map: ReturnType<typeof farmMap>;
+  private activeTier: Tier;
   private readonly plots: Plot[] = [];
   private readonly byTile = new Map<number, Plot>();
   private readonly records: WorldDayView[] = [];
@@ -153,6 +154,7 @@ export class World {
 
   constructor(header: ReplayHeader, scenario: Scenario, weather: WeatherSource = new Weather(header.seed)) {
     this.header = Object.freeze({...header});
+    this.activeTier = header.tier;
     this.weather = weather;
     this.map = farmMap(header.tier, header.story !== undefined);
     this.committed = this.valveSettledAt = this.busyUntil = this.activityUntil = header.start;
@@ -194,8 +196,18 @@ export class World {
   }
 
   attachValveTap(tap: WorldValveTap): void {
-    if (this.header.tier < 3 || this.tap) throw new Error('Valve tap requires a valve tier and a single attachment');
+    if (this.tier < 3 || this.tap) throw new Error('Valve tap requires a valve tier and a single attachment');
     this.tap = tap;
+  }
+
+  get tier(): Tier { return this.activeTier; }
+
+  installKitAt(at: number, tier: 1 | 2 | 4, tap: WorldValveTap): void {
+    if (!this.header.story || at < this.committedAt || tier <= this.tier) throw new Error('Invalid farm equipment handoff');
+    if (tier === 4) this.setManualTap(at, false);
+    this.activeTier = tier;
+    this.map = farmMap(tier, true);
+    if (tier === 4) this.attachValveTap(tap);
   }
 
   private nextBoundary(through: number, day: WeatherDay): number {
@@ -394,7 +406,7 @@ export class World {
   }
 
   setManualTap(at: number, open: boolean): boolean {
-    if (this.header.tier >= 3 || open === (this.manual !== null)) return false;
+    if (this.tier >= 3 || open === (this.manual !== null)) return false;
     this.commitInputChange(at);
     if (open) this.manual = this.manualSegment(at);
     else {
@@ -685,7 +697,7 @@ export class World {
     const tankLiters = this.tankLitersAt(at);
     const wet = options.valveDripWet ?? (this.manual !== null && tankLiters > 0);
     return Object.freeze({
-      simNow: at, tier: this.header.tier, phoneOpen: options.phoneOpen ?? false,
+      simNow: at, tier: this.tier, phoneOpen: options.phoneOpen ?? false,
       map: Object.freeze({width: FARM_WIDTH, height: FARM_HEIGHT, tiles: Object.freeze(tiles)}),
       ...(this.header.story ? {story: Object.freeze({
         mara: maraSite(this.header.start, at), tableAtMarket: maraMoved(this.header.start, at),
@@ -700,10 +712,10 @@ export class World {
         hour, sunriseHour: SUNRISE_HOUR, sunsetHour: SUNSET_HOUR, season: seasonAt(at),
         raining: rainMmPerHour > 0, rainMmPerHour}),
       dripLine: Object.freeze(DRIP_TILES.map(tile => Object.freeze({...tile, wet}))),
-      valve: options.valve ?? (this.header.tier >= 3 ? 'closed' : 'absent'),
+      valve: options.valve ?? (this.tier >= 3 ? 'closed' : 'absent'),
       hud: Object.freeze({tools: TOOLS, selectedTool: options.selectedTool ?? 'can',
         canLiters: this.water.canLiters, jerrycanLiters: this.water.jerrycanLiters, maxEnergy: LABOUR.dailyEnergy,
-        canSleep: this.canSleep(at), canUsePhone: this.header.tier > 0,
+        canSleep: this.canSleep(at), canUsePhone: this.tier > 0,
         moistureLens: this.header.moistureLens, sliceComplete: at >= this.header.start + 14 * DAY_MS}),
       today: this.dayRecord(at, at, forcing), daily: this.dailyRecords(),
     });

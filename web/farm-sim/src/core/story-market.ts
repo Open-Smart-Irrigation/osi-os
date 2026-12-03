@@ -1,4 +1,5 @@
 import {DAY_MS, HOUR_MS, localDayStart} from './time';
+import {nextInstallAt, STORY_KITS, type StoryInstallation, type StoryKit} from './story-equipment';
 
 export const STORY_MARKET = Object.freeze({
   crateGrams: 1500,
@@ -21,11 +22,12 @@ export type OrderReceipt = Readonly<{
 type MarketAction =
   | {kind: 'sellProduce' | 'promiseDelivery' | 'deliverProduce'; grams: number}
   | {kind: 'buySeedlings'; packs: number}
+  | {kind: 'buyKit' | 'retryKit'; kit: StoryKit}
   | {kind: 'finishDelivery' | 'reportShortfall'};
 
 export type StoryMarketCommand = MarketAction & {quote: number};
 
-type Refusal = 'stale' | 'quantity' | 'stock' | 'funds' | 'closed' | 'invalid';
+type Refusal = 'stale' | 'quantity' | 'stock' | 'funds' | 'closed' | 'invalid' | 'prerequisite' | 'owned';
 type MarketResult = {ok: true} | {ok: false; reason: Refusal};
 type Lot = {expiresAt: number; grams: number};
 
@@ -49,6 +51,8 @@ export class StoryMarket {
   private deliveredGrams = 0;
   private shortageReported = false;
   private receipt: OrderReceipt | null = null;
+  private readonly installed: StoryKit[] = [];
+  private installation: StoryInstallation | null = null;
 
   constructor(start: number) {
     const midnight = localDayStart(start);
@@ -111,6 +115,19 @@ export class StoryMarket {
         this.seedlings += cmd.packs * STORY_MARKET.seedlingsPerPack;
         break;
       }
+      case 'buyKit': {
+        const next = STORY_KITS[this.installed.length];
+        if (this.installed.includes(cmd.kit) || this.installation?.kit === cmd.kit) return {ok: false, reason: 'owned'};
+        if (!next || next.id !== cmd.kit || this.installation) return {ok: false, reason: 'prerequisite'};
+        if (this.money < next.price) return {ok: false, reason: 'funds'};
+        this.money -= next.price;
+        this.installation = Object.freeze({kit: cmd.kit, status: 'scheduled', at: nextInstallAt(at)});
+        break;
+      }
+      case 'retryKit':
+        if (this.installation?.kit !== cmd.kit || this.installation.status !== 'failed') return {ok: false, reason: 'closed'};
+        this.installation = Object.freeze({kit: cmd.kit, status: 'scheduled', at: nextInstallAt(at)});
+        break;
       case 'deliverProduce':
       case 'sellProduce':
         if (cmd.kind === 'deliverProduce' && !this.acceptsDelivery(at)) return {ok: false, reason: 'closed'};
@@ -140,6 +157,18 @@ export class StoryMarket {
     return !this.receipt && at >= this.deliveryOpen && at < this.deliveryClose;
   }
 
+  get scheduledInstallation(): StoryInstallation | null {
+    return this.installation?.status === 'scheduled' ? this.installation : null;
+  }
+
+  settleInstallation(at: number, installed: boolean): void {
+    const due = this.scheduledInstallation;
+    if (!due || due.at !== at) throw new Error('Installation settled outside its appointment');
+    if (installed) this.installed.push(due.kit);
+    this.installation = installed ? null : Object.freeze({kit: due.kit, status: 'failed', at});
+    this.quote++;
+  }
+
   private sell(grams: number): void {
     this.unsoldGrams -= grams;
     this.money += grams * STORY_MARKET.pricePerGram;
@@ -164,7 +193,8 @@ export class StoryMarket {
 
   view() {
     const {unsoldGrams, spoiledGrams, money, seedlings, quote, promisedGrams, deliveredGrams, receipt} = this;
-    return {unsoldGrams, spoiledGrams, money, seedlings, quote, order: {
+    return {unsoldGrams, spoiledGrams, money, seedlings, quote,
+      equipment: {installed: [...this.installed], installation: this.installation}, order: {
       promisedGrams, deliveredGrams, receipt, shortageReported: this.shortageReported,
     }};
   }

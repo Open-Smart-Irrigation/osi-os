@@ -104,7 +104,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   let workingTile: TileRef | undefined;
   let returnUntil = 0;
   const togglePhone = () => {
-    if (panel || sleep || restUntil || (run.complete && !run.isPhoneOpen()) || run.header.tier === 0) return;
+    if (panel || sleep || restUntil || (run.complete && !run.isPhoneOpen()) || run.tier === 0) return;
     tray = undefined;
     input.clear();
     run.apply({kind: run.isPhoneOpen() ? 'phoneClose' : 'phoneOpen'});
@@ -171,7 +171,8 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       isPhoneOpen: () => next.isPhoneOpen(), phoneNow: () => next.phoneNow(),
       request(method, path, body) {
         const response = next.request(method, path, body);
-        if (next.header.tier === 2 && method.toUpperCase() === 'GET' && path.split('?')[0] === ZONE_PATH + '/environment-summary') {
+        if ((next.tier === 2 || (next.header.story && next.tier >= 2))
+          && method.toUpperCase() === 'GET' && path.split('?')[0] === ZONE_PATH + '/environment-summary') {
           forecast = response.status === 200 ? rainChoice(response.data, localDate(next.now)) : undefined;
         }
         return response;
@@ -265,7 +266,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       start(loadRun(save));
       const history = run.eventsSince(0);
       valves.receive(history, run.feedback().tutorial.deepDrying?.sampledAt);
-      if (run.header.tier === 4) decision = morningDecision(history);
+      if (run.tier === 4) decision = morningDecision(history);
       eventExport.replayLoad(history, run.now, performance.now());
       close();
     },
@@ -333,8 +334,9 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     eventExport.receive(events, now);
     if (run.header.story && events.some(event => event.type === 'story_market'
       || event.type === 'story_read'
+      || event.type === 'story_installation'
       || (event.type === 'command' && event.payload.cmd.kind === 'sleep' && sleep?.dispatched))) keep(false);
-    if (run.header.tier === 4 && events.length) decision = morningDecision(events) ?? decision;
+    if (run.tier === 4 && events.length) decision = morningDecision(events) ?? decision;
     valves.receive(events, feedback.tutorial.deepDrying?.sampledAt);
     const vm = run.viewModel();
     const {valve, morning} = valves.notes(vm, decision);
@@ -484,7 +486,13 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
           <button autoFocus onClick={() => { panel = run.complete ? undefined : 'book'; }}>Keep saved story</button></div>
       </section>}
       {panel === 'story' && dialogue && <StoryDialogue key={dialogue.beat} beat={dialogue.beat} mobile={compact}
-        crate={run.storyHasRead('crate')} moved={!!vm.story?.tableAtMarket} close={close} />}
+        crate={run.storyHasRead('crate')} moved={!!vm.story?.tableAtMarket}
+        morning={decision && localDate(decision.at) === vm.sky.date ? decision : undefined}
+        close={() => {
+          const raise = dialogue?.beat === 'soil-phone';
+          close();
+          if (raise) togglePhone();
+        }} />}
       {market && hours && <DeniCounter market={market} hours={hours} now={run.now}
         notice={problem ?? feedback.notice} trade={command => { problem = undefined; run.apply(command); }} close={close}
         seeMara={vm.story && market.order.receipt && !run.storyHasRead('repair') ? () => {

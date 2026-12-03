@@ -114,6 +114,11 @@ export type SimulatorOptions = {
    * so several simulators can share one realm and nest calls into each other. */
   weatherSource?: WeatherSource;
 };
+type DeviceProvision = {deveui: string; name: string; zone_id: number} & (
+  | {type_id: 'KIWI_SENSOR' | 'DRAGINO_LSN50'}
+  | {type_id: 'STREGA_VALVE'; flowRateLpm: number; triggerMetric: IrrigationSchedule['trigger_metric'];
+    thresholdKpa: number; durationMinutes: number}
+);
 export class Simulator {
   active = true;
   speed = 1;
@@ -348,6 +353,52 @@ export class Simulator {
   private clockEventsByPrefix(prefix: string): string[] {
     return this.clock.ids().filter(id => id.startsWith(prefix));
   }
+
+  /** Provision at a settled clock instant. The host alone can combine registration and setup. */
+  provisionPublicDevice(input: DeviceProvision): void {
+    if (this.mode !== 'public') throw new Error('Device provisioning requires public simulation');
+    const {deveui, name, zone_id, type_id} = input;
+    if (deveui !== deveui.toUpperCase() || this.devices.some(device => device.deveui === deveui)) {
+      throw new Error('Provisioning requires a new device with a canonical identity');
+    }
+    this.advanceTo(this.now);
+    const restoreClock = this.clock.savepoint();
+    const restoreReadings = this.readings.saveDevice(deveui);
+    const before = structuredClone({
+      devices: this.devices, zones: this.zones, valveSettings: this.state.valveSettings,
+      environmentRecords: this.state.environmentRecords, environmentKeys: this.completedEnvironmentKeys,
+      pending: this.state.sessions.pendingOutboxCount,
+    });
+    const write = (method: 'POST' | 'PUT', path: string, body: object) => {
+      const response = this.requestResponse(method, path, body);
+      if (response.status >= 400) throw new Error(`Device setup refused at ${path} (${response.status})`);
+    };
+    const zone = '/api/irrigation-zones/' + zone_id;
+    try {
+      write('POST', '/api/devices', {deveui, name, zone_id, type_id});
+      if (type_id === 'DRAGINO_LSN50') {
+        write('PUT', zone + '/config', {weatherSource: 'auto'});
+      } else if (type_id === 'STREGA_VALVE') {
+        write('PUT', '/api/valves/' + deveui + '/settings', {flow_rate_lpm: input.flowRateLpm});
+        write('PUT', zone + '/schedule', {
+          trigger_metric: input.triggerMetric, threshold_kpa: input.thresholdKpa,
+          duration_minutes: input.durationMinutes, enabled: false,
+        });
+      }
+      this.withWeatherSource(() => this.refreshCompletedEnvironmentRecords());
+    } catch (error) {
+      restoreClock();
+      restoreReadings();
+      this.devices = before.devices;
+      this.zones = before.zones;
+      this.state.valveSettings = before.valveSettings;
+      this.state.environmentRecords = before.environmentRecords;
+      this.completedEnvironmentKeys = before.environmentKeys;
+      this.state.sessions.pendingOutboxCount = before.pending;
+      throw error;
+    }
+  }
+
   removeDevice(eui: string): void {
     cancelTimedCloseHold(this.irrigationPort(), eui);
     this.clock.invalidate(`device:${eui}`);

@@ -78,6 +78,7 @@ export interface Save {
   log: {tick: number; seq: number; cmd: Command}[];
   checkpoints: string[];
   cursor: {tick: number; seq: number; simNow: number};
+  failedInstallations?: import('./story-equipment').FailedInstallation[];
 }
 
 export type TileTerrain = 'laterite' | 'grass' | 'path' | 'tilled';

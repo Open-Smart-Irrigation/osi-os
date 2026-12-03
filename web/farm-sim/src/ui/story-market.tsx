@@ -1,9 +1,18 @@
 import {useState} from 'preact/hooks';
 import {STORY_MARKET, type StoryMarket, type StoryMarketCommand} from '../core/story-market';
+import {STORY_KITS, type StoryKit} from '../core/story-equipment';
 import {localDate, localHour} from '../core/time';
 import {clockLabel} from './field-observations';
 
 function credits(minor: number) { return (minor / 100).toFixed(2); }
+const SHELF: Record<StoryKit, {name: string; description: string; deni: string}> = {
+  soil: {name: 'Soil kit', description: 'Two-depth probe and gateway',
+    deni: 'Hold it here. Leave the cable loose. You’ll get one reading near the top and one farther down. Both go to the phone.'},
+  weather: {name: 'Rain and flow kit', description: 'Rain gauge, drip meter and modelled weather history',
+    deni: 'That counts what goes through the drip line. The number of cans you carried can go in the field book. That’s a different number.'},
+  valve: {name: 'Timed valve', description: 'Phone control and a soil-triggered schedule',
+    deni: 'It can shut the tap while you’re here selling tomatoes. You still have to fill the tank.'},
+};
 
 export function DeniCounter({market, hours, now, notice, trade, close, seeMara}: {
   market: ReturnType<StoryMarket['view']>;
@@ -88,6 +97,28 @@ export function DeniCounter({market, hours, now, notice, trade, close, seeMara}:
         command: {kind: 'buySeedlings', packs: 1, quote: market.quote},
         label: `Buy four seedlings for ${credits(STORY_MARKET.seedlingPackPrice)} credits`,
       })}>Review purchase</button>
+      <h3>OSI equipment</h3>
+      {STORY_KITS.map(({id, price}, index) => {
+        const {name, description, deni} = SHELF[id];
+        const installed = market.equipment.installed.includes(id);
+        const job = market.equipment.installation?.kit === id ? market.equipment.installation : null;
+        const previous = STORY_KITS[index - 1];
+        const locked = previous && !market.equipment.installed.includes(previous.id);
+        return <details class="counter-kit" key={id}>
+          <summary>{name} · {installed ? 'Installed' : job ? 'Paid' : credits(price) + ' credits'}</summary>
+          <p>{description}</p>
+          <p>“{deni}”</p>
+          {job?.status === 'scheduled' && <p>Installation {dayTime(job.at)}. Return to the farm to let time pass.</p>}
+          {job?.status === 'failed' && <button onClick={() => setPending({
+            command: {kind: 'retryKit', kit: id, quote: market.quote}, label: `Reschedule the ${name.toLowerCase()} at no cost`,
+          })}>Reschedule {name.toLowerCase()}</button>}
+          {!job && !installed && (locked ? <p>Install the {SHELF[previous.id].name.toLowerCase()} first.</p>
+            : <button disabled={market.money < price} onClick={() => setPending({
+              command: {kind: 'buyKit', kit: id, quote: market.quote},
+              label: `Buy the ${name.toLowerCase()} for ${credits(price)} credits`,
+            })}>Review {name.toLowerCase()}</button>)}
+        </details>;
+      })}
     </>}
     {pending && <div class="counter-confirm">
       <p>{pending.label}</p>

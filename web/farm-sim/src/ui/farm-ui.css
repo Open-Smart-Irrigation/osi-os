@@ -154,6 +154,8 @@ button:disabled { opacity: .55; cursor: default; }
 .counter-totals { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
 .story-counter input { display: block; width: 7rem; margin-top: 4px; }
 .counter-confirm { padding: 0 8px; border-top: 1px solid var(--frame); }
+.counter-kit { padding: 0 0 6px; border-top: 1px solid var(--frame); }
+.counter-kit summary { min-height: 44px; padding: .7rem 0; cursor: pointer; }
 
 .report { width: min(920px, calc(100% - 24px)); }
 .report-table { overflow: auto; max-height: 54vh; }
