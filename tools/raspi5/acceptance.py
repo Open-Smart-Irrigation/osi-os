@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -18,11 +19,28 @@ from minimal_flows import (
 import suite_vm
 from suite_vm import FLOWS_COMMITTED, SLOW_BOOT_SECONDS, Guest, external_path, timed
 from upgrade_suite import build_media, checked, run as upgrade, sql, wait_for_api
-from boot_safety import TRANSFER_TARGETS, verify_zero_recovery, verify_missing_pristine_hold
+from boot_safety import (
+    STALE_BROKER, TRANSFER_TARGETS, fence_bootstrap_restart, later_flows_state,
+    verify_zero_recovery, verify_missing_pristine_hold,
+)
 import tailscale_boot
 
 HERE = Path(__file__).resolve().parent
 UPGRADE_VERSIONS = ('0.8.0', '0.8.1')
+# Factory fixtures with the pre-K1 R2, flag-off researcher default. The
+# release revision is pinned by the runner, independently of the guest's role.
+LEGACY_RESEARCHER_FIXTURES = frozenset((
+    'a0fe1ab72e733b49c8a27fecb94dab2b5f9c8b6a',  # v0.8.0
+    '5e20911a6575edaa647d11ae72ba54920c10420f',  # v0.8.1
+    '1f94aa9cd43c44b2bfc57f7d413387cd45c19c0f',  # v0.8.2
+    '904491b1c1b00e2d2e0ccd61228aa40d290cac3c',  # v0.8.3 minimal writer
+    'bc561582ce1e41cb2ca6002ee0f473ece36d6abf',  # v0.8.4
+    '9cb2a0bd92d1634fa1534024683ee3cc743a0c0d',  # v0.8.5 release tree
+    '002602609588166ff464821a08a4c37949e055f8',  # Pi 4 qualification fixture
+    'bdf6c14885f7c197f52c4923927f03003b61e273',  # Pi 4 qualification fixture
+    '7b1a1499f0e0decffe1ad0b62f09b47828fc46db',  # Pi 5 release fixture
+    '3333bcd64a81247a6f82afbe8194fc589001cd49',  # Pi 5 clean-run fixture
+))
 BASE_CASES = ('Cold boot', 'First account and login', 'WM1302 uplinks',
               'Valve open and outcome', 'Reboot persistence',
               'Power cut 1', 'Power cut 2', 'Power cut 3',
@@ -215,6 +233,26 @@ def gui(vm, password, mode, *args):
     return result.stdout.strip()
 
 
+def first_account(vm, password, revision):
+    with timed(vm, 'api', 90):
+        checked(vm,"""for i in $(seq 1 100); do [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:1880/api/me)" = 401 ] && exit 0; sleep 2; done; exit 1""")
+    if sql(vm, 'SELECT count(*) FROM users;', readonly=True) != '0':
+        raise RuntimeError('factory accounts already present')
+    observed = gui(vm, password, 'setup')
+    try:
+        profile = json.loads(observed)
+    except ValueError as error:
+        raise RuntimeError('missing GUI login and authenticated profile receipt') from error
+    if (not isinstance(profile, dict) or profile.get('mode') != 'setup'
+            or profile.get('effectiveRole') != 'admin' or profile.get('scopedAccess') is not False
+            or profile.get('verified') is not True):
+        raise RuntimeError('missing GUI login and authenticated profile receipt')
+    role = 'researcher' if revision in LEGACY_RESEARCHER_FIXTURES else 'admin'
+    if sql(vm, 'SELECT username, role FROM users;', readonly=True) != f'emulator-admin|{role}':
+        raise RuntimeError(f'expected the sole new account to store role {role}')
+    return f'stored {role}; {observed}'
+
+
 def snapshot(vm):
     query = """SELECT username,role,password_hash FROM users ORDER BY id;
 SELECT deveui,name,type_id FROM devices ORDER BY deveui;
@@ -269,31 +307,50 @@ for i in $(seq 1 30); do test -f /tmp/transaction-open && exit 0; sleep 1; done;
     verify(vm, 'after normal restart' if inspect_disk else '')
 
 
-def cut_after_flows_patch(vm, first_boot):
-    if first_boot:
-        stamp = b'image'
-        receipt = vm.start(before_console=FLOWS_COMMITTED)
-    else:
-        _, stamp = vm.flows_receipt()
-        # Force an actual write on the next boot. UCI settings or identity
-        # resolution may restore a UCI change, so change the fixture client ID.
-        checked(vm, """node - <<'JS'
-const fs = require('fs');
-const filename = '/srv/node-red/flows.json';
-const flows = JSON.parse(fs.readFileSync(filename, 'utf8'));
-const broker = flows.find(node => node.type === 'mqtt-broker' && node.name === 'OSI Cloud Broker');
-if (!broker || !/^device_[0-9A-F]{16}$/.test(broker.clientid)) process.exit(1);
-broker.clientid = 'device_emulator_stale';
-fs.writeFileSync(filename, JSON.stringify(flows));
-JS""")
-        receipt = vm.upgrade_reboot('sync && reboot', before_console=FLOWS_COMMITTED)
+def cut_on_later_boot(vm):
+    fence_bootstrap_restart(vm)
+    boot_one = vm.boots
+    good, stale = later_flows_state(vm, stale=True)
+    if stale['digest'] == good['digest'] or stale['broker'] != STALE_BROKER:
+        raise RuntimeError('later-boot fixture did not change the broker')
+    expected = good['digest'].encode(), b'image'
 
+    def check_disk(guest, phase, state):
+        observed = later_flows_state(guest)
+        guest.note(f'{phase}: {json.dumps(observed, sort_keys=True)}', name='later-boot.log')
+        if observed != state:
+            raise RuntimeError(f'{phase}: flows digest, broker, origin or topology differs')
+
+    vm.note(f'known good: {json.dumps(good, sort_keys=True)}', name='later-boot.log')
+    vm.note(f'expected stale: {json.dumps(stale, sort_keys=True)}', name='later-boot.log')
+    receipt = vm.upgrade_reboot('sync && reboot', before_console=FLOWS_COMMITTED,
+                                inspect_before_launch=lambda guest: check_disk(guest, 'before Boot 2', stale))
+    if vm.boots <= boot_one or receipt != expected:
+        raise RuntimeError('later boot did not publish the expected corrected flows digest and stamp')
+    # The commit marker came from this QEMU boot. Cut before another guest command.
+    vm.stop(cut=True)
+    vm.require_qemu_exit(-9)
+    vm.note(f'Boot 2 cut: setup_boot={boot_one} digest={expected[0].decode()} stamp=image exit=-9',
+            name='later-boot.log')
+    vm.verify_cut_disk('later boot', expected, inspect=lambda guest: check_disk(guest, 'after Boot 2 cut', good))
+    vm.start()
+    wait_for_api(vm)
+    ready(vm)
+    vm.verify_flows_receipt(expected)
+    check_disk(vm, 'after normal recovery', good)
+    return 'hard cut at later-boot flows commit; recovered digest, stamp and API verified'
+
+
+def cut_after_flows_patch(vm, first_boot):
+    if not first_boot:
+        return cut_on_later_boot(vm)
+    receipt = vm.start(before_console=FLOWS_COMMITTED)
     # The init sends the marker just after publication and before procd
     # starts Node-RED. Kill QEMU immediately, without a guest command.
     vm.stop(cut=True)
-    if receipt[1] != stamp:
+    if receipt[1] != b'image':
         raise RuntimeError('boot commit named an unexpected payload stamp')
-    vm.verify_cut_disk('factory' if first_boot else 'later boot', receipt)
+    vm.verify_cut_disk('factory', receipt)
     vm.start()
     wait_for_api(vm)
     ready(vm)
@@ -658,7 +715,6 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
                     try:
                         if not first_boot:
                             vm.start()
-                            ready(vm)
                         return cut_after_flows_patch(vm, first_boot)
                     finally:
                         vm.stop()
@@ -709,15 +765,7 @@ def stock_cases(vm, args, test, *, log=print, verify_board=None, inspect_disk=Fa
     def account():
         nonlocal password
         password=checked(vm,"head -c 24 /dev/urandom | hexdump -v -e '1/1 \"%02x\"'")
-        with timed(vm, 'api', 90):
-            checked(vm,"""for i in $(seq 1 100); do [ \"$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:1880/api/me)\" = 401 ] && exit 0; sleep 2; done; exit 1""")
-        if sql(vm,'SELECT count(*) FROM users;')!='0':
-            raise RuntimeError('factory accounts already present')
-        observed=gui(vm,password,'setup')
-        role=sql(vm,"SELECT role FROM users WHERE username='emulator-admin';")
-        if role!='researcher':
-            raise RuntimeError('unexpected stored role')
-        return 'stored '+role+'; '+observed
+        return first_account(vm, password, args.release_revision)
     test('First account and login',account)
     air = Radio(vm.radio)
     session={}

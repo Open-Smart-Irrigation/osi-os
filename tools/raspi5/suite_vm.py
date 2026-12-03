@@ -430,7 +430,7 @@ class Guest:
     # launch_only returns once the next boot runs, before any console
     # marker: a boot that is held before its shell needs its console read
     # by the caller instead.
-    def upgrade_reboot(self, shell, *, before_console=None, launch_only=False):
+    def upgrade_reboot(self, shell, *, before_console=None, launch_only=False, inspect_before_launch=None):
         self.send((shell+'\n').encode())
         self.wait_for_reboot()
         self.stop()
@@ -441,10 +441,18 @@ class Guest:
                            self.qemu.with_name('dtmerge'), quiet=self.private)
             for name in self.boot_files:
                 (Path(tmp)/name).replace(self.work/name)
+        if inspect_before_launch is not None:
+            self.require_qemu_exit(0)
+            self.inspect_cut(inspect_before_launch)
         if launch_only:
             self.launch()
             return None
         return self.start(before_console=before_console)
+
+    def require_qemu_exit(self, expected):
+        status = (self.receipts/f'qemu-{self.boots}.exit').read_text().strip()
+        if status != str(expected):
+            raise RuntimeError(f'boot {self.boots}: expected QEMU exit {expected}, got {status}')
 
     def flows_receipt(self):
         code, output = self.command("""set -e
