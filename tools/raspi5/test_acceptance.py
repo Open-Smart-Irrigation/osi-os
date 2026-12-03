@@ -28,6 +28,7 @@ import boot_timing
 import customer_fixture
 import minimal_flows
 import radio_suite
+from m1_controls import M1Controls
 from r8_controls import R8Controls
 from offline_flows_controls import OfflineLaterBootControls
 import run
@@ -41,6 +42,10 @@ import upgrade_suite
 PINNED_CAPABILITY = 'function persistFlowHold(stamp, reason) {'
 DIGEST = b'a' * 64
 COMMIT = b'node-red.init: committed flows.json digest=' + DIGEST + b' stamp=20261120T000000Z\r\n'
+
+
+class Pi5M1Tests(M1Controls, unittest.TestCase):
+    guest_class = Guest
 
 
 class Pi5R8Tests(R8Controls, OfflineLaterBootControls, unittest.TestCase):

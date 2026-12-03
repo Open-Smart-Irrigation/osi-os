@@ -15,6 +15,7 @@ from unittest.mock import Mock, call, patch
 import pi4
 from pi4 import DTB, Pi4, acceptance, boot_config
 from minimal_flows import ATOMIC_PUBLISH, CUT_RECEIPT
+from m1_controls import M1Controls
 from r8_controls import R8Controls
 from offline_flows_controls import OfflineLaterBootControls
 from suite_vm import INSPECTION_INIT, SLOW_BOOT_SECONDS, Guest
@@ -40,6 +41,10 @@ def api_poll_answer(answer_at):
         result = subprocess.run(['sh', '-c', fixture + script], capture_output=True, text=True)
         return result.returncode, result.stdout.strip()
     return command
+
+
+class Pi4M1Tests(M1Controls, unittest.TestCase):
+    guest_class = Pi4
 
 
 class Pi4R8Tests(R8Controls, OfflineLaterBootControls, unittest.TestCase):
