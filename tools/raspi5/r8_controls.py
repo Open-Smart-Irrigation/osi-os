@@ -69,6 +69,8 @@ class R8Controls:
             (CURRENT, (), ('researcher',), 0, PROFILE, None),
             (CURRENT, (), ('admin',), 0, PROFILE, None),
             (CURRENT, (), ('viewer',), 0, PROFILE, 'sole new account'),
+            (legacy, (), ('researcher',), 0, PROFILE, None),
+            (legacy, (), ('admin',), 0, PROFILE, 'store role researcher'),
         ]
         for historical, case in [(False, case) for case in cases] + [(True, case) for case in historical_cases]:
             revision, initial, stored, status, stdout, error = case

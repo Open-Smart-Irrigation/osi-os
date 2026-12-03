@@ -248,9 +248,12 @@ def first_account(vm, password, revision, *, historical=False):
             or profile.get('effectiveRole') != 'admin' or profile.get('scopedAccess') is not False
             or profile.get('verified') is not True):
         raise RuntimeError('missing GUI login and authenticated profile receipt')
-    roles = ('researcher',) if revision in LEGACY_RESEARCHER_FIXTURES else ('admin',)
-    if historical:
+    if revision in LEGACY_RESEARCHER_FIXTURES:
+        roles = ('researcher',)
+    elif historical:
         roles = ('admin', 'researcher')
+    else:
+        roles = ('admin',)
     account = sql(vm, 'SELECT username, role FROM users;', readonly=True)
     name, _, role = account.partition('|')
     if name != 'emulator-admin' or role not in roles:
