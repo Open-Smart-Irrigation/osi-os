@@ -543,8 +543,9 @@ async function factoryGateway({ origin = 'v0.8.0', layout = 'factory', real = nu
   return g;
 }
 
-// What deploy.sh does before migrate-cli: stage, derive the hazards from the
-// served flows, record the attempt, and remove the older records.
+// What deploy.sh does before migrate-cli: stage, then its own
+// record_pending_switch, which derives the hazards from the served flows, records
+// the attempt and removes the older records, or at the target does neither.
 function factoryAttempt(g, stamp, { clear = true, servedStamp = SERVED, hazards = null } = {}) {
   stage(g.root, stamp);
   const from = schema(g.db);
@@ -552,8 +553,13 @@ function factoryAttempt(g, stamp, { clear = true, servedStamp = SERVED, hazards 
     flows: g.stock, migrations: loadMigrationCorpus(MIGRATIONS).migrations, appliedHead: Number(from.head), current: storedFingerprints(g.db),
   });
   if (!g.owned) g.owned = owned;
+  if (clear) {
+    deployRecordsAttempt(g, stamp, servedStamp);
+    if (hazards) rewriteJson(payload(g, stamp, 'pending-switch.json'), (r) => ({ ...r, boot_owned: hazards }));
+    return;
+  }
+  // Cut between deploy.sh's write of the new record and its removal of the old.
   swap.writePendingSwitch(g.root, stamp, g.to.head, g.to.ledger, from.head, from.ledger, JSON.stringify(hazards || owned), servedStamp);
-  if (clear) swap.clearOtherPendingSwitches(g.root, stamp);
 }
 
 // The defect: killed after 0073's stamp, no boot, the retry recorded at 73.

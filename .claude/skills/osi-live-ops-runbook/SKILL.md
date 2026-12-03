@@ -216,12 +216,18 @@ deploy again, the same way.
   remove a pending-switch record or the capture: the gateway's owner leads the
   recovery, from offline evidence from before the first migration attempt that
   is bound to the served files independently of the live database. The live
-  ledger is no such evidence, and a hold is not cleared to get past it. The
+  ledger is no such evidence, and a hold is not cleared to get past it
+  (`references/repair.md`, "Factory hold: what to
+  record and when to escalate"). The
   deploy refuses too while a pending-switch record exists and the capture's
   marker, the capture or its schema record is missing, and when the served
   files changed. It does not refuse every damaged capture: a changed retained
   copy, or a capture or schema record that is a link, passes it. A record that
   starts at the live ledger does not show an untouched database.
+  On every layout a gateway is also held when the recorded attempts start after
+  the schema of the served payload: the record of an earlier attempt is gone
+  (a deploy of an earlier release that exited on its own removed it), so what
+  that one stamped is not known. Run the deploy again.
 - Cut after the last migration and before the switch: the boot switches
   forward to the new payload (`unverified`, its health check owed to the
   next deploy). Run the deploy again, the same way: it runs the owed check

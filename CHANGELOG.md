@@ -17,6 +17,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   removing the pending-switch record. While one exists and the capture of the
   old files is lost, it refuses instead of capturing them again at the advanced
   schema.
+- A deploy that exited on its own after an earlier one was cut dropped the list
+  of objects that earlier attempt had replaced. It now keeps that record when an
+  earlier attempt had advanced the database. The boot also holds, linked or not,
+  when the recorded attempts do not reach back to the served payload's schema.
 - The cloud MQTT broker connection now verifies the server certificate
   (`verifyservercert: true` on the "OSI Cloud Broker" node, both profiles).
   Cloud REST traffic already verified. A gateway whose broker serves a

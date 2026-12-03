@@ -995,3 +995,58 @@ its own comment.
   genuine operator cancel intent, not as test cleanup.
 
 ---
+
+## Factory hold: what to record and when to escalate
+
+A gateway whose upgrade was cut can be held by the boot (`payload-state.json`
+says `"state":"held"`, `"writer":"node-red.init"`). The hold ends one way: the
+ordinary deploy run again migrates to the head, verifies it and switches the
+new payload in. The `DEPLOY-HELD` note stays until that payload's health check
+passes or ends unverified. There is no manual release, no recovery command and
+no file to edit. Nothing starts the old payload.
+
+The first `HELD:` line decides:
+
+| The line says | Do |
+|---|---|
+| a migration's new body is stamped, the record of an earlier attempt is gone, a schema record contradicts the database, no record explains the advance, or the reached payload cannot be started | Run the deploy again, the same way |
+| the schema the served flows ran on cannot be established, without naming a contradiction | Do not deploy. Record the evidence below and escalate |
+
+Before any deploy on a held gateway, and again after one that refused, copy off
+the gateway (read-only; the paths are on the gateway):
+
+1. Pending records: every `/srv/node-red/payloads/*/pending-switch.json`, with
+   its payload, `from_ledger`, `since_ledger`, `served_stamp`, `boot_owned`, and
+   its SHA-256 and modification time.
+2. The capture: `payloads/.legacy-capture.json`, the capture directory it names
+   with `compatibility.json`, and the SHA-256 of the served and the captured
+   `flows.json` and GUI files.
+3. Backups: every `/data/backups/migrate/*.premigrate-*`, `farming.db.bak-*`
+   and `/data/db/backups/osi-os-*`, each with path, size, time, SHA-256, the
+   result of `PRAGMA integrity_check` and its own applied ledger.
+4. The database, read with `sqlite3 -readonly`: the applied ledger (`version`,
+   `checksum`, `status`, `applied_at`) and all of `schema_object_fingerprints`.
+5. Logs: the boot lines (`logread | grep node-red.init`), `DEPLOY-HELD`,
+   `payload-state.json` and the output of every deploy attempt.
+
+Clock limitation: file times, `applied_at` and payload stamps come from the
+gateway's own clock, which can be wrong or step. Timestamps alone cannot
+establish that a backup is from before the first attempt, and neither can a
+ledger that looks old. A backup counts as evidence only when something
+independent of the gateway shows when and how it was made. A copy from a retry
+is not such evidence: it can already be advanced.
+
+Escalate to the gateway's owner and the release lead, with the list above, when:
+
+- the line says the schema cannot be established and names no contradiction;
+- the deploy run again refuses, or is not followed by "verify-head-cli
+  confirmed" and "committing payload";
+- it ends `unverified` and the next deploy's owed check does not pass;
+- a pending record, the capture or its schema record is missing, unreadable or
+  changed since it was recorded.
+
+Leave the gateway held while escalated. Do not remove a pending record, the
+capture or the hold, and do not edit a ledger row or a fingerprint. A deploy
+that refuses before its first migration of the retry keeps the hold and the
+carried record. That record's directory may then hold only
+`pending-switch.json`; the next deploy takes it over.

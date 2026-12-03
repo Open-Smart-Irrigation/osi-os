@@ -1382,7 +1382,25 @@ function discardPayload(root, stamp) {
     throw new Error(`discardPayload: payload is still live: ${stamp}`);
   }
   removeModuleLinksInto(root, stamp);
-  fs.rmSync(payloadDir(root, stamp), { recursive: true, force: true });
+  const dir = payloadDir(root, stamp);
+  if (!carriesAdvancedChain(root, stamp)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    return;
+  }
+  // The flows go first: what is left of the stage is never switched in.
+  fs.rmSync(path.join(dir, 'flows.json'), { force: true });
+  for (const name of fs.readdirSync(dir)) {
+    if (name !== PENDING_SWITCH) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  }
+}
+
+// A retry's record holds the hazards of the attempts it replaced. When those
+// advanced the database, the record outlives its stage: a deploy that exits on
+// its own discards the stage, and nothing else says what they stamped. The next
+// attempt's record takes it over.
+function carriesAdvancedChain(root, stamp) {
+  const record = readPendingSwitches(root).find((r) => r.payload_stamp === stamp);
+  return Boolean(record) && sinceLedger(record) !== record.from_ledger;
 }
 
 // Payloads a deploy staged and never switched to (a retry that stopped before
@@ -1779,10 +1797,15 @@ function writePendingSwitch(root, stamp, schemaHead, schemaLedger, fromHead, fro
   // A retry's pending set no longer holds what an earlier attempt applied:
   // keep the hazards of the records it replaces. One that cannot be read, or
   // could not tell, makes the list null (a cut part way then holds).
+  // since_ledger: where the oldest attempt of this unbroken chain started. The
+  // hazards of anything applied before it are not in the list.
+  let since = String(fromLedger);
   for (const other of listStamps(root).filter((name) => name !== stamp && fs.existsSync(pendingSwitchPath(root, name)))) {
     let prior = null;
     try { prior = JSON.parse(fs.readFileSync(pendingSwitchPath(root, other), 'utf8')); } catch (_) { prior = null; }
     owned = owned && prior && Array.isArray(prior.boot_owned) ? [...owned, ...prior.boot_owned] : null;
+    const start = prior && sinceLedger(prior);
+    if (typeof start === 'string' && properSubset(start, since)) since = start;
   }
   return writeDurable(pendingSwitchPath(root, stamp), `${JSON.stringify({
     format: 2,
@@ -1793,7 +1816,13 @@ function writePendingSwitch(root, stamp, schemaHead, schemaLedger, fromHead, fro
     from_ledger: String(fromLedger),
     boot_owned: owned,
     served_stamp: String(servedStamp || ''),
+    since_ledger: since,
   })}\n`);
+}
+
+// A record without the field (an older helper's) accounts for its own attempt.
+function sinceLedger(record) {
+  return typeof record.since_ledger === 'string' ? record.since_ledger : record.from_ledger;
 }
 
 // The pending-switch records any payload carries, readable or not, one per
@@ -1830,6 +1859,12 @@ function removeDurable(target) {
 
 function clearPendingSwitch(root, stamp) {
   removeDurable(pendingSwitchPath(root, stamp));
+  // Nothing but the record was left of a discarded stage.
+  try {
+    fs.rmdirSync(payloadDir(root, stamp));
+  } catch (error) {
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+  }
   return true;
 }
 
@@ -1959,6 +1994,20 @@ function credibleAttempt(root, record) {
     typeof record.served_stamp === 'string' && isStampName(record.served_stamp) && path.basename(record.served_stamp) === record.served_stamp;
 }
 
+// The first version at which the original ledger contradicts the live one: both
+// hold it, with different checksums. A renumber (#759) is none: the original
+// checksum is then applied at a version the original ledger does not have.
+function contradictedVersion(original, live) {
+  const parse = (ledger) => new Map(String(ledger).split(',').filter(Boolean).map((entry) => entry.split(':')));
+  const then = parse(original);
+  const now = parse(live);
+  const moved = new Set([...now].filter(([version]) => !then.has(version)).map(([, checksum]) => checksum));
+  for (const [version, checksum] of then) {
+    if (now.has(version) && now.get(version) !== checksum && !moved.has(checksum)) return version;
+  }
+  return null;
+}
+
 // The pending records that are not attempts of this capture: unreadable, not
 // credible, or naming another served payload. "" when there is none.
 function conflictingRecords(root, capture, credible) {
@@ -2030,6 +2079,11 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
   // Set relations (from ⊆ db ⊂ target), not prefixes: a renumbered ledger
   // (#759) fills its gap below an already applied version.
   const factory = !active && isRegularFile(flowsLink(root)) ? factoryCapture(root, guiRoot) : null;
+  const contradicted = factory && factory.compat ? contradictedVersion(factory.compat.schema_ledger, dbLedger) : null;
+  if (contradicted !== null) {
+    factory.problem = `payloads/${factory.stamp}'s schema record contradicts the database at migration ${contradicted}`;
+    factory.compat = null;
+  }
   const credible = factory ? others.filter((record) => credibleAttempt(root, record)) : [];
   // The payload the served files are, for the rules below: the active one, or
   // the verified capture of a factory layout.
@@ -2064,7 +2118,7 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
     (record.from_ledger === dbLedger && properSubset(dbLedger, record.schema_ledger))));
   if (unproven) {
     return holdFor(`${unforwardable ? `${unforwardable}; ` : ''}the schema the served flows ran on cannot be established (${factory.problem})`,
-      unproven.payload_stamp, unproven.schema_head, [
+      unproven.payload_stamp, unproven.schema_head, contradicted !== null ? undefined : [
         "Keep payloads/ as it is, the pending-switch record and the legacy capture included: they are the evidence. The gateway's owner must establish that schema independently of the current database before a deploy can continue.",
         "keep payloads/ as it is; the gateway's owner must establish that schema",
       ]);
@@ -2079,6 +2133,11 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
     const stamped = owned.find((o) => stored && stored.get(`${o.type} ${o.name}`) === o.fingerprint);
     if (stamped) {
       return holdFor(`migration ${stamped.version}'s new body of ${stamped.type} ${stamped.name} is stamped, which the old payload's start would undo and the retry would then refuse`, interrupted.payload_stamp, interrupted.schema_head);
+    }
+    // An attempt before the recorded ones advanced the database, and its record
+    // is gone: what it stamped is not in the list.
+    if (servedCompat && properSubset(servedCompat.schema_ledger, sinceLedger(interrupted))) {
+      return holdFor(`payloads/${interrupted.payload_stamp}'s attempt starts after the schema of payloads/${served}, and the record of an earlier attempt is gone: what that one stamped is not known`, interrupted.payload_stamp, interrupted.schema_head);
     }
     const conflict = factory && servedCompat ? conflictingRecords(root, factory, credible) : '';
     if (conflict) return holdFor(conflict, interrupted.payload_stamp, interrupted.schema_head);
