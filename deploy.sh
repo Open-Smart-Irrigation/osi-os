@@ -3638,7 +3638,7 @@ if [ -n "${PREV_STAMP:-}" ] && ! swap_call compatibilityExists "$PREV_STAMP" >/d
     if [ "${PREV_CAPTURED:-0}" != 1 ] && [ "$PREV_STAMP" = "${PREV_LEGACY_STAMP:-}" ]; then
         if lcc_pending="$(swap_call pendingSwitchFiles 2>/dev/null)" && [ -n "$lcc_pending" ]; then
             echo "ERROR: the legacy capture payloads/$PREV_STAMP has no schema record and a migration attempt is recorded; refusing before anything is changed. The attempt's record: $lcc_pending." >&2
-            echo "If that record's from_ledger equals the database's ledger (sqlite3 -readonly $DB_PATH \"SELECT group_concat(version || ':' || checksum, ',') FROM (SELECT version, checksum FROM schema_migrations WHERE status='applied' ORDER BY version)\"), the database is untouched: remove that pending-switch.json and run the deploy again, the same way. If they differ, the database was migrated: keep the file and escalate." >&2
+            echo "Keep that record and the capture as they are. The record does not show whether the database was migrated: a second attempt starts from a database an earlier one migrated. The schema the served flows ran on must be established independently of the current database before a deploy can continue; the gateway's owner leads that recovery." >&2
             exit 1
         fi
         PREV_CAPTURED=1

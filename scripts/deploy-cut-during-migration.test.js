@@ -852,6 +852,42 @@ test('factory: verified capture, database advanced, the record names another cap
   assertFactoryHeld(g, new RegExp(`payloads/${RETRY}/pending-switch\\.json names payloads/20261130T000000Z-previous`));
 });
 
+test('factory: an unstamped cut with a bound record beside an unreadable one: held, naming it; the retry completes', async () => {
+  const g = await factoryGateway();
+  factoryAttempt(g, FIRST);
+  assert.equal(migrate(g.db, { commit: 1 }).signal, 'SIGKILL');
+  stage(g.root, RETRY);
+  fs.writeFileSync(payload(g, RETRY, 'pending-switch.json'), '{"format":2');
+  assertFactoryHeld(g, new RegExp(`payloads/${RETRY}/pending-switch\\.json is unreadable`), { head: '71' });
+  fs.rmSync(path.join(g.root, 'payloads', RETRY), { recursive: true });
+  factoryRetryCompletes(g, RETRY2);
+});
+
+// A gateway without a GUI directory is not captured (deploy.sh records an empty
+// served stamp): the first-cut rule decides as it did before.
+for (const [label, cut, held] of [['stamped', { stamp: 3 }, true], ['unstamped', { commit: 1 }, false]]) {
+  test(`factory: no capture was made, 0073 ${label} at a first cut: ${held ? 'held' : 'starts unverified'}`, async () => {
+    const g = await factoryGateway();
+    fs.rmSync(marker(g));
+    fs.rmSync(path.join(g.root, 'payloads', SERVED), { recursive: true });
+    factoryAttempt(g, FIRST, { servedStamp: '' });
+    assert.equal(migrate(g.db, cut).signal, 'SIGKILL');
+    const r = boot(g);
+    assert.equal(r.started, !held, r.log);
+    assert.match(r.log, held ? /migration 73's new body of trigger/ : /the served payload was recorded for schema 70, the database is at schema 71/);
+    assert.equal(swap.readPayloadState(g.root).state, held ? 'held' : 'unverified');
+  });
+}
+
+test('factory: a first cut with 0073 stamped and the original compatibility absent: held without advising a deploy', async () => {
+  const g = await factoryGateway();
+  factoryAttempt(g, FIRST);
+  assert.equal(migrate(g.db, { stamp: 3 }).signal, 'SIGKILL');
+  fs.rmSync(compat(g));
+  assertFactoryHeld(g, MISSING_EVIDENCE);
+  assertHazardsStamped(g);
+});
+
 test('factory: the hazard list is unavailable: held; the retry keeps it unavailable and completes', async () => {
   const g = await cutRetryAt73();
   rewriteJson(payload(g, RETRY, 'pending-switch.json'), (r) => ({ ...r, boot_owned: null }));

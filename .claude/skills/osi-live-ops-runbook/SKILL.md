@@ -207,6 +207,15 @@ deploy again, the same way.
   higher version is applied below the pending ones: `references/repair.md`,
   "A deploy cut after the renumber (#759)". Never answer such a failed
   deploy with an older release.
+  On a factory layout (a regular `flows.json`, nothing switched in yet) the
+  schema record of the verified legacy capture stands in for the active
+  payload's. The gateway is held there too when the database advanced and no
+  record explains it, or when the new payload for the reached schema cannot be
+  started: run the deploy again. When the `HELD:` line says the schema the
+  served flows ran on cannot be established, do not run the deploy and do not
+  remove a pending-switch record or the capture: the gateway's owner leads the
+  recovery. The deploy refuses that state too. A record that starts at the
+  live ledger does not show an untouched database.
 - Cut after the last migration and before the switch: the boot switches
   forward to the new payload (`unverified`, its health check owed to the
   next deploy). Run the deploy again, the same way: it runs the owed check
