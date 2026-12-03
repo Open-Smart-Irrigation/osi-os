@@ -1,4 +1,5 @@
 import type {DripTileView, TileFeature, TileRef, TileTerrain, TileView, Tier} from './types';
+import {DAY_MS, HOUR_MS, localDayStart} from './time';
 
 // The map is one tile taller than the 30 x 17 tile landscape view, so there the camera hardly moves
 // north or south and the default view shows both beds whole; it runs east past the view to the shared
@@ -26,6 +27,26 @@ export const FARM_SITES = Object.freeze({
   pump: PUMP,
   firstBed: Object.freeze({x: BED_A_TOP_LEFT.x, y: BED_A_TOP_LEFT.y + 7}),
 });
+export const STORY_SITES = Object.freeze({
+  market: Object.freeze({x: 36, y: PATH_ROW - 1}),
+  transplant: Object.freeze({x: BED_B_TOP_LEFT.x, y: BED_B_TOP_LEFT.y + 3}),
+  nextTransplant: Object.freeze({x: BED_B_TOP_LEFT.x + 1, y: BED_B_TOP_LEFT.y + 3}),
+  maraFarm: Object.freeze({x: 8, y: 8}),
+  maraMarket: Object.freeze({x: 38, y: PATH_ROW - 2}),
+  maraWell: Object.freeze({x: 40, y: PATH_ROW - 1}),
+});
+export function maraMoved(start: number, now: number): boolean {
+  return now >= localDayStart(start) + 2 * DAY_MS + 6 * HOUR_MS;
+}
+export function maraSite(start: number, now: number): TileRef {
+  const midnight = localDayStart(now);
+  const day = (midnight - localDayStart(start)) / DAY_MS;
+  if (day >= 6 && day < 13 && now >= midnight + 6 * HOUR_MS && now < midnight + 10 * HOUR_MS) {
+    return STORY_SITES.maraWell;
+  }
+  return maraMoved(start, now) ? STORY_SITES.maraMarket : STORY_SITES.maraFarm;
+}
+const MARKET_COUNTER = {feature: 'market', walkable: false} as const;
 /** The drip header runs along bed A's west edge, on the yard, from the top lateral to the supply row. */
 const HEADER_X = BED_A_TOP_LEFT.x - 1;
 const LATERAL_ROWS = [0, 2, 4, 6].map(dy => BED_A_TOP_LEFT.y + dy);
@@ -72,14 +93,15 @@ const FEATURES: readonly {at: TileRef; feature: TileFeature; tier?: Tier; walkab
   {at: at(HEADER_X, TANK_TILE.y), feature: 'flow-meter', tier: 2},
 ];
 
-export function farmMap(tier: Tier): readonly TileView[] {
+export function farmMap(tier: Tier, story = false): readonly TileView[] {
   const tiles: TileView[] = [];
   for (let y = 0; y < FARM_HEIGHT; y++) {
     for (let x = 0; x < FARM_WIDTH; x++) {
       const here = Object.freeze({x, y});
       const bed = inRect(here, BED_A_TOP_LEFT, 8, 8) ? 'A' : inRect(here, BED_B_TOP_LEFT, 6, 4) ? 'B' : null;
       const hedge = y === 0 || y === FARM_HEIGHT - 1 || x === 0 || (x === FARM_WIDTH - 1 && y !== PATH_ROW);
-      const object = FEATURES.find(item => item.at.x === x && item.at.y === y && (item.tier ?? 0) <= tier);
+      const object = story && x === STORY_SITES.market.x && y === STORY_SITES.market.y ? MARKET_COUNTER
+        : FEATURES.find(item => item.at.x === x && item.at.y === y && (item.tier ?? 0) <= tier);
       const houseWall = isFarmhouseTile(here)
         && !inRect(here, at(HOUSE_TOP_LEFT.x + 1, HOUSE_TOP_LEFT.y + 1), 2, 2);
       const path = (y === PATH_ROW && x >= DOOR.x) || (x === DOOR.x && y >= DOOR.y && y <= PATH_ROW);

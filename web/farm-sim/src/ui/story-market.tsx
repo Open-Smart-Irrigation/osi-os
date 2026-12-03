@@ -1,0 +1,102 @@
+import {useState} from 'preact/hooks';
+import {STORY_MARKET, type StoryMarket, type StoryMarketCommand} from '../core/story-market';
+import {localDate, localHour} from '../core/time';
+import {clockLabel} from './field-observations';
+
+function credits(minor: number) { return (minor / 100).toFixed(2); }
+
+export function DeniCounter({market, hours, now, notice, trade, close, seeMara}: {
+  market: ReturnType<StoryMarket['view']>;
+  hours: Pick<StoryMarket, 'bookingOpen' | 'bookingClose' | 'deliveryOpen' | 'deliveryClose'>;
+  now: number;
+  notice?: string;
+  trade(command: StoryMarketCommand): void;
+  close(): void;
+  seeMara?(): void;
+}) {
+  const [tab, setTab] = useState<'sell' | 'buy'>('sell');
+  const [weight, setWeight] = useState('');
+  const [promise, setPromise] = useState<number>(STORY_MARKET.crateGrams);
+  const [pending, setPending] = useState<{command: StoryMarketCommand; label: string}>();
+  const grams = weight === '' ? market.unsoldGrams : Number(weight);
+  const validWeight = Number.isSafeInteger(grams) && grams > 0 && grams <= market.unsoldGrams;
+  const booking = now >= hours.bookingOpen && now < hours.bookingClose;
+  const locked = now >= hours.bookingClose && now < hours.deliveryOpen;
+  const delivery = !market.order.receipt && now >= hours.deliveryOpen && now < hours.deliveryClose;
+  const dayTime = (at: number) => localDate(at) + ' · ' + clockLabel(localHour(at));
+  const amount = validWeight ? credits(grams * STORY_MARKET.pricePerGram) : undefined;
+
+  return <section class="game-panel floating story-counter" role="dialog" aria-label="Deni’s counter">
+    <header><h2>Deni’s counter</h2><button autoFocus onClick={close}>Back to farm</button></header>
+    <p class="counter-totals"><b>{credits(market.money)} credits</b><span>{market.unsoldGrams} g tomatoes</span></p>
+    <nav class="panel-actions" aria-label="Counter">
+      <button aria-pressed={tab === 'sell'} onClick={() => { setPending(undefined); setTab('sell'); }}>Sell</button>
+      <button aria-pressed={tab === 'buy'} onClick={() => { setPending(undefined); setTab('buy'); }}>Buy</button>
+    </nav>
+    {tab === 'sell' ? <>
+      <p>{credits(STORY_MARKET.pricePerGram * 100)} credits per 100 g</p>
+      {now < hours.bookingOpen && <p>“I’ll have the kitchen’s order on the board on {localDate(hours.bookingOpen)}.”</p>}
+      <label>Tomatoes to weigh (g)
+        <input type="number" inputMode="numeric" min="1" max={market.unsoldGrams} value={weight || market.unsoldGrams}
+          onInput={event => {setPending(undefined); setWeight(event.currentTarget.value);}} />
+      </label>
+      <div class="panel-actions">
+        <button disabled={!validWeight} onClick={() => setPending({
+          command: {kind: 'sellProduce', grams, quote: market.quote}, label: `Sell ${grams} g for ${amount} credits`,
+        })}>Weigh sale</button>
+        {delivery && <button disabled={!validWeight} onClick={() => setPending({
+          command: {kind: 'deliverProduce', grams, quote: market.quote}, label: `Deliver ${grams} g for ${amount} credits`,
+        })}>Deliver to the kitchen</button>}
+      </div>
+      {booking && <>
+        <p>“The kitchen asked for a full crate. Tell me what you can bring, and I’ll find the rest.”</p>
+        <label>Promise for the kitchen (g)
+          <input type="number" inputMode="numeric" min="0" max={STORY_MARKET.crateGrams}
+            value={promise} onInput={event => {
+              setPending(undefined);
+              setPromise(Number(event.currentTarget.value));
+            }} />
+        </label>
+        <p>Revise by {dayTime(hours.bookingClose)}. Delivery closes {dayTime(hours.deliveryClose)}.</p>
+        <button disabled={!Number.isSafeInteger(promise) || promise < 0 || promise > STORY_MARKET.crateGrams} onClick={() =>
+          setPending({command: {kind: 'promiseDelivery', grams: promise, quote: market.quote},
+            label: promise ? `Promise ${promise} g` : 'Leave the order open'})}>Review promise</button>
+      </>}
+      {locked && market.order.promisedGrams > 0 && <div>
+        <p>Order locked. Deliver from {dayTime(hours.deliveryOpen)}.</p>
+        {market.order.shortageReported
+          ? <p>“I told them I’d know by now. I’ll call again. Bring what you’ve got in the morning.”</p>
+          : <button onClick={() => trade({kind: 'reportShortfall', quote: market.quote})}>Tell Deni you’ll be short</button>}
+      </div>}
+      {delivery && <div class="panel-actions"><button onClick={() => setPending({
+        command: {kind: 'finishDelivery', quote: market.quote},
+        label: market.order.deliveredGrams > 0 ? 'Finish this delivery' : 'Nothing today',
+      })}>{market.order.deliveredGrams > 0 ? 'Finish delivery' : 'Nothing today'}</button></div>}
+      {market.order.promisedGrams > 0 && <p>{market.order.deliveredGrams} / {market.order.promisedGrams} g delivered</p>}
+      {market.order.receipt && <>
+        <p>{market.order.receipt.status === 'fulfilled' ? '“That’s what you put down. Same line next week?”'
+          : market.order.receipt.status === 'short' ? '“Here’s what these come to. I’ll see who still has some.”'
+          : '“Bring what you pick next week. I can weigh it when you get here.”'}</p>
+        <p>{market.order.receipt.deliveredGrams} g to the kitchen · {credits(market.order.receipt.basePayment)} credits paid
+          · {credits(market.order.receipt.bonus)} credits bonus</p>
+        {seeMara && <button onClick={seeMara}>See Mara at her table</button>}
+      </>}
+    </> : <>
+      <p>Four tomato seedlings · {credits(STORY_MARKET.seedlingPackPrice)} credits</p>
+      <p>{market.seedlings} seedlings on hand</p>
+      <button disabled={market.money < STORY_MARKET.seedlingPackPrice} onClick={() => setPending({
+        command: {kind: 'buySeedlings', packs: 1, quote: market.quote},
+        label: `Buy four seedlings for ${credits(STORY_MARKET.seedlingPackPrice)} credits`,
+      })}>Review purchase</button>
+    </>}
+    {pending && <div class="counter-confirm">
+      <p>{pending.label}</p>
+      <div class="panel-actions"><button onClick={() => {
+        trade(pending.command);
+        setPending(undefined);
+        if (pending.command.kind === 'sellProduce' || pending.command.kind === 'deliverProduce') setWeight('');
+      }}>Confirm</button><button onClick={() => setPending(undefined)}>Cancel</button></div>
+    </div>}
+    {notice && <p role="status">{notice}</p>}
+  </section>;
+}

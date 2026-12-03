@@ -70,6 +70,7 @@ export interface ReplayHeader {
   pauseWhilePhoneOpen: boolean;
   moistureLens: boolean;
   hints: boolean;
+  story?: 'blue-crate-v1';
 }
 
 export interface Save {
@@ -81,7 +82,7 @@ export interface Save {
 
 export type TileTerrain = 'laterite' | 'grass' | 'path' | 'tilled';
 export type TileFeature = 'house' | 'bed' | 'door' | 'lamp' | 'tank' | 'pump' | 'well'
-  | 'shared-well' | 'acacia' | 'hedge' | 'rock' | 'tuft' | 'nursery'
+  | 'shared-well' | 'acacia' | 'hedge' | 'rock' | 'tuft' | 'nursery' | 'market'
   | 'probe' | 'gateway' | 'rain-gauge' | 'flow-meter' | 'valve';
 export type CropSpriteStage = 'transplant' | 'vegetative' | 'flowering' | 'green-fruit' | 'ripe-fruit';
 export type CropStressState = 'turgid' | 'rolling' | 'grey-green' | 'wilted' | 'dead';
@@ -183,6 +184,7 @@ export interface WorldDayView {
 }
 
 export interface ViewModel {
+  readonly story?: {readonly mara: TileRef; readonly tableAtMarket: boolean};
   /** Current simulator time in epoch milliseconds. */
   readonly simNow: number;
   /** Fixed OSI tier for this run. */

@@ -12,7 +12,7 @@ const TOOL_NAMES: Record<ToolId, string> = {
   hoe: 'Hoe', seedling: 'Seedling', can: 'Watering can', jerrycan: 'Jerrycan', basket: 'Basket',
 };
 /** Real time for `step`: none while a panel that blocks input (facilitator or About) or the sleep screen is up. */
-export function frameDelta(realMs: number, panel: 'facilitator' | 'about' | 'receipt' | 'book' | undefined, sleeping: boolean): number {
+export function frameDelta(realMs: number, panel: string | undefined, sleeping: boolean): number {
   return panel !== undefined || sleeping ? 0 : realMs;
 }
 

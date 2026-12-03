@@ -151,6 +151,9 @@ button:disabled { opacity: .55; cursor: default; }
 .calculator input { width: 6rem; }
 .calculator output { font-weight: 700; }
 .panel-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 9px 0; }
+.counter-totals { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.story-counter input { display: block; width: 7rem; margin-top: 4px; }
+.counter-confirm { padding: 0 8px; border-top: 1px solid var(--frame); }
 
 .report { width: min(920px, calc(100% - 24px)); }
 .report-table { overflow: auto; max-height: 54vh; }

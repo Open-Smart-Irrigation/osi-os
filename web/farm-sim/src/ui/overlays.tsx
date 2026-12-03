@@ -1,6 +1,7 @@
 import {useState} from 'preact/hooks';
 import type {RunFeedback} from '../core/replay';
 import type {SliceReport} from '../core/report';
+import type {OrderReceipt} from '../core/story-market';
 import type {ReplayHeader, Scenario, Tier, WorldDayView} from '../core/types';
 
 export const TIER_NAMES = ['Manual farm', 'Soil readings', 'Water demand', 'Phone valve', 'Automatic trigger'] as const;
@@ -51,12 +52,16 @@ function WaterRow({day}: {day: Omit<WorldDayView, 'date' | 'at' | 'meanKs' | 'st
 }
 
 /** Core builds the T4 comparison into the report. */
-export function Report({report, restart, exportLog}: {report: SliceReport; restart(): void; exportLog(): void}) {
+export function Report({report, order, restart, exportLog}: {
+  report: SliceReport; order?: OrderReceipt; restart(): void; exportLog(): void;
+}) {
   const {comparison} = report;
   return <section class="game-panel floating report" aria-label="Slice report">
     <header><h2>Farm report <small>game</small></h2></header>
     <p><b>{report.total.pickedKg} kg</b> picked · <b>{report.total.stressDays}</b> bed A stress days</p>
     {comparison && <p>{comparison}</p>}
+    {order && <p>Kitchen order · {order.promisedGrams ? `${order.deliveredGrams} of ${order.promisedGrams} g delivered`
+      : `${order.deliveredGrams} g delivered without a promise`} · {(order.bonus / 100).toFixed(2)} credits bonus</p>}
     <div class="report-table" tabIndex={0}>
       <table>
         <thead><tr><th>Farm date</th><th>Rain (mm)</th><th>Can / tap / valve (L)</th>

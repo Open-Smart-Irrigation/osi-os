@@ -1,0 +1,175 @@
+import {DAY_MS, HOUR_MS, localDayStart} from './time';
+
+export const STORY_MARKET = Object.freeze({
+  crateGrams: 1500,
+  pricePerGram: 10,
+  orderBonusPerGram: 1,
+  seedlingsPerPack: 4,
+  seedlingPackPrice: 200,
+  stockDays: 3,
+});
+
+export type OrderReceipt = Readonly<{
+  at: number;
+  status: 'open' | 'fulfilled' | 'short';
+  promisedGrams: number;
+  deliveredGrams: number;
+  basePayment: number;
+  bonus: number;
+}>;
+
+type MarketAction =
+  | {kind: 'sellProduce' | 'promiseDelivery' | 'deliverProduce'; grams: number}
+  | {kind: 'buySeedlings'; packs: number}
+  | {kind: 'finishDelivery' | 'reportShortfall'};
+
+export type StoryMarketCommand = MarketAction & {quote: number};
+
+type Refusal = 'stale' | 'quantity' | 'stock' | 'funds' | 'closed' | 'invalid';
+type MarketResult = {ok: true} | {ok: false; reason: Refusal};
+type Lot = {expiresAt: number; grams: number};
+
+function quantity(value: number, min: number, max: number): boolean {
+  return Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+/** Weighed stock and payment belong to the story, separate from physical yield. */
+export class StoryMarket {
+  readonly bookingOpen: number;
+  readonly bookingClose: number;
+  readonly deliveryOpen: number;
+  readonly deliveryClose: number;
+  private lots: Lot[] = [];
+  private unsoldGrams = 0;
+  private spoiledGrams = 0;
+  private money = 0;
+  private seedlings = STORY_MARKET.seedlingsPerPack;
+  private quote = 0;
+  private promisedGrams = 0;
+  private deliveredGrams = 0;
+  private shortageReported = false;
+  private receipt: OrderReceipt | null = null;
+
+  constructor(start: number) {
+    const midnight = localDayStart(start);
+    this.bookingOpen = midnight + 6 * DAY_MS + 6 * HOUR_MS;
+    this.bookingClose = midnight + 12 * DAY_MS + 20 * HOUR_MS;
+    this.deliveryOpen = midnight + 13 * DAY_MS + 6 * HOUR_MS;
+    this.deliveryClose = midnight + 13 * DAY_MS + 20 * HOUR_MS;
+  }
+
+  harvest(grams: number, at: number): void {
+    if (!Number.isSafeInteger(grams) || grams <= 0) throw new RangeError('Invalid harvest weight');
+    const expiresAt = localDayStart(at) + STORY_MARKET.stockDays * DAY_MS;
+    const previous = this.lots[this.lots.length - 1];
+    if (previous?.expiresAt === expiresAt) previous.grams += grams;
+    else this.lots.push({expiresAt, grams});
+    this.unsoldGrams += grams;
+    this.quote++;
+  }
+
+  advance(at: number) {
+    let expired = 0;
+    while (this.lots.length && this.lots[0].expiresAt <= at) expired += this.lots.shift()!.grams;
+    if (expired) {
+      this.unsoldGrams -= expired;
+      this.spoiledGrams += expired;
+      this.quote++;
+    }
+    const closed = !this.receipt && at >= this.deliveryClose;
+    if (closed) {
+      this.settle(this.deliveryClose);
+      this.quote++;
+    }
+    return expired || closed ? {expired, closed} : undefined;
+  }
+
+  get canPlant(): boolean { return this.seedlings > 0; }
+
+  planted(): void {
+    if (!this.canPlant) throw new Error('No seedling left to plant');
+    this.seedlings--;
+    this.quote++;
+  }
+
+  apply(cmd: StoryMarketCommand, at: number): MarketResult {
+    this.advance(at);
+    if (cmd.quote !== this.quote) return {ok: false, reason: 'stale'};
+    switch (cmd.kind) {
+      case 'promiseDelivery':
+        if (at < this.bookingOpen || at >= this.bookingClose) return {ok: false, reason: 'closed'};
+        if (!quantity(cmd.grams, 0, STORY_MARKET.crateGrams)) return {ok: false, reason: 'quantity'};
+        this.promisedGrams = cmd.grams;
+        break;
+      case 'buySeedlings': {
+        if (!quantity(cmd.packs, 1, Math.floor(Number.MAX_SAFE_INTEGER / STORY_MARKET.seedlingPackPrice))) {
+          return {ok: false, reason: 'quantity'};
+        }
+        const cost = cmd.packs * STORY_MARKET.seedlingPackPrice;
+        if (cost > this.money) return {ok: false, reason: 'funds'};
+        this.money -= cost;
+        this.seedlings += cmd.packs * STORY_MARKET.seedlingsPerPack;
+        break;
+      }
+      case 'deliverProduce':
+      case 'sellProduce':
+        if (cmd.kind === 'deliverProduce' && !this.acceptsDelivery(at)) return {ok: false, reason: 'closed'};
+        if (!Number.isSafeInteger(cmd.grams) || cmd.grams <= 0) return {ok: false, reason: 'quantity'};
+        if (cmd.grams > this.unsoldGrams) return {ok: false, reason: 'stock'};
+        this.sell(cmd.grams);
+        if (cmd.kind === 'deliverProduce') this.deliveredGrams += cmd.grams;
+        break;
+      case 'finishDelivery':
+        if (!this.acceptsDelivery(at)) return {ok: false, reason: 'closed'};
+        this.settle(at);
+        break;
+      case 'reportShortfall':
+        if (at < this.bookingClose || at >= this.deliveryOpen || !this.promisedGrams || this.shortageReported) {
+          return {ok: false, reason: 'closed'};
+        }
+        this.shortageReported = true;
+        break;
+      default:
+        return {ok: false, reason: 'invalid'};
+    }
+    this.quote++;
+    return {ok: true};
+  }
+
+  private acceptsDelivery(at: number): boolean {
+    return !this.receipt && at >= this.deliveryOpen && at < this.deliveryClose;
+  }
+
+  private sell(grams: number): void {
+    this.unsoldGrams -= grams;
+    this.money += grams * STORY_MARKET.pricePerGram;
+    let remaining = grams;
+    while (remaining > 0) {
+      const lot = this.lots[0];
+      const sold = Math.min(remaining, lot.grams);
+      remaining -= sold;
+      lot.grams -= sold;
+      if (lot.grams === 0) this.lots.shift();
+    }
+  }
+
+  private settle(at: number): void {
+    const {promisedGrams, deliveredGrams} = this;
+    const status = promisedGrams === 0 ? 'open' : deliveredGrams >= promisedGrams ? 'fulfilled' : 'short';
+    const bonus = status === 'fulfilled' ? promisedGrams * STORY_MARKET.orderBonusPerGram : 0;
+    this.money += bonus;
+    this.receipt = Object.freeze({at, status, promisedGrams, deliveredGrams, bonus,
+      basePayment: deliveredGrams * STORY_MARKET.pricePerGram});
+  }
+
+  view() {
+    const {unsoldGrams, spoiledGrams, money, seedlings, quote, promisedGrams, deliveredGrams, receipt} = this;
+    return {unsoldGrams, spoiledGrams, money, seedlings, quote, order: {
+      promisedGrams, deliveredGrams, receipt, shortageReported: this.shortageReported,
+    }};
+  }
+
+  snapshot() {
+    return {...this.view(), lots: this.lots.map(lot => ({...lot}))};
+  }
+}

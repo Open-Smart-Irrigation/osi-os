@@ -5,7 +5,7 @@ import type {Crop} from './crop';
 import {carryTripMs, facingFor, LABOUR, LABOUR_REST_MS, spendEnergy} from './labour';
 import type {Facing, PlayerActivity} from './labour';
 import {
-  BED_A_AREA_M2, BED_A_ZONE, DRIP_TILES, FARM_HEIGHT, FARM_WIDTH, farmMap, START_TILE, tileIndex,
+  BED_A_AREA_M2, BED_A_ZONE, DRIP_TILES, FARM_HEIGHT, FARM_WIDTH, farmMap, maraMoved, maraSite, START_TILE, STORY_SITES, tileIndex,
 } from './map';
 import {
   layerKpa, querySoil, rainRunoffFraction, rootShares, SATURATION, soilFromDepletion,
@@ -154,7 +154,7 @@ export class World {
   constructor(header: ReplayHeader, scenario: Scenario, weather: WeatherSource = new Weather(header.seed)) {
     this.header = Object.freeze({...header});
     this.weather = weather;
-    this.map = farmMap(header.tier);
+    this.map = farmMap(header.tier, header.story !== undefined);
     this.committed = this.valveSettledAt = this.busyUntil = this.activityUntil = header.start;
     this.wellYieldL = scenario.initial.wellYieldLiters;
     this.water = waterState(scenario.initial.tankLiters, scenario.initial.wellLiters, this.wellYieldL);
@@ -168,9 +168,11 @@ export class World {
     for (const tile of this.map) {
       if (!tile.bed) continue;
       const inA = tile.bed === 'A';
+      const storyTransplant = header.story !== undefined
+        && tile.at.x === STORY_SITES.transplant.x && tile.at.y === STORY_SITES.transplant.y;
       const plot: Plot = {
-        at: tile.at, bed: tile.bed, tilled: inA, column: inA ? a : b,
-        crop: inA ? planted : null, exposure: blankExposure(),
+        at: tile.at, bed: tile.bed, tilled: inA || storyTransplant, column: inA ? a : b,
+        crop: inA ? planted : storyTransplant ? tomato() : null, exposure: blankExposure(),
       };
       this.plots.push(plot);
       this.byTile.set(tileIndex(tile.at), plot);
@@ -626,6 +628,7 @@ export class World {
   }
 
   tileAt(at: TileRef): TileView | undefined { return this.map[tileIndex(at)]; }
+  hasCrop(at: TileRef): boolean { return this.byTile.get(tileIndex(at))?.crop != null; }
   get playerTile(): TileRef { return this.playerAt; }
   get manualTapOpen(): boolean { return this.manual !== null; }
   get energyLeft(): number { return this.energy; }
@@ -684,6 +687,9 @@ export class World {
     return Object.freeze({
       simNow: at, tier: this.header.tier, phoneOpen: options.phoneOpen ?? false,
       map: Object.freeze({width: FARM_WIDTH, height: FARM_HEIGHT, tiles: Object.freeze(tiles)}),
+      ...(this.header.story ? {story: Object.freeze({
+        mara: maraSite(this.header.start, at), tableAtMarket: maraMoved(this.header.start, at),
+      })} : {}),
       plants: Object.freeze(plants),
       player: Object.freeze({at: this.playerAt, facing: this.facing, energy: this.energy,
         activity: at < this.activityUntil ? this.activity : 'idle'}),

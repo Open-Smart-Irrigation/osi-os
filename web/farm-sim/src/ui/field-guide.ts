@@ -42,12 +42,14 @@ export function houseSleepLabel(vm: ViewModel) {
 
 /** Pointer clicks on any part of the house route to its door. A shifted bed click feels the soil. */
 export function pointerMark(vm: ViewModel, tile: TileRef, tool: ToolId, shift: boolean): FieldMark {
+  if (vm.story?.mara.x === tile.x && vm.story.mara.y === tile.y) return {tile, label: 'Talk to Mara'};
   if (atWeighTable(tile)) return {tile, label: 'Field book'};
   if (isFarmhouseTile(tile)) return {tile: FARM_SITES.houseDoor, label: houseSleepLabel(vm)};
   const cell = tileAt(vm.map, tile);
   if (cell?.bed) return shift ? {tile, label: 'Feel soil'} : toolMark(vm, tile, tool);
   if (cell?.feature === 'pump' || cell?.feature === 'well') return {tile, label: 'Pump'};
   if (cell?.feature === 'nursery') return {tile, label: 'Nursery'};
+  if (cell?.feature === 'market') return {tile, label: 'Deni’s counter'};
   if (cell?.feature === 'tank' || cell?.feature === 'shared-well') {
     if (!shift && (tool === 'can' || tool === 'jerrycan')) return toolMark(vm, tile, tool);
     return {tile, label: cell.feature === 'tank' && vm.tier < 3 ? 'Toggle tap' : 'Inspect'};

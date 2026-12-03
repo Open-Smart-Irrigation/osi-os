@@ -65,7 +65,7 @@ test('atlas and font bytes reproduce locally and the atlas layout and pixels mat
   assert.deepEqual(first.fontPng, second.fontPng);
   assert.equal(JSON.stringify(first.atlas), JSON.stringify(second.atlas));
   assert.equal(JSON.stringify(first.font), JSON.stringify(second.font));
-  assert.equal(first.atlas.hash, '46v3rlp2IZcybdIRXht3QdiK5mq36EVutXPuIiXnK_8');
+  assert.equal(first.atlas.hash, 'n9AwSZPIIuVrri91dbUK32t4cNfJDQ_VmEnCjZu0euU');
   assert.equal(first.atlas.image, `atlas-${first.atlas.hash}.png`);
   assert.deepEqual([first.png.readUInt32BE(16), first.png.readUInt32BE(20)], [2048, 2048]);
   assert.deepEqual([first.png[24], first.png[25]], [8, 6]);

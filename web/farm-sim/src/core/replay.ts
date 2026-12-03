@@ -1,7 +1,7 @@
 import {sha256} from '@noble/hashes/sha256';
 import {utf8ToBytes} from '@noble/hashes/utils';
 import type {Command} from './commands';
-import {FARM_SITES} from './map';
+import {FARM_SITES, maraSite, STORY_SITES} from './map';
 import {GameLog} from './log';
 import {FarmOsiAdapter} from './osi/adapter';
 import type {PhoneWrite} from './osi/bridge';
@@ -9,7 +9,9 @@ import {PLANS_PATH} from './osi/farm-builder';
 import type {DemoResponse} from './osi/types';
 import {playerAction, withinReach} from './player-actions';
 import {bedtimeCard, openedValveRuns, sliceReport, type SliceReport} from './report';
-import {scenarioById} from './scenario';
+import {scenarioById, STORY_CHAPTER, STORY_SCENARIO} from './scenario';
+import {StoryMarket, type StoryMarketCommand} from './story-market';
+import type {StoryBeat, StoryOpening, StoryPlace} from './story-scenes';
 import {DAY_MS, sleepUntil} from './time';
 import {Tutorial} from './tutorial';
 import type {ReplayHeader, Run, Save, ViewModel, WorldDayView} from './types';
@@ -40,6 +42,9 @@ export class FarmRun implements Run {
   private readonly checkpoints: Save['checkpoints'] = [];
   private readonly eventLog = new GameLog();
   private readonly tutorial: Tutorial;
+  private readonly market?: StoryMarket;
+  private readonly opening?: StoryOpening;
+  private readonly storyRead = new Set<StoryBeat>();
   private readonly end: number;
   private frame?: Generator<void>;
   private tick = 0;
@@ -58,10 +63,15 @@ export class FarmRun implements Run {
     const scenario = scenarioById(header.scenario);
     if (header.format !== 1 || typeof header.build !== 'string' || !scenario.tiers.includes(header.tier)
       || header.seed !== scenario.seed || header.start !== scenario.start || ![75, 150, 300].includes(header.pace)
+      || (header.story !== undefined && (header.story !== STORY_CHAPTER || scenario !== STORY_SCENARIO || header.tier !== 0))
       || [header.hints, header.moistureLens, header.pauseWhilePhoneOpen].some(value => typeof value !== 'boolean')) {
       throw new RangeError('Invalid farm replay header');
     }
     this.header = Object.freeze({...header});
+    if (header.story) {
+      this.market = new StoryMarket(header.start);
+      this.opening = {filled: false, watered: false, picked: false, visitedCounter: false, tendedSecondRow: false};
+    }
     this.end = header.start + 14 * DAY_MS;
     this.tutorial = new Tutorial(header.start, header.hints && scenario.tutorial, header.tier);
     this.adapter = new FarmOsiAdapter({
@@ -176,12 +186,59 @@ export class FarmRun implements Run {
       case 'move': world.move(at, cmd.dx, cmd.dy); break;
       case 'interact':
       case 'useTool': {
+        if (cmd.kind === 'interact' && this.opening) {
+          const mara = maraSite(this.header.start, at);
+          if (cmd.tile.x === mara.x && cmd.tile.y === mara.y) {
+            if (withinReach(world.playerTile, mara) && !world.isBusy(at) && !this.isPhoneOpen()) {
+              this.notice = undefined;
+              this.eventLog.append(at, 'story_mara', {});
+            }
+            break;
+          }
+        }
+        if (cmd.kind === 'interact' && this.opening && world.tileAt(cmd.tile)?.feature === 'market') {
+          if (!withinReach(world.playerTile, cmd.tile) || world.isBusy(at) || this.isPhoneOpen()) break;
+          this.eventLog.append(at, 'story_counter', {firstVisit: !this.opening.visitedCounter});
+          this.opening.visitedCounter = true;
+          this.notice = undefined;
+          break;
+        }
+        if (cmd.kind === 'useTool' && cmd.tool === 'seedling' && this.market && !this.market.canPlant) {
+          this.notice = 'Buy more seedlings at Deni’s counter.';
+          break;
+        }
         const result = playerAction(world, at, this.header.tier, cmd);
         this.notice = result.text;
         this.tutorial.action(result, at);
-        if (result.pickedKg) this.eventLog.append(at, 'harvest', {tile: cmd.tile, kg: result.pickedKg});
+        if (this.opening && cmd.kind === 'useTool' && cmd.tool === 'can') {
+          if (result.collectedLiters) this.opening.filled = true;
+          if (result.decision === 'can' && cmd.tile.x === STORY_SITES.transplant.x
+            && cmd.tile.y === STORY_SITES.transplant.y) this.opening.watered = true;
+          if (result.decision === 'can' && cmd.tile.x === STORY_SITES.nextTransplant.x
+            && cmd.tile.y === STORY_SITES.nextTransplant.y && world.hasCrop(cmd.tile)) this.opening.tendedSecondRow = true;
+        }
+        if (result.pickedKg) {
+          if (this.opening) this.opening.picked = true;
+          this.market?.harvest(Math.round(result.pickedKg * 1000), at);
+          this.eventLog.append(at, 'harvest', {tile: cmd.tile, kg: result.pickedKg});
+        }
+        if (result.decision === 'plant') this.market?.planted();
         break;
       }
+      case 'sellProduce':
+      case 'buySeedlings':
+      case 'promiseDelivery':
+      case 'deliverProduce':
+      case 'finishDelivery':
+      case 'reportShortfall':
+        this.trade(cmd, at);
+        break;
+      case 'storyRead':
+        if (this.storyBeat(cmd.place) === cmd.beat) {
+          this.storyRead.add(cmd.beat);
+          this.eventLog.append(at, 'story_read', {beat: cmd.beat});
+        }
+        break;
       case 'phoneOpen': this.adapter.setPhoneOpen(true); break;
       case 'phoneClose': this.adapter.setPhoneOpen(false); break;
       case 'sleep':
@@ -195,6 +252,27 @@ export class FarmRun implements Run {
         this.revision++;
         break;
     }
+  }
+
+  private trade(cmd: StoryMarketCommand, at: number): void {
+    if (!this.market || !withinReach(this.adapter.world.playerTile, STORY_SITES.market) || this.isPhoneOpen()) {
+      this.notice = 'Go to Deni’s counter to trade.';
+      return;
+    }
+    const result = this.market.apply(cmd, at);
+    if (result.ok) {
+      this.notice = undefined;
+      this.eventLog.append(at, 'story_market', {action: cmd.kind, market: this.market.view()});
+      return;
+    }
+    this.notice = {
+      stale: 'The quote changed. Check the total and try again.',
+      quantity: 'Choose a valid amount.',
+      stock: 'You have fewer tomatoes available.',
+      funds: 'You need more money for this purchase.',
+      closed: 'That order window is closed.',
+      invalid: 'Choose a trade at the counter.',
+    }[result.reason];
   }
 
   private collectEvents(): void {
@@ -223,6 +301,8 @@ export class FarmRun implements Run {
         this.triggerAt = at;
       } else this.eventLog.append(at, type, event);
     }
+    if (this.market?.advance(this.now)) this.eventLog.append(this.now, 'story_market',
+      {action: 'advance', market: this.market.view()});
     if (events.length > 0) this.revision++;
     this.tutorial.observe(this.adapter);
     if (this.complete && !this.report) {
@@ -308,12 +388,39 @@ export class FarmRun implements Run {
   }
 
   eventsSince(seq: number) { return this.eventLog.since(seq); }
+  marketView() { return this.market?.view(); }
+  marketHours() {
+    const market = this.market;
+    return market && {
+      bookingOpen: market.bookingOpen, bookingClose: market.bookingClose,
+      deliveryOpen: market.deliveryOpen, deliveryClose: market.deliveryClose,
+    };
+  }
+  storyOpening() { return this.opening && {...this.opening}; }
+  storyHasRead(beat: StoryBeat): boolean { return this.storyRead.has(beat); }
+  storyBeat(place: StoryPlace): StoryBeat | undefined {
+    if (!this.opening || !this.market) return;
+    const player = this.adapter.world.playerTile;
+    if (place === 'counter' && withinReach(player, STORY_SITES.market)) {
+      if (!this.storyHasRead('scale')) return 'scale';
+    } else if (place === 'mara' && withinReach(player, maraSite(this.header.start, this.now))) {
+      if (this.market.view().order.receipt && !this.storyHasRead('repair')) return 'repair';
+      if (maraSite(this.header.start, this.now) === STORY_SITES.maraWell && !this.storyHasRead('well')) return 'well';
+      if (this.viewModel().sky.day > 1 && !this.storyHasRead('other-row')) return 'other-row';
+    } else if (place === 'farm') {
+      if (!this.storyHasRead('tank')) return 'tank';
+      if (this.opening.filled && !this.storyHasRead('seedling')) return 'seedling';
+      if (this.opening.watered && !this.storyHasRead('crate')) return 'crate';
+      if (this.opening.picked && this.storyHasRead('crate') && !this.storyHasRead('route')) return 'route';
+    }
+  }
 
   private checkpointHeader() {
     return {
       header: this.header, tick: this.tick, seq: this.history.length, now: this.now,
       phoneOpen: this.isPhoneOpen(), phoneNow: this.adapter.phoneNow(),
       tutorial: this.tutorial.state(),
+      ...(this.market ? {storyMarket: this.market.snapshot(), storyOpening: {...this.opening}, storyRead: [...this.storyRead]} : {}),
     };
   }
 

@@ -34,9 +34,10 @@ export class LogExport {
 
   jsonl(sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
     byte => byte.toString(16).padStart(2, '0')).join('')): string {
-    const {scenario, seed, build, tier} = this.header;
+    const {scenario, seed, build, tier, story} = this.header;
     return this.events.map(({record, offset}) => JSON.stringify({
       ...record, wall_offset_s: offset, session_id: sessionId, scenario, seed, build, tier,
+      ...(story ? {story} : {}),
     })).join('\n') + (this.events.length ? '\n' : '');
   }
 }

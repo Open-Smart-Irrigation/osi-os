@@ -1,6 +1,7 @@
 import {Container, Matrix, Sprite} from 'pixi.js';
 import {basketTarget, WEIGH_TABLE} from './market-basket';
 import {facingFor} from '../core/labour';
+import {STORY_SITES} from '../core/map';
 import type {ChoreCue} from './chore-cue';
 import {palette} from '../../art/palette';
 import {diskTexture, type FarmAtlas} from './atlas';
@@ -70,6 +71,8 @@ export class Actors {
   private readonly twine = new Container();
   private readonly pegs: Pose[] = [];
   private readonly player: Pose;
+  private mara?: Pose;
+  private sewingTable?: Pose;
   private playerActivity: ViewModel['player']['activity'] | undefined;
   private activityStart = 0;
   private lastMap: ViewModel['map'] | undefined;
@@ -140,6 +143,7 @@ export class Actors {
       case 'well': return 'water.well.hand-dug';
       case 'shared-well': return 'water.well.shared.0';
       case 'nursery': return 'structure.nursery-tray';
+      case 'market': return 'yard.market-counter';
       case 'acacia': return 'nature.acacia';
       case 'hedge': {
         // Long straight runs pick one of three clump layouts per tile, so the strip is irregular.
@@ -168,6 +172,7 @@ export class Actors {
       const beat = Math.floor(ms / 210 + prop.foot.x) % 13;
       return 'yard.hen.' + Number(beat === 2 || beat === 3 || beat === 6);
     }
+    if (prop.id === 'yard.deni.0') return 'yard.deni.' + Number(Math.floor(ms / 170) % 47 === 14);
     switch (prop.feature) {
       case 'house': return light.windowGlow > .15 ? 'structure.farmhouse.lit' : prop.id;
       case 'tank': return tankFrame(vm.water);
@@ -226,6 +231,7 @@ export class Actors {
         detail('yard.hen.0', 52, 19);
       }
       if (prop.feature === 'nursery') detail('yard.pots', 24, 2);
+      if (prop.feature === 'market') detail('yard.deni.0', -3, -9);
     }
     for (const bed of ['A', 'B'] as const) {
       const first = map.tiles.find(tile => tile.bed === bed);
@@ -279,6 +285,23 @@ export class Actors {
 
   private syncProps(vm: ViewModel, light: Lighting, ms: number, cue?: ChoreCue) {
     this.prepareProps(vm.map, light);
+    if (vm.story) {
+      this.mara ??= this.addPose(true);
+      this.sewingTable ??= this.addPose(true);
+      const foot = tileFoot(vm.story.mara);
+      const tableFoot = tileFoot(STORY_SITES.maraMarket);
+      this.mara.sprite.visible = true;
+      this.mara.blob!.visible = true;
+      this.sewingTable.sprite.visible = vm.story.tableAtMarket;
+      this.sewingTable.blob!.visible = vm.story.tableAtMarket;
+      this.place(this.mara, 'yard.mara.' + Number(Math.floor(ms / 160) % 42 === 9), foot, light, 2);
+      if (vm.story.tableAtMarket) {
+        this.place(this.sewingTable, 'yard.sewing-table', {x: tableFoot.x - 3, y: tableFoot.y + 9}, light, 2);
+      }
+    } else {
+      if (this.mara) this.mara.sprite.visible = this.mara.blob!.visible = false;
+      if (this.sewingTable) this.sewingTable.sprite.visible = this.sewingTable.blob!.visible = false;
+    }
     for (const prop of this.props) {
       if (prop.feature === 'hedge') continue;
       const {pose, foot} = prop;

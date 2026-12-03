@@ -91,6 +91,7 @@
   min-height: 30px; padding: 2px 8px; background: #f4dc8c; color: #382a22; border: 2px solid #543729;
   white-space: nowrap; font: bold 12px/1.2 system-ui, sans-serif; }
 .guide-route:active { transform: translateX(-50%); }
+.farm-compact .guide-route { min-height: 44px; }
 .near-left .guide-route { left: 0; transform: none; }
 .near-right .guide-route { left: auto; right: 0; transform: none; }
 .near-top .guide-route { top: 100%; bottom: auto; }

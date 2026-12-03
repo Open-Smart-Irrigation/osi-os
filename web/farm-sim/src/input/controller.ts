@@ -93,7 +93,9 @@ export function inputController(canvas: HTMLCanvasElement, controls: Controls) {
     const tile = pointerTile(vm, canvas.getBoundingClientRect(), event.clientX, event.clientY);
     if (!tile) return;
     const cell = tileAt(vm.map, tile);
-    if (atWeighTable(tile)) {
+    if (vm.story?.mara.x === tile.x && vm.story.mara.y === tile.y) {
+      target(tile, 'interact');
+    } else if (atWeighTable(tile)) {
       controls.openBook();
     } else if (isFarmhouseTile(tile)) {
       target(FARM_SITES.houseDoor, 'sleep');
@@ -102,7 +104,7 @@ export function inputController(canvas: HTMLCanvasElement, controls: Controls) {
       target(tile, container && !event.shiftKey ? selected : 'interact');
     } else if (cell?.bed) {
       target(tile, event.shiftKey ? 'interact' : selected);
-    } else if (cell?.feature === 'pump' || cell?.feature === 'well' || cell?.feature === 'nursery') {
+    } else if (cell?.feature === 'pump' || cell?.feature === 'well' || cell?.feature === 'nursery' || cell?.feature === 'market') {
       target(tile, 'interact');
     } else if (cell?.walkable) target(tile, 'walk');
   }

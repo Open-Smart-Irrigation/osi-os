@@ -17,6 +17,8 @@ export const SCENARIOS: readonly Scenario[] = freeze(
   [baseline, drySpell, storm] as unknown as Scenario[],
 );
 export const TUTORIAL_SCENARIO = SCENARIOS[0];
+export const STORY_SCENARIO = SCENARIOS[1];
+export const STORY_CHAPTER = 'blue-crate-v1';
 
 export function scenarioById(id: string): Scenario {
   const scenario = SCENARIOS.find(candidate => candidate.id === id);
@@ -30,6 +32,10 @@ export function defaultHeader(build: string, scenario = TUTORIAL_SCENARIO, tier:
     format: 1, build, scenario: scenario.id, seed: scenario.seed, tier, start: scenario.start,
     pace: 150, pauseWhilePhoneOpen: true, moistureLens: false, hints: true,
   };
+}
+
+export function defaultStoryHeader(build: string): ReplayHeader {
+  return {...defaultHeader(build, STORY_SCENARIO, 0), story: STORY_CHAPTER};
 }
 
 /** T2 policy converts a negative daily deficit to delivered minutes at the tank outlet. */
