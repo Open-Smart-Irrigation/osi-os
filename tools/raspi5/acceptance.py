@@ -234,7 +234,7 @@ def gui(vm, password, mode, *args):
     return result.stdout.strip()
 
 
-def first_account(vm, password, revision):
+def first_account(vm, password, revision, *, historical=False):
     with timed(vm, 'api', 90):
         checked(vm,"""for i in $(seq 1 100); do [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:1880/api/me)" = 401 ] && exit 0; sleep 2; done; exit 1""")
     if sql(vm, 'SELECT count(*) FROM users;', readonly=True) != '0':
@@ -248,9 +248,13 @@ def first_account(vm, password, revision):
             or profile.get('effectiveRole') != 'admin' or profile.get('scopedAccess') is not False
             or profile.get('verified') is not True):
         raise RuntimeError('missing GUI login and authenticated profile receipt')
-    role = 'researcher' if revision in LEGACY_RESEARCHER_FIXTURES else 'admin'
-    if sql(vm, 'SELECT username, role FROM users;', readonly=True) != f'emulator-admin|{role}':
-        raise RuntimeError(f'expected the sole new account to store role {role}')
+    roles = ('researcher',) if revision in LEGACY_RESEARCHER_FIXTURES else ('admin',)
+    if historical:
+        roles = ('admin', 'researcher')
+    account = sql(vm, 'SELECT username, role FROM users;', readonly=True)
+    name, _, role = account.partition('|')
+    if name != 'emulator-admin' or role not in roles:
+        raise RuntimeError(f'expected the sole new account to store role {" or ".join(roles)}')
     return f'stored {role}; {observed}'
 
 
@@ -375,7 +379,8 @@ JS""")
 
 
 def main(argv=None, *, board='pi5', guest_class=None, memory=(4, 8), verify_board=None):
-    ap=argparse.ArgumentParser()
+    ap=argparse.ArgumentParser(epilog='The later-boot flows cut requires fuse2fs with byte offset support, '
+                                       'fusermount3 and access to /dev/fuse inside the test slot.')
     ap.add_argument('--candidate', type=Path)
     ap.add_argument('--candidate-sha256')
     ap.add_argument('--tools-revision', help='pinned Git commit of the emulator tools checkout')
@@ -444,6 +449,12 @@ def main(argv=None, *, board='pi5', guest_class=None, memory=(4, 8), verify_boar
         ap.error('set both OSI_RASPI5_CUSTOMER_IMAGE and OSI_RASPI5_CUSTOMER_FIXTURE_DIR')
     if args.customer_fixture_only and not customer_image:
         ap.error('--customer-fixture-only requires both private fixture variables')
+    selected_cases = expected_cases(args, capability, bool(customer_image), historical=args.historical)
+    if capability == 'recovery' and selected_cases.get(FLOWS_CASES[1], False) is None:
+        try:
+            offline_flows.check_host_tools()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            ap.error(f'later-boot flows cut prerequisites: {error}')
     try:
         args.run_root = external_path(args.run_root)
         if customer_image:
@@ -711,7 +722,8 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
                     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
                         record(str(error))
                         return summarize(aborted=True)
-                stock_cases(vm, args, test, log=record, verify_board=verify_board, inspect_disk=board == 'pi4')
+                stock_cases(vm, args, test, log=record, verify_board=verify_board,
+                            inspect_disk=board == 'pi4', historical=historical)
             finally:
                 vm.stop()
             for old in UPGRADE_VERSIONS:
@@ -756,7 +768,7 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
     return summarize()
 
 
-def stock_cases(vm, args, test, *, log=print, verify_board=None, inspect_disk=False):
+def stock_cases(vm, args, test, *, log=print, verify_board=None, inspect_disk=False, historical=False):
     from radio_suite import Radio, VALVE, radio_diagnostics, run_uplinks, run_valve, valve_diagnostics
 
     def boot():
@@ -775,7 +787,7 @@ def stock_cases(vm, args, test, *, log=print, verify_board=None, inspect_disk=Fa
     def account():
         nonlocal password
         password=checked(vm,"head -c 24 /dev/urandom | hexdump -v -e '1/1 \"%02x\"'")
-        return first_account(vm, password, args.release_revision)
+        return first_account(vm, password, args.release_revision, historical=historical)
     test('First account and login',account)
     air = Radio(vm.radio)
     session={}

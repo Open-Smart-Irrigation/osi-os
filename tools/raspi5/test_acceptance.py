@@ -2360,6 +2360,7 @@ sleep() { [ "$1" = 2 ] || exit 2; polls=$((polls + 1)); }
                   patch.object(acceptance, 'ready'), patch.object(acceptance, 'build_media'),
                   patch.object(acceptance, 'upgrade'), patch.object(acceptance, 'verify_zero_recovery'),
                   patch.object(acceptance, 'verify_missing_pristine_hold'),
+                  patch.object(acceptance.offline_flows, 'check_host_tools') as host_tools,
                   patch.object(acceptance, 'cut_after_flows_patch')):
                 status = acceptance.main([
                     '--candidate', str(image), '--candidate-sha256', digest,
@@ -2368,6 +2369,7 @@ sleep() { [ "$1" = 2 ] || exit 2; polls=$((polls + 1)); }
                     '--fixtures', str(root), '--run-root', str(root),
                     '--openwrt-host-tools', str(root),
                 ])
+            host_tools.assert_called_once_with()
             checked.assert_called_once_with(guest, 'cat /rom/etc/init.d/node-red')
             result_file = next(root.glob('pi5-acceptance-*/results.log'))
             result = result_file.read_text()

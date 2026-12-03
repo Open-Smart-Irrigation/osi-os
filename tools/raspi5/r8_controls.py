@@ -7,10 +7,12 @@ from pathlib import Path
 import re
 import select
 import shlex
+import shutil
 import signal
 import sqlite3
 import subprocess
 import tempfile
+import time
 from unittest.mock import Mock, call, patch
 
 import acceptance
@@ -26,6 +28,23 @@ PROFILE = '{"mode":"setup","verified":true,"effectiveRole":"admin","scopedAccess
 GOOD = {'digest': 'a'*64, 'active': 'image', 'origin': 'b'*64, 'broker': 'device_0016C001F1000001'}
 STALE = dict(GOOD, digest='c'*64, broker=boot_safety.STALE_BROKER)
 COMMIT = f"node-red.init: committed flows.json digest={GOOD['digest']} stamp=image\r\n".encode()
+
+
+def read_stop_marker(stream, timeout=4):
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    while data.count(b'\n') < 2:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
+            raise TimeoutError('stand-in did not report a complete stop marker')
+        chunk = os.read(stream.fileno(), 4096)
+        if not chunk:
+            raise EOFError('stand-in closed stdout before reporting a complete stop marker')
+        data.extend(chunk)
+    prefix, marker, _ = data.split(b'\n', 2)
+    if prefix:
+        raise ValueError('stand-in stop marker did not begin on a new line')
+    return marker + b'\n'
 
 
 class R8Controls:
@@ -46,8 +65,14 @@ class R8Controls:
             (CURRENT, (), ('admin',), 0, '', 'login and authenticated profile'),
             (CURRENT, ('admin',), ('admin',), 0, PROFILE, 'accounts already present'),
         ]
-        for revision, initial, stored, status, stdout, error in cases:
-            with self.subTest(revision=revision, stored=stored, status=status, stdout=stdout, error=error), \
+        historical_cases = [
+            (CURRENT, (), ('researcher',), 0, PROFILE, None),
+            (CURRENT, (), ('admin',), 0, PROFILE, None),
+            (CURRENT, (), ('viewer',), 0, PROFILE, 'sole new account'),
+        ]
+        for historical, case in [(False, case) for case in cases] + [(True, case) for case in historical_cases]:
+            revision, initial, stored, status, stdout, error = case
+            with self.subTest(revision=revision, historical=historical, stored=stored, error=error), \
                     closing(sqlite3.connect(':memory:')) as db:
                 db.execute('CREATE TABLE users(username, role)')
                 db.executemany("INSERT INTO users VALUES ('emulator-admin', ?)", ((role,) for role in initial))
@@ -67,16 +92,19 @@ class R8Controls:
                       patch.object(acceptance.subprocess, 'run', side_effect=browser) as gui):
                     if error:
                         with self.assertRaisesRegex(RuntimeError, error):
-                            acceptance.first_account(vm, 'test-password', revision)
+                            acceptance.first_account(vm, 'test-password', revision, historical=historical)
                     else:
-                        self.assertIn(f'stored {stored[0]}', acceptance.first_account(vm, 'test-password', revision))
+                        detail = acceptance.first_account(vm, 'test-password', revision, historical=historical)
+                        self.assertIn(f'stored {stored[0]}', detail)
                     if initial:
                         gui.assert_not_called()
 
     def test_browser_probe_refuses_a_missing_or_failed_login_even_with_an_admin_profile(self):
         with tempfile.TemporaryDirectory() as directory:
-            module = Path(directory)/'playwright'
-            module.mkdir()
+            probe = Path(directory)/'gui-suite.cjs'
+            shutil.copyfile(ROOT/'tools/raspi5/gui-suite.cjs', probe)
+            module = probe.parent/'node_modules/playwright'
+            module.mkdir(parents=True)
             (module/'index.js').write_text("""
 let current = 'about:blank';
 const page = {
@@ -104,9 +132,8 @@ exports.chromium = { launch: async () => ({ newPage: async () => page, close: as
 """)
             for control in ('ok', 'missing', 'failed'):
                 with self.subTest(control=control):
-                    result = subprocess.run(['node', ROOT/'tools/raspi5/gui-suite.cjs',
-                                             'setup', 'http://127.0.0.1:1234'],
-                                            env=dict(os.environ, NODE_PATH=directory, LOGIN_CONTROL=control),
+                    result = subprocess.run(['node', probe, 'setup', 'http://127.0.0.1:1234'],
+                                            env=dict(os.environ, LOGIN_CONTROL=control),
                                             input='test-password\n', capture_output=True, text=True, timeout=5)
                     if control == 'ok':
                         self.assertEqual(result.returncode, 0, result.stderr)
@@ -278,9 +305,7 @@ else:
                     with subprocess.Popen(['sh', '-c', fetch+'\nfetch "$1" "$2"', 'fetch', asset, stage],
                                           env=env, stdout=subprocess.PIPE, start_new_session=True) as proc:
                         try:
-                            self.assertTrue(select.select([proc.stdout], [], [], 4)[0], 'stand-in did not report its stop')
-                            self.assertEqual(proc.stdout.readline(), b'\n')
-                            marker = proc.stdout.readline()
+                            marker = read_stop_marker(proc.stdout)
                             self.assertIsNotNone(re.fullmatch(boot_safety.PARTIAL_DOWNLOAD, marker))
                             self.assertIsNone(proc.poll())
                             self.assertEqual(stage.read_bytes(), payload[:5])
@@ -291,6 +316,17 @@ else:
                         finally:
                             os.killpg(proc.pid, signal.SIGKILL)
                             proc.wait(timeout=4)
+
+    def test_transfer_marker_read_is_bounded_after_partial_output(self):
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, 'rb') as stream, os.fdopen(write_fd, 'wb') as writer:
+            writer.write(b'\nflows-cut: partial')
+            writer.flush()
+            with self.assertRaisesRegex(TimeoutError, 'complete stop marker'):
+                read_stop_marker(stream, timeout=0.05)
+            writer.close()
+            with self.assertRaisesRegex(EOFError, 'complete stop marker'):
+                read_stop_marker(stream)
 
     def test_serial_completion_preceding_the_partial_marker_is_failure(self):
         vm = self.guest()

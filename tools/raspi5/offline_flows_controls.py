@@ -39,6 +39,49 @@ class OfflineLaterBootControls:
     def stage(self, **changes):
         return offline_flows.stage_offline_flows(self.upper, dict(self.good, **changes))
 
+    def test_later_cut_checks_offset_support_before_opening_fuse(self):
+        help_result = subprocess.CompletedProcess(['fuse2fs', '--help'], 1, b'-o offset=<bytes>\n')
+        version_result = subprocess.CompletedProcess(['fusermount3', '--version'], 0)
+        with (patch.object(offline_flows.subprocess, 'run', side_effect=[help_result, version_result]) as command,
+              patch.object(offline_flows.os, 'open', return_value=42) as device,
+              patch.object(offline_flows.os, 'close') as close):
+            offline_flows.check_host_tools()
+            self.assertEqual([call.args[0][0] for call in command.call_args_list], ['fuse2fs', 'fusermount3'])
+            device.assert_called_once()
+            close.assert_called_once_with(42)
+        help_result.stdout = b'options without offset support'
+        with (patch.object(offline_flows.subprocess, 'run', return_value=help_result),
+              patch.object(offline_flows.os, 'open') as device,
+              self.assertRaisesRegex(RuntimeError, 'byte offset')):
+            offline_flows.check_host_tools()
+        device.assert_not_called()
+
+    def test_control_requires_401_before_reporting_the_boot_and_pid(self):
+        boot = '7e678600-8618-4f93-9ce7-8fc498ba5eb5'
+        for code in (401, 200, 503):
+            with self.subTest(code=code):
+                vm = Mock()
+
+                def command(script, timeout):
+                    fixture = f"""
+ubus() {{ :; }}
+jsonfilter() {{ printf '202\n'; }}
+curl() {{ printf '{code}'; }}
+cat() {{ printf '{boot}\n'; }}
+logger() {{ :; }}
+"""
+                    script = script.replace('/var/run', str(self.upper/'empty-run'))
+                    result = subprocess.run(['sh', '-c', fixture + script], capture_output=True,
+                                            text=True, timeout=timeout)
+                    return result.returncode, result.stdout.strip()
+
+                vm.command.side_effect = command
+                if code == 401:
+                    self.assertEqual(offline_flows.observe_control(vm), f'{boot} 202')
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'guest command returned'):
+                        offline_flows.observe_control(vm)
+
     def test_first_boot_accepts_completed_restart_and_rechecks_after_api(self):
         run = self.upper/'run'
         run.mkdir()

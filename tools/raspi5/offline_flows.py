@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import struct
 import subprocess
@@ -57,11 +56,19 @@ LOG = Path('data/log/osi-system.log')
 LIVE = Path('srv/node-red/flows.json')
 
 
+def check_host_tools():
+    help_text = subprocess.run(
+        ['fuse2fs', '--help'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5,
+    ).stdout
+    if b'offset=<bytes>' not in help_text:
+        raise RuntimeError('fuse2fs must support mounting at a byte offset')
+    subprocess.run(['fusermount3', '--version'], capture_output=True, check=True, timeout=5)
+    os.close(os.open('/dev/fuse', os.O_RDWR))
+
+
 def finish_first_boot(vm):
     # The request and success messages survive a completed restart. No PID
     # sampled while the coordinator is restarting is passed off as the old one.
-    if not shutil.which('fuse2fs') or not shutil.which('fusermount3'):
-        raise RuntimeError('offline staging requires fuse2fs with offset support and fusermount3')
     budget = SLOW_BOOT_SECONDS - 10
     script = f"""set -e
 cat >/tmp/osi-r8-first-boot <<'SH'
@@ -236,7 +243,9 @@ node_pid() {
 }
 drained
 before=$(node_pid)
-[ -n "$before" ] && [ "$(api_status)" = 401 ] && [ "$(node_pid)" = "$before" ]
+[ -n "$before" ]
+[ "$(api_status)" = 401 ]
+[ "$(node_pid)" = "$before" ]
 drained
 boot=$(cat /proc/sys/kernel/random/boot_id)
 logger -t osi-r8-control "$boot $before"
