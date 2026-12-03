@@ -1566,6 +1566,18 @@ test('--repair-lsn50-codec refuses a configured LSN50 id whose profile carries a
   assert.equal(world.profiles.find((p) => p.id === gw.ids.rak).script, '');
 });
 
+test('--repair-lsn50-codec refuses another type\'s profile when CS_PROFILE_LSN50_NAME equals that type\'s name', async () => {
+  const gw = lsn50OnRakSeed();
+  const world = makeWorld(gw.seed);
+  const dir = backupDirFor(world, 'repair');
+  await runBootstrap(world, { args: ['--repair-lsn50-codec'], env: { OSI_CODEC_BACKUP_DIR: dir, CS_PROFILE_LSN50_NAME: 'OSI RAK Field Tester' } });
+  assert.equal(world.exitCode, 1, world.logs.join('\n'));
+  assert.deepEqual(world.codecCalls, []);
+  assert.deepEqual(world.writes, []);
+  assert.equal(fs.existsSync(dir), false, 'no backup directory');
+  assert.equal(world.profiles.find((p) => p.id === gw.ids.rak).script, '');
+});
+
 // ------------------------- LSN50 collision preflight: before any write --
 
 function assertNothingWritten(world, gw, label) {

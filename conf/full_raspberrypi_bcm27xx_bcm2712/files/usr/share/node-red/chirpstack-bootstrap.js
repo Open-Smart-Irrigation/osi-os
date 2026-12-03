@@ -1424,7 +1424,7 @@ function assertLsn50TargetSafe(targetId, targetName, envValues, extraIds) {
   const otherNames = [
     CFG.profileKiwiName, CFG.profileCloverName, CFG.profileStregaName, CFG.profileStregaGen2Name,
     CFG.profileRakName, CFG.profileS2120Name, CFG.profileLorainName, CFG.profileUc512Name, CFG.profileSdi12Name
-  ].filter((other) => other !== CFG.profileLsn50Name);
+  ];
   if (name && otherNames.includes(name)) {
     throw new Error(`LSN50 profile ${targetId} is the "${name}" profile of another device type; the LSN50 codec would overwrite that decoder; check ${LSN50_ENV_KEY} and the CS_PROFILE_*_NAME of that type; nothing written`);
   }
