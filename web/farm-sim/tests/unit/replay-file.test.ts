@@ -61,3 +61,29 @@ test('only the latest replay selection can replace the run or report an error', 
   await latest;
   assert.deepEqual(calls, [newestSave]);
 });
+
+test('a newer replay selection also supersedes an in-flight slot check', async () => {
+  const calls: Save[] = [];
+  let entered!: () => void;
+  let release!: () => void;
+  const checking = new Promise<void>(resolve => { entered = resolve; });
+  const checked = new Promise<void>(resolve => { release = resolve; });
+  const load = createReplayFileLoader({
+    build: 'test', session: () => 1,
+    async load(value, _source, isLatest) {
+      if (value.header.tier === save.header.tier) {
+        entered();
+        await checked;
+      }
+      if (isLatest()) calls.push(value);
+    },
+    fail: message => assert.fail(message),
+  });
+  const older = load({text: async () => JSON.stringify(save)});
+  await checking;
+  const newer = createRun({...defaultHeader('test'), tier: 4}).save();
+  await load({text: async () => JSON.stringify(newer)});
+  release();
+  await older;
+  assert.deepEqual(calls, [newer]);
+});

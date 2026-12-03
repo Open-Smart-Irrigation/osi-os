@@ -341,10 +341,10 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     if (opened === session && ownedVersion === undefined) await reviewPlace();
   }
   const keepActive = async (atExit = false) => ownedVersion === undefined || (!run.hasCommands && !saveProblem) || keep(false, atExit);
-  async function reviewPlace(proceed?: () => void) {
+  async function reviewPlace(proceed?: () => void, stillSelected?: () => boolean) {
     const opened = session;
     const version = await refreshPlace(activePlace());
-    if (opened !== session) return;
+    if (opened !== session || stillSelected?.() === false) return;
     problem = undefined;
     pendingPlace = {version, back: panel, proceed};
     setPanel('replace-place');
@@ -372,13 +372,13 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     setPanel(pending.back);
     pending.proceed?.();
   }
-  async function leaveRun(proceed: () => void) {
-    if (ownedVersion === undefined && run.hasCommands) return reviewPlace(proceed);
+  async function leaveRun(proceed: () => void, stillSelected?: () => boolean) {
+    if (ownedVersion === undefined && run.hasCommands) return reviewPlace(proceed, stillSelected);
     const opened = session;
     const saved = await keepActive();
-    if (opened !== session) return;
+    if (opened !== session || stillSelected?.() === false) return;
     if (saved) return proceed();
-    if (ownedVersion === undefined) return reviewPlace(proceed);
+    if (ownedVersion === undefined) return reviewPlace(proceed, stillSelected);
     setPanel('book');
   }
   function saveOnHide() {
@@ -395,11 +395,11 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     showDialogue('farm');
     void keep(false);
   }
-  async function reviewStory(replay?: FarmRun) {
+  async function reviewStory(replay?: FarmRun, stillSelected?: () => boolean) {
     const opened = session;
     problem = undefined;
     const version = await refreshPlace(storySlot);
-    if (opened !== session) return;
+    if (opened !== session || stillSelected?.() === false) return;
     if (version === undefined) {
       problem = 'Could not read the saved story. Try again.';
     } else if (version !== null) {
@@ -432,13 +432,14 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     start(createRun(header), version === null ? null : undefined);
     close();
   }
-  async function adoptReplay(next: FarmRun, version?: PlaceVersion, persist = false) {
+  async function adoptReplay(next: FarmRun, version?: PlaceVersion, persist = false, stillSelected?: () => boolean) {
     if (version === undefined) {
       const opened = session;
       const existing = await refreshPlace(slot);
       if (opened !== session) return;
       if (existing === null) version = null;
     }
+    if (stillSelected?.() === false) return;
     start(next, version);
     const history = run.eventsSince(0);
     valves.receive(history, run.feedback().tutorial.deepDrying?.sampledAt);
@@ -450,12 +451,15 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   const load = createReplayFileLoader({
     build: BUILD,
     session: () => session,
-    load(save, source: ReplaySource) {
+    load(save, source: ReplaySource, isLatest) {
       const next = loadRun(save);
-      const loadNext = () => source === 'file' && next.header.story ? reviewStory(next)
-        : adoptReplay(next, source === 'file' ? undefined : source.savedPlace);
+      const loadNext = () => {
+        if (!isLatest()) return;
+        return source === 'file' && next.header.story ? reviewStory(next, isLatest)
+          : adoptReplay(next, source === 'file' ? undefined : source.savedPlace, false, isLatest);
+      };
       if (source !== 'file' && run.header.story === next.header.story) return loadNext();
-      return leaveRun(loadNext);
+      return leaveRun(loadNext, isLatest);
     },
     fail(message) { problem = message; },
   });

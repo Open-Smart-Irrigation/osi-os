@@ -1,6 +1,7 @@
 import {expect, test, type Page} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
 import {showZoneDevices} from './phone-fixture';
 
 async function visibleField(page: Page) {
@@ -451,6 +452,12 @@ for (const exit of ['keep', 'unload'] as const) {
       await tab.keyboard.up(direction);
       await button(tab, 'Field book').click();
       await expect(button(tab, 'Keep this place')).toBeVisible();
+      const download = tab.waitForEvent('download');
+      await button(tab, 'Save replay').click();
+      const file = await (await download).path();
+      const replay = JSON.parse(await readFile(file!, 'utf8'));
+      expect(replay.log.some(({cmd}: {cmd: {kind: string; dx?: number; dy?: number}}) =>
+        cmd.kind === 'move' && cmd.dx === (i === 0 ? 1 : 0) && cmd.dy === (i === 0 ? 0 : 1))).toBe(true);
     }
     expect(await savedPlace(page, false)).toBe(before);
     await page.evaluate(() => {
@@ -463,14 +470,17 @@ for (const exit of ['keep', 'unload'] as const) {
       });
       Object.assign(window, {noticeWriters: writers, draftWriters: drafts});
     });
-    await Promise.all(tabs.map(tab => tab.evaluate(mode => {
+    await Promise.all(tabs.map((tab, index) => tab.evaluate(({mode, index}) => {
+      window.addEventListener('pagehide', event => {
+        if (event.isTrusted) localStorage.setItem('test.saved-place.pagehide.' + index, 'navigation');
+      });
       const trigger = new BroadcastChannel('test-save-competition');
       trigger.onmessage = () => {
         trigger.close();
         if (mode === 'unload') location.replace('about:blank');
         else [...document.querySelectorAll('button')].find(node => node.textContent === 'Keep this place')!.click();
       };
-    }, exit)));
+    }, {mode: exit, index})));
     await page.evaluate(() => {
       const trigger = new BroadcastChannel('test-save-competition');
       trigger.postMessage('save');
@@ -478,7 +488,10 @@ for (const exit of ['keep', 'unload'] as const) {
     });
     if (exit === 'unload') {
       await Promise.all(tabs.map(tab => tab.waitForURL('about:blank')));
-      await expect.poll(() => page.evaluate(() => Reflect.get(window, 'draftWriters').size)).toBe(2);
+      await expect.poll(() => page.evaluate(() =>
+        Object.keys(localStorage).filter(key => key.startsWith('test.saved-place.pagehide.')).length)).toBe(2);
+      // A tab can already lose a visibility checkpoint before its pagehide is dispatched.
+      await expect.poll(() => page.evaluate(() => Reflect.get(window, 'draftWriters').size)).toBeGreaterThanOrEqual(1);
       await expect.poll(() => page.evaluate(() =>
         Object.keys(localStorage).filter(key => key.startsWith('osi-farm.pending.')).length)).toBe(0);
     } else {
