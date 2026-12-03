@@ -47,7 +47,8 @@ bootstrap_valid
 GEOMETRY = r"""set -e
 . /usr/libexec/osi-rootfs-grow.sh
 osi_rootfs_target
-test "$ROOT_MOUNT" = /overlay && test "$ROOT_OFFSET" -gt 0
+test "$ROOT_MOUNT" = /overlay
+test "$ROOT_OFFSET" -gt 0
 osi_rootfs_geometry
 printf '%s %s %s\n' "$PART_START" "$PART_SECTORS" "$ROOT_OFFSET"
 """
@@ -135,12 +136,14 @@ def mounted_overlay(vm, disk, geometry, *, writable=False):
     try:
         with (vm.receipts/'offline-overlay.log').open('ab') as log:
             fuse = subprocess.Popen(['fuse2fs', '-f', '-o', opts, disk, mount], stdout=log, stderr=log)
+            mounted = False
             try:
                 deadline = time.monotonic() + 15
                 while not mount.is_mount():
                     if fuse.poll() is not None or time.monotonic() >= deadline:
                         raise RuntimeError('fuse2fs did not mount the verified scratch overlay')
                     time.sleep(0.05)
+                mounted = True
                 upper = mount/'upper'
                 if not upper.is_dir() or upper.resolve(strict=True) != upper:
                     raise RuntimeError('scratch overlay has no regular upper directory')
@@ -151,6 +154,8 @@ def mounted_overlay(vm, disk, geometry, *, writable=False):
                         subprocess.run(['fusermount3', '-u', mount], check=True, timeout=15)
                         if fuse.wait(timeout=15) or mount.is_mount():
                             raise RuntimeError('fuse2fs did not unmount the scratch overlay cleanly')
+                    elif mounted:
+                        raise RuntimeError('fuse2fs mount disappeared before controlled unmount')
                 finally:
                     if fuse.poll() is None:
                         fuse.kill()

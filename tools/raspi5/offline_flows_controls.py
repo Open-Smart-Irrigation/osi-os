@@ -192,6 +192,70 @@ curl() {{
             with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, error):
                 offline_flows.ext4_offset(disk, (start, sectors, relative))
 
+    def test_geometry_probe_requires_overlay_and_positive_offset(self):
+        helper = '''
+FIXTURE_MOUNT=$1
+FIXTURE_OFFSET=$2
+osi_rootfs_target() { ROOT_MOUNT=$FIXTURE_MOUNT; ROOT_OFFSET=$FIXTURE_OFFSET; }
+osi_rootfs_geometry() { PART_START=256; PART_SECTORS=512; }
+'''
+        script = offline_flows.GEOMETRY.replace('. /usr/libexec/osi-rootfs-grow.sh', helper)
+        for mount, offset, output in (('/overlay', '65536', '256 512 65536\n'),
+                                      ('/', '65536', ''), ('/overlay', '0', '')):
+            with self.subTest(mount=mount, offset=offset):
+                result = subprocess.run(['sh', '-c', script, 'fixture', mount, offset],
+                                        capture_output=True, text=True, timeout=4)
+                self.assertEqual(result.returncode, 0 if output else 1)
+                self.assertEqual(result.stdout, output)
+
+    def test_mount_teardown_requires_controlled_unmount_and_successful_exit(self):
+        vm = Mock()
+        vm.work = vm.receipts = self.upper.parent
+        vm.direct_io, vm.process, vm.bridge = True, None, None
+        disk = vm.work/'disk-fixture'
+        disk.touch()
+        cases = (
+            (False, 0, None),
+            (True, 0, 'disappeared before controlled unmount'),
+            (False, 1, 'did not unmount the scratch overlay cleanly'),
+        )
+        for vanished, status, error in cases:
+            with self.subTest(vanished=vanished, status=status):
+                mounted = True
+                fuse = Mock()
+                fuse.poll.return_value = None
+                fuse.wait.return_value = status
+
+                def unmount(*_args, **_kwargs):
+                    nonlocal mounted
+                    mounted = False
+                    fuse.poll.return_value = status
+
+                context = self.assertRaisesRegex(RuntimeError, error) if error else nullcontext()
+                with (patch.object(offline_flows, 'ext4_offset', return_value=65536) as geometry,
+                      patch.object(offline_flows.subprocess, 'Popen', return_value=fuse),
+                      patch.object(offline_flows.subprocess, 'run', side_effect=unmount) as unmount_call,
+                      patch.object(Path, 'is_mount', side_effect=lambda: mounted),
+                      patch.object(Path, 'is_dir', return_value=True),
+                      patch.object(Path, 'resolve', autospec=True, side_effect=lambda path, **_: path),
+                      patch.object(offline_flows.os, 'fsync') as sync, context):
+                    with offline_flows.mounted_overlay(vm, disk, (256, 512, 65536), writable=True):
+                        if vanished:
+                            mounted = False
+                            fuse.poll.return_value = 0
+                if vanished:
+                    unmount_call.assert_not_called()
+                    fuse.wait.assert_not_called()
+                else:
+                    unmount_call.assert_called_once()
+                    fuse.wait.assert_called_once_with(timeout=15)
+                if error:
+                    sync.assert_not_called()
+                    geometry.assert_called_once()
+                else:
+                    sync.assert_called_once()
+                    self.assertEqual(geometry.call_count, 2)
+
     def test_control_launches_only_a_copy_and_reaps_it_after_observation(self):
         vm = Mock()
         vm.work = vm.receipts = self.upper.parent
