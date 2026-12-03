@@ -51,6 +51,7 @@ class M1Controls:
             ('effectiveRole', 'emulator-admin', {'effectiveRole': 'researcher'}, 'authenticated profile'),
             ('scopedAccess', 'emulator-admin', {'scopedAccess': True}, 'authenticated profile'),
             ('verified', 'emulator-admin', {'verified': False}, 'authenticated profile'),
+            ('mode', 'emulator-admin', {'mode': 'login'}, 'authenticated profile'),
         )
         for fault, username, changes, reason in cases:
             with self.subTest(fault=fault), closing(sqlite3.connect(self.root/f'{fault}.sqlite')) as db:
@@ -329,11 +330,14 @@ logger() {{ :; }}
                 out, err = io.StringIO(), io.StringIO()
                 fake_os = SimpleNamespace(O_RDWR=os.O_RDWR, open=Mock(return_value=40), close=Mock())
                 with (redirect_stdout(out), redirect_stderr(err),
+                      patch.dict(os.environ), patch.object(acceptance.os, 'umask'),
                       patch.object(acceptance, 'tools_checkout_revision', return_value=CURRENT),
                       patch.object(acceptance, 'run_cases', return_value=0) as cases,
                       patch.object(offline_flows.subprocess, 'run', side_effect=[
                           subprocess.CompletedProcess([], 0, help_text), subprocess.CompletedProcess([], 0)]),
                       patch.object(offline_flows, 'os', fake_os)):
+                    os.environ.pop('OSI_RASPI5_CUSTOMER_IMAGE', None)
+                    os.environ.pop('OSI_RASPI5_CUSTOMER_FIXTURE_DIR', None)
                     if supported:
                         self.assertEqual(acceptance.main(argv), 0)
                         cases.assert_called_once()
@@ -418,6 +422,15 @@ CREATE TABLE app_settings(key, value);
             if script == 'sync' or script.startswith('ip addr add ') or '/auth/login)' in script:
                 return 0, ''
             tree = clone if phase == 'clone' else initial
+            if script.startswith('sqlite3 '):
+                header, delimiter, query = script.partition("<<'SQL'\n")
+                self.assertIn(upgrade_suite.DB, shlex.split(header))
+                self.assertTrue(delimiter and query.endswith('\nSQL'), 'expected a guest SQL heredoc')
+                fixture = tree/upgrade_suite.DB.lstrip('/')
+                with closing(sqlite3.connect(fixture.as_uri() + '?mode=ro', uri=True)) as db:
+                    rows = [row for statement in query.removesuffix('\nSQL').strip().splitlines()
+                            for row in db.execute(statement)]
+                return 0, '\n'.join('|'.join('' if value is None else str(value) for value in row) for row in rows)
             if 'if updated_bootstrap_verified' in script and phase == 'clone' and fault == 'bootstrap-selection':
                 # Present a different attestation at the selector boundary,
                 # after inventory validated the previously visible boot files.
