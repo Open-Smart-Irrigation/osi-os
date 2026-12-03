@@ -1,5 +1,6 @@
 import {expect, test, type Page} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {showZoneDevices} from './phone-fixture';
 
 async function visibleField(page: Page) {
@@ -194,10 +195,7 @@ test('practice autosave protects the earlier slot from fresh and imported runs',
   await page.goto('./index.html');
   const book = page.getByRole('dialog', {name: 'Field book'});
   const button = (name: string | RegExp) => page.getByRole('button', {name, exact: typeof name === 'string'});
-  const readSlot = () => page.evaluate(() => {
-    const key = Object.keys(localStorage).find(key => key.startsWith('osi-farm.place.') && !key.endsWith('.blue-crate'));
-    return key ? localStorage.getItem(key) : null;
-  });
+  const readSlot = () => savedPlace(page, false);
   await button('Keep this place').click();
   await expect(book).toContainText('Saved on this device.');
   const previous = await readSlot();
@@ -261,7 +259,9 @@ async function storyReplay(page: Page, actions: string[], practice = false) {
   const buffer = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', [
     'import {createRun} from "./src/core/replay.ts";',
     'import {defaultHeader, defaultStoryHeader} from "./src/core/scenario.ts";',
-    'import {START_TILE} from "./src/core/map.ts";',
+    'import {START_TILE, STORY_SITES} from "./src/core/map.ts";',
+    'import {isClose, routeStep} from "./src/input/mapping.ts";',
+    'import {DAY_MS} from "./src/core/time.ts";',
     'import {advanceUntil, evening, house, queueWalk} from "./tests/integration/run-replay-session.ts";',
     `const run = createRun({...${practice ? 'defaultHeader' : 'defaultStoryHeader'}(process.argv[1]), pace: 300});`,
     ...actions,
@@ -296,20 +296,27 @@ test('an open order weighs available tomatoes and ends without an errand for the
   await expect(page.getByRole('dialog', {name: 'Mara'})).toContainText('I’ll put this bolt back in the tin.');
 });
 
-const savedPlace = (page: Page, story: boolean) => page.evaluate(findStory => {
-  const key = Object.keys(localStorage).find(key =>
-    key.startsWith('osi-farm.place.') && key.endsWith('.blue-crate') === findStory);
-  return key ? localStorage.getItem(key) : null;
-}, story);
+const savedPlace = (page: Page, story: boolean) => page.evaluate(isStory => new Promise<string | null>((resolve, reject) => {
+  const build = (document.querySelector('script[type=module]') as HTMLScriptElement).src.split('/').pop();
+  const slot = 'osi-farm.place.' + build + (isStory ? '.blue-crate' : '');
+  const open = indexedDB.open('osi-farm', 1);
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const db = open.result;
+    const query = db.transaction('places').objectStore('places').get(slot);
+    query.onerror = () => { db.close(); reject(query.error); };
+    query.onsuccess = () => { db.close(); resolve(query.result?.value ?? null); };
+  };
+}), story);
 
 async function denyPlaceWrites(page: Page) {
   await page.evaluate(() => {
-    const write = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (key, value) {
-      if (key.startsWith('osi-farm.place.')) throw new DOMException('Test quota failure', 'QuotaExceededError');
-      return write.call(this, key, value);
+    const write = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (this.name === 'places') throw new DOMException('Test quota failure', 'QuotaExceededError');
+      return write.call(this, value, key);
     };
-    window.addEventListener('restore-test-storage', () => { Storage.prototype.setItem = write; }, {once: true});
+    window.addEventListener('restore-test-storage', () => { IDBObjectStore.prototype.put = write; }, {once: true});
   });
 }
 
@@ -330,6 +337,7 @@ test('a stale tab preserves newer practice and story saves in another tab', asyn
   const replay = await storyReplay(newer, ['advanceUntil(run, run.marketHours().bookingOpen);']);
   await newer.getByLabel('Load replay').setInputFiles(replay);
   await expect(newer.getByRole('dialog', {name: 'Field book'})).toBeHidden();
+  await expect.poll(() => savedPlace(newer, true)).not.toBeNull();
   const story = await savedPlace(newer, true);
   expect(story).not.toBeNull();
 
@@ -389,6 +397,7 @@ for (const useFile of [false, true]) {
     await page.getByLabel('Load replay').setInputFiles(replay);
     const book = page.getByRole('dialog', {name: 'Field book'});
     await expect(book).toBeHidden();
+    await expect.poll(() => savedPlace(page, true)).not.toBeNull();
     const earlier = await savedPlace(page, true);
     await page.reload();
     if (useFile) await page.getByLabel('Load replay').setInputFiles(replay);
@@ -422,4 +431,157 @@ test('leaving a replay confirmation discards the file choice', async ({page}) =>
   await page.getByRole('button', {name: 'Field book', exact: true}).click();
   await page.getByRole('button', {name: 'Start The Blue Crate'}).click();
   await expect(page.getByRole('button', {name: 'Start a new story', exact: true})).toBeVisible();
+});
+
+for (const exit of ['keep', 'unload'] as const) {
+  test(`simultaneous ${exit} commits only one writer for a saved farm`, async ({page, context}) => {
+    const button = (tab: Page, name: string | RegExp) => tab.getByRole('button', {name, exact: typeof name === 'string'});
+    await page.goto('./index.html');
+    await button(page, 'Keep this place').click();
+    await expect(page.getByText('Saved on this device.', {exact: true})).toBeVisible();
+    const before = await savedPlace(page, false);
+    const tabs = [await context.newPage(), await context.newPage()];
+    for (const [i, tab] of tabs.entries()) {
+      await tab.goto('./index.html');
+      await button(tab, /Resume saved farm/).click();
+      await button(tab, 'Field book').waitFor();
+      const direction = i === 0 ? 'ArrowRight' : 'ArrowDown';
+      await tab.keyboard.down(direction);
+      await tab.waitForTimeout(280);
+      await tab.keyboard.up(direction);
+      await button(tab, 'Field book').click();
+      await expect(button(tab, 'Keep this place')).toBeVisible();
+    }
+    expect(await savedPlace(page, false)).toBe(before);
+    await page.evaluate(() => {
+      const notices = new BroadcastChannel('osi-farm.saved-places');
+      const writers = new Set<string>();
+      const drafts = new Set<string>();
+      notices.onmessage = event => { if (event.data.slot?.startsWith('osi-farm.place.')) writers.add(event.data.writer); };
+      window.addEventListener('storage', event => {
+        if (event.key?.startsWith('osi-farm.pending.') && event.newValue) drafts.add(JSON.parse(event.newValue).writer);
+      });
+      Object.assign(window, {noticeWriters: writers, draftWriters: drafts});
+    });
+    await Promise.all(tabs.map(tab => tab.evaluate(mode => {
+      const trigger = new BroadcastChannel('test-save-competition');
+      trigger.onmessage = () => {
+        trigger.close();
+        if (mode === 'unload') location.replace('about:blank');
+        else [...document.querySelectorAll('button')].find(node => node.textContent === 'Keep this place')!.click();
+      };
+    }, exit)));
+    await page.evaluate(() => {
+      const trigger = new BroadcastChannel('test-save-competition');
+      trigger.postMessage('save');
+      trigger.close();
+    });
+    if (exit === 'unload') {
+      await Promise.all(tabs.map(tab => tab.waitForURL('about:blank')));
+      await expect.poll(() => page.evaluate(() => Reflect.get(window, 'draftWriters').size)).toBe(2);
+      await expect.poll(() => page.evaluate(() =>
+        Object.keys(localStorage).filter(key => key.startsWith('osi-farm.pending.')).length)).toBe(0);
+    } else {
+      const winner = () => Promise.all(tabs.map(tab => tab.getByText('Saved on this device.', {exact: true}).isVisible()));
+      await expect.poll(async () => (await winner()).filter(Boolean)).toHaveLength(1);
+      const [first] = await winner();
+      const loser = tabs[first ? 1 : 0];
+      const replace = loser.getByRole('dialog', {name: 'Replace saved practice farm?'});
+      await expect(replace).toBeVisible();
+      await replace.getByRole('button', {name: 'Cancel'}).click();
+      const download = loser.waitForEvent('download');
+      await button(loser, 'Save replay').click();
+      expect((await download).suggestedFilename()).toBe('farm-replay.json');
+    }
+    await expect.poll(() => savedPlace(page, false)).not.toBe(before);
+    const committed = await savedPlace(page, false);
+    expect(committed).not.toBeNull();
+    expect(JSON.parse(committed!).replay.log.at(-1).cmd.kind).toBe('move');
+    // A background tab can complete a draft after the originating tab navigates away.
+    const version = JSON.parse(committed!).version as string;
+    const writer = version.split(':')[0];
+    await expect.poll(() => page.evaluate(() => [...Reflect.get(window, 'noticeWriters')])).toEqual([writer]);
+    const receipt = {event: exit, writer, version,
+      valueSha256: createHash('sha256').update(committed!).digest('hex')};
+    await test.info().attach('save-commit.json', {body: JSON.stringify(receipt), contentType: 'application/json'});
+    await page.reload();
+    await expect(page.getByRole('button', {name: /Resume saved farm/})).toBeVisible();
+    expect(await savedPlace(page, false)).toBe(committed);
+  });
+}
+
+test.describe('compact phone save recovery', () => {
+  test.use({hasTouch: true, isMobile: true, viewport: {width: 390, height: 844}});
+  for (const route of ['hide', 'soil-phone'] as const) {
+    for (const exit of ['button', 'Back'] as const) {
+      test(`${exit} lowers the phone after a refused ${route} save`, async ({page}) => {
+        await page.goto('./index.html?android');
+        const button = (name: string) => page.getByRole('button', {name, exact: true});
+        const replay = await storyReplay(page, [
+          'run.apply({kind:"storyRead", place:"farm", beat:"tank"}); run.step(0);',
+          'function approach(tile) { while (!isClose(run.viewModel().player.at,tile)) { const move = routeStep(run.viewModel().map,run.viewModel().player.at,tile,true); if (!move) throw Error("No route"); run.apply({kind:"move",...move}); run.step(0); } }',
+          'for (const plant of run.viewModel().plants.filter(plant => plant.ripeKg > 0).slice(0,24)) { approach(plant.at); run.apply({kind:"useTool",tool:"basket",tile:plant.at}); run.step(0); }',
+          'approach(STORY_SITES.market);',
+          'run.apply({kind:"sellProduce",quote:run.marketView().quote,grams:run.marketView().unsoldGrams}); run.step(0);',
+          'run.apply({kind:"buyKit",kit:"soil",quote:run.marketView().quote}); run.step(0);',
+          'advanceUntil(run,run.marketView().equipment.installation.at);',
+          ...(route === 'hide' ? ['run.apply({kind:"storyRead",place:"farm",beat:"soil-phone"}); run.step(0);'] : []),
+        ]);
+        await page.getByLabel('Load replay').setInputFiles(replay);
+        await expect.poll(() => savedPlace(page, true)).not.toBeNull();
+        await denyPlaceWrites(page);
+        if (route === 'hide') {
+          await button('Actions').tap();
+          await button('Raise phone').tap();
+          await expect(button('Lower phone')).toBeVisible();
+          await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+        } else await button('Raise the phone').tap();
+        const book = page.getByRole('dialog', {name: 'Field book'});
+        await expect(book).toContainText('Could not save on this device.');
+        if (exit === 'button') await button('Lower phone').tap();
+        else await page.evaluate(() => window.dispatchEvent(new Event('farmback', {cancelable: true})));
+        await expect(button('Lower phone')).toBeHidden();
+        const download = page.waitForEvent('download');
+        await button('Save replay').tap();
+        expect((await download).suggestedFilename()).toBe('farm-replay.json');
+      });
+    }
+  }
+});
+
+test('an unreadable story slot preserves the final report, export and retry', async ({page}) => {
+  await page.goto('./index.html');
+  const existing = await storyReplay(page, ['advanceUntil(run, run.header.start+12*DAY_MS);']);
+  const finished = await storyReplay(page, ['advanceUntil(run, run.header.start+14*DAY_MS);']);
+  const button = (name: string) => page.getByRole('button', {name, exact: true});
+  const book = page.getByRole('dialog', {name: 'Field book'});
+  await page.getByLabel('Load replay').setInputFiles(existing);
+  await expect.poll(() => savedPlace(page, true)).not.toBeNull();
+  const before = await savedPlace(page, true);
+  await button('Field book').click();
+  await page.getByLabel('Load replay').setInputFiles(finished);
+  await expect(button('Replace with this replay')).toBeVisible();
+  await denyPlaceWrites(page);
+  await button('Replace with this replay').click();
+  await expect(book).toContainText('Could not save on this device.');
+  await button('Back to farm').click();
+  await expect(button('Start again')).toBeVisible();
+  await page.evaluate(() => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (key) {
+      if (this.name === 'places' && String(key).endsWith('.blue-crate')) throw new DOMException('Read refused', 'SecurityError');
+      return get.call(this, key);
+    };
+    window.addEventListener('restore-test-read', () => { IDBObjectStore.prototype.get = get; }, {once: true});
+  });
+  await button('Start again').click();
+  await expect(page.getByRole('alert')).toHaveText('Could not read the saved story. Try again.');
+  await expect(page.getByRole('heading', {name: /Farm report/})).toBeVisible();
+  const download = page.waitForEvent('download');
+  await button('Export log').click();
+  expect((await download).suggestedFilename()).toBe('farm-log.jsonl');
+  await page.evaluate(() => window.dispatchEvent(new Event('restore-test-read')));
+  expect(await savedPlace(page, true)).toBe(before);
+  await button('Start again').click();
+  await expect(page.getByRole('dialog', {name: 'Replace saved story'})).toBeVisible();
 });

@@ -52,8 +52,8 @@ function WaterRow({day}: {day: Omit<WorldDayView, 'date' | 'at' | 'meanKs' | 'st
 }
 
 /** Core builds the T4 comparison into the report. */
-export function Report({report, order, restart, exportLog}: {
-  report: SliceReport; order?: OrderReceipt; restart(): void; exportLog(): void;
+export function Report({report, order, message, restart, exportLog}: {
+  report: SliceReport; order?: OrderReceipt; message?: string; restart(): void; exportLog(): void;
 }) {
   const {comparison} = report;
   return <section class="game-panel floating report" aria-label="Slice report">
@@ -79,6 +79,7 @@ export function Report({report, order, restart, exportLog}: {
     </div>
     {report.total.cutoffs.length > 0 && <ul>{report.total.cutoffs.map(cutoff =>
       <li key={cutoff.at}>{cutoff.liters.delivered} L delivered · {cutoff.liters.estimated} L estimated at cutoff</li>)}</ul>}
+    {message && <p role="alert">{message}</p>}
     <div class="panel-actions"><button onClick={exportLog}>Export log</button><button onClick={restart}>Start again</button></div>
   </section>;
 }

@@ -5,7 +5,7 @@ export type ReplaySource = 'file' | {savedPlace: string};
 interface ReplayFileTarget {
   build: string;
   session(): number;
-  load(save: Save, source: ReplaySource): void;
+  load(save: Save, source: ReplaySource): void | Promise<void>;
   fail(message: string): void;
 }
 
@@ -20,7 +20,7 @@ export function createReplayFileLoader(target: ReplayFileTarget) {
       if (!isCurrent()) return;
       const save = JSON.parse(text) as Save;
       if (save.header.build !== target.build) throw new Error('This replay was made with a different game build.');
-      target.load(save, source);
+      await target.load(save, source);
     } catch (error) {
       if (!isCurrent()) return;
       target.fail(error instanceof Error ? error.message : 'The replay could not be loaded.');

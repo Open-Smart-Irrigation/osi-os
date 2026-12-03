@@ -17,6 +17,7 @@ import {inputController} from './input/controller';
 import {facingTile, tileAt} from './input/mapping';
 import {startLoop} from './loop';
 import {createReplayFileLoader, type ReplaySource} from './replay-file';
+import {browserPlaces, type PlaceVersion} from './saved-place';
 import {SleepJump} from './sleep-jump';
 import {completedChore, CUE_MS, type ChoreCue} from './view/chore-cue';
 import {createFarmRenderer} from './view/renderer';
@@ -34,7 +35,6 @@ import {About, Bedtime, Facilitator, Report} from './ui/overlays';
 import {createPhoneHost, type PhoneHost} from './phone-host';
 
 const BUILD = import.meta.env.PROD ? new URL(import.meta.url).pathname.split('/').pop()! : 'm1-dev';
-type PlaceVersion = string | null;
 type DialogueBeat = StoryBeat | 'greeting';
 type Panel = 'facilitator' | 'about' | 'receipt' | 'book' | 'story' | 'market' | 'replace-story' | 'replace-place';
 
@@ -55,30 +55,30 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     keepPlace?(key: string, value: string): boolean;
     finishFarm?(): void;
   }}).FarmFiles;
-  const readPlace = (key: string): PlaceVersion => native?.loadPlace?.(key) ?? localStorage.getItem(key);
   let saved: string | undefined;
   let storySaved: string | undefined;
+  const places = native?.loadPlace && native.keepPlace ? undefined : browserPlaces([slot, storySlot], key => {
+    void refreshPlace(key);
+  });
+  const readNativePlace = (key: string) => native?.loadPlace?.(key) ?? localStorage.getItem(key);
+  const readPlace = (key: string) => places ? places.read(key) : readNativePlace(key);
   function describePlace(key: string, value: PlaceVersion) {
     let stamp: string | undefined;
     try { stamp = JSON.parse(value ?? 'null')?.stamp; } catch { /* Preserve unreadable saved bytes. */ }
     if (key === storySlot) storySaved = stamp;
     else saved = stamp;
   }
-  function refreshPlace(key: string): PlaceVersion | undefined {
+  async function refreshPlace(key: string): Promise<PlaceVersion | undefined> {
     try {
-      const version = readPlace(key);
+      const version = await readPlace(key);
       describePlace(key, version);
       return version;
     } catch {
       return undefined;
     }
   }
-  refreshPlace(slot);
-  refreshPlace(storySlot);
-  window.addEventListener('storage', event => {
-    if (!event.key || event.key === slot) refreshPlace(slot);
-    if (!event.key || event.key === storySlot) refreshPlace(storySlot);
-  });
+  await places?.recover();
+  const [practiceVersion] = await Promise.all([refreshPlace(slot), refreshPlace(storySlot)]);
   const scene = document.createElement('div');
   scene.id = 'farm-scene';
   const phone = document.createElement('div');
@@ -114,9 +114,12 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   let pendingStory: {version: PlaceVersion | undefined; replay?: FarmRun} | undefined;
   let pendingPlace: {version: PlaceVersion | undefined; back: Panel | undefined; proceed?: () => void} | undefined;
   let ownedVersion: PlaceVersion | undefined;
+  let writer: string;
+  let checkpointSequence: number;
+  let settledSequence: number;
   const changedPlace = 'The saved place changed. Review it again before replacing it.';
   let dialogue: {beat: DialogueBeat; place: StoryPlace} | undefined;
-  let sleep: {until: number; expectedCount: number; dispatched: boolean; saveFailed: boolean; jump?: SleepJump} | undefined;
+  let sleep: {until: number; expectedCount: number; dispatched: boolean; saving: boolean; saveFailed: boolean; jump?: SleepJump} | undefined;
   let decision: MorningDecision | undefined;
   let valves: ValveNotes;
   let forecast: RainChoice | undefined;
@@ -143,10 +146,11 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   let workingTile: TileRef | undefined;
   let returnUntil = 0;
   const togglePhone = () => {
-    if (panel || sleep || restUntil || (run.complete && !run.isPhoneOpen()) || run.tier === 0) return;
+    const phoneOpen = run.isPhoneOpen();
+    if (!phoneOpen && (panel || sleep || restUntil || run.complete || run.tier === 0)) return;
     tray = undefined;
     input.clear();
-    run.apply({kind: run.isPhoneOpen() ? 'phoneClose' : 'phoneOpen'});
+    run.apply({kind: phoneOpen ? 'phoneClose' : 'phoneOpen'});
   };
   const controls = () => !!run.pendingWork || restUntil !== 0 || panel !== undefined || sleep !== undefined || run.isPhoneOpen() || run.complete;
   const input = inputController(renderer.canvas, {
@@ -159,9 +163,11 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     },
     sleep() {
       if (!run.viewModel().hud.canSleep) return;
-      const saveFailed = !keepActive();
       input.clear();
-      sleep = {until: performance.now() + 220, expectedCount: run.feedback().sleepCount + 1, dispatched: false, saveFailed};
+      sleep = {until: performance.now() + 220, expectedCount: run.feedback().sleepCount + 1,
+        dispatched: false, saving: false, saveFailed: false};
+      const bed = sleep;
+      void keepActive().then(saved => { if (sleep === bed && !bed.dispatched) bed.saveFailed = !saved; });
     },
     toggleFacilitator() {
       if (run.pendingWork || sleep || restUntil || run.isPhoneOpen()) return;
@@ -199,8 +205,9 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     returnUntil = 0;
     tray = undefined;
     run = next;
-    const current = refreshPlace(activePlace());
-    ownedVersion = acceptedVersion !== undefined ? acceptedVersion : typeof current === 'string' ? undefined : null;
+    ownedVersion = acceptedVersion;
+    writer = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+    checkpointSequence = settledSequence = 0;
     lastView = run.viewModel();
     lastTap = run.feedback().manualTapOpen;
     cue = undefined;
@@ -235,7 +242,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     session++;
   }
 
-  start(createRun(defaultHeader(BUILD)));
+  start(createRun(defaultHeader(BUILD)), practiceVersion === null ? null : undefined);
   const close = () => {
     if (panel === 'replace-place' || panel === 'replace-story') {
       problem = undefined;
@@ -275,81 +282,109 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     else if (panel) close();
     else if (restUntil) restUntil = 0;
     else if (tray) tray = undefined;
-    else if (sleep?.dispatched) dismissBedtime();
+    else if (sleep?.dispatched && !sleep.saving) dismissBedtime();
     else if (!sleep) {
-      if (ownedVersion !== undefined ? keepActive() : !run.hasCommands) return;
-      if (ownedVersion === undefined) reviewPlace(() => native?.finishFarm?.());
-      else setPanel('book');
+      if (ownedVersion === undefined && !run.hasCommands) return;
+      void leaveRun(() => native?.finishFarm?.());
     }
     event.preventDefault();
   });
 
-  function keep(report = true): boolean {
+  async function keep(report = true, atExit = false): Promise<boolean> {
+    const target = run;
+    const expected = ownedVersion;
+    if (expected === undefined) return false;
+    const sequence = ++checkpointSequence;
     try {
       const replay = run.save();
       const vm = run.viewModel();
       const stamp = 'D' + vm.sky.day + ' · ' + clockLabel(vm.sky.hour) + ' · ' + Math.round(vm.today.pickedKg * 1000) + ' g';
       const key = activePlace();
-      const payload = JSON.stringify({stamp, replay});
-      const current = readPlace(key);
-      if (current !== ownedVersion) {
-        describePlace(key, current);
+      const value = JSON.stringify({stamp, replay, version: writer + ':' + sequence});
+      const result = places
+        ? await places.write({slot: key, expected, value, writer, sequence}, atExit)
+        : writeNativePlace(key, expected, value);
+      if (run !== target || settledSequence > sequence) return result.saved;
+      settledSequence = sequence;
+      if (!result.saved) {
+        describePlace(key, result.current);
         ownedVersion = undefined;
         problem = undefined;
         saveProblem = changedPlace;
         return false;
       }
-      if (native?.keepPlace) {
-        if (!native.keepPlace(key, payload)) throw new Error('Android save failed');
-      } else localStorage.setItem(key, payload);
-      if (key === storySlot) storySaved = stamp;
-      else saved = stamp;
-      ownedVersion = payload;
+      describePlace(key, value);
+      ownedVersion = value;
       saveProblem = undefined;
       if (report) problem = 'Saved on this device.';
       return true;
     } catch {
-      problem = undefined;
-      saveProblem = 'Could not save on this device. You can export a replay in the field book.';
+      if (run === target && settledSequence <= sequence) {
+        settledSequence = sequence;
+        problem = undefined;
+        saveProblem = 'Could not save on this device. You can export a replay in the field book.';
+      }
       return false;
     }
   }
 
-  function keepFromBook() {
-    if (ownedVersion === undefined || (!keep() && ownedVersion === undefined)) reviewPlace();
+  function writeNativePlace(key: string, expected: PlaceVersion, value: string) {
+    const current = readNativePlace(key);
+    if (current !== expected) return {saved: false, current};
+    if (!native?.keepPlace?.(key, value)) throw new Error('Android save failed');
+    return {saved: true, current};
   }
-  const keepActive = () => ownedVersion === undefined || (!run.hasCommands && !saveProblem) || keep(false);
-  function reviewPlace(proceed?: () => void) {
-    pendingPlace = {version: refreshPlace(activePlace()), back: panel, proceed};
+
+  async function keepFromBook() {
+    const opened = session;
+    if (ownedVersion !== undefined && await keep()) return;
+    if (opened === session && ownedVersion === undefined) await reviewPlace();
+  }
+  const keepActive = async (atExit = false) => ownedVersion === undefined || (!run.hasCommands && !saveProblem) || keep(false, atExit);
+  async function reviewPlace(proceed?: () => void) {
+    const opened = session;
+    const version = await refreshPlace(activePlace());
+    if (opened !== session) return;
+    problem = undefined;
+    pendingPlace = {version, back: panel, proceed};
     setPanel('replace-place');
   }
-  function acceptedPlace(key: string, pending: {version: PlaceVersion | undefined}): PlaceVersion | undefined {
-    const version = refreshPlace(key);
+  async function acceptedPlace(key: string, pending: {version: PlaceVersion | undefined}) {
+    const opened = session;
+    const version = await refreshPlace(key);
+    if (opened !== session) return undefined;
     if (version === pending.version && version !== undefined) return version;
     pending.version = version;
     problem = version === undefined ? 'Could not read the saved place. Try again.' : changedPlace;
     return undefined;
   }
-  function finishPlaceReview(save: boolean) {
+  async function finishPlaceReview(save: boolean) {
     const pending = pendingPlace;
     if (!pending) return;
     if (save) {
-      const version = acceptedPlace(activePlace(), pending);
-      if (version === undefined) return;
+      const version = await acceptedPlace(activePlace(), pending);
+      if (version === undefined || pending !== pendingPlace) return;
+      const target = run;
       ownedVersion = version;
-      if (!keep(true)) { ownedVersion = undefined; return; }
+      if (!await keep(true)) { if (run === target) ownedVersion = undefined; return; }
+      if (pending !== pendingPlace) return;
     }
     setPanel(pending.back);
     pending.proceed?.();
   }
-  function leaveRun(proceed: () => void) {
-    if (ownedVersion === undefined && run.hasCommands) reviewPlace(proceed);
-    else if (keepActive()) proceed();
-    else if (ownedVersion === undefined) reviewPlace(proceed);
-    else setPanel('book');
+  async function leaveRun(proceed: () => void) {
+    if (ownedVersion === undefined && run.hasCommands) return reviewPlace(proceed);
+    const opened = session;
+    const saved = await keepActive();
+    if (opened !== session) return;
+    if (saved) return proceed();
+    if (ownedVersion === undefined) return reviewPlace(proceed);
+    setPanel('book');
   }
   function saveOnHide() {
-    if ((!sleep || sleep.dispatched) && !keepActive() && !panel) setPanel('book');
+    if (sleep && !sleep.dispatched) return;
+    const target = run;
+    void keepActive(true).then(saved => { if (!saved && target === run && !panel) setPanel('book'); });
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) saveOnHide(); });
   window.addEventListener('pagehide', saveOnHide);
@@ -358,68 +393,83 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     start(createRun(defaultStoryHeader(BUILD)), version);
     input.select('can');
     showDialogue('farm');
-    keep(false);
+    void keep(false);
   }
-  function reviewStory(replay?: FarmRun) {
-    const version = refreshPlace(storySlot);
-    if (typeof version === 'string') {
+  async function reviewStory(replay?: FarmRun) {
+    const opened = session;
+    problem = undefined;
+    const version = await refreshPlace(storySlot);
+    if (opened !== session) return;
+    if (version === undefined) {
+      problem = 'Could not read the saved story. Try again.';
+    } else if (version !== null) {
       pendingStory = {version, replay};
       setPanel('replace-story');
-    } else if (replay) adoptReplay(replay, null, true);
+    } else if (replay) await adoptReplay(replay, null, true);
     else startStory(null);
   }
-  function replaceStory() {
+  async function replaceStory() {
     const pending = pendingStory;
     if (!pending) return;
-    const version = acceptedPlace(storySlot, pending);
-    if (version === undefined) return;
-    if (pending.replay) adoptReplay(pending.replay, version, true);
+    const version = await acceptedPlace(storySlot, pending);
+    if (version === undefined || pending !== pendingStory) return;
+    if (pending.replay) await adoptReplay(pending.replay, version, true);
     else startStory(version);
   }
   const restart = () => {
     if (run.header.story) {
-      reviewStory();
+      void reviewStory();
       return;
     }
-    leaveRun(() => {
-      close();
-      start(createRun(run.header));
-    });
+    void leaveRun(() => startPractice(run.header));
   };
   const exportLog = () => download('farm-log.jsonl', eventExport.jsonl(), 'application/x-ndjson');
   const exportSave = () => download('farm-replay.json', JSON.stringify(run.save()), 'application/json');
-  function adoptReplay(next: FarmRun, version?: PlaceVersion, persist = false) {
+  async function startPractice(header: ReplayHeader) {
+    const opened = session;
+    const version = await refreshPlace(slot);
+    if (opened !== session) return;
+    start(createRun(header), version === null ? null : undefined);
+    close();
+  }
+  async function adoptReplay(next: FarmRun, version?: PlaceVersion, persist = false) {
+    if (version === undefined) {
+      const opened = session;
+      const existing = await refreshPlace(slot);
+      if (opened !== session) return;
+      if (existing === null) version = null;
+    }
     start(next, version);
     const history = run.eventsSince(0);
     valves.receive(history, run.feedback().tutorial.deepDrying?.sampledAt);
     if (run.tier === 4) decision = morningDecision(history);
     eventExport.replayLoad(history, run.now, performance.now());
     setPanel(undefined);
-    if (persist && !keep(false)) setPanel('book');
+    if (persist && !await keep(false) && run === next && !panel) setPanel('book');
   }
   const load = createReplayFileLoader({
     build: BUILD,
     session: () => session,
     load(save, source: ReplaySource) {
       const next = loadRun(save);
-      const loadNext = () => {
-        if (source === 'file' && next.header.story) reviewStory(next);
-        else adoptReplay(next, source === 'file' ? undefined : source.savedPlace);
-      };
-      if (source !== 'file' && run.header.story === next.header.story) loadNext();
-      else leaveRun(loadNext);
+      const loadNext = () => source === 'file' && next.header.story ? reviewStory(next)
+        : adoptReplay(next, source === 'file' ? undefined : source.savedPlace);
+      if (source !== 'file' && run.header.story === next.header.story) return loadNext();
+      return leaveRun(loadNext);
     },
     fail(message) { problem = message; },
   });
   function resume(key: string) {
-    try {
-      const savedPlace = readPlace(key);
-      if (savedPlace === null) throw new Error('Saved farm unavailable.');
-      const {replay} = JSON.parse(savedPlace);
-      void load({async text() { return JSON.stringify(replay); }}, {savedPlace});
-    } catch {
-      problem = 'Could not open the saved place.';
-    }
+    const source = {savedPlace: ''};
+    void load({async text() {
+      try {
+        const savedPlace = await readPlace(key);
+        if (savedPlace === null) throw new Error('Saved farm unavailable.');
+        const {replay} = JSON.parse(savedPlace);
+        source.savedPlace = savedPlace;
+        return JSON.stringify(replay);
+      } catch { throw new Error('Could not open the saved place.'); }
+    }}, source);
   }
 
   // Resume behind the last complete view. Posted messages give each slice its own browser task
@@ -430,8 +480,13 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     if (sleep.jump.advance()) {
       sleep.dispatched = true;
       if (run.feedback().sleepCount === sleep.expectedCount) {
-        const wokeSaved = keepActive();
-        sleep.saveFailed = !wokeSaved || (sleep.saveFailed && !!saveProblem);
+        const bed = sleep;
+        bed.saving = true;
+        void keepActive().then(saved => {
+          if (sleep !== bed) return;
+          bed.saveFailed = !saved || (bed.saveFailed && !!saveProblem);
+          bed.saving = false;
+        });
       } else sleep = undefined;
     } else continuation.port2.postMessage(null);
   }
@@ -482,7 +537,10 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     const storyCheckpoint = run.header.story && events.some(event => event.type === 'story_market'
       || event.type === 'story_read'
       || event.type === 'story_installation');
-    if (storyCheckpoint && !keepActive() && !panel && !sleep) setPanel('book');
+    if (storyCheckpoint) {
+      const target = run;
+      void keepActive().then(saved => { if (!saved && target === run && !panel && !sleep) setPanel('book'); });
+    }
     if (run.tier === 4 && events.length) decision = morningDecision(events) ?? decision;
     valves.receive(events, feedback.tutorial.deepDrying?.sampledAt);
     const vm = run.viewModel();
@@ -673,17 +731,16 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       {panel === 'about' && <About tier={vm.tier} area={BED_A_AREA_M2} close={close} />}
       {panel === 'facilitator' && <Facilitator key={session} header={run.header} scenarios={SCENARIOS}
         close={close} exportLog={exportLog} exportSave={exportSave} load={file => { void load(file); }} problem={problem ?? saveProblem}
-        start={draft => leaveRun(() => {
+        start={draft => { void leaveRun(() => {
           const header: ReplayHeader = {...defaultHeader(BUILD, scenarioById(draft.scenario), draft.tier),
             pace: draft.pace, hints: draft.hints, pauseWhilePhoneOpen: draft.pauseWhilePhoneOpen, moistureLens: draft.moistureLens};
-          start(createRun(header));
-          close();
-        })} />}
-      {sleep && <div class="sleep-screen">{sleep.dispatched && feedback.bedtime
+          return startPractice(header);
+        }); }} />}
+      {sleep && <div class="sleep-screen">{sleep.dispatched && !sleep.saving && feedback.bedtime
         ? <Bedtime card={feedback.bedtime} nextGoal={basketTarget(vm)} close={dismissBedtime} />
         : <p class="game-panel" role="status">Sleeping…</p>}</div>}
       {feedback.report && !sleep && !panel && !vm.phoneOpen && <Report report={feedback.report}
-        order={run.marketView()?.order.receipt ?? undefined} restart={restart} exportLog={exportLog} />}
+        order={run.marketView()?.order.receipt ?? undefined} message={problem} restart={restart} exportLog={exportLog} />}
     </>, ui);
     if (lowered) ui.querySelector<HTMLButtonElement>(compact ? '.mobile-actions' : '.raise-phone')?.focus({preventScroll: true});
     if (vm.phoneOpen) {

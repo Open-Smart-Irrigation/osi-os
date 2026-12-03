@@ -12,7 +12,7 @@ test('a replay file cannot load or report a read error after another run starts'
   const calls: unknown[] = [];
   const load = createReplayFileLoader({
     build: 'test', session: () => session,
-    load: (value: Save) => calls.push(value), fail: (message: string) => calls.push(message),
+    load: (value: Save) => { calls.push(value); }, fail: (message: string) => calls.push(message),
   });
   for (const value of [JSON.stringify(save), new Error('Reading failed')]) {
     let finish!: () => void;
@@ -30,7 +30,7 @@ test('a replay file loads or reports errors in the session that selected it', as
   const calls: unknown[] = [];
   const load = createReplayFileLoader({
     build: 'test', session: () => 1,
-    load: (value: Save) => calls.push(value), fail: (message: string) => calls.push(message),
+    load: (value: Save) => { calls.push(value); }, fail: (message: string) => calls.push(message),
   });
   await load({text: async () => JSON.stringify(save)});
   await load({text: async () => { throw new Error('Reading failed'); }});

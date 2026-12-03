@@ -133,11 +133,13 @@ public final class FarmActivity extends Activity {
 
         @JavascriptInterface public String loadPlace(String key) {
             synchronized (PLACE_LOCK) {
+                AtomicFile slot = place(key);
                 try {
-                    return new String(place(key).readFully(), StandardCharsets.UTF_8);
-                } catch (FileNotFoundException missing) {
-                    return null;
+                    return new String(slot.readFully(), StandardCharsets.UTF_8);
                 } catch (IOException failure) {
+                    if (failure instanceof FileNotFoundException && Files.notExists(slot.getBaseFile().toPath())) {
+                        return null;
+                    }
                     throw new IllegalStateException("Could not read the farm save", failure);
                 }
             }
