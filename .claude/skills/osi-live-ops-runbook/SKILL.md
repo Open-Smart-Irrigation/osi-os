@@ -214,8 +214,14 @@ deploy again, the same way.
   started: run the deploy again. When the `HELD:` line says the schema the
   served flows ran on cannot be established, do not run the deploy and do not
   remove a pending-switch record or the capture: the gateway's owner leads the
-  recovery. The deploy refuses that state too. A record that starts at the
-  live ledger does not show an untouched database.
+  recovery, from offline evidence from before the first migration attempt that
+  is bound to the served files independently of the live database. The live
+  ledger is no such evidence, and a hold is not cleared to get past it. The
+  deploy refuses too while a pending-switch record exists and the capture's
+  marker, the capture or its schema record is missing, and when the served
+  files changed. It does not refuse every damaged capture: a changed retained
+  copy, or a capture or schema record that is a link, passes it. A record that
+  starts at the live ledger does not show an untouched database.
 - Cut after the last migration and before the switch: the boot switches
   forward to the new payload (`unverified`, its health check owed to the
   next deploy). Run the deploy again, the same way: it runs the owed check

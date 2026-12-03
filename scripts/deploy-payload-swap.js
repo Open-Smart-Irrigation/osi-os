@@ -1300,6 +1300,8 @@ function halfSwitchedReason(root, flows, gui) {
 //   so the capture block starts fresh;
 // - a fresh capture is refused when the live set is half switched
 //   (halfSwitchedReason), whichever deploy attempt switched it.
+// - a fresh capture on a factory layout (a regular flows.json) is refused while
+//   a pending-switch record exists, before the marker is moved aside.
 // Returns the line deploy.sh prints, or null.
 const PREVIOUS_SUFFIX = '-previous';
 
@@ -1331,6 +1333,14 @@ function legacyCapturePreflight(root, flowsPath, guiRoot) {
     if (flows === attempt || gui === attempt) {
       throw new Error(`legacyCapturePreflight: the legacy-capture marker names payload ${stamp}, which is gone, and the live ${flows === attempt ? 'flows' : 'GUI'} point into payloads/${attempt} from the deploy that wrote it; refusing to capture a half-switched state`);
     }
+  }
+  // From here the served files would be captured, and the capture's schema record
+  // taken from the live database. On a factory layout a recorded migration
+  // attempt means an earlier capture held the original schema: the live one
+  // cannot stand in for it.
+  const attempts = isRegularFile(flowsPath) ? pendingSwitchFiles(root) : null;
+  if (attempts) {
+    throw new Error(`legacyCapturePreflight: a migration attempt is recorded (${attempts.split('\n').join(', ')}) and its legacy capture is ${stamp === null ? 'not recorded' : `gone (payloads/${stamp})`}; refusing to capture the served files again. Keep payloads/ and the database as they are. The gateway's owner must establish the schema the served files ran on from offline evidence from before the first migration attempt, bound to these served files independently of the live database; the live ledger is no such evidence, and a hold stays in force`);
   }
   const reason = halfSwitchedReason(root, flows, gui);
   if (reason) throw new Error(`legacyCapturePreflight: ${reason}; refusing to capture a half-switched state`);

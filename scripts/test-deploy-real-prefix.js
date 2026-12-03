@@ -156,7 +156,7 @@ function orphanedCapture(g, fromLedger) {
   return { capture, pending };
 }
 
-const REMEDY = /Keep that record and the capture as they are\. The record does not show whether the database was migrated: a second attempt starts from a database an earlier one migrated\. The schema the served flows ran on must be established independently of the current database before a deploy can continue; the gateway's owner leads that recovery\./;
+const REMEDY = /Keep that record and the capture as they are\. The record does not show whether the database was migrated: a second attempt starts from a database an earlier one migrated\. The gateway's owner must establish the schema the served flows ran on from offline evidence from before the first migration attempt, bound to those files independently of the live database; the live ledger is no such evidence, and a hold stays in force\./;
 
 for (const [when, migrated] of [['before the first migration commit', false], ['after a migration commit', true]]) {
   test(`round 2: a capture without its record and a pending record ${when}: refused with the remedy, the tree unchanged`, () => {

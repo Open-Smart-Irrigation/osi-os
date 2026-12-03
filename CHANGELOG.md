@@ -14,7 +14,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   rewrite two triggers the migration had replaced. The boot now holds there,
   as it does once a payload is linked. It holds as well when the schema the
   old payload ran on cannot be established. The deploy no longer advises
-  removing the pending-switch record.
+  removing the pending-switch record. While one exists and the capture of the
+  old files is lost, it refuses instead of capturing them again at the advanced
+  schema.
 - The cloud MQTT broker connection now verifies the server certificate
   (`verifyservercert: true` on the "OSI Cloud Broker" node, both profiles).
   Cloud REST traffic already verified. A gateway whose broker serves a
