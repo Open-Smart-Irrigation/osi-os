@@ -28,6 +28,8 @@ import boot_timing
 import customer_fixture
 import minimal_flows
 import radio_suite
+from r8_controls import R8Controls
+from offline_flows_controls import OfflineLaterBootControls
 import run
 import suite_vm
 from suite_vm import FLOWS_COMMITTED, SLOW_BOOT_SECONDS, Guest, external_path
@@ -39,6 +41,10 @@ import upgrade_suite
 PINNED_CAPABILITY = 'function persistFlowHold(stamp, reason) {'
 DIGEST = b'a' * 64
 COMMIT = b'node-red.init: committed flows.json digest=' + DIGEST + b' stamp=20261120T000000Z\r\n'
+
+
+class Pi5R8Tests(R8Controls, OfflineLaterBootControls, unittest.TestCase):
+    guest_class = Guest
 
 
 class RadioTests(unittest.TestCase):
@@ -2354,6 +2360,7 @@ sleep() { [ "$1" = 2 ] || exit 2; polls=$((polls + 1)); }
                   patch.object(acceptance, 'ready'), patch.object(acceptance, 'build_media'),
                   patch.object(acceptance, 'upgrade'), patch.object(acceptance, 'verify_zero_recovery'),
                   patch.object(acceptance, 'verify_missing_pristine_hold'),
+                  patch.object(acceptance.offline_flows, 'check_host_tools') as host_tools,
                   patch.object(acceptance, 'cut_after_flows_patch')):
                 status = acceptance.main([
                     '--candidate', str(image), '--candidate-sha256', digest,
@@ -2362,6 +2369,7 @@ sleep() { [ "$1" = 2 ] || exit 2; polls=$((polls + 1)); }
                     '--fixtures', str(root), '--run-root', str(root),
                     '--openwrt-host-tools', str(root),
                 ])
+            host_tools.assert_called_once_with()
             checked.assert_called_once_with(guest, 'cat /rom/etc/init.d/node-red')
             result_file = next(root.glob('pi5-acceptance-*/results.log'))
             result = result_file.read_text()
@@ -2459,17 +2467,6 @@ sleep() { [ "$1" = 2 ] || exit 2; polls=$((polls + 1)); }
             acceptance.cut_after_flows_patch(vm, True)
         vm.start.assert_called_once_with(before_console=FLOWS_COMMITTED)
         vm.verify_cut_disk.assert_called_once_with('factory', (DIGEST, b'image'))
-
-    def test_later_boot_checks_clone_before_normal_recovery(self):
-        vm = Mock()
-        vm.flows_receipt.return_value = (b'b'*64, b'image')
-        vm.command.return_value = (0, '')
-        vm.upgrade_reboot.return_value = (DIGEST, b'image')
-        vm.verify_cut_disk.side_effect = RuntimeError('disk differs before recovery')
-        with self.assertRaisesRegex(RuntimeError, 'differs before recovery'):
-            acceptance.cut_after_flows_patch(vm, False)
-        vm.start.assert_not_called()
-        vm.verify_cut_disk.assert_called_once_with('later boot', (DIGEST, b'image'))
 
     def test_clone_detects_bytes_that_normal_startup_could_restore(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2895,7 +2892,7 @@ exit 1"""
                   patch.object(acceptance, 'upgrade', side_effect=RuntimeError('stop after ready'))):
                 acceptance.run_cases(args, root, root, root, 'recovery', False)
         later_boot, upgrade_boot = guests[1], guests[2]
-        self.assertIn(unittest.mock.call(later_boot), ready.call_args_list)
+        later_boot.start.assert_called_once_with()
         self.assertIn(unittest.mock.call(upgrade_boot, budget=SLOW_BOOT_SECONDS), ready.call_args_list)
 
     def test_customer_fixture_old_release_boots_get_the_slow_boot_budget(self):
@@ -3963,9 +3960,10 @@ class BootWaitTests(unittest.TestCase):
                     case()
 
             with (patch.object(acceptance, 'checked', side_effect=['synthetic', '']) as checked,
-                  patch.object(acceptance, 'sql', side_effect=['0', 'researcher']),
-                  patch.object(acceptance, 'gui', return_value='{"mode":"setup"}')):
-                acceptance.stock_cases(vm, SimpleNamespace(osi_version='0.8.3', chirpstack_version='4.12.1'),
+                  patch.object(acceptance, 'sql', side_effect=['0', 'emulator-admin|admin']),
+                  patch.object(acceptance, 'gui', return_value=(
+                      '{"mode":"setup","verified":true,"effectiveRole":"admin","scopedAccess":false}'))):
+                acceptance.stock_cases(vm, SimpleNamespace(release_revision='a'*40),
                                        test, log=Mock())
             self.assertEqual(self.noted(vm), ['api ready after T s (budget 90 s)'])
             # The poll runs under checked's own timeout.

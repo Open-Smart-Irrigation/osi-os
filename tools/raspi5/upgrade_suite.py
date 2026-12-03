@@ -13,6 +13,7 @@ from minimal_flows import CUT_RECEIPT, INIT, verify_disk
 from suite_vm import timed
 
 DB = '/data/db/farming.db'
+OFFLINE_DEPLOY_PORT = 9876
 SEED = """
 INSERT INTO devices(deveui,name,type_id,created_at,updated_at) VALUES('A840410000000001','upgrade fixture','DRAGINO_LSN50',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
 INSERT INTO device_data(deveui,ambient_temperature,recorded_at) VALUES('A840410000000001',21.5,'2026-01-02T03:04:05Z');
@@ -173,7 +174,7 @@ def run(vm, old_version, new_version, *, cut_at=None, transfer=None, release=Non
         raise RuntimeError('incomplete fixture')
     if transfer:
         from boot_safety import check_transfer_cut
-        check_transfer_cut(vm, release, transfer, before)
+        check_transfer_cut(vm, release, transfer, before, credentials)
         return before
     old_stamp = vm.flows_receipt()[1] if cut_at else None
     if cut_at == CUT_RECEIPT:
