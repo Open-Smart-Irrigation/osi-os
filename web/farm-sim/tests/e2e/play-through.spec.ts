@@ -63,7 +63,7 @@ test('built farm boots, walks, picks, pumps, waters in two ways and wakes on day
     if (!request.url().startsWith(testInfo.project.use.baseURL!)) offsite.push(request.url());
   });
   await page.addInitScript(instrumentPage);
-  await page.goto('./index.html?hud=full');
+  await page.goto('./index.html?practice&hud=full');
   await expect(page.getByText('Day 1', {exact: false})).toBeVisible();
   await expect(page.getByLabel('Movement stick')).toBeVisible();
   // Portrait layout: the farm view spans at least 95 % of the width and ends above the tool row.
@@ -154,7 +154,7 @@ test('built farm boots, walks, picks, pumps, waters in two ways and wakes on day
 
 test('the painted farmhouse door explains daytime sleep and works after dusk', async ({page}) => {
   await page.addInitScript(instrumentPage);
-  await page.goto('./index.html?hud=full');
+  await page.goto('./index.html?practice&hud=full');
   await expect(page.getByLabel('Farm view')).toHaveAttribute('data-camera', /,/);
   await expect(page.getByRole('button', {name: 'Sleep at 18:00'})).toBeDisabled();
   // The painted door straddles a tile boundary one row above the entrance waypoint.

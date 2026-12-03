@@ -42,11 +42,13 @@ export class FarmOsiAdapter implements OsiAdapter {
 
   build(header: ReplayHeader, scenario: Scenario): void {
     const world = new World(header, scenario, this.options.weather);
+    let water: WaterTap | undefined;
     const sim = buildFarm(header, scenario, {
       readingSource: createReadingSource(world, header.start, header.seed, this.options.sensorNoise ?? true),
       weatherSource: createWeatherSource(world.weather),
+      deliveredValveLiters: header.story ? (id, from, to) => water?.deliveredFor(id, from, to) ?? 0 : undefined,
     });
-    const water = new WaterTap(sim, world);
+    water = new WaterTap(sim, world, !!header.story);
     if (header.tier >= 3) world.attachValveTap(water);
     const bridge = new PhoneBridge(sim, () => world.tier, this.options.dispatcher, this.options.logPhoneTraffic);
     this.farm = {sim, world, water, bridge, scenario};
@@ -73,23 +75,27 @@ export class FarmOsiAdapter implements OsiAdapter {
     const next = STORY_KITS.findIndex(item => item.id === kit);
     const target = STORY_KITS[next];
     if (!target || (STORY_KITS[next - 1]?.tier ?? 0) !== world.tier) throw new Error('Equipment order does not match the farm');
+    const install = (device: Parameters<Simulator['provisionPublicDevice']>[0]) => {
+      world.withEquipmentHandoff(sim.now, () => {
+        sim.provisionPublicDevice(device, () => world.installKitAt(sim.now, target.tier, water));
+      });
+    };
     const common = {zone_id: BED_A_ZONE};
     try {
       if (kit === 'soil') {
-        sim.provisionPublicDevice({...common, deveui: PROBE_EUI, name: 'Bed soil probe', type_id: 'KIWI_SENSOR'});
+        install({...common, deveui: PROBE_EUI, name: 'Bed soil probe', type_id: 'KIWI_SENSOR'});
       } else if (kit === 'weather') {
-        sim.provisionPublicDevice({...common, deveui: METER_EUI, name: 'Rain and flow meter', type_id: 'DRAGINO_LSN50'});
+        install({...common, deveui: METER_EUI, name: 'Rain and flow meter', type_id: 'DRAGINO_LSN50'});
       } else {
         const trigger = scenario.reference.tiers.find(policy => policy.kind === 'swt-trigger');
         if (!trigger) throw new Error('The farm has no soil trigger setup');
-        sim.provisionPublicDevice({...common, deveui: VALVE_EUI, name: 'Bed valve', type_id: 'STREGA_VALVE',
+        install({...common, deveui: VALVE_EUI, name: 'Bed valve', type_id: 'STREGA_VALVE',
           flowRateLpm: WATER.dripRateLpm, thresholdKpa: trigger.kPa, durationMinutes: trigger.minutes,
           triggerMetric: trigger.sensor});
       }
     } catch (error) {
       return {ok: false, reason: error instanceof Error ? error.message : 'Device setup failed'};
     }
-    world.installKitAt(sim.now, target.tier, water);
     bridge.invalidate();
     return {ok: true};
   }

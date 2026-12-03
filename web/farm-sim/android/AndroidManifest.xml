@@ -5,7 +5,7 @@
         android:theme="@style/FarmTheme" android:allowBackup="false" android:usesCleartextTraffic="false"
         android:hardwareAccelerated="true" android:enableOnBackInvokedCallback="false">
         <activity android:name="org.opensmartirrigation.farmsim.FarmActivity" android:exported="true" android:resizeableActivity="true"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize">
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|density|smallestScreenSize|uiMode|fontScale|locale|layoutDirection">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

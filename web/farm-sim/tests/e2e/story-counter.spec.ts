@@ -1,4 +1,5 @@
 import {expect, test, type Page} from '@playwright/test';
+import {execFileSync} from 'node:child_process';
 import {showZoneDevices} from './phone-fixture';
 
 async function visibleField(page: Page) {
@@ -40,7 +41,6 @@ for (const mobile of [false, true]) {
         else await button.click();
       };
       await page.goto(mobile ? './index.html?android' : './index.html');
-      await press('Field book');
       await press('Start The Blue Crate');
       await expect(page.getByRole('dialog', {name: 'Mara'})).toBeVisible();
       await press('To the tank');
@@ -64,6 +64,11 @@ for (const mobile of [false, true]) {
       await press('Put it on the scale');
       const stall = page.getByRole('dialog', {name: 'Deni’s counter'});
       await expect(stall).toContainText('27 g tomatoes');
+      const weight = stall.getByLabel('Tomatoes to weigh (g)');
+      await weight.fill('');
+      await expect(weight).toHaveValue('');
+      await expect(stall.getByRole('button', {name: 'Weigh sale'})).toBeDisabled();
+      await weight.fill('27');
       await press('Weigh sale');
       await expect(stall).toContainText('Sell 27 g for 2.70 credits');
       await press('Cancel');
@@ -94,7 +99,6 @@ test('a weighed harvest buys a soil probe and raises the OSI phone in the same c
   await page.setViewportSize({width: 1280, height: 800});
   await page.goto('./index.html');
   const press = (name: string | RegExp) => page.getByRole('button', {name, exact: typeof name === 'string'}).click();
-  await press('Field book');
   await press('Start The Blue Crate');
   await press('To the tank');
   await press(/Basket/);
@@ -136,4 +140,48 @@ test('a weighed harvest buys a soil probe and raises the OSI phone in the same c
   await expect(phone.getByText(/Bed soil probe/).first()).toBeVisible();
   await press('Lower phone');
   await expect(page.locator('iframe[title="OSI OS phone"]')).toBeHidden();
+  await press('Go to…');
+  await press('Locate probe');
+  await expect(page.locator('.field-mark[aria-label="Bed A · Probe"]')).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Mara · Fill can'})).toBeHidden();
+});
+
+test('a narrow counter remembers the smaller promise and protects it from replay replacement', async ({page}) => {
+  await page.setViewportSize({width: 320, height: 568});
+  await page.goto('./index.html?android');
+  const entry = await page.locator('script[type=module]').getAttribute('src');
+  const build = entry!.split('/').pop()!;
+  const buffer = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', [
+    'import {createRun} from "./src/core/replay.ts";',
+    'import {defaultStoryHeader} from "./src/core/scenario.ts";',
+    'import {advanceUntil} from "./tests/integration/run-replay-session.ts";',
+    'const run = createRun({...defaultStoryHeader(process.argv[1]), pace: 300});',
+    'advanceUntil(run, run.marketHours().bookingOpen);',
+    'process.stdout.write(JSON.stringify(run.save()));',
+  ].join(' '), build]);
+  const replay = {name: 'booking.json', mimeType: 'application/json', buffer};
+  const button = (name: string | RegExp) => page.getByRole('button', {name, exact: typeof name === 'string'});
+  await page.getByLabel('Load replay').setInputFiles(replay);
+  await button('Field book').click();
+  await button('Go to Deni’s counter').click();
+  await button('Put it on the scale').click();
+  const promise = page.getByLabel('Promise for the kitchen (g)');
+  await promise.fill('450');
+  await button('Review promise').click();
+  await button('Confirm').click();
+  await expect(page.getByText('0 / 450 g delivered')).toBeVisible();
+  await button('Back to farm').click();
+  await button('Field book').click();
+  const book = page.getByRole('dialog', {name: 'Field book'});
+  await expect(book).toContainText('0 of 450 g delivered');
+  await expect(book).toContainText('Promises close Day 13 · 20:00');
+  await button('Go to Deni’s counter').click();
+  await expect(promise).toHaveValue('450');
+  await page.reload();
+  await page.getByLabel('Load replay').setInputFiles(replay);
+  await expect(page.getByRole('dialog', {name: 'Replace saved story'})).toBeVisible();
+  await button('Keep saved story').click();
+  await button(/Resume story/).click();
+  await button('Field book').click();
+  await expect(book).toContainText('0 of 450 g delivered');
 });

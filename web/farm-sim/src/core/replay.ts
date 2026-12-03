@@ -99,6 +99,7 @@ export class FarmRun implements Run {
   get complete(): boolean { return this.now === this.end; }
   get phoneRevision(): number { return this.revision + this.adapter.clockRevision; }
   get tier() { return this.adapter.tier; }
+  get hasCommands() { return this.history.length > 0 || this.queue.length > 0; }
 
   isPhoneOpen(): boolean { return this.adapter.isPhoneOpen(); }
   phoneNow(): number {
@@ -330,8 +331,11 @@ export class FarmRun implements Run {
         this.triggerAt = at;
       } else this.eventLog.append(at, type, event);
     }
-    if (this.market?.advance(this.now)) this.eventLog.append(this.now, 'story_market',
-      {action: 'advance', market: this.market.view()});
+    const marketAdvance = this.market?.advance(this.now);
+    if (marketAdvance && this.market) {
+      if (marketAdvance.expired) this.notice = marketAdvance.expired + ' g of tomatoes spoiled in storage.';
+      this.eventLog.append(this.now, 'story_market', {action: 'advance', market: this.market.view()});
+    }
     if (events.length > 0) this.revision++;
     this.tutorial.observe(this.adapter);
     if (this.complete && !this.report) {
@@ -445,10 +449,12 @@ export class FarmRun implements Run {
       if (maraSite(this.header.start, this.now) === STORY_SITES.maraWell && !this.storyHasRead('well')) return 'well';
       if (this.viewModel().sky.day > 1 && !this.storyHasRead('other-row')) return 'other-row';
     } else if (place === 'farm') {
-      if (!this.storyHasRead('tank')) return 'tank';
-      if (this.opening.filled && !this.storyHasRead('seedling')) return 'seedling';
-      if (this.opening.watered && !this.storyHasRead('crate')) return 'crate';
-      if (this.opening.picked && this.storyHasRead('crate') && !this.storyHasRead('route')) return 'route';
+      if (localDayStart(this.now) === localDayStart(this.header.start)) {
+        if (!this.storyHasRead('tank')) return 'tank';
+        if (this.opening.filled && !this.storyHasRead('seedling')) return 'seedling';
+        if (this.opening.watered && !this.storyHasRead('crate')) return 'crate';
+        if (this.opening.picked && this.storyHasRead('crate') && !this.storyHasRead('route')) return 'route';
+      }
       if (this.tier > 0 && this.adapter.latestProbeSample() && !this.storyHasRead('soil-phone')) return 'soil-phone';
     }
   }
@@ -458,7 +464,7 @@ export class FarmRun implements Run {
       header: this.header, tick: this.tick, seq: this.history.length, now: this.now,
       phoneOpen: this.isPhoneOpen(), phoneNow: this.adapter.phoneNow(),
       tutorial: this.tutorial.state(),
-      ...(this.market ? {storyMarket: this.market.snapshot(), storyOpening: {...this.opening}, storyRead: [...this.storyRead]} : {}),
+      ...(this.market ? {storyMarket: this.market.snapshot(), storyOpening: {...this.opening}, storyRead: [...this.storyRead], failedInstallations: this.failedInstallations} : {}),
     };
   }
 

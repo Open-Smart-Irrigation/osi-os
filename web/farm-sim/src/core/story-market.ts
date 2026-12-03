@@ -13,6 +13,7 @@ export const STORY_MARKET = Object.freeze({
 export type OrderReceipt = Readonly<{
   at: number;
   status: 'open' | 'fulfilled' | 'short';
+  cause: 'finished' | 'nothing-today' | 'deadline';
   promisedGrams: number;
   deliveredGrams: number;
   basePayment: number;
@@ -29,6 +30,7 @@ export type StoryMarketCommand = MarketAction & {quote: number};
 
 type Refusal = 'stale' | 'quantity' | 'stock' | 'funds' | 'closed' | 'invalid' | 'prerequisite' | 'owned';
 type MarketResult = {ok: true} | {ok: false; reason: Refusal};
+type Sale = Readonly<{at: number; grams: number; payment: number; kitchen: boolean}>;
 type Lot = {expiresAt: number; grams: number};
 
 function quantity(value: number, min: number, max: number): boolean {
@@ -47,7 +49,9 @@ export class StoryMarket {
   private money = 0;
   private seedlings = STORY_MARKET.seedlingsPerPack;
   private quote = 0;
+  private booked = false;
   private promisedGrams = 0;
+  private lastSale: Sale | null = null;
   private deliveredGrams = 0;
   private shortageReported = false;
   private receipt: OrderReceipt | null = null;
@@ -82,7 +86,7 @@ export class StoryMarket {
     }
     const closed = !this.receipt && at >= this.deliveryClose;
     if (closed) {
-      this.settle(this.deliveryClose);
+      this.settle(this.deliveryClose, 'deadline');
       this.quote++;
     }
     return expired || closed ? {expired, closed} : undefined;
@@ -103,6 +107,7 @@ export class StoryMarket {
       case 'promiseDelivery':
         if (at < this.bookingOpen || at >= this.bookingClose) return {ok: false, reason: 'closed'};
         if (!quantity(cmd.grams, 0, STORY_MARKET.crateGrams)) return {ok: false, reason: 'quantity'};
+        this.booked = true;
         this.promisedGrams = cmd.grams;
         break;
       case 'buySeedlings': {
@@ -134,11 +139,13 @@ export class StoryMarket {
         if (!Number.isSafeInteger(cmd.grams) || cmd.grams <= 0) return {ok: false, reason: 'quantity'};
         if (cmd.grams > this.unsoldGrams) return {ok: false, reason: 'stock'};
         this.sell(cmd.grams);
+        this.lastSale = Object.freeze({at, grams: cmd.grams, payment: cmd.grams * STORY_MARKET.pricePerGram,
+          kitchen: cmd.kind === 'deliverProduce'});
         if (cmd.kind === 'deliverProduce') this.deliveredGrams += cmd.grams;
         break;
       case 'finishDelivery':
         if (!this.acceptsDelivery(at)) return {ok: false, reason: 'closed'};
-        this.settle(at);
+        this.settle(at, this.deliveredGrams ? 'finished' : 'nothing-today');
         break;
       case 'reportShortfall':
         if (at < this.bookingClose || at >= this.deliveryOpen || !this.promisedGrams || this.shortageReported) {
@@ -182,20 +189,21 @@ export class StoryMarket {
     }
   }
 
-  private settle(at: number): void {
+  private settle(at: number, cause: OrderReceipt['cause']): void {
     const {promisedGrams, deliveredGrams} = this;
     const status = promisedGrams === 0 ? 'open' : deliveredGrams >= promisedGrams ? 'fulfilled' : 'short';
     const bonus = status === 'fulfilled' ? promisedGrams * STORY_MARKET.orderBonusPerGram : 0;
     this.money += bonus;
-    this.receipt = Object.freeze({at, status, promisedGrams, deliveredGrams, bonus,
+    this.receipt = Object.freeze({at, status, cause, promisedGrams, deliveredGrams, bonus,
       basePayment: deliveredGrams * STORY_MARKET.pricePerGram});
   }
 
   view() {
     const {unsoldGrams, spoiledGrams, money, seedlings, quote, promisedGrams, deliveredGrams, receipt} = this;
-    return {unsoldGrams, spoiledGrams, money, seedlings, quote,
+    return {unsoldGrams, spoiledGrams, money, seedlings, quote, lastSale: this.lastSale,
+      oldestExpiry: this.lots[0]?.expiresAt,
       equipment: {installed: [...this.installed], installation: this.installation}, order: {
-      promisedGrams, deliveredGrams, receipt, shortageReported: this.shortageReported,
+      booked: this.booked, promisedGrams, deliveredGrams, receipt, shortageReported: this.shortageReported,
     }};
   }
 

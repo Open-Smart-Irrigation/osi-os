@@ -3,7 +3,7 @@ import {expect, test} from '@playwright/test';
 test.use({viewport: {width: 1280, height: 730}});
 
 test('clicking to walk keeps the farm pane and drawing buffer at a steady size', async ({page}) => {
-  await page.goto('./index.html');
+  await page.goto('./index.html?practice');
   const farm = page.getByLabel('Farm view');
   await expect(farm).toHaveAttribute('data-camera', /,/);
 

@@ -19,7 +19,7 @@ const capture = async (page: Page, dir: string, name: string) => {
 test('a basket sweep, porch evening and next-day save survive a cold reload', async ({page}, info) => {
   const dir = process.env.FARM_SIM_E2E_ARTIFACTS ?? info.outputPath('screenshots');
   await page.setViewportSize({width: 1280, height: 800});
-  await page.goto('./index.html');
+  await page.goto('./index.html?practice');
   await expect(page.locator('canvas')).toHaveAttribute('data-camera', /,/);
   await capture(page, dir, 'harvest-opening');
   const start = await tile(page, 13, 6), end = await tile(page, 16, 6);
@@ -74,7 +74,7 @@ test.describe('compact field controls', () => {
   test.use({hasTouch: true, isMobile: true, deviceScaleFactor: 2});
   test('Polish field, watering guides and raised phone work across rotation', async ({page}, info) => {
     const dir = process.env.FARM_SIM_E2E_ARTIFACTS ?? info.outputPath('screenshots');
-    await page.goto('./index.html?lang=pl&android');
+    await page.goto('./index.html?practice&lang=pl&android');
     for (const [width, height] of [[320,568], [891,412], [800,1280], [390,844]]) {
       await page.setViewportSize({width, height});
       const area = () => page.locator('canvas.farm-canvas').evaluate(canvas => {

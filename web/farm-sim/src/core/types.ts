@@ -54,7 +54,7 @@ type IrrigationEventBase = {
 export type IrrigationEvent = IrrigationEventBase & (
   | {kind: 'commanded'; trigger: string; durationSeconds: number}
   | {kind: 'opened'; flowRateLpm: number}
-  | {kind: 'closed'; status: 'COMPLETED' | 'CANCELLED'; grossLiters: number | null}
+  | {kind: 'closed'; status: 'COMPLETED' | 'CANCELLED'; grossLiters: number | null; deliveredLiters?: number}
   | {kind: 'cutoff'; closedAt: number; status: 'COMPLETED' | 'CANCELLED';
     winner: 'natural' | 'cutoff' | 'operator'; liters: FlowLiters}
 );

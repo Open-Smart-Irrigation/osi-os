@@ -3,13 +3,13 @@ import type {Save} from './core/types';
 interface ReplayFileTarget {
   build: string;
   session(): number;
-  load(save: Save): void;
+  load(save: Save, source: 'file' | 'resume'): void;
   fail(message: string): void;
 }
 
 export function createReplayFileLoader(target: ReplayFileTarget) {
   let latestSelection = 0;
-  return async (file: Pick<File, 'text'>) => {
+  return async (file: Pick<File, 'text'>, source: 'file' | 'resume' = 'file') => {
     const selection = ++latestSelection;
     const session = target.session();
     const isCurrent = () => selection === latestSelection && session === target.session();
@@ -18,7 +18,7 @@ export function createReplayFileLoader(target: ReplayFileTarget) {
       if (!isCurrent()) return;
       const save = JSON.parse(text) as Save;
       if (save.header.build !== target.build) throw new Error('This replay was made with a different game build.');
-      target.load(save);
+      target.load(save, source);
     } catch (error) {
       if (!isCurrent()) return;
       target.fail(error instanceof Error ? error.message : 'The replay could not be loaded.');

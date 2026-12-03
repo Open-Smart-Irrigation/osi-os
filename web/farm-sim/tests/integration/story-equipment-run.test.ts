@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Simulator} from '@osi-demo/model';
+import {World} from '../../src/core/world';
 import {FARM_SITES, STORY_SITES} from '../../src/core/map';
 import {METER_EUI, PROBE_EUI, ZONE_PATH} from '../../src/core/osi/farm-builder';
 import {createRun, loadRun, TICK_MS, type FarmRun} from '../../src/core/replay';
@@ -193,5 +194,53 @@ test('buying all three kits from farm income gives the valve ownership at 06:00'
   const checks = run.eventsSince(0).filter(event => event.type === 'trigger_evaluation');
   assert.equal(checks.length, 1);
   assert.equal(checks[0].sim_time, dawn + DAY_MS);
-  assert.equal(loadRun(run.save()).hash(), run.hash());
+  exactly(run, run.marketHours()!.deliveryOpen + 1 * MINUTE_MS);
+  approach(run, STORY_SITES.maraMarket);
+  assert.equal(run.storyBeat('mara'), 'morning-started');
+  const morning = run.eventsSince(0).find(event => event.type === 'cutoff' && event.payload.at === run.marketHours()!.deliveryOpen);
+  assert.equal(morning?.type, 'cutoff');
+  if (morning?.type === 'cutoff') assert.equal(morning.payload.liters.delivered, 0);
+  run.apply({kind: 'storyRead', place: 'mara', beat: 'morning-started'});
+  run.step(0);
+  const resumed = loadRun(run.save());
+  assert.ok(resumed.storyHasRead('morning-started'));
+  assert.equal(resumed.hash(), run.hash());
+});
+
+test('a failed valve handoff restores the tap and simulator before a free retry', t => {
+  const run = createRun({...defaultStoryHeader('equipment-handoff'), pace: 300});
+  sellRipe(run);
+  exactly(run, buy(run, 'soil'));
+  exactly(run, buy(run, 'weather'));
+  for (let day = 2; day <= 4 && run.marketView()!.money < 22_000; day++) {
+    sleep(run);
+    sellRipe(run);
+  }
+  sleep(run);
+  approach(run, FARM_SITES.tank);
+  run.apply({kind: 'interact', tile: FARM_SITES.tank});
+  run.step(0);
+  const due = buy(run, 'valve');
+  const balance = run.marketView()!.money;
+  const handoff = World.prototype.installKitAt;
+  const fault = t.mock.method(World.prototype, 'installKitAt', function (this: World, ...args: Parameters<typeof handoff>) {
+    handoff.apply(this, args);
+    if (args[1] === 4) throw new Error('test failure after valve handoff');
+  });
+  exactly(run, due);
+  fault.mock.restore();
+  assert.equal(run.tier, 2);
+  assert.equal(run.feedback().manualTapOpen, true);
+  assert.equal(run.marketView()!.equipment.installation?.status, 'failed');
+  assert.equal(run.marketView()!.money, balance);
+  const saved = run.save();
+  const resumed = loadRun(saved);
+  assert.equal(resumed.hash(), run.hash());
+  resumed.apply({kind: 'retryKit', kit: 'valve', quote: resumed.marketView()!.quote});
+  resumed.step(0);
+  exactly(resumed, due + 30 * MINUTE_MS);
+  assert.equal(resumed.tier, 4);
+  assert.equal(resumed.feedback().manualTapOpen, false);
+  assert.equal(resumed.marketView()!.money, balance);
+  assert.equal(loadRun(resumed.save()).hash(), resumed.hash());
 });

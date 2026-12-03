@@ -59,7 +59,8 @@ export class ValveNotes {
       } else if (p.kind === 'closed') {
         const status = p.status === 'COMPLETED' ? 'Run complete' : 'Run cancelled';
         run.outcome = status + (run.sawFlow ? ' · flow observed' : run.openedAt ? ' · valve opened' : '');
-        if (p.grossLiters !== null) run.outcome += ' · meter estimate ' + p.grossLiters + ' L';
+        if (p.deliveredLiters !== undefined) run.outcome += ' · ' + p.deliveredLiters + ' L delivered';
+        else if (p.grossLiters !== null) run.outcome += ' · estimated flow ' + p.grossLiters + ' L';
       } else {
         const reason = p.winner === 'cutoff' ? 'Dry-tank cutoff' : p.winner === 'operator' ? 'Operator close' : 'Run complete';
         run.outcome = reason + ' · ' + p.liters.delivered + ' L delivered';

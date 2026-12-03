@@ -2,10 +2,14 @@ import type {StoryBeat} from '../core/story-scenes';
 import type {MorningDecision} from './water-notes';
 
 export function StoryDialogue({beat, crate, mobile, moved, morning, close}: {
-  beat: StoryBeat; crate: boolean; mobile: boolean; moved: boolean; morning?: MorningDecision; close(): void;
+  beat: StoryBeat | 'greeting'; crate: boolean; mobile: boolean; moved: boolean; morning?: MorningDecision; close(): void;
 }) {
   const who = beat === 'scale' ? 'Deni' : 'Mara';
-  const scene: Record<StoryBeat, {lines: readonly string[]; action: string; instruction?: string}> = {
+  const scene: Record<typeof beat, {lines: readonly string[]; reply?: string; afterReply?: string; action: string; instruction?: string}> = {
+    greeting: {
+      lines: ['I’ve got a trouser leg to finish. Tell me how the row looks when you’ve been back.'],
+      action: 'Back to the plot',
+    },
     tank: {
       lines: ['Come round this side. I can hold the tap or I can hold the can.'],
       action: 'To the tank',
@@ -37,7 +41,7 @@ export function StoryDialogue({beat, crate, mobile, moved, morning, close}: {
       lines: ['These beans were in a pair of trousers. He’ll come back for the beans before he comes back for the trousers.',
         moved ? 'I left you a gap in the second row. The new seedlings need time.'
           : 'Deni’s cleared a spot for my table. I’ll take the machine down tomorrow. There’s a gap in the second row you can use.',
-        'Look for tomatoes turning red on the old row before you promise Deni anything. If the farm well runs low, take the jerrycan to the east hedge.'],
+        'Look for tomatoes turning red on the old row before you promise Deni anything. Pump into the tank while the well has water. If it runs low, take the jerrycan to the east hedge.'],
       action: 'Back to the plot',
     },
     well: {
@@ -51,14 +55,15 @@ export function StoryDialogue({beat, crate, mobile, moved, morning, close}: {
       action: 'Raise the phone',
     },
     'morning-started': {
-      lines: ['You’re early, and your sleeves are dry. Who watered?',
-        'The valve did, at six. It’s on the phone.',
-        'Show me how much went through, if it’s finished.'],
+      lines: ['You’re early. I thought you’d still be watering.'],
+      reply: 'The phone called for water at six. Here’s what happened.',
+      afterReply: 'Let’s see how much got to the bed.',
       instruction: morning?.detail,
       action: 'Back to the market',
     },
     'morning-skipped': {
-      lines: ['Did you water before you left?', 'The valve stayed shut. Here, look.'],
+      lines: ['Did you water before you left?'],
+      reply: 'The phone skipped its run. Here, look.',
       instruction: morning?.detail,
       action: 'Back to the market',
     },
@@ -72,10 +77,12 @@ export function StoryDialogue({beat, crate, mobile, moved, morning, close}: {
       action: crate ? 'Try the handle' : 'Back to the plot',
     },
   };
-  const {lines, instruction, action} = scene[beat];
+  const {lines, reply, afterReply, instruction, action} = scene[beat];
   return <section class="game-panel floating" role="dialog" aria-label={who}>
     <header><h2>{who}</h2></header>
     {lines.map(line => <p key={line}>{line}</p>)}
+    {reply && <p><b>You</b> · {reply}</p>}
+    {afterReply && <p>{afterReply}</p>}
     {instruction && <p>{instruction}</p>}
     <button autoFocus onClick={close}>{action}</button>
   </section>;

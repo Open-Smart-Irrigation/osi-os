@@ -6,15 +6,21 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.AtomicFile;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.*;
 import android.widget.Toast;
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Collections;
 
 public final class FarmActivity extends Activity {
@@ -22,12 +28,19 @@ public final class FarmActivity extends Activity {
     private static final String PATH = "/game/";
     private static final String HOME = "https://" + HOST + PATH + "index.html?android&lang=en";
     private static final int OPEN = 1, SAVE = 2;
+    private static final int MAX_SAVE_BYTES = 24_000_000;
+    private static final Object PLACE_LOCK = new Object();
+    private static boolean exportInProgress;
     private WebView web;
     private ValueCallback<Uri[]> selectedFile;
-    private String pendingSave;
+    private File pendingSave;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        String pending = state == null ? null : state.getString("pendingExport");
+        if (pending != null && pending.matches("farm-export-[0-9]+[.]tmp")) {
+            pendingSave = new File(getCacheDir(), pending);
+        }
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
@@ -64,7 +77,11 @@ public final class FarmActivity extends Activity {
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (selectedFile != null) selectedFile.onReceiveValue(null);
+                if (selectedFile != null || pendingSave != null || exportInProgress) {
+                    callback.onReceiveValue(null);
+                    notice("Finish the open file picker first.");
+                    return true;
+                }
                 selectedFile = callback;
                 Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE).setType("application/json");
@@ -104,46 +121,132 @@ public final class FarmActivity extends Activity {
         return "application/octet-stream";
     }
 
+    private AtomicFile place(String key) {
+        if (key == null || !key.matches("osi-farm[.]place[.](m1-dev|[A-Za-z0-9_-]{1,96}[.]js)([.]blue-crate)?")) {
+            throw new IllegalArgumentException("Invalid save slot");
+        }
+        return new AtomicFile(new File(getFilesDir(), key));
+    }
+
     private final class FarmFiles {
+        @JavascriptInterface public String loadPlace(String key) {
+            synchronized (PLACE_LOCK) {
+                try {
+                    return new String(place(key).readFully(), StandardCharsets.UTF_8);
+                } catch (FileNotFoundException missing) {
+                    return null;
+                } catch (IOException failure) {
+                    throw new IllegalStateException("Could not read the farm save", failure);
+                }
+            }
+        }
+
+        @JavascriptInterface public boolean keepPlace(String key, String value) {
+            if (value == null || value.length() > MAX_SAVE_BYTES) return false;
+            byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+            if (bytes.length > MAX_SAVE_BYTES) return false;
+            synchronized (PLACE_LOCK) {
+                AtomicFile slot = place(key);
+                FileOutputStream stream = null;
+                try {
+                    stream = slot.startWrite();
+                    stream.write(bytes);
+                    stream.getFD().sync();
+                    slot.finishWrite(stream);
+                    stream = null;
+                    return Arrays.equals(bytes, slot.readFully());
+                } catch (IOException failure) {
+                    if (stream != null) slot.failWrite(stream);
+                    return false;
+                }
+            }
+        }
+
         @JavascriptInterface public void save(String name, String value) {
             boolean replay = "farm-replay.json".equals(name);
-            if ((!replay && !"farm-log.jsonl".equals(name)) || value == null || value.length() > 24_000_000) return;
+            if (!replay && !"farm-log.jsonl".equals(name)) return;
+            if (value == null || value.length() > MAX_SAVE_BYTES) {
+                runOnUiThread(() -> notice("This file is too large to export."));
+                return;
+            }
             runOnUiThread(() -> {
                 String current = web.getUrl();
-                if (pendingSave != null || current == null || !isPackaged(Uri.parse(current))) return;
-                pendingSave = value;
-                Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType(replay ? "application/json" : "application/octet-stream")
-                    .putExtra(Intent.EXTRA_TITLE, name);
+                if (current == null || !isPackaged(Uri.parse(current))) return;
+                if (pendingSave != null || selectedFile != null || exportInProgress) {
+                    notice("Finish the open file picker first.");
+                    return;
+                }
                 try {
+                    byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+                    if (bytes.length > MAX_SAVE_BYTES) {
+                        notice("This file is too large to export.");
+                        return;
+                    }
+                    pendingSave = File.createTempFile("farm-export-", ".tmp", getCacheDir());
+                    try (FileOutputStream stream = new FileOutputStream(pendingSave)) {
+                        stream.write(bytes);
+                        stream.getFD().sync();
+                    }
+                    Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType(replay ? "application/json" : "application/octet-stream")
+                        .putExtra(Intent.EXTRA_TITLE, name);
                     startActivityForResult(picker, SAVE);
-                } catch (ActivityNotFoundException error) {
-                    pendingSave = null;
-                    notice("No app can save this file.");
+                } catch (ActivityNotFoundException | IOException failure) {
+                    discardPendingSave();
+                    notice("Could not open a picker for this export.");
                 }
             });
         }
     }
 
+    private void discardPendingSave() {
+        if (pendingSave != null) pendingSave.delete();
+        pendingSave = null;
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (pendingSave != null) state.putString("pendingExport", pendingSave.getName());
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         Uri file = result == RESULT_OK && data != null ? data.getData() : null;
-        if (request == OPEN && selectedFile != null) {
+        if (request == OPEN) {
             ValueCallback<Uri[]> callback = selectedFile;
             selectedFile = null;
-            callback.onReceiveValue(file == null ? null : new Uri[]{file});
+            if (callback != null) callback.onReceiveValue(file == null ? null : new Uri[]{file});
+            else if (file != null) notice("Farm Sim restarted. Choose Load replay again.");
         } else if (request == SAVE) {
-            String value = pendingSave;
+            if (file == null) {
+                discardPendingSave();
+                return;
+            }
+            File payload = pendingSave;
             pendingSave = null;
-            if (file == null || value == null) return;
+            if (payload == null || !payload.isFile()) {
+                notice("Export interrupted. Save the replay again.");
+                return;
+            }
+            exportInProgress = true;
             new Thread(() -> {
-                try (OutputStream stream = getContentResolver().openOutputStream(file)) {
-                    if (stream == null) throw new IOException("Document unavailable");
-                    stream.write(value.getBytes(StandardCharsets.UTF_8));
-                    runOnUiThread(() -> notice("File saved."));
+                boolean written = false;
+                try {
+                    try (OutputStream stream = getContentResolver().openOutputStream(file, "wt")) {
+                        if (stream == null) throw new IOException("Document unavailable");
+                        Files.copy(payload.toPath(), stream);
+                    }
+                    written = true;
                 } catch (IOException | SecurityException error) {
-                    runOnUiThread(() -> notice("Could not save the file."));
+                    android.util.Log.w("FarmSim", "Replay export failed", error);
+                } finally {
+                    payload.delete();
+                    boolean saved = written;
+                    runOnUiThread(() -> {
+                        exportInProgress = false;
+                        notice(saved ? "File saved." : "Could not save the file.");
+                    });
                 }
             }, "farm-save").start();
         }

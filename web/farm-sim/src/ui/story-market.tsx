@@ -1,10 +1,15 @@
-import {useState} from 'preact/hooks';
-import {STORY_MARKET, type StoryMarket, type StoryMarketCommand} from '../core/story-market';
+import {useEffect, useRef, useState} from 'preact/hooks';
+import {STORY_MARKET, type OrderReceipt, type StoryMarket, type StoryMarketCommand} from '../core/story-market';
 import {STORY_KITS, type StoryKit} from '../core/story-equipment';
-import {localDate, localHour} from '../core/time';
+import {DAY_MS, localDayStart, localHour} from '../core/time';
 import {clockLabel} from './field-observations';
 
-function credits(minor: number) { return (minor / 100).toFixed(2); }
+export function credits(minor: number) { return (minor / 100).toFixed(2); }
+export function marketDayTime(start: number, at: number) {
+  const day = 1 + (localDayStart(at) - localDayStart(start)) / DAY_MS;
+  return `Day ${day} · ${clockLabel(localHour(at))}`;
+}
+
 const SHELF: Record<StoryKit, {name: string; description: string; deni: string}> = {
   soil: {name: 'Soil kit', description: 'Two-depth probe and gateway',
     deni: 'Hold it here. Leave the cable loose. You’ll get one reading near the top and one farther down. Both go to the phone.'},
@@ -14,25 +19,43 @@ const SHELF: Record<StoryKit, {name: string; description: string; deni: string}>
     deni: 'It can shut the tap while you’re here selling tomatoes. You still have to fill the tank.'},
 };
 
-export function DeniCounter({market, hours, now, notice, trade, close, seeMara}: {
+export function kitName(kit: StoryKit) { return SHELF[kit].name; }
+
+function closingLine(receipt: OrderReceipt) {
+  if (receipt.status === 'fulfilled') return 'That’s what you put down. Same line next week?';
+  if (receipt.cause === 'nothing-today') return 'I’ll call the kitchen. Come by when the next row is ready.';
+  if (receipt.status === 'open') return receipt.deliveredGrams
+    ? 'I can use these. Same arrangement next week?'
+    : 'Bring what you pick next week. I can weigh it when you get here.';
+  return receipt.deliveredGrams
+    ? 'Here’s what these come to. I’ll see who still has some.'
+    : 'The kitchen called at closing. I told them your crate hadn’t come in.';
+}
+
+export function DeniCounter({market, hours, now, start, notice, trade, close, seeMara}: {
   market: ReturnType<StoryMarket['view']>;
   hours: Pick<StoryMarket, 'bookingOpen' | 'bookingClose' | 'deliveryOpen' | 'deliveryClose'>;
   now: number;
+  start: number;
   notice?: string;
   trade(command: StoryMarketCommand): void;
   close(): void;
   seeMara?(): void;
 }) {
   const [tab, setTab] = useState<'sell' | 'buy'>('sell');
-  const [weight, setWeight] = useState('');
-  const [promise, setPromise] = useState<number>(STORY_MARKET.crateGrams);
+  const [weight, setWeight] = useState(() => String(market.unsoldGrams || ''));
+  const [promiseDraft, setPromise] = useState(() => market.order.booked ? String(market.order.promisedGrams) : '');
+  const promise = promiseDraft === '' ? NaN : Number(promiseDraft);
   const [pending, setPending] = useState<{command: StoryMarketCommand; label: string}>();
-  const grams = weight === '' ? market.unsoldGrams : Number(weight);
+  const confirmButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { confirmButton.current?.focus(); }, [pending]);
+  const grams = Number(weight);
   const validWeight = Number.isSafeInteger(grams) && grams > 0 && grams <= market.unsoldGrams;
   const booking = now >= hours.bookingOpen && now < hours.bookingClose;
   const locked = now >= hours.bookingClose && now < hours.deliveryOpen;
   const delivery = !market.order.receipt && now >= hours.deliveryOpen && now < hours.deliveryClose;
-  const dayTime = (at: number) => localDate(at) + ' · ' + clockLabel(localHour(at));
+  const dayTime = (at: number) => marketDayTime(start, at);
+  const hasDelivery = delivery && market.order.promisedGrams > market.order.deliveredGrams;
   const amount = validWeight ? credits(grams * STORY_MARKET.pricePerGram) : undefined;
 
   return <section class="game-panel floating story-counter" role="dialog" aria-label="Deni’s counter">
@@ -44,32 +67,35 @@ export function DeniCounter({market, hours, now, notice, trade, close, seeMara}:
     </nav>
     {tab === 'sell' ? <>
       <p>{credits(STORY_MARKET.pricePerGram * 100)} credits per 100 g</p>
-      {now < hours.bookingOpen && <p>“I’ll have the kitchen’s order on the board on {localDate(hours.bookingOpen)}.”</p>}
+      {now < hours.bookingOpen && <p>“I’ll have the kitchen’s order on the board on {dayTime(hours.bookingOpen)}.”</p>}
       <label>Tomatoes to weigh (g)
-        <input type="number" inputMode="numeric" min="1" max={market.unsoldGrams} value={weight || market.unsoldGrams}
+        <input type="number" inputMode="numeric" min="1" max={market.unsoldGrams} value={weight}
           onInput={event => {setPending(undefined); setWeight(event.currentTarget.value);}} />
       </label>
       <div class="panel-actions">
-        <button disabled={!validWeight} onClick={() => setPending({
-          command: {kind: 'sellProduce', grams, quote: market.quote}, label: `Sell ${grams} g for ${amount} credits`,
-        })}>Weigh sale</button>
         {delivery && <button disabled={!validWeight} onClick={() => setPending({
           command: {kind: 'deliverProduce', grams, quote: market.quote}, label: `Deliver ${grams} g for ${amount} credits`,
         })}>Deliver to the kitchen</button>}
+        <button disabled={!validWeight} onClick={() => setPending({
+          command: {kind: 'sellProduce', grams, quote: market.quote},
+          label: hasDelivery ? `Sell ${grams} g outside the kitchen order for ${amount} credits` : `Sell ${grams} g for ${amount} credits`,
+        })}>Weigh sale</button>
       </div>
       {booking && <>
         <p>“The kitchen asked for a full crate. Tell me what you can bring, and I’ll find the rest.”</p>
         <label>Promise for the kitchen (g)
           <input type="number" inputMode="numeric" min="0" max={STORY_MARKET.crateGrams}
-            value={promise} onInput={event => {
+            value={promiseDraft} placeholder={String(STORY_MARKET.crateGrams)} onInput={event => {
               setPending(undefined);
-              setPromise(Number(event.currentTarget.value));
+              setPromise(event.currentTarget.value);
             }} />
         </label>
         <p>Revise by {dayTime(hours.bookingClose)}. Delivery closes {dayTime(hours.deliveryClose)}.</p>
         <button disabled={!Number.isSafeInteger(promise) || promise < 0 || promise > STORY_MARKET.crateGrams} onClick={() =>
           setPending({command: {kind: 'promiseDelivery', grams: promise, quote: market.quote},
             label: promise ? `Promise ${promise} g` : 'Leave the order open'})}>Review promise</button>
+        <button onClick={() => setPending({command: {kind: 'promiseDelivery', grams: 0, quote: market.quote},
+          label: 'Leave the order open'})}>Leave it open</button>
       </>}
       {locked && market.order.promisedGrams > 0 && <div>
         <p>Order locked. Deliver from {dayTime(hours.deliveryOpen)}.</p>
@@ -83,9 +109,7 @@ export function DeniCounter({market, hours, now, notice, trade, close, seeMara}:
       })}>{market.order.deliveredGrams > 0 ? 'Finish delivery' : 'Nothing today'}</button></div>}
       {market.order.promisedGrams > 0 && <p>{market.order.deliveredGrams} / {market.order.promisedGrams} g delivered</p>}
       {market.order.receipt && <>
-        <p>{market.order.receipt.status === 'fulfilled' ? '“That’s what you put down. Same line next week?”'
-          : market.order.receipt.status === 'short' ? '“Here’s what these come to. I’ll see who still has some.”'
-          : '“Bring what you pick next week. I can weigh it when you get here.”'}</p>
+        <p>“{closingLine(market.order.receipt)}”</p>
         <p>{market.order.receipt.deliveredGrams} g to the kitchen · {credits(market.order.receipt.basePayment)} credits paid
           · {credits(market.order.receipt.bonus)} credits bonus</p>
         {seeMara && <button onClick={seeMara}>See Mara at her table</button>}
@@ -122,7 +146,7 @@ export function DeniCounter({market, hours, now, notice, trade, close, seeMara}:
     </>}
     {pending && <div class="counter-confirm">
       <p>{pending.label}</p>
-      <div class="panel-actions"><button onClick={() => {
+      <div class="panel-actions"><button ref={confirmButton} onClick={() => {
         trade(pending.command);
         setPending(undefined);
         if (pending.command.kind === 'sellProduce' || pending.command.kind === 'deliverProduce') setWeight('');

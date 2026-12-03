@@ -6,7 +6,7 @@ import {atWeighTable} from '../view/market-basket';
 import {traceRipe} from './picking';
 import {pointerTile} from './pointer';
 
-type Target = {tile: TileRef; action: 'walk' | 'sleep' | 'rest' | 'interact' | ToolId};
+type Target = {tile: TileRef; action: 'walk' | 'sleep' | 'rest' | 'interact' | 'mara' | ToolId};
 
 interface Controls {
   view(): ViewModel;
@@ -94,7 +94,7 @@ export function inputController(canvas: HTMLCanvasElement, controls: Controls) {
     if (!tile) return;
     const cell = tileAt(vm.map, tile);
     if (vm.story?.mara.x === tile.x && vm.story.mara.y === tile.y) {
-      target(tile, 'interact');
+      target(tile, 'mara');
     } else if (atWeighTable(tile)) {
       controls.openBook();
     } else if (isFarmhouseTile(tile)) {
@@ -195,7 +195,8 @@ export function inputController(canvas: HTMLCanvasElement, controls: Controls) {
         destination = {tile, action: 'basket'};
       }
       if (!destination) return;
-      const {tile, action} = destination;
+      const {action} = destination;
+      const tile = action === 'mara' && vm.story ? vm.story.mara : destination.tile;
       const direction = routeStep(vm.map, vm.player.at, tile, action !== 'walk');
       if (direction) {
         move(direction);
@@ -209,7 +210,7 @@ export function inputController(canvas: HTMLCanvasElement, controls: Controls) {
       if (!isClose(vm.player.at, tile)) return;
       if (action === 'rest') controls.rest();
       else if (action === 'sleep' && vm.hud.canSleep) controls.sleep();
-      else if (action === 'interact' || action === 'sleep') controls.send({kind: 'interact', tile});
+      else if (action === 'interact' || action === 'sleep' || action === 'mara') controls.send({kind: 'interact', tile});
       else if (action !== 'walk') controls.send({kind: 'useTool', tool: action, tile});
     },
   };

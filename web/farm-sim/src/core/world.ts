@@ -202,8 +202,26 @@ export class World {
 
   get tier(): Tier { return this.activeTier; }
 
+  withEquipmentHandoff(at: number, install: () => void): void {
+    // Install appointments are on the soil grid, after water and physics have settled.
+    if (this.committedAt !== at) throw new Error('Equipment must be installed on a settled soil boundary');
+    const {activeTier, map, tap, manual, water} = this;
+    const manualEntries = this.manualHistory.length;
+    try {
+      install();
+    } catch (error) {
+      this.activeTier = activeTier;
+      this.map = map;
+      this.tap = tap;
+      this.manual = manual;
+      this.water = water;
+      this.manualHistory.length = manualEntries;
+      throw error;
+    }
+  }
+
   installKitAt(at: number, tier: 1 | 2 | 4, tap: WorldValveTap): void {
-    if (!this.header.story || at < this.committedAt || tier <= this.tier) throw new Error('Invalid farm equipment handoff');
+    if (!this.header.story || at !== this.committedAt || tier <= this.tier) throw new Error('Invalid farm equipment handoff');
     if (tier === 4) this.setManualTap(at, false);
     this.activeTier = tier;
     this.map = farmMap(tier, true);

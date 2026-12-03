@@ -61,7 +61,9 @@ export function Report({report, order, restart, exportLog}: {
     <p><b>{report.total.pickedKg} kg</b> picked · <b>{report.total.stressDays}</b> bed A stress days</p>
     {comparison && <p>{comparison}</p>}
     {order && <p>Kitchen order · {order.promisedGrams ? `${order.deliveredGrams} of ${order.promisedGrams} g delivered`
-      : `${order.deliveredGrams} g delivered without a promise`} · {(order.bonus / 100).toFixed(2)} credits bonus</p>}
+      : `${order.deliveredGrams} g delivered without a promise`} · {(order.bonus / 100).toFixed(2)} credits bonus
+      {order.cause === 'deadline' && order.promisedGrams > order.deliveredGrams && ' · Delivery window closed'}
+      {order.cause === 'nothing-today' && ' · Nothing brought to the kitchen'}</p>}
     <div class="report-table" tabIndex={0}>
       <table>
         <thead><tr><th>Farm date</th><th>Rain (mm)</th><th>Can / tap / valve (L)</th>

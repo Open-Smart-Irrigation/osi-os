@@ -33,7 +33,9 @@ Open the address that `vite preview` prints. `npm run build` runs three steps in
 
 With the basket selected, tap a ripe tomato or drag across several red crowns and release. The farmer picks them in the order you marked. Choose another tool or start walking to leave the row. The scale at the south edge of bed A records today’s haul. Aim for 100 g on your first day. After that, the field book gives you a target one gram above your best completed day, with a 100 g minimum.
 
-Open **Field book** from the HUD or tap the weighing table. **Keep this place** saves one farm on this device. Next time you open the same build, choose **Resume saved farm**. **Save replay** writes a separate file. To reach evening after your chores, choose **Rest at home until dusk**. The farmer walks to the step and the farm clock speeds up. **Stand up** ends the rest early. Water keeps flowing from an open tap.
+The field book opens at launch. Choose **Start The Blue Crate** to meet Mara and trade at Deni’s counter, or **Back to farm** for the practice plot. While playing, open **Field book** from the HUD or tap the weighing table.
+
+**Keep this place** saves the current run on this device. The story and practice farm have separate saves. Reopen the same build and choose **Resume story** or **Resume saved farm**. **Save replay** writes a separate file. To reach evening after your chores, choose **Rest at home until dusk**. The farmer walks to the step and the farm clock speeds up. **Stand up** ends the rest early. Water keeps flowing from an open tap.
 
 Touch controls tuck the book, tools and actions into the corners. Tap a marked chore to walk to it and use its tool. Add `?hud=full` for the expanded controls and movement stick.
 

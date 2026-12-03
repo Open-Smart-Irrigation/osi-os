@@ -15,6 +15,7 @@ test('a first sale buys seedlings and a repeated checkout cannot debit again', (
   const afterSale = market.view();
   assert.equal(afterSale.unsoldGrams, 0);
   assert.equal(afterSale.money, 270);
+  assert.deepEqual(afterSale.lastSale, {at: SLICE_START, grams: 27, payment: 270, kitchen: false});
 
   const buy = {kind: 'buySeedlings', packs: 1, quote: afterSale.quote} as const;
   assert.equal(market.apply(buy, SLICE_START).ok, true);
@@ -58,6 +59,7 @@ test('Deni accepts a revision after dusk and freezes the order at 20:00', () => 
   assert.equal(market.apply({kind: 'reportShortfall', quote: market.view().quote}, at(13, 20)).ok, true);
   assert.equal(market.apply({kind: 'reportShortfall', quote: market.view().quote}, at(13, 21)).ok, false);
   assert.equal(market.view().order.promisedGrams, 1000);
+  assert.equal(market.view().order.booked, true);
   assert.equal(market.view().order.shortageReported, true);
 });
 
@@ -76,6 +78,7 @@ test('partial deliveries share the trade stock and pay a single completion bonus
   const settled = market.view();
   assert.equal(settled.money, 13000);
   assert.equal(settled.order.receipt?.bonus, 1000);
+  assert.equal(settled.order.receipt?.cause, 'finished');
   assert.equal(market.apply({kind: 'finishDelivery', quote: market.view().quote}, at(14, 9)).ok, false);
   market.advance(at(15, 5));
   assert.deepEqual(market.view(), settled);
@@ -89,6 +92,7 @@ test('advancing across the closed market settles the shortfall at the deadline',
   market.advance(at(15, 5.5));
   assert.equal(market.view().order.receipt?.at, at(14, 20));
   assert.equal(market.view().order.receipt?.status, 'short');
+  assert.equal(market.view().order.receipt?.cause, 'deadline');
   assert.equal(market.view().order.receipt?.bonus, 0);
   assert.equal(market.view().money, 6000);
 });
