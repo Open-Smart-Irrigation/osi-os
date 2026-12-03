@@ -96,3 +96,14 @@ test('advancing across the closed market settles the shortfall at the deadline',
   assert.equal(market.view().order.receipt?.bonus, 0);
   assert.equal(market.view().money, 6000);
 });
+
+test('explicitly bringing nothing closes a promised crate without payment', () => {
+  const market = new StoryMarket(SLICE_START);
+  assert.equal(market.apply({kind: 'promiseDelivery', grams: 500, quote: market.view().quote}, at(7, 6)).ok, true);
+  assert.equal(market.apply({kind: 'finishDelivery', quote: market.view().quote}, at(14, 9)).ok, true);
+  assert.deepEqual(market.view().order.receipt, {
+    at: at(14, 9), status: 'short', cause: 'nothing-today', promisedGrams: 500,
+    deliveredGrams: 0, basePayment: 0, bonus: 0,
+  });
+  assert.equal(market.view().money, 0);
+});

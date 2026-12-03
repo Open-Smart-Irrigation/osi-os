@@ -50,6 +50,7 @@ export class FarmRun implements Run {
   private readonly replayFailures = new Map<number, FailedInstallation>();
   private readonly end: number;
   private frame?: Generator<void>;
+  private slicingSleep = false;
   private tick = 0;
   private accumulator = 0;
   private completedDays = 0;
@@ -139,9 +140,12 @@ export class FarmRun implements Run {
   /** The interactive equivalent of queuing one sleep and stepping zero real milliseconds.
    * The game holds input and normal steps until every queued command finishes. */
   *sleepSteps(): Generator<void> {
+    if (this.slicingSleep) throw new Error('Sleep is already in progress');
     this.finishFrame();
+    this.slicingSleep = true;
     this.apply({kind: 'sleep'});
     while (this.queue.length) yield* this.dispatchSteps(this.queue.shift()!, true);
+    this.slicingSleep = false;
   }
 
   private dispatch(input: Command): DemoResponse | undefined {
@@ -438,7 +442,8 @@ export class FarmRun implements Run {
       if (!this.storyHasRead('scale')) return 'scale';
     } else if (place === 'mara' && withinReach(player, maraSite(this.header.start, this.now))) {
       const dawn = localDayStart(this.now) + 6 * HOUR_MS;
-      if (dawn === this.market.deliveryOpen && this.now >= dawn && !this.market.view().order.receipt
+      if (dawn === this.market.deliveryOpen && this.now >= dawn && this.now < dawn + 6 * HOUR_MS
+        && !this.market.view().order.receipt
         && !this.storyHasRead('morning-started') && !this.storyHasRead('morning-skipped') && !this.storyHasRead('morning-hand')) {
         const evaluation = this.adapter.triggerEvaluations().find(row => this.parseTime(row.evaluatedAt) === dawn);
         if (evaluation?.status === 'started') return 'morning-started';
@@ -447,13 +452,13 @@ export class FarmRun implements Run {
       }
       if (this.market.view().order.receipt && !this.storyHasRead('repair')) return 'repair';
       if (maraSite(this.header.start, this.now) === STORY_SITES.maraWell && !this.storyHasRead('well')) return 'well';
-      if (this.viewModel().sky.day > 1 && !this.storyHasRead('other-row')) return 'other-row';
+      if (this.now < this.market.bookingClose && this.viewModel().sky.day > 1 && !this.storyHasRead('other-row')) return 'other-row';
     } else if (place === 'farm') {
       if (localDayStart(this.now) === localDayStart(this.header.start)) {
         if (!this.storyHasRead('tank')) return 'tank';
         if (this.opening.filled && !this.storyHasRead('seedling')) return 'seedling';
         if (this.opening.watered && !this.storyHasRead('crate')) return 'crate';
-        if (this.opening.picked && this.storyHasRead('crate') && !this.storyHasRead('route')) return 'route';
+        if (this.opening.picked && !this.opening.visitedCounter && this.storyHasRead('crate') && !this.storyHasRead('route')) return 'route';
       }
       if (this.tier > 0 && this.adapter.latestProbeSample() && !this.storyHasRead('soil-phone')) return 'soil-phone';
     }
@@ -485,6 +490,7 @@ export class FarmRun implements Run {
   }
 
   save(): Save {
+    if (this.slicingSleep) throw new Error('Cannot save during sleep');
     this.finishFrame();
     this.dispatchQueued();
     return structuredClone({

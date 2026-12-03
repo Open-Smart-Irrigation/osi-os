@@ -176,7 +176,7 @@ test('the kitchen order survives revisions, checkpoints and two weighed deliveri
     assert.equal(branch.storyBeat('mara'), 'repair');
     branch.apply({kind: 'storyRead', place: 'mara', beat: 'repair'});
     branch.step(0);
-    assert.equal(branch.storyBeat('mara'), 'other-row');
+    assert.equal(branch.storyBeat('mara'), undefined);
   }
   assert.equal(resumed.hash(), run.hash());
   assert.equal(loadRun(resumed.save()).hash(), resumed.hash());
@@ -202,4 +202,22 @@ test('the missed order closes once even when the farmer never returns', () => {
   assert.ok(run.feedback().report);
   assert.deepEqual(run.marketView()!.order.receipt, receipt);
   assert.equal(loadRun(run.save()).hash(), run.hash());
+});
+
+test('Mara notices hand watering in the delivery morning and gives no morning line that evening', () => {
+  const run = createRun({...defaultStoryHeader('story-morning'), pace: 300});
+  const hours = run.marketHours()!;
+  advanceUntil(run, hours.deliveryOpen);
+  approach(run, FARM_SITES.tank);
+  run.apply({kind: 'useTool', tool: 'can', tile: FARM_SITES.tank});
+  run.step(0);
+  approach(run, STORY_SITES.transplant);
+  run.apply({kind: 'useTool', tool: 'can', tile: STORY_SITES.transplant});
+  run.step(0);
+  advanceUntil(run, run.now + MINUTE_MS);
+  assert.ok(run.viewModel().today.irrigationLiters.can > 0);
+  approach(run, STORY_SITES.maraMarket);
+  assert.equal(run.storyBeat('mara'), 'morning-hand');
+  advanceUntil(run, hours.deliveryClose - HOUR_MS);
+  assert.equal(run.storyBeat('mara'), undefined);
 });

@@ -35,7 +35,7 @@ import {createPhoneHost, type PhoneHost} from './phone-host';
 
 const BUILD = import.meta.env.PROD ? new URL(import.meta.url).pathname.split('/').pop()! : 'm1-dev';
 type DialogueBeat = StoryBeat | 'greeting';
-type Panel = 'facilitator' | 'about' | 'receipt' | 'book' | 'story' | 'market' | 'replace-story';
+type Panel = 'facilitator' | 'about' | 'receipt' | 'book' | 'story' | 'market' | 'replace-story' | 'replace-place';
 
 export async function bootGame(root: HTMLElement, facilitator: boolean) {
   const query = new URLSearchParams(location.search);
@@ -52,6 +52,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   const native = (window as Window & {FarmFiles?: {
     loadPlace?(key: string): string | null;
     keepPlace?(key: string, value: string): boolean;
+    finishFarm?(): void;
   }}).FarmFiles;
   const readPlace = (key: string) => JSON.parse(native?.loadPlace?.(key) ?? localStorage.getItem(key) ?? 'null');
   const stampAt = (key: string): string | undefined => {
@@ -92,6 +93,8 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   let problem: string | undefined;
   let saveProblem: string | undefined;
   let pendingStory: FarmRun | undefined;
+  let pendingPlace: {back: Panel | undefined; proceed?: () => void} | undefined;
+  let ownsPlace = false;
   let dialogue: {beat: DialogueBeat; place: StoryPlace} | undefined;
   let sleep: {until: number; expectedCount: number; dispatched: boolean; jump?: SleepJump} | undefined;
   let decision: MorningDecision | undefined;
@@ -105,6 +108,12 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   let pick: {tile: TileRef; kg: number; until: number; filled: boolean} | undefined;
   let revision: number;
   let session = 0;
+  function setPanel(next: Panel | undefined) {
+    if (panel !== next) {
+      panel = next;
+      session++;
+    }
+  }
   let lastView: ReturnType<FarmRun['viewModel']>;
   let lastTap = false;
   let cue: ChoreCue | undefined;
@@ -128,13 +137,14 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     },
     sleep() {
       if (!run.viewModel().hud.canSleep) return;
+      if (!keepActive()) { setPanel('book'); return; }
       input.clear();
       sleep = {until: performance.now() + 220, expectedCount: run.feedback().sleepCount + 1, dispatched: false};
     },
     toggleFacilitator() {
       if (run.pendingWork || sleep || restUntil || run.isPhoneOpen()) return;
       input.clear();
-      panel = panel === 'facilitator' ? undefined : 'facilitator';
+      setPanel(panel === 'facilitator' ? undefined : 'facilitator');
     },
   });
 
@@ -155,7 +165,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   });
   window.addEventListener('blur', () => aim.clear());
 
-  function start(next: FarmRun) {
+  function start(next: FarmRun, resumed = false) {
     host?.dispose();
     input.clear();
     aim.clear();
@@ -165,6 +175,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     returnUntil = 0;
     tray = undefined;
     run = next;
+    ownsPlace = resumed || !(run.header.story ? storySaved : saved);
     lastView = run.viewModel();
     lastTap = run.feedback().manualTapOpen;
     cue = undefined;
@@ -195,20 +206,26 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     saveProblem = undefined;
     dialogue = undefined;
     pendingStory = undefined;
+    pendingPlace = undefined;
     session++;
   }
 
   start(createRun(defaultHeader(BUILD)));
   const close = () => {
+    if (panel === 'replace-place') {
+      setPanel(pendingPlace?.back);
+      pendingPlace = undefined;
+      return;
+    }
     if (panel === 'replace-story') {
       pendingStory = undefined;
-      panel = run.complete ? undefined : 'book';
+      setPanel(run.complete ? undefined : 'book');
       return;
     }
     const next = panel === 'story' ? dialogue : undefined;
     if (next && next.beat !== 'greeting') run.apply({kind: 'storyRead', beat: next.beat, place: next.place});
     dialogue = undefined;
-    panel = next?.place === 'counter' ? 'market' : undefined;
+    setPanel(next?.place === 'counter' ? 'market' : undefined);
     problem = undefined;
     if (!panel) renderer.canvas.focus({preventScroll: true});
   };
@@ -217,26 +234,31 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     if (!beat) return false;
     input.clear();
     dialogue = {beat, place};
-    panel = 'story';
+    setPanel('story');
     return true;
   }
   const openBook = () => {
     if (controls()) return;
     input.clear();
-    panel = 'book';
+    setPanel('book');
     problem = undefined;
     tray = undefined;
   };
   renderer.canvas.addEventListener('pointerdown', () => { tray = undefined; returnUntil = 0; });
+  function dismissBedtime() {
+    sleep = undefined;
+    if (saveProblem) setPanel('book');
+  }
   window.addEventListener('farmback', event => {
     if (run.isPhoneOpen()) togglePhone();
     else if (panel) close();
     else if (restUntil) restUntil = 0;
     else if (tray) tray = undefined;
-    else if (sleep?.dispatched) sleep = undefined;
+    else if (sleep?.dispatched) dismissBedtime();
     else if (!sleep) {
-      if (keepActive()) return;
-      panel = 'book';
+      if (!ownsPlace && run.hasCommands) reviewPlace(() => native?.finishFarm?.());
+      else if (keepActive()) return;
+      else setPanel('book');
     }
     event.preventDefault();
   });
@@ -254,23 +276,42 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       } else localStorage.setItem(key, payload);
       if (story) storySaved = stamp;
       else saved = stamp;
-      saveProblem = report ? 'Saved on this device.' : undefined;
+      ownsPlace = true;
+      saveProblem = undefined;
+      if (report) problem = 'Saved on this device.';
       return true;
     } catch {
+      problem = undefined;
       saveProblem = 'Could not save on this device. You can export a replay in the field book.';
       return false;
     }
   }
 
-  const keepActive = () => !run.hasCommands || keep(false);
+  const keepActive = () => !ownsPlace || !run.hasCommands || keep(false);
+  function reviewPlace(proceed?: () => void) {
+    pendingPlace = {back: panel, proceed};
+    setPanel('replace-place');
+  }
+  function finishPlaceReview(save: boolean) {
+    const pending = pendingPlace;
+    if (!pending) return;
+    if (save && !keep(true)) return;
+    pendingPlace = undefined;
+    setPanel(pending.back);
+    pending.proceed?.();
+  }
+  function leaveRun(proceed: () => void) {
+    if (!ownsPlace && run.hasCommands) reviewPlace(proceed);
+    else if (keepActive()) proceed();
+    else setPanel('book');
+  }
   function saveOnHide() {
-    if ((!sleep || sleep.dispatched) && !keepActive() && !panel) panel = 'book';
+    if ((!sleep || sleep.dispatched) && !keepActive() && !panel) setPanel('book');
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) saveOnHide(); });
   window.addEventListener('pagehide', saveOnHide);
 
   function startStory() {
-    if (!run.header.story && !keepActive()) return;
     start(createRun(defaultStoryHeader(BUILD)));
     input.select('can');
     showDialogue('farm');
@@ -278,36 +319,38 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   }
   const restart = () => {
     if (run.header.story) {
-      panel = 'replace-story';
+      setPanel('replace-story');
       return;
     }
-    if (!keepActive()) { panel = 'book'; return; }
-    close();
-    start(createRun(run.header));
+    leaveRun(() => {
+      close();
+      start(createRun(run.header));
+    });
   };
   const exportLog = () => download('farm-log.jsonl', eventExport.jsonl(), 'application/x-ndjson');
   const exportSave = () => download('farm-replay.json', JSON.stringify(run.save()), 'application/json');
-  function adoptReplay(next: FarmRun, persist: boolean) {
-    start(next);
+  function adoptReplay(next: FarmRun, source: 'file' | 'resume') {
+    start(next, source === 'resume');
     const history = run.eventsSince(0);
     valves.receive(history, run.feedback().tutorial.deepDrying?.sampledAt);
     if (run.tier === 4) decision = morningDecision(history);
     eventExport.replayLoad(history, run.now, performance.now());
-    panel = undefined;
-    if (persist && !keep(false)) panel = 'book';
+    setPanel(undefined);
+    if (source === 'file' && next.header.story && !keep(false)) setPanel('book');
   }
   const load = createReplayFileLoader({
     build: BUILD,
     session: () => session,
     load(save, source) {
       const next = loadRun(save);
-      if ((source === 'file' || run.header.story !== next.header.story) && !keepActive()) return;
-      if (source === 'file' && next.header.story && storySaved) {
-        pendingStory = next;
-        panel = 'replace-story';
-        return;
-      }
-      adoptReplay(next, source === 'file' && !!next.header.story);
+      const loadNext = () => {
+        if (source === 'file' && next.header.story && storySaved) {
+          pendingStory = next;
+          setPanel('replace-story');
+        } else adoptReplay(next, source);
+      };
+      if (source === 'resume' && run.header.story === next.header.story) loadNext();
+      else leaveRun(loadNext);
     },
     fail(message) { problem = message; },
   });
@@ -324,7 +367,8 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     if (!sleep?.jump) return;
     if (sleep.jump.advance()) {
       sleep.dispatched = true;
-      if (run.feedback().sleepCount !== sleep.expectedCount) sleep = undefined;
+      if (run.feedback().sleepCount === sleep.expectedCount) keepActive();
+      else sleep = undefined;
     } else continuation.port2.postMessage(null);
   }
   continuation.port1.onmessage = () => {
@@ -373,9 +417,8 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     eventExport.receive(events, now);
     const storyCheckpoint = run.header.story && events.some(event => event.type === 'story_market'
       || event.type === 'story_read'
-      || event.type === 'story_installation'
-      || (event.type === 'command' && event.payload.cmd.kind === 'sleep' && sleep?.dispatched));
-    if (storyCheckpoint && !keep(false) && !panel && !sleep) panel = 'book';
+      || event.type === 'story_installation');
+    if (storyCheckpoint && !keepActive() && !panel && !sleep) setPanel('book');
     if (run.tier === 4 && events.length) decision = morningDecision(events) ?? decision;
     valves.receive(events, feedback.tutorial.deepDrying?.sampledAt);
     const vm = run.viewModel();
@@ -412,7 +455,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     for (const event of events) {
       if (event.type === 'story_counter') {
         input.clear();
-        panel = 'market';
+        setPanel('market');
         showDialogue('counter');
         problem = undefined;
       }
@@ -482,7 +525,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     const hours = (market || bookMarket) && run.marketHours();
     render(<>
       <FarmHud vm={vm} pickedKg={pickedKg} pickCredit={pick?.kg} used={used} icons={toolIcon} book={openBook} paused={!!panel || !!sleep || (vm.phoneOpen && run.header.pauseWhilePhoneOpen)} about={() => {
-        if (!controls()) { input.clear(); panel = 'about'; }
+        if (!controls()) { input.clear(); setPanel('about'); }
       }} />
       {!controls() && <>
         {compact && <div class="mobile-dock" data-tray={tray}>
@@ -497,7 +540,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
           deepCheck={deepCheck} locateProbe={vm.tier >= 1 ? () => {probeUntil = performance.now() + 12000;} : undefined}
           forecast={hints && vm.sky.day === 4 && forecast && localDate(forecast.at) === vm.sky.date ? forecast : undefined}
           sites={FARM_SITES} leaves={vm.sky.day === 2 && leaves ? {...leaves, icons: toolIcon} : undefined}
-          receipt={feedback.bedtime ? () => { input.clear(); panel = 'receipt'; } : undefined}
+          receipt={feedback.bedtime ? () => { input.clear(); setPanel('receipt'); } : undefined}
           aimLabel={targetMark?.label} target={(tile, action) => {
             const mark = action === 'interact' || action === 'sleep' ? pointerMark(vm, tile, input.selected, true) : toolMark(vm, tile, action);
             tray = undefined;
@@ -509,8 +552,8 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       {!!restUntil && <div class="porch"><b>Resting on the step</b><time>{clockLabel(vm.sky.hour)}</time>
         <button onClick={() => { restUntil = 0; }}>Stand up</button></div>}
       {panel === 'book' && <FieldBook vm={vm} icons={toolIcon} saved={run.header.story ? storySaved : saved}
-        message={saveProblem ?? problem} keep={() => keep()} resume={() => resume(run.header.story ? storySlot : slot)}
-        close={close} rest={() => { close(); input.target(FARM_SITES.houseDoor, 'rest'); }} settings={() => { problem = undefined; panel = 'facilitator'; }}
+        message={problem ?? saveProblem} keep={() => { if (ownsPlace) keep(); else reviewPlace(); }} resume={() => resume(run.header.story ? storySlot : slot)}
+        close={close} rest={() => { close(); input.target(FARM_SITES.houseDoor, 'rest'); }} settings={() => { problem = undefined; setPanel('facilitator'); }}
         sound={sounds.enabled} toggleSound={sounds.toggle} exportSave={exportSave} load={load}
         counter={bookMarket && hours && {market: bookMarket, hours, start: run.header.start, mobile: compact, visit: () => {
           close();
@@ -522,20 +565,32 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
           close();
           input.target(FARM_SITES.pump, 'interact');
         }}}
-        story={run.header.story ? undefined : {saved: storySaved, start: () => {
-          if (storySaved) panel = 'replace-story';
+        story={run.header.story ? undefined : {saved: storySaved, start: () => leaveRun(() => {
+          if (storySaved) setPanel('replace-story');
           else startStory();
-        }, resume: () => resume(storySlot)}} />}
+        }), resume: () => resume(storySlot)}} />}
       {panel === 'replace-story' && <section class="game-panel floating" role="dialog" aria-label="Replace saved story">
         <header><h2>Replace saved story?</h2></header>
         <p>{pendingStory ? 'Loading this replay replaces the story saved on this device.'
           : 'Starting a new chapter replaces the story saved on this device.'}</p>
-        <div class="panel-actions"><button onClick={() => pendingStory ? adoptReplay(pendingStory, true) : startStory()}>
+        <div class="panel-actions"><button onClick={() => pendingStory ? adoptReplay(pendingStory, 'file') : startStory()}>
           {pendingStory ? 'Replace with this replay' : 'Start a new story'}</button>
           <button autoFocus onClick={close}>Keep saved story</button></div>
       </section>}
+      {panel === 'replace-place' && pendingPlace && <section class="game-panel floating" role="dialog"
+        aria-label={run.header.story ? 'Replace saved story?' : 'Replace saved practice farm?'}>
+        <header><h2>{run.header.story ? 'Replace saved story?' : 'Replace saved practice farm?'}</h2></header>
+        <p>Saving this run replaces the place saved on this device.</p>
+        {saveProblem && <p role="alert">{saveProblem}</p>}
+        <div class="panel-actions">
+          <button onClick={() => finishPlaceReview(true)}>Replace saved farm</button>
+          {pendingPlace.proceed && <button onClick={() => finishPlaceReview(false)}>Continue without saving</button>}
+          <button autoFocus onClick={close}>Cancel</button>
+        </div>
+      </section>}
       {panel === 'story' && dialogue && <StoryDialogue key={dialogue.beat} beat={dialogue.beat} mobile={compact}
         crate={run.storyHasRead('crate')} moved={!!vm.story?.tableAtMarket}
+        atWell={vm.story?.mara === STORY_SITES.maraWell}
         morning={morning && localDate(morning.at) === vm.sky.date ? morning : undefined}
         close={() => {
           const raise = dialogue?.beat === 'soil-phone';
@@ -543,7 +598,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
           if (raise) togglePhone();
         }} />}
       {market && hours && <DeniCounter market={market} hours={hours} now={run.now} start={run.header.start}
-        notice={saveProblem ?? problem ?? feedback.notice} trade={command => { problem = undefined; run.apply(command); }} close={close}
+        notice={problem ?? saveProblem ?? feedback.notice} trade={command => { problem = undefined; run.apply(command); }} close={close}
         seeMara={vm.story && market.order.receipt && !run.storyHasRead('repair') ? () => {
           close();
           input.target(vm.story!.mara, 'mara');
@@ -552,16 +607,15 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
         <Bedtime card={feedback.bedtime} recall close={close} /></div>}
       {panel === 'about' && <About tier={vm.tier} area={BED_A_AREA_M2} close={close} />}
       {panel === 'facilitator' && <Facilitator key={session} header={run.header} scenarios={SCENARIOS}
-        close={close} exportLog={exportLog} exportSave={exportSave} load={file => { void load(file); }} problem={saveProblem ?? problem}
-        start={draft => {
-          if (!keepActive()) return;
+        close={close} exportLog={exportLog} exportSave={exportSave} load={file => { void load(file); }} problem={problem ?? saveProblem}
+        start={draft => leaveRun(() => {
           const header: ReplayHeader = {...defaultHeader(BUILD, scenarioById(draft.scenario), draft.tier),
             pace: draft.pace, hints: draft.hints, pauseWhilePhoneOpen: draft.pauseWhilePhoneOpen, moistureLens: draft.moistureLens};
           start(createRun(header));
           close();
-        }} />}
+        })} />}
       {sleep && <div class="sleep-screen">{sleep.dispatched && feedback.bedtime
-        ? <Bedtime card={feedback.bedtime} nextGoal={basketTarget(vm)} close={() => { sleep = undefined; }} />
+        ? <Bedtime card={feedback.bedtime} nextGoal={basketTarget(vm)} close={dismissBedtime} />
         : <p class="game-panel" role="status">Sleeping…</p>}</div>}
       {feedback.report && !sleep && !panel && !vm.phoneOpen && <Report report={feedback.report}
         order={run.marketView()?.order.receipt ?? undefined} restart={restart} exportLog={exportLog} />}

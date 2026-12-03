@@ -78,7 +78,7 @@ function StoryRecords({market, hours, mobile, start}: {
     </>}
     {job && <p>{kitName(job.kit)} · {job.status === 'scheduled' ? `Installation ${dayTime(job.at)}` : 'Paid. See Deni to retry.'}</p>}
     {equipment.installed.length > 0 && <p>Installed · {equipment.installed.map(kitName).join(', ')}</p>}
-    <details><summary>Mara’s farm notes</summary>
+    <details class="farm-notes"><summary>Mara’s farm notes</summary>
       <p>{mobile ? 'Tap the ground to walk. Tap the tank with the can selected.' : 'Click the ground or use WASD to walk. Face the tank and press Space with the can selected.'}</p>
       <p>Give the seedling by the stake a drink. Pick the red tomatoes by the path and take them to Deni.</p>
       <p>Hoe a gap before planting. Pump into the tank while the well has water. Use the jerrycan at the shared well by the east hedge when the farm well runs low.</p>

@@ -1,14 +1,16 @@
 import type {StoryBeat} from '../core/story-scenes';
 import type {MorningDecision} from './water-notes';
 
-export function StoryDialogue({beat, crate, mobile, moved, morning, close}: {
-  beat: StoryBeat | 'greeting'; crate: boolean; mobile: boolean; moved: boolean; morning?: MorningDecision; close(): void;
+export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, close}: {
+  beat: StoryBeat | 'greeting'; crate: boolean; mobile: boolean; moved: boolean; atWell: boolean; morning?: MorningDecision; close(): void;
 }) {
   const who = beat === 'scale' ? 'Deni' : 'Mara';
   const scene: Record<typeof beat, {lines: readonly string[]; reply?: string; afterReply?: string; action: string; instruction?: string}> = {
     greeting: {
-      lines: ['I’ve got a trouser leg to finish. Tell me how the row looks when you’ve been back.'],
-      action: 'Back to the plot',
+      lines: [atWell ? 'I’ll be here a while. This chalk’s worked right into the seam.'
+        : moved ? 'I’ve got a trouser leg to finish. Tell me how the row looks when you’ve been back.'
+        : 'I left the can by the tank. Put it there again when you’re done.'],
+      action: atWell ? 'Back to the well' : moved ? 'Back to the market' : 'Back to the plot',
     },
     tank: {
       lines: ['Come round this side. I can hold the tap or I can hold the can.'],
@@ -45,7 +47,7 @@ export function StoryDialogue({beat, crate, mobile, moved, morning, close}: {
       action: 'Back to the plot',
     },
     well: {
-      lines: ['I’m washing chalk out of somebody’s trousers. I’ll fill this when you’re done. How much do you need before morning?',
+      lines: ['I’m washing chalk out of somebody’s trousers. I’ll fill this when you’re done. How much do you need today?',
         'The book’s on the step. Write down what you put on the bed. The amount is the part you’ll forget.'],
       action: 'Back to the well',
     },
@@ -73,8 +75,8 @@ export function StoryDialogue({beat, crate, mobile, moved, morning, close}: {
     },
     repair: {
       lines: crate ? ['Hold it there. I can get a hand inside now.', 'Try the handle this time.']
-        : ['I put a bolt aside for that old crate. If you see it under the step, bring it over.'],
-      action: crate ? 'Try the handle' : 'Back to the plot',
+        : ['I’ll put this bolt back in the tin. There’s always a handle coming loose.'],
+      action: crate ? 'Try the handle' : 'Back to the market',
     },
   };
   const {lines, reply, afterReply, instruction, action} = scene[beat];

@@ -149,17 +149,9 @@ test('a weighed harvest buys a soil probe and raises the OSI phone in the same c
 test('a narrow counter remembers the smaller promise and protects it from replay replacement', async ({page}) => {
   await page.setViewportSize({width: 320, height: 568});
   await page.goto('./index.html?android');
-  const entry = await page.locator('script[type=module]').getAttribute('src');
-  const build = entry!.split('/').pop()!;
-  const buffer = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', [
-    'import {createRun} from "./src/core/replay.ts";',
-    'import {defaultStoryHeader} from "./src/core/scenario.ts";',
-    'import {advanceUntil} from "./tests/integration/run-replay-session.ts";',
-    'const run = createRun({...defaultStoryHeader(process.argv[1]), pace: 300});',
+  const replay = await storyReplay(page, [
     'advanceUntil(run, run.marketHours().bookingOpen);',
-    'process.stdout.write(JSON.stringify(run.save()));',
-  ].join(' '), build]);
-  const replay = {name: 'booking.json', mimeType: 'application/json', buffer};
+  ]);
   const button = (name: string | RegExp) => page.getByRole('button', {name, exact: typeof name === 'string'});
   await page.getByLabel('Load replay').setInputFiles(replay);
   await button('Field book').click();
@@ -184,4 +176,122 @@ test('a narrow counter remembers the smaller promise and protects it from replay
   await button(/Resume story/).click();
   await button('Field book').click();
   await expect(book).toContainText('0 of 450 g delivered');
+  await button('Keep this place').click();
+  await expect(book).toContainText('Saved on this device.');
+  await page.getByLabel('Load replay').setInputFiles({
+    name: 'broken.json', mimeType: 'application/json', buffer: Buffer.from('{"header":{"build":"foreign"}}'),
+  });
+  await expect(book).toContainText('This replay was made with a different game build.');
+  await expect(book).not.toContainText('Saved on this device.');
+  await button('Go to Deni’s counter').click();
+  await button('Leave it open').click();
+  await button('Confirm').click();
+  await expect(promise).toHaveValue('');
+  await expect(page.getByText(/I won’t put it on the kitchen’s sheet yet/)).toBeVisible();
+});
+
+test('practice autosave protects the earlier slot from fresh and imported runs', async ({page}) => {
+  await page.goto('./index.html');
+  const book = page.getByRole('dialog', {name: 'Field book'});
+  const button = (name: string | RegExp) => page.getByRole('button', {name, exact: typeof name === 'string'});
+  const readSlot = () => page.evaluate(() => {
+    const key = Object.keys(localStorage).find(key => key.startsWith('osi-farm.place.') && !key.endsWith('.blue-crate'));
+    return key ? localStorage.getItem(key) : null;
+  });
+  await button('Keep this place').click();
+  await expect(book).toContainText('Saved on this device.');
+  const previous = await readSlot();
+  expect(previous).not.toBeNull();
+
+  await page.reload();
+  await button('Back to farm').click();
+  await page.keyboard.down('ArrowRight');
+  await page.waitForTimeout(250);
+  await page.keyboard.up('ArrowRight');
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  expect(await readSlot()).toBe(previous);
+  await page.evaluate(() => window.dispatchEvent(new Event('farmback', {cancelable: true})));
+  await expect(page.getByRole('dialog', {name: 'Replace saved practice farm?'})).toBeVisible();
+  await button('Cancel').click();
+  expect(await readSlot()).toBe(previous);
+
+  await page.reload();
+  const replay = JSON.parse(previous!).replay;
+  replay.header.hints = false;
+  replay.log = [{tick: 0, seq: 1, cmd: {kind: 'move', dx: 1, dy: 0}}];
+  replay.cursor.seq = 1;
+  await page.getByLabel('Load replay').setInputFiles({
+    name: 'practice.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(replay)),
+  });
+  await expect(book).toBeHidden();
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  expect(await readSlot()).toBe(previous);
+  await button('Field book').click();
+  await button('Keep this place').click();
+  await expect(page.getByRole('dialog', {name: 'Replace saved practice farm?'})).toBeVisible();
+  await button('Replace saved farm').click();
+  await expect(book).toContainText('Saved on this device.');
+  expect(await readSlot()).not.toBe(previous);
+});
+
+test('closing the book discards a delayed replay selection', async ({page}) => {
+  await page.addInitScript(() => {
+    File.prototype.text = () => new Promise(resolve => {
+      window.addEventListener('finish-test-replay', () => resolve('{"header":{"build":"foreign"}}'), {once: true});
+    });
+  });
+  await page.goto('./index.html');
+  const book = page.getByRole('dialog', {name: 'Field book'});
+  await page.getByLabel('Load replay').setInputFiles({
+    name: 'delayed.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+  });
+  await book.getByRole('button', {name: 'Back to farm'}).click();
+  await page.getByRole('button', {name: 'Field book', exact: true}).click();
+  await page.evaluate(() => new Promise<void>(resolve => {
+    window.dispatchEvent(new Event('finish-test-replay'));
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  await expect(book).not.toContainText('This replay was made with a different game build.');
+  await expect(book.getByRole('status')).toHaveCount(0);
+});
+
+async function storyReplay(page: Page, actions: string[]) {
+  const entry = await page.locator('script[type=module]').getAttribute('src');
+  const build = entry!.split('/').pop()!;
+  const buffer = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', [
+    'import {createRun} from "./src/core/replay.ts";',
+    'import {defaultStoryHeader} from "./src/core/scenario.ts";',
+    'import {START_TILE} from "./src/core/map.ts";',
+    'import {advanceUntil, queueWalk} from "./tests/integration/run-replay-session.ts";',
+    'const run = createRun({...defaultStoryHeader(process.argv[1]), pace: 300});',
+    ...actions,
+    'process.stdout.write(JSON.stringify(run.save()));',
+  ].join(' '), build]);
+  return {name: 'chapter.json', mimeType: 'application/json', buffer};
+}
+
+test('an open order weighs available tomatoes and ends without an errand for the missing crate', async ({page}) => {
+  await page.setViewportSize({width: 320, height: 568});
+  await page.goto('./index.html?android');
+  const replay = await storyReplay(page, [
+    'advanceUntil(run, run.marketHours().deliveryOpen);',
+    'queueWalk(run, START_TILE, {x:11,y:8});',
+    'run.apply({kind:"useTool", tool:"basket", tile:{x:12,y:8}});',
+    'run.step(0);',
+  ]);
+  const button = (name: string) => page.getByRole('button', {name, exact: true});
+  await page.getByLabel('Load replay').setInputFiles(replay);
+  await button('Field book').click();
+  await button('Go to Deni’s counter').click();
+  await button('Put it on the scale').click();
+  const counter = page.getByRole('dialog', {name: 'Deni’s counter'});
+  await expect(button('Weigh sale')).toHaveCount(0);
+  await button('Weigh for the kitchen').click();
+  await button('Confirm').click();
+  await button('Finish delivery').click();
+  await button('Confirm').click();
+  await expect(counter).toContainText('I can use these. Same arrangement next week?');
+  await expect(counter).not.toContainText('Nothing today');
+  await button('See Mara at her table').click();
+  await expect(page.getByRole('dialog', {name: 'Mara'})).toContainText('I’ll put this bolt back in the tin.');
 });

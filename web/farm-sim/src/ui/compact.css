@@ -75,6 +75,7 @@
 .field-book footer, .book-save { display: flex; flex-wrap: wrap; gap: 6px; }
 .field-book footer { border-top: 1px solid #879a87; padding-top: 10px; margin-top: 14px; }
 .field-book header { gap: 10px; }
+.field-book .farm-notes summary { min-height: 44px; padding-block: .6rem; }
 .book-save button { flex: 1; }
 .book-save small { display: block; font: 12px ui-monospace, monospace; }
 .basket-page { margin-top: 14px; padding: 12px; color: #382a22; background: #f4e7c9; border-left: 5px solid #a75a3c;

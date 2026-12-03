@@ -129,6 +129,8 @@ public final class FarmActivity extends Activity {
     }
 
     private final class FarmFiles {
+        @JavascriptInterface public void finishFarm() { runOnUiThread(FarmActivity.this::finish); }
+
         @JavascriptInterface public String loadPlace(String key) {
             synchronized (PLACE_LOCK) {
                 try {
@@ -238,7 +240,7 @@ public final class FarmActivity extends Activity {
                         Files.copy(payload.toPath(), stream);
                     }
                     written = true;
-                } catch (IOException | SecurityException error) {
+                } catch (IOException | RuntimeException error) {
                     android.util.Log.w("FarmSim", "Replay export failed", error);
                 } finally {
                     payload.delete();

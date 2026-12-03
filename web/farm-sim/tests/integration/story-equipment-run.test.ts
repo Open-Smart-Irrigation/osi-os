@@ -194,7 +194,21 @@ test('buying all three kits from farm income gives the valve ownership at 06:00'
   const checks = run.eventsSince(0).filter(event => event.type === 'trigger_evaluation');
   assert.equal(checks.length, 1);
   assert.equal(checks[0].sim_time, dawn + DAY_MS);
-  exactly(run, run.marketHours()!.deliveryOpen + 1 * MINUTE_MS);
+  const deliveryOpen = run.marketHours()!.deliveryOpen;
+  exactly(run, deliveryOpen - 20 * MINUTE_MS);
+  const skipped = loadRun(run.save());
+  skipped.apply({kind: 'phoneOpen'});
+  skipped.step(0);
+  assert.equal(skipped.request('PUT', ZONE_PATH + '/schedule', {
+    trigger_metric: 'SWT_1', threshold_kpa: 300, duration_minutes: 5, enabled: true,
+  }).status, 200);
+  skipped.apply({kind: 'phoneClose'});
+  skipped.step(0);
+  exactly(skipped, deliveryOpen + MINUTE_MS);
+  approach(skipped, STORY_SITES.maraMarket);
+  assert.equal(skipped.storyBeat('mara'), 'morning-skipped');
+
+  exactly(run, deliveryOpen + MINUTE_MS);
   approach(run, STORY_SITES.maraMarket);
   assert.equal(run.storyBeat('mara'), 'morning-started');
   const morning = run.eventsSince(0).find(event => event.type === 'cutoff' && event.payload.at === run.marketHours()!.deliveryOpen);
