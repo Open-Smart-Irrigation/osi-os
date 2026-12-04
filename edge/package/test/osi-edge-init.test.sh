@@ -247,4 +247,10 @@ line=${uses%%:*}
 runner=$(awk '/^run_boot_init\(\) \($/ { start = NR } /^\) 8>\/var\/lock\/osi-edge-boot.lock$/ { if (start) { print start ":" NR; exit } }' "$INIT")
 [ -n "$runner" ] && [ "$line" -gt "${runner%%:*}" ] && [ "$line" -lt "${runner##*:}" ] ||
     { printf 'FAIL: the fallback switch (line %s) is not inside run_boot_init (%s)\n' "$line" "$runner" >&2; exit 1; }
+if grep -Eq 'instance\.fail|procd_add_.*trigger|service_triggers' "$INIT"; then
+    echo 'FAIL: the init script reacts to procd events; the fallback pin needs review' >&2
+    exit 1
+fi
+others=$(grep -rln 'osi-backend use' "$HERE/../files" | grep -v -e '/etc/init.d/osi-edge$' -e '/usr/sbin/osi-backend$' || true)
+[ -z "$others" ] || { printf 'FAIL: other files switch the backend:\n%s\n' "$others" >&2; exit 1; }
 echo 'osi-edge init tests: PASS'

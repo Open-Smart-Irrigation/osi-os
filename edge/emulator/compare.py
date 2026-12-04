@@ -429,8 +429,10 @@ grep -q '^CHIRPSTACK_API_KEY=.' "$config"
 grep -q '^CHIRPSTACK_API_URL=.' "$config"
 cp "$init" "$init.package"
 awk '
-  /procd_close_instance/ {
+  /^[[:space:]]*procd_open_instance[[:space:]]+runtime[[:space:]]*$/ { runtime = 1 }
+  /^[[:space:]]*procd_close_instance[[:space:]]*$/ && runtime {
     print "    procd_append_param env CHIRPSTACK_API_URL=\"$(kiwi_chirpstack_setting chirpstack_api_url CHIRPSTACK_API_URL)\" CHIRPSTACK_API_KEY=\"$(kiwi_chirpstack_setting chirpstack_api_key CHIRPSTACK_API_KEY)\""
+    runtime = 0
   }
   { print }
 ' "$init.package" >"$init"

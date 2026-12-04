@@ -314,18 +314,23 @@ exhaustion leaves the `runtime` instance in the service list with
 retry delay and removes an instance after an ordinary stop.
 
 The monitor rechecks under the backend selector and service lifecycle locks.
-It records `reason=runtime-crash-loop` in `fallback.log`, enables Node-RED and
-writes `node-red` to `/etc/osi-backend`. It waits until Node-RED has a process
-before disabling Go and stopping the monitor. A rejected Node-RED start leaves
-the monitor in place to retry. If power is lost during the handoff, the
-remaining Go boot entry uses the marker to start the monitor and finish the
-switch. Node-RED keeps its normal startup safety checks and respawn policy.
+It records `reason=runtime-crash-loop` in `fallback.log`. A separate
+`fallback.log.pending` marker lets the remaining Go boot entry resume an
+interrupted handoff. A registered Go instance must exhaust its retries even
+when a fallback record exists.
 
-`osi-backend use edge` still requires the cloud TLS check. On a successful
-switch, the next Go service starts with the usual procd configuration and the
-marker moves to `fallback.log.previous`. The host test models procd and uses
-stand-in backend processes. Run it with `OSI_TEST_SCRATCH` pointing to an
-existing scratch directory and invoke
+The monitor tries to start Node-RED even when `/etc` prevents it from saving
+the selection or enabling Node-RED at boot. It checks the executable behind
+the Node-RED process, since init commands can share its process name. The
+monitor retries refused starts and failed publication, and disables Go only
+after Node-RED is running, enabled, and selected.
+
+After the cloud TLS check, `osi-backend use edge` clears any pending fallback
+before switching. It archives the record to `fallback.log.previous` after
+start. If the archive write fails, the retained record is still visible in
+`osi-backend status`. The host test models procd and uses stand-in backend
+processes. Run it with `OSI_TEST_SCRATCH` pointing to an existing scratch
+directory and invoke
 `python3 edge/package/test/osi-runtime-fallback.test.py`.
 
 ## Not covered
