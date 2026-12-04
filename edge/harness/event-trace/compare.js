@@ -121,6 +121,12 @@ function point(entry) {
 // Match it to the receipt the caller saw and to the committed journal rows.
 function auditEvidence(trace) {
   if (trace.scenario !== 'ack-history') return null;
+  if (!['node-red', 'go'].every(side => trace.auditHoldProof?.[side]?.length === 3 &&
+      trace.auditHoldProof[side].every(run => run.traceFile && run.before.accepted && run.before.target === 'OPEN' &&
+        run.before.audits === 0 && run.before.device === VALVE && run.before.receipt &&
+        run.before.replyReceived === (side === 'node-red') && run.after.status === 202 && run.after.audits === 1 &&
+        Number.isFinite(run.replyMs) && Number.isFinite(run.releasedMs) &&
+        (run.replyMs < run.releasedMs) === run.before.replyReceived))) return null;
   const events = trace.events;
   const reply = events.findIndex(e => e.type === 'http-response' && e.id === 'history-open' && e.status === 202);
   const body = events[reply]?.json;
@@ -152,7 +158,8 @@ function auditEvidence(trace) {
     e.operation === 'INSERT' && e.row.deveui === VALVE && e.row.action === body.action &&
     e.row.duration_minutes === body.duration_minutes ? [i] : []);
   if (audits.length !== 1 || audits[0] <= target) return null;
-  return { receipt, target, reply, audit: audits[0], radio, commandId: body.command_id, queueId: body.queue_id, witness };
+  return { receipt, target, reply, audit: audits[0], radio, commandId: body.command_id, queueId: body.queue_id, witness,
+    auditHoldControls: Object.values(trace.auditHoldProof).flat().map(run => run.traceFile) };
 }
 
 function orderAcceptedAudit(entries, exemptions, proof) {

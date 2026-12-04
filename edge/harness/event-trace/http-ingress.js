@@ -21,6 +21,7 @@ async function startIngress(upstream, emit) {
       for await (const chunk of req) chunks.push(chunk);
       const raw = Buffer.concat(chunks);
       call.arrived = true;
+      call.arrivedMs = performance.now();
       emit({ id, type: 'http-arrival', source: SOURCE, method: req.method, path: req.url,
         body: JSON.parse(raw.toString('utf8')) });
       const forwarded = request(upstream, req.method, req.url, raw, {

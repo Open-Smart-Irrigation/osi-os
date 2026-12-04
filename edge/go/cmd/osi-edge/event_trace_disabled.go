@@ -19,6 +19,7 @@ func eventTraceTimerAt(string, time.Time)                        {}
 func eventTraceGate(context.Context, string, string) error       { return nil }
 func eventTraceLoopClock(c loopClock) loopClock                  { return c }
 func eventTraceTimerNow() time.Time                              { return time.Now() }
+func eventTraceSchedulerGate(context.Context, string) error      { return nil }
 func eventTraceWake(context.Context, time.Duration, bool) (<-chan time.Time, func()) {
 	return nil, nil
 }

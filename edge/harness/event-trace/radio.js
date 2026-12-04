@@ -11,7 +11,8 @@ async function startRadio(run, emit, { recordReplies = false, recordFrames = fal
   const { DeviceServiceService } = load('@chirpstack/chirpstack-api/api/device_grpc_pb');
   const state = { cs: { queue: {}, calls: [] } };
   const flushByRequest = new WeakMap();
-  let seen = 0, barrier;
+  let seen = 0, primary;
+  const barriers = new Map();
 
   class ObservedServer extends grpc.Server {
     addService(service, handlers) {
@@ -27,7 +28,7 @@ async function startRadio(run, emit, { recordReplies = false, recordFrames = fal
             flush: flushByRequest.get(call.request),
           } : undefined;
           emit({ type: 'radio-arrival', source: SOURCE, rpc, eui, ...(frame ? { frame } : {}) });
-          const gate = barrier?.rpc === rpc && barrier.eui === eui && !barrier.seen ? barrier : null;
+          const gate = [...barriers.values()].find(barrier => barrier.rpc === rpc && barrier.eui === eui && !barrier.seen);
           if (gate) gate.seen = true;
           handlers[rpc](call, (error, reply) => {
             for (const effect of state.cs.calls.slice(seen)) {
@@ -86,21 +87,24 @@ async function startRadio(run, emit, { recordReplies = false, recordFrames = fal
   }
   return {
     url: fake.url,
-    arm(id, rpc, eui) {
-      if (barrier?.release) throw new Error('radio reply already held');
-      barrier = { id, rpc, eui };
+    arm(id, rpc, eui, secondary = false) {
+      if (barriers.has(id) || (!secondary && barriers.get(primary)?.release)) throw new Error('radio reply already held');
+      barriers.set(id, { id, rpc, eui });
+      if (!secondary) primary = id;
     },
-    held: () => typeof barrier?.release === 'function',
-    timing: () => ({ heldMs: barrier?.heldMs, releaseMs: barrier?.releaseMs }),
-    release: () => {
+    held: (id = primary) => typeof barriers.get(id)?.release === 'function',
+    timing: (id = primary) => ({ heldMs: barriers.get(id)?.heldMs, releaseMs: barriers.get(id)?.releaseMs }),
+    release: (id = primary) => {
+      const barrier = barriers.get(id);
       if (!barrier?.release) throw new Error('no radio reply held');
       barrier.release();
     },
-    cancelled: () => barrier?.call?.cancelled === true,
+    cancelled: (id = primary) => barriers.get(id)?.call?.cancelled === true,
     abandon() {
+      const barrier = barriers.get(primary);
       if (!barrier?.release || !barrier.call.cancelled) throw new Error('RPC must be cancelled before abandonment');
       emit({ type: 'barrier-abandoned', source: SOURCE, id: barrier.id, rpc: barrier.rpc });
-      barrier = null;
+      barriers.delete(primary);
     },
     queue: eui => (state.cs.queue[eui] || []).map(item => item.getId()),
     stop: fake.stop,

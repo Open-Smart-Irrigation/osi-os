@@ -28,7 +28,7 @@ if (process.env.OSI_ORACLE_READY_FILE) {
   const observe = probes ? probes.observation(observationFile) : observation.observe;
   observation.observe = (RED, state) => {
     probes?.schedulerBoot();
-    RED.hooks.add('onSend.eventTraceBoot', sends => {
+    RED.hooks.add('onSend.eventTraceBoot', (sends, next) => {
       const source = sends[0]?.source;
       if (source?.node.type === 'inject') {
         if (liveTimers) record('timer-send', source.id);
@@ -38,6 +38,27 @@ if (process.env.OSI_ORACLE_READY_FILE) {
       if (liveTimers && source?.node.type === 'mqtt in' && msg?.topic) {
         record('mqtt-receipt', msg.topic);
       }
+      const held = options.holdTieWorker;
+      const heldInject = held === 'daily-schedule-0600' ? '4b7b6d3b8d1f0d31' : held;
+      if (held && source?.node.type === 'inject' && source.id === heldInject) {
+        const release = path.join(run, 'release-tie-' + held);
+        const { hostNow } = require('./clock');
+        const buffer = new Int32Array(new SharedArrayBuffer(4));
+        const deadline = hostNow() + 10000;
+        record('tie-' + held + '-wait', held);
+        void (async () => {
+          while (!fs.existsSync(release)) {
+            if (hostNow() >= deadline) {
+              next(new Error('event trace timer gate timed out: ' + held));
+              return;
+            }
+            await Atomics.waitAsync(buffer, 0, 0, 5).value;
+          }
+          next();
+        })();
+        return;
+      }
+      next();
     });
     if (liveTimers) {
       RED.hooks.add('onReceive.eventTrace', event => {

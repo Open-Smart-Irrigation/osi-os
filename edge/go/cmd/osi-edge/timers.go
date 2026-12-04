@@ -46,6 +46,9 @@ func (b *backend) tick(ctx context.Context, name string) (err error) {
 		return nil
 	}
 	defer timer.running.Unlock()
+	if err := eventTraceSchedulerGate(ctx, name); err != nil {
+		return err
+	}
 	eventTrace("timer-admitted", name)
 	defer func() {
 		if p := recover(); p != nil {

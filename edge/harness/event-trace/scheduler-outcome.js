@@ -2,7 +2,7 @@
 
 const { isDeepStrictEqual } = require('node:util');
 const { schedulerBoot } = require('./clock');
-const { VALVE } = require('./scenarios');
+const { heldTieWorker, SCHEDULER_CASES, VALVE } = require('./scenarios');
 
 const RULE = 'same-valve-0600-clock-and-daily-open-outcome';
 const TIE = schedulerBoot + 90000;
@@ -17,7 +17,7 @@ function sqliteUTC(value) {
 function observedOutcome(trace) {
   const finding = trace.findings?.schedulerTie;
   const raw = finding?.outcome;
-  if (trace.scenario !== 'scheduler-tie' || trace.anchor !== schedulerBoot || !raw ||
+  if (!SCHEDULER_CASES.includes(trace.scenario) || trace.anchor !== schedulerBoot || !raw ||
       !trace.fixture?.unlinkedBefore || !trace.fixture?.unlinkedAfter ||
       trace.events.some(e => e.table === 'sync_history_dirty_keys' || e.table === 'sync_link_state') ||
       !finding.sqliteMs?.length || finding.sqliteMs.some(at => at !== TIE) ||
@@ -39,6 +39,12 @@ function observedOutcome(trace) {
   if (sent.length !== 2 || !isDeepStrictEqual(sent, raw.radio) ||
       !sent.some(e => e.port === 2) || !sent.some(e => e.port === 12) || !Array.isArray(raw.queue) ||
       raw.queue.length !== 2 || raw.queue[0] === raw.queue[1]) return null;
+  const held = heldTieWorker(trace.scenario);
+  if (held) {
+    const first = held === 'valve-clock-tick' ? 2 : 12;
+    const release = trace.events.findIndex(e => e.id === 'first-worker-committed' && e.heldWorker === held && e.firstPort === first);
+    if (sent[0].port !== first || release <= wire[2].index || release >= wire[3].index) return null;
+  }
   const roles = new Map();
   const radio = [];
   for (const [i, { id, ...sentEffect }] of sent.entries()) {

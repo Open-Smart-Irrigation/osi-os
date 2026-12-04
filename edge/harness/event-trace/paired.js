@@ -18,7 +18,7 @@ const { startRadio } = require('./radio');
 const { auditEvidence, compareTraces } = require('./compare');
 const { measuredControls, auditOrder } = require('./controls');
 const { compareSchedulerOutcome } = require('./scheduler-outcome');
-const { cases, seedScenario, historyUplink, SENSOR_TOPIC, VALVE } = require('./scenarios');
+const { cases, seedScenario, historyUplink, heldTieWorker, SCHEDULER_CASES, SENSOR_TOPIC, VALVE } = require('./scenarios');
 const { clockNow, setClock, fixedAnchor, schedulerBoot } = require('./clock');
 
 const load = createRequire(path.join(ROOT, 'scripts/fixtures/release-smoke/package.json'));
@@ -27,11 +27,13 @@ const UPLINK_SUBSCRIPTION = 'application/+/device/+/event/up';
 async function runSide(side, run, scenario, inputs) {
   fs.mkdirSync(run);
   const startTime = performance.now();
-  const schedulerTie = scenario === 'scheduler-tie';
+  const schedulerTie = SCHEDULER_CASES.includes(scenario);
+  const holdTieWorker = heldTieWorker(scenario);
   const clock = path.join(run, schedulerTie ? 'scheduler.clock' : 'wall.clock');
   setClock(clock, inputs.anchor);
   const trace = { version: 2, side, scenario, anchor: inputs.anchor, startUnixMs: performance.timeOrigin + startTime,
-    pass: inputs.pass, file: inputs.file, identities: {}, events: [], findings: {}, fixture: {}, snapshotAbort: inputs.snapshotAbort,
+    pass: inputs.pass, file: inputs.file, identities: {}, events: [], findings: {}, fixture: {},
+    snapshotAbort: inputs.snapshotAbort, auditHoldProof: inputs.auditHoldProof,
     timeline: [], generations: [], assertions: [] };
   const { events } = trace;
   const token = authorization();
@@ -109,7 +111,8 @@ async function runSide(side, run, scenario, inputs) {
     const auditVisibility = scenario === 'ack-history' || holdAudit;
     if (auditVisibility) fs.copyFileSync(path.join(__dirname, 'audit-visibility.sql'), path.join(generation, 'audit-visibility.sql'));
     if (side === 'node-red') {
-      write(path.join(generation, 'trace-radio.json'), { url: radio.url, liveTimers: true, schedulerTie, holdAudit, holdReservation, auditVisibility });
+      write(path.join(generation, 'trace-radio.json'), { url: radio.url, liveTimers: true, schedulerTie, holdTieWorker,
+        holdAudit, holdReservation, auditVisibility });
       let child;
       const pending = startNodeRed({ ...common, threadpoolSize: 2, onSpawn: process => { child = process; },
         extraEnv: { LD_PRELOAD: inputs.oracleClockLib, OSI_TRACE_CLOCK_FILE: clock } });
@@ -145,6 +148,7 @@ async function runSide(side, run, scenario, inputs) {
     } else {
       if (holdAudit) fs.writeFileSync(path.join(generation, 'hold-audit'), '');
       if (holdReservation) fs.writeFileSync(path.join(generation, 'hold-reservation'), '');
+      if (holdTieWorker) fs.writeFileSync(path.join(generation, 'hold-tie-' + holdTieWorker), '');
       backend = await startCommand({ ...common, command: [inputs.binary], bootRunner: true,
         extraEnv: { CHIRPSTACK_API_URL: radio.url, OSI_EDGE_EVENT_TRACE: diagnostics,
           OSI_TRACE_CLOCK_FILE: clock, GOMAXPROCS: '2' } });
@@ -254,7 +258,9 @@ async function runSide(side, run, scenario, inputs) {
     for (const close of [
       () => {
         if (generation) {
-          for (const gate of ['audit', 'reservation']) fs.writeFileSync(path.join(generation, 'release-' + gate), '');
+          for (const gate of ['audit', 'reservation', ...(holdTieWorker ? ['tie-' + holdTieWorker] : [])]) {
+            fs.writeFileSync(path.join(generation, 'release-' + gate), '');
+          }
         }
       },
       () => { if (radio?.held()) radio.cancelled() ? radio.abandon() : radio.release(); },
@@ -316,12 +322,12 @@ function compareRuns(traces, out) {
       comparison: diff(expected, candidate[i]),
       wire: diff(onWire(expected), onWire(candidate[i]), { raw: true }),
       auditOrder: expected.scenario === 'ack-history' ? auditComparison(expected, candidate[i]) : undefined,
-      schedulerOutcome: expected.scenario === 'scheduler-tie' && complete(expected) && complete(candidate[i])
+      schedulerOutcome: SCHEDULER_CASES.includes(expected.scenario) && complete(expected) && complete(candidate[i])
         ? compareSchedulerOutcome(expected, candidate[i]) : undefined,
     })),
     repeat: Object.fromEntries([oracle, candidate].map(runs => [runs[0].side, runs.slice(1).map(run =>
       ({ pass: run.pass, comparison: diff(runs[0], run),
-        schedulerOutcome: run.scenario === 'scheduler-tie' && complete(runs[0]) && complete(run)
+        schedulerOutcome: SCHEDULER_CASES.includes(run.scenario) && complete(runs[0]) && complete(run)
           ? compareSchedulerOutcome(runs[0], run) : undefined }))])),
     controls: [],
   };
@@ -336,6 +342,8 @@ function compareRuns(traces, out) {
   if (!traces.every(complete) || !sameFixture || missingAuditProof || schedulerOutcomes.includes('incomplete') ||
       result.controlError || result.controls.some(control => !control.pass)) {
     result.exitCode = 2;
+  } else if (traces[0].scenario === 'audit-hold') {
+    result.exitCode = traces.every(trace => trace.assertions.length && trace.assertions.every(assertion => assertion.pass)) ? 0 : 1;
   } else if (schedulerOutcomes.includes('different') || result.pair.some(pair => pair.comparison.differences.length) ||
       Object.values(result.repeat).flat().some(repeat => repeat.comparison.differences.length) ||
       traces.some(trace => trace.assertions.some(assertion => !assertion.pass))) result.exitCode = 1;
@@ -350,7 +358,9 @@ async function main() {
       new Set(requested).size !== requested.length) {
     throw new Error('usage: node paired.js NEW_OUTPUT_DIR GO_EVENTTRACE_BINARY [CASE ...]');
   }
-  const names = ['snapshot-abort', ...requested.filter(name => name !== 'snapshot-abort')];
+  const auditHold = requested.includes('ack-history') || requested.includes('audit-hold');
+  const names = ['snapshot-abort', ...(auditHold ? ['audit-hold'] : []),
+    ...requested.filter(name => name !== 'snapshot-abort' && name !== 'audit-hold')];
   const out = path.resolve(destination);
   fs.mkdirSync(out);
   const receipt = { version: 2, oracleRef: PIN, head: git('rev-parse', 'HEAD'),
@@ -366,7 +376,7 @@ async function main() {
     const oracleClockLib = process.env.OSI_TRACE_CLOCK_LIB;
     const inputManifest = process.env.OSI_TRACE_INPUTS;
     assert(oracleClockLib && inputManifest, 'use verify.sh to supply the native clock and offline input manifest');
-    const inputs = { ...prepare(out, oracleNode, { nativeTimerProbe: names.includes('scheduler-tie') }),
+    const inputs = { ...prepare(out, oracleNode, { nativeTimerProbe: names.some(name => SCHEDULER_CASES.includes(name)) }),
       binary: path.resolve(binary), oracleClockLib };
     const files = fs.readdirSync(__dirname).filter(name => /\.(js|sh|c|sql)$/.test(name));
     Object.assign(receipt, {
@@ -378,11 +388,12 @@ async function main() {
     });
     process.env.OSI_ORACLE_NODE = inputs.oracleWrapper;
     process.env.OSI_ORACLE_NODE_REAL = oracleNode;
+    const schedulerRuns = [];
     for (const name of names) {
       const dir = path.join(out, name);
       fs.mkdirSync(dir);
       const caseFixture = path.join(dir, 'fixture.db');
-      const anchor = name === 'scheduler-tie' ? schedulerBoot : fixedAnchor;
+      const anchor = SCHEDULER_CASES.includes(name) ? schedulerBoot : fixedAnchor;
       fs.copyFileSync(inputs.fixtureDb, caseFixture);
       const seed = new DatabaseSync(caseFixture);
       try { seedScenario(seed, name, anchor); }
@@ -393,7 +404,8 @@ async function main() {
         for (const side of order) {
           const run = path.join(dir, side + '-' + pass);
           const trace = await runSide(side, run, name, { ...inputs, anchor, caseFixture,
-            snapshotAbort: receipt.snapshotAbort, pass, file: path.relative(out, path.join(run, 'trace.json')) });
+            snapshotAbort: receipt.snapshotAbort, auditHoldProof: receipt.auditHoldProof,
+            pass, file: path.relative(out, path.join(run, 'trace.json')) });
           traces.push(trace);
         }
       }
@@ -406,6 +418,11 @@ async function main() {
           result.exitCode = 2;
         }
       }
+      if (name === 'audit-hold' && result.exitCode === 0) {
+        receipt.auditHoldProof = Object.fromEntries(sides.map(side => [side, traces.filter(trace => trace.side === side)
+          .map(trace => ({ ...trace.findings.auditChronology, traceFile: trace.file }))]));
+      }
+      if (SCHEDULER_CASES.includes(name)) schedulerRuns.push(...traces);
       receipt.scenarios[name] = result;
       write(path.join(out, 'receipt.json'), receipt);
       console.log(name + ' exit=' + result.exitCode +
@@ -415,6 +432,15 @@ async function main() {
         ' controls=' + JSON.stringify(result.controls.map(({ name, pass }) => ({ name, pass }))));
     }
     receipt.exitCode = Math.max(...Object.values(receipt.scenarios).map(result => result.exitCode));
+    const reference = schedulerRuns.find(trace => trace.scenario === 'scheduler-tie-open-first' && trace.side === 'node-red');
+    if (reference) {
+      receipt.schedulerAcrossOrders = schedulerRuns.filter(trace => trace !== reference).map(trace => ({
+        expected: reference.file, actual: trace.file,
+        outcome: complete(reference) && complete(trace) ? compareSchedulerOutcome(reference, trace) : { verdict: 'incomplete' },
+      }));
+      if (receipt.schedulerAcrossOrders.some(pair => pair.outcome.verdict === 'incomplete')) receipt.exitCode = 2;
+      else if (receipt.schedulerAcrossOrders.some(pair => pair.outcome.verdict === 'different')) receipt.exitCode = Math.max(receipt.exitCode, 1);
+    }
   } catch (error) {
     receipt.error = error.stack;
     console.error(error.stack);

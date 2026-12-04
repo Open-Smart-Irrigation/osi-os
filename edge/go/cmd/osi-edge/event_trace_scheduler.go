@@ -30,6 +30,13 @@ func eventTraceTimerNow() time.Time {
 	return time.Now()
 }
 
+func eventTraceSchedulerGate(ctx context.Context, name string) error {
+	if traceScheduler() && (name == "valve-clock-tick" || name == "daily-schedule-0600") {
+		return eventTraceGate(ctx, "tie-"+name, name)
+	}
+	return nil
+}
+
 func traceWait(ctx context.Context, deadline time.Time) time.Time {
 	poll := time.NewTicker(2 * time.Millisecond)
 	defer poll.Stop()
