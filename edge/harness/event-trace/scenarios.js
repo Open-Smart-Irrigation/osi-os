@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { ENV } = require('../chirpstack-standin');
 const { until } = require('./inputs');
 const { schedulerBoot } = require('./clock');
@@ -25,6 +26,7 @@ const DAILY_WRITE_CASES = ['daily-save-writer', 'daily-policy-pause-writer'];
 const DAILY_POLICY = 'ca010000-0000-4000-8000-000000000002';
 const ONCE_GRACE_CASES = ['once-grace-expired-in-writer', 'once-grace-still-inside'];
 const SCHEDULER_CASES = ['scheduler-tie', 'scheduler-tie-open-first', 'scheduler-tie-clock-first'];
+const UPLINK_REPLAY_CASES = ['uplink-commit-failure', 'uplink-crash-before-puback'];
 const heldAdmissions = name => {
   if (name === 'pre-reservation') return ['manual-cancel'];
   if (DAILY_WRITE_CASES.includes(name)) return ['daily-write'];
@@ -43,9 +45,10 @@ function seedScenario(db, name, anchor) {
   if (name === 'ack-history' || SCHEDULER_CASES.includes(name)) {
     device.run(SENSOR, 'Trace sensor', 'KIWI_SENSOR', null, at, at, at);
   }
-  if (name.startsWith('two-valves') || DAILY_WRITE_CASES.includes(name) || name === 'uplink-behind-held-a') {
+  if (name.startsWith('two-valves') || DAILY_WRITE_CASES.includes(name) || name === 'uplink-behind-held-a' || UPLINK_REPLAY_CASES.includes(name)) {
     device.run(SECOND_VALVE, 'Second trace valve', 'STREGA_VALVE', 'OPEN', at, at, at);
   }
+  if (name === 'uplink-commit-failure') db.prepare("UPDATE devices SET current_state='OPEN' WHERE deveui=?").run(VALVE);
   if (name.startsWith('two-valves')) {
     db.prepare(`INSERT INTO users(id, username, password_hash, user_uuid, role, created_at)
       VALUES (111, 'trace-viewer', 'unused', 'trace-viewer-id', 'viewer', ?)`).run(at);
@@ -182,23 +185,32 @@ async function dailyWrite(h, pause) {
   h.checkpoint('settled');
 }
 
-async function uplinkBehindA(h) {
-  const report = (device, bit, fCnt) => ({
-    deduplicationId: 'trace-valve-report-' + fCnt, time: new Date(h.clock()).toISOString(), fCnt, fPort: 4,
+function valveReport(h, device, bit, fCnt, offset = 0) {
+  return {
+    deduplicationId: 'trace-valve-report-' + fCnt, time: new Date(h.clock() + offset).toISOString(), fCnt, fPort: 4,
     deviceInfo: { devEui: device.toLowerCase(), deviceProfileName: 'OSI STREGA Valve', applicationId: 'synthetic-actuators-app' },
     object: { Valve: String(bit), Battery: 90, Temperature: 21, Hygrometry: 40 },
-  });
+  };
+}
+
+function hasReport(snapshot, report, state) {
+  const key = createHash('sha256').update(JSON.stringify(['strega', ['id', report.deduplicationId]])).digest('hex');
+  const matches = snapshot.history.filter(row => row.uplink_key === key && row.recorded_at === report.time);
+  return snapshot.current_state === state && matches.length === 1;
+}
+
+async function uplinkBehindA(h) {
   h.radio.arm('a-during-uplink/enqueue-reply', 'enqueue', VALVE);
   const open = h.send({ ...OPEN, id: 'open-a-during-uplink' });
   const receipt = await captureAttempt(h);
   assert.equal(h.sql.reported(SECOND_VALVE), 'OPEN');
-  await h.publish(valveTopic(VALVE), report(VALVE, 1, 301));
+  await h.publish(valveTopic(VALVE), valveReport(h, VALVE, 1, 301));
   await h.waitRuntime('mqtt-receipt', valveTopic(VALVE));
   if (h.side === 'go') await h.waitRuntime('valve-writer-wait', 'strega-uplink/' + VALVE);
   else await h.waitRuntime('flow-receive', 'strega-process-fn');
 
   const sentMs = performance.now();
-  await h.publish(valveTopic(SECOND_VALVE), report(SECOND_VALVE, 0, 302));
+  await h.publish(valveTopic(SECOND_VALVE), valveReport(h, SECOND_VALVE, 0, 302));
   await h.waitRuntime('mqtt-receipt', valveTopic(SECOND_VALVE));
   let reportedMs;
   const bObserved = () => {
@@ -226,6 +238,117 @@ async function uplinkBehindA(h) {
     ...h.radio.timing(), runtime: h.runtimeEvents().filter(e =>
       e.key === valveTopic(VALVE) || e.key === valveTopic(SECOND_VALVE) || e.key.startsWith('strega-uplink/') ||
       e.key === 'strega-process-fn') });
+  h.checkpoint('settled');
+}
+
+async function uplinkCommitFailure(h) {
+  const failed = valveReport(h, VALVE, 0, 401);
+  const other = valveReport(h, SECOND_VALVE, 0, 402);
+  const deliveries = (type, connection) => h.mqttEvents().filter(e => e.type === type && e.connection === connection);
+  const disconnected = () => deliveries('mqtt-session', 1).some(e => e.id === 'disconnect');
+  const initial = h.sql.valveReport(VALVE);
+  h.sql.armReportCommitFault(VALVE);
+  h.holdReconnect();
+  await h.publish(valveTopic(VALVE), failed);
+  const sentMs = performance.now();
+  await h.publish(valveTopic(SECOND_VALVE), other);
+  const failedCommit = () => h.side === 'go' ? h.logIncludes('FOREIGN KEY constraint failed') :
+    h.runtimeEvents().some(e => e.kind === 'transaction-commit-error' && e.error.includes('FOREIGN KEY constraint failed'));
+  await until('deferred constraint rejects report COMMIT', failedCommit);
+  await until('independent B history and CLOSED after the failed report',
+    () => hasReport(h.sql.valveReport(SECOND_VALVE), other, 'CLOSED'), B_PROGRESS_LIMIT_MS);
+  const bLatencyMs = performance.now() - sentMs;
+  const beforeDisconnect = !disconnected();
+  const rolledBack = h.sql.valveReport(VALVE);
+  const rollbackRows = h.sql.reportFaultRows();
+  h.check('failed COMMIT rolled back history and reported state',
+    JSON.stringify(rolledBack) === JSON.stringify(initial) && rollbackRows === 0);
+  h.check('B committed its own report during the fault window',
+    beforeDisconnect && bLatencyMs <= B_PROGRESS_LIMIT_MS && h.sql.historyCount(SECOND_VALVE) === 1);
+  if (h.side === 'node-red') {
+    await until('oracle PUBACKs failed report and independent successor', () => deliveries('mqtt-puback', 1).length === 2);
+    h.dropMQTT();
+  } else {
+    // A bad candidate may ACK the failed packet and never recycle the
+    // connection. Preserve its old-session ACK and finish the replay probe.
+    await until('failed report caused disconnect or an erroneous PUBACK', () => disconnected() ||
+      deliveries('mqtt-puback', 1).some(e => e.id === failed.deduplicationId));
+    if (!disconnected()) h.dropMQTT();
+  }
+  await until('first MQTT connection disconnected', disconnected);
+  const firstACKs = deliveries('mqtt-puback', 1);
+  h.check('failed delivery and suffix follow the backend acknowledgement policy',
+    h.side === 'go' ? firstACKs.length === 0 :
+      JSON.stringify(firstACKs.map(e => e.id)) === JSON.stringify([failed.deduplicationId, other.deduplicationId]));
+  h.checkpoint('report-fault-before-reconnect', { rolledBack, rollbackRows, bLatencyMs, beforeDisconnect, firstACKs });
+  h.sql.clearReportCommitFault();
+  h.allowReconnect();
+  await until('persistent MQTT session resumed', () => deliveries('mqtt-session', 2).some(e => e.id === 'connect' && e.sessionPresent), 15000);
+  if (h.side === 'go' && firstACKs.length === 0) {
+    await until('broker redelivery and ordered PUBACK of the retained suffix', () => deliveries('mqtt-puback', 2).length === 2);
+  }
+  await h.settle();
+  const replay = deliveries('mqtt-forward', 2);
+  const secondACKs = deliveries('mqtt-puback', 2);
+  const expected = [failed, other].map(payload => Buffer.from(JSON.stringify(payload)).toString('base64'));
+  const finalA = h.sql.valveReport(VALVE);
+  const finalB = h.sql.valveReport(SECOND_VALVE);
+  h.check('persistent-session replay preserved bytes, order and one row per device', h.side === 'go' ?
+    JSON.stringify(replay.map(e => e.bytes)) === JSON.stringify(expected) &&
+    JSON.stringify(secondACKs.map(e => e.bytes)) === JSON.stringify(expected) &&
+    replay.every((e, i) => e.packetId && e.packetId === secondACKs[i]?.packetId) &&
+    hasReport(finalA, failed, 'CLOSED') && finalA.history.length === 1 && hasReport(finalB, other, 'CLOSED') && finalB.history.length === 1 :
+    replay.length === 0 && secondACKs.length === 0 && finalA.history.length === 0 && finalA.current_state === 'OPEN' &&
+    hasReport(finalB, other, 'CLOSED') && finalB.history.length === 1);
+  h.finding('reportCommitFailure', { initial, rolledBack, rollbackRows, bLatencyMs, beforeDisconnect,
+    firstACKs, replay, secondACKs, finalA, finalB });
+  h.checkpoint('settled');
+}
+
+async function uplinkCrashBeforePuback(h) {
+  h.radio.arm('crash-before-puback/enqueue-reply', 'enqueue', VALVE);
+  const open = h.send({ ...OPEN, id: 'open-a-during-crash' });
+  const receipt = await captureAttempt(h);
+  const a = valveReport(h, VALVE, 1, 411);
+  const b = valveReport(h, SECOND_VALVE, 0, 412);
+  const packets = (type, connection) => h.mqttEvents().filter(e => e.type === type && e.connection === connection);
+  await h.publish(valveTopic(VALVE), a);
+  await h.waitRuntime('mqtt-receipt', valveTopic(VALVE));
+  if (h.side === 'go') await h.waitRuntime('valve-writer-wait', 'strega-uplink/' + VALVE);
+  const sentMs = performance.now();
+  await h.publish(valveTopic(SECOND_VALVE), b);
+  await until('B history and CLOSED during the actual A hold', () => hasReport(h.sql.valveReport(SECOND_VALVE), b, 'CLOSED'), B_PROGRESS_LIMIT_MS);
+  const before = h.sql.valveReport(SECOND_VALVE);
+  const latencyMs = performance.now() - sentMs;
+  assert(h.radio.held() && !open.responded);
+  if (h.side === 'node-red') await until('oracle PUBACK before cut', () => packets('mqtt-puback', 1).length === 2);
+  const beforeACK = packets('mqtt-puback', 1);
+  h.check('B committed once during the A hold with the original radio receipt',
+    latencyMs <= B_PROGRESS_LIMIT_MS && before.history.length === 1 && h.radio.queue(VALVE).includes(receipt) &&
+    (h.side === 'go' ? beforeACK.length === 0 : beforeACK.some(e => e.id === b.deduplicationId)));
+  h.checkpoint('before-cut-with-b-committed', { receipt, before, latencyMs, beforeACK });
+  await h.cut();
+  await until('cancelled radio and old MQTT connection', () => h.radio.cancelled() &&
+    packets('mqtt-session', 1).some(e => e.id === 'disconnect'));
+  h.radio.abandon();
+  assert.deepEqual(h.radio.queue(VALVE), [receipt]);
+  await h.start();
+  assert(packets('mqtt-session', 2).some(e => e.id === 'connect' && e.sessionPresent));
+  if (h.side === 'go') await until('broker replay ACKs after process cut', () => packets('mqtt-puback', 2).length === 2);
+  await h.settle();
+  const replay = packets('mqtt-forward', 2);
+  const afterACK = packets('mqtt-puback', 2);
+  const after = h.sql.valveReport(SECOND_VALVE);
+  const radioAfter = h.radio.queue(VALVE);
+  h.check('cut and replay retained the original A radio receipt', radioAfter.includes(receipt) && h.enqueues(VALVE).length === 1);
+  const expected = [a, b].map(payload => Buffer.from(JSON.stringify(payload)).toString('base64'));
+  h.check('broker replay after cut kept B state and the identical committed history row',
+    JSON.stringify(before) === JSON.stringify(after) && (h.side === 'go' ?
+      JSON.stringify(replay.map(e => e.bytes)) === JSON.stringify(expected) &&
+      JSON.stringify(afterACK.map(e => e.bytes)) === JSON.stringify(expected) &&
+      replay.every((e, i) => e.packetId && e.packetId === afterACK[i]?.packetId) : replay.length === 0 && afterACK.length === 0));
+  h.finding('reportCrashReplay', { receipt, before, after, latencyMs, beforeACK, replay, afterACK,
+    radioAfter, expectationAfter: h.sql.state().filter(row => row.device_eui === VALVE) });
   h.checkpoint('settled');
 }
 
@@ -729,6 +852,8 @@ module.exports = {
     'once-grace-still-inside': h => onceGrace(h, false),
     [ONCE_FOLLOWING_CASE]: onceGraceAfterPrevious,
     'uplink-behind-held-a': uplinkBehindA,
+    'uplink-commit-failure': uplinkCommitFailure,
+    'uplink-crash-before-puback': uplinkCrashBeforePuback,
     'daily-save-writer': h => dailyWrite(h, false),
     'daily-policy-pause-writer': h => dailyWrite(h, true),
     'restart-open-young': h => restartOpen(h, 250), 'restart-open-old': h => restartOpen(h, 1750),
@@ -744,5 +869,6 @@ module.exports = {
     'scheduler-tie-clock-first': h => schedulerTie(h, heldTieWorker('scheduler-tie-clock-first')),
     'snapshot-abort': snapshotAbort,
   },
-  seedScenario, historyUplink, historyWindow, heldTieWorker, heldAdmissions, SCHEDULER_CASES, ONCE_GRACE_CASES, ONCE_FOLLOWING_CASE, DAILY_WRITE_CASES, SENSOR, SENSOR_TOPIC, VALVE,
+  seedScenario, historyUplink, historyWindow, heldTieWorker, heldAdmissions, SCHEDULER_CASES, UPLINK_REPLAY_CASES,
+  ONCE_GRACE_CASES, ONCE_FOLLOWING_CASE, DAILY_WRITE_CASES, SENSOR, SENSOR_TOPIC, VALVE,
 };

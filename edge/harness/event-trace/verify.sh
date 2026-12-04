@@ -17,8 +17,8 @@ head=$(git -C "$checkout" rev-parse HEAD)
 candidate=${OSI_TRACE_CANDIDATE_REF:-"$head"}
 control=${OSI_TRACE_CONTROL:-none}
 [[ "$candidate" =~ ^[0-9a-f]{40}$ ]] || fail 'candidate must be a full Git commit ID'
-[[ "$control" == none || "$control" == shared-writer ]] || fail 'unknown trace control'
-[[ "$control" == none || "$candidate" == "$head" ]] || fail 'the shared-writer control needs the current candidate'
+[[ "$control" == none || "$control" == shared-writer || "$control" == ack-on-report-error ]] || fail 'unknown trace control'
+[[ "$control" == none || "$candidate" == "$head" ]] || fail 'a candidate control needs the current candidate'
 git -C "$checkout" cat-file -e "$candidate^{commit}" || fail 'candidate commit is unavailable'
 out=$(realpath -m "$1")
 shift
@@ -94,6 +94,13 @@ if [[ "$control" == shared-writer ]]; then
     [[ "$(rg --count --fixed-strings 'key := valveWriterKey(eui)' "$writer")" == 1 ]] || fail 'shared-writer control seam changed'
     sed -i 's/key := valveWriterKey(eui)/key := "event-trace-shared-writer"/' "$writer"
     git -C "$candidate_source" diff -- edge/go/cmd/osi-edge/valve_writer.go > "$out/control.patch"
+elif [[ "$control" == ack-on-report-error ]]; then
+    ingest="$candidate_source/edge/go/internal/ingest/ingest.go"
+    seam='if c := d.uplink.replay; c != nil && errors.Is(err, errReplay) {'
+    [[ "$(rg --count --fixed-strings "$seam" "$ingest")" == 1 ]] || fail 'PUBACK control seam changed'
+    sed -i "s/$seam/if c := d.uplink.replay; c != nil \&\& errors.Is(err, errReplay) \&\& false {/" "$ingest"
+    git -C "$candidate_source" diff -- edge/go/internal/ingest/ingest.go > "$out/control.patch"
+    [[ -s "$out/control.patch" ]] || fail 'PUBACK control did not alter the candidate'
 fi
 (
   cd "$candidate_source/edge/go"

@@ -18,7 +18,8 @@ const { startRadio } = require('./radio');
 const { auditEvidence, compareTraces } = require('./compare');
 const { measuredControls, auditOrder } = require('./controls');
 const { compareSchedulerOutcome } = require('./scheduler-outcome');
-const { cases, seedScenario, historyUplink, historyWindow, heldTieWorker, heldAdmissions, SCHEDULER_CASES, SENSOR_TOPIC, VALVE } = require('./scenarios');
+const { cases, seedScenario, historyUplink, historyWindow, heldTieWorker, heldAdmissions, SCHEDULER_CASES, UPLINK_REPLAY_CASES,
+  SENSOR_TOPIC, VALVE } = require('./scenarios');
 const { clockNow, setClock, fixedAnchor, schedulerBoot } = require('./clock');
 
 const load = createRequire(path.join(ROOT, 'scripts/fixtures/release-smoke/package.json'));
@@ -30,6 +31,7 @@ async function runSide(side, run, scenario, inputs) {
   const schedulerTie = SCHEDULER_CASES.includes(scenario);
   const holdTieWorker = heldTieWorker(scenario);
   const admissions = heldAdmissions(scenario);
+  const uplinkProof = UPLINK_REPLAY_CASES.includes(scenario);
   const clock = path.join(run, schedulerTie ? 'scheduler.clock' : 'wall.clock');
   setClock(clock, inputs.anchor);
   const trace = { version: 2, side, scenario, anchor: inputs.anchor, startUnixMs: performance.timeOrigin + startTime,
@@ -41,6 +43,9 @@ async function runSide(side, run, scenario, inputs) {
   let radio, backend, sql, ingress, local, publisher;
   let generation, subscriptions = 0;
   let diagnostics;
+  let holdConnect = false;
+  let resumeConnect;
+  const connections = new Map();
 
   const elapsed = () => performance.now() - startTime;
 
@@ -131,7 +136,7 @@ async function runSide(side, run, scenario, inputs) {
     if (auditVisibility) fs.copyFileSync(path.join(__dirname, 'audit-visibility.sql'), path.join(generation, 'audit-visibility.sql'));
     if (side === 'node-red') {
       write(path.join(generation, 'trace-radio.json'), { url: radio.url, liveTimers: true, schedulerTie, holdTieWorker,
-        holdAudit: holdAudit || admissions.length > 0, holdReservation, auditVisibility, heldAdmissions: admissions });
+        holdAudit: holdAudit || admissions.length > 0, holdReservation, auditVisibility, heldAdmissions: admissions, uplinkProof });
       let child;
       const pending = startNodeRed({ ...common, threadpoolSize: 2, onSpawn: process => { child = process; },
         extraEnv: { LD_PRELOAD: inputs.oracleClockLib, OSI_TRACE_CLOCK_FILE: clock } });
@@ -187,7 +192,42 @@ async function runSide(side, run, scenario, inputs) {
     trace.fixture.unlinkedBefore = sql.unlinked();
     if (scenario === 'ack-history') trace.fixture.history = { ...historyWindow,
       verifiedBefore: sql.historyFixtures(historyWindow.sensor, historyWindow.valve) };
-    local = await startLocalBroker();
+    local = await startLocalBroker(uplinkProof ? {
+      preConnect(_client, packet, done) {
+        if (packet.clientId === 'nodered' && holdConnect) {
+          assert(!resumeConnect, 'unexpected second reconnect while held');
+          resumeConnect = () => done(null, true);
+        } else done(null, true);
+      },
+    } : undefined);
+    if (uplinkProof) {
+      local.broker.on('connackSent', (packet, client) => {
+        if (client.id !== 'nodered') return;
+        const connection = connections.size + 1;
+        connections.set(client, connection);
+        emit({ type: 'mqtt-session', id: 'connect', source: 'loopback-mqtt-broker', connection, sessionPresent: packet.sessionPresent });
+      });
+      local.broker.on('clientDisconnect', client => {
+        if (connections.has(client)) {
+          emit({ type: 'mqtt-session', id: 'disconnect', source: 'loopback-mqtt-broker', connection: connections.get(client) });
+        }
+      });
+      const originalForward = local.broker.authorizeForward;
+      local.broker.authorizeForward = function (client, packet) {
+        const result = originalForward.call(this, client, packet);
+        if (result) recordDelivery('mqtt-forward', result, client);
+        return result;
+      };
+      local.broker.on('ack', (packet, client) => recordDelivery('mqtt-puback', packet, client));
+    }
+    function recordDelivery(type, packet, client) {
+      if (!connections.has(client) || !packet?.topic?.startsWith('application/synthetic-actuators-app/')) return;
+      const payload = JSON.parse(packet.payload.toString('utf8'));
+      const id = payload.deduplicationId;
+      if (typeof id !== 'string' || !id.startsWith('trace-valve-report-')) return;
+      emit({ type, id, source: 'loopback-mqtt-broker', connection: connections.get(client), topic: packet.topic,
+        packetId: packet.messageId ?? null, dup: !!packet.dup, bytes: packet.payload.toString('base64') });
+    }
     local.broker.on('subscribe', (entries, client) => {
       if (client?.id === 'nodered' && entries.some(entry => entry.topic === UPLINK_SUBSCRIPTION)) subscriptions++;
     });
@@ -218,10 +258,18 @@ async function runSide(side, run, scenario, inputs) {
       side, radio, sql, start, checkpoint, identities: trace.identities,
       advanceScheduler,
       clock: () => clockNow(clock),
+      mqttEvents: () => events.filter(event => ['mqtt-forward', 'mqtt-puback', 'mqtt-session'].includes(event.type)),
+      holdReconnect() { holdConnect = true; },
+      allowReconnect() {
+        holdConnect = false;
+        resumeConnect?.();
+        resumeConnect = undefined;
+      },
+      dropMQTT() { local.broker.clients.nodered.conn.destroy(); },
       publish: (topic, payload) => publish(topic, JSON.stringify(payload), { qos: 1 }),
       setClock(at) { setClock(clock, at); assert.equal(clockNow(clock), at); },
       releaseGate(gate) { fs.writeFileSync(path.join(generation, 'release-' + gate), ''); },
-      logIncludes: marker => fs.readFileSync(path.join(generation, 'backend.log'), 'utf8').includes(marker),
+      logIncludes: marker => fs.readFileSync(path.join(generation, side === 'go' ? 'backend.log' : 'oracle.log'), 'utf8').includes(marker),
       enqueues(device) {
         return events.filter(e => e.type === 'radio-effect' && e.effect.fn === 'enqueue' && e.effect.eui === device);
       },
@@ -279,6 +327,7 @@ async function runSide(side, run, scenario, inputs) {
   } finally {
     const cleanupErrors = [];
     for (const close of [
+      () => { holdConnect = false; resumeConnect?.(); },
       () => {
         if (generation) {
           for (const gate of ['audit', 'reservation', ...admissions.map(id => 'writer-' + id), ...(holdTieWorker ? ['tie-' + holdTieWorker] : [])]) {

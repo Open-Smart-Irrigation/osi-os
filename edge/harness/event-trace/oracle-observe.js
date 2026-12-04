@@ -65,6 +65,9 @@ function observeOracle(run, record, options) {
             transactions.delete(db);
             record('transaction-' + ending, tx);
           }
+          if (options.uplinkProof && tx && ending === 'commit' && error) {
+            record('transaction-commit-error', tx, { error: error.message });
+          }
           if (error?.message?.includes('trace snapshot abort')) record('snapshot-abort', insert ? 'INSERT' : 'UPDATE');
           if (tx && !error && (insert || update)) {
             record('transaction-expectation', insert ? bind[0] : bind[1], { tx, op: insert ? 'INSERT' : 'UPDATE' });

@@ -85,6 +85,23 @@ function observeSql(file, { concurrent = false, abortSnapshot = false } = {}) {
       attempt: () => attempt.get(),
       schedule: () => schedule.get(),
       historyCount: device => history.get(device).count,
+      valveReport(device) {
+        const state = db.prepare('SELECT current_state, updated_at FROM devices WHERE deveui=?').get(device);
+        const rows = db.prepare('SELECT id, recorded_at, uplink_key FROM device_data WHERE deveui=? ORDER BY id').all(device);
+        return { ...state, history: rows.map(row => ({ ...row })) };
+      },
+      armReportCommitFault(device) {
+        // The INSERT and UPDATE can execute. The missing parent rejects COMMIT.
+        db.exec(`CREATE TABLE trace_report_parent(id INTEGER PRIMARY KEY);
+          CREATE TABLE trace_report_fault(id INTEGER REFERENCES trace_report_parent(id) DEFERRABLE INITIALLY DEFERRED);
+          CREATE TABLE trace_report_fault_owner(deveui TEXT);
+          CREATE TRIGGER trace_report_commit_fault AFTER INSERT ON device_data
+          WHEN NEW.deveui IN (SELECT deveui FROM trace_report_fault_owner)
+          BEGIN INSERT INTO trace_report_fault VALUES (1); END;`);
+        db.prepare('INSERT INTO trace_report_fault_owner VALUES (?)').run(device);
+      },
+      reportFaultRows() { return db.prepare('SELECT count(*) AS n FROM trace_report_fault').get().n; },
+      clearReportCommitFault() { db.exec('DELETE FROM trace_report_fault_owner'); },
       auditCount: () => db.prepare('SELECT count(*) AS n FROM actuator_log').get().n,
       openAuditCount(device, minutes) {
         return db.prepare(`SELECT count(*) AS n FROM actuator_log
