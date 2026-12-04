@@ -41,6 +41,8 @@
   grid-template-columns: repeat(2, minmax(0, 1fr)); width: max-content; max-width: calc(100vw - 30px);
   max-height: 44dvh; overflow-y: auto;
 }
+.farm-compact .farm-navigation { order: 1; display: flex; justify-content: space-between; gap: 4px; flex-basis: 100%; }
+.farm-compact .field-status { top: max(56px, calc(env(safe-area-inset-top) + 48px)); }
 .farm-compact .floating { top: max(10px, env(safe-area-inset-top)); max-height: calc(100% - 20px); }
 .farm-compact .phone-slot { inset: 0; width: 100%; height: 100%; transition: none; }
 .farm-compact .phone-case {
@@ -92,6 +94,7 @@
   min-height: 30px; padding: 2px 8px; background: #f4dc8c; color: #382a22; border: 2px solid #543729;
   white-space: nowrap; font: bold 12px/1.2 system-ui, sans-serif; }
 .guide-route:active { transform: translateX(-50%); }
+.guide-route small { margin-inline-start: .45em; font-size: inherit; opacity: .8; }
 .farm-compact .guide-route { min-height: 44px; }
 .near-left .guide-route { left: 0; transform: none; }
 .near-right .guide-route { left: auto; right: 0; transform: none; }

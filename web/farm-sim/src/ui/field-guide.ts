@@ -6,7 +6,8 @@ import {waterTransfer} from './water-notes';
 import {facingTile, isClose, isDirectionKey, routeStep, tileAt} from '../input/mapping';
 import {pointerTile} from '../input/pointer';
 
-export type FieldMark = {tile: TileRef; label: string; action?: ToolId | 'sleep' | 'interact'; invalid?: boolean; picked?: boolean; approaching?: boolean};
+export type FieldMark = {tile: TileRef; label: string; caption?: string; action?: ToolId | 'sleep' | 'interact';
+  invalid?: boolean; picked?: boolean; approaching?: boolean};
 export function harvestAim(aim: FieldMark | undefined, pick?: {tile: TileRef; kg: number}): FieldMark | undefined {
   if (aim?.invalid && pick && aim.tile.x === pick.tile.x && aim.tile.y === pick.tile.y && aim.label.endsWith('No ripe fruit')) {
     return {tile: pick.tile, label: '+' + Math.round(pick.kg * 1000) + ' g'};
@@ -115,7 +116,7 @@ export function fieldAim(canvas: HTMLCanvasElement) {
       route = undefined;
     }
     if (mode === 'pointer') {
-      const tile = pointerTile(vm, canvas.getBoundingClientRect(), x, y);
+      const tile = pointerTile(vm, canvas.getBoundingClientRect(), x, y, {tool, interact: shift});
       return tile ? pointerMark(vm, tile, tool, shift) : undefined;
     }
     if (mode === 'context') {

@@ -1,5 +1,5 @@
 import {render} from 'preact';
-import {basketTarget} from './view/market-basket';
+import {basketTarget, FIRST_BASKET_GRAMS} from './view/market-basket';
 import {FieldBook} from './ui/field-book';
 import {DeniCounter} from './ui/story-market';
 import {StoryDialogue} from './ui/story-dialogue';
@@ -11,7 +11,7 @@ import {createRun, loadRun, TICK_MS, type FarmRun} from './core/replay';
 import {defaultHeader, defaultStoryHeader, scenarioById, SCENARIOS} from './core/scenario';
 import {irrigationLiters} from './core/report';
 import {rollingTransplant} from './core/tutorial';
-import type {ReplayHeader, TileRef} from './core/types';
+import type {ReplayHeader, TileRef, ViewModel} from './core/types';
 import type {StoryBeat, StoryPlace} from './core/story-scenes';
 import {inputController} from './input/controller';
 import {facingTile, tileAt} from './input/mapping';
@@ -37,6 +37,35 @@ import {createPhoneHost, type PhoneHost} from './phone-host';
 const BUILD = import.meta.env.PROD ? new URL(import.meta.url).pathname.split('/').pop()! : 'm1-dev';
 type DialogueBeat = StoryBeat | 'greeting';
 type Panel = 'facilitator' | 'about' | 'receipt' | 'book' | 'story' | 'market' | 'replace-story' | 'replace-place';
+
+function ownTransplant(vm: ViewModel) {
+  const {x, y} = STORY_SITES.nextTransplant;
+  return vm.plants.some(plant => plant.at.x === x && plant.at.y === y && plant.stage === 'transplant');
+}
+
+function maraReaction(vm: ViewModel, tapOpen: boolean) {
+  if (!vm.story) return;
+  if (vm.water.tankLiters === 0 && (vm.today.irrigationLiters.tap > 0 || (vm.daily.at(-1)?.irrigationLiters.tap ?? 0) > 0)) {
+    return tapOpen ? 'Tank’s empty. Close the tap before you put any more water in.'
+      : 'Tank’s empty. Check the well before you open that tap again.';
+  }
+  if (ownTransplant(vm)) return 'You put one in beside mine. We’ll see which one flowers first.';
+}
+
+function bedtimeFollowUp(run: FarmRun, vm: ViewModel, tapOpen: boolean) {
+  if (!vm.story) return;
+  const order = run.marketView()?.order;
+  const hours = run.marketHours();
+  if (order?.promisedGrams && !order.receipt && hours && localDate(hours.deliveryOpen) === vm.sky.date) {
+    return `Deni’s expecting ${order.promisedGrams} g for the kitchen. Take the crate to his counter after six.`;
+  }
+  if (vm.water.tankLiters === 0) {
+    if (tapOpen) return 'The tank is empty. Close the tap before refilling it.';
+    return vm.water.wellLiters > 0 ? 'The tank is empty. Work the pump before you water again.'
+      : 'The tank and the farm well are empty. Bring the jerrycan to the well by the east hedge.';
+  }
+  if (ownTransplant(vm)) return 'Check the seedling you planted beside Mara’s before the sun gets high.';
+}
 
 export async function bootGame(root: HTMLElement, facilitator: boolean) {
   const query = new URLSearchParams(location.search);
@@ -129,6 +158,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   let roll: TileRef | undefined;
   let leaves: LeafChecks | undefined;
   let pick: {tile: TileRef; kg: number; until: number; filled: boolean} | undefined;
+  let fieldNotice: {text: string; until: number} | undefined;
   let revision: number;
   let session = 0;
   function setPanel(next: Panel | undefined) {
@@ -180,7 +210,8 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   renderer.canvas.addEventListener('pointerup', event => {
     if (controls() || event.button !== 0 || !event.isPrimary) return;
     const vm = run.viewModel();
-    const tile = pointerTile(vm, renderer.canvas.getBoundingClientRect(), event.clientX, event.clientY);
+    const tile = pointerTile(vm, renderer.canvas.getBoundingClientRect(), event.clientX, event.clientY,
+      {tool: input.selected, interact: event.shiftKey});
     if (!tile) return;
     const mark = pointerMark(vm, tile, input.selected, event.shiftKey);
     if (mark.label !== 'Blocked') aim.approach(vm, mark);
@@ -232,6 +263,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     roll = undefined;
     leaves = undefined;
     pick = undefined;
+    fieldNotice = undefined;
     sleep = undefined;
     revision = run.phoneRevision;
     problem = undefined;
@@ -250,15 +282,19 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       return;
     }
     const next = panel === 'story' ? dialogue : undefined;
-    if (next && next.beat !== 'greeting') run.apply({kind: 'storyRead', beat: next.beat, place: next.place});
+    if (next && next.beat !== 'greeting') {
+      run.apply({kind: 'storyRead', beat: next.beat, place: next.place});
+      if (next.beat === 'crate') input.select('basket');
+    }
     dialogue = undefined;
     setPanel(next?.place === 'counter' ? 'market' : undefined);
     problem = undefined;
     if (!panel) renderer.canvas.focus({preventScroll: true});
   };
-  function showDialogue(place: StoryPlace) {
+  function showDialogue(place: StoryPlace, firstBasket?: TileRef) {
     const beat = run.storyBeat(place) ?? (place === 'mara' ? 'greeting' : undefined);
     if (!beat) return false;
+    if (beat === 'route' && (firstBasket || input.pickingTiles.length > 0)) return false;
     input.clear();
     dialogue = {beat, place};
     setPanel('story');
@@ -576,6 +612,11 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       sounds.play(stroke.kind, filled);
     }
     if (cue && (elapsed - cue.started >= CUE_MS || controls())) cue = undefined;
+    if (compact && feedback.notice && events.some(event => event.type === 'command'
+      && event.payload.cmd.kind === 'interact' && event.sim_time >= lastView.simNow)
+      && /^(The soil feels |Pumping water |Check the tank, well |Tap opened\.|Tap closed\.)/.test(feedback.notice)) {
+      fieldNotice = {text: feedback.notice, until: elapsed + 4500};
+    }
     lastView = vm;
     lastTap = feedback.manualTapOpen;
     for (const event of events) {
@@ -593,7 +634,13 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
         pick = undefined;
       }
     }
-    if (!controls() && vm.story && vm.player.activity === 'idle') showDialogue('farm');
+    const opening = run.storyOpening();
+    const firstBasketGrams = Math.round(vm.today.pickedKg * 1000);
+    const firstBasket = vm.sky.day === 1 && opening?.watered && !opening.visitedCounter && !run.storyHasRead('route')
+      && firstBasketGrams < FIRST_BASKET_GRAMS
+      ? (vm.plants.find(plant => plant.at.y === FARM_SITES.firstBed.y && plant.ripeKg > 0)
+        ?? vm.plants.find(plant => plant.ripeKg > 0))?.at : undefined;
+    if (!controls() && vm.story && vm.player.activity === 'idle') showDialogue('farm', firstBasket);
     if (pick && (elapsed >= pick.until || controls())) pick = undefined;
     renderer.render(vm, elapsed, quality, undefined, reducedMotion.matches ? undefined : cue);
 
@@ -606,7 +653,6 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     const hints = pick ? undefined : typeof advice === 'object' && advice.mark?.action === 'basket' && input.selected === 'basket'
       ? 'Sweep across ripe tomatoes. Lift to pick the row.' : typeof advice === 'string' ? advice : advice?.text;
     const guides: FieldMark[] = [];
-    const opening = run.storyOpening();
     if (!controls()) {
       const locatingProbe = now < probeUntil;
       const probe = vm.tier >= 1 && (locatingProbe || (hints && vm.sky.day === 3) || deepCheck)
@@ -621,9 +667,8 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
         const filled = vm.hud.canLiters > 0;
         guides.push({tile: filled ? STORY_SITES.transplant : FARM_SITES.tank,
           label: filled ? 'Mara · Water seedling' : 'Mara · Fill can', action: 'can'});
-      } else if (openingToday && !opening.picked) guides.push({tile: vm.plants.find(plant =>
-        plant.at.x === FARM_SITES.firstBed.x && plant.at.y === FARM_SITES.firstBed.y && plant.ripeKg > 0)?.at
-        ?? vm.plants.find(plant => plant.ripeKg > 0)?.at ?? FARM_SITES.firstBed, label: 'Mara · Pick tomatoes', action: 'basket'});
+      } else if (firstBasket) guides.push({tile: firstBasket, label: 'Mara · Pick tomatoes',
+        caption: `${firstBasketGrams}/${FIRST_BASKET_GRAMS} g`, action: 'basket'});
       else if (openingToday && !opening.visitedCounter) guides.push({tile: STORY_SITES.market, label: 'Deni · Counter', action: 'interact'});
       else if (vm.story && vm.sky.day === 2 && !run.storyHasRead('other-row')) {
         guides.push({tile: vm.story.mara, label: 'Talk to Mara', action: 'interact'});
@@ -662,7 +707,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
             <button class="mobile-actions" aria-label="Actions" aria-expanded={tray === 'actions'} onClick={() => { tray = tray === 'actions' ? undefined : 'actions'; }}>⋯</button></div>
         </div>}
         <ToolBelt vm={vm} icons={toolIcon} selected={input.selected} select={tool => { input.select(tool); tray = undefined; }} />
-        <GameControls vm={vm} feedback={feedback} hint={hints} decision={morning} valve={valve} book={openBook}
+        <GameControls vm={vm} feedback={feedback} hint={hints} decision={morning} valve={valve} book={openBook} compact={compact}
           deepCheck={deepCheck} locateProbe={vm.tier >= 1 ? () => {probeUntil = performance.now() + 12000;} : undefined}
           forecast={hints && vm.sky.day === 4 && forecast && localDate(forecast.at) === vm.sky.date ? forecast : undefined}
           sites={FARM_SITES} leaves={vm.sky.day === 2 && leaves ? {...leaves, icons: toolIcon} : undefined}
@@ -718,6 +763,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       {panel === 'story' && dialogue && <StoryDialogue key={dialogue.beat} beat={dialogue.beat} mobile={compact}
         crate={run.storyHasRead('crate')} moved={!!vm.story?.tableAtMarket}
         atWell={vm.story?.mara === STORY_SITES.maraWell} notice={saveProblem}
+        reaction={maraReaction(vm, feedback.manualTapOpen)}
         morning={morning && localDate(morning.at) === vm.sky.date ? morning : undefined}
         close={() => {
           const raise = dialogue?.beat === 'soil-phone';
@@ -741,7 +787,8 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
           return startPractice(header);
         }); }} />}
       {sleep && <div class="sleep-screen">{sleep.dispatched && !sleep.saving && feedback.bedtime
-        ? <Bedtime card={feedback.bedtime} nextGoal={basketTarget(vm)} close={dismissBedtime} />
+        ? <Bedtime card={feedback.bedtime} nextGoal={basketTarget(vm)}
+          followUp={bedtimeFollowUp(run, vm, feedback.manualTapOpen)} close={dismissBedtime} />
         : <p class="game-panel" role="status">Sleeping…</p>}</div>}
       {feedback.report && !sleep && !panel && !vm.phoneOpen && <Report report={feedback.report}
         order={run.marketView()?.order.receipt ?? undefined} message={problem} restart={restart} exportLog={exportLog} />}
@@ -752,6 +799,8 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       render(<PhoneNotes decision={morning} valve={valve} report={!!feedback.report} />, host.notes);
     }
     render(<FieldMarks cursors={cursors} frame={renderer.fieldFrame} canvas={renderer.canvas}
+      tapLiters={!controls() && feedback.manualTapOpen ? Math.round(vm.water.tankLiters) : undefined}
+      notice={!controls() && fieldNotice && elapsed < fieldNotice.until ? fieldNotice.text : undefined}
       follow={(compact || !!opening) && !controls() ? mark => {
         if (!mark.action || controls()) return;
         tray = undefined;

@@ -39,7 +39,7 @@ export function waterTransfer(vm: ViewModel, site: 'tank' | 'shared-well' | 'bed
   return {label, reason, stock: available, note: available + ' · ' + (reason ?? (route + ' ' + liters + ' L'))};
 }
 
-export type MorningDecision = {at: number; status: 'started' | 'skipped'; heading: string; detail: string};
+export type MorningDecision = {at: number; status: 'started' | 'skipped'; heading: string; detail: string; summary?: string};
 
 /** The replay log carries OSI's evaluation row verbatim. A disabled schedule produces no row. */
 export function morningDecision(events: readonly LogEvent[]): MorningDecision | undefined {

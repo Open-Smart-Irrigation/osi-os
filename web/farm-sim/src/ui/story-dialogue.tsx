@@ -1,29 +1,30 @@
 import type {StoryBeat} from '../core/story-scenes';
 import type {MorningDecision} from './water-notes';
 
-export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, notice, close}: {
-  beat: StoryBeat | 'greeting'; crate: boolean; mobile: boolean; moved: boolean; atWell: boolean; morning?: MorningDecision; notice?: string; close(): void;
+export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, reaction, notice, close}: {
+  beat: StoryBeat | 'greeting'; crate: boolean; mobile: boolean; moved: boolean; atWell: boolean; morning?: MorningDecision;
+  reaction?: string; notice?: string; close(): void;
 }) {
   const who = beat === 'scale' ? 'Deni' : 'Mara';
   const scene: Record<typeof beat, {lines: readonly string[]; reply?: string; afterReply?: string; action: string; instruction?: string}> = {
     greeting: {
-      lines: [atWell ? 'I’ll be here a while. This chalk’s worked right into the seam.'
+      lines: [reaction ?? (atWell ? 'I’ll be here a while. This chalk’s worked right into the seam.'
         : moved ? 'I’ve got a trouser leg to finish. Tell me how the row looks when you’ve been back.'
-        : 'I left the can by the tank. Put it there again when you’re done.'],
+        : 'I left the can by the tank. Put it there again when you’re done.')],
       action: atWell ? 'Back to the well' : moved ? 'Back to the market' : 'Back to the plot',
     },
     tank: {
       lines: ['Come round this side. I can hold the tap or I can hold the can.'],
       action: 'To the tank',
       instruction: mobile ? 'Tap the ground to walk. Tap the tank with the can selected.'
-        : 'Click the ground or use WASD to walk. Face the tank and press Space with the can selected.',
+        : 'Click the ground or use WASD to walk. Click the tank with the can selected, or face it and press Space.',
     },
     seedling: {
       lines: ['Take it along the path. I put one in by the stake after supper. Give it a drink.'],
       action: 'Along the path',
     },
     crate: {
-      lines: ['I left you the row by the path. Pick the red ones and you’ll have something to sell today.',
+      lines: ['I left you the row by the path. Pick the red ones. A hundred grams will give Deni something to weigh.',
         'Lift the crate from underneath. I glued that handle twice.'],
       action: 'Take the crate',
       instruction: mobile ? 'Tap a ripe plant, or sweep across a row with the basket.'
@@ -43,6 +44,7 @@ export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, noti
       lines: ['These beans were in a pair of trousers. He’ll come back for the beans before he comes back for the trousers.',
         moved ? 'I left you a gap in the second row. The new seedlings need time.'
           : 'Deni’s cleared a spot for my table. I’ll take the machine down tomorrow. There’s a gap in the second row you can use.',
+        ...(reaction ? [reaction] : []),
         'Look for tomatoes turning red on the old row before you promise Deni anything. Pump into the tank while the well has water. If it runs low, take the jerrycan to the east hedge.'],
       action: 'Back to the plot',
     },
@@ -60,13 +62,12 @@ export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, noti
       lines: ['You’re early. I thought you’d still be watering.'],
       reply: 'The phone called for water at six. Here’s what happened.',
       afterReply: 'Let’s see how much got to the bed.',
-      instruction: morning?.detail,
+      instruction: morning?.summary ?? 'The phone asked for water. Check how much reached the bed before you refill the tank.',
       action: 'Back to the market',
     },
     'morning-skipped': {
       lines: ['Did you water before you left?'],
-      reply: 'The phone skipped its run. Here, look.',
-      instruction: morning?.detail,
+      reply: 'The phone skipped its run. Nothing went through the valve on the morning check.',
       action: 'Back to the market',
     },
     'morning-hand': {
@@ -86,6 +87,8 @@ export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, noti
     {reply && <p><b>You</b> · {reply}</p>}
     {afterReply && <p>{afterReply}</p>}
     {instruction && <p>{instruction}</p>}
+    {(beat === 'morning-started' || beat === 'morning-skipped') && morning?.detail &&
+      <details><summary>OSI irrigation details</summary><p>{morning.detail}</p></details>}
     {notice && <p role="alert">{notice}</p>}
     <button autoFocus onClick={close}>{action}</button>
   </section>;

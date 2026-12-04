@@ -84,9 +84,12 @@ export function Report({report, order, message, restart, exportLog}: {
   </section>;
 }
 
-export function Bedtime({card, close, recall, nextGoal}: {card: NonNullable<RunFeedback['bedtime']>; recall?: boolean; nextGoal?: number; close(): void}) {
+export function Bedtime({card, close, recall, nextGoal, followUp}: {
+  card: NonNullable<RunFeedback['bedtime']>; recall?: boolean; nextGoal?: number; followUp?: string; close(): void;
+}) {
   return <section class="game-panel bedtime" aria-label="Bedtime card">
-    <h2>{recall ? 'Last bedtime receipt' : 'Bedtime'} <small>game</small></h2>
+    <h2>{recall ? 'Last bedtime receipt' : 'Bedtime'}</h2>
+    {followUp && <p>{followUp}</p>}
     <dl><div><dt>Litres applied</dt><dd>{card.appliedLiters}</dd></div>
       <div><dt>Kilograms picked</dt><dd>{card.pickedKg}</dd></div>
       <div><dt>Energy left</dt><dd>{card.energyLeft}</dd></div></dl>

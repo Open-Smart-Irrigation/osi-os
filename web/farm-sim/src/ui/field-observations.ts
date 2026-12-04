@@ -25,7 +25,8 @@ export function observeLeaves(vm: ViewModel, tile: TileRef, frame: {originX: num
   return seen;
 }
 
-type ValveRun = {id: string; at: number; openedAt?: number; trigger: string; outcome?: string; sawFlow?: boolean};
+type ValveRun = {id: string; at: number; openedAt?: number; trigger: string; outcome?: string; sawFlow?: boolean;
+  deliveredLiters?: number; dryTank?: boolean};
 
 function delivery(run: ValveRun, vm?: ViewModel) {
   if (run.outcome) return run.outcome;
@@ -57,11 +58,14 @@ export class ValveNotes {
         run.openedAt = p.at;
         if (run.trigger === 'trigger_based' && deepSampleAt !== undefined && run.at > deepSampleAt) this.deepRunAt ??= p.at;
       } else if (p.kind === 'closed') {
+        run.deliveredLiters = p.deliveredLiters ?? run.deliveredLiters;
         const status = p.status === 'COMPLETED' ? 'Run complete' : 'Run cancelled';
         run.outcome = status + (run.sawFlow ? ' · flow observed' : run.openedAt ? ' · valve opened' : '');
         if (p.deliveredLiters !== undefined) run.outcome += ' · ' + p.deliveredLiters + ' L delivered';
         else if (p.grossLiters !== null) run.outcome += ' · estimated flow ' + p.grossLiters + ' L';
       } else {
+        run.deliveredLiters = p.liters.delivered;
+        run.dryTank = p.winner === 'cutoff';
         const reason = p.winner === 'cutoff' ? 'Dry-tank cutoff' : p.winner === 'operator' ? 'Operator close' : 'Run complete';
         run.outcome = reason + ' · ' + p.liters.delivered + ' L delivered';
       }
@@ -80,7 +84,17 @@ export class ValveNotes {
     const run = this.trigger;
     if (!run || decision?.status !== 'started' || decision.at !== run.at) return {valve, morning: decision};
     const outcome = delivery(run, run === this.current ? vm : undefined);
-    return {valve: run === this.current ? undefined : valve, morning: {...decision, detail: decision.detail + ' · ' + outcome}};
+    let summary: string;
+    if (run.deliveredLiters === 0) {
+      summary = run.dryTank ? 'The tank ran dry. No water reached the bed.' : 'No water reached the bed.';
+    } else if (run.deliveredLiters !== undefined) {
+      summary = `${run.deliveredLiters} L reached the bed${run.dryTank ? ' before the tank ran dry' : ''}.`;
+    } else if (run.sawFlow) {
+      summary = 'Water reached the bed. The amount hasn’t been confirmed.';
+    } else {
+      summary = run.outcome ? 'The run ended without a confirmed delivery.' : 'The phone requested water. Delivery hasn’t been confirmed yet.';
+    }
+    return {valve: run === this.current ? undefined : valve, morning: {...decision, summary, detail: decision.detail + ' · ' + outcome}};
   }
 }
 

@@ -5,7 +5,7 @@ import {defaultHeader, TUTORIAL_SCENARIO} from '../../src/core/scenario';
 import {World} from '../../src/core/world';
 import {keyboardDirection, routeStep, stickDirection, toolForKey} from '../../src/input/mapping';
 import {pointerTile} from '../../src/input/pointer';
-import {currentViewport, followCamera, LANDSCAPE_VIEW, setCurrentViewport, TILE_SIZE} from '../../src/view/camera';
+import {currentViewport, followCamera, LANDSCAPE_VIEW, setCurrentViewport, tileFoot, TILE_SIZE} from '../../src/view/camera';
 
 test('keys combine into diagonals, opposing axes cancel and number keys select tools', () => {
   assert.deepEqual(keyboardDirection(new Set(['ArrowUp', 'KeyD'])), {dx: 1, dy: -1});
@@ -33,6 +33,11 @@ test('pointer mapping includes the camera position and canvas scaling', () => {
   assert.deepEqual(pointerTile(vm, bounds, 40 + (screenX + TILE_SIZE) * 2, 80 + screenY * 2),
     {x: vm.player.at.x + 1, y: vm.player.at.y});
   assert.equal(pointerTile(vm, bounds, 39, 80), null);
+  const tank = tileFoot(FARM_SITES.tank);
+  const barrelX = 40 + (tank.x - 4 - camera.x - camera.subX) * 2;
+  const barrelY = 80 + (tank.y - 30 - camera.y - camera.subY) * 2;
+  assert.deepEqual(pointerTile(vm, bounds, barrelX, barrelY, {tool: 'can', interact: false}), FARM_SITES.tank);
+  assert.deepEqual(pointerTile(vm, bounds, barrelX, barrelY, {tool: 'can', interact: true}), {x: 9, y: 8});
 });
 
 test('pointer mapping uses the portrait view size, passed in or fitted last by the renderer', () => {
@@ -47,12 +52,12 @@ test('pointer mapping uses the portrait view size, passed in or fitted last by t
   assert.deepEqual(followCamera(vm.map, vm.player.at, view), {x: 191, y: 7, subX: 0, subY: 0});
   // The middle of tile (24, 12) is logical (201, 193) in this view.
   const [x, y] = [.5 + 201 * 1.5, 100 + 193 * 1.5];
-  assert.deepEqual(pointerTile(vm, bounds, x, y, viewport), {x: 24, y: 12});
-  assert.deepEqual(pointerTile(vm, bounds, .5 + 1, 100 + 1, viewport), {x: 11, y: 0});
-  assert.equal(pointerTile(vm, bounds, 412, y, viewport), null);
-  assert.equal(pointerTile(vm, bounds, x, 522, viewport), null);
+  assert.deepEqual(pointerTile(vm, bounds, x, y, undefined, viewport), {x: 24, y: 12});
+  assert.deepEqual(pointerTile(vm, bounds, .5 + 1, 100 + 1, undefined, viewport), {x: 11, y: 0});
+  assert.equal(pointerTile(vm, bounds, 412, y, undefined, viewport), null);
+  assert.equal(pointerTile(vm, bounds, x, 522, undefined, viewport), null);
   // The 480 x 270 view would map the same point three tiles further east.
-  assert.deepEqual(pointerTile(vm, bounds, x, y, {view: LANDSCAPE_VIEW, scale: 1}), {x: 27, y: 12});
+  assert.deepEqual(pointerTile(vm, bounds, x, y, undefined, {view: LANDSCAPE_VIEW, scale: 1}), {x: 27, y: 12});
   // The input controller passes no size: the one the renderer fitted last applies.
   assert.deepEqual(currentViewport(), {view: LANDSCAPE_VIEW, scale: 1});
   setCurrentViewport(view, 3);

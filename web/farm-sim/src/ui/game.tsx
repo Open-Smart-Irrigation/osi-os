@@ -92,9 +92,9 @@ export function ToolBelt({vm, icons, selected, select}: {
   </div>;
 }
 
-export function GameControls({vm, feedback, hint, sites, target, openPhone, book, direction, selected, decision,
+export function GameControls({vm, feedback, hint, sites, target, openPhone, book, direction, selected, decision, compact,
   aimLabel, receipt, leaves, valve, locateProbe, forecast, deepCheck}: {
-  vm: ViewModel; feedback: RunFeedback; selected: ToolId; hint?: string; aimLabel?: string;
+  vm: ViewModel; feedback: RunFeedback; selected: ToolId; hint?: string; aimLabel?: string; compact: boolean;
   decision?: MorningDecision; valve?: string; forecast?: RainChoice; deepCheck?: string;
   receipt?(): void; locateProbe?(): void;
   leaves?: {rolledAt: string; openedAt?: string; icons: Record<string, CSSProperties>};
@@ -142,8 +142,8 @@ export function GameControls({vm, feedback, hint, sites, target, openPhone, book
     <div class="action-area">
       {(valve || deepCheck || forecast || aimLabel || transfer || hint || feedback.notice || atPump || decision || vm.hud.moistureLens) &&
         <aside class="field-note" aria-label="Farm notes">
-          {aimLabel && <p class="aim-caption"><b>game</b> {aimLabel}</p>}
-          {hint && !forecast && <p><b>game</b> {hint}</p>}
+          {aimLabel && <p class="aim-caption">{aimLabel}</p>}
+          {hint && !forecast && <p>{hint}</p>}
           {leaves && <p class="leaf-pair" aria-label="Observed bed B transplant"><b>game</b>
             <i class="tool-icon" style={leaves.icons.rolling} />{leaves.rolledAt} rolled
             {leaves.openedAt && <><i class="tool-icon" style={leaves.icons.turgid} />{leaves.openedAt} open</>}
@@ -163,12 +163,16 @@ export function GameControls({vm, feedback, hint, sites, target, openPhone, book
             <button {...aimAt(sites.firstBed)} onClick={() => go(sites.firstBed, 'interact')}>Recheck soil</button>
           </div>}
           {decision && <DecisionNote decision={decision} />}
-          {feedback.notice && !(atPump && feedback.notice === 'Check the tank, well and your energy before pumping.') && <p role="status">{!hint && <b>game</b>}{feedback.notice}</p>}
+          {feedback.notice && !(atPump && feedback.notice === 'Check the tank, well and your energy before pumping.') && <p role="status">{feedback.notice}</p>}
           {vm.hud.moistureLens && <p>Moisture lens · game · blue means wetter soil</p>}
         </aside>}
       <div class="farm-actions" aria-label="Farm actions" ref={actions}>
-        <button ref={routeButton} aria-expanded={showRoutes} aria-controls={showRoutes ? "farm-routes" : undefined}
-          onClick={() => setRoutes(!showRoutes)}>Go to…</button>
+        <div class="farm-navigation">
+          <button ref={routeButton} aria-expanded={showRoutes} aria-controls={showRoutes ? "farm-routes" : undefined}
+            onClick={() => setRoutes(!showRoutes)}>Go to…</button>
+          <button class={vm.hud.canSleep ? 'chore' : undefined} disabled={!vm.hud.canSleep}
+            {...aimAt(sites.houseDoor)} onClick={() => go(sites.houseDoor, 'sleep')}>{houseSleepLabel(vm)}</button>
+        </div>
         <button class="portrait-book" onClick={book}>Field book</button>
         {showRoutes ? <div class="route-list" id="farm-routes" role="group" aria-label="Go to a chore">
           <button {...aimAt(sites.firstBed)} onClick={() => go(sites.firstBed, 'interact')}>Feel soil</button>
@@ -184,13 +188,11 @@ export function GameControls({vm, feedback, hint, sites, target, openPhone, book
           {(atTank || atWell) && local && <button class="chore" {...aimAt(local.at, selected === 'jerrycan' ? 'jerrycan' : 'can')} onClick={() => go(local.at, selected === 'jerrycan' ? 'jerrycan' : 'can')}>
             {transfer?.label}
           </button>}
-          {tankInReach && vm.tier < 3 && <button {...aimAt(sites.tank)} onClick={() => go(sites.tank, 'interact')}>{tapLabel}</button>}
+          {!compact && tankInReach && vm.tier < 3 && <button {...aimAt(sites.tank)} onClick={() => go(sites.tank, 'interact')}>{tapLabel}</button>}
           {(local?.feature === 'pump' || local?.feature === 'well') &&
             <button class="chore" {...aimAt(local.at)} onClick={() => go(local.at, 'interact')}>Pump</button>}
         </>}
 
-        <button class={vm.hud.canSleep ? 'chore' : undefined} disabled={!vm.hud.canSleep}
-          {...aimAt(sites.houseDoor)} onClick={() => go(sites.houseDoor, 'sleep')}>{houseSleepLabel(vm)}</button>
         {receipt && <button onClick={receipt}>Last receipt</button>}
         {vm.hud.canUsePhone && <button class="raise-phone" onClick={openPhone}>Raise phone</button>}
       </div>

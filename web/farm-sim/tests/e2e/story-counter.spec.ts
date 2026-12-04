@@ -10,7 +10,7 @@ async function visibleField(page: Page) {
     const width = innerWidth, height = innerHeight;
     if (Math.abs(box.width - width) > 4 || Math.abs(box.height - height) > 4) return 0;
     const covered = [...document.querySelectorAll(
-      '#farm-ui > :not(.mobile-dock), .mobile-row > *, .field-mark > *, .pick-weight',
+      '#farm-ui > :not(.mobile-dock), .mobile-row > *, .field-mark > *, .pick-weight, .field-status > *',
     )]
       .filter(element => getComputedStyle(element).visibility === 'visible')
       .map(element => element.getBoundingClientRect())
@@ -30,6 +30,16 @@ async function visibleField(page: Page) {
   });
 }
 
+async function farmPoint(page: Page, worldX: number, worldY: number) {
+  return page.locator('.farm-canvas').evaluate((canvas: HTMLCanvasElement, [x, y]) => {
+    const bounds = canvas.getBoundingClientRect();
+    const [width, height] = canvas.dataset.view!.split('x').map(Number);
+    const [cx, cy] = canvas.dataset.camera!.split(',').map(Number);
+    return {x: bounds.left + (x - cx) * bounds.width / width,
+      y: bounds.top + (y - cy) * bounds.height / height};
+  }, [worldX, worldY]);
+}
+
 for (const mobile of [false, true]) {
   test.describe(mobile ? 'narrow touch market' : 'desktop market', () => {
     test.use(mobile
@@ -47,7 +57,9 @@ for (const mobile of [false, true]) {
       await expect(page.getByRole('dialog', {name: 'Mara'})).toBeVisible();
       await press('To the tank');
       if (!mobile) await expect(page.locator('.farm-canvas')).toBeFocused();
-      await press(/Mara · Fill can/);
+      const tank = await farmPoint(page, mobile ? 165 : 148, mobile ? 159 : 138);
+      if (mobile) await page.touchscreen.tap(tank.x, tank.y);
+      else await page.mouse.click(tank.x, tank.y);
       await press('Along the path');
       await expect(page.getByRole('button', {name: /Mara · Water seedling/})).toBeVisible();
       if (mobile) {
@@ -59,43 +71,125 @@ for (const mobile of [false, true]) {
       }
       await press(/Mara · Water seedling/);
       await press('Take the crate');
-      await expect(page.getByRole('button', {name: /Mara · Pick tomatoes/})).toBeVisible();
-      await press(/Mara · Pick tomatoes/);
+      if (mobile) await press('Tools');
+      await expect(page.getByRole('button', {name: 'Basket', exact: true})).toHaveAttribute('aria-pressed', 'true');
+      if (mobile) await press('Tools');
+      for (const picked of [0, 27, 54, 81]) {
+        await expect(page.getByRole('button', {name: /Mara · Pick tomatoes/})).toContainText(`${picked}/100 g`);
+        await press(/Mara · Pick tomatoes/);
+      }
       await press('Go on');
       await press(/Deni · Counter/);
       await press('Put it on the scale');
       const stall = page.getByRole('dialog', {name: 'Deni’s counter'});
-      await expect(stall).toContainText('27 g tomatoes');
+      await expect(stall).toContainText('108 g tomatoes');
       const weight = stall.getByLabel('Tomatoes to weigh (g)');
       await weight.fill('');
       await expect(weight).toHaveValue('');
       await expect(stall.getByRole('button', {name: 'Weigh sale'})).toBeDisabled();
-      await weight.fill('27');
+      await weight.fill('108');
       await press('Weigh sale');
-      await expect(stall).toContainText('Sell 27 g for 2.70 credits');
+      await expect(stall).toContainText('Sell 108 g for 10.80 credits');
       await press('Cancel');
-      await expect(stall).toContainText('27 g tomatoes');
+      await expect(stall).toContainText('108 g tomatoes');
       await press('Weigh sale');
       await press('Confirm');
-      await expect(stall).toContainText('2.70 credits');
+      await expect(stall).toContainText('10.80 credits');
       await expect(stall).toContainText('0 g tomatoes');
       await press('Buy');
       await press('Review purchase');
       await press('Confirm');
-      await expect(stall).toContainText('0.70 credits');
+      await expect(stall).toContainText('8.80 credits');
       await expect(stall).toContainText('8 seedlings on hand');
 
       await page.reload();
       await press(/Resume story/);
       await press('Field book');
       const book = page.getByRole('dialog', {name: 'Field book'});
-      await expect(book).toContainText('0.70 credits · 0 g to sell · 8 seedlings');
+      await expect(book).toContainText('8.80 credits · 0 g to sell · 8 seedlings');
       await press('Go to Deni’s counter');
-      await expect(stall).toContainText('0.70 credits');
+      await expect(stall).toContainText('8.80 credits');
       await expect(stall.getByRole('button', {name: 'Weigh sale'})).toBeDisabled();
     });
   });
 }
+
+test('Deni accepts an early sale while the first basket is still short', async ({page}) => {
+  await page.setViewportSize({width: 320, height: 568});
+  await page.goto('./index.html?android');
+  const press = (name: string | RegExp) => page.getByRole('button', {name, exact: typeof name === 'string'}).click();
+  await press('Start The Blue Crate');
+  await press('To the tank');
+  await press(/Mara · Fill can/);
+  await press('Along the path');
+  await press(/Mara · Water seedling/);
+  await press('Take the crate');
+  await press(/Mara · Pick tomatoes/);
+  await expect(page.getByRole('button', {name: /Mara · Pick tomatoes/})).toContainText('27/100 g');
+  await press('Field book');
+  await press('Go to Deni’s counter');
+  await press('Put it on the scale');
+  await press('Weigh sale');
+  await press('Confirm');
+  await expect(page.getByRole('dialog', {name: 'Deni’s counter'})).toContainText('2.70 credits');
+});
+
+test('compact chores keep navigation in place and show water feedback on the field', async ({page}) => {
+  await page.setViewportSize({width: 320, height: 568});
+  await page.goto('./index.html?android&practice');
+  const button = (name: string) => page.getByRole('button', {name, exact: true});
+  await button('Actions').click();
+  const routes = button('Go to…');
+  await expect(routes).toBeVisible();
+  const initial = await routes.boundingBox();
+  await routes.click();
+  await button('Pump').click();
+  const notice = page.locator('.field-status').getByRole('status');
+  await expect(notice).toHaveText('Pumping water into the tank.');
+  await button('Actions').click();
+  expect(await routes.boundingBox()).toEqual(initial);
+  await expect(button('Open tap')).toBeHidden();
+  await routes.click();
+  await button('Open tap').click();
+  const tap = page.locator('.tap-status');
+  await expect(tap).toHaveText(/Tap open · \d+ L left/);
+  await expect.poll(() => visibleField(page)).toBeGreaterThan(.9);
+  await button('Actions').click();
+  expect(await routes.boundingBox()).toEqual(initial);
+  await routes.click();
+  await button('Close tap').click();
+  await expect(tap).toBeHidden();
+  await expect(notice).toHaveText('Tap closed.');
+  await button('Actions').click();
+  await routes.click();
+  await button('Feel soil').click();
+  await expect(notice).toHaveText(/^The soil feels /);
+});
+
+test('Mara responds to a tank the player drained, and bedtime gives the next job', async ({page}) => {
+  await page.setViewportSize({width: 1280, height: 800});
+  await page.goto('./index.html');
+  const replay = await storyReplay(page, [
+    'run.apply({kind:"storyRead", beat:"tank", place:"farm"});',
+    'queueWalk(run, START_TILE, {x:8,y:9});',
+    'run.apply({kind:"interact", tile:{x:9,y:10}});',
+    'advanceUntil(run, evening);',
+    'run.apply({kind:"interact", tile:{x:9,y:10}});',
+    'run.step(0);',
+    'if (run.viewModel().water.tankLiters !== 0) throw new Error("Fixture did not drain the tank");',
+  ]);
+  const button = (name: string) => page.getByRole('button', {name, exact: true});
+  await page.getByLabel('Load replay').setInputFiles(replay);
+  await button('Field book').click();
+  await button('Talk to Mara').click();
+  await expect(page.getByRole('dialog', {name: 'Mara'})).toContainText('Tank’s empty. Check the well');
+  await button('Back to the plot').click();
+  await button('Sleep').click();
+  const bedtime = page.getByRole('region', {name: 'Bedtime card'});
+  await expect(bedtime).toContainText('The tank is empty. Work the pump before you water again.');
+  await button('Wake at 05:50').click();
+  await expect(page.locator('.clock-face b')).toContainText('Day 2');
+});
 
 test('a weighed harvest buys a soil probe and raises the OSI phone in the same chapter', async ({page}) => {
   await page.setViewportSize({width: 1280, height: 800});
@@ -104,13 +198,7 @@ test('a weighed harvest buys a soil probe and raises the OSI phone in the same c
   await press('Start The Blue Crate');
   await press('To the tank');
   await press(/Basket/);
-  const point = (x: number, y: number) => page.locator('.farm-canvas').evaluate((canvas: HTMLCanvasElement, [x, y]) => {
-    const bounds = canvas.getBoundingClientRect();
-    const [width, height] = canvas.dataset.view!.split('x').map(Number);
-    const [cx, cy] = canvas.dataset.camera!.split(',').map(Number);
-    return {x: bounds.left + ((x + .5) * 16 - cx) * bounds.width / width,
-      y: bounds.top + ((y + .5) * 16 - cy) * bounds.height / height};
-  }, [x, y]);
+  const point = (x: number, y: number) => farmPoint(page, (x + .5) * 16, (y + .5) * 16);
   for (const [index, y] of [9, 8, 7].entries()) {
     const first = await point(12, y), last = await point(19, y);
     await page.mouse.move(first.x, first.y);

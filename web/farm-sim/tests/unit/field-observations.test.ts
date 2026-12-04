@@ -40,6 +40,12 @@ test('a later manual command cannot supply the morning trigger delivery', () => 
   assert.equal(notes.deepRunAt, at + 2_000);
   const decision = {at, status: 'started' as const, heading: 'Morning', detail: 'Threshold met'};
   assert.match(notes.notes(vm, decision).morning?.detail ?? '', /Run cancelled/);
+  assert.equal(notes.notes(vm, decision).morning?.summary, 'The run ended without a confirmed delivery.');
+  notes.receive([{
+    seq: 5, sim_time: at + 60_000, type: 'irrigation',
+    payload: {...base, kind: 'closed', status: 'CANCELLED', grossLiters: 8, deliveredLiters: 0},
+  }]);
+  assert.equal(notes.notes(vm, decision).morning?.summary, 'No water reached the bed.');
   assert.equal(notes.notes(vm, {...decision, status: 'skipped'}).morning?.detail, decision.detail);
 });
 

@@ -90,7 +90,8 @@ export function inputController(canvas: HTMLCanvasElement, controls: Controls) {
       return;
     }
     const vm = controls.view();
-    const tile = pointerTile(vm, canvas.getBoundingClientRect(), event.clientX, event.clientY);
+    const tile = pointerTile(vm, canvas.getBoundingClientRect(), event.clientX, event.clientY,
+      {tool: selected, interact: event.shiftKey});
     if (!tile) return;
     const cell = tileAt(vm.map, tile);
     if (vm.story?.mara.x === tile.x && vm.story.mara.y === tile.y) {
