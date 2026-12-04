@@ -17,6 +17,8 @@ const historyWindow = { sensor: SENSOR, topic: SENSOR_TOPIC, valve: VALVE,
   request: OPEN.id, release: 'history-writer-release', settled: 'settled' };
 const CANCEL = { id: 'manual-cancel', path: '/api/v1/valves/' + VALVE + '/cancel', body: {} };
 const SCHEDULE = 'ca010000-0000-4000-8000-000000000001';
+const FOLLOWING_SCHEDULE = 'ca010000-0000-4000-8000-000000000003';
+const ONCE_FOLLOWING_CASE = 'once-grace-after-previous-intent';
 const ONCE_GRACE_MS = 10 * 60 * 1000;
 const DISCOVERY_AGE_MS = ONCE_GRACE_MS - 5000;
 const DAILY_WRITE_CASES = ['daily-save-writer', 'daily-policy-pause-writer'];
@@ -58,12 +60,13 @@ function seedScenario(db, name, anchor) {
       .run(DAILY_POLICY, zone.zone_uuid);
   }
   if (name === 'timer-cancel' || name.startsWith('restart-open') || SCHEDULER_CASES.includes(name) ||
-      name === 'two-valves-once-cancel' || ONCE_GRACE_CASES.includes(name)) {
+      name === 'two-valves-once-cancel' || ONCE_GRACE_CASES.includes(name) || name === ONCE_FOLLOWING_CASE) {
     const planned = SCHEDULER_CASES.includes(name) ? schedulerBoot + 45 * 60000 :
-      anchor - (ONCE_GRACE_CASES.includes(name) ? DISCOVERY_AGE_MS : 1000);
-    db.prepare(`INSERT INTO valve_schedules(schedule_uuid, device_eui, kind, fire_at, duration_minutes, timezone, once_state,
+      anchor - (ONCE_GRACE_CASES.includes(name) || name === ONCE_FOLLOWING_CASE ? DISCOVERY_AGE_MS : 1000);
+    const schedule = db.prepare(`INSERT INTO valve_schedules(schedule_uuid, device_eui, kind, fire_at, duration_minutes, timezone, once_state,
       created_at, updated_at) VALUES (?, ?, 'ONCE', ?, 2, 'UTC', 'PENDING', ?, ?)`)
-      .run(SCHEDULE, VALVE, new Date(planned).toISOString(), at, at);
+    schedule.run(SCHEDULE, VALVE, new Date(planned).toISOString(), at, at);
+    if (name === ONCE_FOLLOWING_CASE) schedule.run(FOLLOWING_SCHEDULE, VALVE, new Date(planned).toISOString(), at, at);
   }
 }
 
@@ -257,6 +260,47 @@ async function onceGrace(h, crossed) {
   assert.equal(entered?.wallMs, releaseAt, 'worker must enter at the controlled time');
   h.finding('onceGrace', { crossed, queued, entered, releaseAt, releaseAgeMs: releaseAt - Date.parse(before.fire_at),
     boundaryMs: ONCE_GRACE_MS, missed: Boolean(missed), fired: Boolean(fired), settlement: settled, manual, owner, opens });
+  h.checkpoint('settled');
+}
+
+async function onceGraceAfterPrevious(h) {
+  h.radio.arm('preceding-once/enqueue-reply', 'enqueue', VALVE);
+  const tick = h.tick(ONCE);
+  const receipt = await captureAttempt(h);
+  const first = h.sql.onceSettlement(SCHEDULE);
+  const next = h.sql.onceSettlement(FOLLOWING_SCHEDULE);
+  const firstAttempt = h.sql.state()[0];
+  const before = h.clock();
+  assert.equal(firstAttempt.command_id, first.command_id);
+  assert(next.command_id && next.command_id !== first.command_id && next.intent_state === 'PENDING');
+  assert.equal(before - Date.parse(next.fire_at), DISCOVERY_AGE_MS);
+  const releaseAt = before + 6000;
+  h.setClock(releaseAt);
+  h.checkpoint('once-clock-advanced-during-previous-intent', { before, releaseAt, priorReceipt: receipt });
+  h.radio.release();
+  assert.ifError((await tick).error);
+  await h.settle();
+
+  const settled = h.sql.onceSettlement(FOLLOWING_SCHEDULE);
+  const prior = h.sql.onceSettlement(SCHEDULE);
+  const rows = h.sql.state();
+  const predecessor = rows.find(e => e.command_id === first.command_id);
+  const owner = rows.find(e => e.command_id === next.command_id);
+  h.identities['following/command'] = next.command_id;
+  if (owner) anchorExpectation(h, 'following', owner);
+  const frames = h.enqueues(VALVE).map(e => e.effect);
+  const missed = settled.intent_state === 'SKIPPED' && settled.once_state === 'SKIPPED' && settled.missed === 1 &&
+    !owner && frames.length === 1;
+  const fired = settled.intent_state === 'SENT' && settled.once_state === 'FIRED' && settled.missed === 0 &&
+    owner?.phase === 'ACCEPTED' && owner.device_eui === VALVE && frames.length === 2 && frames[1].id === owner.queue_id &&
+    frames[1].port === 2 && frames[1].hex === '4102';
+  h.check('preceding ONCE kept its accepted receipt and command owner',
+    prior.intent_state === 'SENT' && prior.once_state === 'FIRED' && predecessor?.phase === 'ACCEPTED' &&
+    predecessor.queue_id === receipt && frames[0].id === receipt && frames[0].port === 2 && frames[0].hex === '4102');
+  h.check('following ONCE reached a provable durable terminal outcome', Boolean(missed || fired));
+  if (h.side === 'go') h.check('following ONCE resampled grace after the preceding enqueue', Boolean(missed));
+  h.finding('followingOnceGrace', { before, releaseAt, fireAt: next.fire_at, boundaryMs: ONCE_GRACE_MS,
+    missed: Boolean(missed), fired: Boolean(fired), settled, prior, frames });
   h.checkpoint('settled');
 }
 
@@ -655,6 +699,7 @@ module.exports = {
     'timer-cancel': timerCancel, 'ack-history': ackHistory,
     'once-grace-expired-in-writer': h => onceGrace(h, true),
     'once-grace-still-inside': h => onceGrace(h, false),
+    [ONCE_FOLLOWING_CASE]: onceGraceAfterPrevious,
     'uplink-behind-held-a': uplinkBehindA,
     'daily-save-writer': h => dailyWrite(h, false),
     'daily-policy-pause-writer': h => dailyWrite(h, true),
@@ -671,5 +716,5 @@ module.exports = {
     'scheduler-tie-clock-first': h => schedulerTie(h, heldTieWorker('scheduler-tie-clock-first')),
     'snapshot-abort': snapshotAbort,
   },
-  seedScenario, historyUplink, historyWindow, heldTieWorker, heldAdmissions, SCHEDULER_CASES, ONCE_GRACE_CASES, DAILY_WRITE_CASES, SENSOR, SENSOR_TOPIC, VALVE,
+  seedScenario, historyUplink, historyWindow, heldTieWorker, heldAdmissions, SCHEDULER_CASES, ONCE_GRACE_CASES, ONCE_FOLLOWING_CASE, DAILY_WRITE_CASES, SENSOR, SENSOR_TOPIC, VALVE,
 };

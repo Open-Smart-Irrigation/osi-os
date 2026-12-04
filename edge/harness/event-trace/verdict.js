@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { cases, ONCE_GRACE_CASES, DAILY_WRITE_CASES, SCHEDULER_CASES } = require('./scenarios');
+const { cases, ONCE_GRACE_CASES, DAILY_WRITE_CASES, SCHEDULER_CASES, ONCE_FOLLOWING_CASE } = require('./scenarios');
 
 const crossValve = [
   'two-valves-cancel-first', 'two-valves-open-first',
@@ -15,7 +15,7 @@ const parentC = "79e1aefc1a00324de93bdd88ee78734fcf1f1f54";
 const abort = 'snapshot-abort';
 const profiles = {
   full: Object.keys(cases),
-  'parent-c': [abort, ...ONCE_GRACE_CASES, ...DAILY_WRITE_CASES],
+  'parent-c': [abort, ...ONCE_GRACE_CASES, ONCE_FOLLOWING_CASE, ...DAILY_WRITE_CASES],
   'global-control': [abort, ...crossValve],
 };
 const crossFailures = ['B completed within 1000 ms before releasing A', 'B settled its own requested effect during the hold'];
@@ -65,6 +65,8 @@ function proof(file, profile, expectedHead) {
       if (cross && go && profile === 'global-control') assert.deepEqual(failures, crossFailures, location);
       else if (go && profile === 'parent-c' && grace && name === ONCE_GRACE_CASES[0]) {
         assert.deepEqual(failures, ['ONCE respects the grace boundary under writer ownership'], location);
+      } else if (go && profile === 'parent-c' && name === ONCE_FOLLOWING_CASE) {
+        assert.deepEqual(failures, ['following ONCE resampled grace after the preceding enqueue'], location);
       } else if (go && profile === 'parent-c' && daily) {
         assert.deepEqual(failures, ['daily schedule mutation waited for the zone writer'], location);
       } else assert.deepEqual(failures, [], location);
@@ -111,6 +113,16 @@ function proof(file, profile, expectedHead) {
         assert.equal(f.opens.length, f.missed ? 0 : 1, location);
         assert.equal(f.fired, !f.missed, location);
         summary.onceGrace.push({ name, side: run.side, pass: run.pass, missed: f.missed, opens: f.opens.length });
+      }
+      if (name === ONCE_FOLLOWING_CASE) {
+        const f = run.findings.followingOnceGrace;
+        requireEvidence(f, location + ' missing consecutive ONCE settlement');
+        assert.equal(f.before - Date.parse(f.fireAt), f.boundaryMs - 5000, location);
+        assert.equal(f.releaseAt - Date.parse(f.fireAt), f.boundaryMs + 1000, location);
+        if (go) assert.equal(f.missed, profile !== 'parent-c', location);
+        assert.equal(f.frames.length, f.missed ? 1 : 2, location);
+        assert.equal(f.fired, !f.missed, location);
+        summary.onceGrace.push({ name, side: run.side, pass: run.pass, missed: f.missed, opens: f.frames.length - 1 });
       }
       if (daily) {
         const f = run.findings.dailyWriter;
