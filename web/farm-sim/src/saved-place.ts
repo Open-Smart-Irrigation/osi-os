@@ -39,6 +39,7 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
 
 export function browserPlaces(slots: readonly string[], changed: (slot: string) => void) {
   let connection: Promise<IDBDatabase> | undefined;
+  const stagedDrafts = new Set<string>();
   let channel: BroadcastChannel | undefined;
   try {
     channel = new BroadcastChannel('osi-farm.saved-places');
@@ -82,14 +83,17 @@ export function browserPlaces(slots: readonly string[], changed: (slot: string) 
         try {
           const record: BrowserPlace | undefined = request.result;
           const current = record?.value ?? localStorage.getItem(write.slot);
+          const sameWriter = record?.writer === write.writer;
+          if (sameWriter && record.sequence === write.sequence && record.value === write.value) {
+            result = {saved: true, current};
+            return;
+          }
           if (draftKey !== undefined && readDraft(draftKey)?.expected !== write.expected) {
             result = {saved: false, current};
             return;
           }
-          const sameWriter = record?.writer === write.writer;
-          const sameCheckpoint = sameWriter && record.sequence === write.sequence;
           const canSave = sameWriter ? record.sequence < write.sequence : current === write.expected;
-          result = {saved: sameCheckpoint || canSave, current, committed: canSave,
+          result = {saved: canSave, current, committed: canSave,
             superseded: sameWriter && record.sequence > write.sequence};
           if (canSave) store.put({value: write.value, writer: write.writer, sequence: write.sequence}, write.slot);
         } catch (error) {
@@ -105,7 +109,7 @@ export function browserPlaces(slots: readonly string[], changed: (slot: string) 
   async function resolveDraft(key: string, write: PlaceWrite) {
     const result = await commit(write, key);
     try {
-      if (result.saved || result.superseded) localStorage.removeItem(key);
+      if (result.saved || result.superseded) discard(key);
       else if (localStorage.getItem(key) !== null) {
         // A rejected draft can be exported, even if the slot is later cleared.
         const {expected: _expected, ...recovery} = write;
@@ -128,12 +132,23 @@ export function browserPlaces(slots: readonly string[], changed: (slot: string) 
       && key === draftPrefix(write.slot) + write.writer + '.' + write.sequence) return write;
   }
 
+  function discard(key: string) {
+    localStorage.removeItem(key);
+    stagedDrafts.delete(key);
+  }
+
   function preserveDrafts(slot: string, writer: string) {
     const prefix = draftPrefix(slot) + writer + '.';
-    for (const key of draftKeys()) {
+    // Only this game instance stages drafts with the active writer's ID.
+    // A blocked read must reach the confirmation instead of looking like an empty store.
+    for (const key of stagedDrafts) {
       if (!key.startsWith(prefix)) continue;
       const draft = readDraft(key);
-      if (draft?.expected === undefined) continue;
+      if (!draft) {
+        stagedDrafts.delete(key);
+        continue;
+      }
+      if (draft.expected === undefined) continue;
       const {expected: _expected, ...recovery} = draft;
       localStorage.setItem(key, JSON.stringify(recovery));
     }
@@ -156,10 +171,11 @@ export function browserPlaces(slots: readonly string[], changed: (slot: string) 
     const prefix = draftPrefix(checkpoint.slot) + checkpoint.writer + '.';
     const key = prefix + checkpoint.sequence;
     localStorage.setItem(key, JSON.stringify(checkpoint));
+    stagedDrafts.add(key);
     try {
       for (const other of draftKeys()) {
         if (other.startsWith(prefix) && Number(other.slice(prefix.length)) < checkpoint.sequence) {
-          localStorage.removeItem(other);
+          discard(other);
         }
       }
     } catch { /* A failure here leaves the new draft and its predecessor available. */ }
@@ -194,5 +210,5 @@ export function browserPlaces(slots: readonly string[], changed: (slot: string) 
     else if (slots.includes(event.key)) changed(event.key);
     else if (event.newValue !== null && slots.some(slot => event.key!.startsWith(draftPrefix(slot)))) void recover();
   });
-  return {read, write, recover, stage, drafts, preserveDrafts, discard: (key: string) => localStorage.removeItem(key)};
+  return {read, write, recover, stage, drafts, preserveDrafts, discard};
 }

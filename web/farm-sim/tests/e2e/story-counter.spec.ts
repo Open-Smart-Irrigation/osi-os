@@ -717,10 +717,19 @@ test('an active story can explicitly import without saving when its outgoing che
   await page.getByRole('button', {name: 'Sleep', exact: true}).click();
   const bedtime = page.getByRole('region', {name: 'Bedtime card'});
   await expect(bedtime).toContainText('not saved on this device');
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({width: 740, height: 320});
   const bedtimeDownload = page.waitForEvent('download');
   await bedtime.getByRole('button', {name: 'Save replay'}).click();
-  expect((await bedtimeDownload).suggestedFilename()).toBe('farm-replay.json');
-  await page.getByRole('button', {name: 'Wake at 05:50', exact: true}).click();
+  const exported = await bedtimeDownload;
+  expect(exported.suggestedFilename()).toBe('farm-replay.json');
+  const sleepReplay = JSON.parse(await readFile((await exported.path())!, 'utf8'));
+  expect(sleepReplay.log.at(-1).cmd.kind).toBe('sleep');
+  const wake = bedtime.getByRole('button', {name: 'Wake at 05:50'});
+  await wake.scrollIntoViewIfNeeded();
+  await expect(wake).toBeInViewport();
+  await wake.click();
+  await page.setViewportSize(viewport);
   await page.getByRole('button', {name: 'Field book', exact: true}).click();
   await expect(book.getByRole('status')).toContainText('not saved on this device');
   const download = page.waitForEvent('download');
@@ -731,37 +740,103 @@ test('an active story can explicitly import without saving when its outgoing che
   expect(await savedPlace(page, true)).toBe(saved);
 });
 
-test('play without saving keeps the outgoing checkpoint as an export without replacing the slot', async ({page, context}) => {
+for (const denyDraftAccess of [true, false]) {
+  test(`play without saving exports the outgoing checkpoint without replacing the slot (${denyDraftAccess ? 'draft access denied' : 'writable draft'})`, async ({page, context}) => {
+    await page.goto('./index.html');
+    await page.getByLabel('Load replay').setInputFiles(await storyReplay(page, [
+      'advanceUntil(run, run.header.start+DAY_MS);',
+    ]));
+    const book = page.getByRole('dialog', {name: 'Field book'});
+    await expect(book).toBeHidden();
+    const before = await savedPlace(page, true);
+    expect(before).not.toBeNull();
+    await moveFarm(page, 'ArrowRight');
+    await page.getByRole('button', {name: 'Field book', exact: true}).click();
+    const later = await storyReplay(page, ['advanceUntil(run, run.header.start+2*DAY_MS);']);
+    await denyPlaceWrites(page);
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    await expect(book.getByRole('status')).toContainText('Could not save on this device');
+    await page.getByLabel('Load replay').setInputFiles(later);
+    const confirm = page.getByRole('dialog', {name: 'Replace saved story'});
+    const play = confirm.getByRole('button', {name: 'Play without saving'});
+    if (denyDraftAccess) await page.evaluate(() => {
+      const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage')!;
+      Object.defineProperty(window, 'localStorage', {configurable: true, get() {
+        throw new DOMException('Site storage unavailable', 'SecurityError');
+      }});
+      window.addEventListener('restore-test-drafts', () => {
+        Object.defineProperty(window, 'localStorage', descriptor);
+      }, {once: true});
+    });
+    await play.click();
+    if (denyDraftAccess) {
+      await expect(confirm.getByRole('alert')).toContainText('Could not preserve the outgoing recovery replay');
+      const offered = page.waitForEvent('download');
+      await confirm.getByRole('button', {name: 'Save replay'}).click();
+      const outgoing = JSON.parse(await readFile((await (await offered).path())!, 'utf8'));
+      expect(outgoing.log.at(-1).cmd).toMatchObject({kind: 'move', dx: 1, dy: 0});
+      await page.evaluate(() => window.dispatchEvent(new Event('restore-test-drafts')));
+      await play.click();
+    }
+    await expect(book).toBeHidden();
+    await expect(confirm).toBeHidden();
+    await page.evaluate(() => window.dispatchEvent(new Event('restore-test-storage')));
+
+    const recovered = await context.newPage();
+    await recovered.goto('./index.html');
+    const drafts = recovered.getByRole('group', {name: 'Recovery replays'});
+    const exportDraft = drafts.getByRole('button', {name: 'Export replay', exact: true});
+    await expect(recovered.getByRole('button', {name: /Resume story/})).toBeVisible();
+    expect(await savedPlace(recovered, true)).toBe(before);
+    await expect(exportDraft).toHaveCount(1);
+    const download = recovered.waitForEvent('download');
+    await exportDraft.click();
+    const replay = JSON.parse(await readFile((await (await download).path())!, 'utf8'));
+    expect(replay.log.at(-1).cmd).toMatchObject({kind: 'move', dx: 1, dy: 0});
+  });
+}
+
+test('a checkpoint already committed by recovery keeps the originating tab in charge of its slot', async ({page}) => {
   await page.goto('./index.html');
+  const book = page.getByRole('dialog', {name: 'Field book'});
+  const openBook = () => page.getByRole('button', {name: 'Field book', exact: true}).click();
   await page.getByLabel('Load replay').setInputFiles(await storyReplay(page, [
     'advanceUntil(run, run.header.start+DAY_MS);',
   ]));
-  const book = page.getByRole('dialog', {name: 'Field book'});
   await expect(book).toBeHidden();
   const before = await savedPlace(page, true);
-  expect(before).not.toBeNull();
   await moveFarm(page, 'ArrowRight');
-  await page.getByRole('button', {name: 'Field book', exact: true}).click();
-  const later = await storyReplay(page, ['advanceUntil(run, run.header.start+2*DAY_MS);']);
-  await denyPlaceWrites(page);
-  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
-  await expect(book.getByRole('status')).toContainText('Could not save on this device');
-  await page.getByLabel('Load replay').setInputFiles(later);
-  await page.getByRole('button', {name: 'Play without saving', exact: true}).click();
-  await expect(book).toBeHidden();
-  await page.evaluate(() => window.dispatchEvent(new Event('restore-test-storage')));
 
-  const recovered = await context.newPage();
-  await recovered.goto('./index.html');
-  const drafts = recovered.getByRole('group', {name: 'Recovery replays'});
-  const exportDraft = drafts.getByRole('button', {name: 'Export replay', exact: true});
-  await expect(recovered.getByRole('button', {name: /Resume story/})).toBeVisible();
-  expect(await savedPlace(recovered, true)).toBe(before);
-  await expect(exportDraft).toHaveCount(1);
-  const download = recovered.waitForEvent('download');
-  await exportDraft.click();
-  const replay = JSON.parse(await readFile((await (await download).path())!, 'utf8'));
-  expect(replay.log.at(-1).cmd).toMatchObject({kind: 'move', dx: 1, dy: 0});
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open('osi-farm', 1);
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      setItem.call(this, key, value);
+      if (!key.startsWith('osi-farm.pending.') || !key.includes('.blue-crate:')) return;
+      Storage.prototype.setItem = setItem;
+      const {slot, expected, writer, sequence, value: checkpoint} = JSON.parse(value);
+      // Put peer recovery ahead of the originating transaction and retire the draft key.
+      const tx = db.transaction('places', 'readwrite');
+      const store = tx.objectStore('places');
+      const request = store.get(slot);
+      request.onsuccess = () => {
+        if (request.result?.value !== expected) tx.abort();
+        else store.put({writer, sequence, value: checkpoint}, slot);
+      };
+      tx.oncomplete = () => db.close();
+      this.removeItem(key);
+    };
+    window.dispatchEvent(new Event('pagehide'));
+  });
+
+  await expect.poll(() => savedPlace(page, true)).not.toBe(before);
+  if (await book.isHidden()) await openBook();
+  await book.getByRole('button', {name: 'Keep this place'}).click();
+  await expect(book.getByRole('status')).toHaveText('Saved on this device.');
 });
 
 test('the compact guest report exports a replay containing the final morning pump action', async ({page}) => {
@@ -1106,23 +1181,47 @@ test.describe('compact phone save recovery', () => {
   }
 });
 
-test('an unreadable story slot preserves the final report, export and retry', async ({page}) => {
-  await page.goto('./index.html');
-  const finished = await storyReplay(page, ['advanceUntil(run, run.header.start+14*DAY_MS);']);
-  const button = (name: string) => page.getByRole('button', {name, exact: true});
-  await page.getByLabel('Load replay').setInputFiles(finished);
-  await expect.poll(() => savedPlace(page, true)).not.toBeNull();
-  const before = await savedPlace(page, true);
-  await expect(button('Start again')).toBeVisible();
-  await denyStoryReads(page);
-  await button('Start again').click();
-  await expect(page.getByRole('alert')).toHaveText('Could not read the saved story. Try again.');
-  await expect(page.getByRole('heading', {name: /Farm report/})).toBeVisible();
-  const download = page.waitForEvent('download');
-  await button('Export log').click();
-  expect((await download).suggestedFilename()).toBe('farm-log.jsonl');
-  await page.evaluate(() => window.dispatchEvent(new Event('restore-test-read')));
-  expect(await savedPlace(page, true)).toBe(before);
-  await button('Start again').click();
-  await expect(page.getByRole('dialog', {name: 'Replace saved story'})).toBeVisible();
-});
+for (const storage of ['read', 'write'] as const) {
+  test(`a refused restart ${storage} preserves the final story replay and saved slot`, async ({page}) => {
+    await page.setViewportSize({width: 360, height: 640});
+    await page.goto('./index.html?android');
+    const morning = await storyReplay(page, [
+      fixtureApproach,
+      'advanceUntil(run, run.header.start+14*DAY_MS-30*MINUTE_MS);',
+      'approach(FARM_SITES.pump);',
+    ]);
+    const button = (name: string) => page.getByRole('button', {name, exact: true});
+    await page.getByLabel('Load replay').setInputFiles(morning);
+    await expect.poll(() => savedPlace(page, true)).not.toBeNull();
+    const before = await savedPlace(page, true);
+    await button('Field book').click();
+    await button('Pump into the tank').click();
+    const report = page.getByRole('region', {name: 'Slice report'});
+    await expect(report).toBeVisible({timeout: 18000});
+
+    if (storage === 'read') await denyStoryReads(page);
+    else await denyPlaceWrites(page);
+    await button('Start again').click();
+    const review = page.getByRole('dialog', {name: 'Replace saved story'});
+    if (storage === 'read') {
+      await expect(report.getByRole('alert')).toHaveText('Could not read the saved story. Try again.');
+    } else {
+      await review.getByRole('button', {name: 'Start a new story'}).click();
+      await expect(review.getByRole('alert')).toContainText('export the current replay');
+      await expect(review.getByRole('button', {name: 'Save replay'})).toBeVisible();
+      await review.getByRole('button', {name: 'Keep saved story'}).click();
+    }
+    await expect(report).toBeVisible();
+    const download = page.waitForEvent('download');
+    await report.getByRole('button', {name: 'Save replay'}).click();
+    const exported = await download;
+    expect(exported.suggestedFilename()).toBe('farm-replay.json');
+    const replay = JSON.parse(await readFile((await exported.path())!, 'utf8'));
+    expect(replay.log.length).toBeGreaterThan(JSON.parse(morning.buffer.toString()).log.length);
+    expect(replay.log.at(-1).cmd).toEqual({kind: 'interact', tile: {x: 8, y: 11}});
+    await page.evaluate(mode => window.dispatchEvent(new Event(mode === 'read' ? 'restore-test-read' : 'restore-test-storage')), storage);
+    expect(await savedPlace(page, true)).toBe(before);
+    await button('Start again').click();
+    await expect(review).toBeVisible();
+  });
+}

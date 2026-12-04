@@ -419,7 +419,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       if (run === target && settledSequence <= sequence) {
         settledSequence = sequence;
         problem = undefined;
-        saveProblem = 'Could not save on this device. You can export a replay in the field book.';
+        saveProblem = 'Could not save on this device. Use Save replay to keep a copy.';
       }
       return false;
     }
@@ -443,7 +443,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       try {
         places.stage(capturePlace(run, writer, ++checkpointSequence));
       } catch {
-        saveProblem = 'Could not keep a recovery copy. Export this replay in the field book.';
+        saveProblem = 'Could not keep a recovery copy. Use Save replay to keep this chapter.';
         return false;
       }
     }
@@ -922,7 +922,8 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
         <div class="panel-actions"><button disabled={savingStory} onClick={replaceStory}>
           {pendingStory.version === undefined ? 'Try again' : pendingStory.replay ? 'Replace with this replay' : 'Start a new story'}</button>
           {pendingStory.allowUnsaved && <button disabled={savingStory} onClick={playUnsavedStory}>Play without saving</button>}
-          {pendingStory.allowUnsaved && <button disabled={savingStory} onClick={exportSave}>Save replay</button>}
+          {(pendingStory.allowUnsaved || (run.complete && problem)) &&
+            <button disabled={savingStory} onClick={exportSave}>Save replay</button>}
           <button autoFocus disabled={savingStory} onClick={close}>Keep saved story</button></div>
       </section>}
       {panel === 'replace-place' && pendingPlace && <section class="game-panel floating" role="dialog"
@@ -975,7 +976,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       {feedback.report && !sleep && !panel && !vm.phoneOpen && <Report report={feedback.report}
         order={run.marketView()?.order.receipt ?? undefined}
         repairedCrate={run.storyHasRead('crate') && run.storyHasRead('repair')} message={problem}
-        saveNotice={storySaveNotice} exportReplay={storySaveNotice ? exportSave : undefined} restart={restart} exportLog={exportLog} />}
+        saveNotice={storySaveNotice} exportReplay={run.header.story ? exportSave : undefined} restart={restart} exportLog={exportLog} />}
     </>, ui);
     if (lowered) ui.querySelector<HTMLButtonElement>(compact ? '.mobile-actions' : '.raise-phone')?.focus({preventScroll: true});
     if (vm.phoneOpen) {
