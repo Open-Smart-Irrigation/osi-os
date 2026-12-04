@@ -301,6 +301,33 @@ Node-RED fails to start, the worker logs the failure and exits.
 `/data/osi-backend/fallback.log`. A successful operator switch to edge moves
 the log to `fallback.log.previous`, replacing the previous archive.
 
+### Runtime crash-loop fallback
+
+Procd retries the Go `runtime` instance twice, five seconds apart. A third
+consecutive exit with each run shorter than 60 seconds exhausts the budget.
+A run of at least 60 seconds resets the count on exit. Service stops and
+restarts through `rc.common`, including a stop/start upgrade, bypass crash
+accounting. The `fallback-monitor` instance polls every five seconds. In the
+[pinned procd](https://github.com/openwrt/procd/blob/42d3937654508b04da64969f9d764ac2ec411904/service/instance.c#L784-L835),
+exhaustion leaves the `runtime` instance in the service list with
+`running: false` and no `respawn` object. Procd retains `respawn` during the
+retry delay and removes an instance after an ordinary stop.
+
+The monitor rechecks under the backend selector and service lifecycle locks.
+It records `reason=runtime-crash-loop` in `fallback.log`, enables Node-RED and
+writes `node-red` to `/etc/osi-backend`. It waits until Node-RED has a process
+before disabling Go and stopping the monitor. A rejected Node-RED start leaves
+the monitor in place to retry. If power is lost during the handoff, the
+remaining Go boot entry uses the marker to start the monitor and finish the
+switch. Node-RED keeps its normal startup safety checks and respawn policy.
+
+`osi-backend use edge` still requires the cloud TLS check. On a successful
+switch, the next Go service starts with the usual procd configuration and the
+marker moves to `fallback.log.previous`. The host test models procd and uses
+stand-in backend processes. Run it with `OSI_TEST_SCRATCH` pointing to an
+existing scratch directory and invoke
+`python3 edge/package/test/osi-runtime-fallback.test.py`.
+
 ## Not covered
 
 - A boot of the assembled OpenWrt image on Pi hardware.

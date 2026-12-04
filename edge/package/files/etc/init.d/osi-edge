@@ -6,6 +6,7 @@ START=99
 STOP=10
 USE_PROCD=1
 PROG=/usr/bin/osi-edge
+BACKEND=/usr/sbin/osi-backend
 EXTRA_COMMANDS="tls_check"
 EXTRA_HELP="	tls_check	Cloud broker TLS verification with the edge verifier (osi-backend runs it before a switch)"
 
@@ -154,7 +155,25 @@ run_boot_init() (
     return 1
 ) 8>/var/lock/osi-edge-boot.lock
 
+boot() {
+    OSI_EDGE_BOOT=1 start "$@"
+}
+
+start_fallback_monitor() {
+    procd_open_instance fallback-monitor
+    procd_set_param command "$BACKEND" watch-edge
+    procd_set_param respawn 3600 5 0
+    procd_set_param stderr 1
+    procd_close_instance
+}
+
 start_service() {
+    # A power cut can land between recording the fallback and enabling Node-RED.
+    # Keep the boot runner and Go off while the monitor finishes that switch.
+    if [ "${OSI_EDGE_BOOT:-0}" = 1 ] && "$BACKEND" has-runtime-fallback; then
+        start_fallback_monitor
+        return
+    fi
     [ "$(head -n1 /etc/osi-backend 2>/dev/null)" = edge ] || { logger -t osi-edge "not selected (/etc/osi-backend); not started"; return 0; }
     if pgrep -x node-red >/dev/null 2>&1 ||
         pgrep -f '/usr/lib/node/node-red/red.js' >/dev/null 2>&1; then
@@ -199,7 +218,7 @@ start_service() {
     # No TZ: node-red.init exports none, so both backends take the zone from
     # /etc/TZ (OpenWrt's musl reads it when TZ is unset). See
     # cmd/osi-edge/process_zone.go.
-    procd_open_instance
+    procd_open_instance runtime
     procd_set_param command "$PROG"
     procd_set_param env \
         OSI_EDGE_DB=/data/db/farming.db \
@@ -223,10 +242,11 @@ start_service() {
         CHIRPSTACK_PROFILE_CLOVER="$cs_profile_clover" \
         CHIRPSTACK_PROFILE_RAK10701="$cs_profile_rak10701" \
         CHIRPSTACK_PROFILE_S2120="$cs_profile_s2120"
-    # A crash restarts the service (council rule: recover-and-log at goroutine
-    # boundaries, procd restarts the rest).
-    procd_set_param respawn 3600 5 -1
+    # Two retries, five seconds apart. Three consecutive exits before 60 s
+    # exhaust the runtime instance, which the fallback monitor observes.
+    procd_set_param respawn 60 5 2
     procd_set_param stdout 1
     procd_set_param stderr 1
     procd_close_instance
+    start_fallback_monitor
 }

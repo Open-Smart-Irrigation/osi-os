@@ -4,8 +4,8 @@
 #   osi-backend use edge|node-red
 # The choice lives in /etc/osi-backend (one word, written atomically). Both
 # backends use the same database, the same MQTT client ids and the same
-# port, so the old one is stopped and disabled, and seen gone, before the
-# new one is enabled and started. No database change happens here.
+# port, so the old process must be gone before the new one starts.
+# No database change happens here.
 # Before a switch to edge, `osi-edge tls-check` (cloud broker TLS
 # verification) must pass; otherwise nothing changes.
 set -eu
@@ -14,6 +14,7 @@ CHOICE="$ROOT/etc/osi-backend"
 LOCK="$ROOT/var/lock/osi-backend.lock"
 INIT="$ROOT/etc/init.d"
 BOOT_LOCK="$ROOT/var/lock/osi-edge-boot.lock"
+EDGE_PROCD_LOCK="$ROOT/var/lock/procd_osi-edge.lock"
 FAILURE="$ROOT/var/run/osi-edge-boot.failed"
 FALLBACK="$ROOT/data/osi-backend/fallback.log"
 WAIT_SECONDS="${OSI_BACKEND_WAIT_SECONDS:-30}"
@@ -27,8 +28,90 @@ running() {
     if [ -n "${OSI_BACKEND_RUNNING_DIR:-}" ]; then [ -e "$OSI_BACKEND_RUNNING_DIR/$1" ]; return; fi
     case "$1" in
         edge) pgrep -x osi-edge >/dev/null 2>&1 ;;
-        node-red) pgrep -f '/usr/lib/node/node-red/red.js' >/dev/null 2>&1 ;;
+        node-red) pgrep -x node-red >/dev/null 2>&1 || pgrep -f '/usr/lib/node/node-red/red.js' >/dev/null 2>&1 ;;
     esac
+}
+
+write_choice() {
+    local tmp="$CHOICE.tmp.$$"
+    echo "$1" > "$tmp"
+    sync "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$CHOICE"
+    sync 2>/dev/null || true
+}
+
+has_runtime_fallback() {
+    grep -q ' reason=runtime-crash-loop ' "$FALLBACK" 2>/dev/null
+}
+
+edge_runtime_exhausted() {
+    local instance
+    instance="$(ubus call service list '{"name":"osi-edge"}' |
+        jsonfilter -e '@["osi-edge"].instances.runtime')" || return 1
+    # The pinned procd keeps an exhausted instance but drops its respawn
+    # object. It keeps respawn during backoff and removes a stopped instance.
+    [ "$(printf '%s\n' "$instance" | jsonfilter -e '@.running')" = false ] &&
+        [ -z "$(printf '%s\n' "$instance" | jsonfilter -e '@.respawn.retry')" ]
+}
+
+watch_edge() {
+    while :; do
+        if has_runtime_fallback || edge_runtime_exhausted; then
+            "$0" use node-red --reason runtime-crash-loop || true
+        fi
+        sleep 5
+    done
+}
+
+await_node_red() {
+    local waited=0
+    until running node-red; do
+        if [ "$waited" -ge "$WAIT_SECONDS" ]; then
+            log "Node-RED did not come up after ${WAIT_SECONDS}s; choice remains node-red"
+            return 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+fallback_runtime() {
+    # Exclude rc.common start/stop while rechecking procd and handing over.
+    # The selector lock already excludes operator `osi-backend use` calls.
+    exec 7>"$EDGE_PROCD_LOCK"
+    flock -n 7 || return 75
+    if running edge; then return 0; fi
+    if ! has_runtime_fallback; then
+        edge_runtime_exhausted || return 0
+        local tmp="$FALLBACK.tmp.$$"
+        if ! (mkdir -p "$(dirname "$FALLBACK")" &&
+            { if [ -f "$FALLBACK" ]; then cat "$FALLBACK" || exit 1; fi
+              printf '%s reason=runtime-crash-loop previous=edge\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } > "$tmp" &&
+            mv -f "$tmp" "$FALLBACK" && sync); then
+            log "could not record runtime fallback at $FALLBACK"
+        fi
+    fi
+    exec 8>"$BOOT_LOCK"
+    flock -n 8 || return 75
+
+    # Keep the monitor supervised, and leave its boot entry armed, until
+    # Node-RED is up. On a failed start the next poll retries the handoff.
+    if ! "$INIT/node-red" enable; then
+        log "could not enable Node-RED for runtime fallback"
+        return 1
+    fi
+    if [ "$(current)" != node-red ]; then write_choice node-red; fi
+    if ! running node-red && ! "$INIT/node-red" start 7>&- 8>&- 9>&-; then
+        log "could not start Node-RED for runtime fallback"
+        return 1
+    fi
+    await_node_red
+    # rc.common takes the edge procd lock for enable/disable/stop as well.
+    # The saved selection now keeps any concurrent start from launching Go.
+    flock -u 7
+    "$INIT/osi-edge" disable 7>&- 8>&- 9>&-
+    log "now node-red (runtime crash loop)"
+    "$INIT/osi-edge" stop 7>&- 8>&- 9>&-
 }
 
 use() {
@@ -48,6 +131,10 @@ use() {
         sleep 1
         waited=$((waited + 1))
     done
+    if [ "$automatic" = runtime-crash-loop ]; then
+        fallback_runtime
+        return
+    fi
     if [ -n "$automatic" ]; then
         # An operator switch or another worker may have resolved this failure.
         [ "$(current)" = edge ] && [ -s "$FAILURE" ] || return 0
@@ -65,11 +152,7 @@ use() {
     fi
     log "switching $(current) -> $target"
     # 1. Record the choice first: a reboot in the middle starts the target only.
-    tmp="$CHOICE.tmp.$$"
-    echo "$target" > "$tmp"
-    sync "$tmp" 2>/dev/null || true
-    mv -f "$tmp" "$CHOICE"
-    sync 2>/dev/null || true
+    write_choice "$target"
     if [ -z "$automatic" ]; then rm -f "$FAILURE"; fi
     # 2. Stop and disable the other backend, then wait until it is gone.
     "$INIT/$(service_for "$other")" stop || true
@@ -97,17 +180,12 @@ use() {
     "$INIT/$(service_for "$target")" enable
     "$INIT/$(service_for "$target")" start 8>&-
     if [ -n "$automatic" ]; then
-        waited=0
-        until running node-red; do
-            if [ "$waited" -ge "$WAIT_SECONDS" ]; then
-                log "Node-RED did not come up after ${WAIT_SECONDS}s; choice remains node-red"
-                exit 1
-            fi
-            sleep 1
-            waited=$((waited + 1))
-        done
+        await_node_red
     elif [ "$target" = edge ] && [ ! -s "$FAILURE" ]; then
-        if [ -f "$FALLBACK" ]; then mv -f "$FALLBACK" "$FALLBACK.previous"; fi
+        if [ -f "$FALLBACK" ]; then
+            mv -f "$FALLBACK" "$FALLBACK.previous"
+            sync
+        fi
     fi
     log "now $target"
 }
@@ -123,11 +201,15 @@ case "${1:-status}" in
             fi
         done
         ;;
+    watch-edge) watch_edge ;;
+    has-runtime-fallback) has_runtime_fallback ;;
     use)
         if [ "$#" -eq 2 ]; then
             use "$2"
         elif [ "$#" -eq 4 ] && [ "$2 $3 $4" = 'node-red --reason boot-runner' ]; then
             use node-red boot-runner
+        elif [ "$#" -eq 4 ] && [ "$2 $3 $4" = 'node-red --reason runtime-crash-loop' ]; then
+            use node-red runtime-crash-loop
         else
             log "usage: osi-backend use edge|node-red"
             exit 2

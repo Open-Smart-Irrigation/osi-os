@@ -228,36 +228,23 @@ for name in OSI_CLOUD_BROKER_URL OSI_EDGE_DB; do
     [ "$(grep "^$name=" "$root/tls-check")" = "$(grep "^$name=" "$root/edge-env")" ] ||
         { printf 'FAIL: tls_check %s differs from the service\n' "$name" >&2; exit 1; }
 done
-# Static pins (round 5 of the shared-cron check). procd parses
-# `respawn <threshold> <timeout> <retry>` with atoi into uint32 (procd
-# service/instance.c:1311-1325); retry -1 is 4294967295, and the crash-loop
-# stop `respawn_count > respawn_retry && respawn_retry > 0` (instance.c:853)
-# can never hold, so either backend respawns every 5 s without end. A Go
-# runtime crash loop therefore never reaches the Node-RED fallback: the only
-# automatic `osi-backend use node-red` is the boot runner's. Changing either
-# fails here on purpose.
+# The scheduler fault still relies on procd for recovery. Only the Go runtime
+# has bounded retries. The monitor and Node-RED retain unlimited retries.
 NODE_RED_INIT=${OSI_NODE_RED_TEST_INIT:-$HERE/../../../feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.init}
-BACKEND_TOOL=${OSI_BACKEND_TEST_TOOL:-$HERE/../files/usr/sbin/osi-backend}
-for file in "$INIT" "$NODE_RED_INIT"; do
-    [ "$(grep -c 'procd_set_param respawn' "$file")" = 1 ] ||
-        { printf 'FAIL: %s must set respawn exactly once\n' "$file" >&2; exit 1; }
-    grep -Eq '^[[:space:]]*procd_set_param respawn 3600 5 -1$' "$file" ||
-        { printf 'FAIL: %s respawn is not "3600 5 -1" (unlimited retries)\n' "$file" >&2; exit 1; }
-done
+respawns=$(awk '/^[[:space:]]+procd_open_instance / { instance = $2 }
+    /^[[:space:]]+procd_set_param respawn / { print instance, $3, $4, $5 }' "$INIT")
+[ "$respawns" = 'fallback-monitor 3600 5 0
+runtime 60 5 2' ] || { printf 'FAIL: unexpected Go respawn settings:\n%s\n' "$respawns" >&2; exit 1; }
+[ "$(grep -c 'procd_set_param respawn' "$NODE_RED_INIT")" = 1 ] &&
+    grep -Eq '^[[:space:]]*procd_set_param respawn 3600 5 -1$' "$NODE_RED_INIT" ||
+    { printf 'FAIL: Node-RED must keep unlimited respawns\n' >&2; exit 1; }
 uses=$(grep -n 'osi-backend use' "$INIT" | grep -v '^[0-9]*:#' || true)
 [ "$(printf '%s\n' "$uses" | grep -c .)" = 1 ] ||
     { printf 'FAIL: the init script must invoke osi-backend use exactly once:\n%s\n' "$uses" >&2; exit 1; }
 printf '%s\n' "$uses" | grep -Fq '/usr/sbin/osi-backend use node-red --reason boot-runner' ||
-    { printf 'FAIL: the only automatic switch must be the boot-runner fallback:\n%s\n' "$uses" >&2; exit 1; }
+    { printf 'FAIL: the init must keep its boot-runner fallback:\n%s\n' "$uses" >&2; exit 1; }
 line=${uses%%:*}
 runner=$(awk '/^run_boot_init\(\) \($/ { start = NR } /^\) 8>\/var\/lock\/osi-edge-boot.lock$/ { if (start) { print start ":" NR; exit } }' "$INIT")
 [ -n "$runner" ] && [ "$line" -gt "${runner%%:*}" ] && [ "$line" -lt "${runner##*:}" ] ||
     { printf 'FAIL: the fallback switch (line %s) is not inside run_boot_init (%s)\n' "$line" "$runner" >&2; exit 1; }
-if grep -Eq 'instance\.fail|procd_add_.*trigger|service_triggers' "$INIT"; then
-    echo 'FAIL: the init script reacts to procd events; the fallback pin needs review' >&2; exit 1
-fi
-others=$(grep -rln 'osi-backend use' "$HERE/../files" | grep -v -e '/etc/init.d/osi-edge$' -e '/usr/sbin/osi-backend$' || true)
-[ -z "$others" ] || { printf 'FAIL: other files switch the backend:\n%s\n' "$others" >&2; exit 1; }
-grep -Fq "[ \"\$2 \$3 \$4\" = 'node-red --reason boot-runner' ]" "$BACKEND_TOOL" ||
-    { echo 'FAIL: osi-backend no longer accepts only the boot-runner reason' >&2; exit 1; }
 echo 'osi-edge init tests: PASS'
