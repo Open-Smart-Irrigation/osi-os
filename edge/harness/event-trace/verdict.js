@@ -20,10 +20,50 @@ const profiles = {
 };
 const crossFailures = ['B completed within 1000 ms before releasing A', 'B settled its own requested effect during the hold'];
 
+const expectedControls = {
+  'timer-cancel': ['snapshot-after-radio-arrival'],
+  'ack-history': [
+    'history-commutes-with-valve-effect',
+    'history-does-not-reorder-device-writes',
+    'history-before-writer-release',
+    'mutant-history-may-cross-release-fence',
+    'receipt-after-http-202',
+    'attempt-receipt-zero-uptime',
+    'audit-order-after-durable-acceptance',
+    'audit-missing-pre-reply-witness',
+    'audit-wrong-receipt-owner',
+    'audit-target-not-visible-at-reply',
+    'audit-target-committed-late',
+    'snapshot-after-radio-arrival',
+  ],
+  'restart-open-young': ['restart-substituted-queue-receipt'],
+  'restart-open-old': ['restart-missing-unknown'],
+  'scheduler-tie': [
+    'tie-missing-next-due',
+    'tie-wrong-calendar-rearm',
+    'tie-wrong-next-valve-run',
+    'tie-changed-irrigation-decision',
+    'tie-changed-frame-confirmation',
+  ],
+};
+
 class Incomplete extends Error {}
 
 function requireEvidence(value, label) {
   if (!value) throw new Incomplete(label);
+}
+
+function requireScenarioEvidence(name, scenario) {
+  for (const side of ['node-red', 'go']) {
+    const repeats = scenario.repeat?.[side];
+    requireEvidence(Array.isArray(repeats) && repeats.length === 2 &&
+      repeats.every((entry, index) => entry?.pass === index + 2 && Array.isArray(entry.comparison?.differences)),
+    name + '/' + side + ' missing repeat comparisons for passes 2 and 3');
+  }
+  requireEvidence(Array.isArray(scenario.controls), name + ' missing trace controls');
+  const names = new Set(scenario.controls.map(control => control?.name));
+  const missing = (expectedControls[name] ?? []).filter(control => !names.has(control));
+  requireEvidence(missing.length === 0, name + ' missing trace controls: ' + missing.join(', '));
 }
 
 function proof(file, profile, expectedHead) {
@@ -41,7 +81,8 @@ function proof(file, profile, expectedHead) {
     const test = receipt.scenarios[name];
     requireEvidence(test?.runs?.length === 6 && test.pair?.length === 3 && test.exitCode !== 2 && !test.controlError,
       'missing complete paired runs for ' + name);
-    assert(test.controls.every(control => control.pass), name + ' mutation failed');
+    requireScenarioEvidence(name, test);
+    assert(test.controls.every(control => control?.pass === true), name + ' mutation failed');
     summary.traceControls += test.controls.length;
     summary.runs += test.runs.length;
     summary.pairs += test.pair.length;
@@ -174,7 +215,6 @@ function proof(file, profile, expectedHead) {
     }
     requireEvidence(receipt.schedulerAcrossOrders?.length === 17, 'missing comparisons across both forced orders');
     assert(receipt.schedulerAcrossOrders.every(item => item.outcome.verdict === 'equivalent'));
-    assert(summary.traceControls >= 18, 'missing trace mutation controls');
   }
   return { ...summary, verdict: profile === 'full' ? 'qualified' : 'confirmed-red', g2: 'open' };
 }
@@ -191,4 +231,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { proof };
+module.exports = { proof, requireScenarioEvidence };

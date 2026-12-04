@@ -76,7 +76,7 @@ NODE
 
 git diff --check 15535a52b9470c33595c6f8e7bf1c834d47f4753 "$head"
 "$driver" .claude/skills/anti-slop-writing/slop-check.js edge/harness/event-trace/DESIGN.md edge/harness/event-trace/README.md
-"$driver" --test --test-concurrency=1 edge/harness/event-trace/compare.test.js
+"$driver" --test --test-concurrency=1 edge/harness/event-trace/compare.test.js edge/harness/event-trace/verdict.test.js
 cc -O2 -Wall -Wextra -Werror -fPIC -shared -o "$out/oracle-clock.so" edge/harness/event-trace/oracle-clock.c
 export OSI_TRACE_CLOCK_LIB="$out/oracle-clock.so"
 (
