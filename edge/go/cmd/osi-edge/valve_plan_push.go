@@ -246,7 +246,7 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 	if err := setPlanMarker(ctx, tx, pendingValvePlan+eui, pending); err != nil {
 		return 0, waits, err
 	}
-	if err := emitPlanRuntime(ctx, tx, eui, time.Now()); err != nil {
+	if err := emitPlanRuntime(ctx, tx, eui, eventTraceNow()); err != nil {
 		log.Printf("valve snapshot runtime: %v", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -421,7 +421,7 @@ func takeValvePlan(ctx context.Context, db *farmDB, eui, raw string, pendingIDs 
 			ids = append(ids, row.Get("push_id"))
 		}
 		p := jsvalue.Property
-		emitted := jsvalue.Obj(p("emitted_at", jsvalue.Str(valveISO(time.Now()))), p("push_ids", jsvalue.Arr(ids...)))
+		emitted := jsvalue.Obj(p("emitted_at", jsvalue.Str(valveISO(eventTraceNow()))), p("push_ids", jsvalue.Arr(ids...)))
 		if err := setPlanMarker(ctx, tx, emittedValvePlan+eui, emitted); err != nil {
 			return nil, err
 		}
@@ -444,7 +444,7 @@ func enqueuePlanPush(ctx context.Context, db *farmDB, radio *valveRadio, eui str
 	if err != nil || state.Get("phase").Truthy() {
 		return "write_failed", errors.Join(err, errors.New("plan push no longer claimable"))
 	}
-	valveAttemptAt(&state, time.Now(), false)
+	valveAttemptAt(&state, eventTraceNow(), false)
 	result, err := db.ExecContext(ctx, `UPDATE valve_schedule_pushes SET transport_json=?
 		WHERE push_id=? AND state='QUEUED' AND COALESCE(transport_json,'')=?`, valveJSON(state), id, raw)
 	if err != nil {
@@ -473,7 +473,7 @@ func (b *backend) markValvePlanLost(ctx context.Context, eui string, rows []jsva
 			return err
 		}
 	}
-	if err := emitPlanRuntime(ctx, tx, eui, time.Now()); err != nil {
+	if err := emitPlanRuntime(ctx, tx, eui, eventTraceNow()); err != nil {
 		log.Printf("valve snapshot loss runtime: %v", err)
 	}
 	return tx.Commit()

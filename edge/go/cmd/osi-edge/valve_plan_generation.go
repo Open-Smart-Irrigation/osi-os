@@ -48,7 +48,7 @@ func (b *backend) reconcileValveGeneration(ctx context.Context, eui, currentProf
 	if err := validatePlanControl(control); err != nil {
 		return err
 	}
-	now := time.Now()
+	now := eventTraceNow()
 	transition := control.Get("fixed_generation_transition")
 	fixedPending := !conditional && pendingFixedValveTransition(transition)
 	if fixedPending {
@@ -298,7 +298,7 @@ func (b *backend) applyFixedValveTransition(ctx context.Context, eui string, pre
 		}
 		p := jsvalue.Property
 		current.Set(p("state", jsvalue.Str("APPLIED")))
-		current.Set(p("applied_at", jsvalue.Str(valveISO(time.Now()))))
+		current.Set(p("applied_at", jsvalue.Str(valveISO(eventTraceNow()))))
 		control.Set(p("fixed_generation_transition", current))
 		return writePlanControl(ctx, tx, eui, control)
 	})

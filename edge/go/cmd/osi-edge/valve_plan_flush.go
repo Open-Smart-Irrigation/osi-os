@@ -197,7 +197,7 @@ func planQueueOwnerValues(eui string, owners []planQueueOwner) jsvalue.Value {
 func (b *backend) capturePlanFlush(ctx context.Context, eui string, radio *valveRadio, readErr error, control *jsvalue.Value, result *planFlushResult, owners []planQueueOwner) error {
 	p := jsvalue.Property
 	intent := &result.intent
-	readStarted := valveISO(time.Now())
+	readStarted := valveISO(eventTraceNow())
 	var items []*api.DeviceQueueItem
 	if readErr == nil {
 		callCtx, stop := radio.request(ctx)
@@ -207,7 +207,7 @@ func (b *backend) capturePlanFlush(ctx context.Context, eui string, radio *valve
 		items = reply.GetResult()
 		readErr, result.wireError = planQueueRPCError(err, "getDeviceQueue", header, trailer)
 	}
-	readCompleted := valveISO(time.Now())
+	readCompleted := valveISO(eventTraceNow())
 	if readErr != nil {
 		result.problem = readErr
 		intent.Set(p("status", jsvalue.Str("UNKNOWN")))
@@ -275,10 +275,10 @@ func (b *backend) finishPlanFlush(ctx context.Context, eui string, control jsval
 	intent.Set(p("result_status", jsvalue.Str(outcome)))
 	switch {
 	case result.ok:
-		intent.Set(p("completed_at", jsvalue.Str(valveISO(time.Now()))))
+		intent.Set(p("completed_at", jsvalue.Str(valveISO(eventTraceNow()))))
 	case result.problem != nil:
 		intent.Set(p("error", jsvalue.Str(result.problem.Error())))
-		intent.Set(p("failed_at", jsvalue.Str(valveISO(time.Now()))))
+		intent.Set(p("failed_at", jsvalue.Str(valveISO(eventTraceNow()))))
 	default:
 		result.invalidatedIDs = slices.Clone(intent.Get("invalidated_queue_ids").List)
 	}

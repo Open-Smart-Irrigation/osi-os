@@ -70,7 +70,7 @@ func (b *backend) reportSTREGA(ctx context.Context, event, info jsvalue.Value, i
 	}
 	// The shared guard records the key before the device lookup, so a
 	// STREGA-named uplink for any device takes a slot in the KIWI capacity.
-	if b.dedup.IsDuplicate("strega", event, eui, time.Now().UnixMilli()) {
+	if b.dedup.IsDuplicate("strega", event, eui, eventTraceNow().UnixMilli()) {
 		return nil
 	}
 	decoded := event.Get("object")
@@ -590,7 +590,7 @@ func closeValveObservation(ctx context.Context, tx *farmTx, eui, id string, at, 
 	if err != nil {
 		return err
 	}
-	if err := emitPlanRuntime(ctx, tx, eui, time.Now()); err != nil {
+	if err := emitPlanRuntime(ctx, tx, eui, eventTraceNow()); err != nil {
 		log.Printf("valve observation runtime %s: %v", eui, err)
 	}
 	if err := emitValveActuationArchive(ctx, tx, eui, id); err != nil {
