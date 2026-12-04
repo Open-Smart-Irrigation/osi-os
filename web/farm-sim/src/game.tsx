@@ -918,11 +918,11 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
         {pendingStory.version !== undefined && <p>{pendingStory.replay ? 'Loading this replay replaces the story saved on this device.'
           : 'Starting a new chapter replaces the story saved on this device.'}</p>}
         {storySaved && <p>Saved story · {storySaved}</p>}
-        {problem && <p role="alert">{problem}</p>}
+        {(problem || saveProblem) && <p role="alert">{problem ?? saveProblem}</p>}
         <div class="panel-actions"><button disabled={savingStory} onClick={replaceStory}>
           {pendingStory.version === undefined ? 'Try again' : pendingStory.replay ? 'Replace with this replay' : 'Start a new story'}</button>
           {pendingStory.allowUnsaved && <button disabled={savingStory} onClick={playUnsavedStory}>Play without saving</button>}
-          {(pendingStory.allowUnsaved || (run.complete && problem)) &&
+          {(pendingStory.allowUnsaved || run.complete) &&
             <button disabled={savingStory} onClick={exportSave}>Save replay</button>}
           <button autoFocus disabled={savingStory} onClick={close}>Keep saved story</button></div>
       </section>}

@@ -1030,9 +1030,7 @@ for (const exit of ['keep', 'unload'] as const) {
       await button(tab, /Resume saved farm/).click();
       await button(tab, 'Field book').waitFor();
       const direction = i === 0 ? 'ArrowRight' : 'ArrowDown';
-      await tab.keyboard.down(direction);
-      await tab.waitForTimeout(280);
-      await tab.keyboard.up(direction);
+      await moveFarm(tab, direction);
       await button(tab, 'Field book').click();
       await expect(button(tab, 'Keep this place')).toBeVisible();
       const download = tab.waitForEvent('download');
@@ -1208,17 +1206,23 @@ for (const storage of ['read', 'write'] as const) {
     } else {
       await review.getByRole('button', {name: 'Start a new story'}).click();
       await expect(review.getByRole('alert')).toContainText('export the current replay');
-      await expect(review.getByRole('button', {name: 'Save replay'})).toBeVisible();
-      await review.getByRole('button', {name: 'Keep saved story'}).click();
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', {value: true, configurable: true});
+        document.dispatchEvent(new Event('visibilitychange'));
+        Reflect.deleteProperty(document, 'hidden');
+      });
+      await expect(review.getByRole('alert')).toHaveText('Could not save on this device. Use Save replay to keep a copy.');
     }
-    await expect(report).toBeVisible();
+    const exportFrom = storage === 'read' ? report : review;
     const download = page.waitForEvent('download');
-    await report.getByRole('button', {name: 'Save replay'}).click();
+    await exportFrom.getByRole('button', {name: 'Save replay'}).click();
     const exported = await download;
     expect(exported.suggestedFilename()).toBe('farm-replay.json');
     const replay = JSON.parse(await readFile((await exported.path())!, 'utf8'));
     expect(replay.log.length).toBeGreaterThan(JSON.parse(morning.buffer.toString()).log.length);
     expect(replay.log.at(-1).cmd).toEqual({kind: 'interact', tile: {x: 8, y: 11}});
+    if (storage === 'write') await review.getByRole('button', {name: 'Keep saved story'}).click();
+    await expect(report.getByRole('button', {name: 'Save replay'})).toBeVisible();
     await page.evaluate(mode => window.dispatchEvent(new Event(mode === 'read' ? 'restore-test-read' : 'restore-test-storage')), storage);
     expect(await savedPlace(page, true)).toBe(before);
     await button('Start again').click();
