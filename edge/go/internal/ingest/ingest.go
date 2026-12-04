@@ -20,6 +20,9 @@ import (
 // Topic is the only subscription the flows use (AGENTS.md, MQTT IN topic rule).
 const Topic = "application/+/device/+/event/up"
 
+const dispatchBacklog = 1024
+const maxAdmitted = dispatchBacklog + 1
+
 type Uplink struct {
 	Topic    string
 	Payload  []byte
@@ -27,6 +30,10 @@ type Uplink struct {
 }
 
 type Handler func(ctx context.Context, u Uplink) error
+
+// Prepare registers work with its existing device writer in dispatch order.
+// A returned function owns that registration and must run even after cancellation.
+type Prepare func(ctx context.Context, u Uplink) (func() error, error)
 
 type named struct {
 	name string
@@ -41,12 +48,15 @@ type delivery struct {
 type Service struct {
 	mu        sync.Mutex
 	pending   int
+	admitted  int
 	stopped   bool
 	idle      *sync.Cond
 	receivers sync.WaitGroup
 
 	handlers  []named
 	onReceipt []named
+	deferred  string
+	prepare   Prepare
 	queue     chan delivery
 	done      chan struct{}
 	ctx       context.Context
@@ -65,6 +75,11 @@ func New() *Service {
 // Handle adds an ordered writer. Call before Start.
 func (s *Service) Handle(name string, fn Handler) {
 	s.handlers = append(s.handlers, named{name, fn})
+}
+
+// HandleDeferred sets the device-writer branch. Call once before Start.
+func (s *Service) HandleDeferred(name string, prepare Prepare) {
+	s.deferred, s.prepare = name, prepare
 }
 
 // HandleOnReceipt adds a branch that runs without waiting for the writer or
@@ -135,8 +150,13 @@ func (c *localConnection) Close() error {
 
 func (s *Service) startDispatch(ctx context.Context) {
 	s.ctx, s.cancel = context.WithCancel(ctx)
-	s.queue = make(chan delivery, 1024)
+	s.queue = make(chan delivery, dispatchBacklog)
 	s.done = make(chan struct{})
+	context.AfterFunc(s.ctx, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.idle.Broadcast()
+	})
 	go func() {
 		defer close(s.done)
 		defer func() {
@@ -144,8 +164,12 @@ func (s *Service) startDispatch(ctx context.Context) {
 				log.Printf("ingest worker panic: %v\n%s", p, debug.Stack())
 			}
 		}()
+		var previous <-chan struct{}
 		for d := range s.queue {
-			s.write(d)
+			previous = s.write(d, previous)
+		}
+		if previous != nil {
+			<-previous
 		}
 	}()
 }
@@ -166,21 +190,79 @@ func (s *Service) receive(_ mqtt.Client, m mqtt.Message) {
 
 	u := Uplink{Topic: m.Topic(), Payload: append([]byte(nil), m.Payload()...), Received: time.Now()}
 	s.dispatch(s.onReceipt, u)
+	if !s.admit() {
+		s.finish(false)
+		return
+	}
 	select {
 	case s.queue <- delivery{uplink: u, ack: m.Ack}:
 	case <-s.ctx.Done():
-		s.finish()
+		s.finish(true)
 	}
 }
 
-func (s *Service) write(d delivery) {
-	defer s.finish()
-	if s.ctx.Err() == nil {
-		s.dispatch(s.handlers, d.uplink)
+// Count work that left the channel and is awaiting a writer or PUBACK against
+// the same budget as the original channel plus its one active delivery.
+func (s *Service) admit() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for s.admitted == maxAdmitted && s.ctx.Err() == nil {
+		s.idle.Wait()
 	}
+	if s.ctx.Err() != nil {
+		return false
+	}
+	s.admitted++
+	return true
+}
+
+func (s *Service) write(d delivery, previous <-chan struct{}) <-chan struct{} {
+	s.dispatch(s.handlers, d.uplink)
+	var work func() error
+	if s.prepare != nil && s.ctx.Err() == nil {
+		s.handle(named{s.deferred, func(ctx context.Context, u Uplink) (err error) {
+			work, err = s.prepare(ctx, u)
+			return err
+		}}, d.uplink)
+	}
+	if work == nil {
+		// Keep ordered handlers and uncontended acknowledgements on the dispatcher.
+		select {
+		case <-previous:
+			previous = nil
+		default:
+		}
+		if previous == nil {
+			s.complete(d)
+			return nil
+		}
+	}
+
+	// Work may finish out of order, but MQTT 3.1.1 §4.6 orders PUBACKs by
+	// receive order. Link completion to the preceding delivery; the dispatcher
+	// never waits for that link and at most maxAdmitted deliveries can own one.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if work != nil {
+			s.handle(named{s.deferred, func(context.Context, Uplink) error { return work() }}, d.uplink)
+		}
+		if previous != nil {
+			<-previous
+		}
+		s.complete(d)
+	}()
+	return done
+}
+
+func (s *Service) complete(d delivery) {
+	defer s.finish(true)
 	// Pending frames stay available to the broker across a backend switch.
 	if s.ctx.Err() == nil {
-		d.ack()
+		s.handle(named{"PUBACK", func(context.Context, Uplink) error {
+			d.ack()
+			return nil
+		}}, d.uplink)
 	}
 }
 
@@ -189,17 +271,25 @@ func (s *Service) dispatch(handlers []named, u Uplink) {
 		if s.ctx.Err() != nil {
 			return
 		}
-		if err := run(s.ctx, h, u); err != nil {
-			log.Printf("ingest %s: %v", h.name, err)
-		}
+		s.handle(h, u)
 	}
 }
 
-func (s *Service) finish() {
+func (s *Service) handle(h named, u Uplink) {
+	if err := run(s.ctx, h, u); err != nil {
+		log.Printf("ingest %s: %v", h.name, err)
+	}
+}
+
+func (s *Service) finish(admitted bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	wasFull := s.admitted == maxAdmitted
+	if admitted {
+		s.admitted--
+	}
 	s.pending--
-	if s.pending == 0 {
+	if s.pending == 0 || (admitted && wasFull) {
 		s.idle.Broadcast()
 	}
 }

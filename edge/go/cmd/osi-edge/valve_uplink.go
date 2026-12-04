@@ -22,37 +22,42 @@ func init() {
 	registerUplink("strega", (*backend).ingestSTREGA)
 }
 
-func (b *backend) ingestSTREGA(ctx context.Context, uplink ingest.Uplink) error {
+func (b *backend) ingestSTREGA(ctx context.Context, uplink ingest.Uplink) (func() error, error) {
 	event, err := jsvalue.Parse(uplink.Payload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	info := event.Get("deviceInfo")
 	name := jsvalue.Upper(info.Get("deviceProfileName").OrEmpty().MustString())
 	profile := jsvalue.Trim(info.Get("deviceProfileId").OrEmpty().MustString())
 	strega, gen2 := envValveValue("CHIRPSTACK_PROFILE_STREGA"), envValveValue("CHIRPSTACK_PROFILE_STREGA_GEN2")
 	if !strings.Contains(name, "STREGA") && (profile == "" || (profile != strega && profile != gen2)) {
-		return nil
+		return nil, nil
 	}
 	isGen2 := strings.Contains(name, "GEN2") || gen2 != "" && profile == gen2
-	b.writes.RLock()
-	defer b.writes.RUnlock()
 	key := stregaUplinkWriter(event, info)
 	stimulus := ""
 	if eventTraceLiveTimers() {
 		stimulus = "strega-uplink/" + valveWriterKey(key)
 	}
-	unlock, err := b.valves.lock(ctx, key, stimulus)
-	if err != nil {
-		return err
-	}
-	defer unlock()
+	// Take the read gate before registering, as the other device writers do.
+	// The deferred branch releases both even if it starts after cancellation.
+	b.writes.RLock()
+	admission := b.valves.reserve(key, stimulus)
+	return func() error {
+		defer b.writes.RUnlock()
+		unlock, err := admission.wait(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 
-	// Valve ACK ledger and Process STREGA consume separate wires. A throw
-	// in either wire must leave the other free to process the same uplink.
-	ackErr := b.recordValveACK(ctx, event, uplink.Received)
-	reportErr := b.reportSTREGA(ctx, event, info, isGen2, uplink.Received)
-	return errors.Join(ackErr, reportErr)
+		// Valve ACK ledger and Process STREGA consume separate wires. A throw
+		// in either wire must leave the other free to process the same uplink.
+		ackErr := b.recordValveACK(ctx, event, uplink.Received)
+		reportErr := b.reportSTREGA(ctx, event, info, isGen2, uplink.Received)
+		return errors.Join(ackErr, reportErr)
+	}, nil
 }
 
 func stregaUplinkWriter(event, info jsvalue.Value) (eui string) {

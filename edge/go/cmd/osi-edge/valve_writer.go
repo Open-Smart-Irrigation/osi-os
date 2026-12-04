@@ -45,6 +45,18 @@ func (w *valveWriters) lock(ctx context.Context, eui, stimulus string) (func(), 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	return w.reserve(eui, stimulus).wait(ctx)
+}
+
+type valveWriterAdmission struct {
+	w             *valveWriters
+	key, stimulus string
+	entry         *list.Element
+}
+
+// Register before deferring an uplink so its place is independent of
+// goroutine scheduling. The returned admission must be waited on once.
+func (w *valveWriters) reserve(eui, stimulus string) valveWriterAdmission {
 	key := valveWriterKey(eui)
 	w.mu.Lock()
 	entry := w.append(key)
@@ -52,22 +64,25 @@ func (w *valveWriters) lock(ctx context.Context, eui, stimulus string) (func(), 
 	if stimulus != "" {
 		eventTrace("valve-writer-wait", stimulus)
 	}
+	return valveWriterAdmission{w, key, stimulus, entry}
+}
 
+func (a valveWriterAdmission) wait(ctx context.Context) (func(), error) {
 	select {
 	case <-ctx.Done():
-	case <-entry.Value.(valveWriterWaiter).ready:
+	case <-a.entry.Value.(valveWriterWaiter).ready:
 	}
 	release := func() {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		w.remove(key, entry)
+		a.w.mu.Lock()
+		defer a.w.mu.Unlock()
+		a.w.remove(a.key, a.entry)
 	}
 	if err := ctx.Err(); err != nil {
 		release()
 		return nil, err
 	}
-	if stimulus != "" {
-		eventTrace("valve-writer-enter", stimulus)
+	if a.stimulus != "" {
+		eventTrace("valve-writer-enter", a.stimulus)
 	}
 	return release, nil
 }
