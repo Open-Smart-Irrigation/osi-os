@@ -36,7 +36,7 @@ test('clicking to walk keeps the farm pane and drawing buffer at a steady size',
     await page.mouse.click(point.x, point.y);
     const cue = page.locator('.aim-caption');
     await expect(cue).toContainText('Approach · Walk');
-    await expect(cue).toHaveText('game Walk');
+    await expect(cue).toHaveText('Walk');
   }
 
   const paneHeight = await farm.evaluate(canvas => canvas.parentElement!.clientHeight);
