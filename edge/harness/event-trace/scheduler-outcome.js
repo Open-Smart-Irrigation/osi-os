@@ -85,6 +85,9 @@ function observedOutcome(trace) {
 }
 
 function compareSchedulerOutcome(oracle, candidate) {
+  if (!oracle.fixtureSha256 || oracle.fixtureSha256 !== candidate.fixtureSha256) {
+    return { verdict: 'incomplete', fixtureHashes: [oracle.fixtureSha256, candidate.fixtureSha256] };
+  }
   const sides = [observedOutcome(oracle), observedOutcome(candidate)];
   if (sides.some(side => !side)) return { verdict: 'incomplete', missing: sides.map(side => !side) };
   const [a, b] = sides;

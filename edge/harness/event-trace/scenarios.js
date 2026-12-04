@@ -32,14 +32,15 @@ function seedScenario(db, name, anchor) {
   }
   if (SCHEDULER_CASES.includes(name)) {
     db.prepare('INSERT INTO device_data(deveui, recorded_at, swt_1, swt_2, swt_3) VALUES (?, ?, 45, 45, 45)').run(SENSOR, at);
-    db.exec(`INSERT INTO irrigation_schedules(irrigation_zone_id, threshold_kpa, duration_minutes, enabled, trigger_metric)
-      VALUES (110, 30, 2, 1, 'SWT_AVG')`);
+    db.prepare(`INSERT INTO irrigation_schedules(irrigation_zone_id, threshold_kpa, duration_minutes, enabled, trigger_metric,
+      created_at, updated_at) VALUES (110, 30, 2, 1, 'SWT_AVG', ?, ?)`).run(at, at);
   }
   if (name === 'timer-cancel' || name.startsWith('restart-open') || SCHEDULER_CASES.includes(name) ||
       name === 'two-valves-once-cancel') {
     const planned = SCHEDULER_CASES.includes(name) ? schedulerBoot + 45 * 60000 : anchor - 1000;
-    db.prepare(`INSERT INTO valve_schedules(schedule_uuid, device_eui, kind, fire_at, duration_minutes, timezone, once_state)
-      VALUES (?, ?, 'ONCE', ?, 2, 'UTC', 'PENDING')`).run(SCHEDULE, VALVE, new Date(planned).toISOString());
+    db.prepare(`INSERT INTO valve_schedules(schedule_uuid, device_eui, kind, fire_at, duration_minutes, timezone, once_state,
+      created_at, updated_at) VALUES (?, ?, 'ONCE', ?, 2, 'UTC', 'PENDING', ?, ?)`)
+      .run(SCHEDULE, VALVE, new Date(planned).toISOString(), at, at);
   }
 }
 
