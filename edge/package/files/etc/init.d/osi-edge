@@ -92,8 +92,8 @@ edge_runtime_eui() {
 }
 
 # The same broker URL and database the service uses.
-tls_check() {
-    OSI_EDGE_DB=/data/db/farming.db OSI_CLOUD_BROKER_URL="$(edge_cloud_broker_url)" "$PROG" tls-check
+tls_check_exec() {
+    OSI_EDGE_DB=/data/db/farming.db OSI_CLOUD_BROKER_URL="$(edge_cloud_broker_url)" exec "$PROG" tls-check
 }
 
 run_boot_init() (
@@ -250,3 +250,5 @@ start_service() {
     procd_close_instance
     start_fallback_monitor
 }
+
+tls_check() { tls_check_exec; }

@@ -247,8 +247,9 @@ chmod 755 \
 OSI_IDENTITY_HELPER="$TEST_ROOT/identity-helper.sh"
 OSI_NODE_RED_SERVICE="$TEST_ROOT/node-red"
 OSI_REGISTRATION_SCRIPT="$TEST_ROOT/registration"
+OSI_BACKEND_ROOT="$TEST_ROOT/legacy-root"
 PATH="$TEST_ROOT:$PATH"
-export OSI_IDENTITY_HELPER OSI_NODE_RED_SERVICE OSI_REGISTRATION_SCRIPT PATH
+export OSI_IDENTITY_HELPER OSI_NODE_RED_SERVICE OSI_REGISTRATION_SCRIPT OSI_BACKEND_ROOT PATH
 
 . "$DAEMON"
 
@@ -259,7 +260,8 @@ identityd_now_uptime() {
 FIXTURE_NUMBER=0
 new_fixture() {
     FIXTURE_NUMBER=$((FIXTURE_NUMBER + 1))
-    FIXTURE="$TEST_ROOT/fixture-$FIXTURE_NUMBER"
+    FIXTURE="$TEST_ROOT/fixture-${1:-$FIXTURE_NUMBER}"
+    mkdir "$FIXTURE" || fail "fixture already exists: $FIXTURE"
     IDENTITYD_TEST_STATE_DIR="$FIXTURE/state"
     OSI_IDENTITY_RUN_DIR="$FIXTURE/run"
     export IDENTITYD_TEST_STATE_DIR OSI_IDENTITY_RUN_DIR
@@ -1196,4 +1198,105 @@ assert_contains "$(cat "$IDENTITYD_TEST_STATE_DIR/malformed.log")" "retaining ma
 assert_file_absent "$OSI_IDENTITY_RUN_DIR/osi-identityd.lock" "run-once lock release"
 assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/registration.log")" "Task 2 registration scope"
 
-printf '%s\n' "PASS: osi-identityd state machine (17 scenarios)"
+# Selector-side observations are returned as statuses here. The packaged
+# selector needs its own lifecycle and real process readback tests.
+identityd_routing_case() {
+    local scenario="$1" choice selector expected expected_dispatch
+    new_fixture "backend-$scenario"
+    OSI_BACKEND_ROOT="$FIXTURE/backend-root"
+    mkdir -p "$OSI_BACKEND_ROOT/etc" "$OSI_BACKEND_ROOT/usr/sbin" \
+        "$OSI_BACKEND_ROOT/var/lock" "$OSI_BACKEND_ROOT/var/run" \
+        "$OSI_BACKEND_ROOT/data/osi-backend"
+    selector="$OSI_BACKEND_ROOT/usr/sbin/osi-backend"
+    choice=edge
+    expected=pending
+    : > "$IDENTITYD_TEST_STATE_DIR/selector.log"
+    case "$scenario" in
+        legacy) expected=legacy ;;
+        node-red) choice=node-red; expected=node-red ;;
+        edge) expected=edge ;;
+        boot-failed)
+            printf '%s\n' 'reason=boot-runner previous=edge' > "$OSI_BACKEND_ROOT/var/run/osi-edge-boot.failed"
+            ;;
+        fallback-unpublished) : > "$OSI_BACKEND_ROOT/data/osi-backend/fallback.log.pending" ;;
+        refused) : > "$IDENTITYD_TEST_STATE_DIR/$scenario" ;;
+    esac
+    if [ "$scenario" != legacy ]; then printf '%s\n' "$choice" > "$OSI_BACKEND_ROOT/etc/osi-backend"; fi
+    case "$scenario" in
+        legacy|missing-selector) assert_file_absent "$selector" "$scenario selector" ;;
+        broken-selector)
+            printf '%s\n' '#!/missing/selector-interpreter' > "$selector"
+            chmod +x "$selector"
+            ;;
+        *)
+            cat > "$selector" <<'SELECTOR'
+#!/bin/sh
+set -eu
+[ "$#" -eq 1 ] && [ "$1" = restart ] || exit 2
+choice=$(head -n1 "$OSI_BACKEND_ROOT/etc/osi-backend")
+printf '%s\n' "$choice" >> "$IDENTITYD_TEST_STATE_DIR/selector.log"
+exec 9>"$OSI_BACKEND_ROOT/var/lock/osi-backend.lock"
+flock -n 9 || exit 75
+[ "$choice" != edge ] || [ ! -s "$OSI_BACKEND_ROOT/var/run/osi-edge-boot.failed" ] || exit 75
+[ ! -e "$OSI_BACKEND_ROOT/data/osi-backend/fallback.log.pending" ] || exit 75
+[ ! -e "$IDENTITYD_TEST_STATE_DIR/refused" ] || exit 1
+SELECTOR
+            chmod +x "$selector"
+            ;;
+    esac
+    if [ "$scenario" = concurrent-switch ]; then
+        exec 8>"$OSI_BACKEND_ROOT/var/lock/osi-backend.lock"
+        flock -n 8 || fail "fixture could not hold the selector lock"
+    fi
+    set_uci_identity "8899AABBCCDDEEFF" "authoritative"
+    write_sentinel "restart_pending" '"1970-01-01T00:16:40Z"' "1000" \
+        "gateway_identity_change" '"8899AABBCCDDEEFF"' "2026-07-15T00:12:10Z"
+    identityd_control_tick
+    case "$expected" in
+        legacy)
+            assert_eq "restart" "$(cat "$IDENTITYD_TEST_STATE_DIR/service.log")" "legacy init dispatch"
+            assert_file_absent "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" "legacy completion"
+            ;;
+        edge|node-red)
+            assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/service.log")" "$scenario direct dispatch"
+            assert_eq "$expected" "$(cat "$IDENTITYD_TEST_STATE_DIR/selector.log")" "$scenario selector dispatch"
+            assert_file_absent "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" "$scenario completion"
+            ;;
+        pending)
+            assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/service.log")" "$scenario direct dispatch"
+            expected_dispatch="$choice"
+            case "$scenario" in missing-selector|broken-selector) expected_dispatch="" ;; esac
+            assert_eq "$expected_dispatch" "$(cat "$IDENTITYD_TEST_STATE_DIR/selector.log")" \
+                "$scenario selector dispatch before retry"
+            assert_file_exists "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" "$scenario retained sentinel"
+            assert_eq "1030" "$(json_value "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" restartNotBeforeUptime)" \
+                "$scenario retry deadline"
+            assert_file_absent "$OSI_IDENTITY_RUN_DIR/$COMPLETION_NAME" "$scenario completion"
+            ;;
+    esac
+    case "$scenario" in
+        concurrent-switch)
+            flock -u 8 || fail "fixture could not release the selector lock"
+            printf '%s\n' node-red > "$OSI_BACKEND_ROOT/etc/osi-backend"
+            ;;
+        fallback-unpublished)
+            printf '%s\n' node-red > "$OSI_BACKEND_ROOT/etc/osi-backend"
+            rm "$OSI_BACKEND_ROOT/data/osi-backend/fallback.log.pending"
+            ;;
+        *) return 0 ;;
+    esac
+    set_now 1030
+    identityd_control_tick
+    assert_eq "$(printf '%s\n' "$choice" node-red)" "$(cat "$IDENTITYD_TEST_STATE_DIR/selector.log")" \
+        "$scenario dispatch after retry"
+    assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/service.log")" "$scenario direct dispatch after retry"
+    assert_file_absent "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" "$scenario completion after retry"
+}
+
+identityd_routing_status=0
+for scenario in legacy edge node-red refused concurrent-switch boot-failed \
+    fallback-unpublished missing-selector broken-selector; do
+    (identityd_routing_case "$scenario") || identityd_routing_status=1
+done
+[ "$identityd_routing_status" -eq 0 ] || fail "selected backend restart obligations"
+printf '%s\n' "PASS: osi-identityd state machine and backend restart obligations"

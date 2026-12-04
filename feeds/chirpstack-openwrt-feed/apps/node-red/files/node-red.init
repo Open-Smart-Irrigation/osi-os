@@ -425,6 +425,10 @@ payload_hold_check() {
 # payload switch repair end
 
 start_service() {
+    if [ "$(head -n1 /etc/osi-backend 2>/dev/null)" = edge ] && [ "${OSI_BACKEND_NODE_RED_OVERRIDE:-0}" != 1 ]; then
+        logger -t node-red.init "not selected (/etc/osi-backend=edge); not started"
+        return 1
+    fi
     mkdir -p /srv/$PACKAGE_NAME
     for recovery_suffix in .osi-recovery .legacy-device-fk-repair.lock .legacy-device-fk-writer-hold; do
         if [ -e "$OSI_DB_PATH$recovery_suffix" ] || [ -L "$OSI_DB_PATH$recovery_suffix" ]; then

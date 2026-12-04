@@ -15,10 +15,13 @@ Node-RED still uses one boot-time `DEVICE_EUI*` environment snapshot. During a
 live identity transition, link and sync builders read only the restart
 sentinel and fail closed; they do not substitute the cache's candidate EUI. The
 daemon heals UCI through the shared `resolve -> repair -> resolve -> persist`
-helper path, validates durable readback, warns for 60 seconds, then restarts
-Node-RED with `/etc/init.d/node-red restart`. That restart switches `DEVICE_EUI`,
-MQTT credentials/client ID, sync triggers, link requests, and sync requests
-together.
+helper path, validates durable readback, then warns for 60 seconds. With the
+backend selector installed, the daemon calls `osi-backend restart`. The
+selector stops the selected backend, waits for it to exit, starts it, and
+waits for a process before reporting success. A deferred or failed restart
+keeps the sentinel pending for retry. Legacy Node-RED-only images still call
+`/etc/init.d/node-red restart`. The replacement reads its startup identity
+and linked configuration.
 
 `osi-bootstrap`, account link, and account unlink publish restart requests under
 `/var/run/osi-node-red-restart-requests/` instead of restarting Node-RED

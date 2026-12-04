@@ -1,11 +1,11 @@
 #!/bin/sh
 # osi-backend: choose the gateway backend. Exactly one runs at a time.
 #   osi-backend status
+#   osi-backend restart
 #   osi-backend use edge|node-red
 # The choice lives in /etc/osi-backend (one word, written atomically). Both
 # backends use the same database, the same MQTT client ids and the same
-# port, so the old process must be gone before the new one starts.
-# No database change happens here.
+# port. An operator switch relies on boot to start the selected backend.
 # Before a switch to edge, `osi-edge tls-check` (cloud broker TLS
 # verification) must pass; otherwise nothing changes.
 set -eu
@@ -54,11 +54,16 @@ running() {
 write_choice() {
     local tmp="$CHOICE.tmp.$$"
     if ! (printf '%s\n' "$1" > "$tmp" &&
-        { sync "$tmp" 2>/dev/null || true; } && mv -f "$tmp" "$CHOICE"); then
+        if [ "${2:-}" = durable ]; then fsync "$tmp"; else sync "$tmp" 2>/dev/null || true; fi &&
+        mv -f "$tmp" "$CHOICE"); then
         rm -f "$tmp" || true
         return 1
     fi
-    sync 2>/dev/null || true
+    if [ "${2:-}" = durable ]; then
+        fsync "${CHOICE%/*}" && [ "$(head -n1 "$CHOICE")" = "$1" ] || return 2
+    else
+        sync 2>/dev/null || true
+    fi
 }
 
 has_runtime_handoff() { [ -f "$PENDING" ]; }
@@ -92,11 +97,12 @@ watch_edge() {
     done
 }
 
-await_node_red() {
-    local waited=0
-    until running node-red; do
+await_backend() {
+    local backend="$1" name="$2" waited=0
+    until running "$backend"; do
+        if [ "$backend" = edge ] && [ -s "$FAILURE" ]; then return 75; fi
         if [ "$waited" -ge "$WAIT_SECONDS" ]; then
-            log "Node-RED did not come up after ${WAIT_SECONDS}s; selection is $(current)"
+            log "$name did not come up after ${WAIT_SECONDS}s; selection is $(current)"
             return 1
         fi
         sleep 1
@@ -126,8 +132,8 @@ fallback_runtime() {
     exec 8>"$BOOT_LOCK"
     flock -n 8 || return 75
 
-    # Keep the monitor and its boot entry until Node-RED is up and the
-    # switch is published. A failure in /etc still permits Node-RED to start.
+    # Keep the monitor until Node-RED is up and the switch is published.
+    # A failure in /etc still permits Node-RED to start.
     local published=1
     if ! "$INIT/node-red" enabled && ! "$INIT/node-red" enable; then
         log "could not enable Node-RED for runtime fallback"
@@ -136,105 +142,163 @@ fallback_runtime() {
         log "could not save the Node-RED selection; retrying runtime fallback"
         published=0
     fi
-    if ! running node-red && ! "$INIT/node-red" start 7>&- 8>&- 9>&-; then
+    if ! running node-red && ! OSI_BACKEND_NODE_RED_OVERRIDE=1 "$INIT/node-red" start 7>&- 8>&- 9>&-; then
         log "could not start Node-RED for runtime fallback"
         return 1
     fi
-    await_node_red
+    await_backend node-red Node-RED
     [ "$published" = 1 ] || return 1
-    # rc.common takes the edge procd lock for enable/disable/stop as well.
-    # The saved selection now keeps any concurrent start from launching Go.
-    flock -u 7
-    "$INIT/osi-edge" disable 7>&- 8>&- 9>&-
     if ! clear_runtime_handoff; then
         log "could not clear pending runtime fallback; retrying"
         return 1
     fi
     log "now node-red (runtime crash loop)"
+    # Stop only the retired Go registration and its monitor.
+    flock -u 7
     "$INIT/osi-edge" stop 7>&- 8>&- 9>&-
 }
 
-use() {
-    target="$1"
-    automatic="${2:-}"
-    other=node-red; [ "$target" = node-red ] && other=edge
-    service_for "$target" >/dev/null || { log "unknown backend '$target' (edge|node-red)"; exit 2; }
-    [ -n "$automatic" ] || [ -x "$INIT/$(service_for "$target")" ] || { log "$INIT/$(service_for "$target") is missing; nothing changed"; exit 1; }
-    mkdir -p "$(dirname "$LOCK")"
+lock_selector() {
+    local waited=0
+    mkdir -p "${LOCK%/*}" || return 1
     exec 9>"$LOCK"
-    waited=0
-    while ! flock -n 9; do
-        if [ -z "$automatic" ] || [ "$waited" -ge "$WAIT_SECONDS" ]; then
+    until flock -n 9; do
+        if [ -z "${1:-}" ] || [ "$waited" -ge "$WAIT_SECONDS" ]; then
             log "another osi-backend run holds $LOCK"
-            exit 75
+            return 75
         fi
         sleep 1
         waited=$((waited + 1))
     done
-    if [ "$automatic" = runtime-crash-loop ]; then
-        fallback_runtime
+}
+
+fallback_boot() {
+    local waited=0
+    [ "$(current)" = edge ] && [ -s "$FAILURE" ] || return 0
+    exec 7>"$EDGE_PROCD_LOCK"
+    until flock -n 7; do
+        [ "$waited" -lt "$WAIT_SECONDS" ] || return 75
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if running edge; then return 75; fi
+    exec 8>"$BOOT_LOCK"
+    flock -n 8 || return 75
+    if ! (mkdir -p "${FALLBACK%/*}" && cat "$FAILURE" >> "$FALLBACK"); then
+        log "could not record fallback at $FALLBACK"
+    fi
+    "$INIT/node-red" enable 7>&- 8>&- 9>&-
+    write_choice node-red
+    if ! running node-red; then "$INIT/node-red" start 7>&- 8>&- 9>&-; fi
+    await_backend node-red Node-RED
+    log "now node-red (boot runner)"
+}
+
+restart_selected() {
+    local target service other=node-red waited=0
+    lock_selector || return "$?"
+    target="$(current)"
+    service="$(service_for "$target")" || return 1
+    if has_runtime_handoff || { [ "$target" = edge ] && [ -s "$FAILURE" ]; }; then return 75; fi
+    if [ "$target" = node-red ]; then other=edge; fi
+    if running "$other"; then return 75; fi
+    "$INIT/$service" stop 9>&- || true
+    while running "$target"; do
+        [ "$waited" -lt "$WAIT_SECONDS" ] || return 1
+        sleep 1
+        waited=$((waited + 1))
+    done
+    "$INIT/$service" start 9>&- || true
+    # A failed Go runner needs the selector for its detached fallback.
+    flock -u 9 || return 1
+    local name="$service"
+    if [ "$target" = node-red ]; then name=Node-RED; fi
+    await_backend "$target" "$name"
+}
+
+edge_tls_preflight() {
+    local receipt reason
+    mkdir -p "${LOCK%/*}" || return 1
+    receipt="$(mktemp "${LOCK%/*}/osi-backend-tls.XXXXXX")" || return 1
+    if timeout -s KILL "$WAIT_SECONDS" /bin/sh -c '. "$1" && tls_check_exec' osi-edge-tls "$INIT/osi-edge" >"$receipt" 2>&1; then
+        rm -f "$receipt"
         return
     fi
-    if [ -n "$automatic" ]; then
-        # An operator switch or another worker may have resolved this failure.
-        [ "$(current)" = edge ] && [ -s "$FAILURE" ] || return 0
-        if ! (mkdir -p "$(dirname "$FALLBACK")" && cat "$FAILURE" >> "$FALLBACK"); then
-            log "could not record fallback at $FALLBACK"
-        fi
+    reason="$(grep -m1 'failed' "$receipt" || tail -n1 "$receipt")"
+    rm -f "$receipt"
+    log "edge refused: cloud broker TLS verification failed (${reason#osi-edge tls-check: }); still on $(current), nothing changed"
+    return 1
+}
+
+verify_boot_link() {
+    local service="$1" link="$ROOT/etc/rc.d/S99$1"
+    if ! { [ -L "$link" ] && [ "$link" -ef "$INIT/$service" ]; }; then
+        "$INIT/$service" enable 9>&- || return 1
     fi
-    # 0. The edge verifies the cloud TLS endpoints before anything changes.
-    if [ "$target" = edge ]; then
-        if ! check="$("$INIT/osi-edge" tls_check 2>&1)"; then
-            reason="$(printf '%s\n' "$check" | grep -m1 'failed' || printf '%s\n' "$check" | tail -n1)"
-            log "edge refused: cloud broker TLS verification failed (${reason#osi-edge tls-check: }); still on $(current), nothing changed"
-            exit 1
-        fi
-        if ! clear_runtime_handoff; then
+    "$INIT/$service" enabled 9>&- &&
+        [ -L "$link" ] && [ "$link" -ef "$INIT/$service" ] &&
+        fsync "$ROOT/etc/rc.d"
+}
+
+restore_choice() {
+    if [ -n "$1" ]; then
+        write_choice "$1" durable
+    else
+        rm -f "$CHOICE" && fsync "${CHOICE%/*}"
+    fi
+}
+
+use() {
+    local target="$1" reason="${2:-}" service previous="" reply rc=0
+    service="$(service_for "$target")" || { log "unknown backend '$target' (edge|node-red)"; return 2; }
+    if [ -n "$reason" ]; then
+        lock_selector "$reason" || return "$?"
+        case "$reason" in
+            runtime-crash-loop) fallback_runtime ;;
+            boot-runner) fallback_boot ;;
+        esac
+        return
+    fi
+    [ -f "$INIT/$service" ] && [ -x "$INIT/$service" ] || { log "$INIT/$service is missing or not executable"; return 1; }
+    if [ "$(current)" = "$target" ] && running "$target"; then return 0; fi
+    if [ "$target" = edge ]; then edge_tls_preflight || return 1; fi
+    lock_selector || return "$?"
+    if [ "$(current)" = "$target" ] && running "$target"; then return 0; fi
+    if [ -f "$CHOICE" ]; then previous="$(head -n1 "$CHOICE")" && service_for "$previous" >/dev/null || return 1; fi
+
+    if ! verify_boot_link "$service"; then
+        log "could not verify $service boot link; leaving $(current) selected"
+        return 1
+    fi
+    if [ "$target" = edge ] && has_runtime_handoff; then
+        # A registered monitor, including a boot-only monitor, still owns
+        # the pending handoff. Preserve it until automatic recovery ends.
+        reply="$(timeout -s KILL "$WAIT_SECONDS" ubus -S call service list '{"name":"osi-edge"}' 9>&-)" || return 75
+        case "$reply" in '{}'|'{"osi-edge":{}}') ;; *) return 75 ;; esac
+        if ! rm -f "$PENDING" || ! fsync "${PENDING%/*}"; then
             log "could not clear pending runtime fallback; selection is $(current)"
-            exit 1
+            return 1
         fi
     fi
-    log "switching $(current) -> $target"
-    # 1. Record the choice first: a reboot in the middle starts the target only.
-    write_choice "$target"
-    if [ -z "$automatic" ]; then rm -f "$FAILURE"; fi
-    # 2. Stop and disable the other backend, then wait until it is gone.
-    "$INIT/$(service_for "$other")" stop || true
-    "$INIT/$(service_for "$other")" disable || true
-    waited=0
-    while running "$other"; do
-        if [ "$waited" -ge "$WAIT_SECONDS" ]; then
-            log "$other still running after ${WAIT_SECONDS}s; $target NOT started. /etc/osi-backend says $target; run again."
-            exit 1
-        fi
-        sleep 1; waited=$((waited + 1))
-    done
-    # The boot runner is a database writer before procd has an edge process.
-    if [ "$target" = node-red ]; then
-        exec 8>"$BOOT_LOCK"
-        while ! flock -n 8; do
-            if [ "$waited" -ge "$WAIT_SECONDS" ]; then
-                log "edge boot runner still holds the database. Node-RED startup blocked. Run the switch again."
-                exit 1
-            fi
-            sleep 1; waited=$((waited + 1))
-        done
+
+    write_choice "$target" durable || rc=$?
+    if [ "$rc" != 0 ]; then
+        log "could not confirm durable $target selection; reboot withheld"
+        if [ "$rc" = 2 ]; then restore_choice "$previous" || log "could not restore previous selection"; fi
+        return 1
     fi
-    # 3. Enable and start the target.
-    "$INIT/$(service_for "$target")" enable
-    "$INIT/$(service_for "$target")" start 8>&-
-    if [ -n "$automatic" ]; then
-        await_node_red
-    elif [ "$target" = edge ] && [ ! -s "$FAILURE" ]; then
-        if [ -f "$FALLBACK" ]; then
-            if mv -f "$FALLBACK" "$FALLBACK.previous"; then
-                sync
-            else
-                log "could not archive fallback record at $FALLBACK"
-            fi
+    # Keep the former sticky receipt available after an explicit reselect.
+    if [ "$target" = edge ] && [ -f "$FALLBACK" ]; then
+        if ! mv -f "$FALLBACK" "$FALLBACK.previous" || ! fsync "${FALLBACK%/*}"; then
+            log "could not archive fallback record at $FALLBACK"
         fi
     fi
-    log "now $target"
+    log "rebooting into $target"
+    if ! "${OSI_BACKEND_REBOOT:-reboot}" 9>&-; then
+        log "reboot request failed"
+        restore_choice "$previous" || log "could not restore previous selection"
+        return 1
+    fi
 }
 
 case "${1:-status}" in
@@ -250,6 +314,7 @@ case "${1:-status}" in
         ;;
     watch-edge) export OSI_BACKEND_RECOVER="${2:-}"; watch_edge ;;
     has-runtime-handoff) has_runtime_handoff ;;
+    restart) [ "$#" -eq 1 ] && restart_selected ;;
     use)
         if [ "$#" -eq 2 ]; then
             use "$2"
@@ -262,5 +327,5 @@ case "${1:-status}" in
             exit 2
         fi
         ;;
-    *) log "usage: osi-backend status | use edge|node-red"; exit 2 ;;
+    *) log "usage: osi-backend status | restart | use edge|node-red"; exit 2 ;;
 esac

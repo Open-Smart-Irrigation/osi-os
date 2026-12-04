@@ -662,6 +662,19 @@ identityd_cache_after_restart() {
     fi
 }
 
+identityd_restart_backend() {
+    local root="${OSI_BACKEND_ROOT:-}" selector
+    selector="$root/usr/sbin/osi-backend"
+    if [ -x "$selector" ]; then
+        "$selector" restart
+    elif [ -e "$root/etc/osi-backend" ] || [ -L "$root/etc/osi-backend" ] ||
+         [ -e "$root/etc/init.d/osi-edge" ] || [ -L "$root/etc/init.d/osi-edge" ]; then
+        return 1
+    else
+        "$OSI_NODE_RED_SERVICE" restart
+    fi
+}
+
 identityd_process_restart_deadline() {
     local now reason target requested remaining rebased_epoch rebased_at malformed completed_sentinel current_sentinel
     now="$1"
@@ -721,11 +734,11 @@ identityd_process_restart_deadline() {
     reason="$IDENTITYD_SENTINEL_REASON"
     target="$IDENTITYD_SENTINEL_TARGET"
     requested="$IDENTITYD_SENTINEL_REQUESTED"
-    if "$OSI_NODE_RED_SERVICE" restart; then
+    if identityd_restart_backend; then
         completed_sentinel="$(identityd_json_raw "$IDENTITYD_SENTINEL_FILE")" || return 1
         identityd_remember_completed_sentinel "$completed_sentinel"
         if ! identityd_write_completion_marker "$completed_sentinel"; then
-            printf '%s\n' "osi-identityd: Node-RED restart succeeded but completion marker write failed; suppressing repeated restart" >&2
+            printf '%s\n' "osi-identityd: backend restart succeeded but completion marker write failed; suppressing repeated restart" >&2
             identityd_finish_completed_sentinel "$reason"
             return 0
         fi

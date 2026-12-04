@@ -145,6 +145,7 @@ fi
 # and the edge exports nothing Node-RED does not (TZ above all).
 REPO=$(cd "$HERE/../../.." && pwd)
 sed -e "s|/srv/|$root/srv/|g" \
+    -e "s|/etc/osi-backend|$root/etc/osi-backend|g" \
     -e "s|/data/db/|$root/data/db/|g" \
     -e "s|/usr/libexec/osi-gateway-identity.sh|$root/missing-identity-helper|g" \
     "$REPO/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.init" > "$root/node-red.init"
@@ -192,9 +193,30 @@ mv "$root/env" "$root/edge-env"
     ensure_persistent_syslog_sink() { :; }
     validate_journal_media_settings() { printf '%s' "$3"; }
     node() { cat >/dev/null; }
-    start_service
+    logger() {
+        if [ "$2" = node-red.init ]; then printf '%s\n' "$3" >> "$root/node-red-log"; fi
+    }
+    unset OSI_BACKEND_NODE_RED_OVERRIDE
+    rm -f "$root/procd-open"
+    if start_service; then
+        echo 'FAIL: Node-RED start accepted the edge selection' >&2
+        exit 1
+    fi
+    [ ! -e "$root/procd-open" ]
+    grep -Fq 'not selected' "$root/node-red-log"
+
+    OSI_BACKEND_NODE_RED_OVERRIDE=1 start_service
+    [ -e "$root/procd-open" ]
+    mv "$root/env" "$root/node-red-env"
+    for selection in node-red missing; do
+        rm "$root/procd-open"
+        if [ "$selection" = missing ]; then rm "$root/etc/osi-backend"
+        else printf '%s\n' "$selection" > "$root/etc/osi-backend"; fi
+        start_service
+        [ -e "$root/procd-open" ]
+    done
+    printf '%s\n' edge > "$root/etc/osi-backend"
 )
-mv "$root/env" "$root/node-red-env"
 while IFS= read -r line; do
     name=${line%%=*}
     case "$name" in OSI_EDGE_*) continue ;; esac
@@ -222,7 +244,7 @@ printf 'OSI_EDGE_DB=%s\n' "$OSI_EDGE_DB"
 FAKE
 chmod +x "$root/fake-edge"
 PROG="$root/fake-edge"
-tls_check > "$root/tls-check"
+(tls_check) > "$root/tls-check"
 grep -Fxq 'args=tls-check' "$root/tls-check" || { echo 'FAIL: tls_check does not run tls-check' >&2; exit 1; }
 for name in OSI_CLOUD_BROKER_URL OSI_EDGE_DB; do
     [ "$(grep "^$name=" "$root/tls-check")" = "$(grep "^$name=" "$root/edge-env")" ] ||

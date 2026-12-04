@@ -23,7 +23,7 @@ class RuntimeFallback(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory(dir=os.environ["OSI_TEST_SCRATCH"])
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
-        for directory in ("bin", "etc/init.d", "var/lock", "var/run", "run"):
+        for directory in ("bin", "etc/init.d", "etc/rc.d", "var/lock", "var/run", "run"):
             (self.root / directory).mkdir(parents=True, exist_ok=True)
         node = NODE
         if node.name != "node":
@@ -35,6 +35,8 @@ class RuntimeFallback(unittest.TestCase):
                         OSI_BACKEND_WAIT_SECONDS="1", TEST_NODE=str(node),
                         PATH=f"{self.root}/bin:{os.environ['PATH']}")
         self.env.pop("OSI_BACKEND_RUNNING_DIR", None)
+        self.env.pop("OSI_BACKEND_NODE_RED_OVERRIDE", None)
+        self.env["OSI_BACKEND_REBOOT"] = str(self.root / "bin/reboot")
         self.choice = self.root / "etc/osi-backend"
         self.choice.write_text("edge\n")
         self.marker = self.root / "data/osi-backend/fallback.log"
@@ -58,6 +60,7 @@ class RuntimeFallback(unittest.TestCase):
             exit 23
         """)
         self.script("bin/ubus", """
+            if [ "$1" = -S ]; then shift; fi
             [ "$*" = 'call service list {"name":"osi-edge"}' ]
             echo poll >> "$ROOT/ubus.calls"
             cat "$ROOT/status.json"
@@ -91,6 +94,9 @@ class RuntimeFallback(unittest.TestCase):
         """)
         for command in ("node", "sync", "logger"):
             self.script(f"bin/{command}", "exit 0\n")
+        self.script("bin/fsync", '[ "$#" = 1 ] && [ -e "$1" ]\n')
+        self.script("bin/uci", "exit 1\n")
+        self.script("bin/reboot", 'echo reboot >> "$ROOT/reboots"\n')
         self.script("bin/jsonfilter", """import json, sys
 try:
     assert sys.argv[1] == '-e' and len(sys.argv) == 3
@@ -103,6 +109,10 @@ except (KeyError, ValueError):
     sys.exit(1)
 """, interpreter=os.path.realpath("/usr/bin/python3"))
         self.script("etc/init.d/osi-edge", """
+            if [ "${0##*/}" = osi-edge-tls ]; then
+                . "$ROOT/edge.init"
+                return
+            fi
             exec 6>"$ROOT/var/lock/procd_osi-edge.lock"
             flock -w 2 6
             uci() { return 1; }
@@ -119,8 +129,12 @@ except (KeyError, ValueError):
             case "$1" in
                 start|boot|tls_check) "$1" ;;
                 stop) echo '{}' > "$ROOT/status.json" ;;
-                enable) touch "$ROOT/edge.enabled" ;;
-                disable) rm -f "$ROOT/edge.enabled" ;;
+                enable)
+                    ln -sf ../init.d/osi-edge "$ROOT/etc/rc.d/S99osi-edge"
+                    ln -sf ../init.d/osi-edge "$ROOT/etc/rc.d/K10osi-edge"
+                    ;;
+                enabled) [ -L "$ROOT/etc/rc.d/S99osi-edge" ] ;;
+                disable) rm -f "$ROOT/etc/rc.d/S99osi-edge" ;;
             esac
         """)
         self.script("etc/init.d/node-red", """
@@ -128,6 +142,8 @@ except (KeyError, ValueError):
                 start)
                     [ ! -e "$ROOT/run/edge" ]
                     echo start >> "$ROOT/node-red.starts"
+                    if [ "$(cat "$ROOT/etc/osi-backend")" = edge ] &&
+                       [ "${OSI_BACKEND_NODE_RED_OVERRIDE:-0}" != 1 ]; then exit 0; fi
                     # rc.common succeeds at procd registration even when start_service refuses.
                     [ ! -e "$ROOT/node-red.held" ] || exit 0
                     setsid "$TEST_NODE" -e 'process.title = "node-red"; setInterval(() => {}, 1000)' \
@@ -141,9 +157,13 @@ except (KeyError, ValueError):
                         rm "$ROOT/run/node-red"
                     fi
                     ;;
-                enable) [ ! -e "$ROOT/enable.blocked" ]; touch "$ROOT/node-red.enabled" ;;
-                enabled) [ -e "$ROOT/node-red.enabled" ] ;;
-                disable) rm -f "$ROOT/node-red.enabled" ;;
+                enable)
+                    [ ! -e "$ROOT/enable.blocked" ]
+                    ln -sf ../init.d/node-red "$ROOT/etc/rc.d/S99node-red"
+                    ln -sf ../init.d/node-red "$ROOT/etc/rc.d/K99node-red"
+                    ;;
+                enabled) [ -L "$ROOT/etc/rc.d/S99node-red" ] ;;
+                disable) rm -f "$ROOT/etc/rc.d/S99node-red" ;;
             esac
         """)
         self.addCleanup(self.service, "node-red", "stop")
@@ -230,7 +250,7 @@ except (KeyError, ValueError):
         self.register()
         self.crashes(4)
         self.wait_for(lambda: (self.root / "run/node-red").exists()
-                      and not (self.root / "edge.enabled").exists() and not self.pending.exists(),
+                      and not self.pending.exists(),
                       "repeated Go exits did not leave Node-RED running")
         self.assert_node_red_running()
         self.assertEqual(self.choice.read_text(), "node-red\n")
@@ -242,7 +262,7 @@ except (KeyError, ValueError):
         self.stop_monitor()
         self.service("node-red", "stop")
         self.status.write_text("{}")  # procd state is volatile across reboot
-        self.assertTrue((self.root / "node-red.enabled").exists())
+        self.assertTrue((self.root / "etc/rc.d/S99node-red").exists())
         self.service("node-red", "start")
         self.assert_node_red_running()
         self.assertEqual(self.marker.read_text(), record)
@@ -253,13 +273,18 @@ except (KeyError, ValueError):
         self.assertEqual(self.marker.read_text(), record)
         self.assert_node_red_running()
         (self.root / "tls-fail").unlink()
+        self.assertFalse((self.root / "reboots").exists())
+        # Also cover boot links left disabled by the qualification build.
+        (self.root / "etc/rc.d/S99osi-edge").unlink()
         self.run_command(BACKEND, "use", "edge")
         self.assertEqual(self.choice.read_text(), "edge\n")
-        self.assertTrue((self.root / "edge.enabled").exists())
-        self.assertFalse((self.root / "run/node-red").exists())
+        self.assertTrue((self.root / "etc/rc.d/S99osi-edge").exists())
+        self.assert_node_red_running()
+        self.assertEqual((self.root / "reboots").read_text(), "reboot\n")
         self.assertFalse(self.marker.exists())
         self.assertEqual(self.marker.with_suffix(".log.previous").read_text(), record)
         (self.root / "runtime.command").unlink()
+        self.service("node-red", "stop")  # model shutdown after the reboot request
         self.service("osi-edge", "boot")
         process = self.start_healthy_edge()
         self.assertIsNone(process.poll())
@@ -309,14 +334,15 @@ except (KeyError, ValueError):
         (self.root / "run/node-red.init").write_text(str(command.pid))
         self.crashes(4)
         starts = self.root / "node-red.starts"
-        enabled = self.root / "edge.enabled"
-        self.wait_for(lambda: not enabled.exists() or (starts.exists() and len(starts.read_text().splitlines()) >= 2),
+        enabled = self.root / "etc/rc.d/S99osi-edge"
+        self.wait_for(lambda: starts.exists() and len(starts.read_text().splitlines()) >= 2,
                       "monitor did not handle the refused start")
         self.assertTrue(enabled.exists(), "Go was disabled with only a Node-RED init command running")
         self.assertNotIn("running: node-red", self.run_command(BACKEND, "status").stdout)
         held.unlink()
-        self.wait_for(lambda: not enabled.exists(), "monitor did not finish after Node-RED became runnable")
+        self.wait_for(lambda: not self.pending.exists(), "monitor did not finish after Node-RED became runnable")
         self.assert_node_red_running()
+        self.assertTrue(enabled.exists())
         self.assertIsNone(command.poll())
 
     def test_node_red_runs_while_choice_publication_is_blocked(self):
@@ -331,16 +357,18 @@ except (KeyError, ValueError):
         self.assertTrue(self.marker.exists())
         self.assertTrue(self.pending.exists())
         self.assertEqual(self.choice.read_text(), "edge\n")
-        enabled = self.root / "edge.enabled"
+        enabled = self.root / "etc/rc.d/S99osi-edge"
         self.assertTrue(enabled.exists(), "Go was disabled before the Node-RED choice was published")
         enable_blocked.unlink()
-        self.wait_for((self.root / "node-red.enabled").exists, "Node-RED boot enable was not retried")
+        self.wait_for((self.root / "etc/rc.d/S99node-red").exists, "Node-RED boot enable was not retried")
         self.assertTrue(enabled.exists())
         choice_blocked.unlink()
-        self.wait_for(lambda: not enabled.exists() and not self.pending.exists(),
+        self.wait_for(lambda: not self.pending.exists(),
                       "monitor did not retry choice publication")
         self.assert_node_red_running()
         self.assertEqual(self.choice.read_text(), "node-red\n")
+        self.assertTrue(enabled.exists())
+        self.assertFalse((self.root / "reboots").exists())
         self.assertFalse(self.pending.exists())
         self.assertEqual((self.root / "node-red.starts").read_text().splitlines(), ["start"])
 
@@ -353,7 +381,8 @@ except (KeyError, ValueError):
         self.service("node-red", "start")
         self.run_command(BACKEND, "use", "edge")
         self.assertTrue(self.marker.exists(), "fixture did not retain the stale record")
-        (self.root / "runtime.command").unlink()
+        self.assertEqual((self.root / "reboots").read_text(), "reboot\n")
+        self.service("node-red", "stop")
         self.register("boot")
         self.crashes(1)
         time.sleep(0.3)
@@ -365,7 +394,8 @@ except (KeyError, ValueError):
         (self.root / "record.blocked").touch()
         self.register()
         self.crashes(4)
-        self.wait_for(lambda: not (self.root / "edge.enabled").exists(), "record failure blocked fallback")
+        self.wait_for(lambda: (self.root / "run/node-red").exists() and not self.pending.exists(),
+                      "record failure blocked fallback")
         self.assert_node_red_running()
         self.assertFalse(self.marker.exists())
         self.assertFalse(list(self.marker.parent.glob("fallback.log.tmp.*")))
@@ -376,7 +406,7 @@ except (KeyError, ValueError):
         self.register()
         self.crashes(4)
         self.wait_for(lambda: (self.root / "node-red.starts").exists(), "fallback never attempted Node-RED")
-        self.assertTrue((self.root / "edge.enabled").exists())
+        self.assertTrue((self.root / "etc/rc.d/S99osi-edge").exists())
         self.assertTrue(self.marker.exists())
         self.assertTrue(self.pending.exists())
         self.assertEqual(self.choice.read_text(), "edge\n")
@@ -389,11 +419,45 @@ except (KeyError, ValueError):
         (self.root / "node-red.held").unlink()
         (self.root / "choice.blocked").unlink()
         self.wait_for(lambda: (self.root / "run/node-red").exists()
-                      and not (self.root / "edge.enabled").exists() and not self.pending.exists(),
+                      and not self.pending.exists(),
                       "boot did not finish fallback")
         self.assert_node_red_running()
         self.assertEqual(self.marker.read_text().count("reason=runtime-crash-loop"), 1)
 
+    def test_manual_reselect_defers_to_boot_only_monitor(self):
+        self.choice.write_text("node-red\n")
+        self.marker.parent.mkdir()
+        self.pending.touch()
+        self.service("node-red", "enable")
+        self.service("node-red", "start")
+        self.service("osi-edge", "boot")
+        self.assertFalse((self.root / "runtime.command").exists())
+        monitor = self.root / "fallback-monitor.command"
+        self.assertEqual(monitor.read_text().splitlines()[-2:], ["watch-edge", "boot"])
+        self.status.write_text('{"osi-edge":{"instances":{"fallback-monitor":{"running":true}}}}')
+        self.assertEqual(self.run_command(BACKEND, "use", "edge", check=False).returncode, 75)
+        self.assertTrue(self.pending.exists())
+        self.assert_node_red_running()
+        self.assertFalse((self.root / "reboots").exists())
+        self.register("boot")
+        self.wait_for(lambda: not self.pending.exists(), "boot-only monitor did not finish the handoff")
+        self.stop_monitor()
+        self.run_command(BACKEND, "use", "edge")
+        self.assertEqual((self.root / "reboots").read_text(), "reboot\n")
+
+    @unittest.skipUnless(os.environ.get("OSI_TEST_REBOOT_ADMISSION") == "1",
+                         "diagnostic for direct Go start during unpublished fallback")
+    def test_unpublished_boot_monitor_survives_direct_go_start_in_node_backoff(self):
+        self.marker.parent.mkdir()
+        self.pending.touch()
+        self.service("osi-edge", "boot")
+        self.assertFalse((self.root / "runtime.command").exists())
+        self.assertTrue((self.root / "fallback-monitor.command").exists())
+        self.status.write_text('{"osi-edge":{"instances":{"fallback-monitor":{"running":true}}}}')
+        # Node-RED has no PID during backoff and the choice is still edge.
+        self.service("osi-edge", "start")
+        self.assertFalse((self.root / "runtime.command").exists(), "Go entered its boot runner")
+        self.assertTrue((self.root / "fallback-monitor.command").exists())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

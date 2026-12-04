@@ -1,79 +1,244 @@
 #!/bin/sh
-# Tests osi-backend against a scratch root with stub init scripts.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/../../.." && pwd)
 BIN="$HERE/../files/usr/sbin/osi-backend"
 SCRATCH="${OSI_TEST_SCRATCH:?set OSI_TEST_SCRATCH to a scratch directory}"
-fail() { echo "FAIL: $*"; exit 1; }
-setup() {
-    R="$SCRATCH/root.$1"; rm -rf "$R"; mkdir -p "$R/etc/init.d" "$R/var/lock" "$R/run"
-    for svc in node-red osi-edge; do
-        name=$svc; [ "$svc" = osi-edge ] && name=edge
-        cat > "$R/etc/init.d/$svc" <<STUB
+suite=$(mktemp -d "$SCRATCH/backend-reboot.XXXXXX")
+trap 'rm -rf "$suite"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+mkdir "$suite/bin"
+export PATH="$suite/bin:$PATH" OSI_BACKEND_WAIT_SECONDS=2
+export OSI_BACKEND_REBOOT="$suite/bin/reboot" REPO
+
+cat > "$suite/bin/fsync" <<'STUB'
 #!/bin/sh
-echo "\$1 $svc" >> "$R/calls"
-case "\$1" in
-  tls_check) [ -e "$R/tls-fail" ] && { echo "osi-edge tls-check: cloud broker cloud.example.test:443 failed: certificate not signed by a trusted root"; exit 1; }; exit 0 ;;
-  start) touch "$R/run/$name" ;;
-  stop) [ -e "$R/run/$name.stuck" ] || rm -f "$R/run/$name" ;;
+set -eu
+echo "fsync $1" >> "$R/events"
+case "$1" in
+    "$R/etc/osi-backend.tmp."*) [ ! -e "$R/fail-file" ] ;;
+    "$R/etc")
+        if [ -e "$R/fail-dir" ] && [ -e "$R/renamed" ]; then
+            /bin/cat "$R/etc/osi-backend" > "$R/visible-at-fault"
+            rm "$R/fail-dir"
+            exit 1
+        fi
+        ;;
 esac
 STUB
-        chmod +x "$R/etc/init.d/$svc"
-    done
-    touch "$R/run/node-red"
-    export OSI_BACKEND_ROOT="$R" OSI_BACKEND_RUNNING_DIR="$R/run" OSI_BACKEND_WAIT_SECONDS=2
+cat > "$suite/bin/head" <<'STUB'
+#!/bin/sh
+set -eu
+if [ "$*" = "-n1 $R/etc/osi-backend" ] && [ -e "$R/fail-readback" ] && [ -e "$R/renamed" ]; then
+    /bin/cat "$R/etc/osi-backend" > "$R/visible-at-fault"
+    rm "$R/fail-readback"
+    exit 1
+fi
+exec /usr/bin/head "$@"
+STUB
+cat > "$suite/bin/mv" <<'STUB'
+#!/bin/sh
+set -eu
+for dest do :; done
+if [ "$dest" = "$R/etc/osi-backend" ]; then
+    [ ! -e "$R/fail-rename" ]
+    if [ -e "$R/renamed" ]; then [ ! -e "$R/fail-restore" ]; fi
+    if [ -e "$R/data/osi-backend/fallback.log.pending" ]; then echo pending >> "$R/events"; fi
+    /bin/mv "$@"
+    echo rename >> "$R/events"
+    touch "$R/renamed"
+else
+    exec /bin/mv "$@"
+fi
+STUB
+cat > "$suite/bin/reboot" <<'STUB'
+#!/bin/sh
+set -eu
+echo reboot >> "$R/events"
+if [ -x "$R/competing-start" ]; then "$R/competing-start"; fi
+[ ! -e "$R/refuse-reboot" ]
+STUB
+cat > "$suite/bin/ubus" <<'STUB'
+#!/bin/sh
+echo '{}'
+STUB
+printf '#!/bin/sh\nexit 0\n' > "$suite/bin/sync"
+chmod +x "$suite/bin/"*
+
+setup() {
+    R="$suite/$1"
+    mkdir -p "$R/etc/init.d" "$R/etc/rc.d" "$R/var/lock" "$R/var/run" "$R/run" "$R/data/osi-backend"
+    export R OSI_BACKEND_ROOT="$R" OSI_BACKEND_RUNNING_DIR="$R/run"
+    : > "$R/events"
+    for service in osi-edge node-red; do
+        backend=$service; k=99
+        if [ "$service" = osi-edge ]; then backend=edge; k=10; fi
+        cat > "$R/etc/init.d/$service" <<STUB
+#!/bin/sh
+set -eu
+tls_check_exec() {
+    echo tls >> "$R/events"
+    flock -n "$R/var/lock/osi-backend.lock" true || echo tls-under-lock >> "$R/events"
+    [ ! -e "$R/fail-tls" ] || { echo 'synthetic endpoint failed'; return 1; }
 }
-# 1. default is node-red; switching to edge stops+disables node-red before enabling+starting edge
-setup 1
-[ "$("$BIN" status | head -n1)" = node-red ] || fail "default choice"
-"$BIN" use edge 2>/dev/null
-[ "$(cat "$R/etc/osi-backend")" = edge ] || fail "choice not recorded"
-[ "$(tr '\n' ' ' < "$R/calls")" = "tls_check osi-edge stop node-red disable node-red enable osi-edge start osi-edge " ] || fail "order: $(cat "$R/calls")"
-[ -e "$R/run/edge" ] && [ ! -e "$R/run/node-red" ] || fail "end state"
-# 2. and back
-: > "$R/calls"; "$BIN" use node-red 2>/dev/null
-[ "$(tr '\n' ' ' < "$R/calls")" = "stop osi-edge disable osi-edge enable node-red start node-red " ] || fail "rollback order: $(cat "$R/calls")"
-# 3. a backend that does not stop blocks the start of the other one
-setup 3; touch "$R/run/node-red.stuck"
-if "$BIN" use edge 2>/dev/null; then fail "started while node-red still runs"; fi
-grep -q "start osi-edge" "$R/calls" && fail "edge started"
-[ "$(cat "$R/etc/osi-backend")" = edge ] || fail "choice should still be recorded for the next attempt"
-# 4. unknown backend and a missing init script change nothing
-setup 4
-if "$BIN" use rust 2>/dev/null; then fail "unknown accepted"; fi
-rm "$R/etc/init.d/osi-edge"
-if "$BIN" use edge 2>/dev/null; then fail "missing init accepted"; fi
-[ ! -e "$R/etc/osi-backend" ] && [ ! -e "$R/calls" ] || fail "changed something"
-# 5. a concurrent run is refused
-setup 5; exec 8>"$R/var/lock/osi-backend.lock"; flock -n 8
-set +e; "$BIN" use edge 2>/dev/null; rc=$?; set -e
-[ "$rc" = 75 ] || fail "lock not honoured (rc=$rc)"
-# 6. a failed cloud broker TLS verification refuses the switch: the choice
-#    file and both services stay untouched; the switch back needs no check
-setup 6; touch "$R/tls-fail"; echo node-red > "$R/etc/osi-backend"
-set +e; msg=$("$BIN" use edge 2>&1); rc=$?; set -e
-[ "$rc" = 1 ] || fail "TLS failure not refused (rc=$rc)"
-[ "$(cat "$R/etc/osi-backend")" = node-red ] || fail "choice file changed"
-[ "$(cat "$R/calls")" = "tls_check osi-edge" ] || fail "services touched: $(cat "$R/calls")"
-[ -e "$R/run/node-red" ] && [ ! -e "$R/run/edge" ] || fail "running state changed"
-[ "$(printf '%s\n' "$msg" | wc -l)" = 1 ] || fail "message is not one line: $msg"
-case "$msg" in *"edge refused: cloud broker TLS verification failed"*"still on node-red"*) ;; *) fail "message: $msg" ;; esac
-: > "$R/calls"; rm "$R/run/node-red"; touch "$R/run/edge"; echo edge > "$R/etc/osi-backend"
-"$BIN" use node-red 2>/dev/null
-grep -q tls_check "$R/calls" && fail "the switch to node-red ran the check"
-# The runner can hold the database before an edge process is visible.
-setup 7
+[ "\${0##*/}" != osi-edge-tls ] || return 0
+echo "\$1 $service" >> "$R/events"
+case "\$1" in
+    tls_check) tls_check_exec ;;
+    enable)
+        [ ! -e "$R/fail-enable" ] || exit 1
+        ln -sf ../init.d/$service "$R/etc/rc.d/S99$service"
+        ln -sf ../init.d/$service "$R/etc/rc.d/K$k$service"
+        ;;
+    enabled)
+        [ ! -e "$R/fail-enabled" ] &&
+        [ -L "$R/etc/rc.d/S99$service" ] && [ -L "$R/etc/rc.d/K$k$service" ]
+        ;;
+    disable) exit 98 ;;
+    start)
+        [ ! -e "$R/refuse-start" ] || exit 0
+        touch "$R/run/$backend"
+        ;;
+    stop) rm -f "$R/run/$backend" ;;
+esac
+STUB
+        chmod +x "$R/etc/init.d/$service"
+    done
+    ln -s ../init.d/node-red "$R/etc/rc.d/S99node-red"
+    ln -s ../init.d/node-red "$R/etc/rc.d/K99node-red"
+    echo node-red > "$R/etc/osi-backend"
+    touch "$R/run/node-red"
+}
+run_fail() {
+    rc=0
+    "$BIN" "$@" 2>"$R/log" || rc=$?
+    [ "$rc" -eq 1 ] || fail "expected exit 1 for $* (got $rc)"
+}
+assert_no_start_stop() {
+    if grep -Eq '^(start|stop|disable) ' "$R/events"; then fail "manual switch invoked a live service action"; fi
+}
+assert_no_reboot() {
+    if grep -Fxq reboot "$R/events"; then fail "unexpected reboot"; fi
+    assert_no_start_stop
+}
+
+setup manual-edge
+touch "$R/data/osi-backend/fallback.log.pending"
+echo 'prior reason=runtime-crash-loop previous=edge' > "$R/data/osi-backend/fallback.log"
+"$BIN" use edge
+[ "$(cat "$R/etc/osi-backend")" = edge ] && [ -L "$R/etc/rc.d/S99osi-edge" ] || fail "target not committed"
+[ "$(grep -cx reboot "$R/events")" = 1 ] || fail "one reboot expected"
+if grep -Fxq tls-under-lock "$R/events"; then fail "TLS ran under the selector lock"; fi
+[ ! -e "$R/data/osi-backend/fallback.log.pending" ] && ! grep -Fxq pending "$R/events" || fail "pending marker crossed rename"
+[ -s "$R/data/osi-backend/fallback.log.previous" ] || fail "fallback history lost"
+[ -L "$R/etc/rc.d/S99node-red" ] && [ -e "$R/run/node-red" ] || fail "old runtime or link changed"
+[ "$(grep -E '^(tls|enable |enabled |rename|reboot)' "$R/events" | tr '\n' '|')" = 'tls|enable osi-edge|enabled osi-edge|rename|reboot|' ] || fail "boot-link and choice order"
+assert_no_start_stop
+
+setup manual-node-red
 rm "$R/run/node-red"
+touch "$R/run/edge"
 echo edge > "$R/etc/osi-backend"
-(
-    exec 7>"$R/var/lock/osi-edge-boot.lock"
-    flock -n 7
-    if OSI_BACKEND_WAIT_SECONDS=0 "$BIN" use node-red 2>"$R/switch-log"; then
-        fail "Node-RED started during the edge boot runner"
-    fi
-    grep -Fq 'edge boot runner still holds the database' "$R/switch-log"
-    [ ! -e "$R/run/node-red" ] || fail "Node-RED process marker exists"
-)
-"$BIN" use node-red 2>/dev/null
-[ -e "$R/run/node-red" ] || fail "switch retry after the boot runner"
-echo "osi-backend tests: PASS"
+"$BIN" use node-red
+[ "$(cat "$R/etc/osi-backend")" = node-red ] && [ "$(grep -cx reboot "$R/events")" = 1 ] || fail "Node-RED selection"
+assert_no_start_stop
+
+setup same-target
+"$BIN" use node-red
+[ ! -s "$R/events" ] || fail "same target is not a no-op"
+setup same-target-go
+rm "$R/run/node-red"
+touch "$R/run/edge" "$R/fail-tls"
+echo edge > "$R/etc/osi-backend"
+"$BIN" use edge
+[ ! -s "$R/events" ] || fail "same Go target ran preflight"
+
+setup invalid
+rc=0
+"$BIN" use other 2>/dev/null || rc=$?
+[ "$rc" -eq 2 ] && [ ! -s "$R/events" ] || fail "invalid target"
+rm "$R/etc/init.d/osi-edge"
+run_fail use edge
+assert_no_reboot
+
+for fault in tls enable enabled file rename dir readback; do
+    setup "fault-$fault"
+    touch "$R/fail-$fault" "$R/data/osi-backend/fallback.log.pending"
+    run_fail use edge
+    assert_no_reboot
+    [ "$(cat "$R/etc/osi-backend")" = node-red ] && [ -e "$R/run/node-red" ] || fail "old backend lost for $fault"
+    [ -L "$R/etc/rc.d/S99node-red" ] || fail "old boot link lost for $fault"
+    case "$fault" in
+        tls|enable|enabled)
+            [ -e "$R/data/osi-backend/fallback.log.pending" ] || fail "pending marker cleared for $fault"
+            ;;
+        file|rename)
+            [ -L "$R/etc/rc.d/S99osi-edge" ] &&
+            [ ! -e "$R/data/osi-backend/fallback.log.pending" ] || fail "pre-rename link or marker state for $fault"
+            ;;
+        dir|readback)
+            [ "$(cat "$R/visible-at-fault")" = edge ] &&
+            [ -L "$R/etc/rc.d/S99osi-edge" ] &&
+            [ ! -e "$R/data/osi-backend/fallback.log.pending" ] || fail "post-rename fault receipt for $fault"
+            ;;
+    esac
+done
+
+setup restore-default
+rm "$R/etc/osi-backend"
+touch "$R/fail-readback"
+run_fail use edge
+assert_no_reboot
+[ ! -e "$R/etc/osi-backend" ] && [ -e "$R/run/node-red" ] || fail "implicit Node-RED choice not restored"
+
+setup persistent-post-rename
+touch "$R/fail-dir" "$R/fail-restore"
+run_fail use edge
+assert_no_reboot
+[ "$(cat "$R/etc/osi-backend")" = edge ] || fail "expected visible new choice after failed restoration"
+grep -Fq 'could not restore previous selection' "$R/log" || fail "missing restoration error"
+
+setup reboot-refused
+touch "$R/refuse-reboot"
+run_fail use edge
+[ "$(grep -cx reboot "$R/events")" = 1 ] && [ "$(cat "$R/etc/osi-backend")" = node-red ] || fail "refused reboot receipt"
+assert_no_start_stop
+
+setup restart-node-red
+"$BIN" restart
+[ "$(tr '\n' '|' < "$R/events")" = 'stop node-red|start node-red|' ] || fail "selected Node-RED restart"
+setup restart-edge
+echo edge > "$R/etc/osi-backend"
+rm "$R/run/node-red"
+touch "$R/run/edge"
+"$BIN" restart
+[ "$(tr '\n' '|' < "$R/events")" = 'stop osi-edge|start osi-edge|' ] || fail "selected Go restart"
+touch "$R/data/osi-backend/fallback.log.pending"
+rc=0
+"$BIN" restart || rc=$?
+[ "$rc" -eq 75 ] && [ -e "$R/run/edge" ] || fail "pending handoff restart defer"
+rm "$R/data/osi-backend/fallback.log.pending"
+touch "$R/refuse-start"
+run_fail restart
+[ ! -e "$R/run/edge" ] || fail "empty procd declaration treated as ready"
+
+# The optional barrier exercises the shipped gate during a refused reboot.
+# It is a diagnostic for the CTO decision, independent of the main suite.
+if [ "${OSI_TEST_REBOOT_ADMISSION:-0}" = 1 ]; then
+    setup reboot-window
+    echo edge > "$R/etc/osi-backend"
+    rm "$R/run/node-red"
+    touch "$R/run/edge" "$R/refuse-reboot"
+    {
+        echo '#!/bin/sh'
+        echo '[ "$(cat "$R/etc/osi-backend")" = node-red ] && [ -e "$R/run/edge" ] || exit 1'
+        awk '/^start_service\(\) \{/ { capture=1 } capture && /mkdir -p/ { exit } capture { print }' \
+            "$REPO/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.init" |
+            sed 's|/etc/osi-backend|$R/etc/osi-backend|g'
+        printf '%s\n' 'touch "$R/payload-admitted"' '}' 'start_service'
+    } > "$R/competing-start"
+    chmod +x "$R/competing-start"
+    run_fail use node-red
+    [ ! -e "$R/payload-admitted" ] || fail "Node-RED payload admitted while the outgoing Go process was still alive"
+fi
+echo 'osi-backend reboot and restart tests: PASS'
