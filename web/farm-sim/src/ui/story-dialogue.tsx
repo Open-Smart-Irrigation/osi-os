@@ -105,9 +105,9 @@ export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, reac
     {beat === 'soil-follow-up' && band && <>
       {!soilReply && <div class="panel-actions"><button autoFocus onClick={() => setSoilReply('wait')}>I’ll wait</button>
         <button onClick={() => setSoilReply('water')}>I’ll water</button></div>}
-      {soilReply === 'wait' && <p>{band === 'dry' ? 'Look again when you come back from the market. I wouldn’t leave it like that till dark.'
+      {soilReply === 'wait' && <p>{band === 'dry' ? 'Have another look before dark. I wouldn’t leave it like that overnight.'
         : 'Have another look after the sun’s been on it.'}</p>}
-      {soilReply === 'water' && <p>{band === 'wet' ? 'Feel an inch down before you open the tap. It’s wet farther down already.'
+      {soilReply === 'water' && <p>{band === 'wet' ? 'Feel an inch down before you water. It’s wet farther down already.'
         : 'Check the tank first. A wet patch on top can hide dry soil underneath.'}</p>}
     </>}
     {beat === 'well' && chooseWell ? <div class="panel-actions">

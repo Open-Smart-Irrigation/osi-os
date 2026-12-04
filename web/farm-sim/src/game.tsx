@@ -159,7 +159,9 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   let saveProblem: string | undefined;
   let soldProduce = false;
   let firstSale: string | undefined;
-  let wellChoice: 'preparing' | 'waiting' | 'filling' | undefined;
+  let wellChoice: 'preparing' | 'waiting' | 'filling' | 'settling' | undefined;
+  let wellSaveFailed = false;
+  let guestWarningUntil = 0;
   let pendingStory: {version: PlaceVersion | undefined; replay?: FarmRun; stillSelected?: () => boolean;
     allowUnsaved: boolean} | undefined;
   let savingStory = false;
@@ -258,6 +260,8 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     input.select(next.header.hints && next.viewModel().sky.day === 1 ? 'basket' : 'can');
     restUntil = 0;
     wellChoice = undefined;
+    wellSaveFailed = false;
+    guestWarningUntil = 0;
     soldProduce = false;
     firstSale = undefined;
     workingTile = undefined;
@@ -334,7 +338,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     if (wellChoice || dialogue?.beat !== 'well') return;
     wellChoice = 'preparing';
     // Keep the encounter available if the page leaves before the turn finishes.
-    await keepActive(true);
+    wellSaveFailed = !await keepActive(true);
     wellChoice = choice;
     close();
     run.apply({kind: 'storyRead', beat: 'well', place: 'mara'});
@@ -342,7 +346,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     else {
       const tool = input.selected === 'can' ? 'can' : 'jerrycan';
       input.select(tool);
-      input.target(FARM_SITES.sharedWell, tool);
+      input.target(FARM_SITES.sharedWell, tool, true);
     }
   }
   const openBook = () => {
@@ -394,6 +398,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       const {slot: key, value} = checkpoint;
       const result = await writePlace(checkpoint, expected, atExit);
       if (run !== target || settledSequence > sequence) return result.saved;
+      if (atExit && checkpointSequence > sequence) return true;
       settledSequence = sequence;
       if (!result.saved) {
         describePlace(key, result.current);
@@ -410,6 +415,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       if (report) problem = 'Saved on this device.';
       return true;
     } catch {
+      if (run === target && atExit && checkpointSequence > sequence) return true;
       if (run === target && settledSequence <= sequence) {
         settledSequence = sequence;
         problem = undefined;
@@ -508,6 +514,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     if (!checkpoint) {
       recoverOnExit = true;
       saveProblem = unsavedStory;
+      if (imported) guestWarningUntil = performance.now() + 4500;
     }
   }
 
@@ -534,6 +541,12 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   function playUnsavedStory() {
     const pending = pendingStory;
     if (!pending?.allowUnsaved || savingStory || pending.stillSelected?.() === false) return;
+    try {
+      places?.preserveDrafts(activePlace(), writer);
+    } catch {
+      problem = 'Could not preserve the outgoing recovery replay. Save a replay or try again.';
+      return;
+    }
     showNewStory(pending.replay ?? createRun(defaultStoryHeader(BUILD)), !!pending.replay);
   }
 
@@ -698,19 +711,28 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     eventExport.receive(events, now);
     const vm = run.viewModel();
     const tankDemand = tankDemandNote(run.nextSoilTriggerLiters());
+    if (wellChoice === 'filling' && events.some(event => {
+      if (event.type !== 'command' || event.payload.cmd.kind !== 'useTool') return false;
+      const {tile} = event.payload.cmd;
+      return tile.x === FARM_SITES.sharedWell.x && tile.y === FARM_SITES.sharedWell.y;
+    })) wellChoice = 'settling';
     const wellFinished = (wellChoice === 'waiting' && restUntil === 0)
-      || (wellChoice === 'filling' && !input.hasTarget && vm.player.activity !== 'carry');
+      || (wellChoice === 'settling' && vm.player.activity !== 'carry');
+    const reportWellSaveFailure = wellFinished && wellSaveFailed;
     if (wellFinished) {
       const outcome = wellChoice === 'waiting' ? 'You let Mara go first.' : feedback.notice;
       if (outcome) fieldNotice = {text: outcome, until: elapsed + 4500};
       wellChoice = undefined;
+      wellSaveFailed = false;
     }
     const storyCheckpoint = wellFinished || (!wellChoice && run.header.story && events.some(event => event.type === 'story_market'
       || event.type === 'story_read'
       || event.type === 'story_installation'));
     if (storyCheckpoint) {
       const target = run;
-      void keepActive().then(saved => { if (!saved && target === run && !panel && !sleep) setPanel('book'); });
+      void keepActive().then(saved => {
+        if ((!saved || (reportWellSaveFailure && saveProblem)) && target === run && !panel && !sleep && !run.complete) setPanel('book');
+      });
     }
     if (run.tier === 4 && events.length) decision = morningDecision(events) ?? decision;
     valves.receive(events, feedback.tutorial.deepDrying?.sampledAt);
@@ -757,7 +779,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
         const bookingOpen = run.marketHours()!.bookingOpen;
         firstSale = event.sim_time < bookingOpen
           ? (grams < FIRST_BASKET_GRAMS ? 'I’ll slice those for lunch. The kitchen will ask for a crate later.'
-            : 'That’s a basket. The kitchen will need a crate soon. I’ll tell you when they give me a day.')
+            : 'That’s a basket. The kitchen will need a crate soon.')
           : 'Good. I can use these today.';
       }
       if (event.type === 'story_counter') {
@@ -836,6 +858,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     const market = panel === 'market' ? run.marketView() : undefined;
     const bookMarket = panel === 'book' ? run.marketView() : undefined;
     const hours = (market || bookMarket) && run.marketHours();
+    const storySaveNotice = run.header.story ? saveProblem : undefined;
     render(<>
       <FarmHud vm={vm} pickedKg={pickedKg} pickCredit={pick?.kg} used={used} icons={toolIcon} book={openBook} paused={!!panel || !!sleep || (vm.phoneOpen && run.header.pauseWhilePhoneOpen)} about={() => {
         if (!controls()) { input.clear(); setPanel('about'); }
@@ -946,11 +969,13 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
         }); }} />}
       {sleep && <div class="sleep-screen">{sleep.dispatched && !sleep.saving && feedback.bedtime
         ? <Bedtime card={feedback.bedtime} nextGoal={basketTarget(vm)}
-          followUp={bedtimeFollowUp(run, vm, feedback.manualTapOpen)} tankDemand={tankDemand} close={dismissBedtime} />
+          followUp={bedtimeFollowUp(run, vm, feedback.manualTapOpen)} tankDemand={tankDemand}
+          saveNotice={storySaveNotice} exportReplay={storySaveNotice ? exportSave : undefined} close={dismissBedtime} />
         : <p class="game-panel" role="status">Sleeping…</p>}</div>}
       {feedback.report && !sleep && !panel && !vm.phoneOpen && <Report report={feedback.report}
         order={run.marketView()?.order.receipt ?? undefined}
-        repairedCrate={run.storyHasRead('crate') && run.storyHasRead('repair')} message={problem} restart={restart} exportLog={exportLog} />}
+        repairedCrate={run.storyHasRead('crate') && run.storyHasRead('repair')} message={problem}
+        saveNotice={storySaveNotice} exportReplay={storySaveNotice ? exportSave : undefined} restart={restart} exportLog={exportLog} />}
     </>, ui);
     if (lowered) ui.querySelector<HTMLButtonElement>(compact ? '.mobile-actions' : '.raise-phone')?.focus({preventScroll: true});
     if (vm.phoneOpen) {
@@ -959,7 +984,8 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     }
     render(<FieldMarks cursors={cursors} frame={renderer.fieldFrame} canvas={renderer.canvas}
       tapLiters={!controls() && feedback.manualTapOpen ? Math.round(vm.water.tankLiters) : undefined}
-      notice={!controls() && fieldNotice && elapsed < fieldNotice.until ? fieldNotice.text : undefined}
+      notice={controls() ? undefined : fieldNotice && elapsed < fieldNotice.until ? fieldNotice.text
+        : now < guestWarningUntil ? storySaveNotice : undefined}
       follow={(compact || !!opening) && !controls() ? mark => {
         if (!mark.action || controls()) return;
         tray = undefined;

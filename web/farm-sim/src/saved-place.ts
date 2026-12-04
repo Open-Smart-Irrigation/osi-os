@@ -69,7 +69,7 @@ export function browserPlaces(slots: readonly string[], changed: (slot: string) 
     return record?.value ?? localStorage.getItem(slot);
   }
 
-  async function commit(write: PlaceWrite): Promise<WriteResult> {
+  async function commit(write: PlaceWrite, draftKey?: string): Promise<WriteResult> {
     const db = await open();
     const result = await new Promise<WriteResult>((resolve, reject) => {
       const tx = db.transaction(storeName, 'readwrite', {durability: 'strict'});
@@ -82,6 +82,10 @@ export function browserPlaces(slots: readonly string[], changed: (slot: string) 
         try {
           const record: BrowserPlace | undefined = request.result;
           const current = record?.value ?? localStorage.getItem(write.slot);
+          if (draftKey !== undefined && readDraft(draftKey)?.expected !== write.expected) {
+            result = {saved: false, current};
+            return;
+          }
           const sameWriter = record?.writer === write.writer;
           const sameCheckpoint = sameWriter && record.sequence === write.sequence;
           const canSave = sameWriter ? record.sequence < write.sequence : current === write.expected;
@@ -99,7 +103,7 @@ export function browserPlaces(slots: readonly string[], changed: (slot: string) 
   }
 
   async function resolveDraft(key: string, write: PlaceWrite) {
-    const result = await commit(write);
+    const result = await commit(write, key);
     try {
       if (result.saved || result.superseded) localStorage.removeItem(key);
       else if (localStorage.getItem(key) !== null) {
@@ -122,6 +126,17 @@ export function browserPlaces(slots: readonly string[], changed: (slot: string) 
     const write: PlaceWrite = JSON.parse(raw);
     if (typeof write.slot === 'string' && typeof write.writer === 'string' && Number.isSafeInteger(write.sequence)
       && key === draftPrefix(write.slot) + write.writer + '.' + write.sequence) return write;
+  }
+
+  function preserveDrafts(slot: string, writer: string) {
+    const prefix = draftPrefix(slot) + writer + '.';
+    for (const key of draftKeys()) {
+      if (!key.startsWith(prefix)) continue;
+      const draft = readDraft(key);
+      if (draft?.expected === undefined) continue;
+      const {expected: _expected, ...recovery} = draft;
+      localStorage.setItem(key, JSON.stringify(recovery));
+    }
   }
 
   async function recover() {
@@ -179,5 +194,5 @@ export function browserPlaces(slots: readonly string[], changed: (slot: string) 
     else if (slots.includes(event.key)) changed(event.key);
     else if (event.newValue !== null && slots.some(slot => event.key!.startsWith(draftPrefix(slot)))) void recover();
   });
-  return {read, write, recover, stage, drafts, discard: (key: string) => localStorage.removeItem(key)};
+  return {read, write, recover, stage, drafts, preserveDrafts, discard: (key: string) => localStorage.removeItem(key)};
 }

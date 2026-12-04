@@ -218,6 +218,9 @@ test('buying all three kits from farm income gives the valve ownership at 06:00'
   }).status, 200);
   assert.equal(run.nextSoilTriggerLiters(), 40);
   const competing = loadRun(run.save());
+  assert.equal(competing.request('PUT', ZONE_PATH + '/schedule', {
+    trigger_metric: 'SWT_AVG', threshold_kpa: 1, duration_minutes: 5, enabled: true,
+  }).status, 200);
   assert.equal(competing.nextSoilTriggerLiters(), 40);
   assert.equal(competing.request('POST', PLANS_PATH + '/schedules', {
     kind: 'WEEKLY', enabled: true, weekdays_mask: 127, start_time: '05:30', duration_minutes: 8,

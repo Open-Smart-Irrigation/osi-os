@@ -6,7 +6,7 @@ import {atWeighTable} from '../view/market-basket';
 import {traceRipe} from './picking';
 import {pointerTile} from './pointer';
 
-type Target = {tile: TileRef; action: 'walk' | 'sleep' | 'rest' | 'interact' | 'mara' | ToolId};
+type Target = {tile: TileRef; action: 'walk' | 'sleep' | 'rest' | 'interact' | 'mara' | ToolId; keepOnBlur?: boolean};
 
 interface Controls {
   view(): ViewModel;
@@ -45,9 +45,9 @@ export function inputController(canvas: HTMLCanvasElement, controls: Controls) {
     destination = undefined;
   }
 
-  function target(tile: TileRef, action: Target['action']) {
+  function target(tile: TileRef, action: Target['action'], keepOnBlur = false) {
     stopPicking();
-    destination = {tile, action};
+    destination = {tile, action, keepOnBlur};
   }
 
   function eventTile(event: PointerEvent, vm: ViewModel) {
@@ -161,18 +161,21 @@ export function inputController(canvas: HTMLCanvasElement, controls: Controls) {
 
   window.addEventListener('keydown', keydown);
   window.addEventListener('keyup', keyup);
-  window.addEventListener('blur', clear);
+  window.addEventListener('blur', () => {
+    const route = destination?.keepOnBlur ? destination : undefined;
+    clear();
+    destination = route;
+  });
   canvas.addEventListener('pointerup', click);
 
   return {
     clear, target, useSelected,
     get selected() { return selected; },
-    get hasTarget() { return destination !== undefined; },
     get pickingTiles(): readonly TileRef[] { return picks; },
     select(tool: ToolId) { clear(); selected = tool; },
     setStick(direction: Direction) {
       stick = direction;
-      if (stick.dx || stick.dy) { stopPicking(); destination = undefined; }
+      if ((stick.dx || stick.dy) && !destination?.keepOnBlur) { stopPicking(); destination = undefined; }
     },
     update(now: number, followTarget = false) {
       if ((!followTarget && controls.isBlocked()) || now - lastMove < STEP_INTERVAL_MS) return;

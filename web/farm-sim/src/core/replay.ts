@@ -442,7 +442,8 @@ export class FarmRun implements Run {
   nextSoilTriggerLiters(): number | undefined {
     if (!this.opening || this.tier < 4 || this.viewModel().valve !== 'closed') return;
     const schedule = this.adapter.zones().find(zone => zone.id === BED_A_ZONE)?.schedule;
-    if (!schedule?.enabled || !schedule.duration_minutes || !['SWT_1', 'SWT_2'].includes(schedule.trigger_metric)) return;
+    // The story's installer and phone already limit this schedule to soil readings.
+    if (!schedule?.enabled || !schedule.duration_minutes) return;
     const today = localDayStart(this.now) + 6 * HOUR_MS;
     const next = today > this.now ? today : today + DAY_MS;
     if (next >= this.end) return;

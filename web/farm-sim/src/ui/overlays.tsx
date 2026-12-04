@@ -52,8 +52,9 @@ function WaterRow({day}: {day: Omit<WorldDayView, 'date' | 'at' | 'meanKs' | 'st
 }
 
 /** Core builds the T4 comparison into the report. */
-export function Report({report, order, repairedCrate, message, restart, exportLog}: {
-  report: SliceReport; order?: OrderReceipt; repairedCrate?: boolean; message?: string; restart(): void; exportLog(): void;
+export function Report({report, order, repairedCrate, message, saveNotice, restart, exportLog, exportReplay}: {
+  report: SliceReport; order?: OrderReceipt; repairedCrate?: boolean; message?: string; saveNotice?: string;
+  restart(): void; exportLog(): void; exportReplay?(): void;
 }) {
   const {comparison} = report;
   return <section class="game-panel floating report" aria-label="Slice report">
@@ -81,12 +82,17 @@ export function Report({report, order, repairedCrate, message, restart, exportLo
       <li key={cutoff.at}>{cutoff.liters.delivered} L delivered · {cutoff.liters.estimated} L estimated at cutoff</li>)}</ul>}
     {repairedCrate && <p>Mara bolted the handle back onto the blue crate.</p>}
     {message && <p role="alert">{message}</p>}
-    <div class="panel-actions"><button onClick={exportLog}>Export log</button><button onClick={restart}>Start again</button></div>
+    {saveNotice && saveNotice !== message && <p role="alert">{saveNotice}</p>}
+    <div class="panel-actions">
+      {exportReplay && <button onClick={exportReplay}>Save replay</button>}
+      <button onClick={exportLog}>Export log</button><button onClick={restart}>Start again</button>
+    </div>
   </section>;
 }
 
-export function Bedtime({card, close, recall, nextGoal, followUp, tankDemand}: {
-  card: NonNullable<RunFeedback['bedtime']>; recall?: boolean; nextGoal?: number; followUp?: string; tankDemand?: string; close(): void;
+export function Bedtime({card, close, recall, nextGoal, followUp, tankDemand, saveNotice, exportReplay}: {
+  card: NonNullable<RunFeedback['bedtime']>; recall?: boolean; nextGoal?: number; followUp?: string; tankDemand?: string;
+  saveNotice?: string; exportReplay?(): void; close(): void;
 }) {
   return <section class="game-panel bedtime" aria-label="Bedtime card">
     <h2>{recall ? 'Last bedtime receipt' : 'Bedtime'}</h2>
@@ -97,7 +103,11 @@ export function Bedtime({card, close, recall, nextGoal, followUp, tankDemand}: {
       <div><dt>Energy left</dt><dd>{card.energyLeft}</dd></div></dl>
     <p>Net water for the day, after drip losses. The HUD shows gross water used over the whole run.</p>
     {nextGoal !== undefined && <p class="basket-tomorrow"><strong>Next basket</strong> {nextGoal} g</p>}
-    <button autoFocus onClick={close}>{recall ? 'Back to farm' : 'Wake at 05:50'}</button>
+    {saveNotice && <p role="alert">{saveNotice}</p>}
+    <div class="panel-actions">
+      {exportReplay && <button onClick={exportReplay}>Save replay</button>}
+      <button autoFocus onClick={close}>{recall ? 'Back to farm' : 'Wake at 05:50'}</button>
+    </div>
   </section>;
 }
 
