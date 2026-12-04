@@ -2,7 +2,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { auditEvidence, uplinkObservationProof, compareTraces, historyInsert, isIndependentValveEffect } = require('./compare');
+const { auditEvidence, uplinkObservationProof, compareTraces, expiredOnceSwap, EXPIRED_ONCE_SWAP,
+  historyInsert, isIndependentValveEffect } = require('./compare');
 const { compareSchedulerOutcome } = require('./scheduler-outcome');
 
 const accepted = e => e.table === 'valve_actuation_expectations' && e.operation === 'UPDATE' &&
@@ -10,6 +11,13 @@ const accepted = e => e.table === 'valve_actuation_expectations' && e.operation 
 const reply = e => e.type === 'http-response' && e.id === 'history-open' && e.status === 202;
 const marker = id => e => e.type === 'checkpoint' && e.id === id;
 const unknown = e => e.table === 'valve_once_dispatch_intents' && e.row.state === 'UNKNOWN';
+const onceSwapControls = [
+  'expired-once-allows-adjacent-observation-swap',
+  'expired-once-rejects-late-open',
+  'expired-once-rejects-changed-terminal-schedule',
+  'expired-once-rejects-substituted-close-owner',
+  'expired-once-rejects-substituted-close-receipt',
+];
 
 function auditOrder(events) {
   const positions = {
@@ -167,6 +175,32 @@ function measuredControls(oracle, candidate, directory) {
     }, 'different', 'radio');
   }
 
+  if (candidate.scenario === 'once-grace-expired-in-writer' && candidate.findings.onceGrace?.missed) {
+    const proof = expiredOnceSwap(candidate);
+    if (!proof) throw new Error('missing expired ONCE outcome or CLOSE writer chronology');
+    const swapped = move(candidate, proof.pending, proof.reply);
+    trial(onceSwapControls[0], candidate, swapped, [], true);
+    const equivalent = results.at(-1);
+    equivalent.pass &&= equivalent.raw.differences.length === 2 &&
+      ['expected', 'actual'].every(side => equivalent.comparison.exemptions[side].some(e => e.rule === EXPIRED_ONCE_SWAP));
+
+    function reject(name, mutate, index) {
+      const trace = structuredClone(swapped);
+      mutate(trace.events);
+      trial(name, candidate, trace, [['actual', index]]);
+      const rejected = results.at(-1);
+      rejected.pass &&= ['expected', 'actual'].every(side =>
+        !rejected.comparison.exemptions[side].some(e => e.rule === EXPIRED_ONCE_SWAP));
+    }
+    const late = swapped.events.findIndex(e => e.type === 'checkpoint' && e.id === 'settled');
+    const close = swapped.events.find(e => e.type === 'radio-effect' && e.effect?.fn === 'enqueue');
+    reject(onceSwapControls[1], events => events.splice(late, 0, { ...close,
+      effect: { ...close.effect, id: 'late-once-control', port: 2, hex: '4102' } }), late);
+    reject(onceSwapControls[2], events => { events[proof.schedule].row.once_state = 'FIRED'; }, proof.schedule);
+    reject(onceSwapControls[3], events => { events[proof.pending].json.command_id = 'substituted-owner'; }, proof.pending);
+    reject(onceSwapControls[4], events => { events[proof.pending].json.queue_id = 'substituted-receipt'; }, proof.pending);
+  }
+
   if (['timer-cancel', 'ack-history'].includes(oracle.scenario)) {
     const exemption = compareTraces(oracle, oracle).exemptions.expected.find(e => e.proof);
     const arrival = oracle.events.findIndex(e => e.type === 'radio-arrival' && e.rpc === 'enqueue');
@@ -177,4 +211,4 @@ function measuredControls(oracle, candidate, directory) {
   return results;
 }
 
-module.exports = { measuredControls, auditOrder };
+module.exports = { measuredControls, auditOrder, onceSwapControls };

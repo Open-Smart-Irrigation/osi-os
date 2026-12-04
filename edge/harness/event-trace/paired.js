@@ -205,6 +205,9 @@ async function runSide(side, run, scenario, inputs) {
         if (client.id !== 'nodered') return;
         const connection = connections.size + 1;
         connections.set(client, connection);
+        // Give each connection a separate deterministic range for fresh IDs.
+        // Aedes keeps the old IDs for outstanding packets across reconnect.
+        client._nextId = 100 * connection;
         emit({ type: 'mqtt-session', id: 'connect', source: 'loopback-mqtt-broker', connection, sessionPresent: packet.sessionPresent });
       });
       local.broker.on('clientDisconnect', client => {
@@ -213,20 +216,33 @@ async function runSide(side, run, scenario, inputs) {
         }
       });
       const originalForward = local.broker.authorizeForward;
+      const forwarded = new Set();
       local.broker.authorizeForward = function (client, packet) {
         const result = originalForward.call(this, client, packet);
-        if (result) recordDelivery('mqtt-forward', result, client);
+        if (result && connections.has(client) && result.topic?.startsWith('application/synthetic-actuators-app/')) {
+          // Aedes reconstructs retained packets with their original flags.
+          // Set MQTT's DUP bit when it is actually retransmitting a packet.
+          const key = result.brokerId + '/' + result.brokerCounter;
+          const brokerDup = !!result.dup;
+          if (result.messageId && forwarded.has(key)) result.dup = true;
+          forwarded.add(key);
+          recordDelivery('mqtt-forward', result, client, { brokerDup });
+        }
         return result;
       };
       local.broker.on('ack', (packet, client) => recordDelivery('mqtt-puback', packet, client));
     }
-    function recordDelivery(type, packet, client) {
+    function recordDelivery(type, packet, client, extra) {
       if (!connections.has(client) || !packet?.topic?.startsWith('application/synthetic-actuators-app/')) return;
       const payload = JSON.parse(packet.payload.toString('utf8'));
       const id = payload.deduplicationId;
       if (typeof id !== 'string' || !id.startsWith('trace-valve-report-')) return;
+      if (scenario === 'uplink-commit-exhaustion' && side === 'go' && type === 'mqtt-puback' && id === 'trace-valve-report-401') {
+        const log = fs.readFileSync(path.join(generation, 'backend.log'), 'utf8');
+        extra = { deadLetterVisible: log.includes('ERROR STREGA report dead letter') && log.includes('strega_report_dead_letters_total=1') };
+      }
       emit({ type, id, source: 'loopback-mqtt-broker', connection: connections.get(client), topic: packet.topic,
-        packetId: packet.messageId ?? null, dup: !!packet.dup, bytes: packet.payload.toString('base64') });
+        packetId: packet.messageId ?? null, dup: !!packet.dup, bytes: packet.payload.toString('base64'), ...extra });
     }
     local.broker.on('subscribe', (entries, client) => {
       if (client?.id === 'nodered' && entries.some(entry => entry.topic === UPLINK_SUBSCRIPTION)) subscriptions++;
@@ -270,6 +286,7 @@ async function runSide(side, run, scenario, inputs) {
       setClock(at) { setClock(clock, at); assert.equal(clockNow(clock), at); },
       releaseGate(gate) { fs.writeFileSync(path.join(generation, 'release-' + gate), ''); },
       logIncludes: marker => fs.readFileSync(path.join(generation, side === 'go' ? 'backend.log' : 'oracle.log'), 'utf8').includes(marker),
+      backendLog: () => fs.readFileSync(path.join(generation, side === 'go' ? 'backend.log' : 'oracle.log'), 'utf8'),
       enqueues(device) {
         return events.filter(e => e.type === 'radio-effect' && e.effect.fn === 'enqueue' && e.effect.eui === device);
       },

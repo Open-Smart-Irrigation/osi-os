@@ -90,15 +90,15 @@ function observeSql(file, { concurrent = false, abortSnapshot = false } = {}) {
         const rows = db.prepare('SELECT id, recorded_at, uplink_key FROM device_data WHERE deveui=? ORDER BY id').all(device);
         return { ...state, history: rows.map(row => ({ ...row })) };
       },
-      armReportCommitFault(device) {
+      armReportCommitFault(device, uplinkKey) {
         // The INSERT and UPDATE can execute. The missing parent rejects COMMIT.
         db.exec(`CREATE TABLE trace_report_parent(id INTEGER PRIMARY KEY);
           CREATE TABLE trace_report_fault(id INTEGER REFERENCES trace_report_parent(id) DEFERRABLE INITIALLY DEFERRED);
-          CREATE TABLE trace_report_fault_owner(deveui TEXT);
+          CREATE TABLE trace_report_fault_owner(deveui TEXT, uplink_key TEXT);
           CREATE TRIGGER trace_report_commit_fault AFTER INSERT ON device_data
-          WHEN NEW.deveui IN (SELECT deveui FROM trace_report_fault_owner)
+          WHEN EXISTS (SELECT 1 FROM trace_report_fault_owner WHERE deveui=NEW.deveui AND uplink_key=NEW.uplink_key)
           BEGIN INSERT INTO trace_report_fault VALUES (1); END;`);
-        db.prepare('INSERT INTO trace_report_fault_owner VALUES (?)').run(device);
+        db.prepare('INSERT INTO trace_report_fault_owner VALUES (?, ?)').run(device, uplinkKey);
       },
       reportFaultRows() { return db.prepare('SELECT count(*) AS n FROM trace_report_fault').get().n; },
       clearReportCommitFault() { db.exec('DELETE FROM trace_report_fault_owner'); },

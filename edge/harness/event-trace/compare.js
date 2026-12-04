@@ -344,6 +344,97 @@ function allDifferences(left, right) {
   return differences;
 }
 
+const EXPIRED_ONCE_SWAP = 'expired-once-pending-vs-close-202-observation';
+
+function expiredOnceSwap(trace) {
+  if (trace.version !== 2 || trace.side !== 'go' || trace.scenario !== 'once-grace-expired-in-writer' ||
+      !trace.fixtureSha256 || !provenUnlinked(trace)) return null;
+  const f = trace.findings?.onceGrace;
+  const send = f?.closeSend;
+  const settlement = f?.settlement;
+  const manual = f?.manual;
+  const identities = trace.identities;
+  if (!f?.crossed || !f.missed || f.fired || f.owner || f.opens?.length !== 0 ||
+      f.boundaryMs !== 600000 || f.releaseAgeMs !== f.boundaryMs + 1000 || f.entered?.wallMs !== f.releaseAt ||
+      f.releaseAt - Date.parse(settlement?.fire_at) !== f.releaseAgeMs ||
+      f.queued?.kind !== 'valve-writer-wait' || f.queued.key !== 'once' || f.queued.wallMs + 6000 !== f.releaseAt ||
+      f.entered?.kind !== 'valve-writer-enter' || f.entered.key !== 'once' ||
+      !Number.isSafeInteger(send?.sentAt) || !Number.isSafeInteger(send?.writerEntry) || send.sentAt < 0 || send.writerEntry <= send.sentAt ||
+      send.event?.kind !== 'http-send' || send.event.key !== 'close-holding-once' ||
+      send.event.wallMs !== f.releaseAt || !(send.event.monoMs <= f.entered.monoMs) ||
+      settlement?.once_state !== 'SKIPPED' || settlement.intent_state !== 'SKIPPED' || settlement.missed !== 1 ||
+      !settlement.command_id || settlement.command_id !== identities?.['once/command'] ||
+      manual?.device_eui !== VALVE || manual.phase !== 'ACCEPTED' || !manual.queue_id ||
+      manual.queue_id !== identities?.['open/receipt'] || manual.expectation_id !== identities?.['open/expectation'] ||
+      !manual.command_id || manual.command_id !== (identities?.['open/command'] || manual.expectation_id) ||
+      manual.command_id === settlement.command_id) return null;
+
+  const events = trace.events;
+  const positions = predicate => events.flatMap((e, i) => predicate(e) ? [i] : []);
+  const sql = (e, table, op) => e.type === 'sql-effect' && e.source === 'sqlite-committed-trigger' &&
+    e.table === table && (!op || e.operation === op);
+  const replies = positions(e => e.type === 'http-response' && e.id === 'close-holding-once');
+  const intents = positions(e => sql(e, 'valve_once_dispatch_intents'));
+  const schedules = positions(e => sql(e, 'valve_schedules'));
+  const frames = positions(e => e.type === 'radio-effect' && e.effect?.fn === 'enqueue');
+  const missed = positions(e => sql(e, 'irrigation_events') && e.row.reason === 'one_time_missed');
+  if (replies.length !== 1 || intents.length !== 2 || schedules.length !== 1 || frames.length !== 1 || missed.length !== 2) return null;
+  const [reply] = replies;
+  const [pending, skipped] = intents;
+  const [schedule] = schedules;
+  const [frame] = frames;
+  const [missedUpdate, missedInsert] = missed;
+  const a = events[pending], b = events[skipped], c = events[schedule], d = events[missedInsert], u = events[missedUpdate];
+  const body = events[reply].json;
+  const accepted = positions(e => {
+    if (!sql(e, 'valve_actuation_expectations', 'UPDATE') || e.row.device_eui !== VALVE ||
+        e.row.command_id !== manual.command_id || e.row.expectation_id !== manual.expectation_id) return false;
+    const transport = objectText(e.row.transport_json);
+    return transport?.phase === 'ACCEPTED' && transport.queue_id === manual.queue_id;
+  });
+  const settled = positions(e => e.type === 'checkpoint' && e.id === 'settled');
+  const terminal = events[settled[0]];
+  const tickRelease = positions(e => e.type === 'barrier-release' && e.id === 'same-valve-close/enqueue-reply');
+  const payload = objectText(d.row.payload_json);
+  if (accepted.length !== 1 || settled.length !== 1 || tickRelease.length !== 1 ||
+      !(frame < tickRelease[0] && tickRelease[0] < accepted[0] && accepted[0] < Math.min(reply, pending)) ||
+      Math.abs(pending - reply) !== 1 || !(Math.max(reply, pending) < skipped && skipped < schedule &&
+        schedule < missedUpdate && missedUpdate < missedInsert && missedInsert < settled[0]) ||
+      !isDeepStrictEqual(terminal.state, [manual]) || !isDeepStrictEqual(terminal.queue, [manual.queue_id]) ||
+      events[frame].effect.eui !== VALVE || events[frame].effect.port !== 1 || events[frame].effect.id !== manual.queue_id ||
+      events[reply].status !== 202 || body?.action !== 'CLOSE' || body.deveui !== VALVE || body.transportPhase !== 'ACCEPTED' ||
+      body.queue_id !== manual.queue_id || body.command_id !== manual.command_id ||
+      a.operation !== 'INSERT' || a.row.state !== 'PENDING' || b.operation !== 'UPDATE' || b.row.state !== 'SKIPPED' ||
+      !a.row.schedule_uuid || ![a, b].every(e => e.row.device_eui === VALVE && e.row.schedule_uuid === a.row.schedule_uuid &&
+        e.row.command_id === settlement.command_id && e.row.attempted_at === null) ||
+      c.operation !== 'UPDATE' || c.row.device_eui !== VALVE || c.row.schedule_uuid !== a.row.schedule_uuid ||
+      c.row.once_state !== 'SKIPPED' || c.row.once_fired_at !== null ||
+      u.operation !== 'UPDATE' || d.operation !== 'INSERT' || !d.row.id || u.row.id !== d.row.id ||
+      ![u, d].every(e => e.row.valve_deveui === VALVE && e.row.action === 'SKIP' && e.row.payload_json === d.row.payload_json) ||
+      payload?.schedule_uuid !== a.row.schedule_uuid || payload.fire_at !== settlement.fire_at) return null;
+  return { pending, reply, accepted: accepted[0], skipped, schedule, missedUpdate, missedInsert,
+    closeSendLine: send.sentAt, writerEntryLine: send.writerEntry };
+}
+
+function objectText(text) {
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+function allowExpiredOnceSwap(expected, actual, left, right, exemptions) {
+  if (expected.anchor !== actual.anchor || expected.fixtureSha256 !== actual.fixtureSha256) return;
+  const a = expiredOnceSwap(expected);
+  const b = expiredOnceSwap(actual);
+  if (!a || !b || a.pending !== b.reply || a.reply !== b.pending) return;
+  const compared = ['pending', 'reply', 'accepted', 'skipped', 'schedule', 'missedUpdate', 'missedInsert'];
+  if (!compared.every(name => isDeepStrictEqual(left[a[name]].value, right[b[name]].value))) return;
+  // Preserve all rows and compare the observed pair in the same order as the
+  // first run. The exemption identifies both raw positions and the witnesses.
+  [right[b.pending], right[b.reply]] = [right[b.reply], right[b.pending]];
+  for (const [side, proof] of [['expected', a], ['actual', b]]) {
+    exemptions[side].push({ rule: EXPIRED_ONCE_SWAP, ...proof });
+  }
+}
+
 function compareTraces(expected, actual, { raw = false, mutant = false } = {}) {
   if (expected.scenario !== actual.scenario) throw new Error('trace scenarios differ');
   const unlinked = provenUnlinked(expected) && provenUnlinked(actual);
@@ -354,8 +445,11 @@ function compareTraces(expected, actual, { raw = false, mutant = false } = {}) {
     audit: unlinked && !raw && Boolean(auditEvidence(expected) && auditEvidence(actual)), mutant };
   const a = preparedTrace(expected, policy);
   const b = preparedTrace(actual, policy);
-  return { differences: allDifferences(normalizedEntries(expected, a, raw), normalizedEntries(actual, b, raw)),
-    exemptions: { expected: a.exemptions, actual: b.exemptions } };
+  const left = normalizedEntries(expected, a, raw);
+  const right = normalizedEntries(actual, b, raw);
+  const exemptions = { expected: a.exemptions, actual: b.exemptions };
+  if (!raw) allowExpiredOnceSwap(expected, actual, left, right, exemptions);
+  return { differences: allDifferences(left, right), exemptions };
 }
 
 function reorderEnqueue(trace) {
@@ -367,7 +461,8 @@ function reorderEnqueue(trace) {
   return { scenario: trace.scenario, events, identities: trace.identities };
 }
 
-module.exports = { auditEvidence, uplinkObservationProof, compareTraces, firstDifference, firstTraceDifference, historyInsert, isIndependentValveEffect, reorderEnqueue };
+module.exports = { auditEvidence, uplinkObservationProof, compareTraces, expiredOnceSwap, EXPIRED_ONCE_SWAP,
+  firstDifference, firstTraceDifference, historyInsert, isIndependentValveEffect, reorderEnqueue };
 
 if (require.main === module) {
   try {

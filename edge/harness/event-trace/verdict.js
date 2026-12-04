@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { cases, ONCE_GRACE_CASES, DAILY_WRITE_CASES, SCHEDULER_CASES, ONCE_FOLLOWING_CASE } = require('./scenarios');
+const { onceSwapControls } = require('./controls');
 
 const crossValve = [
   'two-valves-cancel-first', 'two-valves-open-first',
@@ -90,6 +91,10 @@ function proof(file, profile, expectedHead) {
     requireEvidence(test?.runs?.length === 6 && test.pair?.length === 3 && test.exitCode !== 2 && !test.controlError,
       'missing complete paired runs for ' + name);
     requireScenarioEvidence(name, test);
+    if (profile === 'full' && name === ONCE_GRACE_CASES[0]) {
+      requireEvidence(onceSwapControls.every(control => test.controls.some(item => item.name === control)),
+        name + ' missing expired ONCE observation swap controls');
+    }
     assert(test.controls.every(control => control?.pass === true), name + ' mutation failed');
     summary.traceControls += test.controls.length;
     summary.runs += test.runs.length;
