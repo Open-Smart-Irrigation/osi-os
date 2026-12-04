@@ -1387,8 +1387,9 @@ function discardPayload(root, stamp) {
     fs.rmSync(dir, { recursive: true, force: true });
     return;
   }
-  // The flows go first: what is left of the stage is never switched in.
-  fs.rmSync(path.join(dir, 'flows.json'), { force: true });
+  // The flows go first, durably: without them the stage is never switched in, and
+  // its record reads as a refused retry's (refusedRetries).
+  removeDurable(path.join(dir, 'flows.json'));
   for (const name of fs.readdirSync(dir)) {
     if (name !== PENDING_SWITCH) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
   }
@@ -1397,7 +1398,8 @@ function discardPayload(root, stamp) {
 // A retry's record holds the hazards of the attempts it replaced. When those
 // advanced the database, the record outlives its stage: a deploy that exits on
 // its own discards the stage, and nothing else says what they stamped. The next
-// attempt's record takes it over.
+// attempt's record takes it over. It is evidence for that deploy and never lets
+// the old payload start.
 function carriesAdvancedChain(root, stamp) {
   const record = readPendingSwitches(root).find((r) => r.payload_stamp === stamp);
   return Boolean(record) && sinceLedger(record) !== record.from_ledger;
@@ -1799,11 +1801,14 @@ function writePendingSwitch(root, stamp, schemaHead, schemaLedger, fromHead, fro
   // could not tell, makes the list null (a cut part way then holds).
   // since_ledger: where the oldest attempt of this unbroken chain started. The
   // hazards of anything applied before it are not in the list.
+  // refused: the retries of this chain whose deploy exited on its own.
   let since = String(fromLedger);
+  const refused = [];
   for (const other of listStamps(root).filter((name) => name !== stamp && fs.existsSync(pendingSwitchPath(root, name)))) {
     let prior = null;
     try { prior = JSON.parse(fs.readFileSync(pendingSwitchPath(root, other), 'utf8')); } catch (_) { prior = null; }
     owned = owned && prior && Array.isArray(prior.boot_owned) ? [...owned, ...prior.boot_owned] : null;
+    if (prior) refused.push(...refusedRetries(root, { ...prior, payload_stamp: other }));
     const start = prior && sinceLedger(prior);
     if (typeof start === 'string' && properSubset(start, since)) since = start;
   }
@@ -1817,12 +1822,20 @@ function writePendingSwitch(root, stamp, schemaHead, schemaLedger, fromHead, fro
     boot_owned: owned,
     served_stamp: String(servedStamp || ''),
     since_ledger: since,
+    refused,
   })}\n`);
 }
 
 // A record without the field (an older helper's) accounts for its own attempt.
 function sinceLedger(record) {
   return typeof record.since_ledger === 'string' ? record.since_ledger : record.from_ledger;
+}
+
+// The payloads of the refused retries a record accounts for, its own included: a
+// deploy that exited on its own left the record without its stage.
+function refusedRetries(root, record) {
+  const earlier = record.refused === undefined ? [] : Array.isArray(record.refused) ? record.refused : ['unknown'];
+  return lstatOrNull(path.join(payloadDir(root, record.payload_stamp), 'flows.json')) ? earlier : [...earlier, record.payload_stamp];
 }
 
 // The pending-switch records any payload carries, readable or not, one per
@@ -2093,7 +2106,9 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
   const attempts = factory ? credible.filter((record) => record.served_stamp === factory.stamp) : others;
   const firstCut = (record) => properSubset(dbLedger, record.schema_ledger) && properSubset(record.from_ledger, dbLedger);
   const interrupted = attempts.find((record) => firstCut(record) || (properSubset(dbLedger, record.schema_ledger) &&
-    record.from_ledger === dbLedger && servedCompat && properSubset(servedCompat.schema_ledger, dbLedger))) || others.find(firstCut);
+    record.from_ledger === dbLedger && servedCompat && properSubset(servedCompat.schema_ledger, dbLedger))) || others.find(firstCut) ||
+    others.find((record) => record.from_ledger === dbLedger && properSubset(dbLedger, record.schema_ledger) &&
+      sinceLedger(record) !== dbLedger && refusedRetries(root, record).length > 0);
   // (g) as ruled after the old-boot matrix: hold only where the retry
   // provably cannot finish once the old payload has started. That is when a
   // pending migration's new body for an object the old boot node recreates is
@@ -2138,6 +2153,10 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
     // is gone: what it stamped is not in the list.
     if (servedCompat && properSubset(servedCompat.schema_ledger, sinceLedger(interrupted))) {
       return holdFor(`payloads/${interrupted.payload_stamp}'s attempt starts after the schema of payloads/${served}, and the record of an earlier attempt is gone: what that one stamped is not known`, interrupted.payload_stamp, interrupted.schema_head);
+    }
+    const refused = refusedRetries(root, interrupted);
+    if (refused.length) {
+      return holdFor(`a retry was refused after an earlier attempt advanced the database (payloads/${refused.join(', payloads/')}); its record is kept for the deploy run again and does not let the old payload start`, interrupted.payload_stamp, interrupted.schema_head);
     }
     const conflict = factory && servedCompat ? conflictingRecords(root, factory, credible) : '';
     if (conflict) return holdFor(conflict, interrupted.payload_stamp, interrupted.schema_head);

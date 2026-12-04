@@ -227,7 +227,8 @@ deploy again, the same way.
   On every layout a gateway is also held when the recorded attempts start after
   the schema of the served payload: the record of an earlier attempt is gone
   (a deploy of an earlier release that exited on its own removed it), so what
-  that one stamped is not known. Run the deploy again.
+  that one stamped is not known. It is held as well after a retry was refused,
+  whether or not anything is stamped. Run the deploy again.
 - Cut after the last migration and before the switch: the boot switches
   forward to the new payload (`unverified`, its health check owed to the
   next deploy). Run the deploy again, the same way: it runs the owed check

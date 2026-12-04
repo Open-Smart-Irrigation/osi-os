@@ -72,13 +72,15 @@ async function databaseAt70() {
   return base70;
 }
 
-// cut: { commit: k } kills after migration 70+k's COMMIT (before its stamp),
-// { stamp: k } after its fingerprint stamp.
+// cut: { commit: k } kills after this run's k-th migration COMMIT on db (before
+// its stamp), { stamp: k } after this run's k-th fingerprint stamp on db.
+// KILL_DB_PATH limits the count to db: a reference chain that the drift
+// preflight builds in the same process never takes the cut.
 function migrate(db, cut = null) {
   const args = cut ? ['-r', path.join(__dirname, 'helpers/kill-after-migration-commit.js')] : [];
   return spawnSync(process.execPath, [...args, path.join(REPO, 'scripts/migrate-cli.js'), db, '--backup-dir', path.join(path.dirname(db), 'backups'), '--migrations-dir', MIGRATIONS], {
     encoding: 'utf8',
-    env: { ...process.env, KILL_AFTER_COMMIT: String((cut && cut.commit) || 0), KILL_AFTER_STAMP: String((cut && cut.stamp) || 0) },
+    env: { ...process.env, KILL_AFTER_COMMIT: String((cut && cut.commit) || 0), KILL_AFTER_STAMP: String((cut && cut.stamp) || 0), KILL_DB_PATH: db },
   });
 }
 
@@ -1098,6 +1100,59 @@ test('(g) a refused first attempt leaves no record behind; a retry over an advan
   assert.equal(swap.readPendingSwitches(g.root).length, 1);
 });
 
+// The same with nothing of 0073 stamped: the kept record is evidence for the
+// deploy run again and does not let the old payload start, then or at a later cut.
+const REFUSED = /a retry was refused after an earlier attempt advanced the database \(payloads\//;
+const LATER = { 'at the next boot': null, 'the next one cut before its first commit': {}, 'the next one cut after its first commit': { commit: 1 } };
+for (const [label, later] of Object.entries(LATER)) {
+  test(`(g) linked, nothing stamped: a refused retry, ${label}: held, the record kept; the deploy completes`, async () => {
+    const g = await gateway();
+    assert.equal(migrate(g.db, { stamp: 1 }).signal, 'SIGKILL');
+    recordAttempt(g, 'retry1');
+    const kept = pendingOf(g);
+    ordinaryAbort(g, 'retry1', 'old');
+    assert.deepEqual(pendingOf(g), kept, 'the record is kept as it was');
+    if (later) recordAttempt(g, 'retry2');
+    if (later && later.commit) assert.equal(migrate(g.db, later).signal, 'SIGKILL');
+    for (const again of [false, true]) {
+      const r = boot(g);
+      assert.equal(r.started, false, r.log || `the init gate approved the start (${again ? 'second' : 'first'} boot)`);
+      assert.match(r.log, REFUSED);
+    }
+    assert.equal(swap.currentStamp(g.root), 'old');
+    assert.equal(swap.readPayloadState(g.root).state, 'held');
+    finishAttempt(g, 'retry3');
+    assert.deepEqual(pendingOf(g), []);
+  });
+  test(`factory, nothing stamped: a refused retry, ${label}: held, the record kept; the deploy completes`, async () => {
+    const g = await factoryGateway();
+    factoryAttempt(g, FIRST);
+    assert.equal(migrate(g.db, { commit: 1 }).signal, 'SIGKILL');
+    factoryAttempt(g, RETRY);
+    const kept = pendingOf(g);
+    ordinaryAbort(g, RETRY, SERVED);
+    assert.deepEqual(pendingOf(g), kept, 'the record is kept as it was');
+    if (later) factoryAttempt(g, RETRY2);
+    if (later && later.commit) assert.equal(migrate(g.db, later).signal, 'SIGKILL');
+    if (later && later.commit) assert.equal(schema(g.db).head, String(71 + later.commit), "the cut landed after live 0072's commit");
+    assertFactoryHeld(g, REFUSED, { head: later && later.commit ? '72' : '71' });
+    factoryRetryCompletes(g, '20261204T000000Z');
+  });
+}
+// Without a capture deploy.sh removes the failed first payload
+// (cleanup_failed_first_payload), which discards the stage the same way.
+test('factory: no capture was made, 0073 stamped, a refused retry: still held', async () => {
+  const g = await factoryGateway();
+  fs.rmSync(marker(g));
+  fs.rmSync(path.join(g.root, 'payloads', SERVED), { recursive: true });
+  factoryAttempt(g, FIRST, { servedStamp: '' });
+  assert.equal(migrate(g.db, { stamp: 3 }).signal, 'SIGKILL');
+  assert.equal(boot(g).started, false);
+  factoryAttempt(g, RETRY, { servedStamp: '' });
+  swap.discardPayload(g.root, RETRY);
+  assertFactoryHeld(g, CARRIED);
+});
+
 // Controls: a complete chain of records is not held by that rule.
 test('(g) linked: an unstamped cut and two recorded retries: the chain is complete, starts unverified', async () => {
   const g = await gateway();
@@ -1174,7 +1229,11 @@ payload_switch_repair
 if payload_schema_check && payload_hold_check; then
   echo "STARTS note=$([ -e ${q(path.join(real.srv, 'DEPLOY-HELD'))} ] && echo present || echo absent) state=$(sed -n 's/.*"state":"\\([a-z]*\\)".*/\\1/p' ${q(path.join(real.srv, 'payload-state.json'))})" >> ${q(gate)}
   echo 1 > "$state"
-  echo "node-red: sync-init: schema init complete" >> ${q(path.join(real.root, 'syslog'))}
+  case "$(cat ${q(path.join(real.root, 'start-outcome'))} 2>/dev/null)" in
+    unverified) ;;
+    failed) echo "node-red: Uncaught Exception: fixture" >> ${q(path.join(real.root, 'syslog'))} ;;
+    *) echo "node-red: sync-init: schema init complete" >> ${q(path.join(real.root, 'syslog'))} ;;
+  esac
 else
   echo HELD >> ${q(gate)}
   echo 0 > "$state"
@@ -1182,32 +1241,39 @@ fi
 exit 0
 `, { mode: 0o755 });
   real.gate = () => (fs.existsSync(gate) ? fs.readFileSync(gate, 'utf8') : '');
+  real.setOutcome = (outcome) => fs.writeFileSync(path.join(real.root, 'start-outcome'), outcome);
   real.setRunning = (on) => fs.writeFileSync(path.join(real.root, 'node-red.state'), on ? '1' : '0');
   return real;
 }
 
-function redeploy(g) {
+// Prints ENDED only when deploy.sh's own health verdict block was left by its end.
+function redeploy(g, env = {}) {
   const from = DEPLOY_SH.indexOf("if ! write_payload_compatibility \"$DEPLOY_STAMP\"; then\n    echo \"ERROR: could not record the payload's schema compatibility; refusing activation\"");
-  const to = DEPLOY_SH.indexOf('elif [ "$PROBE_OK" = "unverified" ]; then', from);
+  const to = DEPLOY_SH.indexOf('# self-check verdict end', from);
   assert.ok(from !== -1 && to > from);
   return runPrefix(g.real, REAL_MARKER, `DISCARD_STAGE_ON_EXIT=0
 install_deploy_exit_trap
 stage_command_ledger_dependency
 run_schema_migration || exit 1
 activate_command_ledger_dependency || exit 1
-${DEPLOY_SH.slice(from, to)}fi
-echo "COMMITTED $DEPLOY_STAMP"`, { OSI_BASELINE_RUNNER: 'node-sqlite' });
+${DEPLOY_SH.slice(from, to)}
+echo "ENDED $PROBE_OK $DEPLOY_STAMP"`, { OSI_BASELINE_RUNNER: 'node-sqlite', ...env });
 }
 
 const heldNow = (g) => ({ state: fs.readFileSync(path.join(g.root, 'payload-state.json'), 'utf8'), note: fs.readFileSync(path.join(g.root, 'DEPLOY-HELD'), 'utf8') });
 
-// The deploy run again completes: migrations, verify-head, switch, start, commit.
+// The deploy run again succeeds: migrations, verify-head, switch, start, a health
+// check that passed, commit. No other health outcome is a success.
 function assertRedeployed(g, { rows = SAMPLES, before } = {}) {
   const hold = heldNow(g);
   assert.equal(JSON.parse(hold.state).state, 'held');
   const r = redeploy(g);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  const stamp = /COMMITTED (\S+)/.exec(r.stdout)[1];
+  const ended = /^ENDED 0 (\S+)$/m.exec(r.stdout);
+  assert.ok(ended, `the health check passed\n${r.stdout}${r.stderr}`);
+  const stamp = ended[1];
+  const receipts = ['OK: verify-head-cli confirmed', `OK: activated flows+GUI payloads/${stamp}`, 'OK: local health self-check PASSED', `OK: committing payload ${stamp}`, `ENDED 0 ${stamp}`].map((line) => r.stdout.indexOf(line));
+  assert.ok(receipts.every((at, i) => at !== -1 && (i === 0 || at > receipts[i - 1])), `receipts in order: ${receipts}`);
   assert.match(r.stdout, /OK: verify-head-cli confirmed the post-migration ledger and schema fingerprints/);
   // The hold's note is there until the payload is committed: at the start the
   // switch has been made and its check is pending.
@@ -1217,6 +1283,7 @@ function assertRedeployed(g, { rows = SAMPLES, before } = {}) {
   assert.ok(!fs.existsSync(path.join(g.root, 'DEPLOY-HELD')));
   assert.equal(swap.readPayloadState(g.root).state, 'healthy');
   assert.equal(swap.readPayloadState(g.root).active, stamp);
+  assert.equal(swap.readHealth(g.root, stamp).state, 'healthy');
   assert.equal(swap.currentStamp(g.root), stamp);
   assert.equal(swap.guiStamp(g.root, g.guiRoot), stamp);
   assert.equal(swap.verifyPair(g.root, stamp, g.guiRoot), true);
@@ -1319,7 +1386,7 @@ for (const layout of ['factory', 'linked']) {
       const [record] = swap.readPendingSwitches(g.root);
       const r = redeploy(g);
       assert.notEqual(r.status, 0, r.stdout + r.stderr);
-      assert.doesNotMatch(r.stdout, /COMMITTED|activated flows\+GUI/);
+      assert.doesNotMatch(r.stdout, /^ENDED|activated flows\+GUI/m);
       assert.match(r.stdout + r.stderr, /schema drift detected before applying migrations/);
       assert.deepEqual({ ...heldNow(g), ledger: schema(g.db), compat: fs.readFileSync(compat(g), 'utf8'), marker: fs.readFileSync(marker(g), 'utf8'), flows: sha(fs.readFileSync(g.flowsPath)), current: swap.currentStamp(g.root) }, before, 'the hold and the evidence stay');
       assert.deepEqual(samples(g.db), g.data);
@@ -1329,6 +1396,39 @@ for (const layout of ['factory', 'linked']) {
       assert.equal(boot(g).started, false, 'held at the next boot');
       sqlite(g.db, index);
       assertRedeployed(g);
+    } finally { g.real.cleanup(); }
+  });
+}
+
+// Neither health outcome below earns a success. The switch ended the "held" state
+// after verify-head; an unverified start removes the note as well (known limit,
+// references/repair.md), a failed one is held again by deploy.sh.
+for (const outcome of ['unverified', 'failed']) {
+  test(`real deploy: the deploy run again ends with a health check that is ${outcome}: no success`, async () => {
+    const g = await heldOnRealDeploy((real) => cutRetryAt73({ real }));
+    try {
+      contradict(g);
+      assertFactoryHeld(g, CONTRADICTED);
+      g.real.setOutcome(outcome);
+      const r = redeploy(g, { NODE_RED_INIT_TIMEOUT: '2', NODE_RED_HEALTH_TIMEOUT: '2' });
+      assert.doesNotMatch(r.stdout, /^ENDED 0|committing payload|self-check PASSED/m);
+      assert.deepEqual(schema(g.db), g.to);
+      assert.deepEqual(samples(g.db), g.data);
+      const state = swap.readPayloadState(g.root);
+      const stamp = swap.currentStamp(g.root);
+      assert.ok(stamp && stamp !== SERVED);
+      if (outcome === 'unverified') {
+        assert.match(r.stdout, /^ENDED unverified /m);
+        assert.deepEqual([state.state, state.active, swap.readHealth(g.root, stamp).state], ['unverified', stamp, 'activated']);
+        assert.ok(!fs.existsSync(path.join(g.root, 'DEPLOY-HELD')), 'known limit: the note is gone');
+        assert.ok(fs.existsSync(marker(g)), 'the capture marker is kept until a check passes');
+      } else {
+        assert.notEqual(r.status, 0);
+        assert.doesNotMatch(r.stdout, /^ENDED/m);
+        assert.deepEqual([state.state, state.writer, swap.readHealth(g.root, stamp).state], ['held', 'deploy.sh', 'failed']);
+        assert.ok(fs.existsSync(path.join(g.root, 'DEPLOY-HELD')));
+        assert.equal(boot(g).started, false, 'held at the next boot');
+      }
     } finally { g.real.cleanup(); }
   });
 }

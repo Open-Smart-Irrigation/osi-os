@@ -1001,15 +1001,15 @@ its own comment.
 A gateway whose upgrade was cut can be held by the boot (`payload-state.json`
 says `"state":"held"`, `"writer":"node-red.init"`). The hold ends one way: the
 ordinary deploy run again migrates to the head, verifies it and switches the
-new payload in. The `DEPLOY-HELD` note stays until that payload's health check
-passes or ends unverified. There is no manual release, no recovery command and
+new payload in. Success is a health check that passed: "committing payload" in
+the deploy output, and state and health record `healthy`. There is no manual release, no recovery command and
 no file to edit. Nothing starts the old payload.
 
 The first `HELD:` line decides:
 
 | The line says | Do |
 |---|---|
-| a migration's new body is stamped, the record of an earlier attempt is gone, a schema record contradicts the database, no record explains the advance, or the reached payload cannot be started | Run the deploy again, the same way |
+| a migration's new body is stamped, a retry was refused, the record of an earlier attempt is gone, a schema record contradicts the database, no record explains the advance, or the reached payload cannot be started | Run the deploy again, the same way |
 | the schema the served flows ran on cannot be established, without naming a contradiction | Do not deploy. Record the evidence below and escalate |
 
 Before any deploy on a held gateway, and again after one that refused, copy off
@@ -1045,8 +1045,16 @@ Escalate to the gateway's owner and the release lead, with the list above, when:
 - a pending record, the capture or its schema record is missing, unreadable or
   changed since it was recorded.
 
+Known limit: the `held` state ends at the switch, after verify-head and before
+the health check. An unverified check also removes the `DEPLOY-HELD` note, and
+the new payload runs as `unverified`. That is not success; the next deploy owes
+its check. A failed check is held again by the deploy. Changing this is separate
+work. On a linked gateway whose reconcile rewrote checksums, a lost record is not
+recognised: the served payload's record is then no subset of the live ledger.
+
 Leave the gateway held while escalated. Do not remove a pending record, the
 capture or the hold, and do not edit a ledger row or a fingerprint. A deploy
 that refuses before its first migration of the retry keeps the hold and the
 carried record. That record's directory may then hold only
-`pending-switch.json`; the next deploy takes it over.
+`pending-switch.json`; the next deploy takes it over. That record does not let
+the old payload start, at the next boot or after a later cut.
