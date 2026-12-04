@@ -115,13 +115,13 @@ function observeOracle(run, record, options) {
     },
     enter(eui, key) {
       record('valve-writer-enter', key, { eui });
-      if (!options.holdReservation || key !== 'manual-cancel') return;
-      record('pre-cancel-wait', key);
+      if (!options.heldAdmissions?.includes(key)) return;
+      record('writer-gate-wait', key, { eui });
       const deadline = hostNow() + 10000;
       return new Promise((resolve, reject) => {
         const poll = () => {
-          if (fs.existsSync(path.join(run, 'release-pre-cancel'))) resolve();
-          else if (hostNow() >= deadline) reject(new Error('event trace gate timed out: pre-cancel'));
+          if (fs.existsSync(path.join(run, 'release-writer-' + key))) resolve();
+          else if (hostNow() >= deadline) reject(new Error('event trace writer gate timed out: ' + key));
           else nativeSetTimeout(poll, 5);
         };
         poll();

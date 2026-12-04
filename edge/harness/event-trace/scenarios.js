@@ -23,6 +23,13 @@ const DAILY_WRITE_CASES = ['daily-save-writer', 'daily-policy-pause-writer'];
 const DAILY_POLICY = 'ca010000-0000-4000-8000-000000000002';
 const ONCE_GRACE_CASES = ['once-grace-expired-in-writer', 'once-grace-still-inside'];
 const SCHEDULER_CASES = ['scheduler-tie', 'scheduler-tie-open-first', 'scheduler-tie-clock-first'];
+const heldAdmissions = name => {
+  if (name === 'pre-reservation') return ['manual-cancel'];
+  if (['two-valves-close-cancel-first', 'two-valves-close-open-first'].includes(name)) {
+    return ['cancel-a', 'second-open-a'];
+  }
+  return [];
+};
 const heldTieWorker = name => name === 'scheduler-tie-open-first' ? 'valve-clock-tick' :
   name === 'scheduler-tie-clock-first' ? 'daily-schedule-0600' : null;
 
@@ -459,6 +466,24 @@ async function twoValves(h, order, operation, { once = false, blockB = false } =
     h.checkpoint('b-close-bookkeeping-committed', { ...bookkeeping, device: SECOND_VALVE });
   }
   h.radio.release();
+  if (h.side === 'node-red' && !cancel && !blockB) {
+    // Delay each admitted callback until its predecessor's HTTP and audit
+    // work are visible. Both waiters joined before the B progress check.
+    for (const [index, kind] of order.entries()) {
+      const id = requests[kind].id;
+      await h.waitRuntime('writer-gate-wait', id);
+      const predecessor = index === 0 ? openA : calls[index - 1];
+      await h.finish(predecessor);
+      if (index === 0 || order[index - 1] === 'open') {
+        const minutes = index === 0 ? 2 : 4;
+        await until('preceding A open audit committed before writer continues', () => h.sql.openAuditCount(VALVE, minutes) === 1);
+        assert.equal(predecessor.status, 202);
+      }
+      assert(!calls[index].responded);
+      h.checkpoint('a-predecessor-settled', { next: id, previousStatus: predecessor.status });
+      h.releaseGate('writer-' + id);
+    }
+  }
   if (blockB) {
     await until('B reaches the controlled radio hold', () => h.radio.held(blockGate));
     assert(!callB.responded && !h.radio.cancelled(blockGate));
@@ -501,19 +526,19 @@ async function preReservation(h) {
   await h.waitRuntime('reservation-wait', VALVE);
   assert.equal(h.sql.state().length, 0);
   const cancel = h.send(CANCEL);
-  await h.waitRuntime('valve-writer-wait', CANCEL.id);
+  await h.waitRuntime('http-entry', CANCEL.id);
   assert.equal(h.enqueues(VALVE).length, 0);
   h.checkpoint('cancel-before-reservation-commit');
   h.releaseGate('reservation');
   if (h.side === 'node-red') {
-    await h.waitRuntime('pre-cancel-wait', CANCEL.id);
+    await h.waitRuntime('writer-gate-wait', CANCEL.id);
     await h.finish(open);
     assert.equal(open.status, 202);
     assert.equal(h.sql.state()[0]?.queue_id, open.json?.queue_id);
     assert.equal(h.sql.target(VALVE), 'OPEN');
     assert(!cancel.responded && !h.eventsAfter('cancel-before-reservation-commit').some(e => e.rpc === 'getQueue'));
     h.checkpoint('pre-cancel-after-open-202', { receipt: open.json.queue_id });
-    h.releaseGate('pre-cancel');
+    h.releaseGate('writer-' + CANCEL.id);
   }
   await Promise.all([h.finish(open), h.finish(cancel)]);
   await h.settle();
@@ -646,5 +671,5 @@ module.exports = {
     'scheduler-tie-clock-first': h => schedulerTie(h, heldTieWorker('scheduler-tie-clock-first')),
     'snapshot-abort': snapshotAbort,
   },
-  seedScenario, historyUplink, historyWindow, heldTieWorker, SCHEDULER_CASES, ONCE_GRACE_CASES, DAILY_WRITE_CASES, SENSOR, SENSOR_TOPIC, VALVE,
+  seedScenario, historyUplink, historyWindow, heldTieWorker, heldAdmissions, SCHEDULER_CASES, ONCE_GRACE_CASES, DAILY_WRITE_CASES, SENSOR, SENSOR_TOPIC, VALVE,
 };

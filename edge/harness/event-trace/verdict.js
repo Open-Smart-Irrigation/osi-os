@@ -11,6 +11,7 @@ const crossValve = [
   'two-valves-close-cancel-first', 'two-valves-close-open-first', 'two-valves-once-cancel',
 ];
 const blocked = 'two-valves-blocking-control';
+const parentC = "79e1aefc1a00324de93bdd88ee78734fcf1f1f54";
 const abort = 'snapshot-abort';
 const profiles = {
   full: Object.keys(cases),
@@ -32,7 +33,9 @@ function proof(file, profile, expectedHead) {
   requireEvidence(receipt.g2 === 'open' && receipt.repetitions === 3 && receipt.head === expectedHead &&
     receipt.exitCode !== 2 && !receipt.error, 'receipt is incomplete or source commit differs');
 
-  const summary = { profile, head: receipt.head, binarySha256: receipt.binarySha256, strictExit: receipt.exitCode,
+  requireEvidence(receipt.candidateRef === (profile === 'parent-c' ? parentC : expectedHead) &&
+    receipt.candidateControl === (profile === 'global-control' ? 'shared-writer' : 'none'), 'candidate pin or control differs');
+  const summary = { profile, head: receipt.head, candidateRef: receipt.candidateRef, binarySha256: receipt.binarySha256, strictExit: receipt.exitCode,
     runs: 0, pairs: 0, traceControls: 0, crossValve: [], onceGrace: [], dailyWrites: [] };
   for (const name of profiles[profile]) {
     const test = receipt.scenarios[name];

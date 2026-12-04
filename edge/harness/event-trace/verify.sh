@@ -101,6 +101,14 @@ fi
   go build -tags eventtrace -trimpath -o "$out/osi-edge" ./cmd/osi-edge
 )
 go version -m "$out/osi-edge" > "$out/go-build.txt"
+modified=false
+[[ "$control" == none ]] || modified=true
+awk -v revision="$candidate" -v modified="$modified" '
+    $1 == "build" && $2 == "vcs.revision=" revision { match_revision++ }
+    $1 == "build" && $2 == "vcs.modified=" modified { match_modified++ }
+    END { exit (match_revision != 1 || match_modified != 1) }
+' "$out/go-build.txt" || fail 'candidate build metadata does not match its pinned checkout'
+export OSI_TRACE_CANDIDATE_COMMIT="$candidate" OSI_TRACE_CANDIDATE_CONTROL="$control"
 sha256sum "$out/osi-edge" "$OSI_TRACE_CLOCK_LIB" >> "$OSI_TRACE_INPUTS"
 status=0
 "$driver" edge/harness/event-trace/paired.js "$out/paired" "$out/osi-edge" "$@" || status=$?

@@ -18,7 +18,7 @@ const { startRadio } = require('./radio');
 const { auditEvidence, compareTraces } = require('./compare');
 const { measuredControls, auditOrder } = require('./controls');
 const { compareSchedulerOutcome } = require('./scheduler-outcome');
-const { cases, seedScenario, historyUplink, historyWindow, heldTieWorker, SCHEDULER_CASES, SENSOR_TOPIC, VALVE } = require('./scenarios');
+const { cases, seedScenario, historyUplink, historyWindow, heldTieWorker, heldAdmissions, SCHEDULER_CASES, SENSOR_TOPIC, VALVE } = require('./scenarios');
 const { clockNow, setClock, fixedAnchor, schedulerBoot } = require('./clock');
 
 const load = createRequire(path.join(ROOT, 'scripts/fixtures/release-smoke/package.json'));
@@ -29,6 +29,7 @@ async function runSide(side, run, scenario, inputs) {
   const startTime = performance.now();
   const schedulerTie = SCHEDULER_CASES.includes(scenario);
   const holdTieWorker = heldTieWorker(scenario);
+  const admissions = heldAdmissions(scenario);
   const clock = path.join(run, schedulerTie ? 'scheduler.clock' : 'wall.clock');
   setClock(clock, inputs.anchor);
   const trace = { version: 2, side, scenario, anchor: inputs.anchor, startUnixMs: performance.timeOrigin + startTime,
@@ -130,7 +131,7 @@ async function runSide(side, run, scenario, inputs) {
     if (auditVisibility) fs.copyFileSync(path.join(__dirname, 'audit-visibility.sql'), path.join(generation, 'audit-visibility.sql'));
     if (side === 'node-red') {
       write(path.join(generation, 'trace-radio.json'), { url: radio.url, liveTimers: true, schedulerTie, holdTieWorker,
-        holdAudit, holdReservation, auditVisibility });
+        holdAudit, holdReservation, auditVisibility, heldAdmissions: admissions });
       let child;
       const pending = startNodeRed({ ...common, threadpoolSize: 2, onSpawn: process => { child = process; },
         extraEnv: { LD_PRELOAD: inputs.oracleClockLib, OSI_TRACE_CLOCK_FILE: clock } });
@@ -280,7 +281,7 @@ async function runSide(side, run, scenario, inputs) {
     for (const close of [
       () => {
         if (generation) {
-          for (const gate of ['audit', 'reservation', 'pre-cancel', ...(holdTieWorker ? ['tie-' + holdTieWorker] : [])]) {
+          for (const gate of ['audit', 'reservation', ...admissions.map(id => 'writer-' + id), ...(holdTieWorker ? ['tie-' + holdTieWorker] : [])]) {
             fs.writeFileSync(path.join(generation, 'release-' + gate), '');
           }
         }
@@ -387,6 +388,7 @@ async function main() {
   const out = path.resolve(destination);
   fs.mkdirSync(out);
   const receipt = { version: 2, oracleRef: PIN, head: git('rev-parse', 'HEAD'),
+    candidateRef: process.env.OSI_TRACE_CANDIDATE_COMMIT, candidateControl: process.env.OSI_TRACE_CANDIDATE_CONTROL,
     command: process.argv, exitCode: 2, scenarios: {}, repetitions, parallelSides: 1, g2: 'open',
     openGates: ['independent rerun and review of the pinned evidence and successor changes',
       'linked dirty-key writes and selection; the fold is restricted to the unlinked fixture',
