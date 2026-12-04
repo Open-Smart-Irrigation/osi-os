@@ -204,7 +204,7 @@ async function runSide(side, run, scenario, inputs) {
         return events.slice(index + 1);
       },
       finding(name, data) { trace.findings[name] = data; },
-      send: stimulus => ingress.send(stimulus, token),
+      send: (stimulus, actor) => ingress.send(stimulus, actor ? authorization(actor) : token),
       async inspect(url) {
         const response = await request(backend.http, 'GET', url, undefined, { authorization: token });
         assert.equal(response.status, 200, url);

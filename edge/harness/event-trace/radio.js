@@ -39,10 +39,12 @@ async function startRadio(run, emit, { recordReplies = false } = {}) {
             gate.call = call;
             gate.release = () => {
               if (call.cancelled) throw new Error('held radio RPC expired before release');
+              gate.releaseMs = performance.now();
               emit({ type: 'barrier-release', source: SOURCE, id: gate.id, rpc });
               gate.release = null;
               respond();
             };
+            gate.heldMs = performance.now();
             emit({ type: 'barrier-held', source: SOURCE, id: gate.id, rpc });
           });
         };
@@ -68,6 +70,7 @@ async function startRadio(run, emit, { recordReplies = false } = {}) {
       barrier = { id, rpc, eui };
     },
     held: () => typeof barrier?.release === 'function',
+    timing: () => ({ heldMs: barrier?.heldMs, releaseMs: barrier?.releaseMs }),
     release: () => {
       if (!barrier?.release) throw new Error('no radio reply held');
       barrier.release();

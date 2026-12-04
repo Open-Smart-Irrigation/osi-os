@@ -28,12 +28,14 @@ async function startIngress(upstream, emit) {
       });
       call.forwarded = true;
       const response = await forwarded;
+      call.receivedMs = performance.now();
       call.responded = true;
       call.status = response.status;
       const headers = Object.fromEntries(HEADERS.filter(key => key in response.headers).map(key => [key, response.headers[key]]));
       const text = response.raw.toString('utf8');
       let body;
       try { body = { json: JSON.parse(text) }; } catch { body = { text }; }
+      call.json = body.json;
       emit({ id, type: 'http-response', source: SOURCE, status: response.status, headers, ...body });
       res.writeHead(response.status, headers).end(response.raw);
     } catch (error) {
@@ -48,7 +50,7 @@ async function startIngress(upstream, emit) {
   return {
     send({ id, path, body }, authorization) {
       if (pending.has(id)) throw new Error('duplicate stimulus ' + id);
-      const call = { arrived: false, forwarded: false, responded: false };
+      const call = { arrived: false, forwarded: false, responded: false, sentMs: performance.now() };
       pending.set(id, call);
       call.done = request(listener.address().port, 'POST', path, body, {
         authorization, 'x-osi-trace-stimulus': id,

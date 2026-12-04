@@ -23,14 +23,17 @@ function seedScenario(db, name, anchor) {
     device.run(SENSOR, 'Trace sensor', 'KIWI_SENSOR', null, at, at, at);
   }
   if (name.startsWith('two-valves')) {
-    device.run(SECOND_VALVE, 'Second trace valve', 'STREGA_VALVE', 'CLOSED', at, at, at);
+    device.run(SECOND_VALVE, 'Second trace valve', 'STREGA_VALVE', 'OPEN', at, at, at);
+    db.prepare(`INSERT INTO users(id, username, password_hash, user_uuid, role, created_at)
+      VALUES (111, 'trace-viewer', 'unused', 'trace-viewer-id', 'viewer', ?)`).run(at);
   }
   if (name === 'scheduler-tie') {
     db.prepare('INSERT INTO device_data(deveui, recorded_at, swt_1, swt_2, swt_3) VALUES (?, ?, 45, 45, 45)').run(SENSOR, at);
     db.exec(`INSERT INTO irrigation_schedules(irrigation_zone_id, threshold_kpa, duration_minutes, enabled, trigger_metric)
       VALUES (110, 30, 2, 1, 'SWT_AVG')`);
   }
-  if (name === 'timer-cancel' || name.startsWith('restart-open') || name === 'scheduler-tie') {
+  if (name === 'timer-cancel' || name.startsWith('restart-open') || name === 'scheduler-tie' ||
+      name === 'two-valves-once-cancel') {
     const planned = name === 'scheduler-tie' ? schedulerBoot + 45 * 60000 : anchor - 1000;
     db.prepare(`INSERT INTO valve_schedules(schedule_uuid, device_eui, kind, fire_at, duration_minutes, timezone, once_state)
       VALUES (?, ?, 'ONCE', ?, 2, 'UTC', 'PENDING')`).run(SCHEDULE, VALVE, new Date(planned).toISOString());
@@ -207,23 +210,27 @@ const cancelFor = (device, id) => ({ ...CANCEL, id, path: '/api/v1/valves/' + de
 const openFor = (device, id, minutes) => ({ ...OPEN, id, path: '/api/valve/' + device,
   body: { ...OPEN.body, duration_minutes: minutes } });
 
-async function twoValves(h, order) {
-  const openB = h.send(openFor(SECOND_VALVE, 'open-b', 3));
-  await h.finish(openB);
-  assert.equal(openB.status, 202);
-  await h.settle();
-  const existing = h.sql.state().find(e => e.device_eui === SECOND_VALVE);
-  assert(existing?.queue_id, 'second valve needs its own receipt');
-  anchorExpectation(h, 'b', existing);
+const B_PROGRESS_LIMIT_MS = 1000;
+
+async function twoValves(h, order, operation, once = false) {
+  const cancel = operation === 'cancel';
+  const requestB = cancel ? cancelFor(SECOND_VALVE, 'cancel-b') :
+    { id: 'close-b', path: '/api/valve/' + SECOND_VALVE, body: { action: 'CLOSE' } };
+  let existing;
+  if (cancel) {
+    const openB = h.send(openFor(SECOND_VALVE, 'open-b', 3));
+    await h.finish(openB);
+    assert.equal(openB.status, 202);
+    await h.settle();
+    existing = h.sql.state().find(e => e.device_eui === SECOND_VALVE);
+    assert(existing?.queue_id, 'second valve needs its own receipt');
+    anchorExpectation(h, 'b', existing);
+  }
 
   h.radio.arm('a/enqueue-reply', 'enqueue', VALVE);
-  const openA = h.send(openFor(VALVE, 'hold-a', 2));
-  await captureAttempt(h);
-  const cancelB = h.send(cancelFor(SECOND_VALVE, 'cancel-b'));
-  await h.waitRuntime('valve-writer-wait', 'cancel-b');
-  if (h.side === 'node-red') await h.finish(cancelB);
-  h.checkpoint('b-during-held-a', { bResponded: cancelB.responded, bQueueLength: h.radio.queue(SECOND_VALVE).length });
-  h.finding('secondValveProgress', { bResponded: cancelB.responded, bQueueLength: h.radio.queue(SECOND_VALVE).length });
+  const tickA = once ? h.tick(ONCE) : null;
+  const openA = once ? null : h.send(openFor(VALVE, 'hold-a', 2));
+  const heldReceipt = await captureAttempt(h);
   const requests = { cancel: cancelFor(VALVE, 'cancel-a'), open: openFor(VALVE, 'second-open-a', 4) };
   const calls = [];
   for (const kind of order) {
@@ -232,15 +239,56 @@ async function twoValves(h, order) {
     assert(h.radio.held() && !calls.at(-1).responded);
   }
   h.checkpoint('two-a-waiters', { arrivalOrder: order });
+
+  const denied = h.send({ ...requestB, id: 'ungranted-b' }, { userId: 111, username: 'trace-viewer' });
+  await h.finish(denied);
+  h.check('scoped viewer cannot mutate B', denied.status === 403 || denied.status === 404);
+  h.check('denial leaves B queue untouched', h.radio.queue(SECOND_VALVE).length === (cancel ? 1 : 0));
+
+  const callB = h.send(requestB);
+  const remaining = () => Math.max(0, callB.sentMs + B_PROGRESS_LIMIT_MS - performance.now());
+  try { await until('second valve response during the held A enqueue', () => callB.responded, remaining()); }
+  catch (error) {
+    if (!error.message.startsWith('timed out waiting for ')) throw error;
+  }
+  const bResponded = callB.responded && callB.receivedMs - callB.sentMs <= B_PROGRESS_LIMIT_MS && h.radio.held();
+  const bQueue = h.radio.queue(SECOND_VALVE);
+  const aQueue = h.radio.queue(VALVE);
+  const aRow = h.sql.state().find(e => e.device_eui === VALVE);
+  const bRow = h.sql.state().find(e => e.device_eui === SECOND_VALVE);
+  const bReported = h.sql.reported(SECOND_VALVE);
+  const bTarget = h.sql.target(SECOND_VALVE);
+  const bEnqueue = h.enqueues(SECOND_VALVE).at(-1)?.effect;
+  const correctB = cancel
+    ? callB.status === 200 && callB.json?.expectation_id === existing.expectation_id &&
+      callB.json?.confirmation === 'queue_flushed' && !bQueue.includes(existing.queue_id) &&
+      bRow?.reconciliation_state === 'CANCELLED'
+    : callB.status === 202 && callB.json?.deveui === SECOND_VALVE && callB.json.action === 'CLOSE' &&
+      callB.json.queue_id === bEnqueue?.id && bEnqueue.port === 1 && bEnqueue.hex === '30' &&
+      bQueue.includes(bEnqueue.id) && bRow?.queue_id === bEnqueue.id && bRow.phase === 'ACCEPTED' && bTarget === 'CLOSED';
+  h.check('B completed within 1000 ms before releasing A', bResponded);
+  h.check('B settled its own requested effect during the hold', Boolean(correctB));
+  h.check('A still owns its attempted open and B still reports OPEN',
+    aRow?.phase === 'ATTEMPTED' && aQueue.length === 1 && aQueue[0] === heldReceipt && bReported === 'OPEN');
+  h.checkpoint('b-during-held-a', { bResponded, bQueueLength: bQueue.length });
   h.radio.release();
-  await Promise.all([openA, cancelB, ...calls].map(h.finish));
+  await Promise.all([openA, callB, ...calls].filter(Boolean).map(h.finish));
+  if (tickA) assert.ifError((await tickA).error);
   await h.settle();
+  const fromTimeOriginMs = performance.timeOrigin;
+  const progress = { operation, once, boundMs: B_PROGRESS_LIMIT_MS, bResponded, correctB: Boolean(correctB),
+    bReported, bTarget, bQueue, aQueue, heldReceipt, bStatus: callB.status, sentMs: callB.sentMs,
+    receivedMs: callB.receivedMs, elapsedMs: callB.receivedMs - callB.sentMs, fromTimeOriginMs,
+    ...h.radio.timing(), runtime: h.runtimeEvents().filter(e => e.key === requestB.id) };
+  h.check('B entry was recorded by the product', progress.runtime.some(e => e.kind === 'http-entry'));
+  h.finding('secondValveProgress', progress);
   const ids = order.map(kind => requests[kind].id);
   const admitted = h.runtimeEvents().filter(e => e.kind === 'valve-writer-enter' && ids.includes(e.key)).map(e => e.key);
-  assert.equal(admitted.length, 2, 'missing same-valve admissions');
+  assert.deepEqual(admitted, ids, 'same-valve waiters crossed');
   h.finding('sameValveAdmission', { requested: ids, admitted });
   const second = h.sql.state().find(e => e.device_eui === VALVE && e.expectation_id !== h.identities['open/expectation']);
   anchorExpectation(h, 'a2', second);
+  if (!cancel) anchorExpectation(h, 'b-close', h.sql.state().find(e => e.device_eui === SECOND_VALVE));
   h.checkpoint('settled');
 }
 
@@ -351,8 +399,11 @@ module.exports = {
     'timer-cancel': timerCancel, 'ack-history': ackHistory,
     'restart-open-young': h => restartOpen(h, 250), 'restart-open-old': h => restartOpen(h, 1750),
     'audit-hold': auditHold, 'pre-reservation': preReservation, 'post-ack-cancel': postAckCancel,
-    'two-valves-cancel-first': h => twoValves(h, ['cancel', 'open']),
-    'two-valves-open-first': h => twoValves(h, ['open', 'cancel']),
+    'two-valves-cancel-first': h => twoValves(h, ['cancel', 'open'], 'cancel'),
+    'two-valves-open-first': h => twoValves(h, ['open', 'cancel'], 'cancel'),
+    'two-valves-close-cancel-first': h => twoValves(h, ['cancel', 'open'], 'close'),
+    'two-valves-close-open-first': h => twoValves(h, ['open', 'cancel'], 'close'),
+    'two-valves-once-cancel': h => twoValves(h, ['cancel', 'open'], 'cancel', true),
     'scheduler-tie': schedulerTie, 'snapshot-abort': snapshotAbort,
   },
   seedScenario, historyUplink, SENSOR, SENSOR_TOPIC, VALVE,

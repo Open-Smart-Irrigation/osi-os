@@ -86,6 +86,7 @@ function observeSql(file, { concurrent = false, abortSnapshot = false } = {}) {
       historyCount: device => history.get(device).count,
       auditCount: () => db.prepare('SELECT count(*) AS n FROM actuator_log').get().n,
       target: device => db.prepare('SELECT target_state FROM devices WHERE deveui=?').get(device).target_state,
+      reported: device => db.prepare('SELECT current_state FROM devices WHERE deveui=?').get(device).current_state,
       schedulerState(device) {
         const rows = (sql, ...args) => db.prepare(sql).all(...args).map(row => ({ ...row }));
         return {
