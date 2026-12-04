@@ -79,11 +79,10 @@ water sensor array, read over I2C by a Dragino LSN50 running OSI custom
 firmware (`feature/chameleon-i2c-reader`, standalone repo, not part of
 osi-os). The LSN50 uplink (FPort 2, LSN50 MOD=2 "3ADC+IIC" frame) carries a
 Chameleon extension: per-channel temperature-compensated and raw resistances,
-a status byte, soil temperature, and (V1 payload) an 8-byte array ID. Three
-payload versions exist and are all decoded —
-`conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs/dragino_lsn50_decoder.js`,
-functions `decodeChameleonV1`/`V2`/`V3` (dispatched by
-`isChameleonV1Frame`/`V2Frame`/`V3Frame` on byte 8 of the payload).
+a status byte, soil temperature, and (V1 payload) an 8-byte array ID. Bootstrap
+uses `dragino_lsn50_decoder.js` for V1 and V2. Both gateway profiles also carry
+`dragino_lsn50_im6_decoder.js`, the separate qualification codec that adds V3.
+Each codec identifies the version using byte 8 of the payload.
 
 **V3 (VIA IM6 module):** a 41-byte frame, version byte 3. It adds
 `Chameleon_Data_Invalid`, `_Module_Status`, `_Ref_Ohm` and `_Ref_OK` to the V1
@@ -102,10 +101,11 @@ unlinked V3 canonical row, from a failed diagnostic write, is not dropped from
 the sample window. These checks cover SWT only, not every
 valve decision. **Operator prerequisites:** keep IM6 (V3)
 devices out of irrigated zones until a separate reviewed qualification change
-ships, and read the LSN50 codec back from the device's actual ChirpStack
-profile before any V3 node joins (a profile still on a pre-V3 codec has its V3
-uplinks dropped by "Decode LSN50", "Build Telemetry" and the third-party forward:
-nothing is recorded, mirrored or forwarded). **Residuals:** a V3 canonical row whose
+ships. Before any V3 node joins, read back the codec from its ChirpStack
+profile and confirm it matches the IM6 qualification codec. If the profile
+uses the default codec, "Decode LSN50" and "Build Telemetry" discard the
+misdecoded V3 uplink. The third-party forward drops every recognized V3 frame.
+**Residuals:** a V3 canonical row whose
 diagnostic write failed is unlinked, so the linked-sample window filter cannot
 see it and conditional irrigation can admit it while the source looks
 qualified; in MOD3 with both sensors enabled a V3 uplink
