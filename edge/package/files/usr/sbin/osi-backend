@@ -25,12 +25,17 @@ current() { [ -f "$CHOICE" ] && head -n1 "$CHOICE" || echo node-red; }
 service_for() { case "$1" in edge) echo osi-edge ;; node-red) echo node-red ;; *) return 1 ;; esac; }
 
 running_program() {
-    local name="$1" pid exe
+    local name="$1" pid exe argv
     shift
     # An init script can have the same comm as its daemon.
     for pid in $(pgrep "$@"); do
         exe="$(readlink "/proc/$pid/exe" 2>/dev/null)" || continue
-        case "${exe##*/}" in "$name"|"$name (deleted)") return 0 ;; esac
+        case "${exe##*/}" in "$name"|"$name (deleted)") ;; *) continue ;; esac
+        if [ "$name" = osi-edge ]; then
+            argv="$(tr '\000' '\n' 2>/dev/null < "/proc/$pid/cmdline")" || continue
+            case "$argv" in /usr/bin/osi-edge|osi-edge) ;; *) continue ;; esac
+        fi
+        return 0
     done
     return 1
 }
@@ -40,7 +45,7 @@ running() {
     # Test seam: a directory of marker files stands in for processes.
     if [ -n "${OSI_BACKEND_RUNNING_DIR:-}" ]; then [ -e "$OSI_BACKEND_RUNNING_DIR/$1" ]; return; fi
     case "$1" in
-        edge) running_program osi-edge -x osi-edge ;;
+        edge) running_program osi-edge -x '^(/usr/bin/)?osi-edge$' ;;
         node-red) running_program node -x node-red ||
             running_program node -f '(^|[[:space:]])/usr/lib/node/node-red/red[.]js([[:space:]]|$)' ;;
     esac
