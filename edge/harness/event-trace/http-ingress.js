@@ -29,6 +29,7 @@ async function startIngress(upstream, emit) {
       call.forwarded = true;
       const response = await forwarded;
       call.responded = true;
+      call.status = response.status;
       const headers = Object.fromEntries(HEADERS.filter(key => key in response.headers).map(key => [key, response.headers[key]]));
       const text = response.raw.toString('utf8');
       let body;

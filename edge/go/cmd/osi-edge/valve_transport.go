@@ -294,7 +294,7 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	case valveTimedClose:
 		frame[0] = 0x40
 	case valveOpen:
-		busy, err := b.conditionalValveHold(ctx, valve, commandID, time.Now())
+		busy, err := b.conditionalValveHold(ctx, valve, commandID, eventTraceNow())
 		if err != nil {
 			return "write_failed", "", err
 		}
@@ -320,7 +320,7 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		return phase, queueID, err
 	}
 
-	now := time.Now()
+	now := eventTraceNow()
 	anchor := now
 	commandedAt := valveISO(now)
 	var trigger any
@@ -368,6 +368,9 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 			return "write_failed", "", errors.Join(err, errors.New("one-time reservation no longer matches the frame"))
 		}
 	} else {
+		if err := eventTraceGate(ctx, "reservation", valve.eui); err != nil {
+			return "write_failed", "", err
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO valve_actuation_expectations(
 		expectation_id, device_eui, zone_id, command_id, commanded_at,
 		commanded_duration_seconds, expected_close_at, flow_rate_lpm, flow_rate_source,
@@ -422,7 +425,7 @@ func (radio *valveRadio) enqueueValveFrame(ctx context.Context, eui string, port
 		QueueItem: &api.DeviceQueueItem{DevEui: eui, FPort: port, Data: frame},
 	})
 	eventTrace("enqueue-continuation", eui)
-	at := jsvalue.Str(valveISO(time.Now()))
+	at := jsvalue.Str(valveISO(eventTraceNow()))
 	queueID = reply.GetId()
 	switch {
 	case err == nil && valveQueueID.MatchString(jsvalue.Trim(queueID)):
@@ -478,7 +481,7 @@ func (b *backend) claimValveAttempt(ctx context.Context, id string, transport *j
 		return err
 	}
 	defer tx.Rollback()
-	now := time.Now()
+	now := eventTraceNow()
 	transport.Set(jsvalue.Property("phase", jsvalue.Str("INTENT")))
 	transport.Set(jsvalue.Property("intent_at", jsvalue.Str(valveISO(now))))
 	_, err = tx.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
@@ -660,7 +663,7 @@ func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, 
 
 	// The live encoder labels manual opens and closes as interval ACKs.
 	const commandType = "SET_STREGA_INTERVAL"
-	at := valveISO(time.Now())
+	at := valveISO(eventTraceNow())
 	detail := jsvalue.Obj(
 		jsvalue.Property("commandId", jsvalue.Str(commandID)),
 		jsvalue.Property("eventUuid", jsvalue.Nil()),
@@ -676,8 +679,14 @@ func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, 
 		jsvalue.Property("reason", jsvalue.Nil()),
 		jsvalue.Property("detail", jsvalue.Nil()),
 	)
-	_, auditErr := b.db.ExecContext(ctx, `INSERT INTO actuator_log(deveui, action, duration_minutes, reason, created_at, irrigation_zone_id)
-		VALUES (?, ?, ?, 'manual_gui', ?, ?)`, valve.eui, action, loggedMinutes, at, actuatorLogZone(valve.zone))
+	auditErr := eventTraceGate(ctx, "audit", "manual")
+	if auditErr == nil {
+		_, auditErr = b.db.ExecContext(ctx, `INSERT INTO actuator_log(deveui, action, duration_minutes, reason, created_at, irrigation_zone_id)
+			VALUES (?, ?, ?, 'manual_gui', ?, ?)`, valve.eui, action, loggedMinutes, at, actuatorLogZone(valve.zone))
+		if auditErr == nil {
+			eventTrace("actuator-log-result", "committed")
+		}
+	}
 	var ledgerErr error
 	if actor == "" || action != valveOpen {
 		_, ledgerErr = b.db.ExecContext(ctx, `INSERT INTO applied_commands

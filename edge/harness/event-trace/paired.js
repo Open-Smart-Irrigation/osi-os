@@ -15,8 +15,10 @@ const { ROOT, PIN, FLOWS, FIXTURE, git, write, prepare, authorization, until } =
 const { observeSql } = require('./sql-trace');
 const { startIngress } = require('./http-ingress');
 const { startRadio } = require('./radio');
-const { firstTraceDifference, reorderEnqueue } = require('./compare');
+const { compareTraces } = require('./compare');
+const { measuredControls, auditOrder } = require('./controls');
 const { cases, seedScenario, historyUplink, SENSOR_TOPIC, VALVE } = require('./scenarios');
+const { clockNow, setClock, fixedAnchor, schedulerBoot } = require('./clock');
 
 const load = createRequire(path.join(ROOT, 'scripts/fixtures/release-smoke/package.json'));
 const UPLINK_SUBSCRIPTION = 'application/+/device/+/event/up';
@@ -24,8 +26,11 @@ const UPLINK_SUBSCRIPTION = 'application/+/device/+/event/up';
 async function runSide(side, run, scenario, inputs) {
   fs.mkdirSync(run);
   const startTime = performance.now();
-  const trace = { version: 1, side, scenario, anchor: inputs.anchor, startUnixMs: performance.timeOrigin + startTime,
-    identities: {}, events: [],
+  const schedulerTie = scenario === 'scheduler-tie';
+  const clock = path.join(run, schedulerTie ? 'scheduler.clock' : 'wall.clock');
+  setClock(clock, inputs.anchor);
+  const trace = { version: 2, side, scenario, anchor: inputs.anchor, startUnixMs: performance.timeOrigin + startTime,
+    pass: inputs.pass, file: inputs.file, identities: {}, events: [], findings: {}, fixture: {}, snapshotAbort: inputs.snapshotAbort,
     timeline: [], generations: [], assertions: [] };
   const { events } = trace;
   const token = authorization();
@@ -50,8 +55,44 @@ async function runSide(side, run, scenario, inputs) {
     // A concurrent append may be between the read and the terminating newline.
     return fs.readFileSync(file, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line));
   }
+
+  function reservationTransactions() {
+    return trace.generations.flatMap(({ runtimeFile }, i) => {
+      const txs = new Map();
+      for (const [index, e] of runtimeEvents(path.join(run, runtimeFile)).entries()) {
+        if (e.kind === 'transaction-begin') txs.set(e.key, { begin: index, operations: [] });
+        if (e.kind === 'transaction-expectation') txs.get(e.tx)?.operations.push({ ...e, index });
+        if (e.kind === 'transaction-commit' && txs.has(e.key)) txs.get(e.key).commit = index;
+      }
+      return [...txs].flatMap(([tx, item]) => {
+        const [insert, snapshot] = item.operations;
+        if (!item.commit || item.operations.length !== 2 || insert.op !== 'INSERT' ||
+            snapshot.op !== 'UPDATE' || insert.key !== snapshot.key) return [];
+        return [{ expectation: insert.key, generation: i + 1, runtimeFile, tx, begin: item.begin,
+          insert: insert.index, snapshot: snapshot.index, commit: item.commit }];
+      });
+    });
+  }
   const runtimeCount = (kind, key) => runtimeEvents(diagnostics)
     .filter(event => event.kind === kind && event.key === key).length;
+
+  async function advanceScheduler(target) {
+    if (side === 'go') {
+      setClock(clock, inputs.anchor + target);
+      return;
+    }
+    const command = path.join(generation, 'advance-request');
+    const receipt = path.join(generation, 'advance-complete');
+    fs.writeFileSync(command + '.new', String(target));
+    fs.renameSync(command + '.new', command);
+    await until('Node native timers advance to ' + target, () => {
+      if (!fs.existsSync(receipt)) return false;
+      const ack = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+      if (ack.error) throw new Error(ack.error);
+      return ack.target === target;
+    });
+    assert.equal(clockNow(clock), inputs.anchor + target);
+  }
 
   async function start() {
     const nextSubscription = subscriptions + 1;
@@ -62,11 +103,34 @@ async function runSide(side, run, scenario, inputs) {
     trace.generations.push({ runtimeFile: path.relative(run, diagnostics) });
     const info = trace.generations.at(-1);
     const common = { run: generation, scoped: true, reuseDb: true, brokers: { local: local.port } };
+    const holdAudit = scenario === 'audit-hold';
+    const holdReservation = scenario === 'pre-reservation';
     if (side === 'node-red') {
-      write(path.join(generation, 'trace-radio.json'), { url: radio.url, liveTimers: true });
-      backend = await startNodeRed({ ...common, threadpoolSize: 2 });
+      write(path.join(generation, 'trace-radio.json'), { url: radio.url, liveTimers: true, schedulerTie, holdAudit, holdReservation });
+      let child;
+      const pending = startNodeRed({ ...common, threadpoolSize: 2, onSpawn: process => { child = process; },
+        extraEnv: { LD_PRELOAD: inputs.oracleClockLib, OSI_TRACE_CLOCK_FILE: clock } });
+      if (schedulerTie) {
+        let startError;
+        pending.catch(error => { startError = error; });
+        try {
+          await until('oracle smoke delay and production timer registrations', () => {
+            if (startError) throw startError;
+            return runtimeCount('smoke-start-delay', 'armed') &&
+              runtimeCount('timer-registration', 'valve-clock-tick') &&
+              runtimeCount('timer-registration', 'daily-schedule-0600');
+          }, 10000);
+          await advanceScheduler(2500);
+        } catch (error) {
+          child?.kill('SIGTERM');
+          throw error;
+        }
+      }
+      backend = await pending;
       const { nodeVersion, sqliteVersion, metadata } = backend.info;
       assert.equal(nodeVersion, '20.18.3');
+      assert.equal(sqliteVersion, '3.44.2');
+      assert.equal(metadata.nodeRed, '3.1.15');
       // The disposable copy uses a different loopback broker port. Check the
       // remaining flow config against the pinned source after undoing that edit.
       const source = JSON.parse(fs.readFileSync(path.join(ROOT, FLOWS)));
@@ -76,8 +140,11 @@ async function runSide(side, run, scenario, inputs) {
       Object.assign(info, { nodeVersion, nodeRedVersion: metadata.nodeRed, sqliteVersion,
         nativeSqliteSha256: sha256File(metadata.nativePaths[0]) });
     } else {
+      if (holdAudit) fs.writeFileSync(path.join(generation, 'hold-audit'), '');
+      if (holdReservation) fs.writeFileSync(path.join(generation, 'hold-reservation'), '');
       backend = await startCommand({ ...common, command: [inputs.binary], bootRunner: true,
-        extraEnv: { CHIRPSTACK_API_URL: radio.url, OSI_EDGE_EVENT_TRACE: diagnostics, GOMAXPROCS: '2' } });
+        extraEnv: { CHIRPSTACK_API_URL: radio.url, OSI_EDGE_EVENT_TRACE: diagnostics,
+          OSI_TRACE_CLOCK_FILE: clock, GOMAXPROCS: '2' } });
       assert(fs.existsSync(diagnostics), 'Go binary needs the eventtrace build tag');
     }
     await until('backend MQTT subscription', () => subscriptions >= nextSubscription);
@@ -90,7 +157,8 @@ async function runSide(side, run, scenario, inputs) {
     fs.mkdirSync(path.dirname(db), { recursive: true });
     fs.copyFileSync(inputs.caseFixture, db);
     trace.fixtureSha256 = sha256File(db);
-    sql = observeSql(db, { concurrent: true });
+    sql = observeSql(db, { concurrent: true, abortSnapshot: scenario === 'snapshot-abort' });
+    trace.fixture.unlinkedBefore = sql.unlinked();
     local = await startLocalBroker();
     local.broker.on('subscribe', (entries, client) => {
       if (client?.id === 'nodered' && entries.some(entry => entry.topic === UPLINK_SUBSCRIPTION)) subscriptions++;
@@ -120,6 +188,20 @@ async function runSide(side, run, scenario, inputs) {
 
     const harness = {
       side, radio, sql, start, checkpoint, identities: trace.identities,
+      advanceScheduler,
+      setClock(at) { setClock(clock, at); assert.equal(clockNow(clock), at); },
+      releaseGate(gate) { fs.writeFileSync(path.join(generation, 'release-' + gate), ''); },
+      logIncludes: marker => fs.readFileSync(path.join(generation, 'backend.log'), 'utf8').includes(marker),
+      enqueues(device) {
+        return events.filter(e => e.type === 'radio-effect' && e.effect.fn === 'enqueue' && e.effect.eui === device);
+      },
+      eventsAfter(marker) {
+        sql.drain(events);
+        const index = events.findLastIndex(e => e.id === marker || e.type === marker);
+        assert(index >= 0, 'missing marker ' + marker);
+        return events.slice(index + 1);
+      },
+      finding(name, data) { trace.findings[name] = data; },
       send: stimulus => ingress.send(stimulus, token),
       async finish(call) {
         await call.done;
@@ -127,6 +209,7 @@ async function runSide(side, run, scenario, inputs) {
         assert(call.responded, 'product HTTP reply missing');
       },
       runtime: runtimeCount,
+      runtimeEvents: () => runtimeEvents(diagnostics),
       waitRuntime: (kind, key, count = 1) => until(kind + ' ' + key,
         () => runtimeCount(kind, key) >= count, 3000),
       settle: () => backend.control.settle(),
@@ -156,77 +239,120 @@ async function runSide(side, run, scenario, inputs) {
       check(label, pass) { trace.assertions.push({ label, pass }); },
     };
     await cases[scenario](harness);
-    harness.check('one open reached ChirpStack',
-      events.filter(e => e.type === 'radio-arrival' && e.rpc === 'enqueue').length === 1);
   } catch (error) {
     trace.error = error.stack;
   } finally {
     const cleanupErrors = [];
     for (const close of [
+      () => {
+        if (generation) {
+          for (const gate of ['audit', 'reservation']) fs.writeFileSync(path.join(generation, 'release-' + gate), '');
+        }
+      },
       () => { if (radio?.held()) radio.cancelled() ? radio.abandon() : radio.release(); },
       () => backend?.stop(),
       () => ingress?.stop(),
       () => publisher && new Promise(resolve => publisher.end(true, resolve)),
       () => local?.close(),
       () => radio?.stop(),
-      () => { sql?.drain(events); sql?.close(); },
+      () => {
+        sql?.drain(events);
+        trace.fixture.unlinkedAfter = sql?.unlinked();
+        sql?.close();
+      },
     ]) {
       try { await close(); } catch (error) { cleanupErrors.push(error.stack); }
     }
+    trace.elapsedMs = Math.round(performance.now() - startTime);
+    trace.reservationTransactions = side === 'node-red' ? reservationTransactions() : [];
     if (cleanupErrors.length) trace.cleanupError = cleanupErrors;
     write(path.join(run, 'trace.json'), trace);
   }
   return trace;
 }
 
+const sides = ['node-red', 'go'];
+const repetitions = 3;
+const complete = trace => !trace.error && !trace.cleanupError;
+const diff = (a, b, options) => complete(a) && complete(b) ? compareTraces(a, b, options) : null;
+
+function onWire(trace) {
+  const indices = trace.events.flatMap((e, i) => /^(radio|http|mqtt)-/.test(e.type) ? [i] : []);
+  return { ...trace, events: indices.map(index => trace.events[index]), rawLocations: indices };
+}
+
+function auditComparison(oracle, candidate) {
+  const positions = [oracle, candidate].map(trace => auditOrder(trace.events));
+  const pair = [oracle, candidate].map((trace, index) => {
+    const { reply202, actuatorLog } = positions[index].positions;
+    const rawLocations = [reply202, actuatorLog].filter(i => i >= 0).sort((a, b) => a - b);
+    return { ...trace, events: rawLocations.map(i => trace.events[i]), rawLocations };
+  });
+  return { oracle: positions[0], candidate: positions[1], comparison: diff(...pair),
+    ruling: 'open: compare 202 versus actuator_log and review trigger-backfill timing' };
+}
+
 function compareRuns(traces, out) {
-  const [oracle, oracleRepeat, candidate, candidateRepeat] = traces;
-  const complete = trace => !trace.error && !trace.cleanupError;
-  const diff = (a, b) => complete(a) && complete(b) ? firstTraceDifference(a, b) : null;
-  const wire = trace => ({ ...trace, events: trace.events.filter(e => /^(radio|http|mqtt)-/.test(e.type)) });
-  const results = {
-    runs: traces.map(({ side, error, cleanupError, assertions, fixtureSha256, generations }) =>
-      ({ side, error, cleanupError, assertions, fixtureSha256, generations })),
-    difference: diff(oracle, candidate),
-    wireDifference: diff(wire(oracle), wire(candidate)),
-    repeat: { oracle: diff(oracle, oracleRepeat), candidate: diff(candidate, candidateRepeat) },
+  const [oracle, candidate] = sides.map(side => traces.filter(trace => trace.side === side));
+  const result = {
+    runs: traces.map(({ side, pass, file, error, cleanupError, assertions, fixtureSha256, generations, findings, elapsedMs }) =>
+      ({ side, pass, file, error, cleanupError, assertions, fixtureSha256, generations, findings, elapsedMs })),
+    pair: oracle.map((expected, i) => ({
+      pass: i + 1,
+      raw: diff(expected, candidate[i], { raw: true }),
+      comparison: diff(expected, candidate[i]),
+      wire: diff(onWire(expected), onWire(candidate[i]), { raw: true }),
+      auditOrder: expected.scenario === 'ack-history' ? auditComparison(expected, candidate[i]) : undefined,
+    })),
+    repeat: Object.fromEntries([oracle, candidate].map(runs => [runs[0].side, runs.slice(1).map(run =>
+      ({ pass: run.pass, comparison: diff(runs[0], run) }))])),
+    controls: [],
   };
-  // Use a measured Go trace, so an unrelated oracle discrepancy cannot
-  // satisfy the control. The cut case has no enqueue acknowledgement by design.
-  if (candidate.scenario !== 'restart-open' && complete(candidate)) {
-    const control = reorderEnqueue(candidate);
-    if (control) {
-      write(path.join(out, 'go-reordered.json'), control);
-      results.negativeControl = firstTraceDifference(candidate, control);
-    }
+  if (traces.every(complete)) {
+    try { result.controls = measuredControls(oracle[0], candidate[0], out); }
+    catch (error) { result.controlError = error.stack; }
   }
-  const controlRequired = candidate.scenario !== 'restart-open';
   const sameFixture = new Set(traces.map(trace => trace.fixtureSha256)).size === 1;
-  if (!traces.every(complete) || !sameFixture || (controlRequired && !results.negativeControl)) results.exitCode = 2;
-  else if (results.difference || Object.values(results.repeat).some(Boolean) ||
-      traces.some(trace => trace.assertions.some(assertion => !assertion.pass))) results.exitCode = 1;
-  else results.exitCode = 0;
-  return results;
+  if (!traces.every(complete) || !sameFixture || result.controlError || result.controls.some(control => !control.pass)) {
+    result.exitCode = 2;
+  } else if (result.pair.some(pair => pair.comparison.differences.length) ||
+      Object.values(result.repeat).flat().some(repeat => repeat.comparison.differences.length) ||
+      traces.some(trace => trace.assertions.some(assertion => !assertion.pass))) result.exitCode = 1;
+  else result.exitCode = 0;
+  return result;
 }
 
 async function main() {
   const [destination, binary, ...selected] = process.argv.slice(2);
-  const names = selected.length ? selected : Object.keys(cases);
-  if (!destination || !binary || names.some(name => !Object.hasOwn(cases, name)) || new Set(names).size !== names.length) {
-    throw new Error('usage: node paired.js NEW_OUTPUT_DIR GO_EVENTTRACE_BINARY [timer-cancel ack-history restart-open]');
+  const requested = selected.length ? selected : Object.keys(cases);
+  if (!destination || !binary || requested.some(name => !Object.hasOwn(cases, name)) ||
+      new Set(requested).size !== requested.length) {
+    throw new Error('usage: node paired.js NEW_OUTPUT_DIR GO_EVENTTRACE_BINARY [CASE ...]');
   }
+  const names = ['snapshot-abort', ...requested.filter(name => name !== 'snapshot-abort')];
   const out = path.resolve(destination);
   fs.mkdirSync(out);
-  const receipt = { version: 1, oracleRef: PIN, head: git('rev-parse', 'HEAD'),
-    command: process.argv, exitCode: 2, scenarios: {} };
+  const receipt = { version: 2, oracleRef: PIN, head: git('rev-parse', 'HEAD'),
+    command: process.argv, exitCode: 2, scenarios: {}, repetitions, parallelSides: 1, g2: 'open',
+    openGates: ['CTO ruling on HTTP 202 versus actuator_log and trigger-backfill visibility',
+      'linked dirty-key writes and selection; the fold is restricted to the unlinked fixture',
+      'calendar/interval timer ordering on the frozen oracle and more boot histories',
+      'valve uplink behind a linked history backlog, other crash points and lifecycle races',
+      'remaining auth, policy, pending/cloud commands, sync workers, and full candidate G2 verification'] };
+  const started = performance.now();
   try {
     const { oracleNode } = oracleExecutable();
-    const inputs = { ...prepare(out, oracleNode), binary: path.resolve(binary), anchor: Date.now() };
-    const files = fs.readdirSync(__dirname).filter(name => name.endsWith('.js'));
+    const oracleClockLib = process.env.OSI_TRACE_CLOCK_LIB;
+    const inputManifest = process.env.OSI_TRACE_INPUTS;
+    assert(oracleClockLib && inputManifest, 'use verify.sh to supply the native clock and offline input manifest');
+    const inputs = { ...prepare(out, oracleNode, { nativeTimerProbe: names.includes('scheduler-tie') }),
+      binary: path.resolve(binary), oracleClockLib };
+    const files = fs.readdirSync(__dirname).filter(name => /\.(js|sh|c)$/.test(name));
     Object.assign(receipt, {
-      anchor: inputs.anchor, fixtureSqlSha256: sha256File(FIXTURE),
+      fixtureSqlSha256: sha256File(FIXTURE),
       fixtureDbSha256: sha256File(inputs.fixtureDb), flowsSha256: sha256File(path.join(ROOT, FLOWS)),
       binarySha256: sha256File(inputs.binary), nodeSha256: sha256File(oracleNode),
+      nativeClockSha256: sha256File(oracleClockLib), inputManifestSha256: sha256File(inputManifest),
       driverSha256: Object.fromEntries(files.map(name => [name, sha256File(path.join(__dirname, name))])),
     });
     process.env.OSI_ORACLE_NODE = inputs.oracleWrapper;
@@ -235,29 +361,44 @@ async function main() {
       const dir = path.join(out, name);
       fs.mkdirSync(dir);
       const caseFixture = path.join(dir, 'fixture.db');
+      const anchor = name === 'scheduler-tie' ? schedulerBoot : fixedAnchor;
       fs.copyFileSync(inputs.fixtureDb, caseFixture);
       const seed = new DatabaseSync(caseFixture);
-      try { seedScenario(seed, name, inputs.anchor); }
+      try { seedScenario(seed, name, anchor); }
       finally { seed.close(); }
       const traces = [];
-      for (const side of ['node-red', 'go']) {
-        for (const pass of ['first', 'repeat']) {
-          traces.push(await runSide(side, path.join(dir, side + '-' + pass), name, { ...inputs, caseFixture }));
+      for (let pass = 1; pass <= repetitions; pass++) {
+        const order = pass % 2 ? sides : [...sides].reverse();
+        for (const side of order) {
+          const run = path.join(dir, side + '-' + pass);
+          const trace = await runSide(side, run, name, { ...inputs, anchor, caseFixture,
+            snapshotAbort: receipt.snapshotAbort, pass, file: path.relative(out, path.join(run, 'trace.json')) });
+          traces.push(trace);
         }
       }
       const result = compareRuns(traces, dir);
+      if (name === 'snapshot-abort') {
+        if (traces.every(complete) && traces.every(trace => trace.findings.snapshotRollback)) {
+          receipt.snapshotAbort = Object.fromEntries(sides.map(side => [side, traces.filter(trace => trace.side === side)
+            .map(trace => ({ ...trace.findings.snapshotRollback, traceFile: trace.file }))]));
+        } else {
+          result.exitCode = 2;
+        }
+      }
       receipt.scenarios[name] = result;
       write(path.join(out, 'receipt.json'), receipt);
       console.log(name + ' exit=' + result.exitCode +
-        ' pair=' + (result.difference?.index ?? 'none') +
-        ' repeats=' + JSON.stringify(Object.fromEntries(Object.entries(result.repeat).map(([side, diff]) => [side, diff?.index ?? null]))) +
-        ' control=' + (result.negativeControl?.index ?? 'none'));
+        ' pair-differences=' + JSON.stringify(result.pair.map(pair => pair.comparison?.differences.length)) +
+        ' repeats=' + JSON.stringify(Object.fromEntries(Object.entries(result.repeat).map(([side, values]) =>
+          [side, values.map(item => item.comparison?.differences.length)]))) +
+        ' controls=' + JSON.stringify(result.controls.map(({ name, pass }) => ({ name, pass }))));
     }
     receipt.exitCode = Math.max(...Object.values(receipt.scenarios).map(result => result.exitCode));
   } catch (error) {
     receipt.error = error.stack;
     console.error(error.stack);
   } finally {
+    receipt.elapsedMs = Math.round(performance.now() - started);
     write(path.join(out, 'receipt.json'), receipt);
   }
   process.exitCode = receipt.exitCode;

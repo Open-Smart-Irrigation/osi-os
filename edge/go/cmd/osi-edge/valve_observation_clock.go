@@ -19,7 +19,7 @@ type valveObservationClock struct {
 }
 
 func (b *backend) checkValveObservationClock() valveObservationClock {
-	clock := valveObservationClock{now: time.Now(), receipt: readValveReceipt(), reason: "trusted"}
+	clock := valveObservationClock{now: eventTraceNow(), receipt: readValveReceipt(), reason: "trusted"}
 	if b.testHooks {
 		return clock
 	}

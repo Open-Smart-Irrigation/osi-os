@@ -54,28 +54,6 @@ function firstDifference(expected, actual, expectedIDs = {}, actualIDs = {}) {
   return null;
 }
 
-function comparableEvents(trace) {
-  if (trace.scenario !== 'ack-history') return trace.events;
-  const { events } = trace;
-  const isMarker = (event, id) => event.type === 'checkpoint' && event.id === id;
-  const start = events.findIndex(event => isMarker(event, 'history-writer-release'));
-  const end = events.findIndex(event => isMarker(event, 'settled'));
-  if (start < 0 || end <= start) return events;
-
-  const comparable = events.slice(0, start + 1);
-  const history = [];
-  for (const event of events.slice(start + 1, end)) {
-    if (event.type === 'sql-effect' && event.table === 'device_data' &&
-        event.operation === 'INSERT' && event.row.deveui === SENSOR) {
-      history.push(event);
-      continue;
-    }
-    if (!isIndependentValveEffect(event)) comparable.push(...history.splice(0));
-    comparable.push(event);
-  }
-  return comparable.concat(history, events.slice(end));
-}
-
 function isIndependentValveEffect(event) {
   if (event.type === 'http-response') return event.id === 'history-open';
   if (event.type !== 'sql-effect') return false;
@@ -93,7 +71,183 @@ function isIndependentValveEffect(event) {
 
 function firstTraceDifference(expected, actual) {
   if (expected.scenario !== actual.scenario) throw new Error('trace scenarios differ');
-  return firstDifference(comparableEvents(expected), comparableEvents(actual), expected.identities, actual.identities);
+  return firstDifference(expected.events, actual.events, expected.identities, actual.identities);
+}
+
+function provenUnlinked(trace) {
+  return trace.fixture?.unlinkedBefore === true && trace.fixture?.unlinkedAfter === true &&
+    !trace.events.some(e => e.table === 'sync_history_dirty_keys' ||
+      (e.table === 'sync_link_state' && e.row.linked !== 0));
+}
+
+function rollbackControl(trace) {
+  const proof = trace.snapshotAbort;
+  return ['node-red', 'go'].every(side => proof?.[side]?.length >= 3 &&
+    proof[side].every(run => run.faultOp === (side === 'go' ? 'INSERT' : 'UPDATE') &&
+      run.expectations === 0 && run.journalWrites === 0 && run.radioArrivals === 0 &&
+      run.status >= 400 && run.traceFile));
+}
+
+function snapshotPair(left, right) {
+  if (!left || !right || left.type !== 'sql-effect' || right.type !== 'sql-effect' ||
+      left.table !== 'valve_actuation_expectations' || right.table !== left.table ||
+      left.operation !== 'INSERT' || right.operation !== 'UPDATE' ||
+      right.journalSeq !== left.journalSeq + 1) return false;
+  const { transport_json: before, ...original } = left.row;
+  const { transport_json: after, ...updated } = right.row;
+  if (before !== null || typeof after !== 'string' || !isDeepStrictEqual(original, updated)) return false;
+  let snapshot;
+  try { snapshot = JSON.parse(after); } catch { return false; }
+  return snapshot?.effect_snapshot !== null && typeof snapshot?.effect_snapshot === 'object' &&
+    !Array.isArray(snapshot.effect_snapshot) && Object.keys(snapshot).length === 1;
+}
+
+function committedReservation(trace, id) {
+  return trace.reservationTransactions?.find(tx => tx.expectation === id &&
+    Number.isInteger(tx.begin) && tx.begin < tx.insert && tx.insert < tx.snapshot && tx.snapshot < tx.commit &&
+    Number.isInteger(tx.commit) && tx.generation > 0);
+}
+
+function historyInsert(e) {
+  return e.type === 'sql-effect' && e.operation === 'INSERT' &&
+    e.table === 'device_data' && e.row.deveui === SENSOR;
+}
+
+function point(entry) {
+  return { events: entry.raw, journalSeq: entry.event.journalSeq, sqliteMs: entry.event.sqliteMs };
+}
+
+function preparedTrace(trace, policy) {
+  const exemptions = [];
+  const raw = trace.events.map((event, index) => ({ event, raw: [trace.rawLocations?.[index] ?? index] }));
+  const folded = [];
+  for (let i = 0; i < raw.length; i++) {
+    const current = raw[i];
+    const next = raw[i + 1];
+    const proof = policy.snapshot && trace.side === 'node-red' && snapshotPair(current.event, next?.event) &&
+      committedReservation(trace, current.event.row.expectation_id);
+    if (!proof) {
+      folded.push(current);
+      continue;
+    }
+    folded.push({ event: { ...current.event, row: next.event.row }, raw: [...current.raw, ...next.raw] });
+    exemptions.push({ rule: 'unlinked-snapshot-in-one-transaction', insert: point(current), snapshot: point(next), proof,
+      rollbackControls: Object.values(trace.snapshotAbort).flat().map(control => control.traceFile) });
+    i++;
+  }
+  if (!policy.history || trace.scenario !== 'ack-history') return { entries: folded, exemptions };
+  const release = policy.mutant ? 'enqueue-ack-during-history' : 'history-writer-release';
+  const start = folded.findIndex(({ event }) => event.type === 'checkpoint' && event.id === release);
+  const end = folded.findIndex(({ event }) => event.type === 'checkpoint' && event.id === 'settled');
+  if (start < 0 || end <= start) return { entries: folded, exemptions };
+  const ordered = folded.slice(0, start + 1);
+  const history = [];
+  for (const entry of folded.slice(start + 1, end)) {
+    const e = entry.event;
+    if (historyInsert(e)) {
+      history.push(entry);
+      continue;
+    }
+    if (!isIndependentValveEffect(e) && !(policy.mutant && e.id === 'history-writer-release')) {
+      ordered.push(...history.splice(0));
+    }
+    ordered.push(entry);
+  }
+  ordered.push(...history, ...folded.slice(end));
+  for (const [index, entry] of ordered.entries()) {
+    if (historyInsert(entry.event) && entry !== folded[index]) {
+      exemptions.push({ rule: 'independent-unlinked-sensor-in-writer-release-window',
+        from: point(entry), comparedIndex: index, fence: folded[start].raw });
+    }
+  }
+  return { entries: ordered, exemptions };
+}
+
+const opaqueId = /[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}|(?<![\da-f])[\da-f]{32}(?![\da-f])/gi;
+
+function normalizeControlled(value, identities, observeUptime, key = '', parent = '') {
+  if (parent === 'attempt_receipt' && key === 'uptime_ms') {
+    observeUptime();
+    return '<host-uptime-ms>';
+  }
+  if (Array.isArray(value)) return value.map(item => normalizeControlled(item, identities, observeUptime, '', key));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(name =>
+      [name, normalizeControlled(value[name], identities, observeUptime, name, key)]));
+  }
+  if (typeof value !== 'string') return value;
+  if (value.startsWith('{') || value.startsWith('[')) {
+    let parsed;
+    try { parsed = JSON.parse(value); } catch { /* The original string is evidence. */ }
+    if (parsed) return { '<json-text>': normalizeControlled(parsed, identities, observeUptime, key) };
+  }
+  return value.replace(opaqueId, known => {
+    const role = identities.get(known.toLowerCase());
+    return role ? '<trace-id:' + role + '>' + (known !== known.toLowerCase() ? ':upper' : '') : known;
+  });
+}
+
+function normalizedEntries(trace, { entries, exemptions }) {
+  const legacy = traceNormalizer(trace.identities || {});
+  const identities = new Map(Object.entries(trace.identities || {}).map(([role, id]) => [id.toLowerCase(), role]));
+  return entries.map(entry => {
+    const { journalSeq, sqliteMs, ...event } = entry.event;
+    const value = trace.version !== 2 ? normalizeEvent(event, legacy) :
+      event.type === 'mqtt-input' ? event : normalizeControlled(event, identities, () => {
+        exemptions.push({ rule: 'host-kernel-uptime-stamp', at: point(entry) });
+      });
+    return { at: point(entry), value };
+  });
+}
+
+// Resynchronise on equal events. Each gap is a positional comparison, so a
+// moved effect remains an insertion/removal or replacement with raw addresses.
+// No event is sorted or discarded by alignment.
+function allDifferences(left, right) {
+  const same = (i, j) => isDeepStrictEqual(left[i].value, right[j].value);
+  const size = (left.length + 1) * (right.length + 1);
+  if (size > 4_000_000) throw new RangeError('trace exceeds alignment budget');
+  const width = right.length + 1;
+  const lcs = new Uint16Array(size);
+  for (let i = left.length - 1; i >= 0; i--) {
+    for (let j = right.length - 1; j >= 0; j--) {
+      const cell = i * width + j;
+      lcs[cell] = same(i, j) ? 1 + lcs[cell + width + 1] : Math.max(lcs[cell + width], lcs[cell + 1]);
+    }
+  }
+  const differences = [];
+  function gap(i, j, endI, endJ) {
+    while (i < endI || j < endJ) {
+      const a = i < endI ? i++ : null;
+      const b = j < endJ ? j++ : null;
+      differences.push({
+        expected: a === null ? null : { index: a, ...left[a] },
+        actual: b === null ? null : { index: b, ...right[b] },
+      });
+    }
+  }
+  let i = 0, j = 0, fromI = 0, fromJ = 0;
+  while (i < left.length && j < right.length) {
+    if (same(i, j)) {
+      gap(fromI, fromJ, i, j);
+      fromI = ++i;
+      fromJ = ++j;
+    } else if (lcs[(i + 1) * width + j] >= lcs[i * width + j + 1]) i++;
+    else j++;
+  }
+  gap(fromI, fromJ, left.length, right.length);
+  return differences;
+}
+
+function compareTraces(expected, actual, { raw = false, mutant = false } = {}) {
+  if (expected.scenario !== actual.scenario) throw new Error('trace scenarios differ');
+  const unlinked = provenUnlinked(expected) && provenUnlinked(actual);
+  const policy = { history: unlinked && !raw, snapshot: unlinked && !raw &&
+    rollbackControl(expected) && rollbackControl(actual), mutant };
+  const a = preparedTrace(expected, policy);
+  const b = preparedTrace(actual, policy);
+  return { differences: allDifferences(normalizedEntries(expected, a), normalizedEntries(actual, b)),
+    exemptions: { expected: a.exemptions, actual: b.exemptions } };
 }
 
 function reorderEnqueue(trace) {
@@ -105,7 +259,7 @@ function reorderEnqueue(trace) {
   return { scenario: trace.scenario, events, identities: trace.identities };
 }
 
-module.exports = { firstDifference, firstTraceDifference, reorderEnqueue };
+module.exports = { compareTraces, firstDifference, firstTraceDifference, historyInsert, isIndependentValveEffect, reorderEnqueue };
 
 if (require.main === module) {
   try {
@@ -117,9 +271,9 @@ if (require.main === module) {
       if (trace.error || trace.cleanupError) throw new Error('incomplete trace: ' + file);
       return trace;
     });
-    const difference = firstTraceDifference(...traces);
-    console.log(JSON.stringify({ difference }, null, 2));
-    process.exitCode = difference ? 1 : 0;
+    const comparison = compareTraces(...traces);
+    console.log(JSON.stringify(comparison, null, 2));
+    process.exitCode = comparison.differences.length ? 1 : 0;
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;

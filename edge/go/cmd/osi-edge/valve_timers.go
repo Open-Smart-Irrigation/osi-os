@@ -23,7 +23,7 @@ func init() {
 func (b *backend) valveClockTick(ctx context.Context) error {
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
-	now := time.Now()
+	now := eventTraceNow()
 	if err := b.emitPendingValvePlans(ctx, now); err != nil {
 		log.Printf("valve snapshots: %v", err)
 	}
@@ -303,7 +303,7 @@ func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no
 	}
 	defer radio.conn.Close()
 	transport := jsvalue.Obj()
-	valveAttemptAt(&transport, time.Now(), false)
+	valveAttemptAt(&transport, eventTraceNow(), false)
 	if err := b.insertClockPush(ctx, id, eui, port, frame, valveJSON(transport)); err != nil {
 		return err
 	}

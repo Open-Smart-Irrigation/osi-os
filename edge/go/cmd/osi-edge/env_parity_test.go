@@ -47,6 +47,7 @@ func TestEnvParityWithNodeRed(t *testing.T) {
 	unsetOnDevice := map[string]string{
 		"OSI_EDGE_GUI_DIR":                "optional static root override; the device uses /usr/lib/node-red/gui by default",
 		"OSI_EDGE_EVENT_TRACE":            "paired host harness seam in the eventtrace build",
+		"OSI_TRACE_CLOCK_FILE":            "paired host clock in the eventtrace build",
 		"OSI_EDGE_TEST_HOOKS":             "T1 harness seam",
 		"OSI_EDGE_TEST_NONCE":             "T1 harness seam",
 		"OSI_EDGE_DB_WATCHDOG":            "deadlock detector for replays; off on a device",

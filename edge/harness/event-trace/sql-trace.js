@@ -16,45 +16,66 @@ const projections = {
 
 const concurrentProjections = {
   ...projections,
+  valve_actuation_expectations: null,
   valve_once_dispatch_intents: ['schedule_uuid', 'device_eui', 'command_id', 'state', 'attempted_at'],
   valve_schedules: ['schedule_uuid', 'device_eui', 'once_state', 'once_fired_at', 'sync_version'],
+  irrigation_schedules: ['irrigation_zone_id', 'enabled', 'last_triggered_at', 'sync_version'],
   valve_schedule_pushes: ['device_eui', 'purpose', 'state', 'error', 'payload_hex'],
   valve_settings: ['device_eui', 'last_clock_sync_queued_at', 'conditional_control_json'],
   devices: ['deveui', 'current_state', 'target_state', 'updated_at', 'deleted_at'],
   actuator_log: ['deveui', 'action', 'duration_minutes', 'reason'],
   device_data: ['deveui', 'uplink_key', 'recorded_at', 'ambient_temperature',
     'relative_humidity', 'light_lux', 'bat_v'],
+  irrigation_occurrences: null,
+  sync_history_dirty_keys: null,
+  zone_valve_assignments: null,
+  sync_link_state: ['peer_node', 'linked'],
 };
 
-function observeSql(file, { concurrent = false } = {}) {
+function observeSql(file, { concurrent = false, abortSnapshot = false } = {}) {
   const db = new DatabaseSync(file);
   try {
     db.exec('PRAGMA busy_timeout=5000');
     db.exec(`BEGIN;
-      CREATE TABLE trace_effects(seq INTEGER PRIMARY KEY, table_name TEXT, operation TEXT, row_json TEXT);`);
+      CREATE TABLE trace_effects(seq INTEGER PRIMARY KEY, table_name TEXT, operation TEXT,
+        row_json TEXT, sqlite_ms INTEGER);`);
     if (!concurrent) db.exec(`CREATE TRIGGER trace_fail_acceptance BEFORE UPDATE OF transport_json ON valve_actuation_expectations
       WHEN json_extract(NEW.transport_json, '$.phase') = 'ACCEPTED'
       BEGIN
         SELECT RAISE(ABORT, 'synthetic acceptance persistence fault');
       END;`);
-    for (const [table, columns] of Object.entries(concurrent ? concurrentProjections : projections)) {
+    if (abortSnapshot) {
+      for (const op of ['INSERT', 'UPDATE']) {
+        db.exec(`CREATE TRIGGER trace_abort_snapshot_${op} BEFORE ${op} ON valve_actuation_expectations
+          WHEN json_type(NEW.transport_json, '$.effect_snapshot') = 'object'
+          BEGIN SELECT RAISE(ABORT, 'trace snapshot abort ${op}'); END;`);
+      }
+    }
+    for (const [table, projection] of Object.entries(concurrent ? concurrentProjections : projections)) {
+      const columns = projection ?? db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name);
+      if (!columns.length) throw new Error('missing trace table: ' + table);
       for (const operation of ['INSERT', 'UPDATE', 'DELETE']) {
         const record = operation === 'DELETE' ? 'OLD' : 'NEW';
-        const fields = columns.map(column => `'${column}', ${record}.${column}`).join(', ');
+        const fields = columns.map(column => {
+          const value = `${record}."${column}"`;
+          return `'${column}', CASE typeof(${value}) WHEN 'blob' THEN json_object('$blob', hex(${value}))
+            WHEN 'text' THEN ${value} || '' ELSE ${value} END`;
+        }).join(', ');
         db.exec(`CREATE TRIGGER trace_${table}_${operation} AFTER ${operation} ON ${table}
           BEGIN
-            INSERT INTO trace_effects(table_name, operation, row_json)
-            VALUES ('${table}', '${operation}', json_object(${fields}));
+            INSERT INTO trace_effects(table_name, operation, row_json, sqlite_ms)
+            VALUES ('${table}', '${operation}', json_object(${fields}),
+              CAST(round(unixepoch('subsec') * 1000) AS INTEGER));
           END;`);
       }
     }
     db.exec('COMMIT');
     const effects = db.prepare('SELECT * FROM trace_effects WHERE seq > ? ORDER BY seq');
-    const current = db.prepare(`SELECT expectation_id, reconciliation_state,
+    const current = db.prepare(`SELECT expectation_id, ${concurrent ? 'device_eui, command_id, ' : ''}reconciliation_state,
       json_extract(transport_json, '$.phase') AS phase,
-      json_extract(transport_json, '$.queue_id') AS queue_id
+      json_extract(transport_json, '$.queue_id') AS queue_id${concurrent ? ", json_extract(transport_json, '$.proof') AS proof" : ''}
       FROM valve_actuation_expectations ORDER BY rowid`);
-    const attempt = concurrent && db.prepare('SELECT command_id, state FROM valve_once_dispatch_intents');
+    const attempt = concurrent && db.prepare('SELECT command_id, state, attempted_at FROM valve_once_dispatch_intents');
     const schedule = concurrent && db.prepare('SELECT once_state FROM valve_schedules');
     const history = concurrent && db.prepare('SELECT count(*) AS count FROM device_data WHERE deveui = ?');
     let seen = 0;
@@ -63,6 +84,12 @@ function observeSql(file, { concurrent = false } = {}) {
       attempt: () => attempt.get(),
       schedule: () => schedule.get(),
       historyCount: device => history.get(device).count,
+      auditCount: () => db.prepare('SELECT count(*) AS n FROM actuator_log').get().n,
+      target: device => db.prepare('SELECT target_state FROM devices WHERE deveui=?').get(device).target_state,
+      unlinked() {
+        return db.prepare('SELECT count(*) AS n FROM sync_link_state WHERE linked=1').get().n === 0 &&
+          db.prepare('SELECT count(*) AS n FROM sync_history_dirty_keys').get().n === 0;
+      },
       integrity: () => db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check),
       lockWriter() {
         db.exec('BEGIN IMMEDIATE');
@@ -71,8 +98,10 @@ function observeSql(file, { concurrent = false } = {}) {
       clearFault: () => db.exec('DROP TRIGGER trace_fail_acceptance'),
       drain(events) {
         for (const row of effects.all(seen)) {
-          events.push({ type: 'sql-effect', source: 'sqlite-committed-trigger', table: row.table_name,
-            operation: row.operation, row: JSON.parse(row.row_json) });
+          const event = { type: 'sql-effect', source: 'sqlite-committed-trigger', table: row.table_name,
+            operation: row.operation, row: JSON.parse(row.row_json) };
+          if (concurrent) Object.assign(event, { journalSeq: row.seq, sqliteMs: row.sqlite_ms });
+          events.push(event);
           seen = row.seq;
         }
       },

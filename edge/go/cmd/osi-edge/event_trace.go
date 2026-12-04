@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"path/filepath"
 	"time"
 
 	"osi-edge/internal/ingest"
@@ -35,14 +36,50 @@ func eventTrace(kind, key string) {
 	row := struct {
 		Kind   string `json:"kind"`
 		Key    string `json:"key"`
-		UnixUS int64  `json:"unixUs"`
-	}{kind, key, time.Now().UnixMicro()}
+		WallMS int64  `json:"wallMs"`
+		MonoMS int64  `json:"monoMs"`
+	}{kind, key, eventTraceNow().UnixMilli(), traceHostMillis()}
 	data, err := json.Marshal(row)
 	if err != nil {
 		log.Fatal(err)
 	}
 	if _, err := eventTraceFile.Write(append(data, '\n')); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func eventTraceTimerAt(name string, at time.Time) {
+	if eventTraceFile != nil {
+		eventTrace("timer-registration", name+"="+at.UTC().Format(time.RFC3339Nano))
+	}
+}
+
+func eventTraceGate(ctx context.Context, gate, key string) error {
+	if eventTraceFile == nil {
+		return nil
+	}
+	dir := filepath.Dir(eventTraceFile.Name())
+	if _, err := os.Stat(filepath.Join(dir, "hold-"+gate)); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	eventTrace(gate+"-wait", key)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "release-"+gate)); err == nil {
+			return nil
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
 	}
 }
 

@@ -61,7 +61,7 @@ func (b *backend) findValve(ctx context.Context, eui string, cancel bool) (valve
 }
 
 func (b *backend) valveUser(w http.ResponseWriter, r *http.Request, cancel bool) (auth.Session, bool) {
-	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
+	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), eventTraceNow().UnixMilli(), b.authSecret)
 	if failure != nil {
 		if failure.Coercion && !cancel {
 			deviceAPICoercionFailure(w)
@@ -121,10 +121,10 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	eventTrace("valve-writer-wait", "command")
+	eventTrace("valve-writer-wait", r.Header.Get("X-OSI-Trace-Stimulus"))
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
-	eventTrace("valve-writer-enter", "command")
+	eventTrace("valve-writer-enter", r.Header.Get("X-OSI-Trace-Stimulus"))
 	var actor storedValue
 	// manual-ingress.js spells auth.userId into this lookup, in both modes
 	// (after the scoped router's bound lookup).
@@ -201,7 +201,7 @@ func (b *backend) valveDispatchScopeProblem(ctx context.Context, eui, actor stri
 func (b *backend) refuseValveDispatch(ctx context.Context, w http.ResponseWriter, eui string, refusal *valveDispatchRefusal) {
 	if refusal.code != "write_failed" {
 		commandID := uuid.NewString()
-		at := valveISO(time.Now())
+		at := valveISO(eventTraceNow())
 		detail := jsvalue.Obj(
 			jsvalue.Property("commandId", jsvalue.Str(commandID)),
 			jsvalue.Property("eventUuid", jsvalue.Nil()),
@@ -326,7 +326,7 @@ func (b *backend) sendValveCommand(w http.ResponseWriter, r *http.Request, valve
 	if refuseMissingActuators(w) {
 		return
 	}
-	requestedAt := time.Now()
+	requestedAt := eventTraceNow()
 	commandID := uuid.NewString()
 	phase, queueID, err := b.dispatchValve(ctx, valve, commandID, action, minutes, options)
 	if err != nil {
@@ -374,6 +374,7 @@ func (b *backend) sendValveCommand(w http.ResponseWriter, r *http.Request, valve
 			)),
 		)
 	}
+	eventTrace("http-send", r.Header.Get("X-OSI-Trace-Stimulus"))
 	respond(w, 202, result...)
 }
 

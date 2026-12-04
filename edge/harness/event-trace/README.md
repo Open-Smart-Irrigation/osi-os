@@ -1,99 +1,37 @@
 # Paired valve event trace
 
-Run `paired.js` for the live ONCE timer racing manual cancellation, enqueue
-acknowledgement during MQTT history intake, and process cut after enqueue.
-The driver records two runs per backend for each scenario. See
-[the design](DESIGN.md) for the schedule and comparison rules.
+`verify.sh` builds the host harness from the checkout's committed HEAD and runs the same valve histories on the pinned Node-RED oracle and Go. It creates a detached source worktree under a new evidence directory. The source worktree starts without dependencies. Keep the evidence directory and worktree together so another reviewer can inspect the exact sources, setup log and raw traces.
 
-Build the test binary with `-tags eventtrace`. The tag enables product-side
-diagnostics and leaves production timers active when the trace driver starts
-the binary. Use Node 22 or newer for the driver and the release-smoke
-dependencies installed under Node 20.18.3 for the oracle.
+## Offline verification
 
-```sh
-cd edge/go
-go build -tags eventtrace -trimpath -o /home/build-user/trace/osi-edge ./cmd/osi-edge
-cd ../..
-node --test --test-concurrency=1 edge/harness/event-trace/compare.test.js
-node edge/harness/event-trace/paired.js /home/build-user/trace/run /home/build-user/trace/osi-edge
-```
+Use a Linux x86_64 host with a Node 22 or newer driver, the repository's Go toolchain, a C compiler and the `sqlite3` CLI. Supply these inputs.
 
-Run the commands through the host's contained `osi-heavy` runner. The output
-directory must be new. To run fewer cases, append one or more of
-`timer-cancel`, `ack-history`, or `restart-open`. The run's `receipt.json`
-contains pair and self-repeat results, terminal assertions and the Go reorder
-control. A case with an enqueue acknowledgement saves `go-reordered.json`
-next to its side directories. Exit 0 means agreement, 1 means a measured
-difference, and 2 means incomplete evidence. Use `compare.js` on any pair of
-saved traces from the same scenario for the first differing event.
+| Input | Contents |
+| --- | --- |
+| `OSI_TRACE_NPM_CACHE` | A directory with `_cacache` populated from `scripts/fixtures/release-smoke/package-lock.json`. Package archives must match the lockfile's integrity fields. |
+| `OSI_TRACE_SQLITE_PREBUILD` | SQLite3 5.1.7 N-API v6 Linux x64 prebuild archive. The script extracts and hashes only `build/Release/node_sqlite3.node`, then checks SQLite 3.44.2 under Node 20.18.3. |
+| `OSI_TRACE_ORACLE_NODE` | Absolute path to the Node 20.18.3 executable. |
+| `GOMODCACHE` | Prepopulated Go modules for `edge/go/go.mod` and `go.sum`. |
 
-## Original H2 acceptance retry
+With access to the public dependency sources, prepare the npm cache once in a separate directory using the locked release-smoke manifest and Node 20.18.3. A normal `npm ci --cache "$OSI_TRACE_NPM_CACHE" --prefix scripts/fixtures/release-smoke` also downloads the pinned SQLite prebuild into that cache's `_prebuilds` directory. Use that archive as the explicit native input. Run `go mod download` from `edge/go` to populate a new Go cache before going offline.
 
-`drive.js` runs the same scoped timed-open and cancel history twice on each
-host backend. It uses the release-smoke Node-RED oracle at payload commit
-`7f6fd15b9257faf396e1a50ef006e90b20a284d3` and the supplied `osi-edge`
-binary. Every run starts from a fresh copy of the same synthetic fixture.
-
-Use Node 22 or newer for the driver, with the release-smoke dependencies
-installed under Node 20.18.3. Set `OSI_ORACLE_NODE` if the Node 20.18.3
-executable is outside the existing harness default. Build the host binary
-from `edge/go` with `go build -trimpath -o /absolute/path/osi-edge ./cmd/osi-edge`.
+From the receiving filesystem, run the verifier through contained, background admission. The command below uses a Linux user and network namespace with only loopback up. Set `CHECKOUT` to the committed source checkout, `EVIDENCE` to a new absolute path under `/home`, and export the four input variables above.
 
 ```sh
-node --test edge/harness/event-trace/compare.test.js
-node edge/harness/event-trace/drive.js /absolute/path/new-run-dir /absolute/path/osi-edge
-node edge/harness/event-trace/compare.js /absolute/path/new-run-dir/node-red-first/trace.json /absolute/path/new-run-dir/swapped.json
+"$HEAVY" wait --contain --priority background --need-gib 4 --timeout 600 -- \
+  timeout --signal=TERM --kill-after=15s 1200s \
+  unshare --user --map-root-user --net bash -euc 'ip link set lo up; exec bash "$@"' trace \
+  "$CHECKOUT/edge/harness/event-trace/verify.sh" "$EVIDENCE"
 ```
 
-The driver writes `receipt.json` with the input hashes, first difference,
-self-repeat checks, and reorder control. Exit 0 means the pair and both
-self-repeats agree and the control diverged. Exit 1 means a completed trace
-differs. Exit 2 means execution or evidence is incomplete. The standalone
-comparator takes two trace files and exits 1 at the first mismatched event.
+The setup copies the npm cache into the evidence directory and runs `npm ci --offline --ignore-scripts` with empty npm config files. It verifies the native addon before loading it. Go runs with its proxy and checksum server disabled, then checks the local modules against their cached records and repository sums. `inputs.txt` identifies the inputs, toolchains and built binaries by version or SHA-256. Missing inputs, incomplete runs or failed harness controls return 2. Completed comparisons return 1 if any product effects differ, or 0 if they agree.
 
-## Recorded history
+Pass case names after the evidence directory to split the job while preserving the same entry point. Select `scheduler-tie` to step both schedulers through 90 seconds of simulated uptime. The remaining cases are `timer-cancel`, `ack-history`, `restart-open-young`, `restart-open-old`, `audit-hold`, `pre-reservation`, `post-ack-cancel`, `two-valves-cancel-first` and `two-valves-open-first`. Each invocation also runs the snapshot abort control on both sides. The driver alternates backend order and runs each case three times per side, one side at a time. Budget about 5 minutes for the matrix, including over 2 minutes of native timer waits in `timer-cancel`. Allow additional time for admission and the first Go build.
 
-1. `timed-open` reaches the ChirpStack stand-in's enqueue handler. The queue
-   contains the frame, its response is held, and the committed expectation
-   shows `ATTEMPTED`.
-2. `concurrent-cancel` arrives at the loopback HTTP forwarder. Both requests
-   have been forwarded and neither upstream response has completed when the
-   driver records `forwarderOverlap` and releases the enqueue reply.
-   Product ingress and writer admission require their own timestamps or
-   trace events.
-3. The fixture rejects any update that writes `ACCEPTED`. The existing
-   radio fault injector rejects the first flush and leaves the frame queued.
-   After both HTTP replies, the driver checks that the attempt is still
-   `ATTEMPTED` and drops the SQL fault trigger.
-4. Both backends' production acceptance-retry paths persist `ACCEPTED`
-   with the same queue ID seen by that backend's fake transport.
-   `cancel-after-recovery` flushes that frame. The driver checks the final
-   `CANCELLED` row, empty queue, and single enqueue.
+## Evidence
 
-The trace preserves event and array order. The T1 normalizer masks wall-clock
-values. Each side records two generated IDs by stable role at the held
-timed-open checkpoint: the expectation and the queued receipt. The comparator
-uses those roles across runs and keeps unanchored UUIDs and opaque hex IDs
-literal. Standalone comparisons use the saved identity map. The negative
-control exchanges the first enqueue and flush arrivals in a copy of the
-oracle trace and requires a difference at the enqueue's position.
+Read `paired/receipt.json` for per-run diagnostics, every paired comparison and self-repeat, raw event addresses, applied exemptions and the mutated trace controls. An event address is a zero-based index in its trace file. A SQL event also has a journal sequence and the timestamp read by the product's SQLite connection. `node compare.js EXPECTED.json ACTUAL.json` reports all mismatches and exemptions for two saved traces from the same case.
 
-SQLite triggers journal projected writes to expectations, applied commands,
-ACK outbox, irrigation events, and sync outbox in sequence. An aborted
-transaction leaves no journal entries. A reader drains committed entries at
-HTTP, radio, and driver boundaries. The trace can show the order of writes
-inside a committed transaction and when those writes were visible to the
-observer. It cannot establish the exact commit instant between boundaries.
-The product HTTP forwarder records arrival and upstream response separately
-from the stand-in's RPC arrivals, enqueue/flush effects, and barrier release.
+The driver compares HTTP status, selected headers and body, radio requests and frames, local MQTT bytes and selected committed SQLite changes. Each backend generation also writes `runtime.jsonl` with its timer, ingress, writer and callback observations. SQL journal order is exact. SQL placement beside an HTTP reply is a drain-time observation. The separate audit hold establishes the causal result without relying on that placement.
 
-### Worker coverage
-
-Node-RED's release-smoke runtime leaves its startup injects live for 2.5
-seconds, then pauses them before the history. The oracle preload records the
-startup sends. Go uses the existing test-hook mode, which skips its periodic
-workers. The one-shot production acceptance retry runs on both sides, as
-shown by the post-response transition to `ACCEPTED` without another enqueue.
-
-H2 measures overlap at the HTTP forwarder. Use `paired.js` for product ingress,
-timer and continuation observations under live worker scheduling.
+The older `drive.js` H2 checkpoint remains available for historical acceptance-retry evidence. Its serial comparison uses the old clock normalization. The successor verifier uses `paired.js` and the rules in [the design](DESIGN.md).

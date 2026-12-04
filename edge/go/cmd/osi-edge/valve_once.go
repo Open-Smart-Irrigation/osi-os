@@ -86,7 +86,7 @@ func (b *backend) valveOnceTick(ctx context.Context) error {
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
 	eventTrace("valve-writer-enter", "once")
-	now := time.Now()
+	now := eventTraceNow()
 	if err := b.correctLateValveOnce(ctx, now); err != nil {
 		log.Printf("late one-time correction: %v", err)
 	}
@@ -524,7 +524,7 @@ func readValveOnceQueue(ctx context.Context, eui string) valveOnceQueue {
 		return valveOnceQueue{}
 	}
 	defer radio.conn.Close()
-	started := time.Now()
+	started := eventTraceNow()
 	items, err := radio.readValveQueue(ctx, eui)
 	if err != nil {
 		log.Printf("one-time queue %s: %v", eui, err)
@@ -535,7 +535,7 @@ func readValveOnceQueue(ctx context.Context, eui string) valveOnceQueue {
 			return valveOnceQueue{}
 		}
 	}
-	return valveOnceQueue{items, started, time.Now()}
+	return valveOnceQueue{items, started, eventTraceNow()}
 }
 
 func (b *backend) settleUncertainValveOnce(ctx context.Context, row valveOnceIntent, state jsvalue.Value, now time.Time, queues map[string]valveOnceQueue) error {

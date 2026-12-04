@@ -2,8 +2,9 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { firstDifference, firstTraceDifference, reorderEnqueue } = require('./compare');
+const { compareTraces, firstDifference, firstTraceDifference, reorderEnqueue } = require('./compare');
 const { SENSOR, VALVE } = require('./scenarios');
+const unlinked = { unlinkedBefore: true, unlinkedAfter: true };
 
 test('timestamps can change while repeated identifiers stay linked', () => {
   const a = 'd37c4706-24b0-4b49-8a1d-31c9036de6b8';
@@ -54,11 +55,12 @@ test('unanchored opaque values remain literal', () => {
 });
 
 test('history order is independent of valve writes and reply inside the writer release phase', () => {
-  const trace = events => ({ scenario: 'ack-history', events: [
+  const trace = events => ({ version: 2, scenario: 'ack-history', fixture: unlinked, events: [
     { type: 'checkpoint', id: 'history-writer-release' },
     ...events,
     { type: 'checkpoint', id: 'settled' },
   ] });
+  const difference = (left, right) => compareTraces(left, right).differences.length;
   const insert = (deveui, key) => ({ type: 'sql-effect', table: 'device_data',
     operation: 'INSERT', row: { deveui, uplink_key: key, recorded_at: '2026-01-01T00:00:00.000Z' } });
   const sensorA = insert(SENSOR, 'a');
@@ -69,16 +71,16 @@ test('history order is independent of valve writes and reply inside the writer r
   const ack = { type: 'radio-reply', rpc: 'enqueue', code: 0 };
   const valveWrite = { type: 'sql-effect', table: 'valve_actuation_expectations',
     operation: 'UPDATE', row: { device_eui: VALVE } };
-  assert.equal(firstTraceDifference(trace([sensorA, reply, sensorB]), trace([sensorA, sensorB, reply])), null);
-  assert.equal(firstTraceDifference(trace([valveWrite, sensorA]), trace([sensorA, valveWrite])), null);
-  assert(firstTraceDifference(trace([valveWrite, sensorA, reply]), trace([reply, sensorA, valveWrite])));
-  assert(firstTraceDifference(trace([sensorB, reply, sensorA]), trace([sensorA, sensorB, reply])));
-  assert(firstTraceDifference(trace([valve, reply]), trace([reply, valve])));
-  assert(firstTraceDifference(trace([sensorA, unrelatedReply]), trace([unrelatedReply, sensorA])));
-  assert(firstTraceDifference(trace([reply, ack, sensorA]), trace([ack, sensorA, reply])));
+  assert.equal(difference(trace([sensorA, reply, sensorB]), trace([sensorA, sensorB, reply])), 0);
+  assert.equal(difference(trace([valveWrite, sensorA]), trace([sensorA, valveWrite])), 0);
+  assert(difference(trace([valveWrite, sensorA, reply]), trace([reply, sensorA, valveWrite])));
+  assert(difference(trace([sensorB, reply, sensorA]), trace([sensorA, sensorB, reply])));
+  assert(difference(trace([valve, reply]), trace([reply, valve])));
+  assert(difference(trace([sensorA, unrelatedReply]), trace([unrelatedReply, sensorA])));
+  assert(difference(trace([reply, ack, sensorA]), trace([ack, sensorA, reply])));
   const otherTime = { ...sensorA, row: { ...sensorA.row, recorded_at: '2026-01-01T00:00:01.000Z' } };
-  assert(firstTraceDifference(trace([sensorA]), trace([otherTime])));
-  assert(firstTraceDifference(trace([sensorA, valveWrite]), {
+  assert(difference(trace([sensorA]), trace([otherTime])));
+  assert(difference(trace([sensorA, valveWrite]), {
     ...trace([valveWrite]), events: [sensorA, ...trace([valveWrite]).events],
   }));
 });
@@ -90,4 +92,56 @@ test('the Go negative control exchanges the queue effect and acknowledgement', (
   const control = reorderEnqueue(trace);
   assert.deepEqual(firstTraceDifference(trace, control), { index: 0, expected: effect, actual: ack });
   assert.equal(reorderEnqueue({ ...trace, events: [effect] }), null);
+});
+
+test('all reported mismatches retain both positional and raw journal addresses', () => {
+  const event = value => ({ type: 'sql-effect', table: 'valve_actuation_expectations',
+    operation: 'UPDATE', journalSeq: value, row: { value } });
+  const trace = events => ({ version: 2, events });
+  const result = compareTraces(trace([event(1), event(2), event(3)]), trace([event(9), event(2), event(8)]));
+  assert.deepEqual(result.differences.map(d => [d.expected.at.journalSeq, d.actual.at.journalSeq]), [[1, 9], [3, 8]]);
+  assert.deepEqual(result.differences.map(d => d.expected.at.events[0]), [0, 2]);
+});
+
+test('snapshot fold needs unlinked state, rollback controls, exact adjacency and one committed transaction', () => {
+  const proof = ['node-red', 'go'].map(side => [side, [1, 2, 3].map(n => ({
+    faultOp: side === 'go' ? 'INSERT' : 'UPDATE', expectations: 0, journalWrites: 0, radioArrivals: 0,
+    status: 503, traceFile: side + '-' + n,
+  }))]);
+  const insert = { type: 'sql-effect', table: 'valve_actuation_expectations', operation: 'INSERT',
+    journalSeq: 1, row: { expectation_id: 'test-expectation', commanded_duration_seconds: 120, transport_json: null } };
+  const update = { ...insert, operation: 'UPDATE', journalSeq: 2,
+    row: { ...insert.row, transport_json: '{"effect_snapshot":{"anchor_at":"2026-01-01T00:00:00.000Z"}}' } };
+  const oracle = { version: 2, side: 'node-red', fixture: unlinked, snapshotAbort: Object.fromEntries(proof),
+    reservationTransactions: [{ expectation: 'test-expectation', generation: 1, tx: '6', begin: 10,
+      insert: 11, snapshot: 12, commit: 13 }], events: [insert, update] };
+  const go = { ...oracle, side: 'go', events: [{ ...insert, row: update.row }] };
+  const paired = compareTraces(oracle, go);
+  assert.equal(paired.differences.length, 0);
+  assert.equal(paired.exemptions.expected[0].proof.tx, '6');
+  assert(compareTraces(oracle, go, { raw: true }).differences.length);
+  for (const trace of [
+    { ...oracle, fixture: { unlinkedBefore: false, unlinkedAfter: true } },
+    { ...oracle, snapshotAbort: undefined },
+    { ...oracle, reservationTransactions: [] },
+    { ...oracle, reservationTransactions: [{ ...oracle.reservationTransactions[0], commit: 11 }] },
+    { ...oracle, events: [insert, { type: 'radio-arrival' }, update] },
+    { ...oracle, events: [insert, { ...update, operation: 'INSERT' }] },
+    { ...oracle, events: [insert, { ...update, row: { ...update.row, expectation_id: 'unrelated' } }] },
+    { ...oracle, events: [insert, { ...update, row: { ...update.row, commanded_duration_seconds: 90 } }] },
+    { ...oracle, events: [insert, update, { type: 'sql-effect', table: 'sync_history_dirty_keys', row: {} }] },
+  ]) {
+    const result = compareTraces(trace, go);
+    assert(result.differences.length);
+    assert.equal(result.exemptions.expected.length, 0);
+  }
+  assert(compareTraces(oracle, { ...go, fixture: { unlinkedBefore: true, unlinkedAfter: false } }).differences.length);
+});
+
+test('controlled effect timestamps retain reservation window and receipt order values', () => {
+  const times = { commanded_at: '2026-11-25T06:00:00.000Z', expected_close_at: '2026-11-25T06:02:00.000Z',
+    attempted_at: '2026-11-25T06:00:01.000Z', accepted_at: '2026-11-25T06:00:02.000Z' };
+  const a = { version: 2, events: [{ row: times }] };
+  const b = { version: 2, events: [{ row: { ...times, accepted_at: '2026-11-25T05:59:59.000Z' } }] };
+  assert.equal(compareTraces(a, b).differences[0].actual.value.row.accepted_at, '2026-11-25T05:59:59.000Z');
 });

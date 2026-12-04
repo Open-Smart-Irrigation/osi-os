@@ -93,6 +93,7 @@ func runActive(ctx context.Context, beforeDial func() error) error {
 			return fmt.Errorf("local MQTT: no subscription after 30 s")
 		}
 	}
+	eventTraceSchedulerBoot()
 	stopTimers := b.startTimers(ctx)
 	defer stopTimers()
 	server := &http.Server{

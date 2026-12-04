@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"slices"
-	"time"
 	"unicode/utf16"
 
 	"github.com/chirpstack/chirpstack/api/go/v4/api"
@@ -185,7 +184,7 @@ func droppedValveOpens(items []*api.DeviceQueueItem, active []cancellableValve, 
 }
 
 func (b *backend) cancelSelectedValve(w http.ResponseWriter, ctx context.Context, eui string, target cancellableValve, active []cancellableValve, queue valveCancelQueue, reason string) {
-	at := time.Now()
+	at := eventTraceNow()
 	reasonUnits := utf16.Encode([]rune(reason))
 	if len(reasonUnits) > 255 {
 		reason = string(utf16.Decode(reasonUnits[:255-12])) + "…[truncated]"

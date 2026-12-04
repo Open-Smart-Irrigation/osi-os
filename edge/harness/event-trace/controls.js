@@ -1,0 +1,106 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { compareTraces, historyInsert, isIndependentValveEffect } = require('./compare');
+
+const accepted = e => e.table === 'valve_actuation_expectations' && e.operation === 'UPDATE' &&
+  e.row.transport_json && JSON.parse(e.row.transport_json).phase === 'ACCEPTED';
+const reply = e => e.type === 'http-response' && e.id === 'history-open' && e.status === 202;
+const marker = id => e => e.type === 'checkpoint' && e.id === id;
+const unknown = e => e.table === 'valve_once_dispatch_intents' && e.row.state === 'UNKNOWN';
+
+function auditOrder(events) {
+  const positions = {
+    acceptedReceipt: events.findIndex(accepted),
+    targetOpen: events.findIndex(e => e.table === 'devices' && e.row.target_state === 'OPEN'),
+    reply202: events.findIndex(reply),
+    actuatorLog: events.findIndex(e => e.table === 'actuator_log' && e.operation === 'INSERT'),
+  };
+  const { reply202, actuatorLog } = positions;
+  return { positions, order: reply202 < 0 || actuatorLog < 0 ? 'missing' :
+    reply202 < actuatorLog ? 'reply-before-log-observed' : 'log-before-reply-observed' };
+}
+
+function copy(trace, events) {
+  return { ...trace, events };
+}
+
+function move(trace, from, to) {
+  const events = trace.events.slice();
+  const [event] = events.splice(from, 1);
+  events.splice(to, 0, event);
+  return copy(trace, events);
+}
+
+function at(differences, side, index) {
+  return differences.some(d => d[side]?.at.events.includes(index));
+}
+
+function measuredControls(oracle, candidate, directory) {
+  const results = [];
+  function trial(name, original, mutation, targets, expectedEqual = false, options) {
+    const comparison = compareTraces(original, mutation, options);
+    const raw = compareTraces(original, mutation, { raw: true });
+    const proper = options?.mutant ? compareTraces(original, mutation) : undefined;
+    const pass = expectedEqual
+      ? comparison.differences.length === 0 &&
+        targets.every(([side, index]) => at((proper || raw).differences, side, index))
+      : comparison.differences.length > 0 && targets.every(([side, index]) => at(comparison.differences, side, index));
+    const traceFile = name + '.json';
+    fs.writeFileSync(path.join(directory, traceFile), JSON.stringify(mutation, null, 2) + '\n');
+    results.push({ name, traceFile, targets, expectedEqual, pass, comparison, raw, proper });
+  }
+
+  if (candidate.scenario === 'ack-history') {
+    const { events } = candidate;
+    const release = events.findIndex(marker('history-writer-release'));
+    const end = events.findIndex(marker('settled'));
+    const first = events.findIndex(historyInsert);
+    const receipt = events.findIndex(accepted);
+    const response = events.findIndex(reply);
+    const pair = events.findIndex((e, i) => i > release && i + 1 < end &&
+      ((historyInsert(e) && isIndependentValveEffect(events[i + 1])) ||
+       (isIndependentValveEffect(e) && historyInsert(events[i + 1]))));
+    if (release < 0 || first <= release || receipt <= release || response <= receipt || pair < 0) {
+      throw new Error('missing measured events for history controls');
+    }
+    trial('history-commutes-with-valve-effect', candidate, move(candidate, pair, pair + 1),
+      [['expected', pair]], true);
+    const early = move(candidate, first, release);
+    trial('history-before-writer-release', candidate, early, [['actual', release]]);
+    // The intentionally permissive rule ignores this fence. Its false match
+    // is necessary to show the negative control exercises the policy itself.
+    trial('mutant-history-may-cross-release-fence', candidate, early, [['actual', release]], true, { mutant: true });
+    trial('receipt-after-http-202', candidate, move(candidate, receipt, response), [['actual', response]]);
+  }
+
+  if (candidate.scenario === 'restart-open-old') {
+    const index = candidate.events.findIndex(unknown);
+    if (index < 0) throw new Error('older restart omitted UNKNOWN control target');
+    trial('restart-missing-unknown', candidate, copy(candidate, candidate.events.filter((_, i) => i !== index)),
+      [['expected', index]]);
+  }
+
+  if (candidate.scenario === 'restart-open-young') {
+    const index = candidate.events.findIndex(e => e.table === 'valve_actuation_expectations' &&
+      e.row.transport_json && JSON.parse(e.row.transport_json).proof === 'queue');
+    if (index < 0) throw new Error('younger restart omitted original queue proof control target');
+    const events = structuredClone(candidate.events);
+    const transport = JSON.parse(events[index].row.transport_json);
+    transport.queue_id = 'a2200000-0000-4000-8000-000000000001';
+    events[index].row.transport_json = JSON.stringify(transport);
+    trial('restart-substituted-queue-receipt', candidate, copy(candidate, events), [['actual', index]]);
+  }
+
+  if (['timer-cancel', 'ack-history'].includes(oracle.scenario)) {
+    const exemption = compareTraces(oracle, oracle).exemptions.expected.find(e => e.proof);
+    const arrival = oracle.events.findIndex(e => e.type === 'radio-arrival' && e.rpc === 'enqueue');
+    const snapshot = exemption?.snapshot.events[0];
+    if (!Number.isInteger(snapshot) || snapshot >= arrival) throw new Error('missing transaction-backed snapshot control target');
+    trial('snapshot-after-radio-arrival', oracle, move(oracle, snapshot, arrival), [['actual', arrival]]);
+  }
+  return results;
+}
+
+module.exports = { measuredControls, auditOrder };

@@ -70,7 +70,7 @@ const connectEnv = ({ eui, password }) => ({ DEVICE_EUI: eui, DEVICE_MQTT_PASSWO
 
 const { guiFixture } = require('./gui-fixture');
 
-async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb = false, brokers, cloudConnect, threadpoolSize = 4 }) {
+async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb = false, brokers, cloudConnect, threadpoolSize = 4, extraEnv = {}, onSpawn }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
   if (reuseDb) fs.accessSync(path.join(run, 'data/db/farming.db'));
   else {
@@ -95,9 +95,10 @@ async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb =
       OSI_HARNESS_CLOUD: cloud ? '1' : '0', OSI_HARNESS_PODMAN_HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
       ...(brokers && { OSI_HARNESS_LOCAL_PORT: String(brokers.local), OSI_HARNESS_CLOUD_URL: brokers.cloud }),
       ...(cloudConnect && { OSI_HARNESS_CLOUD_CONNECT: JSON.stringify(cloudConnect) }),
-      ...coverageEnv(run) },
+      ...coverageEnv(run), ...extraEnv },
     });
   fs.closeSync(out);
+  onSpawn?.(child);
   const info = await waitFile(ready, child, 'node-red oracle').catch((error) => {
     child.kill('SIGTERM');
     throw error;

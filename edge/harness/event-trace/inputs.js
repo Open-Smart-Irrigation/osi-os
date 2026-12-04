@@ -18,7 +18,7 @@ const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8'
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
 const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
-function prepare(out, oracleNode) {
+function prepare(out, oracleNode, { nativeTimerProbe = false } = {}) {
   git('diff', '--exit-code', PIN, '--', PAYLOAD, 'database', 'scripts/build-seed-db.js',
     'scripts/fixtures/release-smoke', '.github/workflows/release-smoke.yml',
     'feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js');
@@ -29,7 +29,8 @@ function prepare(out, oracleNode) {
   finally { db.close(); }
   const oracleWrapper = path.join(out, 'oracle-node');
   const preload = path.join(__dirname, 'oracle-preload.js');
-  fs.writeFileSync(oracleWrapper, `#!/bin/sh\nexec ${shellQuote(oracleNode)} --require ${shellQuote(preload)} "$@"\n`, { mode: 0o700 });
+  const timerProbe = nativeTimerProbe ? ' --expose-internals' : '';
+  fs.writeFileSync(oracleWrapper, `#!/bin/sh\nexec ${shellQuote(oracleNode)}${timerProbe} --require ${shellQuote(preload)} "$@"\n`, { mode: 0o700 });
   return { fixtureDb, oracleWrapper };
 }
 
