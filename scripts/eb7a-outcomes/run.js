@@ -7,12 +7,18 @@
 //
 //   node scripts/eb7a-outcomes/run.js [--profile bcm2712|bcm2709|both] [--out report.json]
 //        [--write-baseline file] [--check-baseline file]
+//        [--baseline-dir dir --baseline-pin sha]   (both profiles: dir/pin-<sha>-<profile>.json)
+//        [--ci]            hosted gate: needs the export, the adapter and a golden with full coverage,
+//                          and fails on any BASELINE ONLY or NOT RUN fixture or step and on any total
+//                          that differs from the sealed ones in ci-gate.js
+//        [--ci-precheck]   only the export and adapter check, then exit
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const H = require('./harness');
 const { heldDuplicateReordered } = require('./scenarios');
+const gate = require('./ci-gate');
 const drivers = { ...require('./scenarios').drivers, ...require('./remaining13').drivers };
 const { negativeSteps } = require('./negatives');
 
@@ -129,6 +135,19 @@ function evaluate(collected, { projector, adapter, evidenceMutation, controls })
   return report;
 }
 
+// Hosted gate precheck: the export and the adapter have to exist before any producer is driven.
+// Without the export every fixture is BASELINE ONLY and a plain run would exit 0.
+function ciPrecheck(profile) {
+  const problems = [];
+  let valve = null;
+  try { valve = H.loadValve(profile, 'index.js'); } catch (error) { problems.push(`${profile}: osi-valve-control/index.js did not load: ${error.message}`); }
+  if (valve && typeof valve.projectValveOutcome !== 'function') problems.push(`${profile}: projectValveOutcome is not exported by osi-valve-control/index.js`);
+  let adapter = null;
+  try { adapter = require('./adapter'); } catch (error) { problems.push(`${profile}: the adapter did not load: ${error.message}`); }
+  if (adapter && typeof adapter.adaptOutcome !== 'function') problems.push(`${profile}: adapter.adaptOutcome is missing`);
+  return problems;
+}
+
 async function runProfile(profile) {
   const valve = H.loadValve(profile, 'index.js');
   const projector = typeof valve.projectValveOutcome === 'function' ? valve.projectValveOutcome : null;
@@ -140,17 +159,45 @@ async function runProfile(profile) {
 
 async function main() {
   const profile = opt('--profile') || 'both';
+  const ci = args.includes('--ci');
   if (profile === 'both') {
-    const results = {};
+    const skip = ['--profile', '--out', '--baseline-dir', '--baseline-pin'];
+    const passthrough = args.filter((a, i) => !skip.includes(a) && !skip.includes(args[i - 1]));
+    const dir = opt('--baseline-dir'); const pin = opt('--baseline-pin');
+    const setup = [];
+    if ((dir === null) !== (pin === null)) setup.push('--baseline-dir and --baseline-pin go together');
+    if (ci && dir === null) setup.push('--ci needs --baseline-dir and --baseline-pin (a golden with full coverage per profile)');
+    const children = [];
     for (const p of ['bcm2712', 'bcm2709']) {
-      const passthrough = args.filter((a, i) => !['--profile', '--out'].includes(a) && !['--profile', '--out'].includes(args[i - 1]));
+      const extra = [];
+      if (dir !== null && pin !== null) {
+        const golden = path.join(dir, `pin-${pin}-${p}.json`);
+        if (!fs.existsSync(golden)) setup.push(`the golden for ${p} is missing: ${golden}`);
+        extra.push('--check-baseline', golden);
+      }
+      if (ci) extra.push('--require-full-coverage');
+      children.push({ profile: p, extra });
+    }
+    if (setup.length) { for (const line of setup) console.error('CI GATE FAIL: ' + line); process.exitCode = 1; return; }
+    const results = [];
+    for (const { profile: p, extra } of children) {
       const out = path.join(require('node:os').tmpdir(), `eb7a-run-${p}-${process.pid}.json`);
-      const r = spawnSync(process.execPath, [__filename, '--profile', p, '--out', out, ...passthrough], { stdio: ['ignore', 'inherit', 'inherit'] });
-      results[p] = r.status;
+      const r = spawnSync(process.execPath, [__filename, '--profile', p, '--out', out, ...passthrough, ...extra], { stdio: ['ignore', 'inherit', 'inherit'] });
+      results.push({ profile: p, status: r.status, signal: r.signal, error: r.error });
       try { fs.rmSync(out); } catch (_) { /* no report written */ }
     }
-    process.exitCode = Object.values(results).some((s) => s !== 0) ? 1 : 0;
+    const verdict = gate.aggregateExit(results);
+    for (const line of verdict.problems) console.error('FAIL ' + line);
+    console.log('both profiles: ' + results.map((r) => `${r.profile} ${r.error ? 'spawn error' : r.signal ? 'signal ' + r.signal : 'exit ' + r.status}`).join(', '));
+    process.exitCode = verdict.code;
     return;
+  }
+  if (ci || args.includes('--ci-precheck')) {
+    const problems = ciPrecheck(profile);
+    for (const line of problems) console.error('CI GATE FAIL: ' + line);
+    if (problems.length) { process.exitCode = 1; return; }
+    if (args.includes('--ci-precheck')) { console.log(`${profile}: CI precheck OK (projectValveOutcome exported, adapter loaded)`); return; }
+    if (!opt('--check-baseline')) { console.error('CI GATE FAIL: --ci needs --check-baseline'); process.exitCode = 1; return; }
   }
   const { report, baseline } = await runProfile(profile);
   const sorted = JSON.stringify(baseline, null, 2) + '\n';
@@ -165,7 +212,7 @@ async function main() {
     if (golden.profile !== baseline.profile || differing.length || !same(golden.formatter, baseline.formatter)) { report.baseline_check = 'DIFFERS: ' + differing.join(','); process.exitCode = 1; }
     else report.baseline_check = 'IDENTICAL';
     report.baseline_coverage = { golden_fixtures: ids.length, current_fixtures: Object.keys(baseline.fixtures).length, uncovered: Object.keys(baseline.fixtures).filter((id) => !ids.includes(id)) };
-    if (process.argv.includes('--require-full-coverage') && report.baseline_coverage.uncovered.length) { report.baseline_check += ' (NOT FULL COVERAGE)'; process.exitCode = 1; }
+    if ((ci || process.argv.includes('--require-full-coverage')) && report.baseline_coverage.uncovered.length) { report.baseline_check += ' (NOT FULL COVERAGE)'; process.exitCode = 1; }
   }
   if (opt('--out')) fs.writeFileSync(opt('--out'), JSON.stringify(report, null, 2) + '\n');
   const line = (id, r) => `${profile} ${String(r.status).padEnd(13)} ${id}${r.steps ? '  steps:' + r.steps.map((s) => s.status[0]).join('') : ''}${r.mismatch ? '  ' + r.mismatch : ''}${r.note ? '  (' + r.note + ')' : ''}`;
@@ -175,6 +222,13 @@ async function main() {
   if (report.baseline_check) console.log(profile + ' baseline check: ' + report.baseline_check + ' (fixtures covered ' + report.baseline_coverage.golden_fixtures + ' of ' + report.baseline_coverage.current_fixtures + ')');
   const failed = Object.values(report.fixtures).some((r) => r.status === 'FAIL') || Object.values(report.formatter).some((r) => r.status === 'FAIL');
   if (failed) process.exitCode = 1;
+  if (ci) {
+    const verdict = gate.runVerdict(report);
+    const t = verdict.totals;
+    console.log(`${profile} CI totals: ${t.scenarios} scenarios ${JSON.stringify(t.fixtures)}; rule controls ${t.rules.pass}/${t.rules.total} PASS; formatter ${t.formatter.pass}/${t.formatter.total} PASS`);
+    for (const line of verdict.problems) console.error(`CI GATE FAIL (${profile}): ${line}`);
+    if (!verdict.ok) process.exitCode = 1;
+  }
 }
 if (require.main === module) main().catch((error) => { console.error(error); process.exitCode = 1; });
-module.exports = { collect, evaluate, compare, assertProjection };
+module.exports = { collect, evaluate, compare, assertProjection, ciPrecheck };

@@ -1,0 +1,67 @@
+name: EB7a outcome projector gate
+
+on:
+  pull_request:
+    branches: [main, master]
+    paths:
+      - 'scripts/eb7a-outcomes/**'
+      - 'docs/contracts/valve-command/**'
+      - 'conf/*/files/usr/share/node-red/osi-valve-control/**'
+      - 'conf/*/files/usr/share/node-red/osi-irrigation-policy/**'
+      - 'conf/*/files/usr/share/node-red/osi-command-ingress/**'
+      - 'conf/*/files/usr/share/node-red/osi-command-ledger/**'
+      - 'conf/*/files/usr/share/node-red/osi-scope-helper/**'
+      - 'conf/*/files/usr/share/node-red/osi-chirpstack-helper/**'
+      - 'conf/*/files/usr/share/node-red/osi-lib/**'
+      - 'conf/*/files/usr/share/db/**'
+      - '.github/workflows/eb7a-outcomes.yml'
+  push:
+    branches: [main, master]
+    paths:
+      - 'scripts/eb7a-outcomes/**'
+      - 'docs/contracts/valve-command/**'
+      - 'conf/*/files/usr/share/node-red/osi-valve-control/**'
+      - 'conf/*/files/usr/share/node-red/osi-irrigation-policy/**'
+      - 'conf/*/files/usr/share/node-red/osi-command-ingress/**'
+      - 'conf/*/files/usr/share/node-red/osi-command-ledger/**'
+      - 'conf/*/files/usr/share/node-red/osi-scope-helper/**'
+      - 'conf/*/files/usr/share/node-red/osi-chirpstack-helper/**'
+      - 'conf/*/files/usr/share/node-red/osi-lib/**'
+      - 'conf/*/files/usr/share/db/**'
+      - '.github/workflows/eb7a-outcomes.yml'
+
+jobs:
+  eb7a-outcomes:
+    name: eb7a-outcomes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # The pinned load check extracts the a3e44b7a6 and 43b16dcac payloads from history.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+      - name: Install SQLite CLI for the producer fixtures
+        run: sudo apt-get update && sudo apt-get install -y sqlite3
+      # The gate must not pass vacuously: this removes the projector export in an isolated copy.
+      - name: Gate self-test
+        run: node --test scripts/eb7a-outcomes/ci-guard.test.js
+      # 23 PASS, 2 PARTIAL and 2 HELD scenario fixtures, 207 projection-rule controls and 13
+      # formatter vectors, each profile against its committed golden with full coverage.
+      - name: Fixtures, rule controls and formatter vectors on both profiles
+        run: >-
+          node scripts/eb7a-outcomes/run.js --profile both --ci
+          --baseline-dir scripts/eb7a-outcomes/baseline --baseline-pin 43b16dcac
+      - name: Mutation gate, bcm2712
+        run: node scripts/eb7a-outcomes/mutants.js --profile bcm2712 --expect-entries 172
+      - name: Mutation gate, bcm2709
+        run: node scripts/eb7a-outcomes/mutants.js --profile bcm2709 --expect-entries 172
+      - name: Staged package load check at both pins
+        run: |
+          node scripts/eb7a-outcomes/load-check.js --pin a3e44b7a6e3c0b72fdc7fedeb37a6b61c955ccb5
+          node scripts/eb7a-outcomes/load-check.js --pin 43b16dcac9bcc1bea5d420f3aa97bde997b73fb7

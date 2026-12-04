@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const H = require('./harness');
 const run = require('./run');
+const gate = require('./ci-gate');
 
 const one = (source, from, to) => {
   const parts = source.split(from);
@@ -232,18 +233,24 @@ const CONSTANT_ADAPTER = (result) => {
   return { fields, sources: {} };
 };
 
-function failures(report) {
+// Each failing step with how it failed. A throw (the projector or a check threw) is scored as a
+// failed step by the runner; it is recorded as such and is not claimed to be a semantic detection.
+function failureDetails(report) {
   const out = [];
-  for (const [id, r] of Object.entries(report.fixtures)) for (const s of r.steps || []) if (s.status === 'FAIL') out.push(`${id} / ${s.name}`);
-  for (const [id, r] of Object.entries(report.formatter)) if (r.status === 'FAIL') out.push('formatter:' + id);
+  for (const [id, r] of Object.entries(report.fixtures)) for (const s of r.steps || []) if (s.status === 'FAIL') out.push({ label: `${id} / ${s.name}`, kind: gate.detectionKind(s.mismatch) });
+  for (const [id, r] of Object.entries(report.formatter)) if (r.status === 'FAIL') out.push({ label: 'formatter:' + id, kind: gate.detectionKind(r.mismatch) });
   return out;
 }
+function failures(report) { return failureDetails(report).map((entry) => entry.label); }
 
 async function main() {
   const profile = (process.argv.indexOf('--profile') >= 0 && process.argv[process.argv.indexOf('--profile') + 1]) || 'bcm2712';
+  const expectIndex = process.argv.indexOf('--expect-entries');
+  const expectEntries = expectIndex >= 0 ? Number(process.argv[expectIndex + 1]) : null;
+  if (expectIndex >= 0 && !Number.isInteger(expectEntries)) throw new Error('--expect-entries needs an integer');
   const adapter = require('./adapter');
   const unmutated = H.loadValve(profile, 'index.js');
-  if (typeof unmutated.projectValveOutcome !== 'function') throw new Error('no projectValveOutcome at this revision');
+  if (typeof unmutated.projectValveOutcome !== 'function') throw new Error('projectValveOutcome is not exported by osi-valve-control/index.js at this revision');
   H.setMutations({});
   const collected = await run.collect(profile);
   const control = run.evaluate(collected, { projector: unmutated.projectValveOutcome, adapter });
@@ -270,20 +277,25 @@ async function main() {
       }
       console.log(`${profile} ${m.id}: missing stored receipt produced observed_closed`);
     }
-    const failed = failures(report);
-    rows.push({ id: m.id, target: m.target, killed: failed.length > 0, by: failed[0] || null, count: failed.length });
+    const failed = failureDetails(report);
+    rows.push({ id: m.id, target: m.target, killed: failed.length > 0, by: failed[0] ? failed[0].label : null, count: failed.length, kinds: [...new Set(failed.map((entry) => entry.kind))] });
   }
   const constant = run.evaluate(collected, { projector: unmutated.projectValveOutcome, adapter: { adaptOutcome: CONSTANT_ADAPTER } });
-  const constantFailed = failures(constant);
-  rows.push({ id: 'adapter-constant-verdicts-and-closure', target: 'adapter', killed: constantFailed.length > 0, by: constantFailed[0] || null, count: constantFailed.length });
+  const constantFailed = failureDetails(constant);
+  rows.push({ id: 'adapter-constant-verdicts-and-closure', target: 'adapter', killed: constantFailed.length > 0, by: constantFailed[0] ? constantFailed[0].label : null, count: constantFailed.length, kinds: [...new Set(constantFailed.map((entry) => entry.kind))] });
   // The adapter takes the projector result only: no fixture ID, no expected record.
   const adapterSource = fs.readFileSync(path.join(__dirname, 'adapter.js'), 'utf8');
   const adapterStatic = adapter.adaptOutcome.length === 1 && !/\bexpected\b|fixture_id|\.id\b|outcomes\.json/.test(adapterSource.replace(/\/\/.*$/gm, ''));
-  rows.push({ id: 'adapter-api-has-no-fixture-id-or-expected', target: 'adapter', killed: adapterStatic, by: 'static check: arity 1, no expected/id reference', count: adapterStatic ? 1 : 0 });
-  for (const r of rows) console.log(`${profile} ${r.killed ? 'KILLED  ' : 'SURVIVED'} ${r.target.padEnd(9)} ${r.id}${r.by ? '  <- ' + r.by : ''}${r.count > 1 ? ` (+${r.count - 1})` : ''}`);
+  rows.push({ id: 'adapter-api-has-no-fixture-id-or-expected', target: 'adapter', killed: adapterStatic, by: 'static check: arity 1, no expected/id reference', count: adapterStatic ? 1 : 0, kinds: ['static'] });
+  const tag = (r) => (r.kinds.includes('static') ? 'static' : r.kinds.includes('throw') && r.kinds.includes('assertion') ? 'assertion+throw' : r.kinds.includes('throw') ? 'throw-only' : 'assertion');
+  for (const r of rows) console.log(`${profile} ${r.killed ? 'KILLED  ' : 'SURVIVED'} ${r.target.padEnd(9)} ${r.id}${r.killed ? ' [' + tag(r) + ']' : ''}${r.by ? '  <- ' + r.by : ''}${r.count > 1 ? ` (+${r.count - 1})` : ''}`);
   const survivors = rows.filter((r) => !r.killed);
   console.log(`${profile} mutants: ${rows.length - survivors.length}/${rows.length} killed`);
-  if (survivors.length) process.exitCode = 1;
+  const verdict = gate.mutantVerdict(rows, { expectEntries });
+  const t = verdict.tally;
+  console.log(`${profile} detection kinds (audit only; a throw is scored as a failed step and is not claimed to be a semantic detection): ${t.assertion} assertion, ${t.assertionAndThrow} assertion and throw, ${t.throwOnly} throw only, ${t.static} static`);
+  for (const line of verdict.problems) console.error(`CI GATE FAIL (${profile}): ${line}`);
+  if (!verdict.ok) process.exitCode = 1;
 }
 if (require.main === module) main().catch((error) => { console.error(error); process.exitCode = 1; });
 module.exports = { MUTANTS };
