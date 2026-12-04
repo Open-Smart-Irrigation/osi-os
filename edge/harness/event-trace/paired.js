@@ -216,6 +216,8 @@ async function runSide(side, run, scenario, inputs) {
     const harness = {
       side, radio, sql, start, checkpoint, identities: trace.identities,
       advanceScheduler,
+      clock: () => clockNow(clock),
+      publish: (topic, payload) => publish(topic, JSON.stringify(payload), { qos: 1 }),
       setClock(at) { setClock(clock, at); assert.equal(clockNow(clock), at); },
       releaseGate(gate) { fs.writeFileSync(path.join(generation, 'release-' + gate), ''); },
       logIncludes: marker => fs.readFileSync(path.join(generation, 'backend.log'), 'utf8').includes(marker),
@@ -347,7 +349,7 @@ function compareRuns(traces, out) {
         ? compareSchedulerOutcome(expected, candidate[i]) : undefined,
     })),
     repeat: Object.fromEntries([oracle, candidate].map(runs => [runs[0].side, runs.slice(1).map(run =>
-      ({ pass: run.pass, comparison: diff(runs[0], run),
+      ({ pass: run.pass, raw: diff(runs[0], run, { raw: true }), comparison: diff(runs[0], run),
         schedulerOutcome: SCHEDULER_CASES.includes(run.scenario) && complete(runs[0]) && complete(run)
           ? compareSchedulerOutcome(runs[0], run) : undefined }))])),
     controls: [],

@@ -70,6 +70,13 @@ function proof(file, profile, expectedHead) {
         requireEvidence(fault, location + ' missing rollback observation');
         assert(fault.expectations === 0 && fault.journalWrites === 0 && fault.radioArrivals === 0 && fault.status >= 400, location);
       }
+      if (name === 'uplink-behind-held-a') {
+        const f = run.findings.uplinkProgress;
+        requireEvidence(f && Number.isFinite(f.latencyMs), location + ' missing B report observation');
+        assert(f.heldMs < f.sentMs && f.sentMs <= f.reportedMs && (f.reportedMs < f.releaseMs) === f.during.observed, location);
+        summary.uplinks ??= [];
+        summary.uplinks.push({ side: run.side, pass: run.pass, observedBeforeRelease: f.during.observed, latencyMs: f.latencyMs });
+      }
       if (cross || name === blocked) {
         const p = run.findings.secondValveProgress;
         const admission = run.findings.sameValveAdmission;
@@ -100,7 +107,7 @@ function proof(file, profile, expectedHead) {
         if (go) assert.equal(f.missed, f.crossed && profile !== 'parent-c', location);
         assert.equal(f.opens.length, f.missed ? 0 : 1, location);
         assert.equal(f.fired, !f.missed, location);
-        summary.onceGrace.push({ name, side, pass: run.pass, missed: f.missed, opens: f.opens.length });
+        summary.onceGrace.push({ name, side: run.side, pass: run.pass, missed: f.missed, opens: f.opens.length });
       }
       if (daily) {
         const f = run.findings.dailyWriter;
@@ -108,7 +115,10 @@ function proof(file, profile, expectedHead) {
         assert.equal(f.respondedWhileHeld, go && profile === 'parent-c', location);
         assert.equal(f.receivedMs < f.releaseMs, f.respondedWhileHeld, location);
         assert.equal(f.status, 200, location);
-        summary.dailyWrites.push({ name, side, pass: run.pass, respondedWhileHeld: f.respondedWhileHeld });
+        assert.equal(f.unrelated.status, 202, location);
+        assert(f.unrelated.receivedMs < f.releaseMs && f.unrelated.receivedMs - f.unrelated.sentMs <= 1000 &&
+          f.unrelated.frame.port === 1, location);
+        summary.dailyWrites.push({ name, side: run.side, pass: run.pass, respondedWhileHeld: f.respondedWhileHeld });
       }
     }
   }

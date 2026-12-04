@@ -37,7 +37,12 @@ func (b *backend) ingestSTREGA(ctx context.Context, uplink ingest.Uplink) error 
 	isGen2 := strings.Contains(name, "GEN2") || gen2 != "" && profile == gen2
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	unlock, err := b.valves.lock(ctx, stregaUplinkWriter(event, info), "")
+	key := stregaUplinkWriter(event, info)
+	stimulus := ""
+	if eventTraceLiveTimers() {
+		stimulus = "strega-uplink/" + valveWriterKey(key)
+	}
+	unlock, err := b.valves.lock(ctx, key, stimulus)
 	if err != nil {
 		return err
 	}

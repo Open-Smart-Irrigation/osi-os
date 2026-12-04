@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chirpstack/chirpstack/api/go/v4/api"
@@ -302,4 +303,50 @@ func TestValveWriterPolicyContentionExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlock()
+}
+
+func TestValveWriterPolicyExhaustsThreeLiveOwners(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var w valveWriters
+		first := mustLockValve(t, &w, writerTestA)
+		keys := map[string]struct{}{writerTestA: {}, writerTestB: {}}
+		result := make(chan error, 1)
+		go func() {
+			unlock, err := w.lockPolicy(t.Context(), keys)
+			if err == nil {
+				unlock()
+			}
+			result <- err
+		}()
+		synctest.Wait()
+		start := time.Now()
+		nextOwner := func() func() {
+			release := make(chan struct{})
+			go func() {
+				defer mustLockValve(t, &w, writerTestA)()
+				<-release
+			}()
+			synctest.Wait()
+			return sync.OnceFunc(func() { close(release) })
+		}
+		second := nextOwner()
+		defer second()
+		first()
+		synctest.Wait()
+		third := nextOwner()
+		defer third()
+		second()
+		synctest.Wait()
+
+		select {
+		case err := <-result:
+			if !errors.Is(err, errValvePolicyBusy) || time.Since(start) != 0 {
+				t.Fatalf("policy failed to exhaust retries before its deadline: %v (%v)", err, time.Since(start))
+			}
+		default:
+			t.Fatal("policy waited through a third busy admission")
+		}
+		unlockB := mustLockValve(t, &w, writerTestB)
+		unlockB()
+	})
 }

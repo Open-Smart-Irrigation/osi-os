@@ -26,7 +26,22 @@ From the receiving filesystem, run the verifier through contained, background ad
 
 The setup copies the npm cache into the evidence directory and runs `npm ci --offline --ignore-scripts` with empty npm config files. It verifies the native addon before loading it. Go runs with its proxy and checksum server disabled, then checks the local modules against their cached records and repository sums. `inputs.txt` identifies the inputs, toolchains and built binaries by version or SHA-256. Missing inputs, incomplete runs or failed harness controls return 2. Completed comparisons return 1 if any product effects differ, or 0 if they agree.
 
-Pass case names after the evidence directory to split the job while preserving the same entry point. Select `scheduler-tie`, `scheduler-tie-open-first` and `scheduler-tie-clock-first` to observe the native race and force both delivery orders at 06:00. The overlap and recovery cases are `timer-cancel`, `ack-history`, `restart-open-young`, `restart-open-old`, `audit-hold`, `pre-reservation` and `post-ack-cancel`. The two-valve cases are `two-valves-cancel-first`, `two-valves-open-first`, `two-valves-close-cancel-first`, `two-valves-close-open-first`, `two-valves-once-cancel` and `two-valves-blocking-control`. Each invocation runs the snapshot abort control. A history case also runs the causal audit hold. The driver alternates backend order and runs each case three times per side, one side at a time. Budget about 7 minutes for the matrix, including over 2 minutes of native timer waits in `timer-cancel`. Allow additional time for admission and the first Go build.
+Pass case names after the evidence directory to split the job while preserving the same entry point. Select `scheduler-tie`, `scheduler-tie-open-first` and `scheduler-tie-clock-first` to observe the native race and force both delivery orders at 06:00. The overlap and recovery cases are `timer-cancel`, `ack-history`, `restart-open-young`, `restart-open-old`, `audit-hold`, `pre-reservation` and `post-ack-cancel`. The grace cases are `once-grace-expired-in-writer` and `once-grace-still-inside`. The route cases are `daily-save-writer` and `daily-policy-pause-writer`. The uplink probe is `uplink-behind-held-a`. The other two-valve cases are `two-valves-cancel-first`, `two-valves-open-first`, `two-valves-close-cancel-first`, `two-valves-close-open-first`, `two-valves-once-cancel` and `two-valves-blocking-control`. Each invocation runs the snapshot abort control. A history case also runs the causal audit hold. The driver alternates backend order and runs each case three times per side, one side at a time. Budget 10 to 15 minutes for the expanded matrix and a cold build, plus admission time. The native waits in `timer-cancel` account for over two minutes.
+
+## Ruling verdict and regression controls
+
+The verifier's exit code is the strict trace result. Run the in-tree checker on the same receipt after the run. This checks the actuation and scheduler rulings separately, so a known strict difference cannot decide whether a regression control worked.
+
+```sh
+node "$CHECKOUT/edge/harness/event-trace/verdict.js" "$EVIDENCE/paired/receipt.json" full "$HARNESS_HEAD"
+```
+
+The checker returns 0 when the named proof passes, 1 for a failed assertion and 2 for incomplete evidence. Its full profile checks all cases, both forced timer orders, the raw audit difference, mutation controls, and each command admission, receipt and latency test. It retains the strict exit and leaves G2 open.
+
+Use the same contained offline command and a new evidence directory for each control.
+
+- Set `OSI_TRACE_CANDIDATE_REF=79e1aefc1a00324de93bdd88ee78734fcf1f1f54` and select `once-grace-expired-in-writer once-grace-still-inside daily-save-writer daily-policy-pause-writer`. This rebuilds the exact parent Go code with the current harness. The `parent-c` profile requires the late OPEN and both early schedule writes, as well as the just-inside positive. The manifest and Go build metadata identify the candidate separately from the harness.
+- Set `OSI_TRACE_CONTROL=shared-writer` and select the five `two-valves-*` progress cases, excluding the separate B-radio hold. The verifier changes one key assignment in a disposable candidate checkout and records the patch. The `global-control` profile requires the two targeted Go failures for each case while Node-RED still progresses. Both modes include the snapshot rollback probe.
 
 ## Evidence
 

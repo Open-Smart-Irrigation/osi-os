@@ -8,6 +8,7 @@ const { schedulerBoot } = require('./clock');
 const VALVE = 'A840410000000001';
 const SENSOR = 'A840410000000002';
 const SECOND_VALVE = 'A840410000000003';
+const valveTopic = eui => 'application/synthetic-actuators-app/device/' + eui.toLowerCase() + '/event/up';
 const SENSOR_TOPIC = 'application/synthetic-sensors-app/device/' + SENSOR.toLowerCase() + '/event/up';
 const ONCE = 'valve-once-tick';
 const OPEN = { id: 'history-open', path: '/api/valve/' + VALVE,
@@ -32,8 +33,10 @@ function seedScenario(db, name, anchor) {
   if (name === 'ack-history' || SCHEDULER_CASES.includes(name)) {
     device.run(SENSOR, 'Trace sensor', 'KIWI_SENSOR', null, at, at, at);
   }
-  if (name.startsWith('two-valves')) {
+  if (name.startsWith('two-valves') || DAILY_WRITE_CASES.includes(name) || name === 'uplink-behind-held-a') {
     device.run(SECOND_VALVE, 'Second trace valve', 'STREGA_VALVE', 'OPEN', at, at, at);
+  }
+  if (name.startsWith('two-valves')) {
     db.prepare(`INSERT INTO users(id, username, password_hash, user_uuid, role, created_at)
       VALUES (111, 'trace-viewer', 'unused', 'trace-viewer-id', 'viewer', ?)`).run(at);
   }
@@ -129,18 +132,73 @@ async function dailyWrite(h, pause) {
   const during = read();
   const respondedWhileHeld = write.responded;
   assert(h.radio.held() && !open.responded);
+  const unrelated = h.send({ id: 'close-with-daily-waiter', path: '/api/valve/' + SECOND_VALVE, body: { action: 'CLOSE' } });
+  await waitForReply(unrelated, unrelated.sentMs + B_PROGRESS_LIMIT_MS, 'B CLOSE during the schedule writer wait');
+  const bFrame = h.enqueues(SECOND_VALVE)[0]?.effect;
+  h.check('B CLOSE completed independently of the schedule writer wait',
+    unrelated.responded && unrelated.status === 202 && unrelated.receivedMs - unrelated.sentMs <= B_PROGRESS_LIMIT_MS &&
+    h.radio.held() && bFrame?.port === 1 && unrelated.json?.queue_id === bFrame.id && h.sql.target(SECOND_VALVE) === 'CLOSED');
   h.check('daily schedule mutation waited for the zone writer',
     !respondedWhileHeld && during.saved === start.saved && during.policyEnabled === start.policyEnabled);
   h.checkpoint('schedule-write-during-held-a', { respondedWhileHeld, state: during });
   h.radio.release();
-  await Promise.all([h.finish(open), h.finish(write)]);
+  await Promise.all([h.finish(open), h.finish(write), h.finish(unrelated)]);
   await h.settle();
   const after = read();
   h.check('daily schedule mutation committed with the original holder still owning its accepted receipt',
     write.status === 200 && (pause ? after.policyEnabled === 0 : after.saved === 1) &&
     open.status === 202 && h.sql.state().some(e => e.queue_id === receipt && e.phase === 'ACCEPTED'));
   h.finding('dailyWriter', { pause, start, during, after, respondedWhileHeld, status: write.status,
-    beforeWriter: h.runtimeEvents().filter(e => e.key === stimulus.id), receivedMs: write.receivedMs, ...h.radio.timing() });
+    beforeWriter: h.runtimeEvents().filter(e => e.key === stimulus.id), receivedMs: write.receivedMs,
+    unrelated: { sentMs: unrelated.sentMs, receivedMs: unrelated.receivedMs, status: unrelated.status, frame: bFrame },
+    ...h.radio.timing() });
+  h.checkpoint('settled');
+}
+
+async function uplinkBehindA(h) {
+  const report = (device, bit, fCnt) => ({
+    deduplicationId: 'trace-valve-report-' + fCnt, time: new Date(h.clock()).toISOString(), fCnt, fPort: 4,
+    deviceInfo: { devEui: device.toLowerCase(), deviceProfileName: 'OSI STREGA Valve', applicationId: 'synthetic-actuators-app' },
+    object: { Valve: String(bit), Battery: 90, Temperature: 21, Hygrometry: 40 },
+  });
+  h.radio.arm('a-during-uplink/enqueue-reply', 'enqueue', VALVE);
+  const open = h.send({ ...OPEN, id: 'open-a-during-uplink' });
+  const receipt = await captureAttempt(h);
+  assert.equal(h.sql.reported(SECOND_VALVE), 'OPEN');
+  await h.publish(valveTopic(VALVE), report(VALVE, 1, 301));
+  await h.waitRuntime('mqtt-receipt', valveTopic(VALVE));
+  if (h.side === 'go') await h.waitRuntime('valve-writer-wait', 'strega-uplink/' + VALVE);
+  else await h.waitRuntime('flow-receive', 'strega-process-fn');
+
+  const sentMs = performance.now();
+  await h.publish(valveTopic(SECOND_VALVE), report(SECOND_VALVE, 0, 302));
+  await h.waitRuntime('mqtt-receipt', valveTopic(SECOND_VALVE));
+  let reportedMs;
+  const bObserved = () => {
+    if (h.sql.reported(SECOND_VALVE) !== 'CLOSED' || h.sql.historyCount(SECOND_VALVE) !== 1) return false;
+    reportedMs = performance.now();
+    return true;
+  };
+  try {
+    await until('B CLOSED report before releasing A', bObserved, Math.max(0, sentMs + B_PROGRESS_LIMIT_MS - performance.now()));
+  } catch (error) {
+    if (!error.message.startsWith('timed out waiting for ')) throw error;
+  }
+  assert(h.radio.held() && !open.responded);
+  const during = { observed: reportedMs !== undefined, reportedMs, state: h.sql.reported(SECOND_VALVE),
+    history: h.sql.historyCount(SECOND_VALVE) };
+  h.checkpoint('uplink-b-during-a-hold', during);
+  h.radio.release();
+  await h.finish(open);
+  if (!during.observed) await until('B CLOSED report after releasing A', bObserved);
+  await h.settle();
+  h.check('B recorded the CLOSED uplink and A kept its queue receipt',
+    h.sql.reported(SECOND_VALVE) === 'CLOSED' && h.sql.historyCount(SECOND_VALVE) === 1 &&
+    h.sql.state().some(row => row.device_eui === VALVE && row.queue_id === receipt));
+  h.finding('uplinkProgress', { sentMs, reportedMs, latencyMs: reportedMs - sentMs, during,
+    ...h.radio.timing(), runtime: h.runtimeEvents().filter(e =>
+      e.key === valveTopic(VALVE) || e.key === valveTopic(SECOND_VALVE) || e.key.startsWith('strega-uplink/') ||
+      e.key === 'strega-process-fn') });
   h.checkpoint('settled');
 }
 
@@ -572,6 +630,7 @@ module.exports = {
     'timer-cancel': timerCancel, 'ack-history': ackHistory,
     'once-grace-expired-in-writer': h => onceGrace(h, true),
     'once-grace-still-inside': h => onceGrace(h, false),
+    'uplink-behind-held-a': uplinkBehindA,
     'daily-save-writer': h => dailyWrite(h, false),
     'daily-policy-pause-writer': h => dailyWrite(h, true),
     'restart-open-young': h => restartOpen(h, 250), 'restart-open-old': h => restartOpen(h, 1750),

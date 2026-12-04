@@ -14,6 +14,12 @@ done
 
 checkout=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 head=$(git -C "$checkout" rev-parse HEAD)
+candidate=${OSI_TRACE_CANDIDATE_REF:-"$head"}
+control=${OSI_TRACE_CONTROL:-none}
+[[ "$candidate" =~ ^[0-9a-f]{40}$ ]] || fail 'candidate must be a full Git commit ID'
+[[ "$control" == none || "$control" == shared-writer ]] || fail 'unknown trace control'
+[[ "$control" == none || "$candidate" == "$head" ]] || fail 'the shared-writer control needs the current candidate'
+git -C "$checkout" cat-file -e "$candidate^{commit}" || fail 'candidate commit is unavailable'
 out=$(realpath -m "$1")
 shift
 [[ "$out" == /home/* ]] || fail 'evidence must be under /home'
@@ -58,7 +64,8 @@ assert.equal(load('sqlite3').VERSION, '3.44.2');
 for (const module of ['aedes', 'mqtt', '@grpc/grpc-js', '@chirpstack/chirpstack-api/api/device_grpc_pb']) load(module);
 NODE
 {
-  printf 'head %s\nnpm-cache %s\nmodule-cache %s\n' "$head" "$(realpath "$OSI_TRACE_NPM_CACHE")" "$(realpath "$GOMODCACHE")"
+  printf 'head %s\ncandidate %s\ncontrol %s\nnpm-cache %s\nmodule-cache %s\n' \
+    "$head" "$candidate" "$control" "$(realpath "$OSI_TRACE_NPM_CACHE")" "$(realpath "$GOMODCACHE")"
   "$driver" --version
   PATH="$node_dir:$PATH" npm --version
   go version
@@ -76,6 +83,21 @@ export OSI_TRACE_CLOCK_LIB="$out/oracle-clock.so"
   cd edge/go
   go mod verify
   go test -count=1 -p=1 -parallel=2 ./cmd/osi-edge ./internal/ingest
+)
+candidate_source="$out/source"
+if [[ "$candidate" != "$head" || "$control" != none ]]; then
+    candidate_source="$out/candidate-source"
+    git -C "$checkout" worktree add --detach "$candidate_source" "$candidate"
+fi
+if [[ "$control" == shared-writer ]]; then
+    writer="$candidate_source/edge/go/cmd/osi-edge/valve_writer.go"
+    [[ "$(rg --count --fixed-strings 'key := valveWriterKey(eui)' "$writer")" == 1 ]] || fail 'shared-writer control seam changed'
+    sed -i 's/key := valveWriterKey(eui)/key := "event-trace-shared-writer"/' "$writer"
+    git -C "$candidate_source" diff -- edge/go/cmd/osi-edge/valve_writer.go > "$out/control.patch"
+fi
+(
+  cd "$candidate_source/edge/go"
+  go mod verify
   go build -tags eventtrace -trimpath -o "$out/osi-edge" ./cmd/osi-edge
 )
 go version -m "$out/osi-edge" > "$out/go-build.txt"
