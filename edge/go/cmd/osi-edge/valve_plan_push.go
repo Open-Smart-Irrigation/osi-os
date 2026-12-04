@@ -295,52 +295,57 @@ func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro
 		}
 	}()
 	for _, row := range pending {
-		raw := row.Get("value").MustString()
-		pendingPlan, _ := valveStoredJSON(raw)
 		eui := pendingPlanDevice(row.Get("key"))
-		edited := valveInstant(pendingPlan.Get("edited_at").MustString())
-		first := valveInstant(zoneFallback(pendingPlan.Get("first_edited_at"), pendingPlan.Get("edited_at")).MustString())
-		capReached := !first.IsZero() && now.Sub(first) >= 5*time.Minute
-		if age := now.Sub(edited); !capReached && !edited.IsZero() && age < 30*time.Second && age >= -30*time.Second {
-			continue
-		}
-		if !capReached {
-			blocked, err := planBlockingObservation(ctx, b.db, eui)
-			if err != nil {
-				return err
-			}
-			if blocked {
-				continue
-			}
-		}
-		if radio == nil {
-			// push.js: a transport that cannot be built leaves this and
-			// every later snapshot pending (transportDown) and the tick
-			// goes on.
-			if configErr := chirpstackClientConfigError(); configErr != nil {
-				log.Printf("valve snapshots stay pending: %v", configErr)
+		transportDown := false
+		err := func() error {
+			defer b.valves.lock(eui, "")()
+			raw := row.Get("value").MustString()
+			pendingPlan, _ := valveStoredJSON(raw)
+			edited := valveInstant(pendingPlan.Get("edited_at").MustString())
+			first := valveInstant(zoneFallback(pendingPlan.Get("first_edited_at"), pendingPlan.Get("edited_at")).MustString())
+			capReached := !first.IsZero() && now.Sub(first) >= 5*time.Minute
+			if age := now.Sub(edited); !capReached && !edited.IsZero() && age < 30*time.Second && age >= -30*time.Second {
 				return nil
 			}
-			radio, err = openValveRadio()
+			if !capReached {
+				blocked, err := planBlockingObservation(ctx, b.db, eui)
+				if err != nil || blocked {
+					return err
+				}
+			}
+			if radio == nil {
+				// A transport that cannot be built leaves all remaining
+				// snapshots pending and the clock tick continues.
+				if configErr := chirpstackClientConfigError(); configErr != nil {
+					log.Printf("valve snapshots stay pending: %v", configErr)
+					transportDown = true
+					return nil
+				}
+				var err error
+				radio, err = openValveRadio()
+				if err != nil {
+					return err
+				}
+			}
+			// takeValvePlan checks the pending marker under the writer.
+			if _, valid := normalizeValveDispatchEUI(eui); !valid {
+				return fmt.Errorf("valve snapshot %s: %w", eui, errInvalidValveEUI)
+			}
+			rows, err := takeValvePlan(ctx, b.db, eui, raw, pendingPlan.Get("push_ids").List)
 			if err != nil {
 				return err
 			}
-		}
-		// push.js emitPendingSnapshots: withValveWriter(eui) throws before the
-		// pending marker is taken, and the tick sends no further snapshot.
-		if _, valid := normalizeValveDispatchEUI(eui); !valid {
-			return fmt.Errorf("valve snapshot %s: %w", eui, errInvalidValveEUI)
-		}
-		rows, err := takeValvePlan(ctx, b.db, eui, raw, pendingPlan.Get("push_ids").List)
-		if err != nil {
-			return err
-		}
-		for i, row := range rows {
-			phase, sendErr := enqueuePlanPush(ctx, b.db, radio, eui, row)
-			if phase != "ACCEPTED" {
-				lostErr := b.markValvePlanLost(ctx, eui, rows[i:])
-				return errors.Join(sendErr, lostErr, errors.New("valve snapshot enqueue ended in "+phase))
+			for i, row := range rows {
+				phase, sendErr := enqueuePlanPush(ctx, b.db, radio, eui, row)
+				if phase != "ACCEPTED" {
+					lostErr := b.markValvePlanLost(ctx, eui, rows[i:])
+					return errors.Join(sendErr, lostErr, errors.New("valve snapshot enqueue ended in "+phase))
+				}
 			}
+			return nil
+		}()
+		if err != nil || transportDown {
+			return err
 		}
 	}
 	return nil

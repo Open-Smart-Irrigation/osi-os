@@ -137,8 +137,7 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	eui := jsvalue.Upper(jsvalue.Trim(valve.MustString()))
 	// dispatch.js reads current_state inside the reservation under
 	// withValveWriter: the state the hold decision uses is read under the lock.
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
+	defer b.valves.lock(eui, "")()
 	found, err := b.findValve(ctx, eui, true)
 	if err != nil {
 		return err

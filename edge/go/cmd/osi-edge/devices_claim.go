@@ -1098,8 +1098,7 @@ func (b *backend) applyClaim(ctx context.Context, input claimInput, statement st
 			return err
 		}
 	}
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
+	defer b.valves.lock(input.deveui, "")()
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

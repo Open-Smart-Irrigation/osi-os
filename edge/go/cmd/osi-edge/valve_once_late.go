@@ -11,18 +11,18 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-func (b *backend) correctLateValveOnce(ctx context.Context, now time.Time) error {
+func (b *backend) correctLateValveOnce(ctx context.Context, eui storedValue, now time.Time) error {
 	recent := valveISO(now.Add(-24 * time.Hour))
 	rows, err := b.db.QueryContext(ctx, `SELECT e.expectation_id,e.transport_json,e.commanded_duration_seconds,
 		i.schedule_uuid,i.command_id,i.attempted_at,s.fire_at,s.duration_minutes,d.deveui,d.user_id,d.irrigation_zone_id
 		FROM devices d CROSS JOIN valve_actuation_expectations e INDEXED BY idx_valve_act_exp_device_eui ON e.device_eui=d.deveui
 		JOIN valve_once_dispatch_intents i ON i.command_id=e.command_id JOIN valve_schedules s ON s.schedule_uuid=i.schedule_uuid
-		WHERE e.commanded_at>=? AND julianday(e.commanded_at)>=julianday(?) AND i.state='SKIPPED' AND s.kind='ONCE'
+		WHERE d.deveui=? AND e.commanded_at>=? AND julianday(e.commanded_at)>=julianday(?) AND i.state='SKIPPED' AND s.kind='ONCE'
 		AND s.once_state='SKIPPED' AND s.deleted_at IS NULL AND d.deleted_at IS NULL
 		AND json_extract(CASE WHEN json_valid(e.transport_json) THEN e.transport_json ELSE '{}' END,'$.once_settlement')='uncertain'
 		AND COALESCE(julianday(json_extract(CASE WHEN json_valid(e.transport_json) THEN e.transport_json ELSE '{}' END,'$.once_confirm_by')),
 		julianday(COALESCE(i.attempted_at,json_extract(CASE WHEN json_valid(e.transport_json) THEN e.transport_json ELSE '{}' END,'$.attempted_at'),s.fire_at))+3.0/24.0)
-		+ e.commanded_duration_seconds/86400.0>=julianday(?)`, recent[:10], recent, valveISO(now))
+		+ e.commanded_duration_seconds/86400.0>=julianday(?)`, eui.arg(), recent[:10], recent, valveISO(now))
 	if err != nil {
 		return err
 	}

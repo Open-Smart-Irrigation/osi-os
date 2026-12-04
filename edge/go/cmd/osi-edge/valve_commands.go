@@ -8,7 +8,6 @@ import (
 	"math"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,8 +24,6 @@ const (
 	valveTimedClose = "CLOSE_FOR_DURATION"
 	valveType       = "STREGA_VALVE"
 )
-
-var valveWriter sync.Mutex
 
 func init() {
 	register("POST", "/api/valve/:deveui", (*backend).commandValve)
@@ -121,10 +118,7 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	eventTrace("valve-writer-wait", r.Header.Get("X-OSI-Trace-Stimulus"))
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
-	eventTrace("valve-writer-enter", r.Header.Get("X-OSI-Trace-Stimulus"))
+	defer b.valves.lock(eui, r.Header.Get("X-OSI-Trace-Stimulus"))()
 	var actor storedValue
 	// manual-ingress.js spells auth.userId into this lookup, in both modes
 	// (after the scoped router's bound lookup).

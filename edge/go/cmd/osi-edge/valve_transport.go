@@ -255,7 +255,9 @@ func refuseMissingActuators(w http.ResponseWriter) bool {
 }
 
 // Dispatch owns the journal before sending and keeps the acceptance decision
-// even when writing the radio receipt fails. The caller holds valveWriter.
+// even when writing the radio receipt fails. The caller holds this valve's
+// writer across the whole operation. The reservation and attempt commit
+// before the enqueue RPC, which borrows no SQLite connection.
 func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandID, action string, minutes int, options valveDispatchOptions) (phase, queueID string, err error) {
 	var flowRate sql.NullFloat64
 	var flowSource sql.NullString
@@ -530,10 +532,7 @@ func (b *backend) retryValveAcceptance(ctx context.Context, eui, id, commandID, 
 func (b *backend) recoverValveAcceptance(ctx context.Context, eui, id, commandID, attemptedAt, queueID string, at jsvalue.Value) error {
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	eventTrace("valve-writer-wait", "acceptance-retry")
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
-	eventTrace("valve-writer-enter", "acceptance-retry")
+	defer b.valves.lock(eui, "acceptance-retry")()
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

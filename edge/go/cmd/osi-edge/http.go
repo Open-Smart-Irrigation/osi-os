@@ -24,6 +24,7 @@ type backend struct {
 	ingest    *ingest.Service
 	cloud     *cloudmqtt.Client
 	writes    sync.RWMutex
+	valves    valveWriters
 	// cloudSequences tracks background cloud publish sequences, so the
 	// test settle hook can attribute them to the step that started them.
 	cloudSequences     sync.WaitGroup

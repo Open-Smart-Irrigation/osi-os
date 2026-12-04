@@ -140,8 +140,7 @@ func (b *backend) valveSchedules(w http.ResponseWriter, r *http.Request, _ param
 	}, row.Fields...)...)
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
+	defer b.valves.lock(eui, "")()
 	result, err := b.createValveSchedule(ctx, eui, fallback, session, scoped, row, now)
 	if err != nil {
 		replyScheduleError(w, err)
@@ -154,8 +153,7 @@ func (b *backend) resendValvePlan(w http.ResponseWriter, ctx context.Context, eu
 	fallback := timezoneChain(storedGatewaySetting(ctx, b.db, "gateway_timezone")).jsString()
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
+	defer b.valves.lock(eui, "")()
 	if _, err := authorizeValveSchedule(ctx, b.db, eui, session, scoped); err != nil {
 		replyScheduleError(w, err)
 		return

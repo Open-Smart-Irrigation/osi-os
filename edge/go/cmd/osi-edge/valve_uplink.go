@@ -37,14 +37,21 @@ func (b *backend) ingestSTREGA(ctx context.Context, uplink ingest.Uplink) error 
 	isGen2 := strings.Contains(name, "GEN2") || gen2 != "" && profile == gen2
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
+	defer b.valves.lock(stregaUplinkWriter(event, info), "")()
 
 	// Valve ACK ledger and Process STREGA consume separate wires. A throw
 	// in either wire must leave the other free to process the same uplink.
 	ackErr := b.recordValveACK(ctx, event, uplink.Received)
 	reportErr := b.reportSTREGA(ctx, event, info, isGen2, uplink.Received)
 	return errors.Join(ackErr, reportErr)
+}
+
+func stregaUplinkWriter(event, info jsvalue.Value) (eui string) {
+	var conversion error
+	defer jsvalue.CatchConversion(&conversion)
+	// ACKs accept the top-level EUI when deviceInfo omits it. The report only
+	// writes for deviceInfo's EUI. With a valid deviceInfo both use that key.
+	return zoneFallback(info.Get("devEui"), event.Get("devEui")).OrEmpty().MustString()
 }
 
 func (b *backend) reportSTREGA(ctx context.Context, event, info jsvalue.Value, isGen2 bool, received time.Time) (err error) {
