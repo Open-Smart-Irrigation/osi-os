@@ -29,7 +29,11 @@ function followAxis(focus: number, length: number, viewport: number) {
 // The landscape view is the default for callers that render only that view.
 export function followCamera(map: ViewModel['map'], player: ViewModel['player']['at'], view: ViewSize = LANDSCAPE_VIEW) {
   const foot = tileFoot(player);
-  const x = followAxis(foot.x, map.width, view.width);
+  // On the narrow route from the house to bed A, frame the farmer left of centre.
+  // The same projection drives the cursor and returns to centre in the bed.
+  const narrow = view.height > view.width && view.width < 218;
+  const lookEast = narrow ? Math.max(0, Math.min(2.5, 12 - player.x, player.x - 3)) : 0;
+  const x = followAxis(foot.x + lookEast * TILE_SIZE, map.width, view.width);
   const y = followAxis(foot.y, map.height, view.height);
   return {x: x.pixel, y: y.pixel, subX: x.remainder, subY: y.remainder};
 }
@@ -42,6 +46,33 @@ export function fitViewport(deviceWidth: number, deviceHeight: number) {
   const width = LANDSCAPE_VIEW.width * scale;
   const height = LANDSCAPE_VIEW.height * scale;
   return {scale, width, height, left: Math.floor((deviceWidth - width) / 2), top: Math.floor((deviceHeight - height) / 2)};
+}
+
+/** Fill the playable landscape pane at the smallest integer zoom that covers it.
+ * With the phone raised, keep enough columns for both beds, even on a short split screen. */
+export function landscapeViewport(deviceWidth: number, deviceHeight: number, map: ViewSize, overviewWidth = 0) {
+  const cover = Math.ceil(Math.max(deviceWidth / map.width, deviceHeight / map.height));
+  const scale = Math.max(1, Math.min(cover, overviewWidth ? Math.floor(deviceWidth / overviewWidth) : Infinity));
+  const view = {
+    width: Math.max(1, Math.min(map.width, Math.floor(deviceWidth / scale))),
+    height: Math.max(1, Math.min(map.height, Math.floor(deviceHeight / scale))),
+  };
+  const width = view.width * scale;
+  const height = view.height * scale;
+  return {scale, view, width, height, left: Math.floor((deviceWidth - width) / 2), top: Math.floor((deviceHeight - height) / 2)};
+}
+
+export function bedOverview(map: ViewModel['map']) {
+  let west = map.width, east = -1, north = map.height, south = -1;
+  for (const {bed, at} of map.tiles) {
+    if (!bed) continue;
+    west = Math.min(west, at.x);
+    east = Math.max(east, at.x);
+    north = Math.min(north, at.y);
+    south = Math.max(south, at.y);
+  }
+  if (east < west) return undefined;
+  return {focus: {x: (east + west) / 2, y: (north + south) / 2}, width: (east - west + 2) * TILE_SIZE};
 }
 
 // Least number of whole tiles across a portrait view [tune].

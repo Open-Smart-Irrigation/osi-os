@@ -1,3 +1,4 @@
+import './ui/phone-frame.css';
 // WP5 host for the production phone. The game loop can use createPhoneHost with its own dispatcher.
 import type {Command} from './core/commands';
 import {FarmOsiAdapter} from './core/osi/adapter';
@@ -37,20 +38,30 @@ if (params.has('near-midnight')) {
 const slot = document.getElementById('phone-slot')!;
 const toggle = document.querySelector<HTMLButtonElement>('#phone-toggle')!;
 const drip = document.getElementById('drip-status')!;
-const phone = createPhoneHost(slot, adapter, {language: params.get('lang') ?? 'en'});
+const controls = toggle.parentElement!;
+const phone = createPhoneHost(slot, adapter, {language: params.get('lang') ?? 'en', onLower: togglePhone});
 toggle.disabled = tier === 0;
-toggle.addEventListener('click', () => {
-  const open = !adapter.isPhoneOpen();
-  adapter.setPhoneOpen(open);
-  if (adapter.isPhoneOpen()) phone.raise();
-  else phone.lower();
-  toggle.textContent = open ? 'Lower phone' : 'Raise phone';
+toggle.addEventListener('click', togglePhone);
+
+function togglePhone() {
+  adapter.setPhoneOpen(!adapter.isPhoneOpen());
+  const open = adapter.isPhoneOpen();
+  toggle.hidden = open;
   toggle.setAttribute('aria-expanded', String(open));
-});
+  if (open) {
+    phone.notes.append(controls);
+    phone.raise();
+  } else {
+    slot.before(controls);
+    phone.lower();
+    toggle.focus();
+  }
+}
 
 function advance(ms: number) {
   adapter.advance(adapter.now + ms);
   drip.textContent = adapter.viewModel().dripLine.some(tile => tile.wet) ? 'Drip line running' : 'Drip line idle';
+  if (phone.isOpen()) phone.updateClock();
   phone.notify(true);
 }
 document.getElementById('advance')!.addEventListener('click', () => advance(3 * SECOND_MS));
