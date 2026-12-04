@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -30,15 +31,20 @@ func openEventTrace() *os.File {
 func eventTraceLiveTimers() bool { return eventTraceFile != nil }
 
 func eventTrace(kind, key string) {
+	eventTraceDetail(kind, key, nil)
+}
+
+func eventTraceDetail(kind, key string, evidence any) {
 	if eventTraceFile == nil {
 		return
 	}
 	row := struct {
-		Kind   string `json:"kind"`
-		Key    string `json:"key"`
-		WallMS int64  `json:"wallMs"`
-		MonoMS int64  `json:"monoMs"`
-	}{kind, key, eventTraceNow().UnixMilli(), traceHostMillis()}
+		Kind     string `json:"kind"`
+		Key      string `json:"key"`
+		WallMS   int64  `json:"wallMs"`
+		MonoMS   int64  `json:"monoMs"`
+		Evidence any    `json:"evidence,omitempty"`
+	}{kind, key, eventTraceNow().UnixMilli(), traceHostMillis(), evidence}
 	data, err := json.Marshal(row)
 	if err != nil {
 		log.Fatal(err)
@@ -46,6 +52,32 @@ func eventTrace(kind, key string) {
 	if _, err := eventTraceFile.Write(append(data, '\n')); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// The detached reader can only see committed state. Record it synchronously
+// before writing the headers, with a deadline independent of the test clock.
+func eventTraceBeforeValveReply(ctx context.Context, key, db string) {
+	if eventTraceFile == nil || key != "history-open" {
+		return
+	}
+	query, err := os.Open(filepath.Join(filepath.Dir(eventTraceFile.Name()), "audit-visibility.sql"))
+	if os.IsNotExist(err) {
+		return
+	}
+	if err == nil {
+		defer query.Close()
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, "sqlite3", "-readonly", "-json", db)
+		command.Stdin = query
+		var out []byte
+		out, err = command.Output()
+		if err == nil && json.Valid(out) {
+			eventTraceDetail("http-202-visible", key, json.RawMessage(out))
+			return
+		}
+	}
+	eventTrace("http-202-visibility-failed", key)
 }
 
 func eventTraceTimerAt(name string, at time.Time) {

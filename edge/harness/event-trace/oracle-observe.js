@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const { AsyncLocalStorage } = require('node:async_hooks');
+const { spawnSync } = require('node:child_process');
 const { hostNow, installDate } = require('./clock');
 
 function observeOracle(run, record, options) {
@@ -116,6 +117,18 @@ function observeOracle(run, record, options) {
   Module._load = function (name, ...args) {
     const value = load.call(this, name, ...args);
     if (name === 'sqlite3' && value.Database) observeDatabase(value);
+    if (options.schedulerTie && name === 'cronosjs' && !observedExports.has(value)) {
+      const proto = value.CronosTask.prototype;
+      const update = proto._updateTimestamp;
+      proto._updateTimestamp = function (...args) {
+        const result = update.apply(this, args);
+        if (this._sequence?.cronString === '00 06 * * *' && this.nextRun) {
+          record('calendar-next-due', 'daily-schedule-0600', { dueMs: this.nextRun.getTime() });
+        }
+        return result;
+      };
+      observedExports.add(value);
+    }
     if (name.endsWith('/apps/node-red/files/settings.js') && !observedExports.has(value)) {
       const ingress = value.httpNodeMiddleware;
       value.httpNodeMiddleware = function (req, res, next) {
@@ -124,6 +137,14 @@ function observeOracle(run, record, options) {
         record('http-entry', key);
         const writeHead = res.writeHead;
         res.writeHead = function (status, ...rest) {
+          if (status === 202 && key === 'history-open' && options.auditVisibility) {
+            const query = fs.readFileSync(path.join(run, 'audit-visibility.sql'));
+            const result = spawnSync('sqlite3', ['-readonly', '-json', path.join(run, 'data/db/farming.db')],
+              { input: query, timeout: 1000, encoding: 'utf8' });
+            if (result.status === 0 && result.stdout) {
+              record('http-202-visible', key, { evidence: JSON.parse(result.stdout) });
+            } else record('http-202-visibility-failed', key);
+          }
           record('http-send', key, { status });
           return writeHead.call(this, status, ...rest);
         };

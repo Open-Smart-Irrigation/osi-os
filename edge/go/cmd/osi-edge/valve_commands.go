@@ -374,7 +374,9 @@ func (b *backend) sendValveCommand(w http.ResponseWriter, r *http.Request, valve
 			)),
 		)
 	}
-	eventTrace("http-send", r.Header.Get("X-OSI-Trace-Stimulus"))
+	stimulus := r.Header.Get("X-OSI-Trace-Stimulus")
+	eventTraceBeforeValveReply(ctx, stimulus, b.db.path)
+	eventTrace("http-send", stimulus)
 	respond(w, 202, result...)
 }
 

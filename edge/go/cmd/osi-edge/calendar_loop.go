@@ -474,6 +474,7 @@ func (l *calendarLoop) runScheduledTasks() {
 func (l *calendarLoop) runTask(task *calendarTask) {
 	l.dispatch(task)
 	task.at = l.nextOf(task)
+	eventTraceTimerAt(task.name, time.UnixMilli(task.at))
 }
 
 // dispatch is the inject node's emit: the cron's occurrence. A panic in it

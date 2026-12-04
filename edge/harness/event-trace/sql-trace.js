@@ -86,6 +86,28 @@ function observeSql(file, { concurrent = false, abortSnapshot = false } = {}) {
       historyCount: device => history.get(device).count,
       auditCount: () => db.prepare('SELECT count(*) AS n FROM actuator_log').get().n,
       target: device => db.prepare('SELECT target_state FROM devices WHERE deveui=?').get(device).target_state,
+      schedulerState(device) {
+        const rows = (sql, ...args) => db.prepare(sql).all(...args).map(row => ({ ...row }));
+        return {
+          dailySchedule: rows('SELECT * FROM irrigation_schedules ORDER BY id'),
+          valveSchedules: rows('SELECT * FROM valve_schedules WHERE device_eui=? ORDER BY id', device),
+          decision: rows(`SELECT event_uuid, valve_deveui, action, duration_minutes, reason, payload_json
+            FROM irrigation_events ORDER BY id`).map(row => ({ ...row, payload_json: JSON.parse(row.payload_json) })),
+          deviceState: rows('SELECT deveui, current_state, target_state FROM devices WHERE deveui=?', device),
+          clockSettings: rows(`SELECT device_eui, scheduler_status, skip_today_date,
+            last_clock_sync_queued_at, last_clock_sync_acked_at FROM valve_settings WHERE device_eui=?`, device),
+          clockPushes: rows(`SELECT device_eui, purpose, weekday, fport, payload_hex, plan_hash, state, ack_status,
+            acked_at, error, json_extract(transport_json, '$.phase') AS phase,
+            json_extract(transport_json, '$.queue_id') AS queue_id
+            FROM valve_schedule_pushes WHERE device_eui=? ORDER BY rowid`, device),
+          expectations: rows(`SELECT device_eui, commanded_at, expected_close_at, commanded_duration_seconds,
+            reconciliation_state, trigger, json_extract(transport_json, '$.phase') AS phase,
+            json_extract(transport_json, '$.queue_id') AS queue_id
+            FROM valve_actuation_expectations WHERE device_eui=? ORDER BY rowid`, device),
+          onceIntents: rows(`SELECT device_eui, schedule_uuid, state, attempted_at
+            FROM valve_once_dispatch_intents WHERE device_eui=? ORDER BY rowid`, device),
+        };
+      },
       unlinked() {
         return db.prepare('SELECT count(*) AS n FROM sync_link_state WHERE linked=1').get().n === 0 &&
           db.prepare('SELECT count(*) AS n FROM sync_history_dirty_keys').get().n === 0;

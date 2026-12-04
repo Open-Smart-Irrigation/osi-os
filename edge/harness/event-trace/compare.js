@@ -117,6 +117,55 @@ function point(entry) {
   return { events: entry.raw, journalSeq: entry.event.journalSeq, sqliteMs: entry.event.sqliteMs };
 }
 
+// The detached read ran in the response writer before it emitted headers.
+// Match it to the receipt the caller saw and to the committed journal rows.
+function auditEvidence(trace) {
+  if (trace.scenario !== 'ack-history') return null;
+  const events = trace.events;
+  const reply = events.findIndex(e => e.type === 'http-response' && e.id === 'history-open' && e.status === 202);
+  const body = events[reply]?.json;
+  if (body?.deveui !== VALVE || body.action !== 'OPEN_FOR_DURATION' ||
+      body.transportPhase !== 'ACCEPTED' || !body.command_id || !body.queue_id) return null;
+  if (events.filter(e => e.type === 'http-response' && e.id === 'history-open').length !== 1 ||
+      trace.replyVisibility?.length !== 1) return null;
+  const witness = trace.replyVisibility[0];
+  const row = witness.evidence?.[0];
+  if (witness.key !== 'history-open' || !witness.runtimeFile || !Number.isInteger(witness.line) ||
+      witness.evidence?.length !== 1 || row.device_eui !== VALVE || row.command_id !== body.command_id ||
+      row.queue_id !== body.queue_id || row.phase !== 'ACCEPTED' || row.target_state !== 'OPEN' ||
+      !Number.isInteger(row.journal_seq)) return null;
+  const receipt = events.findLastIndex((e, i) => i < reply && e.type === 'sql-effect' &&
+    e.table === 'valve_actuation_expectations' && e.row.expectation_id === row.expectation_id);
+  const target = events.findLastIndex((e, i) => i < reply && e.type === 'sql-effect' &&
+    e.table === 'devices' && e.row.deveui === VALVE);
+  if (receipt < 0 || target <= receipt || events[target].operation !== 'UPDATE' ||
+      events[target].row.target_state !== 'OPEN' || events[target].journalSeq > row.journal_seq ||
+      events[receipt].operation !== 'UPDATE' || events[receipt].journalSeq >= events[target].journalSeq ||
+      events[receipt].row.device_eui !== VALVE || events[receipt].row.command_id !== body.command_id) return null;
+  let accepted;
+  try { accepted = JSON.parse(events[receipt].row.transport_json); } catch { return null; }
+  if (accepted?.phase !== 'ACCEPTED' || accepted.queue_id !== body.queue_id) return null;
+  const radio = events.findIndex(e => e.type === 'radio-reply' && e.rpc === 'enqueue' && e.eui === VALVE &&
+    e.code === 0 && e.receipt === body.queue_id);
+  if (radio < 0 || radio >= receipt || events.filter(e => e.type === 'radio-arrival' && e.rpc === 'enqueue' && e.eui === VALVE).length !== 1) return null;
+  const audits = events.flatMap((e, i) => e.type === 'sql-effect' && e.table === 'actuator_log' &&
+    e.operation === 'INSERT' && e.row.deveui === VALVE && e.row.action === body.action &&
+    e.row.duration_minutes === body.duration_minutes ? [i] : []);
+  if (audits.length !== 1 || audits[0] <= target) return null;
+  return { receipt, target, reply, audit: audits[0], radio, commandId: body.command_id, queueId: body.queue_id, witness };
+}
+
+function orderAcceptedAudit(entries, exemptions, proof) {
+  if (!proof) return;
+  const reply = entries.findIndex(e => e.raw.length === 1 && e.raw[0] === proof.reply);
+  const audit = entries.findIndex(e => e.raw.length === 1 && e.raw[0] === proof.audit);
+  if (reply < 0 || audit < 0 || Math.abs(reply - audit) !== 1) return;
+  exemptions.push({ rule: 'history-202-audit-after-visible-acceptance-and-open-target',
+    reply: point(entries[reply]), audit: point(entries[audit]), proof,
+    observedOrder: reply < audit ? 'reply-before-audit' : 'audit-before-reply' });
+  if (audit < reply) [entries[reply], entries[audit]] = [entries[audit], entries[reply]];
+}
+
 function preparedTrace(trace, policy) {
   const exemptions = [];
   const raw = trace.events.map((event, index) => ({ event, raw: [trace.rawLocations?.[index] ?? index] }));
@@ -160,6 +209,7 @@ function preparedTrace(trace, policy) {
         from: point(entry), comparedIndex: index, fence: folded[start].raw });
     }
   }
+  orderAcceptedAudit(ordered, exemptions, policy.audit && auditEvidence(trace));
   return { entries: ordered, exemptions };
 }
 
@@ -243,7 +293,8 @@ function compareTraces(expected, actual, { raw = false, mutant = false } = {}) {
   if (expected.scenario !== actual.scenario) throw new Error('trace scenarios differ');
   const unlinked = provenUnlinked(expected) && provenUnlinked(actual);
   const policy = { history: unlinked && !raw, snapshot: unlinked && !raw &&
-    rollbackControl(expected) && rollbackControl(actual), mutant };
+    rollbackControl(expected) && rollbackControl(actual),
+    audit: unlinked && !raw && Boolean(auditEvidence(expected) && auditEvidence(actual)), mutant };
   const a = preparedTrace(expected, policy);
   const b = preparedTrace(actual, policy);
   return { differences: allDifferences(normalizedEntries(expected, a), normalizedEntries(actual, b)),
@@ -259,7 +310,7 @@ function reorderEnqueue(trace) {
   return { scenario: trace.scenario, events, identities: trace.identities };
 }
 
-module.exports = { compareTraces, firstDifference, firstTraceDifference, historyInsert, isIndependentValveEffect, reorderEnqueue };
+module.exports = { auditEvidence, compareTraces, firstDifference, firstTraceDifference, historyInsert, isIndependentValveEffect, reorderEnqueue };
 
 if (require.main === module) {
   try {

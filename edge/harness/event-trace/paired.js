@@ -8,14 +8,14 @@ const { once } = require('node:events');
 const { DatabaseSync } = require('node:sqlite');
 const { createRequire } = require('node:module');
 const { promisify } = require('node:util');
-const { startNodeRed, startCommand, oracleExecutable } = require('../lib/backend');
+const { startNodeRed, startCommand, oracleExecutable, request } = require('../lib/backend');
 const { startLocalBroker } = require('../lib/local-broker');
 const { sha256File } = require('../lib/fixture');
 const { ROOT, PIN, FLOWS, FIXTURE, git, write, prepare, authorization, until } = require('./inputs');
 const { observeSql } = require('./sql-trace');
 const { startIngress } = require('./http-ingress');
 const { startRadio } = require('./radio');
-const { compareTraces } = require('./compare');
+const { auditEvidence, compareTraces } = require('./compare');
 const { measuredControls, auditOrder } = require('./controls');
 const { cases, seedScenario, historyUplink, SENSOR_TOPIC, VALVE } = require('./scenarios');
 const { clockNow, setClock, fixedAnchor, schedulerBoot } = require('./clock');
@@ -105,8 +105,10 @@ async function runSide(side, run, scenario, inputs) {
     const common = { run: generation, scoped: true, reuseDb: true, brokers: { local: local.port } };
     const holdAudit = scenario === 'audit-hold';
     const holdReservation = scenario === 'pre-reservation';
+    const auditVisibility = scenario === 'ack-history' || holdAudit;
+    if (auditVisibility) fs.copyFileSync(path.join(__dirname, 'audit-visibility.sql'), path.join(generation, 'audit-visibility.sql'));
     if (side === 'node-red') {
-      write(path.join(generation, 'trace-radio.json'), { url: radio.url, liveTimers: true, schedulerTie, holdAudit, holdReservation });
+      write(path.join(generation, 'trace-radio.json'), { url: radio.url, liveTimers: true, schedulerTie, holdAudit, holdReservation, auditVisibility });
       let child;
       const pending = startNodeRed({ ...common, threadpoolSize: 2, onSpawn: process => { child = process; },
         extraEnv: { LD_PRELOAD: inputs.oracleClockLib, OSI_TRACE_CLOCK_FILE: clock } });
@@ -203,6 +205,11 @@ async function runSide(side, run, scenario, inputs) {
       },
       finding(name, data) { trace.findings[name] = data; },
       send: stimulus => ingress.send(stimulus, token),
+      async inspect(url) {
+        const response = await request(backend.http, 'GET', url, undefined, { authorization: token });
+        assert.equal(response.status, 200, url);
+        return JSON.parse(response.raw.toString());
+      },
       async finish(call) {
         await call.done;
         assert.ifError(call.error);
@@ -265,6 +272,9 @@ async function runSide(side, run, scenario, inputs) {
     }
     trace.elapsedMs = Math.round(performance.now() - startTime);
     trace.reservationTransactions = side === 'node-red' ? reservationTransactions() : [];
+    trace.replyVisibility = trace.generations.flatMap(({ runtimeFile }, index) =>
+      runtimeEvents(path.join(run, runtimeFile)).flatMap((event, line) => event.kind === 'http-202-visible' ?
+        [{ ...event, runtimeFile, generation: index + 1, line }] : []));
     if (cleanupErrors.length) trace.cleanupError = cleanupErrors;
     write(path.join(run, 'trace.json'), trace);
   }
@@ -288,8 +298,10 @@ function auditComparison(oracle, candidate) {
     const rawLocations = [reply202, actuatorLog].filter(i => i >= 0).sort((a, b) => a - b);
     return { ...trace, events: rawLocations.map(i => trace.events[i]), rawLocations };
   });
-  return { oracle: positions[0], candidate: positions[1], comparison: diff(...pair),
-    ruling: 'open: compare 202 versus actuator_log and review trigger-backfill timing' };
+  return { oracle: positions[0], candidate: positions[1], comparison: diff(...pair, { raw: true }),
+    visibleBeforeReply: [auditEvidence(oracle), auditEvidence(candidate)],
+    ruling: 'allow the audit/reply ordering when both detached reads prove the accepted receipt and OPEN target',
+    backfill: 'A Node-RED backfill pass between the reply and the audit insert may miss the row until a later pass' };
 }
 
 function compareRuns(traces, out) {
@@ -313,7 +325,8 @@ function compareRuns(traces, out) {
     catch (error) { result.controlError = error.stack; }
   }
   const sameFixture = new Set(traces.map(trace => trace.fixtureSha256)).size === 1;
-  if (!traces.every(complete) || !sameFixture || result.controlError || result.controls.some(control => !control.pass)) {
+  const missingAuditProof = result.pair.some(pair => pair.auditOrder?.visibleBeforeReply.some(proof => !proof));
+  if (!traces.every(complete) || !sameFixture || missingAuditProof || result.controlError || result.controls.some(control => !control.pass)) {
     result.exitCode = 2;
   } else if (result.pair.some(pair => pair.comparison.differences.length) ||
       Object.values(result.repeat).flat().some(repeat => repeat.comparison.differences.length) ||
@@ -334,7 +347,7 @@ async function main() {
   fs.mkdirSync(out);
   const receipt = { version: 2, oracleRef: PIN, head: git('rev-parse', 'HEAD'),
     command: process.argv, exitCode: 2, scenarios: {}, repetitions, parallelSides: 1, g2: 'open',
-    openGates: ['CTO ruling on HTTP 202 versus actuator_log and trigger-backfill visibility',
+    openGates: ['independent rerun and review of the pinned evidence and successor changes',
       'linked dirty-key writes and selection; the fold is restricted to the unlinked fixture',
       'calendar/interval timer ordering on the frozen oracle and more boot histories',
       'valve uplink behind a linked history backlog, other crash points and lifecycle races',
@@ -347,7 +360,7 @@ async function main() {
     assert(oracleClockLib && inputManifest, 'use verify.sh to supply the native clock and offline input manifest');
     const inputs = { ...prepare(out, oracleNode, { nativeTimerProbe: names.includes('scheduler-tie') }),
       binary: path.resolve(binary), oracleClockLib };
-    const files = fs.readdirSync(__dirname).filter(name => /\.(js|sh|c)$/.test(name));
+    const files = fs.readdirSync(__dirname).filter(name => /\.(js|sh|c|sql)$/.test(name));
     Object.assign(receipt, {
       fixtureSqlSha256: sha256File(FIXTURE),
       fixtureDbSha256: sha256File(inputs.fixtureDb), flowsSha256: sha256File(path.join(ROOT, FLOWS)),

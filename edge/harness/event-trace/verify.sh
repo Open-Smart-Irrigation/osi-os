@@ -30,6 +30,7 @@ unset NODE_PATH NODE_OPTIONS
 export OSI_ORACLE_NODE="$(realpath "$OSI_TRACE_ORACLE_NODE")"
 export OSI_TRACE_INPUTS="$out/inputs.txt"
 driver=$(command -v node)
+sqlite_cli=$(command -v sqlite3)
 node_dir=$(dirname "$OSI_ORACLE_NODE")
 
 set -x
@@ -62,7 +63,8 @@ NODE
   PATH="$node_dir:$PATH" npm --version
   go version
   cc --version
-  sha256sum "$fixture/package-lock.json" "$OSI_ORACLE_NODE" "$driver" "$OSI_TRACE_SQLITE_PREBUILD" "$native" edge/go/go.mod edge/go/go.sum
+  "$sqlite_cli" --version
+  sha256sum "$fixture/package-lock.json" "$OSI_ORACLE_NODE" "$driver" "$sqlite_cli" "$OSI_TRACE_SQLITE_PREBUILD" "$native" edge/go/go.mod edge/go/go.sum
 } > "$OSI_TRACE_INPUTS"
 
 git diff --check 15535a52b9470c33595c6f8e7bf1c834d47f4753 "$head"

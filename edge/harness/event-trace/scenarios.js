@@ -330,7 +330,19 @@ async function schedulerTie(h) {
   if (clockFrames.length === 1) h.identities['clock/receipt'] = clockFrames[0].effect.id;
   const rows = h.sql.state();
   if (rows.length === 1) anchorExpectation(h, 'daily', rows[0]);
-  h.finding('schedulerTie', { boot, registrations, wakes, sqliteMs, ports: frames.map(e => e.effect.port) });
+  const nextCalendar = events.filter(e => h.side === 'go'
+    ? e.kind === 'timer-registration' && e.key.startsWith('daily-schedule-0600=')
+    : e.kind === 'calendar-next-due' && e.key === 'daily-schedule-0600')
+    .map(e => h.side === 'go' ? Date.parse(e.key.split('=')[1]) : e.dueMs);
+  const nextDaily = nextCalendar.findLast(at => at > deadline);
+  assert(Number.isFinite(nextDaily), 'actual calendar rearm after tie is missing');
+  const listed = await h.inspect('/api/valves');
+  const valve = (Array.isArray(listed) ? listed : listed.valves)?.find(row => row.device_eui === VALVE);
+  assert(valve && Object.hasOwn(valve, 'next_run'), 'valve API did not report next_run');
+  const durable = h.sql.schedulerState(VALVE);
+  const radio = frames.map(e => e.effect);
+  h.finding('schedulerTie', { boot, registrations, wakes, sqliteMs, ports: radio.map(e => e.port),
+    outcome: { radio, queue: h.radio.queue(VALVE), nextDaily, nextValve: valve.next_run, durable } });
   h.checkpoint('settled');
 }
 

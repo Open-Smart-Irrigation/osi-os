@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { compareTraces, historyInsert, isIndependentValveEffect } = require('./compare');
+const { auditEvidence, compareTraces, historyInsert, isIndependentValveEffect } = require('./compare');
 
 const accepted = e => e.table === 'valve_actuation_expectations' && e.operation === 'UPDATE' &&
   e.row.transport_json && JSON.parse(e.row.transport_json).phase === 'ACCEPTED';
@@ -73,6 +73,21 @@ function measuredControls(oracle, candidate, directory) {
     // is necessary to show the negative control exercises the policy itself.
     trial('mutant-history-may-cross-release-fence', candidate, early, [['actual', release]], true, { mutant: true });
     trial('receipt-after-http-202', candidate, move(candidate, receipt, response), [['actual', response]]);
+
+    const proof = auditEvidence(candidate);
+    if (!proof || proof.audit >= response) throw new Error('missing Go audit durability evidence');
+    const reordered = move(candidate, proof.audit, response);
+    trial('audit-order-after-durable-acceptance', candidate, reordered, [['actual', response]], true);
+    for (const [name, mutate] of [
+      ['audit-missing-pre-reply-witness', t => { t.replyVisibility = []; }],
+      ['audit-wrong-receipt-owner', t => { t.replyVisibility[0].evidence[0].device_eui = 'A840410000000003'; }],
+      ['audit-target-not-visible-at-reply', t => { t.replyVisibility[0].evidence[0].target_state = 'CLOSED'; }],
+      ['audit-target-committed-late', t => { t.replyVisibility[0].evidence[0].journal_seq = events[proof.target].journalSeq - 1; }],
+    ]) {
+      const mutation = structuredClone(reordered);
+      mutate(mutation);
+      trial(name, candidate, mutation, [['actual', response]]);
+    }
   }
 
   if (candidate.scenario === 'restart-open-old') {
