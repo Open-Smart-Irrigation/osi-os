@@ -1,8 +1,5 @@
 'use strict';
 
-const fs = require('fs');
-const path = require('path');
-const { createHash } = require('crypto');
 const grpc = require('@grpc/grpc-js');
 const deviceGrpc = require('@chirpstack/chirpstack-api/api/device_grpc_pb');
 const devicePb = require('@chirpstack/chirpstack-api/api/device_pb');
@@ -235,76 +232,6 @@ async function paginate(buildRequest, call, listGetter) {
     offset += batch.length;
   }
   return items;
-}
-
-function normalizeCodecText(script) {
-  return String(script === undefined || script === null ? '' : script).replace(/\r\n/g, '\n').trim();
-}
-
-// Keeps the profile's previous codec before it is replaced. The backup is the
-// recovery path, so it is never overwritten (flag wx) and any failure throws
-// before the profile is touched. Each attempt gets its own unique directory
-// under backupDir, so a retry with the same backupDir after a failed update
-// keeps the earlier backup and does not collide with it. Nothing is created
-// until now, so a run that changes nothing leaves nothing behind.
-// An ancestor the caller may not open (EACCES/EPERM) cannot have been created by
-// this process: mkdir gives its creator rwx on it. Only such ancestors may be
-// skipped; every other failure throws.
-function fsyncPath(target, skipIfNotOpenable) {
-  let fd;
-  try {
-    fd = fs.openSync(target, 'r');
-  } catch (error) {
-    if (skipIfNotOpenable && error && (error.code === 'EACCES' || error.code === 'EPERM')) return;
-    throw error;
-  }
-  try {
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-// Writes every byte (writeSync may write fewer than asked) and fsyncs.
-function writeFileSynced(file, bytes) {
-  const fd = fs.openSync(file, 'wx');
-  try {
-    let offset = 0;
-    while (offset < bytes.length) {
-      const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
-      if (!(written > 0)) throw new Error(`short write to ${file}`);
-      offset += written;
-    }
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-// The backup must be durable before the update RPC: both files, the attempt
-// directory, the backup directory and every ancestor up to the filesystem root
-// are fsynced, and any failure throws so the update never runs. Ancestors are
-// synced on EVERY attempt, not only when this attempt created them: an earlier
-// attempt may have created a directory and failed its sync, and the retry would
-// otherwise find it present and skip it.
-function backupPreviousCodec(backupDir, profileId, previousScript) {
-  const resolved = path.resolve(backupDir);
-  fs.mkdirSync(resolved, { recursive: true });
-  const attemptDir = fs.mkdtempSync(path.join(resolved, 'attempt-'));
-  const file = path.join(attemptDir, `${profileId}-codec-previous.js`);
-  const bytes = Buffer.from(String(previousScript === undefined || previousScript === null ? '' : previousScript), 'utf8');
-  const digest = createHash('sha256').update(bytes).digest('hex');
-  writeFileSynced(file, bytes);
-  writeFileSynced(`${file}.sha256`, Buffer.from(`${digest}  ${path.basename(file)}\n`, 'utf8'));
-  fsyncPath(attemptDir);
-  fsyncPath(resolved);
-  for (let dir = path.dirname(resolved); ; dir = path.dirname(dir)) {
-    fsyncPath(dir, true);
-    if (path.dirname(dir) === dir) break;
-  }
-  console.log(`  Previous codec saved: ${file}`);
-  console.log(`  sha256 ${digest}`);
-  return file;
 }
 
 function listItemToObject(item) {
@@ -724,55 +651,6 @@ class ChirpStackClient {
     const request = new profilePb.UpdateDeviceProfileRequest();
     request.setDeviceProfile(profile);
     return await grpcInvoke(this.deviceProfileClient, 'update', request, this.metadata, 'updateDeviceProfile');
-  }
-
-  // Replaces only the payload codec (runtime JS plus script) of an existing
-  // profile. The message ChirpStack returned is sent back with those two fields
-  // changed, so region, tags, measurements, class flags and intervals stay as
-  // the operator left them (updateDeviceProfile rebuilds the whole profile from
-  // defaults and would reset them). Returns { changed } or { changed: false,
-  // missing: true }; callers log "updated" only for changed.
-  async setDeviceProfileCodec(profileId, codecScript, opts = {}) {
-    const id = String(profileId || '').trim();
-    const desired = normalizeCodecText(codecScript);
-    if (!id) throw new Error('setDeviceProfileCodec: profile id required');
-    if (!desired) throw new Error('setDeviceProfileCodec: empty codec script');
-    let profile = await this.getDeviceProfile(id);
-    if (!profile) return { changed: false, missing: true };
-    if (Number(profile.getPayloadCodecRuntime()) === 2
-      && normalizeCodecText(profile.getPayloadCodecScript()) === desired) {
-      return { changed: false };
-    }
-    const backupDir = opts && opts.backupDir ? String(opts.backupDir) : '';
-    if (backupDir) {
-      const backedUpRuntime = Number(profile.getPayloadCodecRuntime());
-      const backedUpScript = String(profile.getPayloadCodecScript() || '');
-      backupPreviousCodec(backupDir, id, backedUpScript);
-      // Re-fetch after the backup so the update carries the current message,
-      // and refuse if the codec moved since it was backed up. This narrows the
-      // race but cannot close it: ChirpStack rewrites mutable fields on update,
-      // and uplink measurement discovery can write the profile between this
-      // read and the update.
-      const fresh = await this.getDeviceProfile(id);
-      if (!fresh) return { changed: false, missing: true };
-      if (Number(fresh.getPayloadCodecRuntime()) !== backedUpRuntime
-        || String(fresh.getPayloadCodecScript() || '') !== backedUpScript) {
-        throw new Error(`setDeviceProfileCodec: profile ${id} codec changed after the backup was taken; nothing updated`);
-      }
-      profile = fresh;
-    }
-    profile.setPayloadCodecRuntime(2); // CodecRuntime.JS = 2
-    profile.setPayloadCodecScript(desired);
-    const request = new profilePb.UpdateDeviceProfileRequest();
-    request.setDeviceProfile(profile);
-    await grpcInvoke(this.deviceProfileClient, 'update', request, this.metadata, 'updateDeviceProfile');
-    const stored = await this.getDeviceProfile(id);
-    if (!stored
-      || Number(stored.getPayloadCodecRuntime()) !== 2
-      || normalizeCodecText(stored.getPayloadCodecScript()) !== desired) {
-      throw new Error(`setDeviceProfileCodec: verification failed for profile ${id}: the stored codec differs from the one sent`);
-    }
-    return { changed: true };
   }
 
   async getGateway(gatewayId) {

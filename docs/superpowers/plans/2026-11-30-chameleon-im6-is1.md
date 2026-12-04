@@ -7,9 +7,11 @@
 **Architecture:** A separate firmware image (`chameleon-im6`) reports what the IM6 reports, in a compact payload version `0x03`, with an RTC-backed time budget. The legacy reader path and its tests stay unchanged. The gateway's ChirpStack codec decodes V3 into the existing `Chameleon_*` field names, so `Decode LSN50`, `osi-chameleon-helper`, the schema, history sync, the cloud and the GUI need no change.
 
 Three edge changes are needed:
-- A targeted `--repair-lsn50-codec` bootstrap mode, run from `deploy.sh`, that loads the new codec into ChirpStack on already provisioned gateways. It changes only the codec fields of the fetched profile.
+- An edge guard for gateways whose ChirpStack profile still runs a codec that predates V3. Such a codec decodes a V3 frame as stock MOD3 and invents battery, temperature and humidity. "Decode LSN50", "Build Telemetry" and the third-party forward drop that uplink.
 - A payload-version interlock in both valve paths, the legacy scheduler query and the conditional-irrigation source gate.
 - Tests and docs.
+
+How the new codec reaches an existing ChirpStack profile is not part of this plan: deploy, bootstrap, the profile helper and credentials stay as they are on main (see "Deferred: codec delivery" at the end).
 
 IS1 is evidence-gated, and its adapter is reviewed separately.
 
@@ -53,8 +55,8 @@ The datasheet text is in `via-parcel-review/im6.txt` and `is1.txt`; the original
   - One residual remains: a V3 canonical row whose diagnostic write failed has no link. The zone rule below covers it.
   - Lifting this for V3 is a separate reviewed change after Task 5.
   - Independently, V3 devices stay out of irrigated zones until that change ships. This also covers a deploy rollback that restores an older, non-interlocked payload.
-- **Codec first:** a gateway must have the new codec confirmed in ChirpStack, on the profile the device is registered to, before any V3 node joins.
-- **No other edge surfaces:** no schema, `flows.json`, sync-contract or cloud change. If a task appears to need one, stop and go back to council.
+- **Codec first:** a gateway must have the new codec confirmed in ChirpStack, on the profile the device is registered to, before any V3 node joins. Until then the edge drops the node's uplinks (Task 3 guard); it never records the old codec's reading of a V3 frame.
+- **No other edge surfaces:** no schema, sync-contract or cloud change, and no change to `deploy.sh`, the ChirpStack bootstrap, the profile helper, UCI or env writes, credentials or the profile, tenant and application calls. `flows.json` changes only by one call each in "Decode LSN50" and "Build Telemetry", with both nodes and the profile total smaller than on main. If a task appears to need more, stop and go back to council.
 - **Profile parity:** every edit under `conf/full_raspberrypi_bcm27xx_bcm2712/files/` is mirrored to `bcm2709`. The three `chirpstack-bootstrap.js` copies (scripts plus both profiles) stay identical.
 - **Doc hygiene:** no real EUIs, array IDs, customer or gateway names in code, docs or commits. Tests reuse the array-ID fixture in `scripts/verify-lsn50-chameleon-codec.js`, and docs carry no 16-hex IDs. `node scripts/verify-doc-hygiene.js` must pass.
 - **Temperature:** bench nodes run with `temp_enabled=0`. The raw-ADC `TempC1` fallback in `Decode LSN50` is a pre-existing bug for all Chameleon frames; an issue is filed in Task 4.
@@ -64,7 +66,7 @@ The datasheet text is in `via-parcel-review/im6.txt` and `is1.txt`; the original
 1. **Some channels open on a healthy reading** (compensated or raw only): connected channels still produce SWT. Tests: `test_im6_partial_open`, `test_im6_partial_open_raw_only`, codec cases `v3 partial open (comp)` and `v3 partial open (raw only)`.
 2. **`9999999` in V1/V2 frames** keeps today's behaviour. Tests: codec cases `v1 9999999 unchanged`, `v2 9999999 unchanged`, and the V1/V2 snapshot comparison.
 3. **Stale, hung or slow reads** must send neither old values nor block past 3 s. Tests: `test_im6_stale_fresh_not_accepted`, `test_im6_fresh_timeout`, `test_im6_bus_timeout_aborts`, `test_im6_late_ready_slow_reads`, `test_im6_budget_across_rtc_wrap`, `test_im6_recovers_next_cycle`. The Task 4 bench run holds SDA low for one cycle and across a reset, and separately removes the temperature/ID pair (a PROBE_OK-clear case). The non-FRESH timeout path is covered by host tests. The bench run also checks that downlinks still work on the IM6 image.
-4. **Codec not active on the profile in use.** Tests: Task 3 message-level preservation and UCI-first tests; the Task 4 read-back on the device's own profile.
+4. **Codec not active on the profile in use.** Tests: the Task 3 guard cases (the old codec's real output for a V3 frame is dropped by every consumer, valid V3 and legacy frames still pass); the Task 4 read-back on the device's own profile.
 5. **V3 reaching a valve.** Tests:
    - the Task 3 scheduler predicate test
    - the conditional-irrigation eligibility test and the mixed-window test (older V3, newer V1)
@@ -199,28 +201,25 @@ Firmware repo: `/home/phil/Repos/LoRa_STM32-claude`. `FW` = `STM32CubeExpansion_
   Record the IM6 SHA-256s in the README.
 - [ ] **Step 6: Commit** with `feat(chameleon): IM6 image with RTC-bounded FRESH readiness, 9999999 open sentinel and compact V3 payload`, then the images in a separate commit, `build(chameleon): add IM6 images`.
 
-### Task 3: Edge codec, codec delivery and valve interlock
+### Task 3: Edge codec, old-codec guard and valve interlock
 
 Edge repo: this worktree. Every bcm2712 edit is mirrored to bcm2709.
 
 **Files:**
-- Modify: `conf/.../node-red/codecs/dragino_lsn50_decoder.js`
-- Modify: `conf/.../node-red/osi-chirpstack-helper/index.js` (new method; `updateDeviceProfile` stays, because `verify-sync-flow.js` pins it)
-- Modify: `scripts/chirpstack-bootstrap.js` and both profile copies:
-  - the new mode and the usage string
-  - an `inPlaceCodec` option on `getOrCreateProfileWithCodec`, used only by the LSN50 call. The other profiles keep today's behaviour. `ensureProfileCodec` (Kiwi/Clover) is unchanged; it has the same rebuild-and-reset behaviour and gets an issue.
-- Modify: `deploy.sh`
+- Add in both profiles: `conf/.../node-red/codecs/dragino_lsn50_im6_decoder.js` for qualification
+- Modify: `conf/.../node-red/osi-dendro-helper/index.js` (`isChameleonV3Frame`, `isUnreadChameleonV3`)
+- Modify: `conf/.../node-red/osi-chameleon-helper/index.js` (the four value normalizers of "Decode LSN50" move here unchanged)
+- Modify the paired third-party uplink transform.
+- Modify: `conf/.../flows.json`, both profiles, with a one-shot script ("Decode LSN50" and "Build Telemetry")
 - Modify: `conf/.../node-red/osi-scheduler-mean-query/index.js`
 - Modify: `conf/.../node-red/osi-irrigation-policy/observations.js`
 - Test:
   - `scripts/verify-lsn50-chameleon-codec.js`
+  - `scripts/verify-lsn50-chameleon-persistence.js`
   - `scripts/verify-lsn50-chameleon-swt.js`
   - `scripts/test-unified-soil-tension-scheduler.js`
   - `conf/.../osi-irrigation-policy/observations.test.js`
-  - `conf/.../osi-chirpstack-helper/index.test.js` (helper message-level tests)
-  - `scripts/test-chirpstack-bootstrap-clover.js` (the new mode's cases go here; it is the non-root harness)
-  - `scripts/test-chirpstack-env-file.js`: exit-74 coverage only, by extending an existing T-case. If the root TAP oracle's case list must change, update it deliberately and record green root CI, because it runs only as root (`sudo -n`).
-  - the matching `scripts/test-deploy-gateway-setup.js` cases
+  - `scripts/verify-sync-flow.js` (the scheduler pin and the guard pins)
 
 **Interfaces:**
 - **Codec V3 output:** the V1 keys plus `Chameleon_Data_Invalid` (bool), `Chameleon_Module_Status` (int), `Chameleon_Ref_Ohm` (int when read, else `"NULL"`) and `Chameleon_Ref_OK` (bool when read, else `"NULL"`). Rules:
@@ -229,32 +228,12 @@ Edge repo: this worktree. Every bcm2712 edit is mirrored to bcm2709.
   - `Temp_Fault` is `flag || (statusRead && (status & 0x01) && !(status & 0x02))`, where `statusRead` means no `I2C_MISSING`. `ID_Fault` follows the same rule.
   - A channel is open when its flag bit is set, or comp or raw is ≥ `9999999`. Both of its R fields become `"NULL"`.
   - The ID is `"NULL"` on an ID fault or when the data is invalid.
-- **Helper:** `async setDeviceProfileCodec(profileId: string, codecScript: string, opts: { backupDir?: string }): Promise<{ changed: boolean; missing?: boolean }>`.
-  - Fetches the `DeviceProfile` message and returns `changed: false` when the runtime is already 2 (JS) and the normalized script is equal.
-  - Otherwise:
-    1. If `backupDir` is set: create it recursively (lazily, only now), then write the raw previous script bytes with flag `wx` to `<backupDir>/<profileId>-codec-previous.js`, and its SHA-256 to `<same>.sha256` (also printed). Any backup failure throws before the update.
-    2. Set only `payloadCodecRuntime = 2` and `payloadCodecScript` on that same message.
-    3. Update, re-fetch, and verify both fields.
-  - It throws on an empty script or a verification mismatch.
-  - A profile that is not found returns `{ changed: false, missing: true }`.
-  - Callers log "updated" only when `changed` is true.
-- **Full bootstrap:** before the LSN50 call, resolve the existing LSN50 profile ID UCI-first, then from env.
-  - If that profile exists in ChirpStack, it is the one updated in place, with backup first, and the ID persisted to env and UCI. The name match is used only when no configured profile exists.
-  - If a different profile also matches the LSN50 name, it is left alone, and a NOTE names its ID as not patched.
-  - The LSN50 call passes `inPlaceCodec: true` and the backup directory.
-- **Backup directory:** `OSI_CODEC_BACKUP_DIR`.
-  - `deploy.sh` passes `OSI_CODEC_BACKUP_DIR="${OSI_CODEC_BACKUP_DIR:-/data/db/backups/osi-os-${DEPLOY_STAMP:-manual}/chirpstack-codecs}/<step>"`, with no `mkdir`. `<step>` is `gen2` for the Gen2 bootstrap and `repair` for the repair. A Gen2 backup written before a failed update therefore cannot block the repair's own `wx` backup. A no-op deploy creates nothing.
-  - On a manual run with it unset, the default is `/data/db/backups/chirpstack-codecs-<UTC timestamp>`.
-  - Test harnesses, including `test-chirpstack-env-file.js` T7's Gen2 fragment run, bind it into their fixture directory.
-- **Bootstrap mode `--repair-lsn50-codec`:** modelled on `--repair-soil-profiles`.
-  - Credentials come from the secured env file and a key is never created.
-  - The profile ID is resolved like `node-red.init`: UCI `CHIRPSTACK_PROFILE_LSN50` first, then the env file. The resolved ID and its source are logged. If neither exists, or the profile is not found in ChirpStack, it prints a NOTE and exits 0.
-  - It is a usage error (exit 2) together with `--repair-soil-profiles`.
-  - Exit codes: 0 ok or no-op, 1 failure, 2 usage, 74 credential env-file error.
-- **`deploy.sh` block:** placed after the soil block and before the final secure block.
-  - It runs whenever the ChirpStack env file exists, not under the soil block's `CHIRPSTACK_APP_SENSORS` guard, so a gateway whose IDs live only in UCI still gets the repair. The CLI decides whether an LSN50 profile exists.
-  - Environment: `ENV_FILE`, `OSI_CHIRPSTACK_GRPC_DEADLINE_MS=20000`, `OSI_CHIRPSTACK_HELPER="$MODULE_STAGE/osi-chirpstack-helper"` and `OSI_CODEC_BACKUP_DIR`.
-  - Exit handling `1|74|*` mirrors the soil block. The closing-banner rerun line uses `$BOOTSTRAP_SCRIPT_FALLBACK`.
+- **Guard:** `isUnreadChameleonV3(event)` in `osi-dendro-helper` takes the ChirpStack uplink event.
+  - It is true when FPort is 2, the mode bits of byte 6 say MOD3, the frame has at least 41 bytes, byte 8 is 3, and `object.Chameleon_Payload_Version` is not 3. The comparison is strict, and a missing or non-object `object` counts as not 3.
+  - A tagged frame shorter than 41 bytes, V1, V2, stock MOD3 and every other FPort are false, as in the codec.
+  - "Decode LSN50" calls it after the dedup and FPort 11 returns and before any raw or object fallback, and returns null. It logs one warning per device per hour through `warnOncePerWindow`.
+  - "Build Telemetry" adds it to its existing FPort 11 drop. The third-party transform checks the raw frame itself, because it has no requires.
+  - The four value normalizers leave "Decode LSN50" for `osi-chameleon-helper` so the node is smaller than on main.
 - **Scheduler:** the LSN50 `row_ok` branch also requires `(cr.payload_version IS NULL OR cr.payload_version IN (1, 2))`.
 - **Conditional irrigation:**
   - `chameleonEligibility` selects `payload_version` and returns `{ eligible: false, reason: 'payload_version_unqualified' }` unless it is NULL, 1 or 2.
@@ -281,42 +260,22 @@ Edge repo: this worktree. Every bcm2712 edit is mirrored to bcm2709.
     - A calibrated, fault-free V3 latest row gives `payload_version_unqualified`.
     - Mixed window: older linked V3 samples followed by a newer healthy V1 latest row. The V3 samples are excluded from `samples`, and only the V1 values remain.
   - `test-unified-soil-tension-scheduler.js`: a V3-only zone at or above threshold (`swt1: 80`, `threshold_kpa: 50`) produces no actuator message, and the same zone with V1 still opens.
-- [ ] **Step 3: Failing codec-delivery cases.**
-  - Helper: with a real `profilePb.DeviceProfile` carrying a non-EU868 region, tags, measurements, a class-C flag and a custom uplink interval, `setDeviceProfileCodec` sends a message in which only the codec runtime and script differ, read from the captured update request. When both already match, no update is sent. An empty script throws.
-  - Helper backup:
-    - A stale codec writes `<profileId>-codec-previous.js` byte-identical to the old script, plus a matching `.sha256`, creating the directory.
-    - A no-op writes and creates nothing.
-    - An existing backup file or a failed write throws, and no update is sent.
-    - A missing profile gives `missing: true` and no update.
-  - Bootstrap tests in the clover harness:
-    - UCI-only, env-only, and conflicting UCI/env IDs, where UCI wins.
-    - No LSN50 profile: NOTE and exit 0.
-    - A missing API key exits 1, and no key is created.
-    - Combined flags exit 2.
-    - A verification mismatch exits 1.
-    - The full-bootstrap LSN50 call goes in place and backs up first, while other profiles' calls are unchanged.
-    - Gen2 path with a UCI-only LSN50 ID that differs from the name-matched profile: that UCI profile is updated and its ID kept in UCI and env, and the NOTE names the unpatched name-matched profile.
-    - Gen2 backup written, then its update RPC fails, then the repair runs in the same deploy: the repair writes its own backup under `repair/` and succeeds.
-    - The three copies stay identical.
-  - Deploy fragment tests:
-    - the block's placement
-    - it runs without `CHIRPSTACK_APP_SENSORS` in the env file
-    - the environment variables, including `OSI_CODEC_BACKUP_DIR` with distinct `gen2`/`repair` subdirectories
-    - `1|74|*` handling and the banner line
+- [ ] **Step 3: Failing guard cases.** The verifier checks the default bootstrap codec's actual output for `V3_HEALTHY_R2_OPEN` against the fixture.
+  - `verify-lsn50-chameleon-codec.js`: the detector agrees with the shipped codec on which frames are V3 across 40, 41 and 44 bytes, other version bytes, other modes, V1, V2 and stock; it is true for the old output, for a missing, null, empty, array, text or numeric object and for versions 1, 2, 4, `'3'` and null; it is false for the shipped codec's own V3 output in every variant, for other FPorts, for a missing FPort and for unreadable data.
+  - `verify-lsn50-chameleon-persistence.js`: three old-codec V3 uplinks through "Decode LSN50" return null with one warning and write nothing; a valid V3 uplink afterwards is still recorded and linked; stock, V1, V2, a 40-byte tagged frame and the V3 bytes on another port still pass; "Build Telemetry" returns null for the old output without opening the database and still publishes valid V3, V1 and stock frames; the third-party forward node publishes nothing for it and still forwards a dendrometer uplink.
+  - Third-party transform verifier: the old output of a V3 frame and a longer V3 frame are not forwarded; a 40-byte tagged frame, the same bytes on another FPort and a stock frame are.
 - [ ] **Step 4: Run** all of the above. Expected: FAIL.
 - [ ] **Step 5: Implement**, then mirror to bcm2709:
   - the codec branch `isChameleonV3(bytes)` (`length >= 41 && bytes[8] == 0x03`)
-  - the helper method
-  - the bootstrap mode, the LSN50 `inPlaceCodec` call and the UCI-first ID resolution in full bootstrap
-  - the `deploy.sh` block and `OSI_CODEC_BACKUP_DIR` passing
+  - the detector in `osi-dendro-helper`, the normalizers in `osi-chameleon-helper` and the third-party check
+  - the two `flows.json` calls, by a one-shot script run after a byte-identical round trip on both profiles; no node or total grows
   - the scheduler predicate
   - the conditional-irrigation eligibility gate and `chameleon_ineligible` sample filter
-- [ ] **Step 6: Run** the Verification summary edge list. Expected: all pass. `test-deploy-node-files.js` needs the release-smoke fixture that CI installs (`.github/workflows/release-smoke.yml`); run it with that fixture, or record it as environment-blocked locally and green in CI.
-- [ ] **Step 7: Commit** as four commits:
+- [ ] **Step 6: Run** the Verification summary edge list. Expected: all pass.
+- [ ] **Step 7: Commit** as three commits:
   1. `feat(lsn50): decode Chameleon V3 (IM6) frames`
-  2. `fix(chirpstack): update the LSN50 profile codec in place, with a backup`
-  3. `feat(deploy): repair the LSN50 ChirpStack codec on provisioned gateways`
-  4. `fix(irrigation): keep unqualified Chameleon V3 rows out of both valve paths`
+  2. `fix(lsn50): drop a V3 uplink whose profile codec cannot decode it`
+  3. `fix(irrigation): keep unqualified Chameleon V3 rows out of both valve paths`
 
 ### Task 4: End-to-end proof and the demo gateway
 
@@ -337,7 +296,7 @@ Edge repo: this worktree. Every bcm2712 edit is mirrored to bcm2709.
 - [ ] **Step 3: Run the full gate list** (Verification summary). Expected: all pass. File an issue for the `TempC1` fallback on Chameleon frames.
 - [ ] **Step 4: Demo gateway** (under `osi-live-ops-runbook`; Phil names the gateway).
   1. Deploy.
-  2. Read back the codec on the profile the IM6 device is registered on (device → profile ID → script contains `isChameleonV3`, runtime JS).
+  2. For the separately approved bench run, load the IM6 qualification codec on the device's test profile and read back its script and JavaScript runtime. First confirm that the edge drops the uplinks with the default codec.
   3. Confirm that a legacy LSN50 decodes as before.
   4. Confirm that the IM6 device is in no irrigation zone.
   5. Flash `chameleon-im6`, then set MOD3 and the interval by downlink.
@@ -391,11 +350,8 @@ node scripts/verify-lsn50-chameleon-swt.js
 node scripts/verify-chameleon-calibration.js
 node --test scripts/test-unified-soil-tension-scheduler.js
 node --test conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/observations.test.js
-node --test conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.test.js
-node --test conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-chirpstack-helper/index.test.js
-node --test scripts/test-chirpstack-bootstrap-clover.js
-node --test scripts/test-chirpstack-env-file.js   # root only (sudo -n); otherwise record green root CI
-node --test scripts/test-deploy-*.js     # test-deploy-node-files.js needs the CI release-smoke fixture
+node scripts/verify-flows-size-ratchet.js   # no node and no profile total above origin/main
+node scripts/verify-flows-fn-parse.js
 node scripts/verify-profile-parity.js
 node scripts/verify-sync-flow.js
 node scripts/verify-doc-hygiene.js
@@ -409,4 +365,16 @@ node scripts/verify-doc-hygiene.js
 - The `TempC1` fallback, which gets an issue.
 - The `ensureProfileCodec` Kiwi/Clover profile rebuild, which gets an issue.
 - Lifting the interlock.
+- Codec delivery to existing ChirpStack profiles (see below).
 - Cloud changes: `payload_version` is an unconstrained integer there, and the edge nulls open channels before sync.
+
+## Deferred: codec delivery (1.0/1.1 plan item)
+
+The V3 decoder is a separate qualification file in both profile trees. The default decoder stays byte-identical, and neither first boot nor Gen2 provisioning selects the IM6 file. The edge drops V3 uplinks from profiles still using the default decoder. The 1.0/1.1 item has to settle the following.
+
+- How the bootstrap tells a fresh gateway from a provisioned one. A missing or stale resource does not identify a fresh gateway.
+- A codec-only update of an existing profile that preserves the previous runtime and script, with a backup, a read-back of both fields and a documented restore. ChirpStack 4.12.1 has no field mask or version check on a profile update, and uplink auto-discovery writes the measurements independently, so the item needs a maintenance window or a quiet period.
+- Duplicate or ambiguous profile entries in the env file and UCI, a configured profile of another tenant, and a retry after a failed update.
+- What a deploy rollback leaves in ChirpStack.
+
+The review of the earlier proposal (pull request 787 at `19c2a0625c`) lists the concrete defects of a first attempt; it is the starting point.

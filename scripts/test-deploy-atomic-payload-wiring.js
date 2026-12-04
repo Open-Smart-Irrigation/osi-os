@@ -401,7 +401,7 @@ test('deploy-time ChirpStack provisioning loads the helper staged with the new p
   for (const marker of ['--repair-soil-profiles; then', 'CHIRPSTACK_API_KEY="$cs_api_key"']) {
     const idx = indexOf(marker);
     const line = deploy.slice(deploy.lastIndexOf('\n', idx) + 1, deploy.indexOf('\n', idx));
-    assert.match(line, /OSI_CHIRPSTACK_HELPER="\$MODULE_STAGE\/osi-chirpstack-helper"(?: OSI_CODEC_BACKUP_DIR="[^"]*")? node \/srv\/node-red\/chirpstack-bootstrap\.js/, line);
+    assert.match(line, /OSI_CHIRPSTACK_HELPER="\$MODULE_STAGE\/osi-chirpstack-helper" node \/srv\/node-red\/chirpstack-bootstrap\.js/, line);
   }
   for (const copy of ['scripts', `${NODE_RED_ROOT}`, NODE_RED_ROOT.replace('bcm2712', 'bcm2709')]) {
     const bootstrap = fs.readFileSync(path.resolve(__dirname, '..', copy, 'chirpstack-bootstrap.js'), 'utf8');

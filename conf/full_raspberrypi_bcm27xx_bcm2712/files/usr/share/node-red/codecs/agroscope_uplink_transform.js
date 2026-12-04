@@ -47,12 +47,23 @@ function isDendrometerProfile(deviceInfo, decoded) {
   return profileName.indexOf('LSN50') >= 0 || profileName.indexOf('DRAGINO') >= 0;
 }
 
+// A Chameleon V3 (IM6) frame (FPort 2, MOD3, 41+ bytes, byte 8 = 3) is never a
+// dendrometer frame. A profile whose codec predates V3 decodes it as stock MOD3
+// with no Chameleon keys, so hasChameleonPayload() cannot see it; read the raw
+// bytes instead. Same shape as isChameleonV3Frame in osi-dendro-helper and the
+// LSN50 codec; this file stays free of requires, so the check is repeated here.
+function isChameleonV3Frame(data) {
+  if (Number(data.fPort) !== 2 || !data.data) return false;
+  var buf = Buffer.from(String(data.data), 'base64');
+  return buf.length >= 41 && buf[8] === 3 && ((buf[6] & 0x7c) >> 2) === 2;
+}
+
 function toAgroscopeUplink(chirpstackMsg) {
   var data = chirpstackMsg || {};
   var deviceInfo = data.deviceInfo || {};
   var decoded = data.object && typeof data.object === 'object' ? data.object : {};
 
-  if (!isDendrometerProfile(deviceInfo, decoded)) return null;
+  if (!isDendrometerProfile(deviceInfo, decoded) || isChameleonV3Frame(data)) return null;
 
   var devEui = normalizeDevEui(deviceInfo.devEui || data.devEui);
   var hex = payloadHex(data.data);

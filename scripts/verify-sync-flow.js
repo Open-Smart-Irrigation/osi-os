@@ -2548,6 +2548,9 @@ expectIncludes('Decode LSN50', "env.get('CHIRPSTACK_PROFILE_LSN50')", 'filters u
 expectIncludes('Decode LSN50', 'chameleonPayloadVersion', 'normalizes Chameleon payload version from decoder output');
 expectIncludes('Decode LSN50', 'chameleonR1OhmComp', 'normalizes Chameleon compensated resistance fields');
 expectIncludes('Decode LSN50', 'rawPayloadB64: msg._rawPayload', 'keeps the raw LoRaWAN payload base64 for Chameleon replay');
+expectIncludes('Decode LSN50', 'dendro.isUnreadChameleonV3(data)', 'drops an IM6 V3 uplink its profile codec left undecoded before any fallback or write');
+expectIncludes('Decode LSN50', "Number(data.fPort) === 2 && dendro.isUnreadChameleonV3(data)", 'pins the V3 drop to FPort 2');
+expectIncludes('Build Telemetry', 'dendro.isUnreadChameleonV3(data)', 'drops an IM6 V3 uplink its profile codec left undecoded before publishing it to the cloud');
 expectFileIncludes('dragino_lsn50_decoder.js', lsn50CodecSource, 'function isChameleonV2Frame(bytes)', 'ships Chameleon V2 frame detection');
 expectFileIncludes('dragino_lsn50_decoder.js', lsn50CodecSource, 'decode.Chameleon_Data_Invalid', 'ships simplified Chameleon V2 status handling');
 expectIncludes('Apply Config', 'd.modeCodeToStore = d.observedModeCode != null ? d.observedModeCode : effectiveMode;', 'stores observed or configured LSN50 mode on ingest');
@@ -3625,14 +3628,14 @@ expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "if (pr
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, 'LSN50_CODEC_PATH', 'allows overriding the LSN50 decoder path during bootstrap');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, 'STREGA_CODEC_PATH', 'allows overriding the STREGA decoder path during bootstrap');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, 'CFG.stregaCodecPath', 'tracks the shipped STREGA decoder path in bootstrap config');
-expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "readCodecScript(CFG.stregaCodecPath, 'STREGA'", 'loads the shipped STREGA decoder during bootstrap');
+expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "readCodecScript(CFG.stregaCodecPath, 'STREGA')", 'loads the shipped STREGA decoder during bootstrap');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "getOrCreateProfileWithCodec(client, tenantId, CFG.profileStregaName", 'creates or repairs the OSI STREGA profile with a payload codec');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "CFG.lsn50CodecPath", 'tracks the shipped LSN50 decoder path in bootstrap config');
-expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "readCodecScript(CFG.lsn50CodecPath, 'LSN50'", 'loads the shipped LSN50 decoder during bootstrap');
+expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "readCodecScript(CFG.lsn50CodecPath, 'LSN50')", 'loads the shipped LSN50 decoder during bootstrap');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "getOrCreateProfileWithCodec(client, tenantId, CFG.profileLsn50Name", 'creates or repairs the OSI LSN50 profile with a payload codec');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, 'STREGA_GEN2_CODEC_PATH', 'allows overriding the STREGA Gen2 decoder path during bootstrap');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, 'CFG.stregaGen2CodecPath', 'tracks the shipped STREGA Gen2 decoder path in bootstrap config');
-expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "readCodecScript(CFG.stregaGen2CodecPath, 'STREGA Gen2'", 'loads the shipped STREGA Gen2 decoder during bootstrap');
+expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "readCodecScript(CFG.stregaGen2CodecPath, 'STREGA Gen2')", 'loads the shipped STREGA Gen2 decoder during bootstrap');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "getOrCreateProfileWithCodec(client, tenantId, CFG.profileStregaGen2Name", 'creates or repairs the OSI STREGA Gen2 profile with a payload codec');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, 'CHIRPSTACK_PROFILE_STREGA_GEN2', 'writes the STREGA Gen2 ChirpStack profile ID for Node-RED');
 expectFileIncludes('deploy.sh', deployScript, 'strega_gen2_decoder.js', 'ships the STREGA Gen2 decoder to the gateway');
@@ -3641,7 +3644,7 @@ expectFileIncludes('deploy.sh', deployScript, 'CHIRPSTACK_API_KEY="$cs_api_key"'
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, 'CS_PROFILE_LORAIN_NAME', 'allows overriding the LoRain profile name during bootstrap');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, 'LORAIN_CODEC_PATH', 'allows overriding the LoRain decoder path during bootstrap');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, 'CFG.lorainCodecPath', 'tracks the shipped LoRain decoder path in bootstrap config');
-expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "readCodecScript(CFG.lorainCodecPath, 'LoRain'", 'loads the shipped LoRain decoder during bootstrap');
+expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "readCodecScript(CFG.lorainCodecPath, 'LoRain')", 'loads the shipped LoRain decoder during bootstrap');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, "getOrCreateProfileWithCodec(client, tenantId, CFG.profileLorainName", 'creates or repairs the OSI LoRain profile with a payload codec');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, 'CHIRPSTACK_PROFILE_LORAIN', 'writes the LoRain ChirpStack profile ID for Node-RED');
 expectFileIncludes('chirpstack-bootstrap.js', chirpstackBootstrapScript, 'chirpstack_profile_lorain', 'persists the LoRain profile ID to UCI');
@@ -4450,7 +4453,7 @@ if (!dendroHelperPath) {
   let dendroHelper = null;
   try {
     dendroHelper = require(dendroHelperPath);
-    for (const exportName of ['decodeRawAdcPayload', 'detectDendroModeUsed', 'calculateDendroRatio', 'calculateRatioDendroPositionMm', 'calculateRatioDendroPositionRawMm', 'buildDendroDerivedMetrics', 'computeDendroDeltaMm', 'computeDendroStemChangeUm']) {
+    for (const exportName of ['decodeRawAdcPayload', 'detectDendroModeUsed', 'calculateDendroRatio', 'calculateRatioDendroPositionMm', 'calculateRatioDendroPositionRawMm', 'buildDendroDerivedMetrics', 'computeDendroDeltaMm', 'computeDendroStemChangeUm', 'isChameleonV3Frame', 'isUnreadChameleonV3']) {
       if (typeof dendroHelper[exportName] !== 'function') {
         fail(`dendro helper missing export ${exportName}`);
       } else {
@@ -4462,7 +4465,7 @@ if (!dendroHelperPath) {
     const helperSource = fs.existsSync(helperIndexPath) ? fs.readFileSync(helperIndexPath, 'utf8') : '';
     if (error.code === 'MODULE_NOT_FOUND' && helperSource) {
       console.log(`OK dendro helper source present despite missing local runtime deps: ${error.message}`);
-      for (const exportName of ['decodeRawAdcPayload', 'detectDendroModeUsed', 'calculateDendroRatio', 'calculateRatioDendroPositionMm', 'calculateRatioDendroPositionRawMm', 'buildDendroDerivedMetrics', 'computeDendroDeltaMm', 'computeDendroStemChangeUm']) {
+      for (const exportName of ['decodeRawAdcPayload', 'detectDendroModeUsed', 'calculateDendroRatio', 'calculateRatioDendroPositionMm', 'calculateRatioDendroPositionRawMm', 'buildDendroDerivedMetrics', 'computeDendroDeltaMm', 'computeDendroStemChangeUm', 'isChameleonV3Frame', 'isUnreadChameleonV3']) {
         if (!helperSource.includes(exportName)) {
           fail(`dendro helper source missing export ${exportName}`);
         } else {

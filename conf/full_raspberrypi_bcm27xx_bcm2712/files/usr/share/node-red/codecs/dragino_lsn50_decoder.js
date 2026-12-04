@@ -45,14 +45,6 @@ function isChameleonV2Frame(bytes) {
   return bytes.length >= 32 && bytes[8] == 0x02;
 }
 
-function isChameleonV3Frame(bytes) {
-  return bytes.length >= 41 && bytes[8] == 0x03;
-}
-
-function readUInt24BE(bytes, offset) {
-  return (bytes[offset] << 16) + (bytes[offset + 1] << 8) + bytes[offset + 2];
-}
-
 function readChameleonResistance(bytes, offset, dataInvalid, channelOpen) {
   if(dataInvalid || channelOpen)
     return "NULL";
@@ -115,50 +107,6 @@ function decodeChameleonV2(decode, bytes) {
   decode.Chameleon_R2_Ohm_Comp = decode.Chameleon_Data_Invalid || decode.Chameleon_CH2_Open ? "NULL" : r2_ohm_comp;
   decode.Chameleon_R3_Ohm_Comp = decode.Chameleon_Data_Invalid || decode.Chameleon_CH3_Open ? "NULL" : r3_ohm_comp;
   decode.Chameleon_Array_ID = (decode.Chameleon_Data_Invalid || decode.Chameleon_ID_Fault) ? "NULL" : bytesToHex(bytes, 24, 8);
-}
-
-// V3 (VIA IM6 I2C module): 9 flags, 10-11 temp x100, 12-20 comp R1-R3 (u24),
-// 21-29 raw R1-R3 (u24), 30-37 array ID, 38 IM6 status, 39-40 reference ohm
-// (u16, 0xFFFF = not read).
-function decodeChameleonV3(decode, bytes) {
-  var status_flags = bytes[9];
-  var soil_temp_c_x100 = readInt16BE(bytes, 10);
-  var module_status = bytes[38];
-  var ref_ohm = readUInt16BE(bytes, 39);
-  var ref_read = (ref_ohm != 0xFFFF);
-  var status_read;
-  var probe_fault;
-  var open_ohm = 9999999;
-  var i, comp, raw, open;
-
-  decode.Chameleon_Payload_Version = bytes[8];
-  decode.Chameleon_Status_Flags = status_flags;
-  decode.Chameleon_I2C_Missing = (status_flags & 0x01) ? true : false;
-  decode.Chameleon_Timeout = (status_flags & 0x02) ? true : false;
-  status_read = !decode.Chameleon_I2C_Missing;
-  probe_fault = status_read && (module_status & 0x01) && !(module_status & 0x02);
-  decode.Chameleon_Temp_Fault = ((status_flags & 0x04) || probe_fault) ? true : false;
-  decode.Chameleon_ID_Fault = ((status_flags & 0x08) || probe_fault) ? true : false;
-  decode.Chameleon_Data_Invalid = (decode.Chameleon_I2C_Missing || decode.Chameleon_Timeout ||
-    (ref_read && (ref_ohm < 9500 || ref_ohm > 10500))) ? true : false;
-  decode.Chameleon_Module_Status = module_status;
-  decode.Chameleon_Ref_Ohm = ref_read ? ref_ohm : "NULL";
-  decode.Chameleon_Ref_OK = ref_read ? (ref_ohm >= 9980 && ref_ohm <= 10020) : "NULL";
-
-  for(i = 0; i < 3; i++) {
-    comp = readUInt24BE(bytes, 12 + 3 * i);
-    raw = readUInt24BE(bytes, 21 + 3 * i);
-    open = ((status_flags & (0x10 << i)) || comp >= open_ohm || raw >= open_ohm) ? true : false;
-    decode["Chameleon_CH" + (i + 1) + "_Open"] = open;
-    decode["Chameleon_R" + (i + 1) + "_Ohm_Comp"] = (decode.Chameleon_Data_Invalid || open) ? "NULL" : comp;
-    decode["Chameleon_R" + (i + 1) + "_Ohm_Raw"] = (decode.Chameleon_Data_Invalid || open) ? "NULL" : raw;
-  }
-
-  if(decode.Chameleon_Data_Invalid || decode.Chameleon_Temp_Fault || soil_temp_c_x100 == -12700)
-    decode.Chameleon_TempC = "NULL";
-  else
-    decode.Chameleon_TempC = parseFloat((soil_temp_c_x100 / 100).toFixed(2));
-  decode.Chameleon_Array_ID = (decode.Chameleon_Data_Invalid || decode.Chameleon_ID_Fault) ? "NULL" : bytesToHex(bytes, 30, 8);
 }
 
 // WATERMARK profile 3 (FPort 11): raw fields only, for ChirpStack's event view.
@@ -259,12 +207,7 @@ if(fPort==0x02)
     decode.ADC_CH0V= (bytes[0]<<8 | bytes[1])/1000;
     decode.ADC_CH1V= (bytes[2]<<8 | bytes[3])/1000;
     decode.ADC_CH4V= (bytes[4]<<8 | bytes[5])/1000;
-    if(isChameleonV3Frame(bytes))
-    {
-      decode.BatV= bytes[7]/10;
-      decodeChameleonV3(decode, bytes);
-    }
-    else if(isChameleonV2Frame(bytes))
+    if(isChameleonV2Frame(bytes))
     {
       decode.BatV= bytes[7]/10;
       decodeChameleonV2(decode, bytes);

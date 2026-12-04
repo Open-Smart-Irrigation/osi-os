@@ -8,10 +8,15 @@ const vm = require('vm');
 const codecPath = path.join(
   __dirname,
   '..',
-  'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs/dragino_lsn50_decoder.js'
+  'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs/dragino_lsn50_im6_decoder.js'
 );
 
 const source = fs.readFileSync(codecPath, 'utf8');
+assert.strictEqual(
+  fs.readFileSync(codecPath.replace('_bcm2712/', '_bcm2709/'), 'utf8'),
+  source,
+  'IM6 qualification decoder matches across both profiles'
+);
 const sandbox = {};
 vm.createContext(sandbox);
 vm.runInContext(source, sandbox, { filename: codecPath });
@@ -595,5 +600,118 @@ const v3Short = decode(V3_HEALTHY_R2_OPEN.slice(0, 40));
 assert.strictEqual(v3Short.Chameleon_Payload_Version, undefined);
 assert.strictEqual(v3Short.Chameleon_Data_Invalid, undefined);
 assert.strictEqual(v3Short.Work_mode, '3ADC+IIC');
+
+// ---- A V3 frame under a profile whose codec predates V3 (the codec a gateway keeps
+// when nothing replaces it in ChirpStack). That codec decodes the frame as stock MOD3.
+// "Decode LSN50", "Build Telemetry" and the Agroscope forward must drop it, so the
+// detector (osi-dendro-helper) has to name exactly the frames this codec reads as V3.
+const dendroHelper = require(path.join(path.dirname(codecPath), '..', 'osi-dendro-helper'));
+const isUnread = dendroHelper.isUnreadChameleonV3;
+assert.strictEqual(typeof isUnread, 'function', 'osi-dendro-helper exports isUnreadChameleonV3');
+assert.strictEqual(typeof dendroHelper.isChameleonV3Frame, 'function', 'osi-dendro-helper exports isChameleonV3Frame');
+
+// Expected stock decode of V3_HEALTHY_R2_OPEN on FPort 2.
+// The default bootstrap codec is exercised directly below.
+const OLD_CODEC_V3_OBJECT = {
+  Digital_IStatus: 'L',
+  EXTI_Trigger: 'FALSE',
+  Door_status: 'OPEN',
+  Work_mode: '3ADC+IIC',
+  ADC_CH0V: 1.01,
+  ADC_CH1V: 2.02,
+  ADC_CH4V: 3.03,
+  BatV: 19.5,
+  TempC_SHT: 845.1,
+  Hum_SHT: 819.9,
+  Node_type: 'LSN50'
+};
+const oldCodecSource = fs.readFileSync(path.join(path.dirname(codecPath), 'dragino_lsn50_decoder.js'), 'utf8');
+const oldSandbox = {};
+vm.createContext(oldSandbox);
+vm.runInContext(oldCodecSource, oldSandbox);
+assert.deepStrictEqual(
+  JSON.parse(JSON.stringify(oldSandbox.decodeUplink({ fPort: 2, bytes: V3_HEALTHY_R2_OPEN }).data)),
+  OLD_CODEC_V3_OBJECT,
+  'default codec still reproduces the stock mis-decode that the ingress guard rejects'
+);
+
+const b64 = (frame) => Buffer.from(frame).toString('base64');
+function uplink(frame, object, fPort) {
+  const event = { fPort: fPort === undefined ? 2 : fPort, data: b64(frame) };
+  if (object !== undefined) event.object = object;
+  return event;
+}
+const shipped = (frame) => JSON.parse(JSON.stringify(decode(frame)));
+
+// The detector agrees with the shipped codec on which frames are V3, across the boundaries.
+const V3_LONG = V3_HEALTHY_R2_OPEN.concat([0x00, 0x00, 0x00]);
+const shapeMatrix = {
+  'v3 41 bytes': V3_HEALTHY_R2_OPEN,
+  'v3 44 bytes': V3_LONG,
+  'v3 41 bytes, door and interrupt bits set in byte 6': v3({ 6: 0x8b }),
+  'v3 tagged but 40 bytes': V3_HEALTHY_R2_OPEN.slice(0, 40),
+  'byte 8 = 4': v3({ 8: 0x04 }),
+  'byte 8 = 2 (V2 tag, 41 bytes)': v3({ 8: 0x02 }),
+  'byte 8 = 1 (V1 tag, 41 bytes)': v3({ 8: 0x01 }),
+  'byte 8 = 0': v3({ 8: 0x00 }),
+  'mode 9': v3({ 6: 0x24 }),
+  'mode 1': v3({ 6: 0x04 }),
+  'v1 44 bytes': chameleonFrame,
+  'v2 32 bytes': chameleonV2Frame,
+  'stock mod3': stockMod3Frame
+};
+for (const [label, frame] of Object.entries(shapeMatrix)) {
+  assert.strictEqual(
+    dendroHelper.isChameleonV3Frame(2, b64(frame)),
+    shipped(frame).Chameleon_Payload_Version === 3,
+    label + ': detector and shipped codec disagree on V3'
+  );
+  assert.strictEqual(isUnread(uplink(frame, shipped(frame))), false, label + ': shipped codec output is never unread');
+}
+
+// Dropped: V3 shape, the object does not say version 3.
+assert.strictEqual(isUnread(uplink(V3_HEALTHY_R2_OPEN, OLD_CODEC_V3_OBJECT)), true, 'old codec output for a V3 frame');
+assert.strictEqual(isUnread(uplink(V3_LONG, OLD_CODEC_V3_OBJECT)), true, '44-byte V3 under the old codec');
+assert.strictEqual(isUnread(uplink(v3({ 6: 0x8b }), OLD_CODEC_V3_OBJECT)), true, 'V3 with the door and interrupt bits of byte 6 set');
+assert.strictEqual(isUnread(Object.assign(uplink(V3_HEALTHY_R2_OPEN, OLD_CODEC_V3_OBJECT), { fPort: '2' })), true, 'FPort as text');
+for (const absent of [undefined, null, {}, [], 'text', 7]) {
+  assert.strictEqual(isUnread(uplink(V3_HEALTHY_R2_OPEN, absent)), true, 'object ' + JSON.stringify(absent) + ' is not decoded');
+}
+for (const version of [1, 2, 4, '3', null, undefined]) {
+  assert.strictEqual(
+    isUnread(uplink(V3_HEALTHY_R2_OPEN, { Chameleon_Payload_Version: version, ADC_CH0V: 1.01 })), true,
+    'version ' + JSON.stringify(version) + ' is not V3'
+  );
+}
+
+// Kept: the shipped codec's own V3 output, in every variant it can produce.
+for (const [label, frame] of Object.entries({
+  healthy: V3_HEALTHY_R2_OPEN, long: V3_LONG, timeout: v3({ 9: 0x02, 38: 0x00 }),
+  'ref gross': v3({ 39: 0x2a, 40: 0xf8 }), 'i2c missing': v3({ 9: 0x01, 38: 0x00, 39: 0xff, 40: 0xff })
+})) {
+  assert.strictEqual(shipped(frame).Chameleon_Payload_Version, 3, label + ': shipped codec reads V3');
+  assert.strictEqual(isUnread(uplink(frame, shipped(frame))), false, label + ': V3 read by the shipped codec is kept');
+}
+assert.strictEqual(isUnread(uplink(V3_HEALTHY_R2_OPEN, { Chameleon_Payload_Version: 3 })), false, 'only the version is read');
+
+// Kept: everything else, whatever codec decoded it.
+assert.strictEqual(isUnread(uplink(V3_HEALTHY_R2_OPEN.slice(0, 40), OLD_CODEC_V3_OBJECT)), false, '40-byte tagged frame stays a stock frame');
+for (const port of [11, 1, 3, 0, '11', null]) {
+  assert.strictEqual(isUnread(uplink(V3_HEALTHY_R2_OPEN, OLD_CODEC_V3_OBJECT, port)), false, 'FPort ' + port + ' is not an LSN50 FPort 2 frame');
+}
+const noPort = uplink(V3_HEALTHY_R2_OPEN, OLD_CODEC_V3_OBJECT);
+delete noPort.fPort;
+assert.strictEqual(isUnread(noPort), false, 'a missing FPort is not an LSN50 FPort 2 frame');
+assert.strictEqual(isUnread(uplink(v3({ 6: 0x24 }), OLD_CODEC_V3_OBJECT)), false, 'MOD9 byte 6');
+assert.strictEqual(isUnread(uplink(v3({ 6: 0x04 }), OLD_CODEC_V3_OBJECT)), false, 'MOD2 byte 6');
+for (const tag of [0x00, 0x01, 0x02, 0x04, 0xff]) {
+  assert.strictEqual(isUnread(uplink(v3({ 8: tag }), OLD_CODEC_V3_OBJECT)), false, 'byte 8 = ' + tag);
+}
+for (const [label, frame] of [['v1', chameleonFrame], ['v2', chameleonV2Frame], ['stock mod3', stockMod3Frame]]) {
+  assert.strictEqual(isUnread(uplink(frame, OLD_CODEC_V3_OBJECT)), false, label + ' frame with any object');
+}
+for (const odd of [undefined, null, {}, { fPort: 2 }, { fPort: 2, data: '' }, { fPort: 2, data: '!!!' }, { fPort: 2, data: 12 }]) {
+  assert.strictEqual(isUnread(odd), false, 'no readable frame: ' + JSON.stringify(odd));
+}
 
 console.log('LSN50 Chameleon codec checks passed');

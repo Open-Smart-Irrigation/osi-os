@@ -202,7 +202,7 @@ const V3_EXPECT_SWT3 = chameleonHelper.resistanceOhmsToKpa(101200, { a: 10.33, b
 const codecSandbox = {};
 vm.createContext(codecSandbox);
 vm.runInContext(
-  fs.readFileSync(path.join(repoRoot, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs/dragino_lsn50_decoder.js'), 'utf8'),
+  fs.readFileSync(path.join(repoRoot, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs/dragino_lsn50_im6_decoder.js'), 'utf8'),
   codecSandbox
 );
 
@@ -220,7 +220,7 @@ function v3Database() {
 // synchronous Function, so nodes that await at top level run here with the same
 // facade (facadeDb) and the helper modules the node declares in its libs.
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-async function runShipped(db, id, msg) {
+async function runShipped(db, id, msg, opts = {}) {
   const node = loadNode(id);
   const errors = [];
   const warnings = [];
@@ -233,9 +233,10 @@ async function runShipped(db, id, msg) {
     'device-writer': require(path.join(nodeRedRoot, 'osi-device-writer')),
     rain: require(path.join(nodeRedRoot, 'osi-rain')),
   };
+  Object.assign(modules, opts.modules || {});
   const manifest = fs.readFileSync(path.join(nodeRedRoot, 'edge-channels.json'), 'utf8');
   const libs = {
-    osiDb: { Database: function Database() { return facade; } },
+    osiDb: { Database: function Database() { if (opts.onDatabase) opts.onDatabase(); return facade; } },
     osiLib: { require: (name) => (modules[name] ? { ok: true, value: modules[name] } : { ok: false, error: name }) },
     dendro: modules.dendro,
     chameleon: modules.chameleon,
@@ -248,8 +249,8 @@ async function runShipped(db, id, msg) {
     { status() {}, log() {}, warn: (m) => warnings.push(String(m)), error: (m) => errors.push(String(m)) },
     { get: (k) => flowStore.get(k), set: (k, v) => flowStore.set(k, v) },
     { get: (k) => (k === 'fs' ? { readFileSync: () => manifest } : undefined) },
-    { get() {} },
-    { get: () => undefined, set() {} },
+    { get: (key) => (opts.env || {})[key] },
+    opts.context || { get: () => undefined, set() {} },
     ...names.map((v) => libs[v])
   );
   assert.deepStrictEqual(errors, [], `${id} raised errors`);
@@ -379,6 +380,150 @@ async function verifyV3EndToEnd() {
     assert.strictEqual(history.chameleon_readings.payload.data_invalid, 1, `${label}: history data_invalid`);
     db.close();
   }
+}
+
+// ---- A V3 uplink from a profile whose codec predates V3 (the codec a gateway keeps when
+// nothing replaces it in ChirpStack). That codec decodes the 41-byte frame as stock MOD3,
+// so battery, temperature and humidity come from Chameleon bytes. Every consumer of the
+// event must drop it: "Decode LSN50" (persistence), "Build Telemetry" (cloud MQTT) and the
+// Agroscope forward. Valid V3, legacy V1/V2/stock frames and other ports must pass as before.
+//
+// The object is the old codec's real output for V3_HEALTHY_R2_OPEN (codecs/dragino_lsn50_decoder.js
+// at b0bbf796, blob 0a46d4e0733c4feaa860a4901b996e0f1c44bef5). scripts/verify-lsn50-chameleon-codec.js
+// verifies the same constant against the default bootstrap codec.
+const OLD_CODEC_V3_OBJECT = {
+  Digital_IStatus: 'L', EXTI_Trigger: 'FALSE', Door_status: 'OPEN', Work_mode: '3ADC+IIC',
+  ADC_CH0V: 1.01, ADC_CH1V: 2.02, ADC_CH4V: 3.03, BatV: 19.5, TempC_SHT: 845.1, Hum_SHT: 819.9, Node_type: 'LSN50'
+};
+const STOCK_MOD3 = [0x03, 0xf2, 0x07, 0xe4, 0x0b, 0xd6, 0x08, 0x12, 0x34, 0x00, 0x00, 0x21];
+const V1_FRAME = [
+  0x03, 0xf2, 0x07, 0xe4, 0x0b, 0xd6, 0x08, 0x21, 0x01, 0x00, 0x07, 0xc3,
+  0x00, 0x00, 0x04, 0x4c, 0x00, 0x00, 0x27, 0x74, 0x00, 0x01, 0x8b, 0x50,
+  0x00, 0x00, 0x04, 0xb0, 0x00, 0x00, 0x27, 0xd8, 0x00, 0x01, 0x8f, 0x38,
+  0x28, 0x6d, 0x6a, 0xdb, 0x0f, 0x00, 0x00, 0xf1
+];
+const V2_FRAME = [
+  0x03, 0xf2, 0x07, 0xe4, 0x0b, 0xd6, 0x08, 0x21, 0x02, 0x00, 0x07, 0xc3,
+  0x00, 0x00, 0x04, 0x4c, 0x00, 0x00, 0x27, 0x74, 0x00, 0x01, 0x8b, 0x50,
+  0x28, 0x6d, 0x6a, 0xdb, 0x0f, 0x00, 0x00, 0xf1
+];
+assert.strictEqual(V1_FRAME.length, 44, 'V1 fixture is 44 bytes');
+assert.strictEqual(V2_FRAME.length, 32, 'V2 fixture is 32 bytes');
+
+function uplinkEvent(frame, object, fCnt, fPort = 2) {
+  return {
+    deviceInfo: { devEui: V3_EUI.toLowerCase(), deviceProfileName: 'LSN50 fixture', deviceProfileId: 'fixture' },
+    time: '2026-11-30T06:00:00.000Z',
+    fPort,
+    fCnt,
+    data: Buffer.from(frame).toString('base64'),
+    object
+  };
+}
+const shippedObject = (frame) => JSON.parse(JSON.stringify(codecSandbox.decodeUplink({ fPort: 2, bytes: frame }).data));
+
+// Same contract as osi-uplink-dedup-guard: warnOncePerWindow warns once per key and window.
+function dedupSpy() {
+  const calls = [];
+  const lastAt = new Map();
+  return {
+    calls,
+    module: {
+      isDuplicateUplink: () => false,
+      warnOncePerWindow(node, context, key, nowMs, windowMs, message) {
+        calls.push({ key, windowMs, message });
+        if (lastAt.has(key) && nowMs - lastAt.get(key) < windowMs) return;
+        lastAt.set(key, nowMs);
+        node.warn(message);
+      }
+    }
+  };
+}
+
+function countRows(db, table) {
+  return db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+}
+
+async function verifyOldCodecV3Dropped() {
+  const nodeRedRoot = path.join(repoRoot, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
+  const transform = require(path.join(nodeRedRoot, 'codecs/agroscope_uplink_transform'));
+  const db = v3Database();
+
+  // 1. "Decode LSN50": the old-codec V3 uplink ends there, with one bounded diagnostic.
+  const spy = dedupSpy();
+  let warned = 0;
+  for (let i = 0; i < 3; i += 1) {
+    const out = await runShipped(db, 'lsn50-decode-fn',
+      { payload: uplinkEvent(V3_HEALTHY_R2_OPEN, OLD_CODEC_V3_OBJECT, 60 + i) },
+      { modules: { 'uplink-dedup': spy.module } });
+    assert.strictEqual(out.result, null, 'old-codec V3 uplink is dropped by Decode LSN50');
+    warned += out.warnings.length;
+  }
+  assert.strictEqual(spy.calls.length, 3, 'the diagnostic goes through warnOncePerWindow on every drop');
+  assert.strictEqual(spy.calls[0].key, 'lsn50-v3-undecoded:' + V3_EUI, 'one key per device');
+  assert.strictEqual(spy.calls[0].windowMs, 3600000, 'one-hour window');
+  assert(spy.calls[0].message.includes(V3_EUI) && /does not decode V3/.test(spy.calls[0].message), 'diagnostic names the device and the cause');
+  assert.strictEqual(warned, 1, 'three drops, one warning: the diagnostic is bounded');
+  for (const missing of [undefined, null, {}]) {
+    const out = await runShipped(db, 'lsn50-decode-fn', { payload: uplinkEvent(V3_HEALTHY_R2_OPEN, missing, 66) });
+    assert.strictEqual(out.result, null, 'a V3 uplink with no decoded object is dropped');
+    assert.deepStrictEqual(out.warnings, [], 'no dedup module, no warning, still dropped');
+  }
+  assert.strictEqual(countRows(db, 'device_data'), 0, 'nothing reached device_data');
+  assert.strictEqual(countRows(db, 'chameleon_readings'), 0, 'nothing reached chameleon_readings');
+  assert.strictEqual(countRows(db, 'dendrometer_readings'), 0, 'nothing reached dendrometer_readings');
+
+  // 2. Valid V3 under the shipped codec is still recorded after the drops (one canonical row, linked, version 3).
+  const d = await deliverV3(db, V3_HEALTHY_R2_OPEN, 67);
+  assert.strictEqual(d.chameleonPayloadVersion, 3, 'valid V3 is recorded');
+  const rows = v3Rows(db);
+  assert.strictEqual(rows.reading.payload_version, 3, 'the recorded diagnostic is version 3');
+
+  // 3. Everything else still passes Decode LSN50 as before.
+  const legacy = [
+    ['stock MOD3', STOCK_MOD3, 2, shippedObject(STOCK_MOD3), undefined],
+    ['V1', V1_FRAME, 2, shippedObject(V1_FRAME), 1],
+    ['V2', V2_FRAME, 2, shippedObject(V2_FRAME), 2],
+    ['V3-tagged, 40 bytes (stock per the codec)', V3_HEALTHY_R2_OPEN.slice(0, 40), 2, shippedObject(V3_HEALTHY_R2_OPEN.slice(0, 40)), undefined],
+    ['V3 bytes on another port', V3_HEALTHY_R2_OPEN, 3, OLD_CODEC_V3_OBJECT, undefined]
+  ];
+  for (const [label, frame, port, object, version] of legacy) {
+    const out = await runShipped(db, 'lsn50-decode-fn', { payload: uplinkEvent(frame, object, 70, port) });
+    assert(out.result && out.result.formattedData, label + ' passes Decode LSN50');
+    assert.strictEqual(out.result.formattedData.chameleonPayloadVersion, version, label + ' payload version');
+    assert.strictEqual(out.result.formattedData.isChameleon, version === undefined ? undefined : true, label + ' Chameleon flag');
+  }
+
+  // 4. "Build Telemetry": no cloud message for the old-codec V3 uplink, and no database access.
+  let opened = 0;
+  const telemetryOpts = { onDatabase: () => { opened += 1; } };
+  const droppedTelemetry = await runShipped(db, '8809bb5239dfb3d4',
+    { payload: uplinkEvent(V3_HEALTHY_R2_OPEN, OLD_CODEC_V3_OBJECT, 80) }, telemetryOpts);
+  assert.strictEqual(droppedTelemetry.result, null, 'Build Telemetry drops the old-codec V3 uplink');
+  assert.strictEqual(opened, 0, 'Build Telemetry dropped it before reading any configuration');
+  for (const [label, frame, object] of [
+    ['valid V3', V3_HEALTHY_R2_OPEN, shippedObject(V3_HEALTHY_R2_OPEN)],
+    ['V1', V1_FRAME, shippedObject(V1_FRAME)],
+    ['stock MOD3', STOCK_MOD3, shippedObject(STOCK_MOD3)]
+  ]) {
+    const out = await runShipped(db, '8809bb5239dfb3d4', { payload: uplinkEvent(frame, object, 81) }, telemetryOpts);
+    assert(out.result && typeof out.result.payload === 'string', label + ' still reaches the cloud telemetry mirror');
+    const body = JSON.parse(out.result.payload);
+    assert.strictEqual(body.deviceType, 'DRAGINO_LSN50', label + ' device type');
+    assert.strictEqual(body.bat_v, 3.3, label + ' battery comes from the frame the codec read');
+  }
+  assert(opened > 0, 'the control uplinks did read the device configuration');
+
+  // 5. The Agroscope forward publishes nothing for it; a plain dendrometer uplink still goes out.
+  const forwardOpts = { env: { AGROSCOPE_FORWARD_ENABLED: '1' }, modules: { 'agroscope-uplink-transform': transform } };
+  const droppedForward = await runShipped(db, 'agroscope-forward-fn',
+    { payload: uplinkEvent(V3_HEALTHY_R2_OPEN, OLD_CODEC_V3_OBJECT, 90) }, forwardOpts);
+  assert.strictEqual(droppedForward.result, null, 'Agroscope forward drops the old-codec V3 uplink');
+  const forwarded = await runShipped(db, 'agroscope-forward-fn',
+    { payload: uplinkEvent(STOCK_MOD3, shippedObject(STOCK_MOD3), 91) }, forwardOpts);
+  assert(forwarded.result && /^OSI_dendro\//.test(forwarded.result.topic), 'a dendrometer uplink is still forwarded');
+
+  db.close();
 }
 
 (async () => {
@@ -544,6 +689,7 @@ async function verifyV3EndToEnd() {
   assert.strictEqual(linked.closeCount, 1, 'linked write closes the database handle');
 
   await verifyV3EndToEnd();
+  await verifyOldCodecV3Dropped();
 
   console.log('LSN50 Chameleon persistence checks passed');
 })().catch((error) => {

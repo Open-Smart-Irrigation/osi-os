@@ -103,7 +103,9 @@ the sample window. These checks cover SWT only, not every
 valve decision. **Operator prerequisites:** keep IM6 (V3)
 devices out of irrigated zones until a separate reviewed qualification change
 ships, and read the LSN50 codec back from the device's actual ChirpStack
-profile before any V3 node joins. **Residuals:** a V3 canonical row whose
+profile before any V3 node joins (a profile still on a pre-V3 codec has its V3
+uplinks dropped by "Decode LSN50", "Build Telemetry" and the third-party forward:
+nothing is recorded, mirrored or forwarded). **Residuals:** a V3 canonical row whose
 diagnostic write failed is unlinked, so the linked-sample window filter cannot
 see it and conditional irrigation can admit it while the source looks
 qualified; in MOD3 with both sensors enabled a V3 uplink
