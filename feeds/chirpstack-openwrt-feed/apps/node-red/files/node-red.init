@@ -424,6 +424,17 @@ payload_hold_check() {
 }
 # payload switch repair end
 
+if [ -x "${OSI_BACKEND_ROOT:-}/usr/sbin/osi-backend" ] ||
+   [ -e "${OSI_BACKEND_ROOT:-}/etc/osi-backend" ] ||
+   [ -L "${OSI_BACKEND_ROOT:-}/etc/osi-backend" ] ||
+   [ -x "${OSI_BACKEND_ROOT:-}/etc/init.d/osi-edge" ]; then
+    PROCD_START_LOCK="${OSI_BACKEND_ROOT:-}/var/lock/osi-backend.lock"
+fi
+
+start_admission() {
+    "${OSI_BACKEND_ROOT:-}/usr/sbin/osi-backend" admit-start node-red "${action:-start}" "${1:-start}" 9>&- 1000>&-
+}
+
 start_service() {
     if [ "$(head -n1 /etc/osi-backend 2>/dev/null)" = edge ] && [ "${OSI_BACKEND_NODE_RED_OVERRIDE:-0}" != 1 ]; then
         logger -t node-red.init "not selected (/etc/osi-backend=edge); not started"

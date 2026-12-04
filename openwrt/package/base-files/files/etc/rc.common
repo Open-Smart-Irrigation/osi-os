@@ -21,6 +21,9 @@ reload() {
 }
 
 restart() {
+	if [ -n "$PROCD_START_LOCK" ]; then
+		start_admission before-stop || return "$?"
+	fi
 	trap '' TERM
 	stop "$@"
 	trap - TERM
@@ -116,7 +119,22 @@ extra_command "enable" "Enable service autostart"
 extra_command "disable" "Disable service autostart"
 extra_command "enabled" "Check if service is started on boot"
 
+PROCD_START_LOCK=
 . "$initscript"
+
+if [ -n "$PROCD_START_LOCK" ]; then
+	case "$action" in
+		boot|start|restart|reload|trace)
+			# Take shared startup ownership before procd.sh takes the
+			# service lifecycle lock. The selector may already own FD 9.
+			if ! [ "/proc/$$/fd/9" -ef "$PROCD_START_LOCK" ]; then
+				mkdir -p "${PROCD_START_LOCK%/*}" || exit 1
+				exec 9>"$PROCD_START_LOCK"
+			fi
+			flock -n 9 || exit 75
+			;;
+	esac
+fi
 
 [ -n "$USE_PROCD" ] && {
 	extra_command "running" "Check if service is running"
@@ -135,6 +153,9 @@ extra_command "enabled" "Check if service is started on boot"
 	}
 
 	start() {
+		if [ -n "$PROCD_START_LOCK" ]; then
+			start_admission || return "$?"
+		fi
 		rc_procd start_service "$@"
 		if eval "type service_started" 2>/dev/null >/dev/null; then
 			service_started

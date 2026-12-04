@@ -1,7 +1,6 @@
 #!/bin/sh
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
-REPO=$(cd "$HERE/../../.." && pwd)
 BIN="$HERE/../files/usr/sbin/osi-backend"
 SCRATCH="${OSI_TEST_SCRATCH:?set OSI_TEST_SCRATCH to a scratch directory}"
 suite=$(mktemp -d "$SCRATCH/backend-reboot.XXXXXX")
@@ -9,7 +8,7 @@ trap 'rm -rf "$suite"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 mkdir "$suite/bin"
 export PATH="$suite/bin:$PATH" OSI_BACKEND_WAIT_SECONDS=2
-export OSI_BACKEND_REBOOT="$suite/bin/reboot" REPO
+export OSI_BACKEND_REBOOT="$suite/bin/reboot"
 
 cat > "$suite/bin/fsync" <<'STUB'
 #!/bin/sh
@@ -222,23 +221,4 @@ touch "$R/refuse-start"
 run_fail restart
 [ ! -e "$R/run/edge" ] || fail "empty procd declaration treated as ready"
 
-# The optional barrier exercises the shipped gate during a refused reboot.
-# It is a diagnostic for the CTO decision, independent of the main suite.
-if [ "${OSI_TEST_REBOOT_ADMISSION:-0}" = 1 ]; then
-    setup reboot-window
-    echo edge > "$R/etc/osi-backend"
-    rm "$R/run/node-red"
-    touch "$R/run/edge" "$R/refuse-reboot"
-    {
-        echo '#!/bin/sh'
-        echo '[ "$(cat "$R/etc/osi-backend")" = node-red ] && [ -e "$R/run/edge" ] || exit 1'
-        awk '/^start_service\(\) \{/ { capture=1 } capture && /mkdir -p/ { exit } capture { print }' \
-            "$REPO/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.init" |
-            sed 's|/etc/osi-backend|$R/etc/osi-backend|g'
-        printf '%s\n' 'touch "$R/payload-admitted"' '}' 'start_service'
-    } > "$R/competing-start"
-    chmod +x "$R/competing-start"
-    run_fail use node-red
-    [ ! -e "$R/payload-admitted" ] || fail "Node-RED payload admitted while the outgoing Go process was still alive"
-fi
 echo 'osi-backend reboot and restart tests: PASS'

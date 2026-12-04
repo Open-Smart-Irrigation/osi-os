@@ -7,6 +7,7 @@ STOP=10
 USE_PROCD=1
 PROG=/usr/bin/osi-edge
 BACKEND=/usr/sbin/osi-backend
+PROCD_START_LOCK="${OSI_BACKEND_ROOT:-}/var/lock/osi-backend.lock"
 EXTRA_COMMANDS="tls_check"
 EXTRA_HELP="	tls_check	Cloud broker TLS verification with the edge verifier (osi-backend runs it before a switch)"
 
@@ -114,7 +115,7 @@ run_boot_init() (
     # effective even if Node cannot handle a signal while doing storage work.
     output="$(OSI_BOOT_DB=/data/db/farming.db DEVICE_EUI="$1" \
         OSI_BOOT_NODE_RED_DIR=/srv/node-red \
-        timeout -s KILL "$timeout_seconds" node /usr/libexec/osi-boot/run-sync-init.js 2>&1)" ||
+        timeout -s KILL "$timeout_seconds" node /usr/libexec/osi-boot/run-sync-init.js 9>&- 1000>&- 2>&1)" ||
         status=$?
     if [ -n "$output" ]; then
         printf '%s\n' "$output" | logger -t osi-edge-boot
@@ -159,6 +160,11 @@ boot() {
     OSI_EDGE_BOOT=1 start "$@"
 }
 
+start_admission() {
+    "$BACKEND" admit-start edge "${action:-start}" "${1:-start}" 9>&- 1000>&- || return "$?"
+    if [ "${1:-start}" = start ]; then edge_start_admitted=1; fi
+}
+
 start_fallback_monitor() {
     procd_open_instance fallback-monitor
     procd_set_param command "$BACKEND" watch-edge "$@"
@@ -175,8 +181,9 @@ start_service() {
         return
     fi
     [ "$(head -n1 /etc/osi-backend 2>/dev/null)" = edge ] || { logger -t osi-edge "not selected (/etc/osi-backend); not started"; return 0; }
-    if pgrep -x node-red >/dev/null 2>&1 ||
-        pgrep -f '/usr/lib/node/node-red/red.js' >/dev/null 2>&1; then
+    if [ "${edge_start_admitted:-0}" != 1 ] &&
+        { pgrep -x node-red >/dev/null 2>&1 ||
+          pgrep -f '/usr/lib/node/node-red/red.js' >/dev/null 2>&1; }; then
         logger -t osi-edge "Node-RED is running; not started (one backend at a time)"
         return 1
     fi

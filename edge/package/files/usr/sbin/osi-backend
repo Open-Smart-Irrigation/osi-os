@@ -51,6 +51,57 @@ running() {
     esac
 }
 
+service_receipt() {
+    timeout -s KILL "$WAIT_SECONDS" ubus -S call service list "{\"name\":\"$1\"}" 7>&- 8>&- 9>&-
+}
+
+registration_empty() {
+    local reply
+    reply="$(service_receipt "$1")" || return 1
+    [ "$reply" = '{}' ] || [ "$reply" = "{\"$1\":{}}" ]
+}
+
+go_writer_absent() {
+    local reply runtime monitor
+    reply="$(service_receipt osi-edge)" || return 1
+    case "$reply" in '{}'|'{"osi-edge":{}}') return 0 ;; esac
+    runtime="$(printf '%s\n' "$reply" | jsonfilter -t '@["osi-edge"].instances.runtime')" || runtime=
+    monitor="$(printf '%s\n' "$reply" | jsonfilter -t '@["osi-edge"].instances.fallback-monitor')" || return 1
+    [ -z "$runtime" ] && [ "$monitor" = object ]
+}
+
+admit_start() {
+    local backend="$1" action="$2" phase="$3" waited=0 fallback=0
+    case "$backend" in
+        node-red)
+            # Runtime fallback already checked exhaustion under this Go
+            # lifecycle lock. Keep the monitor until Node-RED is serving.
+            if [ "${OSI_BACKEND_NODE_RED_OVERRIDE:-0}" = 1 ] &&
+                [ "/proc/$$/fd/7" -ef "$EDGE_PROCD_LOCK" ] && flock -n 7; then
+                fallback=1
+            fi
+            { [ "$(current)" = node-red ] || [ "$fallback" = 1 ]; } &&
+                ! running edge || return 75
+            [ "$fallback" = 1 ] || go_writer_absent || return 75
+            ;;
+        edge)
+            if [ "$action" = boot ] && has_runtime_handoff; then
+                go_writer_absent || return 75
+                return 0
+            fi
+            [ "$(current)" = edge ] && ! running node-red &&
+                registration_empty node-red || return 75
+            if [ "$phase" = before-stop ]; then return 0; fi
+            while running edge || ! registration_empty osi-edge; do
+                [ "$action" = restart ] && [ "$waited" -lt "$WAIT_SECONDS" ] || return 75
+                sleep 1
+                waited=$((waited + 1))
+            done
+            ;;
+        *) return 2 ;;
+    esac
+}
+
 write_choice() {
     local tmp="$CHOICE.tmp.$$"
     if ! (printf '%s\n' "$1" > "$tmp" &&
@@ -142,7 +193,7 @@ fallback_runtime() {
         log "could not save the Node-RED selection; retrying runtime fallback"
         published=0
     fi
-    if ! running node-red && ! OSI_BACKEND_NODE_RED_OVERRIDE=1 "$INIT/node-red" start 7>&- 8>&- 9>&-; then
+    if ! running node-red && ! OSI_BACKEND_NODE_RED_OVERRIDE=1 "$INIT/node-red" start 8>&-; then
         log "could not start Node-RED for runtime fallback"
         return 1
     fi
@@ -181,6 +232,7 @@ fallback_boot() {
         sleep 1
         waited=$((waited + 1))
     done
+    [ "$(current)" = edge ] && [ -s "$FAILURE" ] || return 0
     if running edge; then return 75; fi
     exec 8>"$BOOT_LOCK"
     flock -n 8 || return 75
@@ -189,7 +241,7 @@ fallback_boot() {
     fi
     "$INIT/node-red" enable 7>&- 8>&- 9>&-
     write_choice node-red
-    if ! running node-red; then "$INIT/node-red" start 7>&- 8>&- 9>&-; fi
+    if ! running node-red; then "$INIT/node-red" start 7>&- 8>&-; fi
     await_backend node-red Node-RED
     log "now node-red (boot runner)"
 }
@@ -202,13 +254,18 @@ restart_selected() {
     if has_runtime_handoff || { [ "$target" = edge ] && [ -s "$FAILURE" ]; }; then return 75; fi
     if [ "$target" = node-red ]; then other=edge; fi
     if running "$other"; then return 75; fi
+    if [ "$other" = edge ]; then
+        go_writer_absent || return 75
+    else
+        registration_empty node-red || return 75
+    fi
     "$INIT/$service" stop 9>&- || true
-    while running "$target"; do
+    while running "$target" || ! registration_empty "$service"; do
         [ "$waited" -lt "$WAIT_SECONDS" ] || return 1
         sleep 1
         waited=$((waited + 1))
     done
-    "$INIT/$service" start 9>&- || true
+    "$INIT/$service" start || true
     # A failed Go runner needs the selector for its detached fallback.
     flock -u 9 || return 1
     local name="$service"
@@ -314,6 +371,7 @@ case "${1:-status}" in
         ;;
     watch-edge) export OSI_BACKEND_RECOVER="${2:-}"; watch_edge ;;
     has-runtime-handoff) has_runtime_handoff ;;
+    admit-start) [ "$#" -eq 4 ] && admit_start "$2" "$3" "$4" ;;
     restart) [ "$#" -eq 1 ] && restart_selected ;;
     use)
         if [ "$#" -eq 2 ]; then

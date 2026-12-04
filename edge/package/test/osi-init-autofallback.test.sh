@@ -29,7 +29,8 @@ chmod +x "$root/bin/logger" "$root/bin/node"
 printf '#!/bin/sh\necho reboot >> "$CASE_ROOT/calls"\n' > "$root/bin/reboot"
 printf '#!/bin/sh\n[ -e "$1" ]\n' > "$root/bin/fsync"
 printf '#!/bin/sh\nexit 0\n' > "$root/bin/sync"
-chmod +x "$root/bin/reboot" "$root/bin/fsync" "$root/bin/sync"
+printf '#!/bin/sh\necho "{}"\n' > "$root/bin/ubus"
+chmod +x "$root/bin/reboot" "$root/bin/fsync" "$root/bin/sync" "$root/bin/ubus"
 
 for RUNNER_MODE in refuse crash timeout failed-start restart; do
     CASE_ROOT="$root/$RUNNER_MODE"

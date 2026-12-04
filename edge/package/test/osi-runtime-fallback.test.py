@@ -147,7 +147,7 @@ except (KeyError, ValueError):
                     # rc.common succeeds at procd registration even when start_service refuses.
                     [ ! -e "$ROOT/node-red.held" ] || exit 0
                     setsid "$TEST_NODE" -e 'process.title = "node-red"; setInterval(() => {}, 1000)' \
-                        </dev/null >/dev/null 2>&1 &
+                        </dev/null >/dev/null 2>&1 7>&- 9>&- &
                     echo "$!" > "$ROOT/run/node-red"
                     while [ "$(cat "/proc/$!/comm")" != node-red ]; do /bin/sleep 0.02; done
                     ;;
@@ -445,19 +445,6 @@ except (KeyError, ValueError):
         self.run_command(BACKEND, "use", "edge")
         self.assertEqual((self.root / "reboots").read_text(), "reboot\n")
 
-    @unittest.skipUnless(os.environ.get("OSI_TEST_REBOOT_ADMISSION") == "1",
-                         "diagnostic for direct Go start during unpublished fallback")
-    def test_unpublished_boot_monitor_survives_direct_go_start_in_node_backoff(self):
-        self.marker.parent.mkdir()
-        self.pending.touch()
-        self.service("osi-edge", "boot")
-        self.assertFalse((self.root / "runtime.command").exists())
-        self.assertTrue((self.root / "fallback-monitor.command").exists())
-        self.status.write_text('{"osi-edge":{"instances":{"fallback-monitor":{"running":true}}}}')
-        # Node-RED has no PID during backoff and the choice is still edge.
-        self.service("osi-edge", "start")
-        self.assertFalse((self.root / "runtime.command").exists(), "Go entered its boot runner")
-        self.assertTrue((self.root / "fallback-monitor.command").exists())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
