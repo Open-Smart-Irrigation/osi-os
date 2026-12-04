@@ -298,7 +298,11 @@ func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro
 		eui := pendingPlanDevice(row.Get("key"))
 		transportDown := false
 		err := func() error {
-			defer b.valves.lock(eui, "")()
+			unlock, err := b.valves.lock(ctx, eui, "")
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			raw := row.Get("value").MustString()
 			pendingPlan, _ := valveStoredJSON(raw)
 			edited := valveInstant(pendingPlan.Get("edited_at").MustString())

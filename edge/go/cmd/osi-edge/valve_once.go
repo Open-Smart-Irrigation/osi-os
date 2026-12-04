@@ -92,19 +92,24 @@ func (b *backend) valveOnceTick(ctx context.Context) error {
 		return err
 	}
 	for _, eui := range devices {
-		if err := b.valveOnceTickDevice(ctx, eui, now); err != nil {
+		if err := b.valveOnceTickDevice(ctx, eui); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (b *backend) valveOnceTickDevice(ctx context.Context, eui storedValue, now time.Time) error {
-	defer b.valves.lock(eui.jsString(), "once")()
+func (b *backend) valveOnceTickDevice(ctx context.Context, eui storedValue) error {
+	unlock, err := b.valves.lock(ctx, eui.jsString(), "once")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	now := eventTraceNow()
 	if err := b.correctLateValveOnce(ctx, eui, now); err != nil {
 		log.Printf("late one-time correction: %v", err)
 	}
-	_, err := b.db.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='UNKNOWN', updated_at=datetime('now')
+	_, err = b.db.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='UNKNOWN', updated_at=datetime('now')
 		WHERE device_eui=? AND state='ATTEMPTED' AND attempted_at IS NOT NULL
 		AND julianday(attempted_at)<julianday('now','-1 second')`, eui.arg())
 	if err != nil {
@@ -146,7 +151,7 @@ func (b *backend) valveOnceTickDevice(ctx context.Context, eui storedValue, now 
 	}
 	queues := make(map[string]valveOnceQueue)
 	for _, intent := range intents {
-		if err := b.processValveOnce(ctx, intent, now, queues); err != nil {
+		if err := b.processValveOnce(ctx, intent, queues); err != nil {
 			log.Printf("one-time dispatch %s: %v", intent.id, err)
 		}
 	}
@@ -185,7 +190,7 @@ func (b *backend) valveOnceIntents(ctx context.Context, eui storedValue, now tim
 	return intents, rows.Err()
 }
 
-func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now time.Time, queues map[string]valveOnceQueue) error {
+func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, queues map[string]valveOnceQueue) error {
 	var loggedAt string
 	err := b.db.QueryRowContext(ctx, `SELECT created_at FROM actuator_log WHERE action='OPEN_FOR_DURATION'
 		AND reason=? ORDER BY id LIMIT 1`, row.marker()).Scan(&loggedAt)
@@ -211,6 +216,9 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 		return err
 	}
 	phase := state.Get("phase").MustString()
+	// A preceding dispatch may have held this writer through a radio wait.
+	// Read the clock for this intent under ownership before deciding its grace.
+	now := eventTraceNow()
 	if phase == "ACCEPTED" && state.Get("queue_id").Truthy() {
 		// workers.js sends an accepted replay through executeValveAttempt,
 		// whose normalizeDevice refuses a malformed key: the intent goes UNKNOWN.

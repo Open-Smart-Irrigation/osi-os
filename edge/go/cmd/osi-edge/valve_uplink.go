@@ -37,7 +37,11 @@ func (b *backend) ingestSTREGA(ctx context.Context, uplink ingest.Uplink) error 
 	isGen2 := strings.Contains(name, "GEN2") || gen2 != "" && profile == gen2
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	defer b.valves.lock(stregaUplinkWriter(event, info), "")()
+	unlock, err := b.valves.lock(ctx, stregaUplinkWriter(event, info), "")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	// Valve ACK ledger and Process STREGA consume separate wires. A throw
 	// in either wire must leave the other free to process the same uplink.

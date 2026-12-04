@@ -346,10 +346,14 @@ func (b *backend) emitPendingValveClear(ctx context.Context, eui string, now tim
 	if _, valid := normalizeValveDispatchEUI(jsvalue.Upper(eui)); !valid {
 		return errInvalidValveEUI
 	}
-	defer b.valves.lock(eui, "")()
+	unlock, err := b.valves.lock(ctx, eui, "")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// The plan or push status may have changed while this writer waited.
 	var raw storedValue
-	err := b.db.QueryRowContext(ctx, `SELECT conditional_control_json FROM valve_settings
+	err = b.db.QueryRowContext(ctx, `SELECT conditional_control_json FROM valve_settings
 		WHERE device_eui=? AND conditional_control_json IS NOT NULL AND conditional_control_json<>''`, eui).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

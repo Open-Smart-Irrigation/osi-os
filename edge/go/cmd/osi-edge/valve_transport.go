@@ -532,7 +532,11 @@ func (b *backend) retryValveAcceptance(ctx context.Context, eui, id, commandID, 
 func (b *backend) recoverValveAcceptance(ctx context.Context, eui, id, commandID, attemptedAt, queueID string, at jsvalue.Value) error {
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	defer b.valves.lock(eui, "acceptance-retry")()
+	unlock, err := b.valves.lock(ctx, eui, "acceptance-retry")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

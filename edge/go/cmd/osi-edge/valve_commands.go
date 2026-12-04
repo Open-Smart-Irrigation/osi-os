@@ -118,11 +118,15 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	defer b.valves.lock(eui, r.Header.Get("X-OSI-Trace-Stimulus"))()
+	unlock, err := b.valves.lock(ctx, eui, r.Header.Get("X-OSI-Trace-Stimulus"))
+	if err != nil {
+		return
+	}
+	defer unlock()
 	var actor storedValue
 	// manual-ingress.js spells auth.userId into this lookup, in both modes
 	// (after the scoped router's bound lookup).
-	err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=?",
+	err = b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=?",
 		legacyUserLookupID(session), session.Username.MustString()).Scan(&actor)
 	if errors.Is(err, sql.ErrNoRows) {
 		message(w, 401, "User not found")

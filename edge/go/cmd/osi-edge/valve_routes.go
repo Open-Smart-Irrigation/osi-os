@@ -322,7 +322,11 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	defer b.valves.lock(eui, r.Header.Get("X-OSI-Trace-Stimulus"))()
+	unlock, err := b.valves.lock(ctx, eui, r.Header.Get("X-OSI-Trace-Stimulus"))
+	if err != nil {
+		return
+	}
+	defer unlock()
 	valve, err := b.findValve(ctx, eui, true)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

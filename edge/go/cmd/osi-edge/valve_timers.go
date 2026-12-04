@@ -75,10 +75,14 @@ const clockValveEligible = `d.type_id='STREGA_VALVE' AND d.deleted_at IS NULL
 
 func (b *backend) syncValveClockDevice(ctx context.Context, valve storedValue, now time.Time, fallback storedValue) error {
 	eui := valve.jsString()
-	defer b.valves.lock(eui, "")()
+	unlock, err := b.valves.lock(ctx, eui, "")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var generation, queued sql.NullString
 	var zone, schedule storedValue
-	err := b.db.QueryRowContext(ctx, `SELECT z.timezone, v.strega_generation, v.last_clock_sync_queued_at,
+	err = b.db.QueryRowContext(ctx, `SELECT z.timezone, v.strega_generation, v.last_clock_sync_queued_at,
 		(SELECT timezone FROM valve_schedules s WHERE s.device_eui=d.deveui AND deleted_at IS NULL
 		AND timezone IS NOT NULL ORDER BY (kind='WEEKLY' AND enabled=1) DESC, kind='WEEKLY' DESC, id LIMIT 1)
 		FROM devices d LEFT JOIN irrigation_zones z ON z.id=d.irrigation_zone_id AND z.deleted_at IS NULL
@@ -117,14 +121,18 @@ func (b *backend) failStaleValvePushes(ctx context.Context, now time.Time) error
 
 func (b *backend) failStaleValveDevicePushes(ctx context.Context, valve storedValue, now time.Time, cutoff string) error {
 	eui := valve.jsString()
-	defer b.valves.lock(eui, "")()
+	unlock, err := b.valves.lock(ctx, eui, "")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var plan bool
 	if err := b.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM valve_schedule_pushes
 		WHERE device_eui=? AND state='QUEUED' AND purpose IN `+planPushPurposes+` AND datetime(queued_at)<datetime(?))`,
 		valve.arg(), cutoff).Scan(&plan); err != nil {
 		return err
 	}
-	_, err := b.db.ExecContext(ctx, `UPDATE valve_schedule_pushes SET state='FAILED',
+	_, err = b.db.ExecContext(ctx, `UPDATE valve_schedule_pushes SET state='FAILED',
 		error=CASE WHEN purpose IN `+planPushPurposes+` THEN 'stale_unconfirmed' ELSE 'no_ack_24h' END
 		WHERE device_eui=? AND state='QUEUED' AND datetime(queued_at)<datetime(?)`, valve.arg(), cutoff)
 	if err != nil {
@@ -159,9 +167,13 @@ func (b *backend) decommissionValvePlans(ctx context.Context, now time.Time) err
 
 func (b *backend) decommissionValveDevice(ctx context.Context, valve storedValue, now time.Time) error {
 	eui := jsvalue.Upper(valve.jsString())
-	defer b.valves.lock(eui, "")()
+	unlock, err := b.valves.lock(ctx, eui, "")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var generation storedValue
-	err := b.db.QueryRowContext(ctx, `SELECT COALESCE(vs.strega_generation,'GEN1') FROM devices d
+	err = b.db.QueryRowContext(ctx, `SELECT COALESCE(vs.strega_generation,'GEN1') FROM devices d
 		LEFT JOIN valve_settings vs ON vs.device_eui=d.deveui WHERE d.deveui=? AND `+decommissionValveEligible,
 		valve.arg(), planHash(nil)).Scan(&generation)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -262,10 +274,14 @@ func (b *backend) maintainValveClockSettings(ctx context.Context, now time.Time,
 
 func (b *backend) resetExpiredValveSkip(ctx context.Context, valve storedValue, now time.Time, fallback storedValue) error {
 	eui := valve.jsString()
-	defer b.valves.lock(eui, "")()
+	unlock, err := b.valves.lock(ctx, eui, "")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var date sql.NullString
 	var tz storedValue
-	err := b.db.QueryRowContext(ctx, `SELECT v.skip_today_date,z.timezone FROM valve_settings v
+	err = b.db.QueryRowContext(ctx, `SELECT v.skip_today_date,z.timezone FROM valve_settings v
 		JOIN devices d ON d.deveui=v.device_eui LEFT JOIN irrigation_zones z ON z.id=d.irrigation_zone_id
 		WHERE v.device_eui=? AND v.scheduler_status='SKIP_TODAY'`, valve.arg()).Scan(&date, &tz)
 	if errors.Is(err, sql.ErrNoRows) {
