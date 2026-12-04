@@ -499,6 +499,11 @@ async function twoValves(h, order, operation, { once = false, blockB = false } =
     aRow?.phase === 'ATTEMPTED' && aQueue.length === 1 && aQueue[0] === heldReceipt && bReported === 'OPEN');
   let bookkeeping;
   if (!cancel && bResponded) {
+    if (h.side === 'node-red' && !blockB) {
+      await h.waitRuntime('audit-wait', 'manual');
+      assert.equal(h.sql.closeBookkeeping(SECOND_VALVE, callB.json.command_id).audit, 0);
+      h.releaseGate('audit');
+    }
     // The timed B result is already captured. Drain the two independently
     // committed B records while A is still held to fix the next admission point.
     await until('B CLOSE ledger and audit committed before A releases', () => {
@@ -576,10 +581,14 @@ async function preReservation(h) {
   h.releaseGate('reservation');
   if (h.side === 'node-red') {
     await h.waitRuntime('writer-gate-wait', CANCEL.id);
+    await h.waitRuntime('audit-wait', 'manual');
     await h.finish(open);
     assert.equal(open.status, 202);
     assert.equal(h.sql.state()[0]?.queue_id, open.json?.queue_id);
     assert.equal(h.sql.target(VALVE), 'OPEN');
+    assert.equal(h.sql.openAuditCount(VALVE, 2), 0);
+    h.releaseGate('audit');
+    await until('pre-reservation open audit committed', () => h.sql.openAuditCount(VALVE, 2) === 1);
     assert(!cancel.responded && !h.eventsAfter('cancel-before-reservation-commit').some(e => e.rpc === 'getQueue'));
     h.checkpoint('pre-cancel-after-open-202', { receipt: open.json.queue_id });
     h.releaseGate('writer-' + CANCEL.id);

@@ -131,7 +131,7 @@ async function runSide(side, run, scenario, inputs) {
     if (auditVisibility) fs.copyFileSync(path.join(__dirname, 'audit-visibility.sql'), path.join(generation, 'audit-visibility.sql'));
     if (side === 'node-red') {
       write(path.join(generation, 'trace-radio.json'), { url: radio.url, liveTimers: true, schedulerTie, holdTieWorker,
-        holdAudit, holdReservation, auditVisibility, heldAdmissions: admissions });
+        holdAudit: holdAudit || admissions.length > 0, holdReservation, auditVisibility, heldAdmissions: admissions });
       let child;
       const pending = startNodeRed({ ...common, threadpoolSize: 2, onSpawn: process => { child = process; },
         extraEnv: { LD_PRELOAD: inputs.oracleClockLib, OSI_TRACE_CLOCK_FILE: clock } });
