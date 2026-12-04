@@ -10,6 +10,10 @@ Binding rules come first in this file; reference detail lives in the docs and sk
 
 ---
 
+## Simplest change first
+
+Before adding a new format, protocol or payload version, service, flag, delivery path or other machinery, find out what actually changed at the source (the datasheet, the upstream release, the real requirement). Then answer in the plan, brief or PR body: what is the simplest change that reuses what already exists? Choose it unless it is shown to be unsafe or wrong. Diagnostics-only data belongs in logs, not in wire formats, schemas or APIs. Reviewers treat overengineering as a finding. (Owner ruling, 4 Dec 2026, after the Chameleon IM6 V3 frame turned out to be unnecessary: the existing V2 frame was enough.)
+
 ## Architecture
 
 Fresh full images pin newly formatted overlays to ext4 for online growth. Existing media is never converted; growth on F2FS is a logged no-op. Policy, shipped-image findings and physical qualification: [image filesystem growth](docs/operations/image-rootfs-growth.md).
@@ -191,24 +195,20 @@ Chameleon SWT analysis reads canonical kPa values from `device_data.swt_1`, `swt
 
 ### Sync REST endpoints
 
-The edge links via `POST /auth/local-sync` (token refresh hourly), uploads a
-bootstrap snapshot every 6 h, and every 30 s delivers outbox events, history
-batches and command ACKs and polls
-`/api/v1/sync/gateways/{eui}/pending-commands`. It never calls the cloud
-diagnostics `/status` and `/reconciliation`, nor the legacy
-`/api/v1/devices/claim-bulk`. Endpoint table, command types, rename routes and
-sync capabilities: [docs/api/sync-endpoints.md](docs/api/sync-endpoints.md).
+[Routes, cadence and capabilities](docs/api/sync-endpoints.md).
 
 ### MQTT topics (edge → cloud only)
 
-| Topic | Payload | Cadence |
-|-------|---------|---------|
-| `devices/{eui}/heartbeat` | Gateway status (CPU, memory, firmware) | 60 s |
-| `devices/{eui}/telemetry` | Sensor readings | Real-time |
-| `devices/{eui}/status` | Valve state | On change |
-| `devices/{eui}/command_ack` | Command result | Per command |
+All topics use the prefix `devices/{eui}/`.
 
-Broker URL, heartbeat error counters, fan telemetry/control (`pwmfan` hwmon first; raw PWM writes fail with `EBUSY`) and gateway health persistence: [docs/api/sync-endpoints.md](docs/api/sync-endpoints.md).
+| Suffix | Payload | Cadence |
+|---|---|---|
+| `heartbeat` | CPU, memory, firmware | 60 s |
+| `telemetry` | Sensor readings | Real-time |
+| `status` | Valve state | On change |
+| `command_ack` | Command result | Per command |
+
+[Broker, fan and health details](docs/api/sync-endpoints.md).
 
 ---
 
