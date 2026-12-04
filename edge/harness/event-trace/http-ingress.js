@@ -23,7 +23,9 @@ async function startIngress(upstream, emit) {
       call.arrived = true;
       emit({ id, type: 'http-arrival', source: SOURCE, method: req.method, path: req.url,
         body: JSON.parse(raw.toString('utf8')) });
-      const forwarded = request(upstream, req.method, req.url, raw, { authorization: req.headers.authorization });
+      const forwarded = request(upstream, req.method, req.url, raw, {
+        authorization: req.headers.authorization, 'x-osi-trace-stimulus': id,
+      });
       call.forwarded = true;
       const response = await forwarded;
       call.responded = true;

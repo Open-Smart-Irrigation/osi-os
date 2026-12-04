@@ -42,9 +42,11 @@ func (b *backend) tick(ctx context.Context, name string) (err error) {
 		return fmt.Errorf("unknown timer %q", name)
 	}
 	if !timer.running.TryLock() {
+		eventTrace("timer-busy", name)
 		return nil
 	}
 	defer timer.running.Unlock()
+	eventTrace("timer-admitted", name)
 	defer func() {
 		if p := recover(); p != nil {
 			if exception, ok := p.(*jsvalue.JSError); ok {
@@ -61,7 +63,7 @@ func (b *backend) tick(ctx context.Context, name string) (err error) {
 }
 
 func (b *backend) startTimers(parent context.Context) (stop func()) {
-	if b.testHooks {
+	if b.testHooks && !eventTraceLiveTimers() {
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -92,6 +94,7 @@ func (b *backend) startTimers(parent context.Context) (stop func()) {
 			defer cadence.Stop()
 			var lastDone time.Time
 			if timer.boot > 0 {
+				eventTrace("timer-wake", name)
 				if err := b.tick(ctx, name); err != nil {
 					log.Printf("timer %s: %v", name, err)
 				}
@@ -107,6 +110,7 @@ func (b *backend) startTimers(parent context.Context) (stop func()) {
 				if at.Before(lastDone) {
 					continue
 				}
+				eventTrace("timer-wake", name)
 				if err := b.tick(ctx, name); err != nil {
 					log.Printf("timer %s: %v", name, err)
 				}

@@ -1,5 +1,34 @@
 # Paired valve event trace
 
+Run `paired.js` for the live ONCE timer racing manual cancellation, enqueue
+acknowledgement during MQTT history intake, and process cut after enqueue.
+The driver records two runs per backend for each scenario. See
+[the design](DESIGN.md) for the schedule and comparison rules.
+
+Build the test binary with `-tags eventtrace`. The tag enables product-side
+diagnostics and leaves production timers active when the trace driver starts
+the binary. Use Node 22 or newer for the driver and the release-smoke
+dependencies installed under Node 20.18.3 for the oracle.
+
+```sh
+cd edge/go
+go build -tags eventtrace -trimpath -o /home/build-user/trace/osi-edge ./cmd/osi-edge
+cd ../..
+node --test --test-concurrency=1 edge/harness/event-trace/compare.test.js
+node edge/harness/event-trace/paired.js /home/build-user/trace/run /home/build-user/trace/osi-edge
+```
+
+Run the commands through the host's contained `osi-heavy` runner. The output
+directory must be new. To run fewer cases, append one or more of
+`timer-cancel`, `ack-history`, or `restart-open`. The run's `receipt.json`
+contains pair and self-repeat results, terminal assertions and the Go reorder
+control. A case with an enqueue acknowledgement saves `go-reordered.json`
+next to its side directories. Exit 0 means agreement, 1 means a measured
+difference, and 2 means incomplete evidence. Use `compare.js` on any pair of
+saved traces from the same scenario for the first differing event.
+
+## Original H2 acceptance retry
+
 `drive.js` runs the same scoped timed-open and cancel history twice on each
 host backend. It uses the release-smoke Node-RED oracle at payload commit
 `7f6fd15b9257faf396e1a50ef006e90b20a284d3` and the supplied `osi-edge`
@@ -58,7 +87,7 @@ observer. It cannot establish the exact commit instant between boundaries.
 The product HTTP forwarder records arrival and upstream response separately
 from the stand-in's RPC arrivals, enqueue/flush effects, and barrier release.
 
-## Worker coverage and integration points
+### Worker coverage
 
 Node-RED's release-smoke runtime leaves its startup injects live for 2.5
 seconds, then pauses them before the history. The oracle preload records the
@@ -66,21 +95,5 @@ startup sends. Go uses the existing test-hook mode, which skips its periodic
 workers. The one-shot production acceptance retry runs on both sides, as
 shown by the post-response transition to `ACCEPTED` without another enqueue.
 
-Internal timer wake, continuation, and admission order are absent. The
-proposed test-only API is `emitTrace({ type, id, ...fields })`. Carry the
-stimulus ID across the actual HTTP entrance and use stable timer and recovery
-attempt IDs for callbacks. The shared harness can wire the emitter at these
-points.
-
-| Surface | Integration point |
-| --- | --- |
-| Fixture and radio barrier | Let `startNodeRed` pass a loopback radio override to `oracle-node-red.js` where it assigns `CHIRPSTACK_API_URL`. Let `chirpstack-standin.start` accept an optional queue RPC callback interceptor for held replies and effect observation. |
-| Product HTTP ingress | Emit at Node-RED's `httpNodeMiddleware` and Go's `backend.ServeHTTP` before route dispatch. Forward the test stimulus header from `http-ingress.js` for these runs. |
-| Production worker mode | Make the pause in `scripts/fixtures/release-smoke/runtime.js` selectable at `start()`. In Go, keep readiness and settle hooks available while `runActive` starts the real workers through `startTimers`. |
-| Node-RED continuation and admission | Observe delivery/completion through the existing RED hooks. Instrument the enqueue await and recovery callback in `osi-valve-control/dispatch.js` and the point where `queueWriter` runs its callback. |
-| Go continuation and admission | Emit before and after `valveWriter.Lock()` in `commandValve`, `cancelValve`, and `recoverValveAcceptance`. Record the wake in `retryValveAcceptance` and the return from `enqueueValveFrame`. |
-| Periodic and calendar wake order | Observe inject sends and native callback starts on Node-RED. On Go, emit when `startTimers` consumes a timer or ticker value and at `calendarLoop.runCallback` before the callback starts. |
-
-Upstream worker comparison needs the real worker modes and the internal
-events on both sides. The current history is an observable-effects checkpoint
-under overlapping HTTP traffic.
+H2 measures overlap at the HTTP forwarder. Use `paired.js` for product ingress,
+timer and continuation observations under live worker scheduling.

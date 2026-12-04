@@ -6,7 +6,7 @@ const standin = require('../chirpstack-standin');
 const load = createRequire(path.resolve(__dirname, '../../../scripts/fixtures/release-smoke/package.json'));
 const SOURCE = 'chirpstack-standin';
 
-async function startRadio(run, emit) {
+async function startRadio(run, emit, { recordReplies = false } = {}) {
   const grpc = load('@grpc/grpc-js');
   const { DeviceServiceService } = load('@chirpstack/chirpstack-api/api/device_grpc_pb');
   const state = { cs: { queue: {}, calls: [] } };
@@ -28,12 +28,20 @@ async function startRadio(run, emit) {
               emit({ type: 'radio-effect', source: SOURCE, effect });
             }
             seen = state.cs.calls.length;
-            if (!gate) return callback(error, reply);
+            const respond = () => {
+              if (recordReplies) {
+                emit({ type: 'radio-reply', source: SOURCE, rpc, eui,
+                  code: error?.code ?? 0, receipt: reply?.getId?.() ?? null });
+              }
+              callback(error, reply);
+            };
+            if (!gate) return respond();
+            gate.call = call;
             gate.release = () => {
               if (call.cancelled) throw new Error('held radio RPC expired before release');
               emit({ type: 'barrier-release', source: SOURCE, id: gate.id, rpc });
               gate.release = null;
-              callback(error, reply);
+              respond();
             };
             emit({ type: 'barrier-held', source: SOURCE, id: gate.id, rpc });
           });
@@ -63,6 +71,12 @@ async function startRadio(run, emit) {
     release: () => {
       if (!barrier?.release) throw new Error('no radio reply held');
       barrier.release();
+    },
+    cancelled: () => barrier?.call?.cancelled === true,
+    abandon() {
+      if (!barrier?.release || !barrier.call.cancelled) throw new Error('RPC must be cancelled before abandonment');
+      emit({ type: 'barrier-abandoned', source: SOURCE, id: barrier.id, rpc: barrier.rpc });
+      barrier = null;
     },
     queue: eui => (state.cs.queue[eui] || []).map(item => item.getId()),
     stop: fake.stop,

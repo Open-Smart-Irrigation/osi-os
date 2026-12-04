@@ -421,6 +421,7 @@ func (radio *valveRadio) enqueueValveFrame(ctx context.Context, eui string, port
 	reply, err := radio.Enqueue(callCtx, &api.EnqueueDeviceQueueItemRequest{
 		QueueItem: &api.DeviceQueueItem{DevEui: eui, FPort: port, Data: frame},
 	})
+	eventTrace("enqueue-continuation", eui)
 	at := jsvalue.Str(valveISO(time.Now()))
 	queueID = reply.GetId()
 	switch {
@@ -505,6 +506,7 @@ func (b *backend) retryValveAcceptance(ctx context.Context, eui, id, commandID, 
 		delay, permanentFailures := time.Second, 0
 		for attempt := 0; attempt < 150; attempt++ {
 			time.Sleep(delay)
+			eventTrace("acceptance-retry-wake", eui)
 			err := b.recoverValveAcceptance(ctx, eui, id, commandID, attemptedAt, queueID, at)
 			if err == nil || errors.Is(err, sql.ErrConnDone) {
 				return
@@ -525,8 +527,10 @@ func (b *backend) retryValveAcceptance(ctx context.Context, eui, id, commandID, 
 func (b *backend) recoverValveAcceptance(ctx context.Context, eui, id, commandID, attemptedAt, queueID string, at jsvalue.Value) error {
 	b.writes.RLock()
 	defer b.writes.RUnlock()
+	eventTrace("valve-writer-wait", "acceptance-retry")
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
+	eventTrace("valve-writer-enter", "acceptance-retry")
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

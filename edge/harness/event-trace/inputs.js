@@ -1,0 +1,53 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { createHmac } = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+const { setTimeout: sleep } = require('node:timers/promises');
+const { SHARED_ENV } = require('../lib/backend');
+
+const ROOT = path.resolve(__dirname, '../../..');
+const PIN = '7f6fd15b9257faf396e1a50ef006e90b20a284d3';
+const PAYLOAD = 'conf/full_raspberrypi_bcm27xx_bcm2712/files';
+const FLOWS = PAYLOAD + '/usr/share/flows.json';
+const FIXTURE = path.join(__dirname, 'fixture.sql');
+
+const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
+const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
+const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+
+function prepare(out, oracleNode) {
+  git('diff', '--exit-code', PIN, '--', PAYLOAD, 'database', 'scripts/build-seed-db.js',
+    'scripts/fixtures/release-smoke', '.github/workflows/release-smoke.yml',
+    'feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js');
+  const fixtureDb = path.join(out, 'fixture.db');
+  execFileSync(process.execPath, ['scripts/build-seed-db.js', '--out', fixtureDb], { cwd: ROOT });
+  const db = new DatabaseSync(fixtureDb);
+  try { db.exec('PRAGMA foreign_keys=ON; BEGIN; ' + fs.readFileSync(FIXTURE, 'utf8') + ' COMMIT;'); }
+  finally { db.close(); }
+  const oracleWrapper = path.join(out, 'oracle-node');
+  const preload = path.join(__dirname, 'oracle-preload.js');
+  fs.writeFileSync(oracleWrapper, `#!/bin/sh\nexec ${shellQuote(oracleNode)} --require ${shellQuote(preload)} "$@"\n`, { mode: 0o700 });
+  return { fixtureDb, oracleWrapper };
+}
+
+function authorization() {
+  const payload = Buffer.from(JSON.stringify({
+    userId: 110, username: 'trace-operator', iat: 1700000000000, exp: 4102444800000,
+  })).toString('base64url');
+  const signature = createHmac('sha256', SHARED_ENV.AUTH_TOKEN_SECRET).update(payload).digest('base64url');
+  return 'Bearer ' + payload + '.' + signature;
+}
+
+async function until(label, predicate, timeout = 5000) {
+  const deadline = performance.now() + timeout;
+  do {
+    if (predicate()) return;
+    await sleep(10);
+  } while (performance.now() < deadline);
+  throw new Error('timed out waiting for ' + label);
+}
+
+module.exports = { ROOT, PIN, FLOWS, FIXTURE, git, write, prepare, authorization, until };

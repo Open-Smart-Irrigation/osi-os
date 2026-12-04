@@ -121,8 +121,10 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
+	eventTrace("valve-writer-wait", "command")
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
+	eventTrace("valve-writer-enter", "command")
 	var actor storedValue
 	// manual-ingress.js spells auth.userId into this lookup, in both modes
 	// (after the scoped router's bound lookup).

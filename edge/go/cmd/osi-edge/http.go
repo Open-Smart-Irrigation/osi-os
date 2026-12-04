@@ -36,6 +36,11 @@ type backend struct {
 }
 
 func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if b.testHooks {
+		if id := r.Header.Get("X-OSI-Trace-Stimulus"); id != "" {
+			eventTrace("http-entry", id)
+		}
+	}
 	var matched *route
 	defer func() {
 		if problem := recover(); problem != nil {
@@ -69,6 +74,7 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/__test/timer/") {
 			name, _ := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/__test/timer/"))
+			eventTrace("timer-control", name)
 			if err := b.tick(r.Context(), name); err != nil {
 				sendJSON(w, 500, jsvalue.Obj(jsvalue.Property("error", jsvalue.Str(err.Error()))))
 				return

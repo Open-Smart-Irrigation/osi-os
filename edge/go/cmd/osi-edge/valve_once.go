@@ -82,8 +82,10 @@ func (r valveOnceIntent) uuidJSON() jsvalue.Value {
 }
 
 func (b *backend) valveOnceTick(ctx context.Context) error {
+	eventTrace("valve-writer-wait", "once")
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
+	eventTrace("valve-writer-enter", "once")
 	now := time.Now()
 	if err := b.correctLateValveOnce(ctx, now); err != nil {
 		log.Printf("late one-time correction: %v", err)

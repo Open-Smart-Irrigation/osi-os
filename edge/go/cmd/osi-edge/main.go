@@ -74,6 +74,7 @@ func runActive(ctx context.Context, beforeDial func() error) error {
 	}
 	defer b.cloud.Close()
 	kiwi := &kiwiIngest{}
+	eventTraceIngest(b.ingest)
 	b.ingest.Handle("kiwi", func(ctx context.Context, u ingest.Uplink) error { return kiwi.handle(b, ctx, u) })
 	b.ingest.HandleOnReceipt("kiwi telemetry", b.publishKiwiTelemetry)
 	for _, h := range uplinkHandlers {

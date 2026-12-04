@@ -323,8 +323,10 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
+	eventTrace("valve-writer-wait", "cancel")
 	valveWriter.Lock()
 	defer valveWriter.Unlock()
+	eventTrace("valve-writer-enter", "cancel")
 	valve, err := b.findValve(ctx, eui, true)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

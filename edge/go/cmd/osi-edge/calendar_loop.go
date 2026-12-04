@@ -565,7 +565,7 @@ func startCalendarLoopDelivering(ctx context.Context, clock loopClock, loc *time
 func (b *backend) startCalendarTimers(ctx context.Context, workers *sync.WaitGroup) (stop func()) {
 	var gate sync.Mutex
 	closed := false
-	emit := func(string) {}
+	emit := func(name string) { eventTrace("calendar-wake", name) }
 	stopLoop := startCalendarLoopDelivering(ctx, systemLoopClock{start: time.Now()}, dailyScheduleLocation(), nodeRedCrons, emit, func(name string) {
 		if timer, ok := timers[name]; !ok || timer.next == nil {
 			return // a Node-RED cron Go does not port: a wake source only
