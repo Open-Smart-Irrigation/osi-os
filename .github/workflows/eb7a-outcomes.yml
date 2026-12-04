@@ -3,18 +3,6 @@ name: EB7a outcome projector gate
 on:
   pull_request:
     branches: [main, master]
-    paths:
-      - 'scripts/eb7a-outcomes/**'
-      - 'docs/contracts/valve-command/**'
-      - 'conf/*/files/usr/share/node-red/osi-valve-control/**'
-      - 'conf/*/files/usr/share/node-red/osi-irrigation-policy/**'
-      - 'conf/*/files/usr/share/node-red/osi-command-ingress/**'
-      - 'conf/*/files/usr/share/node-red/osi-command-ledger/**'
-      - 'conf/*/files/usr/share/node-red/osi-scope-helper/**'
-      - 'conf/*/files/usr/share/node-red/osi-chirpstack-helper/**'
-      - 'conf/*/files/usr/share/node-red/osi-lib/**'
-      - 'conf/*/files/usr/share/db/**'
-      - '.github/workflows/eb7a-outcomes.yml'
   push:
     branches: [main, master]
     paths:
