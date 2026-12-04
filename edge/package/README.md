@@ -8,4 +8,4 @@ When the recipe is added, invoke the check on the staged executable before creat
 edge/package/verify-binary.sh "$staging/usr/bin/osi-edge" "$target_goarch"
 ```
 
-The check reads the Go executable's build metadata. It rejects `eventtrace` and refuses a binary whose package path, module or Linux target cannot be established. The package or image step must consume the same staged file the check inspected. The standalone check can be tested with cross-built Linux ARM binaries from a host. Gateway image protection remains unproven pending integration into a real packaging recipe.
+The check reads the Go executable's build metadata. It rejects `eventtrace` and refuses a binary whose package path, module or Linux target cannot be established. The future osi-edge gateway recipe must run `verify-binary.sh` on the exact staged artifact before image assembly. The standalone check can be tested with cross-built Linux ARM binaries from a host. Gateway image protection remains unproven pending integration into a real packaging recipe.

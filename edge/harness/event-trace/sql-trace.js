@@ -27,6 +27,7 @@ const concurrentProjections = {
   device_data: ['deveui', 'uplink_key', 'recorded_at', 'ambient_temperature',
     'relative_humidity', 'light_lux', 'bat_v'],
   irrigation_occurrences: null,
+  irrigation_policies: ['policy_uuid', 'zone_uuid', 'enabled', 'sync_version'],
   sync_history_dirty_keys: null,
   zone_valve_assignments: null,
   sync_link_state: ['peer_node', 'linked'],
@@ -85,6 +86,28 @@ function observeSql(file, { concurrent = false, abortSnapshot = false } = {}) {
       schedule: () => schedule.get(),
       historyCount: device => history.get(device).count,
       auditCount: () => db.prepare('SELECT count(*) AS n FROM actuator_log').get().n,
+      openAuditCount(device, minutes) {
+        return db.prepare(`SELECT count(*) AS n FROM actuator_log
+          WHERE deveui=? AND action='OPEN_FOR_DURATION' AND duration_minutes=?`).get(device, minutes).n;
+      },
+      closeBookkeeping(device, command) {
+        return db.prepare(`SELECT
+          (SELECT count(*) FROM applied_commands WHERE device_eui=? AND command_id=? AND result='APPLIED') AS ledger,
+          (SELECT count(*) FROM actuator_log WHERE deveui=? AND action='CLOSE' AND reason='manual_gui') AS audit`)
+          .get(device, command, device);
+      },
+      dailyWriteState(zone, policy) {
+        return db.prepare(`SELECT
+          (SELECT count(*) FROM irrigation_schedules WHERE irrigation_zone_id=? AND enabled=1 AND threshold_kpa=30) AS saved,
+          (SELECT enabled FROM irrigation_policies WHERE policy_uuid=?) AS policyEnabled`).get(zone, policy);
+      },
+      onceSettlement(schedule) {
+        return db.prepare(`SELECT s.once_state,s.fire_at,i.state AS intent_state,i.command_id,
+          (SELECT count(*) FROM irrigation_events WHERE valve_deveui=s.device_eui AND action='SKIP'
+            AND reason='one_time_missed' AND json_extract(payload_json,'$.schedule_uuid')=s.schedule_uuid) AS missed
+          FROM valve_schedules s LEFT JOIN valve_once_dispatch_intents i ON i.schedule_uuid=s.schedule_uuid
+          WHERE s.schedule_uuid=?`).get(schedule);
+      },
       target: device => db.prepare('SELECT target_state FROM devices WHERE deveui=?').get(device).target_state,
       reported: device => db.prepare('SELECT current_state FROM devices WHERE deveui=?').get(device).current_state,
       schedulerState(device) {

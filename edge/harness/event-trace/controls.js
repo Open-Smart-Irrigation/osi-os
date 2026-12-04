@@ -134,6 +134,10 @@ function measuredControls(oracle, candidate, directory) {
       results.push({ name, traceFile, field, verdict, comparison, pass });
     };
     check('tie-missing-next-due', outcome => { delete outcome.nextDaily; }, 'incomplete');
+    check('tie-wrong-calendar-rearm', outcome => {
+      outcome.nextDaily.due += 86400000;
+      outcome.nextDaily.event.key = 'daily-schedule-0600=' + new Date(outcome.nextDaily.due).toISOString().replace('.000Z', 'Z');
+    }, 'different', 'nextDaily');
     check('tie-wrong-next-valve-run', outcome => { outcome.nextValve = null; }, 'different', 'nextValve');
     check('tie-changed-irrigation-decision', outcome => { outcome.durable.decision[0].action = 'SKIP'; }, 'different', 'decision');
     check('tie-changed-frame-confirmation', (_, trace) => {

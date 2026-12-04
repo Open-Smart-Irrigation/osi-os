@@ -49,11 +49,11 @@ async function startIngress(upstream, emit) {
     listener.listen(0, '127.0.0.1', resolve);
   });
   return {
-    send({ id, path, body }, authorization) {
+    send({ id, path, body, method = 'POST' }, authorization) {
       if (pending.has(id)) throw new Error('duplicate stimulus ' + id);
       const call = { arrived: false, forwarded: false, responded: false, sentMs: performance.now() };
       pending.set(id, call);
-      call.done = request(listener.address().port, 'POST', path, body, {
+      call.done = request(listener.address().port, method, path, body, {
         authorization, 'x-osi-trace-stimulus': id,
       }).catch(error => { call.error ??= error; });
       return call;

@@ -278,7 +278,7 @@ async function runSide(side, run, scenario, inputs) {
     for (const close of [
       () => {
         if (generation) {
-          for (const gate of ['audit', 'reservation', ...(holdTieWorker ? ['tie-' + holdTieWorker] : [])]) {
+          for (const gate of ['audit', 'reservation', 'pre-cancel', ...(holdTieWorker ? ['tie-' + holdTieWorker] : [])]) {
             fs.writeFileSync(path.join(generation, 'release-' + gate), '');
           }
         }

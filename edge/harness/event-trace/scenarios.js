@@ -16,6 +16,11 @@ const historyWindow = { sensor: SENSOR, topic: SENSOR_TOPIC, valve: VALVE,
   request: OPEN.id, release: 'history-writer-release', settled: 'settled' };
 const CANCEL = { id: 'manual-cancel', path: '/api/v1/valves/' + VALVE + '/cancel', body: {} };
 const SCHEDULE = 'ca010000-0000-4000-8000-000000000001';
+const ONCE_GRACE_MS = 10 * 60 * 1000;
+const DISCOVERY_AGE_MS = ONCE_GRACE_MS - 5000;
+const DAILY_WRITE_CASES = ['daily-save-writer', 'daily-policy-pause-writer'];
+const DAILY_POLICY = 'ca010000-0000-4000-8000-000000000002';
+const ONCE_GRACE_CASES = ['once-grace-expired-in-writer', 'once-grace-still-inside'];
 const SCHEDULER_CASES = ['scheduler-tie', 'scheduler-tie-open-first', 'scheduler-tie-clock-first'];
 const heldTieWorker = name => name === 'scheduler-tie-open-first' ? 'valve-clock-tick' :
   name === 'scheduler-tie-clock-first' ? 'daily-schedule-0600' : null;
@@ -37,9 +42,15 @@ function seedScenario(db, name, anchor) {
     db.prepare(`INSERT INTO irrigation_schedules(irrigation_zone_id, threshold_kpa, duration_minutes, enabled, trigger_metric,
       created_at, updated_at) VALUES (110, 30, 2, 1, 'SWT_AVG', ?, ?)`).run(at, at);
   }
+  if (name === 'daily-policy-pause-writer') {
+    const zone = db.prepare('SELECT zone_uuid FROM irrigation_zones WHERE id=110').get();
+    db.prepare("INSERT INTO irrigation_policies(policy_uuid, zone_uuid, condition_json, timezone) VALUES (?, ?, '{}', 'UTC')")
+      .run(DAILY_POLICY, zone.zone_uuid);
+  }
   if (name === 'timer-cancel' || name.startsWith('restart-open') || SCHEDULER_CASES.includes(name) ||
-      name === 'two-valves-once-cancel') {
-    const planned = SCHEDULER_CASES.includes(name) ? schedulerBoot + 45 * 60000 : anchor - 1000;
+      name === 'two-valves-once-cancel' || ONCE_GRACE_CASES.includes(name)) {
+    const planned = SCHEDULER_CASES.includes(name) ? schedulerBoot + 45 * 60000 :
+      anchor - (ONCE_GRACE_CASES.includes(name) ? DISCOVERY_AGE_MS : 1000);
     db.prepare(`INSERT INTO valve_schedules(schedule_uuid, device_eui, kind, fire_at, duration_minutes, timezone, once_state,
       created_at, updated_at) VALUES (?, ?, 'ONCE', ?, 2, 'UTC', 'PENDING', ?, ?)`)
       .run(SCHEDULE, VALVE, new Date(planned).toISOString(), at, at);
@@ -100,6 +111,88 @@ async function timerCancel(h) {
   h.check('manual cancel settled the actuation', h.sql.state()[0]?.reconciliation_state === 'CANCELLED');
   h.check('manual cancel removed the open receipt', !h.radio.queue(VALVE).includes(receipt));
   h.check('one open reached ChirpStack', h.enqueues(VALVE).length === 1);
+}
+
+async function dailyWrite(h, pause) {
+  h.radio.arm('daily-write-a/enqueue-reply', 'enqueue', VALVE);
+  const open = h.send({ ...OPEN, id: 'daily-write-held-a' });
+  const receipt = await captureAttempt(h);
+  const stimulus = { id: 'daily-write', method: 'PUT', path: '/api/irrigation-zones/110/schedule',
+    body: { trigger_metric: 'SWT_1', threshold_kpa: 30, duration_minutes: 4, enabled: !pause } };
+  const read = () => h.sql.dailyWriteState(110, DAILY_POLICY);
+  const start = read();
+  assert.deepEqual({ ...start }, { saved: 0, policyEnabled: pause ? 1 : null });
+  const write = h.send(stimulus);
+  await h.waitRuntime('http-entry', stimulus.id);
+  if (h.side === 'node-red') await h.waitRuntime('valve-writer-wait', stimulus.id);
+  await waitForReply(write, write.sentMs + B_PROGRESS_LIMIT_MS, 'schedule reply while A is held');
+  const during = read();
+  const respondedWhileHeld = write.responded;
+  assert(h.radio.held() && !open.responded);
+  h.check('daily schedule mutation waited for the zone writer',
+    !respondedWhileHeld && during.saved === start.saved && during.policyEnabled === start.policyEnabled);
+  h.checkpoint('schedule-write-during-held-a', { respondedWhileHeld, state: during });
+  h.radio.release();
+  await Promise.all([h.finish(open), h.finish(write)]);
+  await h.settle();
+  const after = read();
+  h.check('daily schedule mutation committed with the original holder still owning its accepted receipt',
+    write.status === 200 && (pause ? after.policyEnabled === 0 : after.saved === 1) &&
+    open.status === 202 && h.sql.state().some(e => e.queue_id === receipt && e.phase === 'ACCEPTED'));
+  h.finding('dailyWriter', { pause, start, during, after, respondedWhileHeld, status: write.status,
+    beforeWriter: h.runtimeEvents().filter(e => e.key === stimulus.id), receivedMs: write.receivedMs, ...h.radio.timing() });
+  h.checkpoint('settled');
+}
+
+async function onceGrace(h, crossed) {
+  const holder = { id: 'close-holding-once', path: '/api/valve/' + VALVE, body: { action: 'CLOSE' } };
+  h.radio.arm('same-valve-close/enqueue-reply', 'enqueue', VALVE);
+  const close = h.send(holder);
+  const receipt = await captureAttempt(h);
+  assert.deepEqual(h.enqueues(VALVE).map(e => e.effect.port), [1]);
+  const seen = h.runtimeEvents().length;
+  const tick = h.tick(ONCE);
+  const key = h.side === 'go' ? 'once' : '';
+  let queued;
+  await until('ONCE queued on the held valve writer', () => {
+    queued = h.runtimeEvents().slice(seen).find(e => e.kind === 'valve-writer-wait' && e.key === key &&
+      (h.side === 'go' || e.eui === VALVE));
+    return queued;
+  });
+  const before = h.sql.onceSettlement(SCHEDULE);
+  assert(h.radio.held() && !close.responded && before.once_state === 'PENDING');
+  assert.equal(queued.wallMs - Date.parse(before.fire_at), DISCOVERY_AGE_MS);
+  const releaseAt = queued.wallMs + (crossed ? 6000 : 4000);
+  h.setClock(releaseAt);
+  h.checkpoint('once-clock-advanced-in-writer', { queued, releaseAt, fireAt: before.fire_at });
+  h.radio.release();
+  await h.finish(close);
+  assert.equal(close.status, 202);
+  assert.ifError((await tick).error);
+  await h.settle();
+
+  const settled = h.sql.onceSettlement(SCHEDULE);
+  const rows = h.sql.state();
+  const manual = rows.find(e => e.queue_id === receipt);
+  const owner = rows.find(e => e.command_id === settled.command_id);
+  const opens = h.enqueues(VALVE).map(e => e.effect).filter(e => e.port === 2);
+  const missed = settled.missed === 1 && settled.once_state === 'SKIPPED' && settled.intent_state === 'SKIPPED' &&
+    settled.command_id && !owner && opens.length === 0;
+  const fired = settled.missed === 0 && settled.once_state === 'FIRED' && settled.intent_state === 'SENT' &&
+    owner?.phase === 'ACCEPTED' && owner.device_eui === VALVE && opens.length === 1 &&
+    opens[0].id === owner.queue_id && opens[0].hex === '4102';
+  h.check('held CLOSE keeps its accepted receipt and command owner', manual?.phase === 'ACCEPTED' &&
+    manual.device_eui === VALVE && manual.command_id === close.json?.command_id);
+  h.check('ONCE reached a provable durable terminal outcome', Boolean(missed || fired));
+  if (h.side === 'go') h.check('ONCE respects the grace boundary under writer ownership', Boolean(crossed ? missed : fired));
+  if (owner) anchorExpectation(h, 'once', owner);
+  else if (settled.command_id) h.identities['once/command'] = settled.command_id;
+  const entered = h.runtimeEvents().slice(seen).find(e => e.kind === 'valve-writer-enter' && e.key === key &&
+    (h.side === 'go' || e.eui === VALVE));
+  assert.equal(entered?.wallMs, releaseAt, 'worker must enter at the controlled time');
+  h.finding('onceGrace', { crossed, queued, entered, releaseAt, releaseAgeMs: releaseAt - Date.parse(before.fire_at),
+    boundaryMs: ONCE_GRACE_MS, missed: Boolean(missed), fired: Boolean(fired), settlement: settled, manual, owner, opens });
+  h.checkpoint('settled');
 }
 
 async function ackHistory(h) {
@@ -296,10 +389,25 @@ async function twoValves(h, order, operation, { once = false, blockB = false } =
   h.check('A still owns its attempted open and B still reports OPEN',
     aRow?.phase === 'ATTEMPTED' && aQueue.length === 1 && aQueue[0] === heldReceipt && bReported === 'OPEN');
   h.checkpoint('b-during-held-a', { bResponded, bQueueLength: bQueue.length });
+  if (!cancel && bResponded) {
+    // The timed B result is already captured. Drain the two independently
+    // committed B records while A is still held to fix the next admission point.
+    let bookkeeping;
+    await until('B CLOSE ledger and audit committed before A releases', () => {
+      bookkeeping = h.sql.closeBookkeeping(SECOND_VALVE, callB.json.command_id);
+      return bookkeeping.ledger === 1 && bookkeeping.audit === 1;
+    });
+    assert(h.radio.held());
+    h.checkpoint('b-close-bookkeeping-committed', { ...bookkeeping, device: SECOND_VALVE });
+  }
   h.radio.release();
   if (blockB) {
     await until('B reaches the controlled radio hold', () => h.radio.held(blockGate));
     assert(!callB.responded && !h.radio.cancelled(blockGate));
+    await Promise.all([openA, ...calls].filter(Boolean).map(h.finish));
+    await until('A second open audit while B radio is held', () => h.sql.openAuditCount(VALVE, 4) === 1);
+    assert(h.radio.held(blockGate) && !callB.responded);
+    h.checkpoint('a-settled-before-b-radio-release');
     h.radio.release(blockGate);
   }
   await Promise.all([openA, callB, ...calls].filter(Boolean).map(h.finish));
@@ -335,14 +443,27 @@ async function preReservation(h) {
   await h.waitRuntime('reservation-wait', VALVE);
   assert.equal(h.sql.state().length, 0);
   const cancel = h.send(CANCEL);
-  await h.waitRuntime('http-entry', CANCEL.id);
+  await h.waitRuntime('valve-writer-wait', CANCEL.id);
   assert.equal(h.enqueues(VALVE).length, 0);
   h.checkpoint('cancel-before-reservation-commit');
   h.releaseGate('reservation');
+  if (h.side === 'node-red') {
+    await h.waitRuntime('pre-cancel-wait', CANCEL.id);
+    await h.finish(open);
+    assert.equal(open.status, 202);
+    assert.equal(h.sql.state()[0]?.queue_id, open.json?.queue_id);
+    assert.equal(h.sql.target(VALVE), 'OPEN');
+    assert(!cancel.responded && !h.eventsAfter('cancel-before-reservation-commit').some(e => e.rpc === 'getQueue'));
+    h.checkpoint('pre-cancel-after-open-202', { receipt: open.json.queue_id });
+    h.releaseGate('pre-cancel');
+  }
   await Promise.all([h.finish(open), h.finish(cancel)]);
   await h.settle();
   const rows = h.sql.state();
   if (rows.length === 1) anchorExpectation(h, 'open', rows[0]);
+  h.check('pre-reservation cancel removed the accepted open receipt',
+    cancel.status === 200 && cancel.json?.expectation_id === rows[0]?.expectation_id &&
+    !h.radio.queue(VALVE).includes(open.json?.queue_id) && rows[0]?.reconciliation_state === 'CANCELLED');
   h.checkpoint('settled');
 }
 
@@ -449,6 +570,10 @@ async function schedulerTie(h, held = null) {
 module.exports = {
   cases: {
     'timer-cancel': timerCancel, 'ack-history': ackHistory,
+    'once-grace-expired-in-writer': h => onceGrace(h, true),
+    'once-grace-still-inside': h => onceGrace(h, false),
+    'daily-save-writer': h => dailyWrite(h, false),
+    'daily-policy-pause-writer': h => dailyWrite(h, true),
     'restart-open-young': h => restartOpen(h, 250), 'restart-open-old': h => restartOpen(h, 1750),
     'audit-hold': auditHold, 'pre-reservation': preReservation, 'post-ack-cancel': postAckCancel,
     'two-valves-cancel-first': h => twoValves(h, ['cancel', 'open'], 'cancel'),
@@ -462,5 +587,5 @@ module.exports = {
     'scheduler-tie-clock-first': h => schedulerTie(h, heldTieWorker('scheduler-tie-clock-first')),
     'snapshot-abort': snapshotAbort,
   },
-  seedScenario, historyUplink, historyWindow, heldTieWorker, SCHEDULER_CASES, SENSOR, SENSOR_TOPIC, VALVE,
+  seedScenario, historyUplink, historyWindow, heldTieWorker, SCHEDULER_CASES, ONCE_GRACE_CASES, DAILY_WRITE_CASES, SENSOR, SENSOR_TOPIC, VALVE,
 };

@@ -101,7 +101,10 @@ function observeOracle(run, record, options) {
     module._compile(source.replace(needle, `
   const observed = globalThis[Symbol.for('osi.event-trace.writer')];
   const stimulus = observed.wait(key);
-  const scheduled = previous.then(() => { observed.enter(key, stimulus); return callback(); });
+  const scheduled = previous.then(() => {
+    const held = observed.enter(key, stimulus);
+    return held ? held.then(callback) : callback();
+  });
 `), file);
   };
   globalThis[Symbol.for('osi.event-trace.writer')] = {
@@ -110,7 +113,20 @@ function observeOracle(run, record, options) {
       record('valve-writer-wait', key, { eui });
       return key;
     },
-    enter(eui, key) { record('valve-writer-enter', key, { eui }); },
+    enter(eui, key) {
+      record('valve-writer-enter', key, { eui });
+      if (!options.holdReservation || key !== 'manual-cancel') return;
+      record('pre-cancel-wait', key);
+      const deadline = hostNow() + 10000;
+      return new Promise((resolve, reject) => {
+        const poll = () => {
+          if (fs.existsSync(path.join(run, 'release-pre-cancel'))) resolve();
+          else if (hostNow() >= deadline) reject(new Error('event trace gate timed out: pre-cancel'));
+          else nativeSetTimeout(poll, 5);
+        };
+        poll();
+      });
+    },
   };
 
   const load = Module._load;
