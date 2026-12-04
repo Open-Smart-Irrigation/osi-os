@@ -75,11 +75,15 @@ type qos1Msg struct {
 	msg
 	body string
 	ack  func()
+	id   uint16
+	dup  bool
 }
 
-func (m qos1Msg) Qos() byte       { return 1 }
-func (m qos1Msg) Payload() []byte { return []byte(m.body) }
-func (m qos1Msg) Ack()            { m.ack() }
+func (m qos1Msg) Qos() byte         { return 1 }
+func (m qos1Msg) Payload() []byte   { return []byte(m.body) }
+func (m qos1Msg) Ack()              { m.ack() }
+func (m qos1Msg) MessageID() uint16 { return m.id }
+func (m qos1Msg) Duplicate() bool   { return m.dup }
 
 func TestDeferredIngestPreservesOrderedHandlersAndPUBACK(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -194,7 +198,7 @@ func TestDeferredReplayPreservesPrefixAndIndependentWriter(t *testing.T) {
 					return u.WithDeviceReplay("A", func() error {
 						writesA++
 						if fail {
-							return ReplayOnError(errors.New("commit failed"))
+							return ReplayOnError(errors.New("commit failed"), "")
 						}
 						return nil
 					})
@@ -217,16 +221,15 @@ func TestDeferredReplayPreservesPrefixAndIndependentWriter(t *testing.T) {
 			s.mu.Unlock()
 			return socket.closed
 		}
-		send := func(body string) {
-			s.receive(nil, qos1Msg{body: body, ack: func() { acks = append(acks, body) }})
+		ids := []string{"prefix", "A1", "A2", "B", "sensor"}
+		send := func(body string, dup bool) {
+			s.receive(nil, qos1Msg{body: body, id: uint16(slices.Index(ids, body) + 1), dup: dup, ack: func() { acks = append(acks, body) }})
 			synctest.Wait()
 		}
 		oldClosed := installSocket()
-		send("prefix")
-		send("A1")
-		send("A2")
-		send("B")
-		send("sensor")
+		for _, body := range ids {
+			send(body, false)
+		}
 		if writesA != 1 || writesB != 1 || !slices.Equal(acks, []string{"prefix"}) ||
 			!slices.Equal(ordered, []string{"prefix", "A1", "A2", "B", "sensor"}) {
 			t.Fatalf("before reconnect: writes A=%d B=%d ACKs=%v ordered=%v", writesA, writesB, acks, ordered)
@@ -241,7 +244,7 @@ func TestDeferredReplayPreservesPrefixAndIndependentWriter(t *testing.T) {
 		fail = false
 		newClosed := installSocket()
 		for _, body := range []string{"A1", "A2", "B", "sensor"} {
-			send(body)
+			send(body, true)
 		}
 		s.Settle()
 		if writesA != 3 || writesB != 2 || !slices.Equal(acks, []string{"prefix", "A1", "A2", "B", "sensor"}) {
@@ -258,8 +261,10 @@ func TestDeferredReplayPreservesPrefixAndIndependentWriter(t *testing.T) {
 func TestStopCancelsReplayBackoffWithoutAcknowledging(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New()
-		s.HandleDeferred("valve", func(_ context.Context, _ Uplink) (func() error, error) {
-			return func() error { return ReplayOnError(errors.New("commit failed")) }, nil
+		s.HandleDeferred("valve", func(_ context.Context, u Uplink) (func() error, error) {
+			return func() error {
+				return u.WithDeviceReplay("A", func() error { return ReplayOnError(errors.New("commit failed"), "") })
+			}, nil
 		})
 		s.startDispatch(t.Context())
 		ctx, cancel := context.WithCancel(s.ctx)
@@ -273,6 +278,48 @@ func TestStopCancelsReplayBackoffWithoutAcknowledging(t *testing.T) {
 		s.Stop()
 		if time.Since(before) != 0 || s.pending != 0 || s.admitted != 0 {
 			t.Fatal("stop did not cancel backoff and drain delivery accounting")
+		}
+	})
+}
+
+func TestDeferredReplayExhaustsKeylessDeliveryAndAllowsPacketIDReuse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New()
+		attempts, acks := 0, 0
+		s.HandleDeferred("valve", func(_ context.Context, u Uplink) (func() error, error) {
+			return func() error {
+				return u.WithDeviceReplay("A", func() error {
+					attempts++
+					return ReplayOnError(errors.New("commit failed"), "")
+				})
+			}, nil
+		})
+		s.startDispatch(t.Context())
+		defer s.Stop()
+		for index, dup := range []bool{false, true, true, true, false} {
+			ctx, cancel := context.WithCancel(s.ctx)
+			closed := make(chan struct{})
+			s.mu.Lock()
+			s.conn = &localConnection{Conn: replayTestSocket{closed: closed}, ctx: ctx, cancel: cancel}
+			s.mu.Unlock()
+			start := time.Now()
+			s.receive(nil, qos1Msg{id: 42, dup: dup, ack: func() { acks++ }})
+			s.Settle()
+			synctest.Wait()
+			wantAttempts := []int{1, 2, 3, 3, 4}[index]
+			wantACKs := []int{0, 0, 1, 2, 2}[index]
+			wantCounter := []uint64{0, 0, 1, 1, 1}[index]
+			if attempts != wantAttempts || acks != wantACKs || s.DeadLetters() != wantCounter {
+				t.Fatalf("delivery %d: attempts %d, PUBACKs %d, dead letters %d", index+1, attempts, acks, s.DeadLetters())
+			}
+			var wantBackoff time.Duration
+			if index < 2 || index == 4 {
+				wantBackoff = replayBackoff
+			}
+			if time.Since(start) != wantBackoff {
+				t.Fatalf("delivery %d: backoff %s, want %s", index+1, time.Since(start), wantBackoff)
+			}
+			cancel()
 		}
 	})
 }

@@ -31,8 +31,7 @@ type backend struct {
 	secrets            sync.Mutex
 	scopes             sync.Map
 	valveClockLastTick time.Time
-	// One duplicate-uplink guard for every decoder, as Node-RED's
-	// osi-uplink-dedup-guard singleton.
+	// Pre-write duplicate hints for ordered sensor ingest.
 	dedup ingest.DedupGuard
 }
 
@@ -64,13 +63,16 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == "POST" && r.URL.Path == "/__test/settle" {
+			var deadLetters uint64
 			if b.ingest != nil {
 				b.ingest.Settle()
+				deadLetters = b.ingest.DeadLetters()
 			}
 			b.cloudSequences.Wait()
 			b.writes.Lock()
 			b.writes.Unlock()
-			sendJSON(w, 200, jsvalue.Obj(jsvalue.Property("ok", jsvalue.Bool(true))))
+			sendJSON(w, 200, jsvalue.Obj(jsvalue.Property("ok", jsvalue.Bool(true)),
+				jsvalue.Property("strega_report_dead_letters_total", jsvalue.Num(float64(deadLetters)))))
 			return
 		}
 		if r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/__test/timer/") {

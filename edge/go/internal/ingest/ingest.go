@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
@@ -23,50 +24,14 @@ const Topic = "application/+/device/+/event/up"
 
 const dispatchBacklog = 1024
 const maxAdmitted = dispatchBacklog + 1
-const replayBackoff = 250 * time.Millisecond
-
-var errReplay = errors.New("durable uplink needs broker redelivery")
 
 type Uplink struct {
 	Topic    string
 	Payload  []byte
 	Received time.Time
 	replay   *localConnection // set for broker QoS 1 deliveries
-}
-
-// ReplayOnError marks a failed durable effect. Malformed input and the
-// legacy ordered handler errors do not request broker redelivery.
-func ReplayOnError(err error) error {
-	if err == nil {
-		return nil
-	}
-	return fmt.Errorf("%w: %w", errReplay, err)
-}
-
-// WithDeviceReplay must run under the device writer. Once a durable write
-// fails, leave later reports for that device to the broker, in arrival order.
-// A different device can still write before this connection is recycled.
-func (u Uplink) WithDeviceReplay(device string, write func() error) error {
-	if u.replay == nil {
-		return write()
-	}
-	c := u.replay
-	c.mu.Lock()
-	_, failed := c.failedDevices[device]
-	c.mu.Unlock()
-	if failed {
-		return errReplay
-	}
-	err := write()
-	if errors.Is(err, errReplay) {
-		c.mu.Lock()
-		if c.failedDevices == nil {
-			c.failedDevices = make(map[string]struct{})
-		}
-		c.failedDevices[device] = struct{}{}
-		c.mu.Unlock()
-	}
-	return err
+	packetID uint16
+	report   *reportAttempts
 }
 
 type Handler func(ctx context.Context, u Uplink) error
@@ -87,12 +52,14 @@ type delivery struct {
 }
 
 type Service struct {
-	mu        sync.Mutex
-	pending   int
-	admitted  int
-	stopped   bool
-	idle      *sync.Cond
-	receivers sync.WaitGroup
+	mu          sync.Mutex
+	pending     int
+	admitted    int
+	stopped     bool
+	idle        *sync.Cond
+	receivers   sync.WaitGroup
+	reports     map[uint16]*reportAttempts // pending or failed in this persistent MQTT session
+	deadLetters atomic.Uint64
 
 	handlers  []named
 	onReceipt []named
@@ -109,7 +76,7 @@ type Service struct {
 }
 
 func New() *Service {
-	s := &Service{ready: make(chan struct{})}
+	s := &Service{ready: make(chan struct{}), reports: make(map[uint16]*reportAttempts)}
 	s.idle = sync.NewCond(&s.mu)
 	return s
 }
@@ -249,13 +216,23 @@ func (s *Service) receive(_ mqtt.Client, m mqtt.Message) {
 	defer s.receivers.Done()
 
 	u := Uplink{Topic: m.Topic(), Payload: append([]byte(nil), m.Payload()...), Received: time.Now()}
-	if conn != nil && m.Qos() == 1 {
-		u.replay = conn
-	}
 	s.dispatch(s.onReceipt, u)
 	if !s.admit(ctx) {
 		s.finish(false)
 		return
+	}
+	if conn != nil && m.Qos() == 1 {
+		u.replay = conn
+		u.packetID = m.MessageID()
+		s.mu.Lock()
+		u.report = s.reports[u.packetID]
+		// A fresh PUBLISH may reuse a packet ID after PUBACK. A broker
+		// retransmission keeps the ID and sets DUP on the persistent session.
+		if !m.Duplicate() || u.report == nil {
+			u.report = &reportAttempts{}
+			s.reports[u.packetID] = u.report
+		}
+		s.mu.Unlock()
 	}
 	select {
 	case s.queue <- delivery{uplink: u, ack: m.Ack, conn: conn}:
@@ -325,22 +302,24 @@ func (s *Service) complete(d delivery, err error) {
 		return
 	}
 	if c := d.uplink.replay; c != nil && errors.Is(err, errReplay) {
-		// At the head of the completion chain, leave this packet and its
-		// suffix unacknowledged. Back off outside the device writer. Paho
-		// resumes the persistent session after the transport closes.
-		timer := time.NewTimer(replayBackoff)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			c.Close()
-		case <-c.ctx.Done():
+		if s.retryReport(d.uplink) {
+			// At the head of the completion chain, leave this packet and
+			// its suffix unacknowledged while the transport is recycled.
+			timer := time.NewTimer(replayBackoff)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				c.Close()
+			case <-c.ctx.Done():
+			}
+			return
 		}
-		return
 	}
 	s.handle(named{"PUBACK", func(context.Context, Uplink) error {
 		d.ack()
 		return nil
 	}}, d.uplink)
+	s.forgetSuccessfulReport(d.uplink)
 }
 
 func (s *Service) dispatch(handlers []named, u Uplink) {
@@ -354,7 +333,7 @@ func (s *Service) dispatch(handlers []named, u Uplink) {
 
 func (s *Service) handle(h named, u Uplink) error {
 	err := run(s.ctx, h, u)
-	if err != nil && err != errReplay {
+	if err != nil && !(u.replay != nil && errors.Is(err, errReplay)) {
 		log.Printf("ingest %s: %v", h.name, err)
 	}
 	return err

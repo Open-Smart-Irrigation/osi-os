@@ -96,7 +96,7 @@ func (b *backend) reportSTREGA(ctx context.Context, event, info jsvalue.Value, i
 			return nil
 		}
 	}
-	return ingest.ReplayOnError(b.ingestValveReport(ctx, eui, event, decoded, isGen2, received))
+	return b.ingestValveReport(ctx, eui, event, decoded, isGen2, received)
 }
 
 func (b *backend) ingestValveReport(ctx context.Context, eui string, event, decoded jsvalue.Value, gen2 bool, received time.Time) error {
@@ -151,15 +151,17 @@ func (b *backend) ingestValveReport(ctx context.Context, eui string, event, deco
 		}
 		return nil
 	})
+	key, _ := report.key.(string)
 	if err != nil {
-		return err
+		return ingest.ReplayOnError(err, key)
 	}
 	// Retain the post-commit CLOSE proof path. A duplicate may complete
 	// evidence work interrupted after the history/state transaction.
 	if state == "CLOSED" && clock.trusted(report.at) {
-		return b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+		err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {
 			return observeValveCloseEvidence(ctx, tx, eui, report, clock)
 		})
+		return ingest.ReplayOnError(err, key)
 	}
 	return nil
 }
