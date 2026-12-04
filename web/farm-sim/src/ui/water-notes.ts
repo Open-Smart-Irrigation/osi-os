@@ -6,6 +6,10 @@ import type {ViewModel} from '../core/types';
 import {round2} from '../core/units';
 import {drawCanPour, fillContainer, pourIntoTank, type Container, WATER} from '../core/water';
 
+export function tankDemandNote(liters: number | undefined): string | undefined {
+  if (liters !== undefined) return `The next 06:00 soil check may ask for ${round2(liters)} L from the tank.`;
+}
+
 export function pumpNote(vm: ViewModel) {
   const {tankCapacityLiters, tankLiters, wellLiters} = vm.water;
   const room = round2(tankCapacityLiters - tankLiters);

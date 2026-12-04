@@ -1,16 +1,22 @@
+import {useState} from 'preact/hooks';
+import {classifySwtWaterStatus} from '../../../react-gui/src/utils/swt';
 import type {StoryBeat} from '../core/story-scenes';
 import type {MorningDecision} from './water-notes';
 
-export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, reaction, notice, close}: {
+export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, reaction, transplant, deepKpa, notice, chooseWell, close}: {
   beat: StoryBeat | 'greeting'; crate: boolean; mobile: boolean; moved: boolean; atWell: boolean; morning?: MorningDecision;
-  reaction?: string; notice?: string; close(): void;
+  reaction?: string; transplant?: string; deepKpa?: number | null; notice?: string;
+  chooseWell?(choice: 'waiting' | 'filling'): void; close(): void;
 }) {
+  const [soilReply, setSoilReply] = useState<'wait' | 'water'>();
+  const band = classifySwtWaterStatus(deepKpa);
   const who = beat === 'scale' ? 'Deni' : 'Mara';
   const scene: Record<typeof beat, {lines: readonly string[]; reply?: string; afterReply?: string; action: string; instruction?: string}> = {
     greeting: {
       lines: [reaction ?? (atWell ? 'I’ll be here a while. This chalk’s worked right into the seam.'
         : moved ? 'I’ve got a trouser leg to finish. Tell me how the row looks when you’ve been back.'
         : 'I left the can by the tank. Put it there again when you’re done.')],
+      reply: moved && !atWell && !reaction ? transplant : undefined,
       action: atWell ? 'Back to the well' : moved ? 'Back to the market' : 'Back to the plot',
     },
     tank: {
@@ -58,6 +64,12 @@ export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, reac
       instruction: 'Raise the phone and open the tomato bed’s soil readings.',
       action: 'Raise the phone',
     },
+    'soil-follow-up': {
+      lines: ['I can see when the top dries. What’s it like farther down?'],
+      instruction: band && deepKpa != null ? `40 cm · ${deepKpa.toFixed(1)} kPa · ${band}`
+        : 'There’s no reading at 40 cm yet.',
+      action: 'Back to the farm',
+    },
     'morning-started': {
       lines: ['You’re early. I thought you’d still be watering.'],
       reply: 'The phone called for water at six. Here’s what happened.',
@@ -90,6 +102,17 @@ export function StoryDialogue({beat, crate, mobile, moved, atWell, morning, reac
     {(beat === 'morning-started' || beat === 'morning-skipped') && morning?.detail &&
       <details><summary>OSI irrigation details</summary><p>{morning.detail}</p></details>}
     {notice && <p role="alert">{notice}</p>}
-    <button autoFocus onClick={close}>{action}</button>
+    {beat === 'soil-follow-up' && band && <>
+      {!soilReply && <div class="panel-actions"><button autoFocus onClick={() => setSoilReply('wait')}>I’ll wait</button>
+        <button onClick={() => setSoilReply('water')}>I’ll water</button></div>}
+      {soilReply === 'wait' && <p>{band === 'dry' ? 'Look again when you come back from the market. I wouldn’t leave it like that till dark.'
+        : 'Have another look after the sun’s been on it.'}</p>}
+      {soilReply === 'water' && <p>{band === 'wet' ? 'Feel an inch down before you open the tap. It’s wet farther down already.'
+        : 'Check the tank first. A wet patch on top can hide dry soil underneath.'}</p>}
+    </>}
+    {beat === 'well' && chooseWell ? <div class="panel-actions">
+      <button autoFocus onClick={() => chooseWell('waiting')}>Mara first</button>
+      <button onClick={() => chooseWell('filling')}>Fill first</button>
+    </div> : (beat !== 'soil-follow-up' || !band || soilReply) && <button autoFocus onClick={close}>{action}</button>}
   </section>;
 }

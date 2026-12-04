@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {LABOUR, carryTripMs} from '../../src/core/labour';
 import {FARM_SITES, START_TILE, STORY_SITES} from '../../src/core/map';
 import {createRun, loadRun, TICK_MS, type FarmRun} from '../../src/core/replay';
 import {defaultHeader, defaultStoryHeader} from '../../src/core/scenario';
 import {DAY_MS, HOUR_MS, localDayStart, MINUTE_MS} from '../../src/core/time';
 import type {StoryMarketCommand} from '../../src/core/story-market';
+import {WATER} from '../../src/core/water';
 import type {TileRef} from '../../src/core/types';
 import {isClose, routeStep} from '../../src/input/mapping';
 import {advanceUntil, queueWalk} from './run-replay-session';
@@ -127,6 +129,55 @@ function irrigateMornings(run: FarmRun, firstDay: number, lastDay: number) {
     run.step(0);
   }
 }
+
+test('Mara’s well turn replays from the last complete checkpoint', () => {
+  const run = createRun({...defaultStoryHeader('well-turn'), pace: 300});
+  const meeting = localDayStart(run.now) + 6 * DAY_MS + 9 * HOUR_MS + 59 * MINUTE_MS;
+  advanceUntil(run, meeting - 2 * MINUTE_MS);
+  while (run.now < meeting) run.step(TICK_MS);
+  assert.equal(run.now, meeting);
+  approach(run, STORY_SITES.maraWell);
+  assert.equal(run.storyBeat('mara'), 'well');
+  const checkpoint = run.save();
+
+  for (const choice of ['wait', 'fill'] as const) {
+    const original = loadRun(checkpoint);
+    assert.equal(original.storyBeat('mara'), 'well');
+    const start = original.now;
+    const energy = original.viewModel().player.energy;
+    original.apply({kind: 'storyRead', place: 'mara', beat: 'well'});
+    if (choice === 'fill') {
+      approach(original, FARM_SITES.sharedWell);
+      original.apply({kind: 'useTool', tool: 'can', tile: FARM_SITES.sharedWell});
+      original.step(0);
+      advanceUntil(original, start + carryTripMs());
+      assert.equal(original.viewModel().hud.canLiters, WATER.canCapacityL);
+      assert.equal(original.viewModel().player.energy, energy - LABOUR.carryEnergy);
+    } else {
+      while (original.now < start + 5 * MINUTE_MS) original.step(TICK_MS);
+      assert.equal(original.now, start + 5 * MINUTE_MS);
+      assert.equal(original.viewModel().hud.canLiters, 0);
+      assert.equal(original.viewModel().player.energy, energy);
+    }
+
+    const resumed = loadRun(original.save());
+    for (const current of [original, resumed]) {
+      assert.equal(current.storyHasRead('well'), true);
+      assert.notEqual(current.storyBeat('mara'), 'well');
+      if (choice === 'fill') {
+        current.apply({kind: 'useTool', tool: 'can', tile: FARM_SITES.sharedWell});
+        current.step(0);
+        assert.equal(current.viewModel().hud.canLiters, WATER.canCapacityL);
+        assert.equal(current.viewModel().player.energy, energy - LABOUR.carryEnergy);
+      }
+      current.step(TICK_MS);
+    }
+    assert.equal(resumed.now, original.now);
+    assert.deepEqual(resumed.viewModel().water, original.viewModel().water);
+    assert.equal(resumed.viewModel().player.energy, original.viewModel().player.energy);
+    assert.equal(resumed.hash(), original.hash());
+  }
+});
 
 test('the kitchen order survives revisions, checkpoints and two weighed deliveries', () => {
   const run = createRun({...defaultStoryHeader('story-order'), pace: 300});

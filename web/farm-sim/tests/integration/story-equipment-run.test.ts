@@ -3,7 +3,7 @@ import test from 'node:test';
 import {Simulator} from '@osi-demo/model';
 import {World} from '../../src/core/world';
 import {FARM_SITES, STORY_SITES} from '../../src/core/map';
-import {METER_EUI, PROBE_EUI, ZONE_PATH} from '../../src/core/osi/farm-builder';
+import {METER_EUI, PLANS_PATH, PROBE_EUI, ZONE_PATH} from '../../src/core/osi/farm-builder';
 import {createRun, loadRun, TICK_MS, type FarmRun} from '../../src/core/replay';
 import {defaultStoryHeader} from '../../src/core/scenario';
 import type {StoryKit} from '../../src/core/story-equipment';
@@ -158,7 +158,7 @@ test('a paid kit survives a rejected registration, reload and no-cost retry', t 
 });
 
 test('buying all three kits from farm income gives the valve ownership at 06:00', () => {
-  const run = createRun({...defaultStoryHeader('equipment-valve'), pace: 300});
+  const run = createRun({...defaultStoryHeader('equipment-valve'), pace: 75});
   sellRipe(run);
   exactly(run, buy(run, 'soil'));
   exactly(run, buy(run, 'weather'));
@@ -168,6 +168,33 @@ test('buying all three kits from farm income gives the valve ownership at 06:00'
   }
   assert.ok(run.marketView()!.money >= 22_000, 'three starter harvests fund the simulated valve');
   sleep(run);
+  const beforeValve = run.save();
+  for (const liters of [39, 40, 41]) {
+    const trial = loadRun(beforeValve);
+    approach(trial, FARM_SITES.tank);
+    trial.apply({kind: 'interact', tile: FARM_SITES.tank});
+    trial.step(0);
+    const drawMinutes = (trial.viewModel().water.tankLiters - liters) / 8;
+    exactly(trial, trial.now + drawMinutes * MINUTE_MS);
+    trial.apply({kind: 'interact', tile: FARM_SITES.tank});
+    trial.step(0);
+    assert.equal(trial.viewModel().water.tankLiters, liters);
+    exactly(trial, buy(trial, 'valve'));
+    trial.apply({kind: 'phoneOpen'});
+    trial.step(0);
+    assert.equal(trial.request('PUT', ZONE_PATH + '/schedule', {
+      trigger_metric: 'SWT_1', threshold_kpa: 1, duration_minutes: 5, enabled: true,
+    }).status, 200);
+    trial.apply({kind: 'phoneClose'});
+    trial.step(0);
+    const check = localDayStart(trial.now) + DAY_MS + 6 * HOUR_MS;
+    assert.equal(trial.nextSoilTriggerLiters(), 40);
+    exactly(trial, check + 10 * MINUTE_MS);
+    const cutoff = trial.eventsSince(0).find(event => event.type === 'cutoff');
+    assert.equal(!!cutoff, liters <= 40);
+    assert.equal(trial.viewModel().water.tankLiters, Math.max(0, liters - 40));
+    assert.ok(trial.viewModel().today.irrigationLiters.valve > 0);
+  }
   const dawn = localDayStart(run.now) + 6 * HOUR_MS;
   approach(run, FARM_SITES.tank);
   run.apply({kind: 'interact', tile: FARM_SITES.tank});
@@ -180,6 +207,7 @@ test('buying all three kits from farm income gives the valve ownership at 06:00'
   assert.equal(run.viewModel().today.irrigationLiters.tap, 80);
   assert.equal(run.eventsSince(0).filter(event => event.type === 'trigger_evaluation').length, 0);
   assert.equal(run.viewModel().valve, 'closed');
+  assert.equal(run.nextSoilTriggerLiters(), undefined);
   assert.equal(loadRun(run.save()).hash(), run.hash());
 
   run.apply({kind: 'phoneOpen'});
@@ -188,6 +216,13 @@ test('buying all three kits from farm income gives the valve ownership at 06:00'
   assert.equal(run.request('PUT', ZONE_PATH + '/schedule', {
     trigger_metric: 'SWT_1', threshold_kpa: 1, duration_minutes: 5, enabled: true,
   }).status, 200);
+  assert.equal(run.nextSoilTriggerLiters(), 40);
+  const competing = loadRun(run.save());
+  assert.equal(competing.nextSoilTriggerLiters(), 40);
+  assert.equal(competing.request('POST', PLANS_PATH + '/schedules', {
+    kind: 'WEEKLY', enabled: true, weekdays_mask: 127, start_time: '05:30', duration_minutes: 8,
+  }).status, 201);
+  assert.equal(competing.nextSoilTriggerLiters(), undefined);
   run.apply({kind: 'phoneClose'});
   run.step(0);
   exactly(run, dawn + DAY_MS);

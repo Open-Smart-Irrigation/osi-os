@@ -19,12 +19,14 @@ export const PATH_ROW = 13;
 export const START_TILE: TileRef = Object.freeze({x: 7, y: 8});
 
 const DOOR: TileRef = Object.freeze({x: HOUSE_TOP_LEFT.x + 2, y: HOUSE_TOP_LEFT.y + 3});
+const SHARED_WELL: TileRef = Object.freeze({x: TANK_TILE.x + 30, y: PATH_ROW - 1});
 const PUMP: TileRef = Object.freeze({x: TANK_TILE.x - 1, y: TANK_TILE.y + 1});
 /** Places that guidance can point the player to. */
 export const FARM_SITES = Object.freeze({
   houseDoor: DOOR,
   tank: TANK_TILE,
   pump: PUMP,
+  sharedWell: SHARED_WELL,
   firstBed: Object.freeze({x: BED_A_TOP_LEFT.x, y: BED_A_TOP_LEFT.y + 7}),
 });
 export const STORY_SITES = Object.freeze({
@@ -71,7 +73,7 @@ const FEATURES: readonly {at: TileRef; feature: TileFeature; tier?: Tier; walkab
   {at: PUMP, feature: 'pump'},
   {at: at(TANK_TILE.x - 3, TANK_TILE.y + 2), feature: 'well'},
   // Thirty tiles east of the tank, beside the path where it leaves the farm.
-  {at: at(TANK_TILE.x + 30, PATH_ROW - 1), feature: 'shared-well'},
+  {at: SHARED_WELL, feature: 'shared-well'},
   {at: at(BED_B_TOP_LEFT.x + 1, BED_B_TOP_LEFT.y + 5), feature: 'nursery'},
   // The south yard, between the path and the hedge.
   {at: at(25, 16), feature: 'acacia'},

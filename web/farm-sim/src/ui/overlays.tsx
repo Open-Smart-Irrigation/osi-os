@@ -52,8 +52,8 @@ function WaterRow({day}: {day: Omit<WorldDayView, 'date' | 'at' | 'meanKs' | 'st
 }
 
 /** Core builds the T4 comparison into the report. */
-export function Report({report, order, message, restart, exportLog}: {
-  report: SliceReport; order?: OrderReceipt; message?: string; restart(): void; exportLog(): void;
+export function Report({report, order, repairedCrate, message, restart, exportLog}: {
+  report: SliceReport; order?: OrderReceipt; repairedCrate?: boolean; message?: string; restart(): void; exportLog(): void;
 }) {
   const {comparison} = report;
   return <section class="game-panel floating report" aria-label="Slice report">
@@ -79,17 +79,19 @@ export function Report({report, order, message, restart, exportLog}: {
     </div>
     {report.total.cutoffs.length > 0 && <ul>{report.total.cutoffs.map(cutoff =>
       <li key={cutoff.at}>{cutoff.liters.delivered} L delivered · {cutoff.liters.estimated} L estimated at cutoff</li>)}</ul>}
+    {repairedCrate && <p>Mara bolted the handle back onto the blue crate.</p>}
     {message && <p role="alert">{message}</p>}
     <div class="panel-actions"><button onClick={exportLog}>Export log</button><button onClick={restart}>Start again</button></div>
   </section>;
 }
 
-export function Bedtime({card, close, recall, nextGoal, followUp}: {
-  card: NonNullable<RunFeedback['bedtime']>; recall?: boolean; nextGoal?: number; followUp?: string; close(): void;
+export function Bedtime({card, close, recall, nextGoal, followUp, tankDemand}: {
+  card: NonNullable<RunFeedback['bedtime']>; recall?: boolean; nextGoal?: number; followUp?: string; tankDemand?: string; close(): void;
 }) {
   return <section class="game-panel bedtime" aria-label="Bedtime card">
     <h2>{recall ? 'Last bedtime receipt' : 'Bedtime'}</h2>
     {followUp && <p>{followUp}</p>}
+    {tankDemand && <p>{tankDemand}</p>}
     <dl><div><dt>Litres applied</dt><dd>{card.appliedLiters}</dd></div>
       <div><dt>Kilograms picked</dt><dd>{card.pickedKg}</dd></div>
       <div><dt>Energy left</dt><dd>{card.energyLeft}</dd></div></dl>

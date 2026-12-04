@@ -167,14 +167,15 @@ export function inputController(canvas: HTMLCanvasElement, controls: Controls) {
   return {
     clear, target, useSelected,
     get selected() { return selected; },
+    get hasTarget() { return destination !== undefined; },
     get pickingTiles(): readonly TileRef[] { return picks; },
     select(tool: ToolId) { clear(); selected = tool; },
     setStick(direction: Direction) {
       stick = direction;
       if (stick.dx || stick.dy) { stopPicking(); destination = undefined; }
     },
-    update(now: number) {
-      if (controls.isBlocked() || now - lastMove < STEP_INTERVAL_MS) return;
+    update(now: number, followTarget = false) {
+      if ((!followTarget && controls.isBlocked()) || now - lastMove < STEP_INTERVAL_MS) return;
       const vm = controls.view();
       if (['pump', 'pour', 'carry'].includes(vm.player.activity)) return;
       const keyboard = keyboardDirection(held);
@@ -183,7 +184,7 @@ export function inputController(canvas: HTMLCanvasElement, controls: Controls) {
         controls.send({kind: 'move', ...direction});
         lastMove = now;
       };
-      if (manual.dx || manual.dy) {
+      if (!followTarget && (manual.dx || manual.dy)) {
         move(manual);
         return;
       }

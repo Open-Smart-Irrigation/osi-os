@@ -1,11 +1,11 @@
 import {sha256} from '@noble/hashes/sha256';
 import {utf8ToBytes} from '@noble/hashes/utils';
 import type {Command} from './commands';
-import {FARM_SITES, maraSite, STORY_SITES} from './map';
+import {BED_A_ZONE, FARM_SITES, maraSite, STORY_SITES} from './map';
 import {GameLog} from './log';
 import {FarmOsiAdapter} from './osi/adapter';
 import type {PhoneWrite} from './osi/bridge';
-import {PLANS_PATH} from './osi/farm-builder';
+import {PLANS_PATH, VALVE_EUI} from './osi/farm-builder';
 import type {DemoResponse} from './osi/types';
 import {playerAction, withinReach} from './player-actions';
 import {bedtimeCard, openedValveRuns, sliceReport, type SliceReport} from './report';
@@ -16,6 +16,7 @@ import type {StoryBeat, StoryOpening, StoryPlace} from './story-scenes';
 import {DAY_MS, HOUR_MS, localDayStart, sleepUntil} from './time';
 import {Tutorial} from './tutorial';
 import type {ReplayHeader, Run, Save, ViewModel, WorldDayView} from './types';
+import {WATER} from './water';
 
 export const TICK_MS = 50;
 const MAX_TICKS = 8;
@@ -433,6 +434,23 @@ export class FarmRun implements Run {
       deliveryOpen: market.deliveryOpen, deliveryClose: market.deliveryClose,
     };
   }
+  storyDeepSoilKpa(): number | undefined {
+    const kpa = this.adapter.latestProbeSample()?.values.swt_2;
+    if (typeof kpa === 'number' && Number.isFinite(kpa)) return kpa;
+  }
+
+  nextSoilTriggerLiters(): number | undefined {
+    if (!this.opening || this.tier < 4 || this.viewModel().valve !== 'closed') return;
+    const schedule = this.adapter.zones().find(zone => zone.id === BED_A_ZONE)?.schedule;
+    if (!schedule?.enabled || !schedule.duration_minutes || !['SWT_1', 'SWT_2'].includes(schedule.trigger_metric)) return;
+    const today = localDayStart(this.now) + 6 * HOUR_MS;
+    const next = today > this.now ? today : today + DAY_MS;
+    if (next >= this.end) return;
+    if (this.adapter.valvePlans().get(VALVE_EUI)?.some(plan => plan.enabled && !plan.deleted_at
+      && (plan.kind === 'WEEKLY' || (plan.once_state === 'PENDING' && Date.parse(plan.fire_at ?? '') <= next)))) return;
+    return schedule.duration_minutes * WATER.dripRateLpm;
+  }
+
   storyOpening() { return this.opening && {...this.opening}; }
   storyHasRead(beat: StoryBeat): boolean { return this.storyRead.has(beat); }
   storyBeat(place: StoryPlace): StoryBeat | undefined {
@@ -452,6 +470,7 @@ export class FarmRun implements Run {
       }
       if (this.market.view().order.receipt && !this.storyHasRead('repair')) return 'repair';
       if (maraSite(this.header.start, this.now) === STORY_SITES.maraWell && !this.storyHasRead('well')) return 'well';
+      if (this.storyHasRead('soil-phone') && !this.storyHasRead('soil-follow-up')) return 'soil-follow-up';
       if (this.now < this.market.bookingClose && this.viewModel().sky.day > 1 && !this.storyHasRead('other-row')) return 'other-row';
     } else if (place === 'farm') {
       if (localDayStart(this.now) === localDayStart(this.header.start)) {

@@ -32,12 +32,13 @@ function closingLine(receipt: OrderReceipt) {
     : 'The kitchen called at closing. I told them your crate hadn’t come in.';
 }
 
-export function DeniCounter({market, hours, now, start, notice, trade, close, seeMara}: {
+export function DeniCounter({market, hours, now, start, notice, firstSale, trade, close, seeMara}: {
   market: ReturnType<StoryMarket['view']>;
   hours: Pick<StoryMarket, 'bookingOpen' | 'bookingClose' | 'deliveryOpen' | 'deliveryClose'>;
   now: number;
   start: number;
   notice?: string;
+  firstSale?: string;
   trade(command: StoryMarketCommand): void;
   close(): void;
   seeMara?(): void;
@@ -68,6 +69,7 @@ export function DeniCounter({market, hours, now, start, notice, trade, close, se
       <button aria-pressed={tab === 'buy'} onClick={() => { setPending(undefined); setTab('buy'); }}>Buy</button>
     </nav>
     {tab === 'sell' ? <>
+      {firstSale && <p>“{firstSale}”</p>}
       <p>{credits(STORY_MARKET.pricePerGram * 100)} credits per 100 g</p>
       {now < hours.bookingOpen && <p>Kitchen promises open {dayTime(hours.bookingOpen)}.</p>}
       <label>Tomatoes to weigh (g)

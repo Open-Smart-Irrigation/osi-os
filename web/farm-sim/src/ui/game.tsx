@@ -93,9 +93,9 @@ export function ToolBelt({vm, icons, selected, select}: {
 }
 
 export function GameControls({vm, feedback, hint, sites, target, openPhone, book, direction, selected, decision, compact,
-  aimLabel, receipt, leaves, valve, locateProbe, forecast, deepCheck}: {
+  aimLabel, receipt, leaves, valve, locateProbe, forecast, deepCheck, tankDemand}: {
   vm: ViewModel; feedback: RunFeedback; selected: ToolId; hint?: string; aimLabel?: string; compact: boolean;
-  decision?: MorningDecision; valve?: string; forecast?: RainChoice; deepCheck?: string;
+  decision?: MorningDecision; valve?: string; forecast?: RainChoice; deepCheck?: string; tankDemand?: string;
   receipt?(): void; locateProbe?(): void;
   leaves?: {rolledAt: string; openedAt?: string; icons: Record<string, CSSProperties>};
   sites: Readonly<Record<'houseDoor' | 'tank' | 'pump' | 'firstBed', TileRef>>;
@@ -150,7 +150,7 @@ export function GameControls({vm, feedback, hint, sites, target, openPhone, book
           </p>}
           {transfer && <p><b>game</b> {transfer.reason && aimLabel?.endsWith(transfer.reason)
             ? transfer.stock : transfer.note}</p>}
-          {atPump && <p><b>game</b> {pumpNote(vm)}</p>}
+          {atPump && <p>{pumpNote(vm)} {tankDemand}</p>}
           {deepCheck && <p><b>game</b> {deepCheck}</p>}
           {valve && <p role="status"><b>game</b> {valve}</p>}
           {forecast && <div class="rain-choice">

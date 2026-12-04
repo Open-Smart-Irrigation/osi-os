@@ -95,6 +95,7 @@ for (const mobile of [false, true]) {
       await press('Weigh sale');
       await press('Confirm');
       await expect(stall).toContainText('10.80 credits');
+      await expect(stall).toContainText('That’s a basket. The kitchen will need a crate soon.');
       await expect(stall).toContainText('0 g tomatoes');
       await press('Buy');
       await press('Review purchase');
@@ -131,7 +132,9 @@ test('Deni accepts an early sale while the first basket is still short', async (
   await press('Put it on the scale');
   await press('Weigh sale');
   await press('Confirm');
-  await expect(page.getByRole('dialog', {name: 'Deni’s counter'})).toContainText('2.70 credits');
+  const stall = page.getByRole('dialog', {name: 'Deni’s counter'});
+  await expect(stall).toContainText('2.70 credits');
+  await expect(stall).toContainText('I’ll slice those for lunch. The kitchen will ask for a crate later.');
 });
 
 test('compact chores keep navigation in place and show water feedback on the field', async ({page}) => {
@@ -342,21 +345,72 @@ test('closing the book discards a delayed replay selection', async ({page}) => {
   await expect(book.getByRole('status')).toHaveCount(0);
 });
 
-async function storyReplay(page: Page, actions: string[], practice = false) {
+const fixtureApproach = 'function approach(tile) { while (!isClose(run.viewModel().player.at,tile)) { const move = routeStep(run.viewModel().map,run.viewModel().player.at,tile,true); if (!move) throw Error("No route"); run.apply({kind:"move",...move}); run.step(0); } }';
+
+async function storyReplay(page: Page, actions: string[], practice = false, pace = 300) {
   const entry = await page.locator('script[type=module]').getAttribute('src');
   const build = entry!.split('/').pop()!;
   const buffer = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', [
     'import {createRun} from "./src/core/replay.ts";',
     'import {defaultHeader, defaultStoryHeader} from "./src/core/scenario.ts";',
-    'import {START_TILE, STORY_SITES} from "./src/core/map.ts";',
+    'import {FARM_SITES, START_TILE, STORY_SITES} from "./src/core/map.ts";',
     'import {isClose, routeStep} from "./src/input/mapping.ts";',
-    'import {DAY_MS} from "./src/core/time.ts";',
+    'import {DAY_MS, HOUR_MS, localDayStart, MINUTE_MS} from "./src/core/time.ts";',
     'import {advanceUntil, evening, house, queueWalk} from "./tests/integration/run-replay-session.ts";',
-    `const run = createRun({...${practice ? 'defaultHeader' : 'defaultStoryHeader'}(process.argv[1]), pace: 300});`,
+    `const run = createRun({...${practice ? 'defaultHeader' : 'defaultStoryHeader'}(process.argv[1]), pace: ${pace}});`,
     ...actions,
     'process.stdout.write(JSON.stringify(run.save()));',
   ].join(' '), build]);
   return {name: 'chapter.json', mimeType: 'application/json', buffer};
+}
+
+for (const choice of ['Mara first', 'Fill first']) {
+  test(`the shared well keeps the ${choice.toLowerCase()} choice through resume`, async ({page}) => {
+    await page.setViewportSize({width: 360, height: 640});
+    await page.goto('./index.html?android');
+    const replay = await storyReplay(page, [
+      'run.apply({kind:"storyRead",place:"farm",beat:"tank"}); run.step(0);',
+      'advanceUntil(run, localDayStart(run.now) + 6*DAY_MS + 9*HOUR_MS + 52*MINUTE_MS);',
+      'queueWalk(run, START_TILE, {x:39,y:13});',
+      'run.step(0);',
+    ], false, 75);
+    const button = (name: string | RegExp) => page.getByRole('button', {name, exact: typeof name === 'string'});
+    const talk = async () => {
+      await button('Field book').click();
+      await button('Talk to Mara').click();
+      await expect(button(choice)).toBeVisible();
+    };
+    await page.getByLabel('Load replay').setInputFiles(replay);
+    await talk();
+    await button(choice).click();
+    if (choice === 'Mara first') {
+      await expect(page.getByText('Waiting for Mara', {exact: true})).toBeVisible();
+      await page.reload();
+      await button(/Resume story/).click();
+      await talk();
+      await button(choice).click();
+      await expect(page.getByText('Waiting for Mara', {exact: true})).toBeVisible();
+      await expect(page.getByText('Waiting for Mara', {exact: true})).toBeHidden();
+    } else await expect(page.locator('.field-status').getByText('10 L collected.', {exact: true})).toBeVisible();
+    await expect.poll(async () => {
+      const slot = JSON.parse((await savedPlace(page, true))!);
+      return slot.replay.log.filter(({cmd}: {cmd: {kind: string; beat?: string}}) =>
+        cmd.kind === 'storyRead' && cmd.beat === 'well').length;
+    }).toBe(1);
+    const slot = JSON.parse((await savedPlace(page, true))!);
+    const record = slot.replay.log.find(({cmd}: {cmd: {beat?: string}}) => cmd.beat === 'well');
+    if (choice === 'Mara first') {
+      expect(slot.replay.cursor.tick - record.tick).toBe(80);
+    } else {
+      expect(slot.replay.log.at(-1).cmd).toMatchObject({kind: 'useTool', tool: 'can', tile: {x: 39, y: 12}});
+    }
+    await page.reload();
+    await button(/Resume story/).click();
+    await button('Field book').click();
+    await button('Talk to Mara').click();
+    await expect(page.getByRole('dialog', {name: 'Mara'})).toBeVisible();
+    await expect(button(choice)).toBeHidden();
+  });
 }
 
 test('an open order weighs available tomatoes and ends without an errand for the missing crate', async ({page}) => {
@@ -380,10 +434,46 @@ test('an open order weighs available tomatoes and ends without an errand for the
   await button('Finish delivery').click();
   await button('Confirm').click();
   await expect(counter).toContainText('I can use these. Same arrangement next week?');
+  await expect(counter).not.toContainText('Good. I can use these today.');
   await expect(counter).not.toContainText('Nothing today');
   await button('See Mara at her table').click();
   await expect(page.getByRole('dialog', {name: 'Mara'})).toContainText('I’ll put this bolt back in the tin.');
 });
+
+for (const fullDelivery of [true, false]) {
+  test(`the repaired handle is still in the ${fullDelivery ? 'fulfilled' : 'short'} order report after resume`, async ({page}) => {
+    await page.goto('./index.html?android');
+    const expected = fullDelivery ? 27 : 100;
+    const replay = await storyReplay(page, [
+      fixtureApproach,
+      'run.apply({kind:"storyRead",place:"farm",beat:"tank"}); run.step(0);',
+      'approach(FARM_SITES.tank); run.apply({kind:"useTool",tool:"can",tile:FARM_SITES.tank}); run.step(0);',
+      'run.apply({kind:"storyRead",place:"farm",beat:"seedling"}); run.step(0);',
+      'approach(STORY_SITES.transplant); run.apply({kind:"useTool",tool:"can",tile:STORY_SITES.transplant}); run.step(0);',
+      'run.apply({kind:"storyRead",place:"farm",beat:"crate"}); run.step(0);',
+      'if (!run.storyHasRead("crate")) throw Error("Crate setup failed");',
+      'advanceUntil(run,run.marketHours().bookingOpen); approach(STORY_SITES.market);',
+      `run.apply({kind:"promiseDelivery",grams:${expected},quote:run.marketView().quote}); run.step(0);`,
+      'advanceUntil(run,run.marketHours().deliveryOpen);',
+      'const ripe = run.viewModel().plants.find(plant => plant.ripeKg > 0); approach(ripe.at);',
+      'run.apply({kind:"useTool",tool:"basket",tile:ripe.at}); run.step(0); approach(STORY_SITES.market);',
+      'run.apply({kind:"deliverProduce",grams:27,quote:run.marketView().quote}); run.step(0);',
+      'run.apply({kind:"finishDelivery",quote:run.marketView().quote}); run.step(0);',
+      'approach(STORY_SITES.maraMarket); run.apply({kind:"storyRead",place:"mara",beat:"repair"}); run.step(0);',
+      'advanceUntil(run,run.header.start+14*DAY_MS);',
+    ]);
+    const report = page.getByRole('region', {name: 'Slice report'});
+    const checkReport = async () => {
+      await expect(report).toContainText(`27 of ${expected} g delivered`);
+      await expect(report).toContainText('Mara bolted the handle back onto the blue crate.');
+    };
+    await page.getByLabel('Load replay').setInputFiles(replay);
+    await checkReport();
+    await page.reload();
+    await page.getByRole('button', {name: /Resume story/}).click();
+    await checkReport();
+  });
+}
 
 const savedPlace = (page: Page, story: boolean) => page.evaluate(isStory => new Promise<string | null>((resolve, reject) => {
   const build = (document.querySelector('script[type=module]') as HTMLScriptElement).src.split('/').pop();
@@ -846,6 +936,40 @@ for (const exit of ['keep', 'unload'] as const) {
   });
 }
 
+const soilKitStory = [
+  'run.apply({kind:"storyRead", place:"farm", beat:"tank"}); run.step(0);',
+  fixtureApproach,
+  'for (const plant of run.viewModel().plants.filter(plant => plant.ripeKg > 0).slice(0,24)) { approach(plant.at); run.apply({kind:"useTool",tool:"basket",tile:plant.at}); run.step(0); }',
+  'approach(STORY_SITES.market);',
+  'run.apply({kind:"sellProduce",quote:run.marketView().quote,grams:run.marketView().unsoldGrams}); run.step(0);',
+  'run.apply({kind:"buyKit",kit:"soil",quote:run.marketView().quote}); run.step(0);',
+  'advanceUntil(run,run.marketView().equipment.installation.at);',
+];
+
+test('Mara reads the deep probe after the player backs out of the phone invitation', async ({page}) => {
+  await page.setViewportSize({width: 360, height: 640});
+  await page.goto('./index.html?android');
+  const replay = await storyReplay(page, soilKitStory);
+  const button = (name: string | RegExp) => page.getByRole('button', {name, exact: typeof name === 'string'});
+  await page.getByLabel('Load replay').setInputFiles(replay);
+  await expect(button('Raise the phone')).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('farmback', {cancelable: true})));
+  await expect.poll(async () => !!JSON.parse((await savedPlace(page, true))!).replay.log
+    .find(({cmd}: {cmd: {beat?: string}}) => cmd.beat === 'soil-phone')).toBe(true);
+  await page.reload();
+  await button(/Resume story/).click();
+  await button('Field book').click();
+  await button('Talk to Mara').click();
+  const mara = page.getByRole('dialog', {name: 'Mara'});
+  await expect(mara).toContainText(/40 cm · \d+\.\d kPa · (wet|moist|dry)/);
+  await expect(page.locator('iframe[title="OSI OS phone"]')).toBeHidden();
+  await button('I’ll wait').click();
+  await button('Back to the farm').click();
+  await expect(mara).toBeHidden();
+  await expect.poll(async () => !!JSON.parse((await savedPlace(page, true))!).replay.log
+    .find(({cmd}: {cmd: {beat?: string}}) => cmd.beat === 'soil-follow-up')).toBe(true);
+});
+
 test.describe('compact phone save recovery', () => {
   test.use({hasTouch: true, isMobile: true, viewport: {width: 390, height: 844}});
   for (const route of ['hide', 'soil-phone'] as const) {
@@ -854,13 +978,7 @@ test.describe('compact phone save recovery', () => {
         await page.goto('./index.html?android');
         const button = (name: string) => page.getByRole('button', {name, exact: true});
         const replay = await storyReplay(page, [
-          'run.apply({kind:"storyRead", place:"farm", beat:"tank"}); run.step(0);',
-          'function approach(tile) { while (!isClose(run.viewModel().player.at,tile)) { const move = routeStep(run.viewModel().map,run.viewModel().player.at,tile,true); if (!move) throw Error("No route"); run.apply({kind:"move",...move}); run.step(0); } }',
-          'for (const plant of run.viewModel().plants.filter(plant => plant.ripeKg > 0).slice(0,24)) { approach(plant.at); run.apply({kind:"useTool",tool:"basket",tile:plant.at}); run.step(0); }',
-          'approach(STORY_SITES.market);',
-          'run.apply({kind:"sellProduce",quote:run.marketView().quote,grams:run.marketView().unsoldGrams}); run.step(0);',
-          'run.apply({kind:"buyKit",kit:"soil",quote:run.marketView().quote}); run.step(0);',
-          'advanceUntil(run,run.marketView().equipment.installation.at);',
+          ...soilKitStory,
           ...(route === 'hide' ? ['run.apply({kind:"storyRead",place:"farm",beat:"soil-phone"}); run.step(0);'] : []),
         ]);
         await page.getByLabel('Load replay').setInputFiles(replay);
