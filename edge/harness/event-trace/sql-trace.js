@@ -115,6 +115,10 @@ function observeSql(file, { concurrent = false, abortSnapshot = false } = {}) {
         return db.prepare('SELECT count(*) AS n FROM sync_link_state WHERE linked=1').get().n === 0 &&
           db.prepare('SELECT count(*) AS n FROM sync_history_dirty_keys').get().n === 0;
       },
+      historyFixtures(sensor, valve) {
+        const device = db.prepare('SELECT type_id FROM devices WHERE deveui=? AND deleted_at IS NULL');
+        return device.get(sensor)?.type_id === 'KIWI_SENSOR' && device.get(valve)?.type_id === 'STREGA_VALVE';
+      },
       integrity: () => db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check),
       lockWriter() {
         db.exec('BEGIN IMMEDIATE');

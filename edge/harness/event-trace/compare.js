@@ -2,7 +2,7 @@
 
 const { isDeepStrictEqual } = require('node:util');
 const { make } = require('../lib/normalize');
-const { SENSOR, VALVE } = require('./scenarios');
+const { VALVE } = require('./scenarios');
 
 // Keep arrays in observation order, including arrays stored as JSON text.
 function orderedKeys(value) {
@@ -54,16 +54,16 @@ function firstDifference(expected, actual, expectedIDs = {}, actualIDs = {}) {
   return null;
 }
 
-function isIndependentValveEffect(event) {
-  if (event.type === 'http-response') return event.id === 'history-open';
+function isIndependentValveEffect(event, history) {
+  if (event.type === 'http-response') return event.id === history.request;
   if (event.type !== 'sql-effect') return false;
   switch (event.table) {
     case 'valve_actuation_expectations':
     case 'applied_commands':
-      return event.row.device_eui === VALVE;
+      return event.row.device_eui === history.valve;
     case 'actuator_log':
     case 'devices':
-      return event.row.deveui === VALVE;
+      return event.row.deveui === history.valve;
     default:
       return false;
   }
@@ -108,9 +108,25 @@ function committedReservation(trace, id) {
     Number.isInteger(tx.commit) && tx.generation > 0);
 }
 
-function historyInsert(e) {
+function historyInsert(e, history) {
   return e.type === 'sql-effect' && e.operation === 'INSERT' &&
-    e.table === 'device_data' && e.row.deveui === SENSOR;
+    e.table === 'device_data' && e.row.deveui === history.sensor;
+}
+
+function verifiedHistory(trace) {
+  const history = trace.fixture?.history;
+  const eui = /^[0-9A-F]{16}$/;
+  if (history?.verifiedBefore !== true || history.verifiedAfter !== true ||
+      !eui.test(history.sensor) || !eui.test(history.valve) || history.sensor === history.valve ||
+      typeof history.topic !== 'string' || !(history.request && history.release && history.settled) ||
+      history.release === history.settled) return null;
+  const stimuli = trace.events.filter(e => e.type === 'http-arrival');
+  const mqtt = trace.events.filter(e => e.type === 'mqtt-input');
+  if (stimuli.length !== 1 || stimuli[0].id !== history.request || stimuli[0].method !== 'POST' ||
+      stimuli[0].path !== '/api/valve/' + history.valve || stimuli[0].body?.action !== 'OPEN_FOR_DURATION' ||
+      !mqtt.length || !history.topic.endsWith('/device/' + history.sensor.toLowerCase() + '/event/up') ||
+      mqtt.some(e => e.topic !== history.topic)) return null;
+  return history;
 }
 
 function point(entry) {
@@ -191,29 +207,30 @@ function preparedTrace(trace, policy) {
       rollbackControls: Object.values(trace.snapshotAbort).flat().map(control => control.traceFile) });
     i++;
   }
-  if (!policy.history || trace.scenario !== 'ack-history') return { entries: folded, exemptions };
-  const release = policy.mutant ? 'enqueue-ack-during-history' : 'history-writer-release';
+  const window = policy.history;
+  if (!window) return { entries: folded, exemptions };
+  const release = policy.mutant ? 'enqueue-ack-during-history' : window.release;
   const start = folded.findIndex(({ event }) => event.type === 'checkpoint' && event.id === release);
-  const end = folded.findIndex(({ event }) => event.type === 'checkpoint' && event.id === 'settled');
+  const end = folded.findIndex(({ event }) => event.type === 'checkpoint' && event.id === window.settled);
   if (start < 0 || end <= start) return { entries: folded, exemptions };
   const ordered = folded.slice(0, start + 1);
   const history = [];
   for (const entry of folded.slice(start + 1, end)) {
     const e = entry.event;
-    if (historyInsert(e)) {
+    if (historyInsert(e, window)) {
       history.push(entry);
       continue;
     }
-    if (!isIndependentValveEffect(e) && !(policy.mutant && e.id === 'history-writer-release')) {
+    if (!isIndependentValveEffect(e, window) && !(policy.mutant && e.id === window.release)) {
       ordered.push(...history.splice(0));
     }
     ordered.push(entry);
   }
   ordered.push(...history, ...folded.slice(end));
   for (const [index, entry] of ordered.entries()) {
-    if (historyInsert(entry.event) && entry !== folded[index]) {
+    if (historyInsert(entry.event, window) && entry !== folded[index]) {
       exemptions.push({ rule: 'independent-unlinked-sensor-in-writer-release-window',
-        from: point(entry), comparedIndex: index, fence: folded[start].raw });
+        from: point(entry), comparedIndex: index, fence: folded[start].raw, fixture: window });
     }
   }
   orderAcceptedAudit(ordered, exemptions, policy.audit && auditEvidence(trace));
@@ -223,7 +240,7 @@ function preparedTrace(trace, policy) {
 const opaqueId = /[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}|(?<![\da-f])[\da-f]{32}(?![\da-f])/gi;
 
 function normalizeControlled(value, identities, observeUptime, key = '', parent = '') {
-  if (parent === 'attempt_receipt' && key === 'uptime_ms') {
+  if (parent === 'attempt_receipt' && key === 'uptime_ms' && Number.isSafeInteger(value) && value > 0) {
     observeUptime();
     return '<host-uptime-ms>';
   }
@@ -299,7 +316,9 @@ function allDifferences(left, right) {
 function compareTraces(expected, actual, { raw = false, mutant = false } = {}) {
   if (expected.scenario !== actual.scenario) throw new Error('trace scenarios differ');
   const unlinked = provenUnlinked(expected) && provenUnlinked(actual);
-  const policy = { history: unlinked && !raw, snapshot: unlinked && !raw &&
+  const history = unlinked && !raw && verifiedHistory(expected);
+  const policy = { history: history && isDeepStrictEqual(history, verifiedHistory(actual)) ? history : null,
+    snapshot: unlinked && !raw &&
     rollbackControl(expected) && rollbackControl(actual),
     audit: unlinked && !raw && Boolean(auditEvidence(expected) && auditEvidence(actual)), mutant };
   const a = preparedTrace(expected, policy);

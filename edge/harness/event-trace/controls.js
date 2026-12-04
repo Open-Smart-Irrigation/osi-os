@@ -55,25 +55,38 @@ function measuredControls(oracle, candidate, directory) {
 
   if (candidate.scenario === 'ack-history') {
     const { events } = candidate;
-    const release = events.findIndex(marker('history-writer-release'));
-    const end = events.findIndex(marker('settled'));
-    const first = events.findIndex(historyInsert);
+    const history = candidate.fixture.history;
+    const sensor = event => historyInsert(event, history);
+    const valve = event => isIndependentValveEffect(event, history);
+    const release = events.findIndex(marker(history.release));
+    const end = events.findIndex(marker(history.settled));
+    const first = events.findIndex(sensor);
+    const second = events.findIndex((e, i) => i > first && sensor(e));
     const receipt = events.findIndex(accepted);
     const response = events.findIndex(reply);
     const pair = events.findIndex((e, i) => i > release && i + 1 < end &&
-      ((historyInsert(e) && isIndependentValveEffect(events[i + 1])) ||
-       (isIndependentValveEffect(e) && historyInsert(events[i + 1]))));
-    if (release < 0 || first <= release || receipt <= release || response <= receipt || pair < 0) {
+      ((sensor(e) && valve(events[i + 1])) || (valve(e) && sensor(events[i + 1]))));
+    if (release < 0 || first <= release || second <= first || receipt <= release || response <= receipt || pair < 0) {
       throw new Error('missing measured events for history controls');
     }
     trial('history-commutes-with-valve-effect', candidate, move(candidate, pair, pair + 1),
       [['expected', pair]], true);
+    trial('history-does-not-reorder-device-writes', candidate, move(candidate, first, second), [['expected', first]]);
     const early = move(candidate, first, release);
     trial('history-before-writer-release', candidate, early, [['actual', release]]);
     // The intentionally permissive rule ignores this fence. Its false match
     // is necessary to show the negative control exercises the policy itself.
     trial('mutant-history-may-cross-release-fence', candidate, early, [['actual', release]], true, { mutant: true });
     trial('receipt-after-http-202', candidate, move(candidate, receipt, response), [['actual', response]]);
+
+    const attempted = events.findIndex(e => e.table === 'valve_actuation_expectations' && e.row.transport_json &&
+      JSON.parse(e.row.transport_json).attempt_receipt?.uptime_ms > 0);
+    if (attempted < 0) throw new Error('missing measured attempt uptime');
+    const invalidUptime = structuredClone(candidate);
+    const transport = JSON.parse(invalidUptime.events[attempted].row.transport_json);
+    transport.attempt_receipt.uptime_ms = 0;
+    invalidUptime.events[attempted].row.transport_json = JSON.stringify(transport);
+    trial('attempt-receipt-zero-uptime', candidate, invalidUptime, [['actual', attempted]]);
 
     const proof = auditEvidence(candidate);
     if (!proof || proof.audit >= response) throw new Error('missing Go audit durability evidence');

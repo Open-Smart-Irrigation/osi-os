@@ -18,7 +18,7 @@ const { startRadio } = require('./radio');
 const { auditEvidence, compareTraces } = require('./compare');
 const { measuredControls, auditOrder } = require('./controls');
 const { compareSchedulerOutcome } = require('./scheduler-outcome');
-const { cases, seedScenario, historyUplink, heldTieWorker, SCHEDULER_CASES, SENSOR_TOPIC, VALVE } = require('./scenarios');
+const { cases, seedScenario, historyUplink, historyWindow, heldTieWorker, SCHEDULER_CASES, SENSOR_TOPIC, VALVE } = require('./scenarios');
 const { clockNow, setClock, fixedAnchor, schedulerBoot } = require('./clock');
 
 const load = createRequire(path.join(ROOT, 'scripts/fixtures/release-smoke/package.json'));
@@ -41,11 +41,29 @@ async function runSide(side, run, scenario, inputs) {
   let generation, subscriptions = 0;
   let diagnostics;
 
-  function emit(event) {
+  const elapsed = () => performance.now() - startTime;
+
+  function drainSql() {
+    if (!sql) return undefined;
     const first = events.length;
-    sql?.drain(events);
+    const startedMs = elapsed();
+    sql.drain(events);
+    return { first, end: events.length, startedMs, completedMs: elapsed() };
+  }
+
+  function emit(event) {
+    const eventObservedMs = elapsed();
+    const first = events.length;
+    const sqlRead = drainSql();
     events.push(event);
-    trace.timeline.push({ first, last: events.length - 1, elapsedMs: performance.now() - startTime });
+    trace.timeline.push({ first, last: events.length - 1, elapsedMs: elapsed(), eventObservedMs, sqlRead });
+  }
+
+  function drainWithoutEvent() {
+    const sqlRead = drainSql();
+    if (sqlRead && sqlRead.end > sqlRead.first) {
+      trace.timeline.push({ first: sqlRead.first, last: sqlRead.end - 1, elapsedMs: elapsed(), sqlRead });
+    }
   }
   function mark(type, id, fields) {
     emit({ type, id, source: 'driver', ...fields });
@@ -166,6 +184,8 @@ async function runSide(side, run, scenario, inputs) {
     trace.fixtureSha256 = sha256File(db);
     sql = observeSql(db, { concurrent: true, abortSnapshot: scenario === 'snapshot-abort' });
     trace.fixture.unlinkedBefore = sql.unlinked();
+    if (scenario === 'ack-history') trace.fixture.history = { ...historyWindow,
+      verifiedBefore: sql.historyFixtures(historyWindow.sensor, historyWindow.valve) };
     local = await startLocalBroker();
     local.broker.on('subscribe', (entries, client) => {
       if (client?.id === 'nodered' && entries.some(entry => entry.topic === UPLINK_SUBSCRIPTION)) subscriptions++;
@@ -203,7 +223,7 @@ async function runSide(side, run, scenario, inputs) {
         return events.filter(e => e.type === 'radio-effect' && e.effect.fn === 'enqueue' && e.effect.eui === device);
       },
       eventsAfter(marker) {
-        sql.drain(events);
+        drainWithoutEvent();
         const index = events.findLastIndex(e => e.id === marker || e.type === marker);
         assert(index >= 0, 'missing marker ' + marker);
         return events.slice(index + 1);
@@ -270,8 +290,9 @@ async function runSide(side, run, scenario, inputs) {
       () => local?.close(),
       () => radio?.stop(),
       () => {
-        sql?.drain(events);
+        drainWithoutEvent();
         trace.fixture.unlinkedAfter = sql?.unlinked();
+        if (trace.fixture.history) trace.fixture.history.verifiedAfter = sql?.historyFixtures(historyWindow.sensor, historyWindow.valve);
         sql?.close();
       },
     ]) {

@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { compareTraces, firstDifference, firstTraceDifference, reorderEnqueue } = require('./compare');
-const { SENSOR, VALVE } = require('./scenarios');
+const { historyWindow, SENSOR, VALVE } = require('./scenarios');
 const unlinked = { unlinkedBefore: true, unlinkedAfter: true };
 
 test('timestamps can change while repeated identifiers stay linked', () => {
@@ -55,7 +55,11 @@ test('unanchored opaque values remain literal', () => {
 });
 
 test('history order is independent of valve writes and reply inside the writer release phase', () => {
-  const trace = events => ({ version: 2, scenario: 'ack-history', fixture: unlinked, events: [
+  const fixture = { ...unlinked, history: { ...historyWindow, verifiedBefore: true, verifiedAfter: true } };
+  const trace = events => ({ version: 2, scenario: 'renamed-history-case', fixture, events: [
+    { type: 'http-arrival', id: historyWindow.request, method: 'POST', path: '/api/valve/' + VALVE,
+      body: { action: 'OPEN_FOR_DURATION' } },
+    { type: 'mqtt-input', topic: historyWindow.topic },
     { type: 'checkpoint', id: 'history-writer-release' },
     ...events,
     { type: 'checkpoint', id: 'settled' },
@@ -78,11 +82,22 @@ test('history order is independent of valve writes and reply inside the writer r
   assert(difference(trace([valve, reply]), trace([reply, valve])));
   assert(difference(trace([sensorA, unrelatedReply]), trace([unrelatedReply, sensorA])));
   assert(difference(trace([reply, ack, sensorA]), trace([ack, sensorA, reply])));
+  assert(difference(trace([sensorA, valveWrite]), { ...trace([valveWrite, sensorA]), fixture: unlinked }));
   const otherTime = { ...sensorA, row: { ...sensorA.row, recorded_at: '2026-01-01T00:00:01.000Z' } };
   assert(difference(trace([sensorA]), trace([otherTime])));
   assert(difference(trace([sensorA, valveWrite]), {
     ...trace([valveWrite]), events: [sensorA, ...trace([valveWrite]).events],
   }));
+});
+
+test('only positive integral uptime receipts use host uptime equivalence', () => {
+  const trace = uptime_ms => ({ version: 2, events: [{ attempt_receipt: { boot_id: 'test-boot', uptime_ms } }] });
+  assert.equal(compareTraces(trace(15), trace(20)).differences.length, 0);
+  for (const invalid of [0, null, -1, '15', 0.5]) {
+    const result = compareTraces(trace(15), trace(invalid));
+    assert.equal(result.differences[0].actual.value.attempt_receipt.uptime_ms, invalid);
+    assert.equal(result.exemptions.actual.length, 0);
+  }
 });
 
 test('the Go negative control exchanges the queue effect and acknowledgement', () => {

@@ -12,6 +12,8 @@ const SENSOR_TOPIC = 'application/synthetic-sensors-app/device/' + SENSOR.toLowe
 const ONCE = 'valve-once-tick';
 const OPEN = { id: 'history-open', path: '/api/valve/' + VALVE,
   body: { action: 'OPEN_FOR_DURATION', duration_minutes: 2 } };
+const historyWindow = { sensor: SENSOR, topic: SENSOR_TOPIC, valve: VALVE,
+  request: OPEN.id, release: 'history-writer-release', settled: 'settled' };
 const CANCEL = { id: 'manual-cancel', path: '/api/v1/valves/' + VALVE + '/cancel', body: {} };
 const SCHEDULE = 'ca010000-0000-4000-8000-000000000001';
 const SCHEDULER_CASES = ['scheduler-tie', 'scheduler-tie-open-first', 'scheduler-tie-clock-first'];
@@ -120,7 +122,9 @@ async function ackHistory(h) {
     assert.equal(h.sql.historyCount(SENSOR), 0);
     h.checkpoint('history-writer-release');
   } finally {
+    const releaseStartedMs = performance.now();
     releaseWriter();
+    h.finding('historyWriterRelease', { releaseStartedMs, releaseCompletedMs: performance.now() });
   }
   await h.finish(open);
   await until('all history writes', () => h.sql.historyCount(SENSOR) === 16);
@@ -458,5 +462,5 @@ module.exports = {
     'scheduler-tie-clock-first': h => schedulerTie(h, heldTieWorker('scheduler-tie-clock-first')),
     'snapshot-abort': snapshotAbort,
   },
-  seedScenario, historyUplink, heldTieWorker, SCHEDULER_CASES, SENSOR, SENSOR_TOPIC, VALVE,
+  seedScenario, historyUplink, historyWindow, heldTieWorker, SCHEDULER_CASES, SENSOR, SENSOR_TOPIC, VALVE,
 };
