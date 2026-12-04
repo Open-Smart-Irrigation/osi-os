@@ -629,6 +629,23 @@ const oldCodecSource = fs.readFileSync(path.join(path.dirname(codecPath), 'dragi
 const oldSandbox = {};
 vm.createContext(oldSandbox);
 vm.runInContext(oldCodecSource, oldSandbox);
+
+const legacyCases = [
+  ...Object.entries({ stock_mod3: stockMod3Frame, ...snapCases })
+    .map(([name, bytes]) => [name, { fPort: 2, bytes }]),
+  ['device configuration', { fPort: 5, bytes: [1, 0xff, 1, 0x23, 0, 0, 60] }],
+  ['WATERMARK profile 3', {
+    fPort: 11,
+    bytes: [...Buffer.from('A2030CE404E209290220080008000800080021FFFFFFFF08000800', 'hex')]
+  }]
+];
+for (const [name, input] of legacyCases) {
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(sandbox.decodeUplink(input))),
+    JSON.parse(JSON.stringify(oldSandbox.decodeUplink(input))),
+    name + ': qualification and default codecs agree'
+  );
+}
 assert.deepStrictEqual(
   JSON.parse(JSON.stringify(oldSandbox.decodeUplink({ fPort: 2, bytes: V3_HEALTHY_R2_OPEN }).data)),
   OLD_CODEC_V3_OBJECT,
@@ -660,14 +677,34 @@ const shapeMatrix = {
   'v2 32 bytes': chameleonV2Frame,
   'stock mod3': stockMod3Frame
 };
+const { toAgroscopeUplink } = require(path.join(path.dirname(codecPath), 'agroscope_uplink_transform.js'));
+function forward(frame, object, fPort = 2) {
+  return toAgroscopeUplink({
+    ...uplink(frame, object, fPort),
+    deviceInfo: { devEui: 'A840410000000001', deviceProfileName: 'OSI Dragino LSN50' },
+    time: '2026-12-01T07:00:00.000Z'
+  });
+}
+
 for (const [label, frame] of Object.entries(shapeMatrix)) {
+  const decoded = shipped(frame);
+  const isV3 = decoded.Chameleon_Payload_Version === 3;
   assert.strictEqual(
     dendroHelper.isChameleonV3Frame(2, b64(frame)),
-    shipped(frame).Chameleon_Payload_Version === 3,
+    isV3,
     label + ': detector and shipped codec disagree on V3'
   );
-  assert.strictEqual(isUnread(uplink(frame, shipped(frame))), false, label + ': shipped codec output is never unread');
+  assert.strictEqual(isUnread(uplink(frame, decoded)), false, label + ': shipped codec output is never unread');
+  // Hold the stock object constant to isolate the forwarder's raw shape check.
+  const forwarded = forward(frame, OLD_CODEC_V3_OBJECT);
+  assert.strictEqual(
+    forwarded && forwarded.topic,
+    isV3 ? null : 'OSI_dendro/A840410000000001/uplink',
+    label + ': third-party forwarding checks the same V3 shape'
+  );
 }
+assert.strictEqual(forward(V3_HEALTHY_R2_OPEN, shipped(V3_HEALTHY_R2_OPEN)), null, 'a decoded V3 also stays excluded');
+assert.ok(forward(V3_HEALTHY_R2_OPEN, OLD_CODEC_V3_OBJECT, 3), 'the same bytes on a different port are forwarded');
 
 // Dropped: V3 shape, the object does not say version 3.
 assert.strictEqual(isUnread(uplink(V3_HEALTHY_R2_OPEN, OLD_CODEC_V3_OBJECT)), true, 'old codec output for a V3 frame');

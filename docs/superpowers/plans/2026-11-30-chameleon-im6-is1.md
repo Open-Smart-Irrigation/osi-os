@@ -52,10 +52,10 @@ The datasheet text is in `via-parcel-review/im6.txt` and `is1.txt`; the original
 - **Valve interlock:**
   - The legacy scheduler accepts Chameleon rows only with `payload_version` NULL, 1 or 2.
   - Conditional irrigation applies the same rule twice. Its source gate checks the latest row. Its sample query drops every `device_data` row in the window whose linked `chameleon_readings` row has another version; the WATERMARK exclusion works the same way. This covers a firmware downgrade on the same EUI.
-  - One residual remains: a V3 canonical row whose diagnostic write failed has no link. The zone rule below covers it.
+  - A V3 canonical row is unlinked while its diagnostic write is pending or if that write fails. Conditional irrigation can admit that sample while the latest diagnostic still qualifies the source. These SWT checks do not gate DENDRO decisions.
   - Lifting this for V3 is a separate reviewed change after Task 5.
   - Independently, V3 devices stay out of irrigated zones until that change ships. This also covers a deploy rollback that restores an older, non-interlocked payload.
-- **Codec first:** a gateway must have the new codec confirmed in ChirpStack, on the profile the device is registered to, before any V3 node joins. Until then the edge drops the node's uplinks (Task 3 guard); it never records the old codec's reading of a V3 frame.
+- **Field use:** keep IM6 devices off field gateways until OSI 1.0 ships with approved automatic codec delivery. Manual codec installation is prohibited. Task 3 drops V3 uplinks decoded by the default codec.
 - **No other edge surfaces:** no schema, sync-contract or cloud change, and no change to `deploy.sh`, the ChirpStack bootstrap, the profile helper, UCI or env writes, credentials or the profile, tenant and application calls. `flows.json` changes only by one call each in "Decode LSN50" and "Build Telemetry", with both nodes and the profile total smaller than on main. If a task appears to need more, stop and go back to council.
 - **Profile parity:** every edit under `conf/full_raspberrypi_bcm27xx_bcm2712/files/` is mirrored to `bcm2709`. The three `chirpstack-bootstrap.js` copies (scripts plus both profiles) stay identical.
 - **Doc hygiene:** no real EUIs, array IDs, customer or gateway names in code, docs or commits. Tests reuse the array-ID fixture in `scripts/verify-lsn50-chameleon-codec.js`, and docs carry no 16-hex IDs. `node scripts/verify-doc-hygiene.js` must pass.
@@ -66,7 +66,7 @@ The datasheet text is in `via-parcel-review/im6.txt` and `is1.txt`; the original
 1. **Some channels open on a healthy reading** (compensated or raw only): connected channels still produce SWT. Tests: `test_im6_partial_open`, `test_im6_partial_open_raw_only`, codec cases `v3 partial open (comp)` and `v3 partial open (raw only)`.
 2. **`9999999` in V1/V2 frames** keeps today's behaviour. Tests: codec cases `v1 9999999 unchanged`, `v2 9999999 unchanged`, and the V1/V2 snapshot comparison.
 3. **Stale, hung or slow reads** must send neither old values nor block past 3 s. Tests: `test_im6_stale_fresh_not_accepted`, `test_im6_fresh_timeout`, `test_im6_bus_timeout_aborts`, `test_im6_late_ready_slow_reads`, `test_im6_budget_across_rtc_wrap`, `test_im6_recovers_next_cycle`. The Task 4 bench run holds SDA low for one cycle and across a reset, and separately removes the temperature/ID pair (a PROBE_OK-clear case). The non-FRESH timeout path is covered by host tests. The bench run also checks that downlinks still work on the IM6 image.
-4. **Codec not active on the profile in use.** Tests: the Task 3 guard cases (the old codec's real output for a V3 frame is dropped by every consumer, valid V3 and legacy frames still pass); the Task 4 read-back on the device's own profile.
+4. **Codec not active on the profile in use.** Tests: the Task 3 guard cases (the old codec's real output for a V3 frame is dropped by every consumer, valid V3 and legacy frames still pass); the deferred Task 4 gateway check after automatic delivery.
 5. **V3 reaching a valve.** Tests:
    - the Task 3 scheduler predicate test
    - the conditional-irrigation eligibility test and the mixed-window test (older V3, newer V1)
@@ -277,7 +277,7 @@ Edge repo: this worktree. Every bcm2712 edit is mirrored to bcm2709.
   2. `fix(lsn50): drop a V3 uplink whose profile codec cannot decode it`
   3. `fix(irrigation): keep unqualified Chameleon V3 rows out of both valve paths`
 
-### Task 4: End-to-end proof and the demo gateway
+### Task 4: End-to-end proof and deferred gateway qualification
 
 **Files:**
 - Modify: `scripts/verify-lsn50-chameleon-persistence.js` (use `scripts/lib/flow-node-harness.js`)
@@ -294,23 +294,31 @@ Edge repo: this worktree. Every bcm2712 edit is mirrored to bcm2709.
   Add two variants: the timeout frame gives all SWT null, and the ref-gross frame gives `data_invalid=1` with all SWT null.
 - [ ] **Step 2: Run** it. Expected: FAIL until the fixture is wired. If product code fails, stop and go back to council.
 - [ ] **Step 3: Run the full gate list** (Verification summary). Expected: all pass. File an issue for the `TempC1` fallback on Chameleon frames.
-- [ ] **Step 4: Demo gateway** (under `osi-live-ops-runbook`; Phil names the gateway).
-  1. Deploy.
-  2. For the separately approved bench run, load the IM6 qualification codec on the device's test profile and read back its script and JavaScript runtime. First confirm that the edge drops the uplinks with the default codec.
-  3. Confirm that a legacy LSN50 decodes as before.
-  4. Confirm that the IM6 device is in no irrigation zone.
-  5. Flash `chameleon-im6`, then set MOD3 and the interval by downlink.
-  6. Logic-analyse the first post-sleep transaction on PB6/PB7 (ACK and SCL stretch).
-  7. Over 2 h, confirm V3 events, `payload_version=3` rows, and SWT for connected, calibrated channels.
-  8. Disconnect one channel: only its SWT goes null.
-  9. Hold SDA low for one cycle, then (separately) remove the temperature/ID pair. Each gives a flagged uplink in its normal slot, with no watchdog reset (no rejoin, `f_cnt` continuous). Then reset the node with SDA held low: it boots, joins, and sends a flagged `I2C_MISSING` uplink.
-  10. On the IM6 image: OTAA join succeeds, and at least 9 of 10 confirmed downlinks are acknowledged at DR5 (for example interval changes). An AT configuration change survives a reset.
-- [ ] **Step 5: Record** the results in the bench README.
+- [ ] **Step 4: Deferred gateway qualification.** Use an isolated 1.0 test
+  gateway after the separate automatic delivery change and an approved bench
+  run. Confirm that the provisioned profile has the expected decoder and
+  runtime, then confirm that a legacy LSN50 decodes as before. Keep the IM6
+  device outside all irrigation zones. Collect these checks for the
+  qualification packet:
+  - First post-sleep transaction on PB6/PB7 shows the expected ACK and SCL stretch.
+  - Two hours of V3 events produce `payload_version=3` rows and SWT for connected,
+    calibrated channels. Disconnecting one channel clears only that channel's SWT.
+  - Holding SDA low for one cycle or disconnecting the temperature/ID pair
+    produces a flagged uplink in its normal slot without a reset or rejoin.
+    A reset with SDA held low still permits boot, join and a flagged
+    `I2C_MISSING` uplink.
+  - OTAA join succeeds. At least 9 of 10 confirmed downlinks at DR5 are
+    acknowledged. An AT configuration change survives a reset.
+- [ ] **Step 5: Record** the qualification results in the bench README when available.
 - [ ] **Step 6: Commit** with `test(lsn50): V3 end-to-end fixture; docs: IM6 reader and V3 payload`.
 
-### Task 5: Soak (gate before field use or interlock lift)
+### Task 5: Deferred bench soak before field use or interlock lift
 
-- [ ] Two LSN50+IM6 units, outside irrigated zones, on production batteries at the production interval for 14 days. Pass criteria:
+Run only on an isolated 1.0 test setup after approved automatic codec delivery
+and separate bench authorization. Field use requires the 1.0 release and a
+passing soak. Lifting the irrigation restriction requires separate review.
+
+- [ ] Two LSN50+IM6 units on the isolated bench, on production batteries at the production interval for 14 days. Pass criteria:
   - **Delivery:** for each unit, received V3 application payloads are ≥ 95 % of the scheduled cycles over the whole soak window, start to end. Counting is per LoRaWAN session, and MAC-only empty frames count as missing.
   - **Stability:** zero unexpected rejoins or `f_cnt` resets.
   - **Health:** ≥ 95 % of received frames have status `0x07` (decoded from `payload_b64`), `data_invalid=0` and SWT on every declared connected, calibrated channel. Declare the channel set before the soak.
@@ -368,13 +376,14 @@ node scripts/verify-doc-hygiene.js
 - Codec delivery to existing ChirpStack profiles (see below).
 - Cloud changes: `payload_version` is an unconstrained integer there, and the edge nulls open channels before sync.
 
-## Deferred: codec delivery (1.0/1.1 plan item)
+## Deferred automatic codec delivery for 1.0
 
-The V3 decoder is a separate qualification file in both profile trees. The default decoder stays byte-identical, and neither first boot nor Gen2 provisioning selects the IM6 file. The edge drops V3 uplinks from profiles still using the default decoder. The 1.0/1.1 item has to settle the following.
+The V3 decoder is a separate qualification file in both profile trees.
+Existing provisioning still selects the default decoder, and the edge drops
+V3 uplinks decoded by it. Manual installation is prohibited.
 
-- How the bootstrap tells a fresh gateway from a provisioned one. A missing or stale resource does not identify a fresh gateway.
-- A codec-only update of an existing profile that preserves the previous runtime and script, with a backup, a read-back of both fields and a documented restore. ChirpStack 4.12.1 has no field mask or version check on a profile update, and uplink auto-discovery writes the measurements independently, so the item needs a maintenance window or a quiet period.
-- Duplicate or ambiguous profile entries in the env file and UCI, a configured profile of another tenant, and a retry after a failed update.
-- What a deploy rollback leaves in ChirpStack.
-
-The review of the earlier proposal (pull request 787 at `19c2a0625c`) lists the concrete defects of a first attempt; it is the starting point.
+The separate 1.0 foundation plan must prove freshness from positive evidence
+and refuse foreign, duplicate or mismatched targets before any write,
+including key minting. It must preserve operator edits and measurement writes
+and test recovery and restore. The review of pull request 787 at `19c2a0625c`
+records failures from the earlier in-place update proposal.

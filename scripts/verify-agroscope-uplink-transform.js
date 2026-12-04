@@ -95,57 +95,6 @@ assert.strictEqual(
   'Chameleon payloads share the LSN50 profile but must not be forwarded as dendrometers'
 );
 
-// Chameleon V3 (IM6) frame, FPort 2, MOD3, 41 bytes. A profile whose codec predates V3
-// decodes it as stock MOD3 (no Chameleon keys, BatV from byte 11); that must not be
-// forwarded as a dendrometer uplink. The object below is that codec's real output
-// (codecs/dragino_lsn50_decoder.js at b0bbf796, see verify-lsn50-chameleon-codec.js).
-const V3_FRAME = [
-  0x03, 0xf2, 0x07, 0xe4, 0x0b, 0xd6, 0x08, 0x21, 0x03, 0x20, 0x07, 0xc3,
-  0x00, 0x04, 0x4c, 0x98, 0x96, 0x7f, 0x01, 0x8b, 0x50,
-  0x00, 0x04, 0xb0, 0x98, 0x96, 0x7f, 0x01, 0x8f, 0x38,
-  0x28, 0x6d, 0x6a, 0xdb, 0x0f, 0x00, 0x00, 0xf1, 0x07, 0x27, 0x10
-];
-assert.strictEqual(V3_FRAME.length, 41);
-const oldCodecV3Object = {
-  Digital_IStatus: 'L', EXTI_Trigger: 'FALSE', Door_status: 'OPEN', Work_mode: '3ADC+IIC',
-  ADC_CH0V: 1.01, ADC_CH1V: 2.02, ADC_CH4V: 3.03, BatV: 19.5, TempC_SHT: 845.1, Hum_SHT: 819.9, Node_type: 'LSN50'
-};
-const v3Uplink = (frame, object, fPort = 2) => ({
-  deviceInfo: { devEui: 'a840413a10601d75', deviceProfileName: 'OSI Dragino LSN50' },
-  time: '2026-12-01T09:00:00.000+02:00',
-  fPort,
-  data: Buffer.from(frame).toString('base64'),
-  object,
-});
-assert.strictEqual(
-  toAgroscopeUplink(v3Uplink(V3_FRAME, oldCodecV3Object)),
-  null,
-  'a V3 frame decoded by a pre-V3 codec is not forwarded as a dendrometer uplink'
-);
-assert.strictEqual(
-  toAgroscopeUplink(v3Uplink(V3_FRAME.concat([0, 0, 0]), oldCodecV3Object)),
-  null,
-  'a longer V3 frame is not forwarded either'
-);
-assert.strictEqual(
-  toAgroscopeUplink(v3Uplink(V3_FRAME.map((byte, index) => (index === 6 ? 0x8b : byte)), oldCodecV3Object)),
-  null,
-  'a V3 frame with the door and interrupt bits of byte 6 set is not forwarded either'
-);
-assert.strictEqual(
-  toAgroscopeUplink(v3Uplink(V3_FRAME, { ADC_CH0V: 1.01, BatV: 3.3, Chameleon_Payload_Version: 3 })),
-  null,
-  'a V3 frame read by the V3 codec stays excluded'
-);
-for (const [label, uplink] of [
-  ['a V3-tagged frame of 40 bytes is a stock frame', v3Uplink(V3_FRAME.slice(0, 40), { ADC_CH0V: 1.01, BatV: 19.5 })],
-  ['the same bytes on another FPort', v3Uplink(V3_FRAME, oldCodecV3Object, 3)],
-  ['a stock MOD3 frame', v3Uplink([0x03, 0xf2, 0x07, 0xe4, 0x0b, 0xd6, 0x08, 0x12, 0x34, 0x00, 0x00, 0x21], { ADC_CH0V: 1.01, BatV: 3.3 })],
-]) {
-  const forwarded = toAgroscopeUplink(uplink);
-  assert.ok(forwarded && forwarded.topic === 'OSI_dendro/A840413A10601D75/uplink', label + ' is still forwarded');
-}
-
 const flows = JSON.parse(fs.readFileSync(flowPath, 'utf8'));
 const findNode = (id) => flows.find((node) => node && node.id === id);
 const localUplink = findNode('e73a11a2a36aab22');

@@ -84,7 +84,7 @@ uses `dragino_lsn50_decoder.js` for V1 and V2. Both gateway profiles also carry
 `dragino_lsn50_im6_decoder.js`, the separate qualification codec that adds V3.
 Each codec identifies the version using byte 8 of the payload.
 
-**V3 (VIA IM6 module):** a 41-byte frame, version byte 3. It adds
+**V3 (VIA IM6 module):** a frame of at least 41 bytes, version byte 3. It adds
 `Chameleon_Data_Invalid`, `_Module_Status`, `_Ref_Ohm` and `_Ref_OK` to the V1
 keys. **Open-circuit rule differs per version:** V1 takes the open flags from
 status bits 0x10/0x20/0x40 and the calibration helper then rejects resistances
@@ -96,20 +96,21 @@ scheduler (`osi-scheduler-mean-query`) admits only linked rows whose
 (`osi-irrigation-policy/observations.js`) checks the device's latest
 diagnostic row, linked or not, and rejects the source with
 `payload_version_unqualified` unless its version is NULL, 1 or 2; its sample
-window separately drops canonical samples linked to any other version. An
-unlinked V3 canonical row, from a failed diagnostic write, is not dropped from
-the sample window. These checks cover SWT only, not every
-valve decision. **Operator prerequisites:** keep IM6 (V3)
-devices out of irrigated zones until a separate reviewed qualification change
-ships. Before any V3 node joins, read back the codec from its ChirpStack
-profile and confirm it matches the IM6 qualification codec. If the profile
-uses the default codec, "Decode LSN50" and "Build Telemetry" discard the
+window separately drops canonical samples linked to any other version.
+With the default codec, "Decode LSN50" and "Build Telemetry" discard a
 misdecoded V3 uplink. The third-party forward drops every recognized V3 frame.
-**Residuals:** a V3 canonical row whose
-diagnostic write failed is unlinked, so the linked-sample window filter cannot
-see it and conditional irrigation can admit it while the source looks
-qualified; in MOD3 with both sensors enabled a V3 uplink
-can also persist a dendrometer sample. Detail: `docs/chameleon-integration.md`, "V3".
+
+**Field use:** keep IM6 devices off field gateways until OSI 1.0 ships with
+approved automatic codec delivery. Manual codec installation is prohibited.
+Keep IM6 devices out of irrigated zones until a separate reviewed qualification
+change lifts the restriction. These limits also apply after a rollback, when
+an older payload may accept misdecoded measurements.
+
+**Residuals:** conditional irrigation can admit an unlinked V3 sample while
+the diagnostic write is pending or failed and the latest diagnostic still
+qualifies the source. With both sensors enabled in MOD3, a V3 uplink can also
+store a dendrometer sample. The SWT interlocks do not gate DENDRO decisions.
+See the V3 section in `docs/chameleon-integration.md`.
 
 **Status flags exposed by the decoder** (verified field names):
 V1: `Chameleon_I2C_Missing`, `Chameleon_Timeout`, `Chameleon_Temp_Fault`,
