@@ -17,6 +17,7 @@ const { startIngress } = require('./http-ingress');
 const { startRadio } = require('./radio');
 const { auditEvidence, compareTraces } = require('./compare');
 const { measuredControls, auditOrder } = require('./controls');
+const { compareSchedulerOutcome } = require('./scheduler-outcome');
 const { cases, seedScenario, historyUplink, SENSOR_TOPIC, VALVE } = require('./scenarios');
 const { clockNow, setClock, fixedAnchor, schedulerBoot } = require('./clock');
 
@@ -185,7 +186,7 @@ async function runSide(side, run, scenario, inputs) {
     });
     await once(publisher, 'connect');
     const publish = promisify(publisher.publish.bind(publisher));
-    radio = await startRadio(run, emit, { recordReplies: true });
+    radio = await startRadio(run, emit, { recordReplies: true, recordFrames: schedulerTie });
     await start();
 
     const harness = {
@@ -315,9 +316,13 @@ function compareRuns(traces, out) {
       comparison: diff(expected, candidate[i]),
       wire: diff(onWire(expected), onWire(candidate[i]), { raw: true }),
       auditOrder: expected.scenario === 'ack-history' ? auditComparison(expected, candidate[i]) : undefined,
+      schedulerOutcome: expected.scenario === 'scheduler-tie' && complete(expected) && complete(candidate[i])
+        ? compareSchedulerOutcome(expected, candidate[i]) : undefined,
     })),
     repeat: Object.fromEntries([oracle, candidate].map(runs => [runs[0].side, runs.slice(1).map(run =>
-      ({ pass: run.pass, comparison: diff(runs[0], run) }))])),
+      ({ pass: run.pass, comparison: diff(runs[0], run),
+        schedulerOutcome: run.scenario === 'scheduler-tie' && complete(runs[0]) && complete(run)
+          ? compareSchedulerOutcome(runs[0], run) : undefined }))])),
     controls: [],
   };
   if (traces.every(complete)) {
@@ -326,9 +331,12 @@ function compareRuns(traces, out) {
   }
   const sameFixture = new Set(traces.map(trace => trace.fixtureSha256)).size === 1;
   const missingAuditProof = result.pair.some(pair => pair.auditOrder?.visibleBeforeReply.some(proof => !proof));
-  if (!traces.every(complete) || !sameFixture || missingAuditProof || result.controlError || result.controls.some(control => !control.pass)) {
+  const schedulerOutcomes = [...result.pair, ...Object.values(result.repeat).flat()].flatMap(item =>
+    item.schedulerOutcome ? [item.schedulerOutcome.verdict] : []);
+  if (!traces.every(complete) || !sameFixture || missingAuditProof || schedulerOutcomes.includes('incomplete') ||
+      result.controlError || result.controls.some(control => !control.pass)) {
     result.exitCode = 2;
-  } else if (result.pair.some(pair => pair.comparison.differences.length) ||
+  } else if (schedulerOutcomes.includes('different') || result.pair.some(pair => pair.comparison.differences.length) ||
       Object.values(result.repeat).flat().some(repeat => repeat.comparison.differences.length) ||
       traces.some(trace => trace.assertions.some(assertion => !assertion.pass))) result.exitCode = 1;
   else result.exitCode = 0;

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { auditEvidence, compareTraces, historyInsert, isIndependentValveEffect } = require('./compare');
+const { compareSchedulerOutcome } = require('./scheduler-outcome');
 
 const accepted = e => e.table === 'valve_actuation_expectations' && e.operation === 'UPDATE' &&
   e.row.transport_json && JSON.parse(e.row.transport_json).phase === 'ACCEPTED';
@@ -106,6 +107,26 @@ function measuredControls(oracle, candidate, directory) {
     transport.queue_id = 'a2200000-0000-4000-8000-000000000001';
     events[index].row.transport_json = JSON.stringify(transport);
     trial('restart-substituted-queue-receipt', candidate, copy(candidate, events), [['actual', index]]);
+  }
+
+  if (candidate.scenario === 'scheduler-tie') {
+    const check = (name, change, verdict, field) => {
+      const mutation = structuredClone(candidate);
+      change(mutation.findings.schedulerTie.outcome, mutation);
+      const comparison = compareSchedulerOutcome(candidate, mutation);
+      const traceFile = name + '.json';
+      fs.writeFileSync(path.join(directory, traceFile), JSON.stringify(mutation, null, 2) + '\n');
+      const pass = comparison.verdict === verdict && !comparison.exemption &&
+        (field ? comparison.differences.some(d => d.field === field) : comparison.missing[1]);
+      results.push({ name, traceFile, field, verdict, comparison, pass });
+    };
+    check('tie-missing-next-due', outcome => { delete outcome.nextDaily; }, 'incomplete');
+    check('tie-wrong-next-valve-run', outcome => { outcome.nextValve = null; }, 'different', 'nextValve');
+    check('tie-changed-irrigation-decision', outcome => { outcome.durable.decision[0].action = 'SKIP'; }, 'different', 'decision');
+    check('tie-changed-frame-confirmation', (_, trace) => {
+      const frame = trace.events.find(event => event.type === 'radio-arrival' && event.frame?.port === 2).frame;
+      frame.confirmed = !frame.confirmed;
+    }, 'different', 'radio');
   }
 
   if (['timer-cancel', 'ack-history'].includes(oracle.scenario)) {

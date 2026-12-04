@@ -6,10 +6,11 @@ const standin = require('../chirpstack-standin');
 const load = createRequire(path.resolve(__dirname, '../../../scripts/fixtures/release-smoke/package.json'));
 const SOURCE = 'chirpstack-standin';
 
-async function startRadio(run, emit, { recordReplies = false } = {}) {
+async function startRadio(run, emit, { recordReplies = false, recordFrames = false } = {}) {
   const grpc = load('@grpc/grpc-js');
   const { DeviceServiceService } = load('@chirpstack/chirpstack-api/api/device_grpc_pb');
   const state = { cs: { queue: {}, calls: [] } };
+  const flushByRequest = new WeakMap();
   let seen = 0, barrier;
 
   class ObservedServer extends grpc.Server {
@@ -20,7 +21,12 @@ async function startRadio(run, emit, { recordReplies = false } = {}) {
         wrapped[rpc] = (call, callback) => {
           const target = call.request.getQueueItem?.() ?? call.request;
           const eui = target.getDevEui().toUpperCase();
-          emit({ type: 'radio-arrival', source: SOURCE, rpc, eui });
+          const frame = recordFrames && rpc === 'enqueue' ? {
+            port: target.getFPort(), hex: Buffer.from(target.getData_asU8()).toString('hex'),
+            confirmed: target.getConfirmed(), encrypted: target.getIsEncrypted(), pending: target.getIsPending(),
+            flush: flushByRequest.get(call.request),
+          } : undefined;
+          emit({ type: 'radio-arrival', source: SOURCE, rpc, eui, ...(frame ? { frame } : {}) });
           const gate = barrier?.rpc === rpc && barrier.eui === eui && !barrier.seen ? barrier : null;
           if (gate) gate.seen = true;
           handlers[rpc](call, (error, reply) => {
@@ -49,7 +55,22 @@ async function startRadio(run, emit, { recordReplies = false } = {}) {
           });
         };
       }
-      super.addService(service, wrapped);
+      if (!recordFrames) return super.addService(service, wrapped);
+      const original = service.enqueue.requestDeserialize;
+      const { BinaryReader } = load('google-protobuf');
+      return super.addService({ ...service, enqueue: { ...service.enqueue, requestDeserialize(bytes) {
+        const request = original(bytes);
+        // The pinned JS API predates EnqueueDeviceQueueItemRequest field 2.
+        // Read the flush flag from the incoming protobuf before it is lost.
+        const reader = new BinaryReader(bytes);
+        let flush = false;
+        while (reader.nextField()) {
+          if (reader.getFieldNumber() === 2) flush = reader.readBool();
+          else reader.skipField();
+        }
+        flushByRequest.set(request, flush);
+        return request;
+      } } }, wrapped);
     }
   }
 

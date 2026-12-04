@@ -98,7 +98,7 @@ function observeSql(file, { concurrent = false, abortSnapshot = false } = {}) {
           clockSettings: rows(`SELECT device_eui, scheduler_status, skip_today_date,
             last_clock_sync_queued_at, last_clock_sync_acked_at FROM valve_settings WHERE device_eui=?`, device),
           clockPushes: rows(`SELECT device_eui, purpose, weekday, fport, payload_hex, plan_hash, state, ack_status,
-            acked_at, error, json_extract(transport_json, '$.phase') AS phase,
+            queued_at, acked_at, error, json_extract(transport_json, '$.phase') AS phase,
             json_extract(transport_json, '$.queue_id') AS queue_id
             FROM valve_schedule_pushes WHERE device_eui=? ORDER BY rowid`, device),
           expectations: rows(`SELECT device_eui, commanded_at, expected_close_at, commanded_duration_seconds,
@@ -107,6 +107,8 @@ function observeSql(file, { concurrent = false, abortSnapshot = false } = {}) {
             FROM valve_actuation_expectations WHERE device_eui=? ORDER BY rowid`, device),
           onceIntents: rows(`SELECT device_eui, schedule_uuid, state, attempted_at
             FROM valve_once_dispatch_intents WHERE device_eui=? ORDER BY rowid`, device),
+          actuatorLog: rows(`SELECT deveui, irrigation_zone_id, action, duration_minutes, reason
+            FROM actuator_log WHERE deveui=? ORDER BY id`, device),
         };
       },
       unlinked() {

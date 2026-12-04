@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"time"
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/httpbody"
@@ -109,7 +108,7 @@ type valveListRow struct {
 }
 
 func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
-	now := time.Now()
+	now := eventTraceNow()
 	session, ok := valveAPISession(w, r, now)
 	if !ok {
 		return
