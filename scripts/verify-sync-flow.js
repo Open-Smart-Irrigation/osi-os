@@ -2548,6 +2548,9 @@ expectIncludes('Decode LSN50', "env.get('CHIRPSTACK_PROFILE_LSN50')", 'filters u
 expectIncludes('Decode LSN50', 'chameleonPayloadVersion', 'normalizes Chameleon payload version from decoder output');
 expectIncludes('Decode LSN50', 'chameleonR1OhmComp', 'normalizes Chameleon compensated resistance fields');
 expectIncludes('Decode LSN50', 'rawPayloadB64: msg._rawPayload', 'keeps the raw LoRaWAN payload base64 for Chameleon replay');
+expectIncludes('Decode LSN50', 'dendro.isUnreadChameleonV3(data)', 'drops an IM6 V3 uplink its profile codec left undecoded before any fallback or write');
+expectIncludes('Decode LSN50', "Number(data.fPort) === 2 && dendro.isUnreadChameleonV3(data)", 'pins the V3 drop to FPort 2');
+expectIncludes('Build Telemetry', 'dendro.isUnreadChameleonV3(data)', 'drops an IM6 V3 uplink its profile codec left undecoded before publishing it to the cloud');
 expectFileIncludes('dragino_lsn50_decoder.js', lsn50CodecSource, 'function isChameleonV2Frame(bytes)', 'ships Chameleon V2 frame detection');
 expectFileIncludes('dragino_lsn50_decoder.js', lsn50CodecSource, 'decode.Chameleon_Data_Invalid', 'ships simplified Chameleon V2 status handling');
 expectIncludes('Apply Config', 'd.modeCodeToStore = d.observedModeCode != null ? d.observedModeCode : effectiveMode;', 'stores observed or configured LSN50 mode on ingest');
@@ -2970,7 +2973,7 @@ expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource
 expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'LEFT JOIN chameleon_reading_links crl', 'scheduler joins the durable Chameleon diagnostic link');
 expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'ON crl.device_data_id = dd.id', 'scheduler links a diagnostic by device_data row id');
 expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'ON cr.id = crl.chameleon_reading_id AND cr.deveui = dd.deveui', 'scheduler reads only the linked diagnostic of the same device');
-expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'WHEN cr.id IS NOT NULL AND cr.i2c_missing IS NOT 1 AND cr.timeout IS NOT 1 AND cr.data_invalid IS NOT 1 THEN 1', 'scheduler counts a Chameleon row only with a clean linked diagnostic');
+expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'WHEN cr.id IS NOT NULL AND cr.i2c_missing IS NOT 1 AND cr.timeout IS NOT 1 AND cr.data_invalid IS NOT 1 AND (cr.payload_version IS NULL OR cr.payload_version IN (1, 2)) THEN 1', 'scheduler counts a Chameleon row only with a clean linked diagnostic and an unqualified-version Chameleon V3 row stays out');
 expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'AND NOT EXISTS (SELECT 1 FROM watermark_readings wr WHERE wr.device_data_id = dd.id)', 'scheduler keeps the WATERMARK interlock');
 expectFileExcludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'cr.recorded_at = dd.recorded_at', 'timestamp association of a Chameleon diagnostic');
 expectIncludesById('dendro-history-fn', 'osiHistory.legacySensorHistory', 'routes legacy dendro history through the history helper rollup path');
@@ -4450,7 +4453,7 @@ if (!dendroHelperPath) {
   let dendroHelper = null;
   try {
     dendroHelper = require(dendroHelperPath);
-    for (const exportName of ['decodeRawAdcPayload', 'detectDendroModeUsed', 'calculateDendroRatio', 'calculateRatioDendroPositionMm', 'calculateRatioDendroPositionRawMm', 'buildDendroDerivedMetrics', 'computeDendroDeltaMm', 'computeDendroStemChangeUm']) {
+    for (const exportName of ['decodeRawAdcPayload', 'detectDendroModeUsed', 'calculateDendroRatio', 'calculateRatioDendroPositionMm', 'calculateRatioDendroPositionRawMm', 'buildDendroDerivedMetrics', 'computeDendroDeltaMm', 'computeDendroStemChangeUm', 'isChameleonV3Frame', 'isUnreadChameleonV3']) {
       if (typeof dendroHelper[exportName] !== 'function') {
         fail(`dendro helper missing export ${exportName}`);
       } else {
@@ -4462,7 +4465,7 @@ if (!dendroHelperPath) {
     const helperSource = fs.existsSync(helperIndexPath) ? fs.readFileSync(helperIndexPath, 'utf8') : '';
     if (error.code === 'MODULE_NOT_FOUND' && helperSource) {
       console.log(`OK dendro helper source present despite missing local runtime deps: ${error.message}`);
-      for (const exportName of ['decodeRawAdcPayload', 'detectDendroModeUsed', 'calculateDendroRatio', 'calculateRatioDendroPositionMm', 'calculateRatioDendroPositionRawMm', 'buildDendroDerivedMetrics', 'computeDendroDeltaMm', 'computeDendroStemChangeUm']) {
+      for (const exportName of ['decodeRawAdcPayload', 'detectDendroModeUsed', 'calculateDendroRatio', 'calculateRatioDendroPositionMm', 'calculateRatioDendroPositionRawMm', 'buildDendroDerivedMetrics', 'computeDendroDeltaMm', 'computeDendroStemChangeUm', 'isChameleonV3Frame', 'isUnreadChameleonV3']) {
         if (!helperSource.includes(exportName)) {
           fail(`dendro helper source missing export ${exportName}`);
         } else {

@@ -290,3 +290,87 @@ test('real SQLite Chameleon open faults apply only to the selected SWT channel',
   assert.equal(evaluateCondition(both.condition, selectedBoth, '2026-10-16T06:00:00Z', 60).status, 'UNKNOWN');
   db.raw.close();
 });
+
+test('real SQLite Chameleon V3 rows are not eligible to drive conditional irrigation', async () => {
+  const db = realDb();
+  db.raw.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'u', 'x', '2026-01-01T00:00:00Z')").run();
+  db.raw.prepare("INSERT INTO irrigation_zones (id, user_id, name, zone_uuid) VALUES (7, 1, 'Zone 7', 'zone-7')").run();
+  const insertDevice = db.raw.prepare("INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, chameleon_enabled, created_at, updated_at) VALUES (?, 'SWT', 'DRAGINO_LSN50', 1, 7, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')");
+  const insertReading = db.raw.prepare("INSERT INTO chameleon_readings (deveui, recorded_at, calibration_status, payload_version) VALUES (?, ?, 'calibrated', ?)");
+  const insertData = db.raw.prepare('INSERT INTO device_data (deveui, recorded_at, swt_1) VALUES (?, ?, ?)');
+  const link = db.raw.prepare('INSERT INTO chameleon_reading_links (chameleon_reading_id, device_data_id) VALUES (?, ?)');
+  const policyFor = (eui) => ({ zone_id: 7, condition: { kind: 'SWT', threshold_kpa: 30, sources: [{ device_eui: eui, channel: 'swt_1' }] } });
+  const dueAt = '2026-10-16T06:00:00Z';
+
+  const v3 = '0016C001F1000050';
+  insertDevice.run(v3);
+  insertData.run(v3, '2026-10-16 05:55:00', 40);
+  insertReading.run(v3, '2026-10-16 05:55:00', 3);
+  const blocked = await readEvidence({ db, policy: policyFor(v3), dueAt });
+  assert.equal(blocked.sources[0].eligible, false);
+  assert.equal(blocked.sources[0].reason, 'payload_version_unqualified');
+
+  const uncalibrated = '0016C001F1000080';
+  insertDevice.run(uncalibrated);
+  insertData.run(uncalibrated, '2026-10-16 05:55:00', 40);
+  db.raw.prepare("INSERT INTO chameleon_readings (deveui, recorded_at, calibration_status, payload_version) VALUES (?, '2026-10-16 05:55:00', 'pending', 3)").run(uncalibrated);
+  const uncalibratedResult = await readEvidence({ db, policy: policyFor(uncalibrated), dueAt });
+  assert.equal(uncalibratedResult.sources[0].reason, 'payload_version_unqualified');
+
+  // Text-typed versions are not coerced into the whitelist ('0x1' is not 1 in SQLite).
+  const text = '0016C001F1000081';
+  insertDevice.run(text);
+  insertData.run(text, '2026-10-16 05:55:00', 40);
+  db.raw.prepare("INSERT INTO chameleon_readings (deveui, recorded_at, calibration_status, payload_version) VALUES (?, '2026-10-16 05:55:00', 'calibrated', '0x1')").run(text);
+  const textResult = await readEvidence({ db, policy: policyFor(text), dueAt });
+  assert.equal(textResult.sources[0].eligible, false);
+  assert.equal(textResult.sources[0].reason, 'payload_version_unqualified');
+
+  for (const [i, version] of [null, 1, 2].entries()) {
+    const eui = `0016C001F10000${60 + i}`;
+    insertDevice.run(eui);
+    insertData.run(eui, '2026-10-16 05:55:00', 40);
+    insertReading.run(eui, '2026-10-16 05:55:00', version);
+    const result = await readEvidence({ db, policy: policyFor(eui), dueAt });
+    assert.equal(result.sources[0].eligible, true, 'version ' + version);
+  }
+
+  // Mixed window: older linked V3 samples, then a newer healthy V1 latest row.
+  const mixed = '0016C001F1000070';
+  insertDevice.run(mixed);
+  for (const [at, value, version] of [['2026-10-16 05:30:00', 90, 3], ['2026-10-16 05:40:00', 91, 3], ['2026-10-16 05:55:00', 40, 1]]) {
+    const dataId = insertData.run(mixed, at, value).lastInsertRowid;
+    link.run(insertReading.run(mixed, at, version).lastInsertRowid, dataId);
+  }
+  const mixedResult = await readEvidence({ db, policy: policyFor(mixed), dueAt });
+  assert.equal(mixedResult.sources[0].eligible, true);
+  assert.deepEqual(mixedResult.sources[0].samples.map((sample) => sample.value), [40]);
+  db.raw.close();
+});
+
+test('a linked V3 row at the same instant never displaces a qualified sample, whatever the id order', async () => {
+  for (const v3First of [false, true]) {
+    const db = realDb();
+    db.raw.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'u', 'x', '2026-01-01T00:00:00Z')").run();
+    db.raw.prepare("INSERT INTO irrigation_zones (id, user_id, name, zone_uuid) VALUES (7, 1, 'Zone 7', 'zone-7')").run();
+    const eui = '0016C001F1000090';
+    db.raw.prepare("INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, chameleon_enabled, created_at, updated_at) VALUES (?, 'SWT', 'DRAGINO_LSN50', 1, 7, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')").run(eui);
+    const insertReading = db.raw.prepare("INSERT INTO chameleon_readings (deveui, recorded_at, calibration_status, payload_version) VALUES (?, ?, 'calibrated', ?)");
+    const insertData = db.raw.prepare('INSERT INTO device_data (deveui, recorded_at, swt_1) VALUES (?, ?, ?)');
+    const link = db.raw.prepare('INSERT INTO chameleon_reading_links (chameleon_reading_id, device_data_id) VALUES (?, ?)');
+    const add = (at, value, version) => {
+      const dataId = insertData.run(eui, at, value).lastInsertRowid;
+      link.run(insertReading.run(eui, at, version).lastInsertRowid, dataId);
+    };
+    if (v3First) add('2026-10-16 05:30:00', 99, 3);
+    add('2026-10-16 05:30:00', 20, 1);
+    if (!v3First) add('2026-10-16 05:30:00', 99, 3);
+    add('2026-10-16 05:55:00', 60, 1);
+    const policy = { zone_id: 7, condition: { kind: 'SWT', threshold_kpa: 50, sources: [{ device_eui: eui, channel: 'swt_1' }] } };
+    const dueAt = '2026-10-16T06:00:00Z';
+    const evidence = await readEvidence({ db, policy, dueAt });
+    assert.deepEqual(evidence.sources[0].samples.map((sample) => sample.value), [20, 60], 'v3First=' + v3First);
+    assert.equal(evaluateCondition(policy.condition, evidence, dueAt, 60).status, 'NOT_MET', 'v3First=' + v3First);
+    db.raw.close();
+  }
+});

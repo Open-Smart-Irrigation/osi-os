@@ -203,6 +203,33 @@ function tableColumns(dbPath, tableName) {
     }
   }
 
+  // Valve interlock: only a linked Chameleon row with payload_version NULL, 1 or 2 may feed the scheduler.
+  const interlockDb = new DatabaseSync(':memory:');
+  try {
+    interlockDb.exec(fs.readFileSync(path.join(repoRoot, 'database/seed-blank.sql'), 'utf8'));
+    interlockDb.exec(`INSERT INTO users (username, password_hash, created_at, user_uuid) VALUES ('o', 'h', '2026-01-01', 'u-o');
+      INSERT INTO irrigation_zones (name, user_id, zone_uuid, timezone, scheduling_mode) VALUES ('Z', 1, 'z-1', 'UTC', 'local');`);
+    const insertDevice = interlockDb.prepare("INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, chameleon_enabled, created_at, updated_at) VALUES (?, ?, 'DRAGINO_LSN50', 1, 1, 1, '2026-01-01', '2026-01-01')");
+    const insertData = interlockDb.prepare('INSERT INTO device_data (deveui, recorded_at, swt_1) VALUES (?, ?, 80) RETURNING id');
+    const insertReading = interlockDb.prepare('INSERT INTO chameleon_readings (deveui, recorded_at, payload_version, i2c_missing, timeout, data_invalid) VALUES (?, ?, ?, 0, 0, 0) RETURNING id');
+    const insertLink = interlockDb.prepare('INSERT INTO chameleon_reading_links (chameleon_reading_id, device_data_id) VALUES (?, ?)');
+    const at = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const { buildSwtMeanQuery } = require(path.join(nodeRedRoot, 'osi-scheduler-mean-query'));
+    const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    let n = 0;
+    for (const [version, eligible] of [[null, true], [1, true], [2, true], [3, false], [4, false]]) {
+      const eui = 'A84041000000' + String(100 + n++);
+      insertDevice.run(eui, eui);
+      const dataId = insertData.get(eui, at).id;
+      insertLink.run(insertReading.get(eui, at, version).id, dataId);
+      const sql = buildSwtMeanQuery('SWT_1', 1, cutoff);
+      const row = interlockDb.prepare(sql).get();
+      assert.strictEqual(Number(row.n_points), eligible ? 1 : 0, 'payload_version ' + version + ' eligibility');
+      interlockDb.prepare('DELETE FROM chameleon_reading_links').run();
+      interlockDb.prepare('DELETE FROM device_data').run();
+    }
+  } finally { interlockDb.close(); }
+
   console.log('LSN50 Chameleon SWT checks passed');
 })().catch((error) => {
   console.error(error);

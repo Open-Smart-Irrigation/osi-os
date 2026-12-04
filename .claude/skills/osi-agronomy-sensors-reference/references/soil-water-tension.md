@@ -79,11 +79,38 @@ water sensor array, read over I2C by a Dragino LSN50 running OSI custom
 firmware (`feature/chameleon-i2c-reader`, standalone repo, not part of
 osi-os). The LSN50 uplink (FPort 2, LSN50 MOD=2 "3ADC+IIC" frame) carries a
 Chameleon extension: per-channel temperature-compensated and raw resistances,
-a status byte, soil temperature, and (V1 payload) an 8-byte array ID. Two
-payload versions exist and are both decoded —
-`conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs/dragino_lsn50_decoder.js`,
-functions `decodeChameleonV1`/`decodeChameleonV2` (dispatched by
-`isChameleonV1Frame`/`isChameleonV2Frame` on byte 8 of the payload).
+a status byte, soil temperature, and (V1 payload) an 8-byte array ID. Bootstrap
+uses `dragino_lsn50_decoder.js` for V1 and V2. Both gateway profiles also carry
+`dragino_lsn50_im6_decoder.js`, the separate qualification codec that adds V3.
+Each codec identifies the version using byte 8 of the payload.
+
+**V3 (VIA IM6 module):** a frame of at least 41 bytes, version byte 3. It adds
+`Chameleon_Data_Invalid`, `_Module_Status`, `_Ref_Ohm` and `_Ref_OK` to the V1
+keys. **Open-circuit rule differs per version:** V1 takes the open flags from
+status bits 0x10/0x20/0x40 and the calibration helper then rejects resistances
+at or above 10,000,000 Ω; V2 sets open when the compensated value equals
+exactly 10,000,000 Ω; V3 is open when compensated or raw is at least 9,999,999 Ω
+(or its status bit is set). **SWT interlock:** the legacy
+scheduler (`osi-scheduler-mean-query`) admits only linked rows whose
+`chameleon_readings.payload_version` is NULL, 1 or 2. Conditional irrigation
+(`osi-irrigation-policy/observations.js`) checks the device's latest
+diagnostic row, linked or not, and rejects the source with
+`payload_version_unqualified` unless its version is NULL, 1 or 2; its sample
+window separately drops canonical samples linked to any other version.
+With the default codec, "Decode LSN50" and "Build Telemetry" discard a
+misdecoded V3 uplink. The third-party forward drops every recognized V3 frame.
+
+**Field use:** keep IM6 devices off field gateways until OSI 1.0 ships with
+approved automatic codec delivery. Manual codec installation is prohibited.
+Keep IM6 devices out of irrigated zones until a separate reviewed qualification
+change lifts the restriction. These limits also apply after a rollback, when
+an older payload may accept misdecoded measurements.
+
+**Residuals:** conditional irrigation can admit an unlinked V3 sample while
+the diagnostic write is pending or failed and the latest diagnostic still
+qualifies the source. With both sensors enabled in MOD3, a V3 uplink can also
+store a dendrometer sample. The SWT interlocks do not gate DENDRO decisions.
+See the V3 section in `docs/chameleon-integration.md`.
 
 **Status flags exposed by the decoder** (verified field names):
 V1: `Chameleon_I2C_Missing`, `Chameleon_Timeout`, `Chameleon_Temp_Fault`,
