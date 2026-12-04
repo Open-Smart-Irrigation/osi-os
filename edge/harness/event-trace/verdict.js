@@ -72,6 +72,8 @@ function proof(file, profile, expectedHead) {
   const receipt = load(file);
   requireEvidence(receipt.g2 === 'open' && receipt.repetitions === 3 && receipt.head === expectedHead &&
     receipt.exitCode !== 2 && !receipt.error, 'receipt is incomplete or source commit differs');
+  requireEvidence(receipt.scenarios && typeof receipt.scenarios === 'object' && !Array.isArray(receipt.scenarios),
+    'receipt missing scenarios');
 
   requireEvidence(receipt.candidateRef === (profile === 'parent-c' ? parentC : expectedHead) &&
     receipt.candidateControl === (profile === 'global-control' ? 'shared-writer' : 'none'), 'candidate pin or control differs');
@@ -181,10 +183,13 @@ function proof(file, profile, expectedHead) {
 
   if (profile === 'full') {
     const { scenarios } = receipt;
-    for (const [name, side] of [['two-valves-blocking-control', 'go'],
-      ['two-valves-close-cancel-first', 'node-red'], ['two-valves-close-open-first', 'node-red'], ['pre-reservation', 'node-red']]) {
-      assert(scenarios[name].repeat[side].every(item => item.comparison?.differences.length === 0),
-        name + '/' + side + ' retained a strict self-repeat difference');
+    for (const name of profiles.full) {
+      // Scheduler repeats use the outcome rule below. All other cases are strict.
+      if (SCHEDULER_CASES.includes(name)) continue;
+      for (const side of ['node-red', 'go']) {
+        assert(scenarios[name].repeat[side].every(item => item.comparison.differences.length === 0),
+          name + '/' + side + ' retained a strict self-repeat difference');
+      }
     }
     const ack = scenarios['ack-history'];
     assert.equal(ack.exitCode, 0);
