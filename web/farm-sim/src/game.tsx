@@ -17,7 +17,7 @@ import {inputController} from './input/controller';
 import {facingTile, tileAt} from './input/mapping';
 import {startLoop} from './loop';
 import {createReplayFileLoader, type ReplaySource} from './replay-file';
-import {browserPlaces, type PlaceVersion} from './saved-place';
+import {browserPlaces, type PlaceVersion, type RecoveryReplay} from './saved-place';
 import {SleepJump} from './sleep-jump';
 import {completedChore, CUE_MS, type ChoreCue} from './view/chore-cue';
 import {createFarmRenderer} from './view/renderer';
@@ -37,6 +37,8 @@ import {createPhoneHost, type PhoneHost} from './phone-host';
 const BUILD = import.meta.env.PROD ? new URL(import.meta.url).pathname.split('/').pop()! : 'm1-dev';
 type DialogueBeat = StoryBeat | 'greeting';
 type Panel = 'facilitator' | 'about' | 'receipt' | 'book' | 'story' | 'market' | 'replace-story' | 'replace-place';
+const newWriter = () => Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+const unsavedStory = 'This story is not saved on this device. Export a replay to keep a copy.';
 
 function ownTransplant(vm: ViewModel) {
   const {x, y} = STORY_SITES.nextTransplant;
@@ -86,9 +88,14 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   }}).FarmFiles;
   let saved: string | undefined;
   let storySaved: string | undefined;
+  let recoveryReplays: RecoveryReplay[] = [];
   const places = native?.loadPlace && native.keepPlace ? undefined : browserPlaces([slot, storySlot], key => {
     void refreshPlace(key);
+    refreshRecoveryReplays();
   });
+  function refreshRecoveryReplays() {
+    recoveryReplays = places?.drafts() ?? [];
+  }
   const readNativePlace = (key: string) => native?.loadPlace?.(key) ?? localStorage.getItem(key);
   const readPlace = (key: string) => places ? places.read(key) : readNativePlace(key);
   function describePlace(key: string, value: PlaceVersion) {
@@ -107,6 +114,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     }
   }
   await places?.recover();
+  refreshRecoveryReplays();
   const [practiceVersion] = await Promise.all([refreshPlace(slot), refreshPlace(storySlot)]);
   const scene = document.createElement('div');
   scene.id = 'farm-scene';
@@ -140,7 +148,10 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   let panel: Panel | undefined = facilitator ? 'facilitator' : query.has('practice') && !saved && !storySaved ? undefined : 'book';
   let problem: string | undefined;
   let saveProblem: string | undefined;
-  let pendingStory: {version: PlaceVersion | undefined; replay?: FarmRun} | undefined;
+  let pendingStory: {version: PlaceVersion | undefined; replay?: FarmRun; stillSelected?: () => boolean;
+    allowUnsaved: boolean} | undefined;
+  let savingStory = false;
+  let recoverOnExit = false;
   let pendingPlace: {version: PlaceVersion | undefined; back: Panel | undefined; proceed?: () => void} | undefined;
   let ownedVersion: PlaceVersion | undefined;
   let writer: string;
@@ -167,6 +178,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       if (panel === 'replace-place') pendingPlace = undefined;
       panel = next;
       session++;
+      if (next === 'book') refreshRecoveryReplays();
     }
   }
   let lastView: ReturnType<FarmRun['viewModel']>;
@@ -200,7 +212,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       void keepActive().then(saved => { if (sleep === bed && !bed.dispatched) bed.saveFailed = !saved; });
     },
     toggleFacilitator() {
-      if (run.pendingWork || sleep || restUntil || run.isPhoneOpen()) return;
+      if (savingStory || run.pendingWork || sleep || restUntil || run.isPhoneOpen()) return;
       input.clear();
       problem = undefined;
       setPanel(panel === 'facilitator' ? undefined : 'facilitator');
@@ -226,7 +238,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
   window.addEventListener('blur', () => aim.clear());
 
   const activePlace = () => run.header.story ? storySlot : slot;
-  function start(next: FarmRun, acceptedVersion?: PlaceVersion) {
+  function start(next: FarmRun, acceptedVersion?: PlaceVersion, checkpoint?: {writer: string; sequence: number}) {
     host?.dispose();
     input.clear();
     aim.clear();
@@ -237,8 +249,9 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     tray = undefined;
     run = next;
     ownedVersion = acceptedVersion;
-    writer = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-    checkpointSequence = settledSequence = 0;
+    writer = checkpoint?.writer ?? newWriter();
+    checkpointSequence = settledSequence = checkpoint?.sequence ?? 0;
+    recoverOnExit = false;
     lastView = run.viewModel();
     lastTap = run.feedback().manualTapOpen;
     cue = undefined;
@@ -276,6 +289,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
 
   start(createRun(defaultHeader(BUILD)), practiceVersion === null ? null : undefined);
   const close = () => {
+    if (savingStory) return;
     if (panel === 'replace-place' || panel === 'replace-story') {
       problem = undefined;
       setPanel(panel === 'replace-place' ? pendingPlace?.back : run.complete ? undefined : 'book');
@@ -326,31 +340,41 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     event.preventDefault();
   });
 
+  function capturePlace(target: FarmRun, writer: string, sequence: number) {
+    const replay = target.save();
+    const vm = target.viewModel();
+    const stamp = 'D' + vm.sky.day + ' · ' + clockLabel(vm.sky.hour) + ' · ' + Math.round(vm.today.pickedKg * 1000) + ' g';
+    return {slot: target.header.story ? storySlot : slot, writer, sequence,
+      value: JSON.stringify({stamp, replay, version: writer + ':' + sequence})};
+  }
+
+  function writePlace(checkpoint: ReturnType<typeof capturePlace>, expected: PlaceVersion, atExit = false) {
+    return places ? places.write({...checkpoint, expected}, atExit)
+      : writeNativePlace(checkpoint.slot, expected, checkpoint.value);
+  }
+
   async function keep(report = true, atExit = false): Promise<boolean> {
     const target = run;
     const expected = ownedVersion;
     if (expected === undefined) return false;
     const sequence = ++checkpointSequence;
     try {
-      const replay = run.save();
-      const vm = run.viewModel();
-      const stamp = 'D' + vm.sky.day + ' · ' + clockLabel(vm.sky.hour) + ' · ' + Math.round(vm.today.pickedKg * 1000) + ' g';
-      const key = activePlace();
-      const value = JSON.stringify({stamp, replay, version: writer + ':' + sequence});
-      const result = places
-        ? await places.write({slot: key, expected, value, writer, sequence}, atExit)
-        : writeNativePlace(key, expected, value);
+      const checkpoint = capturePlace(target, writer, sequence);
+      const {slot: key, value} = checkpoint;
+      const result = await writePlace(checkpoint, expected, atExit);
       if (run !== target || settledSequence > sequence) return result.saved;
       settledSequence = sequence;
       if (!result.saved) {
         describePlace(key, result.current);
         ownedVersion = undefined;
+        recoverOnExit = true;
         problem = undefined;
         saveProblem = changedPlace;
         return false;
       }
       describePlace(key, value);
       ownedVersion = value;
+      recoverOnExit = false;
       saveProblem = undefined;
       if (report) problem = 'Saved on this device.';
       return true;
@@ -376,7 +400,18 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     if (ownedVersion !== undefined && await keep()) return;
     if (opened === session && ownedVersion === undefined) await reviewPlace();
   }
-  const keepActive = async (atExit = false) => ownedVersion === undefined || (!run.hasCommands && !saveProblem) || keep(false, atExit);
+  async function keepActive(atExit = false) {
+    if (ownedVersion !== undefined) return (!run.hasCommands && !saveProblem) || keep(false, atExit);
+    if (atExit && recoverOnExit && places) {
+      try {
+        places.stage(capturePlace(run, writer, ++checkpointSequence));
+      } catch {
+        saveProblem = 'Could not keep a recovery copy. Export this replay in the field book.';
+        return false;
+      }
+    }
+    return true;
+  }
   async function reviewPlace(proceed?: () => void, stillSelected?: () => boolean) {
     const opened = session;
     const version = await refreshPlace(activePlace());
@@ -408,29 +443,69 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     setPanel(pending.back);
     pending.proceed?.();
   }
-  async function leaveRun(proceed: () => void, stillSelected?: () => boolean) {
+  async function leaveRun(proceed: () => void, stillSelected?: () => boolean, saveFailed?: () => void) {
     if (ownedVersion === undefined && run.hasCommands) return reviewPlace(proceed, stillSelected);
     const opened = session;
     const saved = await keepActive();
     if (opened !== session || stillSelected?.() === false) return;
     if (saved) return proceed();
     if (ownedVersion === undefined) return reviewPlace(proceed, stillSelected);
+    if (saveFailed) return saveFailed();
     setPanel('book');
   }
   function saveOnHide() {
-    if (sleep && !sleep.dispatched) return;
+    if (savingStory || sleep && !sleep.dispatched) return;
     const target = run;
     void keepActive(true).then(saved => { if (!saved && target === run && !panel) setPanel('book'); });
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) saveOnHide(); });
   window.addEventListener('pagehide', saveOnHide);
 
-  function startStory(version: PlaceVersion) {
-    start(createRun(defaultStoryHeader(BUILD)), version);
-    input.select('can');
-    showDialogue('farm');
-    void keep(false);
+  function offerUnsavedStory(replay?: FarmRun, stillSelected?: () => boolean) {
+    pendingStory = {version: undefined, replay, stillSelected, allowUnsaved: true};
+    setPanel('replace-story');
   }
+
+  function showNewStory(next: FarmRun, imported: boolean, checkpoint?: ReturnType<typeof capturePlace>) {
+    if (imported) openReplay(next, checkpoint?.value, checkpoint);
+    else {
+      start(next, checkpoint?.value, checkpoint);
+      input.select('can');
+      setPanel(undefined);
+      showDialogue('farm');
+    }
+    if (!checkpoint) {
+      recoverOnExit = true;
+      saveProblem = unsavedStory;
+    }
+  }
+
+  async function persistStory(pending: NonNullable<typeof pendingStory>, expected: PlaceVersion) {
+    if (pending !== pendingStory || pending.stillSelected?.() === false) return;
+    try {
+      const next = pending.replay ?? createRun(defaultStoryHeader(BUILD));
+      const checkpoint = capturePlace(next, newWriter(), 1);
+      const result = await writePlace(checkpoint, expected);
+      if (!result.saved) {
+        pending.version = result.current;
+        describePlace(storySlot, result.current);
+        problem = changedPlace;
+        return;
+      }
+      describePlace(storySlot, checkpoint.value);
+      showNewStory(next, !!pending.replay, checkpoint);
+    } catch {
+      problem = 'Could not save on this device. Try again or export the current replay.';
+      pending.allowUnsaved = !run.complete;
+    }
+  }
+
+  function playUnsavedStory() {
+    const pending = pendingStory;
+    if (!pending?.allowUnsaved || savingStory || pending.stillSelected?.() === false) return;
+    showNewStory(pending.replay ?? createRun(defaultStoryHeader(BUILD)), !!pending.replay);
+  }
+
   async function reviewStory(replay?: FarmRun, stillSelected?: () => boolean) {
     const opened = session;
     problem = undefined;
@@ -438,19 +513,25 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     if (opened !== session || stillSelected?.() === false) return;
     if (version === undefined) {
       problem = 'Could not read the saved story. Try again.';
-    } else if (version !== null) {
-      pendingStory = {version, replay};
+      if (!run.complete) offerUnsavedStory(replay, stillSelected);
+    } else {
+      const pending = {version, replay, stillSelected, allowUnsaved: false};
+      pendingStory = pending;
       setPanel('replace-story');
-    } else if (replay) await adoptReplay(replay, null, true);
-    else startStory(null);
+      if (version === null) {
+        savingStory = true;
+        try { await persistStory(pending, version); } finally { savingStory = false; }
+      }
+    }
   }
   async function replaceStory() {
     const pending = pendingStory;
-    if (!pending) return;
-    const version = await acceptedPlace(storySlot, pending);
-    if (version === undefined || pending !== pendingStory) return;
-    if (pending.replay) await adoptReplay(pending.replay, version, true);
-    else startStory(version);
+    if (!pending || savingStory || pending.stillSelected?.() === false) return;
+    savingStory = true;
+    try {
+      const version = await acceptedPlace(storySlot, pending);
+      if (version !== undefined) await persistStory(pending, version);
+    } finally { savingStory = false; }
   }
   const restart = () => {
     if (run.header.story) {
@@ -468,7 +549,7 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
     start(createRun(header), version === null ? null : undefined);
     close();
   }
-  async function adoptReplay(next: FarmRun, version?: PlaceVersion, persist = false, stillSelected?: () => boolean) {
+  async function adoptReplay(next: FarmRun, version?: PlaceVersion, stillSelected?: () => boolean) {
     if (version === undefined) {
       const opened = session;
       const existing = await refreshPlace(slot);
@@ -476,13 +557,15 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       if (existing === null) version = null;
     }
     if (stillSelected?.() === false) return;
-    start(next, version);
+    openReplay(next, version);
+  }
+  function openReplay(next: FarmRun, version?: PlaceVersion, checkpoint?: ReturnType<typeof capturePlace>) {
+    start(next, version, checkpoint);
     const history = run.eventsSince(0);
     valves.receive(history, run.feedback().tutorial.deepDrying?.sampledAt);
     if (run.tier === 4) decision = morningDecision(history);
     eventExport.replayLoad(history, run.now, performance.now());
     setPanel(undefined);
-    if (persist && !await keep(false) && run === next && !panel) setPanel('book');
   }
   const load = createReplayFileLoader({
     build: BUILD,
@@ -492,10 +575,13 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
       const loadNext = () => {
         if (!isLatest()) return;
         return source === 'file' && next.header.story ? reviewStory(next, isLatest)
-          : adoptReplay(next, source === 'file' ? undefined : source.savedPlace, false, isLatest);
+          : adoptReplay(next, source === 'file' ? undefined : source.savedPlace, isLatest);
       };
       if (source !== 'file' && run.header.story === next.header.story) return loadNext();
-      return leaveRun(loadNext, isLatest);
+      return leaveRun(loadNext, isLatest, source === 'file' && next.header.story ? () => {
+        problem = saveProblem;
+        offerUnsavedStory(next, isLatest);
+      } : undefined);
     },
     fail(message) { problem = message; },
   });
@@ -726,6 +812,12 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
         message={problem ?? saveProblem} keep={keepFromBook} resume={() => resume(run.header.story ? storySlot : slot)}
         close={close} rest={() => { close(); input.target(FARM_SITES.houseDoor, 'rest'); }} settings={() => { problem = undefined; setPanel('facilitator'); }}
         sound={sounds.enabled} toggleSound={sounds.toggle} exportSave={exportSave} load={load}
+        recovery={places && {replays: recoveryReplays, exportReplay: draft => {
+          download('farm-recovery-replay.json', draft.replay, 'application/json');
+        }, discard: key => {
+          try { places.discard(key); refreshRecoveryReplays(); }
+          catch { problem = 'Could not discard the recovery replay.'; }
+        }}}
         counter={bookMarket && hours && {market: bookMarket, hours, start: run.header.start, mobile: compact, visit: () => {
           close();
           input.target(STORY_SITES.market, 'interact');
@@ -736,17 +828,22 @@ export async function bootGame(root: HTMLElement, facilitator: boolean) {
           close();
           input.target(FARM_SITES.pump, 'interact');
         }}}
-        story={run.header.story ? undefined : {saved: storySaved, start: () => leaveRun(() => reviewStory()),
+        story={run.header.story ? undefined : {saved: storySaved, start: () => leaveRun(() => reviewStory(), undefined, () => {
+          problem = saveProblem;
+          offerUnsavedStory();
+        }),
           resume: () => resume(storySlot)}} />}
       {panel === 'replace-story' && pendingStory && <section class="game-panel floating" role="dialog" aria-label="Replace saved story">
-        <header><h2>Replace saved story?</h2></header>
-        <p>{pendingStory.replay ? 'Loading this replay replaces the story saved on this device.'
-          : 'Starting a new chapter replaces the story saved on this device.'}</p>
+        <header><h2>{pendingStory.version === undefined ? 'Story storage unavailable' : 'Replace saved story?'}</h2></header>
+        {pendingStory.version !== undefined && <p>{pendingStory.replay ? 'Loading this replay replaces the story saved on this device.'
+          : 'Starting a new chapter replaces the story saved on this device.'}</p>}
         {storySaved && <p>Saved story · {storySaved}</p>}
         {problem && <p role="alert">{problem}</p>}
-        <div class="panel-actions"><button onClick={replaceStory}>
-          {pendingStory.replay ? 'Replace with this replay' : 'Start a new story'}</button>
-          <button autoFocus onClick={close}>Keep saved story</button></div>
+        <div class="panel-actions"><button disabled={savingStory} onClick={replaceStory}>
+          {pendingStory.version === undefined ? 'Try again' : pendingStory.replay ? 'Replace with this replay' : 'Start a new story'}</button>
+          {pendingStory.allowUnsaved && <button disabled={savingStory} onClick={playUnsavedStory}>Play without saving</button>}
+          {pendingStory.allowUnsaved && <button disabled={savingStory} onClick={exportSave}>Save replay</button>}
+          <button autoFocus disabled={savingStory} onClick={close}>Keep saved story</button></div>
       </section>}
       {panel === 'replace-place' && pendingPlace && <section class="game-panel floating" role="dialog"
         aria-label={run.header.story ? 'Replace saved story?' : 'Replace saved practice farm?'}>

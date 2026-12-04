@@ -4,12 +4,14 @@ import type {ViewModel} from '../core/types';
 import {basketTarget} from '../view/market-basket';
 import {credits, kitName, marketDayTime} from './story-market';
 import type {StoryMarket} from '../core/story-market';
+import type {RecoveryReplay} from '../saved-place';
 
 export function FieldBook({vm, icons, saved, message, keep, resume, close, rest, settings, sound, toggleSound,
-  exportSave, load, story, counter}: {
+  exportSave, load, story, counter, recovery}: {
   vm: ViewModel; icons: Record<string, CSSProperties>; saved?: string; message?: string; sound: boolean;
   rest(): void; keep(): void; resume(): void; close(): void; settings(): void; toggleSound(): void; exportSave(): void; load(file: File): void;
   story?: {saved?: string; start(): void; resume(): void};
+  recovery?: {replays: readonly RecoveryReplay[]; exportReplay(replay: RecoveryReplay): void; discard(key: string): void};
   counter?: {market: ReturnType<StoryMarket['view']>;
     hours: Pick<StoryMarket, 'bookingOpen' | 'bookingClose' | 'deliveryOpen' | 'deliveryClose'>;
     start: number; mobile: boolean; visit(): void; mara(): void; pump(): void};
@@ -49,6 +51,16 @@ export function FieldBook({vm, icons, saved, message, keep, resume, close, rest,
         if (file) load(file);
         e.currentTarget.value = '';
       }} /></label></div>
+    {!!recovery?.replays.length && <fieldset aria-label="Recovery replays">
+      <legend>Recovery replays</legend>
+      {recovery.replays.map(replay => <div key={replay.key}>
+        <p>{replay.story ? 'Story' : 'Practice'} · {replay.stamp}{replay.olderBuild ? ' · Older build' : ''}</p>
+        <div class="panel-actions">
+          <button onClick={() => recovery.exportReplay(replay)}>Export replay</button>
+          <button onClick={() => recovery.discard(replay.key)}>Discard draft</button>
+        </div>
+      </div>)}
+    </fieldset>}
     {vm.sky.hour < vm.sky.sunsetHour && <button class="rest-button" onClick={rest}>Rest at home until dusk</button>}
     <footer><button aria-pressed={sound} onClick={toggleSound}>Chore sounds</button>
       <button onClick={settings}>Farm settings</button></footer>
