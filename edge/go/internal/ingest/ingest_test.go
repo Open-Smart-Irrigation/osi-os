@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"net"
 	"slices"
 	"sync"
 	"testing"
@@ -165,6 +166,113 @@ func TestDeferredIngestBackpressureAndStopLeavePendingQoS1(t *testing.T) {
 		synctest.Wait()
 		if !delivered || s.admitted != 0 || s.pending != 0 || acks != 0 {
 			t.Fatalf("after stop: extra returned=%v admitted=%d pending=%d ACKs=%d", delivered, s.admitted, s.pending, acks)
+		}
+	})
+}
+
+type replayTestSocket struct {
+	net.Conn
+	closed chan struct{}
+}
+
+func (c replayTestSocket) Close() error { close(c.closed); return nil }
+
+func TestDeferredReplayPreservesPrefixAndIndependentWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New()
+		var acks, ordered []string
+		var writesA, writesB int
+		fail := true
+		s.Handle("ordered", func(_ context.Context, u Uplink) error {
+			ordered = append(ordered, string(u.Payload))
+			return nil
+		})
+		s.HandleDeferred("valve", func(_ context.Context, u Uplink) (func() error, error) {
+			switch string(u.Payload) {
+			case "A1", "A2":
+				return func() error {
+					return u.WithDeviceReplay("A", func() error {
+						writesA++
+						if fail {
+							return ReplayOnError(errors.New("commit failed"))
+						}
+						return nil
+					})
+				}, nil
+			case "B":
+				return func() error {
+					return u.WithDeviceReplay("B", func() error { writesB++; return nil })
+				}, nil
+			default:
+				return nil, nil
+			}
+		})
+		s.startDispatch(t.Context())
+		defer s.Stop()
+		installSocket := func() chan struct{} {
+			socket := replayTestSocket{closed: make(chan struct{})}
+			ctx, cancel := context.WithCancel(s.ctx)
+			s.mu.Lock()
+			s.conn = &localConnection{Conn: socket, ctx: ctx, cancel: cancel}
+			s.mu.Unlock()
+			return socket.closed
+		}
+		send := func(body string) {
+			s.receive(nil, qos1Msg{body: body, ack: func() { acks = append(acks, body) }})
+			synctest.Wait()
+		}
+		oldClosed := installSocket()
+		send("prefix")
+		send("A1")
+		send("A2")
+		send("B")
+		send("sensor")
+		if writesA != 1 || writesB != 1 || !slices.Equal(acks, []string{"prefix"}) ||
+			!slices.Equal(ordered, []string{"prefix", "A1", "A2", "B", "sensor"}) {
+			t.Fatalf("before reconnect: writes A=%d B=%d ACKs=%v ordered=%v", writesA, writesB, acks, ordered)
+		}
+		select {
+		case <-oldClosed:
+			t.Fatal("socket closed without backoff")
+		default:
+		}
+		s.Settle()
+		<-oldClosed
+		fail = false
+		newClosed := installSocket()
+		for _, body := range []string{"A1", "A2", "B", "sensor"} {
+			send(body)
+		}
+		s.Settle()
+		if writesA != 3 || writesB != 2 || !slices.Equal(acks, []string{"prefix", "A1", "A2", "B", "sensor"}) {
+			t.Fatalf("after reconnect: writes A=%d B=%d ACKs=%v", writesA, writesB, acks)
+		}
+		select {
+		case <-newClosed:
+			t.Fatal("completed work closed the replacement socket")
+		default:
+		}
+	})
+}
+
+func TestStopCancelsReplayBackoffWithoutAcknowledging(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New()
+		s.HandleDeferred("valve", func(_ context.Context, _ Uplink) (func() error, error) {
+			return func() error { return ReplayOnError(errors.New("commit failed")) }, nil
+		})
+		s.startDispatch(t.Context())
+		ctx, cancel := context.WithCancel(s.ctx)
+		closed := make(chan struct{})
+		s.mu.Lock()
+		s.conn = &localConnection{Conn: replayTestSocket{closed: closed}, ctx: ctx, cancel: cancel}
+		s.mu.Unlock()
+		s.receive(nil, qos1Msg{ack: func() { t.Error("failed delivery received PUBACK") }})
+		synctest.Wait()
+		before := time.Now()
+		s.Stop()
+		if time.Since(before) != 0 || s.pending != 0 || s.admitted != 0 {
+			t.Fatal("stop did not cancel backoff and drain delivery accounting")
 		}
 	})
 }

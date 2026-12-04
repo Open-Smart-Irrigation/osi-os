@@ -82,15 +82,10 @@ func (clock valveObservationClock) proof() jsvalue.Value {
 	return jsvalue.Obj(append([]jsvalue.Field{jsvalue.Property("checked_at", jsvalue.Str(valveISO(clock.now)))}, clock.receipt.fields()...)...)
 }
 
-func (b *backend) observeValveCloseEvidence(ctx context.Context, eui string, report valveReport, clock valveObservationClock) error {
+func observeValveCloseEvidence(ctx context.Context, tx planWriter, eui string, report valveReport, clock valveObservationClock) error {
 	if clock.receipt.bootID == "" {
 		return nil
 	}
-	tx, err := b.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	rows, err := queryZones(ctx, tx, `SELECT expectation_id,commanded_at,transport_json FROM valve_actuation_expectations
 		WHERE UPPER(device_eui)=? ORDER BY rowid`, eui)
 	if err != nil {
@@ -107,6 +102,9 @@ func (b *backend) observeValveCloseEvidence(ctx context.Context, eui string, rep
 		if !valveCloseEvidenceFits(row, transport, report.at, clock) {
 			continue
 		}
+		if previous := valveInstant(transport.Get("closed_observation").Get("observed_at").OrEmpty().MustString()); !previous.IsZero() && !report.at.After(previous) {
+			continue
+		}
 		transport.Set(p("closed_observation", evidence))
 		if _, err := tx.ExecContext(ctx, `UPDATE valve_actuation_expectations
 			SET observed_close_at=?,reconciliation_state='OBSERVED_CLOSED',transport_json=? WHERE expectation_id=?`,
@@ -114,7 +112,7 @@ func (b *backend) observeValveCloseEvidence(ctx context.Context, eui string, rep
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func valveCloseEvidenceFits(row, transport jsvalue.Value, reported time.Time, clock valveObservationClock) bool {

@@ -52,11 +52,13 @@ func (b *backend) ingestSTREGA(ctx context.Context, uplink ingest.Uplink) (func(
 		}
 		defer unlock()
 
-		// Valve ACK ledger and Process STREGA consume separate wires. A throw
-		// in either wire must leave the other free to process the same uplink.
-		ackErr := b.recordValveACK(ctx, event, uplink.Received)
-		reportErr := b.reportSTREGA(ctx, event, info, isGen2, uplink.Received)
-		return errors.Join(ackErr, reportErr)
+		return uplink.WithDeviceReplay(valveWriterKey(key), func() error {
+			// The two flow wires remain independent. Only a durable report
+			// failure requests MQTT redelivery.
+			ackErr := b.recordValveACK(ctx, event, uplink.Received)
+			reportErr := b.reportSTREGA(ctx, event, info, isGen2, uplink.Received)
+			return errors.Join(ackErr, reportErr)
+		})
 	}, nil
 }
 
@@ -82,11 +84,8 @@ func (b *backend) reportSTREGA(ctx context.Context, event, info jsvalue.Value, i
 	if stregaProfileKind(info) != valveType {
 		return nil
 	}
-	// The shared guard records the key before the device lookup, so a
-	// STREGA-named uplink for any device takes a slot in the KIWI capacity.
-	if b.dedup.IsDuplicate("strega", event, eui, eventTraceNow().UnixMilli()) {
-		return nil
-	}
+	// The transaction's unique key is the duplicate check. A process-local
+	// pre-write hit cannot tell whether this delivery ever committed.
 	decoded := event.Get("object")
 	if len(decoded.Fields) == 0 && len(decoded.List) == 0 {
 		if isGen2 {
@@ -97,7 +96,7 @@ func (b *backend) reportSTREGA(ctx context.Context, event, info jsvalue.Value, i
 			return nil
 		}
 	}
-	return b.ingestValveReport(ctx, eui, event, decoded, isGen2, received)
+	return ingest.ReplayOnError(b.ingestValveReport(ctx, eui, event, decoded, isGen2, received))
 }
 
 func (b *backend) ingestValveReport(ctx context.Context, eui string, event, decoded jsvalue.Value, gen2 bool, received time.Time) error {
@@ -123,43 +122,44 @@ func (b *backend) ingestValveReport(ctx context.Context, eui string, event, deco
 		}
 	}
 
-	tx, err := b.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var kind string
-	err = tx.QueryRowContext(ctx, "SELECT type_id FROM devices WHERE deveui=? AND deleted_at IS NULL", eui).Scan(&kind)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && kind != valveType) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	inserted, err := tx.ExecContext(ctx, `INSERT INTO device_data(deveui, recorded_at, ambient_temperature, relative_humidity, bat_pct, uplink_key)
-		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(deveui, uplink_key) WHERE uplink_key IS NOT NULL DO NOTHING`,
-		eui, report.recordedAt, temp, humidity, battery, report.key)
-	if err != nil {
-		return err
-	}
-	count, err := inserted.RowsAffected()
-	if err != nil {
-		return err
-	}
+	// Keep the connection through a failed COMMIT so SQLite can roll back
+	// before another device uses it. A keyed replay skips both the history
+	// insert and the reported-state update.
 	var clock valveObservationClock
-	if state != "" {
+	err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+		var kind string
+		err := tx.QueryRowContext(ctx, "SELECT type_id FROM devices WHERE deveui=? AND deleted_at IS NULL", eui).Scan(&kind)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && kind != valveType) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		inserted, err := tx.ExecContext(ctx, `INSERT INTO device_data(deveui, recorded_at, ambient_temperature, relative_humidity, bat_pct, uplink_key)
+			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(deveui, uplink_key) WHERE uplink_key IS NOT NULL DO NOTHING`,
+			eui, report.recordedAt, temp, humidity, battery, report.key)
+		if err != nil {
+			return err
+		}
+		count, err := inserted.RowsAffected()
+		if err != nil || state == "" {
+			return err
+		}
 		clock = b.checkValveObservationClock()
 		if count > 0 {
-			if err := recordValveObservation(ctx, tx, eui, state, report, clock); err != nil {
-				return err
-			}
+			return recordValveObservation(ctx, tx, eui, state, report, clock)
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return err
 	}
+	// Retain the post-commit CLOSE proof path. A duplicate may complete
+	// evidence work interrupted after the history/state transaction.
 	if state == "CLOSED" && clock.trusted(report.at) {
-		return b.observeValveCloseEvidence(ctx, eui, report, clock)
+		return b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+			return observeValveCloseEvidence(ctx, tx, eui, report, clock)
+		})
 	}
 	return nil
 }
@@ -260,7 +260,7 @@ func valveEnvironment(decoded jsvalue.Value, gen2 bool) (temperature, humidity, 
 	return
 }
 
-func recordValveObservation(ctx context.Context, tx *farmTx, eui, state string, report valveReport, clock valveObservationClock) error {
+func recordValveObservation(ctx context.Context, tx planWriter, eui, state string, report valveReport, clock valveObservationClock) error {
 	var raw sql.NullString
 	err := tx.QueryRowContext(ctx, "SELECT conditional_control_json FROM valve_settings WHERE device_eui=?", eui).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -356,7 +356,7 @@ func recordValveObservation(ctx context.Context, tx *farmTx, eui, state string, 
 	return writeValveObservation(ctx, tx, eui, state, report.recordedAt, control, observation)
 }
 
-func writeValveObservation(ctx context.Context, tx *farmTx, eui, state, at string, control, observation jsvalue.Value) error {
+func writeValveObservation(ctx context.Context, tx planWriter, eui, state, at string, control, observation jsvalue.Value) error {
 	_, err := tx.ExecContext(ctx, `UPDATE devices SET current_state=?, updated_at=?, sync_version=COALESCE(sync_version,0)+1
 		WHERE deveui=? AND COALESCE(UPPER(current_state),'')<>?`, state, at, eui, state)
 	if err != nil {
@@ -366,7 +366,7 @@ func writeValveObservation(ctx context.Context, tx *farmTx, eui, state, at strin
 	return writePlanControl(ctx, tx, eui, control)
 }
 
-func openValveObservation(ctx context.Context, tx *farmTx, eui string, report valveReport, receipt valveClockReceipt, proof jsvalue.Value, control *jsvalue.Value, linked jsvalue.Value) (string, error) {
+func openValveObservation(ctx context.Context, tx planWriter, eui string, report valveReport, receipt valveClockReceipt, proof jsvalue.Value, control *jsvalue.Value, linked jsvalue.Value) (string, error) {
 	p := jsvalue.Property
 	if linked.Truthy() {
 		rows, err := queryZones(ctx, tx, `SELECT expectation_id,command_id,observed_open_at,transport_json
@@ -451,7 +451,7 @@ func openValveObservation(ctx context.Context, tx *farmTx, eui string, report va
 	return id, observeValveIncident(ctx, tx, eui, control, id, report.recordedAt)
 }
 
-func markValveObservedOpen(ctx context.Context, tx *farmTx, row, transport, observation jsvalue.Value, at string) error {
+func markValveObservedOpen(ctx context.Context, tx planWriter, row, transport, observation jsvalue.Value, at string) error {
 	transport.Set(jsvalue.Property("observation", observation))
 	_, err := tx.ExecContext(ctx, `UPDATE valve_actuation_expectations SET observed_open_at=COALESCE(observed_open_at,?),
 		reconciliation_state='OBSERVED_RUNNING', transport_json=? WHERE expectation_id=?`,
@@ -463,7 +463,7 @@ func markValveObservedOpen(ctx context.Context, tx *farmTx, row, transport, obse
 	return err
 }
 
-func insertReportedValveRun(ctx context.Context, tx *farmTx, eui, anchor string, observed, proof, untrusted jsvalue.Value, reason string) (string, error) {
+func insertReportedValveRun(ctx context.Context, tx planWriter, eui, anchor string, observed, proof, untrusted jsvalue.Value, reason string) (string, error) {
 	transport := jsvalue.Obj(
 		jsvalue.Property("physical_run", jsvalue.Obj(
 			jsvalue.Property("version", jsvalue.Num(1)),
@@ -559,7 +559,7 @@ func valveOccurrenceMatches(occurrence, row, snapshot jsvalue.Value, eui string)
 		valveJSON(evidence.Get("effect_snapshot")) == valveJSON(snapshot)
 }
 
-func closeValveObservation(ctx context.Context, tx *farmTx, eui, id string, at, proof jsvalue.Value) error {
+func closeValveObservation(ctx context.Context, tx planWriter, eui, id string, at, proof jsvalue.Value) error {
 	var command, trigger, opened, raw sql.NullString
 	err := tx.QueryRowContext(ctx, `SELECT command_id, trigger, observed_open_at, transport_json
 		FROM valve_actuation_expectations WHERE expectation_id=? AND UPPER(device_eui)=? AND observed_close_at IS NULL`,
@@ -613,7 +613,7 @@ func closeValveObservation(ctx context.Context, tx *farmTx, eui, id string, at, 
 	return nil
 }
 
-func recordPhysicalValveRun(ctx context.Context, tx *farmTx, eui, id, trigger string, opened sql.NullString, at jsvalue.Value) error {
+func recordPhysicalValveRun(ctx context.Context, tx planWriter, eui, id, trigger string, opened sql.NullString, at jsvalue.Value) error {
 	reason := "unexplained_on_valve_run"
 	if trigger == "on_valve_schedule" {
 		reason = "on_valve_schedule_run"
@@ -647,7 +647,7 @@ func appendValveReport(observation *jsvalue.Value, report valveReport, state, re
 	observation.Set(p("untrusted_reports", jsvalue.Arr(reports...)))
 }
 
-func recordUntrustedValveReport(ctx context.Context, tx *farmTx, eui, state, reason string, report valveReport, control, observation jsvalue.Value, clock valveObservationClock) error {
+func recordUntrustedValveReport(ctx context.Context, tx planWriter, eui, state, reason string, report valveReport, control, observation jsvalue.Value, clock valveObservationClock) error {
 	anchor := valveISO(clock.now)
 	proof := clock.proof()
 	appendValveReport(&observation, report, state, reason, false, proof)
@@ -674,7 +674,7 @@ func recordUntrustedValveReport(ctx context.Context, tx *farmTx, eui, state, rea
 	return writeValveObservation(ctx, tx, eui, state, anchor, control, observation)
 }
 
-func attachValveUntrustedReport(ctx context.Context, tx *farmTx, eui, state, reason, anchor string, identity, proof, control jsvalue.Value) (bool, int, error) {
+func attachValveUntrustedReport(ctx context.Context, tx planWriter, eui, state, reason, anchor string, identity, proof, control jsvalue.Value) (bool, int, error) {
 	conditional, err := valveConditionallyConfigured(ctx, tx, eui, control)
 	if err != nil || conditional {
 		return false, 0, err

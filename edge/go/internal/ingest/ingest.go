@@ -4,6 +4,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -22,11 +23,50 @@ const Topic = "application/+/device/+/event/up"
 
 const dispatchBacklog = 1024
 const maxAdmitted = dispatchBacklog + 1
+const replayBackoff = 250 * time.Millisecond
+
+var errReplay = errors.New("durable uplink needs broker redelivery")
 
 type Uplink struct {
 	Topic    string
 	Payload  []byte
 	Received time.Time
+	replay   *localConnection // set for broker QoS 1 deliveries
+}
+
+// ReplayOnError marks a failed durable effect. Malformed input and the
+// legacy ordered handler errors do not request broker redelivery.
+func ReplayOnError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", errReplay, err)
+}
+
+// WithDeviceReplay must run under the device writer. Once a durable write
+// fails, leave later reports for that device to the broker, in arrival order.
+// A different device can still write before this connection is recycled.
+func (u Uplink) WithDeviceReplay(device string, write func() error) error {
+	if u.replay == nil {
+		return write()
+	}
+	c := u.replay
+	c.mu.Lock()
+	_, failed := c.failedDevices[device]
+	c.mu.Unlock()
+	if failed {
+		return errReplay
+	}
+	err := write()
+	if errors.Is(err, errReplay) {
+		c.mu.Lock()
+		if c.failedDevices == nil {
+			c.failedDevices = make(map[string]struct{})
+		}
+		c.failedDevices[device] = struct{}{}
+		c.mu.Unlock()
+	}
+	return err
 }
 
 type Handler func(ctx context.Context, u Uplink) error
@@ -43,6 +83,7 @@ type named struct {
 type delivery struct {
 	uplink Uplink
 	ack    func()
+	conn   *localConnection
 }
 
 type Service struct {
@@ -62,6 +103,7 @@ type Service struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	client    mqtt.Client
+	conn      *localConnection
 	ready     chan struct{}
 	readyOnce sync.Once
 }
@@ -109,9 +151,13 @@ func (s *Service) Start(ctx context.Context, brokerURL, clientID string, beforeD
 		if err != nil {
 			return nil, err
 		}
-		// A cancelled backend must close even a socket still waiting for
-		// CONNACK, which Paho's Disconnect cannot reach.
-		stop := context.AfterFunc(s.ctx, func() {
+		// Paho v1.5.1 stops the old ordered router before dialing again.
+		// Bind even PUBLISH before SUBACK to the socket that received it.
+		connCtx, cancel := context.WithCancel(s.ctx)
+		local := &localConnection{Conn: conn, ctx: connCtx, cancel: cancel}
+		context.AfterFunc(connCtx, func() {
+			s.wakeReceivers()
+			// Disconnect cannot reach a socket still waiting for CONNACK.
 			defer func() {
 				if p := recover(); p != nil {
 					log.Printf("close local MQTT panic: %v", p)
@@ -119,7 +165,10 @@ func (s *Service) Start(ctx context.Context, brokerURL, clientID string, beforeD
 			}()
 			conn.Close()
 		})
-		return &localConnection{Conn: conn, stop: stop}, nil
+		s.mu.Lock()
+		s.conn = local
+		s.mu.Unlock()
+		return local, nil
 	})
 	opts.SetOnConnectHandler(func(c mqtt.Client) {
 		token := c.Subscribe(Topic, 1, nil)
@@ -140,23 +189,29 @@ func (s *Service) Start(ctx context.Context, brokerURL, clientID string, beforeD
 
 type localConnection struct {
 	net.Conn
-	stop func() bool
+	ctx    context.Context
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	// Bounded by the reports dispatched on this socket before recycling it.
+	failedDevices map[string]struct{}
 }
 
 func (c *localConnection) Close() error {
-	c.stop()
+	c.cancel()
 	return c.Conn.Close()
+}
+
+func (s *Service) wakeReceivers() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.idle.Broadcast()
 }
 
 func (s *Service) startDispatch(ctx context.Context) {
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.queue = make(chan delivery, dispatchBacklog)
 	s.done = make(chan struct{})
-	context.AfterFunc(s.ctx, func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.idle.Broadcast()
-	})
+	context.AfterFunc(s.ctx, s.wakeReceivers)
 	go func() {
 		defer close(s.done)
 		defer func() {
@@ -179,7 +234,12 @@ func (s *Service) Ready() <-chan struct{} { return s.ready }
 
 func (s *Service) receive(_ mqtt.Client, m mqtt.Message) {
 	s.mu.Lock()
-	if s.stopped || s.ctx.Err() != nil {
+	conn := s.conn
+	ctx := s.ctx
+	if conn != nil {
+		ctx = conn.ctx
+	}
+	if s.stopped || ctx.Err() != nil {
 		s.mu.Unlock()
 		return
 	}
@@ -189,27 +249,30 @@ func (s *Service) receive(_ mqtt.Client, m mqtt.Message) {
 	defer s.receivers.Done()
 
 	u := Uplink{Topic: m.Topic(), Payload: append([]byte(nil), m.Payload()...), Received: time.Now()}
+	if conn != nil && m.Qos() == 1 {
+		u.replay = conn
+	}
 	s.dispatch(s.onReceipt, u)
-	if !s.admit() {
+	if !s.admit(ctx) {
 		s.finish(false)
 		return
 	}
 	select {
-	case s.queue <- delivery{uplink: u, ack: m.Ack}:
-	case <-s.ctx.Done():
+	case s.queue <- delivery{uplink: u, ack: m.Ack, conn: conn}:
+	case <-ctx.Done():
 		s.finish(true)
 	}
 }
 
 // Count work that left the channel and is awaiting a writer or PUBACK against
 // the same budget as the original channel plus its one active delivery.
-func (s *Service) admit() bool {
+func (s *Service) admit(ctx context.Context) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for s.admitted == maxAdmitted && s.ctx.Err() == nil {
+	for s.admitted == maxAdmitted && ctx.Err() == nil {
 		s.idle.Wait()
 	}
-	if s.ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return false
 	}
 	s.admitted++
@@ -233,7 +296,7 @@ func (s *Service) write(d delivery, previous <-chan struct{}) <-chan struct{} {
 		default:
 		}
 		if previous == nil {
-			s.complete(d)
+			s.complete(d, nil)
 			return nil
 		}
 	}
@@ -244,26 +307,40 @@ func (s *Service) write(d delivery, previous <-chan struct{}) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		var err error
 		if work != nil {
-			s.handle(named{s.deferred, func(context.Context, Uplink) error { return work() }}, d.uplink)
+			err = s.handle(named{s.deferred, func(context.Context, Uplink) error { return work() }}, d.uplink)
 		}
 		if previous != nil {
 			<-previous
 		}
-		s.complete(d)
+		s.complete(d, err)
 	}()
 	return done
 }
 
-func (s *Service) complete(d delivery) {
+func (s *Service) complete(d delivery, err error) {
 	defer s.finish(true)
-	// Pending frames stay available to the broker across a backend switch.
-	if s.ctx.Err() == nil {
-		s.handle(named{"PUBACK", func(context.Context, Uplink) error {
-			d.ack()
-			return nil
-		}}, d.uplink)
+	if s.ctx.Err() != nil || (d.conn != nil && d.conn.ctx.Err() != nil) {
+		return
 	}
+	if c := d.uplink.replay; c != nil && errors.Is(err, errReplay) {
+		// At the head of the completion chain, leave this packet and its
+		// suffix unacknowledged. Back off outside the device writer. Paho
+		// resumes the persistent session after the transport closes.
+		timer := time.NewTimer(replayBackoff)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			c.Close()
+		case <-c.ctx.Done():
+		}
+		return
+	}
+	s.handle(named{"PUBACK", func(context.Context, Uplink) error {
+		d.ack()
+		return nil
+	}}, d.uplink)
 }
 
 func (s *Service) dispatch(handlers []named, u Uplink) {
@@ -275,10 +352,12 @@ func (s *Service) dispatch(handlers []named, u Uplink) {
 	}
 }
 
-func (s *Service) handle(h named, u Uplink) {
-	if err := run(s.ctx, h, u); err != nil {
+func (s *Service) handle(h named, u Uplink) error {
+	err := run(s.ctx, h, u)
+	if err != nil && err != errReplay {
 		log.Printf("ingest %s: %v", h.name, err)
 	}
+	return err
 }
 
 func (s *Service) finish(admitted bool) {

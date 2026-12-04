@@ -7,10 +7,9 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-// Node-RED's osi-uplink-dedup-guard keeps one guard per process
-// (DEFAULT_MAX_ENTRIES, DEFAULT_TTL_MS), shared by every decoder that writes
-// device_data; keys are namespaced by source, so the decoders share only the
-// capacity. A key stays recorded when the write after it fails.
+// Match Node-RED's in-memory guard limits and source-scoped hints. A key
+// stays recorded when the write after it fails, so durable retries must
+// use a database key instead.
 const (
 	DedupMaxEntries = 2000
 	DedupTTLMillis  = 10 * 60 * 1000
