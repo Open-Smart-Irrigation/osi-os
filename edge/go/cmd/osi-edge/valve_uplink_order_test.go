@@ -18,7 +18,8 @@ func TestDeferredSTREGAPreservesDeviceArrivalOrder(t *testing.T) {
 	}
 	defer db.Close()
 	if _, err := db.ExecContext(ctx, `INSERT INTO devices(deveui,name,type_id,current_state,created_at,updated_at)
-		VALUES (?,'Test valve','STREGA_VALVE','CLOSED','2026-01-01','2026-01-01')`, writerTestA); err != nil {
+		VALUES (?, 'Test valve A', 'STREGA_VALVE', 'CLOSED', '2026-01-01', '2026-01-01'),
+		       (?, 'Test valve B', 'STREGA_VALVE', 'OPEN', '2026-01-01', '2026-01-01')`, writerTestA, writerTestB); err != nil {
 		t.Fatal(err)
 	}
 
@@ -43,6 +44,23 @@ func TestDeferredSTREGAPreservesDeviceArrivalOrder(t *testing.T) {
 	b.valves.mu.Unlock()
 	if depth != 3 {
 		t.Errorf("device writer depth %d, want holder and two registered reports", depth)
+	}
+
+	// The untagged handler also has to persist a different valve's report
+	// while both same-device registrations still wait behind A's holder.
+	other := prepare(writerTestB, 303, 0, secondAt)
+	bDone := make(chan error, 1)
+	go func() { bDone <- other() }()
+	if err := awaitWriter(t, bDone); err != nil {
+		t.Fatal(err)
+	}
+	var bReported string
+	var bHistory int
+	if err := db.QueryRowContext(ctx, `SELECT current_state,
+		(SELECT count(*) FROM device_data WHERE deveui=devices.deveui)
+		FROM devices WHERE deveui=?`, writerTestB).Scan(&bReported, &bHistory); err != nil ||
+		bReported != "CLOSED" || bHistory != 1 {
+		t.Fatalf("valve B while A is held: state=%q history=%d err=%v", bReported, bHistory, err)
 	}
 
 	secondStarted := make(chan struct{})

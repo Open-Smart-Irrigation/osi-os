@@ -76,7 +76,7 @@ type qos1Msg struct {
 	ack  func()
 }
 
-func (m qos1Msg) QoS() byte       { return 1 }
+func (m qos1Msg) Qos() byte       { return 1 }
 func (m qos1Msg) Payload() []byte { return []byte(m.body) }
 func (m qos1Msg) Ack()            { m.ack() }
 
