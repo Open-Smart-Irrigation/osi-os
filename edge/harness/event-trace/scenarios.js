@@ -497,18 +497,18 @@ async function twoValves(h, order, operation, { once = false, blockB = false } =
   }
   h.check('A still owns its attempted open and B still reports OPEN',
     aRow?.phase === 'ATTEMPTED' && aQueue.length === 1 && aQueue[0] === heldReceipt && bReported === 'OPEN');
-  h.checkpoint('b-during-held-a', { bResponded, bQueueLength: bQueue.length });
+  let bookkeeping;
   if (!cancel && bResponded) {
     // The timed B result is already captured. Drain the two independently
     // committed B records while A is still held to fix the next admission point.
-    let bookkeeping;
     await until('B CLOSE ledger and audit committed before A releases', () => {
       bookkeeping = h.sql.closeBookkeeping(SECOND_VALVE, callB.json.command_id);
       return bookkeeping.ledger === 1 && bookkeeping.audit === 1;
     });
     assert(h.radio.held());
-    h.checkpoint('b-close-bookkeeping-committed', { ...bookkeeping, device: SECOND_VALVE });
   }
+  h.checkpoint('b-during-held-a', { bResponded, bQueueLength: bQueue.length,
+    ...(bookkeeping && { closeBookkeeping: { ...bookkeeping, device: SECOND_VALVE } }) });
   h.radio.release();
   if (h.side === 'node-red' && !cancel && !blockB) {
     // Delay each admitted callback until its predecessor's HTTP and audit
