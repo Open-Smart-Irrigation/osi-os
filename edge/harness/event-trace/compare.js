@@ -261,11 +261,42 @@ function normalizeControlled(value, identities, observeUptime, key = '', parent 
   });
 }
 
-function normalizedEntries(trace, { entries, exemptions }) {
+// This explicit observation proof also records the host kernel's uptime.
+// The fixture controls wall time and observes the same accepted open on A.
+function uplinkObservationProof(trace, event) {
+  if (trace.scenario !== 'uplink-behind-held-a' || event.type !== 'sql-effect' ||
+      event.table !== 'valve_actuation_expectations' || event.operation !== 'UPDATE') return null;
+  const row = event.row;
+  const id = trace.identities?.['open/expectation'];
+  const command = trace.identities?.['open/command'] || id;
+  const receipt = trace.identities?.['open/receipt'];
+  if (!id || !receipt || row.expectation_id !== id || row.command_id !== command ||
+      row.device_eui !== VALVE || row.reconciliation_state !== 'OBSERVED_RUNNING') return null;
+  let transport;
+  try { transport = JSON.parse(row.transport_json); } catch { return null; }
+  const observation = transport?.observation;
+  const proof = observation?.proof;
+  if (transport?.phase !== 'ACCEPTED' || transport.queue_id !== receipt ||
+      observation?.source !== 'explicit_report' || observation.report_only !== false ||
+      Date.parse(observation.observed_at) !== trace.anchor || Date.parse(proof?.checked_at) !== trace.anchor ||
+      !proof?.boot_id || proof.boot_id !== transport.attempt_receipt?.boot_id ||
+      !Number.isSafeInteger(transport.attempt_receipt.uptime_ms) || transport.attempt_receipt.uptime_ms <= 0 ||
+      !Number.isSafeInteger(proof.uptime_ms) || proof.uptime_ms < transport.attempt_receipt.uptime_ms) return null;
+  return transport;
+}
+
+function normalizedEntries(trace, { entries, exemptions }, raw) {
   const legacy = traceNormalizer(trace.identities || {});
   const identities = new Map(Object.entries(trace.identities || {}).map(([role, id]) => [id.toLowerCase(), role]));
   return entries.map(entry => {
     const { journalSeq, sqliteMs, ...event } = entry.event;
+    const transport = !raw && uplinkObservationProof(trace, event);
+    if (transport) {
+      const proof = transport.observation.proof;
+      exemptions.push({ rule: 'held-valve-uplink-observation-host-uptime', at: point(entry), uptimeMs: proof.uptime_ms });
+      proof.uptime_ms = '<host-uptime-ms>';
+      event.row = { ...event.row, transport_json: JSON.stringify(transport) };
+    }
     const value = trace.version !== 2 ? normalizeEvent(event, legacy) :
       event.type === 'mqtt-input' ? event : normalizeControlled(event, identities, () => {
         exemptions.push({ rule: 'host-kernel-uptime-stamp', at: point(entry) });
@@ -323,7 +354,7 @@ function compareTraces(expected, actual, { raw = false, mutant = false } = {}) {
     audit: unlinked && !raw && Boolean(auditEvidence(expected) && auditEvidence(actual)), mutant };
   const a = preparedTrace(expected, policy);
   const b = preparedTrace(actual, policy);
-  return { differences: allDifferences(normalizedEntries(expected, a), normalizedEntries(actual, b)),
+  return { differences: allDifferences(normalizedEntries(expected, a, raw), normalizedEntries(actual, b, raw)),
     exemptions: { expected: a.exemptions, actual: b.exemptions } };
 }
 
@@ -336,7 +367,7 @@ function reorderEnqueue(trace) {
   return { scenario: trace.scenario, events, identities: trace.identities };
 }
 
-module.exports = { auditEvidence, compareTraces, firstDifference, firstTraceDifference, historyInsert, isIndependentValveEffect, reorderEnqueue };
+module.exports = { auditEvidence, uplinkObservationProof, compareTraces, firstDifference, firstTraceDifference, historyInsert, isIndependentValveEffect, reorderEnqueue };
 
 if (require.main === module) {
   try {

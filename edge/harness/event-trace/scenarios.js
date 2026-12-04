@@ -27,6 +27,7 @@ const ONCE_GRACE_CASES = ['once-grace-expired-in-writer', 'once-grace-still-insi
 const SCHEDULER_CASES = ['scheduler-tie', 'scheduler-tie-open-first', 'scheduler-tie-clock-first'];
 const heldAdmissions = name => {
   if (name === 'pre-reservation') return ['manual-cancel'];
+  if (DAILY_WRITE_CASES.includes(name)) return ['daily-write'];
   if (['two-valves-close-cancel-first', 'two-valves-close-open-first'].includes(name)) {
     return ['cancel-a', 'second-open-a'];
   }
@@ -150,8 +151,24 @@ async function dailyWrite(h, pause) {
     h.radio.held() && bFrame?.port === 1 && unrelated.json?.queue_id === bFrame.id && h.sql.target(SECOND_VALVE) === 'CLOSED');
   h.check('daily schedule mutation waited for the zone writer',
     !respondedWhileHeld && during.saved === start.saved && during.policyEnabled === start.policyEnabled);
+  if (unrelated.status === 202) {
+    const owner = h.sql.state().find(row => row.device_eui === SECOND_VALVE);
+    assert.equal(owner?.queue_id, bFrame?.id);
+    assert.equal(owner?.command_id, unrelated.json.command_id);
+    anchorExpectation(h, 'daily-waiter-b-close', owner);
+    await holdCloseBookkeeping(h, unrelated, h.side === 'node-red');
+  }
+  assert(h.radio.held());
   h.checkpoint('schedule-write-during-held-a', { respondedWhileHeld, state: during });
   h.radio.release();
+  if (h.side === 'node-red') {
+    await h.waitRuntime('writer-gate-wait', stimulus.id);
+    await h.finish(open);
+    await until('held A open audit committed before the daily callback', () => h.sql.openAuditCount(VALVE, 2) === 1);
+    assert.equal(open.json?.queue_id, receipt);
+    h.checkpoint('daily-writer-predecessor-settled', { receipt });
+    h.releaseGate('writer-' + stimulus.id);
+  }
   await Promise.all([h.finish(open), h.finish(write), h.finish(unrelated)]);
   await h.settle();
   const after = read();
@@ -197,7 +214,7 @@ async function uplinkBehindA(h) {
   assert(h.radio.held() && !open.responded);
   const during = { observed: reportedMs !== undefined, reportedMs, state: h.sql.reported(SECOND_VALVE),
     history: h.sql.historyCount(SECOND_VALVE) };
-  h.checkpoint('uplink-b-during-a-hold', during);
+  h.checkpoint('uplink-b-during-a-hold', { observed: during.observed, state: during.state, history: during.history });
   h.radio.release();
   await h.finish(open);
   if (!during.observed) await until('B CLOSED report after releasing A', bObserved);
@@ -205,7 +222,7 @@ async function uplinkBehindA(h) {
   h.check('B recorded the CLOSED uplink and A kept its queue receipt',
     h.sql.reported(SECOND_VALVE) === 'CLOSED' && h.sql.historyCount(SECOND_VALVE) === 1 &&
     h.sql.state().some(row => row.device_eui === VALVE && row.queue_id === receipt));
-  h.finding('uplinkProgress', { sentMs, reportedMs, latencyMs: reportedMs - sentMs, during,
+  h.finding('uplinkProgress', { sentMs, reportedMs, latencyMs: reportedMs - sentMs, boundMs: B_PROGRESS_LIMIT_MS, during,
     ...h.radio.timing(), runtime: h.runtimeEvents().filter(e =>
       e.key === valveTopic(VALVE) || e.key === valveTopic(SECOND_VALVE) || e.key.startsWith('strega-uplink/') ||
       e.key === 'strega-process-fn') });
@@ -232,7 +249,7 @@ async function onceGrace(h, crossed) {
   assert.equal(queued.wallMs - Date.parse(before.fire_at), DISCOVERY_AGE_MS);
   const releaseAt = queued.wallMs + (crossed ? 6000 : 4000);
   h.setClock(releaseAt);
-  h.checkpoint('once-clock-advanced-in-writer', { queued, releaseAt, fireAt: before.fire_at });
+  h.checkpoint('once-clock-advanced-in-writer', { queuedWallMs: queued.wallMs, releaseAt, fireAt: before.fire_at });
   h.radio.release();
   await h.finish(close);
   assert.equal(close.status, 202);
@@ -432,6 +449,21 @@ async function waitForReply(call, deadline, label) {
   }
 }
 
+async function holdCloseBookkeeping(h, call, holdAudit) {
+  if (holdAudit) {
+    await h.waitRuntime('audit-wait', 'manual');
+    assert.equal(h.sql.closeBookkeeping(SECOND_VALVE, call.json.command_id).audit, 0);
+    h.releaseGate('audit');
+  }
+  let bookkeeping;
+  await until('B CLOSE ledger and audit committed before A releases', () => {
+    bookkeeping = h.sql.closeBookkeeping(SECOND_VALVE, call.json.command_id);
+    return bookkeeping.ledger === 1 && bookkeeping.audit === 1;
+  });
+  assert(h.radio.held());
+  return { ...bookkeeping, device: SECOND_VALVE };
+}
+
 async function twoValves(h, order, operation, { once = false, blockB = false } = {}) {
   const cancel = operation === 'cancel';
   const requestB = cancel ? cancelFor(SECOND_VALVE, 'cancel-b') :
@@ -497,23 +529,10 @@ async function twoValves(h, order, operation, { once = false, blockB = false } =
   }
   h.check('A still owns its attempted open and B still reports OPEN',
     aRow?.phase === 'ATTEMPTED' && aQueue.length === 1 && aQueue[0] === heldReceipt && bReported === 'OPEN');
-  let bookkeeping;
-  if (!cancel && bResponded) {
-    if (h.side === 'node-red' && !blockB) {
-      await h.waitRuntime('audit-wait', 'manual');
-      assert.equal(h.sql.closeBookkeeping(SECOND_VALVE, callB.json.command_id).audit, 0);
-      h.releaseGate('audit');
-    }
-    // The timed B result is already captured. Drain the two independently
-    // committed B records while A is still held to fix the next admission point.
-    await until('B CLOSE ledger and audit committed before A releases', () => {
-      bookkeeping = h.sql.closeBookkeeping(SECOND_VALVE, callB.json.command_id);
-      return bookkeeping.ledger === 1 && bookkeeping.audit === 1;
-    });
-    assert(h.radio.held());
-  }
+  // Keep the timed B reply separate from its later bookkeeping.
+  const bookkeeping = !cancel && bResponded ? await holdCloseBookkeeping(h, callB, h.side === 'node-red' && !blockB) : null;
   h.checkpoint('b-during-held-a', { bResponded, bQueueLength: bQueue.length,
-    ...(bookkeeping && { closeBookkeeping: { ...bookkeeping, device: SECOND_VALVE } }) });
+    ...(bookkeeping && { closeBookkeeping: bookkeeping }) });
   h.radio.release();
   if (h.side === 'node-red' && !cancel && !blockB) {
     // Delay each admitted callback until its predecessor's HTTP and audit

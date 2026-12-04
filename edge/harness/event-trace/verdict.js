@@ -36,6 +36,12 @@ const expectedControls = {
     'audit-target-committed-late',
     'snapshot-after-radio-arrival',
   ],
+  'uplink-behind-held-a': [
+    'uplink-observation-host-uptime-varies',
+    'uplink-observation-zero-uptime',
+    'uplink-observation-before-attempt',
+    'uplink-observation-wrong-proof-clock',
+  ],
   'restart-open-young': ['restart-substituted-queue-receipt'],
   'restart-open-old': ['restart-missing-unknown'],
   'scheduler-tie': [
@@ -122,6 +128,9 @@ function proof(file, profile, expectedHead) {
         const f = run.findings.uplinkProgress;
         requireEvidence(f && Number.isFinite(f.latencyMs), location + ' missing B report observation');
         assert(f.heldMs < f.sentMs && f.sentMs <= f.reportedMs && (f.reportedMs < f.releaseMs) === f.during.observed, location);
+        assert(f.during.observed && f.during.state === 'CLOSED' && f.during.history === 1 &&
+          f.boundMs === 1000 && f.latencyMs === f.reportedMs - f.sentMs && f.latencyMs <= f.boundMs,
+        location + ' B CLOSED report and history missed the held-A deadline');
         summary.uplinks ??= [];
         summary.uplinks.push({ side: run.side, pass: run.pass, observedBeforeRelease: f.during.observed, latencyMs: f.latencyMs });
       }

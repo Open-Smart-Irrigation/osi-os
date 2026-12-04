@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { auditEvidence, compareTraces, historyInsert, isIndependentValveEffect } = require('./compare');
+const { auditEvidence, uplinkObservationProof, compareTraces, historyInsert, isIndependentValveEffect } = require('./compare');
 const { compareSchedulerOutcome } = require('./scheduler-outcome');
 
 const accepted = e => e.table === 'valve_actuation_expectations' && e.operation === 'UPDATE' &&
@@ -120,6 +120,27 @@ function measuredControls(oracle, candidate, directory) {
     transport.queue_id = 'a2200000-0000-4000-8000-000000000001';
     events[index].row.transport_json = JSON.stringify(transport);
     trial('restart-substituted-queue-receipt', candidate, copy(candidate, events), [['actual', index]]);
+  }
+
+  if (candidate.scenario === 'uplink-behind-held-a') {
+    const index = candidate.events.findIndex(event => uplinkObservationProof(candidate, event));
+    if (index < 0) throw new Error('missing measured uptime proof for A valve observation');
+    function withProof(fields) {
+      const events = structuredClone(candidate.events);
+      const transport = JSON.parse(events[index].row.transport_json);
+      Object.assign(transport.observation.proof, fields);
+      events[index].row.transport_json = JSON.stringify(transport);
+      return copy(candidate, events);
+    }
+    const transport = uplinkObservationProof(candidate, candidate.events[index]);
+    const proof = transport.observation.proof;
+    trial('uplink-observation-host-uptime-varies', candidate, withProof({ uptime_ms: proof.uptime_ms + 1 }),
+      [['actual', index]], true);
+    trial('uplink-observation-zero-uptime', candidate, withProof({ uptime_ms: 0 }), [['actual', index]]);
+    trial('uplink-observation-before-attempt', candidate,
+      withProof({ uptime_ms: transport.attempt_receipt.uptime_ms - 1 }), [['actual', index]]);
+    trial('uplink-observation-wrong-proof-clock', candidate,
+      withProof({ checked_at: new Date(candidate.anchor + 1000).toISOString() }), [['actual', index]]);
   }
 
   if (candidate.scenario === 'scheduler-tie') {
