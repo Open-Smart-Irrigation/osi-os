@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
 import { devicesAPI, valvesAPI } from '../../../services/api';
@@ -6,7 +6,7 @@ import { useSessionFence } from '../../../contexts/AuthSessionDataBoundary';
 import type { ValveSchedule, ValveSummary } from '../../../types/farming';
 import { deriveValveGlyphState } from './valveState';
 import { ValveTile } from './ValveTile';
-import { ValveOpenDialog } from './ValveOpenDialog';
+import { ValveOpenDialog, type ValveOpenFollowUp } from './ValveOpenDialog';
 import { ValveScheduleDialog } from './ValveScheduleDialog';
 import { ValveScheduleOverview } from './ValveScheduleOverview';
 import { ValveSettingsDialog } from './ValveSettingsDialog';
@@ -40,7 +40,7 @@ export interface ValveControlPanelProps {
   onOpenPolicyEditor?: (valve: ValveSummary, schedule?: ValveSchedule) => void;
 }
 
-type DialogKind = 'open' | 'schedule' | 'settings' | 'service' | null;
+type DialogKind = 'open' | 'schedule' | 'settings' | 'service';
 
 const valvesFetcher = fetchValveReading;
 
@@ -63,8 +63,10 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
 
   const [, refreshClock] = useState(0);
   const nowMs = Date.now();
-  const [dialogEui, setDialogEui] = useState<string | null>(null);
-  const [dialogKind, setDialogKind] = useState<DialogKind>(null);
+  // Each opening is a new object, so a late completion can tell its own dialog from a newer one.
+  const [dialog, setDialog] = useState<{ eui: string; kind: DialogKind } | null>(null);
+  const openInFlight = useRef(new Set<string>());
+  const openFollowUps = useRef(new Map<string, Promise<void>>());
   const [actionBusyEui, setActionBusyEui] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cancelNotice, setCancelNotice] = useState<{ name: string; result: ValveCancelResult } | null>(null);
@@ -84,14 +86,16 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
   }, [hasLiveValve]);
 
   const selectedValve = useMemo(
-    () => (valves ?? []).find((v) => v.deviceEui === dialogEui) ?? null,
-    [valves, dialogEui],
+    () => (valves ?? []).find((v) => v.deviceEui === dialog?.eui) ?? null,
+    [valves, dialog],
   );
 
-  const closeDialog = () => {
-    setDialogEui(null);
-    setDialogKind(null);
-  };
+  // Opening what is already open keeps its object, so its own completion still closes it.
+  const openDialog = (eui: string, kind: DialogKind) => setDialog((current) => (
+    current?.eui === eui && current.kind === kind ? current : { eui, kind }
+  ));
+
+  const closeDialog = () => setDialog((current) => (current === dialog ? null : current));
 
   const refresh = async () => {
     await mutate();
@@ -119,31 +123,49 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
     mutate().catch((refreshErr) => console.warn('Failed to refresh the valve list after an unanswered open', refreshErr));
   };
 
-  const handleOpenSubmit = async (minutes: number) => {
+  // Settles with the command alone, so the dialog is locked no longer than the request.
+  const handleOpenSubmit = async (minutes: number): Promise<ValveOpenFollowUp | void> => {
     if (!selectedValve) return;
+    const { deviceEui } = selectedValve;
     // A dialog that was already open when another surface's open timed out must not send.
-    if (isValveOpenHeld(selectedValve.deviceEui)) { reportUnknownOpen(); return; }
+    if (isValveOpenHeld(deviceEui)) { reportUnknownOpen(); return; }
+    // One open per valve at a time, whichever dialog instance asks.
+    if (openInFlight.current.has(deviceEui)) throw new Error('An open command for this valve is still in flight');
+    openInFlight.current.add(deviceEui);
     try {
-      await devicesAPI.controlValve(selectedValve.deviceEui, { action: 'OPEN_FOR_DURATION', duration_seconds: minutes * 60 });
+      await devicesAPI.controlValve(deviceEui, { action: 'OPEN_FOR_DURATION', duration_seconds: minutes * 60 });
     } catch (err) {
       if (!isUnknownValveOutcome(err)) throw err;
       // The API starts the hold on a timeout; doing it here as well keeps the panel right
       // when the API layer is replaced (tests) and costs nothing when it is not.
-      if (isNoAnswerTimeout(err)) holdValveOpen(selectedValve.deviceEui);
+      if (isNoAnswerTimeout(err)) holdValveOpen(deviceEui);
       reportUnknownOpen();
       return;
+    } finally {
+      openInFlight.current.delete(deviceEui);
     }
-    // The open command already succeeded at this point — a failure saving the "remember this
-    // duration" preference is not worth surfacing as an open failure (which would keep the
-    // dialog open and imply the valve didn't actually open).
-    try {
-      // #378: a second write after an await; skip it if the session ended.
-      sessionFence();
-      await valvesAPI.updateSettings(selectedValve.deviceEui, { defaultOpenMinutes: minutes });
-    } catch (err) {
-      console.warn('Failed to save the default open-minutes preference', err);
-    }
-    await refresh();
+    return () => queueOpenFollowUp(deviceEui, minutes);
+  };
+
+  // The open command already succeeded at this point. Neither a failed save of the "remember
+  // this duration" preference nor a failed reload is an open failure, and neither touches a
+  // dialog. One valve's follow-ups run in order, so an older duration cannot be saved last.
+  const queueOpenFollowUp = (deviceEui: string, minutes: number) => {
+    const previous = openFollowUps.current.get(deviceEui) ?? Promise.resolve();
+    openFollowUps.current.set(deviceEui, previous.then(async () => {
+      try {
+        // #378: a second write after an await; skip it if the session ended.
+        sessionFence();
+        await valvesAPI.updateSettings(deviceEui, { defaultOpenMinutes: minutes });
+      } catch (err) {
+        console.warn('Failed to save the default open-minutes preference', err);
+      }
+      try {
+        await refresh();
+      } catch (err) {
+        console.warn('Failed to refresh the valve list after an open', err);
+      }
+    }));
   };
 
   // A cancel reports its outcome and flush collateral (D19/Q01 = (a)); a handed-off or
@@ -191,14 +213,14 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
       <ValveOpenDialog
         key={`open-${selectedValve.deviceEui}`}
         valve={selectedValve}
-        open={dialogKind === 'open'}
+        open={dialog?.kind === 'open'}
         onClose={closeDialog}
         onSubmit={handleOpenSubmit}
       />
       <ValveScheduleDialog
         key={`schedule-${selectedValve.deviceEui}`}
         valve={selectedValve}
-        open={dialogKind === 'schedule'}
+        open={dialog?.kind === 'schedule'}
         onClose={closeDialog}
         onChanged={refresh}
         onOpenPolicyEditor={schedule => {
@@ -209,7 +231,7 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
       <ValveSettingsDialog
         key={`settings-${selectedValve.deviceEui}`}
         valve={selectedValve}
-        open={dialogKind === 'settings'}
+        open={dialog?.kind === 'settings'}
         onClose={closeDialog}
         onChanged={refresh}
       />
@@ -218,7 +240,7 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
       <ValveServiceDialog
         key={`service-${selectedValve.deviceEui}`}
         valve={selectedValve}
-        open={dialogKind === 'service'}
+        open={dialog?.kind === 'service'}
         onClose={closeDialog}
         onChanged={refresh}
       />
@@ -269,10 +291,10 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
               valve={valve}
               nowMs={nowMs}
               busy={actionBusyEui === valve.deviceEui}
-              onOpen={() => { setDialogEui(valve.deviceEui); setDialogKind('open'); }}
-              onSchedule={() => { setDialogEui(valve.deviceEui); setDialogKind('schedule'); }}
-              onSettings={() => { setDialogEui(valve.deviceEui); setDialogKind('settings'); }}
-              onService={() => { setDialogEui(valve.deviceEui); setDialogKind('service'); }}
+              onOpen={() => openDialog(valve.deviceEui, 'open')}
+              onSchedule={() => openDialog(valve.deviceEui, 'schedule')}
+              onSettings={() => openDialog(valve.deviceEui, 'settings')}
+              onService={() => openDialog(valve.deviceEui, 'service')}
               onCancel={() => handleCancel(valve)}
               onSkipToday={() => runAction(valve.deviceEui, () => valvesAPI.setSchedulerStatus(valve.deviceEui, 'SKIP_TODAY'))}
               onPause={() => runAction(valve.deviceEui, () => valvesAPI.setSchedulerStatus(valve.deviceEui, 'DEACTIVATED'))}
@@ -294,7 +316,7 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
       {valves && valves.length > 0 && (
         <ValveScheduleOverview
           valves={valves}
-          onOpenValve={(valve) => { setDialogEui(valve.deviceEui); setDialogKind('schedule'); }}
+          onOpenValve={(valve) => openDialog(valve.deviceEui, 'schedule')}
           onOpenPolicyEditor={(valve, schedule) => onOpenPolicyEditor?.(valve, schedule)}
         />
       )}

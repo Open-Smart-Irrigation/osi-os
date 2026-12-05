@@ -18,7 +18,7 @@ vi.mock('react-i18next', () => ({
       'commandNoAnswer.open': NO_ANSWER_OPEN,
       'stregaValve.failedToOpen': 'Failed to open valve',
       'stregaValve.openFor': 'Open for 5 min',
-      'stregaValve.confirmOpen': 'Confirm open',
+      'openDialog.confirm': 'Confirm open',
     } as Record<string, string>)[key] ?? options?.defaultValue ?? key,
     i18n: { language: 'en' },
   }),

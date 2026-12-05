@@ -4,6 +4,7 @@ import type { Device, StregaModel, ValveSummary } from '../../types/farming';
 import { devicesAPI, stregaAPI, valveAPI, type IrrigationActuation } from '../../services/api';
 import { holdValveOpen, isNoAnswerTimeout, isUnknownValveOutcome, isValveOpenHeld, useValveOpenHeld } from '../../services/valveCommandHold';
 import { useDismissOnPointerDown } from '../../hooks/useDismissOnPointerDown';
+import { ValveOpenDialog, type ValveOpenTarget } from './valves/ValveOpenDialog';
 import { useTranslation } from 'react-i18next';
 import { DeviceCardFooter } from './shared/DeviceCardFooter';
 import { EditableName } from './shared/EditableName';
@@ -41,6 +42,10 @@ interface StregaValveCardProps {
 
 const MAX_STREGA_INTERVAL_MINUTES = 255;
 const MAX_STREGA_TIMED_ACTION_AMOUNT = 255;
+
+function isInvalidOpenDuration(durationMinutes: number): boolean {
+  return !Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 255;
+}
 
 type RecognizedStregaModel = StregaModel | 'UNKNOWN';
 type TimedActionUnit = 'seconds' | 'minutes' | 'hours';
@@ -768,10 +773,12 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
     onUpdate();
   };
   const [loading, setLoading] = useState<'OPEN' | null>(null);
-  // One tap must not move water. The Valve control panel already requires an explicit
-  // confirm (ValveOpenDialog); this card went straight to controlValve, so the same valve
-  // was laxer here than there. osi-os#171.
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  // One tap must not move water (osi-os#171), and neither must two: the minutes to confirm in
+  // ValveOpenDialog, the panel's own confirmation, or null while nothing is being confirmed.
+  const [confirmMinutes, setConfirmMinutes] = useState<number | null>(null);
+  const openerRef = useRef<HTMLButtonElement>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+  const wasConfirming = useRef(false);
   // An open that got no answer may have reached the valve (services/valveCommandHold.ts).
   const openHeld = useValveOpenHeld(device.deveui);
   const [error, setError] = useState<string | null>(null);
@@ -834,9 +841,40 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
     setEnclosureHistory({ ...first, initialField: first.field, seriesOptions });
   };
 
-  const handleOpen = async () => {
+  useEffect(() => {
+    setConfirmMinutes(null);
+  }, [readOnly, device.deveui]);
+
+  // ValveOpenDialog returns focus to the opener, which cannot take it while opening is held.
+  useEffect(() => {
+    const closed = wasConfirming.current && confirmMinutes === null;
+    wasConfirming.current = confirmMinutes !== null;
+    if (closed && openerRef.current?.disabled) errorRef.current?.focus();
+  }, [confirmMinutes]);
+
+  const openTarget: ValveOpenTarget = {
+    deviceEui: device.deveui,
+    name: device.name,
+    timezone: timeZone ?? valve?.timezone ?? null,
+    flowRateLpm: valve?.flowRateLpm ?? null,
+    // The card's own minutes, not the valve's saved default.
+    defaultOpenMinutes: confirmMinutes,
+  };
+
+  const requestOpen = () => {
     const durationMinutes = Number(openDurationMin);
-    if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 255) {
+    if (isInvalidOpenDuration(durationMinutes)) {
+      setError(t('stregaValve.invalidOpenDuration'));
+      return;
+    }
+    setError(null);
+    // Not every browser focuses a clicked button; the dialog returns focus to what had it.
+    openerRef.current?.focus();
+    setConfirmMinutes(durationMinutes);
+  };
+
+  const handleOpen = async (durationMinutes: number) => {
+    if (isInvalidOpenDuration(durationMinutes)) {
       setError(t('stregaValve.invalidOpenDuration'));
       return;
     }
@@ -939,7 +977,7 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
       <p className="text-xs text-[var(--text-tertiary)] font-mono mb-3 truncate">{device.deveui}</p>
 
       {error && (
-        <div className="bg-[var(--error-bg)] border border-[var(--error-bg)] text-[var(--error-text)] px-3 py-2 rounded-lg mb-4 text-sm">
+        <div ref={errorRef} role="alert" tabIndex={-1} className="bg-[var(--error-bg)] border border-[var(--error-bg)] text-[var(--error-text)] px-3 py-2 rounded-lg mb-4 text-sm">
           {error}
         </div>
       )}
@@ -1075,9 +1113,12 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
             className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
           />
           <button
-            onClick={() => { if (!confirmOpen) { setConfirmOpen(true); return; } setConfirmOpen(false); void handleOpen(); }}
+            ref={openerRef}
+            type="button"
+            aria-haspopup="dialog"
+            onClick={requestOpen}
             disabled={loading !== null || openHeld}
-            className={`mt-1 w-full ${confirmOpen ? 'bg-[var(--warn-border)] text-[var(--on-warn)]' : 'bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-[var(--on-primary)]'} disabled:bg-[var(--border)] font-bold text-base py-3 touch-target rounded-lg transition-colors disabled:cursor-not-allowed disabled:text-[var(--text-disabled)] flex items-center justify-center gap-2`}
+            className={`mt-1 w-full bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-[var(--on-primary)] disabled:bg-[var(--border)] font-bold text-base py-3 touch-target rounded-lg transition-colors disabled:cursor-not-allowed disabled:text-[var(--text-disabled)] flex items-center justify-center gap-2`}
           >
             {loading === 'OPEN' ? (
               <>
@@ -1085,12 +1126,10 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
                 {t('stregaValve.opening')}
               </>
             ) : (
-              confirmOpen
-                ? t('stregaValve.confirmOpen', { minutes: openDurationMin, defaultValue: 'Confirm — open for {{minutes}} min' })
-                // Copy repair (fresh review C2): a verb form, not the OPEN/OUVERTE status
-                // word -- fr previously rendered "OUVERTE 5 min" (an adjective, not an
-                // instruction to act).
-                : t('stregaValve.openFor', { minutes: openDurationMin, defaultValue: 'Open {{minutes}} min' })
+              // Copy repair (fresh review C2): a verb form, not the OPEN/OUVERTE status
+              // word -- fr previously rendered "OUVERTE 5 min" (an adjective, not an
+              // instruction to act).
+              t('stregaValve.openFor', { minutes: openDurationMin, defaultValue: 'Open {{minutes}} min' })
             )}
           </button>
         </div>
@@ -1107,6 +1146,16 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
 
       {/* Gen1 reports a percentage; Gen2 stores bat_pct null and its voltage, shown raw. */}
       <DeviceCardFooter lastSeen={device.last_seen} batteryPercent={device.latest_data?.bat_pct} rawBatteryVoltage={device.latest_data?.bat_v} />
+
+      {!readOnly && confirmMinutes !== null && (
+        <ValveOpenDialog
+          key={device.deveui}
+          valve={openTarget}
+          open
+          onClose={() => setConfirmMinutes(null)}
+          onSubmit={handleOpen}
+        />
+      )}
 
       {enclosureHistory && (
         <SensorMonitor
