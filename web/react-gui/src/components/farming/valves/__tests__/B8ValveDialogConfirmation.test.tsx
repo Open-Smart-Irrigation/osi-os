@@ -139,6 +139,7 @@ describe('ValveOpenDialog from the control panel', () => {
     fireEvent.click(confirmButton());
     expect(devicesAPI.controlValve).toHaveBeenCalledTimes(1);
     await act(async () => { answer(); });
+    await waitFor(() => expect(screen.queryByRole('dialog'), 'the accepted open must close its dialog').not.toBeInTheDocument());
   });
 
   it('sends once when Confirm is activated twice in one batch', async () => {
@@ -157,7 +158,7 @@ describe('ValveOpenDialog from the control panel', () => {
     await openDialog(user);
     fireEvent.click(confirmButton(), { detail: 1 });
     expectNothingSent();
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 450)); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 550)); });
     fireEvent.click(confirmButton(), { detail: 1 });
     expect(devicesAPI.controlValve).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -219,14 +220,17 @@ describe('ValveSettingsDialog close override', () => {
 
 const SERVICE = [
   { name: 'timed', field: `#service-timed-amount-${EUI}`, send: 'Send timed action', method: 'setTimedAction',
-    payload: { action: 'OPEN', unit: 'minutes', amount: 20 }, title: 'Send this timed action?' },
+    payload: { action: 'OPEN', unit: 'minutes', amount: 20 }, title: 'Send this timed action?',
+    selects: [['Timed action', 'CLOSE'], ['Minutes', 'hours']] },
   { name: 'partial', field: `#service-partial-percentage-${EUI}`, send: 'Send partial opening', method: 'setPartialOpening',
-    payload: { action: 'OPEN', percentage: 20 }, title: 'Send this partial opening?' },
+    payload: { action: 'OPEN', percentage: 20 }, title: 'Send this partial opening?',
+    selects: [['Partial opening', 'CLOSE']] },
   { name: 'flush', field: `#service-flush-percentage-${EUI}`, send: 'Send flushing', method: 'setFlushing',
-    payload: { returnPosition: 'OPEN', percentage: 20 }, title: 'Send this flush?' },
+    payload: { returnPosition: 'OPEN', percentage: 20 }, title: 'Send this flush?',
+    selects: [['Return to', 'CLOSE']] },
 ] as const;
 
-describe.each(SERVICE)('ValveServiceDialog $name confirmation', ({ field, send, method, payload, title }) => {
+describe.each(SERVICE)('ValveServiceDialog $name confirmation', ({ field, send, method, payload, title, selects }) => {
   const onClose = vi.fn();
   const input = () => dialog().querySelector(field) as HTMLInputElement;
   async function arm() {
@@ -254,6 +258,13 @@ describe.each(SERVICE)('ValveServiceDialog $name confirmation', ({ field, send, 
   it('withdraws the confirmation when its value is edited', async () => {
     await arm();
     fireEvent.change(input(), { target: { value: '90' } });
+    expect(screen.queryByText(title)).not.toBeInTheDocument();
+    expectNothingSent();
+  });
+
+  it.each((selects as ReadonlyArray<readonly [string, string]>).map(([label, value]): [string, string] => [label, value]))('withdraws the confirmation when "%s" changes to %s', async (label, value) => {
+    await arm();
+    fireEvent.change(within(dialog()).getByRole('combobox', { name: label }), { target: { value } });
     expect(screen.queryByText(title)).not.toBeInTheDocument();
     expectNothingSent();
   });

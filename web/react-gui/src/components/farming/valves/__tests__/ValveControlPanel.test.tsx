@@ -8,6 +8,7 @@ import { ValveControlPanel } from '../ValveControlPanel';
 import { devicesAPI, valvesAPI } from '../../../../services/api';
 import type { ValveTile as ValveTileType } from '../ValveTile';
 import type { ValveOpenDialog as ValveOpenDialogType } from '../ValveOpenDialog';
+import type { ValveSettingsDialog as ValveSettingsDialogType } from '../ValveSettingsDialog';
 import type { ValveSummary } from '../../../../types/farming';
 
 const { translateForTest } = vi.hoisted(() => {
@@ -56,6 +57,9 @@ vi.mock('react-i18next', () => ({
 // just because the list could not be revalidated afterwards.
 const { renameOutcomes } = vi.hoisted(() => ({ renameOutcomes: [] as string[] }));
 
+// The settings stub closes after its save answers, as the real dialog does.
+const { settingsSave } = vi.hoisted(() => ({ settingsSave: { promise: Promise.resolve() as Promise<void> } }));
+
 vi.mock('../../../../services/api', () => ({
   devicesAPI: {
     controlValve: vi.fn(),
@@ -99,7 +103,18 @@ vi.mock('../ValveTile', () => ({
 
 vi.mock('../ValveOpenDialog', () => ({
   ValveOpenDialog: (props: ComponentProps<typeof ValveOpenDialogType>) =>
-    props.open ? <button onClick={() => props.onSubmit(10)}>SubmitOpen</button> : null,
+    props.open ? (
+      <button
+        onClick={() => {
+          props.onSubmit(10).then((followUp) => {
+            props.onClose();
+            if (typeof followUp === 'function') followUp();
+          }, () => undefined);
+        }}
+      >
+        SubmitOpen
+      </button>
+    ) : null,
 }));
 
 vi.mock('../ValveScheduleDialog', () => ({
@@ -107,7 +122,13 @@ vi.mock('../ValveScheduleDialog', () => ({
 }));
 
 vi.mock('../ValveSettingsDialog', () => ({
-  ValveSettingsDialog: () => null,
+  ValveSettingsDialog: (props: ComponentProps<typeof ValveSettingsDialogType>) =>
+    props.open ? (
+      <div>
+        <button onClick={() => { settingsSave.promise.then(props.onClose, () => undefined); }}>SaveSettings</button>
+        <button onClick={props.onClose}>CloseSettings</button>
+      </div>
+    ) : null,
 }));
 
 function makeValve(overrides: Partial<ValveSummary> = {}): ValveSummary {
@@ -499,6 +520,42 @@ describe('ValveControlPanel', () => {
     expect(screen.queryByText('The action could not be completed.')).not.toBeInTheDocument();
 
     warnSpy.mockRestore();
+  });
+
+  // B8 addendum 4: a dialog's own completion closes it, also when its tile is pressed again
+  // meanwhile; it never closes a dialog that was opened after it.
+  describe('a late dialog completion', () => {
+    async function saveSettingsLater() {
+      let answer: () => void = () => undefined;
+      settingsSave.promise = new Promise<void>((resolve) => { answer = resolve; });
+      vi.mocked(valvesAPI.list).mockResolvedValue([makeValve()]);
+      render(<ValveControlPanel onUpdate={vi.fn()} canWrite />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Settings-0016C001F1000001' }));
+      fireEvent.click(screen.getByRole('button', { name: 'SaveSettings' }));
+      return () => act(async () => { answer(); });
+    }
+
+    it('closes its own dialog when the same tile action ran again meanwhile', async () => {
+      const answer = await saveSettingsLater();
+      fireEvent.click(screen.getByRole('button', { name: 'Settings-0016C001F1000001' }));
+      await answer();
+      expect(screen.queryByRole('button', { name: 'SaveSettings' })).not.toBeInTheDocument();
+    });
+
+    it('does not close a newer dialog of another kind', async () => {
+      const answer = await saveSettingsLater();
+      fireEvent.click(screen.getByRole('button', { name: 'Open-0016C001F1000001' }));
+      await answer();
+      expect(screen.getByRole('button', { name: 'SubmitOpen' })).toBeInTheDocument();
+    });
+
+    it('does not close a newer opening of the same valve and kind', async () => {
+      const answer = await saveSettingsLater();
+      fireEvent.click(screen.getByRole('button', { name: 'CloseSettings' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Settings-0016C001F1000001' }));
+      await answer();
+      expect(screen.getByRole('button', { name: 'SaveSettings' })).toBeInTheDocument();
+    });
   });
 
   // M4: the rename has already committed on the gateway by the time the list
