@@ -9,6 +9,8 @@ it alters an actuator interaction. Production code waits for plan review.
 Base: `a3e44b7a6e3c0b72fdc7fedeb37a6b61c955ccb5` (live `main` on 2026-12-03). Batch B8 of
 the UI FIX-LIST, issue 72.
 
+Accepted with four addenda on 5 December; see "Accepted addenda" below.
+
 ## Reproduced on the base
 
 All commands were intercepted mocks. No gateway was contacted.
@@ -124,6 +126,32 @@ head; a new commit voids both.
 same three commands, because one tap must not move water. The proposed fix mirrors that
 confirmation with the existing `valves.serviceDialog.*` strings and no new keys. It is outside
 the FIX-LIST text of B8, so it needs a decision on whether to land here or in its own change.
+
+## Accepted addenda (5 December 2026)
+
+Four reviewed addenda amend this plan. The edge lead accepted the plan with them on 5 December,
+at main `ac40c18a170549497e394e2fbb7fd03bbd3f0c73`. Their full texts and patch files stay with
+the sealed review packets; the decisions are recorded here. The diffs below are the original
+review copy, and the commits carry the amended code.
+
+| Addendum (manifest sha256) | Decision |
+|---|---|
+| 1 (`91952885…`) | F1 is in scope, as its own commit after slice 2, by CTO ruling. The settle window is 500 ms. The farm simulator phone fixture presses the dialog's confirmation; the CTO approved that hunk. P1: the card's settings panel ignores an outside press and the gear until its own request settles. P2: a no-answer message stays until the panel is dismissed, and the hold persists. |
+| 2 (`e743b164…`) | The panel's open dialog is locked for the command request only. The default-duration save and the list refresh run after it closes, one valve at a time, and cannot close, lock or refill a newer dialog. A second open of a valve is refused while one is in flight. A failed reload is logged, never reported as "could not send". |
+| 3 (`f25c0df3…`) | The F1 in-flight case asserts the panel stays open right after the outside press. |
+| 4 (`15bc55c3…`) | Opening what is already open keeps its dialog object, so its own completion still closes it; a later opening gets a new object. |
+
+Named limit N8, accepted by the CTO: while an open is pending, assistive or scripted activation
+behind the modal can select another action for the same valve and return to Open; the dialog can
+then stay open with Confirm enabled after the first command succeeds. A second command needs a new
+confirmation.
+
+Luganda: locale custody owns the later reuse of the card's human text for
+`valves:openDialog.confirm`. No locale file is part of this change.
+
+Expected results, recorded in the fail-first run on the tests commit (5 December): card 18 of 18
+red, dialogs 35 of 55, F1 34 of 37, open dialog follow-up 18 of 23, and the two new panel cases.
+After slice 1 the dialogs keep 30 red; slice 2 clears them; F1 gives 37 of 37.
 
 ## Slice 1 code
 
