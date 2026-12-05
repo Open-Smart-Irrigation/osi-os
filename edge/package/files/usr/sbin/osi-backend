@@ -52,8 +52,12 @@ running() {
 }
 
 service_receipt() {
-    # ubus bounds the invocation; its preliminary object lookup is separate.
-    ubus -S -t "$WAIT_SECONDS" call service list "{\"name\":\"$1\"}" 7>&- 8>&- 9>&-
+    set -- ubus -S -t "$WAIT_SECONDS" call service list "{\"name\":\"$1\"}"
+    # The native timeout starts after the handshake and object lookup.
+    if command -v timeout >/dev/null 2>&1; then
+        set -- timeout -s KILL "$WAIT_SECONDS" "$@"
+    fi
+    "$@" 7>&- 8>&- 9>&-
 }
 
 registration_empty() {

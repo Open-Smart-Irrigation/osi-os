@@ -108,6 +108,10 @@ procd_kill() {
             self.script(f"etc/init.d/{service}", body, f"/bin/sh {self.root / 'rc.common'}")
         self.script("bin/ubus", r"""
 if [ "$1" = -S ]; then shift; fi
+if [ "$1" = -t ]; then
+    [ "$2" = 2 ] || exit 2
+    shift 2
+fi
 [ "$1 $2 $3" = "call service list" ] || exit 2
 case "$4" in
     '{"name":"osi-edge"}') svc=osi-edge; name=runtime ;;
@@ -234,15 +238,20 @@ exec /bin/sleep 0.03
         self.put("fail-reboot")
         self.script("bin/reboot", """
 touch "$ROOT/reboot-requested"
-ROLE=direct "$ROOT/etc/init.d/node-red" start && exit 98
-ROLE=repair "$ROOT/bin/repair" && exit 99
+direct_result=0
+ROLE=direct "$ROOT/etc/init.d/node-red" start || direct_result=$?
+echo "$direct_result" > "$ROOT/result.direct"
+repair_result=0
+ROLE=repair "$ROOT/bin/repair" || repair_result=$?
+echo "$repair_result" > "$ROOT/result.repair"
 exit 1
 """)
         self.assertEqual(self.run_role([SELECTOR, "use", "node-red"], "selector"), 1)
         self.assertTrue((self.root / "reboot-requested").exists())
         for role in ("direct", "repair"):
-            self.assertFalse((self.root / f"work.{role}").exists())
-            self.assertFalse((self.root / f"open.{role}").exists())
+            result = int((self.root / f"result.{role}").read_text())
+            self.assert_refused(result, role)
+        self.assertTrue((self.root / "read-only-health.repair").exists())
         self.assertTrue((self.root / "registered.osi-edge").exists())
         self.assertEqual((self.root / "etc/osi-backend").read_text(), "edge\n")
 
