@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useModalFocus } from '../../../hooks/useModalFocus';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
 import type { StregaModel, ValveSummary } from '../../../types/farming';
 import { devicesAPI, stregaAPI } from '../../../services/api';
 import { holdValveOpen, isNoAnswerTimeout, isUnknownValveOutcome, isValveOpenHeld, useValveOpenHeld } from '../../../services/valveCommandHold';
 import { getRecognizedStregaModel, normaliseStregaModel } from './valveCardHelpers';
+import { useConfirmSettle } from './useConfirmSettle';
 
 export interface ValveServiceDialogProps {
   valve: ValveSummary;
@@ -76,6 +78,10 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
   const [confirmCommand, setConfirmCommand] = useState<'timed' | 'partial' | 'flush' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  // State would let a second activation in the same batch through before the re-render.
+  const submitting = useRef(false);
 
   useEffect(() => {
     if (open) {
@@ -104,17 +110,15 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, device?.strega_model]);
 
+  // A command in flight cannot be taken back here, so leaving must not look like a cancel.
+  const requestClose = () => { if (!submitting.current) onClose(); };
+  useModalFocus(dialogRef, open, requestClose);
+  const settle = useConfirmSettle(open ? confirmCommand : null);
   useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+    if (confirmCommand) cancelRef.current?.focus();
+  }, [confirmCommand]);
+  // A confirmation covers the values it was raised for; editing one withdraws it.
+  const edit = <T,>(set: (value: T) => void) => (value: T) => { set(value); setConfirmCommand(null); };
 
   if (!open) return null;
 
@@ -136,6 +140,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
   const isFlushPercentageValid = Number.isInteger(flushPercentage) && flushPercentage >= 1 && flushPercentage <= 100;
 
   const runCommand = async (key: CommandKey, opens: boolean, action: () => Promise<void>, pendingMessage: string, failedMessage: string) => {
+    if (submitting.current) return;
     // Re-checked at the moment of sending: a control enabled a moment ago must not send.
     if (opens && isValveOpenHeld(valve.deviceEui)) {
       setError(t('commandNoAnswer.open'));
@@ -143,6 +148,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
       setConfirmCommand(null);
       return;
     }
+    submitting.current = true;
     setBusyCommand(key);
     setError(null);
     setInfo(null);
@@ -160,6 +166,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
         setError(failedMessage);
       }
     } finally {
+      submitting.current = false;
       setBusyCommand(null);
       setConfirmCommand(null);
     }
@@ -259,8 +266,10 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
   const busy = busyCommand !== null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={requestClose}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -274,9 +283,10 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
+            disabled={busy}
             aria-label={tc('close')}
-            className="-mr-1 -mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-xl leading-none text-[var(--text-tertiary)] transition-colors hover:bg-[var(--secondary-bg)] hover:text-[var(--text)]"
+            className="-mr-1 -mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-xl leading-none text-[var(--text-tertiary)] transition-colors hover:bg-[var(--secondary-bg)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-60"
           >
             &times;
           </button>
@@ -409,7 +419,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
             <select
               value={timedAction}
               disabled={busy}
-              onChange={(event) => setTimedAction(event.target.value as TimedActionDirection)}
+              onChange={(event) => edit(setTimedAction)(event.target.value as TimedActionDirection)}
               aria-label={t('serviceDialog.timed.label')}
               className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
             >
@@ -419,7 +429,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
             <select
               value={timedUnit}
               disabled={busy}
-              onChange={(event) => setTimedUnit(event.target.value as TimedActionUnit)}
+              onChange={(event) => edit(setTimedUnit)(event.target.value as TimedActionUnit)}
               aria-label={t('serviceDialog.timed.unitMinutes')}
               className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
             >
@@ -439,7 +449,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
                 value={timedAmountInput}
                 disabled={busy}
                 placeholder={t('serviceDialog.timed.amountLabel')}
-                onChange={(event) => setTimedAmountInput(event.target.value)}
+                onChange={(event) => edit(setTimedAmountInput)(event.target.value)}
                 aria-label={t('serviceDialog.timed.amountLabel')}
                 className="min-h-[44px] w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
               />
@@ -452,7 +462,8 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
               <div className="mt-2 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={sendTimedAction}
+                  onClick={event => { if (!settle.ignores(event)) sendTimedAction(); }}
+                  style={settle.style}
                   disabled={busy || (timedAction === 'OPEN' && openHeld)}
                   className="flex min-h-[44px] items-center gap-2 rounded-lg bg-[var(--warn-border)] px-4 py-2 text-sm font-semibold text-[var(--on-warn)] transition-colors disabled:cursor-not-allowed disabled:opacity-60"
                 >
@@ -461,6 +472,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
                 </button>
                 <button
                   type="button"
+                  ref={cancelRef}
                   onClick={() => setConfirmCommand(null)}
                   disabled={busy}
                   className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--secondary-bg)] disabled:cursor-not-allowed disabled:opacity-60"
@@ -489,7 +501,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
             <select
               value={partialAction}
               disabled={busy || !isMotorized}
-              onChange={(event) => setPartialAction(event.target.value as TimedActionDirection)}
+              onChange={(event) => edit(setPartialAction)(event.target.value as TimedActionDirection)}
               aria-label={t('serviceDialog.partial.label')}
               className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)] disabled:opacity-60"
             >
@@ -509,7 +521,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
                 inputMode="numeric"
                 value={partialPercentageInput}
                 disabled={busy || !isMotorized}
-                onChange={(event) => setPartialPercentageInput(event.target.value)}
+                onChange={(event) => edit(setPartialPercentageInput)(event.target.value)}
                 className="mt-1 min-h-[44px] w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)] disabled:opacity-60"
               />
             </div>
@@ -521,7 +533,8 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
               <div className="mt-2 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={sendPartialOpening}
+                  onClick={event => { if (!settle.ignores(event)) sendPartialOpening(); }}
+                  style={settle.style}
                   disabled={busy || (partialAction === 'OPEN' && openHeld)}
                   className="flex min-h-[44px] items-center gap-2 rounded-lg bg-[var(--warn-border)] px-4 py-2 text-sm font-semibold text-[var(--on-warn)] transition-colors disabled:cursor-not-allowed disabled:opacity-60"
                 >
@@ -530,6 +543,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
                 </button>
                 <button
                   type="button"
+                  ref={cancelRef}
                   onClick={() => setConfirmCommand(null)}
                   disabled={busy}
                   className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--secondary-bg)] disabled:cursor-not-allowed disabled:opacity-60"
@@ -563,7 +577,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
                 id={`service-flush-return-${eui}`}
                 value={flushReturnPosition}
                 disabled={busy || !isMotorized}
-                onChange={(event) => setFlushReturnPosition(event.target.value as TimedActionDirection)}
+                onChange={(event) => edit(setFlushReturnPosition)(event.target.value as TimedActionDirection)}
                 className="mt-1 min-h-[44px] w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)] disabled:opacity-60"
               >
                 <option value="OPEN">{t('serviceDialog.flush.returnOpen')}</option>
@@ -583,7 +597,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
                 inputMode="numeric"
                 value={flushPercentageInput}
                 disabled={busy || !isMotorized}
-                onChange={(event) => setFlushPercentageInput(event.target.value)}
+                onChange={(event) => edit(setFlushPercentageInput)(event.target.value)}
                 className="mt-1 min-h-[44px] w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)] disabled:opacity-60"
               />
             </div>
@@ -595,7 +609,8 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
               <div className="mt-2 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={sendFlushing}
+                  onClick={event => { if (!settle.ignores(event)) sendFlushing(); }}
+                  style={settle.style}
                   disabled={busy || openHeld}
                   className="flex min-h-[44px] items-center gap-2 rounded-lg bg-[var(--warn-border)] px-4 py-2 text-sm font-semibold text-[var(--on-warn)] transition-colors disabled:cursor-not-allowed disabled:opacity-60"
                 >
@@ -604,6 +619,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
                 </button>
                 <button
                   type="button"
+                  ref={cancelRef}
                   onClick={() => setConfirmCommand(null)}
                   disabled={busy}
                   className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--secondary-bg)] disabled:cursor-not-allowed disabled:opacity-60"

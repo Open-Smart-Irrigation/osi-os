@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useModalFocus } from '../../../hooks/useModalFocus';
 import { useTranslation } from 'react-i18next';
 import type { StregaGeneration, ValveSummary } from '../../../types/farming';
 import { devicesAPI, valvesAPI } from '../../../services/api';
 import { isNoAnswerTimeout } from '../../../services/valveCommandHold';
+import { useConfirmSettle } from './useConfirmSettle';
 
 export interface ValveSettingsDialogProps {
   valve: ValveSummary;
@@ -38,6 +40,10 @@ export const ValveSettingsDialog: React.FC<ValveSettingsDialogProps> = ({ valve,
   const [error, setError] = useState<string | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
   const [closeDone, setCloseDone] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  // State would let a second activation in the same batch through before the re-render.
+  const submitting = useRef(false);
 
   useEffect(() => {
     if (open) {
@@ -53,17 +59,13 @@ export const ValveSettingsDialog: React.FC<ValveSettingsDialogProps> = ({ valve,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, valve.deviceEui]);
 
+  // A request in flight cannot be taken back here, so leaving must not look like a cancel.
+  const requestClose = () => { if (!submitting.current) onClose(); };
+  useModalFocus(dialogRef, open, requestClose);
+  const settle = useConfirmSettle(open && confirmClose ? 'close' : null);
   useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+    if (confirmClose) cancelRef.current?.focus();
+  }, [confirmClose]);
 
   if (!open) return null;
 
@@ -77,7 +79,8 @@ export const ValveSettingsDialog: React.FC<ValveSettingsDialogProps> = ({ valve,
   const titleId = `valve-settings-title-${valve.deviceEui}`;
 
   const handleSave = async () => {
-    if (!isFlowRateValid || busy) return;
+    if (!isFlowRateValid || submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -94,6 +97,7 @@ export const ValveSettingsDialog: React.FC<ValveSettingsDialogProps> = ({ valve,
     } catch {
       setError(t('settingsDialog.saveFailed'));
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -105,6 +109,8 @@ export const ValveSettingsDialog: React.FC<ValveSettingsDialogProps> = ({ valve,
   // The dashboard's Cancel action does not help there -- it flushes the ChirpStack queue and
   // marks local state, it never sends a close downlink. Hence: settings-only, two-step.
   const handleClose = async () => {
+    if (submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -116,13 +122,16 @@ export const ValveSettingsDialog: React.FC<ValveSettingsDialogProps> = ({ valve,
       // No answer is not "not sent". Close is never held: closing twice does no harm.
       setError(t(isNoAnswerTimeout(err) ? 'commandNoAnswer.close' : 'settingsDialog.closeFailed'));
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={requestClose}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -133,7 +142,7 @@ export const ValveSettingsDialog: React.FC<ValveSettingsDialogProps> = ({ valve,
           <h2 id={titleId} className="text-lg font-semibold text-[var(--text)]">{t('settingsDialog.title', { name: valve.name })}</h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={busy}
             aria-label={tc('close')}
             className="-mr-1 -mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-xl leading-none text-[var(--text-tertiary)] transition-colors hover:bg-[var(--secondary-bg)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-60"
@@ -233,7 +242,8 @@ export const ValveSettingsDialog: React.FC<ValveSettingsDialogProps> = ({ valve,
             <div className="mt-2 flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => void handleClose()}
+                onClick={event => { if (!settle.ignores(event)) void handleClose(); }}
+                style={settle.style}
                 disabled={busy}
                 className="flex min-h-[44px] items-center gap-2 rounded-lg bg-[var(--warn-border)] px-4 py-2 text-sm font-semibold text-[var(--on-warn)] transition-colors disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -241,6 +251,7 @@ export const ValveSettingsDialog: React.FC<ValveSettingsDialogProps> = ({ valve,
                 {t('settingsDialog.closeConfirm')}
               </button>
               <button
+                ref={cancelRef}
                 type="button"
                 onClick={() => setConfirmClose(false)}
                 disabled={busy}
