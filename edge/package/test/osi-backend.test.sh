@@ -121,6 +121,23 @@ assert_no_reboot() {
     assert_no_start_stop
 }
 
+setup stale-choice-temp
+for suffix in 123 456 backup; do echo old > "$R/etc/osi-backend.tmp.$suffix"; done
+"$BIN" status > /dev/null
+[ -f "$R/etc/osi-backend.tmp.123" ] || fail "status removed a choice temp file"
+(
+    exec 8>"$R/var/lock/osi-backend.lock"
+    flock -n 8
+    rc=0
+    "$BIN" use edge 8>&- || rc=$?
+    [ "$rc" -eq 75 ] || fail "competing selector did not refuse with lock held"
+    [ -f "$R/etc/osi-backend.tmp.123" ] || fail "competing selector removed a live temp file"
+)
+"$BIN" use edge
+[ ! -e "$R/etc/osi-backend.tmp.123" ] && [ ! -e "$R/etc/osi-backend.tmp.456" ] || fail "stale choice temp files survived the locked switch"
+[ "$(cat "$R/etc/osi-backend.tmp.backup")" = old ] || fail "unrelated choice backup changed"
+[ "$(cat "$R/etc/osi-backend")" = edge ] && [ "$(grep -cx reboot "$R/events")" = 1 ] || fail "cleanup changed the selected backend or reboot count"
+
 setup manual-edge
 touch "$R/data/osi-backend/fallback.log.pending"
 echo 'prior reason=runtime-crash-loop previous=edge' > "$R/data/osi-backend/fallback.log"

@@ -215,7 +215,7 @@ fallback_runtime() {
 }
 
 lock_selector() {
-    local waited=0
+    local waited=0 tmp
     mkdir -p "${LOCK%/*}" || return 1
     exec 9>"$LOCK"
     until flock -n 9; do
@@ -225,6 +225,12 @@ lock_selector() {
         fi
         sleep 1
         waited=$((waited + 1))
+    done
+    # A live choice writer holds this lock until its rename is settled.
+    for tmp in "$CHOICE".tmp.*; do
+        case "${tmp#"$CHOICE.tmp."}" in ''|*[!0-9]*) continue ;; esac
+        [ -f "$tmp" ] && [ ! -L "$tmp" ] || continue
+        rm -f "$tmp" || log "could not remove stale choice file $tmp"
     done
 }
 
