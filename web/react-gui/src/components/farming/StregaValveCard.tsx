@@ -5,6 +5,7 @@ import { devicesAPI, stregaAPI, valveAPI, type IrrigationActuation } from '../..
 import { holdValveOpen, isNoAnswerTimeout, isUnknownValveOutcome, isValveOpenHeld, useValveOpenHeld } from '../../services/valveCommandHold';
 import { useDismissOnPointerDown } from '../../hooks/useDismissOnPointerDown';
 import { ValveOpenDialog, type ValveOpenTarget } from './valves/ValveOpenDialog';
+import { useConfirmSettle } from './valves/useConfirmSettle';
 import { useTranslation } from 'react-i18next';
 import { DeviceCardFooter } from './shared/DeviceCardFooter';
 import { EditableName } from './shared/EditableName';
@@ -283,11 +284,15 @@ export function hasActiveValveActuation(device: Device): boolean {
   return ACTIVE_VALVE_ACTUATION_STATES.has(state);
 }
 
+type WaterAction = 'timed' | 'partial' | 'flush';
+
 const ConfigPanel: React.FC<{
   device: Device;
   onUpdate: () => void;
   onClose: () => void;
-}> = ({ device, onUpdate, onClose }) => {
+  /** Owned by the card: true while a request is in flight, when the panel must stay open. */
+  inFlight: React.MutableRefObject<boolean>;
+}> = ({ device, onUpdate, onClose, inFlight }) => {
   const { t } = useTranslation('devices');
   const { t: tv } = useTranslation('valves');
   const ref = useRef<HTMLDivElement>(null);
@@ -307,6 +312,7 @@ const ConfigPanel: React.FC<{
     if (!opens || !isValveOpenHeld(device.deveui)) return false;
     setError(tv('commandNoAnswer.open'));
     setInfo(null);
+    setConfirmAction(null);
     return true;
   };
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -334,9 +340,68 @@ const ConfigPanel: React.FC<{
     { value: 'MOTORIZED', label: t('stregaValve.modelMotorized', { defaultValue: 'Motorized valve' }) },
   ];
 
-  useDismissOnPointerDown(ref, onClose);
+  // The three commands that move water are confirmed here as in ValveServiceDialog.
+  const [confirmAction, setConfirmAction] = useState<WaterAction | null>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const settle = useConfirmSettle(confirmAction);
+  useEffect(() => {
+    if (confirmAction) cancelRef.current?.focus();
+  }, [confirmAction]);
+  // A confirmation covers the values it was raised for; editing one withdraws it.
+  const edit = <T,>(set: (value: T) => void) => (value: T) => { set(value); setConfirmAction(null); };
+
+  // A request in flight cannot be taken back here, and its answer is shown in this panel.
+  useDismissOnPointerDown(ref, () => { if (!inFlight.current) onClose(); });
+
+  const begin = (action: string) => {
+    inFlight.current = true;
+    setBusyAction(action);
+  };
+  const end = () => {
+    inFlight.current = false;
+    setBusyAction(null);
+    setConfirmAction(null);
+  };
+
+  const validAmount = (input: string, max: number) => {
+    const value = Number(input);
+    return Number.isInteger(value) && value >= 1 && value <= max;
+  };
+  const arm = (action: WaterAction, valid: boolean, invalidMessage: string) => {
+    setError(valid ? null : invalidMessage);
+    setInfo(null);
+    if (valid) setConfirmAction(action);
+  };
+
+  const confirmRow = (action: WaterAction, send: () => Promise<void>, opens: boolean, sendingLabel: string) => (
+    <div className="mt-3 rounded-lg bg-[var(--warn-bg)] px-3 py-2">
+      <p className="text-xs font-semibold text-[var(--warn-text)]">{tv(`serviceDialog.${action}.confirmTitle`)}</p>
+      <p className="mt-0.5 text-xs text-[var(--warn-text)]">{tv(`serviceDialog.${action}.confirmBody`)}</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={event => { if (!settle.ignores(event)) void send(); }}
+          style={settle.style}
+          disabled={busyAction !== null || (opens && openHeld)}
+          className="min-h-[44px] rounded-lg bg-[var(--warn-border)] px-4 py-2 text-sm font-semibold text-[var(--on-warn)] transition-colors disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {busyAction === action ? sendingLabel : tv(`serviceDialog.${action}.confirmButton`)}
+        </button>
+        <button
+          type="button"
+          ref={cancelRef}
+          onClick={() => setConfirmAction(null)}
+          disabled={busyAction !== null}
+          className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--secondary-bg)] disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {tv('cancel')}
+        </button>
+      </div>
+    </div>
+  );
 
   const applyInterval = async () => {
+    if (inFlight.current) return;
     const closedMinutes = Number(closedIntervalInput);
     const openedMinutes = Number(openedIntervalInput);
     if (!Number.isInteger(closedMinutes) || closedMinutes < 1 || closedMinutes > MAX_STREGA_INTERVAL_MINUTES) {
@@ -350,7 +415,7 @@ const ConfigPanel: React.FC<{
       return;
     }
 
-    setBusyAction('interval');
+    begin('interval');
     setError(null);
     setInfo(null);
     try {
@@ -367,12 +432,13 @@ const ConfigPanel: React.FC<{
     } catch (err: any) {
       if (!reportedNoAnswer(err, false)) setError(getApiMessage(err, t('stregaValve.failedToSetInterval')));
     } finally {
-      setBusyAction(null);
+      end();
     }
   };
 
   const applyModel = async () => {
-    setBusyAction('model');
+    if (inFlight.current) return;
+    begin('model');
     setError(null);
     setInfo(null);
     try {
@@ -384,11 +450,12 @@ const ConfigPanel: React.FC<{
     } catch (err: any) {
       setError(getApiMessage(err, t('stregaValve.failedToSetModel')));
     } finally {
-      setBusyAction(null);
+      end();
     }
   };
 
   const applyTimedAction = async () => {
+    if (inFlight.current) return;
     const amount = Number(timedAmountInput);
     if (!Number.isInteger(amount) || amount < 1 || amount > MAX_STREGA_TIMED_ACTION_AMOUNT) {
       setError(t('stregaValve.invalidTimedAction'));
@@ -397,7 +464,7 @@ const ConfigPanel: React.FC<{
     }
 
     if (refusedWhileHeld(timedAction === 'OPEN')) return;
-    setBusyAction('timed');
+    begin('timed');
     setError(null);
     setInfo(null);
     try {
@@ -415,12 +482,13 @@ const ConfigPanel: React.FC<{
     } catch (err: any) {
       if (!reportedNoAnswer(err, timedAction === 'OPEN')) setError(getApiMessage(err, t('stregaValve.failedTimedAction')));
     } finally {
-      setBusyAction(null);
+      end();
     }
   };
 
   const applyMagnetMode = async () => {
-    setBusyAction('magnet');
+    if (inFlight.current) return;
+    begin('magnet');
     setError(null);
     setInfo(null);
     try {
@@ -432,11 +500,12 @@ const ConfigPanel: React.FC<{
     } catch (err: any) {
       if (!reportedNoAnswer(err, false)) setError(getApiMessage(err, t('stregaValve.failedMagnet')));
     } finally {
-      setBusyAction(null);
+      end();
     }
   };
 
   const applyPartialOpening = async () => {
+    if (inFlight.current) return;
     const percentage = Number(partialPercentageInput);
     if (!Number.isInteger(percentage) || percentage < 1 || percentage > 100) {
       setError(t('stregaValve.invalidPercentage'));
@@ -445,7 +514,7 @@ const ConfigPanel: React.FC<{
     }
 
     if (refusedWhileHeld(partialAction === 'OPEN')) return;
-    setBusyAction('partial');
+    begin('partial');
     setError(null);
     setInfo(null);
     try {
@@ -461,11 +530,12 @@ const ConfigPanel: React.FC<{
     } catch (err: any) {
       if (!reportedNoAnswer(err, partialAction === 'OPEN')) setError(getApiMessage(err, t('stregaValve.failedPartial')));
     } finally {
-      setBusyAction(null);
+      end();
     }
   };
 
   const applyFlushing = async () => {
+    if (inFlight.current) return;
     const percentage = Number(flushPercentageInput);
     if (!Number.isInteger(percentage) || percentage < 1 || percentage > 100) {
       setError(t('stregaValve.invalidPercentage'));
@@ -474,7 +544,7 @@ const ConfigPanel: React.FC<{
     }
 
     if (refusedWhileHeld(true)) return;
-    setBusyAction('flush');
+    begin('flush');
     setError(null);
     setInfo(null);
     try {
@@ -490,7 +560,7 @@ const ConfigPanel: React.FC<{
     } catch (err: any) {
       if (!reportedNoAnswer(err, true)) setError(getApiMessage(err, t('stregaValve.failedFlush')));
     } finally {
-      setBusyAction(null);
+      end();
     }
   };
 
@@ -511,7 +581,7 @@ const ConfigPanel: React.FC<{
             <select
               value={timedAction}
               disabled={busyAction === 'timed'}
-              onChange={(event) => setTimedAction(event.target.value as 'OPEN' | 'CLOSE')}
+              onChange={(event) => edit(setTimedAction)(event.target.value as 'OPEN' | 'CLOSE')}
               className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
             >
               {/* M-3: action verbs ("Open"/"Close" the valve now), not the status-word keys
@@ -528,14 +598,14 @@ const ConfigPanel: React.FC<{
               inputMode="numeric"
               value={timedAmountInput}
               disabled={busyAction === 'timed'}
-              onChange={(event) => setTimedAmountInput(event.target.value)}
+              onChange={(event) => edit(setTimedAmountInput)(event.target.value)}
               placeholder="10"
               className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
             />
             <select
               value={timedUnit}
               disabled={busyAction === 'timed'}
-              onChange={(event) => setTimedUnit(event.target.value as TimedActionUnit)}
+              onChange={(event) => edit(setTimedUnit)(event.target.value as TimedActionUnit)}
               className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
             >
               <option value="seconds">{t('stregaValve.seconds')}</option>
@@ -543,16 +613,16 @@ const ConfigPanel: React.FC<{
               <option value="hours">{t('stregaValve.hours')}</option>
             </select>
           </div>
-          <button
-            type="button"
-            onClick={applyTimedAction}
-            disabled={busyAction !== null || (timedAction === 'OPEN' && openHeld)}
-            className="mt-3 w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-sm font-semibold text-[var(--on-primary)] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {busyAction === 'timed'
-              ? t('stregaValve.applyingTimedAction')
-              : t('stregaValve.applyTimedAction')}
-          </button>
+          {confirmAction === 'timed' ? confirmRow('timed', applyTimedAction, timedAction === 'OPEN', t('stregaValve.applyingTimedAction')) : (
+            <button
+              type="button"
+              onClick={() => arm('timed', validAmount(timedAmountInput, MAX_STREGA_TIMED_ACTION_AMOUNT), t('stregaValve.invalidTimedAction'))}
+              disabled={busyAction !== null || (timedAction === 'OPEN' && openHeld)}
+              className="mt-3 w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-sm font-semibold text-[var(--on-primary)] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {t('stregaValve.applyTimedAction')}
+            </button>
+          )}
         </section>
 
         <section className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3">
@@ -678,7 +748,7 @@ const ConfigPanel: React.FC<{
               <select
                 value={partialAction}
                 disabled={busyAction === 'partial'}
-                onChange={(event) => setPartialAction(event.target.value as 'OPEN' | 'CLOSE')}
+                onChange={(event) => edit(setPartialAction)(event.target.value as 'OPEN' | 'CLOSE')}
                 className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
               >
                 <option value="OPEN">{t('stregaValve.partialOpen')}</option>
@@ -692,26 +762,26 @@ const ConfigPanel: React.FC<{
                 inputMode="numeric"
                 value={partialPercentageInput}
                 disabled={busyAction === 'partial'}
-                onChange={(event) => setPartialPercentageInput(event.target.value)}
+                onChange={(event) => edit(setPartialPercentageInput)(event.target.value)}
                 placeholder="50"
                 className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
               />
             </div>
-            <button
-              type="button"
-              onClick={applyPartialOpening}
-              disabled={busyAction !== null || (partialAction === 'OPEN' && openHeld)}
-              className="w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-sm font-semibold text-[var(--on-primary)] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {busyAction === 'partial'
-                ? t('stregaValve.applyingPartial')
-                : t('stregaValve.applyPartial')}
-            </button>
+            {confirmAction === 'partial' ? confirmRow('partial', applyPartialOpening, partialAction === 'OPEN', t('stregaValve.applyingPartial')) : (
+              <button
+                type="button"
+                onClick={() => arm('partial', validAmount(partialPercentageInput, 100), t('stregaValve.invalidPercentage'))}
+                disabled={busyAction !== null || (partialAction === 'OPEN' && openHeld)}
+                className="w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-sm font-semibold text-[var(--on-primary)] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {t('stregaValve.applyPartial')}
+              </button>
+            )}
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={flushReturnPosition}
                 disabled={busyAction === 'flush'}
-                onChange={(event) => setFlushReturnPosition(event.target.value as 'OPEN' | 'CLOSE')}
+                onChange={(event) => edit(setFlushReturnPosition)(event.target.value as 'OPEN' | 'CLOSE')}
                 className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
               >
                 <option value="OPEN">{t('stregaValve.returnOpen')}</option>
@@ -725,21 +795,21 @@ const ConfigPanel: React.FC<{
                 inputMode="numeric"
                 value={flushPercentageInput}
                 disabled={busyAction === 'flush'}
-                onChange={(event) => setFlushPercentageInput(event.target.value)}
+                onChange={(event) => edit(setFlushPercentageInput)(event.target.value)}
                 placeholder="30"
                 className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
               />
             </div>
-            <button
-              type="button"
-              onClick={applyFlushing}
-              disabled={busyAction !== null || openHeld}
-              className="w-full rounded-lg bg-[var(--secondary-bg)] px-3 py-2 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--border)] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {busyAction === 'flush'
-                ? t('stregaValve.applyingFlush')
-                : t('stregaValve.applyFlush')}
-            </button>
+            {confirmAction === 'flush' ? confirmRow('flush', applyFlushing, true, t('stregaValve.applyingFlush')) : (
+              <button
+                type="button"
+                onClick={() => arm('flush', validAmount(flushPercentageInput, 100), t('stregaValve.invalidPercentage'))}
+                disabled={busyAction !== null || openHeld}
+                className="w-full rounded-lg bg-[var(--secondary-bg)] px-3 py-2 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--border)] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {t('stregaValve.applyFlush')}
+              </button>
+            )}
           </section>
         ) : (
           <p className="text-[var(--text-tertiary)] text-xs px-1">
@@ -788,6 +858,7 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
   const [removalNotice, setRemovalNotice] = useState<'clearing_scheduled' | 'failed' | null>(null);
   const [showConfirm, setShowConfirm] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
+  const configInFlight = useRef(false);
   const [openDurationMin, setOpenDurationMin] = useState('5');
   const [fetchedLiters, setFetchedLiters] = useState<{
     value: number;
@@ -947,7 +1018,7 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
             {t('stregaValve.badge')}
           </span>
           {!readOnly && <button
-            onClick={() => setShowConfig(v => !v)}
+            onClick={() => { if (!configInFlight.current) setShowConfig(v => !v); }}
             className={`touch-target p-1.5 rounded-md transition-colors ${
               showConfig
                 ? 'bg-[var(--primary)] text-[var(--on-primary)]'
@@ -962,6 +1033,7 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
               device={device}
               onUpdate={onUpdate}
               onClose={() => setShowConfig(false)}
+              inFlight={configInFlight}
             />
           )}
           {!readOnly && <button
