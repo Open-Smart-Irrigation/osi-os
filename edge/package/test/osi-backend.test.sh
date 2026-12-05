@@ -138,6 +138,15 @@ for suffix in 123 456 backup; do echo old > "$R/etc/osi-backend.tmp.$suffix"; do
 [ "$(cat "$R/etc/osi-backend.tmp.backup")" = old ] || fail "unrelated choice backup changed"
 [ "$(cat "$R/etc/osi-backend")" = edge ] && [ "$(grep -cx reboot "$R/events")" = 1 ] || fail "cleanup changed the selected backend or reboot count"
 
+setup stale-choice-remove-fails
+printf '#!/bin/sh\n[ "$*" != "-f $R/etc/osi-backend.tmp.123" ] || exit 1\nexec /bin/rm "$@"\n' > "$suite/bin/rm"
+chmod +x "$suite/bin/rm"
+touch "$R/etc/osi-backend.tmp.123"
+"$BIN" restart 2>&- || fail "cleanup failure aborted a locked restart"
+[ -f "$R/etc/osi-backend.tmp.123" ] || fail "fixture did not retain the undeletable temp file"
+[ "$(tr '\n' '|' < "$R/events")" = 'stop node-red|start node-red|' ] || fail "cleanup failure changed restart order"
+/bin/rm "$suite/bin/rm"
+
 setup manual-edge
 touch "$R/data/osi-backend/fallback.log.pending"
 echo 'prior reason=runtime-crash-loop previous=edge' > "$R/data/osi-backend/fallback.log"

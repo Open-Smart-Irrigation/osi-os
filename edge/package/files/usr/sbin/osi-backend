@@ -232,6 +232,7 @@ lock_selector() {
         [ -f "$tmp" ] && [ ! -L "$tmp" ] || continue
         rm -f "$tmp" || log "could not remove stale choice file $tmp"
     done
+    return 0
 }
 
 fallback_boot() {
