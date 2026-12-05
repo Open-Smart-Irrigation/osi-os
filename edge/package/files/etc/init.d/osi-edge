@@ -103,7 +103,7 @@ run_boot_init() (
         return 1
     }
     [ "$(head -n1 /etc/osi-backend 2>/dev/null)" = edge ] || return 1
-    local timeout_seconds output status=0 reason
+    local device_eui="$1" timeout_seconds output status=0 reason
     local failure_marker=/var/run/osi-edge-boot.failed
     timeout_seconds="$(uci -q get osi-server.cloud.edge_boot_timeout_seconds 2>/dev/null || true)"
     # Accept positive decimal seconds. Bound the length for BusyBox's parser.
@@ -111,12 +111,16 @@ run_boot_init() (
         ""|0*|*[!0-9]*|??????*) timeout_seconds=30 ;;
     esac
 
-    # BusyBox timeout forwards the command status. KILL keeps the deadline
-    # effective even if Node cannot handle a signal while doing storage work.
-    output="$(OSI_BOOT_DB=/data/db/farming.db DEVICE_EUI="$1" \
+    set -- node /usr/libexec/osi-boot/run-sync-init.js
+    if command -v timeout >/dev/null 2>&1; then
+        # KILL keeps the deadline effective during storage work.
+        set -- timeout -s KILL "$timeout_seconds" "$@"
+    else
+        logger -t osi-edge-boot "timeout missing; running boot runner without an outer deadline"
+    fi
+    output="$(OSI_BOOT_DB=/data/db/farming.db DEVICE_EUI="$device_eui" \
         OSI_BOOT_NODE_RED_DIR=/srv/node-red \
-        timeout -s KILL "$timeout_seconds" node /usr/libexec/osi-boot/run-sync-init.js 9>&- 1000>&- 2>&1)" ||
-        status=$?
+        "$@" 9>&- 1000>&- 2>&1)" || status=$?
     if [ -n "$output" ]; then
         printf '%s\n' "$output" | logger -t osi-edge-boot
     fi
@@ -124,8 +128,11 @@ run_boot_init() (
     case "$status" in
         0|1) rm -f "$failure_marker" || true; return 0 ;;
         2) reason="runner refused (exit 2)" ;;
-        124|137) reason="runner timed out or was killed (${timeout_seconds}s limit)" ;;
-        127) reason="runner could not launch (node or timeout missing)" ;;
+        124|137)
+            reason="runner timed out or was killed"
+            if [ "$1" = timeout ]; then reason="$reason (${timeout_seconds}s limit)"; fi
+            ;;
+        127) reason="runner could not launch (exit 127)" ;;
         *) reason="runner failed (exit $status)" ;;
     esac
     reason="$reason. Go startup blocked."

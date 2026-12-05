@@ -52,7 +52,8 @@ running() {
 }
 
 service_receipt() {
-    timeout -s KILL "$WAIT_SECONDS" ubus -S call service list "{\"name\":\"$1\"}" 7>&- 8>&- 9>&-
+    # ubus bounds the invocation; its preliminary object lookup is separate.
+    ubus -S -t "$WAIT_SECONDS" call service list "{\"name\":\"$1\"}" 7>&- 8>&- 9>&-
 }
 
 registration_empty() {
@@ -277,7 +278,11 @@ edge_tls_preflight() {
     local receipt reason
     mkdir -p "${LOCK%/*}" || return 1
     receipt="$(mktemp "${LOCK%/*}/osi-backend-tls.XXXXXX")" || return 1
-    if timeout -s KILL "$WAIT_SECONDS" /bin/sh -c '. "$1" && tls_check_exec' osi-edge-tls "$INIT/osi-edge" >"$receipt" 2>&1; then
+    set -- /bin/sh -c '. "$1" && tls_check_exec' osi-edge-tls "$INIT/osi-edge"
+    if command -v timeout >/dev/null 2>&1; then
+        set -- timeout -s KILL "$WAIT_SECONDS" "$@"
+    fi
+    if "$@" >"$receipt" 2>&1; then
         rm -f "$receipt"
         return
     fi
@@ -306,7 +311,7 @@ restore_choice() {
 }
 
 use() {
-    local target="$1" reason="${2:-}" service previous="" reply rc=0
+    local target="$1" reason="${2:-}" service previous="" rc=0
     service="$(service_for "$target")" || { log "unknown backend '$target' (edge|node-red)"; return 2; }
     if [ -n "$reason" ]; then
         lock_selector "$reason" || return "$?"
@@ -330,8 +335,7 @@ use() {
     if [ "$target" = edge ] && has_runtime_handoff; then
         # A registered monitor, including a boot-only monitor, still owns
         # the pending handoff. Preserve it until automatic recovery ends.
-        reply="$(timeout -s KILL "$WAIT_SECONDS" ubus -S call service list '{"name":"osi-edge"}' 9>&-)" || return 75
-        case "$reply" in '{}'|'{"osi-edge":{}}') ;; *) return 75 ;; esac
+        registration_empty osi-edge || return 75
         if ! rm -f "$PENDING" || ! fsync "${PENDING%/*}"; then
             log "could not clear pending runtime fallback; selection is $(current)"
             return 1
