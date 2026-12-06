@@ -999,11 +999,11 @@ its own comment.
 ## Factory hold: what to record and when to escalate
 
 A gateway whose upgrade was cut can be held by the boot (`payload-state.json`
-says `"state":"held"`, `"writer":"node-red.init"`). The hold ends one way: the
-ordinary deploy run again migrates to the head, verifies it and switches the
-new payload in. Success is a health check that passed: "committing payload" in
-the deploy output, and state and health record `healthy`. There is no manual release, no recovery command and
-no file to edit. Nothing starts the old payload.
+says `"state":"held"`, `"writer":"node-red.init"`). Running the ordinary
+deploy again migrates to the head, verifies it and switches the new payload
+in. A successful health check prints "committing payload" and records `healthy`
+in the state and health records. Leave the old payload stopped and preserve
+the hold and its evidence until the deploy switches.
 
 The first `HELD:` line decides:
 
@@ -1039,9 +1039,8 @@ is not such evidence: it can already be advanced.
 Escalate to the gateway's owner and the release lead, with the list above, when:
 
 - the line says the schema cannot be established and names no contradiction;
-- the deploy run again refuses, or is not followed by "verify-head-cli
-  confirmed" and "committing payload";
-- it ends `unverified` and the next deploy's owed check does not pass;
+- the deploy run again refuses or ends `held` or `failed`;
+- the deploy ends `unverified` and the next deploy's owed check fails;
 - a pending record, the capture or its schema record is missing, unreadable or
   changed since it was recorded.
 
@@ -1049,13 +1048,13 @@ If pre-deploy evidence is missing, the gateway's owner and the release lead
 assess recovery for that incident. Leave the hold in place while they review
 the evidence.
 
-Known limit: the `held` state ends at the switch, after verify-head and before
-the health check. An unverified check also removes the `DEPLOY-HELD` note, and
-the new payload runs as `unverified`. That is not success; the next deploy owes
-its check. A failed check is held again by the deploy. Changing this is separate
-work. On a linked gateway where reconciliation renumbered migrations or
-rewrote checksums, boot may miss a lost record. The served payload's ledger
-can cease to be a subset of the live ledger.
+The boot hold ends at the switch, after verify-head and before the health
+check. When that check ends `unverified`, the new payload stays active,
+the deploy removes the `DEPLOY-HELD` note, and the next deploy runs the owed
+check. A failed check holds the gateway again. On a linked gateway where
+reconciliation renumbered migrations or rewrote checksums, boot may miss a
+lost record because the served payload's ledger can cease to be a subset
+of the live ledger.
 
 Leave the gateway held while escalated. Do not remove a pending record, the
 capture or the hold, and do not edit a ledger row or a fingerprint. A deploy

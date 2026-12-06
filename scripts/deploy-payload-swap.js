@@ -2008,13 +2008,22 @@ function credibleAttempt(root, record) {
 }
 
 // The first version at which the original ledger contradicts the live one: both
-// hold it, with different checksums. A renumber (#759) is none: the original
-// checksum is then applied at a version the original ledger does not have.
+// hold it, with different checksums. Credit exact moves into a new slot, then
+// moves into the slots those checksums vacated. A closed exchange is still
+// ambiguous and does not vouch for the captured schema.
 function contradictedVersion(original, live) {
   const parse = (ledger) => new Map(String(ledger).split(',').filter(Boolean).map((entry) => entry.split(':')));
   const then = parse(original);
   const now = parse(live);
-  const moved = new Set([...now].filter(([version]) => !then.has(version)).map(([, checksum]) => checksum));
+  const moved = new Set();
+  let previousSize;
+  do {
+    previousSize = moved.size;
+    for (const [version, checksum] of now) {
+      const before = then.get(version);
+      if (before === undefined || (before !== checksum && moved.has(before))) moved.add(checksum);
+    }
+  } while (moved.size > previousSize);
   for (const [version, checksum] of then) {
     if (now.has(version) && now.get(version) !== checksum && !moved.has(checksum)) return version;
   }
@@ -2098,13 +2107,21 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
     factory.compat = null;
   }
   const credible = factory ? others.filter((record) => credibleAttempt(root, record)) : [];
+  const firstCut = (record) => properSubset(dbLedger, record.schema_ledger) && properSubset(record.from_ledger, dbLedger);
+  const reached = credible.find((record) => record.schema_ledger === dbLedger && properSubset(record.from_ledger, dbLedger));
+  if (factory && factory.compat && factory.compat.schema_ledger === dbLedger) {
+    const predatesCapture = reached || credible.some((record) => firstCut(record) ||
+      (record.format === 2 && record.from_ledger === dbLedger && properSubset(dbLedger, record.schema_ledger) &&
+        ledgerHead(record.since_ledger) !== null && properSubset(record.since_ledger, dbLedger)));
+    if (!predatesCapture) return null;
+    factory.problem = `payloads/${factory.stamp}'s capture was recorded after the database advanced`;
+    factory.compat = null;
+  }
   // The payload the served files are, for the rules below: the active one, or
-  // the verified capture of a factory layout.
+  // the capture of a factory layout.
   const served = factory ? factory.stamp : active;
   const servedCompat = factory ? factory.compat || null : activeCompat;
-  if (factory && servedCompat && servedCompat.schema_ledger === dbLedger) return null;
   const attempts = factory ? credible.filter((record) => record.served_stamp === factory.stamp) : others;
-  const firstCut = (record) => properSubset(dbLedger, record.schema_ledger) && properSubset(record.from_ledger, dbLedger);
   // A retry's carried ledger can prove an advance even without comparable served compatibility.
   // An unnamed attempt is valid on a factory layout where there was no capture.
   const retryWithHistory = (record) => record.format === 2 && ledgerHead(record.since_ledger) !== null &&
@@ -2129,9 +2146,7 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
     writeDurable(path.join(root, 'DEPLOY-HELD'), `${line}\n`);
     return line;
   };
-  // Factory layout, at the target: its payload cannot be switched in (forward,
-  // above).
-  const reached = credible.find((record) => record.schema_ledger === dbLedger && properSubset(record.from_ledger, dbLedger));
+  // A credible factory attempt reached its target but forward selection failed.
   const unforwardable = reached && `payloads/${reached.payload_stamp} fits the database and cannot be started: ${forwardProblem(root, reached.payload_stamp)}`;
   // Factory layout, a credible attempt is recorded and the original schema is
   // not. A from-ledger equal to the live one is a first cut or a retry, and
@@ -2145,6 +2160,7 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
         "keep payloads/ as it is; the gateway's owner must establish that schema",
       ]);
   }
+  if (reached) return holdFor(unforwardable, reached.payload_stamp, reached.schema_head);
   if (interrupted) {
     const owned = interrupted.boot_owned;
     if (!Array.isArray(owned)) {
@@ -2173,7 +2189,7 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
     return `WARN: ${reason}`;
   }
   if (factory && servedCompat && properSubset(servedCompat.schema_ledger, dbLedger)) {
-    return holdFor(unforwardable || conflictingRecords(root, factory, credible) ||
+    return holdFor(conflictingRecords(root, factory, credible) ||
       (credible.length ? 'no pending-switch record matches the database' : 'no pending-switch record proves the retry can finish'), '', '');
   }
   // No usable record, but the database is ahead of the active payload's
@@ -2204,7 +2220,7 @@ function listStamps(root) {
 
 function previousStamp(root) {
   const current = currentStamp(root);
-  const candidates = listStamps(root).filter((stamp) => stamp !== current);
+  const candidates = listStamps(root).filter((stamp) => stamp !== current && isFile(path.join(payloadDir(root, stamp), 'flows.json')));
   return candidates.length ? candidates[candidates.length - 1] : null;
 }
 

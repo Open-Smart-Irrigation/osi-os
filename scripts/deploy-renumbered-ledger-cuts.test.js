@@ -389,6 +389,29 @@ test('#759 control, factory layout: 0081 committed after the renumber: a cut mig
   assert.equal(swap.readPayloadState(g.root).state, 'unverified');
   retryCompletes(g, [82, 83]);
 });
+test('#759, factory layout: the completed target is held while its GUI is missing and switches when restored', async () => {
+  const g = await factoryRenumbered();
+  assert.equal(migrate(g.db, { commit: 3 }).signal, 'SIGKILL');
+  assert.equal(schema(g.db).ledger, g.to.ledger);
+  const gui = path.join(g.root, 'payloads', 'new', 'gui');
+  const saved = path.join(g.root, 'saved-new-gui');
+  fs.renameSync(gui, saved);
+
+  const held = boot(g);
+  assert.equal(held.started, false, held.log || 'the init gate approved the start');
+  assert.match(held.log, /payloads\/new fits the database and cannot be started: its flows or GUI are missing/);
+  assert.equal(swap.readPayloadState(g.root).state, 'held');
+  assert.equal(swap.currentStamp(g.root), null);
+  assert.equal(swap.readPendingSwitches(g.root).length, 1);
+
+  fs.renameSync(saved, gui);
+  const restored = boot(g);
+  assert.equal(restored.started, true, restored.log);
+  assert.equal(swap.currentStamp(g.root), 'new');
+  assert.equal(swap.readPayloadState(g.root).state, 'unverified');
+  assert.deepEqual(swap.readPendingSwitches(g.root), []);
+});
+
 test('#759, factory layout: the original record contradicts the renumbered ledger at a shared version: held', async () => {
   const g = await factoryRenumbered();
   const file = path.join(g.root, 'payloads', 'old-previous', 'compatibility.json');

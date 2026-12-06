@@ -499,10 +499,17 @@ const SAMPLES = {
 function samples(db, rows = SAMPLES) {
   const out = {};
   for (const [name, sql] of Object.entries(rows)) {
-    out[name] = JSON.parse(spawnSync('sqlite3', ['-json', db, sql], { encoding: 'utf8' }).stdout || '[]');
+    const run = spawnSync('sqlite3', ['-json', db, sql], { encoding: 'utf8' });
+    assert.equal(run.status, 0, `${name}: ${run.stderr || run.error}`);
+    out[name] = JSON.parse(run.stdout || '[]');
   }
   return out;
 }
+
+test('preservation samples reject a failed query and accept an empty result', () => {
+  assert.throws(() => samples(':memory:', { broken: 'SELECT missing FROM (SELECT 1)' }), /no such column: missing/);
+  assert.deepEqual(samples(':memory:', { empty: 'SELECT 1 WHERE 0' }), { empty: [] });
+});
 
 function hazardFingerprints(db) {
   return sqlite(db, `SELECT object_name || '|' || fingerprint FROM schema_object_fingerprints WHERE object_name IN ('${HAZARDS.join("','")}') ORDER BY object_name`);
@@ -710,6 +717,24 @@ test('factory: captured, cut before any migration: the served payload starts; th
   assert.equal(swap.readPayloadState(g.root), null);
   assert.deepEqual(samples(g.db), g.data);
   factoryRetryCompletes(g, RETRY);
+});
+
+test('factory: a recapture at the live ledger cannot hide a recorded stamped cut', async () => {
+  const g = await factoryGateway();
+  factoryAttempt(g, FIRST);
+  assert.equal(migrate(g.db, { stamp: 3 }).signal, 'SIGKILL');
+  assertHazardsStamped(g);
+  const live = schema(g.db);
+  assert.equal(live.head, '73');
+
+  // An older deploy recaptured the same factory files after losing the original capture.
+  fs.rmSync(marker(g));
+  fs.rmSync(path.join(g.root, 'payloads', SERVED), { recursive: true });
+  swap.captureExisting(g.root, 'recaptured', g.flowsPath, g.guiRoot);
+  swap.writeCompatibility(g.root, 'recaptured', live.head, live.ledger);
+
+  assertFactoryHeld(g, /schema the served flows ran on cannot be established.*capture.*recorded after/);
+  assertHazardsStamped(g);
 });
 
 test('factory: cut after commit 73 before its stamp: starts unverified; after the real 0.8.0 boot node the retry completes', async () => {

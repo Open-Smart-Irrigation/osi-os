@@ -219,10 +219,12 @@ deploy again, the same way.
   served files independently of the live ledger. If that evidence is missing,
   the owner and release lead assess recovery for the incident
   (`references/repair.md`, "Factory hold: what to record and when to escalate").
-  The deploy also refuses when a pending-switch record exists and the
-  capture's marker, directory or schema record is missing, or when the
-  served files changed. It does not refuse every damaged capture: a changed retained
-  copy, or a capture or schema record that is a link, passes it. A record that
+  If the deploy needs a legacy capture, it refuses when a pending-switch
+  record exists and the capture's marker, directory or schema record is
+  missing, or when the served files changed. When the factory GUI directory
+  is absent, the deploy skips the capture and may complete with a pending
+  record and no marker. A changed retained copy, or a capture or schema
+  record that is a link, passes the deploy's capture check. A record that
   starts at the live ledger does not show an untouched database.
   On every layout a gateway is also held when the recorded attempts start after
   the schema of the served payload: the record of an earlier attempt is gone
