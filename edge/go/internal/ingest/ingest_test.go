@@ -215,7 +215,7 @@ func TestDeferredReplayPreservesPrefixAndIndependentWriter(t *testing.T) {
 		defer s.Stop()
 		installSocket := func() chan struct{} {
 			socket := replayTestSocket{closed: make(chan struct{})}
-			ctx, cancel := context.WithCancel(s.ctx)
+			ctx, cancel := context.WithCancelCause(s.ctx)
 			s.mu.Lock()
 			s.conn = &localConnection{Conn: socket, ctx: ctx, cancel: cancel}
 			s.mu.Unlock()
@@ -267,7 +267,7 @@ func TestStopCancelsReplayBackoffWithoutAcknowledging(t *testing.T) {
 			}, nil
 		})
 		s.startDispatch(t.Context())
-		ctx, cancel := context.WithCancel(s.ctx)
+		ctx, cancel := context.WithCancelCause(s.ctx)
 		closed := make(chan struct{})
 		s.mu.Lock()
 		s.conn = &localConnection{Conn: replayTestSocket{closed: closed}, ctx: ctx, cancel: cancel}
@@ -297,7 +297,7 @@ func TestDeferredReplayExhaustsKeylessDeliveryAndAllowsPacketIDReuse(t *testing.
 		s.startDispatch(t.Context())
 		defer s.Stop()
 		for index, dup := range []bool{false, true, true, true, false} {
-			ctx, cancel := context.WithCancel(s.ctx)
+			ctx, cancel := context.WithCancelCause(s.ctx)
 			closed := make(chan struct{})
 			s.mu.Lock()
 			s.conn = &localConnection{Conn: replayTestSocket{closed: closed}, ctx: ctx, cancel: cancel}
@@ -319,7 +319,7 @@ func TestDeferredReplayExhaustsKeylessDeliveryAndAllowsPacketIDReuse(t *testing.
 			if time.Since(start) != wantBackoff {
 				t.Fatalf("delivery %d: backoff %s, want %s", index+1, time.Since(start), wantBackoff)
 			}
-			cancel()
+			cancel(nil)
 		}
 	})
 }

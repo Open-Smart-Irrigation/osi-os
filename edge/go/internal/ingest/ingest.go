@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/url"
@@ -120,7 +121,7 @@ func (s *Service) Start(ctx context.Context, brokerURL, clientID string, beforeD
 		}
 		// Paho v1.5.1 stops the old ordered router before dialing again.
 		// Bind even PUBLISH before SUBACK to the socket that received it.
-		connCtx, cancel := context.WithCancel(s.ctx)
+		connCtx, cancel := context.WithCancelCause(s.ctx)
 		local := &localConnection{Conn: conn, ctx: connCtx, cancel: cancel}
 		context.AfterFunc(connCtx, func() {
 			s.wakeReceivers()
@@ -157,14 +158,28 @@ func (s *Service) Start(ctx context.Context, brokerURL, clientID string, beforeD
 type localConnection struct {
 	net.Conn
 	ctx    context.Context
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	mu     sync.Mutex
 	// Bounded by the reports dispatched on this socket before recycling it.
 	failedDevices map[string]struct{}
 }
 
+// Paho suppresses net.ErrClosed during ordinary close. A replay close must
+// reach its connection-loss path so the broker can redeliver the packet.
+func (c *localConnection) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if errors.Is(err, net.ErrClosed) && context.Cause(c.ctx) == errReplay {
+		return n, io.EOF
+	}
+	return n, err
+}
+
 func (c *localConnection) Close() error {
-	c.cancel()
+	return c.closeWithCause(nil)
+}
+
+func (c *localConnection) closeWithCause(cause error) error {
+	c.cancel(cause)
 	return c.Conn.Close()
 }
 
@@ -309,7 +324,7 @@ func (s *Service) complete(d delivery, err error) {
 			defer timer.Stop()
 			select {
 			case <-timer.C:
-				c.Close()
+				c.closeWithCause(errReplay)
 			case <-c.ctx.Done():
 			}
 			return
