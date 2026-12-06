@@ -68,10 +68,9 @@ export async function showZoneDevices(phone: FrameLocator, locale: Locale) {
 export async function startTimedDrip(phone: FrameLocator, minutes: string) {
   await showZoneDevices(phone, 'en');
   await phone.locator('input[id^="strega-duration-"]').fill(minutes);
-  for (const key of ['openFor', 'confirmOpen']) {
-    const button = translate('en', 'devices:stregaValve.' + key).replace('{{minutes}}', minutes);
-    await phone.getByRole('button', {name: button, exact: true}).click();
-  }
+  const label = (key: string) => translate('en', key).replace('{{minutes}}', minutes);
+  await phone.getByRole('button', {name: label('devices:stregaValve.openFor'), exact: true}).click();
+  await phone.getByRole('dialog').getByRole('button', {name: label('valves:openDialog.confirm'), exact: true}).click();
 }
 
 export async function scanPhone(phone: FrameLocator) {
