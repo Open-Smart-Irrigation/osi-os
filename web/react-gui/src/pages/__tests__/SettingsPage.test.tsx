@@ -770,6 +770,35 @@ describe('SettingsPage', () => {
     }));
     expect(await within(timeZone).findByText('Updated 3 zones to Europe/Zurich.')).toBeInTheDocument();
   });
+
+  it.each([
+    ['Save', { journalUserSurface: true }, 'Time zone saved'],
+    ['Apply to all zones', { journalUserSurface: true }, 'Updated 3 zones to Europe/Zurich.'],
+    ['Save', {}, 'Time zone saved'],
+    ['Apply to all zones', {}, 'Updated 3 zones to Europe/Zurich.'],
+  ] as const)('%s uses the Journal gate from the time zone response %j', async (action, gate, notice) => {
+    openJournalGate();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    apiMocks.updateSystemSettings.mockResolvedValueOnce({
+      gatewayTimezone: 'Europe/Zurich',
+      zonesUpdated: 3,
+      ...gate,
+    });
+    renderSettings();
+
+    await screen.findByRole('region', { name: 'Journal' });
+    const timeZone = screen.getByRole('region', { name: 'Time zone' });
+    fireEvent.change(within(timeZone).getByLabelText('Gateway time zone'), { target: { value: 'Europe/Zurich' } });
+    fireEvent.click(within(timeZone).getByRole('button', { name: action }));
+
+    expect(await within(timeZone).findByText(notice)).toBeInTheDocument();
+    const journal = screen.queryByRole('region', { name: 'Journal' });
+    if ('journalUserSurface' in gate) {
+      expect(journal).toBeInTheDocument();
+    } else {
+      expect(journal).not.toBeInTheDocument();
+    }
+  });
 });
 
 // F20: PUT /api/system/settings (the gateway time zone save/apply-to-all

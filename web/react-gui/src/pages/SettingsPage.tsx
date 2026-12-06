@@ -9,6 +9,7 @@ import { ReadOnlyNotice } from '../components/ReadOnlyNotice';
 import { TimezoneInput } from '../components/farming/TimezoneInput';
 import { useScope } from '../contexts/ScopeContext';
 import { getApiErrorMessage, irrigationZonesAPI, supportRequestsAPI, systemSettingsAPI } from '../services/api';
+import type { UpdateSystemSettingsResult } from '../services/api';
 import type {
   SupportRequestArea,
   SupportRequestCreateRequest,
@@ -437,6 +438,16 @@ export function SettingsPage() {
   const gatewayTimezoneValid = isValidTimeZone(gatewayTimezone.trim());
   const canSaveTimezone = gatewayTimezone.trim().length > 0 && gatewayTimezoneValid && !timezoneSaving && !applyingAllZones;
 
+  const cacheTimezoneSettings = ({ zonesUpdated: _zonesUpdated, ...settings }: UpdateSystemSettingsResult) =>
+    mutateSystemSettings(
+      (current) => ({
+        ...current,
+        ...settings,
+        journalUserSurface: settings.journalUserSurface === true,
+      }),
+      { revalidate: false },
+    );
+
   const saveGatewayTimezone = async () => {
     if (!canSaveTimezone || !systemSettingsWritable) return;
     setTimezoneNotice(null);
@@ -445,7 +456,7 @@ export function SettingsPage() {
     try {
       const result = await systemSettingsAPI.update({ gatewayTimezone: gatewayTimezone.trim() });
       setGatewayTimezoneInput(result.gatewayTimezone);
-      await mutateSystemSettings({ gatewayTimezone: result.gatewayTimezone }, { revalidate: false });
+      await cacheTimezoneSettings(result);
       setTimezoneNotice(t('timeZoneSaved'));
     } catch (error) {
       setTimezoneError(getApiErrorMessage(error, t('timeZoneSaveError')));
@@ -463,7 +474,7 @@ export function SettingsPage() {
     try {
       const result = await systemSettingsAPI.update({ gatewayTimezone: gatewayTimezone.trim(), applyToAllZones: true });
       setGatewayTimezoneInput(result.gatewayTimezone);
-      await mutateSystemSettings({ gatewayTimezone: result.gatewayTimezone }, { revalidate: false });
+      await cacheTimezoneSettings(result);
       const count = result.zonesUpdated;
       setTimezoneNotice(t(
         count === 1 ? 'timeZoneApplyAllSuccess_one' : 'timeZoneApplyAllSuccess_other',
