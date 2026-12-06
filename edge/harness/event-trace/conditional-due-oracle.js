@@ -1,0 +1,100 @@
+'use strict';
+
+// Adapt the real inject and writer observations from 87e6fc07's
+// oracle-preload.js and oracle-observe.js to the pinned due history.
+if (process.env.OSI_ORACLE_READY_FILE) {
+  const assert = require('node:assert/strict');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const Module = require('node:module');
+  const { AsyncLocalStorage } = require('node:async_hooks');
+  const standin = require('../chirpstack-standin');
+  const observation = require('../../../scripts/fixtures/release-smoke/observation');
+  const run = process.env.OSI_SMOKE_RUN;
+  const { url, valve, hold } = JSON.parse(fs.readFileSync(path.join(run, 'conditional-due.json')));
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
+  standin.start = async () => ({ url, env: standin.ENV, stop: async () => {} });
+
+  const context = new AsyncLocalStorage();
+  const log = path.join(run, 'conditional-runtime.jsonl');
+  const record = (kind, id, fields) =>
+    fs.appendFileSync(log, JSON.stringify({ kind, id, ...fields }) + '\n');
+  const observe = observation.observe;
+  observation.observe = (RED, state) => {
+    RED.hooks.add('onSend.conditionalDue', sends => {
+      if (sends[0]?.source?.id === 'conditional-due-tick') record('timer-send', 'conditional-due-tick');
+    });
+    return observe(RED, state);
+  };
+  const pause = observation.pauseInjectTimers;
+  observation.pauseInjectTimers = (RED, flows) => {
+    pause(RED, flows.filter(flow => flow.id !== 'conditional-due-tick'));
+  };
+
+  // The pinned queueWriter is private. Observe real admission on the
+  // disposable module copy with the accepted single-match source probe.
+  const dispatchPath = path.join(run, 'osi-valve-control/dispatch.js');
+  const compile = Module._extensions['.js'];
+  Module._extensions['.js'] = function (module, file) {
+    if (file !== dispatchPath) return compile(module, file);
+    const source = fs.readFileSync(file, 'utf8');
+    const needle = 'const scheduled = previous.then(callback);';
+    assert.equal(source.split(needle).length, 2, 'pinned queueWriter seam changed');
+    module._compile(source.replace(needle, `
+      const observe = globalThis[Symbol.for('osi.test.conditionalDueWriter')];
+      const stimulus = observe('writer-wait', key);
+      const scheduled = previous.then(() => {
+        observe('writer-enter', key, stimulus);
+        return callback();
+      });
+    `), file);
+  };
+  globalThis[Symbol.for('osi.test.conditionalDueWriter')] = (kind, valveKey, id = context.getStore()) => {
+    if (id) record(kind, id, { valve: valveKey });
+    return id;
+  };
+
+  const load = Module._load;
+  const installed = new WeakSet();
+  Module._load = function (name, parent, isMain) {
+    const value = load.call(this, name, parent, isMain);
+    if (!value || typeof value !== 'object' || installed.has(value)) return value;
+    if (name.endsWith('/apps/node-red/files/settings.js')) {
+      const middleware = value.httpNodeMiddleware;
+      value.httpNodeMiddleware = function (req, res, next) {
+        const id = req.headers['x-osi-trace-stimulus'];
+        if (!id) return middleware.call(this, req, res, next);
+        record('http-entry', id);
+        return context.run(id, () => middleware.call(this, req, res, next));
+      };
+    } else if (['runDue', 'discoverCandidates', 'reconcileProjections'].every(key => Object.hasOwn(value, key))) {
+      const runDue = value.runDue;
+      value.runDue = options => context.run('due-worker', async () => {
+        record('due-entry', 'due-worker');
+        const result = await runDue({
+          ...options,
+          qualificationProvider: input => input.device_eui === valve
+            ? { qualified: true, identity: 'synthetic-conditional-trace', margin_seconds: 0 }
+            : { qualified: false },
+        });
+        record('due-complete', 'due-worker', { result });
+        return result;
+      });
+    } else if (Object.hasOwn(value, 'enqueueValveCommand') && Object.hasOwn(value, 'withValveWriters')) {
+      const enqueue = value.enqueueValveCommand;
+      value.enqueueValveCommand = async function (options) {
+        if (hold && context.getStore() === 'due-worker' && options.deviceEui === valve) {
+          record('before-attempt-hold', 'due-worker', { owner: options.owner.id });
+          // The driver stops this process after witnessing the commit on
+          // a detached connection. No radio attempt can start here.
+          return new Promise(() => {});
+        }
+        return enqueue.call(this, options);
+      };
+    } else {
+      return value;
+    }
+    installed.add(value);
+    return value;
+  };
+}
