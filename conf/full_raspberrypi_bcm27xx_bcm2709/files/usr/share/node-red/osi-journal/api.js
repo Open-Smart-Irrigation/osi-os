@@ -3480,9 +3480,13 @@ async function handleHttpRequest(options) {
     // EB17 release gate. After the bearer is proven and before anything else: no
     // database open, no principal, no role, no route logic, so the answer is the
     // same for every method, path, body and user. A refused bearer above is still
-    // 401 and a missing auth secret still 503. `options.userSurface` exists only
-    // for tests that exercise the routes with the gate open; the flow node never
-    // passes it, so a deployed gateway always follows the release constant.
+    // 401 and a missing auth secret still 503. `options.userSurface` is an internal
+    // test seam for exercising the routes with the gate open. Its only callers are
+    // scripts/test-journal-api.js (fixture options) and scripts/lib/scope-guard-probe.js
+    // (the scoped-access verifier's ordinary probes). It is read from the caller's own
+    // options object, never from msg.req, and no flow node or module passes it (guarded by
+    // the 'no shipped caller passes the userSurface test seam' test), so nothing a request
+    // carries can open the gate; a deployed gateway always follows the release constant.
     const userSurface = options.userSurface === undefined ? JOURNAL_USER_SURFACE_IN_RELEASE : options.userSurface === true;
     if (!userSurface) {
       return respond(404, { error: 'journal_module_disabled', message: 'The field journal is not available in this release' });

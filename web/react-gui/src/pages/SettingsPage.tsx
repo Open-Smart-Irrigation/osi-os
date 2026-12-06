@@ -378,7 +378,8 @@ export function SettingsPage() {
   // `true` only covers a gateway older than that contract.
   // The Journal settings (the module switch and the detail level) belong to the hidden
   // user surface: shown only while the gateway reports its release gate open.
-  const showJournalSettings = systemSettings?.journalUserSurface === true;
+  // A failed settings request hides them too, even when SWR still holds an earlier open answer.
+  const showJournalSettings = systemSettings?.journalUserSurface === true && !systemSettingsError;
 
   const gatewayModuleEnabled = (field: GatewayModuleField): boolean =>
     systemSettings?.[field] ?? systemSettings?.moduleDefaults?.[field] ?? true;
