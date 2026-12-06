@@ -116,3 +116,33 @@ describe('useGatewayModules', () => {
     })).toEqual({ data: false, network: false, gatewayHub: false, journal: false });
   });
 });
+
+// EB17 release gate: the Journal entry points follow the surface field the
+// gateway reports, never the stored preference (plan: EB17-4DEC-INTERFACE.md,
+// section 4). A stored true is hidden; a branch that ships the surface says so
+// explicitly; an unanswered or failed request hides Journal.
+describe('useGatewayModules journal release gate', () => {
+  const ALL_VISIBLE = { data: true, network: true, gatewayHub: true, journal: false };
+
+  it('hides Journal for a stored opt-in when the gateway reports a hidden surface', () => {
+    expect(modulesFor({
+      data: { gatewayTimezone: 'UTC', ...ALL_DEFAULTS_ON, journalUserSurface: false, moduleDefaults: ALL_DEFAULTS_ON },
+    })).toEqual(ALL_VISIBLE);
+  });
+
+  it('hides Journal for a stored opt-in when the gateway reports no surface field at all', () => {
+    expect(modulesFor({
+      data: { gatewayTimezone: 'UTC', ...ALL_DEFAULTS_ON, moduleDefaults: ALL_DEFAULTS_ON },
+    })).toEqual(ALL_VISIBLE);
+  });
+
+  it('shows Journal only when the gateway reports the surface as available', () => {
+    expect(modulesFor({
+      data: { gatewayTimezone: 'UTC', ...ALL_DEFAULTS_ON, journalModuleEnabled: false, journalUserSurface: true },
+    })).toEqual({ ...ALL_VISIBLE, journal: true });
+  });
+
+  it('hides Journal when the settings request failed, and leaves the other modules visible', () => {
+    expect(modulesFor({ error: new Error('network down') })).toEqual(ALL_VISIBLE);
+  });
+});
