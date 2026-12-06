@@ -30,6 +30,7 @@ const UPLINK_REPLAY_CASES = ['uplink-commit-failure', 'uplink-commit-exhaustion'
 const heldAdmissions = name => {
   if (name === 'pre-reservation') return ['manual-cancel'];
   if (DAILY_WRITE_CASES.includes(name)) return ['daily-write'];
+  if (name === 'two-valves-cancel-first') return ['cancel-a'];
   if (['two-valves-close-cancel-first', 'two-valves-close-open-first'].includes(name)) {
     return ['cancel-a', 'second-open-a'];
   }
@@ -642,7 +643,7 @@ async function holdCloseBookkeeping(h, call, holdAudit) {
   return { ...bookkeeping, device: SECOND_VALVE };
 }
 
-async function twoValves(h, order, operation, { once = false, blockB = false } = {}) {
+async function twoValves(h, order, operation, { once = false, blockB = false, holdFirstCancel = false } = {}) {
   const cancel = operation === 'cancel';
   const requestB = cancel ? cancelFor(SECOND_VALVE, 'cancel-b') :
     { id: 'close-b', path: '/api/valve/' + SECOND_VALVE, body: { action: 'CLOSE' } };
@@ -719,10 +720,10 @@ async function twoValves(h, order, operation, { once = false, blockB = false } =
   h.checkpoint('b-during-held-a', { bResponded, bQueueLength: bQueue.length,
     ...(bookkeeping && { closeBookkeeping: bookkeeping }) });
   h.radio.release();
-  if (h.side === 'node-red' && !cancel && !blockB) {
-    // Delay each admitted callback until its predecessor's HTTP and audit
-    // work are visible. Both waiters joined before the B progress check.
-    for (const [index, kind] of order.entries()) {
+  if (h.side === 'node-red' && (holdFirstCancel || (!cancel && !blockB))) {
+    // Drain the predecessor's HTTP and audit after measuring B progress.
+    const gatedOrder = holdFirstCancel ? ['cancel'] : order;
+    for (const [index, kind] of gatedOrder.entries()) {
       const id = requests[kind].id;
       await h.waitRuntime('writer-gate-wait', id);
       const predecessor = index === 0 ? openA : calls[index - 1];
@@ -733,7 +734,7 @@ async function twoValves(h, order, operation, { once = false, blockB = false } =
         assert.equal(predecessor.status, 202);
       }
       assert(!calls[index].responded);
-      h.checkpoint('a-predecessor-settled', { next: id, previousStatus: predecessor.status });
+      if (!holdFirstCancel) h.checkpoint('a-predecessor-settled', { next: id, previousStatus: predecessor.status });
       h.releaseGate('writer-' + id);
     }
   }
@@ -920,7 +921,7 @@ module.exports = {
     'daily-policy-pause-writer': h => dailyWrite(h, true),
     'restart-open-young': h => restartOpen(h, 250), 'restart-open-old': h => restartOpen(h, 1750),
     'audit-hold': auditHold, 'pre-reservation': preReservation, 'post-ack-cancel': postAckCancel,
-    'two-valves-cancel-first': h => twoValves(h, ['cancel', 'open'], 'cancel'),
+    'two-valves-cancel-first': h => twoValves(h, ['cancel', 'open'], 'cancel', { holdFirstCancel: true }),
     'two-valves-open-first': h => twoValves(h, ['open', 'cancel'], 'cancel'),
     'two-valves-close-cancel-first': h => twoValves(h, ['cancel', 'open'], 'close'),
     'two-valves-close-open-first': h => twoValves(h, ['open', 'cancel'], 'close'),

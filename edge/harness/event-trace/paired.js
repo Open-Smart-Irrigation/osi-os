@@ -135,8 +135,9 @@ async function runSide(side, run, scenario, inputs) {
     const auditVisibility = scenario === 'ack-history' || holdAudit;
     if (auditVisibility) fs.copyFileSync(path.join(__dirname, 'audit-visibility.sql'), path.join(generation, 'audit-visibility.sql'));
     if (side === 'node-red') {
+      const holdOracleAudit = holdAudit || (admissions.length > 0 && scenario !== 'two-valves-cancel-first');
       write(path.join(generation, 'trace-radio.json'), { url: radio.url, liveTimers: true, schedulerTie, holdTieWorker,
-        holdAudit: holdAudit || admissions.length > 0, holdReservation, auditVisibility, heldAdmissions: admissions, uplinkProof });
+        holdAudit: holdOracleAudit, holdReservation, auditVisibility, heldAdmissions: admissions, uplinkProof });
       let child;
       const pending = startNodeRed({ ...common, threadpoolSize: 2, onSpawn: process => { child = process; },
         extraEnv: { LD_PRELOAD: inputs.oracleClockLib, OSI_TRACE_CLOCK_FILE: clock } });
