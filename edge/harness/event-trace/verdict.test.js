@@ -77,3 +77,63 @@ test('the whole checker rejects missing scenario evidence and invalid control re
     assert.throws(check, /snapshot-abort mutation failed/);
   }
 });
+
+test('A8 checks the focused cases and keeps same-valve order and strict repeats', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-a8-verdict-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'receipt.json');
+  const head = '2'.repeat(40);
+  const candidate = '3'.repeat(40);
+  const names = ['snapshot-abort', 'two-valves-cancel-first', 'two-valves-open-first',
+    'two-valves-close-cancel-first', 'two-valves-close-open-first', 'two-valves-once-cancel',
+    'two-valves-blocking-control'];
+  const receipt = { g2: 'open', repetitions: 3, head, candidateRef: candidate, candidateControl: 'none', exitCode: 1,
+    scenarios: {} };
+
+  function writeRaw(raw) {
+    fs.writeFileSync(path.join(dir, raw.file), JSON.stringify({ ...raw, events: [{ type: 'checkpoint' }] }));
+  }
+  for (const name of names) {
+    const blocked = name.endsWith('blocking-control');
+    const close = blocked || name.includes('-close-');
+    const order = name.endsWith('open-first') ? ['second-open-a', 'cancel-a'] : ['cancel-a', 'second-open-a'];
+    const scenario = { runs: [], controls: [], exitCode: 0, repeat: { 'node-red': repeats(), go: repeats() },
+      pair: [1, 2, 3].map(pass => ({ pass, comparison: { differences: [] } })) };
+    receipt.scenarios[name] = scenario;
+    for (const side of ['go', 'node-red']) {
+      for (const pass of [1, 2, 3]) {
+        const findings = name === 'snapshot-abort'
+          ? { snapshotRollback: { expectations: 0, journalWrites: 0, radioArrivals: 0, status: 500 } }
+          : { sameValveAdmission: { requested: order, admitted: [...order], beforeRelease: { entered: [], replied: [] } },
+              secondValveProgress: { operation: close ? 'close' : 'cancel', once: name === 'two-valves-once-cancel', blockB: blocked,
+                heldMs: 1, sentMs: 2, arrivedMs: 3, writerObservedMs: 4,
+                releaseMs: 10, receivedMs: blocked ? 13 : 5, elapsedMs: blocked ? 11 : 3, arrivalToReplyMs: 2,
+                bResponded: !blocked, correctB: !blocked, bStatus: close ? 202 : 200, bReported: 'OPEN', boundMs: 1000,
+                heldReceipt: 'held-a', aQueue: ['held-a'], blockingGate: { heldMs: 8, releaseMs: 12 } } };
+        const raw = { scenario: name, side, pass, file: name + '-' + side + '-' + pass + '.json', findings, assertions: [] };
+        writeRaw(raw);
+        scenario.runs.push(raw);
+      }
+    }
+  }
+
+  const check = () => {
+    fs.writeFileSync(file, JSON.stringify(receipt));
+    return proof(file, 'a8', head, candidate);
+  };
+  assert.equal(check().crossValve.length, 15);
+  const close = receipt.scenarios['two-valves-close-cancel-first'];
+  close.pair[1].comparison = null;
+  assert.throws(check, /missing paired comparisons/);
+  close.pair[1].comparison = { differences: [] };
+  close.repeat.go[0].comparison.differences.push({});
+  assert.throws(check, /retained a strict self-repeat difference/);
+  close.repeat.go[0].comparison.differences.length = 0;
+  close.runs[0].findings.sameValveAdmission.beforeRelease.entered.push('cancel-a');
+  writeRaw(close.runs[0]);
+  assert.throws(check, /two-valves-close-cancel-first\/go\/1/);
+  close.runs[0].findings.sameValveAdmission.beforeRelease.entered.length = 0;
+  close.runs[0].findings.sameValveAdmission.admitted.reverse();
+  writeRaw(close.runs[0]);
+  assert.throws(check, /two-valves-close-cancel-first\/go\/1/);
+});

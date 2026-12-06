@@ -1,5 +1,6 @@
 'use strict';
 
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
@@ -13,15 +14,31 @@ const PIN = '7f6fd15b9257faf396e1a50ef006e90b20a284d3';
 const PAYLOAD = 'conf/full_raspberrypi_bcm27xx_bcm2712/files';
 const FLOWS = PAYLOAD + '/usr/share/flows.json';
 const FIXTURE = path.join(__dirname, 'fixture.sql');
+const IDENTITY_SCRIPT = PAYLOAD + '/usr/libexec/osi-identityd.sh';
 
 const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
 const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
-function prepare(out, oracleNode, { nativeTimerProbe = false } = {}) {
+function verifyOracleInputs() {
+  // The image smoke runtime loads flows, settings, and usr/share/node-red.
+  // It does not start identityd. Check the exact shipped script on each side.
+  const difference = git('diff', '--name-status', PIN, '--', IDENTITY_SCRIPT);
+  if (difference) {
+    assert.equal(difference, 'M\t' + IDENTITY_SCRIPT);
+    assert.equal(git('ls-tree', PIN, '--', IDENTITY_SCRIPT),
+      '100755 blob 11575964a97a507711f65b4e1b723067832f5ee7\t' + IDENTITY_SCRIPT);
+    assert.equal(git('ls-tree', 'HEAD', '--', IDENTITY_SCRIPT),
+      '100755 blob 1236b039eb1e7707f12d68dde55583af49e97fe5\t' + IDENTITY_SCRIPT);
+    git('diff', '--exit-code', 'HEAD', '--', IDENTITY_SCRIPT);
+  }
   git('diff', '--exit-code', PIN, '--', PAYLOAD, 'database', 'scripts/build-seed-db.js',
     'scripts/fixtures/release-smoke', '.github/workflows/release-smoke.yml',
-    'feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js');
+    'feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js', ':(exclude)' + IDENTITY_SCRIPT);
+}
+
+function prepare(out, oracleNode, { nativeTimerProbe = false } = {}) {
+  verifyOracleInputs();
   const fixtureDb = path.join(out, 'fixture.db');
   execFileSync(process.execPath, ['scripts/build-seed-db.js', '--out', fixtureDb], { cwd: ROOT });
   const db = new DatabaseSync(fixtureDb);
@@ -51,4 +68,4 @@ async function until(label, predicate, timeout = 5000) {
   throw new Error('timed out waiting for ' + label);
 }
 
-module.exports = { ROOT, PIN, FLOWS, FIXTURE, git, write, prepare, authorization, until };
+module.exports = { ROOT, PIN, FLOWS, FIXTURE, git, write, prepare, verifyOracleInputs, authorization, until };

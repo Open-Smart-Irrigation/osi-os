@@ -709,6 +709,13 @@ async function twoValves(h, order, operation, { once = false, blockB = false } =
     aRow?.phase === 'ATTEMPTED' && aQueue.length === 1 && aQueue[0] === heldReceipt && bReported === 'OPEN');
   // Keep the timed B reply separate from its later bookkeeping.
   const bookkeeping = !cancel && bResponded ? await holdCloseBookkeeping(h, callB, h.side === 'node-red' && !blockB) : null;
+  const ids = order.map(kind => requests[kind].id);
+  const beforeRelease = {
+    entered: h.runtimeEvents().filter(e => e.kind === 'valve-writer-enter' && ids.includes(e.key)).map(e => e.key),
+    replied: calls.flatMap((call, index) => call.responded ? [ids[index]] : []),
+  };
+  h.check('A waiters did not enter or reply during the held enqueue',
+    h.radio.held() && beforeRelease.entered.length === 0 && beforeRelease.replied.length === 0);
   h.checkpoint('b-during-held-a', { bResponded, bQueueLength: bQueue.length,
     ...(bookkeeping && { closeBookkeeping: bookkeeping }) });
   h.radio.release();
@@ -757,10 +764,9 @@ async function twoValves(h, order, operation, { once = false, blockB = false } =
   }
   h.check('B entry was recorded by the product', progress.runtime.some(e => e.kind === 'http-entry'));
   h.finding('secondValveProgress', progress);
-  const ids = order.map(kind => requests[kind].id);
   const admitted = h.runtimeEvents().filter(e => e.kind === 'valve-writer-enter' && ids.includes(e.key)).map(e => e.key);
   assert.deepEqual(admitted, ids, 'same-valve waiters crossed');
-  h.finding('sameValveAdmission', { requested: ids, admitted });
+  h.finding('sameValveAdmission', { requested: ids, admitted, beforeRelease });
   const second = h.sql.state().find(e => e.device_eui === VALVE && e.expectation_id !== h.identities['open/expectation']);
   anchorExpectation(h, 'a2', second);
   if (!cancel) anchorExpectation(h, 'b-close', h.sql.state().find(e => e.device_eui === SECOND_VALVE));

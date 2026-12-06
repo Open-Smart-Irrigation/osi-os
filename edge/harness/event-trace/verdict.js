@@ -16,6 +16,7 @@ const parentC = "79e1aefc1a00324de93bdd88ee78734fcf1f1f54";
 const abort = 'snapshot-abort';
 const profiles = {
   full: Object.keys(cases),
+  a8: [abort, ...crossValve, blocked],
   'parent-c': [abort, ...ONCE_GRACE_CASES, ONCE_FOLLOWING_CASE, ...DAILY_WRITE_CASES],
   'global-control': [abort, ...crossValve],
 };
@@ -73,8 +74,8 @@ function requireScenarioEvidence(name, scenario) {
   requireEvidence(missing.length === 0, name + ' missing trace controls: ' + missing.join(', '));
 }
 
-function proof(file, profile, expectedHead) {
-  requireEvidence(Object.hasOwn(profiles, profile), 'expected one of full, parent-c or global-control');
+function proof(file, profile, expectedHead, expectedCandidate = expectedHead) {
+  requireEvidence(Object.hasOwn(profiles, profile), 'expected one of ' + Object.keys(profiles).join(', '));
   const load = name => JSON.parse(fs.readFileSync(name, 'utf8'));
   const receipt = load(file);
   requireEvidence(receipt.g2 === 'open' && receipt.repetitions === 3 && receipt.head === expectedHead &&
@@ -82,7 +83,8 @@ function proof(file, profile, expectedHead) {
   requireEvidence(receipt.scenarios && typeof receipt.scenarios === 'object' && !Array.isArray(receipt.scenarios),
     'receipt missing scenarios');
 
-  requireEvidence(receipt.candidateRef === (profile === 'parent-c' ? parentC : expectedHead) &&
+  const candidateRef = profile === 'parent-c' ? parentC : profile === 'a8' ? expectedCandidate : expectedHead;
+  requireEvidence(receipt.candidateRef === candidateRef &&
     receipt.candidateControl === (profile === 'global-control' ? 'shared-writer' : 'none'), 'candidate pin or control differs');
   const summary = { profile, head: receipt.head, candidateRef: receipt.candidateRef, binarySha256: receipt.binarySha256, strictExit: receipt.exitCode,
     runs: 0, pairs: 0, traceControls: 0, crossValve: [], onceGrace: [], dailyWrites: [] };
@@ -91,6 +93,10 @@ function proof(file, profile, expectedHead) {
     requireEvidence(test?.runs?.length === 6 && test.pair?.length === 3 && test.exitCode !== 2 && !test.controlError,
       'missing complete paired runs for ' + name);
     requireScenarioEvidence(name, test);
+    if (profile === 'a8') {
+      requireEvidence(test.pair.every((pair, index) =>
+        pair?.pass === index + 1 && Array.isArray(pair.comparison?.differences)), name + ' missing paired comparisons');
+    }
     if (profile === 'full' && name === ONCE_GRACE_CASES[0]) {
       requireEvidence(onceSwapControls.every(control => test.controls.some(item => item.name === control)),
         name + ' missing expired ONCE observation swap controls');
@@ -152,6 +158,15 @@ function proof(file, profile, expectedHead) {
         assert.equal(p.bReported, 'OPEN', location);
         assert.deepEqual(p.aQueue, [p.heldReceipt], location);
         assert.deepEqual(admission.admitted, admission.requested, location);
+        if (profile === 'a8') {
+          const expectClose = name === blocked || name.includes('-close-');
+          const openFirst = name.endsWith('open-first');
+          assert.equal(p.operation, expectClose ? 'close' : 'cancel', location);
+          assert.equal(p.once, name === 'two-valves-once-cancel', location);
+          assert.equal(p.blockB, name === blocked, location);
+          assert.deepEqual(admission.requested, openFirst ? ['second-open-a', 'cancel-a'] : ['cancel-a', 'second-open-a'], location);
+          assert.deepEqual(admission.beforeRelease, { entered: [], replied: [] }, location);
+        }
         if (timely) assert(p.receivedMs < p.releaseMs && p.elapsedMs <= p.boundMs && p.boundMs === 1000, location);
         else if (name === blocked) {
           const gate = p.blockingGate;
@@ -195,9 +210,9 @@ function proof(file, profile, expectedHead) {
     }
   }
 
-  if (profile === 'full') {
+  if (profile === 'full' || profile === 'a8') {
     const { scenarios } = receipt;
-    for (const name of profiles.full) {
+    for (const name of profiles[profile]) {
       // Scheduler repeats use the outcome rule below. All other cases are strict.
       if (SCHEDULER_CASES.includes(name)) continue;
       for (const side of ['node-red', 'go']) {
@@ -205,6 +220,9 @@ function proof(file, profile, expectedHead) {
           name + '/' + side + ' retained a strict self-repeat difference');
       }
     }
+  }
+  if (profile === 'full') {
+    const { scenarios } = receipt;
     const ack = scenarios['ack-history'];
     assert.equal(ack.exitCode, 0);
     for (const pair of ack.pair) {
@@ -235,14 +253,15 @@ function proof(file, profile, expectedHead) {
     requireEvidence(receipt.schedulerAcrossOrders?.length === 17, 'missing comparisons across both forced orders');
     assert(receipt.schedulerAcrossOrders.every(item => item.outcome.verdict === 'equivalent'));
   }
-  return { ...summary, verdict: profile === 'full' ? 'qualified' : 'confirmed-red', g2: 'open' };
+  const verdict = profile === 'full' || profile === 'a8' ? 'qualified' : 'confirmed-red';
+  return { ...summary, verdict, g2: 'open' };
 }
 
 if (require.main === module) {
-  const [file, profile, expectedHead] = process.argv.slice(2);
+  const [file, profile, expectedHead, expectedCandidate] = process.argv.slice(2);
   try {
-    requireEvidence(file && profile && expectedHead, 'usage: node verdict.js RECEIPT PROFILE EXPECTED_HARNESS_HEAD');
-    console.log(JSON.stringify(proof(file, profile, expectedHead), null, 2));
+    requireEvidence(file && profile && expectedHead, 'usage: node verdict.js RECEIPT PROFILE EXPECTED_HARNESS_HEAD [EXPECTED_CANDIDATE]');
+    console.log(JSON.stringify(proof(file, profile, expectedHead, expectedCandidate), null, 2));
   } catch (error) {
     const red = error instanceof assert.AssertionError;
     console.error((red ? 'red' : 'incomplete') + ' ' + error.message);
