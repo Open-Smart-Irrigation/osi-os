@@ -116,7 +116,11 @@ async function ingest(db, event, osiLibModules = {}) {
     osiLibModules: { 'uplink-dedup': dedupGuard, ...osiLibModules },
   });
   assert.deepEqual(built.errors, [], 'Build SQL INSERT errors');
-  db.exec(built.result.topic);
+  const { topic, payload } = built.result;
+  assert.ok(Array.isArray(payload), 'SQLite node receives bound values');
+  assert.equal(payload.length, topic.split('$').length - 1, 'SQLite node binds every value');
+  const bindings = Object.fromEntries(payload.map((value, index) => [`$${index + 1}`, value]));
+  db.prepare(topic).run(bindings);
   return processed.result.formattedData;
 }
 
@@ -313,6 +317,7 @@ CASES.push({
     const time = new Date().toISOString();
     const query = db.prepare(`SELECT swt_wm1, swt_wm2, swt_1, swt_2, soil_temp_1,
       clover_gwc_mass_ratio, clover_gwc_category, ambient_temperature FROM device_data ORDER BY id DESC LIMIT 1`);
+    const rowCount = db.prepare('SELECT COUNT(*) AS count FROM device_data');
     const updateType = db.prepare('UPDATE devices SET type_id = ?, deleted_at = ? WHERE deveui = ?');
     const cloverEvent = chirpstackEvent({ object, time, fCnt: 1001 });
     const kiwiEvent = chirpstackEvent({ object, time, fCnt: 1002 });
@@ -323,6 +328,19 @@ CASES.push({
       clover_gwc_mass_ratio: null, clover_gwc_category: null, ambient_temperature: 17.3,
     };
     try {
+      const conflictingProfiles = [
+        { ...cloverEvent.deviceInfo, deviceProfileName: 'OSI KIWI Sensor' },
+        { ...kiwiEvent.deviceInfo, deviceProfileName: 'OSI CLOVER Sensor' },
+      ];
+      for (const [index, deviceInfo] of conflictingProfiles.entries()) {
+        await ingest(db, { ...cloverEvent, deduplicationId: `clover-conflict-${index}`, deviceInfo });
+        assert.equal(rowCount.get().count, index + 1);
+        assert.deepEqual({ ...query.get() }, expectedAmbientOnly, 'conflicting profile cannot confirm Clover');
+      }
+
+      const suppressed = await processData({ ...cloverEvent, deduplicationId: 'clover-watermark-warning' });
+      assert.match(suppressed.warnings.join('\n'), /WATERMARK inputs on CLOVER route/);
+
       await ingest(db, kiwiEvent);
       assert.deepEqual({ ...query.get() }, expectedAmbientOnly, 'Clover registration fences Kiwi SWT');
 
@@ -381,10 +399,12 @@ CASES.push({
     ];
     const rows = db.prepare(`SELECT clover_gwc_mass_ratio, clover_gwc_category, soil_temp_1,
       ambient_temperature FROM device_data ORDER BY id DESC LIMIT 1`);
+    const rowCount = db.prepare('SELECT COUNT(*) AS count FROM device_data');
     try {
       for (const [index, { data, fPort = 10, expected = [null, null, null], decoder }] of observations.entries()) {
         const event = chirpstackEvent({ object, time, fCnt: 1100 + index });
         await ingest(db, { ...event, data, fPort }, decoder ? { 'clover-soil': decoder } : {});
+        assert.equal(rowCount.get().count, index + 1, `frame ${index} adds one observation`);
         assert.deepEqual(Object.values(rows.get()), [...expected, 17.3], `frame ${index}`);
       }
     } finally {

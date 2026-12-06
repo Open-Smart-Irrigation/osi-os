@@ -8,19 +8,15 @@ function readCloverSoil(uplink, node, osiLib) {
   try {
     const decoder = osiLib.require('clover-soil');
     if (!decoder.ok) {
-      node.warn('Clover soil decoder unavailable');
+      node.warn(`Clover soil decoder unavailable: ${decoder.error}`);
       return {};
     }
     const result = decoder.value.decodeSoilUplink({ fPort: uplink.fPort, bytes });
     if (result.ok) return result;
-  } catch {
-    node.warn('Clover soil decoder failed');
+  } catch (error) {
+    node.warn(`Clover soil decoder failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   return {};
-}
-
-function sqlString(value) {
-  return value ? `'${String(value).replace(/'/g, "''")}'` : 'NULL';
 }
 
 function numberOrNull(value) {
@@ -52,6 +48,7 @@ function buildInsert(msg, { node, osiLib, clampRecordedAt }) {
   const ambient_temperature = numberOrNull(readings.ambient_temperature);
   const relative_humidity = numberOrNull(readings.relative_humidity);
   const lightLux = numberOrNull(readings.light_lux ?? readings.light_intensity);
+  // A decoder fault still permits ambient data. Replay keeps the original observation.
   const soil = data.cloverRoute === true ? readCloverSoil(rawUplink, node, osiLib) : {};
   const gwc = Number.isFinite(soil.gwcMassRatio) ? soil.gwcMassRatio : null;
   const category = gwc === null && (soil.moistureCategory === 'Dry' || soil.moistureCategory === 'Wet')
@@ -64,11 +61,7 @@ function buildInsert(msg, { node, osiLib, clampRecordedAt }) {
 WITH candidate(deveui, confirmed_kiwi_route, wm1, wm2, light_lux, ambient_temperature,
                relative_humidity, recorded_at, uplink_key, soil_temp_1,
                clover_gwc_mass_ratio, clover_gwc_category) AS (
-  VALUES (${sqlString(devEui)}, ${data.confirmedKiwiRoute === true ? 1 : 0},
-          ${swt_wm1 ?? 'NULL'}, ${swt_wm2 ?? 'NULL'}, ${lightLux ?? 'NULL'},
-          ${ambient_temperature ?? 'NULL'}, ${relative_humidity ?? 'NULL'},
-          ${sqlString(recordedAt)}, ${sqlString(uplinkKey)},
-          ${soilTemp ?? 'NULL'}, ${gwc ?? 'NULL'}, ${sqlString(category)})
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 ), guarded AS (
   SELECT candidate.*, EXISTS (
     SELECT 1 FROM devices AS d
@@ -93,9 +86,23 @@ SELECT deveui,
 FROM guarded WHERE 1
 ON CONFLICT(deveui, uplink_key) WHERE uplink_key IS NOT NULL DO NOTHING;
 `.trim();
-  msg.payload = msg.topic;
+  // The SQLite node's msg.topic mode binds one array entry per $N parameter.
+  msg.payload = [
+    devEui,
+    data.confirmedKiwiRoute === true ? 1 : 0,
+    swt_wm1,
+    swt_wm2,
+    lightLux,
+    ambient_temperature,
+    relative_humidity,
+    recordedAt,
+    uplinkKey || null,
+    soilTemp,
+    gwc,
+    category,
+  ];
   msg.insert_debug = {
-    source: 'kiwi_insert_literal_device_data',
+    source: 'kiwi_insert_bound_device_data',
     deveui: devEui,
     recorded_at: recordedAt,
     swt_wm1,
@@ -104,7 +111,7 @@ ON CONFLICT(deveui, uplink_key) WHERE uplink_key IS NOT NULL DO NOTHING;
     ambient_temperature,
     relative_humidity
   };
-  node.status({ fill: 'green', shape: 'dot', text: `SQL insert literal deveui=${devEui}` });
+  node.status({ fill: 'green', shape: 'dot', text: `SQL insert deveui=${devEui}` });
   return msg;
 }
 
