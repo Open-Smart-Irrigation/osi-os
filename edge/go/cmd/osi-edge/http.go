@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -106,16 +108,20 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// settings.js httpNodeMiddleware: a must-change-password token reaches only
-	// GET /api/me and POST /auth/login.
-	header := r.Header.Get("Authorization")
+	// A limited session reaches only GET /api/me and POST /auth/login.
 	stepRoute := r.Method + " " + strings.TrimRight(r.URL.Path, "/")
-	if stepRoute != "GET /api/me" && stepRoute != "POST /auth/login" && mustChangePassword(header) {
-		sendJSON(w, 403, jsvalue.Obj(
-			jsvalue.Property("code", jsvalue.Str("password_change_required")),
-			jsvalue.Property("message", jsvalue.Str("Set a new password to continue.")),
-		))
-		return
+	if stepRoute != "GET /api/me" && stepRoute != "POST /auth/login" {
+		switch passwordStepStatus(r.Header.Get("Authorization")) {
+		case http.StatusUnauthorized:
+			sendJSON(w, http.StatusUnauthorized, jsvalue.Obj(jsvalue.Property("message", jsvalue.Str("Unauthorized"))))
+			return
+		case http.StatusForbidden:
+			sendJSON(w, http.StatusForbidden, jsvalue.Obj(
+				jsvalue.Property("code", jsvalue.Str("password_change_required")),
+				jsvalue.Property("message", jsvalue.Str("Set a new password to continue.")),
+			))
+			return
+		}
 	}
 	body, err := httpbody.Parse(r)
 	if err != nil {
@@ -126,14 +132,29 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rt.handler(b, w, r, p, body)
 }
 
-func mustChangePassword(header string) bool {
-	header = jsvalue.Latin1(header)
-	if !strings.HasPrefix(header, "Bearer ") {
-		return false
+func passwordStepStatus(header string) int {
+	payload, failure := auth.VerifyBearerPayload(header, passwordStepSecret)
+	if failure != nil || !payload.Get("mustChangePassword").Bool {
+		// The endpoint owns ordinary bearer admission and its error envelope.
+		return 0
 	}
-	part, _, _ := strings.Cut(jsvalue.Trim(header[7:]), ".")
-	payload, err := auth.DecodeTokenPart(part)
-	return err == nil && payload.Get("mustChangePassword").Bool
+	id, name, exp := payload.Get("userId"), payload.Get("username"), payload.Get("exp")
+	if id.Kind != jsvalue.Number || id.Num <= 0 || id.Num > 1<<53-1 || math.Trunc(id.Num) != id.Num ||
+		name.Kind != jsvalue.String || !name.TrimmedString().Truthy() ||
+		exp.Kind != jsvalue.Number || !(exp.Num > float64(time.Now().UnixMilli())) || math.IsInf(exp.Num, 0) {
+		return http.StatusUnauthorized
+	}
+	return http.StatusForbidden
+}
+
+func passwordStepSecret() (string, error) {
+	if secret := configuredAuthSecret(); secret != "" {
+		return secret, nil
+	}
+	if _, secret := existingAuthSecret(authSecretPaths()); secret != "" {
+		return secret, nil
+	}
+	return "", errors.New("authentication secret is unavailable")
 }
 
 func scopedAccess() bool { return os.Getenv("OSI_SCOPED_ACCESS") == "1" }
