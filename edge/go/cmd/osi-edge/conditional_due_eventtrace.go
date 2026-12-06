@@ -482,6 +482,17 @@ func (b *backend) admitDueCandidate(ctx context.Context, c dueCandidate) (*dueOw
 	if current == nil || !dueActiveAuthority(*current, c) {
 		return nil, dueDefer("scope_lost")
 	}
+	// The slice shape applies to every candidate that could write or send,
+	// durable owners included: a durable RESERVED row must not rescue a
+	// calendar shape the slice refuses. Recovery above never sends.
+	if current.policyTZ != "UTC" || current.scheduleZone() != "UTC" {
+		return nil, dueDefer("timezone_not_ported")
+	}
+	if set, err := duePolicySet(ctx, tx, c.policyUUID); err != nil {
+		return nil, err
+	} else if len(set) != 1 || set[0] != c.device {
+		return nil, dueDefer("policy_valve_set_not_single")
+	}
 	if current.policySync.Int64 != c.policySync || current.scheduleSync.Int64 != c.scheduleSync {
 		return nil, dueDefer("revision_conflict")
 	}
@@ -1142,6 +1153,14 @@ func dueRecoverAttempt(ctx context.Context, tx *farmTx, o *dueOccurrence, now ti
 			return err
 		}
 		eventTrace("conditional-due-recovered-unknown", o.deviceEUI)
+	case phase == "UNKNOWN":
+		// A transport already settled UNKNOWN (Node leaves its occurrence
+		// ATTEMPTED). Settle the occurrence without sending.
+		if err := dueExecOne(ctx, tx, `UPDATE irrigation_occurrences SET state='UNKNOWN', updated_at=?
+			WHERE command_id=? AND UPPER(device_eui)=? AND state='ATTEMPTED'`, at, o.commandID.String, o.deviceEUI); err != nil {
+			return err
+		}
+		eventTrace("conditional-due-recovered-unknown", o.deviceEUI)
 	}
 	return nil
 }
@@ -1310,6 +1329,15 @@ func (b *backend) sendDueOwner(ctx context.Context, c dueCandidate, owner dueOwn
 			if _, err := tx.ExecContext(ctx, `UPDATE irrigation_occurrences SET state='EXPIRED', decision_reason='command_expired', updated_at=?
 				WHERE command_id=? AND UPPER(device_eui)=? AND state='ATTEMPTED' AND queue_id IS NULL AND sent_at IS NULL`,
 				at, owner.commandID, c.device); err != nil {
+				return err
+			}
+		case "UNKNOWN":
+			// Intended divergence from Node, which leaves the occurrence
+			// ATTEMPTED after an ambiguous enqueue: the frame may have been
+			// queued, so both rows settle UNKNOWN together and no tick can
+			// send this occurrence again.
+			if err := dueExecOne(ctx, tx, `UPDATE irrigation_occurrences SET state='UNKNOWN', updated_at=?
+				WHERE command_id=? AND UPPER(device_eui)=? AND state='ATTEMPTED'`, at, owner.commandID, c.device); err != nil {
 				return err
 			}
 		}
