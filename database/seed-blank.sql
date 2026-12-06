@@ -7955,3 +7955,7 @@ CREATE TABLE IF NOT EXISTS uplink_effect_receipts (
 -- SDI-12 transmission archive retention (migration 0083).
 CREATE INDEX IF NOT EXISTS idx_sdi12_transmissions_receipt_time
   ON sdi12_transmissions(received_at, id);
+
+-- CLOVER soil observations (migration 0085).
+ALTER TABLE device_data ADD COLUMN clover_gwc_mass_ratio REAL;
+ALTER TABLE device_data ADD COLUMN clover_gwc_category TEXT;

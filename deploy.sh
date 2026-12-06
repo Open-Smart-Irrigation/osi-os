@@ -4088,6 +4088,14 @@ fetch_required "osi-clover-soil index.js" \
     "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-clover-soil/index.js" \
     "$MODULE_STAGE/osi-clover-soil/index.js"
 
+fetch_required "osi-tektelic-ingest package.json" \
+    "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-tektelic-ingest/package.json" \
+    "$MODULE_STAGE/osi-tektelic-ingest/package.json"
+
+fetch_required "osi-tektelic-ingest index.js" \
+    "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-tektelic-ingest/index.js" \
+    "$MODULE_STAGE/osi-tektelic-ingest/index.js"
+
 fetch_required "osi-watermark-helper package.json" \
     "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-watermark-helper/package.json" \
     "$MODULE_STAGE/osi-watermark-helper/package.json"
