@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"time"
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/httpbody"
@@ -109,7 +108,7 @@ type valveListRow struct {
 }
 
 func (b *backend) listValves(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
-	now := time.Now()
+	now := eventTraceNow()
 	session, ok := valveAPISession(w, r, now)
 	if !ok {
 		return
@@ -323,8 +322,11 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
+	unlock, err := b.valves.lock(ctx, eui, r.Header.Get("X-OSI-Trace-Stimulus"))
+	if err != nil {
+		return
+	}
+	defer unlock()
 	valve, err := b.findValve(ctx, eui, true)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

@@ -98,7 +98,7 @@ func (b *backend) publishManualValveOutcome(ctx context.Context, valve valveDevi
 	}
 	p := jsvalue.Property
 	statusMessage := jsvalue.Obj(p("deviceEui", jsvalue.Str(valve.eui)), p("gatewayDeviceEui", jsvalue.Str(gateway)),
-		p("state", jsvalue.Str(state)), p("timestamp", jsvalue.Str(valveISO(time.Now()))))
+		p("state", jsvalue.Str(state)), p("timestamp", jsvalue.Str(valveISO(eventTraceNow()))))
 	publish("devices/"+gateway+"/status", statusMessage)
 	if found {
 		publish(ackTopic, ack)
@@ -181,7 +181,7 @@ func (b *backend) queueManualValveFailure(ctx context.Context, valve valveDevice
 		result = "REJECTED_PERMANENT"
 	}
 	const commandType = "SET_STREGA_INTERVAL"
-	at := valveISO(time.Now())
+	at := valveISO(eventTraceNow())
 	p := jsvalue.Property
 	initial := jsvalue.Obj(
 		p("commandId", jsvalue.Str(commandID)),

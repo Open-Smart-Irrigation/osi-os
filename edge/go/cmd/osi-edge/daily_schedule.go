@@ -35,7 +35,7 @@ func (b *backend) dailyScheduleTick(ctx context.Context) error {
 		return nil
 	}
 	for _, zone := range zones {
-		if err := b.evaluateDailyZone(ctx, zone, time.Now()); err != nil {
+		if err := b.evaluateDailyZone(ctx, zone, eventTraceNow()); err != nil {
 			log.Printf("daily schedule zone %g: %v", zone.Get("zone_id").Num, err)
 		}
 	}
@@ -137,8 +137,11 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	eui := jsvalue.Upper(jsvalue.Trim(valve.MustString()))
 	// dispatch.js reads current_state inside the reservation under
 	// withValveWriter: the state the hold decision uses is read under the lock.
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
+	unlock, err := b.valves.lock(ctx, eui, "")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	found, err := b.findValve(ctx, eui, true)
 	if err != nil {
 		return err
@@ -341,14 +344,14 @@ func serverDendroAction(action string) bool {
 func (b *backend) recordDailyValveAcceptance(ctx context.Context, valve valveDevice, minutes int, reason string) error {
 	_, targetErr := b.db.ExecContext(ctx, "UPDATE devices SET target_state='OPEN' WHERE UPPER(deveui)=?", valve.eui)
 	_, auditErr := b.db.ExecContext(ctx, `INSERT INTO actuator_log(deveui,action,duration_minutes,reason,created_at,irrigation_zone_id)
-		VALUES (?,'OPEN_FOR_DURATION',?,?,?,?)`, valve.eui, minutes, reason, valveISO(time.Now()), actuatorLogZone(valve.zone))
+		VALUES (?,'OPEN_FOR_DURATION',?,?,?,?)`, valve.eui, minutes, reason, valveISO(eventTraceNow()), actuatorLogZone(valve.zone))
 	if auditErr != nil {
 		return errors.Join(targetErr, auditErr)
 	}
 	gateway := valveGatewayTopicEUI()
 	p := jsvalue.Property
 	payload := jsvalue.Obj(p("deviceEui", jsvalue.Str(valve.eui)), p("gatewayDeviceEui", jsvalue.Str(gateway)),
-		p("state", jsvalue.Str("OPEN")), p("timestamp", jsvalue.Str(valveISO(time.Now()))))
+		p("state", jsvalue.Str("OPEN")), p("timestamp", jsvalue.Str(valveISO(eventTraceNow()))))
 	publishErr := b.cloud.Publish("devices/"+gateway+"/status", []byte(valveJSON(payload)))
 	return errors.Join(targetErr, publishErr)
 }

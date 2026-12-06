@@ -74,10 +74,13 @@ func runActive(ctx context.Context, beforeDial func() error) error {
 	}
 	defer b.cloud.Close()
 	kiwi := &kiwiIngest{}
+	eventTraceIngest(b.ingest)
 	b.ingest.Handle("kiwi", func(ctx context.Context, u ingest.Uplink) error { return kiwi.handle(b, ctx, u) })
 	b.ingest.HandleOnReceipt("kiwi telemetry", b.publishKiwiTelemetry)
-	for _, h := range uplinkHandlers {
-		b.ingest.Handle(h.name, func(ctx context.Context, u ingest.Uplink) error { return h.fn(b, ctx, u) })
+	if valveUplink.fn != nil {
+		b.ingest.HandleDeferred(valveUplink.name, func(ctx context.Context, u ingest.Uplink) (func() error, error) {
+			return valveUplink.fn(b, ctx, u)
+		})
 	}
 	if broker := os.Getenv("OSI_EDGE_MQTT_URL"); broker != "" {
 		if err := b.ingest.Start(ctx, broker, "nodered", beforeDial); err != nil {
@@ -92,6 +95,7 @@ func runActive(ctx context.Context, beforeDial func() error) error {
 			return fmt.Errorf("local MQTT: no subscription after 30 s")
 		}
 	}
+	eventTraceSchedulerBoot()
 	stopTimers := b.startTimers(ctx)
 	defer stopTimers()
 	server := &http.Server{
@@ -173,16 +177,12 @@ func imagePath(path string) string {
 	return path
 }
 
-// Uplink handlers register from their own files:
-//
-//	func init() { registerUplink("kiwi", (*backend).ingestKiwi) }
-type uplinkHandler struct {
+// The valve branch registers its device-writer preparation from valve_uplink.go.
+var valveUplink struct {
 	name string
-	fn   func(b *backend, ctx context.Context, u ingest.Uplink) error
+	fn   func(*backend, context.Context, ingest.Uplink) (func() error, error)
 }
 
-var uplinkHandlers []uplinkHandler
-
-func registerUplink(name string, fn func(b *backend, ctx context.Context, u ingest.Uplink) error) {
-	uplinkHandlers = append(uplinkHandlers, uplinkHandler{name, fn})
+func registerUplink(name string, fn func(*backend, context.Context, ingest.Uplink) (func() error, error)) {
+	valveUplink.name, valveUplink.fn = name, fn
 }

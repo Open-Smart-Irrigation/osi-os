@@ -24,18 +24,23 @@ type backend struct {
 	ingest    *ingest.Service
 	cloud     *cloudmqtt.Client
 	writes    sync.RWMutex
+	valves    valveWriters
 	// cloudSequences tracks background cloud publish sequences, so the
 	// test settle hook can attribute them to the step that started them.
 	cloudSequences     sync.WaitGroup
 	secrets            sync.Mutex
 	scopes             sync.Map
 	valveClockLastTick time.Time
-	// One duplicate-uplink guard for every decoder, as Node-RED's
-	// osi-uplink-dedup-guard singleton.
+	// Pre-write duplicate hints for ordered sensor ingest.
 	dedup ingest.DedupGuard
 }
 
 func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if b.testHooks {
+		if id := r.Header.Get("X-OSI-Trace-Stimulus"); id != "" {
+			eventTrace("http-entry", id)
+		}
+	}
 	var matched *route
 	defer func() {
 		if problem := recover(); problem != nil {
@@ -58,17 +63,21 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == "POST" && r.URL.Path == "/__test/settle" {
+			var deadLetters uint64
 			if b.ingest != nil {
 				b.ingest.Settle()
+				deadLetters = b.ingest.DeadLetters()
 			}
 			b.cloudSequences.Wait()
 			b.writes.Lock()
 			b.writes.Unlock()
-			sendJSON(w, 200, jsvalue.Obj(jsvalue.Property("ok", jsvalue.Bool(true))))
+			sendJSON(w, 200, jsvalue.Obj(jsvalue.Property("ok", jsvalue.Bool(true)),
+				jsvalue.Property("strega_report_dead_letters_total", jsvalue.Num(float64(deadLetters)))))
 			return
 		}
 		if r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/__test/timer/") {
 			name, _ := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/__test/timer/"))
+			eventTrace("timer-control", name)
 			if err := b.tick(r.Context(), name); err != nil {
 				sendJSON(w, 500, jsvalue.Obj(jsvalue.Property("error", jsvalue.Str(err.Error()))))
 				return

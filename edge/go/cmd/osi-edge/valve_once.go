@@ -82,21 +82,43 @@ func (r valveOnceIntent) uuidJSON() jsvalue.Value {
 }
 
 func (b *backend) valveOnceTick(ctx context.Context) error {
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
-	now := time.Now()
-	if err := b.correctLateValveOnce(ctx, now); err != nil {
+	now := eventTraceNow()
+	devices, err := b.valveDeviceKeys(ctx, `SELECT device_eui FROM (
+		SELECT device_eui, fire_at AS due FROM valve_schedules WHERE kind='ONCE' AND deleted_at IS NULL
+		AND (once_state='SKIPPED' OR (once_state='PENDING' AND enabled=1 AND fire_at<=?))
+		UNION ALL SELECT device_eui, attempted_at FROM valve_once_dispatch_intents WHERE state='ATTEMPTED'
+	) GROUP BY device_eui ORDER BY min(due), device_eui`, valveISO(now))
+	if err != nil {
+		return err
+	}
+	for _, eui := range devices {
+		if err := b.valveOnceTickDevice(ctx, eui); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *backend) valveOnceTickDevice(ctx context.Context, eui storedValue) error {
+	unlock, err := b.valves.lock(ctx, eui.jsString(), "once")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	now := eventTraceNow()
+	if err := b.correctLateValveOnce(ctx, eui, now); err != nil {
 		log.Printf("late one-time correction: %v", err)
 	}
-	_, err := b.db.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='UNKNOWN', updated_at=datetime('now')
-		WHERE state='ATTEMPTED' AND attempted_at IS NOT NULL AND julianday(attempted_at)<julianday('now','-1 second')`)
+	_, err = b.db.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='UNKNOWN', updated_at=datetime('now')
+		WHERE device_eui=? AND state='ATTEMPTED' AND attempted_at IS NOT NULL
+		AND julianday(attempted_at)<julianday('now','-1 second')`, eui.arg())
 	if err != nil {
 		return err
 	}
 	rows, err := b.db.QueryContext(ctx, `SELECT s.schedule_uuid, s.device_eui FROM valve_schedules s
-		JOIN devices d ON d.deveui=s.device_eui WHERE `+valveOnceEligible+` AND s.fire_at<=?
+		JOIN devices d ON d.deveui=s.device_eui WHERE `+valveOnceEligible+` AND s.device_eui=? AND s.fire_at<=?
 		AND NOT EXISTS (SELECT 1 FROM valve_once_dispatch_intents i WHERE i.schedule_uuid=s.schedule_uuid)
-		ORDER BY s.fire_at`, valveISO(now))
+		ORDER BY s.fire_at`, eui.arg(), valveISO(now))
 	if err != nil {
 		return err
 	}
@@ -123,27 +145,27 @@ func (b *backend) valveOnceTick(ctx context.Context) error {
 			return err
 		}
 	}
-	intents, err := b.valveOnceIntents(ctx, now)
+	intents, err := b.valveOnceIntents(ctx, eui, now)
 	if err != nil {
 		return err
 	}
 	queues := make(map[string]valveOnceQueue)
 	for _, intent := range intents {
-		if err := b.processValveOnce(ctx, intent, now, queues); err != nil {
+		if err := b.processValveOnce(ctx, intent, queues); err != nil {
 			log.Printf("one-time dispatch %s: %v", intent.id, err)
 		}
 	}
 	return nil
 }
 
-func (b *backend) valveOnceIntents(ctx context.Context, now time.Time) ([]valveOnceIntent, error) {
+func (b *backend) valveOnceIntents(ctx context.Context, eui storedValue, now time.Time) ([]valveOnceIntent, error) {
 	rows, err := b.db.QueryContext(ctx, `SELECT i.schedule_uuid,i.command_id,i.state,i.attempted_at,s.fire_at,
 		s.duration_minutes,d.deveui,d.user_id,d.irrigation_zone_id,d.current_state,d.updated_at,
 		e.expectation_id,e.transport_json,COALESCE(e.commanded_duration_seconds,0)
 		FROM valve_once_dispatch_intents i JOIN valve_schedules s ON s.schedule_uuid=i.schedule_uuid
 		JOIN devices d ON d.deveui=s.device_eui LEFT JOIN valve_actuation_expectations e ON e.command_id=i.command_id
-		WHERE `+valveOnceEligible+` AND s.fire_at<=? AND i.state IN ('PENDING','ATTEMPTED','UNKNOWN','SENT')
-		ORDER BY i.created_at,i.schedule_uuid`, valveISO(now))
+		WHERE `+valveOnceEligible+` AND s.device_eui=? AND s.fire_at<=? AND i.state IN ('PENDING','ATTEMPTED','UNKNOWN','SENT')
+		ORDER BY i.created_at,i.schedule_uuid`, eui.arg(), valveISO(now))
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +190,7 @@ func (b *backend) valveOnceIntents(ctx context.Context, now time.Time) ([]valveO
 	return intents, rows.Err()
 }
 
-func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now time.Time, queues map[string]valveOnceQueue) error {
+func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, queues map[string]valveOnceQueue) error {
 	var loggedAt string
 	err := b.db.QueryRowContext(ctx, `SELECT created_at FROM actuator_log WHERE action='OPEN_FOR_DURATION'
 		AND reason=? ORDER BY id LIMIT 1`, row.marker()).Scan(&loggedAt)
@@ -194,6 +216,9 @@ func (b *backend) processValveOnce(ctx context.Context, row valveOnceIntent, now
 		return err
 	}
 	phase := state.Get("phase").MustString()
+	// A preceding dispatch may have held this writer through a radio wait.
+	// Read the clock for this intent under ownership before deciding its grace.
+	now := eventTraceNow()
 	if phase == "ACCEPTED" && state.Get("queue_id").Truthy() {
 		// workers.js sends an accepted replay through executeValveAttempt,
 		// whose normalizeDevice refuses a malformed key: the intent goes UNKNOWN.
@@ -522,7 +547,7 @@ func readValveOnceQueue(ctx context.Context, eui string) valveOnceQueue {
 		return valveOnceQueue{}
 	}
 	defer radio.conn.Close()
-	started := time.Now()
+	started := eventTraceNow()
 	items, err := radio.readValveQueue(ctx, eui)
 	if err != nil {
 		log.Printf("one-time queue %s: %v", eui, err)
@@ -533,7 +558,7 @@ func readValveOnceQueue(ctx context.Context, eui string) valveOnceQueue {
 			return valveOnceQueue{}
 		}
 	}
-	return valveOnceQueue{items, started, time.Now()}
+	return valveOnceQueue{items, started, eventTraceNow()}
 }
 
 func (b *backend) settleUncertainValveOnce(ctx context.Context, row valveOnceIntent, state jsvalue.Value, now time.Time, queues map[string]valveOnceQueue) error {

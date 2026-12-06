@@ -129,7 +129,7 @@ func emitPlanRuntime(ctx context.Context, tx planWriter, eui string, now time.Ti
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	nowText := valveISO(time.Now())
+	nowText := valveISO(eventTraceNow())
 	payload := jsvalue.Obj(p("contract_version", jsvalue.Num(1)), p("device_eui", jsvalue.Str(eui)),
 		p("active_actuation", active), p("recent_stale_state", stale.json()), p("push_state", push),
 		p("as_of", jsvalue.Str(nowText)))
@@ -146,7 +146,7 @@ func (b *backend) emitValveRuntime(ctx context.Context, eui string) {
 			return err
 		}
 		defer tx.Rollback()
-		if err := emitPlanRuntime(ctx, tx, eui, time.Now()); err != nil {
+		if err := emitPlanRuntime(ctx, tx, eui, eventTraceNow()); err != nil {
 			return err
 		}
 		return tx.Commit()

@@ -47,7 +47,7 @@ func TestLateValveOnceKeepsBlobExpectationID(t *testing.T) {
 		}
 	}
 	b := &backend{db: db}
-	if err := b.correctLateValveOnce(ctx, now); err != nil {
+	if err := b.correctLateValveOnce(ctx, storedOf(eui), now); err != nil {
 		t.Fatal(err)
 	}
 	var proof any

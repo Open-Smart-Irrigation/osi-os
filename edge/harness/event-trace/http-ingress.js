@@ -21,16 +21,22 @@ async function startIngress(upstream, emit) {
       for await (const chunk of req) chunks.push(chunk);
       const raw = Buffer.concat(chunks);
       call.arrived = true;
+      call.arrivedMs = performance.now();
       emit({ id, type: 'http-arrival', source: SOURCE, method: req.method, path: req.url,
         body: JSON.parse(raw.toString('utf8')) });
-      const forwarded = request(upstream, req.method, req.url, raw, { authorization: req.headers.authorization });
+      const forwarded = request(upstream, req.method, req.url, raw, {
+        authorization: req.headers.authorization, 'x-osi-trace-stimulus': id,
+      });
       call.forwarded = true;
       const response = await forwarded;
+      call.receivedMs = performance.now();
       call.responded = true;
+      call.status = response.status;
       const headers = Object.fromEntries(HEADERS.filter(key => key in response.headers).map(key => [key, response.headers[key]]));
       const text = response.raw.toString('utf8');
       let body;
       try { body = { json: JSON.parse(text) }; } catch { body = { text }; }
+      call.json = body.json;
       emit({ id, type: 'http-response', source: SOURCE, status: response.status, headers, ...body });
       res.writeHead(response.status, headers).end(response.raw);
     } catch (error) {
@@ -43,11 +49,11 @@ async function startIngress(upstream, emit) {
     listener.listen(0, '127.0.0.1', resolve);
   });
   return {
-    send({ id, path, body }, authorization) {
+    send({ id, path, body, method = 'POST' }, authorization) {
       if (pending.has(id)) throw new Error('duplicate stimulus ' + id);
-      const call = { arrived: false, forwarded: false, responded: false };
+      const call = { arrived: false, forwarded: false, responded: false, sentMs: performance.now() };
       pending.set(id, call);
-      call.done = request(listener.address().port, 'POST', path, body, {
+      call.done = request(listener.address().port, method, path, body, {
         authorization, 'x-osi-trace-stimulus': id,
       }).catch(error => { call.error ??= error; });
       return call;

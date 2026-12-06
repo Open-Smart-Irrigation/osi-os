@@ -5,6 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
+
+	"osi-edge/internal/auth"
+	"osi-edge/internal/jsvalue"
 )
 
 // Review confirm-A N1: routes.js authorizeAfterWriters repeats
@@ -75,5 +79,67 @@ func TestAuthorizeLegacyScheduleWriteRechecksScope(t *testing.T) {
 	exec(`UPDATE users SET role='admin', disabled_at='2026-11-23T07:00:00.000Z' WHERE id=1`)
 	if got, want := refusal(check(1, true)), "lifecycle_error account disabled 403"; got != want {
 		t.Errorf("account disabled: got %q, want %q", got, want)
+	}
+}
+
+func TestDailyScheduleSaveAndPauseWaitForZoneValve(t *testing.T) {
+	for _, mode := range []string{"save", "policy pause"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			db, err := openDB(copySeed(t, t.TempDir()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			seed := func(sql string) {
+				t.Helper()
+				if _, err := db.Exec(sql); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seed(`
+				INSERT INTO users(id,username,password_hash,created_at,user_uuid,role)
+				VALUES (1,'farmer','x','2026-11-23','user-test','admin');
+				INSERT INTO irrigation_zones(id,name,user_id,zone_uuid)
+				VALUES (1,'Owned',1,'zone-test');
+				INSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,created_at,updated_at)
+				VALUES ('` + writerTestA + `','A','STREGA_VALVE',1,1,'2026-11-23','2026-11-23');
+			`)
+			patch, err := jsvalue.Parse([]byte(`{"trigger_metric":"SWT_1","threshold_kpa":30,"enabled":` + fmt.Sprint(mode == "save") + `}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			query := "SELECT count(*) FROM irrigation_schedules"
+			before, after := 0, 1
+			if mode == "policy pause" {
+				seed(`INSERT INTO irrigation_policies(policy_uuid,zone_uuid,condition_json,timezone)
+					VALUES ('policy-test','zone-test','{}','UTC')`)
+				query = "SELECT enabled FROM irrigation_policies WHERE policy_uuid='policy-test'"
+				before, after = 1, 0
+			}
+			check := func(want int) {
+				t.Helper()
+				var got int
+				if err := db.QueryRowContext(ctx, query).Scan(&got); err != nil || got != want {
+					t.Fatalf("%s: got %d want %d, error %v", mode, got, want, err)
+				}
+			}
+
+			b := &backend{db: db}
+			session := auth.Session{UserID: 1, Username: jsvalue.Str("farmer")}
+			release := mustLockValve(t, &b.valves, writerTestA)
+			wait, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+			_, blockedErr := b.writeDailySchedule(wait, "1", session, false, patch)
+			cancel()
+			check(before)
+			release()
+			if !errors.Is(blockedErr, context.DeadlineExceeded) {
+				t.Fatalf("%s changed or returned while holding the valve: %v", mode, blockedErr)
+			}
+			if _, err := b.writeDailySchedule(ctx, "1", session, false, patch); err != nil {
+				t.Fatal(err)
+			}
+			check(after)
+		})
 	}
 }

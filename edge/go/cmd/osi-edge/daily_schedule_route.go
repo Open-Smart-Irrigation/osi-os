@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/httpbody"
@@ -50,8 +49,6 @@ func (b *backend) saveDailySchedule(w http.ResponseWriter, r *http.Request, p pa
 	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
 	result, err := b.writeDailySchedule(ctx, p["id"], session, scoped, request.Value)
 	if err != nil {
 		var exception *jsvalue.JSError
@@ -183,7 +180,63 @@ func (b *backend) dailyScheduleScope(ctx context.Context, session auth.Session, 
 }
 
 func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session auth.Session, scoped bool, body jsvalue.Value) (jsvalue.Value, error) {
+	var held map[string]struct{}
+	for attempt := 0; attempt <= valvePolicyAttempts; attempt++ {
+		result, required, err := func() (jsvalue.Value, map[string]struct{}, error) {
+			if len(held) != 0 {
+				unlock, err := b.valves.lockPolicy(ctx, held)
+				if errors.Is(err, errValvePolicyBusy) {
+					err = scheduleRefusal(409, "valves_busy", err.Error())
+				}
+				if err != nil {
+					return jsvalue.Value{}, nil, err
+				}
+				defer unlock()
+			}
+			return b.writeDailyScheduleTx(ctx, rawID, session, scoped, body, held)
+		}()
+		if !errors.Is(err, errDailyPolicyWriterSet) {
+			return result, err
+		}
+		held = required
+	}
+	return jsvalue.Value{}, scheduleRefusal(409, "membership_drift", "affected valve membership kept changing; retry the operation")
+}
+
+var errDailyPolicyWriterSet = errors.New("daily schedule writer set changed")
+
+// Match lifecycle.js's zoneState/stateValveEuis, including all live schedules
+// attached to a zone device or to its policy. Retain ownership of any pending
+// occurrence that a managed pause can settle, even if its schedule is gone.
+func dailyScheduleWriterSet(ctx context.Context, tx *farmConn, zoneID float64, zone storedValue, policy sql.NullString, held map[string]struct{}) (map[string]struct{}, error) {
+	devices, err := queryZones(ctx, tx, `SELECT CAST(deveui AS TEXT) AS device_eui FROM devices
+		WHERE irrigation_zone_id=? AND deleted_at IS NULL AND UPPER(type_id)='STREGA_VALVE'
+		UNION SELECT CAST(vs.device_eui AS TEXT) FROM valve_schedules vs WHERE vs.deleted_at IS NULL AND (
+			EXISTS (SELECT 1 FROM devices d WHERE UPPER(d.deveui)=UPPER(vs.device_eui) AND d.irrigation_zone_id=? AND d.deleted_at IS NULL)
+			OR EXISTS (SELECT 1 FROM irrigation_policies p WHERE p.zone_uuid=? AND p.policy_uuid=vs.condition_policy_uuid AND p.deleted_at IS NULL)
+		)
+		UNION SELECT CAST(device_eui AS TEXT) FROM irrigation_occurrences WHERE policy_uuid=? AND state IN ('PENDING','CLAIMED')`,
+		zoneID, zoneID, zone.bindJS(), policy)
+	if err != nil {
+		return nil, err
+	}
+	required := make(map[string]struct{}, len(devices))
+	for _, device := range devices {
+		if key, valid := normalizeValveDispatchEUI(device.Get("device_eui").MustString()); valid {
+			required[key] = struct{}{}
+		}
+	}
+	for key := range required {
+		if _, present := held[key]; !present {
+			return required, errDailyPolicyWriterSet
+		}
+	}
+	return required, nil
+}
+
+func (b *backend) writeDailyScheduleTx(ctx context.Context, rawID string, session auth.Session, scoped bool, body jsvalue.Value, held map[string]struct{}) (jsvalue.Value, map[string]struct{}, error) {
 	var result jsvalue.Value
+	var required map[string]struct{}
 	err := b.db.withImmediateTx(ctx, func(tx *farmConn) (err error) {
 		defer jsvalue.CatchConversion(&err)
 		// The flow's user lookup only checks that the row exists; the scoped
@@ -239,12 +292,22 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		now := time.Now()
+		// Discovery or revalidation runs inside SQLite. It may request a retry,
+		// but acquiring the complete writer set always happens outside SQLite.
+		required, err = dailyScheduleWriterSet(ctx, tx, id, zone, policy, held)
+		if err != nil {
+			return err
+		}
+		now := eventTraceNow()
 		if policy.Valid {
 			if patch.enabled != 0 {
 				return scheduleRefusal(409, "managed_schedule_conflict", "legacy schedule writes are disabled while a conditional policy exists")
 			}
 			result, err = pauseManagedDailySchedule(ctx, tx, id, policy.String, now)
+			if err != nil {
+				return err
+			}
+			required, err = dailyScheduleWriterSet(ctx, tx, id, zone, policy, held)
 			return err
 		}
 
@@ -277,9 +340,10 @@ func (b *backend) writeDailySchedule(ctx context.Context, rawID string, session 
 			p("enabled", jsvalue.Bool(patch.enabled != 0)), p("response_mode", jsvalue.Str(patch.mode)),
 			p("sync_version", jsvalue.Num(float64(version))), p("deleted_at", jsvalue.Nil()),
 			p("last_applied_at", zoneFallback(nullableText(lastApplied), jsvalue.Nil())))
-		return nil
+		required, err = dailyScheduleWriterSet(ctx, tx, id, zone, policy, held)
+		return err
 	})
-	return result, err
+	return result, required, err
 }
 
 // authorizeLegacyScheduleWrite is authorizeAfterWriters in osi-irrigation-policy

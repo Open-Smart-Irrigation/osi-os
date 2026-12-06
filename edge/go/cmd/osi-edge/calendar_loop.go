@@ -75,7 +75,7 @@ type loopClock interface {
 
 type systemLoopClock struct{ start time.Time }
 
-func (c systemLoopClock) Now() time.Time      { return time.Now() }
+func (c systemLoopClock) Now() time.Time      { return eventTraceNow() }
 func (c systemLoopClock) Mono() time.Duration { return time.Since(c.start) }
 
 func (c systemLoopClock) Sleep(ctx context.Context, until time.Duration) {
@@ -422,6 +422,7 @@ func (l *calendarLoop) addTask(task *calendarTask) {
 func (l *calendarLoop) startTask(task *calendarTask) {
 	l.assertLoop("task start")
 	task.at = l.nextOf(task)
+	eventTraceTimerAt(task.name, time.UnixMilli(task.at))
 	l.addTask(task)
 	l.runScheduledTasks()
 }
@@ -473,6 +474,7 @@ func (l *calendarLoop) runScheduledTasks() {
 func (l *calendarLoop) runTask(task *calendarTask) {
 	l.dispatch(task)
 	task.at = l.nextOf(task)
+	eventTraceTimerAt(task.name, time.UnixMilli(task.at))
 }
 
 // dispatch is the inject node's emit: the cron's occurrence. A panic in it
@@ -565,8 +567,9 @@ func startCalendarLoopDelivering(ctx context.Context, clock loopClock, loc *time
 func (b *backend) startCalendarTimers(ctx context.Context, workers *sync.WaitGroup) (stop func()) {
 	var gate sync.Mutex
 	closed := false
-	emit := func(string) {}
-	stopLoop := startCalendarLoopDelivering(ctx, systemLoopClock{start: time.Now()}, dailyScheduleLocation(), nodeRedCrons, emit, func(name string) {
+	emit := func(name string) { eventTrace("calendar-wake", name) }
+	clock := eventTraceLoopClock(systemLoopClock{start: time.Now()})
+	stopLoop := startCalendarLoopDelivering(ctx, clock, dailyScheduleLocation(), nodeRedCrons, emit, func(name string) {
 		if timer, ok := timers[name]; !ok || timer.next == nil {
 			return // a Node-RED cron Go does not port: a wake source only
 		}

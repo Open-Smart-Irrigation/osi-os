@@ -8,7 +8,6 @@ import (
 	"math"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,8 +24,6 @@ const (
 	valveTimedClose = "CLOSE_FOR_DURATION"
 	valveType       = "STREGA_VALVE"
 )
-
-var valveWriter sync.Mutex
 
 func init() {
 	register("POST", "/api/valve/:deveui", (*backend).commandValve)
@@ -61,7 +58,7 @@ func (b *backend) findValve(ctx context.Context, eui string, cancel bool) (valve
 }
 
 func (b *backend) valveUser(w http.ResponseWriter, r *http.Request, cancel bool) (auth.Session, bool) {
-	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
+	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), eventTraceNow().UnixMilli(), b.authSecret)
 	if failure != nil {
 		if failure.Coercion && !cancel {
 			deviceAPICoercionFailure(w)
@@ -121,12 +118,15 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	valveWriter.Lock()
-	defer valveWriter.Unlock()
+	unlock, err := b.valves.lock(ctx, eui, r.Header.Get("X-OSI-Trace-Stimulus"))
+	if err != nil {
+		return
+	}
+	defer unlock()
 	var actor storedValue
 	// manual-ingress.js spells auth.userId into this lookup, in both modes
 	// (after the scoped router's bound lookup).
-	err := b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=?",
+	err = b.db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=?",
 		legacyUserLookupID(session), session.Username.MustString()).Scan(&actor)
 	if errors.Is(err, sql.ErrNoRows) {
 		message(w, 401, "User not found")
@@ -199,7 +199,7 @@ func (b *backend) valveDispatchScopeProblem(ctx context.Context, eui, actor stri
 func (b *backend) refuseValveDispatch(ctx context.Context, w http.ResponseWriter, eui string, refusal *valveDispatchRefusal) {
 	if refusal.code != "write_failed" {
 		commandID := uuid.NewString()
-		at := valveISO(time.Now())
+		at := valveISO(eventTraceNow())
 		detail := jsvalue.Obj(
 			jsvalue.Property("commandId", jsvalue.Str(commandID)),
 			jsvalue.Property("eventUuid", jsvalue.Nil()),
@@ -324,7 +324,7 @@ func (b *backend) sendValveCommand(w http.ResponseWriter, r *http.Request, valve
 	if refuseMissingActuators(w) {
 		return
 	}
-	requestedAt := time.Now()
+	requestedAt := eventTraceNow()
 	commandID := uuid.NewString()
 	phase, queueID, err := b.dispatchValve(ctx, valve, commandID, action, minutes, options)
 	if err != nil {
@@ -372,6 +372,9 @@ func (b *backend) sendValveCommand(w http.ResponseWriter, r *http.Request, valve
 			)),
 		)
 	}
+	stimulus := r.Header.Get("X-OSI-Trace-Stimulus")
+	eventTraceBeforeValveReply(ctx, stimulus, b.db.path)
+	eventTrace("http-send", stimulus)
 	respond(w, 202, result...)
 }
 

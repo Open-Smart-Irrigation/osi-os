@@ -43,7 +43,9 @@ async function waitFile(file, child, label, ms = 120000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (child.exitCode !== null) throw new Error(label + ' exited ' + child.exitCode);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(label + ' exited ' + (child.signalCode || child.exitCode));
+    }
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error(label + ' not ready in ' + ms + ' ms');
@@ -68,7 +70,7 @@ const connectEnv = ({ eui, password }) => ({ DEVICE_EUI: eui, DEVICE_MQTT_PASSWO
 
 const { guiFixture } = require('./gui-fixture');
 
-async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb = false, brokers, cloudConnect }) {
+async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb = false, brokers, cloudConnect, threadpoolSize = 4, extraEnv = {}, onSpawn }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
   if (reuseDb) fs.accessSync(path.join(run, 'data/db/farming.db'));
   else {
@@ -88,14 +90,15 @@ async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb =
   const out = fs.openSync(log || path.join(run, 'oracle.log'), 'w');
   const child = spawn(oracleNode, ['--max-old-space-size=1536', path.join(__dirname, '../oracle-node-red.js')], {
     cwd: ROOT, stdio: ['ignore', out, out],
-    env: { PATH: process.env.PATH, HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: '4',
+    env: { PATH: process.env.PATH, HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: String(threadpoolSize),
       OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_EDGE_GUI_DIR: guiFixture(run), OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: scoped ? '1' : '0',
       OSI_HARNESS_CLOUD: cloud ? '1' : '0', OSI_HARNESS_PODMAN_HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
       ...(brokers && { OSI_HARNESS_LOCAL_PORT: String(brokers.local), OSI_HARNESS_CLOUD_URL: brokers.cloud }),
       ...(cloudConnect && { OSI_HARNESS_CLOUD_CONNECT: JSON.stringify(cloudConnect) }),
-      ...coverageEnv(run) },
+      ...coverageEnv(run), ...extraEnv },
     });
   fs.closeSync(out);
+  onSpawn?.(child);
   const info = await waitFile(ready, child, 'node-red oracle').catch((error) => {
     child.kill('SIGTERM');
     throw error;
@@ -111,6 +114,7 @@ async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb =
       logs: () => ctl(info.control, '/logs'),
     },
     async stop() {
+      if (child.exitCode !== null || child.signalCode !== null) return;
       try { await ctl(info.control, '/stop', {}); } finally {
         await new Promise((r) => child.exitCode !== null || child.signalCode !== null ? r() : child.once('exit', r));
       }
@@ -263,7 +267,11 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
     await stop();
     throw error;
   }
-  const hook = async (p) => { const r = await request(port, 'POST', p, {}, {}, 60000); if (r.status !== 200) throw new Error(p + ' -> ' + r.status + ' ' + r.raw); };
+  const hook = async (p) => {
+    const r = await request(port, 'POST', p, {}, {}, 60000);
+    if (r.status !== 200) throw new Error(p + ' -> ' + r.status + ' ' + r.raw);
+    return JSON.parse(r.raw.toString('utf8'));
+  };
   return {
     name: command.join(' '), http: port, mqtt, db, child,
     control: {
