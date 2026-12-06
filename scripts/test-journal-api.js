@@ -4893,3 +4893,121 @@ test('catalog delivers parsed definitions under include=definitions and stays li
   assertNoRawJsonKeys(light);
   assertNoRawJsonKeys(full);
 });
+
+test('HTTP handler keeps 401 and 503 ahead of the uniform disabled answer, which opens no database', async () => {
+  const secret = 'disabled-answer-secret';
+  const bearer = (signingSecret, payload) => 'Bearer ' + token(signingSecret, payload);
+  const claims = { userId: 1, username: 'field-user', exp: Date.now() + 60_000 };
+  const signed = bearer(secret, claims);
+  const entryUuid = '74000000-0000-4000-8000-000000000001';
+  const plotUuid = '74000000-0000-4000-8000-000000000002';
+  const probes = [
+    { method: 'GET', path: '/api/journal/entries', query: { status: 'final' } },
+    {
+      method: 'POST',
+      path: '/api/journal/entries',
+      body: entryInput(entryUuid, plotUuid, '2026-07-13T15:00:00'),
+    },
+    {
+      method: 'PUT',
+      path: '/api/journal/entries/' + entryUuid,
+      params: { uuid: entryUuid },
+      body: entryInput(entryUuid, plotUuid, '2026-07-13T16:00:00'),
+    },
+    { method: 'GET', path: '/api/journal/no-such-endpoint' },
+    { method: 'POST', path: '/api/journal/no-such-endpoint', body: {} },
+  ];
+  const refused = [
+    ['a missing bearer', undefined],
+    ['a non-Bearer scheme', 'Basic x'],
+    ['a malformed token', 'Bearer malformed'],
+    ['a forged signature', bearer('wrong-secret', claims)],
+    ['an expired token', bearer(secret, Object.assign({}, claims, { exp: Date.now() - 60_000 }))],
+    ['a bad payload', bearer(secret, {})],
+  ];
+  const database = { opens: 0, statements: 0 };
+  class CountingDb {
+    constructor() {
+      database.opens += 1;
+      return {
+        prepare() {
+          database.statements += 1;
+          return {
+            get() { return undefined; },
+            all() { return []; },
+            run() { return { changes: 0 }; },
+          };
+        },
+        close(callback) {
+          callback(null);
+        },
+      };
+    }
+  }
+  const noSecret = {
+    readFile() {
+      const error = new Error('missing');
+      error.code = 'ENOENT';
+      throw error;
+    },
+  };
+  function request(probe, authorization, environment) {
+    return journal.handleHttpRequest({
+      msg: {
+        req: {
+          method: probe.method,
+          path: probe.path,
+          headers: { authorization },
+          body: probe.body,
+          query: probe.query || {},
+          params: probe.params || {},
+        },
+      },
+      Database: CountingDb,
+      environment: environment || {
+        authTokenSecret: secret,
+        deviceEui: GATEWAY_EUI,
+        deviceEuiConfidence: 'authoritative',
+      },
+    });
+  }
+
+  let retainedHeaders = null;
+  for (const probe of probes) {
+    const target = probe.method + ' ' + probe.path;
+    for (const [refusal, authorization] of refused) {
+      const response = await request(probe, authorization);
+      assert.equal(response.statusCode, 401, target + ' must answer ' + refusal + ' with 401');
+      assert.equal(response.payload.error, 'unauthorized',
+        target + ' must answer ' + refusal + ' before the disabled answer');
+    }
+    const unavailable = await request(probe, signed, noSecret);
+    assert.equal(unavailable.statusCode, 503, target + ' must answer a missing auth secret with 503');
+    assert.equal(unavailable.payload.error, 'auth_unavailable',
+      target + ' must report a missing auth secret before the disabled answer');
+    retainedHeaders = unavailable.headers;
+  }
+  assert.deepEqual(database, { opens: 0, statements: 0 }, 'a refused bearer must not open the database');
+
+  const answers = [];
+  for (const probe of probes) {
+    const response = await request(probe, signed);
+    assert.deepEqual(
+      { statusCode: response.statusCode, error: response.payload.error, database },
+      { statusCode: 404, error: 'journal_module_disabled', database: { opens: 0, statements: 0 } },
+      probe.method + ' ' + probe.path +
+        ' must answer a valid signature with the disabled response before any database or principal work'
+    );
+    answers.push({ payload: response.payload, headers: response.headers });
+  }
+  for (const answer of answers.slice(1)) {
+    assert.deepEqual(answer, answers[0], 'the disabled answer must be the same for every method and path');
+  }
+  const disabled = answers[0].payload;
+  assert.ok(disabled.details === undefined || disabled.details === null,
+    'the disabled answer must carry no details');
+  assert.ok(typeof disabled.message === 'string' && disabled.message.length > 0,
+    'the disabled answer must carry a message');
+  assert.deepEqual(answers[0].headers, retainedHeaders,
+    'the disabled answer must keep the CORS headers of the retained answers');
+});
