@@ -218,6 +218,15 @@ describe.each(CASES)('STREGA settings panel: $name', ({ placeholder, value, send
       expect(armButton()).toBeDisabled();
       expect(screen.getByText('commandNoAnswer.open')).toBeInTheDocument();
       expectOneSend();
+
+      command().mockRejectedValueOnce(noAnswer());
+      fireEvent.change(direction, { target: { value: 'CLOSE' } });
+      fireEvent.click(armButton());
+      fireEvent.click(confirm());
+      expect(await screen.findByText('commandNoAnswer.other')).toBeInTheDocument();
+      expect(screen.getByText('commandNoAnswer.open')).toBeInTheDocument();
+      expect(isValveOpenHeld(EUI)).toBe(true);
+      expect(command().mock.calls).toEqual([[EUI, payload], [EUI, { ...payload, action: 'CLOSE' }]]);
     }
   });
 

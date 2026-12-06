@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import useSWR from 'swr';
+import useSWR, { useSWRConfig, type Cache } from 'swr';
 import { useTranslation } from 'react-i18next';
 import { devicesAPI, valvesAPI } from '../../../services/api';
 import { useSessionFence } from '../../../contexts/AuthSessionDataBoundary';
@@ -43,6 +43,8 @@ export interface ValveControlPanelProps {
 type DialogKind = 'open' | 'schedule' | 'settings' | 'service';
 
 const valvesFetcher = fetchValveReading;
+// The session's SWR cache outlives a panel remount and is replaced on a session change.
+const openFollowUps = new WeakMap<Cache, Map<string, Promise<void>>>();
 
 // A refused Resume on a conditional valve whose clear is not confirmed gets its own explanation;
 // every other failure keeps the generic actionFailed.
@@ -54,6 +56,7 @@ function actionErrorKey(error: unknown): 'resumeRefusedClearPending' | 'actionFa
 export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, canWrite, batteryByEui, onOpenPolicyEditor }) => {
   const { t } = useTranslation('valves');
   const sessionFence = useSessionFence();
+  const { cache } = useSWRConfig();
   const { t: tc } = useTranslation('common');
 
   const { data: valves, error, mutate } = useSWR<ValveSummary[]>('/api/valves', valvesFetcher, {
@@ -66,7 +69,6 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
   // Each opening is a new object, so a late completion can tell its own dialog from a newer one.
   const [dialog, setDialog] = useState<{ eui: string; kind: DialogKind } | null>(null);
   const openInFlight = useRef(new Set<string>());
-  const openFollowUps = useRef(new Map<string, Promise<void>>());
   const [actionBusyEui, setActionBusyEui] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cancelNotice, setCancelNotice] = useState<{ name: string; result: ValveCancelResult } | null>(null);
@@ -151,8 +153,10 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
   // this duration" preference nor a failed reload is an open failure, and neither touches a
   // dialog. One valve's follow-ups run in order, so an older duration cannot be saved last.
   const queueOpenFollowUp = (deviceEui: string, minutes: number) => {
-    const previous = openFollowUps.current.get(deviceEui) ?? Promise.resolve();
-    openFollowUps.current.set(deviceEui, previous.then(async () => {
+    const followUps = openFollowUps.get(cache) ?? new Map<string, Promise<void>>();
+    openFollowUps.set(cache, followUps);
+    const previous = followUps.get(deviceEui) ?? Promise.resolve();
+    const next = previous.then(async () => {
       try {
         // #378: a second write after an await; skip it if the session ended.
         sessionFence();
@@ -165,7 +169,10 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
       } catch (err) {
         console.warn('Failed to refresh the valve list after an open', err);
       }
-    }));
+    }).finally(() => {
+      if (followUps.get(deviceEui) === next) followUps.delete(deviceEui);
+    });
+    followUps.set(deviceEui, next);
   };
 
   // A cancel reports its outcome and flush collateral (D19/Q01 = (a)); a handed-off or

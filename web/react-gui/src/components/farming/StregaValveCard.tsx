@@ -303,7 +303,8 @@ const ConfigPanel: React.FC<{
   const reportedNoAnswer = (err: unknown, opens: boolean): boolean => {
     if (!isUnknownValveOutcome(err)) return false;
     if (opens && isNoAnswerTimeout(err)) holdValveOpen(device.deveui);
-    setNoAnswer(tv(opens ? 'commandNoAnswer.open' : 'commandNoAnswer.other'));
+    if (opens) setOpenNoAnswer(true);
+    else setOtherNoAnswer(true);
     onUpdate();
     return true;
   };
@@ -329,8 +330,9 @@ const ConfigPanel: React.FC<{
   const [flushReturnPosition, setFlushReturnPosition] = useState<'OPEN' | 'CLOSE'>('OPEN');
   const [flushPercentageInput, setFlushPercentageInput] = useState('');
   const [error, setError] = useState<string | null>(null);
-  // Kept apart from the transient error: a no-answer stays on screen until the panel is dismissed.
-  const [noAnswer, setNoAnswer] = useState<string | null>(null);
+  // Keep the unanswered open visible even when a later command also gets no answer.
+  const [openNoAnswer, setOpenNoAnswer] = useState(false);
+  const [otherNoAnswer, setOtherNoAnswer] = useState(false);
   const [info, setInfo] = useState<string | null>(null);
   const recognizedModel = getRecognizedStregaModel(device);
   const isMotorized = recognizedModel === 'MOTORIZED';
@@ -820,7 +822,8 @@ const ConfigPanel: React.FC<{
         )}
       </div>
       {info && <p className="text-[var(--text-tertiary)] text-xs mt-3 px-1">{info}</p>}
-      {noAnswer && <p role="status" className="text-[var(--warn-text)] text-xs mt-2 px-1">{noAnswer}</p>}
+      {openNoAnswer && <p role="status" className="text-[var(--warn-text)] text-xs mt-2 px-1">{tv('commandNoAnswer.open')}</p>}
+      {otherNoAnswer && <p role="status" className="text-[var(--warn-text)] text-xs mt-2 px-1">{tv('commandNoAnswer.other')}</p>}
       {error && <p className="text-[var(--error-text)] text-xs mt-2 px-1">{error}</p>}
     </div>
   );
@@ -850,6 +853,7 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
   // ValveOpenDialog, the panel's own confirmation, or null while nothing is being confirmed.
   const [confirmMinutes, setConfirmMinutes] = useState<number | null>(null);
   const openerRef = useRef<HTMLButtonElement>(null);
+  const settingsRef = useRef<HTMLButtonElement>(null);
   const errorRef = useRef<HTMLDivElement>(null);
   const wasConfirming = useRef(false);
   // An open that got no answer may have reached the valve (services/valveCommandHold.ts).
@@ -923,7 +927,7 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
   useEffect(() => {
     const closed = wasConfirming.current && confirmMinutes === null;
     wasConfirming.current = confirmMinutes !== null;
-    if (closed && openerRef.current?.disabled) errorRef.current?.focus();
+    if (closed && openerRef.current?.disabled) (errorRef.current ?? settingsRef.current)?.focus();
   }, [confirmMinutes]);
 
   const openTarget: ValveOpenTarget = {
@@ -1021,6 +1025,7 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
             {t('stregaValve.badge')}
           </span>
           {!readOnly && <button
+            ref={settingsRef}
             onClick={() => { if (!configInFlight.current) setShowConfig(v => !v); }}
             className={`touch-target p-1.5 rounded-md transition-colors ${
               showConfig

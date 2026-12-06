@@ -102,13 +102,15 @@ const LEAVE: Array<[string, (user: User) => Promise<void>]> = [
 
 async function renderPanel(rows: ValveSummary[] = [row()], onUpdate: () => void = vi.fn()) {
   vi.mocked(valvesAPI.list).mockResolvedValueOnce(rows);
-  render(
+  const panel = (key: number) => (
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, refreshInterval: 0, revalidateOnFocus: false }}>
       <CacheHandle />
-      <ValveControlPanel onUpdate={onUpdate} canWrite />
-    </SWRConfig>,
+      <ValveControlPanel key={key} onUpdate={onUpdate} canWrite />
+    </SWRConfig>
   );
+  const view = render(panel(0));
   await screen.findAllByRole('button', { name: 'Open' });
+  return () => view.rerender(panel(1));
 }
 
 /** Opens the dialog and confirms five minutes; the command answers at once unless it is held. */
@@ -228,19 +230,24 @@ describe('phase 2: the save is pending', () => {
     await settle(() => save.resolve());
   });
 
-  it('saves a second open after the first, so the older duration is never saved last', async () => {
+  it.each(['same panel', 'remounted panel'])('saves the second duration last with the %s', async (placement) => {
     const first = holdNext<void>(valvesAPI.updateSettings);
-    await renderPanel();
+    const remount = await renderPanel();
     openAndConfirm();
     await waitFor(noDialog);
+    if (placement === 'remounted panel') remount();
     fireEvent.click(openButton());
     fireEvent.change(minutes(), { target: { value: '22' } });
     confirm();
     await waitFor(noDialog);
-    expect(commands()).toEqual([FIVE, [EUI, { action: 'OPEN_FOR_DURATION', duration_seconds: 1320 }]]);
-    expect(saves()).toEqual([[EUI, { defaultOpenMinutes: 5 }]]);
-    await settle(() => first.resolve());
-    await waitFor(() => expect(saves()).toEqual([[EUI, { defaultOpenMinutes: 5 }], [EUI, { defaultOpenMinutes: 22 }]]));
+    const firstSave = [EUI, { defaultOpenMinutes: 5 }];
+    try {
+      expect(commands()).toEqual([FIVE, [EUI, { action: 'OPEN_FOR_DURATION', duration_seconds: 1320 }]]);
+      expect(saves()).toEqual([firstSave]);
+    } finally {
+      await settle(() => first.resolve());
+    }
+    await waitFor(() => expect(saves()).toEqual([firstSave, [EUI, { defaultOpenMinutes: 22 }]]));
   });
 });
 

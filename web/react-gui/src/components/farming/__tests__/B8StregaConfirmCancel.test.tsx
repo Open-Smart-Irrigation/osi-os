@@ -240,6 +240,19 @@ describe('StregaValveCard: cancellable open confirmation (FIX-LIST 72)', () => {
     expectOneOpen();
   });
 
+  it('returns focus to Settings when another surface holds Open before Cancel', async () => {
+    const user = userEvent.setup();
+    render(card());
+    await user.click(opener());
+    await act(async () => { holdValveOpen(EUI); });
+    expect(opener()).toBeDisabled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await user.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByTitle(enDevices.stregaValve.settings)).toHaveFocus();
+    expectNothingSent();
+  });
+
   it('after no answer it closes, says so, holds Open and moves focus to the message', async () => {
     const user = userEvent.setup();
     vi.mocked(devicesAPI.controlValve).mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'ECONNABORTED' }));
