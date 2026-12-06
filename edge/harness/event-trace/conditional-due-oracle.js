@@ -84,13 +84,27 @@ if (process.env.OSI_ORACLE_READY_FILE) {
     } else if (Object.hasOwn(value, 'enqueueValveCommand') && Object.hasOwn(value, 'withValveWriters')) {
       const enqueue = value.enqueueValveCommand;
       value.enqueueValveCommand = async function (options) {
-        if (hold && context.getStore() === 'due-worker' && options.deviceEui === valve) {
+        const due = context.getStore() === 'due-worker' && options.deviceEui === valve;
+        if (due && (hold === true || hold === 'before-attempt')) {
           record('before-attempt-hold', 'due-worker', { owner: options.owner.id });
           // The driver stops this process after witnessing the commit on
           // a detached connection. No radio attempt can start here.
           return new Promise(() => {});
         }
-        return enqueue.call(this, options);
+        const result = await enqueue.call(this, options);
+        // Still inside the worker's writer: acceptance and SENT are durable.
+        if (due) record('enqueue-returned', 'due-worker', { accepted: result && result.accepted === true });
+        return result;
+      };
+      const capture = value.captureEffectSnapshotTx;
+      value.captureEffectSnapshotTx = function (...args) {
+        if (hold === 'before-reservation-commit' && context.getStore() === 'due-worker') {
+          record('before-reservation-commit-hold', 'due-worker');
+          // The reservation transaction never commits. The driver kills the
+          // process, and SQLite rolls the open transaction back.
+          return new Promise(() => {});
+        }
+        return capture.apply(this, args);
       };
     } else {
       return value;

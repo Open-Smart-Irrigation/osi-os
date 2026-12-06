@@ -4,7 +4,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { comparisonEvents, orderControl, orderedEvidence, valveA, valveB } = require('./conditional-due');
+const { comparisonEvents, orderControl, orderedEvidence, cutEvidence, nodeRuntime, goRuntime, stockRed,
+  stockGoUnchanged, valveA, valveB } = require('./conditional-due');
+const os = require('node:os');
 const { firstTraceDifference } = require('./compare');
 
 const root = path.resolve(__dirname, '../../..');
@@ -158,11 +160,15 @@ test('ordered evidence rejects a replay under a new occurrence owner', () => {
   assert.throws(() => orderedEvidence(withRaw(raw)), /one occurrence owner/);
 });
 
-// Static negative controls on the landed source. They read files only.
-const goSources = () => fs.readdirSync(goDir).filter(name => name.endsWith('.go') && !name.endsWith('_test.go'))
+// Static negative controls on the stock source: every file a default
+// (untagged) build compiles. They read files only and hold before and after
+// the eventtrace-only worker lands.
+const buildTag = source => /^\/\/go:build (.+)$/m.exec(source.split('\n\n')[0])?.[1] ?? null;
+const allGoSources = () => fs.readdirSync(goDir).filter(name => name.endsWith('.go') && !name.endsWith('_test.go'))
   .map(name => [name, fs.readFileSync(path.join(goDir, name), 'utf8')]);
+const goSources = () => allGoSources().filter(([, source]) => buildTag(source) !== 'eventtrace');
 
-test('the landed Go registers no conditional due timer', () => {
+test('the stock Go registers no conditional due timer', () => {
   const registrations = goSources().flatMap(([name, source]) =>
     [...source.matchAll(/register(?:Calendar)?Timer\("([^"]+)"/g)].map(match => match[1] + ' ' + name));
   assert.deepEqual(registrations.sort(), [
@@ -173,7 +179,7 @@ test('the landed Go registers no conditional due timer', () => {
   assert(!goSources().some(([, source]) => source.includes('conditional-due')));
 });
 
-test('the landed Go never writes a RESERVED or ATTEMPTED occurrence', () => {
+test('the stock Go never writes a RESERVED or ATTEMPTED occurrence', () => {
   const writes = goSources().flatMap(([name, source]) =>
     [...source.matchAll(/UPDATE irrigation_occurrences SET state='([A-Z]+)'/g)].map(match => match[1] + ' ' + name));
   assert.deepEqual(writes.sort(), ['SENT valve_transport.go', 'SKIPPED daily_schedule_managed.go', 'UNKNOWN valve_plan_flush.go']);
@@ -200,4 +206,99 @@ test('the pinned Node writer probe and policy writer set are unchanged', () => {
   assert.equal(dispatch.split('const scheduled = previous.then(callback);').length, 2);
   const worker = fs.readFileSync(path.join(nodeDir, 'osi-irrigation-policy/worker.js'), 'utf8');
   assert.equal(worker.split('return dispatch.withValveWriters(candidate.valve_euis, async () => {').length, 2);
+});
+
+test('stock Go is the base plus eventtrace-only additions', () => {
+  const { added } = stockGoUnchanged();
+  for (const file of added) assert.equal(buildTag(fs.readFileSync(path.join(root, file), 'utf8')), 'eventtrace');
+});
+
+test('the eventtrace worker registers only on opt-in and reuses the context-aware writer', () => {
+  const worker = allGoSources().find(([name]) => name === 'conditional_due_eventtrace.go');
+  if (!worker) return; // the plan/harness commit precedes the source commit
+  const source = worker[1];
+  assert.equal(source.split('\n')[0], '//go:build eventtrace');
+  assert.match(source, /if os\.Getenv\("OSI_TRACE_CONDITIONAL_DUE"\) != "1" \{\n\t\treturn\n\t\}\n\tregisterTimer\("conditional-due-tick"/);
+  assert.equal(source.split('b.valves.lock(ctx, c.device, "conditional-due")').length, 2, 'one writer acquisition');
+  assert.doesNotMatch(source, /lockPolicy\(|b\.writes\.R?Lock\(|recoverValveAcceptance\(/, 'no second gate or writer reentry');
+  assert.match(source, /ExpiresAt: timestamppb\.New\(owner\.expires\)/);
+});
+
+const runtimeDir = rows => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'due-runtime-'));
+  fs.writeFileSync(path.join(dir, rows.file), rows.lines.map(line => JSON.stringify(line)).join('\n') + '\n');
+  return dir;
+};
+
+test('Node and Go runtime streams map to the same events in file order', () => {
+  const node = nodeRuntime(runtimeDir({ file: 'conditional-runtime.jsonl', lines: [
+    { kind: 'timer-send', id: 'conditional-due-tick' }, { kind: 'before-attempt-hold', id: 'due-worker', owner },
+    { kind: 'writer-wait', id: 'manual-a', valve: valveA }, { kind: 'enqueue-returned', id: 'due-worker', accepted: true },
+    { kind: 'writer-enter', id: 'manual-a', valve: valveA }] }));
+  const go = goRuntime(runtimeDir({ file: 'runtime.jsonl', lines: [
+    { kind: 'timer-admitted', key: 'conditional-due-tick' }, { kind: 'conditional-before-attempt-wait', key: valveA },
+    { kind: 'valve-writer-wait', key: 'manual-a' }, { kind: 'conditional-due-sent', key: valveA },
+    { kind: 'valve-writer-enter', key: 'manual-a' }] }));
+  assert.deepEqual(node.map(event => event.kind), ['timer', 'hold', 'writer-wait', 'due-sent', 'writer-enter']);
+  assert.deepEqual(go.map(event => event.kind), node.map(event => event.kind));
+  assert.equal(node[1].owner, owner);
+  assert.equal(go[1].owner, undefined);
+});
+
+test('a Node enqueue that was not accepted is no SENT evidence', () => {
+  const events = nodeRuntime(runtimeDir({ file: 'conditional-runtime.jsonl', lines: [
+    { kind: 'enqueue-returned', id: 'due-worker', accepted: false }] }));
+  assert.deepEqual(events, []);
+});
+
+const cutTrace = extra => {
+  const due = '2026-12-07T08:00:00.000Z';
+  const row = (state, fields = {}) => ({ type: 'sql-effect', table: 'irrigation_occurrences', operation: 'UPDATE',
+    row: { state, device_eui: valveA, command_id: command, due_at: due, ...fields } });
+  return { fixtureDue: due, identities: { command }, raw: [
+    row('RESERVED'),
+    { type: 'sql-effect', table: 'valve_actuation_expectations', operation: 'INSERT', row: { device_eui: valveA, expectation_id: owner } },
+    { type: 'backend-cut', id: 'cut' }, row('ATTEMPTED'),
+    { type: 'radio-arrival', rpc: 'enqueue', eui: valveA }, row('SENT'), ...extra] };
+};
+
+test('cut evidence accepts one owner and one send', () => {
+  assert.deepEqual(cutEvidence(cutTrace([])), { arrivals: 1, owners: 1 });
+});
+
+test('cut evidence rejects a duplicate send after recovery', () => {
+  assert.throws(() => cutEvidence(cutTrace([{ type: 'radio-arrival', rpc: 'enqueue', eui: valveA }])), /exactly one enqueue/);
+});
+
+test('cut evidence rejects a second durable owner', () => {
+  assert.throws(() => cutEvidence(cutTrace([{ type: 'sql-effect', table: 'valve_actuation_expectations', operation: 'INSERT',
+    row: { device_eui: valveA, expectation_id: 'e0000000-0000-4000-8000-000000000002' } }])), /one expectation owner/);
+});
+
+test('cut evidence rejects an occurrence outside the fixture due time', () => {
+  const trace = cutTrace([]);
+  trace.raw[0].row.due_at = '2026-12-07T08:01:00.000Z';
+  assert.throws(() => cutEvidence(trace), /fixture due time/);
+});
+
+const redReceipt = patch => {
+  const receipt = { exitCode: 1, base: 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a', missingWorkerRun: 'go-missing/trace.json',
+    missingWorker: { index: 0, actual: { type: 'checkpoint', id: 'due-owner-missing-after-boot-window' } },
+    missingWorkerBinary: { sha256: 'x', revision: 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a', modified: 'false', tags: [] },
+    missingWorkerControl: 'manual-a-202-one-enqueue', ...patch };
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'due-red-')), 'receipt.json');
+  fs.writeFileSync(file, JSON.stringify(receipt));
+  return file;
+};
+
+test('candidate mode accepts only the exact stock red', () => {
+  assert.equal(stockRed(redReceipt({})).binary.revision, 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a');
+  assert.throws(() => stockRed(redReceipt({ missingWorkerRun: 'exact-base binary not supplied' })), /missing-worker run/);
+  assert.throws(() => stockRed(redReceipt({ missingWorker: { index: 3, actual: { id: 'x' } } })), /index 0/);
+  assert.throws(() => stockRed(redReceipt({ missingWorkerBinary: { revision: 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a',
+    modified: 'false', tags: ['eventtrace'] } })), /untagged/);
+  assert.throws(() => stockRed(redReceipt({ missingWorkerBinary: { revision: '1cf2dc8ed87c2b677219669d5e0a0b7438bc0161',
+    modified: 'false', tags: [] } })), /base revision/);
+  assert.throws(() => stockRed(redReceipt({ missingWorkerControl: undefined })), /manual A control/);
+  assert.throws(() => stockRed(redReceipt({ exitCode: 2 })), /fail-first/);
 });
