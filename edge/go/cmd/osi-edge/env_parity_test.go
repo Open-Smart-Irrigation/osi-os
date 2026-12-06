@@ -58,6 +58,8 @@ func TestEnvParityWithNodeRed(t *testing.T) {
 		"JWT_SECRET":                      "neither init sets it; both use the secret file",
 		"FIRMWARE_COMMIT":                 "optional Journal export metadata; neither init sets it",
 		"OSI_CHIRPSTACK_GRPC_DEADLINE_MS": "osi-chirpstack-helper tunable; neither init sets it",
+		"OSI_TRACE_CONDITIONAL_DUE":       "conditional due trace opt-in in the eventtrace build",
+		"OSI_TRACE_CONDITIONAL_QUALIFIED": "conditional due trace synthetic valve in the eventtrace build",
 		"TZ":                              "neither init sets it; the zone comes from /etc/TZ",
 	}
 
