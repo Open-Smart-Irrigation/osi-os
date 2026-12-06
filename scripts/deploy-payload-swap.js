@@ -2108,13 +2108,22 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
   }
   const credible = factory ? others.filter((record) => credibleAttempt(root, record)) : [];
   const firstCut = (record) => properSubset(dbLedger, record.schema_ledger) && properSubset(record.from_ledger, dbLedger);
+  const startsAtLive = (record) => record.from_ledger === dbLedger && properSubset(dbLedger, record.schema_ledger);
   const reached = credible.find((record) => record.schema_ledger === dbLedger && properSubset(record.from_ledger, dbLedger));
   if (factory && factory.compat && factory.compat.schema_ledger === dbLedger) {
-    const predatesCapture = reached || credible.some((record) => firstCut(record) ||
-      (record.format === 2 && record.from_ledger === dbLedger && properSubset(dbLedger, record.schema_ledger) &&
-        ledgerHead(record.since_ledger) !== null && properSubset(record.since_ledger, dbLedger)));
-    if (!predatesCapture) return null;
-    factory.problem = `payloads/${factory.stamp}'s capture was recorded after the database advanced`;
+    const atLive = credible.filter(startsAtLive);
+    // Older format-2 writers carried stamped hazards without the earlier ledger.
+    const predatesCapture = reached || credible.some(firstCut) || atLive.some((record) =>
+      (record.format === 2 && ledgerHead(record.since_ledger) !== null && properSubset(record.since_ledger, dbLedger)) ||
+      (Array.isArray(record.boot_owned) && record.boot_owned.some((o) =>
+        typeof o?.fingerprint === 'string' && stored.get(`${o.type} ${o.name}`) === o.fingerprint)));
+    if (predatesCapture) {
+      factory.problem = `payloads/${factory.stamp}'s capture was recorded after the database advanced`;
+    } else if (atLive.some((record) => record.served_stamp !== factory.stamp)) {
+      factory.problem = conflictingRecords(root, factory, credible);
+    } else {
+      return null;
+    }
     factory.compat = null;
   }
   // The payload the served files are, for the rules below: the active one, or
@@ -2129,10 +2138,10 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
     isRegularFile(pendingSwitchPath(root, record.payload_stamp)) &&
     (served ? record.served_stamp === served : factory && record.served_stamp === '' &&
       (!isDirectory(guiRoot) || !lstatOrNull(legacyCapturePath(root))));
-  const interrupted = attempts.find((record) => firstCut(record) || (properSubset(dbLedger, record.schema_ledger) &&
-    record.from_ledger === dbLedger && servedCompat && properSubset(servedCompat.schema_ledger, dbLedger))) || others.find(firstCut) ||
-    others.find((record) => record.from_ledger === dbLedger && properSubset(dbLedger, record.schema_ledger) &&
-      sinceLedger(record) !== dbLedger && (refusedRetries(root, record).length > 0 || retryWithHistory(record)));
+  const interrupted = attempts.find((record) => firstCut(record) ||
+    (startsAtLive(record) && servedCompat && properSubset(servedCompat.schema_ledger, dbLedger))) || others.find(firstCut) ||
+    others.find((record) => startsAtLive(record) && sinceLedger(record) !== dbLedger &&
+      (refusedRetries(root, record).length > 0 || retryWithHistory(record)));
   // (g) as ruled after the old-boot matrix: hold only where the retry
   // provably cannot finish once the old payload has started. That is when a
   // pending migration's new body for an object the old boot node recreates is
@@ -2151,8 +2160,7 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
   // Factory layout, a credible attempt is recorded and the original schema is
   // not. A from-ledger equal to the live one is a first cut or a retry, and
   // nothing tells them apart.
-  const unproven = factory && !servedCompat && (reached || credible.find((record) => firstCut(record) ||
-    (record.from_ledger === dbLedger && properSubset(dbLedger, record.schema_ledger))));
+  const unproven = factory && !servedCompat && (reached || credible.find((record) => firstCut(record) || startsAtLive(record)));
   if (unproven) {
     return holdFor(`${unforwardable ? `${unforwardable}; ` : ''}the schema the served flows ran on cannot be established (${factory.problem})`,
       unproven.payload_stamp, unproven.schema_head, contradicted !== null ? undefined : [

@@ -737,6 +737,51 @@ test('factory: a recapture at the live ledger cannot hide a recorded stamped cut
   assertHazardsStamped(g);
 });
 
+for (const [label, recaptureFirst, cut, reason] of [
+  ['recapture before a stamped retry', true, { stamp: 3 }, /capture was recorded after the database advanced/],
+  ['recapture after a stamped retry', false, { stamp: 3 }, /capture was recorded after the database advanced/],
+  ['recapture after an unstamped retry', false, { commit: 3 }, /names payloads\/.*-previous as the served payload, not payloads\/recaptured/],
+]) {
+  test(`factory: the older helper's ${label} cannot approve startup`, async () => {
+    const g = await factoryGateway();
+    const legacy = require(olderHelper());
+    factoryAttempt(g, FIRST);
+    assert.equal(migrate(g.db, cut).signal, 'SIGKILL');
+    const live = schema(g.db);
+    assert.equal(live.head, '73');
+
+    const recapture = () => {
+      fs.rmSync(marker(g));
+      fs.rmSync(path.join(g.root, 'payloads', SERVED), { recursive: true });
+      legacy.captureExisting(g.root, 'recaptured', g.flowsPath, g.guiRoot);
+      legacy.writeCompatibility(g.root, 'recaptured', live.head, live.ledger);
+    };
+    if (recaptureFirst) recapture();
+    stage(g.root, RETRY);
+    const servedStamp = recaptureFirst ? 'recaptured' : SERVED;
+    const owned = pendingBootOwnedFingerprints({
+      flows: g.stock, migrations: loadMigrationCorpus(MIGRATIONS).migrations, appliedHead: 73, current: storedFingerprints(g.db),
+    });
+    legacy.writePendingSwitch(g.root, RETRY, g.to.head, g.to.ledger, live.head, live.ledger, owned, servedStamp);
+    legacy.clearOtherPendingSwitches(g.root, RETRY);
+    if (!recaptureFirst) recapture();
+
+    const records = swap.readPendingSwitches(g.root);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].format, 2);
+    assert.equal(records[0].served_stamp, servedStamp);
+    assert.equal(records[0].from_ledger, live.ledger);
+    assert.equal(Object.hasOwn(records[0], 'since_ledger'), false);
+    assert.deepEqual(records[0].boot_owned, g.owned);
+    const stored = storedFingerprints(g.db);
+    assert.equal(records[0].boot_owned.some((entry) => stored.get(`${entry.type} ${entry.name}`) === entry.fingerprint), cut.stamp === 3);
+
+    assertFactoryHeld(g, /schema the served flows ran on cannot be established/);
+    assert.match(fs.readFileSync(path.join(g.root, 'DEPLOY-HELD'), 'utf8'), reason);
+    if (cut.stamp) assertHazardsStamped(g);
+  });
+}
+
 test('factory: cut after commit 73 before its stamp: starts unverified; after the real 0.8.0 boot node the retry completes', async () => {
   const g = await factoryGateway();
   factoryAttempt(g, FIRST);
