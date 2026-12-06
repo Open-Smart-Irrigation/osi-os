@@ -93,7 +93,7 @@ function proof(file, profile, expectedHead, expectedCandidate = expectedHead) {
     requireEvidence(test?.runs?.length === 6 && test.pair?.length === 3 && test.exitCode !== 2 && !test.controlError,
       'missing complete paired runs for ' + name);
     requireScenarioEvidence(name, test);
-    if (profile === 'a8') {
+    if (profile === 'a8' || profile === 'global-control') {
       requireEvidence(test.pair.every((pair, index) =>
         pair?.pass === index + 1 && Array.isArray(pair.comparison?.differences)), name + ' missing paired comparisons');
     }

@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -47,7 +48,7 @@ test('the whole checker rejects missing scenario evidence and invalid control re
   const name = 'snapshot-abort';
   const scenario = {
     runs: [],
-    pair: [{}, {}, {}],
+    pair: [1, 2, 3].map(pass => ({ pass, comparison: { differences: [] } })),
     repeat: { 'node-red': repeats(), go: repeats() },
     controls: [],
     exitCode: 0,
@@ -136,4 +137,25 @@ test('A8 checks the focused cases and keeps same-valve order and strict repeats'
   close.runs[0].findings.sameValveAdmission.admitted.reverse();
   writeRaw(close.runs[0]);
   assert.throws(check, /two-valves-close-cancel-first\/go\/1/);
+  close.runs[0].findings.sameValveAdmission.admitted.reverse();
+
+  receipt.candidateRef = head;
+  receipt.candidateControl = 'shared-writer';
+  for (const name of names.slice(1, -1)) {
+    for (const run of receipt.scenarios[name].runs.filter(run => run.side === 'go')) {
+      run.assertions = [
+        { label: 'B completed within 1000 ms before releasing A', pass: false },
+        { label: 'B settled its own requested effect during the hold', pass: false },
+      ];
+      Object.assign(run.findings.secondValveProgress, { bResponded: false, correctB: false, receivedMs: 13, elapsedMs: 11 });
+      writeRaw(run);
+    }
+  }
+  fs.writeFileSync(file, JSON.stringify(receipt));
+  assert.equal(proof(file, 'global-control', head).verdict, 'confirmed-red');
+  receipt.scenarios['two-valves-cancel-first'].pair[1].comparison = null;
+  fs.writeFileSync(file, JSON.stringify(receipt));
+  const cli = spawnSync(process.execPath, [require.resolve('./verdict'), file, 'global-control', head], { encoding: 'utf8' });
+  assert.equal(cli.status, 2, cli.stdout || cli.stderr);
+  assert.match(cli.stderr, /incomplete two-valves-cancel-first missing paired comparisons/);
 });
