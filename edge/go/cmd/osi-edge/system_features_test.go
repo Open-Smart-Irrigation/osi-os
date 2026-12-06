@@ -41,7 +41,8 @@ func TestSystemFeaturesFlagsAndWireOrder(t *testing.T) {
 }
 
 func TestSystemFeaturesSignInStepGate(t *testing.T) {
-	w := historyRequest(&backend{}, http.MethodGet, systemFeaturesPath, historySignedToken(`{"mustChangePassword":true}`))
+	t.Setenv("AUTH_TOKEN_SECRET", historyTestSecret)
+	w := historyRequest(&backend{}, http.MethodGet, systemFeaturesPath, issuePasswordStep(t, historyTestSecret, time.Now()))
 	const want = `{"code":"password_change_required","message":"Set a new password to continue."}`
 	if w.Code != http.StatusForbidden || w.Body.String() != want || w.Header().Get("Content-Type") != "application/json; charset=utf-8" {
 		t.Fatalf("response = %d %q %v", w.Code, w.Body.String(), w.Header())
