@@ -1041,8 +1041,9 @@ Escalate to the gateway's owner and the release lead, with the list above, when:
 - the line says the schema cannot be established and names no contradiction;
 - the deploy run again refuses or ends `held` or `failed`;
 - the deploy ends `unverified` and the next deploy's owed check fails;
-- a pending record, the capture or its schema record is missing, unreadable or
-  changed since it was recorded.
+- the capture or its schema record is missing, unreadable or changed, or a
+  pending record is unreadable or changed. If the capture is verified and the
+  hold directs a redeploy because the pending record is gone, run the deploy again.
 
 If pre-deploy evidence is missing, the gateway's owner and the release lead
 assess recovery for that incident. Leave the hold in place while they review

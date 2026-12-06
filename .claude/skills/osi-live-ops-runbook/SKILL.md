@@ -211,7 +211,9 @@ deploy again, the same way.
   schema record of the verified legacy capture stands in for the active
   payload's. The gateway is held there too when the database advanced and no
   record explains it, or when the new payload for the reached schema cannot be
-  started: run the deploy again. If the `HELD:` line says the original schema
+  started: run the deploy again. After a ledger renumber, boot can miss a lost
+  record when the capture's ledger is no longer a subset of the live ledger.
+  If the `HELD:` line says the original schema
   cannot be established and names no contradiction, keep the gateway held and
   escalate to its owner and the release lead. This applies even if the reached
   payload also cannot start. Preserve the pending record and capture. The

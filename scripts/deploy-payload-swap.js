@@ -1377,7 +1377,7 @@ function deactivate(root, stamp, guiRoot = null) {
 
 // Also removes module links into the payload: the links linkNewModules made
 // for modules the gateway did not have before this deploy.
-function discardPayload(root, stamp) {
+function discardPayload(root, stamp, recovery) {
   if (currentStamp(root) === stamp || activeStamp(root) === stamp) {
     throw new Error(`discardPayload: payload is still live: ${stamp}`);
   }
@@ -1387,11 +1387,15 @@ function discardPayload(root, stamp) {
     fs.rmSync(dir, { recursive: true, force: true });
     return;
   }
-  // The flows go first, durably: without them the stage is never switched in, and
-  // its record reads as a refused retry's (refusedRetries).
-  removeDurable(path.join(dir, 'flows.json'));
+  // Losing the flows marks the retry as refused. During an as-found restart,
+  // retain them until init checks the old payload. Removing the staged GUI
+  // precludes forward selection during that restart.
+  const restoring = recovery === 'as-found';
+  if (!restoring) removeDurable(path.join(dir, 'flows.json'));
   for (const name of fs.readdirSync(dir)) {
-    if (name !== PENDING_SWITCH) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+    if (name !== PENDING_SWITCH && !(restoring && name === 'flows.json')) {
+      fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+    }
   }
 }
 
@@ -1800,7 +1804,8 @@ function writePendingSwitch(root, stamp, schemaHead, schemaLedger, fromHead, fro
   // keep the hazards of the records it replaces. One that cannot be read, or
   // could not tell, makes the list null (a cut part way then holds).
   // since_ledger: where the oldest attempt of this unbroken chain started. The
-  // hazards of anything applied before it are not in the list.
+  // hazards of anything applied before it are not in the list. Null means the
+  // older attempt could not establish where the chain started.
   // refused: the retries of this chain whose deploy exited on its own.
   let since = String(fromLedger);
   const refused = [];
@@ -1810,7 +1815,12 @@ function writePendingSwitch(root, stamp, schemaHead, schemaLedger, fromHead, fro
     owned = owned && prior && Array.isArray(prior.boot_owned) ? [...owned, ...prior.boot_owned] : null;
     if (prior) refused.push(...refusedRetries(root, { ...prior, payload_stamp: other }));
     const start = prior && sinceLedger(prior);
-    if (typeof start === 'string' && properSubset(start, since)) since = start;
+    if (prior?.format === 2 && (prior.since_ledger === null || (prior.since_ledger === undefined &&
+      prior.boot_owned === null && prior.served_stamp === servedStamp && prior.from_ledger === String(fromLedger)))) {
+      since = null;
+    } else if (since !== null && typeof start === 'string' && properSubset(start, since)) {
+      since = start;
+    }
   }
   return writeDurable(pendingSwitchPath(root, stamp), `${JSON.stringify({
     format: 2,
@@ -1828,7 +1838,7 @@ function writePendingSwitch(root, stamp, schemaHead, schemaLedger, fromHead, fro
 
 // A record without the field (an older helper's) accounts for its own attempt.
 function sinceLedger(record) {
-  return typeof record.since_ledger === 'string' ? record.since_ledger : record.from_ledger;
+  return record.since_ledger === null || typeof record.since_ledger === 'string' ? record.since_ledger : record.from_ledger;
 }
 
 // The payloads of the refused retries a record accounts for, its own included: a
@@ -2000,11 +2010,12 @@ function factoryCapture(root, guiRoot) {
 }
 
 // A pending record that is evidence of an attempt on a factory layout: valid
-// ledgers, and the payload the deploy served from named.
-function credibleAttempt(root, record) {
+// ledgers, and the payload the deploy served from named unless capture was skipped.
+function credibleAttempt(root, record, allowUnnamed = false) {
   return isRegularFile(pendingSwitchPath(root, record.payload_stamp)) &&
     ledgerHead(record.from_ledger) !== null && ledgerHead(record.schema_ledger) !== null &&
-    typeof record.served_stamp === 'string' && isStampName(record.served_stamp) && path.basename(record.served_stamp) === record.served_stamp;
+    ((allowUnnamed && record.format === 2 && record.served_stamp === '') ||
+      (typeof record.served_stamp === 'string' && isStampName(record.served_stamp) && path.basename(record.served_stamp) === record.served_stamp));
 }
 
 // The first version at which the original ledger contradicts the live one: both
@@ -2106,10 +2117,14 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
     factory.problem = `payloads/${factory.stamp}'s schema record contradicts the database at migration ${contradicted}`;
     factory.compat = null;
   }
+  const noCapture = factory && !factory.stamp && (!isDirectory(guiRoot) || !lstatOrNull(legacyCapturePath(root)));
   const credible = factory ? others.filter((record) => credibleAttempt(root, record)) : [];
   const firstCut = (record) => properSubset(dbLedger, record.schema_ledger) && properSubset(record.from_ledger, dbLedger);
   const startsAtLive = (record) => record.from_ledger === dbLedger && properSubset(dbLedger, record.schema_ledger);
-  const reached = credible.find((record) => record.schema_ledger === dbLedger && properSubset(record.from_ledger, dbLedger));
+  const reachesLive = (record) => record.schema_ledger === dbLedger && properSubset(record.from_ledger, dbLedger);
+  const reachedNamed = credible.find(reachesLive);
+  const reached = reachedNamed || (noCapture && others.find((record) =>
+    record.served_stamp === '' && reachesLive(record) && credibleAttempt(root, record, true)));
   let rejectedMatchingCapture = false;
   if (factory && factory.compat && factory.compat.schema_ledger === dbLedger) {
     const atLive = credible.filter(startsAtLive);
@@ -2146,8 +2161,7 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
   const retryWithHistory = (record) => record.format === 2 && ledgerHead(record.since_ledger) !== null &&
     ledgerHead(record.schema_ledger) !== null && properSubset(record.since_ledger, dbLedger) &&
     isRegularFile(pendingSwitchPath(root, record.payload_stamp)) &&
-    (served ? record.served_stamp === served : factory && record.served_stamp === '' &&
-      (!isDirectory(guiRoot) || !lstatOrNull(legacyCapturePath(root))));
+    (served ? record.served_stamp === served : noCapture && record.served_stamp === '');
   const interrupted = attempts.find((record) => firstCut(record) ||
     (startsAtLive(record) && servedCompat && properSubset(servedCompat.schema_ledger, dbLedger))) || others.find(firstCut) ||
     others.find((record) => startsAtLive(record) && sinceLedger(record) !== dbLedger &&
@@ -2170,7 +2184,7 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
   // Factory layout, a credible attempt is recorded and the original schema is
   // not. A from-ledger equal to the live one is a first cut or a retry, and
   // nothing tells them apart.
-  const unproven = factory && !servedCompat && (reached || credible.find((record) => firstCut(record) || startsAtLive(record)));
+  const unproven = factory && !servedCompat && (reachedNamed || credible.find((record) => firstCut(record) || startsAtLive(record)));
   if (unproven || rejectedMatchingCapture) {
     return holdFor(`${unforwardable ? `${unforwardable}; ` : ''}the schema the served flows ran on cannot be established (${factory.problem})`,
       unproven?.payload_stamp || '', unproven?.schema_head || '', contradicted !== null ? undefined : [

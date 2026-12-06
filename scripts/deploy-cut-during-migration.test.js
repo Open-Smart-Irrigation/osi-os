@@ -146,15 +146,18 @@ async function gateway() {
   return { root, guiRoot, db, to, record };
 }
 
-// node-red.init's start, up to the point where Node-RED is launched.
-function boot(g) {
+function bootFunctions(g) {
   const begin = INIT.indexOf('# payload switch repair begin');
   const end = INIT.indexOf('# payload switch repair end');
-  const block = INIT.slice(begin, end).split('/srv/$PACKAGE_NAME').join(g.root).split('/usr/lib/node-red/gui').join(g.guiRoot);
+  return INIT.slice(begin, end).split('/srv/$PACKAGE_NAME').join(g.root).split('/usr/lib/node-red/gui').join(g.guiRoot);
+}
+
+// node-red.init's start, up to the point where Node-RED is launched.
+function boot(g) {
   const bin = path.join(g.root, 'boot-bin');
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, 'logger'), `#!/bin/sh\nshift 2\necho "$*" >> ${JSON.stringify(path.join(g.root, 'boot.log'))}\n`, { mode: 0o755 });
-  const run = spawnSync('sh', ['-c', `${block}\npayload_switch_repair\nif ! payload_schema_check; then echo NODE_RED_HELD; elif payload_hold_check; then echo NODE_RED_STARTS; else echo NODE_RED_HELD; fi`], {
+  const run = spawnSync('sh', ['-c', `${bootFunctions(g)}\npayload_switch_repair\nif ! payload_schema_check; then echo NODE_RED_HELD; elif payload_hold_check; then echo NODE_RED_STARTS; else echo NODE_RED_HELD; fi`], {
     encoding: 'utf8',
     env: { PATH: `${bin}:${path.dirname(process.execPath)}:${process.env.PATH}`, OSI_DB_PATH: g.db },
   });
@@ -737,9 +740,10 @@ test('factory: a recapture at the live ledger cannot hide a recorded stamped cut
   assertHazardsStamped(g);
 });
 
-for (const [label, recaptureFirst, cut, reason, lostHazards] of [
+for (const [label, recaptureFirst, cut, reason, lostHazards, replaceRetry] of [
   ['recapture before a stamped retry', true, { stamp: 3 }, /capture was recorded after the database advanced/],
   ['recapture before a stamped retry with unavailable fingerprints', true, { stamp: 3 }, /pending-switch\.json.*cannot prove when the capture was recorded/, true],
+  ['recapture with unavailable fingerprints followed by a newer retry', true, { stamp: 3 }, /pending-switch\.json.*cannot prove when the capture was recorded/, true, true],
   ['recapture after a stamped retry', false, { stamp: 3 }, /capture was recorded after the database advanced/],
   ['recapture after an unstamped retry', false, { commit: 3 }, /names payloads\/.*-previous as the served payload, not payloads\/recaptured/],
 ]) {
@@ -780,8 +784,15 @@ for (const [label, recaptureFirst, cut, reason, lostHazards] of [
       assert.equal(records[0].boot_owned.some((entry) => stored.get(`${entry.type} ${entry.name}`) === entry.fingerprint), cut.stamp === 3);
     }
 
+    if (replaceRetry) factoryAttempt(g, RETRY2, { servedStamp });
     assertFactoryHeld(g, /schema the served flows ran on cannot be established/);
     assert.match(fs.readFileSync(path.join(g.root, 'DEPLOY-HELD'), 'utf8'), reason);
+    if (replaceRetry) {
+      const [replacement] = swap.readPendingSwitches(g.root);
+      assert.equal(replacement.payload_stamp, RETRY2);
+      assert.equal(replacement.boot_owned, null);
+      assert.equal(replacement.since_ledger, null, 'the replacement must retain the unknown earlier ledger');
+    }
     if (cut.stamp) assertHazardsStamped(g);
   });
 }
@@ -1062,6 +1073,25 @@ for (const [why, spoil, names, cut = { stamp: PENDING.length }] of [
   }
 }
 
+test('factory without a capture: a reached target with missing GUI is held until it can start', async () => {
+  const g = await factoryGateway();
+  fs.rmSync(marker(g));
+  fs.rmSync(path.join(g.root, 'payloads', SERVED), { recursive: true });
+  fs.rmSync(g.guiRoot, { recursive: true });
+  factoryAttempt(g, FIRST, { servedStamp: '' });
+  assert.equal(migrate(g.db, { stamp: PENDING.length }).signal, 'SIGKILL');
+  assert.deepEqual(schema(g.db), g.to);
+  const gui = payload(g, FIRST, 'gui');
+  fs.renameSync(gui, `${gui}-held`);
+
+  assertFactoryHeld(g, new RegExp(`payloads/${FIRST} fits the database and cannot be started: its flows or GUI are missing`), { head: g.to.head });
+  fs.renameSync(`${gui}-held`, gui);
+  const started = boot(g);
+  assert.equal(started.started, true, started.log);
+  assert.equal(swap.currentStamp(g.root), FIRST);
+  assert.deepEqual(pendingOf(g), []);
+});
+
 // EB22: the same boundary for an upgrade that gives the old boot node nothing to
 // undo. The base before this fix started the old files there.
 const BASE_BEFORE_FACTORY_HOLD = '42b10f4968ad19f68abe8c77144727a37e2c0685';
@@ -1137,14 +1167,16 @@ test('factory fixture: an attempt at the target leaves the records as deploy.sh 
 });
 
 // (c) deploy.sh's exit handler for a deploy refused before its first commit that
-// found Node-RED stopped: the branch as it is, with the service calls stubbed.
+// found Node-RED stopped or running, with the init gate on the restart path.
 // <helper>: the swap helper the deploy ran with.
-function ordinaryAbort(g, stamp, prev, helper = path.join(__dirname, 'deploy-payload-swap.js')) {
-  const begin = DEPLOY_SH.indexOf('        # A pre-activation failure still has the old pair live; remove only');
+function ordinaryAbort(g, stamp, prev, helper = path.join(__dirname, 'deploy-payload-swap.js'), wasRunning = false) {
+  const begin = DEPLOY_SH.indexOf('        # A pre-activation failure still has the old pair live');
   const end = DEPLOY_SH.indexOf('    if [ "${DEPLOY_HOLD_SERVICES:-0}" != "1" ] && ! restore_identityd_prior_state', begin);
   assert.ok(begin !== -1 && end > begin);
   const run = spawnSync('sh', ['-c', `${['swap_call', 'schema_compatibility_metadata', 'verify_payload_db_compatibility', 'restore_as_found', 'restart_previous_payload'].map(shellFn).join('\n')}
-repair_health_start() { echo "(stub) start"; }
+${wasRunning ? bootFunctions(g) : ''}
+logger() { echo "$*" >&2; }
+repair_health_start() { ${wasRunning ? 'payload_switch_repair; payload_schema_check && payload_hold_check' : 'echo "(stub) start"'}; }
 wait_for_node_red_health() { return 0; }
 restore_previous_firmware_version() { :; }
 restart_node_red() { echo "(stub) restart"; }
@@ -1154,10 +1186,10 @@ PRE_STOP_SCHEMA="$(schema_compatibility_metadata)"
 PRE_STOP_ACTIVE="$(swap_call currentStamp)"
 if false; then :; else
 ${DEPLOY_SH.slice(begin, end)}
-echo ABORTED`], { encoding: 'utf8', env: shellEnv(g, { SWAP_JS: helper, DEPLOY_STAMP: stamp, PREV_STAMP: prev, PRE_STOP_RUNNING: '0', PAYLOAD_FLIPPED: '0', node_red_restart_needed: '1', TMP_DIR: path.join(g.root, 'no-tmp') }) });
+echo ABORTED`], { encoding: 'utf8', env: shellEnv(g, { SWAP_JS: helper, DEPLOY_STAMP: stamp, PREV_STAMP: prev, PRE_STOP_RUNNING: wasRunning ? '1' : '0', PAYLOAD_FLIPPED: '0', node_red_restart_needed: '1', TMP_DIR: path.join(g.root, 'no-tmp'), OSI_DB_PATH: g.db }) });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /ABORTED/);
-  assert.match(run.stderr, /Node-RED was not running when this deploy began; left as found/);
+  assert.match(run.stderr, wasRunning ? /runs again as this deploy found it/ : /Node-RED was not running when this deploy began; left as found/);
   assert.ok(!fs.existsSync(path.join(g.root, 'payloads', stamp, 'flows.json')), 'the handler discards the stage');
 }
 
@@ -1217,6 +1249,27 @@ test('(g) a refused first attempt leaves no record behind; a retry over an advan
 // The same with nothing of 0073 stamped: the kept record is evidence for the
 // deploy run again and does not let the old payload start, then or at a later cut.
 const REFUSED = /a retry was refused after an earlier attempt advanced the database \(payloads\//;
+test('factory, nothing stamped: a refusal restarts the unchanged payload that was running', async () => {
+  const g = await factoryGateway();
+  factoryAttempt(g, FIRST);
+  assert.equal(migrate(g.db, { commit: 1 }).signal, 'SIGKILL');
+  const started = boot(g);
+  assert.equal(started.started, true, started.log);
+  const before = schema(g.db);
+  const served = sha(fs.readFileSync(g.flowsPath));
+  factoryAttempt(g, RETRY);
+  const kept = pendingOf(g);
+
+  ordinaryAbort(g, RETRY, SERVED, undefined, true);
+  assert.deepEqual(schema(g.db), before);
+  assert.equal(sha(fs.readFileSync(g.flowsPath)), served);
+  assert.deepEqual(samples(g.db), g.data);
+  assert.deepEqual(pendingOf(g), kept);
+  assert.equal(swap.currentStamp(g.root), null);
+  assert.equal(swap.readPayloadState(g.root).state, 'unverified');
+  assert.ok(!fs.existsSync(path.join(g.root, 'DEPLOY-HELD')));
+  assertFactoryHeld(g, REFUSED, { head: '71' });
+});
 const LATER = { 'at the next boot': null, 'the next one cut before its first commit': {}, 'the next one cut after its first commit': { commit: 1 } };
 for (const [label, later] of Object.entries(LATER)) {
   test(`(g) linked, nothing stamped: a refused retry, ${label}: held, the record kept; the deploy completes`, async () => {

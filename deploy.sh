@@ -2182,7 +2182,7 @@ restore_as_found() {
         return 0
     fi
     if [ -n "${DEPLOY_STAMP:-}" ] && [ "$DEPLOY_STAMP" != "$raf_active" ]; then
-        swap_call discardPayload "$DEPLOY_STAMP" >/dev/null 2>&1 || true
+        swap_call discardPayload "$DEPLOY_STAMP" as-found >/dev/null 2>&1 || return 1
     fi
     if ! repair_health_start restart || ! wait_for_node_red_health "${NODE_RED_HEALTH_TIMEOUT:-30}"; then
         echo "ERROR: Node-RED did not come back on payloads/$raf_active as found" >&2
@@ -2255,16 +2255,16 @@ deploy_exit_handler() {
         { [ "${PAYLOAD_FLIPPED:-0}" = "1" ] || [ "${node_red_restart_needed:-0}" = "1" ]; }; then
         cleanup_failed_first_payload
     else
-        # A pre-activation failure still has the old pair live; remove only
-        # the staged directory before restoring Node-RED.
+        # A pre-activation failure still has the old pair live. Let the init
+        # check see the pending attempt before recording its refusal.
+        restored_as_found=0
+        if [ "${node_red_restart_needed:-0}" = "1" ] && [ -n "${PREV_STAMP:-}" ] && restore_as_found; then
+            restored_as_found=1
+        fi
         if [ "${PAYLOAD_FLIPPED:-0}" != "1" ] && [ -n "${DEPLOY_STAMP:-}" ]; then
             swap_call discardPayload "$DEPLOY_STAMP" >/dev/null 2>&1 || true
         fi
-        # As found first: a refusal that changed neither the database nor the
-        # active payload returns to exactly what ran, and leaves a Node-RED it
-        # found stopped stopped. Only otherwise does it return to the
-        # rollback payload.
-        if [ "${node_red_restart_needed:-0}" = "1" ] && [ -n "${PREV_STAMP:-}" ] && restore_as_found; then
+        if [ "$restored_as_found" = "1" ]; then
             :
         elif [ "${node_red_restart_needed:-0}" = "1" ] && [ -n "${PREV_STAMP:-}" ] && \
             ! restart_previous_payload; then
