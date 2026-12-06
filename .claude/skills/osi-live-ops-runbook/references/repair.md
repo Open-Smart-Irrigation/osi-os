@@ -1009,8 +1009,8 @@ The first `HELD:` line decides:
 
 | The line says | Do |
 |---|---|
-| a migration's new body is stamped, a retry was refused, the record of an earlier attempt is gone, a schema record contradicts the database, no record explains the advance, or the reached payload cannot be started | Run the deploy again, the same way |
-| the schema the served flows ran on cannot be established, without naming a contradiction | Do not deploy. Record the evidence below and escalate |
+| the schema the served flows ran on cannot be established, with no contradiction named | Keep the gateway held. Record the evidence below and escalate, even if the line also says the reached payload cannot start |
+| a migration's new body is stamped, a retry was refused, the record of an earlier attempt is gone, a schema record contradicts the database, no record explains the advance, or the reached payload cannot be started and no original-schema problem is reported | Run the deploy again, the same way |
 
 Before any deploy on a held gateway, and again after one that refused, copy off
 the gateway (read-only; the paths are on the gateway):
@@ -1045,12 +1045,17 @@ Escalate to the gateway's owner and the release lead, with the list above, when:
 - a pending record, the capture or its schema record is missing, unreadable or
   changed since it was recorded.
 
+If pre-deploy evidence is missing, the gateway's owner and the release lead
+assess recovery for that incident. Leave the hold in place while they review
+the evidence.
+
 Known limit: the `held` state ends at the switch, after verify-head and before
 the health check. An unverified check also removes the `DEPLOY-HELD` note, and
 the new payload runs as `unverified`. That is not success; the next deploy owes
 its check. A failed check is held again by the deploy. Changing this is separate
-work. On a linked gateway whose reconcile rewrote checksums, a lost record is not
-recognised: the served payload's record is then no subset of the live ledger.
+work. On a linked gateway where reconciliation renumbered migrations or
+rewrote checksums, boot may miss a lost record. The served payload's ledger
+can cease to be a subset of the live ledger.
 
 Leave the gateway held while escalated. Do not remove a pending record, the
 capture or the hold, and do not edit a ledger row or a fingerprint. A deploy

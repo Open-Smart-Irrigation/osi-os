@@ -2105,10 +2105,17 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
   if (factory && servedCompat && servedCompat.schema_ledger === dbLedger) return null;
   const attempts = factory ? credible.filter((record) => record.served_stamp === factory.stamp) : others;
   const firstCut = (record) => properSubset(dbLedger, record.schema_ledger) && properSubset(record.from_ledger, dbLedger);
+  // A retry's carried ledger can prove an advance even without comparable served compatibility.
+  // An unnamed attempt is valid on a factory layout where there was no capture.
+  const retryWithHistory = (record) => record.format === 2 && ledgerHead(record.since_ledger) !== null &&
+    ledgerHead(record.schema_ledger) !== null && properSubset(record.since_ledger, dbLedger) &&
+    isRegularFile(pendingSwitchPath(root, record.payload_stamp)) &&
+    (served ? record.served_stamp === served : factory && record.served_stamp === '' &&
+      (!isDirectory(guiRoot) || !lstatOrNull(legacyCapturePath(root))));
   const interrupted = attempts.find((record) => firstCut(record) || (properSubset(dbLedger, record.schema_ledger) &&
     record.from_ledger === dbLedger && servedCompat && properSubset(servedCompat.schema_ledger, dbLedger))) || others.find(firstCut) ||
     others.find((record) => record.from_ledger === dbLedger && properSubset(dbLedger, record.schema_ledger) &&
-      sinceLedger(record) !== dbLedger && refusedRetries(root, record).length > 0);
+      sinceLedger(record) !== dbLedger && (refusedRetries(root, record).length > 0 || retryWithHistory(record)));
   // (g) as ruled after the old-boot matrix: hold only where the retry
   // provably cannot finish once the old payload has started. That is when a
   // pending migration's new body for an object the old boot node recreates is

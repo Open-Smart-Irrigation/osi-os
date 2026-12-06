@@ -992,11 +992,13 @@ const shellEnv = (g, extra) => ({ ...process.env, SWAP_ROOT: g.root, SWAP_JS: pa
   TMP_DIR: REPO, migrations_dir: MIGRATIONS, ...extra });
 
 // deploy.sh's record_pending_switch, as it runs just before migrate-cli.
-function deployRecordsAttempt(g, stamp, servedStamp) {
-  const run = spawnSync('sh', ['-eu', '-c', `${['swap_call', 'schema_compatibility_metadata', 'record_pending_switch'].map(shellFn).join('\n')}\nrecord_pending_switch\necho RECORDED`], {
+function deployRecordsAttempt(g, stamp, servedStamp, { cutAfterRecord = false } = {}) {
+  const cut = cutAfterRecord ? '\nkill -KILL "$$"' : '';
+  const run = spawnSync('sh', ['-eu', '-c', `${['swap_call', 'schema_compatibility_metadata', 'record_pending_switch'].map(shellFn).join('\n')}\nrecord_pending_switch\necho RECORDED${cut}`], {
     encoding: 'utf8', env: shellEnv(g, { DEPLOY_STAMP: stamp, SERVED_STAMP: servedStamp }),
   });
-  assert.equal(run.status, 0, run.stderr);
+  if (cutAfterRecord) assert.equal(run.signal, 'SIGKILL', run.stderr);
+  else assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /RECORDED/);
 }
 
@@ -1311,6 +1313,41 @@ async function heldOnRealDeploy(make) {
   real.setRunning(false);
   return g;
 }
+
+test('real deploy: intact retry after a stamped factory cut without a capture: held, then redeploys', async () => {
+  const g = await heldOnRealDeploy(async (real) => {
+    const fixture = await factoryGateway({ real });
+    fs.rmSync(fixture.guiRoot, { recursive: true });
+    fs.rmSync(marker(fixture));
+    fs.rmSync(path.join(fixture.root, 'payloads', SERVED), { recursive: true });
+    assert.equal(swap.legacyCapturePreflight(fixture.root, fixture.flowsPath, fixture.guiRoot), null);
+
+    factoryAttempt(fixture, FIRST, { servedStamp: '' });
+    assert.equal(migrate(fixture.db, { stamp: 3 }).signal, 'SIGKILL');
+    const live = schema(fixture.db);
+    assert.equal(live.head, '73');
+
+    stage(fixture.root, RETRY);
+    deployRecordsAttempt(fixture, RETRY, '', { cutAfterRecord: true });
+    assert.deepEqual(schema(fixture.db), live, 'the retry was cut before its first commit');
+    assert.ok(fs.statSync(payload(fixture, RETRY, 'flows.json')).isFile(), 'the retry stage is intact');
+    const records = swap.readPendingSwitches(fixture.root);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].payload_stamp, RETRY);
+    assert.equal(records[0].served_stamp, '');
+    assert.equal(records[0].from_ledger, live.ledger);
+    assert.equal(records[0].since_ledger, fixture.from.ledger);
+    assert.deepEqual(records[0].refused, []);
+    assert.deepEqual(records[0].boot_owned, fixture.owned);
+    assertHazardsStamped(fixture);
+    return fixture;
+  });
+  try {
+    assertFactoryHeld(g, /migration 73's new body of trigger trg_dp_zone_env_outbox_a[iu] is stamped/);
+    assertHazardsStamped(g);
+    assertRedeployed(g);
+  } finally { g.real.cleanup(); }
+});
 
 test('real deploy: the original record contradicts the database: held; the deploy run again activates and ends the hold', async () => {
   const g = await heldOnRealDeploy((real) => cutRetryAt73({ real }));

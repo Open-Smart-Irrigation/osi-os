@@ -211,17 +211,17 @@ deploy again, the same way.
   schema record of the verified legacy capture stands in for the active
   payload's. The gateway is held there too when the database advanced and no
   record explains it, or when the new payload for the reached schema cannot be
-  started: run the deploy again. When the `HELD:` line says the schema the
-  served flows ran on cannot be established, do not run the deploy and do not
-  remove a pending-switch record or the capture: the gateway's owner leads the
-  recovery, from offline evidence from before the first migration attempt that
-  is bound to the served files independently of the live database. The live
-  ledger is no such evidence, and a hold is not cleared to get past it
-  (`references/repair.md`, "Factory hold: what to
-  record and when to escalate"). The
-  deploy refuses too while a pending-switch record exists and the capture's
-  marker, the capture or its schema record is missing, and when the served
-  files changed. It does not refuse every damaged capture: a changed retained
+  started: run the deploy again. If the `HELD:` line says the original schema
+  cannot be established and names no contradiction, keep the gateway held and
+  escalate to its owner and the release lead. This applies even if the reached
+  payload also cannot start. Preserve the pending record and capture. The
+  owner needs evidence from before the first migration attempt, tied to the
+  served files independently of the live ledger. If that evidence is missing,
+  the owner and release lead assess recovery for the incident
+  (`references/repair.md`, "Factory hold: what to record and when to escalate").
+  The deploy also refuses when a pending-switch record exists and the
+  capture's marker, directory or schema record is missing, or when the
+  served files changed. It does not refuse every damaged capture: a changed retained
   copy, or a capture or schema record that is a link, passes it. A record that
   starts at the live ledger does not show an untouched database.
   On every layout a gateway is also held when the recorded attempts start after
