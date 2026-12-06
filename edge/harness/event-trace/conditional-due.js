@@ -85,6 +85,7 @@ function stockGoUnchanged() {
 }
 
 function prepareFixture(out) {
+  fs.mkdirSync(out, { recursive: true });
   const file = path.join(out, 'fixture.db');
   let dueAt;
   execFileSync(process.execPath, ['scripts/build-seed-db.js', '--out', file], { cwd: root });
@@ -126,6 +127,8 @@ function prepareFixture(out) {
 }
 
 function observe(run, fixture) {
+  const trace = { scenario: 'conditional-due', identities: {}, raw: [],
+    fixtureSha256: sha256File(fixture.file), fixtureDue: fixture.dueAt };
   fs.mkdirSync(path.dirname(dbFile(run)), { recursive: true });
   fs.copyFileSync(fixture.file, dbFile(run));
   // The landed concurrent journal records every irrigation_occurrences and
@@ -139,7 +142,6 @@ function observe(run, fixture) {
   const ownerCount = db.prepare('SELECT count(*) AS n FROM valve_actuation_expectations WHERE UPPER(device_eui)=?');
   const acceptedB = db.prepare(`SELECT json_extract(transport_json,'$.queue_id') AS queue_id
     FROM valve_actuation_expectations WHERE device_eui=? AND json_extract(transport_json,'$.phase')='ACCEPTED'`);
-  const trace = { scenario: 'conditional-due', identities: {}, raw: [] };
   return {
     trace,
     occurrences: () => occurrences.all(),
@@ -150,7 +152,6 @@ function observe(run, fixture) {
     },
     acceptedB: () => acceptedB.get(valveB)?.queue_id,
     ownerCount: device => ownerCount.get(device).n,
-    dueAt: () => fixture.dueAt,
     emit(event) {
       sql.drain(trace.raw);
       trace.raw.push(event);
@@ -166,8 +167,7 @@ function observe(run, fixture) {
 function comparisonEvents(trace) {
   return trace.raw.flatMap(event => {
     if (event.type === 'sql-effect' && event.table === 'irrigation_occurrences') {
-      // Each run builds its own fixture, so due_at differs between runs.
-      // cutEvidence pins it to the fixture; the comparison keeps the offset.
+      // cutEvidence checks due_at against the shared fixture.
       const { state, command_id, queue_id, due_at, expires_at, decision_reason: reason, schedule_uuid, device_eui } = event.row;
       return [{ type: 'occurrence-write', operation: event.operation, state, command_id, queue_id,
         reason, schedule_uuid, device_eui,
@@ -331,6 +331,15 @@ function nodeSide(wrapper, oracleNode) {
 
 // The eventtrace Go candidate. Timer and synthetic qualification are
 // enabled only through these variables.
+function prepareGoSelection(run) {
+  const proc = path.join(run, 'proc');
+  fs.mkdirSync(proc);
+  fs.mkdirSync(path.join(run, 'etc'), { recursive: true });
+  const selection = path.join(run, 'etc/osi-backend');
+  fs.writeFileSync(selection, 'edge\n');
+  return { proc, evidence: { file: fs.readFileSync(selection, 'utf8'), procEntries: fs.readdirSync(proc) } };
+}
+
 function goSide(binary) {
   let backend;
   return {
@@ -338,12 +347,13 @@ function goSide(binary) {
     runtime: goRuntime,
     async start(generation, radio, hold) {
       const diagnostics = path.join(generation, 'runtime.jsonl');
+      const { proc, evidence } = prepareGoSelection(generation);
       if (hold) fs.writeFileSync(path.join(generation, 'hold-conditional-' + hold), '');
       backend = await startCommand({ run: generation, command: [binary], reuseDb: true, scoped: true, bootRunner: true,
-        extraEnv: { CHIRPSTACK_API_URL: radio.url, OSI_EDGE_EVENT_TRACE: diagnostics, GOMAXPROCS: '2',
+        extraEnv: { CHIRPSTACK_API_URL: radio.url, OSI_EDGE_EVENT_TRACE: diagnostics, OSI_EDGE_PROC_ROOT: proc, GOMAXPROCS: '2',
           OSI_TRACE_CONDITIONAL_DUE: '1', OSI_TRACE_CONDITIONAL_QUALIFIED: valveA } });
       assert(fs.existsSync(diagnostics), 'Go candidate needs the eventtrace build tag');
-      return { port: backend.http, binary: sha256File(binary) };
+      return { port: backend.http, binary: sha256File(binary), selection: evidence };
     },
     async kill() {
       if (!backend) return null;
@@ -359,15 +369,11 @@ function goSide(binary) {
 // One scenario on one side: 'replay' cuts after the reservation commits and
 // before the attempt; 'precommit' cuts before the reservation commits;
 // 'lost-reply' cuts after the attempt commits while A's reply is held.
-async function runScenario(run, side, scenario) {
-  fs.mkdirSync(run, { recursive: true });
-  const fixture = prepareFixture(run);
+async function runScenario(run, side, scenario, fixture) {
   const capture = observe(run, fixture);
   const { trace, emit } = capture;
   trace.scenario = 'conditional-due-' + scenario;
   trace.side = side.name;
-  trace.fixtureSha256 = sha256File(fixture);
-  trace.fixtureDue = capture.dueAt();
   let radio, generation, port;
   const runtime = () => side.runtime(generation);
   const wait = (kind, id, timeout) => until(kind + ' ' + (id ?? ''),
@@ -383,6 +389,7 @@ async function runScenario(run, side, scenario) {
     const started = await side.start(generation, radio, hold);
     port = started.port;
     trace.backendSha256 = started.binary;
+    if (started.selection) (trace.selections ??= []).push(started.selection);
   }
   async function cut(id) {
     const signal = await side.kill();
@@ -584,14 +591,8 @@ async function runMissingGo(run, fixture, binary, oracleNode) {
   trace.scenario = 'conditional-due-replay';
   trace.binary = { sha256: sha256File(binary), revision: setting('vcs.revision')[0],
     modified: setting('vcs.modified')[0], tags: setting('-tags') };
-  const proc = path.join(run, 'proc');
-  fs.mkdirSync(proc);
-  fs.mkdirSync(path.join(run, 'etc'));
-  // backend_selection.go reads OSI_EDGE_DATA_ROOT/etc/osi-backend and scans
-  // OSI_EDGE_PROC_ROOT. Record the selection exactly as Go reads it.
-  const selection = path.join(run, 'etc/osi-backend');
-  fs.writeFileSync(selection, 'edge\n');
-  trace.selection = { file: fs.readFileSync(selection, 'utf8'), procEntries: fs.readdirSync(proc) };
+  const { proc, evidence } = prepareGoSelection(run);
+  trace.selection = evidence;
   trace.buildSettings = metadata;
   let radio, child;
   const start = performance.now();
@@ -710,8 +711,12 @@ async function main() {
       receipt.scenarios = {};
       let green = true;
       for (const scenario of SCENARIOS) {
-        const oracle = await runScenario(path.join(out, scenario, 'node-red'), node, scenario);
-        const candidate = await runScenario(path.join(out, scenario, 'go'), goSide(options['--candidate']), scenario);
+        const scenarioDir = path.join(out, scenario);
+        const fixture = prepareFixture(scenarioDir);
+        const oracle = await runScenario(path.join(scenarioDir, 'node-red'), node, scenario, fixture);
+        const candidate = await runScenario(path.join(scenarioDir, 'go'), goSide(options['--candidate']), scenario, fixture);
+        assert.equal(candidate.fixtureSha256, oracle.fixtureSha256, 'candidate must start from the same fixture');
+        assert.equal(candidate.fixtureDue, oracle.fixtureDue, 'candidate must use the same calendar due time');
         const entry = { oracle: scenario + '/node-red/trace.json', candidate: scenario + '/go/trace.json',
           oracleCut: cutEvidence(oracle), candidateCut: cutEvidence(candidate) };
         if (scenario === 'replay') {
@@ -728,7 +733,8 @@ async function main() {
       return;
     }
 
-    const oracle = await runScenario(path.join(out, 'node-red'), node, 'replay');
+    const fixture = prepareFixture(out);
+    const oracle = await runScenario(path.join(out, 'node-red'), node, 'replay', fixture);
     receipt.orderedEvidence = orderedEvidence(oracle);
     receipt.cutEvidence = cutEvidence(oracle);
     const { mutated, difference } = orderControl(oracle);
@@ -738,7 +744,8 @@ async function main() {
     receipt.comparison = 'candidate mode not requested';
     receipt.missingWorkerRun = 'exact-base binary not supplied';
     if (options['--missing-go']) {
-      const missing = await runMissingGo(path.join(out, 'go-missing'), prepareFixture(out), options['--missing-go'], oracleNode);
+      const missing = await runMissingGo(path.join(out, 'go-missing'), fixture, options['--missing-go'], oracleNode);
+      assert.equal(missing.fixtureSha256, oracle.fixtureSha256, 'stock red must start from the same fixture');
       receipt.missingWorker = firstTraceDifference(oracle, missing);
       // The red is a missing due owner at the first event, before the
       // later manual enqueue. Any other first difference is not this red.
@@ -761,7 +768,7 @@ async function main() {
 }
 
 module.exports = { comparisonEvents, orderControl, orderedEvidence, cutEvidence, nodeRuntime, goRuntime, stockRed,
-  stockGoUnchanged, oracleDrift, valveA, valveB };
+  stockGoUnchanged, oracleDrift, observe, prepareGoSelection, valveA, valveB };
 if (require.main === module) {
   main().catch(error => {
     console.error(error.stack);

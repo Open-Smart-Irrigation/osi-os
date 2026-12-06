@@ -5,9 +5,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { comparisonEvents, orderControl, orderedEvidence, cutEvidence, nodeRuntime, goRuntime, stockRed,
-  stockGoUnchanged, valveA, valveB } = require('./conditional-due');
+  stockGoUnchanged, observe, prepareGoSelection, valveA, valveB } = require('./conditional-due');
 const os = require('node:os');
 const { firstTraceDifference } = require('./compare');
+const { sha256File } = require('../lib/fixture');
 
 const root = path.resolve(__dirname, '../../..');
 const goDir = path.join(root, 'edge/go/cmd/osi-edge');
@@ -279,6 +280,33 @@ test('cut evidence rejects an occurrence outside the fixture due time', () => {
   const trace = cutTrace([]);
   trace.raw[0].row.due_at = '2026-12-07T08:01:00.000Z';
   assert.throws(() => cutEvidence(trace), /fixture due time/);
+});
+
+test('both copied databases record the same source fixture hash and due time', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'due-fixture-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fixture = { file: path.join(root, 'database/farming.db'), dueAt: '2026-12-07T08:00:00.000Z' };
+  const expectedHash = sha256File(fixture.file);
+  for (const side of ['node-red', 'go']) {
+    const capture = observe(path.join(dir, side), fixture);
+    try {
+      assert.equal(capture.trace.fixtureSha256, expectedHash);
+      assert.equal(capture.trace.fixtureDue, fixture.dueAt);
+    } finally {
+      capture.close();
+    }
+  }
+  assert.equal(sha256File(fixture.file), expectedHash);
+});
+
+test('Go selection uses an empty private process directory and an explicit edge file', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'due-selection-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { proc, evidence } = prepareGoSelection(dir);
+  assert.equal(proc, path.join(dir, 'proc'));
+  assert.deepEqual(fs.readdirSync(proc), []);
+  assert.equal(fs.readFileSync(path.join(dir, 'etc/osi-backend'), 'utf8'), 'edge\n');
+  assert.deepEqual(evidence, { file: 'edge\n', procEntries: [] });
 });
 
 const redReceipt = patch => {
