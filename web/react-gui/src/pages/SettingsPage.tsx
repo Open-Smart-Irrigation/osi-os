@@ -376,6 +376,10 @@ export function SettingsPage() {
   // moduleDefaults), so this page reads it from the response instead of keeping
   // a copy that a customer branch would have to flip a second time. The final
   // `true` only covers a gateway older than that contract.
+  // The Journal settings (the module switch and the detail level) belong to the hidden
+  // user surface: shown only while the gateway reports its release gate open.
+  const showJournalSettings = systemSettings?.journalUserSurface === true;
+
   const gatewayModuleEnabled = (field: GatewayModuleField): boolean =>
     systemSettings?.[field] ?? systemSettings?.moduleDefaults?.[field] ?? true;
 
@@ -399,6 +403,7 @@ export function SettingsPage() {
           networkModuleEnabled: result.networkModuleEnabled,
           gatewayHubModuleEnabled: result.gatewayHubModuleEnabled,
           journalModuleEnabled: result.journalModuleEnabled,
+          journalUserSurface: result.journalUserSurface ?? current?.journalUserSurface,
           moduleDefaults: result.moduleDefaults ?? current?.moduleDefaults,
           [field]: result[field] ?? enabled,
         }),
@@ -683,7 +688,7 @@ export function SettingsPage() {
               {gatewayModuleRow('dataModuleEnabled', 'dataModule')}
               {gatewayModuleRow('networkModuleEnabled', 'networkModule')}
               {gatewayModuleRow('gatewayHubModuleEnabled', 'gatewayHub')}
-              {gatewayModuleRow('journalModuleEnabled', 'journalModule')}
+              {showJournalSettings && gatewayModuleRow('journalModuleEnabled', 'journalModule')}
             </>}
           </div>
           {moduleNotice && (
@@ -707,7 +712,7 @@ export function SettingsPage() {
           />
         </Section>
 
-        {!publicSimulatorBuild && <Section title={t('journalTitle')}>
+        {!publicSimulatorBuild && showJournalSettings && <Section title={t('journalTitle')}>
           <SegmentedControl
             label={t('journalDetailLevel')}
             value={preferences.journalDetailLevel}

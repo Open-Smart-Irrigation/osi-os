@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const { aggregateHash, buildAggregate } = require('./aggregate');
 const { loadCatalog } = require('./catalog');
 const { numericConstraintsValid, unitFacts, usableUnitPath } = require('./unit-family');
+// The 0.9 release gate for the Journal user surface (see osi-module-defaults).
+const { JOURNAL_USER_SURFACE_IN_RELEASE } = require('../osi-module-defaults');
 
 const UUID = /^[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}$/;
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -3475,6 +3477,16 @@ async function handleHttpRequest(options) {
   try {
     assertBearerShape(authorization);
     const token = verifyBearer(authorization, resolveAuthSecret(environment, warn));
+    // EB17 release gate. After the bearer is proven and before anything else: no
+    // database open, no principal, no role, no route logic, so the answer is the
+    // same for every method, path, body and user. A refused bearer above is still
+    // 401 and a missing auth secret still 503. `options.userSurface` exists only
+    // for tests that exercise the routes with the gate open; the flow node never
+    // passes it, so a deployed gateway always follows the release constant.
+    const userSurface = options.userSurface === undefined ? JOURNAL_USER_SURFACE_IN_RELEASE : options.userSurface === true;
+    if (!userSurface) {
+      return respond(404, { error: 'journal_module_disabled', message: 'The field journal is not available in this release' });
+    }
     db = new options.Database('/data/db/farming.db');
     const principal = await resolvePrincipal(db, token, {
       deviceEui: environment.deviceEui,

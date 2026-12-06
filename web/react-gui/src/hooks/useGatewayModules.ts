@@ -16,7 +16,12 @@ export interface GatewayModuleFlags {
   network: boolean;
   /** The gateway hub card on the dashboard ("Gateway" / "Passerelle"). */
   gatewayHub: boolean;
-  /** Field Journal entry points -- and the journal-v2 replication worker. */
+  /**
+   * Field Journal user entry points. Follows the gateway's release gate
+   * (`journalUserSurface`), never the stored `journalModuleEnabled` preference:
+   * the preference still drives the replication worker, but it no longer shows
+   * the Journal in 0.9.
+   */
   journal: boolean;
 }
 
@@ -35,7 +40,8 @@ const VISIBLE_ON_FAILURE: GatewayModuleFlags = {
   data: true,
   network: true,
   gatewayHub: true,
-  journal: true,
+  // Journal is hidden in 0.9, so an unreachable gateway does not show it either.
+  journal: false,
 };
 
 export function useGatewaySettings() {
@@ -77,7 +83,8 @@ export function useGatewayModules(): GatewayModuleFlags | null {
       data: data.dataModuleEnabled ?? defaults?.dataModuleEnabled ?? true,
       network: data.networkModuleEnabled ?? defaults?.networkModuleEnabled ?? true,
       gatewayHub: data.gatewayHubModuleEnabled ?? defaults?.gatewayHubModuleEnabled ?? true,
-      journal: data.journalModuleEnabled ?? defaults?.journalModuleEnabled ?? true,
+      // Release gate only: absent (an older gateway) means hidden.
+      journal: data.journalUserSurface === true,
     };
   }
   if (error) return VISIBLE_ON_FAILURE;

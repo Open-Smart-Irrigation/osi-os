@@ -5,7 +5,7 @@ const fs = require('node:fs');
 // route reports, and the value a gateway ships with -- are declared once in
 // osi-module-defaults and read from there by this route, by the journal
 // replication worker, and (via the moduleDefaults object below) by the GUI.
-const { MODULE_SETTINGS, MODULE_DEFAULTS, interpretStoredValue } = require('../osi-module-defaults');
+const { MODULE_SETTINGS, MODULE_DEFAULTS, JOURNAL_USER_SURFACE_IN_RELEASE, interpretStoredValue } = require('../osi-module-defaults');
 
 // --- copied verbatim from osi-valve-control/api.js (apiError, unauthorized, verifyBearer, resolveAuthSecret, requestBody, closeFacade) ---
 
@@ -273,7 +273,9 @@ async function handleHttpRequest(options) {
       // them, so this is how a browser learns what THIS gateway ships with --
       // which is what it falls back to when a later poll fails, and what tells
       // "switched off here" apart from "shipped off".
-      return respond(200, Object.assign({ gatewayTimezone, moduleDefaults: MODULE_DEFAULTS }, modules));
+      // journalUserSurface is the release gate, not the stored preference: journalModuleEnabled
+      // above keeps reporting the raw row.
+      return respond(200, Object.assign({ gatewayTimezone, moduleDefaults: MODULE_DEFAULTS, journalUserSurface: JOURNAL_USER_SURFACE_IN_RELEASE }, modules));
     }
 
     if (method === 'PUT') {
@@ -352,7 +354,7 @@ async function handleHttpRequest(options) {
       const modules = await readModuleSettings(db, warn, moduleContext);
       // Same shape as GET, defaults included, so the GUI can fold this response
       // straight into its settings cache without dropping them.
-      return respond(200, Object.assign({ gatewayTimezone, zonesUpdated, moduleDefaults: MODULE_DEFAULTS }, modules));
+      return respond(200, Object.assign({ gatewayTimezone, zonesUpdated, moduleDefaults: MODULE_DEFAULTS, journalUserSurface: JOURNAL_USER_SURFACE_IN_RELEASE }, modules));
     }
 
     return respond(404, { error: 'not_found', message: 'Unknown system-settings route' });

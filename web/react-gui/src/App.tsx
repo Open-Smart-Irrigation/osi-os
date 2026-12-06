@@ -18,12 +18,23 @@ import { ScopeStatusBanner } from './components/ScopeStatusBanner';
 import { NetworkPage } from './pages/NetworkPage';
 import { AnalysisRoute } from './pages/AnalysisRoute';
 import { isPublicSimulatorBuild } from './utils/publicSimulatorDeviceDefaults';
+import { useGatewayModules } from './hooks/useGatewayModules';
 
 import { MOBILE_HISTORY_INTERNAL_ENABLED } from './history/mobileHistoryInternalGate';
 
 const MobileTensionHistoryRoute = MOBILE_HISTORY_INTERNAL_ENABLED
   ? lazy(() => import('./pages/MobileTensionHistoryRoute').then((module) => ({ default: module.MobileTensionHistoryRoute })))
   : null;
+
+// The Field Journal is hidden in 0.9 (EB17): the route mounts the page only when the
+// gateway reports its release gate open. While the gateway has not answered, nothing is
+// mounted and no /api/journal request is made; a hidden or failed answer goes to the dashboard.
+function JournalRoute() {
+  const modules = useGatewayModules();
+  if (modules === null) return null;
+  if (!modules.journal) return <Navigate to="/dashboard" replace />;
+  return <JournalPage />;
+}
 
 function App() {
   const publicSimulatorBuild = isPublicSimulatorBuild();
@@ -142,7 +153,7 @@ function App() {
             path="/journal"
             element={
               publicSimulatorBuild ? <Navigate to="/dashboard" replace /> : <PrivateRoute>
-                <JournalPage />
+                <JournalRoute />
               </PrivateRoute>
             }
           />

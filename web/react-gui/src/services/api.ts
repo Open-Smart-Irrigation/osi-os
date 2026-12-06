@@ -1676,6 +1676,8 @@ export type GatewayModuleDefaults = Required<GatewayModuleSettings>;
 export interface SystemSettings extends GatewayModuleSettings {
   gatewayTimezone: string;
   moduleDefaults?: GatewayModuleDefaults;
+  /** The gateway's 0.9 release gate for the Field Journal user surface. Not the stored preference. */
+  journalUserSurface?: boolean;
 }
 
 /**
@@ -1691,6 +1693,7 @@ export interface UpdateSystemSettingsResult extends GatewayModuleSettings {
   gatewayTimezone: string;
   zonesUpdated: number;
   moduleDefaults?: GatewayModuleDefaults;
+  journalUserSurface?: boolean;
 }
 
 export const systemSettingsAPI = {
