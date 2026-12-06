@@ -56,8 +56,10 @@ func eventTraceDetail(kind, key string, evidence any) {
 
 // The detached reader can only see committed state. Record it synchronously
 // before writing the headers, with a deadline independent of the test clock.
+// manual-b is the conditional due trace's independent-valve open; its
+// committed acceptance must be visible before the 202 headers.
 func eventTraceBeforeValveReply(ctx context.Context, key, db string) {
-	if eventTraceFile == nil || key != "history-open" {
+	if eventTraceFile == nil || key != "history-open" && key != "manual-b" {
 		return
 	}
 	query, err := os.Open(filepath.Join(filepath.Dir(eventTraceFile.Name()), "audit-visibility.sql"))
