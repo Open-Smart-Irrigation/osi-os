@@ -1,45 +1,139 @@
 # Go conditional irrigation due worker
 
-Synthetic loopback evidence for the conditional due worker. Risk class is actuator commands. Plan review and a writer decision are required before editing the Go dispatch path.
+This plan specifies the smallest dormant Go due worker and the loopback trace that must stay red until that worker exists. Risk class is actuator commands. Independent plan review comes before any product Go source.
+
+Rebound on 2026-12-06 from `588b1aaefae9a587736f226eb6c2d3a6adfee003` onto the landed writer merge. The rebind changed four files: this plan and the three harness files. The earlier writer sections described a global mutex and the separate `0b4885681a503be50990b7a38a0d56abbf851ac1` branch. Both descriptions were stale and are replaced below.
 
 ## Source pins
 
-The clean T3 worker branch `t3/conditional-due-worker` started at `2ca4b2e95364c3dd54744038815fe13fb6f35d04`, the exact local and remote `edge/rewrite` tip. Ahead and behind were both zero. The checkout loaded AGENTS blob `24f6d8f369052b13f7f0d13a6eb24189e9cc9195`. The saved readiness report measured `origin/main` and returned MISMATCH. The intended-base readiness check returned READY.
-
-The oracle is `7f6fd15b9257faf396e1a50ef006e90b20a284d3`. The bcm2712 flows, due-worker entry and valve dispatcher are byte-identical to the base for these blobs, respectively `17995f8793d266fd4325979ecf8eb404d967ca3b`, `7526c3ae582536a5e89277a48c576b02b27f98d1` and `23ee75f4ad9019f48d4882c2325a0ea70114c005`. The source paths below use `P = conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red` and `G = edge/go/cmd/osi-edge`.
-
-| Node-RED source | Go seam at the base |
+| Pin | Value |
 | --- | --- |
-| `P/../flows.json`, `conditional-due-tick → conditional-due-fn`. Native inject after 25 s, repeats every 60 s. The function calls `runDue`, then independently reconciles projections. | `G/main.go` calls `startTimers`. `G/timers.go` owns interval registration and dispatch. No due callback is registered. `edge/harness/timers.json` names the oracle inject. |
-| `P/osi-irrigation-policy/worker.js:258` and `:269`. Join active policies and schedules, merge durable unfinished owners by occurrence identity, and order by due time, then schedule and policy UUID. `occurrences.js:73` and `:108` own the calendar and due window. | `G/daily_schedule.go` and `G/valve_once.go` cover other scheduling modes. `G/daily_schedule_managed.go` and `G/valve_plan_conditional.go` read conditional policy and plan readiness. |
-| `worker.js:445` takes the policy's valve set with `P/osi-valve-control/dispatch.js:672`. It rereads authority, revisions and evidence in the transaction. The claim, reservation and frame snapshot share the transaction. See `worker.js:545–677` and `P/osi-irrigation-policy/store.js:113–311`. | `G/valve_commands.go:29` defines the shared mutex and `:124` admits manual commands. `G/valve_effects.go:22` reads the durable hold. The accepted `G/valve_transport.go` dispatches ordinary opens and ONCE. A due reservation needs the existing conditional row and effect semantics. |
-| `worker.js:680–707` checks the clock and qualification again after commit, then sends through `dispatch.enqueueValveCommand` under the writer. `worker.js:422` and `:450–540` distinguish attempted from never-attempted recovery. | `G/valve_transport.go:418` is the existing radio call. Attempt, acceptance and retry helpers begin at `:459`. A resumed conditional occurrence must use its durable owner and original frame and expiry. The ordinary and ONCE recovery branches have different owners. |
-| `worker.js:712` owns candidate processing and the safe checkpoint. `conditional-due-fn` calls projection reconciliation after decision processing. | Go has no due checkpoint or projection worker at this pin. The first trace uses an unlinked fixture and records the occurrence and actuator effects. Projection and linked history evidence are separate gates. |
+| Base | `edge/rewrite` at `c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a`, tree `b61f8c2671edb8b57f5b6d0f901fc7ccbeedd2e9`, ahead and behind `origin/edge/rewrite` 0 and 0 |
+| Verbatim carry | `95992611` adds the four prep files unchanged. Its tree `572c21dcc1aab4bd68460df91459f0dec65181dc` equals the custody trial tree. The rebind commit follows it. |
+| Go tree | `edge/go` is `aa535125d1ebb92ac80ba6d0f035444a9bb305a6` at the base and at the rebind head |
+| Writer blobs | `timers.go` `c31bd2df`, `valve_plan_runtime.go` `f1a225cf`, `valve_writer.go` `c0266a9d`, as in the custody `writer-blobs.txt` |
+| Oracle | `7f6fd15b9257faf396e1a50ef006e90b20a284d3`. Flows, `worker.js` and `dispatch.js` blobs `17995f87`, `7526c3ae` and `23ee75f4` are unchanged at the base. |
+| Oracle drift | One payload file differs from the oracle: `usr/libexec/osi-identityd.sh`. No harness, preload or release-smoke file loads it, and no flow node or payload module runs the script; payload modules name only the `osi-identityd` service, in recovery and installation paths the due trace does not reach. The driver accepts exactly this one path and records its blob. |
+| Instructions | AGENTS blob `24f6d8f369052b13f7f0d13a6eb24189e9cc9195` |
 
-The Go manual route and timers are reachable through `main` on an explicitly selected Go runtime. Conditional due execution is absent. The dormant runtime chain through `19528df3144ab059872a888e5f9d117a36e3c6bf` is outside base ancestry. The separately qualified event harness `87e6fc07e76b88a35274d747ade4401d750a359a` also lies outside ancestry and shares merge base `15535a52b9470c33595c6f8e7bf1c834d47f4753`. Its CTO receipt under `/home/phil/builds/cto-verify-eventtrace-20261204/art2/exact/paired/receipt.json` records exit 1 and open G2. Reuse the base radio, SQLite journal, backend launcher and comparator. The new preload adapts the `87e6fc07` native inject observation and promise writer probe to the due worker. Its fixture uses the base policy tick test and the existing unlinked event-trace seed. The harness uses no Go source from the separate branch. See G1 report §7, the separate receipt and its reviews.
+Readiness against `origin/main` returns MISMATCH (STALE_BASE, 24 behind; INSTRUCTIONS_STALE). That is expected for `edge/rewrite` work. With `--intended-base origin/edge/rewrite --offline` the verdict is WARN: REMOTE_UNKNOWN because no remote was contacted, and DIRTY_WORKTREE because the carried files were still uncommitted.
 
-## Smallest change and review decision
+Ancestry changed with the merge. `2ca4b2e9`, the event harness `87e6fc07`, the per-device writer `0b488568` and the old merge base `15535a52` are now ancestors of the base. The dormant runtime chain through `19528df3144ab059872a888e5f9d117a36e3c6bf` is still outside it, and the worker uses none of its source.
 
-Use one due registration and reuse the current schedule, policy, occurrence, frame, radio and writer entry points. Preserve fresh authority checks and terminal-state replay. Use the existing qualification result with its default refusal. Test a qualified operation through a process-local provider restricted to synthetic valve A and loopback radio. The approval scope covers the fixture only.
+## Evidence that stays on its original pins
 
-`valveWriter` at the base is one global mutex held through radio work. Node-RED holds A's writer through the post-commit send, and an unrelated writer for B can progress while A waits. Holding the base mutex through the same interval prevents B's progress. Releasing early changes the admission order for manual commands on A. The separately reviewed per-device writer at `0b4885681a503be50990b7a38a0d56abbf851ac1` is outside the base. The Go lead must resolve that dependency with the manual writer owner before source work. Record which approved writer commit the worker will use and retest against that exact pin. The plan assumes no additional writer.
+None of these results was re-run at the base. Each stays attached to the pin it was measured on.
 
-The pending-command actuator author owns the cloud dispatch entry and needs an independent justification for every physical send seam. The manual actuator owner owns the writer and manual routes. The policy entry points and existing conditional helpers are shared. This branch owns the conditional due fixture, preload and trace, plus a due-only Go file after plan approval. Shared timer, policy, writer or transport edits go through the Go lead. The fixture uses existing schema and STREGA timed-open encoding.
+| Evidence | Pin | Status here |
+| --- | --- | --- |
+| Prep plan and fail-first harness | `588b1aae` on `2ca4b2e9` | Source carried; no capture at the base |
+| Local Node-RED author run: lockfile SHA-256 `9758786024931e89c61978d1ba629ab426aaaf4f87f6febe0984c9b56bd64161`, native addon SHA-256 `c9bd0419f77efb3b5d3a691fda04e265f740ad8dc195f0b56003cdeac92e9a34` | Exact CTO event-trace rerun dependency tree | Driver still asserts the addon hash; not re-run |
+| CTO receipt `/home/phil/builds/cto-verify-eventtrace-20261204/art2/exact/paired/receipt.json`, exit 1, G2 open | `87e6fc07` | Not reused as a verdict |
+| A2/A8 two-valve 15/15 runs and both forced tie orders ([checkpoint](/home/phil/builds/edge-a2-a8-offslot-20261206.RXmu2WGY/CHECKPOINT.md)) | Archived A8 pins | Separate proof; this plan uses none of it |
+
+The 1,000 ms loopback host bound in `edge/go/VALVE-WRITER.md` is a host bound. It says nothing about the unmeasured device-interval field bound.
+
+## Writer at the base
+
+`b.valves.lock(ctx, eui, stimulus)` at `valve_writer.go:44` is the writer the worker uses. It appends to the device's FIFO under the map mutex, releases that mutex, then waits for its turn or for `ctx.Done()`. A cancelled waiter removes its own entry. A non-empty stimulus emits `valve-writer-wait` and `valve-writer-enter` in eventtrace builds. Another device's writer can enter while this one waits on the radio, which is the Node behaviour the trace needs for B.
+
+`tick()` already holds `b.writes.RLock()` around every timer function (`timers.go:63`). The worker takes only the valve writer. The worklist is read completely before any writer is taken, as `valve_writer.go:25` requires for the single SQLite connection.
+
+Node's key set depends on how a candidate was found. `worker.js:449` calls `withValveWriters(candidate.valve_euis)`. A calendar candidate carries the sorted set of every valve on its policy (`worker.js:277–307`), and `dispatch.js:688–690` acquires those keys one after another. A durable-only candidate carries just its own device (`worker.js:247`). When both paths find the same occurrence, the calendar entry wins (`worker.js:311–314`). The fixture puts only valve A on the policy, so every candidate in the trace holds exactly `[A]`.
+
+The plan uses `lock(ctx, scheduleDevice, "conditional-due")`, as the handoff names. That matches Node for single-valve policies and for every durable-only replay. It diverges for a calendar candidate on a multi-valve policy, where Node also holds the policy's other valves. The parity alternative is sequential `lock` calls over the sorted set. Nobody has yet checked that no Go caller holds one valve writer while waiting for another, so the alternative needs that audit first. Reviewers decide, and a multi-valve choice needs a two-valve-policy trace before promotion.
+
+## Go seams for the dormant worker
+
+`P = conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red`, `G = edge/go/cmd/osi-edge`. All writes use existing tables and columns: `irrigation_policies`, `valve_schedules`, `irrigation_occurrences`, `valve_actuation_expectations`, `valve_settings`, `valve_schedule_pushes`, `zone_daily_recommendations` and `irrigation_runtime_state`.
+
+| Step | Node-RED source | Go seam at the base | Worker change |
+| --- | --- | --- | --- |
+| Timer | `conditional-due-tick`, inject after 25 s, every 60 s | `G/timers.go:27` `registerTimer`. Only `valve-once-tick`, `valve-clock-tick` (`G/valve_timers.go:19–20`) and the calendar `daily-schedule-0600` are registered. | One `registerTimer("conditional-due-tick", time.Minute, 25*time.Second, …)` in a new due-only file |
+| Discovery | `P/osi-irrigation-policy/worker.js:41` and `:61`; `:258` durable owners in `PENDING`, `CLAIMED`, `RESERVED`, `ATTEMPTED`; `:269` calendar window from `occurrences.js` | No reader | Read active joins and durable rows into memory, close the cursor, order by due time, then schedule and policy UUID |
+| Revalidate under the writer | `worker.js:449–556`: reread the occurrence, authority, revisions and clock bounds in one transaction | `G/valve_plan_conditional.go` reads `conditional_control_json` readiness for clear sends only | Same rereads in the due file; readiness through the existing push rows |
+| Gate decisions | `worker.js:557–652`: window, readiness, skip-today, pause, VWC gate, incident, evaluation, qualification, duration, bounds, accounting, observation, conflict | `G/valve_effects.go:22` `conditionalValveHold` is the ordinary-candidate `findConflict` | Port each gate in order. Conflict check for a conditional candidate is a review decision: `conditionalValveHold` covers only the ordinary case. |
+| Reservation | `worker.js:653–677` and `dispatch.js:485–557`, one transaction; the five occurrence writes are listed below | `G/valve_transport.go:376` expectation INSERT and `:609` `valveEffectSnapshot` | The same five occurrence writes in the same order. Go writes no `RESERVED` occurrence today. |
+| Attempt | `P/osi-valve-control/dispatch.js:1075` moves the occurrence to `ATTEMPTED` in the same transaction as the transport `ATTEMPTED` patch | `G/valve_transport.go:480` `claimValveAttempt` writes transport `INTENT` then `ATTEMPTED`; it never touches the occurrence | A due-only claim that adds the occurrence `RESERVED`→`ATTEMPTED` update to that transaction |
+| Send | `worker.js:680–707` sends with `expiresAt` set to the occurrence expiry | `G/valve_transport.go:423` `enqueueValveFrame` omits `ExpiresAt` by design | A due-only enqueue that sets `ExpiresAt` and reuses the phase and receipt classification. Transport sharing goes through the Go lead. |
+| Acceptance | `dispatch.js:906–914` and `:1123`: `ATTEMPTED`→`SENT` with `queue_id` and `sent_at` | `G/valve_transport.go:532` `recoverValveAcceptance` already writes this at `:576`, but only on the retry path | Write expectation `ACCEPTED` and occurrence `SENT` together; on write failure call the existing `retryValveAcceptance` (`:503`) |
+| Owner replay | `worker.js:422` `recoverExistingOwner`; `dispatch.js:1344` `recoverValveCommand` | None for conditional rows | Select the owner with `SELECT * FROM valve_actuation_expectations WHERE command_id=? AND UPPER(device_eui)=UPPER(?) ORDER BY rowid DESC LIMIT 1`, the same row Node reads |
+| Checkpoint | `worker.js:712–757`: `last_decided_due_at` after a send, `last_trusted_tick_at` only when every candidate settled | None | Same two writes to `irrigation_runtime_state` |
+| Manual refusal | `dispatch.js` `findConflict` | `G/valve_commands.go:121` takes `lock`, then `dispatchValve` calls `conditionalValveHold` and answers `409 valve_busy` (`:347`) for any `RESERVED`, `ATTEMPTED`, `SENT` or `UNKNOWN` occurrence | No change |
+| Dormancy | `effects.qualificationResult` refuses without a provider | Not present | No provider in production builds: every eligible candidate settles `SKIPPED qualification_unavailable` and nothing reaches the radio. The eventtrace build supplies the synthetic provider for valve A only, following `G/event_trace_disabled.go`. |
+| Test hold | Preload hold before `enqueueValveCommand` | `G/event_trace.go:89` `eventTraceGate` with `hold-`/`release-` files, a no-op in production (`G/event_trace_disabled.go:19`) | One gate call before the attempt claim. The gate gives up after 10 s, so B and the cut must finish inside that window. |
+
+### Occurrence writes in order
+
+The comparator turns every `irrigation_occurrences` INSERT and UPDATE into a compared event with its operation, state, command ID, queue ID, reason and expiry offset. A Go worker that writes fewer rows diverges from the oracle, so it must issue these statements in this order. `<key>` is `schedule_uuid=? AND local_date=? AND local_time=?`. Each guarded UPDATE checks rows affected; zero rows means replay and no send.
+
+| # | Node source | Go statement |
+| --- | --- | --- |
+| 1 | `store.js:143` | `INSERT INTO irrigation_occurrences(<identity, policy, zone, device, due_at, revisions>) VALUES (…) ON CONFLICT(schedule_uuid,local_date,local_time) DO NOTHING`, state defaults to `PENDING` |
+| 2 | `store.js:169` | `UPDATE … SET state='CLAIMED', claimed_at=?, updated_at=? WHERE <key> AND state='PENDING'` |
+| 3 | `worker.js:667` | `UPDATE … SET expires_at=?, updated_at=? WHERE <key> AND state='CLAIMED'` |
+| 4 | `dispatch.js:540` | `UPDATE … SET state='RESERVED', decision=?, decision_reason=?, decision_evidence_json=?, decision_at=?, command_id=?, expires_at=?, requested_duration_minutes=?, effective_duration_minutes=?, reservation_start_at=?, reservation_end_at=?, reserved_minutes=?, updated_at=? WHERE <key> AND state='CLAIMED' AND command_id IS NULL` |
+| 5 | `dispatch.js:1022` | `UPDATE … SET decision_evidence_json=?, updated_at=? WHERE command_id=? AND state='RESERVED'`, adding `effect_snapshot` to the evidence |
+| 6 | `dispatch.js:1075`, attempt transaction | `UPDATE … SET attempted_at=?, state='ATTEMPTED', updated_at=? WHERE <key> AND state='RESERVED' AND attempted_at IS NULL` |
+| 7 | `dispatch.js:914` | The existing `valve_transport.go:576` form: `SET state='SENT', queue_id=?, sent_at=?, updated_at=? WHERE command_id=? AND device_eui=? AND state='ATTEMPTED'` |
+
+Recovery adds `SET state='UNKNOWN' … WHERE command_id=? AND state IN ('ATTEMPTED','SENT')` (`dispatch.js:1361`) and `SET state='EXPIRED', decision_reason='command_expired' … WHERE <key> AND state='RESERVED'` (`worker.js:529`, `:699`). A resumed `RESERVED` owner writes no occurrence row before step 6.
+
+The expectation row differs in shape. Node inserts it with `{explicit_expiry_at}` in `transport_json` (`dispatch.js:637`), then adds the snapshot in an UPDATE. The ordinary Go dispatch inserts the snapshot directly (`valve_transport.go:376`). The comparison scope covers occurrence writes only, but the journal keeps both shapes for review.
+
+### Terminal cases
+
+| Case | Node result | Trace |
+| --- | --- | --- |
+| Reserved, attempted, accepted | `RESERVED`→`ATTEMPTED`→`SENT`, one enqueue | Exercised |
+| Resume a `RESERVED` owner after a cut, gates still pass | Same command, owner and snapshot; sends once | Exercised |
+| Manual open on the same valve while the owner is unresolved | `409 valve_busy`, no enqueue | Exercised |
+| Resume a `RESERVED` owner whose gate now fails | `EXPIRED command_expired`, expectation `CANCELLED`, nothing sent | Specification only |
+| `RESERVED` with no effect snapshot | `dispatch_unknown`, nothing sent | Specification only |
+| `ATTEMPTED` with transport `INTENT` or `ATTEMPTED` | Both rows `UNKNOWN`, never resent | Specification only |
+| `ATTEMPTED` with transport `ACCEPTED` and a queue ID | Occurrence `SENT` | Specification only |
+| Expiry passed at send | `EXPIRED command_expired` | Specification only |
+| Clock untrusted or qualification revoked after commit | Deferred; checkpoint held | Specification only |
+| Gate refusals: `missed_start`, `scope_lost`, `revision_conflict`, `plan_update_pending`, `skip_today`, `scheduler_paused`, `vwc_condition_disabled`, `unexpected_watering`, `NOT_MET`, `qualification_unavailable`, `recent_irrigation`, `daily_limit`, `valve_busy` | `SKIPPED`, `NOT_MET` or `UNKNOWN` with that reason | Specification only |
+| Replay of `SENT`, `SKIPPED`, `EXPIRED` or `UNKNOWN` | No write, no send | Specification only |
 
 ## Fail-first trace
 
-1. Seed an eligible synthetic DENDRO policy, associated weekly schedule and clear acknowledgements for A and an independent valve B. Start the real oracle and leave the installed due inject live. Gate A immediately before enqueue, after a detached SQLite read can see its RESERVED occurrence and the effect snapshot. Record A's command and expectation IDs and verify zero A enqueues.
-2. Start an authenticated manual timed open on A. Observe the actual writer wait while the worker owns A. Send an authenticated timed open on B and require a committed receipt before A is released. Cut the first backend process at the barrier. Preserve the database and fake radio queue. Record the interrupted A request.
-3. Start a fresh process on the same DB and let its due inject recover the existing owner. Hold the reply at the loopback ChirpStack handler. Check the same owner transitioned to ATTEMPTED before radio, begin a racing manual A request, release the reply, and require the worker's matching accepted queue receipt and HTTP `409 valve_busy` from A. Require exactly one A enqueue and the original B receipt.
-4. Compare the ordered committed occurrence states, expiry offsets from due time, writer wait checkpoints, actual dispatch bytes and accepted receipt identities. Keep raw journal rows alongside the comparison. Exchange the committed ATTEMPTED occurrence and A's radio arrival in the captured trace. The comparator must reject that ordering even though the final rows match.
-5. The exact-base Go negative control runs its production timers through the due boot boundary. The expected result is a reachable manual A request with no due owner and a manual enqueue. A missing dependency, failure to reach readiness or a timeout before the configured window is incomplete evidence.
+The driver `edge/harness/event-trace/conditional-due.js` records the Node-RED oracle, and with `--missing-go` the base Go binary. It uses the landed concurrent SQL journal, which records every occurrence and expectation column with its commit sequence. `orderedEvidence` requires these steps in this order over the raw journal:
+
+1. Held A. The `RESERVED` occurrence commits, then the preload holds A before enqueue. The driver selects the owner row with the query above, requires exactly one, and sees no A enqueue.
+2. Manual A arrives and waits on A's writer.
+3. B committed progress. B's `ACCEPTED` expectation commits and its HTTP 202 arrives while A is still held.
+4. Pre-enqueue cut. The driver kills the process. No A radio arrival and no A `ATTEMPTED` row exist before the cut.
+5. Owner replay. A fresh process resumes the same command. `ATTEMPTED` commits before A's only radio arrival, and the snapshot, port, bytes and expiry match the reservation.
+6. Same-device refusal. A manual A request waits on the replay writer and gets `409 valve_busy`.
+7. `SENT` commits and both receipts are recorded. Every occurrence write across both processes carries one command ID.
+
+`orderControl` swaps the `ATTEMPTED` commit with A's radio arrival and requires the comparator to reject the result even though the final rows match. The comparator tests also reject B committing after the cut, an A send before the cut, a late attempt, a second A enqueue, an admitted manual A and a new occurrence owner.
+
+## Missing-worker red recipe
+
+The base has no due timer and no Go code that writes a `RESERVED` or `ATTEMPTED` occurrence; the static tests in `conditional-due.test.js` read both facts from the source. The runtime red is pinned to these steps:
+
+1. Build from a clean detached checkout of `c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a`, not from the rebind head, so `vcs.revision` names the base. The two `edge/go` trees are identical, which the driver checks. From `edge/go`: `GOMAXPROCS=2 CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go build -p=2 -trimpath -o /absolute/path/osi-edge ./cmd/osi-edge`.
+2. The driver requires `go version -m` to show `vcs.revision=c34d2c9c…` and `vcs.modified=false` and no `eventtrace` tag. The production build is the negative control.
+3. It writes `edge` to `OSI_EDGE_DATA_ROOT/etc/osi-backend` with an empty `OSI_EDGE_PROC_ROOT`. Those are the two inputs `backend_selection.go:21–65` reads. It records both.
+4. From a clean checkout of the rebind head: `node edge/harness/event-trace/conditional-due.js NEW_OUTPUT_DIR --missing-go /absolute/path/osi-edge`.
+
+Expected red: exit 1, with `receipt.missingWorker.index` 0 and the first Go event `due-owner-missing-after-boot-window`. The Go process serves `/api/system/features` within 30 s, stays selected through a further 30 s window with no occurrence row and an empty A queue, then accepts a manual A open with 202 and one enqueue.
+
+The base pins in the driver (`goTree`, `writerBlob`) and the two static Go tests in `conditional-due.test.js` describe the worker-less base. They are meant to go red when the due file lands; the worker commit moves them to `--missing-go` only or inverts them.
+
+Exit 2 means incomplete evidence, never red. Causes include oracle drift beyond the named file, a dirty tracked tree, a wrong revision or build tag, a readiness timeout, a Go `edge idle` log line, or any oracle step failing.
 
 ## Commands and test lane
 
-Run the lightweight comparator checks directly with `node --test edge/harness/event-trace/{compare,conditional-due}.test.js`. Run `node edge/harness/event-trace/conditional-due.js NEW_OUTPUT_DIR` for the Node-RED capture and add `--missing-go /absolute/path/osi-edge` for the exact-base Go control. The pinned Linux x86-64 Node 20.18.3 oracle uses the accepted lockfile and SQLite 3.44.2 native addon. Node 22 runs the driver.
+Run the light checks with `node --test edge/harness/event-trace/{compare,conditional-due}.test.js`. At the rebind head 27 tests pass. They cover syntax, the comparator, the ordered-evidence negatives and the static source controls. The rebind ran nothing else: no Node-RED capture, Go build, Go test or paired run.
 
-The driver exits 1 for captured fail-first evidence and 2 for incomplete execution. Check `receipt.json` for the oracle result, wrong-order divergence and whether the missing-worker binary was supplied. The Node-RED capture uses the actual due inject and pauses the other injects after smoke startup. The local author run used the verified offline dependency tree from the exact CTO event-trace rerun. Its lockfile SHA-256 is `9758786024931e89c61978d1ba629ab426aaaf4f87f6febe0984c9b56bd64161` and its native addon SHA-256 is `c9bd0419f77efb3b5d3a691fda04e265f740ad8dc195f0b56003cdeac92e9a34`.
+The pinned Linux x86-64 Node 20.18.3 oracle uses the accepted lockfile and SQLite 3.44.2 addon; Node 22 runs the driver. Budget one later contained normal slot of up to 240 s wall time, two CPUs and an offline Go module cache. That covers two Node boots of about 25 s each, one 30 s Go window and the clean base build. The number is an estimate. The 0.9 and release gates take priority.
 
-Budget one later contained normal slot of up to 240 s wall time, two CPUs, Node's default four SQLite worker threads, and an offline Go module cache. Include the two roughly 25-second Node boot deadlines, one 30-second Go observation, and a clean exact-base host build with `GOMAXPROCS=2 CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go build -p=2 -trimpath -o /absolute/path/osi-edge ./cmd/osi-edge` from `edge/go`. The number is an estimate. The first wave requests no heavy slot. The 0.9 and release gates take priority.
+## Ownership and review
 
-Commit the plan and fail-first harness locally first. Risk review of the plan precedes any Go source. A live-checked Kimi reviewer can review the harness, with independent Sol for risk if the coordinator dispatches it. Promotion requires independent risk signoff and an exact-head rerun after the due-worker implementation. The reviewed source and evidence must precede any integration request.
+The manual actuator owner holds the writer and manual routes. The Go lead approves any edit to timers, transport or the shared writer. This branch owns the fixture, preload, trace and, after plan approval, one due-only Go file. The pending-command actuator author owns the cloud dispatch entry and must justify every physical send seam.
+
+Independent plan review decides the writer set and the conditional conflict check before product staging. Promotion requires independent risk signoff and an exact-head rerun of this trace against the implemented worker.

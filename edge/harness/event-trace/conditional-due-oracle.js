@@ -1,7 +1,8 @@
 'use strict';
 
-// Adapt the real inject and writer observations from 87e6fc07's
-// oracle-preload.js and oracle-observe.js to the pinned due history.
+// Adapt the real inject and writer observations from oracle-preload.js and
+// oracle-observe.js, first qualified at 87e6fc07 and landed in c34d2c9c, to
+// the pinned due history. The preload behaviour is unchanged by the rebind.
 if (process.env.OSI_ORACLE_READY_FILE) {
   const assert = require('node:assert/strict');
   const fs = require('node:fs');

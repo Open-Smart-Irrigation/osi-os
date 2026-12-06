@@ -18,9 +18,24 @@ const { firstTraceDifference } = require('./compare');
 
 const root = path.resolve(__dirname, '../../..');
 const oracleRef = '7f6fd15b9257faf396e1a50ef006e90b20a284d3';
-const base = '2ca4b2e95364c3dd54744038815fe13fb6f35d04';
-const harnessRef = '87e6fc07e76b88a35274d747ade4401d750a359a';
+// The landed writer merge. The missing-worker binary must carry this
+// revision. Earlier pins stay recorded for the evidence measured on them.
+const base = 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a';
+const goTree = 'aa535125d1ebb92ac80ba6d0f035444a9bb305a6';
+const writerBlob = 'c0266a9dc68195d964c5bd1c77c834ab3944e9fb';
+const priorPins = {
+  prepBase: '2ca4b2e95364c3dd54744038815fe13fb6f35d04',
+  prep: '588b1aaefae9a587736f226eb6c2d3a6adfee003',
+  eventHarness: '87e6fc07e76b88a35274d747ade4401d750a359a',
+};
 const payload = 'conf/full_raspberrypi_bcm27xx_bcm2712/files';
+// The only payload drift from the oracle. The Node-RED smoke runtime never
+// loads it: no harness, preload or release-smoke file names it.
+const oracleDriftAllowed = [payload + '/usr/libexec/osi-identityd.sh'];
+// worker.js recoverExistingOwner and dispatch.js select the durable owner
+// this way. Go must select the same row.
+const OWNER_SQL = `SELECT * FROM valve_actuation_expectations
+  WHERE command_id=? AND UPPER(device_eui)=UPPER(?) ORDER BY rowid DESC LIMIT 1`;
 const valveA = 'A840410000000001';
 const valveB = 'A840410000000003';
 const tokenBody = Buffer.from(JSON.stringify({
@@ -44,10 +59,19 @@ async function until(description, probe, timeout = 5000) {
   throw new Error('timed out waiting for ' + description);
 }
 
-function prepareFixture(out) {
-  git('diff', '--exit-code', oracleRef, '--', payload, 'database', 'scripts/build-seed-db.js',
+function oracleDrift() {
+  const drift = git('diff', '--name-only', oracleRef, '--', payload, 'database', 'scripts/build-seed-db.js',
     'scripts/fixtures/release-smoke', '.github/workflows/release-smoke.yml',
-    'feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js');
+    'feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js').split('\n').filter(Boolean);
+  assert.deepEqual(drift, oracleDriftAllowed, 'oracle inputs drifted beyond the named exception');
+  git('diff', '--exit-code', '--quiet', 'HEAD', '--', payload, 'database', 'edge/go', 'edge/harness');
+  assert.equal(git('rev-parse', 'HEAD:edge/go'), goTree, 'Go tree differs from the landed writer merge');
+  assert.equal(git('rev-parse', base + ':edge/go'), goTree);
+  assert.equal(git('rev-parse', 'HEAD:edge/go/cmd/osi-edge/valve_writer.go'), writerBlob);
+  return Object.fromEntries(drift.map(file => [file, git('rev-parse', 'HEAD:' + file)]));
+}
+
+function prepareFixture(out) {
   const file = path.join(out, 'fixture.db');
   execFileSync(process.execPath, ['scripts/build-seed-db.js', '--out', file], { cwd: root });
   const db = new DatabaseSync(file);
@@ -89,28 +113,25 @@ function prepareFixture(out) {
 function observe(run, fixture) {
   fs.mkdirSync(path.dirname(dbFile(run)), { recursive: true });
   fs.copyFileSync(fixture, dbFile(run));
-  const sql = observeSql(dbFile(run));
+  // The landed concurrent journal records every irrigation_occurrences and
+  // valve_actuation_expectations column with its commit sequence, and has no
+  // synthetic acceptance fault to clear.
+  const sql = observeSql(dbFile(run), { concurrent: true });
   const db = new DatabaseSync(dbFile(run));
-  sql.clearFault();
-  for (const operation of ['INSERT', 'UPDATE']) {
-    db.exec(`CREATE TRIGGER trace_due_${operation} AFTER ${operation} ON irrigation_occurrences
-      BEGIN
-        INSERT INTO trace_effects(table_name, operation, row_json)
-        VALUES ('irrigation_occurrences', '${operation}', json_object(
-          'schedule_uuid', NEW.schedule_uuid, 'due_at', NEW.due_at, 'device_eui', NEW.device_eui,
-          'state', NEW.state, 'reason', NEW.decision_reason, 'command_id', NEW.command_id,
-          'queue_id', NEW.queue_id, 'expires_at', NEW.expires_at));
-      END;`);
-  }
   const occurrences = db.prepare('SELECT * FROM irrigation_occurrences ORDER BY rowid');
-  const expectation = db.prepare('SELECT * FROM valve_actuation_expectations WHERE command_id = ?');
+  const owner = db.prepare(OWNER_SQL);
+  const owners = db.prepare('SELECT count(*) AS n FROM valve_actuation_expectations WHERE command_id=?');
   const acceptedB = db.prepare(`SELECT json_extract(transport_json,'$.queue_id') AS queue_id
     FROM valve_actuation_expectations WHERE device_eui=? AND json_extract(transport_json,'$.phase')='ACCEPTED'`);
-  const trace = { identities: {}, raw: [] };
+  const trace = { scenario: 'conditional-due', identities: {}, raw: [] };
   return {
     trace,
     occurrences: () => occurrences.all(),
-    expectation: command => expectation.get(command),
+    // The on-disk owner a resumed worker selects, and proof it is the only one.
+    expectation(command) {
+      assert.equal(owners.get(command).n, 1, 'conditional command needs exactly one durable owner');
+      return owner.get(command, valveA);
+    },
     acceptedB: () => acceptedB.get(valveB)?.queue_id,
     emit(event) {
       sql.drain(trace.raw);
@@ -127,7 +148,7 @@ function observe(run, fixture) {
 function comparisonEvents(trace) {
   return trace.raw.flatMap(event => {
     if (event.type === 'sql-effect' && event.table === 'irrigation_occurrences') {
-      const { state, command_id, queue_id, due_at, expires_at, reason, schedule_uuid, device_eui } = event.row;
+      const { state, command_id, queue_id, due_at, expires_at, decision_reason: reason, schedule_uuid, device_eui } = event.row;
       return [{ type: 'occurrence-write', operation: event.operation, state, command_id, queue_id,
         due_at, reason, schedule_uuid, device_eui,
         expiryOffsetMs: expires_at == null ? null : Date.parse(expires_at) - Date.parse(due_at) }];
@@ -151,6 +172,50 @@ function orderControl(trace) {
   const difference = firstTraceDifference(trace, mutated);
   assert.equal(difference?.index, attempted, 'wrong order must diverge at the committed attempt');
   return { mutated, difference };
+}
+
+// Ordered receipts over the raw journal. Each step must follow the previous
+// one, and the final rows alone cannot satisfy it.
+function orderedEvidence(trace) {
+  const raw = trace.raw;
+  const transportPhase = row => { try { return JSON.parse(row.transport_json)?.phase; } catch { return undefined; } };
+  const find = (label, from, predicate) => {
+    const index = raw.findIndex((event, i) => i > from && predicate(event));
+    assert(index > from, 'ordered evidence missing: ' + label);
+    return index;
+  };
+  const occurrence = state => event => event.type === 'sql-effect' &&
+    event.table === 'irrigation_occurrences' && event.row.device_eui === valveA && event.row.state === state;
+  const checkpoint = id => event => event.type === 'checkpoint' && event.id === id;
+  const arrivalA = event => event.type === 'radio-arrival' && event.rpc === 'enqueue' && event.eui === valveA;
+  const steps = {};
+  steps.reserved = find('A RESERVED commit', -1, occurrence('RESERVED'));
+  steps.heldA = find('A held before enqueue', steps.reserved, checkpoint('reservation-committed'));
+  steps.manualAWaiting = find('manual A waits on the held writer', steps.heldA, checkpoint('manual-a-waiting'));
+  steps.acceptedB = find('B acceptance commit', steps.manualAWaiting, event => event.type === 'sql-effect' &&
+    event.table === 'valve_actuation_expectations' && event.row.device_eui === valveB &&
+    transportPhase(event.row) === 'ACCEPTED');
+  steps.receiptB = find('B HTTP receipt', steps.manualAWaiting, event =>
+    event.type === 'http-result' && event.id === 'manual-b' && event.status === 202);
+  steps.progressB = find('B progress during the hold', Math.max(steps.acceptedB, steps.receiptB),
+    checkpoint('other-valve-committed-during-hold'));
+  steps.cut = find('pre-enqueue process cut', steps.progressB, event => event.type === 'backend-cut');
+  const beforeCut = raw.slice(0, steps.cut);
+  assert(!beforeCut.some(arrivalA), 'A reached the radio before the cut');
+  assert(!beforeCut.some(occurrence('ATTEMPTED')), 'A was attempted before the cut');
+  steps.attempted = find('replayed A ATTEMPTED commit', steps.cut, occurrence('ATTEMPTED'));
+  steps.arrivalA = find('A radio arrival', steps.attempted, arrivalA);
+  steps.ownerReplay = find('same owner replayed', steps.arrivalA, checkpoint('same-owner-replayed'));
+  steps.manualAReplay = find('manual A waits on the replay', steps.ownerReplay, checkpoint('manual-a-waiting-on-replay'));
+  steps.refusal = find('same-device refusal', steps.manualAReplay, event => event.type === 'http-result' &&
+    event.id === 'manual-a-during-replay' && event.status === 409 && event.code === 'valve_busy');
+  steps.sent = find('A SENT commit', steps.arrivalA, occurrence('SENT'));
+  steps.receipts = find('both receipts committed', Math.max(steps.refusal, steps.sent), checkpoint('both-receipts-committed'));
+  assert.equal(raw.filter(arrivalA).length, 1, 'A needs exactly one enqueue');
+  const commands = new Set(raw.filter(event => event.type === 'sql-effect' && event.table === 'irrigation_occurrences')
+    .map(event => event.row.command_id).filter(id => id != null));
+  assert.equal(commands.size, 1, 'one occurrence owner across both processes');
+  return steps;
 }
 
 function runtimeFile(run) {
@@ -304,14 +369,25 @@ async function freePort() {
 
 async function runMissingGo(run, fixture, binary, oracleNode) {
   const metadata = execFileSync('go', ['version', '-m', binary], { encoding: 'utf8' });
-  assert(metadata.includes('vcs.revision=' + base), 'missing-worker binary needs the exact base revision');
-  assert(metadata.includes('vcs.modified=false'), 'missing-worker binary needs a clean source build');
+  const setting = name => metadata.split('\n').map(line => line.trim().split(/\s+/))
+    .filter(([kind, value]) => kind === 'build' && value?.startsWith(name + '='))
+    .map(([, value]) => value.slice(name.length + 1));
+  assert.deepEqual(setting('vcs.revision'), [base], 'missing-worker binary needs the exact base revision');
+  assert.deepEqual(setting('vcs.modified'), ['false'], 'missing-worker binary needs a clean source build');
+  // The control runs production timers. The eventtrace build adds
+  // scheduler gates and does not qualify as the production negative.
+  assert(!setting('-tags').some(tags => tags.split(',').includes('eventtrace')), 'missing-worker binary must be a production build');
   const capture = observe(run, fixture);
   const { trace, emit } = capture;
   const proc = path.join(run, 'proc');
   fs.mkdirSync(proc);
   fs.mkdirSync(path.join(run, 'etc'));
-  fs.writeFileSync(path.join(run, 'etc/osi-backend'), 'edge\n');
+  // backend_selection.go reads OSI_EDGE_DATA_ROOT/etc/osi-backend and scans
+  // OSI_EDGE_PROC_ROOT. Record the selection exactly as Go reads it.
+  const selection = path.join(run, 'etc/osi-backend');
+  fs.writeFileSync(selection, 'edge\n');
+  trace.selection = { file: fs.readFileSync(selection, 'utf8'), procEntries: fs.readdirSync(proc) };
+  trace.buildSettings = metadata;
   let radio, child;
   const start = performance.now();
   try {
@@ -335,9 +411,14 @@ async function runMissingGo(run, fixture, binary, oracleNode) {
       try {
         return (await request(port, 'GET', '/api/system/features', undefined, { authorization: token }, 250)).status === 200;
       } catch { return false; }
-    });
+    }, 30000);
+    // A deselected or blocked Go process idles instead of serving. That is
+    // incomplete evidence, never a missing-worker result.
+    const idle = () => /edge idle:/.test(fs.readFileSync(path.join(run, 'go.log'), 'utf8'));
+    assert(!idle(), 'Go reported idle before the boot window');
     await sleep(30000);
     assert.equal(child.exitCode, null);
+    assert(!idle(), 'Go went idle during the boot window');
     assert.equal(capture.occurrences().length, 0);
     assert.deepEqual(radio.queue(valveA), []);
     emit({ type: 'checkpoint', id: 'due-owner-missing-after-boot-window' });
@@ -368,8 +449,9 @@ async function main() {
     'usage: conditional-due.js NEW_OUTPUT_DIR [--missing-go EXACT_BASE_BINARY]');
   const out = path.resolve(destination);
   fs.mkdirSync(out);
-  const receipt = { oracleRef, base, harnessRef, head: git('rev-parse', 'HEAD'), exitCode: 2 };
+  const receipt = { oracleRef, base, goTree, writerBlob, priorPins, head: git('rev-parse', 'HEAD'), exitCode: 2 };
   try {
+    receipt.oracleDrift = oracleDrift();
     const { oracleNode } = oracleExecutable();
     const fixture = prepareFixture(out);
     receipt.fixtureSha256 = sha256File(fixture);
@@ -379,6 +461,7 @@ async function main() {
     fs.writeFileSync(wrapper, '#!/bin/sh\nexec ' + shellQuote(oracleNode) + ' --require ' +
       shellQuote(path.join(__dirname, 'conditional-due-oracle.js')) + ' "$@"\n', { mode: 0o700 });
     const oracle = await runOracle(path.join(out, 'node-red'), fixture, wrapper, oracleNode);
+    receipt.orderedEvidence = orderedEvidence(oracle);
     const { mutated, difference } = orderControl(oracle);
     write(path.join(out, 'wrong-order.json'), mutated);
     receipt.oracleTrace = 'node-red/trace.json';
@@ -388,7 +471,10 @@ async function main() {
     if (file) {
       const missing = await runMissingGo(path.join(out, 'go-missing'), fixture, path.resolve(file), oracleNode);
       receipt.missingWorker = firstTraceDifference(oracle, missing);
-      assert(receipt.missingWorker);
+      // The red is a missing due owner at the first event, before the
+      // later manual enqueue. Any other first difference is not this red.
+      assert.equal(receipt.missingWorker?.index, 0);
+      assert.equal(receipt.missingWorker.actual?.id, 'due-owner-missing-after-boot-window');
       receipt.missingWorkerRun = 'go-missing/trace.json';
     }
     // This command captures fail-first evidence. A successful capture is
@@ -403,7 +489,7 @@ async function main() {
   }
 }
 
-module.exports = { comparisonEvents, orderControl };
+module.exports = { comparisonEvents, orderControl, orderedEvidence, oracleDrift, valveA, valveB };
 if (require.main === module) {
   main().catch(error => {
     console.error(error.stack);
