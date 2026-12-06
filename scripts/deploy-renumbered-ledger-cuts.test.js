@@ -3,13 +3,13 @@
 // #759: a deploy cut between the ledger renumber (reconcile-ledger-numbering)
 // and main's last migration. The gateway ran a release line that shipped
 // main's 0084 under its own number 81; main's deploy renumbers that row to 84
-// (ledger ...,80,84) and then applies 81, 82 and 83. States, named as in the
-// issue trace:
+// (ledger ...,80,84) and applies the missing migrations in order. The
+// original trace ended at 0083, before later migrations were added:
 // - R1/R2: renumber committed, 0081 not yet;
 // - R3: 0081 committed, not stamped (ledger ...,80,81,84);
 // - R4: 0081 stamped;
 // - R5: 0082 committed, not stamped;
-// - R7: 0083 committed, not stamped (the ledger is complete).
+// - R7: the final pending migration committed, not stamped (0083 in the trace).
 // Each is built with the real reconcile, the real migrate-cli (killed with
 // helpers/kill-after-migration-commit.js), node-red.init's own boot step, and
 // deploy.sh's own restore_as_found/restart_previous_payload text.
@@ -37,6 +37,9 @@ const LEDGER_SQL = "SELECT COALESCE((SELECT MAX(version) FROM schema_migrations 
 const BASE = 80;
 const MOVED = 84;
 const FOREIGN_NAME = '0081__schedule_insert_outbox_trigger.sql';
+const MANIFEST = [...readMigrationManifest(MIGRATIONS)].sort((a, b) => a.version - b.version);
+const PENDING_AFTER_RENUMBER = MANIFEST.map(({ version }) => version).filter((version) => version > BASE && version !== MOVED);
+const FINAL_PENDING_MIGRATION = String(PENDING_AFTER_RENUMBER.at(-1)).padStart(4, '0');
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-renumber-cut-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
@@ -53,8 +56,7 @@ function schema(db) {
 }
 
 function target() {
-  const manifest = [...readMigrationManifest(MIGRATIONS)].sort((a, b) => a.version - b.version);
-  return { head: String(manifest[manifest.length - 1].version), ledger: manifest.map((m) => `${m.version}:${m.checksum}`).join(',') };
+  return { head: String(MANIFEST.at(-1).version), ledger: MANIFEST.map((m) => `${m.version}:${m.checksum}`).join(',') };
 }
 
 function storedFingerprints(db) {
@@ -273,14 +275,14 @@ test('a planned-ledger file does not excuse a committed migration: R3 after a si
   assert.equal(cut.result, 'HELD', cut.out);
 });
 
-test('R1/R2: power cut after the renumber: the boot starts the old payload unverified; the retry applies 81 to 83', async () => {
+test('R1/R2: power cut after the renumber: the boot starts the old payload unverified; the retry applies the pending migrations', async () => {
   const g = await gateway({ record: false });
   const first = boot(g);
   assert.equal(first.started, true, first.log);
   assert.match(first.log, /recorded for schema 81, the database is at schema 84/);
   assert.equal(swap.readPayloadState(g.root).state, 'unverified');
   assert.equal(swap.currentStamp(g.root), 'old');
-  retryCompletes(g, [81, 82, 83]);
+  retryCompletes(g, PENDING_AFTER_RENUMBER);
 });
 
 test('R2p: power cut after the pending record: not an interrupted migration; the old payload starts unverified', async () => {
@@ -289,12 +291,12 @@ test('R2p: power cut after the pending record: not an interrupted migration; the
   assert.equal(first.started, true, first.log);
   assert.doesNotMatch(first.log, /cut during its migration/);
   assert.equal(swap.readPayloadState(g.root).state, 'unverified');
-  retryCompletes(g, [81, 82, 83]);
+  retryCompletes(g, PENDING_AFTER_RENUMBER);
 });
 
 for (const [name, cut, applied, rest] of [
-  ['R3, 0081 committed and not stamped', { commit: 1 }, '81', [82, 83]],
-  ['R5, 0082 committed and not stamped', { commit: 2 }, '81,82', [83]],
+  ['R3, 0081 committed and not stamped', { commit: 1 }, '81', PENDING_AFTER_RENUMBER.slice(1)],
+  ['R5, 0082 committed and not stamped', { commit: 2 }, '81,82', PENDING_AFTER_RENUMBER.slice(2)],
 ]) {
   test(`${name}: the boot reads it as a cut migration; the retry restamps and finishes instead of refusing on drift`, async () => {
     const g = await gateway();
@@ -314,17 +316,20 @@ test('F0: R3 cut by a signal holds; the deploy run again clears the hold instead
   assert.equal(migrate(g.db, { commit: 1 }).signal, 'SIGKILL');
   const exit = exitPath(g, { PRE_STOP_SCHEMA: g.renumbered.raw });
   assert.equal(exit.result, 'HELD', exit.out);
-  retryCompletes(g, [82, 83]);
+  retryCompletes(g, PENDING_AFTER_RENUMBER.slice(1));
 });
 
-test('R4: 0081 stamped: the retry applies 82 and 83 without a drift check', async () => {
+test('R4: 0081 stamped: the retry finishes without a drift check', async () => {
   const g = await gateway();
   assert.equal(migrate(g.db, { stamp: 1 }).signal, 'SIGKILL');
-  const retry = retryCompletes(g, [82, 83]);
+  const retry = retryCompletes(g, PENDING_AFTER_RENUMBER.slice(1));
   assert.doesNotMatch(retry.stdout + retry.stderr, /drift preflight/);
 });
 
-for (const [name, cut] of [['R7, 0083 committed and not stamped', { commit: 3 }], ['R8, 0083 stamped', { stamp: 3 }]]) {
+for (const [name, cut] of [
+  [`R7, ${FINAL_PENDING_MIGRATION} committed and not stamped`, { commit: PENDING_AFTER_RENUMBER.length }],
+  [`R8, ${FINAL_PENDING_MIGRATION} stamped`, { stamp: PENDING_AFTER_RENUMBER.length }],
+]) {
   test(`${name}: the boot switches forward; the next deploy finds nothing pending and verifyHead passes`, async () => {
     const g = await gateway();
     assert.equal(migrate(g.db, cut).signal, 'SIGKILL');
@@ -336,14 +341,14 @@ for (const [name, cut] of [['R7, 0083 committed and not stamped', { commit: 3 }]
   });
 }
 
-test('control, an in-order ledger: 0081 committed and not stamped; the retry applies 82 to 84', async () => {
+test('control, an in-order ledger: 0081 committed and not stamped; the retry applies the remaining migrations', async () => {
   fs.mkdirSync(path.join(scratch, 'chain'), { recursive: true });
   const db = path.join(fs.mkdtempSync(path.join(scratch, 'ctrl-')), 'farming.db');
   fs.copyFileSync(await buildReference(MIGRATIONS, BASE, path.join(scratch, 'chain')), db);
   assert.equal(migrate(db, { commit: 1 }).signal, 'SIGKILL');
   const run = migrate(db);
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.deepEqual(appliedBy(run), [82, 83, 84]);
+  assert.deepEqual(appliedBy(run), MANIFEST.map(({ version }) => version).filter((version) => version > BASE + 1));
 });
 
 // The same renumber on a factory layout: a regular flows.json, the old line's
@@ -387,11 +392,11 @@ test('#759 control, factory layout: 0081 committed after the renumber: a cut mig
   const r = boot(g);
   assert.equal(r.started, true, r.log);
   assert.equal(swap.readPayloadState(g.root).state, 'unverified');
-  retryCompletes(g, [82, 83]);
+  retryCompletes(g, PENDING_AFTER_RENUMBER.slice(1));
 });
 test('#759, factory layout: the completed target is held while its GUI is missing and switches when restored', async () => {
   const g = await factoryRenumbered();
-  assert.equal(migrate(g.db, { commit: 3 }).signal, 'SIGKILL');
+  assert.equal(migrate(g.db, { commit: PENDING_AFTER_RENUMBER.length }).signal, 'SIGKILL');
   assert.equal(schema(g.db).ledger, g.to.ledger);
   const gui = path.join(g.root, 'payloads', 'new', 'gui');
   const saved = path.join(g.root, 'saved-new-gui');

@@ -158,6 +158,8 @@ const schemaContract = {
     'soil_ec_6',
     'soil_ec_7',
     'soil_ec_8',
+    'clover_gwc_mass_ratio',
+    'clover_gwc_category',
   ],
   dendrometer_readings: [
     'id',

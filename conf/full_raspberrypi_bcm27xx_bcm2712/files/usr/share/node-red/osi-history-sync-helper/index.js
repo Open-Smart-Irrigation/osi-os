@@ -572,11 +572,10 @@ function quarantineHash(tableName, historyKeyValue, error) {
 }
 
 function prepareRow(tableName, gatewayEui, row) {
-  // The receipt is edge-local. Adding it to SQLite must not extend the
-  // existing history payload contract or change the canonical hash.
-  if (tableName === 'device_data' && Object.prototype.hasOwnProperty.call(row, 'uplink_key')) {
-    row = { ...row };
-    delete row.uplink_key;
+  // Edge-local fields stay out of both history payloads and their hashes.
+  if (tableName === 'device_data') {
+    const { uplink_key, clover_gwc_mass_ratio, clover_gwc_category, ...payload } = row;
+    row = payload;
   }
   if (tableName === 'valve_actuation_expectations') {
     const valveControl = require('../osi-valve-control');
