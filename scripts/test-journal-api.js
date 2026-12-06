@@ -873,6 +873,7 @@ test('#403: a farm-wide final is changed only by the farm owner or an admin, a d
     }
   }
   const http = (method, path, uuid, body) => journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: { req: { method, path, headers: { authorization }, query: {}, params: { uuid }, body } },
     Database: ExistingDb,
     environment: { authTokenSecret: secret, deviceEui: GATEWAY_EUI, deviceEuiConfidence: 'authoritative' },
@@ -994,6 +995,7 @@ test('scoped mode: only the farm owner or an enabled admin creates a farm-wide e
   await journal.saveEntry(db, entryInput('22800000-0000-4000-8000-000000000004', plotUuid,
     '2026-07-13T10:00:00', { season_crop: 'barley' }), caller, { mode: 'create' });
   const catalog = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET', path: '/api/journal/catalog', query: {}, params: {},
@@ -1121,6 +1123,7 @@ test('scoped catalog GET rewrites a grantee to the plot owner, while no context 
     }
   }
   const request = (query) => journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -1184,6 +1187,7 @@ test('#400: the scoped catalog refuses a disabled account and keeps its owner fi
     }
   }
   const request = (scoped) => journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -1565,6 +1569,7 @@ test('scoped journal HTTP mutations reject viewers before mutation dispatch', as
   }
   scopeHelper.invalidateScope(OWNER_UUID);
   const response = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'POST',
@@ -1829,6 +1834,7 @@ test('discardEntry via PUT reuses the existing journal-entry transport without a
   async function request(method, requestPath, options) {
     const requestOptions = options || {};
     return journal.handleHttpRequest({
+      userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
       msg: {
         req: {
           method,
@@ -3145,6 +3151,7 @@ test('HTTP export.csv rejects an oversized header before preparing the stream', 
   const sink = new BackpressureSink('drain');
 
   const response = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -3191,6 +3198,7 @@ test('HTTP export.csv returns 413 before preparing or writing the CSV stream', a
   const sink = new BackpressureSink('drain');
 
   const response = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -3512,6 +3520,7 @@ test('HTTP handler returns 401 before secret lookup, 503 for missing secret, and
   for (const authorization of [undefined, 'Basic x', 'Bearer malformed']) {
     const msg = { req: { method: 'GET', path: '/api/journal/catalog', headers: { authorization } } };
     const response = await journal.handleHttpRequest({
+      userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
       msg,
       Database: MustNotOpen,
       environment: { readFile() { secretReads += 1; } },
@@ -3522,6 +3531,7 @@ test('HTTP handler returns 401 before secret lookup, 503 for missing secret, and
 
   const syntactic = 'Bearer ' + base64url('{}') + '.signature';
   const missingSecret = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: { req: { method: 'GET', path: '/api/journal/catalog', headers: { authorization: syntactic } } },
     Database: MustNotOpen,
     environment: {
@@ -3550,6 +3560,7 @@ test('HTTP handler returns 401 before secret lookup, 503 for missing secret, and
     }
   }
   const adapt = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -3599,6 +3610,7 @@ test('HTTP handler enforces ownership and limits, then round-trips a created ent
   async function request(method, requestPath, options) {
     const requestOptions = options || {};
     return journal.handleHttpRequest({
+      userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
       msg: {
         req: {
           method,
@@ -4779,6 +4791,7 @@ test('HTTP close callback errors are bounded and visible', async () => {
   });
   const warnings = [];
   const response = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -4825,6 +4838,7 @@ test('export.csv streams through a Node-RED msg.res wrapper (msg.res._res)', asy
     type() { return wrapper; },
   };
   const response = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',

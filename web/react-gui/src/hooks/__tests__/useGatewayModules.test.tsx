@@ -65,7 +65,8 @@ describe('useGatewayModules', () => {
           journalModuleEnabled: true,
         },
       },
-    })).toEqual({ data: false, network: false, gatewayHub: false, journal: true });
+      // Journal follows the release gate (journalUserSurface), not a declared preference default.
+    })).toEqual({ data: false, network: false, gatewayHub: false, journal: false });
   });
 
   it('prefers a stored value over the declared default', () => {
@@ -80,23 +81,25 @@ describe('useGatewayModules', () => {
           journalModuleEnabled: false,
         },
       },
-    })).toEqual({ data: false, network: false, gatewayHub: false, journal: true });
+      // A stored Journal opt-in no longer shows the Journal: the release gate decides.
+    })).toEqual({ data: false, network: false, gatewayHub: false, journal: false });
   });
 
   // A gateway older than this contract answers with neither the value nor the
-  // defaults. It has no hidden modules, so everything is visible.
-  it('falls back to visible for a gateway that declares no defaults', () => {
+  // defaults. It has no hidden modules, so everything is visible -- except the Journal,
+  // which only a gateway that reports its release gate open can show.
+  it('falls back to visible for a gateway that declares no defaults, except the Journal', () => {
     expect(modulesFor({ data: { gatewayTimezone: 'UTC' } }))
-      .toEqual({ data: true, network: true, gatewayHub: true, journal: true });
+      .toEqual({ data: true, network: true, gatewayHub: true, journal: false });
   });
 
   // An unreachable gateway is not evidence that a module was switched off, and a
   // dashboard with no way back to Data or Journal is worse than one showing an
   // entry point that turns out to be hidden. So: visible, but only once the
   // request has actually failed -- never before.
-  it('falls back to visible when the request failed and nothing was ever loaded', () => {
+  it('falls back to visible when the request failed and nothing was ever loaded, except the Journal', () => {
     expect(modulesFor({ error: new Error('network down') }))
-      .toEqual({ data: true, network: true, gatewayHub: true, journal: true });
+      .toEqual({ data: true, network: true, gatewayHub: true, journal: false });
   });
 
   // SWR keeps the last successful response alongside the error, so a gateway

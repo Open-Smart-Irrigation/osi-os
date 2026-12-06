@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { handleHttpRequest, validateTimezone } = require('./api');
-const { MODULE_DEFAULTS } = require('../osi-module-defaults');
+const { MODULE_DEFAULTS, JOURNAL_USER_SURFACE_IN_RELEASE } = require('../osi-module-defaults');
 
 function facade(raw) {
   return {
@@ -36,7 +36,8 @@ async function tempDb() {
 // osi-module-defaults rather than written out here on purpose: a customer
 // branch flips a default in that one file, and these payload assertions have to
 // follow it instead of needing to be edited in the same pick.
-const DEFAULT_MODULES_PAYLOAD = Object.assign({}, MODULE_DEFAULTS, { moduleDefaults: MODULE_DEFAULTS });
+// journalUserSurface is the 0.9 release gate (EB17), reported next to the raw preference.
+const DEFAULT_MODULES_PAYLOAD = Object.assign({}, MODULE_DEFAULTS, { moduleDefaults: MODULE_DEFAULTS, journalUserSurface: JOURNAL_USER_SURFACE_IN_RELEASE });
 
 const SECRET = 'test-secret';
 function token(userId) {
