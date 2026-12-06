@@ -126,6 +126,10 @@
     {
       "pattern": "web/farm-sim/**",
       "reason": "run by the path-filtered, non-required farm-sim.yml (osi-os lead decision 2026-11-23); its coverage step fails if a web/farm-sim test did not execute"
+    },
+    {
+      "path": "scripts/test-journal-hide-upgrade.js",
+      "reason": "EB17 populated-data upgrade proof. It compares this checkout with a prior-tree extract named by OSI_EB17_PRIOR_ROOT and skips without it; remove this exclusion when a workflow step extracts the pinned prior tree and runs it."
     }
   ]
 }
