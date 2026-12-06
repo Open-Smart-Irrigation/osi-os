@@ -259,16 +259,17 @@ function orderControl(trace) {
   return { mutated, difference };
 }
 
+function readTransport(row) {
+  try { return JSON.parse(row.transport_json); }
+  catch { return null; }
+}
+
 // Ordered receipts over the raw journal. Each step must follow the previous
 // one, and the final rows alone cannot satisfy it.
 function orderedEvidence(trace) {
   const raw = trace.raw;
   const { command, expectation = command, receiptA, receiptB } = trace.identities;
   assert(command && expectation && receiptA && receiptB, 'ordered evidence needs owner and receipt identities');
-  const readTransport = row => {
-    try { return JSON.parse(row.transport_json); }
-    catch { return null; }
-  };
   const find = (label, from, predicate) => {
     const index = raw.findIndex((event, i) => i > from && predicate(event));
     assert(index > from, 'ordered evidence missing: ' + label);
@@ -355,6 +356,7 @@ function goRuntime(generation) {
     if (event.kind === 'valve-writer-enter') return [{ kind: 'writer-enter', id: event.key }];
     if (event.kind === 'conditional-due-sent') return [{ kind: 'due-sent' }];
     if (event.kind === 'conditional-due-deferred') return [{ kind: 'deferred', id: event.key }];
+    if (event.kind === 'conditional-due-complete') return [{ kind: 'due-complete', id: event.key }];
     if (event.kind === 'conditional-due-recovered-unknown') return [{ kind: 'recovered-unknown' }];
     if (event.kind === 'http-202-visible') return [{ kind: 'pre-header', id: event.key, rows: event.evidence }];
     if (event.kind === 'http-202-visibility-failed') return [{ kind: 'pre-header', id: event.key, rows: null }];
@@ -528,9 +530,12 @@ async function runScenario(run, side, scenario, fixture) {
     // The backend read B's committed state on a detached connection at the
     // 202 header boundary; bind it to B's acceptance journal row.
     const header = await wait('pre-header', 'manual-b');
-    const accepted = trace.raw.find(event => event.type === 'sql-effect' && event.table === 'valve_actuation_expectations' &&
-      event.row.device_eui === valveB && event.row.transport_json?.includes('"' + receiptB + '"'));
-    const visibility = headerVisibility(header.rows, receiptB, accepted?.journalSeq);
+    const accepted = trace.raw.find(event => {
+      if (event.type !== 'sql-effect' || event.table !== 'valve_actuation_expectations' || event.row.device_eui !== valveB) return false;
+      const transport = readTransport(event.row);
+      return transport?.phase === 'ACCEPTED' && transport.queue_id === receiptB;
+    });
+    const visibility = headerVisibility(header.rows, receiptB, accepted);
     trace.preHeaderB = { rows: header.rows, ...visibility };
     checkpoint('b-header-visibility', { accepted: visibility.accepted && visibility.journalOrdered, queueId: receiptB });
     assert.equal(early, undefined, 'manual A finished while the due worker held its writer');
@@ -657,8 +662,8 @@ async function runScenario(run, side, scenario, fixture) {
     checkpoint('ambiguous-return-settled', { transport: 'UNKNOWN' });
     await cut('after-ambiguous-return');
     await start(null);
-    await wait('timer', undefined, 40000);
-    await sleep(5000);
+    const done = await wait('due-complete', side.name === 'go' ? 'checkpoint-committed' : undefined, 40000);
+    if (side.name === 'node-red') assert.deepEqual(done.result.errors, []);
     assert.equal(JSON.parse(capture.expectation(command).transport_json).phase, 'UNKNOWN');
     checkpoint('no-resend-after-restart', { command });
   }
@@ -671,26 +676,39 @@ async function runScenario(run, side, scenario, fixture) {
     assert.equal(stored?.state, 'RESERVED');
     trace.identities.command = stored.command_id;
     const identity = [stored.schedule_uuid, stored.local_date, stored.local_time].join('|');
+    const beforeRuntime = capture.runtimeState();
     await start(null);
-    await wait('timer', undefined, 40000);
-    if (side.name === 'go') await wait('deferred', identity + '=timezone_not_ported', 10000);
-    await sleep(5000);
+    if (side.name === 'go') await wait('deferred', identity + '=timezone_not_ported', 40000);
+    await wait('due-complete', side.name === 'go' ? 'checkpoint-held' : undefined, 40000);
     const [after] = occurrenceA();
     const transport = JSON.parse(capture.expectation(stored.command_id).transport_json);
-    trace.driftOutcome = { state: after.state, phase: transport.phase ?? null, runtime: capture.runtimeState(),
+    trace.driftOutcome = { state: after.state, phase: transport.phase ?? null, beforeRuntime, runtime: capture.runtimeState(),
       arrivals: trace.raw.filter(event => event.type === 'radio-arrival' && event.rpc === 'enqueue' && event.eui === valveA).length };
-    if (side.name === 'go') {
-      assert.deepEqual(trace.driftOutcome, { state: 'RESERVED', phase: null, arrivals: 0,
-        runtime: { last_trusted_tick_at: null, last_decided_due_at: null } }, 'non-UTC durable owner must defer with zero effects');
-    }
+    // Drain after the tick. Writes that restore the original row still fail.
     checkpoint('timezone-drift-observed', trace.driftOutcome);
   }
 }
 
+function driftEvidence(trace) {
+  const { state, phase, beforeRuntime, runtime } = trace.driftOutcome;
+  assert.equal(state, 'RESERVED', 'non-UTC durable owner must remain RESERVED');
+  assert.equal(phase, null, 'non-UTC durable owner must remain unattempted');
+  assert(!trace.raw.some(event => event.type === 'radio-arrival' && event.eui === valveA),
+    'non-UTC durable owner must not reach the radio');
+  assert.deepEqual(runtime, beforeRuntime, 'non-UTC durable owner must leave the checkpoint unchanged');
+  assert(!trace.raw.some(event => event.type === 'sql-effect' &&
+    ['irrigation_occurrences', 'valve_actuation_expectations'].includes(event.table)),
+    'non-UTC durable owner must not write an occurrence or expectation');
+}
+
 // B's committed acceptance as the backend saw it before writing headers.
-function headerVisibility(rows, receipt, acceptedSeq) {
+function headerVisibility(rows, receipt, acceptance) {
   const list = Array.isArray(rows) ? rows : [];
-  const accepted = list.some(row => row.device_eui === valveB && row.phase === 'ACCEPTED' && row.queue_id === receipt);
+  const ids = acceptance?.row;
+  const acceptedSeq = acceptance?.journalSeq;
+  const accepted = Boolean(ids?.expectation_id && ids?.command_id && list.some(row => row.device_eui === valveB &&
+    row.phase === 'ACCEPTED' && row.queue_id === receipt &&
+    row.expectation_id === ids.expectation_id && row.command_id === ids.command_id));
   const journalSeq = list.reduce((max, row) => Math.max(max, Number(row.journal_seq) || 0), 0) || null;
   return { accepted, journalSeq, acceptedSeq: acceptedSeq ?? null,
     journalOrdered: acceptedSeq != null && journalSeq != null && acceptedSeq <= journalSeq };
@@ -855,13 +873,21 @@ function stockRed(file, { readBuild = goBuild } = {}) {
   };
   const oracle = load(traces.oracle);
   const missing = load(traces.missing);
+  assert.match(oracle.fixtureSha256 ?? '', /^[a-f0-9]{64}$/, 'stock red needs the fixture SHA-256');
   assert.equal(missing.fixtureSha256, oracle.fixtureSha256, 'stock red traces must share one fixture');
+  assert(Number.isFinite(Date.parse(oracle.fixtureDue)), 'stock red needs the fixture due time');
+  assert.equal(missing.fixtureDue, oracle.fixtureDue, 'stock red traces must share one due time');
   const project = trace => ({ ...trace, events: comparisonEvents(trace) });
   const difference = firstTraceDifference(project(oracle), project(missing));
   assert.deepEqual(JSON.parse(JSON.stringify(difference)), receipt.missingWorker,
     'recorded first difference does not reproduce from the raw traces');
   assert.equal(difference?.index, 0, 'stock red must diverge at index 0');
+  assert(difference.expected?.type === 'occurrence-write' && difference.expected.operation === 'INSERT' &&
+    difference.expected.state === 'PENDING' && difference.expected.device_eui === valveA,
+    'stock red oracle must start with the due occurrence insert');
   assert.equal(difference.actual?.id, 'due-owner-missing-after-boot-window');
+  orderedEvidence(oracle);
+  cutEvidence(oracle);
   const at = predicate => missing.raw.flatMap((event, index) => predicate(event) ? [index] : []);
   const window = at(event => event.type === 'checkpoint' && event.id === 'due-owner-missing-after-boot-window');
   const replies = at(event => event.type === 'http-result' && event.id === 'manual-a-missing-worker');
@@ -905,7 +931,7 @@ async function main() {
   const receipt = { oracleRef, base, goTree, writerBlob, priorPins, head: git('rev-parse', 'HEAD'), exitCode: 2 };
   try {
     receipt.oracleDrift = oracleDrift();
-    receipt.inputs = Object.fromEntries(['fixture.sql', 'sql-trace.js', 'compare.js', 'radio.js',
+    receipt.inputs = Object.fromEntries(['fixture.sql', 'sql-trace.js', 'compare.js', 'radio.js', 'audit-visibility.sql',
       'conditional-due-oracle.js', 'conditional-due.js'].map(name => [name, sha256File(path.join(__dirname, name))]));
     const { oracleNode } = oracleExecutable();
     const wrapper = path.join(out, 'oracle-node');
@@ -932,7 +958,8 @@ async function main() {
         const entry = { oracle: scenario + '/node-red/trace.json', candidate: scenario + '/go/trace.json' };
         if (scenario === 'durable-timezone-drift') {
           // The slice defers what Node may send: no parity comparison. The
-          // candidate's zero-effect assertions ran inside the scenario.
+          // candidate's completed trace includes the final drained journal.
+          driftEvidence(candidate);
           entry.oracleOutcome = oracle.driftOutcome;
           entry.candidateOutcome = candidate.driftOutcome;
           entry.knownDifference = 'the Go slice defers a non-UTC durable owner; the Node outcome is recorded, not required';
@@ -994,7 +1021,7 @@ async function main() {
   }
 }
 
-module.exports = { comparisonEvents, orderControl, orderedEvidence, cutEvidence, nodeRuntime, goRuntime, stockRed,
+module.exports = { comparisonEvents, orderControl, orderedEvidence, cutEvidence, driftEvidence, nodeRuntime, goRuntime, stockRed,
   stockGoUnchanged, oracleDrift, observe, prepareGoSelection, prepareDriftFixture, headerVisibility, compareScenario,
   valveA, valveB };
 if (require.main === module) {

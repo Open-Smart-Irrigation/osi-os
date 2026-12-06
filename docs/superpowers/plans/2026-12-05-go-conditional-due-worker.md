@@ -153,17 +153,17 @@ Writer-entry evidence comes from one ordered runtime stream per process. Node's 
 
 ### Scenarios and candidate mode
 
-`runScenario` runs the same steps against either backend and builds a fresh fixture for each run, so the comparison drops `due_at` and keeps the expiry offset; `cutEvidence` pins every occurrence row to its run's fixture due time.
+Both backends start from copies of one fresh fixture per scenario. The comparison keeps the expiry offset. `cutEvidence` checks each occurrence against the shared fixture's due time.
 
 | Scenario | Cut | Required result |
 | --- | --- | --- |
 | `replay` | After the reservation commits, before the attempt | The seven ordered steps above |
 | `precommit` | Inside the reservation transaction, before commit | A detached reader sees no occurrence or expectation before and after the cut; the next process reserves and sends once |
 | `lost-reply` | After the attempt commits, with A's reply held at the stand-in | The next process moves both rows to `UNKNOWN` and sends nothing more |
-| `ambiguous-reply` | None before return: a 3 s RPC deadline expires while A's reply is held and the process lives; then a restart | Transport `UNKNOWN`; occurrence `ATTEMPTED` on Node and `UNKNOWN` on Go (the one named difference); no second enqueue after restart |
-| `durable-timezone-drift` | None; the fixture stores a valid, never-attempted `RESERVED` owner, then moves policy and schedule to Europe/Zurich | Go defers it (`timezone_not_ported`) with no write, enqueue or checkpoint advance. The Node outcome is recorded, not compared |
+| `ambiguous-reply` | The live process reaches a 3 s RPC deadline while A's reply is held, then restarts | Transport `UNKNOWN`, with occurrence `ATTEMPTED` on Node and `UNKNOWN` on Go. After a completed restart tick, the trace shows no second enqueue. |
+| `durable-timezone-drift` | The fixture stores a valid, never-attempted `RESERVED` owner, then moves policy and schedule to Europe/Zurich | Go reports `timezone_not_ported` for the stored occurrence. At completion the checkpoint matches its pre-start value, with zero occurrence and expectation writes and zero A radio arrivals. The receipt records the Node outcome. |
 
-Every cut scenario requires one durable owner and exactly one A enqueue across both processes. `--candidate EVENTTRACE_BINARY --stock-red RECEIPT` runs all five scenarios on both backends. It exits 2 unless the stock red verifies from its own artifacts: both raw traces match the SHA-256 values in the receipt and reproduce its recorded first difference (index 0, `due-owner-missing-after-boot-window`) from their projections; the missing-worker trace holds the manual A 202 after exactly one A enqueue of the two-minute open; and the binary on disk keeps the recorded digest with `vcs.revision=c34d2c9c`, `vcs.modified=false` and no eventtrace tag. The candidate binary must carry the eventtrace tag, `vcs.revision` equal to the driver's head and `vcs.modified=false`. Exit 0 means every scenario matched the oracle; exit 1 records the first difference per scenario.
+Every cut scenario requires one durable owner and exactly one A enqueue across both processes. `--candidate EVENTTRACE_BINARY --stock-red RECEIPT` runs all five scenarios on both backends. It exits 2 unless both raw traces match their receipt hashes and record the same fixture digest and due time. The oracle's first event must be the `PENDING` insert, followed by the verified cut sequence. The stock trace must diverge at index 0 with `due-owner-missing-after-boot-window` and show the manual A 202 after exactly one enqueue of the two-minute open. The binary must keep its digest, clean `c34d2c9c` revision and untagged build. The candidate binary must carry the eventtrace tag and the driver's clean revision. Exit 0 requires all five scenario verdicts, including the named ambiguous-reply difference and the Go-only drift assertion. Exit 1 records comparison differences.
 
 
 
@@ -171,7 +171,7 @@ Every cut scenario requires one durable owner and exactly one A enqueue across b
 
 The base has no due timer and no Go code that writes a `RESERVED` or `ATTEMPTED` occurrence; the static tests in `conditional-due.test.js` read both facts from the source. The runtime red is pinned to these steps:
 
-1. Build from a clean detached checkout of `c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a`, not from the rebind head, so `vcs.revision` names the base. The two `edge/go` trees are identical, which the driver checks. From `edge/go`: `GOMAXPROCS=2 CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go build -p=2 -trimpath -o /absolute/path/osi-edge ./cmd/osi-edge`.
+1. Build from a clean detached checkout of `c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a` so `vcs.revision` names the base. From `edge/go`, run `GOMAXPROCS=2 CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go build -p=2 -trimpath -o /absolute/path/osi-edge ./cmd/osi-edge`.
 2. The driver requires `go version -m` to show `vcs.revision=c34d2c9c…` and `vcs.modified=false` and no `eventtrace` tag. The production build is the negative control.
 3. It writes `edge` to `OSI_EDGE_DATA_ROOT/etc/osi-backend` with an empty `OSI_EDGE_PROC_ROOT`. Those are the two inputs `backend_selection.go:21–65` reads. It records both.
 4. From a clean checkout of the source head: `node edge/harness/event-trace/conditional-due.js NEW_OUTPUT_DIR --missing-go /absolute/path/osi-edge`. The receipt records `missingWorkerBinary` and `missingWorkerControl`, which candidate mode requires.
@@ -192,7 +192,7 @@ Run the light checks with `node --test edge/harness/event-trace/{compare,conditi
 
 | Check | Result |
 | --- | --- |
-| Lightweight tests: comparator, ordered and cut evidence, B header visibility, the named ambiguous-reply difference, stock-red artifact custody (label-only, changed trace, unreproduced difference, extra enqueue, refused control, wrong frame, changed binary, tagged or foreign build), the drift fixture validated by the pinned Node `validateEffectSnapshot`, and static source controls | 53 pass |
+| Lightweight comparator, runner and verdict checks | 56 pass. Coverage includes an absent drift checkpoint, a committed rewrite with identical values, an empty oracle, an incomplete cut, missing fixture hashes, and B's durable owner at the header boundary. |
 | Stock guard on scratch commit objects (no refs): an untagged file change, and `event_trace.go` stripped of its tag | Both refused |
 | Golden run of the pinned `worker.js` on a scratch seed (synthetic provider, stub transport, cut before enqueue) | Seven-write order, 31-minute expiry and resume sequence recorded |
 | Every SQL literal in the Go file prepared against the shipped seed; Go statements replayed in Go order | 43 prepare; sequence matches the golden journal; both new `UNKNOWN` statements hit exactly one row |

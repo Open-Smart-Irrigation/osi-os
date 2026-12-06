@@ -197,6 +197,7 @@ func (b *backend) conditionalDueTick(ctx context.Context) error {
 		}
 	}
 	if !summary.checkpointSafe {
+		eventTrace("conditional-due-complete", "checkpoint-held")
 		return nil
 	}
 	tx, err := b.db.BeginTx(ctx, nil)
@@ -207,7 +208,11 @@ func (b *backend) conditionalDueTick(ctx context.Context) error {
 	if err := dueRuntimeState(ctx, tx, "last_trusted_tick_at", valveISO(now), valveISO(now)); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	eventTrace("conditional-due-complete", "checkpoint-committed")
+	return nil
 }
 
 // Discovery reads every row into memory and closes each cursor before any

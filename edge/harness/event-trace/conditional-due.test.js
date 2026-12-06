@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { comparisonEvents, orderControl, orderedEvidence, cutEvidence, nodeRuntime, goRuntime, stockRed,
+const { comparisonEvents, orderControl, orderedEvidence, cutEvidence, driftEvidence, nodeRuntime, goRuntime, stockRed,
   stockGoUnchanged, observe, prepareGoSelection, prepareDriftFixture, headerVisibility, compareScenario,
   valveA, valveB } = require('./conditional-due');
 const os = require('node:os');
@@ -238,13 +238,14 @@ test('Node and Go runtime streams map to the same events in file order', () => {
   const node = nodeRuntime(runtimeDir({ file: 'conditional-runtime.jsonl', lines: [
     { kind: 'timer-send', id: 'conditional-due-tick' }, { kind: 'before-attempt-hold', id: 'due-worker', owner },
     { kind: 'writer-wait', id: 'manual-a', valve: valveA }, { kind: 'enqueue-returned', id: 'due-worker', accepted: true },
-    { kind: 'writer-enter', id: 'manual-a', valve: valveA }] }));
+    { kind: 'writer-enter', id: 'manual-a', valve: valveA }, { kind: 'due-complete', id: 'due-worker', result: { errors: [] } }] }));
   const go = goRuntime(runtimeDir({ file: 'runtime.jsonl', lines: [
     { kind: 'timer-admitted', key: 'conditional-due-tick' }, { kind: 'conditional-before-attempt-wait', key: valveA },
     { kind: 'valve-writer-wait', key: 'manual-a' }, { kind: 'conditional-due-sent', key: valveA },
-    { kind: 'valve-writer-enter', key: 'manual-a' }] }));
-  assert.deepEqual(node.map(event => event.kind), ['timer', 'hold', 'writer-wait', 'due-sent', 'writer-enter']);
+    { kind: 'valve-writer-enter', key: 'manual-a' }, { kind: 'conditional-due-complete', key: 'checkpoint-committed' }] }));
+  assert.deepEqual(node.map(event => event.kind), ['timer', 'hold', 'writer-wait', 'due-sent', 'writer-enter', 'due-complete']);
   assert.deepEqual(go.map(event => event.kind), node.map(event => event.kind));
+  assert.equal(go.at(-1).id, 'checkpoint-committed');
   assert.equal(node[1].owner, owner);
   assert.equal(go[1].owner, undefined);
 });
@@ -321,13 +322,17 @@ test('B evidence rejects acceptance that was not visible at the 202 header bound
 });
 
 test('header visibility distinguishes an early 202 followed by a commit', () => {
-  const row = { device_eui: valveB, phase: 'ACCEPTED', queue_id: receiptB, journal_seq: 41 };
-  assert.deepEqual(headerVisibility([row], receiptB, 40), { accepted: true, journalSeq: 41, acceptedSeq: 40, journalOrdered: true });
+  const row = { device_eui: valveB, phase: 'ACCEPTED', queue_id: receiptB, journal_seq: 41,
+    expectation_id: owner, command_id: command };
+  const acceptance = { ...acceptB, journalSeq: 40 };
+  assert.deepEqual(headerVisibility([row], receiptB, acceptance), { accepted: true, journalSeq: 41, acceptedSeq: 40, journalOrdered: true });
   // The read at the header saw B still ATTEMPTED: the commit came after the 202.
-  assert.equal(headerVisibility([{ ...row, phase: 'ATTEMPTED', queue_id: null }], receiptB, 42).accepted, false);
+  assert.equal(headerVisibility([{ ...row, phase: 'ATTEMPTED', queue_id: null }], receiptB, acceptance).accepted, false);
   // The acceptance row in the journal is newer than the pre-header read.
-  assert.equal(headerVisibility([row], receiptB, 45).journalOrdered, false);
-  assert.equal(headerVisibility(null, receiptB, 40).accepted, false);
+  assert.equal(headerVisibility([row], receiptB, { ...acceptance, journalSeq: 45 }).journalOrdered, false);
+  assert.equal(headerVisibility(null, receiptB, acceptance).accepted, false);
+  assert.equal(headerVisibility([{ ...row, command_id: 'another-command' }], receiptB, acceptance).accepted, false);
+  assert.equal(headerVisibility([{ ...row, expectation_id: 'another-expectation' }], receiptB, acceptance).accepted, false);
 });
 
 test('the ambiguous-reply difference is matched exactly once and named', () => {
@@ -372,6 +377,36 @@ test('the drift fixture stores a valid sendable owner under a non-UTC policy', (
   }
 });
 
+test('the drift verdict accepts an absent checkpoint and rejects any durable owner write', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'due-drift-evidence-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fixture = prepareDriftFixture(dir);
+  const run = path.join(dir, 'go');
+  const capture = observe(run, fixture);
+  const beforeRuntime = capture.runtimeState();
+  assert.deepEqual(beforeRuntime, {});
+  const [stored] = capture.occurrences();
+  capture.trace.driftOutcome = { state: stored.state, phase: null, beforeRuntime, runtime: capture.runtimeState(), arrivals: 0 };
+  try {
+    driftEvidence(capture.trace);
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(path.join(run, 'data/db/farming.db'));
+    try {
+      db.exec('UPDATE irrigation_occurrences SET updated_at=updated_at');
+    } finally {
+      db.close();
+    }
+  } finally {
+    capture.close();
+  }
+  assert.throws(() => driftEvidence(capture.trace), /must not write an occurrence or expectation/);
+  capture.trace.raw.push(radio);
+  assert.throws(() => driftEvidence(capture.trace), /must not reach the radio/);
+  capture.trace.raw.length = 0;
+  capture.trace.driftOutcome.runtime = { last_trusted_tick_at: null, last_decided_due_at: null };
+  assert.throws(() => driftEvidence(capture.trace), /checkpoint unchanged/);
+});
+
 test('the Go slice checks the live timezone and policy set before resuming a stored owner', () => {
   const source = fs.readFileSync(path.join(goDir, 'conditional_due_eventtrace.go'), 'utf8');
   const admit = source.slice(source.indexOf('func (b *backend) admitDueCandidate('));
@@ -398,16 +433,22 @@ test('the Go slice settles an ambiguous enqueue as UNKNOWN on both rows', () => 
 function stockArtifacts(mutate = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'due-red-'));
   const fixtureSha256 = 'f'.repeat(64);
-  const oracle = { scenario: 'conditional-due-replay', identities: { command }, fixtureSha256, raw: [reserved, attempted, radio, sent] };
+  const fixtureDue = '2026-12-07T08:00:00.000Z';
+  const pending = { ...occurrence('PENDING'), operation: 'INSERT' };
+  const ownerInsert = { ...transport(valveA, null), operation: 'INSERT' };
+  const raw = [pending, ownerInsert, ...oracleRaw()].map(event => event.table === 'irrigation_occurrences'
+    ? { ...event, row: { ...event.row, due_at: fixtureDue } } : event);
+  const oracle = { ...withRaw(raw), scenario: 'conditional-due-replay', fixtureSha256, fixtureDue };
   const binaryFile = path.join(dir, 'osi-edge');
   fs.writeFileSync(binaryFile, 'stock binary bytes');
   const binary = { path: binaryFile, sha256: sha256File(binaryFile), revision: 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a', modified: 'false', tags: [] };
-  const missing = { scenario: 'conditional-due-replay', identities: {}, fixtureSha256, binary, raw: [
+  const missing = { scenario: 'conditional-due-replay', identities: {}, fixtureSha256, fixtureDue, binary, raw: [
     { type: 'checkpoint', id: 'due-owner-missing-after-boot-window' },
     { type: 'radio-arrival', rpc: 'enqueue', eui: valveA },
     { type: 'radio-effect', effect: { fn: 'enqueue', eui: valveA, port: 2, hex: '4102', id: 'q', expiresAt: null } },
     { type: 'http-result', id: 'manual-a-missing-worker', status: 202 },
   ] };
+  if (mutate.oracle) mutate.oracle(oracle);
   if (mutate.missing) mutate.missing(missing);
   for (const [name, trace] of [['node-red', oracle], ['go-missing', missing]]) {
     fs.mkdirSync(path.join(dir, name));
@@ -435,6 +476,21 @@ test('candidate mode accepts the stock red only from its own artifacts', () => {
 test('a label-only stock red receipt is rejected', () => {
   const art = stockArtifacts({ receipt: receipt => { delete receipt.stockRedTraces; } });
   assert.throws(() => stockRed(art.file, { readBuild: art.readBuild }), /does not bind its raw traces/);
+});
+
+test('stock red requires the same identified fixture on both sides', () => {
+  const removeHash = trace => { delete trace.fixtureSha256; };
+  const noHashes = stockArtifacts({ oracle: removeHash, missing: removeHash });
+  assert.throws(() => stockRed(noHashes.file, { readBuild: noHashes.readBuild }), /fixture SHA-256/);
+  const wrongDue = stockArtifacts({ missing: trace => { trace.fixtureDue = '2026-12-07T08:01:00.000Z'; } });
+  assert.throws(() => stockRed(wrongDue.file, { readBuild: wrongDue.readBuild }), /share one due time/);
+});
+
+test('stock red requires the oracle reservation and a completed cut', () => {
+  const empty = stockArtifacts({ oracle: trace => { trace.raw = []; } });
+  assert.throws(() => stockRed(empty.file, { readBuild: empty.readBuild }), /oracle must start with the due occurrence insert/);
+  const incomplete = stockArtifacts({ oracle: trace => { trace.raw.pop(); } });
+  assert.throws(() => stockRed(incomplete.file, { readBuild: incomplete.readBuild }), /both receipts committed/);
 });
 
 test('a stock red trace changed after the receipt is rejected', () => {
