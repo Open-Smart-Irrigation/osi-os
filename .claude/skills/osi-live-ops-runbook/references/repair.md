@@ -995,3 +995,71 @@ its own comment.
   genuine operator cancel intent, not as test cleanup.
 
 ---
+
+## Factory hold: what to record and when to escalate
+
+A gateway whose upgrade was cut can be held by the boot (`payload-state.json`
+says `"state":"held"`, `"writer":"node-red.init"`). Running the ordinary
+deploy again migrates to the head, verifies it and switches the new payload
+in. A successful health check prints "committing payload" and records `healthy`
+in the state and health records. Leave the old payload stopped and preserve
+the hold and its evidence until the deploy switches.
+
+The first `HELD:` line decides:
+
+| The line says | Do |
+|---|---|
+| the schema the served flows ran on cannot be established, with no contradiction named | Keep the gateway held. Record the evidence below and escalate, even if the line also says the reached payload cannot start |
+| a migration's new body is stamped, a retry was refused, the record of an earlier attempt is gone, a schema record contradicts the database, no record explains the advance, or the reached payload cannot be started and no original-schema problem is reported | Run the deploy again, the same way |
+
+Before any deploy on a held gateway, and again after one that refused, copy off
+the gateway (read-only; the paths are on the gateway):
+
+1. Pending records: every `/srv/node-red/payloads/*/pending-switch.json`, with
+   its payload, `from_ledger`, `since_ledger`, `served_stamp`, `boot_owned`, and
+   its SHA-256 and modification time.
+2. The capture: `payloads/.legacy-capture.json`, the capture directory it names
+   with `compatibility.json`, and the SHA-256 of the served and the captured
+   `flows.json` and GUI files.
+3. Backups: every `/data/backups/migrate/*.premigrate-*`, `farming.db.bak-*`
+   and `/data/db/backups/osi-os-*`, each with path, size, time, SHA-256, the
+   result of `PRAGMA integrity_check` and its own applied ledger.
+4. The database, read with `sqlite3 -readonly`: the applied ledger (`version`,
+   `checksum`, `status`, `applied_at`) and all of `schema_object_fingerprints`.
+5. Logs: the boot lines (`logread | grep node-red.init`), `DEPLOY-HELD`,
+   `payload-state.json` and the output of every deploy attempt.
+
+Clock limitation: file times, `applied_at` and payload stamps come from the
+gateway's own clock, which can be wrong or step. Timestamps alone cannot
+establish that a backup is from before the first attempt, and neither can a
+ledger that looks old. A backup counts as evidence only when something
+independent of the gateway shows when and how it was made. A copy from a retry
+is not such evidence: it can already be advanced.
+
+Escalate to the gateway's owner and the release lead, with the list above, when:
+
+- the line says the schema cannot be established and names no contradiction;
+- the deploy run again refuses or ends `held` or `failed`;
+- the deploy ends `unverified` and the next deploy's owed check fails;
+- the capture or its schema record is missing, unreadable or changed, or a
+  pending record is unreadable or changed. If the capture is verified and the
+  hold directs a redeploy because the pending record is gone, run the deploy again.
+
+If pre-deploy evidence is missing, the gateway's owner and the release lead
+assess recovery for that incident. Leave the hold in place while they review
+the evidence.
+
+The boot hold ends at the switch, after verify-head and before the health
+check. When that check ends `unverified`, the new payload stays active,
+the deploy removes the `DEPLOY-HELD` note, and the next deploy runs the owed
+check. A failed check holds the gateway again. On a linked gateway where
+reconciliation renumbered migrations or rewrote checksums, boot may miss a
+lost record because the served payload's ledger can cease to be a subset
+of the live ledger.
+
+Leave the gateway held while escalated. Do not remove a pending record, the
+capture or the hold, and do not edit a ledger row or a fingerprint. A deploy
+that refuses before its first migration of the retry keeps the hold and the
+carried record. That record's directory may then hold only
+`pending-switch.json`; the next deploy takes it over. That record does not let
+the old payload start, at the next boot or after a later cut.

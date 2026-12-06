@@ -207,6 +207,32 @@ deploy again, the same way.
   higher version is applied below the pending ones: `references/repair.md`,
   "A deploy cut after the renumber (#759)". Never answer such a failed
   deploy with an older release.
+  On a factory layout (a regular `flows.json`, nothing switched in yet) the
+  schema record of the verified legacy capture stands in for the active
+  payload's. The gateway is held there too when the database advanced and no
+  record explains it, or when the new payload for the reached schema cannot be
+  started: run the deploy again. After a ledger renumber, boot can miss a lost
+  record when the capture's ledger is no longer a subset of the live ledger.
+  If the `HELD:` line says the original schema
+  cannot be established and names no contradiction, keep the gateway held and
+  escalate to its owner and the release lead. This applies even if the reached
+  payload also cannot start. Preserve the pending record and capture. The
+  owner needs evidence from before the first migration attempt, tied to the
+  served files independently of the live ledger. If that evidence is missing,
+  the owner and release lead assess recovery for the incident
+  (`references/repair.md`, "Factory hold: what to record and when to escalate").
+  If the deploy needs a legacy capture, it refuses when a pending-switch
+  record exists and the capture's marker, directory or schema record is
+  missing, or when the served files changed. When the factory GUI directory
+  is absent, the deploy skips the capture and may complete with a pending
+  record and no marker. A changed retained copy, or a capture or schema
+  record that is a link, passes the deploy's capture check. A record that
+  starts at the live ledger does not show an untouched database.
+  On every layout a gateway is also held when the recorded attempts start after
+  the schema of the served payload: the record of an earlier attempt is gone
+  (a deploy of an earlier release that exited on its own removed it), so what
+  that one stamped is not known. It is held as well after a retry was refused,
+  whether or not anything is stamped. Run the deploy again.
 - Cut after the last migration and before the switch: the boot switches
   forward to the new payload (`unverified`, its health check owed to the
   next deploy). Run the deploy again, the same way: it runs the owed check

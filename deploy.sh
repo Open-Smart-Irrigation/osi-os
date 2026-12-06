@@ -2182,7 +2182,7 @@ restore_as_found() {
         return 0
     fi
     if [ -n "${DEPLOY_STAMP:-}" ] && [ "$DEPLOY_STAMP" != "$raf_active" ]; then
-        swap_call discardPayload "$DEPLOY_STAMP" >/dev/null 2>&1 || true
+        swap_call discardPayload "$DEPLOY_STAMP" as-found >/dev/null 2>&1 || return 1
     fi
     if ! repair_health_start restart || ! wait_for_node_red_health "${NODE_RED_HEALTH_TIMEOUT:-30}"; then
         echo "ERROR: Node-RED did not come back on payloads/$raf_active as found" >&2
@@ -2255,16 +2255,16 @@ deploy_exit_handler() {
         { [ "${PAYLOAD_FLIPPED:-0}" = "1" ] || [ "${node_red_restart_needed:-0}" = "1" ]; }; then
         cleanup_failed_first_payload
     else
-        # A pre-activation failure still has the old pair live; remove only
-        # the staged directory before restoring Node-RED.
+        # A pre-activation failure still has the old pair live. Let the init
+        # check see the pending attempt before recording its refusal.
+        restored_as_found=0
+        if [ "${node_red_restart_needed:-0}" = "1" ] && [ -n "${PREV_STAMP:-}" ] && restore_as_found; then
+            restored_as_found=1
+        fi
         if [ "${PAYLOAD_FLIPPED:-0}" != "1" ] && [ -n "${DEPLOY_STAMP:-}" ]; then
             swap_call discardPayload "$DEPLOY_STAMP" >/dev/null 2>&1 || true
         fi
-        # As found first: a refusal that changed neither the database nor the
-        # active payload returns to exactly what ran, and leaves a Node-RED it
-        # found stopped stopped. Only otherwise does it return to the
-        # rollback payload.
-        if [ "${node_red_restart_needed:-0}" = "1" ] && [ -n "${PREV_STAMP:-}" ] && restore_as_found; then
+        if [ "$restored_as_found" = "1" ]; then
             :
         elif [ "${node_red_restart_needed:-0}" = "1" ] && [ -n "${PREV_STAMP:-}" ] && \
             ! restart_previous_payload; then
@@ -3638,7 +3638,7 @@ if [ -n "${PREV_STAMP:-}" ] && ! swap_call compatibilityExists "$PREV_STAMP" >/d
     if [ "${PREV_CAPTURED:-0}" != 1 ] && [ "$PREV_STAMP" = "${PREV_LEGACY_STAMP:-}" ]; then
         if lcc_pending="$(swap_call pendingSwitchFiles 2>/dev/null)" && [ -n "$lcc_pending" ]; then
             echo "ERROR: the legacy capture payloads/$PREV_STAMP has no schema record and a migration attempt is recorded; refusing before anything is changed. The attempt's record: $lcc_pending." >&2
-            echo "If that record's from_ledger equals the database's ledger (sqlite3 -readonly $DB_PATH \"SELECT group_concat(version || ':' || checksum, ',') FROM (SELECT version, checksum FROM schema_migrations WHERE status='applied' ORDER BY version)\"), the database is untouched: remove that pending-switch.json and run the deploy again, the same way. If they differ, the database was migrated: keep the file and escalate." >&2
+            echo "Keep that record and the capture as they are. The record does not show whether the database was migrated: a second attempt starts from a database an earlier one migrated. The gateway's owner must establish the schema the served flows ran on from offline evidence from before the first migration attempt, bound to those files independently of the live database; the live ledger is no such evidence, and a hold stays in force." >&2
             exit 1
         fi
         PREV_CAPTURED=1

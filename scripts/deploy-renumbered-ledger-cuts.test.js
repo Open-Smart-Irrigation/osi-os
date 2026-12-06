@@ -345,3 +345,80 @@ test('control, an in-order ledger: 0081 committed and not stamped; the retry app
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.deepEqual(appliedBy(run), [82, 83, 84]);
 });
+
+// The same renumber on a factory layout: a regular flows.json, the old line's
+// schema known from the legacy capture. The moved checksum is no contradiction
+// of the original record, so the old payload starts, as it does when linked.
+async function factoryRenumbered({ record = true } = {}) {
+  const root = fs.mkdtempSync(path.join(scratch, 'factory-'));
+  const guiRoot = path.join(root, 'gui');
+  fs.mkdirSync(path.join(root, 'payloads'));
+  fs.mkdirSync(guiRoot);
+  fs.writeFileSync(path.join(guiRoot, 'index.html'), '<title>factory</title>\n');
+  const flowsPath = path.join(root, 'flows.json');
+  fs.writeFileSync(flowsPath, JSON.stringify(INSTALLED_FLOWS));
+  const db = path.join(root, 'farming.db');
+  fs.copyFileSync(await oldLineDatabase(), db);
+  const found = schema(db);
+  swap.captureExisting(root, 'old-previous', flowsPath, guiRoot);
+  swap.writeCompatibility(root, 'old-previous', found.head, found.ledger);
+  stage(root, 'new');
+  fs.copyFileSync(path.join(__dirname, 'deploy-payload-swap.js'), path.join(root, '.payload-swap.js'));
+  const res = await runReconcile({ dbPath: db, migrationsDir: MIGRATIONS, backupDir: path.join(root, 'backups'), apply: true, writersStopped: true, plannedSchemaOut: path.join(root, 'reconcile-planned-schema'), log: () => {} });
+  assert.equal(res.applied, true);
+  const now = schema(db);
+  assert.notEqual(now.ledger, found.ledger);
+  const g = { root, guiRoot, db, to: target(), found };
+  if (record) swap.writePendingSwitch(root, 'new', g.to.head, g.to.ledger, now.head, now.ledger, JSON.stringify(bootOwnedFor(db)), 'old-previous');
+  return g;
+}
+for (const record of [false, true]) {
+  test(`#759 control, factory layout: power cut after the renumber${record ? ' and the pending record' : ''}: the old payload starts`, async () => {
+    const g = await factoryRenumbered({ record });
+    const r = boot(g);
+    assert.equal(r.started, true, r.log);
+    assert.ok(!fs.existsSync(path.join(g.root, 'DEPLOY-HELD')));
+    assert.equal(swap.currentStamp(g.root), null);
+  });
+}
+test('#759 control, factory layout: 0081 committed after the renumber: a cut migration, starts unverified; the retry completes', async () => {
+  const g = await factoryRenumbered();
+  assert.equal(migrate(g.db, { commit: 1 }).signal, 'SIGKILL');
+  const r = boot(g);
+  assert.equal(r.started, true, r.log);
+  assert.equal(swap.readPayloadState(g.root).state, 'unverified');
+  retryCompletes(g, [82, 83]);
+});
+test('#759, factory layout: the completed target is held while its GUI is missing and switches when restored', async () => {
+  const g = await factoryRenumbered();
+  assert.equal(migrate(g.db, { commit: 3 }).signal, 'SIGKILL');
+  assert.equal(schema(g.db).ledger, g.to.ledger);
+  const gui = path.join(g.root, 'payloads', 'new', 'gui');
+  const saved = path.join(g.root, 'saved-new-gui');
+  fs.renameSync(gui, saved);
+
+  const held = boot(g);
+  assert.equal(held.started, false, held.log || 'the init gate approved the start');
+  assert.match(held.log, /payloads\/new fits the database and cannot be started: its flows or GUI are missing/);
+  assert.equal(swap.readPayloadState(g.root).state, 'held');
+  assert.equal(swap.currentStamp(g.root), null);
+  assert.equal(swap.readPendingSwitches(g.root).length, 1);
+
+  fs.renameSync(saved, gui);
+  const restored = boot(g);
+  assert.equal(restored.started, true, restored.log);
+  assert.equal(swap.currentStamp(g.root), 'new');
+  assert.equal(swap.readPayloadState(g.root).state, 'unverified');
+  assert.deepEqual(swap.readPendingSwitches(g.root), []);
+});
+
+test('#759, factory layout: the original record contradicts the renumbered ledger at a shared version: held', async () => {
+  const g = await factoryRenumbered();
+  const file = path.join(g.root, 'payloads', 'old-previous', 'compatibility.json');
+  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  record.schema_ledger = record.schema_ledger.replace(/(^|,)5:./, (m, p) => `${p}5:${m.endsWith('a') ? 'b' : 'a'}`);
+  fs.writeFileSync(file, `${JSON.stringify(record)}\n`);
+  const r = boot(g);
+  assert.equal(r.started, false, r.log || 'the init gate approved the start');
+  assert.match(r.log, /payloads\/old-previous's schema record contradicts the database at migration 5/);
+});

@@ -378,6 +378,43 @@ test('previousStamp returns the newest retained non-current stamp', () => {
   assert.equal(previousStamp(root), '20260501T000000Z');
 });
 
+test('rollback skips a discarded retry whose pending-switch record survives', () => {
+  const root = fakeRoot();
+  for (const stamp of ['old', 'served', 'try1', 'try2']) {
+    stagePayload(root, stamp, fakeFlowsSrc(root, stamp));
+  }
+  flipTo(root, 'served');
+  swap.writePendingSwitch(root, 'try1', '3', 'a,b,c', '1', 'a');
+  swap.writePendingSwitch(root, 'try2', '3', 'a,b,c', '2', 'a,b');
+  swap.clearOtherPendingSwitches(root, 'try2');
+  discardPayload(root, 'try1');
+  const [evidence] = swap.readPendingSwitches(root);
+  discardPayload(root, 'try2');
+
+  assert.deepEqual(swap.readPendingSwitches(root), [evidence]);
+  assert.equal(rollback(root).flippedTo, 'old');
+  assert.equal(currentStamp(root), 'old');
+  assert.deepEqual(swap.readPendingSwitches(root), [evidence]);
+});
+
+test('factory boot accepts an exact chain of renumbered checksums into occupied slots', () => {
+  const root = fakeRoot();
+  const flows = path.join(root, 'flows.json');
+  fs.writeFileSync(flows, '[]');
+  const gui = fakeGuiSrc(root, 'factory');
+  const ledger = (entries) => entries.map(([version, checksum]) => `${version}:${checksum.repeat(64)}`).join(',');
+  const original = ledger([[81, 'a'], [82, 'b'], [83, 'c']]);
+  const live = ledger([[82, 'a'], [83, 'b'], [84, 'c']]);
+  const target = ledger([[81, 'd'], [82, 'a'], [83, 'b'], [84, 'c']]);
+  captureExisting(root, 'old', flows, gui);
+  writeCompatibility(root, 'old', '83', original);
+  stagePayload(root, 'new', fakeFlowsSrc(root, 'new'));
+  swap.writePendingSwitch(root, 'new', '84', target, '84', live, '[]', 'old');
+
+  assert.equal(swap.bootSchemaDecision(root, gui, '84', live), null);
+  assert.equal(currentStamp(root), null);
+});
+
 test('rollback flips back to the previous payload', () => {
   const root = fakeRoot();
   stagePayload(root, 'good', fakeFlowsSrc(root, 'GOOD'));

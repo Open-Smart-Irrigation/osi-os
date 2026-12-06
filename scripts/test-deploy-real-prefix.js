@@ -156,7 +156,7 @@ function orphanedCapture(g, fromLedger) {
   return { capture, pending };
 }
 
-const REMEDY = /If that record's from_ledger equals the database's ledger \(sqlite3 -readonly \S+farming\.db "SELECT group_concat\(version \|\| ':' \|\| checksum, ','\) FROM \(SELECT version, checksum FROM schema_migrations WHERE status='applied' ORDER BY version\)"\), the database is untouched: remove that pending-switch\.json and run the deploy again, the same way\. If they differ, the database was migrated: keep the file and escalate\./;
+const REMEDY = /Keep that record and the capture as they are\. The record does not show whether the database was migrated: a second attempt starts from a database an earlier one migrated\. The gateway's owner must establish the schema the served flows ran on from offline evidence from before the first migration attempt, bound to those files independently of the live database; the live ledger is no such evidence, and a hold stays in force\./;
 
 for (const [when, migrated] of [['before the first migration commit', false], ['after a migration commit', true]]) {
   test(`round 2: a capture without its record and a pending record ${when}: refused with the remedy, the tree unchanged`, () => {
@@ -169,10 +169,103 @@ for (const [when, migrated] of [['before the first migration commit', false], ['
       assert.doesNotMatch(r.stdout, /CONFIGURATION_REACHED/);
       assert.ok(r.stderr.includes(`a migration attempt is recorded; refusing before anything is changed. The attempt's record: ${pending}.`), r.stderr);
       assert.match(r.stderr, REMEDY);
+      assert.doesNotMatch(r.stderr, /remove that pending-switch|database is untouched/);
       assert.deepEqual(g.manifest(), before, 'the gateway-side tree is unchanged');
     } finally { g.cleanup(); }
   });
 }
+
+// Recapture on a factory layout. A first upgrade was cut, its retry is recorded
+// at a ledger the first attempt advanced, and the legacy capture cannot be
+// found: its marker is absent, or names a capture that is gone. A new capture
+// would be recorded at the live ledger, which says nothing about the schema the
+// served files ran on. The deploy runs here from its first line up to the end
+// of the block that writes that record.
+const RECAPTURE_END = '# legacy capture compatibility end';
+const SERVED = '20261201T000000Z-previous';
+const RETRY = '20261202T000000Z';
+const swapHelper = require('./deploy-payload-swap');
+const markerOf = (g) => path.join(g.srv, 'payloads/.legacy-capture.json');
+const captures = (g) => fs.readdirSync(path.join(g.srv, 'payloads')).filter((p) => p.endsWith('-previous')).sort();
+const schemaRecords = (g) => fs.readdirSync(path.join(g.srv, 'payloads'))
+  .filter((p) => fs.existsSync(path.join(g.srv, 'payloads', p, 'compatibility.json'))).sort();
+
+// The served files captured at the ledger before the live head, and a credible
+// retry: it names that capture, starts at the live ledger and has a target above.
+function cutFactoryRetry(g) {
+  const live = ledger(g).split(',');
+  const head = Number(live.at(-1).split(':')[0]);
+  const from = live.slice(0, -1);
+  swapHelper.captureExisting(g.srv, SERVED, path.join(g.srv, 'flows.json'), g.gui);
+  swapHelper.writeCompatibility(g.srv, SERVED, from.at(-1).split(':')[0], from.join(','));
+  fs.mkdirSync(path.join(g.srv, 'payloads', RETRY));
+  swapHelper.writePendingSwitch(g.srv, RETRY, String(head + 1), [...live, `${head + 1}:${'a'.repeat(64)}`].join(','), String(head), live.join(','), [], SERVED);
+  return { live: live.join(','), head: String(head), pending: path.join(g.srv, 'payloads', RETRY, 'pending-switch.json') };
+}
+
+// The published swap helper is the one file the deploy changes before this.
+const gatewayTree = (g) => Object.fromEntries(Object.entries(g.manifest()).filter(([rel]) => rel !== 'srv/node-red/.payload-swap.js'));
+
+for (const [label, lose, kept] of [
+  ['the marker is missing', (g) => fs.rmSync(markerOf(g)), [SERVED]],
+  ['the marker is stale and its capture is gone', (g) => fs.rmSync(path.join(g.srv, 'payloads', SERVED), { recursive: true }), []],
+]) {
+  test(`recapture: a credible factory retry survives and ${label}: refused before the evidence is moved or rewritten`, () => {
+    const g = gateway({ layout: 'image' });
+    try {
+      const { live, head, pending } = cutFactoryRetry(g);
+      lose(g);
+      // The boot holds this state for the owner; the deploy must not end that.
+      assert.match(swapHelper.bootSchemaDecision(g.srv, g.gui, head, live), /the schema the served flows ran on cannot be established/);
+      assert.equal(swapHelper.readPayloadState(g.srv).state, 'held');
+      const before = gatewayTree(g);
+      const record = fs.readFileSync(pending, 'utf8');
+
+      const r = runPrefix(g, RECAPTURE_END, 'echo PREFIX_REACHED');
+
+      assert.deepEqual(captures(g), kept, 'no new capture');
+      assert.deepEqual(schemaRecords(g), kept, 'no schema record derived from the live ledger');
+      assert.equal(fs.existsSync(markerOf(g)), kept.length === 0, 'no new marker, and a stale one stays where it is');
+      assert.deepEqual(fs.readdirSync(path.join(g.srv, 'payloads')).filter((p) => p.includes('.stale-')), [], 'the marker is not moved aside');
+      assert.equal(fs.readFileSync(pending, 'utf8'), record, 'the pending record is kept');
+      assert.notEqual(r.status, 0, r.stdout + r.stderr);
+      assert.doesNotMatch(r.stdout, /PREFIX_REACHED/);
+      assert.ok(r.stderr.includes(`a migration attempt is recorded (${pending})`), r.stderr);
+      assert.match(r.stderr, /refusing to capture the served files/);
+      assert.match(r.stderr, /offline evidence from before the first migration attempt/);
+      assert.match(r.stderr, /refusing before any file is replaced/);
+      assert.doesNotMatch(r.stderr, /[Rr]un the deploy again|remove that pending-switch|rm -f/);
+      assert.equal(swapHelper.readPayloadState(g.srv).state, 'held', 'the hold stands');
+      assert.deepEqual(gatewayTree(g), before, 'the gateway-side tree is byte-identical');
+    } finally { g.cleanup(); }
+  });
+}
+
+test('recapture: a fresh factory gateway without a pending record is captured at the live ledger', () => {
+  const g = gateway({ layout: 'image' });
+  try {
+    const r = runPrefix(g, RECAPTURE_END, 'echo PREFIX_REACHED');
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /PREFIX_REACHED/);
+    const [capture] = captures(g);
+    assert.equal(captures(g).length, 1);
+    assert.equal(JSON.parse(fs.readFileSync(markerOf(g), 'utf8')).stamp, capture);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(g.srv, 'payloads', capture, 'compatibility.json'), 'utf8')).schema_ledger, ledger(g));
+  } finally { g.cleanup(); }
+});
+
+test('recapture: a stale marker without a pending record is moved aside and the capture starts fresh, as before', () => {
+  const g = gateway({ layout: 'image' });
+  try {
+    swapHelper.captureExisting(g.srv, SERVED, path.join(g.srv, 'flows.json'), g.gui);
+    fs.rmSync(path.join(g.srv, 'payloads', SERVED), { recursive: true });
+    const r = runPrefix(g, RECAPTURE_END, 'echo PREFIX_REACHED');
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /WARN: stale legacy-capture marker/);
+    assert.equal(captures(g).length, 1);
+    assert.notEqual(captures(g)[0], SERVED);
+  } finally { g.cleanup(); }
+});
 
 test('round 2: an empty schema record counts as missing: completed, and the retry activates', () => {
   const g = gateway({ layout: 'image' });
