@@ -737,8 +737,9 @@ test('factory: a recapture at the live ledger cannot hide a recorded stamped cut
   assertHazardsStamped(g);
 });
 
-for (const [label, recaptureFirst, cut, reason] of [
+for (const [label, recaptureFirst, cut, reason, lostHazards] of [
   ['recapture before a stamped retry', true, { stamp: 3 }, /capture was recorded after the database advanced/],
+  ['recapture before a stamped retry with unavailable fingerprints', true, { stamp: 3 }, /pending-switch\.json.*cannot prove when the capture was recorded/, true],
   ['recapture after a stamped retry', false, { stamp: 3 }, /capture was recorded after the database advanced/],
   ['recapture after an unstamped retry', false, { commit: 3 }, /names payloads\/.*-previous as the served payload, not payloads\/recaptured/],
 ]) {
@@ -746,6 +747,7 @@ for (const [label, recaptureFirst, cut, reason] of [
     const g = await factoryGateway();
     const legacy = require(olderHelper());
     factoryAttempt(g, FIRST);
+    if (lostHazards) rewriteJson(payload(g, FIRST, 'pending-switch.json'), (r) => ({ ...r, boot_owned: null }));
     assert.equal(migrate(g.db, cut).signal, 'SIGKILL');
     const live = schema(g.db);
     assert.equal(live.head, '73');
@@ -772,15 +774,55 @@ for (const [label, recaptureFirst, cut, reason] of [
     assert.equal(records[0].served_stamp, servedStamp);
     assert.equal(records[0].from_ledger, live.ledger);
     assert.equal(Object.hasOwn(records[0], 'since_ledger'), false);
-    assert.deepEqual(records[0].boot_owned, g.owned);
-    const stored = storedFingerprints(g.db);
-    assert.equal(records[0].boot_owned.some((entry) => stored.get(`${entry.type} ${entry.name}`) === entry.fingerprint), cut.stamp === 3);
+    assert.deepEqual(records[0].boot_owned, lostHazards ? null : g.owned);
+    if (!lostHazards) {
+      const stored = storedFingerprints(g.db);
+      assert.equal(records[0].boot_owned.some((entry) => stored.get(`${entry.type} ${entry.name}`) === entry.fingerprint), cut.stamp === 3);
+    }
 
     assertFactoryHeld(g, /schema the served flows ran on cannot be established/);
     assert.match(fs.readFileSync(path.join(g.root, 'DEPLOY-HELD'), 'utf8'), reason);
     if (cut.stamp) assertHazardsStamped(g);
   });
 }
+
+for (const [label, change, reason] of [
+  ['a malformed earlier ledger', (r) => ({ ...r, since_ledger: '70:bad' }), /cannot prove when the capture was recorded/],
+  ['a malformed fingerprint list', (r) => ({ ...r, boot_owned: [null] }), /cannot prove when the capture was recorded/],
+  ['a standalone unnamed record', (r) => ({ ...r, served_stamp: '' }), /is invalid/],
+  ['a standalone unreadable record', null, /is unreadable/],
+]) {
+  test(`factory: a capture at the live ledger with ${label} is held`, async () => {
+    const g = await factoryGateway();
+    factoryAttempt(g, FIRST);
+    const file = payload(g, FIRST, 'pending-switch.json');
+    if (change) rewriteJson(file, change);
+    else fs.writeFileSync(file, '{"format":2');
+    assertFactoryHeld(g, new RegExp(`schema the served flows ran on cannot be established.*pending-switch\\.json.*${reason.source}`), { head: '70' });
+  });
+}
+
+test('factory: a matched retry at the live ledger cannot hide an unreadable earlier record', async () => {
+  const g = await factoryGateway();
+  factoryAttempt(g, FIRST);
+  fs.writeFileSync(payload(g, FIRST, 'pending-switch.json'), '{"format":2');
+  factoryAttempt(g, RETRY);
+  const [retry] = swap.readPendingSwitches(g.root);
+  assert.equal(retry.since_ledger, g.from.ledger);
+  assert.equal(retry.boot_owned, null);
+  assertFactoryHeld(g, /schema the served flows ran on cannot be established.*pending-switch\.json is unreadable/, { head: '70' });
+});
+
+test('factory: a capture at the live ledger with a matching earlier ledger starts without fingerprints', async () => {
+  const g = await factoryGateway();
+  factoryAttempt(g, FIRST);
+  rewriteJson(payload(g, FIRST, 'pending-switch.json'), (r) => ({ ...r, boot_owned: null }));
+  const before = pendingOf(g);
+  const r = boot(g);
+  assert.equal(r.started, true, r.log);
+  assert.equal(swap.readPayloadState(g.root), null);
+  assert.deepEqual(pendingOf(g), before);
+});
 
 test('factory: cut after commit 73 before its stamp: starts unverified; after the real 0.8.0 boot node the retry completes', async () => {
   const g = await factoryGateway();

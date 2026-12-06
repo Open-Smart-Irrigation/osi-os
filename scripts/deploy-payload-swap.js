@@ -2110,20 +2110,30 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
   const firstCut = (record) => properSubset(dbLedger, record.schema_ledger) && properSubset(record.from_ledger, dbLedger);
   const startsAtLive = (record) => record.from_ledger === dbLedger && properSubset(dbLedger, record.schema_ledger);
   const reached = credible.find((record) => record.schema_ledger === dbLedger && properSubset(record.from_ledger, dbLedger));
+  let rejectedMatchingCapture = false;
   if (factory && factory.compat && factory.compat.schema_ledger === dbLedger) {
     const atLive = credible.filter(startsAtLive);
     // Older format-2 writers carried stamped hazards without the earlier ledger.
-    const predatesCapture = reached || credible.some(firstCut) || atLive.some((record) =>
+    const predatesCapture = reached || others.some(firstCut) || atLive.some((record) =>
       (record.format === 2 && ledgerHead(record.since_ledger) !== null && properSubset(record.since_ledger, dbLedger)) ||
       (Array.isArray(record.boot_owned) && record.boot_owned.some((o) =>
         typeof o?.fingerprint === 'string' && stored.get(`${o.type} ${o.name}`) === o.fingerprint)));
     if (predatesCapture) {
       factory.problem = `payloads/${factory.stamp}'s capture was recorded after the database advanced`;
-    } else if (atLive.some((record) => record.served_stamp !== factory.stamp)) {
-      factory.problem = conflictingRecords(root, factory, credible);
     } else {
-      return null;
+      // An older matching retry without fingerprints has no way to vouch for
+      // the capture. With an earlier ledger the writer can account for it.
+      const uncertain = atLive.find(({ since_ledger: since, boot_owned: owned }) => {
+        if (since !== undefined && since !== dbLedger) return true;
+        if (owned === null) return since === undefined;
+        return !Array.isArray(owned) || owned.some((o) => typeof o?.type !== 'string' ||
+          typeof o.name !== 'string' || typeof o.fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(o.fingerprint));
+      });
+      factory.problem = conflictingRecords(root, factory, credible) ||
+        (uncertain ? `payloads/${uncertain.payload_stamp}/${PENDING_SWITCH} cannot prove when the capture was recorded` : '');
+      if (!factory.problem) return null;
     }
+    rejectedMatchingCapture = true;
     factory.compat = null;
   }
   // The payload the served files are, for the rules below: the active one, or
@@ -2161,9 +2171,9 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
   // not. A from-ledger equal to the live one is a first cut or a retry, and
   // nothing tells them apart.
   const unproven = factory && !servedCompat && (reached || credible.find((record) => firstCut(record) || startsAtLive(record)));
-  if (unproven) {
+  if (unproven || rejectedMatchingCapture) {
     return holdFor(`${unforwardable ? `${unforwardable}; ` : ''}the schema the served flows ran on cannot be established (${factory.problem})`,
-      unproven.payload_stamp, unproven.schema_head, contradicted !== null ? undefined : [
+      unproven?.payload_stamp || '', unproven?.schema_head || '', contradicted !== null ? undefined : [
         "Keep payloads/ as it is, the pending-switch record and the legacy capture included: they are the evidence. The gateway's owner must establish that schema independently of the current database before a deploy can continue.",
         "keep payloads/ as it is; the gateway's owner must establish that schema",
       ]);
