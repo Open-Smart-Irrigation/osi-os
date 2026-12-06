@@ -303,7 +303,7 @@ const ConfigPanel: React.FC<{
   const reportedNoAnswer = (err: unknown, opens: boolean): boolean => {
     if (!isUnknownValveOutcome(err)) return false;
     if (opens && isNoAnswerTimeout(err)) holdValveOpen(device.deveui);
-    setError(tv(opens ? 'commandNoAnswer.open' : 'commandNoAnswer.other'));
+    setNoAnswer(tv(opens ? 'commandNoAnswer.open' : 'commandNoAnswer.other'));
     onUpdate();
     return true;
   };
@@ -329,6 +329,8 @@ const ConfigPanel: React.FC<{
   const [flushReturnPosition, setFlushReturnPosition] = useState<'OPEN' | 'CLOSE'>('OPEN');
   const [flushPercentageInput, setFlushPercentageInput] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // Kept apart from the transient error: a no-answer stays on screen until the panel is dismissed.
+  const [noAnswer, setNoAnswer] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const recognizedModel = getRecognizedStregaModel(device);
   const isMotorized = recognizedModel === 'MOTORIZED';
@@ -818,6 +820,7 @@ const ConfigPanel: React.FC<{
         )}
       </div>
       {info && <p className="text-[var(--text-tertiary)] text-xs mt-3 px-1">{info}</p>}
+      {noAnswer && <p role="status" className="text-[var(--warn-text)] text-xs mt-2 px-1">{noAnswer}</p>}
       {error && <p className="text-[var(--error-text)] text-xs mt-2 px-1">{error}</p>}
     </div>
   );
