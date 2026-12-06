@@ -34,13 +34,13 @@ const device = {
 const CASES = [
   { name: 'timed open', placeholder: '10', value: '7', send: 'stregaValve.applyTimedAction', keyPrefix: 'timed',
     method: 'setTimedAction', payload: { action: 'OPEN', unit: 'minutes', amount: 7 }, failed: 'stregaValve.failedTimedAction',
-    selects: [['stregaValve.actionOpen', 'CLOSE'], ['stregaValve.minutes', 'hours']] },
+    selects: [['stregaValve.actionOpen', 'CLOSE'], ['stregaValve.minutes', 'hours']], closeSelect: 'stregaValve.actionOpen' },
   { name: 'partial open', placeholder: '50', value: '40', send: 'stregaValve.applyPartial', keyPrefix: 'partial',
     method: 'setPartialOpening', payload: { action: 'OPEN', percentage: 40 }, failed: 'stregaValve.failedPartial',
-    selects: [['stregaValve.partialOpen', 'CLOSE']] },
+    selects: [['stregaValve.partialOpen', 'CLOSE']], closeSelect: null },
   { name: 'flush', placeholder: '30', value: '20', send: 'stregaValve.applyFlush', keyPrefix: 'flush',
     method: 'setFlushing', payload: { returnPosition: 'OPEN', percentage: 20 }, failed: 'stregaValve.failedFlush',
-    selects: [['stregaValve.returnOpen', 'CLOSE']] },
+    selects: [['stregaValve.returnOpen', 'CLOSE']], closeSelect: null },
 ] as const;
 
 function expectNothingSent() {
@@ -80,7 +80,7 @@ beforeEach(() => {
   for (const command of Object.values(stregaAPI)) vi.mocked(command as () => Promise<void>).mockReset().mockResolvedValue(undefined);
 });
 
-describe.each(CASES)('STREGA settings panel: $name', ({ placeholder, value, send, keyPrefix, method, payload, failed, selects }) => {
+describe.each(CASES)('STREGA settings panel: $name', ({ placeholder, value, send, keyPrefix, method, payload, failed, selects, closeSelect }) => {
   const command = () => vi.mocked(stregaAPI[method] as (...args: unknown[]) => Promise<void>);
   const fill = () => fireEvent.change(screen.getByPlaceholderText(placeholder), { target: { value } });
   const armButton = () => screen.getByRole('button', { name: send });
@@ -203,6 +203,22 @@ describe.each(CASES)('STREGA settings panel: $name', ({ placeholder, value, send
     expect(armButton()).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'cancel' })).not.toBeInTheDocument();
     expectOneSend();
+
+    // Council R1-S1: a closing action armed and cancelled during the hold must not drop the warning.
+    if (closeSelect) {
+      const direction = selectShowing(closeSelect);
+      fireEvent.change(direction, { target: { value: 'CLOSE' } });
+      fireEvent.click(armButton());
+      expect(confirm()).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'cancel' }));
+      expect(panelOpen()).toBe(true);
+      expect(screen.getByText('commandNoAnswer.open')).toBeInTheDocument();
+      expect(isValveOpenHeld(EUI)).toBe(true);
+      fireEvent.change(direction, { target: { value: 'OPEN' } });
+      expect(armButton()).toBeDisabled();
+      expect(screen.getByText('commandNoAnswer.open')).toBeInTheDocument();
+      expectOneSend();
+    }
   });
 
   it('shows a refusal and needs a new confirmation before anything is sent again', async () => {
