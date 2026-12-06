@@ -1816,7 +1816,7 @@ function writePendingSwitch(root, stamp, schemaHead, schemaLedger, fromHead, fro
     if (prior) refused.push(...refusedRetries(root, { ...prior, payload_stamp: other }));
     const start = prior && sinceLedger(prior);
     if (prior?.format === 2 && (prior.since_ledger === null || (prior.since_ledger === undefined &&
-      prior.boot_owned === null && prior.served_stamp === servedStamp && prior.from_ledger === String(fromLedger)))) {
+      prior.boot_owned === null && prior.from_ledger === String(fromLedger)))) {
       since = null;
     } else if (since !== null && typeof start === 'string' && properSubset(start, since)) {
       since = start;

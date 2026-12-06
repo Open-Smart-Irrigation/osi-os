@@ -745,6 +745,7 @@ for (const [label, recaptureFirst, cut, reason, lostHazards, replaceRetry] of [
   ['recapture before a stamped retry with unavailable fingerprints', true, { stamp: 3 }, /pending-switch\.json.*cannot prove when the capture was recorded/, true],
   ['recapture with unavailable fingerprints followed by a newer retry', true, { stamp: 3 }, /pending-switch\.json.*cannot prove when the capture was recorded/, true, true],
   ['recapture after a stamped retry', false, { stamp: 3 }, /capture was recorded after the database advanced/],
+  ['recapture after an older null-fingerprint retry, then a replacement', false, { stamp: 3 }, /pending-switch\.json.*cannot prove when the capture was recorded/, true, true],
   ['recapture after an unstamped retry', false, { commit: 3 }, /names payloads\/.*-previous as the served payload, not payloads\/recaptured/],
 ]) {
   test(`factory: the older helper's ${label} cannot approve startup`, async () => {
@@ -784,7 +785,11 @@ for (const [label, recaptureFirst, cut, reason, lostHazards, replaceRetry] of [
       assert.equal(records[0].boot_owned.some((entry) => stored.get(`${entry.type} ${entry.name}`) === entry.fingerprint), cut.stamp === 3);
     }
 
-    if (replaceRetry) factoryAttempt(g, RETRY2, { servedStamp });
+    if (replaceRetry) {
+      assert.equal(swap.legacyCapturePreflight(g.root, g.flowsPath, g.guiRoot), null);
+      assert.equal(swap.legacyCaptureStamp(g.root, g.flowsPath, g.guiRoot), 'recaptured');
+      factoryAttempt(g, RETRY2, { servedStamp: 'recaptured' });
+    }
     assertFactoryHeld(g, /schema the served flows ran on cannot be established/);
     assert.match(fs.readFileSync(path.join(g.root, 'DEPLOY-HELD'), 'utf8'), reason);
     if (replaceRetry) {
