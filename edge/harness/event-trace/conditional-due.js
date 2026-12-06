@@ -178,7 +178,12 @@ function orderControl(trace) {
 // one, and the final rows alone cannot satisfy it.
 function orderedEvidence(trace) {
   const raw = trace.raw;
-  const transportPhase = row => { try { return JSON.parse(row.transport_json)?.phase; } catch { return undefined; } };
+  const { command, expectation = command, receiptA, receiptB } = trace.identities;
+  assert(command && expectation && receiptA && receiptB, 'ordered evidence needs owner and receipt identities');
+  const readTransport = row => {
+    try { return JSON.parse(row.transport_json); }
+    catch { return null; }
+  };
   const find = (label, from, predicate) => {
     const index = raw.findIndex((event, i) => i > from && predicate(event));
     assert(index > from, 'ordered evidence missing: ' + label);
@@ -186,35 +191,48 @@ function orderedEvidence(trace) {
   };
   const occurrence = state => event => event.type === 'sql-effect' &&
     event.table === 'irrigation_occurrences' && event.row.device_eui === valveA && event.row.state === state;
+  const isExpectation = event => event.type === 'sql-effect' && event.table === 'valve_actuation_expectations';
+  const transportA = phase => event => isExpectation(event) && event.row.device_eui === valveA &&
+    event.row.command_id === command && event.row.expectation_id === expectation &&
+    readTransport(event.row)?.phase === phase;
   const checkpoint = id => event => event.type === 'checkpoint' && event.id === id;
   const arrivalA = event => event.type === 'radio-arrival' && event.rpc === 'enqueue' && event.eui === valveA;
   const steps = {};
   steps.reserved = find('A RESERVED commit', -1, occurrence('RESERVED'));
   steps.heldA = find('A held before enqueue', steps.reserved, checkpoint('reservation-committed'));
   steps.manualAWaiting = find('manual A waits on the held writer', steps.heldA, checkpoint('manual-a-waiting'));
-  steps.acceptedB = find('B acceptance commit', steps.manualAWaiting, event => event.type === 'sql-effect' &&
-    event.table === 'valve_actuation_expectations' && event.row.device_eui === valveB &&
-    transportPhase(event.row) === 'ACCEPTED');
-  steps.receiptB = find('B HTTP receipt', steps.manualAWaiting, event =>
+  steps.acceptedB = find('B acceptance commit', steps.manualAWaiting, event => {
+    if (!isExpectation(event) || event.row.device_eui !== valveB) return false;
+    const transport = readTransport(event.row);
+    return transport?.phase === 'ACCEPTED' && transport.queue_id === receiptB;
+  });
+  steps.receiptB = find('B HTTP receipt', steps.acceptedB, event =>
     event.type === 'http-result' && event.id === 'manual-b' && event.status === 202);
-  steps.progressB = find('B progress during the hold', Math.max(steps.acceptedB, steps.receiptB),
+  steps.progressB = find('B progress during the hold', steps.receiptB,
     checkpoint('other-valve-committed-during-hold'));
   steps.cut = find('pre-enqueue process cut', steps.progressB, event => event.type === 'backend-cut');
   const beforeCut = raw.slice(0, steps.cut);
   assert(!beforeCut.some(arrivalA), 'A reached the radio before the cut');
   assert(!beforeCut.some(occurrence('ATTEMPTED')), 'A was attempted before the cut');
-  steps.attempted = find('replayed A ATTEMPTED commit', steps.cut, occurrence('ATTEMPTED'));
-  steps.arrivalA = find('A radio arrival', steps.attempted, arrivalA);
+  assert(!beforeCut.some(transportA('INTENT')) && !beforeCut.some(transportA('ATTEMPTED')),
+    'A transport was claimed before the cut');
+  steps.intentA = find('A transport INTENT commit', steps.cut, transportA('INTENT'));
+  steps.attempted = find('replayed A ATTEMPTED commit', steps.intentA, occurrence('ATTEMPTED'));
+  steps.attemptA = find('A transport ATTEMPTED commit', steps.attempted, transportA('ATTEMPTED'));
+  steps.arrivalA = find('A radio arrival', steps.attemptA, arrivalA);
   steps.ownerReplay = find('same owner replayed', steps.arrivalA, checkpoint('same-owner-replayed'));
   steps.manualAReplay = find('manual A waits on the replay', steps.ownerReplay, checkpoint('manual-a-waiting-on-replay'));
-  steps.refusal = find('same-device refusal', steps.manualAReplay, event => event.type === 'http-result' &&
+  steps.acceptedA = find('A acceptance commit', steps.manualAReplay, event =>
+    transportA('ACCEPTED')(event) && readTransport(event.row).queue_id === receiptA);
+  steps.sent = find('A SENT commit', steps.acceptedA, event =>
+    occurrence('SENT')(event) && event.row.queue_id === receiptA);
+  steps.refusal = find('same-device refusal', steps.sent, event => event.type === 'http-result' &&
     event.id === 'manual-a-during-replay' && event.status === 409 && event.code === 'valve_busy');
-  steps.sent = find('A SENT commit', steps.arrivalA, occurrence('SENT'));
-  steps.receipts = find('both receipts committed', Math.max(steps.refusal, steps.sent), checkpoint('both-receipts-committed'));
+  steps.receipts = find('both receipts committed', steps.refusal, checkpoint('both-receipts-committed'));
   assert.equal(raw.filter(arrivalA).length, 1, 'A needs exactly one enqueue');
   const commands = new Set(raw.filter(event => event.type === 'sql-effect' && event.table === 'irrigation_occurrences')
     .map(event => event.row.command_id).filter(id => id != null));
-  assert.equal(commands.size, 1, 'one occurrence owner across both processes');
+  assert.deepEqual([...commands], [command], 'one occurrence owner across both processes');
   return steps;
 }
 

@@ -11,15 +11,30 @@ const root = path.resolve(__dirname, '../../..');
 const goDir = path.join(root, 'edge/go/cmd/osi-edge');
 const nodeDir = path.join(root, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
 const command = 'c0000000-0000-4000-8000-000000000001';
-const occurrence = state => ({
+const owner = 'e0000000-0000-4000-8000-000000000001';
+const receiptA = 'queue-a';
+const receiptB = 'queue-b';
+const occurrence = (state, queue_id = null) => ({
   type: 'sql-effect', table: 'irrigation_occurrences', operation: 'UPDATE',
-  row: { state, device_eui: valveA, command_id: command },
+  row: { state, device_eui: valveA, command_id: command, queue_id },
 });
 const radio = { type: 'radio-arrival', rpc: 'enqueue', eui: valveA };
 const reserved = occurrence('RESERVED');
 const attempted = occurrence('ATTEMPTED');
-const sent = occurrence('SENT');
+const sent = occurrence('SENT', receiptA);
 const checkpoint = id => ({ type: 'checkpoint', id });
+const transport = (device_eui, phase, queue_id = null) => ({
+  type: 'sql-effect', table: 'valve_actuation_expectations', operation: 'UPDATE',
+  row: { device_eui, command_id: command, expectation_id: owner,
+    transport_json: JSON.stringify({ phase, queue_id }) },
+});
+const intentA = transport(valveA, 'INTENT');
+const attemptA = transport(valveA, 'ATTEMPTED');
+const acceptA = transport(valveA, 'ACCEPTED', receiptA);
+const acceptB = transport(valveB, 'ACCEPTED', receiptB);
+const replyB = { type: 'http-result', id: 'manual-b', status: 202, code: null };
+const cut = { type: 'backend-cut', id: 'after-committed-reservation', signal: 'SIGKILL' };
+const refuseA = { type: 'http-result', id: 'manual-a-during-replay', status: 409, code: 'valve_busy' };
 
 // The oracle order the driver records, reduced to the events the checks read.
 function oracleRaw() {
@@ -28,25 +43,26 @@ function oracleRaw() {
     checkpoint('reservation-committed'),
     checkpoint('manual-a-waiting'),
     { type: 'radio-arrival', rpc: 'enqueue', eui: valveB },
-    { type: 'sql-effect', table: 'valve_actuation_expectations', operation: 'UPDATE',
-      row: { device_eui: valveB, transport_json: JSON.stringify({ phase: 'ACCEPTED' }) } },
-    { type: 'http-result', id: 'manual-b', status: 202, code: null },
+    acceptB,
+    replyB,
     checkpoint('other-valve-committed-during-hold'),
-    { type: 'backend-cut', id: 'after-committed-reservation', signal: 'SIGKILL' },
+    cut,
+    intentA,
     attempted,
+    attemptA,
     radio,
     checkpoint('same-owner-replayed'),
     checkpoint('manual-a-waiting-on-replay'),
-    { type: 'http-result', id: 'manual-a-during-replay', status: 409, code: 'valve_busy' },
+    acceptA,
     sent,
+    refuseA,
     checkpoint('both-receipts-committed'),
   ];
 }
-const withRaw = raw => ({ scenario: 'conditional-due', identities: {}, raw });
-const move = (raw, from, to) => {
-  const copy = [...raw];
-  const [event] = copy.splice(from, 1);
-  copy.splice(to, 0, event);
+const withRaw = raw => ({ scenario: 'conditional-due', identities: { command, expectation: owner, receiptA, receiptB }, raw });
+const moveBefore = (raw, event, anchor) => {
+  const copy = raw.filter(item => item !== event);
+  copy.splice(copy.indexOf(anchor), 0, event);
   return copy;
 };
 
@@ -93,32 +109,52 @@ test('ordered evidence accepts the oracle order', () => {
 
 test('ordered evidence rejects B progress that commits only after the cut', () => {
   const raw = oracleRaw();
-  assert.throws(() => orderedEvidence(withRaw(move(raw, 4, 8))), /B progress during the hold|pre-enqueue process cut/);
+  assert.throws(() => orderedEvidence(withRaw(moveBefore(raw, acceptB, attempted))), /B HTTP receipt/);
+});
+
+test('ordered evidence rejects an HTTP 202 before the B acceptance commit', () => {
+  assert.throws(() => orderedEvidence(withRaw(moveBefore(oracleRaw(), replyB, acceptB))), /B HTTP receipt/);
 });
 
 test('ordered evidence rejects an A send before the cut', () => {
-  assert.throws(() => orderedEvidence(withRaw(move(oracleRaw(), 9, 6))), /A reached the radio before the cut/);
+  assert.throws(() => orderedEvidence(withRaw(moveBefore(oracleRaw(), radio, cut))), /A reached the radio before the cut/);
 });
 
 test('ordered evidence rejects an attempt committed after the radio arrival', () => {
-  assert.throws(() => orderedEvidence(withRaw(move(oracleRaw(), 8, 9))), /A radio arrival/);
+  assert.throws(() => orderedEvidence(withRaw(moveBefore(oracleRaw(), radio, attempted))), /A radio arrival/);
+});
+
+test('ordered evidence requires both A transport phases before the enqueue', () => {
+  const raw = oracleRaw();
+  for (const phase of [intentA, attemptA]) {
+    assert.throws(() => orderedEvidence(withRaw(raw.filter(event => event !== phase))), /A transport/);
+    assert.throws(() => orderedEvidence(withRaw(moveBefore(raw, phase, cut))), /A transport/);
+  }
+  assert.throws(() => orderedEvidence(withRaw(moveBefore(raw, radio, attemptA))), /A radio arrival/);
+});
+
+test('ordered evidence requires the matching acceptance and SENT before the refusal', () => {
+  const raw = oracleRaw();
+  const wrongReceipt = raw.map(event => event === acceptA ? transport(valveA, 'ACCEPTED', receiptB) : event);
+  assert.throws(() => orderedEvidence(withRaw(wrongReceipt)), /A acceptance commit/);
+  assert.throws(() => orderedEvidence(withRaw(moveBefore(raw, refuseA, sent))), /same-device refusal/);
 });
 
 test('ordered evidence rejects a second A enqueue', () => {
   const raw = oracleRaw();
-  raw.splice(13, 0, radio);
+  raw.splice(raw.indexOf(sent), 0, radio);
   assert.throws(() => orderedEvidence(withRaw(raw)), /exactly one enqueue/);
 });
 
 test('ordered evidence rejects a manual A that is admitted instead of refused', () => {
   const raw = oracleRaw();
-  raw[12] = { type: 'http-result', id: 'manual-a-during-replay', status: 202, code: null };
+  raw[raw.indexOf(refuseA)] = { ...refuseA, status: 202, code: null };
   assert.throws(() => orderedEvidence(withRaw(raw)), /same-device refusal/);
 });
 
 test('ordered evidence rejects a replay under a new occurrence owner', () => {
   const raw = oracleRaw();
-  raw[8] = { ...attempted, row: { ...attempted.row, command_id: 'c0000000-0000-4000-8000-000000000002' } };
+  raw[raw.indexOf(attempted)] = { ...attempted, row: { ...attempted.row, command_id: 'c0000000-0000-4000-8000-000000000002' } };
   assert.throws(() => orderedEvidence(withRaw(raw)), /one occurrence owner/);
 });
 
