@@ -148,4 +148,34 @@ describe('useGatewayModules journal release gate', () => {
   it('hides Journal when the settings request failed, and leaves the other modules visible', () => {
     expect(modulesFor({ error: new Error('network down') })).toEqual(ALL_VISIBLE);
   });
+
+  // SWR keeps the last successful response next to a later error. The three other modules keep what the
+  // gateway last reported, but a cached open Journal gate must not survive the failed request.
+  it('hides Journal when a cached open answer sits next to a failed revalidation, and keeps the other three cached values', () => {
+    expect(modulesFor({
+      data: {
+        gatewayTimezone: 'UTC',
+        dataModuleEnabled: false,
+        networkModuleEnabled: true,
+        gatewayHubModuleEnabled: false,
+        journalModuleEnabled: true,
+        journalUserSurface: true,
+        moduleDefaults: ALL_DEFAULTS_ON,
+      },
+      error: new Error('network down'),
+    })).toEqual({ data: false, network: true, gatewayHub: false, journal: false });
+  });
+
+  it('shows Journal for the same cached open answer when no request has failed', () => {
+    expect(modulesFor({
+      data: {
+        gatewayTimezone: 'UTC',
+        dataModuleEnabled: false,
+        networkModuleEnabled: true,
+        gatewayHubModuleEnabled: false,
+        journalUserSurface: true,
+        moduleDefaults: ALL_DEFAULTS_ON,
+      },
+    })).toEqual({ data: false, network: true, gatewayHub: false, journal: true });
+  });
 });

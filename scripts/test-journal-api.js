@@ -5025,3 +5025,29 @@ test('HTTP handler keeps 401 and 503 ahead of the uniform disabled answer, which
   assert.deepEqual(answers[0].headers, retainedHeaders,
     'the disabled answer must keep the CORS headers of the retained answers');
 });
+
+// The release gate's test seam (`options.userSurface`) must never be reachable from a request: no
+// shipped flow node and no module other than osi-journal/api.js itself may mention it.
+test('no shipped caller passes the userSurface test seam', () => {
+  const profiles = ['bcm2712', 'bcm2709'];
+  for (const profile of profiles) {
+    const base = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_' + profile + '/files/usr/share');
+    const flows = JSON.parse(fs.readFileSync(path.join(base, 'flows.json'), 'utf8'));
+    for (const node of flows) {
+      assert.ok(!JSON.stringify(node).includes('userSurface'), profile + ' flow node ' + node.id + ' must not mention userSurface');
+    }
+    const mentions = [];
+    (function walk(directory) {
+      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        if (entry.name === 'node_modules') continue;
+        const full = path.join(directory, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(?:js|json)$/.test(entry.name) && !/\.test\.js$/.test(entry.name) &&
+            fs.readFileSync(full, 'utf8').includes('userSurface')) {
+          mentions.push(path.relative(path.join(base, 'node-red'), full));
+        }
+      }
+    }(path.join(base, 'node-red')));
+    assert.deepEqual(mentions, ['osi-journal/api.js'], profile + ': only the journal API reads the seam');
+  }
+});

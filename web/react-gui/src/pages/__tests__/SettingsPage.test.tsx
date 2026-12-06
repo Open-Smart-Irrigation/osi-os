@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { SWRConfig } from 'swr';
+import { SWRConfig, useSWRConfig } from 'swr';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { irrigationZonesAPI, supportRequestsAPI } from '../../services/api';
@@ -361,6 +361,33 @@ describe('SettingsPage', () => {
     expect(moduleRows).toHaveLength(8);
     expect(moduleRows.some((row) => row.textContent?.includes('Field journal'))).toBe(false);
     expect(apiMocks.updateSystemSettings).not.toHaveBeenCalled();
+  });
+
+  // SWR keeps the last successful answer next to a later error. A cached open gate must not keep the
+  // Journal settings on screen once a revalidation has failed.
+  it('hides the journal switch and the detail level when a revalidation fails after an open answer', async () => {
+    function RevalidateSettings() {
+      const { mutate } = useSWRConfig();
+      return <button type="button" onClick={() => { void mutate('/api/system/settings').catch(() => undefined); }}>revalidate-settings</button>;
+    }
+    openJournalGate();
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <MemoryRouter>
+          <SettingsPage />
+          <RevalidateSettings />
+        </MemoryRouter>
+      </SWRConfig>,
+    );
+    await screen.findByRole('region', { name: 'Journal' });
+    expect(within(screen.getByRole('region', { name: 'Modules' })).getAllByRole('group')).toHaveLength(9);
+
+    apiMocks.getSystemSettings.mockReset();
+    apiMocks.getSystemSettings.mockRejectedValue(new Error('gateway unreachable'));
+    fireEvent.click(screen.getByRole('button', { name: 'revalidate-settings' }));
+
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Journal' })).not.toBeInTheDocument());
+    expect(within(screen.getByRole('region', { name: 'Modules' })).getAllByRole('group')).toHaveLength(8);
   });
 
   it('shows the journal switch only when the gateway reports the release gate open', async () => {
