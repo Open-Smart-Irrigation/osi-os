@@ -65,7 +65,8 @@ describe('useGatewayModules', () => {
           journalModuleEnabled: true,
         },
       },
-    })).toEqual({ data: false, network: false, gatewayHub: false, journal: true });
+      // Journal follows the release gate (journalUserSurface), not a declared preference default.
+    })).toEqual({ data: false, network: false, gatewayHub: false, journal: false });
   });
 
   it('prefers a stored value over the declared default', () => {
@@ -80,23 +81,25 @@ describe('useGatewayModules', () => {
           journalModuleEnabled: false,
         },
       },
-    })).toEqual({ data: false, network: false, gatewayHub: false, journal: true });
+      // A stored Journal opt-in no longer shows the Journal: the release gate decides.
+    })).toEqual({ data: false, network: false, gatewayHub: false, journal: false });
   });
 
   // A gateway older than this contract answers with neither the value nor the
-  // defaults. It has no hidden modules, so everything is visible.
-  it('falls back to visible for a gateway that declares no defaults', () => {
+  // defaults. It has no hidden modules, so everything is visible -- except the Journal,
+  // which only a gateway that reports its release gate open can show.
+  it('falls back to visible for a gateway that declares no defaults, except the Journal', () => {
     expect(modulesFor({ data: { gatewayTimezone: 'UTC' } }))
-      .toEqual({ data: true, network: true, gatewayHub: true, journal: true });
+      .toEqual({ data: true, network: true, gatewayHub: true, journal: false });
   });
 
   // An unreachable gateway is not evidence that a module was switched off, and a
   // dashboard with no way back to Data or Journal is worse than one showing an
   // entry point that turns out to be hidden. So: visible, but only once the
   // request has actually failed -- never before.
-  it('falls back to visible when the request failed and nothing was ever loaded', () => {
+  it('falls back to visible when the request failed and nothing was ever loaded, except the Journal', () => {
     expect(modulesFor({ error: new Error('network down') }))
-      .toEqual({ data: true, network: true, gatewayHub: true, journal: true });
+      .toEqual({ data: true, network: true, gatewayHub: true, journal: false });
   });
 
   // SWR keeps the last successful response alongside the error, so a gateway
@@ -114,5 +117,65 @@ describe('useGatewayModules', () => {
       },
       error: new Error('network down'),
     })).toEqual({ data: false, network: false, gatewayHub: false, journal: false });
+  });
+});
+
+// EB17 release gate: the Journal entry points follow the surface field the
+// gateway reports, never the stored preference (plan: EB17-4DEC-INTERFACE.md,
+// section 4). A stored true is hidden; a branch that ships the surface says so
+// explicitly; an unanswered or failed request hides Journal.
+describe('useGatewayModules journal release gate', () => {
+  const ALL_VISIBLE = { data: true, network: true, gatewayHub: true, journal: false };
+
+  it('hides Journal for a stored opt-in when the gateway reports a hidden surface', () => {
+    expect(modulesFor({
+      data: { gatewayTimezone: 'UTC', ...ALL_DEFAULTS_ON, journalUserSurface: false, moduleDefaults: ALL_DEFAULTS_ON },
+    })).toEqual(ALL_VISIBLE);
+  });
+
+  it('hides Journal for a stored opt-in when the gateway reports no surface field at all', () => {
+    expect(modulesFor({
+      data: { gatewayTimezone: 'UTC', ...ALL_DEFAULTS_ON, moduleDefaults: ALL_DEFAULTS_ON },
+    })).toEqual(ALL_VISIBLE);
+  });
+
+  it('shows Journal only when the gateway reports the surface as available', () => {
+    expect(modulesFor({
+      data: { gatewayTimezone: 'UTC', ...ALL_DEFAULTS_ON, journalModuleEnabled: false, journalUserSurface: true },
+    })).toEqual({ ...ALL_VISIBLE, journal: true });
+  });
+
+  it('hides Journal when the settings request failed, and leaves the other modules visible', () => {
+    expect(modulesFor({ error: new Error('network down') })).toEqual(ALL_VISIBLE);
+  });
+
+  // SWR keeps the last successful response next to a later error. The three other modules keep what the
+  // gateway last reported, but a cached open Journal gate must not survive the failed request.
+  it('hides Journal when a cached open answer sits next to a failed revalidation, and keeps the other three cached values', () => {
+    expect(modulesFor({
+      data: {
+        gatewayTimezone: 'UTC',
+        dataModuleEnabled: false,
+        networkModuleEnabled: true,
+        gatewayHubModuleEnabled: false,
+        journalModuleEnabled: true,
+        journalUserSurface: true,
+        moduleDefaults: ALL_DEFAULTS_ON,
+      },
+      error: new Error('network down'),
+    })).toEqual({ data: false, network: true, gatewayHub: false, journal: false });
+  });
+
+  it('shows Journal for the same cached open answer when no request has failed', () => {
+    expect(modulesFor({
+      data: {
+        gatewayTimezone: 'UTC',
+        dataModuleEnabled: false,
+        networkModuleEnabled: true,
+        gatewayHubModuleEnabled: false,
+        journalUserSurface: true,
+        moduleDefaults: ALL_DEFAULTS_ON,
+      },
+    })).toEqual({ data: false, network: true, gatewayHub: false, journal: true });
   });
 });

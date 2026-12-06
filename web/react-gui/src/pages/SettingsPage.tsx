@@ -9,6 +9,7 @@ import { ReadOnlyNotice } from '../components/ReadOnlyNotice';
 import { TimezoneInput } from '../components/farming/TimezoneInput';
 import { useScope } from '../contexts/ScopeContext';
 import { getApiErrorMessage, irrigationZonesAPI, supportRequestsAPI, systemSettingsAPI } from '../services/api';
+import type { UpdateSystemSettingsResult } from '../services/api';
 import type {
   SupportRequestArea,
   SupportRequestCreateRequest,
@@ -376,6 +377,11 @@ export function SettingsPage() {
   // moduleDefaults), so this page reads it from the response instead of keeping
   // a copy that a customer branch would have to flip a second time. The final
   // `true` only covers a gateway older than that contract.
+  // The Journal settings (the module switch and the detail level) belong to the hidden
+  // user surface: shown only while the gateway reports its release gate open.
+  // A failed settings request hides them too, even when SWR still holds an earlier open answer.
+  const showJournalSettings = systemSettings?.journalUserSurface === true && !systemSettingsError;
+
   const gatewayModuleEnabled = (field: GatewayModuleField): boolean =>
     systemSettings?.[field] ?? systemSettings?.moduleDefaults?.[field] ?? true;
 
@@ -399,6 +405,7 @@ export function SettingsPage() {
           networkModuleEnabled: result.networkModuleEnabled,
           gatewayHubModuleEnabled: result.gatewayHubModuleEnabled,
           journalModuleEnabled: result.journalModuleEnabled,
+          journalUserSurface: result.journalUserSurface === true,
           moduleDefaults: result.moduleDefaults ?? current?.moduleDefaults,
           [field]: result[field] ?? enabled,
         }),
@@ -431,6 +438,16 @@ export function SettingsPage() {
   const gatewayTimezoneValid = isValidTimeZone(gatewayTimezone.trim());
   const canSaveTimezone = gatewayTimezone.trim().length > 0 && gatewayTimezoneValid && !timezoneSaving && !applyingAllZones;
 
+  const cacheTimezoneSettings = ({ zonesUpdated: _zonesUpdated, ...settings }: UpdateSystemSettingsResult) =>
+    mutateSystemSettings(
+      (current) => ({
+        ...current,
+        ...settings,
+        journalUserSurface: settings.journalUserSurface === true,
+      }),
+      { revalidate: false },
+    );
+
   const saveGatewayTimezone = async () => {
     if (!canSaveTimezone || !systemSettingsWritable) return;
     setTimezoneNotice(null);
@@ -439,7 +456,7 @@ export function SettingsPage() {
     try {
       const result = await systemSettingsAPI.update({ gatewayTimezone: gatewayTimezone.trim() });
       setGatewayTimezoneInput(result.gatewayTimezone);
-      await mutateSystemSettings({ gatewayTimezone: result.gatewayTimezone }, { revalidate: false });
+      await cacheTimezoneSettings(result);
       setTimezoneNotice(t('timeZoneSaved'));
     } catch (error) {
       setTimezoneError(getApiErrorMessage(error, t('timeZoneSaveError')));
@@ -457,7 +474,7 @@ export function SettingsPage() {
     try {
       const result = await systemSettingsAPI.update({ gatewayTimezone: gatewayTimezone.trim(), applyToAllZones: true });
       setGatewayTimezoneInput(result.gatewayTimezone);
-      await mutateSystemSettings({ gatewayTimezone: result.gatewayTimezone }, { revalidate: false });
+      await cacheTimezoneSettings(result);
       const count = result.zonesUpdated;
       setTimezoneNotice(t(
         count === 1 ? 'timeZoneApplyAllSuccess_one' : 'timeZoneApplyAllSuccess_other',
@@ -683,7 +700,7 @@ export function SettingsPage() {
               {gatewayModuleRow('dataModuleEnabled', 'dataModule')}
               {gatewayModuleRow('networkModuleEnabled', 'networkModule')}
               {gatewayModuleRow('gatewayHubModuleEnabled', 'gatewayHub')}
-              {gatewayModuleRow('journalModuleEnabled', 'journalModule')}
+              {showJournalSettings && gatewayModuleRow('journalModuleEnabled', 'journalModule')}
             </>}
           </div>
           {moduleNotice && (
@@ -707,7 +724,7 @@ export function SettingsPage() {
           />
         </Section>
 
-        {!publicSimulatorBuild && <Section title={t('journalTitle')}>
+        {!publicSimulatorBuild && showJournalSettings && <Section title={t('journalTitle')}>
           <SegmentedControl
             label={t('journalDetailLevel')}
             value={preferences.journalDetailLevel}

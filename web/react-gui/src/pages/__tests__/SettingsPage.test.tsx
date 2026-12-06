@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { SWRConfig } from 'swr';
+import { SWRConfig, useSWRConfig } from 'swr';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { irrigationZonesAPI, supportRequestsAPI } from '../../services/api';
@@ -183,6 +183,20 @@ function renderSettings() {
   );
 }
 
+// EB17: the Journal settings (the module switch and the detail level) belong to the hidden Journal
+// surface. They appear only when the gateway reports its release gate open; a stored preference
+// alone never shows them. Tests of those controls open the gate this way.
+function openJournalGate() {
+  apiMocks.getSystemSettings.mockResolvedValue({
+    gatewayTimezone: 'UTC',
+    dataModuleEnabled: true,
+    networkModuleEnabled: true,
+    gatewayHubModuleEnabled: true,
+    journalModuleEnabled: true,
+    journalUserSurface: true,
+  });
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   document.documentElement.removeAttribute('data-theme');
@@ -287,10 +301,11 @@ describe('SettingsPage', () => {
     expect(document.documentElement.dataset.theme).toBe('dark');
   });
 
-  it('renders the journal detail level control with exactly Quick and Full (no Research)', () => {
+  it('renders the journal detail level control with exactly Quick and Full (no Research)', async () => {
+    openJournalGate();
     renderSettings();
 
-    const journal = screen.getByRole('region', { name: 'Journal' });
+    const journal = await screen.findByRole('region', { name: 'Journal' });
     expect(within(journal).getByRole('button', { name: 'Quick' })).toBeInTheDocument();
     expect(within(journal).getByRole('button', { name: 'Full' })).toBeInTheDocument();
     expect(within(journal).queryByRole('button', { name: 'Research' })).not.toBeInTheDocument();
@@ -299,10 +314,11 @@ describe('SettingsPage', () => {
       .toBeInTheDocument();
   });
 
-  it('persists the selected journal detail level preference', () => {
+  it('persists the selected journal detail level preference', async () => {
+    openJournalGate();
     renderSettings();
 
-    const journal = screen.getByRole('region', { name: 'Journal' });
+    const journal = await screen.findByRole('region', { name: 'Journal' });
     fireEvent.click(within(journal).getByRole('button', { name: 'Full' }));
 
     expect(readDisplayPreferences().journalDetailLevel).toBe('full_record');
@@ -314,13 +330,75 @@ describe('SettingsPage', () => {
   // Research was dropped as a selectable setting, but a pre-existing install
   // may still have it stored — it must resolve to Full (the closest
   // surviving option), never crash or leave nothing selected.
-  it('maps a legacy stored research_observation preference to Full', () => {
+  it('maps a legacy stored research_observation preference to Full', async () => {
+    openJournalGate();
     window.localStorage.setItem('osi.journal.detailLevel', 'research_observation');
     renderSettings();
 
-    const journal = screen.getByRole('region', { name: 'Journal' });
+    const journal = await screen.findByRole('region', { name: 'Journal' });
     expect(within(journal).getByRole('button', { name: 'Full' })).toHaveAttribute('aria-pressed', 'true');
     expect(within(journal).getByRole('button', { name: 'Quick' })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  // EB17: a stored opt-in does not bring the Journal settings back. The gateway's release gate decides,
+  // and the stored preference row is left alone (this page never writes it unless the switch is shown).
+  it('hides the journal switch and the detail level for a stored opt-in while the release gate is closed', async () => {
+    apiMocks.getSystemSettings.mockResolvedValue({
+      gatewayTimezone: 'UTC',
+      dataModuleEnabled: true,
+      networkModuleEnabled: true,
+      gatewayHubModuleEnabled: true,
+      journalModuleEnabled: true,
+      journalUserSurface: false,
+    });
+    renderSettings();
+    await waitFor(() => expect(apiMocks.getSystemSettings).toHaveBeenCalled());
+    // Let the settings response settle before judging absence.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(screen.queryByRole('region', { name: 'Journal' })).not.toBeInTheDocument();
+    const moduleRows = within(screen.getByRole('region', { name: 'Modules' })).getAllByRole('group');
+    expect(moduleRows).toHaveLength(8);
+    expect(moduleRows.some((row) => row.textContent?.includes('Field journal'))).toBe(false);
+    expect(apiMocks.updateSystemSettings).not.toHaveBeenCalled();
+  });
+
+  // SWR keeps the last successful answer next to a later error. A cached open gate must not keep the
+  // Journal settings on screen once a revalidation has failed.
+  it('hides the journal switch and the detail level when a revalidation fails after an open answer', async () => {
+    function RevalidateSettings() {
+      const { mutate } = useSWRConfig();
+      return <button type="button" onClick={() => { void mutate('/api/system/settings').catch(() => undefined); }}>revalidate-settings</button>;
+    }
+    openJournalGate();
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <MemoryRouter>
+          <SettingsPage />
+          <RevalidateSettings />
+        </MemoryRouter>
+      </SWRConfig>,
+    );
+    await screen.findByRole('region', { name: 'Journal' });
+    expect(within(screen.getByRole('region', { name: 'Modules' })).getAllByRole('group')).toHaveLength(9);
+
+    apiMocks.getSystemSettings.mockReset();
+    apiMocks.getSystemSettings.mockRejectedValue(new Error('gateway unreachable'));
+    fireEvent.click(screen.getByRole('button', { name: 'revalidate-settings' }));
+
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Journal' })).not.toBeInTheDocument());
+    expect(within(screen.getByRole('region', { name: 'Modules' })).getAllByRole('group')).toHaveLength(8);
+  });
+
+  it('shows the journal switch only when the gateway reports the release gate open', async () => {
+    openJournalGate();
+    renderSettings();
+
+    await waitFor(() => {
+      const moduleRows = within(screen.getByRole('region', { name: 'Modules' })).getAllByRole('group');
+      expect(moduleRows).toHaveLength(9);
+      expect(moduleRows[8].textContent).toContain('Field journal');
+    });
   });
 
   it('exposes the intended module defaults and warning copy', () => {
@@ -331,7 +409,7 @@ describe('SettingsPage', () => {
     expect(within(modules).getByText('Prediction advisory')).toBeInTheDocument();
     expect(within(modules).getByText('Experimental, do not use for production!')).toBeInTheDocument();
     const moduleRows = within(modules).getAllByRole('group');
-    expect(moduleRows).toHaveLength(9);
+    expect(moduleRows).toHaveLength(8);
     expect(moduleRows.map((row) => row.textContent)).toEqual([
       expect.stringContaining('Prediction advisory'),
       expect.stringContaining('Water balance'),
@@ -341,7 +419,6 @@ describe('SettingsPage', () => {
       expect.stringContaining('Data view'),
       expect.stringContaining('Network'),
       expect.stringContaining('Gateway'),
-      expect.stringContaining('Field journal'),
     ]);
     expect(within(moduleRows[0]).getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
     expect(within(moduleRows[1]).getByRole('button', { name: 'On' })).toHaveAttribute('aria-pressed', 'true');
@@ -352,16 +429,15 @@ describe('SettingsPage', () => {
     expect(within(moduleRows[5]).getByRole('button', { name: 'On' })).toHaveAttribute('aria-pressed', 'true');
     expect(within(moduleRows[6]).getByRole('button', { name: 'On' })).toHaveAttribute('aria-pressed', 'true');
     expect(within(moduleRows[7]).getByRole('button', { name: 'On' })).toHaveAttribute('aria-pressed', 'true');
-    expect(within(moduleRows[8]).getByRole('button', { name: 'On' })).toHaveAttribute('aria-pressed', 'true');
   });
 
-  // Phil, 2026-09-17: each of the four gateway-level modules carries an
+  // Phil, 2026-09-17: each of the gateway-level modules carries an
   // "experimental only" marker, styled like the prediction-advisory badge.
-  it('marks all four gateway-level modules experimental and no others', () => {
+  it('marks the three gateway-level modules shown by default experimental and no others', () => {
     renderSettings();
 
     const moduleRows = within(screen.getByRole('region', { name: 'Modules' })).getAllByRole('group');
-    for (const index of [5, 6, 7, 8]) {
+    for (const index of [5, 6, 7]) {
       expect(within(moduleRows[index]).getByText('Experimental only')).toBeInTheDocument();
     }
     for (const index of [0, 1, 2, 3, 4]) {
@@ -396,7 +472,6 @@ describe('SettingsPage', () => {
     [5, 'dataModuleEnabled'],
     [6, 'networkModuleEnabled'],
     [7, 'gatewayHubModuleEnabled'],
-    [8, 'journalModuleEnabled'],
   ])('writes module row %i through the gateway settings API, not localStorage', async (index, field) => {
     apiMocks.updateSystemSettings.mockResolvedValueOnce({
       gatewayTimezone: 'UTC',
@@ -422,6 +497,51 @@ describe('SettingsPage', () => {
     expect(irrigationZonesAPI.disableAllSchedules).not.toHaveBeenCalled();
   });
 
+  it('writes the journal switch through the gateway settings API only while the release gate is open', async () => {
+    openJournalGate();
+    apiMocks.updateSystemSettings.mockResolvedValueOnce({
+      gatewayTimezone: 'UTC',
+      zonesUpdated: 0,
+      dataModuleEnabled: true,
+      networkModuleEnabled: true,
+      gatewayHubModuleEnabled: true,
+      journalModuleEnabled: false,
+      journalUserSurface: true,
+    });
+    renderSettings();
+
+    await waitFor(() => expect(within(screen.getByRole('region', { name: 'Modules' })).getAllByRole('group')).toHaveLength(9));
+    const moduleRows = within(screen.getByRole('region', { name: 'Modules' })).getAllByRole('group');
+    fireEvent.click(within(moduleRows[8]).getByRole('button', { name: 'Off' }));
+
+    await waitFor(() => expect(apiMocks.updateSystemSettings).toHaveBeenCalledWith({ journalModuleEnabled: false }));
+    expect(window.localStorage.getItem('osi.modules.journal')).toBeNull();
+  });
+
+  it('hides the journal when a successful module write omits the release gate', async () => {
+    openJournalGate();
+    apiMocks.updateSystemSettings.mockResolvedValueOnce({
+      gatewayTimezone: 'UTC',
+      zonesUpdated: 0,
+      dataModuleEnabled: false,
+      networkModuleEnabled: true,
+      gatewayHubModuleEnabled: true,
+      journalModuleEnabled: true,
+    });
+    renderSettings();
+
+    await screen.findByRole('region', { name: 'Journal' });
+    const modules = screen.getByRole('region', { name: 'Modules' });
+    const rows = within(modules).getAllByRole('group');
+    const dataOff = within(rows[5]).getByRole('button', { name: 'Off' });
+    fireEvent.click(dataOff);
+
+    await waitFor(() => expect(dataOff).toHaveAttribute('aria-pressed', 'true'));
+    expect(screen.queryByRole('region', { name: 'Journal' })).not.toBeInTheDocument();
+    expect(within(modules).getAllByRole('group')).toHaveLength(8);
+    expect(apiMocks.updateSystemSettings).toHaveBeenCalledWith({ dataModuleEnabled: false });
+  });
+
   it('reflects modules already switched off on the gateway', async () => {
     apiMocks.getSystemSettings.mockResolvedValue({
       gatewayTimezone: 'UTC',
@@ -434,7 +554,7 @@ describe('SettingsPage', () => {
 
     await waitFor(() => {
       const moduleRows = within(screen.getByRole('region', { name: 'Modules' })).getAllByRole('group');
-      for (const index of [5, 6, 7, 8]) {
+      for (const index of [5, 6, 7]) {
         expect(within(moduleRows[index]).getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
       }
     });
@@ -446,7 +566,7 @@ describe('SettingsPage', () => {
 
     await waitFor(() => {
       const moduleRows = within(screen.getByRole('region', { name: 'Modules' })).getAllByRole('group');
-      for (const index of [5, 6, 7, 8]) {
+      for (const index of [5, 6, 7]) {
         expect(within(moduleRows[index]).getByRole('button', { name: 'On' })).toHaveAttribute('aria-pressed', 'true');
       }
     });
@@ -457,7 +577,7 @@ describe('SettingsPage', () => {
     renderSettings();
 
     const moduleRows = within(screen.getByRole('region', { name: 'Modules' })).getAllByRole('group');
-    for (const index of [5, 6, 7, 8]) {
+    for (const index of [5, 6, 7]) {
       fireEvent.click(within(moduleRows[index]).getByRole('button', { name: 'Off' }));
     }
 
@@ -649,6 +769,35 @@ describe('SettingsPage', () => {
       applyToAllZones: true,
     }));
     expect(await within(timeZone).findByText('Updated 3 zones to Europe/Zurich.')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['Save', { journalUserSurface: true }, 'Time zone saved'],
+    ['Apply to all zones', { journalUserSurface: true }, 'Updated 3 zones to Europe/Zurich.'],
+    ['Save', {}, 'Time zone saved'],
+    ['Apply to all zones', {}, 'Updated 3 zones to Europe/Zurich.'],
+  ] as const)('%s uses the Journal gate from the time zone response %j', async (action, gate, notice) => {
+    openJournalGate();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    apiMocks.updateSystemSettings.mockResolvedValueOnce({
+      gatewayTimezone: 'Europe/Zurich',
+      zonesUpdated: 3,
+      ...gate,
+    });
+    renderSettings();
+
+    await screen.findByRole('region', { name: 'Journal' });
+    const timeZone = screen.getByRole('region', { name: 'Time zone' });
+    fireEvent.change(within(timeZone).getByLabelText('Gateway time zone'), { target: { value: 'Europe/Zurich' } });
+    fireEvent.click(within(timeZone).getByRole('button', { name: action }));
+
+    expect(await within(timeZone).findByText(notice)).toBeInTheDocument();
+    const journal = screen.queryByRole('region', { name: 'Journal' });
+    if ('journalUserSurface' in gate) {
+      expect(journal).toBeInTheDocument();
+    } else {
+      expect(journal).not.toBeInTheDocument();
+    }
   });
 });
 

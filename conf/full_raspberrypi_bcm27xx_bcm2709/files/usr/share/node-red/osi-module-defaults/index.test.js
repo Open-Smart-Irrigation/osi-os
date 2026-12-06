@@ -146,3 +146,21 @@ test('no consumer keeps its own copy of a module key or default', () => {
     assert.doesNotMatch(source, /MODULE_OFF_VALUES\s*=/, rel + ' must take the off-value set from osi-module-defaults');
   }
 });
+
+// EB17 (0.9): the Journal user surface is hidden by a release gate that is separate from the stored preference.
+test('the journal release gate is closed and does not touch the preference default', () => {
+  assert.equal(defaults.JOURNAL_USER_SURFACE_IN_RELEASE, false, 'the 0.9 release hides the Journal user surface');
+  assert.equal(defaults.MODULE_DEFAULTS.journalModuleEnabled, true, 'the raw preference default is unchanged');
+  assert.equal(defaults.interpretStoredValue('journal_module_enabled', '1'), true, 'a stored opt-in still reads as on');
+  assert.equal(defaults.interpretStoredValue('journal_module_enabled', '0'), false);
+  assert.equal(defaults.interpretStoredValue('journal_module_enabled', null), true);
+});
+
+test('the journal API and the settings route take the release gate from this package', () => {
+  const nodeRed = path.resolve(__dirname, '..');
+  for (const rel of ['osi-journal/api.js', 'osi-system-settings/api.js']) {
+    const source = fs.readFileSync(path.join(nodeRed, rel), 'utf8');
+    assert.match(source, /JOURNAL_USER_SURFACE_IN_RELEASE[^;]*require\('\.\.\/osi-module-defaults'\)/s, rel);
+    assert.doesNotMatch(source, /JOURNAL_USER_SURFACE_IN_RELEASE\s*=/, rel + ' must not declare its own copy');
+  }
+});

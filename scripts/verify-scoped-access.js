@@ -912,6 +912,34 @@ function judgeOutcome(label, trace, how, knownGap) {
   return failures;
 }
 
+// The 0.9 Journal release gate (EB17): with the shipped gate closed, every
+// /api/journal route answers one uniform 404 journal_module_disabled after the
+// bearer is proven and before any scope decision, database read or write. The
+// ordinary checks for these entries run with the gate open (probeEntry's default),
+// so both paths are proven and no entry is exempted.
+const JOURNAL_ROUTE_URL = /^\/api\/journal\//;
+
+async function checkJournalGateClosed(flows, entry, label, probeOptions) {
+  const failures = [];
+  const trace = await probeEntry(flows, entry, { ...probeOptions, journalGate: 'closed' });
+  for (const reason of trace.unanalysable) failures.push(`${label} journal gate cannot be analysed: ${reason}`);
+  if (trace.decisions.length) failures.push(`${label} journal gate: makes ${trace.decisions.length} scope decision(s) before the closed answer`);
+  // The scope checks allow resolution reads. The closed Journal gate permits no database work.
+  const accesses = new Set(trace.accesses.map(({ node, what }) => `${node}: ${what}`));
+  for (const { node, events } of trace.steps) {
+    for (const event of events) {
+      if (event.kind === 'db-open') accesses.add(`${node}: ${event.what}`);
+      if (event.kind === 'sql') accesses.add(`${node}: ${event.sqlKind} ${event.sql}`);
+    }
+  }
+  for (const access of accesses) failures.push(`${label} journal gate: ${access} before the closed answer`);
+  const answers = trace.responses.map((response) => `${response.status}:${response.payload && response.payload.error}`);
+  if (answers.length !== 1 || answers[0] !== '404:journal_module_disabled') {
+    failures.push(`${label} journal gate: expected one 404 journal_module_disabled answer, saw ${JSON.stringify(answers)}`);
+  }
+  return failures;
+}
+
 async function checkOutcome(flows, entry, label, probeOptions) {
   const failures = [];
   const knownGap = KNOWN_OUTCOME_GAPS.get(entry.id);
@@ -1184,6 +1212,10 @@ async function findFailures(flows, profileLabel, allowlist = ALLOWLIST, options 
       terminalLinkIns,
       fixture: REQUEST_FIXTURES[entry.id],
     };
+
+    if (entry.method !== 'options' && JOURNAL_ROUTE_URL.test(String(entry.url || ''))) {
+      failures.push(...await checkJournalGateClosed(flows, entry, label, probeOptions));
+    }
 
     if (CORS_PREFLIGHT_ENTRIES.has(entry.id) && entry.method === 'options') {
       const trace = await probeEntry(flows, entry, probeOptions);

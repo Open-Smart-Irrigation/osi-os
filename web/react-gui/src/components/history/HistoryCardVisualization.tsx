@@ -16,6 +16,7 @@ import { SoilIrrigationResponseView } from './visualizations/SoilIrrigationRespo
 import { SoilLineChartView } from './visualizations/SoilLineChartView';
 import { SoilProfileView } from './visualizations/SoilProfileView';
 import { useJournalMarkers } from './useJournalMarkers';
+import { useGatewayModules } from '../../hooks/useGatewayModules';
 import { JournalMarkerLane } from '../journal/markers/JournalMarkerLane';
 import type {
   HistoryAdvancedResponse,
@@ -99,7 +100,10 @@ export const HistoryCardVisualization: React.FC<HistoryCardVisualizationProps> =
   const shouldRenderTimeChart = shouldRenderSoilLineChart || shouldRenderDendroGrowth ||
     shouldRenderDendroLineChart || shouldRenderEnvironmentLineChart || shouldRenderDailyMinMax;
   const journalZoneUuid = cardZoneUuid(card);
-  const journalMarkersEnabled = shouldRenderTimeChart && Boolean(journalZoneUuid) && Boolean(chartWindow);
+  // The Journal is hidden in 0.9 (EB17): no marker request while the gateway's release gate is closed,
+  // while it has not answered, or when the settings request failed.
+  const journalSurfaceOpen = useGatewayModules()?.journal === true;
+  const journalMarkersEnabled = journalSurfaceOpen && shouldRenderTimeChart && Boolean(journalZoneUuid) && Boolean(chartWindow);
   const journalMarkers = useJournalMarkers({
     zoneUuid: journalZoneUuid,
     fromMs: chartWindow?.fromMs ?? NaN,

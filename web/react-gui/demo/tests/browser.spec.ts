@@ -311,7 +311,7 @@ test('valve text and compact tooltip work in every language, with unclipped iden
 test('settings hides all explicitly experimental module controls', async ({page}) => {
   await page.goto('/');const app=page.frameLocator('#app');
   await openSettingsFromHeader(app,'Settings');
-  await expect(app.locator('[data-experimental-module="true"]')).toHaveCount(5);
+  await expect(app.locator('[data-experimental-module="true"]')).toHaveCount(4);
   for(const label of ['Prediction advisory','Data view','Network','Gateway','Field journal']) {
     await expect(app.getByRole('group',{name:label,exact:true})).toHaveCount(0);
   }
