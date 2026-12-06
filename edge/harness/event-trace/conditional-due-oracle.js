@@ -66,6 +66,21 @@ if (process.env.OSI_ORACLE_READY_FILE) {
         const id = req.headers['x-osi-trace-stimulus'];
         if (!id) return middleware.call(this, req, res, next);
         record('http-entry', id);
+        if (id === 'manual-b') {
+          // The landed audit-visibility read, at the same pre-header
+          // boundary the Go eventtrace hook uses.
+          const writeHead = res.writeHead;
+          res.writeHead = function (status, ...rest) {
+            if (status === 202) {
+              const result = require('node:child_process').spawnSync('sqlite3',
+                ['-readonly', '-json', path.join(run, 'data/db/farming.db')],
+                { input: fs.readFileSync(path.join(__dirname, 'audit-visibility.sql')), timeout: 1000, encoding: 'utf8' });
+              if (result.status === 0 && result.stdout) record('http-202-visible', id, { evidence: JSON.parse(result.stdout) });
+              else record('http-202-visibility-failed', id);
+            }
+            return writeHead.call(this, status, ...rest);
+          };
+        }
         return context.run(id, () => middleware.call(this, req, res, next));
       };
     } else if (['runDue', 'discoverCandidates', 'reconcileProjections'].every(key => Object.hasOwn(value, key))) {

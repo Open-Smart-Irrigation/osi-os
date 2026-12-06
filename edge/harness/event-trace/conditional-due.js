@@ -72,16 +72,32 @@ function oracleDrift() {
 
 // Stock builds must be byte-identical to the base: every Go change since the
 // base is an added file whose first line confines it to eventtrace builds.
-function stockGoUnchanged() {
-  const changes = git('diff', '--name-status', '--no-renames', base, 'HEAD', '--', 'edge/go').split('\n').filter(Boolean);
-  const added = changes.map(line => {
+// Existing eventtrace-only files the slice may modify, with their base blobs.
+// Each must stay eventtrace-only at both ends; no other Go file may change.
+const TAGGED_MODIFIABLE = {
+  'edge/go/cmd/osi-edge/event_trace.go': 'dc3ad876645e5bc5bad883fd81a32f3585046d32',
+};
+
+function stockGoUnchanged(head = 'HEAD') {
+  const changes = git('diff', '--name-status', '--no-renames', base, head, '--', 'edge/go').split('\n').filter(Boolean);
+  const tagged = (ref, file) => git('show', ref + ':' + file).split('\n')[0] === '//go:build eventtrace';
+  const added = [], modified = [];
+  for (const line of changes) {
     const [status, file] = line.split('\t');
-    assert.equal(status, 'A', 'stock Go source changed: ' + line);
-    assert.match(file, /\.go$/, 'non-Go file added under edge/go: ' + file);
-    assert.equal(git('show', 'HEAD:' + file).split('\n')[0], '//go:build eventtrace', file + ' is not eventtrace-only');
-    return file;
-  });
-  return { added, blobs: Object.fromEntries(added.map(file => [file, git('rev-parse', 'HEAD:' + file)])) };
+    assert.match(file, /\.go$/, 'non-Go file changed under edge/go: ' + file);
+    assert(!file.endsWith('_test.go'), 'test file changed under edge/go: ' + file);
+    if (status === 'A') {
+      assert(tagged(head, file), file + ' is not eventtrace-only');
+      added.push(file);
+    } else {
+      assert.equal(status, 'M', 'stock Go source changed: ' + line);
+      assert.equal(git('rev-parse', base + ':' + file), TAGGED_MODIFIABLE[file], 'stock Go source changed: ' + line);
+      assert(tagged(base, file) && tagged(head, file), file + ' is not eventtrace-only at both ends');
+      modified.push(file);
+    }
+  }
+  const files = added.concat(modified);
+  return { added, modified, blobs: Object.fromEntries(files.map(file => [file, git('rev-parse', head + ':' + file)])) };
 }
 
 function prepareFixture(out) {
@@ -126,6 +142,53 @@ function prepareFixture(out) {
   return { file, dueAt };
 }
 
+// The base fixture plus a stored, valid, never-attempted RESERVED owner for
+// valve A, then the policy and schedule moved to Europe/Zurich. The shapes
+// follow the golden Node reservation (expiry = due + 31 min). The local start
+// moves two hours later so the Zurich calendar row is not yet due.
+function prepareDriftFixture(out) {
+  const fixture = prepareFixture(out);
+  const db = new DatabaseSync(fixture.file);
+  try {
+    const due = new Date(fixture.dueAt);
+    const iso = minutes => new Date(due.getTime() + minutes * 60000).toISOString();
+    const command = 'd0000000-0000-4000-8000-00000000d1f7';
+    const expectation = 'e0000000-0000-4000-8000-00000000d1f7';
+    const qualification = { qualified: true, identity: 'synthetic-conditional-trace', margin_seconds: 0 };
+    const snapshot = { version: 1, fPort: 2, data: Buffer.from([0x41, 5]).toString('base64'), bytes_hex: '4105',
+      confirmed: false, encrypted: false, provenance: { source: 'local_encoder', encoder: 'strega-v1' },
+      encoded_duration_seconds: 300, effect_class: 'SELF_CLOSING_OPEN', snapshot_version: 1, anchor_at: fixture.dueAt,
+      device_eui: valveA, interval_minutes: 10, interval_source: 'documented_default', allowance_minutes: 31,
+      latest_physical_start_at: iso(31), calculated_queue_expires_at: iso(31), explicit_expiry_at: iso(31),
+      queue_expires_at: iso(31), future_effect_end: iso(36), exclusion_end_at: iso(96), minimum_gap_minutes: 60,
+      qualification, qualification_context: { device_eui: valveA, identity: qualification.identity },
+      reservation_end_at: iso(36), expires_at: iso(31) };
+    const evidence = { due_at: fixture.dueAt, timezone: 'UTC', policy_uuid: 'due-trace-policy', schedule_uuid: 'due-trace-schedule',
+      policy_sync_version: 1, schedule_sync_version: 1, reason: 'condition_met', qualification,
+      minimum_gap_minutes: 60, exclusion_end_at: iso(96), effect_snapshot: snapshot };
+    const local = due.toISOString();
+    db.exec('BEGIN');
+    db.prepare(`INSERT INTO irrigation_occurrences(schedule_uuid,local_date,local_time,policy_uuid,zone_uuid,device_eui,due_at,
+      expires_at,policy_revision,schedule_revision,policy_sync_version,schedule_sync_version,decision,decision_reason,
+      decision_evidence_json,decision_at,requested_duration_minutes,effective_duration_minutes,command_id,state,
+      reservation_start_at,reservation_end_at,reserved_minutes,claimed_at)
+      VALUES ('due-trace-schedule',?,?,'due-trace-policy','trace-zone',?,?,?,1,1,1,1,'IRRIGATE','condition_met',?,?,5,5,?,
+      'RESERVED',?,?,5,?)`).run(local.slice(0, 10), local.slice(11, 16), valveA, fixture.dueAt, iso(31),
+      JSON.stringify(evidence), fixture.dueAt, command, fixture.dueAt, iso(36), fixture.dueAt);
+    db.prepare(`INSERT INTO valve_actuation_expectations(expectation_id,device_eui,zone_id,command_id,commanded_at,
+      commanded_duration_seconds,expected_close_at,volume_source,reconciliation_state,created_at,trigger,transport_json)
+      VALUES (?,?,110,?,?,300,?,'unknown','PENDING_OBSERVATION',?,'conditional',?)`).run(expectation, valveA, command,
+      fixture.dueAt, iso(5), fixture.dueAt, JSON.stringify({ explicit_expiry_at: iso(31), effect_snapshot: snapshot }));
+    db.prepare("UPDATE irrigation_policies SET timezone='Europe/Zurich' WHERE policy_uuid='due-trace-policy'").run();
+    db.prepare("UPDATE valve_schedules SET timezone='Europe/Zurich', start_time=? WHERE schedule_uuid='due-trace-schedule'")
+      .run(iso(120).slice(11, 16));
+    db.exec('COMMIT; PRAGMA wal_checkpoint(TRUNCATE)');
+  } finally {
+    db.close();
+  }
+  return { ...fixture, drift: { timezone: 'Europe/Zurich', command: 'd0000000-0000-4000-8000-00000000d1f7' } };
+}
+
 function observe(run, fixture) {
   const trace = { scenario: 'conditional-due', identities: {}, raw: [],
     fixtureSha256: sha256File(fixture.file), fixtureDue: fixture.dueAt };
@@ -140,6 +203,7 @@ function observe(run, fixture) {
   const owner = db.prepare(OWNER_SQL);
   const owners = db.prepare('SELECT count(*) AS n FROM valve_actuation_expectations WHERE command_id=?');
   const ownerCount = db.prepare('SELECT count(*) AS n FROM valve_actuation_expectations WHERE UPPER(device_eui)=?');
+  const runtimeState = db.prepare('SELECT last_trusted_tick_at, last_decided_due_at FROM irrigation_runtime_state WHERE singleton_id=1');
   const acceptedB = db.prepare(`SELECT json_extract(transport_json,'$.queue_id') AS queue_id
     FROM valve_actuation_expectations WHERE device_eui=? AND json_extract(transport_json,'$.phase')='ACCEPTED'`);
   return {
@@ -152,6 +216,7 @@ function observe(run, fixture) {
     },
     acceptedB: () => acceptedB.get(valveB)?.queue_id,
     ownerCount: device => ownerCount.get(device).n,
+    runtimeState: () => ({ ...(runtimeState.get() ?? {}) }),
     emit(event) {
       sql.drain(trace.raw);
       trace.raw.push(event);
@@ -228,7 +293,11 @@ function orderedEvidence(trace) {
   });
   steps.receiptB = find('B HTTP receipt', steps.acceptedB, event =>
     event.type === 'http-result' && event.id === 'manual-b' && event.status === 202);
-  steps.progressB = find('B progress during the hold', steps.receiptB,
+  // Read by a detached connection inside the backend at the 202 header
+  // boundary, so an early 202 followed by a commit cannot satisfy it.
+  steps.headerB = find('B acceptance visible before its 202 headers', steps.receiptB, event =>
+    event.type === 'checkpoint' && event.id === 'b-header-visibility' && event.accepted === true && event.queueId === receiptB);
+  steps.progressB = find('B progress during the hold', steps.headerB,
     checkpoint('other-valve-committed-during-hold'));
   steps.cut = find('pre-enqueue process cut', steps.progressB, event => event.type === 'backend-cut');
   const beforeCut = raw.slice(0, steps.cut);
@@ -271,6 +340,8 @@ function nodeRuntime(generation) {
     if (event.kind === 'writer-wait' || event.kind === 'writer-enter') return [{ kind: event.kind, id: event.id, valve: event.valve }];
     if (event.kind === 'enqueue-returned' && event.accepted) return [{ kind: 'due-sent' }];
     if (event.kind === 'due-complete') return [{ kind: 'due-complete', result: event.result }];
+    if (event.kind === 'http-202-visible') return [{ kind: 'pre-header', id: event.id, rows: event.evidence }];
+    if (event.kind === 'http-202-visibility-failed') return [{ kind: 'pre-header', id: event.id, rows: null }];
     return [];
   });
 }
@@ -284,6 +355,9 @@ function goRuntime(generation) {
     if (event.kind === 'valve-writer-enter') return [{ kind: 'writer-enter', id: event.key }];
     if (event.kind === 'conditional-due-sent') return [{ kind: 'due-sent' }];
     if (event.kind === 'conditional-due-deferred') return [{ kind: 'deferred', id: event.key }];
+    if (event.kind === 'conditional-due-recovered-unknown') return [{ kind: 'recovered-unknown' }];
+    if (event.kind === 'http-202-visible') return [{ kind: 'pre-header', id: event.key, rows: event.evidence }];
+    if (event.kind === 'http-202-visibility-failed') return [{ kind: 'pre-header', id: event.key, rows: null }];
     return [];
   });
 }
@@ -306,12 +380,12 @@ function nodeSide(wrapper, oracleNode) {
   return {
     name: 'node-red',
     runtime: nodeRuntime,
-    async start(generation, radio, hold) {
+    async start(generation, radio, hold, env = {}) {
       write(path.join(generation, 'conditional-due.json'), { url: radio.url, valve: valveA, hold });
       const previous = process.env.OSI_ORACLE_NODE;
       process.env.OSI_ORACLE_NODE = wrapper;
       try {
-        backend = await startNodeRed({ run: generation, scoped: true, reuseDb: true });
+        backend = await startNodeRed({ run: generation, scoped: true, reuseDb: true, extraEnv: env });
       } finally {
         if (previous === undefined) delete process.env.OSI_ORACLE_NODE;
         else process.env.OSI_ORACLE_NODE = previous;
@@ -345,13 +419,15 @@ function goSide(binary) {
   return {
     name: 'go',
     runtime: goRuntime,
-    async start(generation, radio, hold) {
+    async start(generation, radio, hold, env = {}) {
       const diagnostics = path.join(generation, 'runtime.jsonl');
       const { proc, evidence } = prepareGoSelection(generation);
       if (hold) fs.writeFileSync(path.join(generation, 'hold-conditional-' + hold), '');
+      // event_trace.go reads the landed pre-header query beside its trace file.
+      fs.copyFileSync(path.join(__dirname, 'audit-visibility.sql'), path.join(generation, 'audit-visibility.sql'));
       backend = await startCommand({ run: generation, command: [binary], reuseDb: true, scoped: true, bootRunner: true,
         extraEnv: { CHIRPSTACK_API_URL: radio.url, OSI_EDGE_EVENT_TRACE: diagnostics, OSI_EDGE_PROC_ROOT: proc, GOMAXPROCS: '2',
-          OSI_TRACE_CONDITIONAL_DUE: '1', OSI_TRACE_CONDITIONAL_QUALIFIED: valveA } });
+          OSI_TRACE_CONDITIONAL_DUE: '1', OSI_TRACE_CONDITIONAL_QUALIFIED: valveA, ...env } });
       assert(fs.existsSync(diagnostics), 'Go candidate needs the eventtrace build tag');
       return { port: backend.http, binary: sha256File(binary), selection: evidence };
     },
@@ -382,11 +458,11 @@ async function runScenario(run, side, scenario, fixture) {
   const result = (id, received) => emit({ type: 'http-result', id, status: received.status,
     code: JSON.parse(received.raw).error ?? null });
   let number = 0;
-  async function start(hold) {
+  async function start(hold, env) {
     generation = path.join(run, 'generation-' + ++number);
     fs.mkdirSync(generation);
     fs.symlinkSync('../data', path.join(generation, 'data'), 'dir');
-    const started = await side.start(generation, radio, hold);
+    const started = await side.start(generation, radio, hold, env);
     port = started.port;
     trace.backendSha256 = started.binary;
     if (started.selection) (trace.selections ??= []).push(started.selection);
@@ -401,6 +477,8 @@ async function runScenario(run, side, scenario, fixture) {
     if (scenario === 'replay') await replayScenario();
     else if (scenario === 'precommit') await precommitScenario();
     else if (scenario === 'lost-reply') await lostReplyScenario();
+    else if (scenario === 'ambiguous-reply') await ambiguousReplyScenario();
+    else if (scenario === 'durable-timezone-drift') await timezoneDriftScenario();
     else throw new Error('unknown scenario ' + scenario);
   } finally {
     try { await side.stop(); }
@@ -447,6 +525,14 @@ async function runScenario(run, side, scenario, fixture) {
     const [receiptB] = radio.queue(valveB);
     assert(receiptB);
     assert.equal(capture.acceptedB(), receiptB);
+    // The backend read B's committed state on a detached connection at the
+    // 202 header boundary; bind it to B's acceptance journal row.
+    const header = await wait('pre-header', 'manual-b');
+    const accepted = trace.raw.find(event => event.type === 'sql-effect' && event.table === 'valve_actuation_expectations' &&
+      event.row.device_eui === valveB && event.row.transport_json?.includes('"' + receiptB + '"'));
+    const visibility = headerVisibility(header.rows, receiptB, accepted?.journalSeq);
+    trace.preHeaderB = { rows: header.rows, ...visibility };
+    checkpoint('b-header-visibility', { accepted: visibility.accepted && visibility.journalOrdered, queueId: receiptB });
     assert.equal(early, undefined, 'manual A finished while the due worker held its writer');
     await wait('writer-enter', 'manual-b');
     assert(!runtime().some(event => event.kind === 'writer-enter' && event.id === 'manual-a-before-cut'));
@@ -546,6 +632,91 @@ async function runScenario(run, side, scenario, fixture) {
     assert.equal(JSON.parse(capture.expectation(attempted.command_id).transport_json).phase, 'UNKNOWN');
     checkpoint('attempt-recovered-unknown', { command: attempted.command_id });
   }
+
+  // The RPC returns a deadline error while the process lives. The frame is
+  // in the stand-in queue, so the attempt is ambiguous and must never resend.
+  async function ambiguousReplyScenario() {
+    radio.arm('ambiguous-reply', 'enqueue', valveA);
+    await start(null, { OSI_CHIRPSTACK_GRPC_DEADLINE_MS: '3000' });
+    await until('held A reply', radio.held, 35000);
+    const [attempted] = occurrenceA();
+    assert.equal(attempted?.state, 'ATTEMPTED');
+    const command = attempted.command_id;
+    const owner = capture.expectation(command);
+    trace.identities.command = command;
+    if (owner.expectation_id !== command) trace.identities.expectation = owner.expectation_id;
+    const [receiptA] = radio.queue(valveA);
+    trace.identities.receiptA = receiptA;
+    checkpoint('attempt-committed-reply-held', { command });
+    await until('client deadline cancelled the held RPC', () => radio.cancelled(), 15000);
+    radio.abandon();
+    await until('ambiguous return settled', () => JSON.parse(capture.expectation(command).transport_json).phase === 'UNKNOWN', 15000);
+    // Node leaves the occurrence ATTEMPTED; the Go slice settles it UNKNOWN
+    // in the same transaction. KNOWN_DIFFERENCES names this explicitly.
+    trace.ambiguousOccurrenceState = occurrenceA()[0].state;
+    checkpoint('ambiguous-return-settled', { transport: 'UNKNOWN' });
+    await cut('after-ambiguous-return');
+    await start(null);
+    await wait('timer', undefined, 40000);
+    await sleep(5000);
+    assert.equal(JSON.parse(capture.expectation(command).transport_json).phase, 'UNKNOWN');
+    checkpoint('no-resend-after-restart', { command });
+  }
+
+  // A stored, valid, never-attempted RESERVED owner whose policy moved off
+  // UTC. The Go slice must defer it with no write, send or checkpoint
+  // advance; the Node outcome is recorded, not required.
+  async function timezoneDriftScenario() {
+    const [stored] = occurrenceA();
+    assert.equal(stored?.state, 'RESERVED');
+    trace.identities.command = stored.command_id;
+    const identity = [stored.schedule_uuid, stored.local_date, stored.local_time].join('|');
+    await start(null);
+    await wait('timer', undefined, 40000);
+    if (side.name === 'go') await wait('deferred', identity + '=timezone_not_ported', 10000);
+    await sleep(5000);
+    const [after] = occurrenceA();
+    const transport = JSON.parse(capture.expectation(stored.command_id).transport_json);
+    trace.driftOutcome = { state: after.state, phase: transport.phase ?? null, runtime: capture.runtimeState(),
+      arrivals: trace.raw.filter(event => event.type === 'radio-arrival' && event.rpc === 'enqueue' && event.eui === valveA).length };
+    if (side.name === 'go') {
+      assert.deepEqual(trace.driftOutcome, { state: 'RESERVED', phase: null, arrivals: 0,
+        runtime: { last_trusted_tick_at: null, last_decided_due_at: null } }, 'non-UTC durable owner must defer with zero effects');
+    }
+    checkpoint('timezone-drift-observed', trace.driftOutcome);
+  }
+}
+
+// B's committed acceptance as the backend saw it before writing headers.
+function headerVisibility(rows, receipt, acceptedSeq) {
+  const list = Array.isArray(rows) ? rows : [];
+  const accepted = list.some(row => row.device_eui === valveB && row.phase === 'ACCEPTED' && row.queue_id === receipt);
+  const journalSeq = list.reduce((max, row) => Math.max(max, Number(row.journal_seq) || 0), 0) || null;
+  return { accepted, journalSeq, acceptedSeq: acceptedSeq ?? null,
+    journalOrdered: acceptedSeq != null && journalSeq != null && acceptedSeq <= journalSeq };
+}
+
+// Differences the Go slice is allowed to have, each named and matched
+// exactly once so a parity verdict cannot hide them.
+const KNOWN_DIFFERENCES = {
+  'ambiguous-reply': {
+    reason: 'Go settles the occurrence UNKNOWN with the transport after an ambiguous enqueue; Node leaves it ATTEMPTED',
+    candidateOnly: { type: 'occurrence-write', operation: 'UPDATE', state: 'UNKNOWN' },
+    states: { oracle: 'ATTEMPTED', candidate: 'UNKNOWN' },
+  },
+};
+
+function compareScenario(scenario, oracle, candidate) {
+  const known = KNOWN_DIFFERENCES[scenario];
+  if (!known) return { difference: firstTraceDifference(oracle, candidate), known: null };
+  const shape = event => Object.entries(known.candidateOnly).every(([key, value]) => event[key] === value);
+  const hits = candidate.events.flatMap((event, index) => shape(event) ? [index] : []);
+  assert.equal(hits.length, 1, 'known difference must occur exactly once in the candidate');
+  assert(!oracle.events.some(shape), 'oracle must not contain the known difference');
+  assert.equal(oracle.ambiguousOccurrenceState, known.states.oracle);
+  assert.equal(candidate.ambiguousOccurrenceState, known.states.candidate);
+  const filtered = { ...candidate, events: candidate.events.filter((_, index) => index !== hits[0]) };
+  return { difference: firstTraceDifference(oracle, filtered), known: { reason: known.reason, candidateIndex: hits[0] } };
 }
 
 // Cut receipts common to every scenario: one durable owner for A and one
@@ -589,7 +760,7 @@ async function runMissingGo(run, fixture, binary, oracleNode) {
   const capture = observe(run, fixture);
   const { trace, emit } = capture;
   trace.scenario = 'conditional-due-replay';
-  trace.binary = { sha256: sha256File(binary), revision: setting('vcs.revision')[0],
+  trace.binary = { path: binary, sha256: sha256File(binary), revision: setting('vcs.revision')[0],
     modified: setting('vcs.modified')[0], tags: setting('-tags') };
   const { proc, evidence } = prepareGoSelection(run);
   trace.selection = evidence;
@@ -660,21 +831,62 @@ function goBuild(binary) {
 
 // Candidate green is accepted only after the stock red was recorded from the
 // clean untagged base binary with its exact indexed missing-worker result.
-function stockRed(file) {
-  const receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
+// The stock red is accepted only from its own artifacts: both raw traces,
+// hashed in the receipt, must reproduce the recorded first difference from
+// their projections; the missing-worker trace must show the manual A 202 and
+// exactly one matching A enqueue; and the binary on disk must still carry
+// the recorded digest and untagged base build metadata.
+function stockRed(file, { readBuild = goBuild } = {}) {
+  const receiptFile = path.resolve(file);
+  const dir = path.dirname(receiptFile);
+  const receipt = JSON.parse(fs.readFileSync(receiptFile, 'utf8'));
   assert.equal(receipt.exitCode, 1, 'stock red receipt must be a captured fail-first run');
   assert.equal(receipt.base, base, 'stock red receipt must name the base');
   assert.equal(receipt.missingWorkerRun, 'go-missing/trace.json', 'stock red receipt has no missing-worker run');
-  assert.equal(receipt.missingWorker?.index, 0, 'stock red must diverge at index 0');
-  assert.equal(receipt.missingWorker.actual?.id, 'due-owner-missing-after-boot-window');
-  assert.equal(receipt.missingWorkerBinary?.revision, base, 'stock red binary must carry the base revision');
-  assert.equal(receipt.missingWorkerBinary.modified, 'false');
-  assert(!receipt.missingWorkerBinary.tags.some(tags => tags.split(',').includes('eventtrace')), 'stock red binary must be untagged');
   assert.equal(receipt.missingWorkerControl, 'manual-a-202-one-enqueue', 'stock red must continue to the manual A control');
-  return { file: path.resolve(file), sha256: sha256File(file), binary: receipt.missingWorkerBinary };
+  const traces = receipt.stockRedTraces;
+  assert(traces?.oracle?.path && traces?.missing?.path, 'stock red receipt does not bind its raw traces');
+  assert.equal(traces.missing.path, receipt.missingWorkerRun);
+  const load = entry => {
+    const resolved = path.resolve(dir, entry.path);
+    assert(resolved.startsWith(dir + path.sep), 'trace outside the receipt directory: ' + entry.path);
+    assert.equal(sha256File(resolved), entry.sha256, 'trace changed after the receipt: ' + entry.path);
+    return JSON.parse(fs.readFileSync(resolved, 'utf8'));
+  };
+  const oracle = load(traces.oracle);
+  const missing = load(traces.missing);
+  assert.equal(missing.fixtureSha256, oracle.fixtureSha256, 'stock red traces must share one fixture');
+  const project = trace => ({ ...trace, events: comparisonEvents(trace) });
+  const difference = firstTraceDifference(project(oracle), project(missing));
+  assert.deepEqual(JSON.parse(JSON.stringify(difference)), receipt.missingWorker,
+    'recorded first difference does not reproduce from the raw traces');
+  assert.equal(difference?.index, 0, 'stock red must diverge at index 0');
+  assert.equal(difference.actual?.id, 'due-owner-missing-after-boot-window');
+  const at = predicate => missing.raw.flatMap((event, index) => predicate(event) ? [index] : []);
+  const window = at(event => event.type === 'checkpoint' && event.id === 'due-owner-missing-after-boot-window');
+  const replies = at(event => event.type === 'http-result' && event.id === 'manual-a-missing-worker');
+  const arrivals = at(event => event.type === 'radio-arrival' && event.rpc === 'enqueue' && event.eui === valveA);
+  const effects = at(event => event.type === 'radio-effect' && event.effect?.fn === 'enqueue' && event.effect.eui === valveA);
+  assert.equal(window.length, 1, 'missing-worker window must be recorded once');
+  assert(replies.length === 1 && missing.raw[replies[0]].status === 202, 'manual A control must return 202 once');
+  assert.equal(arrivals.length, 1, 'manual A control needs exactly one A enqueue');
+  assert.equal(effects.length, 1, 'manual A control needs exactly one A queue effect');
+  const effect = missing.raw[effects[0]].effect;
+  assert(effect.port === 2 && String(effect.hex).toLowerCase() === '4102', 'A enqueue is not the manual two-minute open');
+  assert(window[0] < arrivals[0] && arrivals[0] < replies[0], 'manual A control is out of order');
+  const binary = receipt.missingWorkerBinary;
+  assert.deepEqual(missing.binary, binary, 'receipt binary differs from the trace binary');
+  assert(binary?.path && fs.existsSync(binary.path), 'stock red binary artifact is missing');
+  assert.equal(sha256File(binary.path), binary.sha256, 'stock red binary changed after the receipt');
+  const build = readBuild(binary.path);
+  assert.equal(build.sha256, binary.sha256);
+  assert.deepEqual(build.revision, [base], 'stock red binary must carry the base revision');
+  assert.deepEqual(build.modified, ['false'], 'stock red binary needs a clean source build');
+  assert(!build.tags.includes('eventtrace'), 'stock red binary must be untagged');
+  return { file: receiptFile, sha256: sha256File(receiptFile), traces, binary };
 }
 
-const SCENARIOS = ['replay', 'precommit', 'lost-reply'];
+const SCENARIOS = ['replay', 'precommit', 'lost-reply', 'ambiguous-reply', 'durable-timezone-drift'];
 
 async function main() {
   const args = process.argv.slice(2);
@@ -712,19 +924,30 @@ async function main() {
       let green = true;
       for (const scenario of SCENARIOS) {
         const scenarioDir = path.join(out, scenario);
-        const fixture = prepareFixture(scenarioDir);
+        const fixture = scenario === 'durable-timezone-drift' ? prepareDriftFixture(scenarioDir) : prepareFixture(scenarioDir);
         const oracle = await runScenario(path.join(scenarioDir, 'node-red'), node, scenario, fixture);
         const candidate = await runScenario(path.join(scenarioDir, 'go'), goSide(options['--candidate']), scenario, fixture);
         assert.equal(candidate.fixtureSha256, oracle.fixtureSha256, 'candidate must start from the same fixture');
         assert.equal(candidate.fixtureDue, oracle.fixtureDue, 'candidate must use the same calendar due time');
-        const entry = { oracle: scenario + '/node-red/trace.json', candidate: scenario + '/go/trace.json',
-          oracleCut: cutEvidence(oracle), candidateCut: cutEvidence(candidate) };
+        const entry = { oracle: scenario + '/node-red/trace.json', candidate: scenario + '/go/trace.json' };
+        if (scenario === 'durable-timezone-drift') {
+          // The slice defers what Node may send: no parity comparison. The
+          // candidate's zero-effect assertions ran inside the scenario.
+          entry.oracleOutcome = oracle.driftOutcome;
+          entry.candidateOutcome = candidate.driftOutcome;
+          entry.knownDifference = 'the Go slice defers a non-UTC durable owner; the Node outcome is recorded, not required';
+          receipt.scenarios[scenario] = entry;
+          continue;
+        }
+        entry.oracleCut = cutEvidence(oracle);
+        entry.candidateCut = cutEvidence(candidate);
         if (scenario === 'replay') {
           entry.oracleOrder = orderedEvidence(oracle);
           entry.candidateOrder = orderedEvidence(candidate);
           entry.wrongOrder = orderControl(candidate).difference;
+          entry.preHeaderB = { oracle: oracle.preHeaderB, candidate: candidate.preHeaderB };
         }
-        entry.difference = firstTraceDifference(oracle, candidate);
+        Object.assign(entry, compareScenario(scenario, oracle, candidate));
         green = green && entry.difference === null;
         receipt.scenarios[scenario] = entry;
       }
@@ -754,6 +977,10 @@ async function main() {
       receipt.missingWorkerBinary = missing.binary;
       receipt.missingWorkerControl = 'manual-a-202-one-enqueue';
       receipt.missingWorkerRun = 'go-missing/trace.json';
+      receipt.stockRedTraces = {
+        oracle: { path: 'node-red/trace.json', sha256: sha256File(path.join(out, 'node-red/trace.json')) },
+        missing: { path: 'go-missing/trace.json', sha256: sha256File(path.join(out, 'go-missing/trace.json')) },
+      };
     }
     // This command captures fail-first evidence. A successful capture is
     // never a positive paired worker verdict.
@@ -768,7 +995,8 @@ async function main() {
 }
 
 module.exports = { comparisonEvents, orderControl, orderedEvidence, cutEvidence, nodeRuntime, goRuntime, stockRed,
-  stockGoUnchanged, oracleDrift, observe, prepareGoSelection, valveA, valveB };
+  stockGoUnchanged, oracleDrift, observe, prepareGoSelection, prepareDriftFixture, headerVisibility, compareScenario,
+  valveA, valveB };
 if (require.main === module) {
   main().catch(error => {
     console.error(error.stack);

@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { comparisonEvents, orderControl, orderedEvidence, cutEvidence, nodeRuntime, goRuntime, stockRed,
-  stockGoUnchanged, observe, prepareGoSelection, valveA, valveB } = require('./conditional-due');
+  stockGoUnchanged, observe, prepareGoSelection, prepareDriftFixture, headerVisibility, compareScenario,
+  valveA, valveB } = require('./conditional-due');
 const os = require('node:os');
 const { firstTraceDifference } = require('./compare');
 const { sha256File } = require('../lib/fixture');
@@ -36,6 +37,7 @@ const attemptA = transport(valveA, 'ATTEMPTED');
 const acceptA = transport(valveA, 'ACCEPTED', receiptA);
 const acceptB = transport(valveB, 'ACCEPTED', receiptB);
 const replyB = { type: 'http-result', id: 'manual-b', status: 202, code: null };
+const headerB = { type: 'checkpoint', id: 'b-header-visibility', accepted: true, queueId: receiptB };
 const cut = { type: 'backend-cut', id: 'after-committed-reservation', signal: 'SIGKILL' };
 const refuseA = { type: 'http-result', id: 'manual-a-during-replay', status: 409, code: 'valve_busy' };
 
@@ -48,6 +50,7 @@ function oracleRaw() {
     { type: 'radio-arrival', rpc: 'enqueue', eui: valveB },
     acceptB,
     replyB,
+    headerB,
     checkpoint('other-valve-committed-during-hold'),
     cut,
     intentA,
@@ -309,24 +312,169 @@ test('Go selection uses an empty private process directory and an explicit edge 
   assert.deepEqual(evidence, { file: 'edge\n', procEntries: [] });
 });
 
-const redReceipt = patch => {
-  const receipt = { exitCode: 1, base: 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a', missingWorkerRun: 'go-missing/trace.json',
-    missingWorker: { index: 0, actual: { type: 'checkpoint', id: 'due-owner-missing-after-boot-window' } },
-    missingWorkerBinary: { sha256: 'x', revision: 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a', modified: 'false', tags: [] },
-    missingWorkerControl: 'manual-a-202-one-enqueue', ...patch };
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'due-red-')), 'receipt.json');
-  fs.writeFileSync(file, JSON.stringify(receipt));
-  return file;
-};
+test('B evidence rejects acceptance that was not visible at the 202 header boundary', () => {
+  const raw = oracleRaw();
+  raw[raw.indexOf(headerB)] = { ...headerB, accepted: false };
+  assert.throws(() => orderedEvidence(withRaw(raw)), /visible before its 202 headers/);
+  const missing = oracleRaw().filter(event => event !== headerB);
+  assert.throws(() => orderedEvidence(withRaw(missing)), /visible before its 202 headers/);
+});
 
-test('candidate mode accepts only the exact stock red', () => {
-  assert.equal(stockRed(redReceipt({})).binary.revision, 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a');
-  assert.throws(() => stockRed(redReceipt({ missingWorkerRun: 'exact-base binary not supplied' })), /missing-worker run/);
-  assert.throws(() => stockRed(redReceipt({ missingWorker: { index: 3, actual: { id: 'x' } } })), /index 0/);
-  assert.throws(() => stockRed(redReceipt({ missingWorkerBinary: { revision: 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a',
-    modified: 'false', tags: ['eventtrace'] } })), /untagged/);
-  assert.throws(() => stockRed(redReceipt({ missingWorkerBinary: { revision: '1cf2dc8ed87c2b677219669d5e0a0b7438bc0161',
-    modified: 'false', tags: [] } })), /base revision/);
-  assert.throws(() => stockRed(redReceipt({ missingWorkerControl: undefined })), /manual A control/);
-  assert.throws(() => stockRed(redReceipt({ exitCode: 2 })), /fail-first/);
+test('header visibility distinguishes an early 202 followed by a commit', () => {
+  const row = { device_eui: valveB, phase: 'ACCEPTED', queue_id: receiptB, journal_seq: 41 };
+  assert.deepEqual(headerVisibility([row], receiptB, 40), { accepted: true, journalSeq: 41, acceptedSeq: 40, journalOrdered: true });
+  // The read at the header saw B still ATTEMPTED: the commit came after the 202.
+  assert.equal(headerVisibility([{ ...row, phase: 'ATTEMPTED', queue_id: null }], receiptB, 42).accepted, false);
+  // The acceptance row in the journal is newer than the pre-header read.
+  assert.equal(headerVisibility([row], receiptB, 45).journalOrdered, false);
+  assert.equal(headerVisibility(null, receiptB, 40).accepted, false);
+});
+
+test('the ambiguous-reply difference is matched exactly once and named', () => {
+  const ambiguous = (states, extra) => ({ scenario: 'conditional-due-ambiguous-reply', identities: { command },
+    ambiguousOccurrenceState: states, events: comparisonEvents({ raw: [attempted, radio, ...extra,
+      { type: 'checkpoint', id: 'no-resend-after-restart' }] }) });
+  const unknown = occurrence('UNKNOWN');
+  const result = compareScenario('ambiguous-reply', ambiguous('ATTEMPTED', []), ambiguous('UNKNOWN', [unknown]));
+  assert.equal(result.difference, null);
+  assert.match(result.known.reason, /Node leaves it ATTEMPTED/);
+  assert.throws(() => compareScenario('ambiguous-reply', ambiguous('ATTEMPTED', []), ambiguous('UNKNOWN', [])), /exactly once/);
+  assert.throws(() => compareScenario('ambiguous-reply', ambiguous('ATTEMPTED', []), ambiguous('UNKNOWN', [unknown, unknown])), /exactly once/);
+  assert.throws(() => compareScenario('ambiguous-reply', ambiguous('UNKNOWN', [unknown]), ambiguous('UNKNOWN', [unknown])), /oracle must not/);
+  const resent = compareScenario('ambiguous-reply', ambiguous('ATTEMPTED', []), ambiguous('UNKNOWN', [unknown, radio]));
+  assert.notEqual(resent.difference, null, 'a second enqueue still diverges');
+});
+
+test('the drift fixture stores a valid sendable owner under a non-UTC policy', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'due-drift-'));
+  const fixture = prepareDriftFixture(dir);
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(fixture.file, { readOnly: true });
+  try {
+    const occ = db.prepare('SELECT * FROM irrigation_occurrences').get();
+    const exp = db.prepare('SELECT * FROM valve_actuation_expectations WHERE command_id=?').get(occ.command_id);
+    const policy = db.prepare("SELECT timezone FROM irrigation_policies WHERE policy_uuid='due-trace-policy'").get();
+    const schedule = db.prepare("SELECT timezone FROM valve_schedules WHERE schedule_uuid='due-trace-schedule'").get();
+    assert.equal(occ.state, 'RESERVED');
+    assert.equal(occ.due_at, fixture.dueAt);
+    assert(Date.parse(occ.expires_at) > Date.now(), 'the stored owner must still be sendable');
+    assert.equal(policy.timezone, 'Europe/Zurich');
+    assert.equal(schedule.timezone, 'Europe/Zurich');
+    const transport = JSON.parse(exp.transport_json);
+    assert.equal(transport.phase, undefined, 'never attempted');
+    // The pinned Node validator accepts the stored snapshot, so only the
+    // timezone admission can stop a send.
+    const effects = require(path.join(nodeDir, 'osi-valve-control/effects'));
+    effects.validateEffectSnapshot(transport.effect_snapshot, { device_eui: valveA });
+    assert.equal(transport.effect_snapshot.queue_expires_at, occ.expires_at);
+  } finally {
+    db.close();
+  }
+});
+
+test('the Go slice checks the live timezone and policy set before resuming a stored owner', () => {
+  const source = fs.readFileSync(path.join(goDir, 'conditional_due_eventtrace.go'), 'utf8');
+  const admit = source.slice(source.indexOf('func (b *backend) admitDueCandidate('));
+  const body = admit.slice(0, admit.indexOf('\nfunc ', 1));
+  const recover = body.indexOf('dueRecoverAttempt(');
+  const timezone = body.indexOf('dueDefer("timezone_not_ported")');
+  const set = body.indexOf('dueDefer("policy_valve_set_not_single")');
+  const resume = body.indexOf('dueResume(');
+  const reserve = body.indexOf('dueReserve(');
+  assert(recover >= 0 && recover < timezone, 'recovery (never a send) may precede the shape check');
+  assert(timezone < set && set < resume && resume < reserve, 'shape check must precede resume and reservation');
+});
+
+test('the Go slice settles an ambiguous enqueue as UNKNOWN on both rows', () => {
+  const source = fs.readFileSync(path.join(goDir, 'conditional_due_eventtrace.go'), 'utf8');
+  const settle = source.slice(source.indexOf('settle := func() error {'));
+  const unknown = settle.slice(settle.indexOf('case "UNKNOWN":'), settle.indexOf('dueRuntimeState(ctx, tx, "last_decided_due_at"'));
+  assert.match(unknown, /UPDATE irrigation_occurrences SET state='UNKNOWN'/);
+  const recovery = source.slice(source.indexOf('func dueRecoverAttempt('));
+  assert.match(recovery.slice(0, recovery.indexOf('\nfunc ', 1)), /case phase == "UNKNOWN":[\s\S]*SET state='UNKNOWN'/);
+});
+
+// Stock-red artifacts: two raw traces, a binary, and the receipt that binds them.
+function stockArtifacts(mutate = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'due-red-'));
+  const fixtureSha256 = 'f'.repeat(64);
+  const oracle = { scenario: 'conditional-due-replay', identities: { command }, fixtureSha256, raw: [reserved, attempted, radio, sent] };
+  const binaryFile = path.join(dir, 'osi-edge');
+  fs.writeFileSync(binaryFile, 'stock binary bytes');
+  const binary = { path: binaryFile, sha256: sha256File(binaryFile), revision: 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a', modified: 'false', tags: [] };
+  const missing = { scenario: 'conditional-due-replay', identities: {}, fixtureSha256, binary, raw: [
+    { type: 'checkpoint', id: 'due-owner-missing-after-boot-window' },
+    { type: 'radio-arrival', rpc: 'enqueue', eui: valveA },
+    { type: 'radio-effect', effect: { fn: 'enqueue', eui: valveA, port: 2, hex: '4102', id: 'q', expiresAt: null } },
+    { type: 'http-result', id: 'manual-a-missing-worker', status: 202 },
+  ] };
+  if (mutate.missing) mutate.missing(missing);
+  for (const [name, trace] of [['node-red', oracle], ['go-missing', missing]]) {
+    fs.mkdirSync(path.join(dir, name));
+    fs.writeFileSync(path.join(dir, name, 'trace.json'), JSON.stringify(trace));
+  }
+  const project = trace => ({ ...trace, events: comparisonEvents(trace) });
+  const receipt = { exitCode: 1, base: 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a', missingWorkerRun: 'go-missing/trace.json',
+    missingWorkerControl: 'manual-a-202-one-enqueue', missingWorkerBinary: binary,
+    missingWorker: JSON.parse(JSON.stringify(firstTraceDifference(project(oracle), project(missing)))),
+    stockRedTraces: {
+      oracle: { path: 'node-red/trace.json', sha256: sha256File(path.join(dir, 'node-red/trace.json')) },
+      missing: { path: 'go-missing/trace.json', sha256: sha256File(path.join(dir, 'go-missing/trace.json')) },
+    } };
+  if (mutate.receipt) mutate.receipt(receipt);
+  fs.writeFileSync(path.join(dir, 'receipt.json'), JSON.stringify(receipt));
+  const build = { sha256: binary.sha256, revision: [binary.revision], modified: ['false'], tags: [], ...(mutate.build ?? {}) };
+  return { file: path.join(dir, 'receipt.json'), dir, readBuild: () => build };
+}
+
+test('candidate mode accepts the stock red only from its own artifacts', () => {
+  const ok = stockArtifacts();
+  assert.equal(stockRed(ok.file, { readBuild: ok.readBuild }).binary.revision, 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a');
+});
+
+test('a label-only stock red receipt is rejected', () => {
+  const art = stockArtifacts({ receipt: receipt => { delete receipt.stockRedTraces; } });
+  assert.throws(() => stockRed(art.file, { readBuild: art.readBuild }), /does not bind its raw traces/);
+});
+
+test('a stock red trace changed after the receipt is rejected', () => {
+  const art = stockArtifacts();
+  const file = path.join(art.dir, 'go-missing/trace.json');
+  const trace = JSON.parse(fs.readFileSync(file, 'utf8'));
+  trace.raw.push({ type: 'radio-arrival', rpc: 'enqueue', eui: valveA });
+  fs.writeFileSync(file, JSON.stringify(trace));
+  assert.throws(() => stockRed(art.file, { readBuild: art.readBuild }), /trace changed after the receipt/);
+});
+
+test('a stock red difference that does not reproduce is rejected', () => {
+  const art = stockArtifacts({ receipt: receipt => { receipt.missingWorker.actual = { ...receipt.missingWorker.actual, extra: 1 }; } });
+  assert.throws(() => stockRed(art.file, { readBuild: art.readBuild }), /does not reproduce/);
+});
+
+test('the stock red manual control needs one 202 and exactly one matching enqueue', () => {
+  const twice = stockArtifacts({ missing: trace => trace.raw.splice(2, 0, { type: 'radio-arrival', rpc: 'enqueue', eui: valveA }) });
+  assert.throws(() => stockRed(twice.file, { readBuild: twice.readBuild }), /exactly one A enqueue/);
+  const refused = stockArtifacts({ missing: trace => { trace.raw[3].status = 409; } });
+  assert.throws(() => stockRed(refused.file, { readBuild: refused.readBuild }), /202/);
+  const wrongFrame = stockArtifacts({ missing: trace => { trace.raw[2].effect.hex = '4105'; } });
+  assert.throws(() => stockRed(wrongFrame.file, { readBuild: wrongFrame.readBuild }), /manual two-minute open/);
+});
+
+test('the stock red binary must match its recorded digest and untagged base metadata', () => {
+  const changed = stockArtifacts();
+  fs.appendFileSync(path.join(changed.dir, 'osi-edge'), 'tampered');
+  assert.throws(() => stockRed(changed.file, { readBuild: changed.readBuild }), /binary changed/);
+  const tagged = stockArtifacts({ build: { tags: ['eventtrace'] } });
+  assert.throws(() => stockRed(tagged.file, { readBuild: tagged.readBuild }), /untagged/);
+  const other = stockArtifacts({ build: { revision: ['1cf2dc8ed87c2b677219669d5e0a0b7438bc0161'] } });
+  assert.throws(() => stockRed(other.file, { readBuild: other.readBuild }), /base revision/);
+  const relabelled = stockArtifacts({ receipt: receipt => { receipt.missingWorkerBinary = { ...receipt.missingWorkerBinary, sha256: '0'.repeat(64) }; } });
+  assert.throws(() => stockRed(relabelled.file, { readBuild: relabelled.readBuild }), /differs from the trace binary/);
+});
+
+test('stock red rejects a receipt without the manual control or a fail-first exit', () => {
+  const noControl = stockArtifacts({ receipt: receipt => { delete receipt.missingWorkerControl; } });
+  assert.throws(() => stockRed(noControl.file, { readBuild: noControl.readBuild }), /manual A control/);
+  const exit2 = stockArtifacts({ receipt: receipt => { receipt.exitCode = 2; } });
+  assert.throws(() => stockRed(exit2.file, { readBuild: exit2.readBuild }), /fail-first/);
 });
