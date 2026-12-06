@@ -78,14 +78,31 @@ const TAGGED_MODIFIABLE = {
   'edge/go/cmd/osi-edge/event_trace.go': 'dc3ad876645e5bc5bad883fd81a32f3585046d32',
 };
 
+// The one test file the slice may change, pinned at both ends: the env parity
+// allowlist gains the two eventtrace harness keys. Any other test change, or
+// any other content for this file, is refused.
+const TEST_EXCEPTIONS = {
+  'edge/go/cmd/osi-edge/env_parity_test.go': {
+    base: '0ef706e6fa616e4c056d907bd1cb751c4b2a2b30',
+    result: '5ca3a2de20f5e3589e491934eb2de39bf71b52bc',
+  },
+};
+
 function stockGoUnchanged(head = 'HEAD') {
   const changes = git('diff', '--name-status', '--no-renames', base, head, '--', 'edge/go').split('\n').filter(Boolean);
   const tagged = (ref, file) => git('show', ref + ':' + file).split('\n')[0] === '//go:build eventtrace';
-  const added = [], modified = [];
+  const added = [], modified = [], tests = [];
   for (const line of changes) {
     const [status, file] = line.split('\t');
     assert.match(file, /\.go$/, 'non-Go file changed under edge/go: ' + file);
-    assert(!file.endsWith('_test.go'), 'test file changed under edge/go: ' + file);
+    if (file.endsWith('_test.go')) {
+      const pinned = TEST_EXCEPTIONS[file];
+      assert(pinned && status === 'M', 'test file changed under edge/go: ' + line);
+      assert.equal(git('rev-parse', base + ':' + file), pinned.base, 'test file changed under edge/go: ' + line);
+      assert.equal(git('rev-parse', head + ':' + file), pinned.result, 'test file changed under edge/go: ' + line);
+      tests.push(file);
+      continue;
+    }
     if (status === 'A') {
       assert(tagged(head, file), file + ' is not eventtrace-only');
       added.push(file);
@@ -96,8 +113,8 @@ function stockGoUnchanged(head = 'HEAD') {
       modified.push(file);
     }
   }
-  const files = added.concat(modified);
-  return { added, modified, blobs: Object.fromEntries(files.map(file => [file, git('rev-parse', head + ':' + file)])) };
+  const files = added.concat(modified, tests);
+  return { added, modified, tests, blobs: Object.fromEntries(files.map(file => [file, git('rev-parse', head + ':' + file)])) };
 }
 
 function prepareFixture(out) {

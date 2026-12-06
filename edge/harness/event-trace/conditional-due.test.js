@@ -534,3 +534,40 @@ test('stock red rejects a receipt without the manual control or a fail-first exi
   const exit2 = stockArtifacts({ receipt: receipt => { receipt.exitCode = 2; } });
   assert.throws(() => stockRed(exit2.file, { readBuild: exit2.readBuild }), /fail-first/);
 });
+
+// Scratch commits on top of HEAD in a temporary object directory, with the
+// repository's objects as alternates: no ref or repository object changes.
+function withScratchCommit(edits, check) {
+  const { execFileSync } = require('node:child_process');
+  const git = (args, env = {}, input) => execFileSync('git', args, { cwd: root, encoding: 'utf8', input,
+    env: { ...process.env, ...env } }).trim();
+  const objects = fs.mkdtempSync(path.join(os.tmpdir(), 'due-objects-'));
+  const common = path.resolve(root, git(['rev-parse', '--git-common-dir']), 'objects');
+  const saved = { dir: process.env.GIT_OBJECT_DIRECTORY, alt: process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES };
+  process.env.GIT_OBJECT_DIRECTORY = objects;
+  process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = common;
+  try {
+    const index = { GIT_INDEX_FILE: path.join(objects, 'index') };
+    git(['read-tree', 'HEAD'], index);
+    for (const [file, edit] of Object.entries(edits)) {
+      const blob = git(['hash-object', '-w', '--stdin'], {}, edit(git(['show', 'HEAD:' + file]) + '\n'));
+      git(['update-index', '--cacheinfo', '100644,' + blob + ',' + file], index);
+    }
+    const tree = git(['write-tree'], index);
+    return check(git(['commit-tree', tree, '-p', 'HEAD', '-m', 'scratch']));
+  } finally {
+    if (saved.dir === undefined) delete process.env.GIT_OBJECT_DIRECTORY; else process.env.GIT_OBJECT_DIRECTORY = saved.dir;
+    if (saved.alt === undefined) delete process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+    else process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = saved.alt;
+  }
+}
+
+test('the stock guard admits only the pinned env parity test change', () => {
+  const head = stockGoUnchanged();
+  assert(head.tests.every(file => file === 'edge/go/cmd/osi-edge/env_parity_test.go'));
+  const comment = text => text + '// scratch\n';
+  withScratchCommit({ 'edge/go/cmd/osi-edge/valve_writer_test.go': comment }, commit =>
+    assert.throws(() => stockGoUnchanged(commit), /test file changed under edge\/go/));
+  withScratchCommit({ 'edge/go/cmd/osi-edge/env_parity_test.go': comment }, commit =>
+    assert.throws(() => stockGoUnchanged(commit), /test file changed under edge\/go/));
+});
