@@ -267,7 +267,11 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
     await stop();
     throw error;
   }
-  const hook = async (p) => { const r = await request(port, 'POST', p, {}, {}, 60000); if (r.status !== 200) throw new Error(p + ' -> ' + r.status + ' ' + r.raw); };
+  const hook = async (p) => {
+    const r = await request(port, 'POST', p, {}, {}, 60000);
+    if (r.status !== 200) throw new Error(p + ' -> ' + r.status + ' ' + r.raw);
+    return JSON.parse(r.raw.toString('utf8'));
+  };
   return {
     name: command.join(' '), http: port, mqtt, db, child,
     control: {
