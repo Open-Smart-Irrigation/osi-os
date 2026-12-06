@@ -518,6 +518,30 @@ describe('SettingsPage', () => {
     expect(window.localStorage.getItem('osi.modules.journal')).toBeNull();
   });
 
+  it('hides the journal when a successful module write omits the release gate', async () => {
+    openJournalGate();
+    apiMocks.updateSystemSettings.mockResolvedValueOnce({
+      gatewayTimezone: 'UTC',
+      zonesUpdated: 0,
+      dataModuleEnabled: false,
+      networkModuleEnabled: true,
+      gatewayHubModuleEnabled: true,
+      journalModuleEnabled: true,
+    });
+    renderSettings();
+
+    await screen.findByRole('region', { name: 'Journal' });
+    const modules = screen.getByRole('region', { name: 'Modules' });
+    const rows = within(modules).getAllByRole('group');
+    const dataOff = within(rows[5]).getByRole('button', { name: 'Off' });
+    fireEvent.click(dataOff);
+
+    await waitFor(() => expect(dataOff).toHaveAttribute('aria-pressed', 'true'));
+    expect(screen.queryByRole('region', { name: 'Journal' })).not.toBeInTheDocument();
+    expect(within(modules).getAllByRole('group')).toHaveLength(8);
+    expect(apiMocks.updateSystemSettings).toHaveBeenCalledWith({ dataModuleEnabled: false });
+  });
+
   it('reflects modules already switched off on the gateway', async () => {
     apiMocks.getSystemSettings.mockResolvedValue({
       gatewayTimezone: 'UTC',

@@ -389,7 +389,7 @@ describe('History mobile overview', () => {
     const data = await screen.findByRole('link', { name: 'Data' });
     expect(data).toHaveAttribute('href', '/history');
     expect(data).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByRole('link', { name: 'Journal' })).toHaveAttribute('href', '/journal');
+    expect(screen.queryByRole('link', { name: 'Journal' })).not.toBeInTheDocument();
 
     fireEvent.click(menu);
     expect(menu).toHaveAttribute('aria-expanded', 'true');

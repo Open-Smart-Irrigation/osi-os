@@ -924,7 +924,15 @@ async function checkJournalGateClosed(flows, entry, label, probeOptions) {
   const trace = await probeEntry(flows, entry, { ...probeOptions, journalGate: 'closed' });
   for (const reason of trace.unanalysable) failures.push(`${label} journal gate cannot be analysed: ${reason}`);
   if (trace.decisions.length) failures.push(`${label} journal gate: makes ${trace.decisions.length} scope decision(s) before the closed answer`);
-  for (const access of trace.accesses) failures.push(`${label} journal gate: ${access.node}: ${access.what} before the closed answer`);
+  // The scope checks allow resolution reads. The closed Journal gate permits no database work.
+  const accesses = new Set(trace.accesses.map(({ node, what }) => `${node}: ${what}`));
+  for (const { node, events } of trace.steps) {
+    for (const event of events) {
+      if (event.kind === 'db-open') accesses.add(`${node}: ${event.what}`);
+      if (event.kind === 'sql') accesses.add(`${node}: ${event.sqlKind} ${event.sql}`);
+    }
+  }
+  for (const access of accesses) failures.push(`${label} journal gate: ${access} before the closed answer`);
   const answers = trace.responses.map((response) => `${response.status}:${response.payload && response.payload.error}`);
   if (answers.length !== 1 || answers[0] !== '404:journal_module_disabled') {
     failures.push(`${label} journal gate: expected one 404 journal_module_disabled answer, saw ${JSON.stringify(answers)}`);

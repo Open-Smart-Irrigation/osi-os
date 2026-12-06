@@ -404,7 +404,7 @@ export function SettingsPage() {
           networkModuleEnabled: result.networkModuleEnabled,
           gatewayHubModuleEnabled: result.gatewayHubModuleEnabled,
           journalModuleEnabled: result.journalModuleEnabled,
-          journalUserSurface: result.journalUserSurface ?? current?.journalUserSurface,
+          journalUserSurface: result.journalUserSurface === true,
           moduleDefaults: result.moduleDefaults ?? current?.moduleDefaults,
           [field]: result[field] ?? enabled,
         }),

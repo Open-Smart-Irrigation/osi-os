@@ -323,9 +323,14 @@ function snapshot(file, mediaRoot) {
     const tables = {};
     for (const name of names) {
       const exists = raw.prepare("SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name=?").get(name);
-      if (!exists) { tables[name] = { count: 0, rows: new Set() }; continue; }
-      const rows = raw.prepare('SELECT * FROM "' + name + '"').all().map((row) => sha256(Buffer.from(canonical(row))));
-      tables[name] = { count: rows.length, rows: new Set(rows) };
+      if (!exists) { tables[name] = { count: 0, rows: new Map() }; continue; }
+      const rows = raw.prepare('SELECT * FROM "' + name + '"').all();
+      const hashes = new Map();
+      for (const row of rows) {
+        const hash = sha256(Buffer.from(canonical(row)));
+        hashes.set(hash, (hashes.get(hash) ?? 0) + 1);
+      }
+      tables[name] = { count: rows.length, rows: hashes };
     }
     const schema = sha256(Buffer.from(canonical(raw.prepare(
       "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name LIKE 'journal%' OR tbl_name LIKE 'journal%' ORDER BY type,name"
@@ -360,11 +365,16 @@ function diff(before, after, allowAdded) {
   const problems = [];
   const allowed = new Set(allowAdded || []);
   for (const name of Object.keys(before.tables)) {
-    for (const hash of before.tables[name].rows) {
-      if (!after.tables[name].rows.has(hash)) problems.push(name + ': a pre-existing row changed or vanished');
+    const earlier = before.tables[name].rows;
+    const later = after.tables[name].rows;
+    for (const [hash, count] of earlier) {
+      if ((later.get(hash) ?? 0) < count) problems.push(name + ': a pre-existing row changed or vanished');
     }
-    const added = [...after.tables[name].rows].filter((hash) => !before.tables[name].rows.has(hash)).length;
-    if (added && !allowed.has(name)) problems.push(name + ': ' + added + ' unexpected new row(s)');
+    if (!allowed.has(name)) {
+      let added = 0;
+      for (const [hash, count] of later) added += Math.max(0, count - (earlier.get(hash) ?? 0));
+      if (added) problems.push(name + ': ' + added + ' unexpected new row(s)');
+    }
   }
   if (before.schema !== after.schema) problems.push('journal schema changed');
   if (canonical(before.media) !== canonical(after.media)) problems.push('media files differ');
@@ -436,13 +446,18 @@ function settingsPut(tree, file, body) {
   });
 }
 
-function journalRequest(tree, file, counter, route, authorization) {
+function journalRequest(tree, file, counter, route, authorization, authTokenSecret = SECRET) {
   const [method, template] = route;
   const requestPath = template.replace(':uuid', FIXTURE_UUID);
   return tree.journal.handleHttpRequest({
     msg: { req: { method, path: requestPath, headers: { authorization }, body: {}, query: {}, params: { uuid: FIXTURE_UUID } } },
     Database: databaseClass(file, counter),
-    environment: { authTokenSecret: SECRET, deviceEui: GATEWAY_EUI, deviceEuiConfidence: 'authoritative' },
+    environment: {
+      authTokenSecret,
+      readFile: () => '',
+      deviceEui: GATEWAY_EUI,
+      deviceEuiConfidence: 'authoritative',
+    },
   });
 }
 
@@ -451,9 +466,9 @@ function rawPreference(tree, variant) {
   return variant === '1';
 }
 
-// Inbound envelopes, copied in shape from scripts/test-journal-command-path.js:
-// both only ADD rows, so every pre-existing named row must stay exact.
-function inboundEnvelopes() {
+// Use the command-path fixtures' wire shapes. The void targets the entry
+// created in this phase, so none of the checkpoint's rows need to change.
+function inboundEnvelopes(journal) {
   const entry = {
     contract_version: 1, entry_uuid: INBOUND_ENTRY_UUID, base_sync_version: 0, owner_user_uuid: OWNER_UUID,
     author_principal_uuid: ACTOR_UUID, author_label: 'Cloud researcher', plot_uuid: PLOT_UUID, zone_uuid: ZONE_UUID,
@@ -481,9 +496,46 @@ function inboundEnvelopes() {
     updated_at: '2000-01-01T00:00:00.000Z', deleted_at: null,
     settings: { layout_code: 'open_field', updated_at: '2000-01-01T00:00:00.000Z', updated_by_principal_uuid: ACTOR_UUID, sync_version: 99 },
   };
+  const envelope = (commandId, commandType, effectKey, body) => ({
+    commandId, commandType, payload: trusted(commandType, effectKey, body),
+  });
+  const batchUuid = uuidN(50);
+  const batch = envelope(103, 'UPSERT_JOURNAL_ENTRY_BATCH', 'journal_entry_batch:' + batchUuid + ':0', {
+    contract_version: 1, batch_uuid: batchUuid, base_sync_version: 0,
+    shared: {
+      activity_code: entry.activity_code, template_code: entry.template_code, template_version: entry.template_version,
+      layout_code: entry.layout_code, layout_version: entry.layout_version, catalog_version: entry.catalog_version,
+      occurred_start: '2026-07-12T11:30:00.000Z', occurred_end: null,
+      occurred_timezone: entry.occurred_timezone, occurred_utc_offset_minutes: entry.occurred_utc_offset_minutes,
+      season_crop: entry.season_crop, season_variety: entry.season_variety, note: entry.note, values: entry.values,
+    },
+    members: [{ entry_uuid: uuidN(51), base_sync_version: 0, plot_uuid: PLOT_UUID, cycle_uuid: null, cycle_action: null }],
+  });
+  batch.payload.submitted_intent_hash = journal.submittedIntentHash(batch.commandType, batch.payload);
+  const vocabularyUuid = uuidN(52);
+  const groupUuid = uuidN(53);
   return [
-    { commandId: 101, commandType: 'UPSERT_JOURNAL_ENTRY', payload: trusted('UPSERT_JOURNAL_ENTRY', 'journal_entry:' + INBOUND_ENTRY_UUID + ':0', { entry }) },
-    { commandId: 102, commandType: 'UPSERT_JOURNAL_PLOT', payload: trusted('UPSERT_JOURNAL_PLOT', 'journal_plot:' + SECOND_PLOT_UUID + ':0', { plot }) },
+    envelope(101, 'UPSERT_JOURNAL_ENTRY', 'journal_entry:' + INBOUND_ENTRY_UUID + ':0', { entry }),
+    envelope(102, 'UPSERT_JOURNAL_PLOT', 'journal_plot:' + SECOND_PLOT_UUID + ':0', { plot }),
+    batch,
+    envelope(104, 'VOID_JOURNAL_ENTRY', 'journal_entry:' + INBOUND_ENTRY_UUID + ':1', {
+      entry_uuid: INBOUND_ENTRY_UUID, base_sync_version: 1, reason: 'Fixture void',
+    }),
+    envelope(105, 'UPSERT_JOURNAL_CUSTOM_VOCAB', 'journal_vocab:' + vocabularyUuid + ':0', {
+      custom_vocab: {
+        contract_version: 1, base_sync_version: 0, custom_field_uuid: vocabularyUuid,
+        code: 'custom.' + vocabularyUuid, kind: 'activity', owner_user_uuid: OWNER_UUID, scope: 'custom',
+        gateway_device_eui: GATEWAY_EUI, labels_json: '{"en":"Cloud fixture term"}',
+        active: 1, sort_order: 0, mappings: [],
+      },
+    }),
+    envelope(106, 'UPSERT_JOURNAL_PLOT_GROUP', 'journal_plot_group:' + groupUuid + ':0', {
+      plot_group: {
+        contract_version: 1, base_sync_version: 0, group_uuid: groupUuid, owner_user_uuid: OWNER_UUID,
+        label: 'Cloud fixture group', gateway_device_eui: GATEWAY_EUI, created_by_principal_uuid: ACTOR_UUID,
+        members: [PLOT_UUID],
+      },
+    }),
   ];
 }
 
@@ -562,12 +614,45 @@ for (const variant of PREFERENCE_VARIANTS) {
 
   test('preference ' + variant + ': the worker gate still reads the stored preference', { skip: SKIP }, async () => {
     const fixture = await fixtureFor(prior, variant);
-    const readGate = async (tree) => {
-      const db = new FileDb(fixture.file);
-      try { return await tree.replication.journalModuleEnabled(db); } finally { db.close(); }
+    const tick = async (tree) => {
+      const copy = copyFixture(fixture);
+      const db = new FileDb(copy.file);
+      const calls = [];
+      const http = {
+        async requestJsonIpv4(request) {
+          calls.push(request);
+          return { statusCode: 404, body: {} };
+        },
+      };
+      try {
+        const enabled = await tree.replication.journalModuleEnabled(db);
+        assert.equal(enabled, rawPreference(tree, variant));
+        const result = frozen(() => tree.replication.runReplicationTick(db, http, fs, {
+          gateway_device_eui: GATEWAY_EUI,
+          server_url: 'https://cloud.invalid',
+          sync_token: 'fixture-journal-token',
+          release_id: EXPORT_BUILD.edgeBuildVersion,
+          schema_fingerprint: 'a'.repeat(64),
+          photo_cache_bytes: 1024 * 1024,
+          min_free_bytes: 1024 * 1024,
+          media_root: fs.realpathSync(copy.mediaRoot),
+        }));
+        if (enabled) {
+          // A gateway with no linked workspace still probes capabilities.
+          await assert.rejects(result, { code: 'workspace_not_linked' });
+          assert.equal(calls.length, 1);
+          assert.match(calls[0].url, /\/capabilities$/);
+        } else {
+          assert.equal((await result).capability_state, 'disabled');
+          assert.deepEqual(calls, []);
+        }
+        assert.deepEqual(sameSnapshot(fixture.before, snapshot(copy.file, copy.mediaRoot)), []);
+        return calls;
+      } finally {
+        db.close();
+      }
     };
-    assert.equal(await readGate(candidate), await readGate(prior));
-    assert.equal(await readGate(candidate), rawPreference(candidate, variant));
+    assert.deepEqual(await tick(candidate), await tick(prior));
   });
 }
 
@@ -583,7 +668,12 @@ test('every user HTTP route answers the same disabled response after the control
       assert.equal(response.statusCode, 401, route.join(' ') + ' must answer a refused bearer with 401');
     }
   }
-  assert.deepEqual(controls, { opens: 0, statements: 0 }, 'a refused bearer opens no database');
+  for (const route of ROUTES) {
+    const response = await journalRequest(candidate, copy.file, controls, route, bearer(1, 'field-user'), '');
+    assert.equal(response.statusCode, 503, route.join(' '));
+    assert.equal(response.payload.error, 'auth_unavailable');
+  }
+  assert.deepEqual(controls, { opens: 0, statements: 0 }, '401 and 503 responses open no database');
 
   const answers = [];
   const hidden = newCounter();
@@ -621,7 +711,14 @@ test('a database backup plus the owned media restores the same state and exports
   // Attachment references resolve to the restored bytes by relative path.
   const raw = new DatabaseSync(path.join(restoreDir, 'farming.db'), { readOnly: true });
   const refs = raw.prepare('SELECT local_path, sha256, size_bytes FROM journal_media_files').all();
+  const attachments = raw.prepare('SELECT local_relpath, sha256, size_bytes FROM journal_attachments').all();
   raw.close();
+  assert.ok(attachments.length > 0, 'the checkpoint carries an attachment reference');
+  for (const ref of attachments) {
+    const bytes = fs.readFileSync(path.join(restoreDir, 'media', ref.local_relpath));
+    assert.equal(sha256(bytes), ref.sha256);
+    assert.equal(bytes.length, ref.size_bytes);
+  }
   for (const ref of refs) {
     const relative = path.relative(fixture.mediaRoot, ref.local_path);
     const bytes = fs.readFileSync(path.join(restoreDir, 'media', relative));
@@ -642,27 +739,41 @@ test('valid inbound commands and their acknowledgements match the prior tree on 
     try {
       const acks = [];
       await frozen(async () => {
-        for (const envelope of inboundEnvelopes()) {
+        for (const envelope of inboundEnvelopes(tree.journal)) {
           const outcome = await tree.journal.applyJournalCommand(db, envelope, { gateway_device_eui: GATEWAY_EUI });
           assert.equal(outcome.handled, true);
+          assert.equal(outcome.ack.result, 'APPLIED', envelope.commandType + ': ' + JSON.stringify(outcome.ack));
           acks.push(outcome.ack);
+          const afterApply = snapshot(copy.file, copy.mediaRoot);
           const replay = await tree.journal.applyJournalCommand(db, envelope, { gateway_device_eui: GATEWAY_EUI });
           assert.equal(replay.handled, true, 'an exact replay is still answered');
           assert.deepEqual(replay.ack, outcome.ack, 'and returns the stored acknowledgement');
+          // A replay may requeue its acknowledgement. It must not change domain rows or the command ledger.
+          const afterReplay = snapshot(copy.file, copy.mediaRoot);
+          delete afterApply.tables.command_ack_outbox;
+          delete afterReplay.tables.command_ack_outbox;
+          assert.deepEqual(sameSnapshot(afterApply, afterReplay), []);
         }
       }, 2000);
-      results[label] = { acks, snapshot: snapshot(copy.file, copy.mediaRoot) };
+      results[label] = {
+        acks,
+        snapshot: snapshot(copy.file, copy.mediaRoot),
+        exports: await frozen(() => exportBytes(tree, copy.file), 3000),
+      };
     } finally {
       db.close();
     }
   }
   assert.deepEqual(results.candidate.acks, results.prior.acks, 'acknowledgements equal the prior tree');
+  assert.deepEqual(results.candidate.exports, results.prior.exports, 'exports agree after the same inputs');
   assert.deepEqual(sameSnapshot(results.prior.snapshot, results.candidate.snapshot), [], 'matched states equal after the same inputs');
   const grown = Object.keys(results.candidate.snapshot.tables)
     .filter((name) => results.candidate.snapshot.tables[name].rows.size > fixture.before.tables[name].rows.size);
   assert.deepEqual(diff(fixture.before, results.candidate.snapshot, grown), [],
     'inbound commands add rows only; no pre-existing named row changes');
-  assert.ok(grown.includes('journal_entries') && grown.includes('journal_plots'), 'both inbound commands took effect');
+  for (const table of ['journal_entries', 'journal_plots', 'journal_vocab', 'journal_plot_groups']) {
+    assert.ok(grown.includes(table), table + ' records the applied inbound commands');
+  }
 });
 
 test('rollback: the prior tree reads the candidate-touched file exactly as before', { skip: SKIP }, async () => {

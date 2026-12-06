@@ -439,6 +439,7 @@ function makeRecordingDatabaseModule(sqlite, recorder) {
   }
   class Database {
     constructor(filename, mode, callback) {
+      recorder.events.push({ kind: 'db-open', what: 'opens a database' });
       const done = typeof mode === 'function' ? mode : callback;
       Object.assign(this, scopeApi());
       if (typeof done === 'function') process.nextTick(() => done.call(this, null));
