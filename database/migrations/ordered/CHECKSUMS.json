@@ -83,5 +83,6 @@
   "0082__history_repair_progress_indexes.sql": "1a9fbc6a5f32e71265e30d81b738992cb8fe7336240a195f412044e387180795",
   "0083__sdi12_archive_retention_index.sql": "c980eb37554b4b891684470cd9f707b9651f9c50cbbe6e0ece0eded8b1912b32",
   "0084__schedule_insert_outbox_trigger.sql": "a3afa737568ff779d459b99a884c88cf779ccec4bf977ef6b5dc7d270b143073",
-  "0085__clover_soil_observations.sql": "f14d87e5f0acd3712d86f5450f47efc7fa607a720d4ea579d0fea87fac57dbee"
+  "0085__clover_soil_observations.sql": "f14d87e5f0acd3712d86f5450f47efc7fa607a720d4ea579d0fea87fac57dbee",
+  "0086__dendrometer_projection_evidence.sql": "f51c14cb726b5b3f80c7b856491af035d1af2f486e8954a0964f457292a2c58f"
 }

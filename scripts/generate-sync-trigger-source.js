@@ -4,6 +4,13 @@
 // Canonical source for legacy runtime-created trigger DDL. The JSON has one
 // tokenized SQL definition per trigger; owner metadata contains only ordered
 // DROP/CREATE references. Applied migrations are read-only inputs.
+//
+// The only runtime owner is the frozen sync-init-fn boot node. The delayed
+// dendro-compute-fn rewrite of sync_dendro_to_readings was removed when
+// migration 0086 took that trigger over: the migration runner and the seed
+// install it, and no shipped function body may DROP or CREATE it again (a
+// DROP alone would remove the migration-installed projection 30 s after every
+// start). The check fails on such DDL; --write refuses instead of restoring it.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -19,6 +26,9 @@ const FLOW_PATHS = [
 const FIXED_EUI = "'0016C001F11715E2'";
 const TEST_EUI = "'ABCDEF0123456789'";
 const TOKEN = '<GATEWAY_EUI>';
+// Triggers owned by an ordered migration that runtime flow code must never
+// DROP or CREATE. sync_dendro_to_readings: 0086__dendrometer_projection_evidence.sql.
+const MIGRATION_OWNED_RUNTIME_TRIGGERS = Object.freeze(['sync_dendro_to_readings']);
 
 function readArray(flowPath, nodeId, variable, gatewaySql = TEST_EUI) {
   const flows = JSON.parse(fs.readFileSync(flowPath, 'utf8'));
@@ -69,18 +79,42 @@ function seedTriggerMap(seedPath = SEED_PATH) {
   } finally { db.close(); }
 }
 
+// Every DROP TRIGGER / CREATE TRIGGER of a migration-owned trigger in any
+// string field of any node of a shipped flow (function bodies, MIGS arrays,
+// On Start/On Stop code). Returns one failure line per statement found.
+function migrationOwnedRuntimeDdl(flowPath, names = MIGRATION_OWNED_RUNTIME_TRIGGERS) {
+  const flows = JSON.parse(fs.readFileSync(flowPath, 'utf8'));
+  const failures = [];
+  for (const node of flows) {
+    if (!node || typeof node !== 'object') continue;
+    for (const [field, value] of Object.entries(node)) {
+      if (typeof value !== 'string') continue;
+      for (const name of names) {
+        const re = new RegExp(`\\b(DROP|CREATE)\\s+TRIGGER\\s+(?:IF\\s+(?:NOT\\s+)?EXISTS\\s+)?${name}\\b`, 'gi');
+        for (const match of value.matchAll(re)) {
+          failures.push(`${flowPath}:${node.id}.${field}: ${match[1].toUpperCase()} of migration-owned trigger ${name} (owned by an ordered migration; runtime DDL must not touch it)`);
+        }
+      }
+    }
+  }
+  return failures;
+}
+
+function assertNoMigrationOwnedRuntimeDdl(flowPaths = FLOW_PATHS) {
+  const failures = flowPaths.flatMap((flowPath) => migrationOwnedRuntimeDdl(flowPath));
+  if (failures.length) throw new Error(failures.join('\n'));
+}
+
 function referenceSnapshot({ seedPath = SEED_PATH, flowPaths = FLOW_PATHS } = {}) {
   const sync = readArray(flowPaths[0], 'sync-init-fn', 'triggers', TEST_EUI);
-  const dendro = readArray(flowPaths[0], 'dendro-compute-fn', 'MIGS', TEST_EUI);
   const syncRefs = statementRefs(sync);
-  const dendroRefs = statementRefs(dendro);
   const sqlByName = new Map();
-  for (const statement of [...sync, ...dendro]) {
+  for (const statement of sync) {
     const name = triggerName(statement);
     if (name) sqlByName.set(name, tokenizedRuntimeSql(statement));
   }
   const seed = seedTriggerMap(seedPath);
-  const names = [...new Set([...syncRefs, ...dendroRefs].filter((ref) => ref.kind === 'create').map((ref) => ref.name))].sort();
+  const names = [...new Set(syncRefs.filter((ref) => ref.kind === 'create').map((ref) => ref.name))].sort();
   const triggers = names.map((name) => {
     const sql = sqlByName.get(name);
     if (!sql) throw new Error(`runtime trigger ${name} has no SQL definition`);
@@ -92,7 +126,6 @@ function referenceSnapshot({ seedPath = SEED_PATH, flowPaths = FLOW_PATHS } = {}
     substitutionToken: `'${TOKEN}'`,
     owners: [
       { nodeId: 'sync-init-fn', variable: 'triggers', statements: syncRefs },
-      { nodeId: 'dendro-compute-fn', variable: 'MIGS', statements: dendroRefs },
     ],
     triggers,
   };
@@ -104,7 +137,9 @@ function loadCanonical(canonicalPath = CANONICAL_PATH) {
   if (source.formatVersion !== 2 || source.substitutionToken !== `'${TOKEN}'`) throw new Error(`${canonicalPath}: unsupported canonical source format`);
   if (!Array.isArray(source.triggers) || !source.triggers.length || source.triggers.some((entry) => !entry.name || typeof entry.sql !== 'string')) throw new Error(`${canonicalPath}: every trigger must have exactly one SQL definition`);
   if (new Set(source.triggers.map((entry) => entry.name)).size !== source.triggers.length) throw new Error(`${canonicalPath}: duplicate trigger SQL definitions`);
-  if (!Array.isArray(source.owners) || source.owners.length !== 2 || source.owners.some((owner) => !Array.isArray(owner.statements))) throw new Error(`${canonicalPath}: ordered runtime owners are missing`);
+  if (!Array.isArray(source.owners) || source.owners.length !== 1 || source.owners[0].nodeId !== 'sync-init-fn' || !Array.isArray(source.owners[0].statements)) throw new Error(`${canonicalPath}: the sync-init-fn runtime owner must be the only ordered owner`);
+  const migrationOwned = [...source.triggers.map((entry) => entry.name), ...source.owners[0].statements.map((ref) => ref.name)].filter((name) => MIGRATION_OWNED_RUNTIME_TRIGGERS.includes(name));
+  if (migrationOwned.length) throw new Error(`${canonicalPath}: migration-owned triggers must not have a runtime definition or owner reference (${[...new Set(migrationOwned)].join(',')})`);
   return source;
 }
 
@@ -139,40 +174,17 @@ function generatedSyncArray(source) {
   }), '];'].join('\n');
 }
 
-function generatedDendroSql(source) {
-  const owner = source.owners.find((candidate) => candidate.nodeId === 'dendro-compute-fn');
-  const create = owner.statements.find((ref) => ref.kind === 'create');
-  const entry = entriesByName(source).get(create && create.name);
-  if (!entry) throw new Error('canonical source missing delayed dendrometer trigger');
-  return entry.sql;
-}
-
 function renderSyncFunc(func, source) {
   const region = /const\s+triggers\s*=\s*\[[\s\S]*?\n\];/;
   if (!region.test(func)) throw new Error('sync-init-fn triggers array not found');
   return func.replace(region, generatedSyncArray(source));
 }
 
-function renderDendroFunc(func, source) {
-  const owner = source.owners.find((candidate) => candidate.nodeId === 'dendro-compute-fn');
-  const drop = owner.statements.find((ref) => ref.kind === 'drop');
-  const create = owner.statements.find((ref) => ref.kind === 'create');
-  if (!drop || !create) throw new Error('canonical delayed owner must contain both DROP and CREATE');
-  const dropRe = new RegExp(`(?:\\x60|\\")DROP TRIGGER IF EXISTS ${drop.name}(?:\\x60|\\")`);
-  const createRe = new RegExp(`(?:\\x60|\\")CREATE TRIGGER IF NOT EXISTS ${create.name}[\\s\\S]*?(?:\\x60|\\")`);
-  if (!dropRe.test(func)) throw new Error('dendro-compute-fn delayed trigger DROP is missing');
-  if (!createRe.test(func)) throw new Error('dendro-compute-fn delayed trigger CREATE is missing');
-  const rendered = func.replace(dropRe, `\`DROP TRIGGER IF EXISTS ${drop.name}\``);
-  return rendered.replace(createRe, `\`${generatedDendroSql(source).replace(/`/g, '\\`')}\``);
-}
-
 function renderProfiles(source, flowPaths = FLOW_PATHS) {
   const flows = JSON.parse(fs.readFileSync(flowPaths[0], 'utf8'));
   const sync = flows.find((entry) => entry && entry.id === 'sync-init-fn');
-  const dendro = flows.find((entry) => entry && entry.id === 'dendro-compute-fn');
-  if (!sync || !dendro) throw new Error('canonical profile runtime owners are missing');
+  if (!sync) throw new Error('canonical profile runtime owner sync-init-fn is missing');
   sync.func = renderSyncFunc(sync.func, source);
-  dendro.func = renderDendroFunc(dendro.func, source);
   return `${JSON.stringify(flows, null, 2)}\n`;
 }
 
@@ -216,9 +228,8 @@ function checkCanonical(canonicalPath = CANONICAL_PATH, options = {}) {
   const failures = validateFixedReferences(source, options.seedPath || SEED_PATH);
   for (const flowPath of flowPaths) {
     compareOwnerReferences(source, flowPath, 'sync-init-fn', 'triggers', failures);
-    compareOwnerReferences(source, flowPath, 'dendro-compute-fn', 'MIGS', failures);
     failures.push(...validateOwnerFixedReferences(source, flowPath, 'sync-init-fn', 'triggers'));
-    failures.push(...validateOwnerFixedReferences(source, flowPath, 'dendro-compute-fn', 'MIGS'));
+    failures.push(...migrationOwnedRuntimeDdl(flowPath));
     try {
       const current = fs.readFileSync(flowPath, 'utf8');
       if (renderProfiles(source, [flowPath]) !== current) failures.push(`${flowPath}: generated trigger regions are stale`);
@@ -234,6 +245,9 @@ function main(argv) {
   if (write === check || argv.some((arg) => !['--write', '--check'].includes(arg))) throw new Error('usage: node scripts/generate-sync-trigger-source.js (--write | --check)');
   const source = loadCanonical();
   if (write) {
+    // Never render over (and so silently keep or restore) runtime DDL for a
+    // migration-owned trigger: refuse and leave the profiles untouched.
+    assertNoMigrationOwnedRuntimeDdl();
     const rendered = renderProfiles(source);
     fs.writeFileSync(FLOW_PATHS[0], rendered);
     fs.writeFileSync(FLOW_PATHS[1], rendered);
@@ -248,4 +262,4 @@ if (require.main === module) {
   try { main(process.argv.slice(2)); } catch (error) { console.error(`generate-sync-trigger-source: FAIL - ${error.message}`); process.exit(1); }
 }
 
-module.exports = { CANONICAL_PATH, FLOW_PATHS, FIXED_EUI, TEST_EUI, TOKEN, canonicalSql, checkCanonical, fixedTargetSql, generatedDendroSql, generatedSyncArray, loadCanonical, readArray, referenceSnapshot, renderDendroFunc, renderProfiles, renderSyncFunc, stableJson, statementRefs, writeCanonical };
+module.exports = { CANONICAL_PATH, FLOW_PATHS, FIXED_EUI, MIGRATION_OWNED_RUNTIME_TRIGGERS, TEST_EUI, TOKEN, assertNoMigrationOwnedRuntimeDdl, canonicalSql, checkCanonical, fixedTargetSql, generatedSyncArray, loadCanonical, migrationOwnedRuntimeDdl, readArray, referenceSnapshot, renderProfiles, renderSyncFunc, stableJson, statementRefs, writeCanonical };

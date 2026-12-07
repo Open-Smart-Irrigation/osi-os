@@ -10,11 +10,11 @@
         "alterTable": 202,
         "createUniqueIndex": 7,
         "createIndex": 26,
-        "createTrigger": 31,
+        "createTrigger": 30,
         "dropTable": 3,
-        "dropTrigger": 31,
+        "dropTrigger": 30,
         "writableSchema": 2,
-        "total": 330
+        "total": 328
       }
     },
     "full_raspberrypi_bcm27xx_bcm2709": {
@@ -27,11 +27,11 @@
         "alterTable": 202,
         "createUniqueIndex": 7,
         "createIndex": 26,
-        "createTrigger": 31,
+        "createTrigger": 30,
         "dropTable": 3,
-        "dropTrigger": 31,
+        "dropTrigger": 30,
         "writableSchema": 2,
-        "total": 330
+        "total": 328
       }
     }
   },
