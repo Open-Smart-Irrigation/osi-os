@@ -90,6 +90,11 @@ for (const [shell, args] of shells) {
       put('etc/diag.sh', 'set_state() { :; }\n');
       put('usr/libexec/osi-rootfs-flush', `#!${shell}${args.length ? ' ' + args[0] : ''}
 [ "$1" != flush ] || [ "\${FAIL_COMMAND:-}" != flush ] || exit 1
+if [ "$1" = check-loop-backing ] && [ -n "\${FIXTURE_LOOP_BACKING_DEV:-}" ]; then
+  echo "check-loop-backing $*" >> "$FIXTURE/calls"
+  [ "$2" = "$FIXTURE/dev/loop0" ] && [ "$3" = "$FIXTURE_LOOP_BACKING_DEV" ]
+  exit $?
+fi
 exec ${q(packagedFlush())} "$@"
 `);
       fs.chmodSync(p('usr/libexec/osi-rootfs-flush'), 0o755);
@@ -177,6 +182,36 @@ exec ${q(fstoolsLifecycle())} done "$FIXTURE/overlay"`);
     g.put('sys/class/block/loop0/size', '37824\n');
     g.put('etc/osi-rootfs-grow-needs-resize'); ok(g.run());
     assert.match(g.calls(), /resize2fs .*\/dev\/loop0/); assert.ok(g.stamped());
+  });
+  for (const [name, backingPath, device, shouldResize] of [
+    ['matching block device', '/mmcblk0p2', '179:2', true],
+    ['wrong block device', '/mmcblk0p2', '179:1', false],
+    ['regular backing file', '/mmcblk0p2', '0:0', false],
+    ['unexpected path', '/other/mmcblk0p2', '179:2', false],
+  ]) test(`${path.basename(shell)} verifies early-boot loop backing: ${name}`, t => {
+    const g = fixture(t);
+    g.mounts('/dev/loop0');
+    const offset = 76808192;
+    const loopSectors = 37824;
+    const partitionSectors = loopSectors + offset / 512;
+    g.put('sys/class/block/mmcblk0/size', `${2048 + partitionSectors}\n`);
+    g.put('sys/class/block/mmcblk0p2/size', `${partitionSectors}\n`);
+    g.put('sys/class/block/loop0/loop/backing_file', backingPath + '\n');
+    g.put('sys/class/block/loop0/loop/offset', `${offset}\n`);
+    g.put('sys/class/block/loop0/loop/sizelimit', '0\n');
+    g.put('sys/class/block/loop0/size', `${loopSectors}\n`);
+    g.put('etc/osi-rootfs-grow-needs-resize');
+    const result = g.run('start', { FIXTURE_LOOP_BACKING_DEV: device });
+    assert.ifError(result.error);
+    assert.equal(result.status, shouldResize ? 0 : 1, result.stdout + result.stderr + g.calls());
+    assert.equal(g.stamped(), shouldResize);
+    assert.equal(g.pending(), !shouldResize);
+    if (shouldResize) {
+      assert.match(g.calls(), /check-loop-backing .*\/dev\/loop0 179:2/);
+      assert.match(g.calls(), /resize2fs .*\/dev\/loop0/);
+    } else {
+      assert.doesNotMatch(g.calls(), /resize2fs /);
+    }
   });
   for (const failure of ['parted', 'touch', 'sync']) test(`${path.basename(shell)} ${failure} failure retains first-boot retry`, t => {
     const g = fixture(t); g.put('sys/class/block/mmcblk0p2/size', '10000\n'); const env = failure === 'parted' ? { PARTED_FAIL: '1' } : { FAIL_COMMAND: failure };
