@@ -2009,8 +2009,8 @@ function factoryCapture(root, guiRoot) {
   }
 }
 
-// A pending record that is evidence of an attempt on a factory layout: valid
-// ledgers, and the payload the deploy served from named unless capture was skipped.
+// Evidence of a recorded attempt: valid ledgers and a named served payload
+// unless the factory capture was skipped.
 function credibleAttempt(root, record, allowUnnamed = false) {
   return isRegularFile(pendingSwitchPath(root, record.payload_stamp)) &&
     ledgerHead(record.from_ledger) !== null && ledgerHead(record.schema_ledger) !== null &&
@@ -2123,7 +2123,11 @@ function bootSchemaDecision(root, guiRoot, dbHead, dbLedger, storedFingerprints 
   const startsAtLive = (record) => record.from_ledger === dbLedger && properSubset(dbLedger, record.schema_ledger);
   const reachesLive = (record) => record.schema_ledger === dbLedger && properSubset(record.from_ledger, dbLedger);
   const reachedNamed = credible.find(reachesLive);
-  const reached = reachedNamed || (noCapture && others.find((record) =>
+  // A renumber can make the active compatibility ledger incomparable with
+  // the live one. The completed attempt still identifies the served payload.
+  const reachedLinked = active && others.find((record) =>
+    record.format === 2 && record.served_stamp === active && reachesLive(record) && credibleAttempt(root, record));
+  const reached = reachedNamed || reachedLinked || (noCapture && others.find((record) =>
     record.served_stamp === '' && reachesLive(record) && credibleAttempt(root, record, true)));
   let rejectedMatchingCapture = false;
   if (factory && factory.compat && factory.compat.schema_ledger === dbLedger) {

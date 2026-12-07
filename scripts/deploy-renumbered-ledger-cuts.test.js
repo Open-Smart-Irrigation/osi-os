@@ -341,6 +341,39 @@ for (const [name, cut] of [
   });
 }
 
+for (const [phase, cut] of [
+  ['committed', { commit: PENDING_AFTER_RENUMBER.length }],
+  ['stamped', { stamp: PENDING_AFTER_RENUMBER.length }],
+]) {
+  test(`#759 linked reached target: ${FINAL_PENDING_MIGRATION} ${phase} with missing GUI holds`, async () => {
+    const g = await gateway({ record: false });
+    const from = schema(g.db);
+    swap.writePendingSwitch(g.root, 'new', g.to.head, g.to.ledger, from.head, from.ledger, JSON.stringify(bootOwnedFor(g.db)), 'old');
+    const pending = swap.readPendingSwitches(g.root);
+    assert.equal(migrate(g.db, cut).signal, 'SIGKILL');
+    assert.equal(schema(g.db).ledger, g.to.ledger);
+    const gui = path.join(g.root, 'payloads', 'new', 'gui');
+    const saved = path.join(g.root, 'saved-new-gui');
+    fs.renameSync(gui, saved);
+
+    const held = boot(g);
+    assert.equal(held.started, false, held.log || 'the init gate approved the old linked payload');
+    assert.match(held.log, /payloads\/new fits the database and cannot be started: its flows or GUI are missing/);
+    assert.equal(swap.readPayloadState(g.root).state, 'held');
+    assert.equal(swap.currentStamp(g.root), 'old');
+    assert.deepEqual(swap.readPendingSwitches(g.root), pending);
+    assert.ok(fs.existsSync(path.join(g.root, 'DEPLOY-HELD')));
+
+    fs.renameSync(saved, gui);
+    const restored = boot(g);
+    assert.equal(restored.started, true, restored.log);
+    assert.match(restored.log, /switched forward to payloads\/new/);
+    assert.equal(swap.currentStamp(g.root), 'new');
+    assert.deepEqual(swap.readPendingSwitches(g.root), []);
+    retryCompletes(g, []);
+  });
+}
+
 test('control, an in-order ledger: 0081 committed and not stamped; the retry applies the remaining migrations', async () => {
   fs.mkdirSync(path.join(scratch, 'chain'), { recursive: true });
   const db = path.join(fs.mkdtempSync(path.join(scratch, 'ctrl-')), 'farming.db');
