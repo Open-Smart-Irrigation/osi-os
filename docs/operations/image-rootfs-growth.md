@@ -31,8 +31,11 @@ are source and retained-build findings; IM1 did not inspect a live gateway.
 
 The new image uses squashfs with an ext4 overlay on a loop device. The shared
 `usr/libexec/osi-rootfs-grow.sh` helper reads the mounted filesystem from
-`/proc/mounts`, checks its loop backing device and offset through sysfs, and
-checks `/dev/root` aliases against the mounted device number. A direct ext4
+`/proc/mounts`, reads the loop backing path and offset from sysfs, and checks
+`/dev/root` aliases against the mounted device number. An early-boot device
+mount can leave the overlay loop's backing path spelled `/mmcblk0p2`. In that
+case, `osi-rootfs-flush check-loop-backing` reads the kernel's backing device
+number and requires it to match partition 2. A direct ext4
 root on partition 2 is also accepted for partition selection and S08 resize.
 The automatic reboot covers the shipped squashfs-plus-overlay layout only.
 A direct ext4 root has no fstools READY transition; after defaults queues
