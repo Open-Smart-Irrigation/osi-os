@@ -33,6 +33,10 @@ const MIGRATION_OWNED_TRIGGERS = new Map([
   // boot-managed trg_sync_schedules_outbox_au. Seed DB + deploy-time
   // migration runner delivery, never the frozen sync-init-fn boot DDL.
   ['trg_sync_schedules_outbox_ai', '0084__schedule_insert_outbox_trigger.sql'],
+  // 0086__dendrometer_projection_evidence.sql owns the dendrometer history
+  // projection. The delayed dendro-compute-fn rewrite was removed with it, so
+  // no flow node may create (or drop) this trigger again.
+  ['sync_dendro_to_readings', '0086__dendrometer_projection_evidence.sql'],
   // 0025__valve_settings_sync_triggers.sql (cloud full-parity Task P2-E1) —
   // same story again: seed DB + deploy-time migration runner delivery.
   ['trg_sync_valve_settings_outbox_ai', '0025__valve_settings_sync_triggers.sql'],

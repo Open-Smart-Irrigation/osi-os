@@ -20,5 +20,5 @@
   "scripts/semantic-schema-compare.js": "5e2616621038f354c895d135ba5519e94b88869d1dc496dceb1f96c8ccb98865",
   "scripts/verify-devices-rebuild-fence.js": "80490e853f55c4928611c6d0fc97419ab77cc9f6e41f25b1ff3e3ce2289b18ce",
   "scripts/verify-head-cli.js": "d579055a23b0f0b49e654ae30ea7cae8ef11caf7dd69e34dace5d106e810e735",
-  "scripts/verify-runtime-schema-parity.js": "9e5d533ca01eca92508829224f885096e4fc66e45ea94a47321a14dc4d18ab31"
+  "scripts/verify-runtime-schema-parity.js": "aac6b83bd2e7c84a0ceb3ce8245f2842052367ad7adf5dab6775abe6fc2ad9b7"
 }
