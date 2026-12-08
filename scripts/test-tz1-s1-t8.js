@@ -30,7 +30,8 @@ const MockDatabase = class {
 module.exports = {
   require(name) {
     if (name === 'daily-scheduler') return { ok: true, value: require(schedulerPath) };
-    if (name === 'osi-db-helper')   return { ok: true, Database: MockDatabase };
+    const mockDbHelper = { Database: MockDatabase };
+    if (name === 'osi-db-helper')   return { ok: true, value: mockDbHelper };
     return { ok: false, error: 't8: not provided: ' + name };
   }
 };`,
@@ -47,5 +48,11 @@ module.exports = {
     const tsMs  = Date.parse(tsStr);
     assert.ok(Number.isFinite(tsMs) && tsMs > startMs,
       `T8_NEXT_CHECK_FUTURE: next check must be finite and future; got: ${tsStr}`);
+    // T8_ZONE_AWARE: Europe/Zurich = UTC+1 in December → next 06:00 = 05:00Z, not 06:00Z.
+    // This fails if the gate ignores the saved zone and arms in the process zone (UTC).
+    // Run with TZ=UTC (or on a UTC host) to make this conclusive.
+    assert.ok(tsStr.match(/T05:00:00\.000Z$/),
+      `T8_ZONE_AWARE: Europe/Zurich zone should give T05:00:00.000Z but got: ${tsStr}. ` +
+      'If arm uses process zone (UTC), it would give T06:00:00.000Z — proves gate not reading saved zone.');
   },
 });

@@ -109,20 +109,22 @@ function writeShim(dir, name, code) {
   if (!fs.existsSync(target)) fs.symlinkSync(pkg, target);
 }
 
-// osi-lib shim: provides daily-scheduler + null-row osi-db-helper mock
+// osi-lib shim: provides daily-scheduler + null-row osi-db-helper mock.
+// Shape matches real osi-lib: { ok: true, value: <module> } where module.Database is the class.
 writeShim(userDir, 'osi-lib', `'use strict';
 const MockDatabase = class {
   async get() { return null; }
   async run() { return undefined; }
   async all() { return []; }
 };
+const mockDbHelper = { Database: MockDatabase };
 module.exports = {
   require(name) {
     if (name === 'daily-scheduler') {
       return { ok: true, value: require(${JSON.stringify(SCHEDULER_PATH)}) };
     }
     if (name === 'osi-db-helper') {
-      return { ok: true, Database: MockDatabase };
+      return { ok: true, value: mockDbHelper };
     }
     return { ok: false, error: 't2d: module not provided: ' + name };
   }

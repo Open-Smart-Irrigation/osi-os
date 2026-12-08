@@ -2,19 +2,19 @@
 const { createRequire } = require('node:module');
 
 // ── Module-level state ────────────────────────────────────────────────────────
-let _gen        = 0;      // incremented on cancel; guards pending async calls
-let _owner      = null;   // inject node that holds the task
-let _task       = null;   // CronosTask in use
-let _poll       = null;   // setInterval handle (60 s zone re-read)
-let _zone       = null;   // timezone string in use (null = process zone)
-let _wantedZone = null;   // timezone last read from gateway_timezone
-let _firstAt    = null;   // Date of the first new-zone fire (zone-change flag)
-let _last       = null;   // Date of most recent scheduled instant (F1 fallback base)
-let _justFired  = false;  // set in fire callback, consumed once in computeNextDate
-let _writeRetry = null;   // { zone, firstAt } pending daily_irrigation_tick write
-let _arming     = false;  // prevent concurrent armAsync calls
-let _polling    = false;  // prevent overlapping poll ticks
-let _RED        = null;   // cached RED runtime reference
+let _gen              = 0;    // incremented on cancel; invalidates pending async calls
+let _owner            = null; // inject node holding the task
+let _task             = null; // CronosTask in use
+let _poll             = null; // setInterval handle (60 s zone re-read + write retry)
+let _zone             = null; // timezone string in use (null = process zone)
+let _wantedZone       = null; // timezone last read from app_settings.gateway_timezone
+let _firstAt          = null; // Date of first new-zone fire (zone-change flag comparison)
+let _last             = null; // Date of most recent scheduled instant (F1 fallback base)
+let _justFired        = false;// set in fire callback, consumed once in computeNextDate
+let _writeRetry       = null; // { zone, firstAt } pending daily_irrigation_tick write
+let _armingGeneration = -1;   // which gen is currently arming (-1 = none)
+let _polling          = false;// prevent overlapping poll ticks
+let _RED              = null; // cached RED runtime reference
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -48,13 +48,20 @@ function validFuture(d, nowMs) {
 
 function cancel() {
   _gen++;
-  _arming = false;
   if (_task) { try { _task.stop(); } catch (_e) { void _e; } _task = null; }
   if (_poll) { clearInterval(_poll); _poll = null; }
-  _owner = null;
+  _owner        = null;
+  _zone         = null;
+  _wantedZone   = null;
+  _firstAt      = null;
+  _last         = null;
+  _justFired    = false;
+  _writeRetry   = null;
+  // _armingGeneration is intentionally not reset here; the gen increment makes
+  // any in-flight armAsync stale and the finally guard handles cleanup.
 }
 
-// ── computeNextDate (called by cronosjs inside the timer pass) ────────────────
+// ── computeNextDate (called by cronosjs inside the timer pass, must not throw) ─
 
 function computeNextDate(now) {
   try {
@@ -71,10 +78,13 @@ function computeNextDate(now) {
       if (firstAt && validFuture(firstAt, nowMs)) {
         _firstAt = firstAt;
         _last    = _firstAt;
+        _writeRetry = { zone: _zone, firstAt: _firstAt };
+        return _firstAt;
       }
-      _writeRetry = { zone: _zone, firstAt: _firstAt };
-      if (_firstAt) return _firstAt;
-      // No valid firstAt in new zone — fall through to primary
+      // Could not compute a valid firstAt in the new zone — fall through to primary.
+      // The plan says stored firstAt is never returned; clear the stale value.
+      _firstAt    = null;
+      _writeRetry = { zone: _zone, firstAt: null };
     }
 
     // Primary: next 06:00 in _zone
@@ -118,12 +128,22 @@ async function tryWriteTickRow(db, zone, firstAt) {
   } catch (_e) { return false; }
 }
 
+function acquireDb(osiLib) {
+  try {
+    const r = osiLib.require('osi-db-helper');
+    if (r && r.ok && r.value && typeof r.value.Database === 'function') {
+      return new r.value.Database();
+    }
+  } catch (_e) { void _e; }
+  return null;
+}
+
 // ── armAsync ──────────────────────────────────────────────────────────────────
 
-async function armAsync(injectNode, genAtStart, node, dbRef) {
-  if (_arming) return;
-  _arming = true;
-  const baseMs = Date.now();
+async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwnership) {
+  // Single-flight: prevent concurrent arms for the same generation
+  if (_armingGeneration === genAtStart) return;
+  _armingGeneration = genAtStart;
 
   function guardOwner() {
     if (_gen !== genAtStart || _owner !== injectNode) return false;
@@ -146,6 +166,9 @@ async function armAsync(injectNode, genAtStart, node, dbRef) {
     const { CronosTask } = cronos;
     if (!guardOwner()) return;
 
+    // Re-acquire db if needed
+    if (!dbRef.db) dbRef.db = acquireDb(osiLib);
+
     // Read daily_irrigation_tick row for boot zone and firstAt
     let savedZone = null;
     if (dbRef.db) {
@@ -167,7 +190,7 @@ async function armAsync(injectNode, genAtStart, node, dbRef) {
               if (parsed.firstAt) {
                 try {
                   const fa = new Date(parsed.firstAt);
-                  if (Number.isFinite(fa.getTime())) _firstAt = fa;
+                  if (Number.isFinite(fa.getTime())) { _firstAt = fa; _last = fa; }
                 } catch (_e) { void _e; }
               }
             }
@@ -184,20 +207,25 @@ async function armAsync(injectNode, genAtStart, node, dbRef) {
 
     if (!guardOwner()) return;
 
-    // Compute target for late-run check (uses zone just determined, before task.start())
-    let targetDate = null;
-    try { targetDate = next0600(_zone, new Date(baseMs)); } catch (_e) { void _e; }
+    // Compute target for late-run check relative to ownership time (not now)
+    let targetMs = NaN;
+    try {
+      const tgt = next0600(_zone, new Date(baseMsAtOwnership));
+      if (tgt instanceof Date) targetMs = tgt.getTime();
+    } catch (_e) { void _e; }
 
-    // Build the task
+    // Build the task with the fire callback
     const task = new CronosTask({ nextDate: computeNextDate });
     task.on('run', ts => {
       if (_gen !== genAtStart || _owner !== injectNode) return;
       const RED2 = getREDLib();
       if (!RED2 || RED2.nodes.getNode(injectNode.id) !== injectNode) { cancel(); return; }
       _justFired = true;
+      // ts is a number (milliseconds) per cronosjs: this._emit('run', this._timestamp)
+      const tsMs = typeof ts === 'number' ? ts : (ts instanceof Date ? ts.getTime() : NaN);
       const isFirstAt = _firstAt instanceof Date &&
-                        ts instanceof Date &&
-                        ts.getTime() === _firstAt.getTime();
+                        Number.isFinite(tsMs) &&
+                        tsMs === _firstAt.getTime();
       try {
         injectNode.send(isFirstAt ? { payload: null, _zoneChangeCheck: true } : { payload: null });
       } catch (e) {
@@ -205,14 +233,6 @@ async function armAsync(injectNode, genAtStart, node, dbRef) {
         _justFired = false;
       }
     });
-
-    // Validate first nextDate before start()
-    const testDate = computeNextDate(new Date());
-    if (!testDate || !validFuture(testDate, Date.now())) {
-      node.error('F-TZ-1: first nextDate invalid — will retry');
-      _task = null;
-      return;
-    }
 
     _task = task;
     if (!guardOwner()) return;
@@ -230,41 +250,35 @@ async function armAsync(injectNode, genAtStart, node, dbRef) {
     const nextCheckStr = nextCheck instanceof Date ? nextCheck.toISOString() : '(unknown)';
     node.log('F-TZ-1: armed, next check ' + nextCheckStr);
 
-    // Late run: if 06:00 passed during the boot read, emit it now
-    if (targetDate instanceof Date && targetDate.getTime() <= Date.now()) {
+    // Late run: if the ownership-time 06:00 has passed during the boot read or retry
+    if (Number.isFinite(targetMs) && targetMs <= Date.now()) {
       try { injectNode.send({ payload: null }); }
       catch (e) { node.error('F-TZ-1: late run send failed: ' + (e && e.message || e)); }
     }
 
   } finally {
-    _arming = false;
+    // Only reset if still our generation (prevents clearing a successor's flag)
+    if (_armingGeneration === genAtStart) _armingGeneration = -1;
   }
 }
 
 // ── pollTick ──────────────────────────────────────────────────────────────────
 
-async function pollTick(injectNode, genAtStart, node, osiLib, dbRef) {
+async function pollTick(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwnership) {
   if (_polling) return;
   if (_gen !== genAtStart || _owner !== injectNode) return;
-
-  // Re-acquire db helper if unavailable at arm time
-  if (!dbRef.db) {
-    try {
-      const r = osiLib.require('osi-db-helper');
-      if (r && r.ok !== false && typeof r.Database === 'function') {
-        dbRef.db = new r.Database();
-      }
-    } catch (_e) { void _e; }
-  }
 
   _polling = true;
   try {
     const RED = getREDLib();
     if (!RED || RED.nodes.getNode(injectNode.id) !== injectNode) { cancel(); return; }
 
+    // Re-acquire db helper if unavailable at arm time
+    if (!dbRef.db) dbRef.db = acquireDb(osiLib);
+
     // Retry arm if no task running
     if (!_task) {
-      await armAsync(injectNode, genAtStart, node, dbRef);
+      await armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwnership);
       return;
     }
 
@@ -322,45 +336,35 @@ function startArm(msg, { node, osiLib } = {}) {
     return;
   }
 
-  // A second marker from the current owner while a task is running does nothing
-  if (_owner === injectNode && _task) return;
+  // A second marker from the current owner while arming or task running does nothing
+  if (_owner === injectNode && (_task || _armingGeneration !== -1)) return;
 
   cancel();
 
-  const genAtStart = ++_gen;
+  const genAtStart        = ++_gen;
+  const baseMsAtOwnership = Date.now();
   _owner = injectNode;
 
   // Claim the cronjob slot BEFORE the first await (InjectNode.close calls stop())
   injectNode.cronjob = { stop: () => { if (_owner === injectNode) cancel(); } };
 
-  // Load db helper
-  const dbRef = { db: null };
-  try {
-    const r = osiLib.require('osi-db-helper');
-    if (r && r.ok !== false && typeof r.Database === 'function') {
-      dbRef.db = new r.Database();
-    }
-  } catch (_e) { void _e; }
+  // Load db helper (may be null; armAsync and pollTick will re-acquire)
+  const dbRef = { db: acquireDb(osiLib) };
 
-  // Start poll interval (60 s zone re-read + write retry)
+  // Start poll interval (60 s zone re-read + write retry + arm retry)
   _poll = setInterval(() => {
-    pollTick(injectNode, genAtStart, node, osiLib, dbRef)
+    pollTick(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwnership)
       .catch(e => node.error('F-TZ-1: poll error: ' + (e && e.message || e)));
   }, 60000);
 
   // Kick off async arm (errors surfaced via node.error)
-  armAsync(injectNode, genAtStart, node, dbRef)
+  armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwnership)
     .catch(e => node.error('F-TZ-1: arm error: ' + (e && e.message || e)));
 }
 
 // ── Wrapped buildZonesQuery (the gate) ───────────────────────────────────────
 
-const _origModule = {
-  ...require('./queries'),
-  ...require('./decision'),
-  ...require('./schedule-save'),
-};
-const _origBuildZonesQuery = _origModule.buildZonesQuery;
+const _origBuildZonesQuery = require('./queries').buildZonesQuery;
 
 function buildZonesQuery(msg, ctx = {}) {
   // Absent field: existing path unchanged

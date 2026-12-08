@@ -23,7 +23,8 @@ const MockDatabase = class {
 module.exports = {
   require(name) {
     if (name === 'daily-scheduler') return { ok: true, value: require(schedulerPath) };
-    if (name === 'osi-db-helper')   return { ok: true, Database: MockDatabase };
+    const mockDbHelper = { Database: MockDatabase };
+    if (name === 'osi-db-helper')   return { ok: true, value: mockDbHelper };
     return { ok: false, error: 't3: not provided: ' + name };
   }
 };`,
