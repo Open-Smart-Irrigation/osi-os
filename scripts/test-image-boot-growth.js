@@ -25,6 +25,20 @@ function packagedFlush() {
   const r = spawnSync('cc', ['-std=c99', '-Wall', '-Wextra', '-Werror', path.join(repo, 'feeds/chirpstack-openwrt-feed/apps/osi-rootfs-flush/src/osi-rootfs-flush.c'), '-o', flushBinary], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr); return flushBinary;
 }
+for (const [name, target, args, status, stderr] of [
+  ['a regular file', __filename, ['179:2'], 1, /Inappropriate ioctl for device/],
+  ['a missing path', null, ['179:2'], 1, /No such file or directory/],
+  ['missing device identity', __filename, [], 2, /usage: .*check-loop-backing/],
+]) test(`compiled helper checks loop backing: ${name}`, () => {
+  const binary = packagedFlush();
+  const device = target ?? path.join(path.dirname(binary), 'missing');
+  const result = spawnSync(binary, ['check-loop-backing', device, ...args], {
+    encoding: 'utf8', timeout: 5000, env: { ...process.env, LC_ALL: 'C' },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, status, result.stderr);
+  assert.match(result.stderr, stderr);
+});
 let lifecycleBinary;
 function fstoolsLifecycle() {
   if (lifecycleBinary) return lifecycleBinary;
@@ -183,14 +197,15 @@ exec ${q(fstoolsLifecycle())} done "$FIXTURE/overlay"`);
     g.put('etc/osi-rootfs-grow-needs-resize'); ok(g.run());
     assert.match(g.calls(), /resize2fs .*\/dev\/loop0/); assert.ok(g.stamped());
   });
-  for (const [name, backingPath, device, shouldResize] of [
+  for (const [name, backingPath, device, shouldResize, mount] of [
     ['matching block device', '/mmcblk0p2', '179:2', true],
     ['wrong block device', '/mmcblk0p2', '179:1', false],
     ['regular backing file', '/mmcblk0p2', '0:0', false],
     ['unexpected path', '/other/mmcblk0p2', '179:2', false],
+    ['loop mounted at root', '/mmcblk0p2', '179:2', false, '/'],
   ]) test(`${path.basename(shell)} verifies early-boot loop backing: ${name}`, t => {
     const g = fixture(t);
-    g.mounts('/dev/loop0');
+    g.mounts('/dev/loop0', 'ext4', mount);
     const offset = 76808192;
     const loopSectors = 37824;
     const partitionSectors = loopSectors + offset / 512;
