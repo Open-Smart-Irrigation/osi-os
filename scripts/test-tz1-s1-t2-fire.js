@@ -11,7 +11,7 @@
 // has no gate, so the startup inject (once=true) already evaluates at boot (evaluations=1).
 // After the two manual sends, evaluations = 3 on base vs. 2 on implemented.
 //
-// EXPECTED OUTCOME on the UNCHANGED BASE (cb2baec0 / f80acd54):
+// EXPECTED OUTCOME on the UNCHANGED BASE (f80acd54):
 //   evaluations = 3 → T2F_FINAL_COUNT FAILS (exit 1)
 //
 // EXPECTED OUTCOME after S1 implementation:

@@ -20,7 +20,7 @@
 //   (inject found by ID despite stale marker), and no error logged. If the stale marker
 //   ALSO matches by ID, the wrong code arms → T10A_STALE_NO_ARM assertion fails.
 //
-// EXPECTED OUTCOME on the UNCHANGED BASE (cb2baec0 / f80acd54):
+// EXPECTED OUTCOME on the UNCHANGED BASE (f80acd54):
 //   stale marker evaluates (no gate) → T10A_STALE_NO_EVAL FAILS (exit 1)
 //
 // EXPECTED OUTCOME after S1 implementation:

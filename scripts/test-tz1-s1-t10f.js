@@ -33,7 +33,7 @@
 // Behavioural proxy: the late run's send call does not set _justFired (that is set only
 // by the CronosTask 'run' callback). Cannot be asserted here without msg instrumentation.
 //
-// EXPECTED OUTCOME on the UNCHANGED BASE (cb2baec0):
+// EXPECTED OUTCOME on the UNCHANGED BASE (f80acd54):
 //   arm log absent → T10F_ARM_LOG FAILS (exit 1).
 //   On base, dailyTick passes the original buildZonesQuery unguarded: evaluates once,
 //   but no startArm → no arm log → T10F_ARM_LOG discriminates base from implemented.
