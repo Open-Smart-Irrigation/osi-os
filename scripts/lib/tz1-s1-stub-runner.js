@@ -92,7 +92,7 @@ ${shimLines}
             if (event.id !== EVALUATOR_ID) return;
             const msg = typeof event.msg === 'object'
               ? (event.msg.message || JSON.stringify(event.msg)) : String(event.msg);
-            if (event.level >= 50) state.errors.push(msg);
+            if (event.level <= 20) state.errors.push(msg);
             else state.logs.push(msg);
           };
         },
