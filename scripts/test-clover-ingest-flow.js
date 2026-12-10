@@ -223,7 +223,9 @@ CASES.push({
 
       const { uplink_key, clover_gwc_mass_ratio, clover_gwc_category, ...priorShape } = row;
       const expected = historySync.prepareRow('device_data', GATEWAY_EUI, priorShape);
-      assert.deepEqual(historySync.prepareRow('device_data', GATEWAY_EUI, row), expected);
+      assert.deepEqual(historySync.prepareRow('device_data', GATEWAY_EUI, row), {
+        ...expected, payload: { ...expected.payload, clover_gwc_mass_ratio },
+      });
       assert.deepEqual(historySync.prepareRow('device_data', GATEWAY_EUI, {
         ...row, clover_gwc_mass_ratio: null, clover_gwc_category: null,
       }), expected);

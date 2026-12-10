@@ -572,9 +572,15 @@ function quarantineHash(tableName, historyKeyValue, error) {
 }
 
 function prepareRow(tableName, gatewayEui, row) {
-  // Edge-local fields stay out of both history payloads and their hashes.
   if (tableName === 'device_data') {
     const { uplink_key, clover_gwc_mass_ratio, clover_gwc_category, ...payload } = row;
+    // Fresh Clover observations carry either the mass ratio or the category.
+    // The v1 hash still covers its existing columns.
+    if (Number.isFinite(clover_gwc_mass_ratio) && clover_gwc_mass_ratio >= 0 && clover_gwc_category == null) {
+      payload.clover_gwc_mass_ratio = clover_gwc_mass_ratio;
+    } else if (clover_gwc_mass_ratio == null && (clover_gwc_category === 'Dry' || clover_gwc_category === 'Wet')) {
+      payload.clover_gwc_category = clover_gwc_category;
+    }
     row = payload;
   }
   if (tableName === 'valve_actuation_expectations') {
