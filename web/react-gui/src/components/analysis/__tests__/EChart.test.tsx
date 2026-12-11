@@ -61,6 +61,18 @@ describe('EChart', () => {
     expect(dispose).toHaveBeenCalled(); // offscreen disposed
   });
 
+  it('preserves hidden zones in the detached light-theme PNG export', () => {
+    const ref = createRef<EChartHandle>();
+    const option = { legend: { type: 'scroll' }, series: [{ name: 'Zone 1' }, { name: 'Zone 2' }] };
+    render(<EChart ref={ref} option={option} exportOption={option} />);
+    handlers.get('legendselectchanged')?.({ selected: { 'Zone 1': true, 'Zone 2': false } });
+    ref.current!.getExportDataURL();
+    expect(setOption).toHaveBeenLastCalledWith(expect.objectContaining({
+      legend: { type: 'scroll', selected: { 'Zone 1': true, 'Zone 2': false } },
+      animation: false,
+    }));
+  });
+
   it('keeps the legend selection the user made when a new option arrives (resize rebuilds)', () => {
     const option = { legend: { type: 'scroll' }, series: [{ name: 'Zone 1' }, { name: 'Zone 2' }] };
     const { rerender } = render(<EChart option={option} />);
