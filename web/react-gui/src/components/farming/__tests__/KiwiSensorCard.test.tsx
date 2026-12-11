@@ -165,3 +165,74 @@ describe('KiwiSensorCard SWT unit preference', () => {
   });
 
 });
+
+describe('KiwiSensorCard Clover wording', () => {
+  const cloverDevice = {
+    ...kiwiDevice,
+    deveui: '647FDA0000000001',
+    name: 'Clover row 1',
+    type_id: 'TEKTELIC_CLOVER',
+    last_seen: FRESH,
+    latest_data: { ambient_temperature: 21.5, relative_humidity: 55 },
+  } as unknown as Device;
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it('badges a Clover as CLOVER SENSOR and a Kiwi as KIWI SENSOR', () => {
+    const { unmount } = render(<KiwiSensorCard device={cloverDevice} removeContext="farm" />);
+    expect(screen.getByText('CLOVER SENSOR')).toBeInTheDocument();
+    expect(screen.queryByText('KIWI SENSOR')).not.toBeInTheDocument();
+    unmount();
+    render(<KiwiSensorCard device={kiwiDevice} removeContext="farm" />);
+    expect(screen.getByText('KIWI SENSOR')).toBeInTheDocument();
+    expect(screen.queryByText('CLOVER SENSOR')).not.toBeInTheDocument();
+  });
+
+  it('words the FPort 100 note for a Clover without naming Kiwi', () => {
+    render(<KiwiSensorCard device={cloverDevice} removeContext="farm" />);
+    fireEvent.click(screen.getByTitle('SETTINGS'));
+    expect(screen.getByText(/Clover interval changes use LoRaWAN FPort 100/)).toBeInTheDocument();
+    expect(screen.queryByText(/Kiwi/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the Kiwi FPort 100 note on a Kiwi', () => {
+    render(<KiwiSensorCard device={kiwiDevice} removeContext="farm" />);
+    fireEvent.click(screen.getByTitle('SETTINGS'));
+    expect(screen.getByText(/Kiwi interval changes use LoRaWAN FPort 100/)).toBeInTheDocument();
+    expect(screen.queryByText(/Clover/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['interval', 'Failed to change Clover uplink interval', 'Failed to change Kiwi uplink interval'],
+    ['enable', 'Failed to enable Clover temperature and humidity', 'Failed to enable Kiwi temperature and humidity'],
+  ])('shows the device-specific %s error when the request fails', async (kind, cloverText, kiwiText) => {
+    const { kiwiAPI } = await import('../../../services/api');
+    vi.mocked(kiwiAPI.setUplinkInterval).mockRejectedValue(new Error('x'));
+    vi.mocked(kiwiAPI.enableTemperatureHumidity).mockRejectedValue(new Error('x'));
+    const submit = async (device: Device) => {
+      const view = render(<KiwiSensorCard device={device} removeContext="farm" />);
+      fireEvent.click(screen.getByTitle('SETTINGS'));
+      fireEvent.change(screen.getByRole('spinbutton', { name: /interval/i }), { target: { value: '15' } });
+      const button = kind === 'interval'
+        ? screen.getByRole('button', { name: en.kiwiSensor.applyInterval })
+        : screen.getByRole('button', { name: en.kiwiSensor.enableTempHumidity });
+      fireEvent.click(button);
+      return view;
+    };
+    const clover = await submit(cloverDevice);
+    expect(await screen.findByText(cloverText)).toBeInTheDocument();
+    clover.unmount();
+    await submit(kiwiDevice);
+    expect(await screen.findByText(kiwiText)).toBeInTheDocument();
+  });
+
+  it('never shows raw Clover soil temperature (#442) and keeps missing soil tension unavailable', () => {
+    render(<KiwiSensorCard removeContext="farm" device={{
+      ...cloverDevice,
+      latest_data: { soil_temp_1: 23.4, ambient_temperature: 21.5 },
+    } as unknown as Device} />);
+    expect(screen.queryByText(/23\.4/)).not.toBeInTheDocument();
+    expect(screen.getByText('21.5 °C')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'na' })).toBeInTheDocument();
+  });
+});

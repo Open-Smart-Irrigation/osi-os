@@ -93,6 +93,12 @@
     "failedToEnableTempHumidity": "Impossible d'activer la température et l'humidité du Kiwi",
     "enableTempHumidityRequiresInterval": "Indiquez un nombre entier de minutes entre 1 et 1440 avant d'activer la température ambiante et l'humidité."
   },
+  "cloverSensor": {
+    "badge": "CAPTEUR CLOVER",
+    "intervalNote": "Le changement d'intervalle du Clover passe par le FPort LoRaWAN 100. Indiquez un nombre entier de minutes entre 1 et 1440.",
+    "failedToSetInterval": "Impossible de changer l'intervalle d'envoi du Clover",
+    "failedToEnableTempHumidity": "Impossible d'activer la température et l'humidité du Clover"
+  },
   "stregaValve": {
     "confirmOpen": "Confirmer — ouvrir {{minutes}} min",
     "badge": "VANNE STREGA",

@@ -93,6 +93,12 @@
     "failedToEnableTempHumidity": "Okukoleeza ebbugumu n'amaanzi mu mpewo bya Kiwi kugaanye",
     "enableTempHumidityRequiresInterval": "Yingiza ennamba enzijuvu ey'edakiika, wakati wa 1 ne 1440, nga tonnakoleeza bbugumu n'amaanzi mu mpewo."
   },
+  "cloverSensor": {
+    "badge": "EKYUMA EKY'OKUMANYA CLOVER",
+    "intervalNote": "Enkyukakyuka mu bbanga lya Clover zikozesa LoRaWAN FPort 100. Yingiza edakiika enzijuvu wakati wa 1 ne 1440.",
+    "failedToSetInterval": "Okukyusa ebbanga lya Clover ery'obubaka kugaanye",
+    "failedToEnableTempHumidity": "Okukoleeza ebbugumu n'amaanzi mu mpewo bya Clover kugaanye"
+  },
   "stregaValve": {
     "confirmOpen": "Kakasa — ggulawo {{minutes}} min",
     "badge": "ZZIMU YA STREGA",

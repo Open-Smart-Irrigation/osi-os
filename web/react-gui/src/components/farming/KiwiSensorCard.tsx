@@ -59,12 +59,18 @@ function sensorLabel(device: Device, channelKey: 'swt_1' | 'swt_2', fallback: st
   return depthCm != null ? `${fallback} (${depthCm} cm)` : fallback;
 }
 
+// KIWI_SENSOR and TEKTELIC_CLOVER share this card; only the device-specific
+// wording (badge, FPort 100 note, interval errors) differs.
+const copyGroupFor = (device: Device) =>
+  device.type_id === 'TEKTELIC_CLOVER' ? 'cloverSensor' : 'kiwiSensor';
+
 const ConfigPanel: React.FC<{
   device: Device;
   onUpdate?: () => void;
   onClose: () => void;
 }> = ({ device, onUpdate, onClose }) => {
   const { t } = useTranslation('devices');
+  const copyGroup = copyGroupFor(device);
   const ref = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState<'interval' | 'enable' | 'depths' | null>(null);
   const [intervalMinutesInput, setIntervalMinutesInput] = useState('');
@@ -106,7 +112,7 @@ const ConfigPanel: React.FC<{
       setInfo(t('kiwiSensor.intervalPending', { minutes }));
       onUpdate?.();
     } catch (err: any) {
-      setError(err.response?.data?.message || t('kiwiSensor.failedToSetInterval'));
+      setError(err.response?.data?.message || t(`${copyGroup}.failedToSetInterval`));
     } finally {
       setBusy(null);
     }
@@ -131,7 +137,7 @@ const ConfigPanel: React.FC<{
       setInfo(t('kiwiSensor.enableTempHumidityPending', { minutes }));
       onUpdate?.();
     } catch (err: any) {
-      setError(err.response?.data?.message || t('kiwiSensor.failedToEnableTempHumidity'));
+      setError(err.response?.data?.message || t(`${copyGroup}.failedToEnableTempHumidity`));
     } finally {
       setBusy(null);
     }
@@ -213,7 +219,7 @@ const ConfigPanel: React.FC<{
           className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-sm text-[var(--text)]"
         />
         <p className="text-[var(--text-tertiary)] text-xs mt-2">
-          {t('kiwiSensor.intervalNote')}
+          {t(`${copyGroup}.intervalNote`)}
         </p>
         <button
           type="button"
@@ -363,7 +369,7 @@ export const KiwiSensorCard: React.FC<KiwiSensorCardProps> = ({
         />
         <div className="relative flex flex-wrap items-center gap-1.5">
           <span className="mr-auto bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-md text-xs font-semibold tracking-wide">
-            {t('kiwiSensor.badge')}
+            {t(`${copyGroupFor(device)}.badge`)}
           </span>
           {!readOnly && <button
             onClick={() => setShowConfig(v => !v)}

@@ -624,6 +624,14 @@ test('catalog-response offers the field tester to the add-device modal',async()=
  assert.ok(entry.name.length>0);
 });
 
+test('catalog-response names both Tektelic soil sensors by vendor',async()=>{
+ const response=await executeFunction(loadNode('catalog-response'),{msg:{},env:REGISTER_ENV});
+ const names=Object.fromEntries(response.result.payload.map(item=>[item.id,item.name]));
+ assert.equal(names.KIWI_SENSOR,'Tektelic Kiwi Soil Sensor');
+ assert.equal(names.TEKTELIC_CLOVER,'Tektelic Clover Soil Sensor');
+});
+
+
 test('the reply carries an expiry 700 ms ahead',async()=>{
  const {sandbox,calls}=makeCaptureSandbox({receivers:[{rssi_dbm:-93,position:{latitude:46.5045,longitude:6.5}}],reportedPosition:{latitude:46.5,longitude:6.5}});
  const before=Date.now();
