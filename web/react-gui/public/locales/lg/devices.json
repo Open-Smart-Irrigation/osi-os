@@ -729,6 +729,23 @@
       "config": "Zone settings",
       "calibration": "Irrigation calibration",
       "location": "Zone location"
+    },
+    "measurement": {
+      "bucket_test": "Bucket test",
+      "flow_meter": "Flow meter",
+      "catch_cups": "Catch cups",
+      "emitter_spec": "Emitter specification",
+      "estimate": "Estimate",
+      "other": "Other",
+      "legacy": "Legacy value: {{value}}",
+      "unset": "— Not set —"
+    },
+    "copy": {
+      "title": "Copy settings from another zone",
+      "choose": "Choose a zone",
+      "action": "Copy into form",
+      "location": "Also copy location (latitude and longitude)",
+      "review": "Copied settings from {{zone}}. Review them and click Save to apply."
     }
   },
   "irrigationOutcomes": {

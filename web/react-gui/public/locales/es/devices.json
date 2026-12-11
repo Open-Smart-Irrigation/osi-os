@@ -729,6 +729,23 @@
       "config": "Configuración de la zona",
       "calibration": "Calibración del riego",
       "location": "Ubicación de la zona"
+    },
+    "measurement": {
+      "bucket_test": "Prueba del cubo",
+      "flow_meter": "Caudalímetro",
+      "catch_cups": "Vasos colectores",
+      "emitter_spec": "Especificación del emisor",
+      "estimate": "Estimación",
+      "other": "Otro",
+      "legacy": "Valor anterior: {{value}}",
+      "unset": "— Sin definir —"
+    },
+    "copy": {
+      "title": "Copiar ajustes de otra zona",
+      "choose": "Elegir una zona",
+      "action": "Copiar al formulario",
+      "location": "Copiar también la ubicación (latitud y longitud)",
+      "review": "Ajustes copiados de {{zone}}. Revísalos y haz clic en Guardar para aplicarlos."
     }
   },
   "irrigationOutcomes": {

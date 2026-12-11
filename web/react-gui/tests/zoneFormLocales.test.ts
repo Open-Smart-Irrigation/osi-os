@@ -173,6 +173,20 @@ const KEYS = [
   'zoneConfig.stageStartedOnHelpLabel',
   'zoneConfig.stageStartedOnHelp',
   'zoneConfig.stageStartedOnHelpNoLength',
+  // Zone-settings polish: measurement-method selector and "copy from another zone".
+  'zoneConfig.measurement.bucket_test',
+  'zoneConfig.measurement.flow_meter',
+  'zoneConfig.measurement.catch_cups',
+  'zoneConfig.measurement.emitter_spec',
+  'zoneConfig.measurement.estimate',
+  'zoneConfig.measurement.other',
+  'zoneConfig.measurement.legacy',
+  'zoneConfig.measurement.unset',
+  'zoneConfig.copy.title',
+  'zoneConfig.copy.choose',
+  'zoneConfig.copy.action',
+  'zoneConfig.copy.location',
+  'zoneConfig.copy.review',
 ];
 
 /** `locale:key` pairs where matching English is the correct translation. */

@@ -729,6 +729,23 @@
       "config": "Paramètres de la zone",
       "calibration": "Calibration de l’irrigation",
       "location": "Emplacement de la zone"
+    },
+    "measurement": {
+      "bucket_test": "Test au seau",
+      "flow_meter": "Débitmètre",
+      "catch_cups": "Gobelets de collecte",
+      "emitter_spec": "Spécification de goutteur",
+      "estimate": "Estimation",
+      "other": "Autre",
+      "legacy": "Ancienne valeur : {{value}}",
+      "unset": "— Non défini —"
+    },
+    "copy": {
+      "title": "Copier les réglages d’une autre zone",
+      "choose": "Choisir une zone",
+      "action": "Copier dans le formulaire",
+      "location": "Copier aussi l’emplacement (latitude et longitude)",
+      "review": "Réglages copiés depuis {{zone}}. Vérifiez-les, puis cliquez sur Enregistrer pour les appliquer."
     }
   },
   "irrigationOutcomes": {
