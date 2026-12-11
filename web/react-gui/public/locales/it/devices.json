@@ -737,13 +737,15 @@
       "emitter_spec": "Specifiche gocciolatore",
       "estimate": "Stima",
       "other": "Altro",
-      "legacy": "Valore precedente: {{value}}"
+      "legacy": "Valore precedente: {{value}}",
+      "unset": "— Non impostato —"
     },
     "copy": {
       "title": "Copia impostazioni da un’altra zona",
       "choose": "Scegli una zona",
       "action": "Copia nel modulo",
-      "location": "Copia anche la posizione"
+      "location": "Copia anche la posizione (latitudine e longitudine)",
+      "review": "Impostazioni copiate da {{zone}}. Controllale e fai clic su Salva per applicarle."
     }
   },
   "irrigationOutcomes": {

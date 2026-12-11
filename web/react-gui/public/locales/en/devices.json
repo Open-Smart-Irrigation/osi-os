@@ -734,13 +734,15 @@
       "emitter_spec": "Emitter specification",
       "estimate": "Estimate",
       "other": "Other",
-      "legacy": "Legacy value: {{value}}"
+      "legacy": "Legacy value: {{value}}",
+      "unset": "— Not set —"
     },
     "copy": {
       "title": "Copy settings from another zone",
       "choose": "Choose a zone",
       "action": "Copy into form",
-      "location": "Also copy location"
+      "location": "Also copy location (latitude and longitude)",
+      "review": "Copied settings from {{zone}}. Review them and click Save to apply."
     }
   },
   "irrigationOutcomes": {

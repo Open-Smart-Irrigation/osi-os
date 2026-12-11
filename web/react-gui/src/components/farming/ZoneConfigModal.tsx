@@ -29,6 +29,7 @@ import { DataExportSection } from './DataExportSection';
 import { TimezoneInput } from './TimezoneInput';
 import { ZoneRainGaugeField } from './ZoneRainGaugeField';
 import { useDateFormat } from '../../utils/datetime';
+import { WEATHER_SOURCES, extractTransferableZoneSettings, transferSourceZones } from './zoneSettingsTransfer';
 
 /** Today in the browser's local time as YYYY-MM-DD (the stage start date pre-fill). */
 export function localTodayIso(now: Date = new Date()): string {
@@ -112,8 +113,6 @@ const MEASUREMENT_METHODS: Option[] = [
   { value: 'other', key: 'measurement.other', fallback: 'Other' },
 ];
 
-/** The providers the edge implements (osi-weather-provider resolveProvider). */
-const WEATHER_SOURCES = ['auto', 'open_meteo', 'meteoswiss', 'local'];
 const WEATHER_SOURCE_FALLBACK: Record<string, string> = {
   open_meteo: 'Open-Meteo',
   meteoswiss: 'MeteoSwiss',
@@ -152,6 +151,8 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
   const [measurementMethod, setMeasurementMethod] = useState(zone.measurementMethod ?? '');
   const [copyFromId, setCopyFromId] = useState('');
   const [copyLocation, setCopyLocation] = useState(false);
+  // Name of the zone whose settings were copied into this form session, or null.
+  const [copiedFrom, setCopiedFrom] = useState<string | null>(null);
   const [notes, setNotes] = useState(zone.notes ?? '');
   const [timezone, setTimezone] = useState(zone.timezone ?? 'UTC');
   const [phenologicalStage, setPhenologicalStage] = useState<string>(normalizeStage(zone.phenologicalStage) ?? '');
@@ -190,25 +191,29 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
   const [rainSourceFailed, setRainSourceFailed] = useState(false);
   const [rainGauge, setRainGauge] = useState('');
 
+  const transferSources = transferSourceZones(zone, siblingZones);
+  // Fills the form only; nothing is sent until the existing Save.
   const copyZoneSettings = () => {
-    const source = siblingZones.find((candidate) => String(candidate.id) === copyFromId);
+    const source = transferSources.find((candidate) => String(candidate.id) === copyFromId);
     if (!source) return;
-    if (source.cropType) setCropType(formCropValue(source.cropType));
-    if (source.variety) setVariety(source.variety);
-    if (source.soilType) setSoilType(source.soilType);
-    if (source.irrigationMethod) setIrrigationMethod(source.irrigationMethod);
-    if (source.irrigationEfficiencyPct != null) setIrrigationEfficiencyPct(String(source.irrigationEfficiencyPct));
-    if (source.calibrationKey) setCalibrationKey(source.calibrationKey);
-    if (source.phenologicalStage && source.stageStartedOn) {
-      setPhenologicalStage(source.phenologicalStage);
-      setStageStartedOn(source.stageStartedOn);
+    const copied = extractTransferableZoneSettings(source, { includeLocation: copyLocation });
+    if (copied.cropType !== undefined) setCropType(copied.cropType);
+    if (copied.variety !== undefined) setVariety(copied.variety);
+    if (copied.soilType !== undefined) setSoilType(copied.soilType);
+    if (copied.irrigationMethod !== undefined) setIrrigationMethod(copied.irrigationMethod);
+    if (copied.irrigationEfficiencyPct !== undefined) setIrrigationEfficiencyPct(copied.irrigationEfficiencyPct);
+    if (copied.calibrationKey !== undefined) setCalibrationKey(copied.calibrationKey);
+    if (copied.phenologicalStage !== undefined) {
+      setPhenologicalStage(copied.phenologicalStage);
+      setStageStartedOn(copied.stageStartedOn ?? '');
     }
-    if (source.timezone) setTimezone(source.timezone);
-    if (source.weatherSource && source.weatherSource !== 'auto') setWeatherSource(source.weatherSource);
-    if (copyLocation) {
-      if (source.latitude != null) setLatitude(String(source.latitude));
-      if (source.longitude != null) setLongitude(String(source.longitude));
+    if (copied.timezone !== undefined) setTimezone(copied.timezone);
+    if (copied.weatherSource !== undefined) setWeatherSource(copied.weatherSource);
+    if (copied.latitude !== undefined && copied.longitude !== undefined) {
+      setLatitude(copied.latitude);
+      setLongitude(copied.longitude);
     }
+    setCopiedFrom(source.name);
   };
   const hasLegacyCrop = Boolean(
     cropType && cropType !== 'other' && !cropById(cropType)
@@ -235,6 +240,15 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
     setDeviceLocationError(null);
     setDeviceLocationMeta(null);
   }, [zone]);
+
+  // The copy controls start clean in every modal session and for every zone.
+  // Other unsaved edits are deliberately kept across a close and reopen
+  // (a same-payload retry depends on it), so only the copy state resets here.
+  useEffect(() => {
+    setCopyFromId('');
+    setCopyLocation(false);
+    setCopiedFrom(null);
+  }, [zone, isOpen]);
 
   useLayoutEffect(() => {
     const previous = modalLifecycle.current;
@@ -584,17 +598,18 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
         </div>
 
         <div className="p-5 flex flex-col gap-4">
-          {siblingZones.some((candidate) => candidate.id !== zone.id) && (
-            <section className="rounded-lg border border-[var(--border)] p-3" aria-label={t('zoneConfig.copy.title', { defaultValue: 'Copy settings from another zone' })}>
+          {transferSources.length > 0 && (
+            <section className="rounded-lg border border-[var(--border)] p-3">
               <label htmlFor={id('copy-from')} className="mb-2 block text-sm font-semibold">{t('zoneConfig.copy.title', { defaultValue: 'Copy settings from another zone' })}</label>
               <div className="flex flex-wrap gap-2">
                 <select id={id('copy-from')} value={copyFromId} onChange={(event) => setCopyFromId(event.target.value)} className="min-h-10 rounded border border-[var(--border)] bg-[var(--surface)] px-2 text-sm">
                   <option value="">{t('zoneConfig.copy.choose', { defaultValue: 'Choose a zone' })}</option>
-                  {siblingZones.filter((candidate) => candidate.id !== zone.id).map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+                  {transferSources.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
                 </select>
                 <button type="button" onClick={copyZoneSettings} disabled={!copyFromId} className="min-h-10 rounded bg-[var(--surface)] px-3 text-sm disabled:opacity-50">{t('zoneConfig.copy.action', { defaultValue: 'Copy into form' })}</button>
               </div>
-              <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={copyLocation} onChange={(event) => setCopyLocation(event.target.checked)} />{t('zoneConfig.copy.location', { defaultValue: 'Also copy location' })}</label>
+              {copiedFrom !== null && <p role="status" className="mt-2 text-sm text-[var(--text-secondary)]">{t('zoneConfig.copy.review', { zone: copiedFrom, defaultValue: 'Copied settings from {{zone}}. Review them and click Save to apply.' })}</p>}
+              <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={copyLocation} onChange={(event) => setCopyLocation(event.target.checked)} />{t('zoneConfig.copy.location', { defaultValue: 'Also copy location (latitude and longitude)' })}</label>
             </section>
           )}
           {error && (
@@ -760,6 +775,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
                   onChange={e => setMeasurementMethod(e.target.value)}
                   className="w-full bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm placeholder:text-[var(--text-tertiary)]"
                 >
+                  <option value="">{t('zoneConfig.measurement.unset', { defaultValue: '— Not set —' })}</option>
                   {!MEASUREMENT_METHODS.some((option) => option.value === measurementMethod) && measurementMethod && <option value={measurementMethod}>{t('zoneConfig.measurement.legacy', { value: measurementMethod, defaultValue: 'Legacy value: {{value}}' })}</option>}
                   {MEASUREMENT_METHODS.map((option) => <option key={option.value} value={option.value}>{t(`zoneConfig.${option.key}`, { defaultValue: option.fallback })}</option>)}
                 </select>

@@ -737,13 +737,15 @@
       "emitter_spec": "Spécification de goutteur",
       "estimate": "Estimation",
       "other": "Autre",
-      "legacy": "Ancienne valeur : {{value}}"
+      "legacy": "Ancienne valeur : {{value}}",
+      "unset": "— Non défini —"
     },
     "copy": {
       "title": "Copier les réglages d’une autre zone",
       "choose": "Choisir une zone",
       "action": "Copier dans le formulaire",
-      "location": "Copier aussi l’emplacement"
+      "location": "Copier aussi l’emplacement (latitude et longitude)",
+      "review": "Réglages copiés depuis {{zone}}. Vérifiez-les, puis cliquez sur Enregistrer pour les appliquer."
     }
   },
   "irrigationOutcomes": {

@@ -731,19 +731,21 @@
       "location": "Zone location"
     },
     "measurement": {
-      "bucket_test": "Okupima n’ekidomola",
-      "flow_meter": "Ekibalirira amazzi",
-      "catch_cups": "Ebikompe ebikwata amazzi",
-      "emitter_spec": "Ennyinyonnyola y’ekifulumya amazzi",
-      "estimate": "Okuteebereza",
-      "other": "Ekirala",
-      "legacy": "Omuwendo omukadde: {{value}}"
+      "bucket_test": "Bucket test",
+      "flow_meter": "Flow meter",
+      "catch_cups": "Catch cups",
+      "emitter_spec": "Emitter specification",
+      "estimate": "Estimate",
+      "other": "Other",
+      "legacy": "Legacy value: {{value}}",
+      "unset": "— Not set —"
     },
     "copy": {
-      "title": "Koppa enteekateeka okuva mu kitundu ekirala",
-      "choose": "Londa ekitundu",
-      "action": "Koppa mu foomu",
-      "location": "Koppa n’ekifo"
+      "title": "Copy settings from another zone",
+      "choose": "Choose a zone",
+      "action": "Copy into form",
+      "location": "Also copy location (latitude and longitude)",
+      "review": "Copied settings from {{zone}}. Review them and click Save to apply."
     }
   },
   "irrigationOutcomes": {
