@@ -17,7 +17,7 @@ vi.mock('../../services/api', () => ({ devicesAPI: { getAll: mocks.getAll }, net
 } }));
 const translate = (key: string, options?: Record<string, unknown>) => String(options?.defaultValue ?? key).replace('{{count}}', String(options?.count ?? ''));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
-vi.mock('../../components/AppHeader', () => ({ AppHeader: ({ title }: { title: string }) => <header><h1>{title}</h1></header> }));
+vi.mock('../../components/AppHeader', () => ({ AppHeader: () => <header /> }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ username: 'field-admin', logout: vi.fn() }) }));
 
 const TESTER = 'A840410000000001';

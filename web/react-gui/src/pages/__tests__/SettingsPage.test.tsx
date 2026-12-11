@@ -43,6 +43,19 @@ vi.mock('../../contexts/ScopeContext', () => ({
   useScope: () => scopeMocks.scopeState,
 }));
 
+// The app header has its own tests (B5SharedHeaders); here it is a stand-in that
+// exposes the props SettingsPage hands it.
+vi.mock('../../components/AppHeader', () => ({
+  AppHeader: ({ username, showAdmin }: { username: string | null; showAdmin?: boolean }) => (
+    <header data-testid="app-header" data-username={username ?? ''} data-admin={String(Boolean(showAdmin))}>
+      <h1>Open Smart Irrigation</h1>
+    </header>
+  ),
+}));
+vi.mock('../../contexts/AuthContext', () => ({
+  useAuth: () => ({ username: 'field-admin', logout: vi.fn() }),
+}));
+
 vi.mock('../../services/api', () => ({
   irrigationZonesAPI: {
     disableAllSchedules: apiMocks.disableAllSchedules,
@@ -236,6 +249,27 @@ afterEach(() => {
 });
 
 describe('SettingsPage', () => {
+  it('uses the shared app header and titles the page with an h2 inside main', () => {
+    renderSettings();
+    const header = screen.getByTestId('app-header');
+    expect(header).toHaveAttribute('data-username', 'field-admin');
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    const title = screen.getByRole('heading', { name: 'Settings', level: 2 });
+    expect(screen.getByRole('main')).toContainElement(title);
+    expect(screen.getByRole('main')).not.toContainElement(header);
+    expect(screen.queryByRole('link', { name: 'Back to dashboard' })).not.toBeInTheDocument();
+  });
+
+  it('offers admin destinations in the header only to a resolved admin', () => {
+    scopeMocks.scopeState.isAdmin = true;
+    const { unmount } = render(<SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}><MemoryRouter><SettingsPage /></MemoryRouter></SWRConfig>);
+    expect(screen.getByTestId('app-header')).toHaveAttribute('data-admin', 'true');
+    unmount();
+    scopeMocks.scopeState.loading = true;
+    render(<SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}><MemoryRouter><SettingsPage /></MemoryRouter></SWRConfig>);
+    expect(screen.getByTestId('app-header')).toHaveAttribute('data-admin', 'false');
+  });
+
   it('renders the Stage A settings sections and controls', () => {
     renderSettings();
 

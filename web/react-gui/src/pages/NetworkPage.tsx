@@ -301,8 +301,9 @@ export function NetworkPage() {
   const CARD = 'rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 shadow-sm';
   const FIELD = 'rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-[var(--text)] placeholder:text-[var(--text-tertiary)] focus:outline-none focus:border-[var(--focus)]';
   return <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-    <AppHeader title={t('network.title', fallback('title', 'Network observations'))} activeTab="network" username={username} onLogout={logout} />
+    <AppHeader activeTab="network" username={username} onLogout={logout} />
     <main className="mx-auto max-w-7xl px-4 py-8">
+    <h2 className="text-2xl font-bold text-[var(--text)]">{t('network.title', fallback('title', 'Network observations'))}</h2>
     {error && <p role="alert" className="my-4 rounded-lg bg-[var(--error-bg)] p-3 text-sm text-[var(--error-text)]">{error}</p>}{paused && <p className="my-4 rounded-lg bg-[var(--warn-bg)] p-3 text-sm text-[var(--warn-text)]">{t('network.paused', fallback('paused', 'Updates paused'))}</p>}
     <label className="mt-5 block">{t('network.device', fallback('device', 'Device'))} <select value={selected} onChange={e => setSelected(e.target.value)} disabled={devicesLoading} className={`ml-2 ${FIELD}`}>{devices.map(d => <option key={d.deveui} value={d.deveui}>{d.name} ({d.deveui})</option>)}</select></label>
     {devicesLoading && <p className="mt-2 text-sm text-[var(--text-secondary)]">{t('network.loadingDevices', fallback('loadingDevices', 'Loading devices…'))}</p>}

@@ -194,7 +194,6 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
       {/* Desktop keeps the header above its workspace; narrow screens scroll as one page. */}
       <div className="shrink-0">
         <AppHeader
-          title={t('analysis.title')}
           activeTab="data"
           username={username}
           onLogout={logout}
@@ -238,6 +237,7 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
           )}
         </aside>
         <main className="analysis-main flex min-h-0 min-w-0 flex-col lg:flex-1 lg:overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 shadow-sm">
+          <h2 className="sr-only">{t('analysis.title')}</h2>
           <div className="flex flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
             <div className="min-w-0 flex-1 flex flex-col gap-2">
               <AnalysisControls

@@ -388,7 +388,7 @@ export const HistoryDashboard: React.FC = () => {
   return (
     <div className="min-h-screen bg-[var(--bg)]">
       {isMobileViewport ? (
-        <HistoryMobileHeader onLogout={logout} showAdmin={isAdmin && !scopeLoading} />
+        <HistoryMobileHeader username={username} onLogout={logout} showAdmin={isAdmin && !scopeLoading} />
       ) : (
         <header className="bg-[var(--header-bg)] shadow-xl">
           <div className="mx-auto max-w-7xl px-4 py-6">
