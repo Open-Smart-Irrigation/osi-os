@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AUTO_STACK_MIN_PLOT_PX, overlaidPlotWidth, shouldAutoStack } from '../axisBands';
+import { AUTO_STACK_MAX_UNITS, AUTO_STACK_MIN_PLOT_PX, overlaidPlotWidth, shouldAutoStack } from '../axisBands';
 import { buildTimeSeriesOption } from '../echartsOptions';
 import { groupByUnit } from '../unitGrouping';
 import type { AnalysisSeries } from '../types';
@@ -53,6 +53,14 @@ describe('shouldAutoStack', () => {
   it('stacks when the axes take more than half the frame', () => {
     const many = [...threeUnits, mk('vwc', '%', [10, 40]), mk('lux', 'lx', [0, 98000]), mk('rain', 'mm', [0, 12])];
     expect(shouldAutoStack({ ...base, panels: groupByUnit(many), series: many, width: 600 })).toBe(true);
+  });
+
+  it(`stacks more than ${AUTO_STACK_MAX_UNITS} units even on a 1440 px screen, where the axes alone would fit`, () => {
+    const units = ['kPa', 'C', '%', 'lx', 'mm', 'V', 'hPa'];
+    const seven = units.map((unit, i) => mk(`ch${i}`, unit, [1, 2]));
+    expect(shouldAutoStack({ ...base, panels: groupByUnit(seven), series: seven, width: 1440 })).toBe(true);
+    const four = seven.slice(0, AUTO_STACK_MAX_UNITS);
+    expect(shouldAutoStack({ ...base, panels: groupByUnit(four), series: four, width: 1440 })).toBe(false);
   });
 
   it('never stacks a single unit, a normalized chart, another layout, or before measurement', () => {

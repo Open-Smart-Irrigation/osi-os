@@ -8,6 +8,7 @@ import type { EChartHandle } from './EChart';
 import { CHART_SIZE_STEP, smallMultiplesColumns, type ChartViewport } from '../../analysis/chartGeometry';
 import { useElementSize } from '../../hooks/useElementSize';
 import { shouldAutoStack } from '../../analysis/axisBands';
+import { useChartTheme } from '../../analysis/chartTheme';
 
 const EChart = lazy(() => import('./EChart').then((module) => ({ default: module.EChart })));
 const CorrelationPanel = lazy(() => import('./CorrelationPanel').then((module) => ({ default: module.CorrelationPanel })));
@@ -49,6 +50,7 @@ export function AnalysisChartPanel({ series, mode, layout, toggles, channelMeta,
   const [editing, setEditing] = useState<{ channelKey: string; x: number; y: number } | null>(null);
   const [draft, setDraft] = useState('');
   const [frameRef, frameSize] = useElementSize<HTMLDivElement>({ step: CHART_SIZE_STEP });
+  const chartTheme = useChartTheme();
   const viewport: ChartViewport | undefined = frameSize ?? undefined;
   // Session-only: never written to the saved view (this panel cannot write it).
   const [showOverlaidAnyway, setShowOverlaidAnyway] = useState(false);
@@ -84,7 +86,7 @@ export function AnalysisChartPanel({ series, mode, layout, toggles, channelMeta,
 
   const option = useMemo(() => {
     if (series.length === 0 || mode === 'correlation') return null;
-    if (effectiveLayout === 'small-multiples') return buildSmallMultiplesOption(series, toggles.normalize, resolveAxisLabel, formatPartial, viewport);
+    if (effectiveLayout === 'small-multiples') return buildSmallMultiplesOption(series, toggles.normalize, resolveAxisLabel, formatPartial, viewport, chartTheme);
     return buildTimeSeriesOption({
       panels: timeSeriesPanels,
       series,
@@ -93,11 +95,16 @@ export function AnalysisChartPanel({ series, mode, layout, toggles, channelMeta,
       resolveAxisLabel,
       formatPartial,
       viewport,
+      theme: chartTheme,
     });
-  }, [series, mode, effectiveLayout, toggles.normalize, timeSeriesPanels, resolveAxisLabel, formatPartial, viewport]);
+  }, [series, mode, effectiveLayout, toggles.normalize, timeSeriesPanels, resolveAxisLabel, formatPartial, viewport, chartTheme]);
 
   const exportOption = useMemo(() => {
-    if (series.length === 0 || mode === 'correlation' || effectiveLayout === 'small-multiples') return undefined;
+    if (series.length === 0 || mode === 'correlation') return undefined;
+    // The PNG export is drawn on white: a dark-theme small-multiples chart exports from the light option.
+    if (effectiveLayout === 'small-multiples') {
+      return chartTheme ? buildSmallMultiplesOption(series, toggles.normalize, resolveAxisLabel, formatPartial, viewport) : undefined;
+    }
     return buildTimeSeriesOption({
       panels: timeSeriesPanels,
       series,
@@ -109,7 +116,7 @@ export function AnalysisChartPanel({ series, mode, layout, toggles, channelMeta,
       // The export renders off-screen at the live chart's width and at least 320 px tall.
       viewport: viewport ? { width: viewport.width, height: Math.max(320, viewport.height) } : undefined,
     });
-  }, [series, mode, effectiveLayout, toggles.normalize, timeSeriesPanels, resolveAxisLabel, formatPartial, viewport]);
+  }, [series, mode, effectiveLayout, toggles.normalize, timeSeriesPanels, resolveAxisLabel, formatPartial, viewport, chartTheme]);
 
   const heightPanelCount = effectiveLayout === 'small-multiples'
     ? series.length

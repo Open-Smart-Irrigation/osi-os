@@ -97,10 +97,29 @@ describe('AnalysisChartPanel', () => {
     expect(buildTimeSeriesOption).toHaveBeenCalledWith(expect.objectContaining({ multiAxis: false }));
   });
 
+  it('draws the live chart with the dark-theme colours but builds the white-background export without them', () => {
+    document.documentElement.dataset.theme = 'dark';
+    try {
+      const series = [mkSeries('a', 'swt_1', 'kPa')];
+      render(<AnalysisChartPanel series={series} mode="timeline" layout="small-multiples" toggles={{ normalize: false }} channelMeta={new Map()} resolveAxisLabel={(k) => k} />);
+      const themes = vi.mocked(buildSmallMultiplesOption).mock.calls.map((call) => call[5]);
+      expect(themes).toContainEqual(expect.objectContaining({ text: expect.any(String), gridLine: expect.any(String) }));
+      expect(themes).toContain(undefined);
+      vi.mocked(buildTimeSeriesOption).mockClear();
+      cleanup();
+      render(<AnalysisChartPanel series={series} mode="timeline" layout="stacked" toggles={{ normalize: false }} channelMeta={new Map()} resolveAxisLabel={(k) => k} />);
+      const inputs = vi.mocked(buildTimeSeriesOption).mock.calls.map((call) => call[0]);
+      expect(inputs.find((input) => !input.includeLegend)?.theme).toBeDefined();
+      expect(inputs.find((input) => input.includeLegend)?.theme).toBeUndefined();
+    } finally {
+      delete document.documentElement.dataset.theme;
+    }
+  });
+
   it('routes small-multiples layout to the small-multiples builder with normalize', () => {
     const series = [mkSeries('a', 'swt_1', 'kPa')];
     render(<AnalysisChartPanel series={series} mode="timeline" layout="small-multiples" toggles={{ normalize: true }} channelMeta={new Map()} resolveAxisLabel={(k) => k} />);
-    expect(buildSmallMultiplesOption).toHaveBeenCalledWith(series, true, expect.any(Function), expect.any(Function), undefined);
+    expect(buildSmallMultiplesOption).toHaveBeenCalledWith(series, true, expect.any(Function), expect.any(Function), undefined, undefined);
     expect(buildTimeSeriesOption).not.toHaveBeenCalled();
   });
 
