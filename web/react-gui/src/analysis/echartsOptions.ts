@@ -419,7 +419,10 @@ export function buildSmallMultiplesOption(
   const cells = series.map((s, i) => {
     const col = i % cols;
     const row = Math.floor(i / cols);
-    const labelWidth = tickLabelWidth(axisValues([s], normalize));
+    // A short cell draws fewer ticks, so ECharts rounds the top up to a coarser
+    // step ("10" for data ending at 8.4); size the band for that wider label too.
+    const values = axisValues([s], normalize);
+    const labelWidth = Math.max(tickLabelWidth(values), tickLabelWidth(values, 3));
     const plotLeft = Math.round(col * cellW + labelWidth + LABEL_MARGIN + OUTER_PAD);
     const grid = {
       left: plotLeft,
@@ -433,7 +436,13 @@ export function buildSmallMultiplesOption(
   });
 
   const grid = cells.map((c) => c.grid);
-  const xAxis = series.map((_, i) => ({ type: 'time', gridIndex: i, axisLabel: TIME_AXIS_LABEL }));
+  // A cell is a few hundred px wide: thin the date ticks so neighbours never touch.
+  const xAxis = cells.map((c, i) => ({
+    type: 'time',
+    gridIndex: i,
+    splitNumber: Math.max(2, Math.floor(c.grid.width / 80)),
+    axisLabel: { ...TIME_AXIS_LABEL, hideOverlap: true },
+  }));
   const yAxis = cells.map((c, i) => ({
     type: 'value',
     gridIndex: i,

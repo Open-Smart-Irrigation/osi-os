@@ -272,6 +272,23 @@ describe('SettingsPage', () => {
     expect(screen.getByTestId('app-header')).toHaveAttribute('data-admin', 'false');
   });
 
+  it('stores the Data chart mode per browser, Simple by default', () => {
+    renderSettings();
+    const simple = screen.getByRole('button', { name: 'analysis.chartMode.simple' });
+    const advanced = screen.getByRole('button', { name: 'analysis.chartMode.advanced' });
+    expect(simple).toHaveAttribute('aria-pressed', 'true');
+    expect(advanced).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('analysis.chartMode.help')).toBeInTheDocument();
+
+    fireEvent.click(advanced);
+    expect(window.localStorage.getItem('osi.display.analysisChartMode')).toBe('advanced');
+    expect(readDisplayPreferences().analysisChartMode).toBe('advanced');
+    expect(screen.getByRole('button', { name: 'analysis.chartMode.advanced' })).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'analysis.chartMode.simple' }));
+    expect(readDisplayPreferences().analysisChartMode).toBe('simple');
+  });
+
   it('renders the Stage A settings sections and controls', () => {
     renderSettings();
 

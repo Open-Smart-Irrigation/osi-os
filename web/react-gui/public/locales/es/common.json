@@ -61,6 +61,9 @@
       "openNetwork": "Abrir vista de red",
       "networkDisabled": "La vista de red está desactivada en esta pasarela.",
       "networkLoading": "La disponibilidad de la vista de red todavía se está cargando.",
+      "clear": "Borrar selección",
+      "countLabel": "{{count}} de {{max}} series seleccionadas",
+      "limit": "Se pueden mostrar como máximo {{max}} series. Quita una para añadir otra.",
       "reason": {
         "unsupported": "No compatible",
         "available_no_recent_data": "No hay datos recientes disponibles"
@@ -91,6 +94,12 @@
     },
     "toggle": {
       "normalize": "Normalizar"
+    },
+    "chartMode": {
+      "label": "Gráficos de la vista Datos",
+      "simple": "Simple",
+      "advanced": "Avanzado",
+      "help": "Simple apila las series elegidas por unidad, de cualquier dispositivo y zona. Avanzado añade a la vista Datos los controles de disposición, correlación y normalización."
     },
     "export": {
       "label": "Exportar",

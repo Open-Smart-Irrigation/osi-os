@@ -373,6 +373,17 @@ English meaning instead of adding English:
 `soilTensionCardLocales.test.ts` (`HUMAN_LUGANDA_REUSED`) asserts the two
 kept keys still equal their human source strings.
 
+## `common.json` — Data chart mode and series limit
+
+| Keys | Reason |
+|---|---|
+| `analysis.chartMode.label`, `analysis.chartMode.simple`, `analysis.chartMode.advanced`, `analysis.chartMode.help`, `analysis.tray.clear`, `analysis.tray.countLabel`, `analysis.tray.limit` (7 keys in `common.json`) | Added for the Settings choice between Simple and Advanced Data charts, the Clear selection button and the 25-series limit notice. These `lg` values ship the English source text until a native Luganda speaker supplies translations. |
+
+Tracked in `web/react-gui/tests/analysis-locales.test.ts`
+(`PENDING_HUMAN_LUGANDA` in the Data chart mode test), which asserts that each
+key remains byte-identical to English. A human Luganda pass must remove each
+key from that list and this row in the same change.
+
 ## `common.json` — auto-stacked Data view chart
 
 | Keys | Reason |

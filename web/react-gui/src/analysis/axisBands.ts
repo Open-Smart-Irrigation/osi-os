@@ -34,8 +34,8 @@ export function axisValues(axisSeries: AnalysisSeries[], normalize: boolean): nu
   return values;
 }
 
-export function tickLabelWidth(values: number[]): number {
-  return valueAxisLabelWidth(values, { fontPx: TICK_FONT_PX, format: echartsTickLabel });
+export function tickLabelWidth(values: number[], count?: number): number {
+  return valueAxisLabelWidth(values, { fontPx: TICK_FONT_PX, format: echartsTickLabel, count });
 }
 
 /** Width of an axis band: tick labels plus, when titled, the rotated title. */
