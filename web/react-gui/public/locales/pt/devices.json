@@ -729,6 +729,21 @@
       "config": "Definições da zona",
       "calibration": "Calibração da irrigação",
       "location": "Localização da zona"
+    },
+    "measurement": {
+      "bucket_test": "Teste do balde",
+      "flow_meter": "Medidor de vazão",
+      "catch_cups": "Copos coletores",
+      "emitter_spec": "Especificação do emissor",
+      "estimate": "Estimativa",
+      "other": "Outro",
+      "legacy": "Valor legado: {{value}}"
+    },
+    "copy": {
+      "title": "Copiar configurações de outra zona",
+      "choose": "Escolha uma zona",
+      "action": "Copiar para o formulário",
+      "location": "Copiar também a localização"
     }
   },
   "irrigationOutcomes": {

@@ -729,6 +729,21 @@
       "config": "Impostazioni della zona",
       "calibration": "Calibrazione dell’irrigazione",
       "location": "Posizione della zona"
+    },
+    "measurement": {
+      "bucket_test": "Test con secchio",
+      "flow_meter": "Misuratore di portata",
+      "catch_cups": "Bicchieri di raccolta",
+      "emitter_spec": "Specifiche gocciolatore",
+      "estimate": "Stima",
+      "other": "Altro",
+      "legacy": "Valore precedente: {{value}}"
+    },
+    "copy": {
+      "title": "Copia impostazioni da un’altra zona",
+      "choose": "Scegli una zona",
+      "action": "Copia nel modulo",
+      "location": "Copia anche la posizione"
     }
   },
   "irrigationOutcomes": {

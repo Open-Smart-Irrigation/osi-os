@@ -40,6 +40,7 @@ interface IrrigationZoneCardProps {
   unassignedDevices: Device[];
   onUpdate: () => void;
   allZones?: Array<{ id: number; name: string }>;
+  siblingZones?: IrrigationZone[];
   irrigationActuations?: IrrigationActuation[];
   valvesByEui?: Map<string, ValveSummary>;
   canWrite?: boolean;
@@ -209,6 +210,7 @@ export const IrrigationZoneCard: React.FC<IrrigationZoneCardProps> = ({
   unassignedDevices,
   onUpdate,
   allZones,
+  siblingZones,
   irrigationActuations = [],
   valvesByEui,
   canWrite = true,
@@ -1031,6 +1033,7 @@ export const IrrigationZoneCard: React.FC<IrrigationZoneCardProps> = ({
       <ZoneConfigModal
         isOpen={canWrite && showConfigModal}
         zone={zone}
+        siblingZones={siblingZones}
         onClose={() => setShowConfigModal(false)}
         onSaved={() => {
           setSettingsVersion((version) => version + 1);

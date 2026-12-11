@@ -729,6 +729,21 @@
       "config": "Zone settings",
       "calibration": "Irrigation calibration",
       "location": "Zone location"
+    },
+    "measurement": {
+      "bucket_test": "Okupima n’ekidomola",
+      "flow_meter": "Ekibalirira amazzi",
+      "catch_cups": "Ebikompe ebikwata amazzi",
+      "emitter_spec": "Ennyinyonnyola y’ekifulumya amazzi",
+      "estimate": "Okuteebereza",
+      "other": "Ekirala",
+      "legacy": "Omuwendo omukadde: {{value}}"
+    },
+    "copy": {
+      "title": "Koppa enteekateeka okuva mu kitundu ekirala",
+      "choose": "Londa ekitundu",
+      "action": "Koppa mu foomu",
+      "location": "Koppa n’ekifo"
     }
   },
   "irrigationOutcomes": {

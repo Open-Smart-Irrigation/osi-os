@@ -729,6 +729,21 @@
       "config": "Zoneneinstellungen",
       "calibration": "Bewässerungskalibrierung",
       "location": "Zonenstandort"
+    },
+    "measurement": {
+      "bucket_test": "Eimertest",
+      "flow_meter": "Durchflussmesser",
+      "catch_cups": "Auffangbecher",
+      "emitter_spec": "Emitter-Spezifikation",
+      "estimate": "Schätzung",
+      "other": "Andere",
+      "legacy": "Altwert: {{value}}"
+    },
+    "copy": {
+      "title": "Einstellungen einer anderen Zone kopieren",
+      "choose": "Zone auswählen",
+      "action": "Ins Formular kopieren",
+      "location": "Standort ebenfalls kopieren"
     }
   },
   "irrigationOutcomes": {

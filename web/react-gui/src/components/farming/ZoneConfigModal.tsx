@@ -52,6 +52,7 @@ interface Props {
   zone: IrrigationZone;
   onClose: () => void;
   onSaved: () => void;
+  siblingZones?: IrrigationZone[];
 }
 
 type Translate = TFunction<'devices'>;
@@ -102,6 +103,15 @@ const CALIBRATION_KEYS: Option[] = [
   { value: 'olive', key: 'calibration.olive', fallback: 'Olive' },
 ];
 
+const MEASUREMENT_METHODS: Option[] = [
+  { value: 'bucket_test', key: 'measurement.bucket_test', fallback: 'Bucket test' },
+  { value: 'flow_meter', key: 'measurement.flow_meter', fallback: 'Flow meter' },
+  { value: 'catch_cups', key: 'measurement.catch_cups', fallback: 'Catch cups' },
+  { value: 'emitter_spec', key: 'measurement.emitter_spec', fallback: 'Emitter specification' },
+  { value: 'estimate', key: 'measurement.estimate', fallback: 'Estimate' },
+  { value: 'other', key: 'measurement.other', fallback: 'Other' },
+];
+
 /** The providers the edge implements (osi-weather-provider resolveProvider). */
 const WEATHER_SOURCES = ['auto', 'open_meteo', 'meteoswiss', 'local'];
 const WEATHER_SOURCE_FALLBACK: Record<string, string> = {
@@ -117,7 +127,7 @@ function optionLabel(t: Translate, option: Option): string {
   return t(`zoneConfig.${option.key}`, { defaultValue: option.fallback });
 }
 
-export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSaved }) => {
+export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSaved, siblingZones = [] }) => {
   const { t } = useTranslation('devices');
   const { t: tc } = useTranslation('common');
   // #378: the save is up to three writes in a row; stop it if the session
@@ -140,6 +150,8 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
     zone.measuredFlowRateLpm != null ? String(zone.measuredFlowRateLpm) : ''
   );
   const [measurementMethod, setMeasurementMethod] = useState(zone.measurementMethod ?? '');
+  const [copyFromId, setCopyFromId] = useState('');
+  const [copyLocation, setCopyLocation] = useState(false);
   const [notes, setNotes] = useState(zone.notes ?? '');
   const [timezone, setTimezone] = useState(zone.timezone ?? 'UTC');
   const [phenologicalStage, setPhenologicalStage] = useState<string>(normalizeStage(zone.phenologicalStage) ?? '');
@@ -177,6 +189,27 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
   const [rainSource, setRainSource] = useState<ZoneRainSource | null>(null);
   const [rainSourceFailed, setRainSourceFailed] = useState(false);
   const [rainGauge, setRainGauge] = useState('');
+
+  const copyZoneSettings = () => {
+    const source = siblingZones.find((candidate) => String(candidate.id) === copyFromId);
+    if (!source) return;
+    if (source.cropType) setCropType(formCropValue(source.cropType));
+    if (source.variety) setVariety(source.variety);
+    if (source.soilType) setSoilType(source.soilType);
+    if (source.irrigationMethod) setIrrigationMethod(source.irrigationMethod);
+    if (source.irrigationEfficiencyPct != null) setIrrigationEfficiencyPct(String(source.irrigationEfficiencyPct));
+    if (source.calibrationKey) setCalibrationKey(source.calibrationKey);
+    if (source.phenologicalStage && source.stageStartedOn) {
+      setPhenologicalStage(source.phenologicalStage);
+      setStageStartedOn(source.stageStartedOn);
+    }
+    if (source.timezone) setTimezone(source.timezone);
+    if (source.weatherSource && source.weatherSource !== 'auto') setWeatherSource(source.weatherSource);
+    if (copyLocation) {
+      if (source.latitude != null) setLatitude(String(source.latitude));
+      if (source.longitude != null) setLongitude(String(source.longitude));
+    }
+  };
   const hasLegacyCrop = Boolean(
     cropType && cropType !== 'other' && !cropById(cropType)
   );
@@ -551,6 +584,19 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
         </div>
 
         <div className="p-5 flex flex-col gap-4">
+          {siblingZones.some((candidate) => candidate.id !== zone.id) && (
+            <section className="rounded-lg border border-[var(--border)] p-3" aria-label={t('zoneConfig.copy.title', { defaultValue: 'Copy settings from another zone' })}>
+              <label htmlFor={id('copy-from')} className="mb-2 block text-sm font-semibold">{t('zoneConfig.copy.title', { defaultValue: 'Copy settings from another zone' })}</label>
+              <div className="flex flex-wrap gap-2">
+                <select id={id('copy-from')} value={copyFromId} onChange={(event) => setCopyFromId(event.target.value)} className="min-h-10 rounded border border-[var(--border)] bg-[var(--surface)] px-2 text-sm">
+                  <option value="">{t('zoneConfig.copy.choose', { defaultValue: 'Choose a zone' })}</option>
+                  {siblingZones.filter((candidate) => candidate.id !== zone.id).map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+                </select>
+                <button type="button" onClick={copyZoneSettings} disabled={!copyFromId} className="min-h-10 rounded bg-[var(--surface)] px-3 text-sm disabled:opacity-50">{t('zoneConfig.copy.action', { defaultValue: 'Copy into form' })}</button>
+              </div>
+              <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={copyLocation} onChange={(event) => setCopyLocation(event.target.checked)} />{t('zoneConfig.copy.location', { defaultValue: 'Also copy location' })}</label>
+            </section>
+          )}
           {error && (
             <div className="bg-red-50 border border-red-200 text-red-800 rounded-lg px-3 py-2 text-sm">
               <p>{error}</p>
@@ -708,14 +754,15 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
                 <label htmlFor={id('measurement-method')} className="block text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wide mb-2">
                   {t('zoneConfig.measurementMethod', { defaultValue: 'Measurement method' })}
                 </label>
-                <input
+                <select
                   id={id('measurement-method')}
-                  type="text"
                   value={measurementMethod}
                   onChange={e => setMeasurementMethod(e.target.value)}
-                  placeholder={t('zoneConfig.measurementMethodPlaceholder', { defaultValue: 'Bucket test, meter read, or other method' })}
                   className="w-full bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm placeholder:text-[var(--text-tertiary)]"
-                />
+                >
+                  {!MEASUREMENT_METHODS.some((option) => option.value === measurementMethod) && measurementMethod && <option value={measurementMethod}>{t('zoneConfig.measurement.legacy', { value: measurementMethod, defaultValue: 'Legacy value: {{value}}' })}</option>}
+                  {MEASUREMENT_METHODS.map((option) => <option key={option.value} value={option.value}>{t(`zoneConfig.${option.key}`, { defaultValue: option.fallback })}</option>)}
+                </select>
               </div>
             </div>
           </div>
