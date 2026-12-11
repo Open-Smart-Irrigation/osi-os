@@ -6,6 +6,7 @@ import React from 'react';
 import { ZoneConfigModal } from '../ZoneConfigModal';
 import { irrigationZonesAPI, zoneRainSourceAPI } from '../../../services/api';
 import type { IrrigationZone } from '../../../types/farming';
+import { getDeviceLocationSupport, requestDeviceLocation } from '../../../services/deviceLocation';
 
 vi.mock('../../../services/deviceLocation', () => ({
   getDeviceLocationErrorMessage: vi.fn(() => 'Location unavailable'),
@@ -122,6 +123,32 @@ const noWrites = () => {
 describe('ZoneConfigModal copy settings from another zone', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('shows copied legacy soil, irrigation and calibration values before Save', () => {
+    renderModal({ siblingZones: [{ ...source, soilType: 'peat', irrigationMethod: 'legacy_method', calibrationKey: 'legacy_calibration' }] });
+    copyFrom(source.id);
+    for (const value of ['peat', 'legacy_method', 'legacy_calibration']) {
+      expect(screen.getByRole('option', { name: value })).toHaveProperty('selected', true);
+    }
+    noWrites();
+  });
+
+  it('clears GPS capture metadata only when copied coordinates replace the location', async () => {
+    vi.mocked(getDeviceLocationSupport).mockResolvedValueOnce({ available: true, reason: 'available', message: 'GPS ready', permissionState: 'granted', isNativeApp: false, canOpenSettings: false });
+    vi.mocked(requestDeviceLocation).mockResolvedValueOnce({ latitude: 10, longitude: 20, accuracyM: 3, capturedAt: '2026-01-01T12:00:00Z', source: 'browser' });
+    renderModal();
+    const locate = screen.getByRole('button', { name: 'Use device location' });
+    await waitFor(() => expect(locate).toBeEnabled());
+    fireEvent.click(locate);
+    await screen.findByText(/accuracy ~3.0 m/);
+    copyFrom(source.id);
+    expect(screen.getByText(/accuracy ~3.0 m/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Also copy location/ }));
+    fireEvent.click(copyButton());
+    expect(screen.queryByText(/accuracy ~3.0 m/)).not.toBeInTheDocument();
+    expect(field('Latitude')).toHaveValue(source.latitude);
+    noWrites();
   });
 
   describe('which zones are offered', () => {

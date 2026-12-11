@@ -212,6 +212,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
     if (copied.latitude !== undefined && copied.longitude !== undefined) {
       setLatitude(copied.latitude);
       setLongitude(copied.longitude);
+      setDeviceLocationMeta(null);
     }
     setCopiedFrom(source.name);
   };
@@ -689,6 +690,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
               onChange={e => setSoilType(e.target.value)}
               className="w-full bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm"
             >
+              {soilType && !SOIL_OPTIONS.some(o => o.value === soilType) && <option value={soilType}>{soilType}</option>}
               {SOIL_OPTIONS.map(o => <option key={o.value} value={o.value}>{optionLabel(t, o)}</option>)}
             </select>
           </div>
@@ -704,6 +706,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
               onChange={e => setIrrigationMethod(e.target.value)}
               className="w-full bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm"
             >
+              {irrigationMethod && !IRRIGATION_METHODS.some(o => o.value === irrigationMethod) && <option value={irrigationMethod}>{irrigationMethod}</option>}
               {IRRIGATION_METHODS.map(o => <option key={o.value} value={o.value}>{optionLabel(t, o)}</option>)}
             </select>
           </div>
@@ -793,6 +796,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
               onChange={e => setCalibrationKey(e.target.value)}
               className="w-full bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm"
             >
+              {calibrationKey && !CALIBRATION_KEYS.some(o => o.value === calibrationKey) && <option value={calibrationKey}>{calibrationKey}</option>}
               {CALIBRATION_KEYS.map(o => <option key={o.value} value={o.value}>{optionLabel(t, o)}</option>)}
             </select>
           </div>
