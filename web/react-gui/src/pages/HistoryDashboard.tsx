@@ -388,7 +388,7 @@ export const HistoryDashboard: React.FC = () => {
   return (
     <div className="min-h-screen bg-[var(--bg)]">
       {isMobileViewport ? (
-        <HistoryMobileHeader onLogout={logout} showAdmin={isAdmin && !scopeLoading} />
+        <HistoryMobileHeader username={username} onLogout={logout} showAdmin={isAdmin && !scopeLoading} />
       ) : (
         <header className="bg-[var(--header-bg)] shadow-xl">
           <div className="mx-auto max-w-7xl px-4 py-6">
@@ -433,6 +433,7 @@ export const HistoryDashboard: React.FC = () => {
       )}
 
       <main className="mx-auto max-w-7xl px-4 py-4 lg:py-8">
+        {isMobileViewport && <h2 className="sr-only">{t('history.shell.title')}</h2>}
         {!featureFlags.historyEnabled && (
           <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6">
             <h2 className="text-2xl font-bold text-[var(--text)]">

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import useSWR from 'swr';
 
+import { AppHeader } from '../components/AppHeader';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { ReadOnlyNotice } from '../components/ReadOnlyNotice';
 import { TimezoneInput } from '../components/farming/TimezoneInput';
+import { useAuth } from '../contexts/AuthContext';
 import { useScope } from '../contexts/ScopeContext';
 import { getApiErrorMessage, irrigationZonesAPI, supportRequestsAPI, systemSettingsAPI } from '../services/api';
 import type { UpdateSystemSettingsResult } from '../services/api';
@@ -135,7 +136,7 @@ function Section({
 }) {
   return (
     <section aria-label={title} className="border-b border-[var(--border)] py-5 last:border-b-0">
-      <h2 className="text-xl font-bold text-[var(--text)]">{title}</h2>
+      <h3 className="text-xl font-bold text-[var(--text)]">{title}</h3>
       <div className="mt-4">{children}</div>
     </section>
   );
@@ -217,6 +218,7 @@ function isValidTimeZone(value: string): boolean {
 export function SettingsPage() {
   const { t } = useTranslation('settings');
   const { t: tc } = useTranslation('common');
+  const { username, logout } = useAuth();
   const { loading: scopeLoading, canWrite, isAdmin, isScoped, resolved: scopeResolved } = useScope();
   // Fail closed while scope is loading (D5): a viewer is not assumed writable
   // just because the permission check hasn't resolved yet.
@@ -543,18 +545,10 @@ export function SettingsPage() {
   }, [preferences.theme]);
 
   return (
-    <main className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:px-8">
-        <Link
-          to="/dashboard"
-          className="inline-flex min-h-11 items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold text-[var(--text)] hover:bg-[var(--secondary-bg)]"
-        >
-          {t('backToDashboard')}
-        </Link>
-
-        <header className="mt-6 border-b border-[var(--border)] pb-4">
-          <h1 className="text-3xl font-bold text-[var(--text)]">{t('title')}</h1>
-        </header>
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <AppHeader username={username} onLogout={logout} showAdmin={!scopeLoading && isAdmin} />
+      <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:px-8">
+        <h2 className="border-b border-[var(--border)] pb-4 text-2xl font-bold text-[var(--text)]">{t('title')}</h2>
 
         <Section title={t('languageTitle')}>
           <LanguageSwitcher
@@ -853,7 +847,7 @@ export function SettingsPage() {
             )}
           </form>
         </Section>
-      </div>
-    </main>
+      </main>
+    </div>
   );
 }

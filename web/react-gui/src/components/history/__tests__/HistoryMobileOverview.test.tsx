@@ -12,6 +12,8 @@ import type { HistoryCardSummary } from '../../../history/types';
 
 const { translateForTest } = vi.hoisted(() => {
   const translations: Record<string, string> = {
+    'dashboard:title': 'Open Smart Irrigation',
+    welcome: 'Welcome, {{username}}',
     'history.nav.legacyDashboard': 'Legacy dashboard',
     'history.nav.logout': 'Logout',
     'history.shell.title': 'History',
@@ -347,7 +349,8 @@ describe('History mobile overview', () => {
   it('renders compact mobile cards linking to encoded detail routes without inline full history detail', async () => {
     renderHistoryAtMobileWidth('/history');
 
-    await screen.findByRole('heading', { name: 'History' });
+    await screen.findByRole('heading', { name: 'Open Smart Irrigation', level: 1 });
+    expect(screen.getByRole('main')).toContainElement(screen.getByRole('heading', { name: 'History', level: 2 }));
     expect(await screen.findByRole('link', { name: /Soil Moisture/i })).toHaveAttribute(
       'href',
       '/history/zones/1/cards/soil-card%3Aroot-zone',
@@ -355,6 +358,13 @@ describe('History mobile overview', () => {
     expect(screen.queryByRole('region', { name: 'Timeline viewport' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Soil Profile' })).not.toBeInTheDocument();
     expect(screen.queryByText(/[A-F0-9]{16}/)).not.toBeInTheDocument();
+  });
+
+  it('shows the brand title with the signed-in user in the shared header', async () => {
+    renderHistoryAtMobileWidth('/history');
+
+    expect(await screen.findByRole('heading', { name: 'Open Smart Irrigation', level: 1 })).toBeInTheDocument();
+    expect(screen.getByText('Welcome, operator')).toBeInTheDocument();
   });
 
   it('does not mark the first card opened when mobile overview renders', async () => {
@@ -368,7 +378,7 @@ describe('History mobile overview', () => {
   it('does not show workspace or comparison controls on mobile overview', async () => {
     renderHistoryAtMobileWidth('/history');
 
-    await screen.findByRole('heading', { name: 'History' });
+    await screen.findByRole('heading', { name: 'Open Smart Irrigation', level: 1 });
     expect(screen.queryByRole('button', { name: 'Single' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Comparison' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Save workspace' })).not.toBeInTheDocument();
@@ -379,7 +389,7 @@ describe('History mobile overview', () => {
     setViewportWidth(390);
     renderWithProviders(<><HistoryDashboard /><RouteLocation /></>);
 
-    await screen.findByRole('heading', { name: 'History' });
+    await screen.findByRole('heading', { name: 'Open Smart Irrigation', level: 1 });
     const menu = screen.getByRole('button', { name: 'Menu' });
     const panel = document.getElementById(menu.getAttribute('aria-controls')!);
     expect(menu).toHaveAttribute('aria-expanded', 'false');

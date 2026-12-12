@@ -96,3 +96,40 @@ it('routes Data through History when a desktop browser narrows below 1024 px', (
     vi.unstubAllGlobals();
   }
 });
+
+it.each(['dashboard', 'analysis', 'history'])('shows one brand title on %s', (variant) => {
+  render(<MemoryRouter initialEntries={[variant === 'dashboard' ? '/dashboard' : '/history']}>
+    {variant === 'dashboard' ? <DashboardHeader username="user" onAddZone={vi.fn()} onAddDevice={vi.fn()} onLogout={vi.fn()} />
+      : variant === 'history' ? <HistoryMobileHeader onLogout={vi.fn()} />
+      : <AppHeader username="user" onLogout={vi.fn()} />}
+  </MemoryRouter>);
+  expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('dashboard:title');
+});
+
+it('keeps the welcome line on the same line as the title', () => {
+  render(<MemoryRouter><AppHeader username="user" onLogout={vi.fn()} /></MemoryRouter>);
+  const title = screen.getByRole('heading', { level: 1 });
+  expect(title.parentElement).toContainElement(screen.getByText('welcome'));
+  expect(title.parentElement).toHaveClass('items-baseline');
+});
+
+it('puts the title, tabs and actions in one wrapping toolbar', () => {
+  render(<MemoryRouter><AppHeader username="user" onLogout={vi.fn()} /></MemoryRouter>);
+  const nav = screen.getByRole('navigation');
+  const toolbar = nav.parentElement!;
+  expect(toolbar).toHaveClass('flex', 'flex-wrap');
+  expect(toolbar).toContainElement(screen.getByRole('heading', { level: 1 }));
+  expect(toolbar).toContainElement(screen.getByRole('button', { name: 'Language' }));
+  expect(toolbar).toContainElement(screen.getByRole('button', { name: 'account' }));
+  expect(nav).not.toHaveClass('basis-full');
+});
+
+it('marks Settings as the current page only on /settings', () => {
+  const { unmount } = render(<MemoryRouter initialEntries={['/settings']}><AppHeader username="user" onLogout={vi.fn()} /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'settings:entryPoint' })).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByRole('link', { name: 'tabs.zones' })).not.toHaveAttribute('aria-current');
+  unmount();
+  render(<MemoryRouter initialEntries={['/dashboard']}><AppHeader username="user" onLogout={vi.fn()} /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'settings:entryPoint' })).not.toHaveAttribute('aria-current');
+});

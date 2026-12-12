@@ -12,7 +12,7 @@ vi.mock('react-i18next', () => ({
     t: (key: string, options?: Record<string, unknown>) => {
       const map: Record<string, string> = {
         add: 'Add',
-        title: 'Open Smart Irrigation Dashboard',
+        'dashboard:title': 'Open Smart Irrigation',
         'addMenu.zone': 'Zone',
         'addMenu.device': 'Device',
         'addMenu.activity': 'Activity',
@@ -82,10 +82,10 @@ afterEach(() => {
 describe('DashboardHeader (osi-os)', () => {
   it('renders the title, welcome text, Settings and native language selector', () => {
     renderHeader();
-    expect(screen.getByRole('heading', { name: 'Open Smart Irrigation Dashboard' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Open Smart Irrigation' })).toBeInTheDocument();
     expect(screen.getByText('Welcome farmer')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Lang/i })).toBeInTheDocument();
-    expect(screen.getByTitle('Change language')).toHaveClass('min-h-11', 'text-sm', 'px-3', 'py-2');
+    expect(screen.getByTitle('Change language')).toHaveClass('min-h-11', 'sm:min-h-10', 'text-sm', 'px-3');
     expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
   });
 

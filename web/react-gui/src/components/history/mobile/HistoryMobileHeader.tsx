@@ -1,18 +1,16 @@
 import React from 'react';
-import { useTranslation } from 'react-i18next';
 import { AppHeader } from '../../AppHeader';
 
 interface HistoryMobileHeaderProps {
+  username?: string | null;
   onLogout: () => void;
   showAdmin?: boolean;
 }
 
 export const HistoryMobileHeader: React.FC<HistoryMobileHeaderProps> = ({
+  username = null,
   onLogout,
   showAdmin = false,
-}) => {
-  const { t } = useTranslation('history');
-  return (
-    <AppHeader title={t('history.shell.title')} activeTab="data" username={null} onLogout={onLogout} showAdmin={showAdmin} />
-  );
-};
+}) => (
+  <AppHeader activeTab="data" username={username} onLogout={onLogout} showAdmin={showAdmin} />
+);
