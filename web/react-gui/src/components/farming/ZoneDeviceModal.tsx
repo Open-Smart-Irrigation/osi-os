@@ -93,6 +93,9 @@ export const ZoneDeviceModal: React.FC<ZoneDeviceModalProps> = ({
         const conflict = err?.response?.status === 409 ? err.response.data : null;
         if (conflict?.current_zone_id != null) {
           setError(conflictMessage(conflict));
+        } else if (selectedType === 'RAK10701_FIELD_TESTER') {
+          // Unassigned field testers have their own dashboard section, outside this picker.
+          setError(t('zoneDeviceModal.registerUnconfirmed', { zoneName }));
         } else {
           setSelectedDeveui(requestedEui);
           setTab('assign');

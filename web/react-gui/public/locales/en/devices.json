@@ -37,8 +37,8 @@
     "tabRegister": "New device",
     "assignConflict": "That device is now in zone \"{{zoneName}}\". Unassign it there first.",
     "assignConflictDeleted": "That device is still assigned to a deleted zone. Refresh the device list and try again.",
-    "registeredNotAssigned": "The device is registered, but assigning it to {{zoneName}} failed. Assign it on the \"Assign existing\" tab; do not register it again.",
-    "registerUnconfirmed": "The registration was accepted, but the gateway did not confirm the device in {{zoneName}}. It was not moved. Check the device list before registering again.",
+    "registeredNotAssigned": "The device is registered. Retry the assignment to {{zoneName}} here without registering again.",
+    "registerUnconfirmed": "Registration accepted. Check the device list to confirm whether it is in {{zoneName}}.",
     "registerZoneNotice": "This device will be registered directly into {{zoneName}}.",
     "registerSubmit": "Register into zone",
     "registering": "Registering..."

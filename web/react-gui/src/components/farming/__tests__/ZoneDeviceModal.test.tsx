@@ -330,9 +330,9 @@ describe('ZoneDeviceModal', () => {
   const registeredResponse = (irrigationZoneId: number | null, deveui = NEW_EUI) =>
     ({ deveui, irrigation_zone_id: irrigationZoneId }) as never;
 
-  const submitRegistration = async () => {
+  const submitRegistration = async (option = 'Dragino LSN50') => {
     fireEvent.click(screen.getByRole('tab', { name: 'zoneDeviceModal.tabRegister' }));
-    await screen.findByRole('option', { name: 'Dragino LSN50' });
+    await screen.findByRole('option', { name: option });
     fireEvent.change(screen.getByLabelText('addModal.deviceName'), { target: { value: 'New tree' } });
     fireEvent.change(screen.getByLabelText('addModal.deveui'), { target: { value: NEW_EUI } });
     fireEvent.change(screen.getByLabelText('addModal.appkey'), { target: { value: NEW_APPKEY } });
@@ -423,6 +423,22 @@ describe('ZoneDeviceModal', () => {
     expect(irrigationZonesAPI.assignDevice).toHaveBeenCalledTimes(2);
     expect(devicesAPI.add).toHaveBeenCalledTimes(1);
     expectRegistrationFormCleared();
+  });
+
+  it('does not send field testers to a retry picker that excludes them', async () => {
+    vi.mocked(devicesAPI.getCatalog).mockResolvedValueOnce([
+      { id: 'RAK10701_FIELD_TESTER', name: 'Field tester' },
+    ]);
+    vi.mocked(devicesAPI.add).mockResolvedValueOnce(registeredResponse(null));
+    vi.mocked(irrigationZonesAPI.assignDevice).mockRejectedValueOnce(new Error('offline'));
+    const { onChanged, onClose } = renderModal();
+
+    await submitRegistration('Field tester');
+
+    await screen.findByText('zoneDeviceModal.registerUnconfirmed:North Block');
+    expect(onChanged).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(devicesAPI.add).toHaveBeenCalledOnce();
   });
 
   it('names the other zone when the follow-up assignment conflicts', async () => {

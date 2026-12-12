@@ -38,7 +38,7 @@
     "assignConflict": "Esse dispositivo está agora na zona \"{{zoneName}}\". Primeiro remova-o dessa zona.",
     "assignConflictDeleted": "Esse dispositivo ainda está atribuído a uma zona eliminada. Atualize a lista de dispositivos e tente novamente.",
     "registeredNotAssigned": "O dispositivo está registado, mas não foi possível atribuí-lo a {{zoneName}}. Atribua-o no separador \"Atribuir existente\"; não o registe novamente.",
-    "registerUnconfirmed": "O registo foi aceite, mas o gateway não confirmou o dispositivo em {{zoneName}}. Não foi movido. Verifique a lista de dispositivos antes de o registar novamente.",
+    "registerUnconfirmed": "Registo aceite. Verifique na lista de dispositivos se está em {{zoneName}}.",
     "registerZoneNotice": "Este dispositivo será registado diretamente em {{zoneName}}.",
     "registerSubmit": "Registar na zona",
     "registering": "A registar..."
