@@ -472,9 +472,9 @@ export function buildTimeSeriesOption(input: TimeSeriesOptionInput): Record<stri
 }
 
 /** A series label without its trailing " - channel" part: "Zone · Device" for "Zone · Device - Soil tension 1". */
-function cellContext(label: string): string {
+function cellContext(label: string, displayLabel: string): string {
   const cut = label.lastIndexOf(' - ');
-  return cut > 0 ? label.slice(0, cut) : label;
+  return (cut > 0 ? label.slice(0, cut) : label) + displayLabel.slice(label.length);
 }
 
 export function buildSmallMultiplesOption(
@@ -498,7 +498,7 @@ export function buildSmallMultiplesOption(
   const cellTitles = series.map((s) => axisTitle([s], normalize, resolveAxisLabel));
   const titleCount = new Map<string, number>();
   for (const title of cellTitles) titleCount.set(title.full, (titleCount.get(title.full) ?? 0) + 1);
-  const contexts = series.map((s, i) => ((titleCount.get(cellTitles[i].full) ?? 0) > 1 ? cellContext(displayLabels.get(s.seriesId) ?? s.label) : undefined));
+  const contexts = series.map((s, i) => ((titleCount.get(cellTitles[i].full) ?? 0) > 1 ? cellContext(s.label, displayLabels.get(s.seriesId) ?? s.label) : undefined));
   const titleBand = contexts.some(Boolean) ? 44 : 28;
   const timeLabelBand = 32;
   const cellRightPad = 16;
