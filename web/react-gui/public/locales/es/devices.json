@@ -37,6 +37,8 @@
     "tabRegister": "Nuevo dispositivo",
     "assignConflict": "El dispositivo ahora está en la zona \"{{zoneName}}\". Desasígnalo allí primero.",
     "assignConflictDeleted": "El dispositivo todavía está asignado a una zona eliminada. Actualiza la lista de dispositivos e inténtalo de nuevo.",
+    "registeredNotAssigned": "El dispositivo está registrado, pero no se pudo asignar a {{zoneName}}. Asígnalo en la pestaña \"Asignar existente\"; no lo registres de nuevo.",
+    "registerUnconfirmed": "Registro aceptado. Comprueba en la lista de dispositivos si está en {{zoneName}}.",
     "registerZoneNotice": "Este dispositivo se registrará directamente en {{zoneName}}.",
     "registerSubmit": "Registrar en la zona",
     "registering": "Registrando..."

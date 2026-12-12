@@ -12,6 +12,7 @@ type FixtureState = {
   unknownApi: string[];
   externalRequests: string[];
   addRequests: AddRequest[];
+  assignRequests: string[];
 };
 
 function response(status: number, body: unknown) {
@@ -128,7 +129,11 @@ async function installLocalBoundary(page: Page, state: FixtureState) {
       result = response(200, {});
     } else if (method === 'POST' && url.pathname === '/api/devices') {
       state.addRequests.push(request.postDataJSON() as AddRequest);
-      result = response(201, { deveui: DEV_EUI });
+      // Flag-off gateway: the W5 router is bypassed, so the device is stored unassigned.
+      result = response(201, { deveui: DEV_EUI, irrigation_zone_id: null });
+    } else if (method === 'PUT' && url.pathname === `/api/irrigation-zones/7/devices/${DEV_EUI}`) {
+      state.assignRequests.push(url.pathname);
+      result = response(200, { message: 'Device assigned to zone successfully', deveui: DEV_EUI, irrigation_zone_id: 7 });
     }
 
     if (!result) {
@@ -170,7 +175,7 @@ async function assertFixtureBoundary(state: FixtureState) {
 }
 
 test('Add Device accepts full native clipboard pastes into empty and selected credentials', async ({ page }) => {
-  const state: FixtureState = { unknownApi: [], externalRequests: [], addRequests: [] };
+  const state: FixtureState = { unknownApi: [], externalRequests: [], addRequests: [], assignRequests: [] };
   await installLocalBoundary(page, state);
   await page.goto('/gui/#/dashboard', { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('heading', { name: 'Open Smart Irrigation', level: 1, exact: true })).toBeVisible();
@@ -194,11 +199,13 @@ test('Add Device accepts full native clipboard pastes into empty and selected cr
     type_id: 'STREGA_VALVE',
   });
   expect(state.addRequests[0]).not.toHaveProperty('zone_id');
+  await expect(dialog).toBeHidden();
+  expect(state.assignRequests).toEqual([]);
   await assertFixtureBoundary(state);
 });
 
 test('Zone Device registration accepts full native clipboard pastes into empty and selected credentials', async ({ page }) => {
-  const state: FixtureState = { unknownApi: [], externalRequests: [], addRequests: [] };
+  const state: FixtureState = { unknownApi: [], externalRequests: [], addRequests: [], assignRequests: [] };
   await installLocalBoundary(page, state);
   await page.goto('/gui/#/dashboard', { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('heading', { name: 'Open Smart Irrigation', level: 1, exact: true })).toBeVisible();
@@ -223,5 +230,8 @@ test('Zone Device registration accepts full native clipboard pastes into empty a
     type_id: 'STREGA_VALVE',
     zone_id: 7,
   });
+  await expect(dialog).toBeHidden();
+  expect(state.assignRequests).toEqual([`/api/irrigation-zones/7/devices/${DEV_EUI}`]);
+  expect(state.addRequests).toHaveLength(1);
   await assertFixtureBoundary(state);
 });

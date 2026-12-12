@@ -187,6 +187,8 @@ const KEYS = [
   'zoneConfig.copy.action',
   'zoneConfig.copy.location',
   'zoneConfig.copy.review',
+  'zoneDeviceModal.registeredNotAssigned',
+  'zoneDeviceModal.registerUnconfirmed',
 ];
 
 /** `locale:key` pairs where matching English is the correct translation. */
