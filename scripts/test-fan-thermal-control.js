@@ -934,3 +934,26 @@ test('manual takeover refuses a pre-existing disabled zone after restoring kerne
   assert.equal(sys.get(TZ + '/policy'), 'step_wise');
   assert.ok(!sys.writes.some(([file, value]) => file.endsWith('/policy') && value === 'user_space'));
 });
+
+test('native fan comparison excludes only expected fan warning diagnostics', () => {
+  const { comparable } = require('./lib/valve-ingress-x2-adapters');
+  const result = { effects: [], diagnostics: [
+    { level: 30, msg: 'X2 fan: pwmchip2 access check failed: fixture IO failure' },
+    { level: 30, msg: 'unrelated warning' },
+    { level: 20, msg: 'X2 fan: unexpected error' },
+  ] };
+  assert.deepEqual(comparable(result, 'route/fan-missing').diagnostics, result.diagnostics.slice(1));
+  assert.deepEqual(comparable(result, 'route/other').diagnostics, result.diagnostics);
+});
+
+for (const profile of PROFILES) test(`${profile}: telemetry warns for failed sysfs reads but stays quiet for absent paths`, async () => {
+  const osiDb = { Database: function () { this.run = (sql, params, cb) => cb(null); this.close = (cb) => cb(); } };
+  for (const id of ['062a0f9bf66d9789', 'gateway-health-persist-fn']) {
+    const failing = makeSysfs(pi4Files(), { readError: (file) => file === TZ + '/temp' || file.endsWith('/get_throttled') });
+    const observed = await runNode(profile, id, { fsImpl: failing, libs: { osiDb } });
+    assert.ok(observed.warnings.some((message) => /(?:Heartbeat|Gateway health) temp:/.test(message)));
+    const absent = makeSysfs({});
+    const quiet = await runNode(profile, id, { fsImpl: absent, libs: { osiDb } });
+    assert.ok(!quiet.warnings.some((message) => /(?:Heartbeat|Gateway health) (?:temp|throttle):/.test(message)));
+  }
+});
