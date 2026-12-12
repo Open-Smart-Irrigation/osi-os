@@ -166,8 +166,8 @@ async function main() {
           active=null;
         }
         if(control==='returned-auth') console.log('returned-auth control: one 401 per receiver on output 2, zero Catch deliveries');
-        assert.deepEqual(comparable(results.after),comparable(results.before),`X2 native differential ${profile}/${tc.name}${control?' control='+control:''}`);
-        if(!control)assert.deepEqual(comparable(results.fallback),comparable(results.before),'X2 native fallback differential '+profile+'/'+tc.name);
+        assert.deepEqual(comparable(results.after,tc.name),comparable(results.before,tc.name),`X2 native differential ${profile}/${tc.name}${control?' control='+control:''}`);
+        if(!control)assert.deepEqual(comparable(results.fallback,tc.name),comparable(results.before,tc.name),'X2 native fallback differential '+profile+'/'+tc.name);
         evidence.push({profile,case:tc.name,...results});
       }
     }

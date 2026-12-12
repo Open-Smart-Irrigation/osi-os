@@ -19,13 +19,13 @@ async function main(){
   const ingress=require(path.join(share,'node-red/osi-command-ingress'));
   for(const tc of tcases){
    const before=await execute(baseline.nodes.find(n=>n.id===tc.id),tc,moduleRoot);
-   assertBranch(tc,before);
+   assertBranch(tc,before,'baseline');
    hashes[profile+'/'+tc.name]=digest(before);
    const after=await execute(adapted.find(n=>n.id===tc.id),tc,moduleRoot,(node,deps)=>{
     const bridge=entryBridge(ingress,deps.osiLib),names=Object.keys(deps);
     return new Function(...names,node.func)(...names.map(k=>k==='osiLib'?bridge:deps[k]));
    });
-   assertBranch(tc,after);assert.deepEqual(comparable(after),comparable(before),profile+'/'+tc.name);
+   assertBranch(tc,after,'shipped');assert.deepEqual(comparable(after,tc.name),comparable(before,tc.name),profile+'/'+tc.name);
    evidence.push({profile,case:tc.name,before,after});
   }
  }

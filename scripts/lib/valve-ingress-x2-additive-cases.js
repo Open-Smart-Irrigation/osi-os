@@ -18,7 +18,7 @@ function cases(){
  add('cancel-close-callback-error','cancel/valid',()=>{},{mode:'close-callback-error'});
  return out;
 }
-function assertBranch(tc,result){
+function assertBranch(tc,result,impl){
  assert.equal(result.error,null,tc.name+': no unexpected throw');
  const value=result.value;
  const command=Array.isArray(value)?value[0]:value;
@@ -30,7 +30,10 @@ function assertBranch(tc,result){
   if(tc.name.includes('interval-default')){assert.equal(command.payload.data.open_interval_minutes,2);assert.equal(command.payload.data.payloadHex,'00000002');}
   if(tc.name.includes('interval-wire')){assert.equal(command.payload.data.fPort,99);assert.equal(command.payload.data.payloadHex,'ABCD');}
   if(tc.name.includes('lsn-numeric')){assert.equal(value[4].payload.fPort,2);assert.equal(value[4].payload.mode,'MOD7');assert.equal(value[4].payload.payloadHex,'0A07');}
-  if(tc.name.includes('fan-speed')){assert.deepEqual(value.map(Boolean),[false,false,true,false,false]);assert.equal(JSON.parse(value[2].payload).result,'SUCCESS');assert.ok(result.effects.some(e=>e[0]==='write' && e[1].endsWith('/pwm1_enable') && e[2]==='2'));}
+  if(tc.name.includes('fan-speed')){assert.deepEqual(value.map(Boolean),[false,false,true,false,false]);assert.equal(JSON.parse(value[2].payload).result,'SUCCESS');assert.ok(impl==='baseline'
+    ?result.effects.some(e=>e[0]==='write' && e[1].endsWith('/pwm1_enable') && e[2]==='2')
+    // The shipped implementation hands speed 0 back to the kernel: pwm1 is cleared, pwm1_enable is left alone.
+    :result.effects.some(e=>e[0]==='write' && e[1].endsWith('/pwm1') && e[2]==='0')&&!result.effects.some(e=>e[0]==='write' && e[1].endsWith('/pwm1_enable')));}
  }else if(tc.name.includes('jwt-only')){
   assert.equal(result.effects.some(e=>e[0]==='env'&&e[1]==='JWT_SECRET'),true);
   assert.notEqual(value?.statusCode,401);

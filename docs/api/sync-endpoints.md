@@ -162,7 +162,17 @@ The farm database state sets `health_state` from the first heartbeat after a sta
 
 ## Fan telemetry/control
 
-Gateway stats expose `fan_available`, `fan_mode`, `fan_value`, and `fan_max`; cloud fan control arrives as `SET_FAN`. Fan detection/control prefers the `pwmfan` hwmon device (`/sys/class/hwmon/*/pwm1`, `pwm1_enable`; the Pi 5 image enables it through `dtparam=cooling_fan=okay` and `kmod-hwmon-pwmfan`) and falls back to raw `/sys/class/pwm/pwmchip2/pwm3` only when no `pwmfan` hwmon exists; raw writes fail with `EBUSY` while the driver owns the channel.
+Gateway stats expose `fan_available`, `fan_mode`, `fan_value`, `fan_max` and `fan_control_mode` (`auto`, `manual`, or `null` when the kernel's thermal control cannot be observed); cloud fan control arrives as `SET_FAN`. The one implementation lives in `osi-health-helper` (`findFanControl`, `readFanState`, `applyFanSpeed`, `enforceThermalSafety`), reached through `osiLib.require('health-helper')` by Fan Control, System Stats, Build Heartbeat, Persist Gateway Health and the `SET_FAN` router. Detection prefers the `pwmfan` hwmon device (`/sys/class/hwmon/*/pwm1`, `pwm1_enable`; the Pi 5 image enables it through `dtparam=cooling_fan=okay` and `kmod-hwmon-pwmfan`) and falls back to raw `/sys/class/pwm/pwmchip2/pwm3` only when no `pwmfan` hwmon exists; raw writes fail with `EBUSY` while the driver owns the channel. A gateway without the fan (a Pi 4) reports `fan_available: false`, refuses `SET_FAN` with `fan hardware not found` and is never written to.
+
+`pwm1_enable` does not switch the Pi 5 fan to manual control. `thermal_zone0` keeps its `step_wise` governor and rewrites `pwm1` from the CPU temperature about once a second, so a manual speed only holds while the zone is out of that loop. A speed above 0 therefore first writes `policy=user_space` when the kernel lists it in `available_policies` (zone stays enabled, so the critical trip still acts), or `mode=disabled` on the shipped 6.6.86 kernel, then `pwm1_enable=1` and `pwm1`. Speed 0 writes `pwm1=0`, then restores `step_wise` and `enabled`. The GUI `Low` preset is 75, the first cooling level of the Pi 5 device tree.
+
+While `mode=disabled` holds, `thermal_zone0` runs no trips at all, including the 110 C critical one. What stands in for it:
+
+- A manual speed is refused (HTTP 409 / `FAILED` acknowledgement) at 70 C and above, or when the temperature cannot be read.
+- A failed write after the takeover hands the zone back before the error is returned. Only if that also fails does the answer say `restore_failed` (HTTP 500).
+- `Persist Gateway Health` runs `enforceThermalSafety` first in every 60 s tick and restores kernel control at 75 C and above, or when the temperature is unreadable, with a visible `Thermal safety override` warning.
+
+This is a bounded check, not a proof of protection. It does not cover a Node-RED that is stopped, crashed or hung while a manual speed is set, a CPU that heats from below 75 C to the critical temperature inside one 60 s interval, a restore write the kernel refuses (the next tick retries, and it is logged as `Thermal safety override FAILED`), or the gateway restarting with the zone still disabled (the first tick after the start, five seconds in, restores it only if the CPU is already at 75 C or unreadable). Kernels built with `CONFIG_THERMAL_GOV_USER_SPACE=y` (Pi 5 images from 0.9) use the `user_space` path and keep the critical trip armed throughout; the 70 C refusal and the 75 C restore stay in force there too.
 
 ## Gateway health persistence
 

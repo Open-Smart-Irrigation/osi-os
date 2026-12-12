@@ -80,6 +80,7 @@ function environment(testCase, moduleRoot) {
     osiLib: { require(name) {
       effects.push(['require', name]);
       if (name === 'scope') { scopeLoads++; return options.scopeMissing || (options.mode === 'scope-second-load-missing' && scopeLoads > 1) ? { ok: false, error: 'fixture missing scope' } : { ok: true, value: scope }; }
+      if (name === 'health-helper') return { ok: true, value: require(require('node:path').join(moduleRoot, '..', 'osi-health-helper')) };
       if (name === 'osi-valve-control') return options.mode === 'module-missing' ? { ok: false, error: 'fixture missing valve module' } : { ok: true, value: valve };
       throw failure('unexpected module: ' + name);
     } },

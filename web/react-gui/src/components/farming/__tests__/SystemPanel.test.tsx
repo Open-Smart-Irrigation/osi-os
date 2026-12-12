@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SystemPanel } from '../SystemPanel';
@@ -8,8 +8,12 @@ import { SystemPanel } from '../SystemPanel';
 // t() returns the key itself, matching this codebase's convention (see
 // DraginoTempCard.test.tsx). A dedicated real-i18n test covers actual
 // translated copy (SystemPanel.frLocale.test.tsx).
+// A stable t, as in production: a fresh function per render would re-create
+// fetchStats, re-run its effect and keep refetching in a tight promise loop,
+// which also starves waitFor's timers.
+const stableT = (key: string) => key;
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: stableT }),
 }));
 
 const apiMocks = vi.hoisted(() => ({
@@ -112,7 +116,7 @@ describe('SystemPanel role gating (F20)', () => {
       expect(rebootButton.hasAttribute('disabled')).toBe(expectDisabled);
 
       const fanButtons = screen.getAllByRole('button', {
-        name: /systemPanel\.fan(Off|Low|Medium|High|Max)/,
+        name: /systemPanel\.fan(Auto|Low|Medium|High|Max)/,
       });
       expect(fanButtons).toHaveLength(5);
       for (const button of fanButtons) {
@@ -138,7 +142,7 @@ describe('SystemPanel role gating (F20)', () => {
     await renderPanel();
 
     const fanButtons = screen.getAllByRole('button', {
-      name: /systemPanel\.fan(Off|Low|Medium|High|Max)/,
+      name: /systemPanel\.fan(Auto|Low|Medium|High|Max)/,
     });
     fanButtons[0].removeAttribute('disabled');
     fireEvent.click(fanButtons[0]);
@@ -177,7 +181,7 @@ describe('SystemPanel role gating (F20)', () => {
 
     expect(screen.getByRole('button', { name: /systemPanel\.rebootButton/ }).hasAttribute('disabled')).toBe(true);
     const fanButtons = screen.getAllByRole('button', {
-      name: /systemPanel\.fan(Off|Low|Medium|High|Max)/,
+      name: /systemPanel\.fan(Auto|Low|Medium|High|Max)/,
     });
     for (const button of fanButtons) {
       expect(button.hasAttribute('disabled')).toBe(true);
@@ -195,7 +199,7 @@ describe('SystemPanel role gating (F20)', () => {
     expect(document.getElementById(rebootHintId as string)?.textContent).toBe('adminOnly');
 
     const fanButtons = screen.getAllByRole('button', {
-      name: /systemPanel\.fan(Off|Low|Medium|High|Max)/,
+      name: /systemPanel\.fan(Auto|Low|Medium|High|Max)/,
     });
     for (const button of fanButtons) {
       expect(button).toHaveAttribute('aria-disabled', 'true');
@@ -217,5 +221,65 @@ describe('B6 system metric contrast', () => {
     await renderPanel();
     expect(screen.getByText(`${temperature.toFixed(1)}°C`)).toHaveStyle({ color: `var(--${tone}-text)` });
     expect(screen.getAllByText(load.toFixed(2)).some(el => el.style.color === `var(--${tone}-text)`)).toBe(true);
+  });
+});
+
+// 0.9 fan fix: on a Pi 5 the kernel thermal control overwrote every manual
+// speed within about a second, so the panel must show what the gateway
+// reports (Auto/Manual, the real PWM) and never what was merely asked for.
+describe('fan control state is the gateway\'s, not the click\'s', () => {
+  const fanButton = (key: string) => screen.getByRole('button', { name: new RegExp(`systemPanel\\.${key}$`) });
+
+  it('Low asks for 75, the first cooling level of the Pi 5 device tree', async () => {
+    await renderPanel();
+    fireEvent.click(fanButton('fanLow'));
+    await waitFor(() => expect(apiMocks.setFan).toHaveBeenCalledWith(75));
+  });
+
+  it('refetches the stats after a speed change and shows the reported speed and mode', async () => {
+    apiMocks.getStats
+      .mockResolvedValueOnce({ ...baseStats, fan_value: 0, fan_control_mode: 'auto' })
+      .mockResolvedValueOnce({ ...baseStats, fan_value: 128, fan_control_mode: 'manual' });
+    await renderPanel();
+    expect(screen.getByTestId('fan-control-mode')).toHaveTextContent('systemPanel.fanModeAuto');
+
+    fireEvent.click(fanButton('fanMedium'));
+    await waitFor(() => expect(screen.getByTestId('fan-control-mode')).toHaveTextContent('systemPanel.fanModeManual'));
+    expect(apiMocks.getStats).toHaveBeenCalledTimes(2);
+    expect(fanButton('fanMedium').className).toContain('bg-[var(--primary)]');
+  });
+
+  it('does not claim the requested speed when the kernel took it back', async () => {
+    apiMocks.getStats
+      .mockResolvedValueOnce({ ...baseStats, fan_value: 0, fan_control_mode: 'auto' })
+      .mockResolvedValueOnce({ ...baseStats, fan_value: 0, fan_control_mode: 'auto' });
+    await renderPanel();
+    fireEvent.click(fanButton('fanHigh'));
+    await waitFor(() => expect(apiMocks.getStats).toHaveBeenCalledTimes(2));
+    expect(fanButton('fanHigh').className).not.toContain('bg-[var(--primary)]');
+    expect(fanButton('fanAuto').className).toContain('bg-[var(--primary)]');
+  });
+
+  it('highlights Auto, not a PWM preset, while the kernel controls a running fan', async () => {
+    apiMocks.getStats.mockResolvedValue({ ...baseStats, fan_value: 75, fan_control_mode: 'auto' });
+    await renderPanel();
+    expect(fanButton('fanAuto').className).toContain('bg-[var(--primary)]');
+    expect(fanButton('fanLow').className).not.toContain('bg-[var(--primary)]');
+  });
+
+  it('shows no mode line when the gateway cannot observe it (raw PWM)', async () => {
+    apiMocks.getStats.mockResolvedValue({ ...baseStats, fan_control_mode: null });
+    await renderPanel();
+    expect(screen.queryByTestId('fan-control-mode')).toBeNull();
+  });
+
+  it('shows the gateway refusal text and keeps the previous state when a speed is refused', async () => {
+    apiMocks.getStats.mockResolvedValue({ ...baseStats, fan_value: 0, fan_control_mode: 'auto' });
+    apiMocks.setFan.mockRejectedValueOnce({ response: { data: { error: 'CPU at 72.0 C; kernel thermal control retained above 70 C' } } });
+    await renderPanel();
+    fireEvent.click(fanButton('fanLow'));
+    expect(await screen.findByText(/kernel thermal control retained/)).toBeTruthy();
+    expect(apiMocks.getStats).toHaveBeenCalledTimes(1);
+    expect(fanButton('fanAuto').className).toContain('bg-[var(--primary)]');
   });
 });

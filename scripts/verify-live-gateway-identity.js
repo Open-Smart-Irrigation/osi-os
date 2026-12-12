@@ -659,8 +659,10 @@ function executeSystemStats(func, options, sharedContext) {
   const nodeApi = { warn(value) { warnings.push(String(value)); } };
   const functionContext = sharedContext || createSystemStatsNodeContext();
   const msg = {};
-  const execute = new Function('msg', 'global', 'node', 'context', func);
-  const result = execute(msg, globalContext, nodeApi, functionContext);
+  const healthHelper = require(path.join(repoRoot, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-health-helper'));
+  const osiLib = { require: (name) => (name === 'health-helper' ? { ok: true, value: healthHelper } : { ok: false, error: 'unexpected module ' + name }) };
+  const execute = new Function('msg', 'global', 'node', 'context', 'osiLib', func);
+  const result = execute(msg, globalContext, nodeApi, functionContext, osiLib);
   return { result, msg, warnings, context: functionContext };
 }
 
@@ -966,12 +968,18 @@ for (const flowRelativePath of flowRelativePaths) {
   if (!systemStats || typeof systemStats.func !== 'string') {
     fail(`${flowRelativePath}: missing system stats function sys-stats-fn`);
   } else {
-    expectCondition(!Object.prototype.hasOwnProperty.call(systemStats, 'libs'),
-      `${flowRelativePath}:sys-stats-fn: preserves its absent libs property`,
-      `${flowRelativePath}:sys-stats-fn: must not add a libs property for the fs global`);
-    for (const banned of ["global.get('cp')", 'spawn(', 'require(']) {
+    // Fan state comes from the shared osi-health-helper through the osi-lib
+    // loader, which never throws: a missing helper costs the fan fields only,
+    // never restartPending. fs/os stay context globals, never libs.
+    expectCondition(JSON.stringify(systemStats.libs) === JSON.stringify([{ var: 'osiLib', module: 'osi-lib' }]),
+      `${flowRelativePath}:sys-stats-fn: binds only the osi-lib loader`,
+      `${flowRelativePath}:sys-stats-fn: libs must be exactly the osi-lib loader, never fs/os`);
+    for (const banned of ["global.get('cp')", 'spawn(']) {
       expectExcludes(`${flowRelativePath}:sys-stats-fn`, systemStats.func, banned, `does not use ${banned}`);
     }
+    expectCondition(!/(?<!osiLib\.)\brequire\(/.test(systemStats.func),
+      `${flowRelativePath}:sys-stats-fn: loads modules only through osiLib.require`,
+      `${flowRelativePath}:sys-stats-fn: must not use a bare require(`);
     const restartStateAudit = auditRestartStateAccesses(systemStats.func);
     const publicStateProperties = [...new Set(restartStateAudit.properties)].sort();
     expectCondition(JSON.stringify(publicStateProperties) === JSON.stringify(['reason', 'restartAt'])

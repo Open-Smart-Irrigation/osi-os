@@ -130,6 +130,8 @@ jobs:
       - name: History source guards (soil depth export, filtered mixed-device exports), both profiles
         run: node --test scripts/test-history-source-guards.js
       - run: node --test scripts/test-health-helper.js
+      - name: Fan and thermal control, both profiles (hermetic sysfs, no hardware)
+        run: node --test scripts/test-fan-thermal-control.js
       - run: node --test scripts/test-timestamp-clamp.js
       - run: node scripts/test-daily-scheduler-parity.js
       - run: node scripts/test-daily-scheduler-additional.js

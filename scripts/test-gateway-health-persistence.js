@@ -121,8 +121,19 @@ for (const flowPath of FLOW_PATHS) {
     assert.match(n.func, /get_throttled/);
     assert.match(n.func, /thermal_zone0/);
     assert.match(n.func, /DEVICE_EUI/);
-    assert.match(n.func, /pwmfan/);
-    assert.match(n.func, /pwmchip2/);
+    // The fan probe (pwmfan hwmon, pwmchip2 fallback) lives in osi-health-helper
+    // since the 0.9 fan fix; this node reads it through the osi-lib loader and
+    // calls enforceThermalSafety first, before any database work.
+    assert.ok((n.libs || []).some((l) => l.var === 'osiLib' && l.module === 'osi-lib'),
+      'osiLib libs entry missing');
+    assert.match(n.func, /osiLib\.require\('health-helper'\)/);
+    assert.match(n.func, /readFanState/);
+    assert.ok(n.func.indexOf('enforceThermalSafety') > 0
+      && n.func.indexOf('enforceThermalSafety') < n.func.indexOf('new osiDb.Database'),
+      'thermal safety must run before the database work');
+    const helperSource = fs.readFileSync(path.join(path.dirname(flowPath), 'node-red', 'osi-health-helper', 'index.js'), 'utf8');
+    assert.match(helperSource, /pwmfan/);
+    assert.match(helperSource, /pwmchip2/);
   });
 
   test(`${rel}: rollup tick + rollup node shape (cron, libs, close, retention SQL)`, () => {
