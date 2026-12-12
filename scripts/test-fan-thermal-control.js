@@ -557,7 +557,9 @@ test('enforceThermalSafety: an unreadable temperature restores too; a failed pwm
   assert.match(said[0], /CPU temperature unreadable/);
   assert.deepEqual(writeLog(blind), [PWM1 + '=255', ZONE_POLICY + '=step_wise']);
   const noPwm = makeSysfs(manualKernel({ [TZ + '/temp']: '90000' }), { failWrite: (f) => f.endsWith('/pwm1') });
-  assert.equal(helper.enforceThermalSafety(noPwm, () => {}).action, 'restored');
+  const pwmWarnings = [];
+  assert.equal(helper.enforceThermalSafety(noPwm, (m) => pwmWarnings.push(m)).action, 'restored');
+  assert.ok(pwmWarnings.some((m) => m.includes('Thermal safety PWM hand-back failed:')));
   assert.equal(noPwm.get(TZ + '/policy'), 'step_wise');
 });
 
@@ -923,4 +925,12 @@ test('the five former fan sites carry no inline sysfs fan code any more, and not
   const source = fs.readFileSync(path.join(shareDir('bcm2712'), 'node-red/osi-health-helper/index.js'), 'utf8');
   assert.ok(!/'\/mode',\s*'disabled'/.test(source), 'the helper never writes mode=disabled');
   assert.ok(!source.includes('FAN_ENGAGE_MAX_C'), 'the 70 C engagement limit is gone');
+});
+
+test('manual takeover refuses a pre-existing disabled zone after restoring kernel control', () => {
+  const sys = makeSysfs(manualKernel({ [TZ + '/mode']: 'disabled', [TZ + '/policy']: 'step_wise', [TZ + '/temp']: '40000' }));
+  assert.throws(() => helper.applyFanSpeed(sys, 75), (e) => e.fanCode === 'manual_unsupported');
+  assert.equal(sys.get(TZ + '/mode'), 'enabled');
+  assert.equal(sys.get(TZ + '/policy'), 'step_wise');
+  assert.ok(!sys.writes.some(([file, value]) => file.endsWith('/policy') && value === 'user_space'));
 });

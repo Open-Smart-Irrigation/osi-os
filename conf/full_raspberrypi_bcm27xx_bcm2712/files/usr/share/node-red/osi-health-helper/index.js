@@ -936,6 +936,10 @@ function applyFanSpeed(fs, speed, options) {
           'manual fan speed needs the user_space thermal governor, which this kernel does not provide; kernel thermal control retained',
           503);
       }
+      if (zone.mode !== 'enabled') {
+        handBack(restoreTarget(zone), tempC);
+        throw fanError('manual_unsupported', 'kernel thermal zone must be enabled before manual fan control; retry after recovery', 503);
+      }
       if (tempC === null || tempC >= FAN_RESTORE_C) {
         if (zone.state !== 'auto') handBack(restoreTarget(zone), tempC);
         throw fanError('thermal_limit',
@@ -1015,7 +1019,8 @@ function enforceThermalSafety(fs, warn) {
   else if (zone.state === 'manual') reason = 'manual fan speed carried over a Node-RED start or a failed hand-back';
   else reason = 'thermal control state unreadable (mode ' + zone.mode + ', policy ' + zone.policy + ')';
   try {
-    handBackToKernel(fs, ctrl, restoreTarget(zone), tempC);
+    const handed = handBackToKernel(fs, ctrl, restoreTarget(zone), tempC);
+    if (handed.pwmError) say('Thermal safety PWM hand-back failed: ' + errText(handed.pwmError));
     thermalSafetyState.forceRestore = false;
     say('Thermal safety override: ' + reason + '; kernel thermal control restored, manual fan speed cancelled');
     return { action: 'restored', reason, tempC };
