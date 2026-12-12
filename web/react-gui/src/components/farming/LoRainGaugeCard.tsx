@@ -34,7 +34,7 @@ const FOCUS_VISIBLE_RING =
 
 function formatNumber(value: number | null | undefined, decimals: number, unit: string): string {
   const numeric = Number(value);
-  if (!Number.isFinite(numeric)) return '—';
+  if (value == null || !Number.isFinite(numeric)) return '—';
   return `${numeric.toFixed(decimals)} ${unit}`;
 }
 

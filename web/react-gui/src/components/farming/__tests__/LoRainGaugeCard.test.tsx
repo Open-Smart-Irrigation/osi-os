@@ -145,6 +145,20 @@ describe('LoRainGaugeCard', () => {
     expect(screen.getAllByText('—').length).toBeGreaterThan(0);
   });
 
+  it('shows an unavailable interval amount as missing, and a measured zero as zero', () => {
+    const amount = (rain_mm_delta: number | null) => {
+      const view = render(<LoRainGaugeCard device={{
+        ...lorainDevice, latest_data: { ...lorainDevice.latest_data, rain_mm_delta },
+      } as unknown as Device} removeContext="farm" />);
+      const text = within(screen.getByText('loRain.intervalRainfall').parentElement as HTMLElement).getByRole('button').textContent;
+      view.unmount();
+      return text;
+    };
+
+    expect(amount(null)).toBe('—');
+    expect(amount(0)).toBe('0.0 mm');
+  });
+
   it('renders invalid last-seen timestamps as never seen', () => {
     render(<LoRainGaugeCard device={{ ...lorainDevice, last_seen: 'not-a-date' }} removeContext="farm" />);
 
