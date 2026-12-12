@@ -256,6 +256,8 @@ describe('SettingsPage', () => {
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
     const title = screen.getByRole('heading', { name: 'Settings', level: 2 });
     expect(screen.getByRole('main')).toContainElement(title);
+    expect(screen.getByRole('heading', { name: 'Language', level: 3 })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Appearance', level: 3 })).toBeInTheDocument();
     expect(screen.getByRole('main')).not.toContainElement(header);
     expect(screen.queryByRole('link', { name: 'Back to dashboard' })).not.toBeInTheDocument();
   });

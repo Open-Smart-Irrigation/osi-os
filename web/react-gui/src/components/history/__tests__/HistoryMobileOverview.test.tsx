@@ -350,6 +350,7 @@ describe('History mobile overview', () => {
     renderHistoryAtMobileWidth('/history');
 
     await screen.findByRole('heading', { name: 'Open Smart Irrigation', level: 1 });
+    expect(screen.getByRole('main')).toContainElement(screen.getByRole('heading', { name: 'History', level: 2 }));
     expect(await screen.findByRole('link', { name: /Soil Moisture/i })).toHaveAttribute(
       'href',
       '/history/zones/1/cards/soil-card%3Aroot-zone',

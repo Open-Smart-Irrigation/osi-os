@@ -115,8 +115,9 @@ test('1.0 packaged GUI keeps the legacy phone route and desktop data chart', asy
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('./#/analysis');
     await expect(page).toHaveURL(/#\/history$/);
-    const headerTitle = testInfo.project.name === 'edge-off' ? 'Open Smart Irrigation' : 'History';
-    await expect(page.getByRole('heading', { name: headerTitle, exact: true })).toBeVisible();
+    const refreshedHeader = testInfo.project.name === 'edge-off' || Boolean(process.env.REACT_GUI_TARBALL);
+    const headerTitle = refreshedHeader ? 'Open Smart Irrigation' : 'History';
+    await expect(page.getByRole('heading', { name: headerTitle, exact: true, level: 1 })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Open Soil Moisture history' })).toBeVisible();
     expect(seriesRequests).toHaveLength(0);
   }

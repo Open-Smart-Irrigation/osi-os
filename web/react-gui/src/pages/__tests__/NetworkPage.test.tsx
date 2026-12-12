@@ -48,6 +48,8 @@ describe('NetworkPage', () => {
     mocks.saveLocation.mockResolvedValue({ revisionUuid: 'r2', revisionNo: 2, latitude: 46.8, longitude: 8.2, effectiveFrom: '2026-09-10T00:00:00Z', coordinateSource: 'manual' });
     renderPage();
     await screen.findByRole('heading', { name: 'Network observations', level: 2 });
+    expect(screen.getByRole('heading', { name: 'Installed location', level: 3 })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Radio configuration', level: 3 })).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Latitude'), { target: { value: '46.8' } });
     fireEvent.change(screen.getByPlaceholderText('Longitude'), { target: { value: '8.2' } });
     fireEvent.submit(screen.getAllByRole('button', { name: 'Save' })[0].closest('form')!);

@@ -136,7 +136,7 @@ function Section({
 }) {
   return (
     <section aria-label={title} className="border-b border-[var(--border)] py-5 last:border-b-0">
-      <h2 className="text-xl font-bold text-[var(--text)]">{title}</h2>
+      <h3 className="text-xl font-bold text-[var(--text)]">{title}</h3>
       <div className="mt-4">{children}</div>
     </section>
   );
