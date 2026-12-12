@@ -56,7 +56,7 @@ if (cmd === 'get') {
 } else if (cmd === 'delete') {
   if (Object.prototype.hasOwnProperty.call(merged(), arg)) state.staged[arg] = null; else code = 1;
 } else if (cmd === 'commit') {
-  if ((state.failCommit || []).includes(arg)) code = 1;
+  if ((state.failCommit || []).includes(arg) || (!arg && state.failClosingCommit && Object.keys(state.staged).some((key) => key.startsWith('wireless.')))) code = 1;
   else for (const k of Object.keys(state.staged)) {
     if (arg && k.split('.')[0] !== arg) continue;
     if (state.staged[k] === null) delete state.committed[k]; else state.committed[k] = state.staged[k];
@@ -277,6 +277,34 @@ for (const profile of [PROFILES[0]]) {
       assert.equal(run.status, 1);
       assert.equal(f.read().committed['wireless.default_radio0.ssid'], 'OpenWrt');
       assert.match(f.log(), /next boot/);
+    } finally { f.cleanup(); }
+  });
+
+  test(`${profile}: retry rewrites wireless after both commits fail and reboot loses staging`, () => {
+    const f = fixture({ committed: STOCK_WIRELESS, failCommit: ['wireless'] });
+    try {
+      const initial = f.read();
+      initial.failClosingCommit = true;
+      fs.writeFileSync(path.join(f.dir, 'state.json'), JSON.stringify(initial));
+      assert.equal(f.boot(profile).status, 1);
+      const failed = f.read();
+      assert.equal(failed.committed['wireless.default_radio0.ssid'], 'OpenWrt');
+      assert.equal(failed.staged['wireless.default_radio0.ssid'], 'OSI-OS-aabbcc');
+      failed.staged = {}; // /tmp UCI staging is lost at reboot.
+      failed.failCommit = [];
+      failed.failClosingCommit = false;
+      const callsBefore = failed.calls.length;
+      fs.writeFileSync(path.join(f.dir, 'state.json'), JSON.stringify(failed));
+      assert.equal(f.boot(profile).status, 0);
+      const retried = f.read();
+      assert.ok(retried.calls.slice(callsBefore).includes('set wireless.default_radio0.ssid=OSI-OS-aabbcc'));
+      assert.deepEqual(retried.staged, {});
+      assert.equal(retried.committed['wireless.default_radio0.ssid'], 'OSI-OS-aabbcc');
+      assert.equal(retried.committed['wireless.default_radio0.network'], 'wwan');
+      assert.equal(retried.committed['wireless.default_radio0.encryption'], 'psk2');
+      assert.equal(retried.committed['wireless.default_radio0.mode'], 'ap');
+      assert.equal('wireless.radio0.disabled' in retried.committed, false);
+      assert.deepEqual(FIREWALL_ZONE(retried.committed), ['lan', 'wwan']);
     } finally { f.cleanup(); }
   });
 
