@@ -4,8 +4,10 @@ import { systemAPI, type SystemStats } from '../../services/api';
 import { useScope } from '../../contexts/ScopeContext';
 
 const FAN_PRESETS = [
-  { labelKey: 'systemPanel.fanOff', speed: 0 },
-  { labelKey: 'systemPanel.fanLow', speed: 64 },
+  { labelKey: 'systemPanel.fanAuto', speed: 0 },
+  // 75 is the first cooling level of the Pi 5 device tree; below it some
+  // Active Coolers do not start from rest.
+  { labelKey: 'systemPanel.fanLow', speed: 75 },
   { labelKey: 'systemPanel.fanMedium', speed: 128 },
   { labelKey: 'systemPanel.fanHigh', speed: 192 },
   { labelKey: 'systemPanel.fanMax', speed: 255 },
@@ -81,13 +83,19 @@ export const SystemPanel: React.FC = () => {
     setFanError(null);
     try {
       await systemAPI.setFan(speed);
-      setFanSpeed(speed);
+      // Show what the gateway reports, not what was asked for: the kernel
+      // thermal control can overrule a speed, and a refused request leaves
+      // the previous state in place.
+      await fetchStats();
     } catch (e: any) {
       setFanError(e.response?.data?.error || t('systemPanel.fanError'));
     } finally {
       setFanBusy(false);
     }
   };
+
+  const fanMode = stats?.fan_control_mode ?? null;
+  const fanPresetActive = (speed: number) => (fanMode === 'auto' ? speed === 0 : fanSpeed === speed);
 
   const handleReboot = async () => {
     if (!systemWriteAllowed) return;
@@ -202,6 +210,11 @@ export const SystemPanel: React.FC = () => {
                   {t('systemPanel.fanCurrent')} <strong>{fanSpeed === 0 ? t('systemPanel.fanOff') : fanSpeed >= 255 ? t('systemPanel.fanMax') : fanSpeed}</strong>
                   {stats.fan_mode === 'pwm' && <span className="text-[var(--text-tertiary)]"> / 255</span>}
                 </p>
+                {fanMode && (
+                  <p className="text-[var(--text-tertiary)] text-xs mb-2" data-testid="fan-control-mode">
+                    {fanMode === 'manual' ? t('systemPanel.fanModeManual') : t('systemPanel.fanModeAuto')}
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-1.5">
                   {FAN_PRESETS.map(p => (
                     <button
@@ -212,7 +225,7 @@ export const SystemPanel: React.FC = () => {
                       aria-describedby={systemWriteAllowed ? undefined : 'system-panel-fan-admin-hint'}
                       title={adminOnlyTitle}
                       className={`touch-target px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${
-                        fanSpeed === p.speed
+                        fanPresetActive(p.speed)
                           ? 'bg-[var(--primary)] text-[var(--on-primary)]'
                           : 'bg-[var(--border)] text-[var(--text)] hover:bg-[var(--secondary-bg)]'
                       }`}

@@ -19,6 +19,7 @@ const rainHelperSource = fs.readFileSync(rainHelperPath, 'utf8');
 const historySyncSource = fs.readFileSync(path.join(nodeRedRoot, 'osi-history-sync-helper', 'index.js'), 'utf8');
 // Issue #356: the Chameleon insert and backfill bodies and the scheduler SWT query
 // live in these modules; their function nodes only delegate.
+const healthHelperSource = fs.readFileSync(path.join(nodeRedRoot, 'osi-health-helper', 'index.js'), 'utf8');
 const chameleonHelperSource = fs.readFileSync(path.join(nodeRedRoot, 'osi-chameleon-helper', 'index.js'), 'utf8');
 const schedulerMeanQuerySource = fs.readFileSync(path.join(nodeRedRoot, 'osi-scheduler-mean-query', 'index.js'), 'utf8');
 const journalCommandsPath = path.join(nodeRedRoot, 'osi-journal', 'commands.js');
@@ -3402,12 +3403,14 @@ expectIncludes('Cancel STREGA Actuation', 'expectationId: body.expectation_id', 
 expectIncludes('Valve Cloud Command Bridge', 'queueClient: queueClient', 'lets a cloud cancel keep the queue items of other commands');
 expectExcludes('Cancel STREGA Actuation', "action: 'CLOSE'", 'bare CLOSE downlink emission from cancel path');
 expectExcludes('Cancel STREGA Actuation', 'return [closeMsg, responseMsg]', 'actuator fanout from cancel path');
-// --- System Stats fan detection: hwmon preferred, raw PWM fallback ---
-expectIncludes('System Stats', 'findFanControl', 'uses findFanControl helper for dual-path fan discovery');
-expectIncludes('System Stats', '/sys/class/hwmon', 'tries hwmon path first');
-expectIncludes('System Stats', "=== 'pwmfan'", 'identifies pwmfan hwmon device by name');
-expectIncludes('System Stats', '/sys/class/pwm/pwmchip2', 'falls back to raw PWM sysfs when hwmon absent');
+// --- System Stats fan state: shared osi-health-helper (hwmon preferred, raw PWM fallback) ---
+expectIncludes('System Stats', "osiLib.require('health-helper')", 'loads the shared fan helper through osiLib');
+expectIncludes('System Stats', 'readFanState', 'reads the fan through the shared fan helper');
+expectIncludes('System Stats', 'fan_control_mode', 'reports whether the kernel or a manual speed controls the fan');
 expectIncludes('System Stats', 'fanAvailable = false', 'fan defaults to unavailable when neither path found');
+expectFileIncludes('osi-health-helper', healthHelperSource, "=== 'pwmfan'", 'identifies pwmfan hwmon device by name');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/sys/class/hwmon'", 'tries hwmon path first');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/sys/class/pwm/pwmchip2'", 'falls back to raw PWM sysfs when hwmon absent');
 pendingChecks.push((async () => {
   // Fixed fixture values mirror the live command-193 failure; the test has no hardware dependency.
   // #427: a VALVE_COMMAND is dispatched only as a timed open, so the fixture carries
@@ -5029,23 +5032,20 @@ function assertCommandRegistry(flows) {
     console.log('  ok Command Type Registry node present with required entries');
 }
 
-// --- Build Heartbeat: fan_available + dual-path ---
+// --- Build Heartbeat: fan_available through the shared fan helper ---
 expectIncludesById('062a0f9bf66d9789', 'fan_available:', 'heartbeat payload includes fan_available field');
-expectIncludesById('062a0f9bf66d9789', '/sys/class/hwmon', 'heartbeat tries hwmon path first');
-expectIncludesById('062a0f9bf66d9789', '/sys/class/pwm/pwmchip2', 'heartbeat falls back to raw PWM when hwmon absent');
+expectIncludesById('062a0f9bf66d9789', 'osiHealth.readFanState', 'heartbeat reads the fan through the shared fan helper');
 
-// --- Fan Control API: dual-path (hwmon preferred, raw PWM fallback) ---
-expectIncludes('Fan Control', 'findFanControl', 'uses findFanControl helper for dual-path fan discovery');
-expectIncludes('Fan Control', '/sys/class/hwmon', 'prefers hwmon sysfs when available');
-expectIncludes('Fan Control', 'pwm1_enable', 'sets hwmon fan control mode when driver is loaded');
-expectIncludes('Fan Control', "pwm1_enable', '2'", 'speed=0 switches to thermal auto mode via hwmon');
-expectIncludes('Fan Control', '/sys/class/pwm/pwmchip2', 'falls back to raw PWM sysfs when hwmon absent');
-
-// --- Route Command SET_FAN: dual-path (hwmon preferred, raw PWM fallback) ---
-expectIncludesById('934bf2bc19a8ce22', '/sys/class/hwmon', 'SET_FAN tries hwmon path first');
-expectIncludesById('934bf2bc19a8ce22', 'pwm1_enable', 'SET_FAN sets hwmon fan control mode when driver is loaded');
-expectIncludesById('934bf2bc19a8ce22', "pwm1_enable', '2'", 'SET_FAN speed=0 switches to thermal auto mode via hwmon');
-expectIncludesById('934bf2bc19a8ce22', '/sys/class/pwm/pwmchip2', 'SET_FAN falls back to raw PWM sysfs when hwmon absent');
+// --- Fan Control API and SET_FAN: one applyFanSpeed in osi-health-helper ---
+expectIncludes('Fan Control', "osiLib.require('health-helper')", 'loads the shared fan helper through osiLib');
+expectIncludes('Fan Control', 'applyFanSpeed', 'sets the fan through the shared fan helper');
+expectExcludes('Fan Control', 'pwm1_enable', 'keeps no sysfs fan writes of its own');
+expectFileIncludes('osi-command-ingress/command-routing.js', fs.readFileSync(path.join(nodeRedRoot, 'osi-command-ingress', 'command-routing.js'), 'utf8'), 'applyFanSpeed', 'SET_FAN sets the fan through the shared fan helper');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/pwm1_enable', '1'", 'a manual speed sets hwmon pwm1_enable to 1');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/pwm1', '0'", 'speed=0 clears pwm1 before handing the fan back to the kernel');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'step_wise'", 'speed=0 restores the step_wise policy');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/mode', 'enabled'", 'speed=0 re-enables thermal_zone0');
+expectFileIncludes('osi-health-helper', healthHelperSource, 'enforceThermalSafety', 'the health tick restores kernel thermal control at the restore threshold');
 
 // --- Route Command SET_SDI12_IDENTIFY: dispatches into the existing
 // sdi12-identify-trigger-fn machinery (wave 3, osi-server main issues this as

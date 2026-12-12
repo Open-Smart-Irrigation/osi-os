@@ -1,7 +1,7 @@
 // Preserve the legacy Function bodies directive mode.
 // Verbatim non-valve branches of the legacy command router.
 // Callers inject OS adapters and the timer; this module does no implicit IO.
-function routeNonValveCommand(msg, { cmd, commandType, piEui, env, global, node, setTimeout }) {
+function routeNonValveCommand(msg, { cmd, commandType, piEui, env, global, node, setTimeout, osiLib }) {
 if (commandType === 'SET_LSN50_MODE') {
     var targetEui = String(cmd.deviceEui || cmd.devEui || '').trim().toUpperCase();
     var modeText = String(cmd.mode || '').trim().toUpperCase();
@@ -247,42 +247,9 @@ if (commandType === 'SET_FAN') {
     var speed = (typeof cmd.speed === 'number') ? Math.max(0, Math.min(255, Math.round(cmd.speed))) : 0;
     var result = 'SUCCESS';
     try {
-        function findFanCtrl(fs) {
-            try {
-                var dirs = fs.readdirSync('/sys/class/hwmon');
-                for (var fi = 0; fi < dirs.length; fi++) {
-                    try {
-                        var n = fs.readFileSync('/sys/class/hwmon/' + dirs[fi] + '/name', 'utf8').trim();
-                        if (n === 'pwmfan') return { type: 'hwmon', path: '/sys/class/hwmon/' + dirs[fi] };
-                    } catch(e2) { node.warn('X2 fan hwmon name: ' + String(e2 && e2.message || e2)); }
-                }
-            } catch(e3) { node.warn('X2 fan hwmon list: ' + String(e3 && e3.message || e3)); }
-            try { fs.accessSync('/sys/class/pwm/pwmchip2'); return { type: 'pwm', path: '/sys/class/pwm/pwmchip2' }; } catch(e4) { node.warn('X2 fan PWM detection: ' + String(e4 && e4.message || e4)); }
-            return null;
-        }
-        var fanCtrl = findFanCtrl(fs);
-        if (!fanCtrl) throw new Error('fan hardware not found');
-        if (fanCtrl.type === 'hwmon') {
-            if (speed === 0) {
-                fs.writeFileSync(fanCtrl.path + '/pwm1_enable', '2');
-            } else {
-                fs.writeFileSync(fanCtrl.path + '/pwm1_enable', '1');
-                fs.writeFileSync(fanCtrl.path + '/pwm1', String(speed));
-            }
-        } else {
-            var PWM_CHAN = fanCtrl.path + '/pwm3';
-            var PWM_PERIOD = 41566;
-            try { fs.accessSync(PWM_CHAN); } catch(e5) { fs.writeFileSync(fanCtrl.path + '/export', '3'); }
-            var curPeriod = 0;
-            try { curPeriod = parseInt(fs.readFileSync(PWM_CHAN + '/period', 'utf8').trim()); } catch(e6) { node.warn('X2 fan PWM period: ' + String(e6 && e6.message || e6)); }
-            if (curPeriod !== PWM_PERIOD) {
-                try { fs.writeFileSync(PWM_CHAN + '/enable', '0'); } catch(e7) { node.warn('X2 fan PWM disable: ' + String(e7 && e7.message || e7)); }
-                fs.writeFileSync(PWM_CHAN + '/period', String(PWM_PERIOD));
-            }
-            var duty = Math.round((1 - speed / 255) * PWM_PERIOD);
-            fs.writeFileSync(PWM_CHAN + '/duty_cycle', String(duty));
-            fs.writeFileSync(PWM_CHAN + '/enable', '1');
-        }
+        var healthLoad = osiLib.require('health-helper');
+        if (!healthLoad.ok) throw new Error('fan helper unavailable: ' + healthLoad.error);
+        healthLoad.value.applyFanSpeed(fs, speed, { warn: function(m) { node.warn('X2 fan: ' + m); } });
     } catch(e) { result = 'FAILED'; msg.commandError = e.message; }
     msg.topic = 'devices/' + piEui + '/command_ack';
     msg.payload = JSON.stringify({ commandId: cmd.commandId, eventUuid: cmd.eventUuid, aggregateType: cmd.aggregateType, aggregateKey: cmd.aggregateKey, result: result, commandType: commandType, appliedSyncVersion: cmd.appliedSyncVersion || null, error: msg.commandError || null });

@@ -41,7 +41,7 @@ async function main() {
       const mode=stateOf(flows.find(n=>n.id===tc.id));
       const shipped=await execute(flows.find(n=>n.id===tc.id),tc,moduleRoot,mode==='rendered'?runAdapter:undefined);
       const { comparable } = require('./lib/valve-ingress-x2-adapters');
-      assert.deepEqual(comparable(shipped),comparable(before),key+': shipped implementation differs');
+      assert.deepEqual(comparable(shipped,tc.name),comparable(before,tc.name),key+': shipped implementation differs');
       let after = before;
       if (!baselineOnly) {
         let adapter = adapterFlows.find(node => node.id === tc.id);
@@ -50,7 +50,7 @@ async function main() {
         }
         after = await execute(adapter,tc,moduleRoot,runAdapter);
         const { comparable } = require('./lib/valve-ingress-x2-adapters');
-        assert.deepEqual(comparable(after), comparable(before), key + ': extracted adapter differs');
+        assert.deepEqual(comparable(after, tc.name), comparable(before, tc.name), key + ': extracted adapter differs');
       }
       evidence.push({ profile, case: tc.name, before, after, identical: digest(after) === hash });
     }

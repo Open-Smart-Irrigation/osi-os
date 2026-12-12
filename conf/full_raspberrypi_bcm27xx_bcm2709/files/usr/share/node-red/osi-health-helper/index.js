@@ -586,6 +586,322 @@ async function refreshGlobal({ global, osiDb, options = {} }) {
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// Fan and thermal control (0.9 fan fix). One implementation for Fan Control,
+// System Stats, Build Heartbeat, Persist Gateway Health and the SET_FAN
+// command. Every function takes the fs module as an argument so tests run
+// against an in-memory sysfs; nothing here touches the real host.
+//
+// Pi 5 background: pwm1_enable of the pwm-fan driver only chooses how the PWM
+// behaves at pwm1 == 0. It does not detach the fan from thermal_zone0, whose
+// step_wise governor rewrites pwm1 from the CPU temperature about once a
+// second. Holding a manual speed therefore means taking the thermal zone out
+// of the loop: policy "user_space" when the kernel has it (the zone stays
+// enabled, so the critical trip still shuts the board down), otherwise
+// mode "disabled", which also turns off the critical trip while it lasts.
+// enforceThermalSafety() hands the zone back to the kernel from the 60 s health
+// tick. See docs/api/sync-endpoints.md, "Fan telemetry/control".
+// ---------------------------------------------------------------------------
+const HWMON_ROOT = '/sys/class/hwmon';
+const THERMAL_ROOT = '/sys/class/thermal';
+const RAW_PWM_CHIP = '/sys/class/pwm/pwmchip2';
+const RAW_PWM_PERIOD = 41566;
+// Active trip 4 of the Pi 5 device tree (75 C) is the top cooling level.
+const FAN_RESTORE_C = 75;
+// A manual speed is not taken on above this; the kernel is already ramping the
+// fan up here and the 60 s tick must not be the only thing between the board
+// and the restore threshold. 5 C below the restore threshold (trip hysteresis).
+const FAN_ENGAGE_MAX_C = 70;
+
+function fanError(code, message, statusCode, cause) {
+  const error = new Error(message);
+  error.fanCode = code;
+  error.statusCode = statusCode;
+  if (cause) error.cause = cause;
+  return error;
+}
+
+function errText(error) {
+  return String(error && error.message ? error.message : error);
+}
+
+function isAbsence(error) {
+  const code = error && error.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+// A probe that reports through one warn(message) callback. quietAbsence keeps a
+// gateway without the path (a Pi 4 has no pwmchip2) silent on every tick.
+function warnProbe(warn, quietAbsence) {
+  const say = typeof warn === 'function' ? warn : () => {};
+  return {
+    fail(probePath, error) {
+      if (quietAbsence && isAbsence(error)) return;
+      let what = 'probe of ' + probePath + ' failed';
+      if (probePath === HWMON_ROOT) what = 'hwmon enumeration failed';
+      else if (probePath === RAW_PWM_CHIP) what = 'pwmchip2 access check failed';
+      else if (probePath.indexOf(HWMON_ROOT + '/') === 0) what = 'hwmon name read failed for ' + probePath.split('/')[4];
+      say(what + ': ' + errText(error));
+    }
+  };
+}
+
+// {type:'hwmon'|'pwm', path} or null. probe is optional:
+// {listed(dirs), ok(path), fail(path, error)}.
+function findFanControl(fs, probe) {
+  const p = probe || {};
+  const ok = (path) => { if (typeof p.ok === 'function') p.ok(path); };
+  const fail = (path, error) => { if (typeof p.fail === 'function') p.fail(path, error); };
+  try {
+    const dirs = fs.readdirSync(HWMON_ROOT);
+    ok(HWMON_ROOT);
+    if (typeof p.listed === 'function') p.listed(dirs);
+    for (let i = 0; i < dirs.length; i++) {
+      const namePath = HWMON_ROOT + '/' + dirs[i] + '/name';
+      try {
+        const name = String(fs.readFileSync(namePath, 'utf8')).trim();
+        ok(namePath);
+        if (name === 'pwmfan') return { type: 'hwmon', path: HWMON_ROOT + '/' + dirs[i] };
+      } catch (e) {
+        fail(namePath, e);
+      }
+    }
+  } catch (e) {
+    fail(HWMON_ROOT, e);
+  }
+  try {
+    fs.accessSync(RAW_PWM_CHIP);
+    ok(RAW_PWM_CHIP);
+    return { type: 'pwm', path: RAW_PWM_CHIP };
+  } catch (e) {
+    fail(RAW_PWM_CHIP, e);
+  }
+  return null;
+}
+
+function readTrimmed(fs, file) {
+  try {
+    return String(fs.readFileSync(file, 'utf8')).trim();
+  } catch (_) {
+    return null;
+  }
+}
+
+// The thermal zone whose cooling device is the pwm-fan, with its current
+// control state; null when none is bound (Pi 4, unbound driver, no sysfs).
+function resolveThermalZone(fs) {
+  let zones;
+  try {
+    zones = fs.readdirSync(THERMAL_ROOT);
+  } catch (_) {
+    return null;
+  }
+  for (const zoneName of zones) {
+    if (!/^thermal_zone\d+$/.test(zoneName)) continue;
+    const zonePath = THERMAL_ROOT + '/' + zoneName;
+    let entries;
+    try {
+      entries = fs.readdirSync(zonePath);
+    } catch (_) {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!/^cdev\d+$/.test(entry)) continue;
+      if (readTrimmed(fs, zonePath + '/' + entry + '/type') !== 'pwm-fan') continue;
+      const mode = readTrimmed(fs, zonePath + '/mode');
+      const policy = readTrimmed(fs, zonePath + '/policy');
+      const available = (readTrimmed(fs, zonePath + '/available_policies') || '').split(/\s+/).filter(Boolean);
+      return {
+        path: zonePath,
+        mode,
+        policy,
+        availablePolicies: available,
+        manual: mode === 'disabled' || policy === 'user_space'
+      };
+    }
+  }
+  return null;
+}
+
+function readZoneTempC(fs, zone) {
+  const raw = zone ? readTrimmed(fs, zone.path + '/temp') : null;
+  const milli = raw === null ? NaN : Number(raw);
+  return Number.isFinite(milli) ? milli / 1000 : null;
+}
+
+// Hand the zone back to the kernel: policy user_space -> step_wise, mode
+// disabled -> enabled. Attempts both, re-reads, and throws if it is still not
+// back under kernel control.
+function restoreThermalZone(fs, zone) {
+  if (!zone) return;
+  const problems = [];
+  if (zone.policy === 'user_space') {
+    try {
+      fs.writeFileSync(zone.path + '/policy', 'step_wise');
+    } catch (e) {
+      problems.push('policy: ' + errText(e));
+    }
+  }
+  if (zone.mode === 'disabled') {
+    try {
+      fs.writeFileSync(zone.path + '/mode', 'enabled');
+    } catch (e) {
+      problems.push('mode: ' + errText(e));
+    }
+  }
+  const after = resolveThermalZone(fs);
+  if (after && after.manual) {
+    throw fanError('restore_failed',
+      'kernel thermal control could not be restored' + (problems.length ? ' (' + problems.join('; ') + ')' : ''),
+      500);
+  }
+}
+
+function readRawPwmValue(fs, ctrl) {
+  const chan = ctrl.path + '/pwm3';
+  const period = parseInt(String(fs.readFileSync(chan + '/period', 'utf8')).trim(), 10);
+  const duty = parseInt(String(fs.readFileSync(chan + '/duty_cycle', 'utf8')).trim(), 10);
+  return Math.round((1 - duty / period) * 255);
+}
+
+// What the gateway reports: {available, type, value, control}. value is the
+// 0-255 PWM or null when it could not be read; control is 'auto' or 'manual'
+// when a pwm-fan thermal zone is bound and null when the kernel's thermal
+// control cannot be observed (raw PWM, unbound fan).
+function readFanState(fs, probe) {
+  const ctrl = findFanControl(fs, probe);
+  if (!ctrl) return { available: false, type: null, value: null, control: null };
+  let value = null;
+  try {
+    value = ctrl.type === 'hwmon'
+      ? (parseInt(String(fs.readFileSync(ctrl.path + '/pwm1', 'utf8')).trim(), 10) || 0)
+      : readRawPwmValue(fs, ctrl);
+    if (!Number.isFinite(value)) value = null;
+  } catch (_) {
+    value = null;
+  }
+  let control = null;
+  if (ctrl.type === 'hwmon') {
+    const zone = resolveThermalZone(fs);
+    if (zone) control = zone.manual ? 'manual' : 'auto';
+  }
+  return { available: true, type: ctrl.type, value, control };
+}
+
+function applyRawPwm(fs, ctrl, speed, warn) {
+  const chan = ctrl.path + '/pwm3';
+  try { fs.accessSync(chan); } catch (e) { fs.writeFileSync(ctrl.path + '/export', '3'); }
+  let curPeriod = 0;
+  try {
+    curPeriod = parseInt(String(fs.readFileSync(chan + '/period', 'utf8')).trim(), 10);
+  } catch (e) {
+    warn('PWM period read failed: ' + errText(e));
+  }
+  if (curPeriod !== RAW_PWM_PERIOD) {
+    try {
+      fs.writeFileSync(chan + '/enable', '0');
+    } catch (e) {
+      warn('PWM disable before period write failed: ' + errText(e));
+    }
+    fs.writeFileSync(chan + '/period', String(RAW_PWM_PERIOD));
+  }
+  fs.writeFileSync(chan + '/duty_cycle', String(Math.round((1 - speed / 255) * RAW_PWM_PERIOD)));
+  fs.writeFileSync(chan + '/enable', '1');
+}
+
+// Set the fan to speed 0-255 (0 = hand the fan back to the kernel). Returns
+// {speed, applied_pwm, fan_control_mode}; throws an Error with fanCode and
+// statusCode: no_fan 503, thermal_limit 409, write_failed 503, restore_failed 500.
+// A manual speed never leaves the kernel's thermal control switched off after a
+// failed write: the zone is handed back before the error is thrown, and only if
+// that also fails does the error say restore_failed.
+function applyFanSpeed(fs, speed, options) {
+  const opts = options || {};
+  const warn = typeof opts.warn === 'function' ? opts.warn : () => {};
+  const level = Math.max(0, Math.min(255, Math.round(Number(speed))));
+  if (!Number.isFinite(level)) throw fanError('write_failed', 'speed must be a number', 400);
+  const ctrl = findFanControl(fs, warnProbe(warn, false));
+  if (!ctrl) throw fanError('no_fan', 'fan hardware not found', 503);
+
+  if (ctrl.type !== 'hwmon') {
+    try {
+      applyRawPwm(fs, ctrl, level, warn);
+    } catch (e) {
+      throw fanError('write_failed', errText(e), 503, e);
+    }
+    return { speed: level, applied_pwm: readFanState(fs).value, fan_control_mode: null };
+  }
+
+  const zone = resolveThermalZone(fs);
+  if (level === 0) {
+    let writeError = null;
+    try {
+      fs.writeFileSync(ctrl.path + '/pwm1', '0');
+    } catch (e) {
+      writeError = e;
+    }
+    restoreThermalZone(fs, zone);
+    if (writeError) throw fanError('write_failed', errText(writeError), 503, writeError);
+  } else {
+    if (zone) {
+      const tempC = readZoneTempC(fs, zone);
+      if (tempC === null || tempC >= FAN_ENGAGE_MAX_C) {
+        restoreThermalZone(fs, zone);
+        throw fanError('thermal_limit',
+          tempC === null
+            ? 'CPU temperature unreadable; kernel thermal control retained'
+            : 'CPU at ' + tempC.toFixed(1) + ' C; kernel thermal control retained above ' + FAN_ENGAGE_MAX_C + ' C',
+          409);
+      }
+      try {
+        if (zone.availablePolicies.indexOf('user_space') !== -1) fs.writeFileSync(zone.path + '/policy', 'user_space');
+        else fs.writeFileSync(zone.path + '/mode', 'disabled');
+      } catch (e) {
+        restoreThermalZone(fs, resolveThermalZone(fs) || zone);
+        throw fanError('write_failed', errText(e), 503, e);
+      }
+    }
+    try {
+      fs.writeFileSync(ctrl.path + '/pwm1_enable', '1');
+      fs.writeFileSync(ctrl.path + '/pwm1', String(level));
+    } catch (e) {
+      if (zone) restoreThermalZone(fs, resolveThermalZone(fs) || zone);
+      throw fanError('write_failed', errText(e), 503, e);
+    }
+  }
+  const state = readFanState(fs);
+  return { speed: level, applied_pwm: state.value, fan_control_mode: state.control };
+}
+
+// Called from the 60 s Persist Gateway Health tick, before anything else in it.
+// While a manual speed holds the zone out of kernel control, give it back at
+// FAN_RESTORE_C or above, or when the temperature cannot be read. Never throws.
+// Returns {action: 'none'|'restored'|'restore_failed', reason?, tempC?}.
+// This is a bounded 60 s check, not a guarantee: see the list of what it does
+// not cover in docs/api/sync-endpoints.md ("Fan telemetry/control").
+function enforceThermalSafety(fs, warn) {
+  const say = typeof warn === 'function' ? warn : () => {};
+  let zone = null;
+  try {
+    zone = resolveThermalZone(fs);
+  } catch (e) {
+    say('Thermal safety: zone lookup failed: ' + errText(e));
+    return { action: 'none' };
+  }
+  if (!zone || !zone.manual) return { action: 'none' };
+  const tempC = readZoneTempC(fs, zone);
+  if (tempC !== null && tempC < FAN_RESTORE_C) return { action: 'none', tempC };
+  const reason = tempC === null ? 'CPU temperature unreadable' : 'CPU at ' + tempC.toFixed(1) + ' C (>= ' + FAN_RESTORE_C + ' C)';
+  try {
+    restoreThermalZone(fs, zone);
+    say('Thermal safety override: ' + reason + '; kernel thermal control restored, manual fan speed cancelled');
+    return { action: 'restored', reason, tempC };
+  } catch (e) {
+    say('Thermal safety override FAILED: ' + reason + '; ' + errText(e));
+    return { action: 'restore_failed', reason, tempC };
+  }
+}
+
 module.exports = {
   structuralSignature,
   gatherEdgeHealth,
@@ -596,5 +912,13 @@ module.exports = {
   recordError,
   rtcHealth,
   readPayloadState,
-  refreshGlobal
+  refreshGlobal,
+  FAN_RESTORE_C,
+  FAN_ENGAGE_MAX_C,
+  warnProbe,
+  findFanControl,
+  resolveThermalZone,
+  readFanState,
+  applyFanSpeed,
+  enforceThermalSafety
 };

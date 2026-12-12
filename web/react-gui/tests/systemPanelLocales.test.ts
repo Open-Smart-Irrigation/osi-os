@@ -41,6 +41,9 @@ const DEVICES_KEYS = [
   'systemPanel.fanControl',
   'systemPanel.fanCurrent',
   'systemPanel.fanOff',
+  'systemPanel.fanAuto',
+  'systemPanel.fanModeAuto',
+  'systemPanel.fanModeManual',
   'systemPanel.fanLow',
   'systemPanel.fanMedium',
   'systemPanel.fanHigh',
@@ -70,11 +73,16 @@ const PENDING_HUMAN_LUGANDA = new Set<string>([...DEVICES_KEYS, ...COMMON_KEYS])
 const REVIEWED_IDENTICAL = new Set<string>([
   'de-CH:systemPanel.title',
   'de-CH:systemPanel.fanMax',
+  'de-CH:systemPanel.fanAuto',
   'es:systemPanel.title',
   'fr:systemPanel.fanMax',
+  'fr:systemPanel.fanAuto',
   'it:systemPanel.title',
   'it:systemPanel.maxTemperature',
   'it:systemPanel.fanMax',
+  'it:systemPanel.fanAuto',
+  'es:systemPanel.fanAuto',
+  'pt:systemPanel.fanAuto',
   'pt:systemPanel.title',
 ]);
 
