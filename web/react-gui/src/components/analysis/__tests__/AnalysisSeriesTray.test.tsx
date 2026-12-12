@@ -6,9 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (k: string) => {
+    t: (k: string, o?: Record<string, unknown>) => {
       if (k === 'analysis.tray.unknownSite') return 'Unknown site';
       if (k === 'analysis.tray.reason.unsupported') return 'Unsupported';
+      if (k === 'analysis.tray.limit') return `limit ${String(o?.max)}`;
+      if (k === 'analysis.tray.countLabel') return `${String(o?.count)} of ${String(o?.max)} selected`;
       return k;
     },
   }),
@@ -260,5 +262,43 @@ describe('AnalysisSeriesTray', () => {
   it('lists every catalogue entry and offers no legacy switch', () => {
     render(<AnalysisSeriesTray channels={channels} selectedIds={[]} onAdd={vi.fn()} onRemove={vi.fn()} />);
     expect(screen.queryByRole('checkbox', { name: /legacy/i })).not.toBeInTheDocument();
+  });
+
+  describe('selection limit and clear', () => {
+    const many: AnalysisCatalogEntry[] = ['a', 'b', 'c'].map((id, i) => ({
+      ...channels[0]!, seriesId: id, zoneId: i + 1, zoneName: `Zone ${i + 1}`, displayName: `Channel ${id}`, deviceName: `Device ${id}`, deviceSourceId: `dev-${id}`,
+    }));
+
+    it('shows a selected/max count and a Clear button that clears', () => {
+      const onClear = vi.fn();
+      render(<AnalysisSeriesTray channels={many} selectedIds={['a', 'b']} onAdd={vi.fn()} onRemove={vi.fn()} maxSelected={25} onClear={onClear} />);
+      expect(screen.getByLabelText('2 of 25 selected')).toHaveTextContent('2/25');
+      fireEvent.click(screen.getByRole('button', { name: 'analysis.tray.clear' }));
+      expect(onClear).toHaveBeenCalledTimes(1);
+    });
+
+    it('hides Clear when nothing is selected', () => {
+      render(<AnalysisSeriesTray channels={many} selectedIds={[]} onAdd={vi.fn()} onRemove={vi.fn()} maxSelected={25} onClear={vi.fn()} />);
+      expect(screen.queryByRole('button', { name: 'analysis.tray.clear' })).not.toBeInTheDocument();
+    });
+
+    it('at the limit disables unselected channels, explains why, and still lets a selected one go', () => {
+      const onAdd = vi.fn();
+      const onRemove = vi.fn();
+      render(<AnalysisSeriesTray channels={many} selectedIds={['a', 'b']} onAdd={onAdd} onRemove={onRemove} maxSelected={2} onClear={vi.fn()} />);
+      expect(screen.getByRole('status')).toHaveTextContent('limit 2');
+      const blocked = screen.getByText('Channel c').closest('button')!;
+      expect(blocked).toBeDisabled();
+      fireEvent.click(blocked);
+      expect(onAdd).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('Channel a'));
+      expect(onRemove).toHaveBeenCalledWith('a');
+    });
+
+    it('below the limit nothing is blocked and no limit notice shows', () => {
+      render(<AnalysisSeriesTray channels={many} selectedIds={['a']} onAdd={vi.fn()} onRemove={vi.fn()} maxSelected={2} onClear={vi.fn()} />);
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(screen.getByText('Channel c').closest('button')).toBeEnabled();
+    });
   });
 });

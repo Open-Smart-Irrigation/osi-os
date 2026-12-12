@@ -14,6 +14,9 @@ interface AnalysisSeriesTrayProps {
   selectedIds: string[];
   onAdd: (seriesId: string) => void;
   onRemove: (seriesId: string) => void;
+  /** Upper bound on selected series; unselected channels are disabled once reached. */
+  maxSelected?: number;
+  onClear?: () => void;
 }
 
 interface SourceGroup {
@@ -112,12 +115,13 @@ function renderDestination(source: DeviceSource, modules: GatewayModuleFlags | n
   );
 }
 
-export function AnalysisSeriesTray({ channels, sources, gatewayModules, selectedIds, onAdd, onRemove }: AnalysisSeriesTrayProps) {
+export function AnalysisSeriesTray({ channels, sources, gatewayModules, selectedIds, onAdd, onRemove, maxSelected, onClear }: AnalysisSeriesTrayProps) {
   const { t: translate } = useTranslation();
   const t = translate as AnalysisTranslate;
   const [query, setQuery] = useState('');
   const trayId = useId();
   const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const atLimit = maxSelected !== undefined && selectedIds.length >= maxSelected;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -134,10 +138,27 @@ export function AnalysisSeriesTray({ channels, sources, gatewayModules, selected
 
   return (
     <section className="analysis-series-tray flex flex-col gap-1 text-sm" aria-label={t('analysis.tray.label')}>
-      <div className="flex items-center justify-between px-1">
+      <div className="flex items-center justify-between gap-2 px-1">
         <h2 className="text-sm font-semibold text-[var(--text-tertiary)]">{t('analysis.tray.title')}</h2>
-        <span className="rounded-full bg-[var(--card)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]">{selectedIds.length}</span>
+        <div className="flex items-center gap-2">
+          {onClear && selectedIds.length > 0 ? (
+            <button
+              type="button"
+              onClick={onClear}
+              className="rounded border border-[var(--border)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--secondary-bg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
+            >
+              {t('analysis.tray.clear')}
+            </button>
+          ) : null}
+          <span
+            className="rounded-full bg-[var(--card)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+            aria-label={maxSelected === undefined ? undefined : t('analysis.tray.countLabel', { count: selectedIds.length, max: maxSelected })}
+          >
+            {maxSelected === undefined ? selectedIds.length : `${selectedIds.length}/${maxSelected}`}
+          </span>
+        </div>
       </div>
+      {atLimit ? <p role="status" className="px-1 text-xs text-[var(--warn-text)]">{t('analysis.tray.limit', { max: maxSelected })}</p> : null}
       <input type="search" role="searchbox" placeholder={t('analysis.tray.search')} value={query} onChange={(e) => setQuery(e.target.value)} className="mb-1 w-full rounded-md border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-sm text-[var(--text)] outline-none transition focus:border-[var(--focus)] focus:ring-2 focus:ring-[var(--focus)]" />
       <div className="flex flex-col gap-3 overflow-y-auto">
         {groups.map((group, groupIndex) => {
@@ -154,7 +175,7 @@ export function AnalysisSeriesTray({ channels, sources, gatewayModules, selected
                 const other = deviceGroup.channels.filter((c) => c.configurationState === 'other_supported');
                 const renderChannel = (c: AnalysisCatalogEntry) => {
                   const isSelected = selected.has(c.seriesId);
-                  const disabled = c.availability !== 'available';
+                  const disabled = c.availability !== 'available' || (atLimit && !isSelected);
                   const reasonKey = availabilityReasonKey(c.availability);
                   return (
                     <li key={c.seriesId}>

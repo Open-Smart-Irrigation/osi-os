@@ -1,4 +1,4 @@
-import { analysisSourceKey, type AnalysisCatalogEntry, type AnalysisRange, type AnalysisSelector, type AnalysisViewJson, type AnalysisWorkspaceMode, type TimelineLayout } from './types';
+import { type AnalysisCatalogEntry, type AnalysisRange, type AnalysisSelector, type AnalysisViewJson, type AnalysisWorkspaceMode, type TimelineLayout } from './types';
 
 export interface AnalysisWorkspaceState {
   schemaVersion: 1;
@@ -31,23 +31,30 @@ export function createDefaultWorkspace(): AnalysisWorkspaceState {
   };
 }
 
-// A restored selection keeps its first available source. Explicitly choosing a
-// channel from another source switches the timeline to that source.
+// Mirrors MAX_SELECTED_SERIES in osi-history-helper/analysis.js; the series
+// endpoint rejects a larger request.
+export const MAX_SELECTED_SERIES = 25;
+
+// Keeps the available series, up to the endpoint's cap, across any devices and
+// zones. Mode, layout and toggles stay as they are.
+export function availableSelection(
+  state: AnalysisWorkspaceState,
+  channelsById: ReadonlyMap<string, AnalysisCatalogEntry>,
+): AnalysisWorkspaceState {
+  const selectors = state.selectors
+    .filter(({ seriesId }) => channelsById.get(seriesId)?.availability === 'available')
+    .slice(0, MAX_SELECTED_SERIES);
+  return selectors.length === state.selectors.length ? state : { ...state, selectors };
+}
+
+// Simple chart mode: any mix of devices and zones on one stacked timeline,
+// grouped by unit.
 export function basicTimeline(
   state: AnalysisWorkspaceState,
   channelsById: ReadonlyMap<string, AnalysisCatalogEntry>,
-  preferredSeriesId?: string,
 ): AnalysisWorkspaceState {
-  const sourceFor = (id: string) => {
-    const channel = channelsById.get(id);
-    return channel?.availability === 'available' ? analysisSourceKey(channel) : null;
-  };
-  const source = preferredSeriesId
-    ? sourceFor(preferredSeriesId)
-    : state.selectors.map(({ seriesId }) => sourceFor(seriesId)).find((key) => key !== null);
   return {
-    ...state,
-    selectors: source ? state.selectors.filter(({ seriesId }) => sourceFor(seriesId) === source) : [],
+    ...availableSelection(state, channelsById),
     mode: 'timeline',
     layout: 'stacked',
     toggles: { normalize: false },
@@ -56,6 +63,7 @@ export function basicTimeline(
 
 export function addSeries(state: AnalysisWorkspaceState, seriesId: string): AnalysisWorkspaceState {
   if (state.selectors.some((s) => s.seriesId === seriesId)) return state;
+  if (state.selectors.length >= MAX_SELECTED_SERIES) return state;
   return { ...state, selectors: [...state.selectors, { seriesId }] };
 }
 
@@ -63,6 +71,10 @@ export function removeSeries(state: AnalysisWorkspaceState, seriesId: string): A
   const labelOverrides = { ...state.labelOverrides };
   delete labelOverrides[seriesId];
   return { ...state, selectors: state.selectors.filter((s) => s.seriesId !== seriesId), labelOverrides };
+}
+
+export function clearSelection(state: AnalysisWorkspaceState): AnalysisWorkspaceState {
+  return { ...state, selectors: [], labelOverrides: {} };
 }
 
 export function setMode(state: AnalysisWorkspaceState, mode: AnalysisWorkspaceMode): AnalysisWorkspaceState {

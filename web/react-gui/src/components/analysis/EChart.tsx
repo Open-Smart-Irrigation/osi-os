@@ -85,7 +85,7 @@ export const EChart = forwardRef<EChartHandle, EChartProps>(function EChart({ op
         document.body.appendChild(div);
         const offscreen = init(div);
         try {
-          offscreen.setOption({ ...(exportOptionRef.current as Record<string, unknown>), animation: false });
+          offscreen.setOption({ ...withLegendSelection(exportOptionRef.current, legendSelectedRef.current), animation: false });
           return offscreen.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: '#fff' });
         } finally {
           offscreen.dispose();

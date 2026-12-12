@@ -19,6 +19,7 @@ import type {
 } from '../types/farming';
 import {
   applyThemePreference,
+  type AnalysisChartMode,
   type DisplayPreferences,
   type JournalDetailLevel,
   type ModulePreferences,
@@ -286,6 +287,13 @@ export function SettingsPage() {
     ],
     [t],
   );
+  const chartModeOptions = useMemo<Array<Option<AnalysisChartMode>>>(
+    () => [
+      { value: 'simple', label: tc('analysis.chartMode.simple') },
+      { value: 'advanced', label: tc('analysis.chartMode.advanced') },
+    ],
+    [tc],
+  );
   const requestTypeOptions = useMemo<Array<Option<UserRequestType>>>(
     () => [
       { value: 'bug', label: t('bugFix') },
@@ -316,6 +324,7 @@ export function SettingsPage() {
   const updateSwtUnit = (swtUnit: SwtUnit) => writeDisplayPreferences({ swtUnit });
   const updateJournalDetailLevel = (journalDetailLevel: JournalDetailLevel) =>
     writeDisplayPreferences({ journalDetailLevel });
+  const updateChartMode = (analysisChartMode: AnalysisChartMode) => writeDisplayPreferences({ analysisChartMode });
   const updateRefresh = (dashboardAutoRefresh: AutoRefreshPreference) => writeDisplayPreferences({ dashboardAutoRefresh });
   const writeModules = (modules: ModulePreferences) => writeDisplayPreferences({ modules });
   const updateModule = (key: keyof ModulePreferences, enabled: boolean) => {
@@ -716,6 +725,17 @@ export function SettingsPage() {
             options={refreshOptions}
             onChange={updateRefresh}
           />
+          <div className="mt-5">
+            <SegmentedControl
+              label={tc('analysis.chartMode.label')}
+              value={preferences.analysisChartMode}
+              options={chartModeOptions}
+              onChange={updateChartMode}
+            />
+            <p className="mt-3 max-w-prose text-sm text-[var(--text-secondary)]">
+              {tc('analysis.chartMode.help')}
+            </p>
+          </div>
         </Section>
 
         {!publicSimulatorBuild && showJournalSettings && <Section title={t('journalTitle')}>

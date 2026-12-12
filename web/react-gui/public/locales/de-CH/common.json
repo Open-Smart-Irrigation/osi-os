@@ -61,6 +61,9 @@
       "openNetwork": "Netzwerkansicht öffnen",
       "networkDisabled": "Netzwerkansicht ist auf diesem Gateway deaktiviert.",
       "networkLoading": "Verfügbarkeit der Netzwerkansicht wird noch geladen.",
+      "clear": "Auswahl löschen",
+      "countLabel": "{{count}} von {{max}} Reihen gewählt",
+      "limit": "Es lassen sich höchstens {{max}} Reihen anzeigen. Entfernen Sie eine, um eine andere hinzuzufügen.",
       "reason": {
         "unsupported": "Nicht unterstützt",
         "available_no_recent_data": "Keine aktuellen Daten verfügbar"
@@ -91,6 +94,12 @@
     },
     "toggle": {
       "normalize": "Normalisieren"
+    },
+    "chartMode": {
+      "label": "Diagramme in der Datenansicht",
+      "simple": "Einfach",
+      "advanced": "Erweitert",
+      "help": "Einfach stapelt die gewählten Reihen nach Einheit, von beliebigen Geräten und Zonen. Erweitert ergänzt die Datenansicht um Layout-, Korrelations- und Normalisierungsoptionen."
     },
     "export": {
       "label": "Exportieren",

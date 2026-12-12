@@ -1,11 +1,12 @@
 import { DAILY_AGRONOMY_SOURCE_KEY, type AnalysisPoint, type AnalysisSeries } from './types';
 import type { ZonePairs } from './correlation';
 import type { UnitPanel } from './unitGrouping';
-import { SERIES_PALETTE, seriesColor } from './seriesColors';
+import { SERIES_PALETTE, seriesColor, seriesLineStyle } from './seriesColors';
+import type { ChartTheme } from './chartTheme';
 import { canonicalize } from '../channels/registry';
 import { prettyUnit } from './channelLabels';
 import { smallMultiplesColumns, type ChartViewport } from './chartGeometry';
-import { fitAxisTitle } from '../charts/axisLayout';
+import { fitAxisTitle, fitText } from '../charts/axisLayout';
 import {
   LABEL_MARGIN,
   NAME_BAND,
@@ -28,6 +29,8 @@ export interface TimeSeriesOptionInput {
   formatPartial?: PartialFormatter;
   /** Measured chart size. Margins and title fitting use it; a default stands in before the first measurement. */
   viewport?: ChartViewport;
+  /** Dark-theme chart colours; omitted for the light theme and for exports. */
+  theme?: ChartTheme;
 }
 
 /** Text appended to a tooltip value, e.g. " (23 of 24 h)" for a partial sum; '' for none. */
@@ -57,12 +60,67 @@ const tooltipValueFormatter = (value: number | null | undefined, unit?: string |
 );
 
 const NAME_FONT_PX = 12;
+const CONTEXT_LINE_PX = 14;
 const DEFAULT_WIDTH = 720;
 const SINGLE_DEFAULT_HEIGHT = 360;
 const STACKED_DEFAULT_PANEL_HEIGHT = 240;
 const SMALL_MULTIPLE_DEFAULT_CELL_HEIGHT = 220;
 
 const NAME_TEXT_STYLE = { fontSize: NAME_FONT_PX, fontWeight: 500 as const, color: '#475569' };
+
+// Units whose zero is not a meaningful floor: an axis forced down to 0 leaves a
+// 3.6 V battery or a 1013 hPa pressure as a flat line. These axes fit the data
+// (ECharts `scale: true`); every other unit keeps its zero baseline. The value is
+// the smallest span an axis may zoom to, so a battery that drifts 0.02 V in a week
+// is not drawn as a cliff.
+const DATA_FITTED_MIN_SPAN: Record<string, number> = { C: 5, '°C': 5, V: 1, hPa: 10 };
+
+/**
+ * Value-axis options for a unit that fits its data: the data extent widened to at
+ * least the unit's minimum span, rounded out to a 1/2/5 step so the end ticks are
+ * round numbers (a bare `scale: true` would zoom without a minimum span).
+ */
+function fittedAxisOptions(units: Array<string | null | undefined>, normalize: boolean, values: number[]): Record<string, unknown> {
+  if (normalize || units.length === 0) return {};
+  const spans = units.map((unit) => DATA_FITTED_MIN_SPAN[unit ?? '']);
+  if (spans.some((span) => span === undefined)) return {};
+  const finite = values.filter((value) => Number.isFinite(value));
+  if (finite.length === 0) return { scale: true };
+  const minSpan = Math.max(...spans);
+  let lo = Math.min(...finite);
+  let hi = Math.max(...finite);
+  if (hi - lo < minSpan) {
+    const mid = (lo + hi) / 2;
+    lo = mid - minSpan / 2;
+    hi = mid + minSpan / 2;
+  }
+  const raw = (hi - lo) / 4;
+  const pow = 10 ** Math.floor(Math.log10(raw));
+  const lead = raw / pow;
+  const step = (lead <= 1 ? 1 : lead <= 2 ? 2 : lead <= 5 ? 5 : 10) * pow;
+  const tidy = (value: number) => Number(value.toFixed(10));
+  return {
+    scale: true,
+    min: tidy(Math.floor(lo / step + 1e-9) * step),
+    max: tidy(Math.ceil(hi / step - 1e-9) * step),
+    interval: tidy(step),
+  };
+}
+
+/** Axis colours for the dark theme; nothing for the light theme, which keeps the ECharts defaults. */
+function axisChrome(theme?: ChartTheme): Record<string, unknown> {
+  if (!theme) return {};
+  return {
+    axisLine: { lineStyle: { color: theme.axisLine } },
+    axisTick: { lineStyle: { color: theme.axisLine } },
+    axisLabel: { color: theme.text },
+    splitLine: { lineStyle: { color: theme.gridLine } },
+  };
+}
+
+function timeAxisLabel(theme?: ChartTheme): Record<string, unknown> {
+  return theme ? { ...TIME_AXIS_LABEL, color: theme.text } : TIME_AXIS_LABEL;
+}
 
 function escapeHtml(value: string): string {
   return value
@@ -177,29 +235,34 @@ function axisNameOptions(
   maxPx: number,
   labelWidth: number,
   axisIndex: number,
+  theme?: ChartTheme,
+  /** Small multiples: which series this cell draws, on a first line above the channel title. */
+  context?: string,
 ): Record<string, unknown> {
   const fitted = fitAxisTitle(title.full, { maxPx: Math.max(0, maxPx), short: title.short, fontPx: NAME_FONT_PX });
+  const contextText = placement === 'top' && context ? fitText(context, Math.max(0, maxPx), NAME_FONT_PX) : '';
+  const nameColor = theme ? { color: theme.text } : {};
   const base: Record<string, unknown> = placement === 'parallel'
     ? {
       name: fitted.text,
       nameLocation: 'middle',
       nameRotate: 90,
       nameGap: labelWidth + LABEL_MARGIN + NAME_SPACING,
-      nameTextStyle: NAME_TEXT_STYLE,
+      nameTextStyle: { ...NAME_TEXT_STYLE, ...nameColor },
     }
     : {
-      name: fitted.text,
+      name: contextText ? `${contextText}\n${fitted.text}` : fitted.text,
       nameLocation: 'end',
       nameRotate: 0,
       nameGap: 8,
-      nameTextStyle: { ...NAME_TEXT_STYLE, align: 'left' },
+      nameTextStyle: { ...NAME_TEXT_STYLE, ...nameColor, align: 'left', ...(contextText ? { lineHeight: CONTEXT_LINE_PX } : {}) },
     };
   if (title.editableKey) {
     base.id = `${title.editableKey}#${axisIndex}`;
     base.triggerEvent = true;
   }
-  if (fitted.shortened) {
-    const full = escapeHtml(fitted.full);
+  if (fitted.shortened || (contextText && contextText !== context)) {
+    const full = escapeHtml(contextText && context ? `${context} · ${fitted.full}` : fitted.full);
     // ECharts 5.6 hands this axis tooltip to the name and to every tick label; only a tick
     // label's params carry `tickIndex`, and it keeps its own text.
     base.tooltip = {
@@ -283,14 +346,17 @@ function lineSeries(
   normalize: boolean,
   axisIndex: number,
   stacked: boolean,
-  color: string,
+  order: number,
   displayName: string,
 ): Record<string, unknown> {
   return {
     name: displayName,
     type: 'line',
-    color,
+    color: seriesColor(order),
+    ...seriesLineStyle(order),
     ...symbolSpec(s),
+    // A series at the axis floor (rain at 0, lux at night) keeps its full stroke.
+    clip: false,
     connectNulls: false,
     xAxisIndex: stacked ? axisIndex : 0,
     yAxisIndex: axisIndex,
@@ -325,19 +391,25 @@ export function buildTimeSeriesOption(input: TimeSeriesOptionInput): Record<stri
         ? { position: 'left' }
         : { position: 'right', offset: rightOffset };
       if (i > 0) rightOffset += band;
-      return { type: 'value', ...placement, ...axisNameOptions(title, 'parallel', titleMax, labelWidth, i) };
+      return {
+        type: 'value',
+        ...placement,
+        ...fittedAxisOptions(axisSeries.map((item) => item.unit), normalize, axisValues(axisSeries, normalize)),
+        ...axisChrome(input.theme),
+        ...axisNameOptions(title, 'parallel', titleMax, labelWidth, i, input.theme),
+      };
     });
     const echSeries = series.map((s, i) => {
       const panelIndex = panels.findIndex((p) => p.seriesIds.includes(s.seriesId));
       const yIndex = multiAxis && !normalize ? Math.max(0, panelIndex) : 0;
-      return lineSeries(s, normalize, yIndex, false, seriesColor(i), displayLabels.get(s.seriesId) ?? s.label);
+      return lineSeries(s, normalize, yIndex, false, i, displayLabels.get(s.seriesId) ?? s.label);
     });
     return {
       color: SERIES_PALETTE,
       tooltip: axisTooltip(series, input.formatPartial),
       ...(includeLegend ? { legend: EXPORT_LEGEND } : {}),
       grid: [{ ...overlaidMargins(bands), top, bottom }],
-      xAxis: [{ type: 'time', axisLabel: TIME_AXIS_LABEL }],
+      xAxis: [{ type: 'time', ...axisChrome(input.theme), axisLabel: timeAxisLabel(input.theme) }],
       yAxis,
       series: echSeries,
     };
@@ -356,7 +428,7 @@ export function buildTimeSeriesOption(input: TimeSeriesOptionInput): Record<stri
     const axisSeries = series.filter((s) => panel.seriesIds.includes(s.seriesId));
     const title = axisTitle(axisSeries, normalize, input.resolveAxisLabel);
     const labelWidth = tickLabelWidth(axisValues(axisSeries, normalize));
-    return { title, labelWidth };
+    return { title, labelWidth, fitted: fittedAxisOptions(axisSeries.map((item) => item.unit), normalize, axisValues(axisSeries, normalize)) };
   });
   // One shared left edge keeps the time axes of all panels aligned, and one
   // shared title distance keeps the rotated titles in a column.
@@ -368,11 +440,13 @@ export function buildTimeSeriesOption(input: TimeSeriesOptionInput): Record<stri
     top: top + i * (panelHeight + gap),
     height: panelHeight,
   }));
-  const xAxis = panels.map((_, i) => ({ type: 'time', gridIndex: i, axisLabel: TIME_AXIS_LABEL }));
-  const yAxis = axes.map(({ title }, i) => ({
+  const xAxis = panels.map((_, i) => ({ type: 'time', gridIndex: i, ...axisChrome(input.theme), axisLabel: timeAxisLabel(input.theme) }));
+  const yAxis = axes.map(({ title, fitted }, i) => ({
     type: 'value',
     gridIndex: i,
-    ...axisNameOptions(title, 'parallel', panelHeight - 8, sharedLabelWidth, i),
+    ...fitted,
+    ...axisChrome(input.theme),
+    ...axisNameOptions(title, 'parallel', panelHeight - 8, sharedLabelWidth, i, input.theme),
   }));
   const echSeries = panels.flatMap((panel, i) =>
     panel.seriesIds.map((id) => lineSeries(
@@ -380,7 +454,7 @@ export function buildTimeSeriesOption(input: TimeSeriesOptionInput): Record<stri
       normalize,
       i,
       true,
-      seriesColor(indexById.get(id) ?? 0),
+      indexById.get(id) ?? 0,
       displayLabels.get(id) ?? byId.get(id)?.label ?? id,
     )),
   );
@@ -397,12 +471,19 @@ export function buildTimeSeriesOption(input: TimeSeriesOptionInput): Record<stri
   };
 }
 
+/** A series label without its trailing " - channel" part: "Zone · Device" for "Zone · Device - Soil tension 1". */
+function cellContext(label: string, displayLabel: string): string {
+  const cut = label.lastIndexOf(' - ');
+  return (cut > 0 ? label.slice(0, cut) : label) + displayLabel.slice(label.length);
+}
+
 export function buildSmallMultiplesOption(
   series: AnalysisSeries[],
   normalize: boolean,
   resolveAxisLabel?: (channelKey: string, unit: string | null) => string,
   formatPartial?: PartialFormatter,
   viewport?: ChartViewport,
+  theme?: ChartTheme,
 ): Record<string, unknown> {
   const displayLabels = uniqueDisplayLabels(series.map((item) => ({ identity: item.seriesId, label: item.label })));
   const count = series.length;
@@ -412,14 +493,23 @@ export function buildSmallMultiplesOption(
   const height = viewport?.height ?? rows * SMALL_MULTIPLE_DEFAULT_CELL_HEIGHT;
   const cellW = width / cols;
   const cellH = rows === 0 ? 0 : height / rows;
-  const titleBand = 28;
+  // Cells that would share a channel title (two zones' "Soil tension 1 (kPa)") get
+  // the series they draw on a first line, so the cell reads without the legend.
+  const cellTitles = series.map((s) => axisTitle([s], normalize, resolveAxisLabel));
+  const titleCount = new Map<string, number>();
+  for (const title of cellTitles) titleCount.set(title.full, (titleCount.get(title.full) ?? 0) + 1);
+  const contexts = series.map((s, i) => ((titleCount.get(cellTitles[i].full) ?? 0) > 1 ? cellContext(s.label, displayLabels.get(s.seriesId) ?? s.label) : undefined));
+  const titleBand = contexts.some(Boolean) ? 44 : 28;
   const timeLabelBand = 32;
   const cellRightPad = 16;
 
   const cells = series.map((s, i) => {
     const col = i % cols;
     const row = Math.floor(i / cols);
-    const labelWidth = tickLabelWidth(axisValues([s], normalize));
+    // A short cell draws fewer ticks, so ECharts rounds the top up to a coarser
+    // step ("10" for data ending at 8.4); size the band for that wider label too.
+    const values = axisValues([s], normalize);
+    const labelWidth = Math.max(tickLabelWidth(values), tickLabelWidth(values, 3));
     const plotLeft = Math.round(col * cellW + labelWidth + LABEL_MARGIN + OUTER_PAD);
     const grid = {
       left: plotLeft,
@@ -433,17 +523,28 @@ export function buildSmallMultiplesOption(
   });
 
   const grid = cells.map((c) => c.grid);
-  const xAxis = series.map((_, i) => ({ type: 'time', gridIndex: i, axisLabel: TIME_AXIS_LABEL }));
+  // A cell is a few hundred px wide: thin the date ticks so neighbours never touch.
+  const xAxis = cells.map((c, i) => ({
+    type: 'time',
+    gridIndex: i,
+    splitNumber: Math.max(2, Math.floor(c.grid.width / 80)),
+    ...axisChrome(theme),
+    axisLabel: { ...timeAxisLabel(theme), hideOverlap: true },
+  }));
   const yAxis = cells.map((c, i) => ({
     type: 'value',
     gridIndex: i,
-    ...axisNameOptions(axisTitle([c.s], normalize, resolveAxisLabel), 'top', c.titleMax, c.labelWidth, i),
+    ...fittedAxisOptions([c.s.unit], normalize, axisValues([c.s], normalize)),
+    ...axisChrome(theme),
+    ...axisNameOptions(cellTitles[i], 'top', c.titleMax, c.labelWidth, i, theme, contexts[i]),
   }));
   const echSeries = series.map((s, i) => ({
     name: displayLabels.get(s.seriesId) ?? s.label,
     type: 'line',
     color: seriesColor(i),
+    ...seriesLineStyle(i),
     ...symbolSpec(s),
+    clip: false,
     connectNulls: false,
     xAxisIndex: i,
     yAxisIndex: i,
@@ -467,14 +568,17 @@ export interface CorrelationOptionInput {
   channelXUnit?: string | null;
   channelYUnit?: string | null;
   viewport?: ChartViewport;
+  theme?: ChartTheme;
 }
 
 export function buildCorrelationOption(input: CorrelationOptionInput): Record<string, unknown> {
   const width = input.viewport?.width ?? DEFAULT_WIDTH;
   const height = input.viewport?.height ?? SINGLE_DEFAULT_HEIGHT;
+  const xs: number[] = [];
   const ys: number[] = [];
   for (const zone of input.zonePairs) {
-    for (const [, y] of zone.points) {
+    for (const [x, y] of zone.points) {
+      if (Number.isFinite(x)) xs.push(x);
       if (Number.isFinite(y)) ys.push(y);
     }
   }
@@ -486,7 +590,7 @@ export function buildCorrelationOption(input: CorrelationOptionInput): Record<st
   const bottom = xNameGap + NAME_BAND + 8;
   const xTitle: AxisTitle = { full: input.channelXLabel, short: input.channelXUnit ? prettyUnit(input.channelXUnit) : null };
   const yTitle: AxisTitle = { full: input.channelYLabel, short: input.channelYUnit ? prettyUnit(input.channelYUnit) : null };
-  const xName = axisNameOptions(xTitle, 'parallel', width - left - right, 0, 0);
+  const xName = axisNameOptions(xTitle, 'parallel', width - left - right, 0, 0, input.theme);
   const displayLabels = uniqueDisplayLabels(input.zonePairs.map((zone) => ({ identity: zone.groupId, label: zone.label })));
   const correlationTooltip = input.channelXUnit === 'pF' || input.channelYUnit === 'pF'
     ? {
@@ -501,15 +605,22 @@ export function buildCorrelationOption(input: CorrelationOptionInput): Record<st
   return {
     color: SERIES_PALETTE,
     tooltip: correlationTooltip,
-    legend: { type: 'scroll' },
+    legend: { type: 'scroll', ...(input.theme ? { textStyle: { color: input.theme.text } } : {}) },
     grid: [{ left, right, top, bottom }],
     xAxis: [{
       type: 'value',
+      ...fittedAxisOptions(input.channelXUnit ? [input.channelXUnit] : [], false, xs),
+      ...axisChrome(input.theme),
       ...xName,
       nameRotate: 0,
       nameGap: xNameGap,
     }],
-    yAxis: [{ type: 'value', ...axisNameOptions(yTitle, 'parallel', height - top - bottom - 8, yLabelWidth, 0) }],
+    yAxis: [{
+      type: 'value',
+      ...fittedAxisOptions(input.channelYUnit ? [input.channelYUnit] : [], false, ys),
+      ...axisChrome(input.theme),
+      ...axisNameOptions(yTitle, 'parallel', height - top - bottom - 8, yLabelWidth, 0, input.theme),
+    }],
     series: input.zonePairs.map((zone) => ({
       id: zone.groupId,
       name: displayLabels.get(zone.groupId) ?? zone.label,
