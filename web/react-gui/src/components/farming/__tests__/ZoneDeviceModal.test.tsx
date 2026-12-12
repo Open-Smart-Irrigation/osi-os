@@ -16,6 +16,9 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+const NEW_EUI = 'BBBB000000000002';
+const NEW_APPKEY = 'AABBCCDDEEFF00112233445566778899';
+
 const devices = [
   {
     deveui: 'AAAA000000000001',
@@ -35,26 +38,30 @@ describe('ZoneDeviceModal', () => {
       { id: 'DRAGINO_LSN50', name: 'Dragino LSN50' },
       { id: 'STREGA_VALVE', name: 'Strega valve' },
     ] as never);
-    vi.mocked(devicesAPI.add).mockResolvedValue({} as never);
+    // Scoped access: the gateway stores the requested zone and echoes it.
+    vi.mocked(devicesAPI.add).mockImplementation(async (request) =>
+      ({ deveui: request.deveui, irrigation_zone_id: request.zone_id }) as never);
     vi.mocked(irrigationZonesAPI.assignDevice).mockResolvedValue(undefined);
   });
 
-  const renderModal = (onChanged = vi.fn()) => {
+  const renderModal = () => {
+    const onChanged = vi.fn();
+    const onClose = vi.fn();
     render(
       <ZoneDeviceModal
         isOpen
-        onClose={vi.fn()}
+        onClose={onClose}
         onChanged={onChanged}
         zoneId={7}
         zoneName="North Block"
         availableDevices={devices}
       />,
     );
-    return onChanged;
+    return { onChanged, onClose };
   };
 
   it('assigns an existing device from the first tab', async () => {
-    const onChanged = renderModal();
+    const { onChanged } = renderModal();
 
     fireEvent.change(screen.getByLabelText('assignModal.selectDevice'), {
       target: { value: 'AAAA000000000001' },
@@ -68,7 +75,7 @@ describe('ZoneDeviceModal', () => {
   });
 
   it('names the current zone when the assign conflicts and refreshes the list', async () => {
-    const onChanged = renderModal();
+    const { onChanged } = renderModal();
     vi.mocked(irrigationZonesAPI.assignDevice).mockRejectedValueOnce({
       response: {
         status: 409,
@@ -113,7 +120,7 @@ describe('ZoneDeviceModal', () => {
   });
 
   it('registers a new device into the fixed zone from the second tab', async () => {
-    const onChanged = renderModal();
+    const { onChanged } = renderModal();
 
     fireEvent.click(screen.getByRole('tab', { name: 'zoneDeviceModal.tabRegister' }));
     await waitFor(() =>
@@ -318,5 +325,118 @@ describe('ZoneDeviceModal', () => {
 
     expect(screen.getByLabelText('addModal.deveui')).not.toHaveAttribute('maxLength');
     expect(screen.getByLabelText('addModal.appkey')).not.toHaveAttribute('maxLength');
+  });
+
+  const registeredResponse = (irrigationZoneId: number | null, deveui = NEW_EUI) =>
+    ({ deveui, irrigation_zone_id: irrigationZoneId }) as never;
+
+  const submitRegistration = async () => {
+    fireEvent.click(screen.getByRole('tab', { name: 'zoneDeviceModal.tabRegister' }));
+    await screen.findByRole('option', { name: 'Dragino LSN50' });
+    fireEvent.change(screen.getByLabelText('addModal.deviceName'), { target: { value: 'New tree' } });
+    fireEvent.change(screen.getByLabelText('addModal.deveui'), { target: { value: NEW_EUI } });
+    fireEvent.change(screen.getByLabelText('addModal.appkey'), { target: { value: NEW_APPKEY } });
+    fireEvent.click(screen.getByRole('button', { name: 'zoneDeviceModal.registerSubmit' }));
+  };
+
+  const expectRegistrationFormCleared = () => {
+    fireEvent.click(screen.getByRole('tab', { name: 'zoneDeviceModal.tabRegister' }));
+    expect(screen.getByLabelText('addModal.deviceName')).toHaveValue('');
+    expect(screen.getByLabelText('addModal.deveui')).toHaveValue('');
+    expect(screen.getByLabelText('addModal.appkey')).toHaveValue('');
+  };
+
+  it('assigns the zone with a second call when the gateway registers the device unassigned', async () => {
+    let finishAssignment = () => {};
+    vi.mocked(irrigationZonesAPI.assignDevice).mockReturnValueOnce(
+      new Promise<void>((resolve) => { finishAssignment = resolve; }),
+    );
+    vi.mocked(devicesAPI.add).mockResolvedValueOnce(registeredResponse(null));
+    const { onChanged, onClose } = renderModal();
+
+    await submitRegistration();
+
+    await waitFor(() => expect(irrigationZonesAPI.assignDevice).toHaveBeenCalledWith(7, NEW_EUI));
+    // Not successful until the assignment answers.
+    expect(onClose).not.toHaveBeenCalled();
+    finishAssignment();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(irrigationZonesAPI.assignDevice).toHaveBeenCalledTimes(1);
+    expect(devicesAPI.add).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not assign again when the gateway already assigned the zone', async () => {
+    const { onClose } = renderModal();
+
+    await submitRegistration();
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(irrigationZonesAPI.assignDevice).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['is stored in a different zone', registeredResponse(3)],
+    ['answers for a different device', registeredResponse(null, 'CCCC000000000009')],
+  ])('neither moves the device nor claims success when the gateway %s', async (_case, registered) => {
+    vi.mocked(devicesAPI.add).mockResolvedValueOnce(registered);
+    const { onChanged, onClose } = renderModal();
+
+    await submitRegistration();
+
+    await screen.findByText('zoneDeviceModal.registerUnconfirmed:North Block');
+    expect(irrigationZonesAPI.assignDevice).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalled();
+    expectRegistrationFormCleared();
+  });
+
+  it('keeps a failed assignment visible and retries it from Assign existing without registering again', async () => {
+    vi.mocked(devicesAPI.add).mockResolvedValueOnce(registeredResponse(null));
+    vi.mocked(irrigationZonesAPI.assignDevice).mockRejectedValueOnce({
+      response: { status: 503, data: { message: 'conditional lifecycle service unavailable' } },
+    });
+    const onClose = vi.fn();
+    const onChanged = vi.fn();
+    const props = { isOpen: true, onClose, onChanged, zoneId: 7, zoneName: 'North Block' };
+    const { rerender } = render(<ZoneDeviceModal {...props} availableDevices={[]} />);
+
+    await submitRegistration();
+
+    await screen.findByText('zoneDeviceModal.registeredNotAssigned:North Block');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('tab', { name: 'zoneDeviceModal.tabAssign' })).toHaveAttribute('aria-selected', 'true');
+
+    // The caller's refresh now lists the registered, unassigned device.
+    rerender(
+      <ZoneDeviceModal
+        {...props}
+        availableDevices={[...devices, { deveui: NEW_EUI, name: 'New tree', type_id: 'DRAGINO_LSN50' } as never]}
+      />,
+    );
+    expect(screen.getByLabelText('assignModal.selectDevice')).toHaveValue(NEW_EUI);
+    fireEvent.click(screen.getByRole('button', { name: 'assignModal.submit' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(irrigationZonesAPI.assignDevice).toHaveBeenLastCalledWith(7, NEW_EUI);
+    expect(irrigationZonesAPI.assignDevice).toHaveBeenCalledTimes(2);
+    expect(devicesAPI.add).toHaveBeenCalledTimes(1);
+    expectRegistrationFormCleared();
+  });
+
+  it('names the other zone when the follow-up assignment conflicts', async () => {
+    vi.mocked(devicesAPI.add).mockResolvedValueOnce(registeredResponse(null));
+    vi.mocked(irrigationZonesAPI.assignDevice).mockRejectedValueOnce({
+      response: { status: 409, data: { current_zone_id: 3, current_zone_name: 'South Block' } },
+    });
+    const { onChanged, onClose } = renderModal();
+
+    await submitRegistration();
+
+    await screen.findByText('zoneDeviceModal.assignConflict:South Block');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalled();
+    expectRegistrationFormCleared();
   });
 });

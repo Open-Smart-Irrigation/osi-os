@@ -37,6 +37,8 @@
     "tabRegister": "Nouvel appareil",
     "assignConflict": "Cet appareil se trouve maintenant dans la zone « {{zoneName}} ». Désaffectez-le d’abord de cette zone.",
     "assignConflictDeleted": "Cet appareil est encore affecté à une zone supprimée. Actualisez la liste des appareils et réessayez.",
+    "registeredNotAssigned": "L’appareil est enregistré, mais son affectation à {{zoneName}} a échoué. Affectez-le dans l’onglet « Affecter un appareil existant » ; ne l’enregistrez pas à nouveau.",
+    "registerUnconfirmed": "L’enregistrement a été accepté, mais la passerelle n’a pas confirmé l’appareil dans {{zoneName}}. Il n’a pas été déplacé. Vérifiez la liste des appareils avant de l’enregistrer à nouveau.",
     "registerZoneNotice": "Cet appareil sera enregistré directement dans {{zoneName}}.",
     "registerSubmit": "Enregistrer dans la zone",
     "registering": "Enregistrement..."

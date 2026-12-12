@@ -77,6 +77,41 @@ export const ZoneDeviceModal: React.FC<ZoneDeviceModalProps> = ({
     });
   };
 
+  const conflictMessage = (conflict: { current_zone_name?: string | null; current_zone_deleted?: boolean }) =>
+    conflict.current_zone_deleted || !conflict.current_zone_name
+      ? t('zoneDeviceModal.assignConflictDeleted')
+      : t('zoneDeviceModal.assignConflict', { zoneName: conflict.current_zone_name });
+
+  // The gateway has the device once the POST answers, so nothing here may repeat it.
+  // Without scoped access the gateway ignores zone_id and registers the device unassigned.
+  const placeRegisteredDevice = async (registered: Device, requestedEui: string) => {
+    const isRequestedDevice = registered.deveui === requestedEui;
+    if (isRequestedDevice && registered.irrigation_zone_id === null) {
+      try {
+        await irrigationZonesAPI.assignDevice(zoneId, requestedEui);
+      } catch (err: any) {
+        const conflict = err?.response?.status === 409 ? err.response.data : null;
+        if (conflict?.current_zone_id != null) {
+          setError(conflictMessage(conflict));
+        } else {
+          setSelectedDeveui(requestedEui);
+          setTab('assign');
+          setError(t('zoneDeviceModal.registeredNotAssigned', { zoneName }));
+        }
+        onChanged();
+        return;
+      }
+    } else if (!isRequestedDevice || registered.irrigation_zone_id !== zoneId) {
+      // Never move a device here: without scoped access the assignment route would take it
+      // out of its current zone.
+      setError(t('zoneDeviceModal.registerUnconfirmed', { zoneName }));
+      onChanged();
+      return;
+    }
+    onChanged();
+    onClose();
+  };
+
   const handleAssign = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -93,12 +128,7 @@ export const ZoneDeviceModal: React.FC<ZoneDeviceModalProps> = ({
       onClose();
     } catch (err: any) {
       if (err?.response?.status === 409) {
-        const conflict = err.response.data || {};
-        setError(
-          conflict.current_zone_deleted || !conflict.current_zone_name
-            ? t('zoneDeviceModal.assignConflictDeleted')
-            : t('zoneDeviceModal.assignConflict', { zoneName: conflict.current_zone_name }),
-        );
+        setError(conflictMessage(err.response.data || {}));
         // The device moved under us; refresh the caller's lists so the picker
         // stops offering it.
         onChanged();
@@ -139,7 +169,7 @@ export const ZoneDeviceModal: React.FC<ZoneDeviceModalProps> = ({
       // selectedType with data[0].id when the modal opens, so there is nothing
       // to re-fetch here -- and re-deriving from catalog[0] discarded the pick.
       const typeId = selectedType;
-      await devicesAPI.add({
+      const registered = await devicesAPI.add({
         deveui,
         name: normalized.name,
         type_id: typeId,
@@ -149,8 +179,7 @@ export const ZoneDeviceModal: React.FC<ZoneDeviceModalProps> = ({
       setName('');
       setDeveui('');
       setAppkey('');
-      onChanged();
-      onClose();
+      await placeRegisteredDevice(registered, deveui);
     } catch (err: any) {
       setError(err?.response?.data?.message || t('addModal.failed'));
     } finally {

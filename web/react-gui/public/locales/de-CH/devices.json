@@ -37,6 +37,8 @@
     "tabRegister": "Neues Gerät",
     "assignConflict": "Das Gerät befindet sich jetzt in der Zone \"{{zoneName}}\". Entferne es zuerst dort.",
     "assignConflictDeleted": "Das Gerät ist noch einer gelöschten Zone zugewiesen. Aktualisiere die Geräteliste und versuche es erneut.",
+    "registeredNotAssigned": "Das Gerät ist registriert, konnte aber nicht {{zoneName}} zugewiesen werden. Weise es unter \"Vorhandenes zuweisen\" zu; registriere es nicht erneut.",
+    "registerUnconfirmed": "Die Registrierung wurde angenommen, aber das Gateway hat das Gerät nicht in {{zoneName}} bestätigt. Es wurde nicht verschoben. Prüfe die Geräteliste, bevor du es erneut registrierst.",
     "registerZoneNotice": "Dieses Gerät wird direkt in {{zoneName}} registriert.",
     "registerSubmit": "In Zone registrieren",
     "registering": "Wird registriert..."

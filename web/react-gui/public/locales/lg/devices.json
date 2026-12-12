@@ -37,6 +37,8 @@
     "tabRegister": "Ekyuma ekipya",
     "assignConflict": "Ekyuma kino kati kiri mu kitundu \"{{zoneName}}\". Sooka okiggyemu eyo.",
     "assignConflictDeleted": "Ekyuma kino kikyalagiddwa mu kitundu ekyasaziddwamu. Komyawo olukalala lw'ebyuma ogezeeko nate.",
+    "registeredNotAssigned": "Ekyuma kiwandiikiddwa, naye okukigabira {{zoneName}} kugaanye. Kigabire ku \"Gabira ekiriwo\"; tokiwandiika nate.",
+    "registerUnconfirmed": "Okuwandiika kukkiriziddwa, naye gateway tekakasizza nti ekyuma kiri mu {{zoneName}}. Tekisenguddwa. Kebera olukalala lw'ebyuma nga tonnakiwandiika nate.",
     "registerZoneNotice": "Ekyuma kino kijja kuwandiikibwa butereevu mu {{zoneName}}.",
     "registerSubmit": "Wandiika mu kitundu",
     "registering": "Kiwandiikibwa..."
