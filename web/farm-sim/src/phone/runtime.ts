@@ -8,6 +8,7 @@ import {setGatewayTimezone} from '@osi-demo/timezone-store';
 import {FARM_SITE} from '../core/time';
 import type {FarmPhonePort} from '../phone-host';
 import {applyPhoneCopy, gameNotice} from './copy';
+import {applyPolishPhone} from './polish';
 import {installPhoneDomShim} from './dom-shim';
 import {wrapPhoneRequest} from './request';
 
@@ -23,6 +24,8 @@ export async function startPhone({bridge, setClock, token, user}: {
 }): Promise<void> {
   applyPublicCopy(i18n);
   applyPhoneCopy(i18n);
+  const polish = new URLSearchParams(location.search).get('lang') === 'pl';
+  if (polish) applyPolishPhone(i18n);
   const root = document.getElementById('root')!;
   document.documentElement.dataset.publicSimulator = 'true';
   root.dataset.publicSimulator = 'true';
@@ -116,10 +119,10 @@ export async function startPhone({bridge, setClock, token, user}: {
 
   installPhoneDomShim(root, i18n);
   const syncLanguage = () => {
-    document.documentElement.lang = language();
+    document.documentElement.lang = polish ? 'pl' : language();
     requestDemoRevalidation(['*']);
   };
-  document.documentElement.lang = language();
+  document.documentElement.lang = polish ? 'pl' : language();
   i18n.on('languageChanged', syncLanguage);
   const disconnect = bridge.connect(requestDemoRevalidation);
   window.addEventListener('pagehide', event => {

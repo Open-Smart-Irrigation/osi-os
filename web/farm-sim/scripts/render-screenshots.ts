@@ -115,6 +115,19 @@ try {
     await hiDpi.close();
     await page.bringToFront();
 
+    const phoneReview = await browser.newPage({reducedMotion: 'reduce'});
+    for (const [name, width, height] of [
+      ['phone', 1920, 1080], ['phone-narrow', 1280, 800], ['phone-portrait', 390, 844],
+    ] as const) {
+      await phoneReview.setViewportSize({width, height});
+      await phoneReview.goto(new URL('?render-review&phone', base).href);
+      await phoneReview.getByText('Phone pane reserved').waitFor();
+      await phoneReview.evaluate(() => window.farmRenderReview!.frame('t1-noon'));
+      await phoneReview.screenshot({path: join(output, name + '.png')});
+    }
+    await phoneReview.close();
+    await page.bringToFront();
+
     const cdp = await page.context().newCDPSession(page);
     for (const rate of RATES) {
       await cdp.send('Emulation.setCPUThrottlingRate', {rate});

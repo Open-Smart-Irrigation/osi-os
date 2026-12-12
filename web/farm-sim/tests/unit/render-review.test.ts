@@ -14,8 +14,8 @@ import {lightingAt} from '../../src/view/lighting';
 import {TerrainChunk} from '../../src/view/terrain-layer';
 import type {ViewModel} from '../../src/view/view-model';
 
-function animationClock(t: TestContext, intervalMs: number) {
-  t.mock.method(performance, 'now', () => 0);
+function animationClock(t: TestContext, intervalMs: number, nowMs = 0) {
+  t.mock.method(performance, 'now', () => nowMs);
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
   let timestamp = 0;
   Object.defineProperty(globalThis, 'requestAnimationFrame', {
@@ -63,6 +63,15 @@ test('a fixed noon capture uses the same player texture before and after a bench
   assert.ok(liveView);
   renderer.render(liveView, 2_510);
   assert.equal(rendered[3], 1, 'fixed capture reset the live animation');
+});
+
+test('the benchmark ignores a browser frame timestamp from before it started', async t => {
+  animationClock(t, 50, 50.5);
+  const review = makeReview({render(_vm, elapsedMs) {
+    assert.ok(elapsedMs >= 0, 'renderer received a negative animation time');
+    return true;
+  }}, defaultHeader('test'));
+  assert.ok((await review.benchmark(100)).frames > 0);
 });
 
 for (const {interval, sleep, rain} of [

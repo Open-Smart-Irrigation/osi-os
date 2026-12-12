@@ -50,37 +50,31 @@ const canopies = [
     '......n......',
   ],
   [
-    '......LM.....',
-    '....LMMNNLM..',
-    '...LMNNMMMNn.',
-    '..LMMn.MNLMN.',
-    '.LMMNNLMMMNn.',
-    'LMMMNMMNNnLM.',
-    '.nNNNMMNLMMNn',
-    '..LMNMNMNNMn.',
-    '.LMMONMMOONn.',
-    'LMMOONMLOOMNn',
-    '.nNOOnMNOOn..',
-    '..LMMNMNNMMN.',
-    '.LMMNnMNnNNn.',
-    '..nN..Mn.....',
+    '.....LM......',
+    '...LMMN..LM..',
+    '..LMN.MNMMN..',
+    '...n..MN.n...',
+    '.LMMN.M.LMN..',
+    '..NNn.MMMN...',
+    '....O.MN..O..',
+    '...OO.N..OO..',
+    '......M......',
+    '....LMN......',
+    '.....nN......',
     '......n......',
   ],
   [
     '.....LM......',
-    '...LMMNN..LM.',
-    '..LMNNMMMLMNn',
-    '.LMM.nMMNMNn.',
-    'LMMNMMMNN.LM.',
-    '.nNNNMMNMLMMn',
-    '..LoNMNMMNNn.',
-    '.LorxNMMMNor.',
-    'LMrrrNMNorxr.',
-    '.nNrnMMNrrrn.',
-    '..LMMNMNnrNn.',
-    '.LMMNNMNLMMN.',
-    '..NNn.MNNMNn.',
-    '......MN..Nn.',
+    '...LMMN..LM..',
+    '..LMN.MNMMN..',
+    '..nN..MNn....',
+    '..M..LM..N...',
+    '.NNN..M.oox..',
+    'oGxxr.M.xxrr.',
+    'oxrrr.N..rr..',
+    '.rrr..M......',
+    '....n.M..MN..',
+    '......N......',
     '......n......',
   ],
 ] as const;
@@ -89,14 +83,14 @@ const canopies = [
 // thin blades with their pale undersides out. Drawn by hand, because at this size the
 // generic fold leaves too few pixels to read at 1x.
 const rolledTransplant = [
-  '......O......',
-  '.....QON.....',
-  '....Q.O.N....',
-  '...QO.O.OP...',
-  '....Q.O.P....',
-  '..QO..O..OP..',
-  '...Q..O..P...',
-  '......O......',
+  '.....Q.......',
+  '.....QO...Q..',
+  '...P..O..QO..',
+  '...QO.O..O...',
+  '....QON.OP...',
+  '.....ONOP....',
+  '......N......',
+  '......N......',
   '......n......',
 ] as const;
 
@@ -152,6 +146,8 @@ function posture(source: Sprite, stage: number, state: number, frame: number): S
         if (reach >= 3 && key !== 'L' && leafAbove(x, y)) continue;
         nx = footX + Math.sign(away) * (reach - Math.floor(reach / 3));
         ny = y - (reach >= 3 ? 1 : 0) - (stage < 2 && reach >= 4 ? 1 : 0);
+      } else if (rolled && reach >= 3) {
+        nx -= Math.sign(away) * Math.floor(reach / 3);
       } else if (state >= 3 && reach >= 3) {
         // Wilting pulls the tips in as the outer growth folds toward the ground.
         nx = x - Math.sign(away);
@@ -167,25 +163,32 @@ function posture(source: Sprite, stage: number, state: number, frame: number): S
   return sprite({...source, rows: pixels.rows()});
 }
 
+// Some staked vines have one strong leader and a lower side truss. Both growth
+// habits show the same crop stage and respond to the same stress and wind.
+const sideTruss = [
+  '...LM........', '..LMMN.......', '.LMN.n..LMN..', '...n..M.MN...',
+  '..LMMNMN.n...', '...nN.MN..N..', '.oGxr.MN.oxr.', '.oxrrr.N.xrr.',
+  '..rrr..M..r..', '.......N.....', '......N......', '......n......',
+];
+
 const tomatoes = tomatoStages.flatMap((stage, stageIndex) => {
-  const base = cropBase(stageIndex);
-  const rolled = stageIndex === 0 ? cropBase(0, rolledTransplant) : base;
-  return tomatoStates.flatMap((state, stateIndex) => swayFrames.map(frame =>
-    sprite({...posture(stateIndex === 1 || stateIndex === 2 ? rolled : base, stageIndex, stateIndex, frame),
-      id: `crop.tomato.${stage}.${state}.${frame}`})));
+  const forms = stageIndex >= 3 ? ['', '.truss'] : [''];
+  return forms.flatMap(suffix => {
+    const rows = suffix ? sideTruss.map(row => stageIndex === 3 ? row.replace(/[orxG]/g, 'O') : row) : canopies[stageIndex];
+    const base = cropBase(stageIndex, rows);
+    const rolled = stageIndex === 0 ? cropBase(0, rolledTransplant) : base;
+    return tomatoStates.flatMap((state, stateIndex) => swayFrames.map(frame =>
+      sprite({...posture(stateIndex === 1 || stateIndex === 2 ? rolled : base, stageIndex, stateIndex, frame),
+        id: `crop.tomato.${stage}.${state}.${frame}${suffix}`})));
+  });
 });
 
 const fruit = new Pixels([16, 16]);
-fruit.stamp(3, 4, [
-  '..N.......',
-  '.orx...N..',
-  '.rrr..orx.',
-  '..r...rrr.',
-  '.......r..',
-  '...N......',
-  '..orx.....',
-  '..rrr.....',
-  '...r......',
+fruit.stamp(9, 8, [
+  '..N..',
+  '.oGx.',
+  'oxrrr',
+  '.rrr.',
 ]);
 
 export const cropSprites = [...tomatoes, sprite({

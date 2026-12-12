@@ -54,7 +54,7 @@ type IrrigationEventBase = {
 export type IrrigationEvent = IrrigationEventBase & (
   | {kind: 'commanded'; trigger: string; durationSeconds: number}
   | {kind: 'opened'; flowRateLpm: number}
-  | {kind: 'closed'; status: 'COMPLETED' | 'CANCELLED'; grossLiters: number | null}
+  | {kind: 'closed'; status: 'COMPLETED' | 'CANCELLED'; grossLiters: number | null; deliveredLiters?: number}
   | {kind: 'cutoff'; closedAt: number; status: 'COMPLETED' | 'CANCELLED';
     winner: 'natural' | 'cutoff' | 'operator'; liters: FlowLiters}
 );
@@ -70,6 +70,7 @@ export interface ReplayHeader {
   pauseWhilePhoneOpen: boolean;
   moistureLens: boolean;
   hints: boolean;
+  story?: 'blue-crate-v1';
 }
 
 export interface Save {
@@ -77,11 +78,12 @@ export interface Save {
   log: {tick: number; seq: number; cmd: Command}[];
   checkpoints: string[];
   cursor: {tick: number; seq: number; simNow: number};
+  failedInstallations?: import('./story-equipment').FailedInstallation[];
 }
 
 export type TileTerrain = 'laterite' | 'grass' | 'path' | 'tilled';
 export type TileFeature = 'house' | 'bed' | 'door' | 'lamp' | 'tank' | 'pump' | 'well'
-  | 'shared-well' | 'acacia' | 'hedge' | 'rock' | 'tuft' | 'nursery'
+  | 'shared-well' | 'acacia' | 'hedge' | 'rock' | 'tuft' | 'nursery' | 'market'
   | 'probe' | 'gateway' | 'rain-gauge' | 'flow-meter' | 'valve';
 export type CropSpriteStage = 'transplant' | 'vegetative' | 'flowering' | 'green-fruit' | 'ripe-fruit';
 export type CropStressState = 'turgid' | 'rolling' | 'grey-green' | 'wilted' | 'dead';
@@ -183,6 +185,7 @@ export interface WorldDayView {
 }
 
 export interface ViewModel {
+  readonly story?: {readonly mara: TileRef; readonly tableAtMarket: boolean};
   /** Current simulator time in epoch milliseconds. */
   readonly simNow: number;
   /** Fixed OSI tier for this run. */

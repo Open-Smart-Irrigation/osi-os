@@ -8,7 +8,7 @@ import {DAY_MS, HOUR_MS, MINUTE_MS, localDayStart} from '../../src/core/time';
 import {deepDrying, rollingTransplant, Tutorial} from '../../src/core/tutorial';
 import type {Scenario} from '../../src/core/types';
 import {World} from '../../src/core/world';
-import {tutorialHint} from '../../src/ui/hints';
+import {tutorialAdvice, tutorialHint} from '../../src/ui/hints';
 
 test('day two leaf rolling follows bed B transplant state, then describes the same plant at recovery', () => {
   const header = defaultHeader('test');
@@ -34,8 +34,12 @@ test('day two leaf rolling follows bed B transplant state, then describes the sa
   const midday = view(15);
   const rolled = rollingTransplant(midday);
   assert.deepEqual(rolled, shallow);
-  assert.equal(tutorialHint(midday, feedback, rolled), 'A bed B transplant is rolling its leaves. Its shallow roots reach '
-    + 'only the top few centimetres, which dry first. Water it with the can and look at it again this evening.');
+  for (const observation of [midday, view(18)]) {
+    const advice = tutorialAdvice(observation, feedback, rolled);
+    assert.ok(typeof advice === 'object');
+    assert.deepEqual(advice.mark?.tile, shallow);
+  }
+  assert.match(tutorialHint(midday, feedback, rolled) ?? '', /rolled leaves/);
   assert.match(tutorialHint(view(18), feedback, rolled) ?? '', /same bed B transplant/);
 });
 
@@ -50,7 +54,7 @@ test('an observed 20 cm change is stated in kPa and asks for an evening check', 
     bedtime: undefined, notice: undefined, sleepCount: 0, report: undefined, manualTapOpen: false,
   };
   assert.equal(tutorialHint(world.viewModel(at), feedback, undefined),
-    'The 20 cm reading is down 4.2 kPa since before the run. Check both readings again this evening.');
+    '20 cm at 06:30 · 56.3 → 52.1 kPa (down 4.2 kPa). Check both depths this evening.');
 });
 
 test('after the day-3 run the hint says when the comparison comes, without promising one after midnight or sleep', () => {
@@ -66,8 +70,7 @@ test('after the day-3 run the hint says when the comparison comes, without promi
   // the evening readings, and a run on an empty tank delivers no water to compare. The text states the conditions
   // instead of promising the comparison.
   assert.equal(tutorialHint(world.viewModel(at), feedback, undefined),
-    'Water takes a while to sink in. If the run wet bed A and you are awake for a probe reading two or more hours '
-      + 'after it ends and before midnight, the hint shows the 20 cm change.');
+    '20 cm · First awake sample at or after 08:30, if the run delivered water and a reading arrives before midnight.');
 });
 
 const DAY_ONE = localDayStart(TUTORIAL_SCENARIO.start);
@@ -226,9 +229,9 @@ test('an action hint is skipped once the player has made its own action, asked o
   assert.equal(hintAfter(1, [['plant', 1], ...dayOne], 1), 'Go to the house after 18:00 to sleep.',
     'planting before the hint asked ends the planting hint');
   assert.equal(hintAfter(1, dayOne, 1),
-    'Till one tile in bed B and transplant a seedling. Look for leaf rolling tomorrow.');
-  assert.equal(hintAfter(1, [['pick', 1], ['feel', 1], ['pump', 1]], 1), 'Fill the can at the tank, then water a tile in bed A.');
-  assert.equal(hintAfter(1, [], 2), 'Use the hoe and a seedling on bed B so you can watch a shallow transplant.');
+    'Till the marked square in bed B with the hoe.');
+  assert.equal(hintAfter(1, [['pick', 1], ['feel', 1], ['pump', 1]], 1), 'Fill the watering can at the tank.');
+  assert.equal(hintAfter(1, [], 2), 'Till the marked square in bed B with the hoe.');
   assert.equal(hintAfter(1, [['plant', 1]], 2), undefined, 'planted on day 1, nothing rolling');
   const planHint = 'Set a weekly plan for 07:00 on the phone. Visit the shared well while the plan waters bed A.';
   assert.equal(hintAfter(3, [], 5), planHint);
@@ -238,9 +241,9 @@ test('an action hint is skipped once the player has made its own action, asked o
 test('a keen player who waters, taps and plants on day 1 before being asked still sees the concept hints', () => {
   const keen: [Decision, number][] = [['can', 1], ['tap', 1], ['plant', 1], ['pump', 1], ['carry', 1], ['can', 2],
     ['tap', 2], ['feel', 2], ['pick', 2], ['pump', 3], ['carry', 3]];
-  assert.equal(hintAfter(2, keen, 3), 'Check the 20 and 40 cm probe readings before and after a drip run.');
+  assert.equal(hintAfter(2, keen, 3), 'Locate the probe in bed A. Check the phone before the run and the 20 cm sample two hours after it ends.');
   assert.equal(hintAfter(2, keen, 4),
-    'Open the Water tab on the phone. Use the game calculator to turn ET0 and Kc into litres for bed A.');
+    'On the phone, check rain in the next 24 h, rain measured today and crop demand in Water. Lower the phone to choose whether to open the tap or wait.');
   assert.equal(hintAfter(4, keen, 6), 'Set a soil threshold and watering duration on the phone. Sleep and watch the 06:00 decision.');
 });
 

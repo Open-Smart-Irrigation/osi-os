@@ -1,18 +1,22 @@
 import {sha256} from '@noble/hashes/sha256';
 import {utf8ToBytes} from '@noble/hashes/utils';
 import type {Command} from './commands';
-import {FARM_SITES} from './map';
+import {BED_A_ZONE, FARM_SITES, maraSite, STORY_SITES} from './map';
 import {GameLog} from './log';
 import {FarmOsiAdapter} from './osi/adapter';
 import type {PhoneWrite} from './osi/bridge';
-import {PLANS_PATH} from './osi/farm-builder';
+import {PLANS_PATH, VALVE_EUI} from './osi/farm-builder';
 import type {DemoResponse} from './osi/types';
 import {playerAction, withinReach} from './player-actions';
 import {bedtimeCard, openedValveRuns, sliceReport, type SliceReport} from './report';
-import {scenarioById} from './scenario';
-import {DAY_MS, sleepUntil} from './time';
+import {scenarioById, STORY_CHAPTER, STORY_SCENARIO} from './scenario';
+import {StoryMarket, type StoryMarketCommand} from './story-market';
+import {STORY_KITS, type FailedInstallation} from './story-equipment';
+import type {StoryBeat, StoryOpening, StoryPlace} from './story-scenes';
+import {DAY_MS, HOUR_MS, localDayStart, sleepUntil} from './time';
 import {Tutorial} from './tutorial';
 import type {ReplayHeader, Run, Save, ViewModel, WorldDayView} from './types';
+import {WATER} from './water';
 
 export const TICK_MS = 50;
 const MAX_TICKS = 8;
@@ -40,8 +44,14 @@ export class FarmRun implements Run {
   private readonly checkpoints: Save['checkpoints'] = [];
   private readonly eventLog = new GameLog();
   private readonly tutorial: Tutorial;
+  private readonly market?: StoryMarket;
+  private readonly opening?: StoryOpening;
+  private readonly storyRead = new Set<StoryBeat>();
+  private readonly failedInstallations: FailedInstallation[] = [];
+  private readonly replayFailures = new Map<number, FailedInstallation>();
   private readonly end: number;
   private frame?: Generator<void>;
+  private slicingSleep = false;
   private tick = 0;
   private accumulator = 0;
   private completedDays = 0;
@@ -58,13 +68,22 @@ export class FarmRun implements Run {
     const scenario = scenarioById(header.scenario);
     if (header.format !== 1 || typeof header.build !== 'string' || !scenario.tiers.includes(header.tier)
       || header.seed !== scenario.seed || header.start !== scenario.start || ![75, 150, 300].includes(header.pace)
+      || (header.story !== undefined && (header.story !== STORY_CHAPTER || scenario !== STORY_SCENARIO || header.tier !== 0))
       || [header.hints, header.moistureLens, header.pauseWhilePhoneOpen].some(value => typeof value !== 'boolean')) {
       throw new RangeError('Invalid farm replay header');
     }
     this.header = Object.freeze({...header});
+    if (header.story) {
+      this.market = new StoryMarket(header.start);
+      this.opening = {filled: false, watered: false, picked: false, visitedCounter: false, tendedSecondRow: false};
+    }
     this.end = header.start + 14 * DAY_MS;
     this.tutorial = new Tutorial(header.start, header.hints && scenario.tutorial, header.tier);
     this.adapter = new FarmOsiAdapter({
+      appointment: this.market && {
+        next: () => this.market?.scheduledInstallation?.at,
+        settle: at => this.installEquipment(at),
+      },
       dispatcher: {
         dispatchQueued: () => this.dispatchQueued(),
         dispatchPhone: cmd => this.dispatchPhone(cmd),
@@ -81,6 +100,8 @@ export class FarmRun implements Run {
   get now(): number { return this.adapter.now; }
   get complete(): boolean { return this.now === this.end; }
   get phoneRevision(): number { return this.revision + this.adapter.clockRevision; }
+  get tier() { return this.adapter.tier; }
+  get hasCommands() { return this.history.length > 0 || this.queue.length > 0; }
 
   isPhoneOpen(): boolean { return this.adapter.isPhoneOpen(); }
   phoneNow(): number {
@@ -120,9 +141,12 @@ export class FarmRun implements Run {
   /** The interactive equivalent of queuing one sleep and stepping zero real milliseconds.
    * The game holds input and normal steps until every queued command finishes. */
   *sleepSteps(): Generator<void> {
+    if (this.slicingSleep) throw new Error('Sleep is already in progress');
     this.finishFrame();
+    this.slicingSleep = true;
     this.apply({kind: 'sleep'});
     while (this.queue.length) yield* this.dispatchSteps(this.queue.shift()!, true);
+    this.slicingSleep = false;
   }
 
   private dispatch(input: Command): DemoResponse | undefined {
@@ -176,12 +200,61 @@ export class FarmRun implements Run {
       case 'move': world.move(at, cmd.dx, cmd.dy); break;
       case 'interact':
       case 'useTool': {
-        const result = playerAction(world, at, this.header.tier, cmd);
+        if (cmd.kind === 'interact' && this.opening) {
+          const mara = maraSite(this.header.start, at);
+          if (cmd.tile.x === mara.x && cmd.tile.y === mara.y) {
+            if (withinReach(world.playerTile, mara) && !world.isBusy(at) && !this.isPhoneOpen()) {
+              this.notice = undefined;
+              this.eventLog.append(at, 'story_mara', {});
+            }
+            break;
+          }
+        }
+        if (cmd.kind === 'interact' && this.opening && world.tileAt(cmd.tile)?.feature === 'market') {
+          if (!withinReach(world.playerTile, cmd.tile) || world.isBusy(at) || this.isPhoneOpen()) break;
+          this.eventLog.append(at, 'story_counter', {firstVisit: !this.opening.visitedCounter});
+          this.opening.visitedCounter = true;
+          this.notice = undefined;
+          break;
+        }
+        if (cmd.kind === 'useTool' && cmd.tool === 'seedling' && this.market && !this.market.canPlant) {
+          this.notice = 'Buy more seedlings at Deni’s counter.';
+          break;
+        }
+        const result = playerAction(world, at, this.tier, cmd);
         this.notice = result.text;
         this.tutorial.action(result, at);
-        if (result.pickedKg) this.eventLog.append(at, 'harvest', {tile: cmd.tile, kg: result.pickedKg});
+        if (this.opening && cmd.kind === 'useTool' && cmd.tool === 'can') {
+          if (result.collectedLiters) this.opening.filled = true;
+          if (result.decision === 'can' && cmd.tile.x === STORY_SITES.transplant.x
+            && cmd.tile.y === STORY_SITES.transplant.y) this.opening.watered = true;
+          if (result.decision === 'can' && cmd.tile.x === STORY_SITES.nextTransplant.x
+            && cmd.tile.y === STORY_SITES.nextTransplant.y && world.hasCrop(cmd.tile)) this.opening.tendedSecondRow = true;
+        }
+        if (result.pickedKg) {
+          if (this.opening) this.opening.picked = true;
+          this.market?.harvest(Math.round(result.pickedKg * 1000), at);
+          this.eventLog.append(at, 'harvest', {tile: cmd.tile, kg: result.pickedKg});
+        }
+        if (result.decision === 'plant') this.market?.planted();
         break;
       }
+      case 'sellProduce':
+      case 'buySeedlings':
+      case 'buyKit':
+      case 'retryKit':
+      case 'promiseDelivery':
+      case 'deliverProduce':
+      case 'finishDelivery':
+      case 'reportShortfall':
+        this.trade(cmd, at);
+        break;
+      case 'storyRead':
+        if (this.storyBeat(cmd.place) === cmd.beat) {
+          this.storyRead.add(cmd.beat);
+          this.eventLog.append(at, 'story_read', {beat: cmd.beat});
+        }
+        break;
       case 'phoneOpen': this.adapter.setPhoneOpen(true); break;
       case 'phoneClose': this.adapter.setPhoneOpen(false); break;
       case 'sleep':
@@ -195,6 +268,46 @@ export class FarmRun implements Run {
         this.revision++;
         break;
     }
+  }
+
+  private trade(cmd: StoryMarketCommand, at: number): void {
+    if (!this.market || !withinReach(this.adapter.world.playerTile, STORY_SITES.market) || this.isPhoneOpen()) {
+      this.notice = 'Go to Deni’s counter to trade.';
+      return;
+    }
+    const result = this.market.apply(cmd, at);
+    if (result.ok) {
+      this.notice = undefined;
+      this.eventLog.append(at, 'story_market', {action: cmd.kind, market: this.market.view()});
+      return;
+    }
+    this.notice = {
+      stale: 'The quote changed. Check the total and try again.',
+      quantity: 'Choose a valid amount.',
+      stock: 'You have fewer tomatoes available.',
+      funds: 'You need more money for this purchase.',
+      closed: 'That order window is closed.',
+      invalid: 'Choose a trade at the counter.',
+      prerequisite: 'Install the earlier kits first.',
+      owned: 'This kit is already yours.',
+    }[result.reason];
+  }
+
+  private installEquipment(at: number): void {
+    const market = this.market!;
+    const {kit} = market.scheduledInstallation!;
+    const failure = this.replayFailures.get(at);
+    if (failure && failure.kit !== kit) throw new Error('Saved installation does not match the current kit');
+    this.replayFailures.delete(at);
+    const result = failure ? {ok: false as const, reason: failure.reason} : this.adapter.installKit(kit);
+    market.settleInstallation(at, result.ok);
+    if (!result.ok) this.failedInstallations.push({at, kit, reason: result.reason});
+    this.notice = result.ok ? kit === 'valve'
+      ? 'The manual tap is closed. The valve is ready on the phone.'
+      : 'The kit is installed. Check the phone.' : 'Installation failed. Ask Deni to reschedule it.';
+    this.revision++;
+    this.eventLog.append(at, 'story_installation', {kit, installed: result.ok,
+      ...(result.ok ? {} : {reason: result.reason})});
   }
 
   private collectEvents(): void {
@@ -222,6 +335,11 @@ export class FarmRun implements Run {
         this.eventLog.append(at, type, event);
         this.triggerAt = at;
       } else this.eventLog.append(at, type, event);
+    }
+    const marketAdvance = this.market?.advance(this.now);
+    if (marketAdvance && this.market) {
+      if (marketAdvance.expired) this.notice = marketAdvance.expired + ' g of tomatoes spoiled in storage.';
+      this.eventLog.append(this.now, 'story_market', {action: 'advance', market: this.market.view()});
     }
     if (events.length > 0) this.revision++;
     this.tutorial.observe(this.adapter);
@@ -308,12 +426,70 @@ export class FarmRun implements Run {
   }
 
   eventsSince(seq: number) { return this.eventLog.since(seq); }
+  marketView() { return this.market?.view(); }
+  marketHours() {
+    const market = this.market;
+    return market && {
+      bookingOpen: market.bookingOpen, bookingClose: market.bookingClose,
+      deliveryOpen: market.deliveryOpen, deliveryClose: market.deliveryClose,
+    };
+  }
+  storyDeepSoilKpa(): number | undefined {
+    const kpa = this.adapter.latestProbeSample()?.values.swt_2;
+    if (typeof kpa === 'number' && Number.isFinite(kpa)) return kpa;
+  }
+
+  nextSoilTriggerLiters(): number | undefined {
+    if (!this.opening || this.tier < 4 || this.viewModel().valve !== 'closed') return;
+    const schedule = this.adapter.zones().find(zone => zone.id === BED_A_ZONE)?.schedule;
+    // The story's installer and phone already limit this schedule to soil readings.
+    if (!schedule?.enabled || !schedule.duration_minutes) return;
+    const today = localDayStart(this.now) + 6 * HOUR_MS;
+    const next = today > this.now ? today : today + DAY_MS;
+    if (next >= this.end) return;
+    if (this.adapter.valvePlans().get(VALVE_EUI)?.some(plan => plan.enabled && !plan.deleted_at
+      && (plan.kind === 'WEEKLY' || (plan.once_state === 'PENDING' && Date.parse(plan.fire_at ?? '') <= next)))) return;
+    return schedule.duration_minutes * WATER.dripRateLpm;
+  }
+
+  storyOpening() { return this.opening && {...this.opening}; }
+  storyHasRead(beat: StoryBeat): boolean { return this.storyRead.has(beat); }
+  storyBeat(place: StoryPlace): StoryBeat | undefined {
+    if (!this.opening || !this.market) return;
+    const player = this.adapter.world.playerTile;
+    if (place === 'counter' && withinReach(player, STORY_SITES.market)) {
+      if (!this.storyHasRead('scale')) return 'scale';
+    } else if (place === 'mara' && withinReach(player, maraSite(this.header.start, this.now))) {
+      const dawn = localDayStart(this.now) + 6 * HOUR_MS;
+      if (dawn === this.market.deliveryOpen && this.now >= dawn && this.now < dawn + 6 * HOUR_MS
+        && !this.market.view().order.receipt
+        && !this.storyHasRead('morning-started') && !this.storyHasRead('morning-skipped') && !this.storyHasRead('morning-hand')) {
+        const evaluation = this.adapter.triggerEvaluations().find(row => this.parseTime(row.evaluatedAt) === dawn);
+        if (evaluation?.status === 'started') return 'morning-started';
+        if (evaluation?.status === 'skipped') return 'morning-skipped';
+        if (this.viewModel().today.irrigationLiters.can > 0) return 'morning-hand';
+      }
+      if (this.market.view().order.receipt && !this.storyHasRead('repair')) return 'repair';
+      if (maraSite(this.header.start, this.now) === STORY_SITES.maraWell && !this.storyHasRead('well')) return 'well';
+      if (this.storyHasRead('soil-phone') && !this.storyHasRead('soil-follow-up')) return 'soil-follow-up';
+      if (this.now < this.market.bookingClose && this.viewModel().sky.day > 1 && !this.storyHasRead('other-row')) return 'other-row';
+    } else if (place === 'farm') {
+      if (localDayStart(this.now) === localDayStart(this.header.start)) {
+        if (!this.storyHasRead('tank')) return 'tank';
+        if (this.opening.filled && !this.storyHasRead('seedling')) return 'seedling';
+        if (this.opening.watered && !this.storyHasRead('crate')) return 'crate';
+        if (this.opening.picked && !this.opening.visitedCounter && this.storyHasRead('crate') && !this.storyHasRead('route')) return 'route';
+      }
+      if (this.tier > 0 && this.adapter.latestProbeSample() && !this.storyHasRead('soil-phone')) return 'soil-phone';
+    }
+  }
 
   private checkpointHeader() {
     return {
       header: this.header, tick: this.tick, seq: this.history.length, now: this.now,
       phoneOpen: this.isPhoneOpen(), phoneNow: this.adapter.phoneNow(),
       tutorial: this.tutorial.state(),
+      ...(this.market ? {storyMarket: this.market.snapshot(), storyOpening: {...this.opening}, storyRead: [...this.storyRead], failedInstallations: this.failedInstallations} : {}),
     };
   }
 
@@ -334,17 +510,28 @@ export class FarmRun implements Run {
   }
 
   save(): Save {
+    if (this.slicingSleep) throw new Error('Cannot save during sleep');
     this.finishFrame();
     this.dispatchQueued();
     return structuredClone({
       header: this.header, log: this.history, checkpoints: this.checkpoints,
       cursor: {tick: this.tick, seq: this.history.length, simNow: this.now},
+      ...(this.failedInstallations.length ? {failedInstallations: this.failedInstallations} : {}),
     });
   }
 
   static load(save: Save): FarmRun {
     const run = createRun(save.header);
     const {tick, seq, simNow} = save.cursor;
+    if (save.failedInstallations !== undefined) {
+      if (!run.market || !Array.isArray(save.failedInstallations)) throw new Error('Invalid saved installations');
+      for (const failure of save.failedInstallations) {
+        if (!failure || !Number.isSafeInteger(failure.at) || failure.at <= run.now || failure.at > simNow
+          || typeof failure.reason !== 'string' || !STORY_KITS.some(item => item.id === failure.kit)
+          || run.replayFailures.has(failure.at)) throw new Error('Invalid saved installation');
+        run.replayFailures.set(failure.at, failure);
+      }
+    }
     if (!Number.isSafeInteger(tick) || tick < 0 || tick > Math.ceil((run.end - run.now) / (TICK_MS * run.header.pace))
       || !Number.isSafeInteger(seq) || seq < 0 || seq > save.log.length) throw new Error('Invalid replay cursor');
     for (let index = 0; index < seq; index++) {
@@ -359,7 +546,7 @@ export class FarmRun implements Run {
       run.dispatch(structuredClone(row.cmd));
     }
     while (run.tick < tick) run.advanceTick();
-    if (run.history.length !== seq || run.now !== simNow || run.checkpoints.length !== save.checkpoints.length
+    if (run.replayFailures.size || run.history.length !== seq || run.now !== simNow || run.checkpoints.length !== save.checkpoints.length
       || run.checkpoints.some((hash, index) => hash !== save.checkpoints[index])) {
       throw new Error('Replay does not match its cursor or checkpoints');
     }

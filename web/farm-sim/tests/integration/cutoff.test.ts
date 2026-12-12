@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {LABOUR} from '../../src/core/labour';
+import {FarmOsiAdapter} from '../../src/core/osi/adapter';
+import {defaultStoryHeader, STORY_SCENARIO} from '../../src/core/scenario';
 import {PLANS_PATH} from '../../src/core/osi/farm-builder';
 import {MINUTE_MS, SECOND_MS} from '../../src/core/time';
 import type {IrrigationEvent, Tier} from '../../src/core/types';
@@ -181,4 +183,24 @@ test('a skipped plan does not animate a valve command', () => {
   adapter.advance(NATURAL_CLOSE);
   assert.equal(adapter.simulatorSnapshot().outcomes[0].cancelReason, 'busy');
   assert.deepEqual(adapter.drain().map(event => event.kind), ['commanded', 'opened', 'closed']);
+});
+
+test('the story meter measures only water delivered before the valve closes', () => {
+  const adapter: FarmOsiAdapter = new FarmOsiAdapter({weather: fixtureWeather(), sensorNoise: false,
+    dispatcher: {
+      dispatchQueued() {},
+      dispatchPhone: command => adapter.executePhoneWrite({...command, simNow: adapter.now, seq: 1}),
+    }});
+  const header = defaultStoryHeader('story-flow');
+  adapter.build(header, {...STORY_SCENARIO, initial: {...STORY_SCENARIO.initial, tankLiters: .15}});
+  for (const kit of ['soil', 'weather', 'valve'] as const) assert.deepEqual(adapter.installKit(kit), {ok: true});
+  adapter.setPhoneOpen(true);
+  const dawn = header.start + 30 * MINUTE_MS;
+  write(adapter, 'POST', PLANS_PATH + '/schedules', {kind: 'WEEKLY', weekdays_mask: 127,
+    start_time: '07:00', duration_minutes: 10});
+  adapter.advance(dawn + MINUTE_MS);
+  assert.deepEqual(adapter.litersBetween(1, dawn, adapter.now), {estimated: .27, delivered: .15});
+  assert.equal(meter(adapter).flow_liters_delta, .15);
+  const {daily, todayDate} = environment(adapter).water;
+  assert.equal(daily.find(day => day.date === todayDate)?.irrigationLiters, .15);
 });
