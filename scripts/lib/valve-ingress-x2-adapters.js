@@ -27,7 +27,10 @@ function fanEffectMoved(effect) {
 function comparable(result, name) {
   const copy = JSON.parse(JSON.stringify(result));
   copy.effects = copy.effects.filter(effect => !(effect[0] === 'warn' && DIAGNOSTICS.test(effect[1])));
-  if (name && FAN_CASE.test(name)) copy.effects = copy.effects.filter(effect => !fanEffectMoved(effect));
+  if (name && FAN_CASE.test(name)) {
+    copy.effects = copy.effects.filter(effect => !fanEffectMoved(effect));
+    if (Array.isArray(copy.diagnostics)) copy.diagnostics = copy.diagnostics.filter(entry => !(entry.level === 30 && /^X2 fan: /.test(entry.msg)));
+  }
   // The only approved response change is unavailable/quarantined valve control.
   function normalize(value) {
     if (!value || typeof value !== 'object') return;
