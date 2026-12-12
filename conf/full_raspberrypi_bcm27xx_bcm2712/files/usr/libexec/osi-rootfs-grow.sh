@@ -16,7 +16,7 @@ osi_rootfs_partition_source() {
 }
 
 osi_rootfs_target() {
-  local record backing loop offset
+  local record backing expected loop offset
   ROOT_FSTYPE=unknown
   ROOT_MOUNT=unknown
   record="$(awk '
@@ -42,7 +42,16 @@ osi_rootfs_target() {
     loop="${ROOT_SRC##*/}"
     case "${loop#loop}" in '' | *[!0-9]*) return 1 ;; esac
     backing="$(cat "/sys/class/block/$loop/loop/backing_file")" || return 1
-    osi_rootfs_partition_source "$backing" /rom || return 1
+    case "$backing" in
+    /mmcblk0p2)
+      # A detached early-boot device mount can leave /dev out of the path.
+      [ "$ROOT_MOUNT" = /overlay ] || return 1
+      expected="$(cat /sys/class/block/mmcblk0p2/dev)" || return 1
+      [ -n "$expected" ] || return 1
+      /usr/libexec/osi-rootfs-flush check-loop-backing "$ROOT_SRC" "$expected" || return 1
+      ;;
+    *) osi_rootfs_partition_source "$backing" /rom || return 1 ;;
+    esac
     offset="$(cat "/sys/class/block/$loop/loop/offset")" || return 1
     case "$offset" in '' | *[!0-9]* | 0) return 1 ;; esac
     [ "$((offset % 65536))" -eq 0 ] || return 1
