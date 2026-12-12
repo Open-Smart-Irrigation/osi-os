@@ -93,6 +93,12 @@
     "failedToEnableTempHumidity": "Temperatur- und Luftfeuchtigkeitsmeldung für Kiwi konnte nicht aktiviert werden",
     "enableTempHumidityRequiresInterval": "Geben Sie eine ganze Zahl von Minuten zwischen 1 und 1440 ein, bevor Sie Umgebungstemperatur und Luftfeuchtigkeit aktivieren."
   },
+  "cloverSensor": {
+    "badge": "CLOVER SENSOR",
+    "intervalNote": "Clover-Intervalländerungen verwenden LoRaWAN FPort 100. Geben Sie eine ganze Zahl von Minuten zwischen 1 und 1440 ein.",
+    "failedToSetInterval": "Clover-Uplink-Intervall konnte nicht geändert werden",
+    "failedToEnableTempHumidity": "Temperatur- und Luftfeuchtigkeitsmeldung für Clover konnte nicht aktiviert werden"
+  },
   "stregaValve": {
     "confirmOpen": "Bestätigen — {{minutes}} min öffnen",
     "badge": "STREGA VENTIL",
