@@ -25,7 +25,19 @@ test('copied bodies allow only the six approved diagnostics and valve-unavailabl
       const nonValve = restore(require('../osi-command-ingress/command-routing').routeNonValveCommand.toString());
       const branches = [...original.matchAll(/^if \([\s\S]*?^\}/gm)].map(match => match[0]);
       assert.equal(branches.length, 22, 'every original top-level branch is accounted for');
-      for (const branch of branches) assert.equal(Number(source.includes(branch)) + Number(nonValve.includes(branch)), 1, 'branch copied once: ' + branch.slice(0, 70));
+      for (const branch of branches) {
+        // SET_FAN is the one branch that is not copied: it moved to osi-health-helper (0.9 fan fix)
+        // and the extracted non-valve router delegates to applyFanSpeed. Every other branch keeps
+        // the verbatim copied-once assertion.
+        if (branch.startsWith("if (commandType === 'SET_FAN')")) {
+          assert.equal(source.includes("commandType === 'SET_FAN'"), false, 'SET_FAN is absent from routeCommand');
+          assert.equal(nonValve.includes(branch), false, 'the legacy SET_FAN body is not copied');
+          const delegated = nonValve.slice(nonValve.indexOf("if (commandType === 'SET_FAN')"));
+          assert.ok(nonValve.includes("if (commandType === 'SET_FAN')") && /osiLib\.require\('health-helper'\)/.test(delegated) && /\.applyFanSpeed\(fs, speed/.test(delegated), 'SET_FAN delegates to health-helper applyFanSpeed');
+          continue;
+        }
+        assert.equal(Number(source.includes(branch)) + Number(nonValve.includes(branch)), 1, 'branch copied once: ' + branch.slice(0, 70));
+      }
     }
   }
 });

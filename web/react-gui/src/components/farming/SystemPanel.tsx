@@ -83,13 +83,14 @@ export const SystemPanel: React.FC = () => {
     setFanError(null);
     try {
       await systemAPI.setFan(speed);
-      // Show what the gateway reports, not what was asked for: the kernel
-      // thermal control can overrule a speed, and a refused request leaves
-      // the previous state in place.
-      await fetchStats();
     } catch (e: any) {
       setFanError(e.response?.data?.error || t('systemPanel.fanError'));
     } finally {
+      // Show what the gateway reports, not what was asked for, after success
+      // and failure alike: the kernel thermal control can overrule a speed, and
+      // a refused or failed request may already have handed the fan back to
+      // automatic control.
+      await fetchStats();
       setFanBusy(false);
     }
   };
