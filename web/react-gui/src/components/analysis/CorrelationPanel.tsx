@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { AnalysisSeries } from '../../analysis/types';
 import { computeCorrelation, zonePairs } from '../../analysis/correlation';
 import { buildCorrelationOption } from '../../analysis/echartsOptions';
-import { axisLabel, axisQuantityLabel, type ChannelMeta } from '../../analysis/channelLabels';
+import { axisQuantityLabel, type ChannelMeta } from '../../analysis/channelLabels';
 import { useChartTheme } from '../../analysis/chartTheme';
 import { canonicalize } from '../../channels/registry';
 import { EChart, type EChartHandle } from './EChart';
@@ -86,7 +86,7 @@ export function CorrelationPanel({ series, channelMeta, zoneNameById, chartRef }
             value={x}
             onChange={(e) => setChannelX(canonicalize(e.target.value))}
           >
-            {channels.map((c) => <option key={c} value={c}>{axisLabel(c, channelMeta)}</option>)}
+            {channels.map((c) => <option key={c} value={c}>{axisQuantityLabel(c, channelMeta.get(c)?.unit ?? null)}</option>)}
           </select>
         </label>
         <label className="flex min-w-44 max-w-full flex-col gap-1 text-xs font-medium text-[var(--text-secondary)]">
@@ -97,7 +97,7 @@ export function CorrelationPanel({ series, channelMeta, zoneNameById, chartRef }
             onChange={(e) => setChannelY(canonicalize(e.target.value))}
           >
             {channels.map((c) => (
-              <option key={c} value={c} disabled={c === x}>{axisLabel(c, channelMeta)}</option>
+              <option key={c} value={c} disabled={c === x}>{axisQuantityLabel(c, channelMeta.get(c)?.unit ?? null)}</option>
             ))}
           </select>
         </label>

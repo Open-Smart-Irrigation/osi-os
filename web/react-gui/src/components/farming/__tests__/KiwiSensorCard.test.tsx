@@ -146,6 +146,22 @@ describe('KiwiSensorCard SWT unit preference', () => {
     expect(await screen.findByText('No Soil water tension 1 data in the last 24 hours.')).toBeInTheDocument();
   });
 
+  it('hides an unavailable light reading instead of crashing', () => {
+    render(<KiwiSensorCard removeContext="farm" device={{
+      ...kiwiDevice, latest_data: { swt_1: 30, light_lux: null },
+    }} />);
+    expect(screen.getByText('30.0 kPa')).toBeInTheDocument();
+    expect(screen.queryByText(en.kiwiSensor.lightIntensity)).not.toBeInTheDocument();
+    expect(screen.queryByText(/lux/)).not.toBeInTheDocument();
+  });
+
+  it('shows a measured zero of light', () => {
+    render(<KiwiSensorCard removeContext="farm" device={{
+      ...kiwiDevice, latest_data: { swt_1: 30, light_lux: 0 },
+    }} />);
+    expect(screen.getByRole('button', { name: '0 lux' })).toBeInTheDocument();
+  });
+
   it('names the configured depth in the soil history dialog', async () => {
     render(<KiwiSensorCard removeContext="farm" device={{
       ...kiwiDevice, soilMoistureProbeDepths: {swt_1: 20}, last_seen: FRESH,

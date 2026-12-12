@@ -440,7 +440,7 @@ export const KiwiSensorCard: React.FC<KiwiSensorCardProps> = ({
           </div>
         )}
 
-        {light_lux !== undefined && (
+        {light_lux != null && (
           <div className="bg-[var(--card)] rounded-lg p-3">
             <p className="text-xs font-semibold uppercase tracking-wide text-[var(--text-tertiary)] mb-1">
               {t('kiwiSensor.lightIntensity')}
