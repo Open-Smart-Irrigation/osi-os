@@ -8,6 +8,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
+- First-boot access point on a Pi 5. The Wi-Fi radio can appear after OpenWrt's
+  `wifi config` has run, and `99_config_chirpstack_ap` then found no wireless
+  configuration, exited 0 and was deleted, so the gateway kept the stock or an
+  empty SSID. The file now waits about 20 seconds at most for the radio, asking
+  `wifi config` for it, and otherwise exits 1 so OpenWrt keeps it and runs it
+  again at the next boot. A gateway whose SSID is neither empty nor `OpenWrt`
+  is left alone. A failed step no longer reports success, `wwan` is listed once
+  in the firewall zone on a retry, and the SSID is written last.
+- The firmware version a new gateway reports before a release writes one is
+  now 0.9.0 (`96_osi_server_config`, the `node-red.init` fallback and the login
+  screen). The Build Heartbeat fallback in `flows.json` follows in the pre-tag
+  flows edit.
 - First script upgrade of a 0.8.0 or 0.8.1 factory image. When the deploy was
   killed after migration 0073 and the retry was cut before its next commit,
   the boot approved the start of the old payload, whose boot node would

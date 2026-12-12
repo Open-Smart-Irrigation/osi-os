@@ -3913,16 +3913,20 @@ for (const seedDatabasePath of v2SeedDatabasePaths) {
   }
 }
 
-// --- firmware version 0.8.3 ---
-const EXPECTED_VERSION = '0.8.3';
+// --- firmware version 0.9.0 ---
+const EXPECTED_VERSION = '0.9.0';
+// The Build Heartbeat fallback in flows.json is bumped by the serialized
+// pre-tag flows edit after the open flows PRs land (docs/versioning-workflow.md,
+// Step 1); that edit sets this to EXPECTED_VERSION and removes this constant.
+const EXPECTED_FLOWS_FALLBACK_VERSION = '0.8.3';
 const osiServerDefaultsContent = fs.existsSync(osiServerDefaultsPath) ? fs.readFileSync(osiServerDefaultsPath, 'utf8') : '';
 expectFileIncludes('96_osi_server_config', osiServerDefaultsContent, `firmware_version=${EXPECTED_VERSION}`, `96_osi_server_config seeds firmware_version ${EXPECTED_VERSION}`);
 expectFileIncludes('node-red.init', nodeRedInitScript, `echo "${EXPECTED_VERSION}"`, `node-red.init fallback version is ${EXPECTED_VERSION}`);
 const flowsRaw = fs.readFileSync(flowPath, 'utf8');
 expectCondition(
-  flowsRaw.includes(`|| '${EXPECTED_VERSION}'`),
-  `flows.json heartbeat fallback version is ${EXPECTED_VERSION}`,
-  `flows.json heartbeat fallback version is not ${EXPECTED_VERSION}`
+  flowsRaw.includes(`|| '${EXPECTED_FLOWS_FALLBACK_VERSION}'`),
+  `flows.json heartbeat fallback version is ${EXPECTED_FLOWS_FALLBACK_VERSION}`,
+  `flows.json heartbeat fallback version is not ${EXPECTED_FLOWS_FALLBACK_VERSION}`
 );
 
 // --- 97_osi_db_seed ---
