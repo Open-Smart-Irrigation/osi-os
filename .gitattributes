@@ -10,3 +10,6 @@ conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-weather-provi
 
 # Git binary patches require the blank separator terminating their final hunk.
 scripts/fixtures/valve-ingress-x2/handoff.patch whitespace=-blank-at-eof
+
+# Keep the upstream patch context for tab-indented C code.
+openwrt/package/utils/parted/patches/100-preserve-msdos-mbr.patch whitespace=-space-before-tab
