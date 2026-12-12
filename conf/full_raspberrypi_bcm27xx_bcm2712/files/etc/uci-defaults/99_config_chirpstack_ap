@@ -1,50 +1,96 @@
-if ! uci get wireless; then
-    exit 0
-fi
+# First-boot access point on the wwan network.
+#
+# /etc/init.d/boot runs "wifi config" and then every file in /etc/uci-defaults
+# in a subshell, and deletes the file only when that subshell exits 0
+# (uci_apply_defaults). Every boot runs the files that are left. On the Pi 5
+# the brcmfmac radio can appear after "wifi config" has run, so there is no
+# wireless.radio0 yet: exiting 0 then deleted this file and left the default
+# "OpenWrt" network (or none) for good. Now the file waits a bounded time for
+# the radio, asking "wifi config" for it, and otherwise exits 1 so the next
+# boot tries again; /etc/hotplug.d/ieee80211 runs "wifi config" when the
+# radio appears, so that boot finds it. A configured SSID is never touched.
+# The SSID is written last: a boot that stops early leaves the default SSID
+# in place, which is what makes the next boot run this file again.
 
-if [ "$(uci -q get wireless.default_radio0.ssid)" != "OpenWrt" ]; then
-    exit 0
-fi
+OSI_AP_ATTEMPTS=10
+OSI_AP_PAUSE=2
+
+osi_ap_retry_later() {
+    logger -t osi-ap-defaults "$1; leaving the defaults for the next boot"
+    exit 1
+}
+
+# osi_ap_apply <config> <option=value | -option>...: set (or delete, for a
+# leading "-"; an absent option is fine), then commit, or retry later.
+osi_ap_apply() {
+    osi_ap_cfg="$1"
+    shift
+    for osi_ap_kv; do
+        case "$osi_ap_kv" in
+            -*) uci -q delete "${osi_ap_kv#-}" ;;
+            *) uci -q set "$osi_ap_kv" || osi_ap_retry_later "uci set $osi_ap_kv failed" ;;
+        esac
+    done
+    uci -q commit "$osi_ap_cfg" || osi_ap_retry_later "uci commit $osi_ap_cfg failed"
+}
+
+osi_ap_wireless_ready() {
+    [ -n "$(uci -q get wireless.radio0)" ]
+}
+
+osi_ap_waited=0
+while ! osi_ap_wireless_ready; do
+    [ "$osi_ap_waited" -ge "$OSI_AP_ATTEMPTS" ] && osi_ap_retry_later "no wireless.radio0 yet"
+    osi_ap_waited=$((osi_ap_waited + 1))
+    wifi config >/dev/null 2>&1
+    osi_ap_wireless_ready || sleep "$OSI_AP_PAUSE"
+done
+
+# Empty or the stock name: not configured. Anything else is the operator's.
+case "$(uci -q get wireless.default_radio0.ssid)" in
+    ''|OpenWrt) ;;
+    *) exit 0 ;;
+esac
 
 GWID_END=""
+for osi_ap_iface in eth0 wlan0; do
+    GWID_END=$(ip link show "$osi_ap_iface" 2>/dev/null | awk '/ether/ {print $2}' | awk -F: '{print $4$5$6}')
+    [ -n "$GWID_END" ] && break
+done
+[ -n "$GWID_END" ] || osi_ap_retry_later "no eth0 or wlan0 address for the SSID"
 
-ip link show eth0
-if [ $? -eq 0 ]; then
-    GWID_END=$(ip link show eth0 | awk '/ether/ {print $2}' | awk -F\: '{print $4$5$6}')
-else
-    GWID_END=$(ip link show wlan0 | awk '/ether/ {print $2}' | awk -F\: '{print $4$5$6}')
-fi
+osi_ap_apply dhcp \
+    dhcp.wwan=dhcp \
+    dhcp.wwan.interface=wwan \
+    dhcp.wwan.start=100 \
+    dhcp.wwan.limit=150 \
+    dhcp.wwan.leasetime=12h
 
-uci -q batch << EOI
-set dhcp.wwan=dhcp
-set dhcp.wwan.interface='wwan'
-set dhcp.wwan.start='100'
-set dhcp.wwan.limit='150'
-set dhcp.wwan.leasetime='12h'
-commit dhcp
+osi_ap_apply network \
+    network.wwan=interface \
+    network.wwan.proto=static \
+    network.wwan.ipaddr=192.168.0.1 \
+    network.wwan.netmask=255.255.255.0
 
-set network.wwan=interface
-set network.wwan.proto='static'
-set network.wwan.ipaddr='192.168.0.1'
-set network.wwan.netmask='255.255.255.0'
-commit network
+# A retry after a partial run must not list wwan twice.
+case " $(uci -q get 'firewall.@zone[0].network') " in
+    *' wwan '*) ;;
+    *) uci -q add_list 'firewall.@zone[0].network=wwan' || osi_ap_retry_later "uci add_list firewall zone failed" ;;
+esac
+osi_ap_apply firewall 'firewall.@zone[0].masq=1'
 
-delete wireless.radio0.disabled
-set wireless.radio0.country='CH'
-set wireless.radio0.band='2g'
-set wireless.radio0.channel='6'
-set wireless.radio0.htmode='HT20'
-set wireless.default_radio0=wifi-iface
-set wireless.default_radio0.device='radio0'
-set wireless.default_radio0.network='wwan'
-set wireless.default_radio0.mode='ap'
-set wireless.default_radio0.ssid="OSI-OS-${GWID_END}"
-set wireless.default_radio0.encryption='psk2'
-set wireless.default_radio0.key='opensmartirrigation'
-commit wireless
+osi_ap_apply wireless \
+    wireless.radio0.country=CH \
+    wireless.radio0.band=2g \
+    wireless.radio0.channel=6 \
+    wireless.radio0.htmode=HT20 \
+    wireless.default_radio0=wifi-iface \
+    wireless.default_radio0.device=radio0 \
+    wireless.default_radio0.network=wwan \
+    wireless.default_radio0.mode=ap \
+    wireless.default_radio0.encryption=psk2 \
+    wireless.default_radio0.key=opensmartirrigation \
+    -wireless.radio0.disabled \
+    "wireless.default_radio0.ssid=OSI-OS-${GWID_END}"
 
-add_list firewall.@zone[0].network='wwan'
-set firewall.@zone[0].masq='1'
-commit firewall
-
-EOI
+logger -t osi-ap-defaults "access point OSI-OS-${GWID_END} configured"

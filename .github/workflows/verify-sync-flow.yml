@@ -302,6 +302,11 @@ jobs:
       # the join key (no tr character class on the gateway bases).
       - name: Tailscale first-boot join key
         run: node --test scripts/test-tailscale-init-authkey.js
+      # The first-boot access point file waits a bounded time for the radio,
+      # exits 1 (so OpenWrt keeps it for the next boot) when the radio is not
+      # there, leaves a configured SSID alone, and configures once.
+      - name: First-boot access point defaults
+        run: node --test scripts/test-ap-uci-defaults.js
       # The OSI copy of the tailscale init time-limits the cleanup at boot and
       # starts the service last. deploy.sh replaces the package file only
       # while it still is the 1.80.3-r1 file, and never restarts the service.
