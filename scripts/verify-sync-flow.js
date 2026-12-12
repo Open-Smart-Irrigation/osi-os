@@ -5042,10 +5042,13 @@ expectIncludes('Fan Control', 'applyFanSpeed', 'sets the fan through the shared 
 expectExcludes('Fan Control', 'pwm1_enable', 'keeps no sysfs fan writes of its own');
 expectFileIncludes('osi-command-ingress/command-routing.js', fs.readFileSync(path.join(nodeRedRoot, 'osi-command-ingress', 'command-routing.js'), 'utf8'), 'applyFanSpeed', 'SET_FAN sets the fan through the shared fan helper');
 expectFileIncludes('osi-health-helper', healthHelperSource, "'/pwm1_enable', '1'", 'a manual speed sets hwmon pwm1_enable to 1');
-expectFileIncludes('osi-health-helper', healthHelperSource, "'/pwm1', '0'", 'speed=0 clears pwm1 before handing the fan back to the kernel');
-expectFileIncludes('osi-health-helper', healthHelperSource, "'step_wise'", 'speed=0 restores the step_wise policy');
-expectFileIncludes('osi-health-helper', healthHelperSource, "'/mode', 'enabled'", 'speed=0 re-enables thermal_zone0');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/policy', 'user_space'", 'a manual speed takes thermal_zone0 out of the governor loop through the user_space policy');
+expectFileIncludes('osi-health-helper', healthHelperSource, 'manual_unsupported', 'a kernel without user_space refuses a manual speed explicitly');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/policy', 'step_wise'", 'handing the fan back restores the step_wise policy');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/mode', 'enabled'", 'handing the fan back re-enables thermal_zone0');
 expectFileIncludes('osi-health-helper', healthHelperSource, 'enforceThermalSafety', 'the health tick restores kernel thermal control at the restore threshold');
+if (/'\/mode',\s*'disabled'/.test(healthHelperSource)) throw new Error('osi-health-helper must never write thermal_zone0 mode=disabled: a disabled zone runs no trips, the critical one included');
+console.log('  ok osi-health-helper never writes thermal_zone0 mode=disabled');
 
 // --- Route Command SET_SDI12_IDENTIFY: dispatches into the existing
 // sdi12-identify-trigger-fn machinery (wave 3, osi-server main issues this as

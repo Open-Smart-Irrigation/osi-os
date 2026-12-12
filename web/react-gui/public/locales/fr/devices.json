@@ -900,7 +900,7 @@
     "fanOff": "Arrêt",
     "fanAuto": "Auto",
     "fanModeAuto": "Automatique : la température du processeur règle la vitesse du ventilateur.",
-    "fanModeManual": "Manuel : le ventilateur reste à la vitesse choisie ici. Si le processeur chauffe, la régulation automatique reprend.",
+    "fanModeManual": "Manuel : le ventilateur reste à la vitesse choisie ici jusqu'à ce que le processeur atteigne 75 °C ou que le logiciel de la passerelle redémarre. La régulation automatique reprend ensuite.",
     "fanLow": "Faible",
     "fanMedium": "Moyen",
     "fanHigh": "Élevé",

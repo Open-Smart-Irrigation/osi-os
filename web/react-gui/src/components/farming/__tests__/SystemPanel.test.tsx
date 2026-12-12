@@ -273,13 +273,27 @@ describe('fan control state is the gateway\'s, not the click\'s', () => {
     expect(screen.queryByTestId('fan-control-mode')).toBeNull();
   });
 
-  it('shows the gateway refusal text and keeps the previous state when a speed is refused', async () => {
+  it('shows the gateway refusal text and refetches the stats, because a refusal can hand the fan back', async () => {
+    apiMocks.getStats
+      .mockResolvedValueOnce({ ...baseStats, fan_value: 75, fan_control_mode: 'manual' })
+      .mockResolvedValueOnce({ ...baseStats, fan_value: 250, fan_control_mode: 'auto' });
+    apiMocks.setFan.mockRejectedValueOnce({ response: { data: { error: 'CPU at 76.0 C; kernel thermal control retained at 75 C and above' } } });
+    await renderPanel();
+    expect(screen.getByTestId('fan-control-mode')).toHaveTextContent('systemPanel.fanModeManual');
+    fireEvent.click(fanButton('fanMax'));
+    expect(await screen.findByText(/kernel thermal control retained/)).toBeTruthy();
+    await waitFor(() => expect(apiMocks.getStats).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId('fan-control-mode')).toHaveTextContent('systemPanel.fanModeAuto'));
+    expect(fanButton('fanAuto').className).toContain('bg-[var(--primary)]');
+  });
+
+  it('refetches after a failed write too, and re-enables the buttons', async () => {
     apiMocks.getStats.mockResolvedValue({ ...baseStats, fan_value: 0, fan_control_mode: 'auto' });
-    apiMocks.setFan.mockRejectedValueOnce({ response: { data: { error: 'CPU at 72.0 C; kernel thermal control retained above 70 C' } } });
+    apiMocks.setFan.mockRejectedValueOnce({ response: { data: { error: 'kernel thermal control could not be restored' } } });
     await renderPanel();
     fireEvent.click(fanButton('fanLow'));
-    expect(await screen.findByText(/kernel thermal control retained/)).toBeTruthy();
-    expect(apiMocks.getStats).toHaveBeenCalledTimes(1);
-    expect(fanButton('fanAuto').className).toContain('bg-[var(--primary)]');
+    expect(await screen.findByText(/could not be restored/)).toBeTruthy();
+    await waitFor(() => expect(apiMocks.getStats).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fanButton('fanLow').hasAttribute('disabled')).toBe(false));
   });
 });

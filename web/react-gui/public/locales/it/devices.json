@@ -900,7 +900,7 @@
     "fanOff": "Spenta",
     "fanAuto": "Auto",
     "fanModeAuto": "Automatico: la temperatura della CPU regola la velocità della ventola.",
-    "fanModeManual": "Manuale: la ventola resta alla velocità impostata qui. Se la CPU scalda, torna il controllo automatico.",
+    "fanModeManual": "Manuale: la ventola resta alla velocità impostata qui finché la CPU raggiunge 75 °C o il software del gateway si riavvia. Poi torna il controllo automatico.",
     "fanLow": "Bassa",
     "fanMedium": "Media",
     "fanHigh": "Alta",

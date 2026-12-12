@@ -897,7 +897,7 @@
     "fanOff": "Off",
     "fanAuto": "Auto",
     "fanModeAuto": "Automatic: the CPU temperature sets the fan speed.",
-    "fanModeManual": "Manual: the fan is held at the speed set here. Hot CPUs are handed back to automatic control.",
+    "fanModeManual": "Manual: the fan is held at the speed set here until the CPU reaches 75 °C or the gateway software restarts. Then automatic control returns.",
     "fanLow": "Low",
     "fanMedium": "Medium",
     "fanHigh": "High",

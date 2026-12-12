@@ -900,7 +900,7 @@
     "fanOff": "Apagado",
     "fanAuto": "Auto",
     "fanModeAuto": "Automático: la temperatura de la CPU fija la velocidad del ventilador.",
-    "fanModeManual": "Manual: el ventilador se mantiene a la velocidad fijada aquí. Si la CPU se calienta, vuelve el control automático.",
+    "fanModeManual": "Manual: el ventilador se mantiene a la velocidad fijada aquí hasta que la CPU llegue a 75 °C o se reinicie el software de la pasarela. Después vuelve el control automático.",
     "fanLow": "Bajo",
     "fanMedium": "Medio",
     "fanHigh": "Alto",

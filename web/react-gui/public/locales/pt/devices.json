@@ -900,7 +900,7 @@
     "fanOff": "Desligada",
     "fanAuto": "Auto",
     "fanModeAuto": "Automático: a temperatura do CPU define a velocidade da ventoinha.",
-    "fanModeManual": "Manual: a ventoinha mantém a velocidade definida aqui. Se o CPU aquecer, volta o controlo automático.",
+    "fanModeManual": "Manual: a ventoinha mantém a velocidade definida aqui até o CPU atingir 75 °C ou o software do gateway reiniciar. Depois volta o controlo automático.",
     "fanLow": "Baixa",
     "fanMedium": "Média",
     "fanHigh": "Alta",

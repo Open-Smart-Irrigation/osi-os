@@ -900,7 +900,7 @@
     "fanOff": "Aus",
     "fanAuto": "Auto",
     "fanModeAuto": "Automatisch: Die CPU-Temperatur bestimmt die Lüfterdrehzahl.",
-    "fanModeManual": "Manuell: Der Lüfter läuft mit der hier gesetzten Drehzahl. Bei heisser CPU wird wieder automatisch geregelt.",
+    "fanModeManual": "Manuell: Der Lüfter läuft mit der hier gesetzten Drehzahl, bis die CPU 75 °C erreicht oder die Gateway-Software neu startet. Danach regelt wieder die Automatik.",
     "fanLow": "Niedrig",
     "fanMedium": "Mittel",
     "fanHigh": "Hoch",

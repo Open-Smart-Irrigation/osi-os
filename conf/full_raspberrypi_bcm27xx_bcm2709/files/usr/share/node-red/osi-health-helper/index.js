@@ -593,25 +593,49 @@ async function refreshGlobal({ global, osiDb, options = {} }) {
 // against an in-memory sysfs; nothing here touches the real host.
 //
 // Pi 5 background: pwm1_enable of the pwm-fan driver only chooses how the PWM
-// behaves at pwm1 == 0. It does not detach the fan from thermal_zone0, whose
-// step_wise governor rewrites pwm1 from the CPU temperature about once a
-// second. Holding a manual speed therefore means taking the thermal zone out
-// of the loop: policy "user_space" when the kernel has it (the zone stays
-// enabled, so the critical trip still shuts the board down), otherwise
-// mode "disabled", which also turns off the critical trip while it lasts.
-// enforceThermalSafety() hands the zone back to the kernel from the 60 s health
-// tick. See docs/api/sync-endpoints.md, "Fan telemetry/control".
+// behaves at pwm1 == 0. It does not detach the fan from thermal_zone0. The
+// step_wise governor sets the cooling level whenever one of its trip targets
+// changes, so a speed written to pwm1 is overwritten at the next change (the
+// live defect was a manual speed stepping down to 0 over a few cooling ticks).
+// Holding a manual speed therefore means taking the governor out of the loop.
+// The only way this module does that is policy "user_space": the zone stays
+// enabled, so the kernel's critical trip still acts. thermal_zone0 mode
+// "disabled" is never written, because a disabled zone runs no trips at all,
+// the critical one included. A kernel without the user_space governor (the
+// 6.6.86 images shipped before 0.9) refuses a manual speed; Auto and the
+// telemetry keep working there.
+//
+// Handing the fan back is not just a policy write. The governor keeps its
+// per-trip targets while it is out of the loop and writes the cooling device
+// only when a target changes, so a stale target can leave pwm1 at whatever the
+// manual speed was. Every hand-back therefore sets pwm1 itself first: 0 when
+// the CPU is known to be below FAN_IDLE_C, otherwise FAN_SAFE_PWM. Auto while
+// the kernel already controls the fan writes nothing.
+// enforceThermalSafety() runs from the 60 s health tick. See
+// docs/api/sync-endpoints.md, "Fan telemetry/control".
 // ---------------------------------------------------------------------------
 const HWMON_ROOT = '/sys/class/hwmon';
 const THERMAL_ROOT = '/sys/class/thermal';
 const RAW_PWM_CHIP = '/sys/class/pwm/pwmchip2';
 const RAW_PWM_PERIOD = 41566;
-// Active trip 4 of the Pi 5 device tree (75 C) is the top cooling level.
+// Active trip 4 of the Pi 5 device tree (75 C) is the top cooling level. A manual
+// speed is refused at and above it, and the health tick takes it back there.
 const FAN_RESTORE_C = 75;
-// A manual speed is not taken on above this; the kernel is already ramping the
-// fan up here and the 60 s tick must not be the only thing between the board
-// and the restore threshold. 5 C below the restore threshold (trip hysteresis).
-const FAN_ENGAGE_MAX_C = 70;
+// Trip 1 of the device tree is 50 C with 5 C hysteresis: below this the kernel
+// holds the fan off by itself, so a hand-back may leave pwm1 at 0.
+const FAN_IDLE_C = 45;
+// Written to pwm1 when a hand-back cannot show the CPU is cool. Over-cooling is
+// the safe error; the kernel takes over again at its next target change.
+const FAN_SAFE_PWM = 255;
+
+// forceRestore: the next health tick hands a manual zone back whatever the
+// temperature. True at process start (a manual speed never outlives a Node-RED
+// restart) and again after a hand-back that failed.
+const thermalSafetyState = { forceRestore: true };
+
+function resetThermalSafetyState() {
+  thermalSafetyState.forceRestore = true;
+}
 
 function fanError(code, message, statusCode, cause) {
   const error = new Error(message);
@@ -687,6 +711,16 @@ function readTrimmed(fs, file) {
   }
 }
 
+// 'auto' only when mode and policy both read back as the kernel's own control
+// (mode enabled, a policy other than user_space). 'manual' when the zone is
+// disabled or on user_space. Anything else, including a mode or policy that
+// cannot be read, is 'unknown' and is treated as unsafe by the callers.
+function zoneState(mode, policy) {
+  if (mode === 'disabled' || policy === 'user_space') return 'manual';
+  if (mode === 'enabled' && policy !== null) return 'auto';
+  return 'unknown';
+}
+
 // The thermal zone whose cooling device is the pwm-fan, with its current
 // control state; null when none is bound (Pi 4, unbound driver, no sysfs).
 function resolveThermalZone(fs) {
@@ -711,12 +745,14 @@ function resolveThermalZone(fs) {
       const mode = readTrimmed(fs, zonePath + '/mode');
       const policy = readTrimmed(fs, zonePath + '/policy');
       const available = (readTrimmed(fs, zonePath + '/available_policies') || '').split(/\s+/).filter(Boolean);
+      const state = zoneState(mode, policy);
       return {
         path: zonePath,
         mode,
         policy,
         availablePolicies: available,
-        manual: mode === 'disabled' || policy === 'user_space'
+        state,
+        manual: state === 'manual'
       };
     }
   }
@@ -729,32 +765,60 @@ function readZoneTempC(fs, zone) {
   return Number.isFinite(milli) ? milli / 1000 : null;
 }
 
-// Hand the zone back to the kernel: policy user_space -> step_wise, mode
-// disabled -> enabled. Attempts both, re-reads, and throws if it is still not
-// back under kernel control.
-function restoreThermalZone(fs, zone) {
-  if (!zone) return;
+// What a hand-back must undo on a zone, kept by path so that a later lookup that
+// finds nothing cannot cancel it: mode and policy as last known (null = unknown).
+function restoreTarget(zone) {
+  return { path: zone.path, mode: zone.mode, policy: zone.policy };
+}
+
+// Hand the zone at target.path back to the kernel: policy user_space (or
+// unknown) -> step_wise, mode other than enabled -> enabled. Every write is
+// attempted, then mode and policy are read back from the same path. Throws
+// restore_failed on ANY failed write or when the readback does not affirm
+// mode enabled and a policy that is not user_space.
+function restoreThermalZone(fs, target) {
   const problems = [];
-  if (zone.policy === 'user_space') {
+  if (target.policy === 'user_space' || target.policy === null) {
     try {
-      fs.writeFileSync(zone.path + '/policy', 'step_wise');
+      fs.writeFileSync(target.path + '/policy', 'step_wise');
     } catch (e) {
       problems.push('policy: ' + errText(e));
     }
   }
-  if (zone.mode === 'disabled') {
+  if (target.mode !== 'enabled') {
     try {
-      fs.writeFileSync(zone.path + '/mode', 'enabled');
+      fs.writeFileSync(target.path + '/mode', 'enabled');
     } catch (e) {
       problems.push('mode: ' + errText(e));
     }
   }
-  const after = resolveThermalZone(fs);
-  if (after && after.manual) {
-    throw fanError('restore_failed',
-      'kernel thermal control could not be restored' + (problems.length ? ' (' + problems.join('; ') + ')' : ''),
-      500);
+  const mode = readTrimmed(fs, target.path + '/mode');
+  const policy = readTrimmed(fs, target.path + '/policy');
+  if (mode !== 'enabled') problems.push('mode reads ' + (mode === null ? 'unreadable' : mode));
+  if (policy === null) problems.push('policy reads unreadable');
+  else if (policy === 'user_space') problems.push('policy still user_space');
+  if (problems.length) {
+    thermalSafetyState.forceRestore = true;
+    throw fanError('restore_failed', 'kernel thermal control could not be restored (' + problems.join('; ') + ')', 500);
   }
+}
+
+// pwm1 first (best effort), then the zone. 0 only when the CPU is known to be
+// below FAN_IDLE_C, otherwise FAN_SAFE_PWM: a stale governor target must not be
+// able to leave a warm board at a manual speed or at zero. A pwm1 write that
+// fails is returned, not thrown; a zone restore that fails throws.
+function handBackToKernel(fs, ctrl, target, tempC) {
+  let pwmError = null;
+  if (ctrl && ctrl.type === 'hwmon') {
+    const pwm = tempC !== null && tempC < FAN_IDLE_C ? '0' : String(FAN_SAFE_PWM);
+    try {
+      fs.writeFileSync(ctrl.path + '/pwm1', pwm);
+    } catch (e) {
+      pwmError = e;
+    }
+  }
+  restoreThermalZone(fs, target);
+  return { pwmError };
 }
 
 function readRawPwmValue(fs, ctrl) {
@@ -766,8 +830,9 @@ function readRawPwmValue(fs, ctrl) {
 
 // What the gateway reports: {available, type, value, control}. value is the
 // 0-255 PWM or null when it could not be read; control is 'auto' or 'manual'
-// when a pwm-fan thermal zone is bound and null when the kernel's thermal
-// control cannot be observed (raw PWM, unbound fan).
+// when a pwm-fan thermal zone is bound and its state is readable, and null when
+// the kernel's thermal control cannot be observed (raw PWM, unbound fan,
+// unreadable mode or policy).
 function readFanState(fs, probe) {
   const ctrl = findFanControl(fs, probe);
   if (!ctrl) return { available: false, type: null, value: null, control: null };
@@ -783,7 +848,7 @@ function readFanState(fs, probe) {
   let control = null;
   if (ctrl.type === 'hwmon') {
     const zone = resolveThermalZone(fs);
-    if (zone) control = zone.manual ? 'manual' : 'auto';
+    if (zone && zone.state !== 'unknown') control = zone.state;
   }
   return { available: true, type: ctrl.type, value, control };
 }
@@ -809,12 +874,18 @@ function applyRawPwm(fs, ctrl, speed, warn) {
   fs.writeFileSync(chan + '/enable', '1');
 }
 
-// Set the fan to speed 0-255 (0 = hand the fan back to the kernel). Returns
+// Set the fan to speed 0-255 (0 = Auto, the kernel controls the fan). Returns
 // {speed, applied_pwm, fan_control_mode}; throws an Error with fanCode and
-// statusCode: no_fan 503, thermal_limit 409, write_failed 503, restore_failed 500.
-// A manual speed never leaves the kernel's thermal control switched off after a
-// failed write: the zone is handed back before the error is thrown, and only if
-// that also fails does the error say restore_failed.
+// statusCode: no_fan 503, manual_unsupported 503, thermal_limit 409,
+// write_failed 503, restore_failed 500.
+//
+// A positive speed needs the user_space governor and a CPU below FAN_RESTORE_C;
+// otherwise it is refused and a zone found out of kernel control is handed back.
+// A write that fails after the takeover hands the zone back (by the retained
+// path, with a direct readback) before the error returns, and only a hand-back
+// that cannot be confirmed changes the answer to restore_failed.
+// Speed 0 on a zone the kernel already controls writes nothing: pwm1 is not
+// touched, because the governor would not write it again until a target changes.
 function applyFanSpeed(fs, speed, options) {
   const opts = options || {};
   const warn = typeof opts.warn === 'function' ? opts.warn : () => {};
@@ -833,40 +904,74 @@ function applyFanSpeed(fs, speed, options) {
   }
 
   const zone = resolveThermalZone(fs);
-  if (level === 0) {
-    let writeError = null;
+  // Hand the zone back from a failed or refused manual request; restore_failed
+  // replaces the original error, which stays on .cause.
+  const handBack = (target, tempC, cause) => {
     try {
-      fs.writeFileSync(ctrl.path + '/pwm1', '0');
-    } catch (e) {
-      writeError = e;
+      return handBackToKernel(fs, ctrl, target, tempC);
+    } catch (restoreError) {
+      if (cause && !restoreError.cause) restoreError.cause = cause;
+      throw restoreError;
     }
-    restoreThermalZone(fs, zone);
-    if (writeError) throw fanError('write_failed', errText(writeError), 503, writeError);
+  };
+
+  if (level === 0) {
+    if (!zone) {
+      // No governor bound to this fan: 0 simply means off.
+      try {
+        fs.writeFileSync(ctrl.path + '/pwm1', '0');
+      } catch (e) {
+        throw fanError('write_failed', errText(e), 503, e);
+      }
+    } else if (zone.state !== 'auto') {
+      const handed = handBack(restoreTarget(zone), readZoneTempC(fs, zone));
+      if (handed.pwmError) throw fanError('write_failed', errText(handed.pwmError), 503, handed.pwmError);
+    }
   } else {
     if (zone) {
       const tempC = readZoneTempC(fs, zone);
-      if (tempC === null || tempC >= FAN_ENGAGE_MAX_C) {
-        restoreThermalZone(fs, zone);
+      if (zone.availablePolicies.indexOf('user_space') === -1) {
+        if (zone.state !== 'auto') handBack(restoreTarget(zone), tempC);
+        throw fanError('manual_unsupported',
+          'manual fan speed needs the user_space thermal governor, which this kernel does not provide; kernel thermal control retained',
+          503);
+      }
+      if (tempC === null || tempC >= FAN_RESTORE_C) {
+        if (zone.state !== 'auto') handBack(restoreTarget(zone), tempC);
         throw fanError('thermal_limit',
           tempC === null
             ? 'CPU temperature unreadable; kernel thermal control retained'
-            : 'CPU at ' + tempC.toFixed(1) + ' C; kernel thermal control retained above ' + FAN_ENGAGE_MAX_C + ' C',
+            : 'CPU at ' + tempC.toFixed(1) + ' C; kernel thermal control retained at ' + FAN_RESTORE_C + ' C and above',
           409);
       }
+      if (zone.policy !== 'user_space') {
+        // From here on the zone counts as taken, even if the write throws: the
+        // retained target is what every rollback below goes through.
+        const target = { path: zone.path, mode: zone.mode, policy: 'user_space' };
+        try {
+          fs.writeFileSync(zone.path + '/policy', 'user_space');
+          if (readTrimmed(fs, zone.path + '/policy') !== 'user_space') throw new Error('policy did not read back as user_space');
+        } catch (e) {
+          handBack(target, readZoneTempC(fs, zone), e);
+          throw fanError('write_failed', errText(e), 503, e);
+        }
+      }
       try {
-        if (zone.availablePolicies.indexOf('user_space') !== -1) fs.writeFileSync(zone.path + '/policy', 'user_space');
-        else fs.writeFileSync(zone.path + '/mode', 'disabled');
+        fs.writeFileSync(ctrl.path + '/pwm1_enable', '1');
+        fs.writeFileSync(ctrl.path + '/pwm1', String(level));
       } catch (e) {
-        restoreThermalZone(fs, resolveThermalZone(fs) || zone);
+        handBack({ path: zone.path, mode: zone.mode, policy: 'user_space' }, readZoneTempC(fs, zone), e);
         throw fanError('write_failed', errText(e), 503, e);
       }
-    }
-    try {
-      fs.writeFileSync(ctrl.path + '/pwm1_enable', '1');
-      fs.writeFileSync(ctrl.path + '/pwm1', String(level));
-    } catch (e) {
-      if (zone) restoreThermalZone(fs, resolveThermalZone(fs) || zone);
-      throw fanError('write_failed', errText(e), 503, e);
+      // A deliberate manual speed supersedes the pending startup restore.
+      thermalSafetyState.forceRestore = false;
+    } else {
+      try {
+        fs.writeFileSync(ctrl.path + '/pwm1_enable', '1');
+        fs.writeFileSync(ctrl.path + '/pwm1', String(level));
+      } catch (e) {
+        throw fanError('write_failed', errText(e), 503, e);
+      }
     }
   }
   const state = readFanState(fs);
@@ -874,26 +979,44 @@ function applyFanSpeed(fs, speed, options) {
 }
 
 // Called from the 60 s Persist Gateway Health tick, before anything else in it.
-// While a manual speed holds the zone out of kernel control, give it back at
-// FAN_RESTORE_C or above, or when the temperature cannot be read. Never throws.
+// Hands the zone back to the kernel when:
+//  - it is out of kernel control and the CPU is at FAN_RESTORE_C or above, or
+//    its temperature cannot be read;
+//  - it is out of kernel control and forceRestore is set (the first tick of a
+//    Node-RED process, or the tick after a failed hand-back);
+//  - its mode or policy cannot be read at all (unsafe until shown otherwise).
+// pwm1 is set first (see handBackToKernel). Never throws.
 // Returns {action: 'none'|'restored'|'restore_failed', reason?, tempC?}.
-// This is a bounded 60 s check, not a guarantee: see the list of what it does
-// not cover in docs/api/sync-endpoints.md ("Fan telemetry/control").
+// A manual speed on a CPU below FAN_RESTORE_C, with nothing forcing a restore,
+// is left alone. That is the bounded part: nothing here runs while Node-RED is
+// stopped or hung. See "Fan telemetry/control" in docs/api/sync-endpoints.md.
 function enforceThermalSafety(fs, warn) {
   const say = typeof warn === 'function' ? warn : () => {};
   let zone = null;
+  let ctrl = null;
   try {
     zone = resolveThermalZone(fs);
+    ctrl = findFanControl(fs);
   } catch (e) {
     say('Thermal safety: zone lookup failed: ' + errText(e));
     return { action: 'none' };
   }
-  if (!zone || !zone.manual) return { action: 'none' };
+  if (!zone) return { action: 'none' };
+  if (zone.state === 'auto') {
+    thermalSafetyState.forceRestore = false;
+    return { action: 'none' };
+  }
   const tempC = readZoneTempC(fs, zone);
-  if (tempC !== null && tempC < FAN_RESTORE_C) return { action: 'none', tempC };
-  const reason = tempC === null ? 'CPU temperature unreadable' : 'CPU at ' + tempC.toFixed(1) + ' C (>= ' + FAN_RESTORE_C + ' C)';
+  const hot = tempC === null || tempC >= FAN_RESTORE_C;
+  if (zone.state === 'manual' && !hot && !thermalSafetyState.forceRestore) return { action: 'none', tempC };
+  let reason;
+  if (tempC === null) reason = 'CPU temperature unreadable';
+  else if (hot) reason = 'CPU at ' + tempC.toFixed(1) + ' C (>= ' + FAN_RESTORE_C + ' C)';
+  else if (zone.state === 'manual') reason = 'manual fan speed carried over a Node-RED start or a failed hand-back';
+  else reason = 'thermal control state unreadable (mode ' + zone.mode + ', policy ' + zone.policy + ')';
   try {
-    restoreThermalZone(fs, zone);
+    handBackToKernel(fs, ctrl, restoreTarget(zone), tempC);
+    thermalSafetyState.forceRestore = false;
     say('Thermal safety override: ' + reason + '; kernel thermal control restored, manual fan speed cancelled');
     return { action: 'restored', reason, tempC };
   } catch (e) {
@@ -914,7 +1037,9 @@ module.exports = {
   readPayloadState,
   refreshGlobal,
   FAN_RESTORE_C,
-  FAN_ENGAGE_MAX_C,
+  FAN_IDLE_C,
+  FAN_SAFE_PWM,
+  resetThermalSafetyState,
   warnProbe,
   findFanControl,
   resolveThermalZone,
