@@ -55,7 +55,8 @@ const AGRONOMIC_METRICS = new Set([
   'global_radiation_wm2', 'et0_mm', 'etc_mm',
 ]);
 
-function isAgronomicMetric(key: string): boolean {
+function isAgronomicMetric({ channelKey: key, enclosure }: MetricOption): boolean {
+  if (enclosure) return false;
   return /^(swt_[1-3]|vwc(?:_[0-9]+)?|soil_(?:temp|ec|vic)_[0-9]+)$/.test(key)
     || AGRONOMIC_METRICS.has(key);
 }
@@ -78,8 +79,8 @@ export function MetricAcrossZonesPicker({ channels, onApply }: MetricAcrossZones
       {option.unit ? <span className="shrink-0 rounded bg-[var(--card)] px-1.5 py-0.5 text-xs font-normal text-[var(--text-secondary)]">{prettyUnit(option.unit)}</span> : null}
     </button>
   );
-  const primary = options.filter((option) => isAgronomicMetric(option.channelKey));
-  const technical = options.filter((option) => !isAgronomicMetric(option.channelKey));
+  const primary = options.filter(isAgronomicMetric);
+  const technical = options.filter((option) => !isAgronomicMetric(option));
 
   return (
     <section aria-label={t('analysis.preset.metricLabel')}>
@@ -87,7 +88,7 @@ export function MetricAcrossZonesPicker({ channels, onApply }: MetricAcrossZones
         <summary className="cursor-pointer text-sm font-semibold text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]">
           {t('analysis.preset.metricLabel')}
         </summary>
-        <div className="mt-2 flex flex-wrap gap-2">{primary.map(renderOption)}</div>
+        {primary.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{primary.map(renderOption)}</div>}
         {technical.length > 0 ? (
           <details className="mt-2">
             <summary className="cursor-pointer text-sm font-medium text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]">{t('analysis.preset.more')}</summary>
