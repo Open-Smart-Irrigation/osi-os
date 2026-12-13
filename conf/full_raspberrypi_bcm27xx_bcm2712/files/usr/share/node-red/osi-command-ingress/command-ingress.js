@@ -2,7 +2,7 @@
 // Extracted from the frozen X2 baseline; preserve error and refusal semantics.
 const { routeNonValveCommand } = require('./command-routing');
 
-function routeCommand(msg, { env, global, node, Date, Buffer, setTimeout }) {
+function routeCommand(msg, { env, global, node, Date, Buffer, setTimeout, osiLib }) {
 var cmd = (typeof msg.payload === 'string') ? JSON.parse(msg.payload) : (msg.payload || {});
 // Customer review R1 (Critical): a scoped gateway's cloud command carries the acting
 // user in the payload (cmd.actor_user_uuid, per docs/contracts/sync-schema/commands.schema.json).
@@ -245,7 +245,7 @@ if (commandType === 'UC512_OPEN_FOR_DURATION') {
     msg.qos = 1;
     return [null, null, msg, null, null];
 }
-return routeNonValveCommand(msg, { cmd, commandType, piEui, env, global, node, setTimeout });
+return routeNonValveCommand(msg, { cmd, commandType, piEui, env, global, node, setTimeout, osiLib });
 }
 
 module.exports = { routeCommand };

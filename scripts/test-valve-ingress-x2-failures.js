@@ -58,7 +58,7 @@ for(const profile of ['bcm2712','bcm2709'])for(const fault of Object.keys(FAULTS
    });
   }
   const before=await run(baseline.nodes.find(n=>n.id===tc.id),'before'),after=await run(flows.find(n=>n.id===tc.id),'after');
-  assert.deepEqual(comparable(after),comparable(before),'all outputs, errors, SQL, DB close and effect order survive dependency failure');
+  assert.deepEqual(comparable(after,tc.name),comparable(before,tc.name),'all outputs, errors, SQL, DB close and effect order survive dependency failure');
   for(const dependency of ['osi-valve-control','scope'])assert.equal(loads.after.filter(n=>n===dependency).length,loads.before.filter(n=>n===dependency).length,'dependency order/count: '+dependency);
   if(tc.id!==CANCEL)assert.ok(!loads.after.includes('osi-valve-control'),'pure ingress never consults valve control');
   if(tc.name.endsWith('/missing-bearer'))assert.equal(after.msg._osiAuthFailure.code,'MISSING_BEARER');

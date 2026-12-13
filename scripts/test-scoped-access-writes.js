@@ -4546,10 +4546,17 @@ test('R6 flag-off guards and full-scope wildcard keep their old bearer boundary'
             globals: forbiddenGlobals, libOverrides: { osiLib: forbiddenLib } });
         assert.equal(reboot.result.statusCode, 200);
         assert.equal(scheduled.at(-1).ms, 3000);
+        // The fan work itself (osi-health-helper) is the one module a flag-off
+        // Fan Control may load; the scope helper stays forbidden.
+        const healthHelper = require(path434.join(path434.dirname(profile.flowPath), 'node-red', 'osi-health-helper'));
+        const healthOnlyLib = { require(name) {
+          if (name !== 'health-helper') throw new Error('flag-off scope helper touched');
+          return { ok: true, value: healthHelper };
+        } };
         const fan = await run434(profile, 'sys-fan-fn', db,
           req434(3, 'view1', 'POST', '/api/system/fan', {}, { speed: 100 }),
           { env: { AUTH_TOKEN_SECRET: AUTH_SECRET, OSI_SCOPED_ACCESS: '0' },
-            globals: forbiddenGlobals, libOverrides: { osiLib: forbiddenLib } });
+            globals: forbiddenGlobals, libOverrides: { osiLib: healthOnlyLib } });
         assert.equal(fan.result.statusCode, 503, 'no simulated fan hardware after bearer passes');
         for (const id of ['system-stats-admin-read-guard', 'fieldtest-download-admin-read-guard']) {
           const route = adminRoutes434.find((candidate) => candidate.id === id);

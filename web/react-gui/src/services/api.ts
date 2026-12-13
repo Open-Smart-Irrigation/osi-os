@@ -1628,6 +1628,8 @@ export interface SystemStats {
   fan_mode: 'pwm' | 'cooling' | 'none';
   fan_value: number | null;
   fan_max: number | null;
+  /** 'manual' while a speed set here holds the fan out of the kernel's thermal control; null when it cannot be observed. */
+  fan_control_mode?: 'auto' | 'manual' | null;
   restartPending?: {
     restartAt: string | null;
     reason: string;
