@@ -123,7 +123,7 @@ for (const profile of PROFILES) {
       }
       assert.equal(tick(profile, farm(metric, iso(now - 13 * HOUR)), metric, now, true).watered, true);
       // Other UTC date, 5 h old: unflagged waters as main does.
-      assert.equal(afterWatering(profile, metric, iso(NOW - 5 * HOUR), undefined).watered, true);
+      assert.equal(afterWatering(profile, metric, iso(NOW - 5 * HOUR), null).watered, true);
     });
   }
 
