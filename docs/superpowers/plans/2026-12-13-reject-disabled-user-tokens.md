@@ -1,413 +1,132 @@
-# Reject a disabled account's token on every HTTP route
+# Reject a disabled account's token on every protected HTTP route
 
-Status: plan, awaiting independent review. Base: `46cbbfde42f90a8570b12f4fb573744e43f4e729`. Branch: `t3/reject-disabled-user-tokens`. Risk class (auth, tokens), so `docs/engineering-playbook.md` §2 applies.
+Status: plan, amended after independent review (requirements R1 to R5 below). Code base: `46cbbfde42f90a8570b12f4fb573744e43f4e729`; this plan was first committed as `6dd591973a940cb6faf3394207198994597aa167`. Branch: `fix/f4-current-account`. Risk class (auth, tokens), so `docs/engineering-playbook.md` §2 applies.
 
 ## Problem
 
-Disabling a user leaves tokens issued earlier usable until they expire, seven days after sign-in. The token verifiers check signature and expiry. Some handlers also read `users.disabled_at`, others do not, and `assertAuthenticatedRole` returns before that check when scoped access is off. The one piece of code that runs before every HTTP-in route, `signInStepGate` in `feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js`, reads no account state.
+Disabling a user leaves tokens issued earlier usable until they expire, seven days after sign-in. The route verifiers check signature and expiry. Some handlers also read `users.disabled_at`, others do not, and `assertAuthenticatedRole` returns before that check when scoped access is off. The one piece of code that runs before every HTTP-in route, `signInStepGate` in `feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js`, reads no account state.
 
 ## Simplest change
 
-One `users` read in the existing gate, keyed by the token's `userId` claim, through the `osi-db-helper` the function nodes already use. No flow edit, table, cache, new module, profile mirror or `deploy.sh` change. `settings.js` is one shared file that both the image package and `deploy.sh` already ship.
+One signature check and one `users.disabled_at` read in the existing gate. The signing secret comes from the places the routes already read, and the database goes through the `osi-db-helper` the function nodes already use. No flow edit, table, cache, new module, profile mirror or `deploy.sh` change. `settings.js` is one shared file that both the image package and `deploy.sh` already ship.
 
-Rejected: a check in each handler (157 HTTP-in routes, 94 function nodes that mention `authorization`), and a helper in `osi-scope-helper` (needs flow edits, and scoped-off routes must not load that module).
+Rejected: a check in each handler (157 HTTP-in routes), and a helper in `osi-scope-helper` (needs flow edits, and scoped-off routes must not load that module).
+
+## Review requirements
+
+| | Requirement |
+|---|---|
+| R1 | Verify the bearer signature and expiry before any account read. Secret precedence as the routes have it, read only, nothing written, no credential logged. No account read for an invalid, expired or absent token. A signed token with an invalid user id gets a generic 401. Require a positive `userId`, not a `username`. No token a protected route accepts may skip the account check. Keep the route checks, the password-step restriction and the public routes. |
+| R2 | Query `disabled_at` only, with a bound id. Fall back to `SELECT 1 AS present` only when the column is missing (schema before 0044). Every other database fault answers 503. Load the helper lazily. No table or cache. |
+| R3 | A disabled or missing account gets 401 `Unauthorized`, decided before `mustChangePassword` on protected routes. An active account's step token keeps the 403. |
+| R4 | `OPTIONS` passes. Sign-in and registration behave as before, including the step rule. Only bearer enforcement changes. Document the scoped-off sign-in limit, the re-enable behaviour and the follow-up for the owner. No flow edits. |
+| R5 | Synthetic unit fixtures cover the cases below. `test-local-signin` gives the gate a test-only signing value and restores the environment. The release smoke checks the generic refusal and restores the account in `finally`; hosted CI runs it. Update the account recovery runbook. |
+
+## What the routes accept
+
+Read from both flows profiles and the helper modules on the code base. The gate has to treat every one of these as a signed token, or a route would accept what the gate did not check.
+
+- The header is `Authorization` with the case-sensitive prefix `Bearer `; the rest is trimmed and split at dots. No route reads a token from the query string, a cookie or the body, no custom node registers its own route, and `httpAdminRoot` is `false`.
+- The signature is the base64url HMAC-SHA256 of the first segment. `Get Zone Assignments`, `WATERMARK Calibration` and `Auth + Set Zone Assignments` ignore segments after the second.
+- The secret is `AUTH_TOKEN_SECRET`, else `JWT_SECRET` (trimmed), else the first non-empty file of `/data/db/osi_auth_token_secret` and `/var/lib/node-red/.node-red/osi_auth_token_secret`. Function nodes read the two variables with `env.get`; no flow, tab or global-config env sets them, so `process.env` gives the same value.
+- Expiry is `exp && Date.now() > exp`, `exp` in milliseconds. The watermark routes do not require a `username`.
+- Exception: `Disable All Schedules` compares `Date.now() >= exp * 1000`, so it accepts expired tokens. R1 forbids an account read for them, so the gate answers a signed, expired token with 401 on every protected route. This also closes that gap without a flow edit. The wrong unit in the node is a separate follow-up.
+- Public routes, which read no token: `POST /auth/login`, `POST /auth/register`, `GET /api/system/features` (the History router answers it before `verifyBearer`, on the exact path only) and `OPTIONS`. The first draft of this plan refused a disabled account's token on `/api/system/features`; that contradicted "keep the public routes".
 
 ## Invariant
 
-Every token that any route accepts is checked by the gate first.
-
-It holds because the gate reads the same header the routes read and does not filter by signature. On the base commit, every verifier takes the token from `Authorization`, requires the case-sensitive prefix `Bearer `, trims the rest and decodes the first dot-separated segment. No route or module reads a token from the query string, a cookie or the body. No custom node registers its own HTTP route, and `httpAdminRoot` is `false`.
+On every route that requires a bearer token, a token signed by this gateway reaches the route only if it is unexpired and names an existing, enabled account at the time of the request.
 
 ## Behaviour after the change
 
-Both scoped-access modes behave the same.
+Both scoped-access modes behave the same. "Step rule" is the existing 403 `password_change_required` for a `mustChangePassword` token outside `GET /api/me` and `POST /auth/login`.
 
-| Request | Answer |
-|---|---|
-| No token, another scheme, or no readable `userId` | route answers as today |
-| `POST /auth/login`, `POST /auth/register` with any token | route answers as today |
-| Step token (`mustChangePassword`) outside `GET /api/me` and `POST /auth/login` | 403 `password_change_required`, as today, without a database read |
-| Token of a disabled or missing account | 401 `account_inactive` |
-| Account read fails, or the helper cannot load | 503 `account_check_unavailable`, one log line |
-| Token of an enabled account | route verifies signature and expiry as today |
+| Request | Answer | Account read |
+|---|---|---|
+| `OPTIONS` | passes | none |
+| `POST /auth/login`, `POST /auth/register`, `GET /api/system/features` | step rule, else passes | none |
+| Protected route, no token or a signature that does not verify | step rule, else the route answers as before | none |
+| Signed but expired, or `userId` not a positive integer | 401 `Unauthorized` | none |
+| Signed, account disabled or missing | 401 `Unauthorized` | one |
+| Signed, account enabled | step rule, else the route runs | one |
+| Account read fails, helper cannot load, or a secret file cannot be read and nothing else verifies | 503 `account_check_unavailable`, one log line | |
 
-## Decisions for the reviewer
+## Limits and follow-up for the owner
 
-1. **The claim is read before the signature is verified.** A forged token can only get its own request refused, but a client on the LAN can learn whether a numeric user id is active by comparing answers. The alternative is an HMAC check inside the gate. That copies the secret resolution into `settings.js`, and any difference from a route's verifier would skip the account check silently. Recommended: keep the unverified read.
-2. **401, not 403.** The GUI ends a session on 401 only (`web/react-gui/src/services/api.ts`). Handlers that answer 403 for a disabled account today are now preceded by the gate's 401.
-3. **A missing account is refused too**, following `docs/contracts/authority/v1.md` ("disabled/missing accounts fail closed"). No shipped code deletes users.
-4. **A database fault refuses every signed-in request**, including one whose handler reads no database. Sign-in itself already needs the database. Recovery is by shell.
-5. **Scoped access off: sign-in still issues a token to a disabled account.** Every other route then refuses it, so the GUI signs in and is signed out on its first request without an explanation. Changing this means changing the `blocked` condition in `auth-process-result`, which is outside "preserve login behaviour". Recommended: a separate issue, unless the owner wants it here.
-6. **This is not revocation.** Re-enabling the account makes the same unexpired token work again. Revocation stays in issue #520.
-7. **`SELECT *` instead of `SELECT disabled_at`.** `deploy.sh` installs `settings.js` before it runs migrations. If a migration fails on a database older than 0044, a later restart runs the new gate on a table without the column. Naming the column would then refuse every signed-in request. `SELECT *` treats that table as having no disabled account, which is true of it. The test `a users table without disabled_at` pins this.
-8. **Helper path `/srv/node-red/node_modules/osi-db-helper`.** A factory image holds two copies of the helper (`98_osi_node_red_seed` copies it to `/srv/node-red/` and to `node_modules/`). Function nodes load the `node_modules` one, so requiring that path shares their connection and queue. Please check this claim about Node-RED's `libs` resolution. The release smoke links both paths to one directory and cannot show a difference.
-
-A request is checked when it arrives. An export that passed the gate before the account was disabled runs to its end. The added read waits in the same queue as the routes' own queries.
+- With scoped access off, `POST /auth/login` still issues a token to a disabled account. The protected routes refuse it, so the GUI signs in and is signed out on its first request without an explanation. Refusing that sign-in means changing `blocked` in `auth-process-result`, which is outside this change. Follow-up: owner decides.
+- This is not revocation. Re-enabling the account makes the same unexpired token work again. Revocation stays in issue #520.
+- A database fault refuses every signed-in request on a protected route, including one whose handler reads no database. Recovery is by shell.
+- A request is checked when it arrives. An export that passed the gate before the account was disabled runs to its end.
+- Helper path `/srv/node-red/node_modules/osi-db-helper`: the path Node-RED resolves for the function nodes. The release smoke maps both helper paths to one directory and cannot show a difference.
 
 ## Files
 
 | File | Change |
 |---|---|
-| `feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js` | account check in the gate |
-| `scripts/test-sign-in-step-gate.js` | replaced: 4 tests become 12 |
-| `scripts/test-local-signin.js` | gate helper becomes asynchronous |
-| `scripts/fixtures/release-smoke/cases.js` | end-to-end check inside `sign-in-step-gate` |
+| `feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js` | signature and account check in the gate |
+| `scripts/test-sign-in-step-gate.js` | replaced |
+| `scripts/test-local-signin.js` | gate helper becomes asynchronous, with a test-only signing value |
+| `scripts/fixtures/release-smoke/cases.js` | disabled-account check inside `sign-in-step-gate` |
 | `docs/operations/account-recovery-runbook.md` | "Session compromise" paragraph |
 
 `flows.json`, both profiles, the seed databases, migrations, `deploy.sh`, the GUI and `AGENTS.md` stay unchanged.
 
 ## Execution
 
-Follow the steps in order. If an output differs from Expected, stop and report. `$SCRATCH` is a directory outside the repository. Run commands from the repository root with Node 22.
-
-The code in tasks 1 and 2 was trial-run on copies in a scratch directory while writing this plan, and the Expected counts come from that run. The release smoke addition was not run: it needs `npm ci`.
+Stop and report if an output differs from Expected. Only bounded Node unit tests, `git diff --check` and the hygiene scripts run locally.
 
 ### Task 1: failing tests
 
-Step 1.1. Replace `scripts/test-sign-in-step-gate.js` with:
+`scripts/test-sign-in-step-gate.js` runs the shipped gate against the seed schema in `node:sqlite`, with tokens signed by a test-only value that `AUTH_TOKEN_SECRET` carries for the duration of each test. The environment is restored afterwards. Cases:
 
-```js
-#!/usr/bin/env node
-'use strict';
-// The HTTP gate in the shipped settings.js (httpNodeMiddleware). Two checks:
-//
-// - Sign-in step: a token carrying the claim mustChangePassword reaches only
-//   GET /api/me and POST /auth/login; every other HTTP-in route answers 403
-//   password_change_required.
-// - Account state: a token whose account is disabled or missing answers 401
-//   account_inactive on every route except POST /auth/login and
-//   POST /auth/register, in both scoped-access modes. A failed read answers
-//   503 account_check_unavailable.
-//
-// Malformed tokens and requests without a token pass to the route unchanged.
-//
-// The release smoke (scripts/fixtures/release-smoke/cases.js,
-// sign-in-step-gate) runs the same gate through Node-RED 3.1.15 and 4.0.9 with
-// the real osi-db-helper.
-//
-// Run: node --test scripts/test-sign-in-step-gate.js
-const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const Module = require('node:module');
-const path = require('node:path');
-const test = require('node:test');
-const { DatabaseSync } = require('node:sqlite');
+1. The middleware is installed and uses the module's claim name.
+2. An active account's step token gets 403 on protected routes and passes on `GET /api/me` and `POST /auth/login`.
+3. An unsigned or forged token keeps the step rule and otherwise passes, with no account read.
+4. A request without a token passes, with no account read and no secret read.
+5. A signed, expired token gets 401 with no account read, including the disable-all path and a step token.
+6. A signed token without a positive integer `userId` gets 401 with no account read. One with a `userId` and no `username` is checked.
+7. A disabled or missing account gets 401 in both scoped modes, step token or not, also with extra spaces or extra segments.
+8. The read is `SELECT disabled_at FROM users WHERE id = ?` with the bound id; disable and enable take effect on the next request.
+9. The public routes read nothing and keep the step rule; `/api/system/features/` is protected.
+10. `OPTIONS` passes in both modes and reads nothing.
+11. Schema before 0044: an existing account passes, a missing one gets 401.
+12. Database faults get 503 with one log line that carries no token or secret, including a fault in the fallback read and another missing column.
+13. Secret precedence: variables, then the files in order; nothing is written; an unreadable file without another match gets 503; no secret at all passes the request to the route.
 
-const ROOT = path.resolve(__dirname, '..');
-const SETTINGS_PATH = path.join(ROOT, 'feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js');
-const LOCAL = require(path.join(ROOT,
-  'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-local-password-reset'));
-const SEED = fs.readFileSync(path.join(ROOT, 'database/seed-blank.sql'), 'utf8');
+In `scripts/test-local-signin.js`, `gateDecision` becomes asynchronous: it sets `AUTH_TOKEN_SECRET` to the test's own signing value, resolves the helper path to the test gateway's database, reads `code` or `message` from the answer, and restores both.
 
-// The gate reads the account through the gateway's osi-db-helper. This host has
-// no gateway path, so that one request resolves to a stand-in which runs the
-// gate's own SQL on the shipped seed schema.
-const DB_HELPER = '/srv/node-red/node_modules/osi-db-helper';
-let store = null;
-const realLoad = Module._load;
-Module._load = function load(request, ...rest) {
-  if (request !== DB_HELPER) return realLoad.call(this, request, ...rest);
-  if (!store.helper) throw new Error('osi-db-helper is not installed');
-  return store.helper;
-};
-test.after(() => { Module._load = realLoad; });
-
-// Account 1 is enabled, account 2 is disabled, account 99 does not exist.
-function accounts() {
-  const db = new DatabaseSync(':memory:');
-  db.exec(SEED);
-  const add = db.prepare('INSERT INTO users(id,username,password_hash,created_at,user_uuid) VALUES(?,?,?,?,?)');
-  add.run(1, 'first-owner', 'synthetic', '2026-01-01', '00000000-0000-4000-8000-000000000001');
-  add.run(2, 'grower', 'synthetic', '2026-01-01', '00000000-0000-4000-8000-000000000002');
-  const setDisabled = (id, value) => db.prepare('UPDATE users SET disabled_at=? WHERE id=?').run(value, id);
-  setDisabled(2, '2026-01-02T00:00:00.000Z');
-  const state = { db, setDisabled, files: [], reads: 0, closed: 0, fail: null };
-  state.helper = {
-    Database: class {
-      constructor(file) { state.files.push(file); }
-      async get(sql, params) {
-        state.reads += 1;
-        if (state.fail) throw new Error(state.fail);
-        return db.prepare(sql).get(...params);
-      }
-      close() { state.closed += 1; }
-    },
-  };
-  return state;
-}
-test.beforeEach(() => { store = accounts(); });
-
-function loadSettings() {
-  // settings.js reports its gateway-only start-up check on this host; keep
-  // that one known line out of the test output.
-  const original = console.error;
-  console.error = (line, ...rest) => {
-    if (!/^\[osi-(db-startup|sign-in)\]/.test(String(line))) original(line, ...rest);
-  };
-  try {
-    delete require.cache[SETTINGS_PATH];
-    return require(SETTINGS_PATH);
-  } finally {
-    console.error = original;
-  }
-}
-
-function b64url(value) {
-  return Buffer.from(value).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function token(payload) {
-  const body = b64url(JSON.stringify(payload));
-  return body + '.' + b64url(crypto.createHmac('sha256', 'test-signing-value').update(body).digest());
-}
-
-const NOW = Date.now();
-const claims = (userId, extra) => ({ userId, username: 'any', iat: NOW, exp: NOW + 60000, ...extra });
-const ORDINARY = token(claims(1));
-const DISABLED = token(claims(2));
-const MISSING = token(claims(99));
-const PENDING = token(claims(1, { [LOCAL.TOKEN_CLAIM]: true }));
-const PENDING_DISABLED = token(claims(2, { [LOCAL.TOKEN_CLAIM]: true }));
-
-// Resolves when the gate either passes the request on or answers it.
-function call(gate, { method = 'GET', path: reqPath = '/api/devices', authorization } = {}) {
-  return new Promise((resolve) => {
-    const out = { nexted: 0, status: null, body: null };
-    const res = {
-      status(code) { out.status = code; return this; },
-      json(body) { out.body = body; resolve(out); return this; },
-    };
-    const headers = authorization === undefined ? {} : { authorization };
-    gate({ method, path: reqPath, headers }, res, () => { out.nexted += 1; resolve(out); });
-  });
-}
-
-const REFUSED = { code: 'password_change_required', message: 'Set a new password to continue.' };
-const INACTIVE = { code: 'account_inactive', message: 'This account is not active. Contact an administrator.' };
-const UNAVAILABLE = { code: 'account_check_unavailable', message: 'The account could not be checked. Try again.' };
-
-test('settings.js installs the gate as httpNodeMiddleware and uses the module claim name', () => {
-  const settings = loadSettings();
-  assert.equal(typeof settings.httpNodeMiddleware, 'function');
-  assert.equal(LOCAL.TOKEN_CLAIM, 'mustChangePassword');
-  // The other settings this repo pins stay as they were.
-  assert.equal(settings.httpAdminRoot, false);
-  assert.equal(settings.httpStaticRoot, '/gui');
-});
-
-test('a token marked for the password step is refused on protected routes', async () => {
-  const gate = loadSettings().httpNodeMiddleware;
-  for (const [method, reqPath] of [
-    ['GET', '/api/devices'], ['POST', '/api/valve/A840410000000001'], ['PUT', '/api/irrigation-zones/1'],
-    ['DELETE', '/api/devices/A840410000000001'], ['GET', '/api/users'], ['POST', '/api/me'],
-    ['GET', '/auth/login'], ['POST', '/api/account-link'], ['GET', '/api/me/extra'],
-  ]) {
-    const out = await call(gate, { method, path: reqPath, authorization: 'Bearer ' + PENDING });
-    assert.equal(out.nexted, 0, method + ' ' + reqPath);
-    assert.equal(out.status, 403, method + ' ' + reqPath);
-    assert.deepEqual(out.body, REFUSED);
-  }
-  assert.equal(store.reads, 0, 'a refused step token needs no account read');
-});
-
-test('the marked token still reaches GET /api/me and POST /auth/login', async () => {
-  const gate = loadSettings().httpNodeMiddleware;
-  for (const [method, reqPath] of [['GET', '/api/me'], ['GET', '/api/me/'], ['get', '/api/me'], ['POST', '/auth/login']]) {
-    const out = await call(gate, { method, path: reqPath, authorization: 'Bearer ' + PENDING });
-    assert.equal(out.nexted, 1, method + ' ' + reqPath);
-    assert.equal(out.status, null);
-  }
-});
-
-test('ordinary, malformed and missing tokens pass to the route unchanged', async () => {
-  const gate = loadSettings().httpNodeMiddleware;
-  const cases = [
-    'Bearer ' + ORDINARY,
-    'Bearer ' + token({ userId: 1, username: 'first-owner', [LOCAL.TOKEN_CLAIM]: 'true' }),
-    'Bearer ' + token({ userId: 1, username: 'first-owner', [LOCAL.TOKEN_CLAIM]: false }),
-    'Bearer not-base64-json.sig', 'Bearer .sig', 'Bearer ', 'Basic abc', '', undefined,
-    'Bearer ' + b64url('[1,2]') + '.sig', 'Bearer ' + b64url('null') + '.sig',
-    // No route reads this scheme spelling, so it is not a token here either.
-    'bearer ' + DISABLED,
-  ];
-  for (const authorization of cases) {
-    const out = await call(gate, { authorization });
-    assert.equal(out.nexted, 1, String(authorization));
-    assert.equal(out.status, null);
-  }
-  // A request object without headers never throws.
-  let nexted = 0;
-  loadSettings().httpNodeMiddleware({ method: 'GET', path: '/api/devices' }, {}, () => { nexted += 1; });
-  assert.equal(nexted, 1);
-});
-
-for (const mode of ['1', '0']) {
-  test(`a disabled or missing account is refused on every route (OSI_SCOPED_ACCESS=${mode})`, async (t) => {
-    const before = process.env.OSI_SCOPED_ACCESS;
-    process.env.OSI_SCOPED_ACCESS = mode;
-    t.after(() => {
-      if (before === undefined) delete process.env.OSI_SCOPED_ACCESS;
-      else process.env.OSI_SCOPED_ACCESS = before;
-    });
-    const gate = loadSettings().httpNodeMiddleware;
-    for (const [method, reqPath] of [
-      ['GET', '/api/devices'], ['GET', '/api/me'], ['POST', '/api/valve/A840410000000001'],
-      ['GET', '/download-sensordata'], ['PUT', '/api/users/x/disabled'], ['GET', '/api/system/features'],
-      ['GET', '/auth/login'], ['POST', '/Auth/Login'],
-    ]) {
-      for (const authorization of ['Bearer ' + DISABLED, 'Bearer   ' + DISABLED + '  ', 'Bearer ' + MISSING]) {
-        const out = await call(gate, { method, path: reqPath, authorization });
-        assert.equal(out.nexted, 0, method + ' ' + reqPath);
-        assert.equal(out.status, 401, method + ' ' + reqPath);
-        assert.deepEqual(out.body, INACTIVE);
-      }
-    }
-    assert.ok(store.files.every((file) => file === '/data/db/farming.db'));
-    assert.equal(store.closed, store.files.length);
-  });
-}
-
-test('the account is read on every request: disable and enable take effect at once', async () => {
-  const gate = loadSettings().httpNodeMiddleware;
-  const request = () => call(gate, { authorization: 'Bearer ' + ORDINARY });
-  assert.equal((await request()).nexted, 1);
-  store.setDisabled(1, '2026-01-03T00:00:00.000Z');
-  assert.equal((await request()).status, 401);
-  store.setDisabled(1, null);
-  assert.equal((await request()).nexted, 1, 'the same token works again: this is not revocation');
-  assert.equal(store.reads, 3);
-});
-
-test('sign-in and registration keep their behaviour with a disabled account token', async () => {
-  const gate = loadSettings().httpNodeMiddleware;
-  for (const reqPath of ['/auth/login', '/auth/login/', '/auth/register']) {
-    for (const value of [DISABLED, PENDING_DISABLED]) {
-      if (reqPath === '/auth/register' && value === PENDING_DISABLED) continue;
-      const out = await call(gate, { method: 'POST', path: reqPath, authorization: 'Bearer ' + value });
-      assert.equal(out.nexted, 1, reqPath);
-    }
-  }
-  assert.equal(store.reads, 0);
-});
-
-test('a disabled account with a step token is refused on the two step routes as well', async () => {
-  const gate = loadSettings().httpNodeMiddleware;
-  const me = await call(gate, { path: '/api/me', authorization: 'Bearer ' + PENDING_DISABLED });
-  assert.equal(me.status, 401);
-  const devices = await call(gate, { authorization: 'Bearer ' + PENDING_DISABLED });
-  assert.equal(devices.status, 403);
-  assert.deepEqual(devices.body, REFUSED);
-});
-
-test('requests without a readable account claim read nothing', async () => {
-  const gate = loadSettings().httpNodeMiddleware;
-  for (const authorization of [undefined, 'Basic abc', 'Bearer ' + b64url('{"alg":"HS256"}') + '.e.s',
-    'Bearer ' + token({ username: 'no-id' })]) {
-    assert.equal((await call(gate, { authorization })).nexted, 1, String(authorization));
-  }
-  assert.equal(store.reads, 0);
-});
-
-test('a failed account read refuses the request and logs why', async (t) => {
-  const gate = loadSettings().httpNodeMiddleware;
-  const logged = [];
-  const original = console.error;
-  console.error = (line) => logged.push(String(line));
-  t.after(() => { console.error = original; });
-  for (const [breakIt, reason] of [
-    [() => { store.fail = 'SQLITE_BUSY: database is locked'; }, /database is locked/],
-    [() => { store.helper = null; }, /osi-db-helper is not installed/],
-  ]) {
-    breakIt();
-    const out = await call(gate, { authorization: 'Bearer ' + ORDINARY });
-    assert.equal(out.nexted, 0);
-    assert.equal(out.status, 503);
-    assert.deepEqual(out.body, UNAVAILABLE);
-    assert.match(logged.at(-1), /^\[osi-sign-in\] ERROR account check failed: /);
-    assert.match(logged.at(-1), reason);
-  }
-});
-
-test('a users table without disabled_at has no disabled accounts', async () => {
-  store.db.exec('DROP TABLE users; CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT)');
-  store.db.exec("INSERT INTO users VALUES (1,'first-owner')");
-  const gate = loadSettings().httpNodeMiddleware;
-  assert.equal((await call(gate, { authorization: 'Bearer ' + ORDINARY })).nexted, 1);
-});
-```
-
-Step 1.2. Run `node --test scripts/test-sign-in-step-gate.js`.
-
-Expected: `# tests 12`, `# pass 7`, `# fail 5`. The failures are tests 5 and 6 (`a disabled or missing account is refused on every route`, both modes), 7 (`the account is read on every request`), 9 (`refused on the two step routes`) and 11 (`a failed account read`). Each fails because the current gate passes the request on.
-
-Step 1.3. Save this as `$SCRATCH/local-signin-edit.js`, then run `node "$SCRATCH/local-signin-edit.js" scripts/test-local-signin.js`.
-
-```js
-'use strict';
-// One-shot editor for scripts/test-local-signin.js: the gate now reads the
-// account, so the test's gate helper answers asynchronously from the test
-// gateway's own database.
-const fs = require('node:fs');
-const file = process.argv[2];
-const source = fs.readFileSync(file, 'utf8');
-const start = source.indexOf("// Answers 'allowed' or the refusal code for a request with this token.");
-const end = source.indexOf("const REFUSED = '403 password_change_required';");
-if (start < 0 || end < start) throw new Error('gate helper not found');
-const helper = `// Answers 'allowed' or the refusal code for a request with this token. The
-// gate reads the account through the gateway's osi-db-helper path; here that
-// path resolves to this test gateway's own database.
-async function gateDecision(g, token, method, reqPath) {
-  const original = Module._load;
-  Module._load = function load(request, ...rest) {
-    if (request !== '/srv/node-red/node_modules/osi-db-helper') return original.call(this, request, ...rest);
-    return { Database: class { async get(sql, params) { return g.native.prepare(sql).get(...params); } close() {} } };
-  };
-  try {
-    return await new Promise((resolve) => {
-      let status = null;
-      const res = { status(code) { status = code; return this; }, json(body) { resolve(status + ' ' + body.code); return this; } };
-      signInGate()({ method, path: reqPath, headers: { authorization: 'Bearer ' + token } }, res, () => resolve('allowed'));
-    });
-  } finally {
-    Module._load = original;
-  }
-}
-`;
-let out = source.slice(0, start) + helper + source.slice(end);
-const before = out.split('assert.equal(gateDecision(').length - 1;
-if (before !== 12) throw new Error('expected 12 gate assertions, found ' + before);
-out = out.replaceAll('assert.equal(gateDecision(', 'assert.equal(await gateDecision(g, ');
-fs.writeFileSync(file, out);
-console.log('rewrote ' + before + ' gate assertions');
-```
-
-Expected: `rewrote 12 gate assertions`. Then `node --test scripts/test-local-signin.js` gives `# tests 57`, `# pass 57`, `# fail 0` (this step adapts the helper and changes no expectation).
+Expected before Task 2: the new cases for 401 and 503 fail because the current gate passes the request on; `test-local-signin` passes.
 
 ### Task 2: the gate
 
-Step 2.1. In `feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js`, replace everything from the line that starts `// Sign-in step gate (httpNodeMiddleware` up to, not including, `module.exports = {` with the following block and one empty line. Indentation is four spaces.
+Replace the gate block in `settings.js` (from the comment `// Sign-in step gate (httpNodeMiddleware` up to `module.exports = {`) with:
 
 ```js
-// Sign-in gate (httpNodeMiddleware, runs before every HTTP-in route). It reads
-// the token's claims without checking the signature: a forged claim can only
-// restrict its own request, and each route still verifies the token as before.
+// Sign-in gate (httpNodeMiddleware, runs before every HTTP-in route).
+//
+// Account state. On every route that asks for a bearer token, a token signed by
+// this gateway must be unexpired and name an enabled account: otherwise 401
+// Unauthorized. The signature is checked with the secret the routes use before
+// anything is read from the database. A token that does not verify is left to
+// the route, which refuses it as before. A failed account read answers 503
+// account_check_unavailable. Both scoped-access modes. Nothing is cached.
 //
 // Sign-in step. A token issued while its account must set a new password
 // carries the claim mustChangePassword (osi-local-password-reset TOKEN_CLAIM).
 // Such a token reaches only GET /api/me and POST /auth/login (where the new
 // password is set); every other route answers 403 password_change_required.
 //
-// Account state. A token names its account in the claim userId. Every route
-// except POST /auth/login and POST /auth/register reads that account: a
-// disabled or missing one answers 401 account_inactive, and a failed read
-// answers 503 account_check_unavailable. Both scoped-access modes. Nothing is
-// cached. Because the claim is read unverified, this check sees every token a
-// route can accept and never needs the signing secret.
-//
 // Nothing is loaded here at settings time, so the gate cannot fail to load.
+const crypto = require('crypto');
 const SIGN_IN_STEP_ALLOWED = new Set(['GET /api/me', 'POST /auth/login']);
-const ACCOUNT_CHECK_EXEMPT = new Set(['POST /auth/login', 'POST /auth/register']);
+// Public whatever token comes with them. GET /api/system/features is public
+// too, on that exact path only: the History router asks for a token otherwise.
+const SIGN_IN_ROUTES = new Set(['POST /auth/login', 'POST /auth/register']);
+// The routes' order after AUTH_TOKEN_SECRET and JWT_SECRET.
+const AUTH_SECRET_PATHS = [
+    '/data/db/osi_auth_token_secret',
+    '/var/lib/node-red/.node-red/osi_auth_token_secret'
+];
 // The path Node-RED resolves for the function nodes' osiDb, so this read uses
 // their connection and queue. Loaded on the first request: at settings time
 // Node-RED has not loaded its SQLite driver yet.
@@ -426,13 +145,45 @@ function tokenClaims(authorization) {
     }
 }
 
+// True when a route would accept the token's signature. Read only: a route
+// creates a missing secret file, the gate never does. Throws when a secret file
+// cannot be read and no other secret verifies, because a route might.
+function signedByThisGateway(authorization) {
+    if (typeof authorization !== 'string' || !authorization.startsWith('Bearer ')) return false;
+    // Some routes ignore segments after the second, so the gate does too.
+    const [body, signature] = authorization.slice(7).trim().split('.');
+    if (!body || !signature) return false;
+    let secret = String(process.env.AUTH_TOKEN_SECRET || process.env.JWT_SECRET || '').trim();
+    let readFault = null;
+    for (let index = 0; !secret && index < AUTH_SECRET_PATHS.length; index += 1) {
+        try {
+            secret = String(fs.readFileSync(AUTH_SECRET_PATHS[index], 'utf8') || '').trim();
+        } catch (error) {
+            if (!error || error.code !== 'ENOENT') readFault = error;
+        }
+    }
+    if (secret) {
+        const expected = Buffer.from(crypto.createHmac('sha256', secret).update(body).digest('base64url'));
+        const actual = Buffer.from(signature);
+        if (actual.length === expected.length && crypto.timingSafeEqual(actual, expected)) return true;
+    }
+    if (readFault) throw readFault;
+    return false;
+}
+
 async function accountActive(userId) {
     const osiDb = require(ACCOUNT_DB_HELPER);
     const db = new osiDb.Database('/data/db/farming.db');
     try {
-        // SELECT *: a users table from before migration 0044 has no
-        // disabled_at column, and so no disabled account.
-        const row = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
+        let row;
+        try {
+            row = await db.get('SELECT disabled_at FROM users WHERE id = ?', [userId]);
+        } catch (error) {
+            // A users table from before migration 0044 has no disabled_at
+            // column, and so no disabled account.
+            if (!/no such column: disabled_at\b/.test(String(error && error.message))) throw error;
+            row = await db.get('SELECT 1 AS present FROM users WHERE id = ?', [userId]);
+        }
         return Boolean(row) && !row.disabled_at;
     } finally {
         db.close();
@@ -440,111 +191,67 @@ async function accountActive(userId) {
 }
 
 function signInStepGate(req, res, next) {
-    const claims = tokenClaims(req && req.headers ? req.headers.authorization : undefined);
-    if (!claims) {
+    const method = String((req && req.method) || '').toUpperCase();
+    if (method === 'OPTIONS') {
         next();
         return;
     }
-    const route = String(req.method || '').toUpperCase() + ' ' + String(req.path || '').replace(/\/+$/, '');
-    if (claims.mustChangePassword === true && !SIGN_IN_STEP_ALLOWED.has(route)) {
-        res.status(403).json({ code: 'password_change_required', message: 'Set a new password to continue.' });
-        return;
-    }
-    const userId = Number(claims.userId);
-    if (!Number.isFinite(userId) || ACCOUNT_CHECK_EXEMPT.has(route)) {
-        next();
-        return;
-    }
-    accountActive(userId).then((active) => {
-        if (!active) {
-            res.status(401).json({ code: 'account_inactive', message: 'This account is not active. Contact an administrator.' });
+    const authorization = req && req.headers ? req.headers.authorization : undefined;
+    const claims = tokenClaims(authorization) || {};
+    const path = String((req && req.path) || '');
+    const route = method + ' ' + path.replace(/\/+$/, '');
+    const applyStepRule = () => {
+        if (claims.mustChangePassword === true && !SIGN_IN_STEP_ALLOWED.has(route)) {
+            res.status(403).json({ code: 'password_change_required', message: 'Set a new password to continue.' });
             return;
         }
         next();
-    }, (error) => {
+    };
+    const unauthorized = () => res.status(401).json({ message: 'Unauthorized' });
+    const unavailable = (error) => {
         console.error('[osi-sign-in] ERROR account check failed: ' + (error && error.message ? error.message : error));
         res.status(503).json({ code: 'account_check_unavailable', message: 'The account could not be checked. Try again.' });
-    });
+    };
+
+    if (SIGN_IN_ROUTES.has(route) || (method === 'GET' && path === '/api/system/features')) {
+        applyStepRule();
+        return;
+    }
+    let signed;
+    try {
+        signed = signedByThisGateway(authorization);
+    } catch (error) {
+        unavailable(error);
+        return;
+    }
+    if (!signed) {
+        applyStepRule();
+        return;
+    }
+    const userId = Number(claims.userId);
+    const expiresAt = Number(claims.exp || 0);
+    if ((expiresAt && Date.now() > expiresAt) || !Number.isSafeInteger(userId) || userId <= 0) {
+        unauthorized();
+        return;
+    }
+    accountActive(userId).then((active) => (active ? applyStepRule() : unauthorized()), unavailable);
 }
 ```
 
-Step 2.2. Run each command.
+Expected: `node --test` on `scripts/test-sign-in-step-gate.js`, `scripts/test-local-signin.js`, `scripts/test-session-refresh.js`, `scripts/test-node-red-admin-root-off.js` and `scripts/test-unlink-stops-cloud-reporting.js` reports no failure.
 
-| Command | Expected |
-|---|---|
-| `node --test scripts/test-sign-in-step-gate.js` | `# pass 12`, `# fail 0` |
-| `node --test scripts/test-local-signin.js` | `# pass 57`, `# fail 0` |
-| `node --test scripts/test-session-refresh.js` | `# pass 10`, `# fail 0` |
-| `node --test scripts/test-node-red-admin-root-off.js` | `# pass 3`, `# fail 0` |
-| `node --test scripts/test-unlink-stops-cloud-reporting.js` | `# pass 77`, `# fail 0` |
+### Task 3: release smoke
 
-### Task 3: end-to-end check in the release smoke
+Inside `await test('sign-in-step-gate', ...)` in `scripts/fixtures/release-smoke/cases.js`, after the `ordinary-token` check: set `disabled_at` for the smoke account, check `GET /api/devices` answers 401 with `message: 'Unauthorized'`, clear `disabled_at` in `finally`, then check 200 again. Run `node --check` on the file. The `Release Runtime Smoke` workflow runs the case on Node-RED 3.1.15 and 4.0.9; both jobs must pass before merge.
 
-Step 3.1. In `scripts/fixtures/release-smoke/cases.js`, inside `await test('sign-in-step-gate', ...)`, directly after the line that ends `httpCheck(check,ordinary,200,'ordinary-token');`, add:
+### Task 4: runbook
 
-```js
-    // A disabled account's token is refused by the same middleware, reading
-    // through the real osi-db-helper.
-    await h.sql("UPDATE users SET disabled_at='2026-01-01T00:00:00.000Z' WHERE id=?",user.id);
-    const off=await h.http('GET','/api/devices',undefined,token);e.disabled=off.json;
-    check('disabled',off.status===401&&off.json?.code==='account_inactive',off);
-    await h.sql('UPDATE users SET disabled_at=NULL WHERE id=?',user.id);
-    const on=await h.http('GET','/api/devices',undefined,token);httpCheck(check,on,200,'enabled-again');
-```
-
-Step 3.2. Run `node --check scripts/fixtures/release-smoke/cases.js`. Expected: no output, exit 0. The `Release Runtime Smoke` workflow runs the case on Node-RED 3.1.15 and 4.0.9. Both jobs must be green before merge, with `sign-in-step-gate` passing.
-
-Step 3.3. Commit.
-
-```bash
-git add feeds/chirpstack-openwrt-feed/apps/node-red/files/settings.js \
-  scripts/test-sign-in-step-gate.js scripts/test-local-signin.js \
-  scripts/fixtures/release-smoke/cases.js
-git -c user.name=Project-OSI -c user.email="$(git log -1 --format=%ae 46cbbfde4)" \
-  commit -m "fix: refuse a disabled account's token on every HTTP route"
-```
-
-Append the executor's own attribution trailer to the message.
-
-### Task 4: operator documentation
-
-Step 4.1. In `docs/operations/account-recovery-runbook.md`, under `## Session compromise`, replace the first paragraph (it starts `Password reset, Node-RED restart`) with:
-
-```markdown
-Password reset, Node-RED restart and disable/reset/re-enable do not revoke an issued bearer token. While an account is disabled, the HTTP gate in `settings.js` answers its token with 401 `account_inactive` on every Node-RED route except `POST /auth/login` and `POST /auth/register`, in both scoped-access modes. Re-enabling the account permits the same unexpired token again. Tokens normally expire seven days after issuance. With scoped access off, `POST /auth/login` still issues a token to a disabled account; the other routes refuse that token.
-```
-
-Keep the second paragraph.
-
-Step 4.2.
-
-```bash
-node .claude/skills/anti-slop-writing/slop-check.js docs/operations/account-recovery-runbook.md
-node scripts/verify-doc-hygiene.js
-```
-
-Expected: `slop-check: PASS (no tier-1 findings)` and `verify-doc-hygiene: OK`. If the slop check reports a line this change did not touch, leave that line and report it.
-
-```bash
-git add docs/operations/account-recovery-runbook.md
-git -c user.name=Project-OSI -c user.email="$(git log -1 --format=%ae 46cbbfde4)" \
-  commit -m "docs: say what disabling an account does to its token"
-```
+Replace the first paragraph under `## Session compromise` in `docs/operations/account-recovery-runbook.md`, then run the slop check on that file and `node scripts/verify-doc-hygiene.js`.
 
 ### Task 5: independent verification (not the author of tasks 1 to 4)
 
-Re-run the Step 2.2 table, then:
-
-| Command | Expected |
-|---|---|
-| `node scripts/verify-profile-parity.js` | `All parity checks passed.` |
-| `node scripts/verify-flows-size-ratchet.js` | `verify-flows-size-ratchet: OK` |
-| `node scripts/verify-agents-size.js` | `verify-agents-size: OK` |
-| `node scripts/verify-doc-hygiene.js` | `verify-doc-hygiene: OK` |
-| `git diff --stat 46cbbfde4 -- . ':!docs/superpowers'` | the five files in the Files table |
-
-Probe beyond the tests: confirm the invariant against every `Authorization` reader on the branch, and confirm decision 8 against the pinned Node-RED source once `npm ci` is available. CI also runs `scripts/test-chirpstack-env-file.js`, which evaluates `settings.js`.
+Re-run Task 2's tests, `node scripts/verify-profile-parity.js`, `node scripts/verify-flows-size-ratchet.js`, `node scripts/verify-agents-size.js` and `node scripts/verify-doc-hygiene.js`. Check `git diff --stat 46cbbfde4 -- . ':!docs/superpowers'` lists the five files above. Confirm the invariant against every `Authorization` reader on the branch, and the helper path against the pinned Node-RED source. CI also runs `scripts/test-chirpstack-env-file.js`, which evaluates `settings.js`.
 
 ## Out of scope
 
-Token revocation (#520), the scoped-off sign-in refusal (decision 5), per-handler `disabled_at` checks that become redundant, and live or field verification. No gateway is touched by this work.
+Token revocation (#520), the scoped-off sign-in refusal, the expiry unit in `Disable All Schedules`, per-handler `disabled_at` checks that become redundant, and live or field verification. No gateway is touched by this work.
