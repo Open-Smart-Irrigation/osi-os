@@ -15,7 +15,7 @@ vi.mock('echarts/core', () => ({
   use: vi.fn(),
 }));
 vi.mock('echarts/charts', () => ({ BarChart: {}, LineChart: {}, ScatterChart: {} }));
-vi.mock('echarts/components', () => ({ GridComponent: {}, LegendComponent: {}, PolarComponent: {}, TooltipComponent: {} }));
+vi.mock('echarts/components', () => ({ GridComponent: {}, LegendComponent: {}, MarkPointComponent: {}, PolarComponent: {}, TooltipComponent: {} }));
 vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }));
 
 import * as echarts from 'echarts/core';

@@ -192,10 +192,20 @@ function axisTooltip(drawn: AnalysisSeries[], formatPartial?: PartialFormatter):
   };
 }
 
-// A daily point between two null days has no line to either side; its symbol
-// keeps it visible. Hourly and device series keep today's plain line.
-function symbolSpec(s: AnalysisSeries): Record<string, unknown> {
-  return s.cadence === 'daily' ? { showSymbol: true, symbolSize: 4 } : { showSymbol: false };
+// A value with a gap (or the range edge) on both sides has no line to either side,
+// so something else must keep it visible. Daily series show every symbol. Hourly and
+// device series keep the plain line and mark only those lone values: a markPoint
+// leaves the hover symbol and the dense rendering as they are.
+function symbolSpec(s: AnalysisSeries, data: [string, number | null][]): Record<string, unknown> {
+  if (s.cadence === 'daily') return { showSymbol: true, symbolSize: 4 };
+  const lone = data.filter(([, value], i) => (
+    value !== null && (data[i - 1]?.[1] ?? null) === null && (data[i + 1]?.[1] ?? null) === null
+  ));
+  if (lone.length === 0) return { showSymbol: false };
+  return {
+    showSymbol: false,
+    markPoint: { silent: true, symbol: 'circle', symbolSize: 4, label: { show: false }, data: lone.map((coord) => ({ coord })) },
+  };
 }
 
 interface AxisTitle {
@@ -349,19 +359,20 @@ function lineSeries(
   order: number,
   displayName: string,
 ): Record<string, unknown> {
+  const data = seriesData(s, normalize);
   return {
     name: displayName,
     type: 'line',
     color: seriesColor(order),
     ...seriesLineStyle(order),
-    ...symbolSpec(s),
+    ...symbolSpec(s, data),
     // A series at the axis floor (rain at 0, lux at night) keeps its full stroke.
     clip: false,
     connectNulls: false,
     xAxisIndex: stacked ? axisIndex : 0,
     yAxisIndex: axisIndex,
     tooltip: { valueFormatter: (value: number | null | undefined) => tooltipValueFormatter(value, s.unit) },
-    data: seriesData(s, normalize),
+    data,
   };
 }
 
@@ -538,19 +549,22 @@ export function buildSmallMultiplesOption(
     ...axisChrome(theme),
     ...axisNameOptions(cellTitles[i], 'top', c.titleMax, c.labelWidth, i, theme, contexts[i]),
   }));
-  const echSeries = series.map((s, i) => ({
-    name: displayLabels.get(s.seriesId) ?? s.label,
-    type: 'line',
-    color: seriesColor(i),
-    ...seriesLineStyle(i),
-    ...symbolSpec(s),
-    clip: false,
-    connectNulls: false,
-    xAxisIndex: i,
-    yAxisIndex: i,
-    tooltip: { valueFormatter: (value: number | null | undefined) => tooltipValueFormatter(value, s.unit) },
-    data: seriesData(s, normalize),
-  }));
+  const echSeries = series.map((s, i) => {
+    const data = seriesData(s, normalize);
+    return {
+      name: displayLabels.get(s.seriesId) ?? s.label,
+      type: 'line',
+      color: seriesColor(i),
+      ...seriesLineStyle(i),
+      ...symbolSpec(s, data),
+      clip: false,
+      connectNulls: false,
+      xAxisIndex: i,
+      yAxisIndex: i,
+      tooltip: { valueFormatter: (value: number | null | undefined) => tooltipValueFormatter(value, s.unit) },
+      data,
+    };
+  });
   return {
     color: SERIES_PALETTE,
     tooltip: axisTooltip(series, formatPartial),
