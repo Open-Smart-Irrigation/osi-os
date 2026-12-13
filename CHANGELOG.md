@@ -7,6 +7,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- The 06:00 irrigation check follows the saved gateway time zone (F-TZ-1).
+  With no saved zone it stays at 06:00 in the process time zone. A zone change
+  takes effect after one more check at the old time, and at the first new-zone
+  check a zone watered under 12 h earlier is skipped. Across that change-over,
+  two waterings can be as close as 12 h or as far apart as about 37 h (38 h
+  with `Antarctica/Troll`).
+
+### Upgrade notes
+- **Before the first upgrade, read each gateway's saved and process time
+  zones.** A saved `UTC` on a process zone that is not UTC blocks the upgrade
+  until the owner's zone is confirmed. Upgrade and rollback stay outside 02:30
+  to 06:30 UTC, and each upgrade ends with a check for the `F-TZ-1: armed` log
+  line. Do not re-save the Schedule time inject in the Node-RED editor.
+  Runbook: [daily check time zone](docs/operations/daily-check-zone.md).
+
 ### Fixed
 - First-boot access point on a Pi 5. The Wi-Fi radio can appear after OpenWrt's
   `wifi config` has run, and `99_config_chirpstack_ap` then found no wireless
