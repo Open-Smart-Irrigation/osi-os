@@ -22,42 +22,6 @@
       "runner": "scripts/run-tz1-runtime-tests.js"
     },
     {
-      "path": "scripts/test-tz1-s1-t1.js",
-      "runner": "scripts/run-tz1-runtime-tests.js"
-    },
-    {
-      "path": "scripts/test-tz1-s1-t10.js",
-      "runner": "scripts/run-tz1-runtime-tests.js"
-    },
-    {
-      "path": "scripts/test-tz1-s1-t10a.js",
-      "runner": "scripts/run-tz1-runtime-tests.js"
-    },
-    {
-      "path": "scripts/test-tz1-s1-t10f.js",
-      "runner": "scripts/run-tz1-runtime-tests.js"
-    },
-    {
-      "path": "scripts/test-tz1-s1-t2-derived.js",
-      "runner": "scripts/run-tz1-runtime-tests.js"
-    },
-    {
-      "path": "scripts/test-tz1-s1-t2-fire.js",
-      "runner": "scripts/run-tz1-runtime-tests.js"
-    },
-    {
-      "path": "scripts/test-tz1-s1-t3.js",
-      "runner": "scripts/run-tz1-runtime-tests.js"
-    },
-    {
-      "path": "scripts/test-tz1-s1-t8.js",
-      "runner": "scripts/run-tz1-runtime-tests.js"
-    },
-    {
-      "path": "scripts/test-tz1-s1-t9.js",
-      "runner": "scripts/run-tz1-runtime-tests.js"
-    },
-    {
       "path": "scripts/test-tz1-s3-controls.js",
       "runner": "scripts/run-tz1-runtime-tests.js"
     },

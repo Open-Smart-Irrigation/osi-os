@@ -66,6 +66,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
     };
     await boot(rig, { now: '2026-07-01T05:59:50Z', zone: 'Europe/Zurich' });
     await to(rig, '2026-07-01T06:00:21Z');
+    assert.ok(rig.armedLines()[0].endsWith(rig.nextRun()));
     assert.equal(rig.nextRun(), at('07-02T06:00'), 'late send does not advance a pending edit');
     assert.deepEqual(rig.state.errors, []);
     await to(rig, '2026-07-02T06:00:05Z');

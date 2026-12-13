@@ -18,15 +18,6 @@ const tests = [
   'scripts/test-tz1-s1-changeover.js',
   'scripts/test-tz1-s1-failures.js',
   'scripts/test-tz1-s1-ownership.js',
-  'scripts/test-tz1-s1-t1.js',
-  'scripts/test-tz1-s1-t10.js',
-  'scripts/test-tz1-s1-t10a.js',
-  'scripts/test-tz1-s1-t10f.js',
-  'scripts/test-tz1-s1-t2-derived.js',
-  'scripts/test-tz1-s1-t2-fire.js',
-  'scripts/test-tz1-s1-t3.js',
-  'scripts/test-tz1-s1-t8.js',
-  'scripts/test-tz1-s1-t9.js',
   'scripts/test-tz1-s3-live.js',
 ];
 const controls = [

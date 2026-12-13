@@ -195,6 +195,7 @@ run(__filename, { once: true }, (test) => {
     await rig.arm();
     undo();
     assert.equal(rig.state.errors.length, 1);
+    assert.match(rig.state.errors[0], /inject not found by marker identity/);
     assert.equal(rig.clock.intervals(), 0, 'no poll');
     await rig.clock.advance(5 * 60000);
     assert.equal(rig.counts.starts, 0);
@@ -204,6 +205,8 @@ run(__filename, { once: true }, (test) => {
     assert.equal(rig.counts.starts, 0, 'replacement marker not yet emitted');
     await rig.clock.advance(200);
     assert.equal(rig.counts.starts, 1);
+    assert.equal(rig.armedLines().length, 1);
+    assert.deepEqual(rig.times(), []);
     assert.equal(rig.state.errors.length, 1);
   });
 });

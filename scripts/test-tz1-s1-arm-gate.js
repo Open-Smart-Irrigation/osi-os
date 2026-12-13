@@ -11,7 +11,6 @@
 //   INVALID_MARKER_FALSE — FAIL (no gate, false passed through to SQL)
 //   INVALID_MARKER_ZERO — FAIL (no gate, 0 passed through to SQL)
 //   INVALID_MARKER_OWN_UNDEFINED — FAIL (no gate, own undefined passed through)
-//   NEGATIVE_CONTROL — PASS (documents base behaviour, no assertions)
 //
 // EXPECTED OUTCOME after S1 implementation:
 //   ARM_GATE_INTERCEPTS_VALID_MARKER — PASS (null + one error from failed RED lookup)
@@ -22,25 +21,24 @@
 //   INVALID_MARKER_FALSE — PASS (false returns null + one error)
 //   INVALID_MARKER_ZERO — PASS (0 returns null + one error)
 //   INVALID_MARKER_OWN_UNDEFINED — PASS (own undefined returns null + one error)
-//   NEGATIVE_CONTROL — still PASS (documents behaviour, no assertions)
 //
 // Run:
 //   node scripts/test-tz1-s1-arm-gate.js
 //
 // This is a pure unit test: does not require OSI_X1_NODE_RED or osi-heavy.
 // Identity-check and lifecycle tests (T3, T3b, T3c) require real Node-RED.
-// See test-tz1-s1-node-red.js for those.
+// See test-tz1-s1-ownership.js for those.
 
 const assert = require('node:assert/strict');
 const path   = require('node:path');
 
 const ROOT    = path.resolve(__dirname, '..');
-const PROFILE = 'full_raspberrypi_bcm27xx_bcm2712';
+const PROFILE = process.env.OSI_X1_PROFILE || 'full_raspberrypi_bcm27xx_bcm2712';
 const MODULE  = path.join(ROOT, 'conf', PROFILE, 'files/usr/share/node-red/osi-daily-scheduler');
 
 // A synthetic context for unit testing (no real getNode or cronosjs).
 // The arm gate is tested via the RETURN VALUE of buildZonesQuery.
-// Identity-check tests require the real Node-RED registry (see test-tz1-s1-node-red.js).
+// Identity-check tests require the real Node-RED registry (see test-tz1-s1-ownership.js).
 function makeContext(overrides = {}) {
   const errors = [];
   const node = {
@@ -187,27 +185,6 @@ test('INVALID_MARKER_OWN_UNDEFINED: own undefined dailyTick must return null and
     'INVALID_MARKER_OWN_UNDEFINED: own undefined dailyTick must return null.');
   assert.strictEqual(ctx.errors.length, 1,
     'INVALID_MARKER_OWN_UNDEFINED: must log one error.');
-});
-
-// ── T_NEGATIVE_CONTROL_GATE: removing the gate makes marker pass to SQL ──────
-// This documents the negative control: if you strip the arm gate assertion,
-// the base code evaluates every marker case. This test is a sanity check
-// that the base module DOES evaluate (returns non-null) for the object marker.
-test('NEGATIVE_CONTROL: on base, object marker evaluates (proves gate is missing)', () => {
-  const mod = loadModule();
-  const ctx = makeContext();
-  const marker = { job: 'scheduler' };
-  const msg = { payload: null, dailyTick: marker };
-  const result = mod.buildZonesQuery(msg, ctx);
-  // On base this passes (SQL returned); after S1 this fails (null returned).
-  // This is the negative control: demonstrates the base behaviour.
-  // If this test FAILS it means the gate was added (which is what S1 does).
-  if (result !== null) {
-    console.log('  [NEGATIVE_CONTROL] base behaviour confirmed: gate absent, SQL returned');
-  } else {
-    console.log('  [NEGATIVE_CONTROL] gate is present — this means S1 was implemented');
-  }
-  // This test always passes; it documents behaviour, not asserts it.
 });
 
 // ── Summary ───────────────────────────────────────────────────────────────────
