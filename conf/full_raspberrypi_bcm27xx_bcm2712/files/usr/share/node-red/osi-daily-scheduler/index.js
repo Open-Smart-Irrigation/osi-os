@@ -13,8 +13,13 @@ let _last             = null; // Date of most recent scheduled instant (F1 fallb
 let _justFired        = false;// set in fire callback, consumed once in computeNextDate
 let _writeRetry       = null; // { zone, firstAt } pending daily_irrigation_tick write
 let _armingGeneration = -1;   // which gen is currently arming (-1 = none)
+let _armFailed        = false;// the current failed arm has logged its error
+let _flushRow         = null; // writes the pending row for the current owner
 let _polling          = false;// prevent overlapping poll ticks
 let _RED              = null; // cached RED runtime reference
+
+const ARM_READ_RETRIES = 12;   // with the wait below: 60 s of retries at boot
+const ARM_READ_WAIT_MS = 5000;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -57,6 +62,8 @@ function cancel() {
   _last         = null;
   _justFired    = false;
   _writeRetry   = null;
+  _armFailed    = false;
+  _flushRow     = null;
   // _armingGeneration is intentionally not reset here; the gen increment makes
   // any in-flight armAsync stale and the finally guard handles cleanup.
 }
@@ -73,6 +80,8 @@ function computeNextDate(now) {
     // Zone change-over: adopt new zone on the fire after a zone edit
     if (fired && _wantedZone !== _zone) {
       _zone = _wantedZone;
+      // Write the row now, outside this timer pass; the poll retries a failure.
+      if (_flushRow) setImmediate(_flushRow);
       let firstAt = null;
       try { firstAt = next0600(_zone, now); } catch (_e) { void _e; }
       if (firstAt && validFuture(firstAt, nowMs)) {
@@ -128,6 +137,66 @@ async function tryWriteTickRow(db, zone, firstAt) {
   } catch (_e) { return false; }
 }
 
+// One write at a time per owner; a newer change-over during a write stays pending.
+async function writePendingRow(dbRef) {
+  const pending = _writeRetry;
+  if (!pending || !dbRef.db || dbRef.writing) return;
+  dbRef.writing = true;
+  try {
+    const ok = await tryWriteTickRow(dbRef.db, pending.zone, pending.firstAt);
+    if (ok && _writeRetry === pending) _writeRetry = null;
+  } finally {
+    dbRef.writing = false;
+  }
+}
+
+function acceptedZone(zone) {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: zone });
+    return true;
+  } catch (_e) { return false; }
+}
+
+// The stored row, or nulls when there is none. Throws while it is unreadable.
+async function readStoredRow(db) {
+  if (!db) throw new Error('osi-db-helper unavailable');
+  const row = await db.get("SELECT value FROM app_settings WHERE key='daily_irrigation_tick'");
+  const stored = { zone: null, firstAt: null };
+  if (!row || typeof row.value !== 'string') return stored;
+  try {
+    const parsed = JSON.parse(row.value);
+    if (parsed && parsed.v === 1) {
+      if (typeof parsed.zone === 'string' && acceptedZone(parsed.zone)) stored.zone = parsed.zone;
+      const firstAt = parsed.firstAt ? new Date(parsed.firstAt) : null;
+      if (firstAt && Number.isFinite(firstAt.getTime())) stored.firstAt = firstAt;
+    }
+  } catch (_e) { void _e; }
+  return stored;
+}
+
+// The saved OSI zone. A read error or a rejected zone keeps the one in use.
+async function readSavedZone(db, inUse) {
+  try {
+    const row = await db.get("SELECT value FROM app_settings WHERE key='gateway_timezone'");
+    if (!row || typeof row.value !== 'string' || row.value.length === 0) return null;
+    return acceptedZone(row.value) ? row.value : inUse;
+  } catch (_e) { return inUse; }
+}
+
+// What the inject emits; B, the first new-zone check, carries the flag.
+function runMessage(tsMs) {
+  return _firstAt instanceof Date && tsMs === _firstAt.getTime()
+    ? { payload: null, _zoneChangeCheck: true }
+    : { payload: null };
+}
+
+// One error per failed arm, not one per retry.
+function armError(node, message) {
+  if (_armFailed) return;
+  _armFailed = true;
+  node.error(message);
+}
+
 function acquireDb(osiLib) {
   try {
     const r = osiLib.require('osi-db-helper');
@@ -160,52 +229,38 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
     let cronos = null;
     try { cronos = getCronosjs(); } catch (_e) { void _e; }
     if (!cronos || typeof cronos.CronosTask !== 'function') {
-      node.error('F-TZ-1: cronosjs not found in require.cache — no arm');
+      armError(node, 'F-TZ-1: cronosjs not found in require.cache — no arm');
       return;
     }
     const { CronosTask } = cronos;
     if (!guardOwner()) return;
 
-    // Re-acquire db if needed
-    if (!dbRef.db) dbRef.db = acquireDb(osiLib);
-
-    // Read daily_irrigation_tick row for boot zone and firstAt
-    let savedZone = null;
-    if (dbRef.db) {
+    // Read the row, retrying for 60 s; then arm in the process zone as main does.
+    let stored = { zone: null, firstAt: null };
+    for (let attempt = 1; ; attempt++) {
+      if (!dbRef.db) dbRef.db = acquireDb(osiLib);
       try {
-        const row = await dbRef.db.get(
-          "SELECT value FROM app_settings WHERE key='daily_irrigation_tick'"
-        );
-        if (!guardOwner()) return;
-        if (row && typeof row.value === 'string') {
-          try {
-            const parsed = JSON.parse(row.value);
-            if (parsed && parsed.v === 1) {
-              if (typeof parsed.zone === 'string') {
-                try {
-                  new Intl.DateTimeFormat('en', { timeZone: parsed.zone });
-                  savedZone = parsed.zone;
-                } catch (_e) { void _e; }
-              }
-              if (parsed.firstAt) {
-                try {
-                  const fa = new Date(parsed.firstAt);
-                  if (Number.isFinite(fa.getTime())) { _firstAt = fa; _last = fa; }
-                } catch (_e) { void _e; }
-              }
-            }
-          } catch (_e) { void _e; }
-        }
+        stored = await readStoredRow(dbRef.db);
+        break;
       } catch (e) {
-        node.error('F-TZ-1: db read failed on arm — retrying: ' + (e && e.message || e));
+        if (!guardOwner()) return;
+        if (attempt === 1) {
+          node.error('F-TZ-1: db read failed on arm — retrying for 60 s: ' + (e && e.message || e));
+        }
+        if (attempt > ARM_READ_RETRIES) break;
+        await new Promise(resolve => setTimeout(resolve, ARM_READ_WAIT_MS));
         if (!guardOwner()) return;
       }
     }
-
-    _zone       = savedZone;
-    _wantedZone = savedZone;
-
     if (!guardOwner()) return;
+    if (stored.firstAt) { _firstAt = stored.firstAt; _last = stored.firstAt; }
+
+    // Read the saved zone too, so a run seconds after boot can change over.
+    const wanted = dbRef.db ? await readSavedZone(dbRef.db, stored.zone) : stored.zone;
+    if (!guardOwner()) return;
+
+    _zone       = stored.zone;
+    _wantedZone = wanted;
 
     // Compute target for late-run check relative to ownership time (not now)
     let targetMs = NaN;
@@ -217,20 +272,18 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
     // Build the task with the fire callback
     const task = new CronosTask({ nextDate: computeNextDate });
     task.on('run', ts => {
-      if (_gen !== genAtStart || _owner !== injectNode) return;
-      const RED2 = getREDLib();
-      if (!RED2 || RED2.nodes.getNode(injectNode.id) !== injectNode) { cancel(); return; }
-      _justFired = true;
-      // ts is a number (milliseconds) per cronosjs: this._emit('run', this._timestamp)
-      const tsMs = typeof ts === 'number' ? ts : (ts instanceof Date ? ts.getTime() : NaN);
-      const isFirstAt = _firstAt instanceof Date &&
-                        Number.isFinite(tsMs) &&
-                        tsMs === _firstAt.getTime();
+      // Nothing may escape into the timer pass shared with the other injects.
       try {
-        injectNode.send(isFirstAt ? { payload: null, _zoneChangeCheck: true } : { payload: null });
+        if (_gen !== genAtStart || _owner !== injectNode) return;
+        const RED2 = getREDLib();
+        if (!RED2 || RED2.nodes.getNode(injectNode.id) !== injectNode) { cancel(); return; }
+        _justFired = true;
+        // ts is a number (milliseconds) per cronosjs: this._emit('run', this._timestamp)
+        const tsMs = typeof ts === 'number' ? ts : (ts instanceof Date ? ts.getTime() : NaN);
+        injectNode.send(runMessage(tsMs));
       } catch (e) {
-        node.error('F-TZ-1: send failed: ' + (e && e.message || e));
         _justFired = false;
+        node.error('F-TZ-1: fire failed: ' + (e && e.message || e));
       }
     });
 
@@ -240,11 +293,19 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
     try {
       task.start();
     } catch (e) {
-      // start() may throw after the task is added to the timer; treat as armed
-      node.error('F-TZ-1: task.start() threw: ' + (e && e.message || e));
+      armError(node, 'F-TZ-1: task.start() threw: ' + (e && e.message || e));
     }
 
     if (!guardOwner()) return;
+    // start() queues the task and then runs whatever is due on the shared timer,
+    // so it can throw after registering. A queued task counts as armed; one that
+    // never registered is dropped, and the poll retries.
+    if (!task.isRunning) {
+      _task = null;
+      armError(node, 'F-TZ-1: task did not start — retrying');
+      return;
+    }
+    _armFailed = false;
 
     const nextCheck = task.nextRun;
     const nextCheckStr = nextCheck instanceof Date ? nextCheck.toISOString() : '(unknown)';
@@ -252,10 +313,16 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
 
     // Late run: if the ownership-time 06:00 has passed during the boot read or retry
     if (Number.isFinite(targetMs) && targetMs <= Date.now()) {
-      try { injectNode.send({ payload: null }); }
+      try { injectNode.send(runMessage(targetMs)); }
       catch (e) { node.error('F-TZ-1: late run send failed: ' + (e && e.message || e)); }
     }
 
+  } catch (e) {
+    if (_gen === genAtStart) {
+      // Keep a task that is already running; only one that never started is retried.
+      if (_task && !_task.isRunning) _task = null;
+      armError(node, 'F-TZ-1: arm error: ' + (e && e.message || e));
+    }
   } finally {
     // Only reset if still our generation (prevents clearing a successor's flag)
     if (_armingGeneration === genAtStart) _armingGeneration = -1;
@@ -284,28 +351,13 @@ async function pollTick(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
 
     // Re-read gateway_timezone to detect zone edits
     if (dbRef.db) {
-      try {
-        const row = await dbRef.db.get(
-          "SELECT value FROM app_settings WHERE key='gateway_timezone'"
-        );
-        if (_gen !== genAtStart) return;
-        if (row && typeof row.value === 'string' && row.value.length > 0) {
-          try {
-            new Intl.DateTimeFormat('en', { timeZone: row.value });
-            _wantedZone = row.value;
-          } catch (_e) { void _e; }
-        } else {
-          _wantedZone = null;
-        }
-      } catch (_e) { void _e; }
+      const wanted = await readSavedZone(dbRef.db, _wantedZone);
+      if (_gen !== genAtStart) return;
+      _wantedZone = wanted;
     }
 
     // Write pending tick row (zone change-over result)
-    if (_writeRetry && dbRef.db) {
-      const { zone, firstAt } = _writeRetry;
-      const ok = await tryWriteTickRow(dbRef.db, zone, firstAt);
-      if (ok) _writeRetry = null;
-    }
+    await writePendingRow(dbRef);
 
   } finally {
     _polling = false;
@@ -349,7 +401,9 @@ function startArm(msg, { node, osiLib } = {}) {
   injectNode.cronjob = { stop: () => { if (_owner === injectNode) cancel(); } };
 
   // Load db helper (may be null; armAsync and pollTick will re-acquire)
-  const dbRef = { db: acquireDb(osiLib) };
+  const dbRef = { db: acquireDb(osiLib), writing: false };
+  _flushRow = () => writePendingRow(dbRef)
+    .catch(e => node.error('F-TZ-1: row write error: ' + (e && e.message || e)));
 
   // Start poll interval (60 s zone re-read + write retry + arm retry)
   _poll = setInterval(() => {
@@ -359,7 +413,7 @@ function startArm(msg, { node, osiLib } = {}) {
 
   // Kick off async arm (errors surfaced via node.error)
   armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwnership)
-    .catch(e => node.error('F-TZ-1: arm error: ' + (e && e.message || e)));
+    .catch(e => armError(node, 'F-TZ-1: arm error: ' + (e && e.message || e)));
 }
 
 // ── Wrapped buildZonesQuery (the gate) ───────────────────────────────────────

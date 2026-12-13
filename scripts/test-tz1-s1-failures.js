@@ -41,6 +41,18 @@ run(__filename, {}, (test) => {
     assert.equal(rig.state.errors.length, 1, 'one error per failed arm, not per retry');
   });
 
+  test('T10B_THROW_WHILE_BUILDING_THE_TASK_IS_RETRIED_WITH_ONE_ERROR', async (rig, patch) => {
+    const restore = patch(rig.cronos, 'CronosTask', function () { throw new Error('synthetic construction failure'); });
+    await arm(rig);
+    await rig.clock.advance(3 * 60000);
+    assert.equal(rig.state.errors.length, 1);
+    assert.match(rig.state.errors[0], /arm error: synthetic construction failure/);
+    restore();
+    await rig.clock.advance(60000);
+    assert.equal(rig.running(), 1);
+    assert.equal(rig.armedLines().length, 1);
+  });
+
   // start() computes the date first, then adds the task to the shared queue.
   function failBeforeRegistration(rig, patch) {
     const proto = rig.cronos.CronosTask.prototype;
@@ -202,6 +214,7 @@ run(__filename, {}, (test) => {
       undo();
       Math.floor = floor;
       assert.equal(ran.length, 1, 'the sibling ran');
+      assert.equal(rig.times().length, 1, 'one check: a due next date would fire again at once');
       assert.equal(rig.running(), 1);
       assert.equal(rig.nextRun(), iso(late + DAY), 'the next fallback is used');
       other.stop();

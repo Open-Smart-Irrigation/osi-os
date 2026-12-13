@@ -69,6 +69,19 @@ run(__filename, { siblings: true, main: true }, (test) => {
     assert.deepEqual(rig.times(), ['2026-07-01T06:00:20.000Z', at('07-02T06:00')]);
   });
 
+  test('T1_CLOCK_STEPS_OVER_B_AND_BACK', async (rig) => {
+    await boot(rig, { now: '2026-07-01T05:00:00Z', zone: 'Europe/Zurich' });
+    await to(rig, '2026-07-02T03:00:00Z');
+    rig.clock.set('2026-07-02T05:00:00Z'); // forward over B (04:00Z)
+    await to(rig, '2026-07-02T05:02:00Z');
+    assert.equal(rig.times().length, 2, 'B runs once, late');
+    rig.clock.set('2026-07-02T03:30:00Z'); // back before B
+    await to(rig, '2026-07-03T04:00:05Z');
+    assert.equal(rig.times().length, 3, 'B does not repeat');
+    assert.equal(rig.times()[2], at('07-03T04:00'));
+    assert.deepEqual(flagged(rig), [rig.times()[1]], 'the late B keeps the flag');
+  });
+
   // ── T4: section 3 rows ─────────────────────────────────────────────────────
   // [name, old zone (null: none saved, process UTC), new zone, A, B, N]
   const rows = [
