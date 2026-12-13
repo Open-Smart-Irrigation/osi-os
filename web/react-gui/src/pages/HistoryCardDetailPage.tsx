@@ -836,6 +836,8 @@ export const HistoryCardDetailPage: React.FC = () => {
           aggregationLabel={formatAggregationLabel(t, timeViewport.viewport.aggregation)}
           disableGestures={useMobileSoilUplot}
           hideLegacyChrome={useMobileSoilUplot}
+          // Environment charts start with their legend: keep a row free for the floating labels.
+          className={displayCard.cardType === 'environment' ? 'pt-7' : ''}
         >
           {!useMobileSoilUplot && <div
             data-testid="view-mode-label"
