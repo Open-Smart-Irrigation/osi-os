@@ -230,7 +230,8 @@
       "dendro": "Dendro",
       "environment": "Environnement",
       "irrigation": "Irrigation",
-      "gateway": "Passerelle"
+      "gateway": "Passerelle",
+      "device_health": "État de l’appareil"
     },
     "viewMode": {
       "soil-profile": "Profil du sol",

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -16,10 +16,8 @@ vi.mock('../../../history/expandedDataViews', () => ({
   get EXPANDED_DATA_VIEWS_ENABLED() { return release.expandedViewsEnabled; },
 }));
 
-const { translateForTest, scopeState } = vi.hoisted(() => {
+const { translateForTest, scopeState, logoutSpy } = vi.hoisted(() => {
   const translations: Record<string, string> = {
-    'history.nav.legacyDashboard': 'Legacy dashboard',
-    'history.nav.logout': 'Logout',
     'history.shell.title': 'History',
     'history.shell.subtitle': 'Local gateway history for {{username}}',
     'history.shell.loadingLocalCards': 'Loading local history cards...',
@@ -105,7 +103,9 @@ const { translateForTest, scopeState } = vi.hoisted(() => {
       const template = translations[key] ?? key;
       return template.replace(/\{\{(\w+)\}\}/g, (_, name) => String(options?.[name] ?? ''));
     },
+    logoutSpy: vi.fn(),
     scopeState: {
+      isAdmin: false,
       loading: false,
       isScoped: false,
       role: 'admin',
@@ -117,7 +117,7 @@ const { translateForTest, scopeState } = vi.hoisted(() => {
 vi.mock('../../../contexts/AuthContext', () => ({
   useAuth: () => ({
     username: 'operator',
-    logout: vi.fn(),
+    logout: logoutSpy,
   }),
 }));
 
@@ -136,6 +136,9 @@ vi.mock('react-i18next', () => ({
 }));
 
 vi.mock('../../../services/api', () => ({
+  systemSettingsAPI: {
+    get: vi.fn().mockResolvedValue({ dataModuleEnabled: true, journalModuleEnabled: true, networkModuleEnabled: true }),
+  },
   systemAPI: {
     getFeatures: vi.fn(),
   },
@@ -221,6 +224,7 @@ describe('History shell', () => {
   beforeEach(() => {
     release.expandedViewsEnabled = true;
     vi.clearAllMocks();
+    scopeState.isAdmin = false;
     scopeState.loading = false;
     scopeState.isScoped = false;
     scopeState.role = 'admin';
@@ -363,6 +367,72 @@ describe('History shell', () => {
   });
 
   it.each([
+    [true, false, true],
+    [true, true, false],
+    [false, false, false],
+  ])('gates the admin account entries for isAdmin=%s loading=%s and keeps logout', (isAdmin, loading, offered) => {
+    vi.mocked(systemAPI.getFeatures).mockResolvedValue({
+      historyUxEnabled: false, historyComparisonEnabled: false, historyWorkspacesEnabled: false,
+      historyAdvancedOverlaysEnabled: false, historyCloudAiEnabled: false,
+    });
+    scopeState.isAdmin = isAdmin;
+    scopeState.loading = loading;
+
+    renderWithProviders(React.createElement(HistoryDashboard));
+
+    expect(screen.getByText('Language')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'account' }));
+    expect(screen.queryByRole('menuitem', { name: 'adminMenu.users' }) !== null).toBe(offered);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'logout' }));
+    expect(logoutSpy).toHaveBeenCalledOnce();
+  });
+
+  it('keeps one shared header across a resize and points Data at the matching view', async () => {
+    vi.mocked(systemAPI.getFeatures).mockResolvedValue({
+      historyUxEnabled: true, historyComparisonEnabled: false, historyWorkspacesEnabled: false,
+      historyAdvancedOverlaysEnabled: false, historyCloudAiEnabled: false,
+    });
+    const resize = (width: number) => act(() => {
+      vi.stubGlobal('innerWidth', width);
+      window.dispatchEvent(new Event('resize'));
+    });
+    vi.stubGlobal('matchMedia', undefined);
+    vi.stubGlobal('innerWidth', 1280);
+    try {
+      renderWithProviders(React.createElement(HistoryDashboard));
+      const brand = () => screen.getByRole('heading', { level: 1, name: 'dashboard:title' });
+      const title = brand();
+      const data = await screen.findByRole('link', { name: 'tabs.data' });
+      expect(data).toHaveAttribute('href', '/analysis');
+      resize(390);
+      expect(brand()).toBe(title);
+      expect(screen.getByRole('link', { name: 'tabs.data' })).toHaveAttribute('href', '/history');
+      resize(1280);
+      expect(brand()).toBe(title);
+      expect(screen.getByRole('heading', { level: 2, name: 'History' })).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('opens the first zone on a desktop even when it has no devices', async () => {
+    vi.mocked(systemAPI.getFeatures).mockResolvedValue({
+      historyUxEnabled: true, historyComparisonEnabled: false, historyWorkspacesEnabled: false,
+      historyAdvancedOverlaysEnabled: false, historyCloudAiEnabled: false,
+    });
+    const base = { created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', schedule: null };
+    vi.mocked(irrigationZonesAPI.getAll).mockResolvedValue([
+      { ...base, id: 1, name: 'North Block', device_count: 0 },
+      { ...base, id: 2, name: 'South Block', device_count: 3 },
+    ]);
+
+    renderWithProviders(React.createElement(HistoryDashboard));
+
+    await waitFor(() => expect(historyAPI.getZoneCards).toHaveBeenCalledWith(1));
+    expect(historyAPI.getZoneCards).not.toHaveBeenCalledWith(2);
+  });
+
+  it.each([
     ['researcher', true],
     ['viewer', true],
     ['admin', false],
@@ -434,8 +504,8 @@ describe('History shell', () => {
 
     renderWithProviders(React.createElement(HistoryDashboard));
 
-    expect(screen.getByRole('heading', { level: 1, name: 'History' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /legacy dashboard/i })).toHaveAttribute('href', '/dashboard');
+    expect(screen.getByRole('heading', { level: 2, name: 'History' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'tabs.zones' })).toHaveAttribute('href', '/dashboard');
 
     await screen.findByText(/history is unavailable/i);
     expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();

@@ -8,10 +8,11 @@ type AnalysisTranslate = (key: string, options?: Record<string, unknown>) => str
 
 interface MetricAcrossZonesPickerProps {
   channels: AnalysisCatalogEntry[];
-  onApply: (channelKey: string) => void;
+  onApply: (channelKey: string, enclosure: boolean) => void;
 }
 
 interface MetricOption {
+  enclosure: boolean;
   channelKey: string;
   displayName: string;
   unit: string | null;
@@ -28,10 +29,14 @@ function availableMetricOptions(channels: AnalysisCatalogEntry[]): MetricOption[
   for (const channel of channels) {
     // Weather sources would add identical series for zones on one location.
     if (channel.sourceKind !== 'device' || channel.availability !== 'available' || channel.zoneId === null) continue;
+    // A valve's housing reading is not the ambient metric its channel key names.
+    const enclosure = Boolean(channel.enclosureName);
     const channelKey = canonicalize(channel.channelKey);
-    if (seen.has(channelKey)) continue;
-    seen.add(channelKey);
+    const key = enclosure ? 'enclosure:' + channelKey : channelKey;
+    if (seen.has(key)) continue;
+    seen.add(key);
     options.push({
+      enclosure,
       channelKey,
       displayName: channel.displayName,
       unit: channel.unit,
@@ -50,7 +55,8 @@ const AGRONOMIC_METRICS = new Set([
   'global_radiation_wm2', 'et0_mm', 'etc_mm',
 ]);
 
-function isAgronomicMetric(key: string): boolean {
+function isAgronomicMetric({ channelKey: key, enclosure }: MetricOption): boolean {
+  if (enclosure) return false;
   return /^(swt_[1-3]|vwc(?:_[0-9]+)?|soil_(?:temp|ec|vic)_[0-9]+)$/.test(key)
     || AGRONOMIC_METRICS.has(key);
 }
@@ -63,18 +69,18 @@ export function MetricAcrossZonesPicker({ channels, onApply }: MetricAcrossZones
 
   const renderOption = (option: MetricOption) => (
     <button
-      key={option.channelKey}
+      key={option.enclosure ? 'enclosure:' + option.channelKey : option.channelKey}
       type="button"
       aria-label={optionLabel(option)}
-      onClick={() => onApply(option.channelKey)}
+      onClick={() => onApply(option.channelKey, option.enclosure)}
       className="inline-flex max-w-full items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-left text-sm font-medium text-[var(--text)] transition-colors hover:bg-[var(--secondary-bg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] focus-visible:ring-offset-1"
     >
       <span className="min-w-0 break-words">{option.displayName}</span>
       {option.unit ? <span className="shrink-0 rounded bg-[var(--card)] px-1.5 py-0.5 text-xs font-normal text-[var(--text-secondary)]">{prettyUnit(option.unit)}</span> : null}
     </button>
   );
-  const primary = options.filter((option) => isAgronomicMetric(option.channelKey));
-  const technical = options.filter((option) => !isAgronomicMetric(option.channelKey));
+  const primary = options.filter(isAgronomicMetric);
+  const technical = options.filter((option) => !isAgronomicMetric(option));
 
   return (
     <section aria-label={t('analysis.preset.metricLabel')}>
@@ -82,7 +88,7 @@ export function MetricAcrossZonesPicker({ channels, onApply }: MetricAcrossZones
         <summary className="cursor-pointer text-sm font-semibold text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]">
           {t('analysis.preset.metricLabel')}
         </summary>
-        <div className="mt-2 flex flex-wrap gap-2">{primary.map(renderOption)}</div>
+        {primary.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{primary.map(renderOption)}</div>}
         {technical.length > 0 ? (
           <details className="mt-2">
             <summary className="cursor-pointer text-sm font-medium text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]">{t('analysis.preset.more')}</summary>

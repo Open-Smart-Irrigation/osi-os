@@ -244,7 +244,8 @@
       "dendro": "Dendro",
       "environment": "Environment",
       "irrigation": "Irrigation",
-      "gateway": "Gateway"
+      "gateway": "Gateway",
+      "device_health": "Device health"
     },
     "viewMode": {
       "soil-profile": "Soil Profile",

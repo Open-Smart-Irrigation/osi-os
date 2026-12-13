@@ -1,4 +1,4 @@
-import { useMemo, useState, type Ref } from 'react';
+import { useCallback, useMemo, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AnalysisSeries } from '../../analysis/types';
 import { computeCorrelation, zonePairs } from '../../analysis/correlation';
@@ -6,6 +6,7 @@ import { buildCorrelationOption } from '../../analysis/echartsOptions';
 import { axisQuantityLabel, type ChannelMeta } from '../../analysis/channelLabels';
 import { useChartTheme } from '../../analysis/chartTheme';
 import { canonicalize } from '../../channels/registry';
+import { enclosureAxisLabel } from '../../analysis/enclosurePresentation';
 import { EChart, type EChartHandle } from './EChart';
 import { useElementSize } from '../../hooks/useElementSize';
 import { CHART_SIZE_STEP } from '../../analysis/chartGeometry';
@@ -45,6 +46,12 @@ export function CorrelationPanel({ series, channelMeta, zoneNameById, chartRef }
     ? canonicalChannelY
     : channels.find((c) => c !== x) ?? '';
 
+  const quantityLabel = useCallback((channelKey: string) => {
+    const unit = channelMeta.get(channelKey)?.unit ?? null;
+    const drawn = series.filter((item) => canonicalize(item.resolved.channelKey) === channelKey);
+    return enclosureAxisLabel(drawn, unit) ?? axisQuantityLabel(channelKey, unit);
+  }, [channelMeta, series]);
+
   const pairs = useMemo(() => (x && y ? zonePairs(series, x, y, zoneNameById) : []), [series, x, y, zoneNameById]);
   const result = useMemo(
     () => (x && y ? computeCorrelation(series, x, y, { pooled, zoneNames: zoneNameById }) : { groups: [], pooled: null }),
@@ -54,13 +61,13 @@ export function CorrelationPanel({ series, channelMeta, zoneNameById, chartRef }
     () => ({
       zonePairs: pairs,
       // The channel, not the first device that reports it: a zone's points can come from other devices.
-      channelXLabel: axisQuantityLabel(x, channelMeta.get(x)?.unit ?? null),
-      channelYLabel: axisQuantityLabel(y, channelMeta.get(y)?.unit ?? null),
+      channelXLabel: quantityLabel(x),
+      channelYLabel: quantityLabel(y),
       channelXUnit: channelMeta.get(x)?.unit,
       channelYUnit: channelMeta.get(y)?.unit,
       viewport: chartBox ?? undefined,
     }),
-    [pairs, x, y, channelMeta, chartBox],
+    [pairs, x, y, channelMeta, quantityLabel, chartBox],
   );
   const option = useMemo(() => buildCorrelationOption({ ...optionInput, theme: chartTheme }), [optionInput, chartTheme]);
   // The PNG export is drawn on white: a dark-theme chart exports from the light option.
@@ -86,7 +93,7 @@ export function CorrelationPanel({ series, channelMeta, zoneNameById, chartRef }
             value={x}
             onChange={(e) => setChannelX(canonicalize(e.target.value))}
           >
-            {channels.map((c) => <option key={c} value={c}>{axisQuantityLabel(c, channelMeta.get(c)?.unit ?? null)}</option>)}
+            {channels.map((c) => <option key={c} value={c}>{quantityLabel(c)}</option>)}
           </select>
         </label>
         <label className="flex min-w-44 max-w-full flex-col gap-1 text-xs font-medium text-[var(--text-secondary)]">
@@ -97,7 +104,7 @@ export function CorrelationPanel({ series, channelMeta, zoneNameById, chartRef }
             onChange={(e) => setChannelY(canonicalize(e.target.value))}
           >
             {channels.map((c) => (
-              <option key={c} value={c} disabled={c === x}>{axisQuantityLabel(c, channelMeta.get(c)?.unit ?? null)}</option>
+              <option key={c} value={c} disabled={c === x}>{quantityLabel(c)}</option>
             ))}
           </select>
         </label>

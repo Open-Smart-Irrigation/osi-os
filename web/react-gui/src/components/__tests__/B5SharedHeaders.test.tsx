@@ -5,7 +5,6 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AppHeader } from '../AppHeader';
 import { DashboardHeader } from '../DashboardHeader';
-import { HistoryMobileHeader } from '../history/mobile/HistoryMobileHeader';
 import { HeaderMenu } from '../HeaderMenu';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -18,7 +17,7 @@ it.each(['dashboard', 'analysis', 'history'])('shares navigation and language co
   const logout = vi.fn();
   render(<MemoryRouter initialEntries={[variant === 'dashboard' ? '/dashboard' : '/history']}>
     {variant === 'dashboard' ? <DashboardHeader username="user" onAddZone={vi.fn()} onAddDevice={vi.fn()} onLogout={logout} showAdmin />
-      : variant === 'history' ? <HistoryMobileHeader onLogout={logout} showAdmin />
+      : variant === 'history' ? <AppHeader activeTab="data" username="user" onLogout={logout} showAdmin />
       : <AppHeader title="Analysis" username="user" onLogout={logout} showAdmin />}
   </MemoryRouter>);
   expect(screen.getByRole('navigation')).toBeInTheDocument();
@@ -80,6 +79,19 @@ it('keeps language selection outside the collapsed phone utility panel', () => {
   expect(panel).not.toContainElement(screen.getByRole('button', { name: 'Language' }));
 });
 
+it('keeps desktop Data on History in the public simulator', () => {
+  vi.stubEnv('VITE_PUBLIC_SIMULATOR', 'true');
+  vi.stubGlobal('matchMedia', undefined);
+  vi.stubGlobal('innerWidth', 1440);
+  try {
+    render(<MemoryRouter initialEntries={['/history']}><AppHeader activeTab="data" username={null} onLogout={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'tabs.data' })).toHaveAttribute('href', '/history');
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('routes Data through History when a desktop browser narrows below 1024 px', () => {
   vi.stubGlobal('matchMedia', undefined);
   vi.stubGlobal('innerWidth', 1440);
@@ -100,7 +112,7 @@ it('routes Data through History when a desktop browser narrows below 1024 px', (
 it.each(['dashboard', 'analysis', 'history'])('shows one brand title on %s', (variant) => {
   render(<MemoryRouter initialEntries={[variant === 'dashboard' ? '/dashboard' : '/history']}>
     {variant === 'dashboard' ? <DashboardHeader username="user" onAddZone={vi.fn()} onAddDevice={vi.fn()} onLogout={vi.fn()} />
-      : variant === 'history' ? <HistoryMobileHeader onLogout={vi.fn()} />
+      : variant === 'history' ? <AppHeader activeTab="data" username={null} onLogout={vi.fn()} />
       : <AppHeader username="user" onLogout={vi.fn()} />}
   </MemoryRouter>);
   expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);

@@ -230,7 +230,8 @@
       "dendro": "Dendro",
       "environment": "Ambiente",
       "irrigation": "Rega",
-      "gateway": "Gateway"
+      "gateway": "Gateway",
+      "device_health": "Estado do dispositivo"
     },
     "viewMode": {
       "soil-profile": "Perfil do solo",

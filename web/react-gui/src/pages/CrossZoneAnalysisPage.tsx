@@ -26,7 +26,7 @@ import {
   toViewJson,
   type AnalysisWorkspaceState,
 } from '../analysis/workspaceModel';
-import type { AnalysisRange, AnalysisSeriesRequest } from '../analysis/types';
+import type { AnalysisRange, AnalysisSeries, AnalysisSeriesRequest } from '../analysis/types';
 import { canonicalize } from '../channels/registry';
 import { exportGranularity, exportRangeFor } from '../analysis/exportRange';
 import { AnalysisSeriesTray } from '../components/analysis/AnalysisSeriesTray';
@@ -44,6 +44,7 @@ import { useScope } from '../contexts/ScopeContext';
 import { useGatewayModules } from '../hooks/useGatewayModules';
 import { useDisplayPreferences } from '../utils/displayPreferences';
 import { presentSwtCatalog, presentSwtSeries } from '../analysis/swtPresentation';
+import { enclosureAxisLabel, presentEnclosureCatalog } from '../analysis/enclosurePresentation';
 
 function toRequest(ws: AnalysisWorkspaceState): AnalysisSeriesRequest | null {
   if (ws.selectors.length === 0) return null;
@@ -52,6 +53,8 @@ function toRequest(ws: AnalysisWorkspaceState): AnalysisSeriesRequest | null {
 
 export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expandedViewsEnabled?: boolean }) {
   const { t } = useTranslation();
+  const { t: tValves } = useTranslation('valves');
+  const enclosureName = tValves('enclosure');
   const { username, logout } = useAuth();
   const { isAdmin, loading: scopeLoading } = useScope();
   const gatewayModules = useGatewayModules();
@@ -96,8 +99,8 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
   );
   const { data, isLoading: seriesLoading, error: seriesError } = useAnalysisSeries(request);
   const displayedCatalog = useMemo(
-    () => presentSwtCatalog(catalog?.channels ?? [], swtUnit),
-    [catalog, swtUnit],
+    () => presentEnclosureCatalog(presentSwtCatalog(catalog?.channels ?? [], swtUnit), catalog?.sources, enclosureName),
+    [catalog, enclosureName, swtUnit],
   );
   const channelMeta = useMemo(() => channelMetaFromCatalog(displayedCatalog), [displayedCatalog]);
   const catalogById = useMemo(
@@ -120,7 +123,8 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
       const entry = catalogById.get(item.seriesId);
       if (!entry) return item;
       const label = presentRainfallName(entry, appliedAggregation);
-      return label === item.label ? item : { ...item, label };
+      if (label === item.label && !entry.enclosureName) return item;
+      return { ...item, label, enclosureName: entry.enclosureName };
     }),
     [appliedAggregation, catalogById, data, swtUnit],
   );
@@ -176,19 +180,22 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
         ? clearLabelOverride(currentWorkspace, seriesId)
         : setLabelOverride(currentWorkspace, seriesId, label)
     ));
-  const resolveAxisLabel = (channelKey: string, unit: string | null) =>
-    activeWorkspace.axisLabelOverrides[canonicalize(channelKey)] ?? axisQuantityLabel(channelKey, unit, appliedAggregation);
+  const resolveAxisLabel = (channelKey: string, unit: string | null, axisSeries: AnalysisSeries[] = []) =>
+    activeWorkspace.axisLabelOverrides[canonicalize(channelKey)]
+    ?? enclosureAxisLabel(axisSeries, unit)
+    ?? axisQuantityLabel(channelKey, unit, appliedAggregation);
   const renameAxis = (channelKey: string, label: string | null) =>
     updateWorkspace((currentWorkspace) => (
       label === null
         ? clearAxisLabelOverride(currentWorkspace, channelKey)
         : setAxisLabelOverride(currentWorkspace, channelKey, label)
     ));
-  const applyMetricPreset = (channelKey: string) => {
+  const applyMetricPreset = (channelKey: string, enclosure: boolean) => {
     const canonicalChannelKey = canonicalize(channelKey);
-    const selectors = (catalog?.channels ?? [])
+    const selectors = displayedCatalog
       .filter((channel) => (
         channel.sourceKind === 'device'
+        && Boolean(channel.enclosureName) === enclosure
         && channel.availability === 'available'
         && channel.zoneId !== null
         && canonicalize(channel.channelKey) === canonicalChannelKey
