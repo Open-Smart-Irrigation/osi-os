@@ -1,0 +1,69 @@
+'use strict';
+// The one reviewed difference from the frozen legacy trace: the environment
+// summary reads both tables' columns and attempts ADD COLUMN only for missing
+// ones. The legacy node attempted all ten on every request. compare() stays
+// strict; callers state the new expectation with these two functions.
+const assert = require('node:assert/strict');
+const NODE = 'zone-env-fn';
+const ALTERS = [
+  "ALTER TABLE irrigation_zones ADD COLUMN timezone TEXT DEFAULT 'UTC'",
+  'ALTER TABLE irrigation_zones ADD COLUMN latitude REAL',
+  'ALTER TABLE irrigation_zones ADD COLUMN longitude REAL',
+  "ALTER TABLE irrigation_zones ADD COLUMN phenological_stage TEXT DEFAULT 'default'",
+  'ALTER TABLE irrigation_zones ADD COLUMN gateway_device_eui TEXT',
+  'ALTER TABLE irrigation_zones ADD COLUMN area_m2 REAL',
+  'ALTER TABLE irrigation_zones ADD COLUMN irrigation_efficiency_pct REAL',
+  "ALTER TABLE irrigation_zones ADD COLUMN scheduling_mode TEXT DEFAULT 'local'",
+  'ALTER TABLE irrigation_zones ADD COLUMN deleted_at DATETIME',
+  'ALTER TABLE devices ADD COLUMN deleted_at DATETIME',
+];
+const READS = ['PRAGMA table_info(irrigation_zones)', 'PRAGMA table_info(devices)'];
+const statements = kind => sql => ({ kind, sql, params: [] });
+// Only the legacySchema fixture lacks compatibility columns, and it lacks all ten.
+const needed = c => c.legacySchema ? ALTERS : [];
+
+function expectColumnReads(legacy, c) {
+  const isAlter = t => String(t.sql).startsWith('ALTER TABLE ');
+  const at = legacy.trace.findIndex(isAlter);
+  // A request that never reaches the compatibility DDL must not read columns.
+  if (at < 0) return legacy;
+  assert.equal(c.node, NODE, 'only the environment summary changes');
+  // faultAfterColumnReads() relies on this ordinal; scoped cases read the account first.
+  if (c.faultSql !== undefined) assert.equal(legacy.trace.findIndex(t => t.sql !== undefined), at, 'the legacy ALTERs are SQL statements 1-10');
+  assert.deepEqual(legacy.trace.slice(at, at + ALTERS.length), ALTERS.map(statements('run')), 'legacy ALTER block');
+  assert.equal(legacy.trace.filter(isAlter).length, ALTERS.length, 'one legacy ALTER block');
+  const trace = [...legacy.trace.slice(0, at), ...READS.map(statements('all')), ...needed(c).map(statements('run')),
+    ...legacy.trace.slice(at + ALTERS.length)];
+  const expected = { ...legacy, trace };
+  if (legacy.branches && !c.legacySchema) {
+    // The ten swallowed duplicate-column errors are no longer raised.
+    const raised = ALTERS.map(sql => ({ sql, message: 'duplicate column name: ' + sql.split(' ')[5] }));
+    const first = legacy.branches.sqlErrors.findIndex(e => e.sql === ALTERS[0]);
+    assert.deepEqual(legacy.branches.sqlErrors.slice(first, first + ALTERS.length), raised, 'legacy duplicate-column errors');
+    expected.branches = { ...legacy.branches, sqlErrors: legacy.branches.sqlErrors.filter((_, i) => i < first || i >= first + ALTERS.length) };
+  }
+  return expected;
+}
+
+// faultSql is a statement ordinal. Ordinals after the ALTERs move by the net
+// change, so the same statement fails. On a current database ALTERs 1-10 are
+// not issued and their faults have no target; test-x3-zone-env-revision.js
+// injects them on the missing-column path.
+function faultAfterColumnReads(c) {
+  if (c.node !== NODE || c.faultSql === undefined) return c;
+  if (c.faultSql <= ALTERS.length && !c.legacySchema) return { ...c, faultSql: undefined };
+  return { ...c, faultSql: c.faultSql + READS.length + needed(c).length - ALTERS.length };
+}
+
+// Runs the adapted node with the moved ordinal and checks which statement the
+// fault reached: a swallowed DDL fault leaves no other trace for compare().
+async function runAdapted(run, c, legacy) {
+  const mapped = faultAfterColumnReads(c);
+  if (mapped === c) return run(c);
+  const reached = [];
+  const result = await run({ ...mapped, onFault: sql => reached.push(sql) });
+  const target = legacy.trace.filter(t => t.sql !== undefined)[c.faultSql - 1].sql;
+  assert.deepEqual(reached, mapped.faultSql === undefined ? [] : [target], c.name + ' fault target');
+  return result;
+}
+module.exports = { expectColumnReads, faultAfterColumnReads, runAdapted, ALTERS, READS };

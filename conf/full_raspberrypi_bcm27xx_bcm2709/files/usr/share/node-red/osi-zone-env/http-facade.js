@@ -415,6 +415,18 @@ async function buildWaterEnvironment(zone, deviceRows, local, agronomic, forecas
   };
 }
 
+// Column names, lower case because SQLite ignores their case. Read on each
+// request: nothing is shared between databases. An empty result, also after a
+// failed read, means every ADD COLUMN is attempted.
+async function columnNames(table) {
+  try {
+    const rows = await q('PRAGMA table_info(' + table + ')');
+    return new Set(rows.map((row) => String(row.name).toLowerCase()));
+  } catch (error) {
+    node.warn('zone-env compatibility schema read failed: ' + table + ': ' + String(error && error.message || error));
+    return new Set();
+  }
+}
 async function ensureSchema() {
   const migrations = [
     'ALTER TABLE irrigation_zones ADD COLUMN timezone TEXT DEFAULT \'UTC\'',
@@ -434,10 +446,15 @@ async function ensureSchema() {
     'CREATE TABLE IF NOT EXISTS zone_weather_cache(zone_id INTEGER NOT NULL,cache_key TEXT NOT NULL,source TEXT,payload_json TEXT NOT NULL,observed_at TEXT,fetched_at TEXT NOT NULL,expires_at TEXT NOT NULL,PRIMARY KEY(zone_id,cache_key),FOREIGN KEY(zone_id) REFERENCES irrigation_zones(id) ON DELETE CASCADE)',
     "CREATE TABLE IF NOT EXISTS valve_actuation_expectations(expectation_id TEXT PRIMARY KEY,device_eui TEXT NOT NULL,zone_id INTEGER,command_id TEXT,effect_key TEXT,commanded_at TEXT NOT NULL,commanded_duration_seconds INTEGER NOT NULL,expected_close_at TEXT NOT NULL,flow_rate_lpm REAL,flow_rate_source TEXT,estimated_gross_liters REAL,volume_source TEXT NOT NULL DEFAULT 'unknown',observed_open_at TEXT,observed_close_at TEXT,reconciliation_state TEXT NOT NULL DEFAULT 'PENDING_OBSERVATION',cancel_reason TEXT,created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
   ];
+  const present = { irrigation_zones: await columnNames('irrigation_zones'), devices: await columnNames('devices') };
   for (const sql of migrations) {
+    const added = /^ALTER TABLE (\w+) ADD COLUMN (\w+) /.exec(sql);
+    if (added && present[added[1]].has(added[2])) continue;
     try { await run(sql); } catch (error) {
-      const expected = /^duplicate column name:/i.test(String(error && error.message || error)) && /^ALTER TABLE /.test(sql);
-      node.warn('zone-env compatibility DDL ' + (expected ? 'already present: ' : 'failed: ') + sql + ': ' + String(error && error.message || error));
+      const message = String(error && error.message || error);
+      // The column can appear between the read above and this statement.
+      if (added && /^(?:SQLITE_ERROR: )?duplicate column name:/i.test(message)) continue;
+      node.warn('zone-env compatibility DDL failed: ' + sql + ': ' + message);
     }
   }
 }
