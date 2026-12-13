@@ -41,7 +41,7 @@ function assertArmedOnce(live, next = at('07-01T06:00')) {
   assert.equal(live.clock.intervals(), 1, 'one poll');
 }
 
-const decisions = (live) => live.state.decisions.map((d) => [d.at, d.zone, d.flag]);
+const decisions = (live) => live.state.decisions.map((d) => [d.at, d.zone, d.flag]).sort((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1]);
 const each = (when, flag, zones) => zones.map((id) => [when, id, flag]);
 const outcome = (zones, action, reason) => zones.map((zone) => ({ zone, action, ...(reason ? { reason } : {}) }));
 const events = (live) => live.events().map((e) => (e.action === 'SKIP' ? e : { zone: e.zone, action: e.action }));
@@ -227,11 +227,19 @@ function shippedShape() {
     ['0 2 * * *', '0 2 * * *', '0 8 * * *', '10 2 * * *'], 'the other four injects keep their crontabs');
 }
 
+// Negative controls on the scratch flow (test-tz1-s3-controls.js).
+const flowControls = {
+  'strip-flag-zone-2': (flow) => flow.map((n) => (n.id !== ID.meanQuery ? n : {
+    ...n, func: 'if (msg.payload && msg.payload.zone_id === 2) delete msg._zoneChangeCheck;\n' + n.func,
+  })),
+};
+
 async function runCase(name) {
   const [options, body] = cases[name];
+  const control = process.env.OSI_TZ1_FLOW_CONTROL;
   let live;
   try {
-    live = await boot(options);
+    live = await boot(control ? { ...options, flow: flowControls[control] } : options);
     await body(live);
     assert.deepEqual(live.clock.escaped.map(String), [], 'an error escaped into a timer callback');
     console.log(`[PASS] ${name} node-red ${live.version}`);

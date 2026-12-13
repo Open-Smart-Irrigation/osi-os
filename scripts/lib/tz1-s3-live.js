@@ -185,6 +185,8 @@ module.exports = { ...real, Database: class {
   let failure;
   RED.start().catch((e) => { failure = e; });
   // Start-up waits on timers of its own, so pump the fake clock until it is up.
+  // The clock is not wound back afterwards: that would leave the inject's once
+  // timer beyond reach, so boot at a time well away from a check.
   const deadline = RealDate.now() + 30000;
   while (!up) {
     if (failure) throw failure;
@@ -192,7 +194,6 @@ module.exports = { ...real, Database: class {
     await clock.advance(5);
     await sleep(5);
   }
-  clock.set(now);
 
   const fromInject = createRequire(Object.keys(require.cache).find((k) => k.endsWith('/core/common/20-inject.js')));
   const cronos = fromInject('cronosjs');
@@ -227,7 +228,15 @@ module.exports = { ...real, Database: class {
       }
       await clock.advanceTo(RealDate.parse(at) + 5000);
     },
-    events: () => rows('SELECT irrigation_zone_id AS zone, action, reason FROM irrigation_events ORDER BY id'),
+    // One check writes one row per zone, in whatever order the split messages
+    // finish, so order by zone within each check. (created_at is SQLite's own
+    // clock, not the fake one.)
+    events() {
+      const all = rows('SELECT irrigation_zone_id AS zone, action, reason FROM irrigation_events ORDER BY id');
+      const out = [];
+      for (let i = 0; i < all.length; i += zones.length) out.push(...all.slice(i, i + zones.length).sort((a, b) => a.zone - b.zone));
+      return out;
+    },
     lastTriggered: (id, value) => sql(`UPDATE irrigation_schedules SET last_triggered_at=${literal(value)} WHERE irrigation_zone_id=${id};`),
     async redeploy(type, change2 = (f) => f) {
       const next = change2(structuredClone(flow));
