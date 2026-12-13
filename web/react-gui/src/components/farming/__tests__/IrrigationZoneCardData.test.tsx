@@ -78,6 +78,8 @@ const FIXED: Record<string, string> = {
   'zone.assignDevice': 'Assign Device',
   'zone.deleteZone': 'Delete Zone',
   'addMenu.activity': 'Log activity',
+  'zoneConfig.cropOther': 'Other crop',
+  'zoneConfig.soil.clay_loam': 'Clay loam',
 };
 
 vi.mock('react-i18next', () => ({
@@ -558,5 +560,25 @@ describe('IrrigationZoneCard module-gated entry points', () => {
     renderCard();
 
     expect(screen.queryByRole('link', { name: /data/i })).not.toBeInTheDocument();
+  });
+});
+
+describe('IrrigationZoneCard context chips', () => {
+  it('shows the crop and soil labels, not the stored keys', () => {
+    renderCard([], { cropType: 'potato', soilType: 'clay_loam', variety: 'Test' });
+    expect(screen.getByText(/Potato — Test/)).toBeInTheDocument();
+    expect(screen.getByText(/Clay loam/)).toBeInTheDocument();
+    expect(screen.queryByText(/clay_loam/)).not.toBeInTheDocument();
+  });
+
+  it('uses the crop selector label for the other option', () => {
+    renderCard([], { cropType: 'Other' });
+    expect(screen.getByText(/Other crop/)).toBeInTheDocument();
+  });
+
+  it('keeps values outside the known lists as stored', () => {
+    renderCard([], { cropType: 'Heirloom Tomato', soilType: 'black earth' });
+    expect(screen.getByText(/Heirloom Tomato/)).toBeInTheDocument();
+    expect(screen.getByText(/black earth/)).toBeInTheDocument();
   });
 });

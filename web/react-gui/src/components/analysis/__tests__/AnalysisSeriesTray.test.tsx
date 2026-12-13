@@ -8,6 +8,9 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (k: string, o?: Record<string, unknown>) => {
       if (k === 'analysis.tray.unknownSite') return 'Unknown site';
+      // As i18next: a card type with a history label resolves to it, any other to its default.
+      if (k === 'history.cardType.environment') return 'Umgebung';
+      if (k.startsWith('history.cardType.')) return String(o?.defaultValue ?? k);
       if (k === 'analysis.tray.reason.unsupported') return 'Unsupported';
       if (k === 'analysis.tray.limit') return `limit ${String(o?.max)}`;
       if (k === 'analysis.tray.countLabel') return `${String(o?.count)} of ${String(o?.max)} selected`;
@@ -300,5 +303,19 @@ describe('AnalysisSeriesTray', () => {
       expect(screen.queryByRole('status')).not.toBeInTheDocument();
       expect(screen.getByText('Channel c').closest('button')).toBeEnabled();
     });
+  });
+});
+
+describe('AnalysisSeriesTray card types', () => {
+  it('names a card type with its history label and leaves one without a label as sent', () => {
+    render(<AnalysisSeriesTray channels={[
+      { ...channels[0]!, seriesId: 'env', cardType: 'environment', displayName: 'Air temperature' },
+      { ...channels[0]!, seriesId: 'health', cardType: 'device_health', displayName: 'Battery' },
+    ]} selectedIds={[]} onAdd={vi.fn()} onRemove={vi.fn()} />);
+    expect(screen.getByText('Umgebung')).toBeInTheDocument();
+    expect(screen.getByText('device_health')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'umgebung' } });
+    expect(screen.getByText('Umgebung')).toBeInTheDocument();
+    expect(screen.queryByText('device_health')).not.toBeInTheDocument();
   });
 });

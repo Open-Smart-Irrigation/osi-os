@@ -5,6 +5,7 @@ import type { IrrigationZone } from '../../types/farming';
 import { irrigationZonesAPI, zoneRainSourceAPI } from '../../services/api';
 import { initialRainGaugeChoice, type ZoneRainSource } from '../../utils/zoneRainSource';
 import { useSessionFence } from '../../contexts/AuthSessionDataBoundary';
+import { useModalFocus } from '../../hooks/useModalFocus';
 import {
   getDeviceLocationErrorMessage,
   getDeviceLocationSupport,
@@ -190,6 +191,10 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
   const [rainSource, setRainSource] = useState<ZoneRainSource | null>(null);
   const [rainSourceFailed, setRainSourceFailed] = useState(false);
   const [rainGauge, setRainGauge] = useState('');
+
+  // Focus starts on the dialog, not on a field, so a phone does not open a picker.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef, isOpen, onClose, 'self');
 
   const transferSources = transferSourceZones(zone, siblingZones);
   // Fills the form only; nothing is sent until the existing Save.
@@ -585,9 +590,16 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={id('title')}
+        className="bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto"
+      >
         <div className="flex items-center justify-between p-5 border-b border-[var(--border)]">
-          <h2 className="text-xl font-bold text-[var(--text)]">
+          <h2 id={id('title')} className="text-xl font-bold text-[var(--text)]">
             {t('zoneConfig.title', { zone: zone.name, defaultValue: 'Configure zone — {{zone}}' })}
           </h2>
           <button
@@ -613,22 +625,6 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
               <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={copyLocation} onChange={(event) => setCopyLocation(event.target.checked)} />{t('zoneConfig.copy.location', { defaultValue: 'Also copy location (latitude and longitude)' })}</label>
             </section>
           )}
-          {error && (
-            <div className="bg-red-50 border border-red-200 text-red-800 rounded-lg px-3 py-2 text-sm">
-              <p>{error}</p>
-              {partialSaveStages.length > 0 && (
-                <p className="mt-1">
-                  {t('zoneConfig.partialSave.saved', { defaultValue: 'Saved:' })}{' '}
-                  {partialSaveStages.map((stage) => t(`zoneConfig.partialSave.${stage}`, {
-                    defaultValue: stage === 'config'
-                      ? 'Zone settings'
-                      : stage === 'calibration' ? 'Irrigation calibration' : 'Zone location',
-                  })).join(', ')}
-                </p>
-              )}
-            </div>
-          )}
-
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 p-4">
             <DataExportSection zoneId={zone.id} todayIso={todayIso} />
           </div>
@@ -651,7 +647,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
                 id={id('crop')}
                 value={cropType}
                 onChange={e => setCropType(e.target.value)}
-                className="flex-1 bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm"
+                className="flex-1 min-w-0 bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm"
               >
                 <option value="">{t('zoneConfig.selectCrop', { defaultValue: '— Select crop —' })}</option>
                 {hasLegacyCrop && <option value={cropType}>{cropType}</option>}
@@ -674,7 +670,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
                 value={variety}
                 onChange={e => setVariety(e.target.value)}
                 placeholder={t('zoneConfig.varietyPlaceholder', { defaultValue: 'Variety (optional)' })}
-                className="flex-1 bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm placeholder:text-[var(--text-tertiary)]"
+                className="flex-1 min-w-0 bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm placeholder:text-[var(--text-tertiary)]"
               />
             </div>
           </div>
@@ -1026,22 +1022,44 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
           </div>
         </div>
 
-        <div className="flex gap-2 justify-end p-5 border-t border-[var(--border)]">
-          <button
-            onClick={onClose}
-            className="bg-[var(--secondary-bg)] hover:bg-[var(--border)] text-[var(--text)] px-5 py-2 rounded-lg text-sm font-semibold"
-          >
-            {tc('cancel')}
-          </button>
-          <button
-            onClick={handleSave}
-            disabled={saving}
-            className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] disabled:opacity-60 text-[var(--on-primary)] px-5 py-2 rounded-lg text-sm font-semibold"
-          >
-            {saving
-              ? t('zoneConfig.saving', { defaultValue: 'Saving…' })
-              : t('zoneConfig.save', { defaultValue: 'Save' })}
-          </button>
+        {/* A save error sits with the Save button and pins to the bottom edge, so it
+            is in view wherever the form is scrolled. */}
+        <div
+          data-testid="zone-config-footer"
+          className={`p-5 border-t border-[var(--border)] ${error ? 'sticky bottom-0 bg-[var(--card)]' : ''}`}
+        >
+          {error && (
+            <div role="alert" className="mb-3 max-h-[30vh] overflow-y-auto bg-red-50 border border-red-200 text-red-800 rounded-lg px-3 py-2 text-sm">
+              <p>{error}</p>
+              {partialSaveStages.length > 0 && (
+                <p className="mt-1">
+                  {t('zoneConfig.partialSave.saved', { defaultValue: 'Saved:' })}{' '}
+                  {partialSaveStages.map((stage) => t(`zoneConfig.partialSave.${stage}`, {
+                    defaultValue: stage === 'config'
+                      ? 'Zone settings'
+                      : stage === 'calibration' ? 'Irrigation calibration' : 'Zone location',
+                  })).join(', ')}
+                </p>
+              )}
+            </div>
+          )}
+          <div className="flex gap-2 justify-end">
+            <button
+              onClick={onClose}
+              className="bg-[var(--secondary-bg)] hover:bg-[var(--border)] text-[var(--text)] px-5 py-2 rounded-lg text-sm font-semibold"
+            >
+              {tc('cancel')}
+            </button>
+            <button
+              onClick={handleSave}
+              disabled={saving}
+              className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] disabled:opacity-60 text-[var(--on-primary)] px-5 py-2 rounded-lg text-sm font-semibold"
+            >
+              {saving
+                ? t('zoneConfig.saving', { defaultValue: 'Saving…' })
+                : t('zoneConfig.save', { defaultValue: 'Save' })}
+            </button>
+          </div>
         </div>
       </div>
     </div>

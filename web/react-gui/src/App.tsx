@@ -10,7 +10,7 @@ import { HistoryDashboard } from './pages/HistoryDashboard';
 import { HistoryCardDetailPage } from './pages/HistoryCardDetailPage';
 import { AccountLink } from './pages/AccountLink';
 import { SettingsPage } from './pages/SettingsPage';
-import { GatewayRestartBanner } from './components/GatewayRestartBanner';
+import { SignedInRestartBanner } from './components/SignedInRestartBanner';
 import { AdminOnly } from './components/AdminOnly';
 import { UsersPage } from './pages/admin/UsersPage';
 import { GrantsPage } from './pages/admin/GrantsPage';
@@ -41,7 +41,7 @@ function App() {
   return (
     <AppProviders>
         <ScopeStatusBanner />
-        <GatewayRestartBanner />
+        <SignedInRestartBanner />
           <Routes>
           {/* Public Routes */}
           <Route path="/login" element={<Login />} />

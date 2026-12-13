@@ -467,3 +467,48 @@ describe('ZoneConfigModal measurement method selector', () => {
     expect(irrigationZonesAPI.updateCalibration).not.toHaveBeenCalled();
   });
 });
+
+describe('ZoneConfigModal layout and dialog behaviour', () => {
+  const renderModal = (onClose = vi.fn()) =>
+    render(React.createElement(ZoneConfigModal, { isOpen: true, zone, onClose, onSaved: vi.fn() }));
+
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  // jsdom has no layout: a flex item only shrinks below its content width with min-w-0.
+  it('lets the crop select and the variety field shrink inside their row', () => {
+    renderModal();
+    expect(screen.getByLabelText('Crop')).toHaveClass('flex-1', 'min-w-0');
+    expect(screen.getByLabelText('Variety')).toHaveClass('flex-1', 'min-w-0');
+  });
+
+  it('is a modal dialog named by its title that takes focus and closes on Escape', () => {
+    const onClose = vi.fn();
+    renderModal(onClose);
+    const dialog = screen.getByRole('dialog', { name: 'Configure zone — North Block' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(dialog).toHaveFocus();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('announces a save error in the footer, which stays in view while the error shows', async () => {
+    renderModal();
+    const save = screen.getByRole('button', { name: 'Save' });
+    const footer = save.closest('[data-testid="zone-config-footer"]') as HTMLElement;
+    expect(footer).not.toBeNull();
+    expect(footer).not.toHaveClass('sticky');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Measurement method'), { target: { value: 'catch_cups' } });
+    fireEvent.click(save);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Flow rate (L/min) is required to save irrigation calibration.');
+    expect(footer).toContainElement(alert);
+    expect(footer).toHaveClass('sticky', 'bottom-0');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
+});

@@ -20,6 +20,7 @@ import { EnvironmentCard } from './environment/EnvironmentCard';
 import { RainGaugeAmbiguityBanner } from './environment/RainGaugeAmbiguityBanner';
 import { rainCoverageNote } from './environment/WaterTab';
 import { ZoneConfigModal } from './ZoneConfigModal';
+import { cropById, formCropValue } from '../../agronomy/cropKc';
 import { AdvancedScheduleDrawer } from './AdvancedScheduleDrawer';
 import { IrrigationPolicyEditor } from './IrrigationPolicyEditor';
 import { useTranslation } from 'react-i18next';
@@ -282,6 +283,9 @@ export const IrrigationZoneCard: React.FC<IrrigationZoneCardProps> = ({
   const schedMetric = zone.schedule?.triggerMetric ?? zone.schedule?.trigger_metric;
   const schedEnabled = zone.schedule?.enabled ?? false;
   const cropType = zone.cropType;
+  const cropLabel = formCropValue(cropType) === 'other'
+    ? t('zoneConfig.cropOther', { defaultValue: 'Other crop' })
+    : cropById(cropType)?.label ?? cropType;
   const soilType = zone.soilType;
   // The card, the trigger form and the scheduler must all be talking about the
   // same channel: one screen used to say "56.5 kPa · Moderate" above a form
@@ -523,12 +527,12 @@ export const IrrigationZoneCard: React.FC<IrrigationZoneCardProps> = ({
       <div className="flex flex-wrap gap-2 mb-4">
         {cropType && (
           <span className="inline-flex items-center gap-1 bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] text-xs px-2.5 py-1 rounded-full">
-            <span>🌱</span> {cropType}{(zone.variety) ? ` — ${zone.variety}` : ''}
+            <span>🌱</span> {cropLabel}{(zone.variety) ? ` — ${zone.variety}` : ''}
           </span>
         )}
         {soilType && (
           <span className="inline-flex items-center gap-1 bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] text-xs px-2.5 py-1 rounded-full">
-            <span>⛰</span> {soilType}
+            <span>⛰</span> {t(`zoneConfig.soil.${soilType}`, { defaultValue: soilType })}
           </span>
         )}
         {hasDendroDevices && (

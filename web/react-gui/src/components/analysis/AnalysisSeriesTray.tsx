@@ -100,6 +100,10 @@ function channelName(channel: AnalysisCatalogEntry): string {
   return channel.displayName;
 }
 
+function cardTypeLabel(t: AnalysisTranslate, cardType: string) {
+  return t(`history.cardType.${cardType}`, { ns: 'history', defaultValue: cardType });
+}
+
 function renderDestination(source: DeviceSource, modules: GatewayModuleFlags | null | undefined, t: AnalysisTranslate) {
   if (source.destination !== 'network') return null;
   if (modules === null || modules === undefined) {
@@ -116,7 +120,7 @@ function renderDestination(source: DeviceSource, modules: GatewayModuleFlags | n
 }
 
 export function AnalysisSeriesTray({ channels, sources, gatewayModules, selectedIds, onAdd, onRemove, maxSelected, onClear }: AnalysisSeriesTrayProps) {
-  const { t: translate } = useTranslation();
+  const { t: translate } = useTranslation(['common', 'history']);
   const t = translate as AnalysisTranslate;
   const [query, setQuery] = useState('');
   const trayId = useId();
@@ -126,8 +130,8 @@ export function AnalysisSeriesTray({ channels, sources, gatewayModules, selected
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return channels;
-    return channels.filter((c) => `${c.zoneName ?? ''} ${c.displayName} ${c.deviceName ?? ''} ${c.hubEui ?? ''} ${c.cardType} ${c.channelKey} ${c.deviceSourceId ?? ''}`.toLowerCase().includes(q));
-  }, [channels, query]);
+    return channels.filter((c) => `${c.zoneName ?? ''} ${c.displayName} ${c.deviceName ?? ''} ${c.hubEui ?? ''} ${c.cardType} ${cardTypeLabel(t, c.cardType)} ${c.channelKey} ${c.deviceSourceId ?? ''}`.toLowerCase().includes(q));
+  }, [channels, query, t]);
   const visibleSources = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return sources;
@@ -183,7 +187,7 @@ export function AnalysisSeriesTray({ channels, sources, gatewayModules, selected
                         'flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] focus-visible:ring-offset-1',
                         disabled ? 'cursor-not-allowed border-[var(--border)] bg-[var(--surface)] text-[var(--text-disabled)]' : isSelected ? 'border-[var(--primary)] bg-[var(--card)] text-[var(--text)]' : 'border-[var(--border)] bg-[var(--card)] text-[var(--text-secondary)] hover:bg-[var(--secondary-bg)]',
                       ].join(' ')}>
-                        <span className="min-w-0 flex-1"><span className="block truncate font-medium">{channelName(c)}</span><span className="block truncate text-xs text-[var(--text-tertiary)]">{c.cardType}</span>{disabled && reasonKey ? <span className="block truncate text-xs text-[var(--text-tertiary)]">{t(reasonKey)}</span> : null}</span>
+                        <span className="min-w-0 flex-1"><span className="block truncate font-medium">{channelName(c)}</span><span className="block truncate text-xs text-[var(--text-tertiary)]">{cardTypeLabel(t, c.cardType)}</span>{disabled && reasonKey ? <span className="block truncate text-xs text-[var(--text-tertiary)]">{t(reasonKey)}</span> : null}</span>
                         {c.unit ? <span className="shrink-0 rounded bg-[var(--surface)] px-1.5 py-0.5 text-xs text-[var(--text-secondary)]">{c.unit}</span> : null}
                         <span className="w-4 shrink-0 text-[var(--primary)]" aria-hidden>{isSelected ? '✓' : ''}</span>
                       </button>
