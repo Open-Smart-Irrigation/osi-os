@@ -13,7 +13,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { ROOT, PROFILES, execute } = require('./lib/daily-scheduler-harness');
 const { cases } = require('./lib/daily-scheduler-cases');
-const { rows, reverted } = require('./lib/tz1-t4-rows');
+const { rows, reverted, stale } = require('./lib/tz1-t4-rows');
 const legacy = require('./fixtures/daily-scheduler/legacy-nodes.json');
 
 const HOUR = 3600000;
@@ -165,6 +165,32 @@ for (const profile of PROFILES) {
       const outs = [[A, undefined], [B, true], [C, true], [D, undefined]].map(([when, flag]) => tick(profile, db, metric, Date.parse(when), flag));
       assert.deepEqual(outs.map((o) => o.watered), [true, true, false, true]);
       assert.equal(outs[2].reason, REASON);
+    });
+  }
+
+  // ── T8: watering counts when the stored row is stale ───────────────────────
+  // Same UTC date: main's date rule holds C. Other UTC date: exactly one extra
+  // against the stored row, which runs no C. Traces a-c run no extra check.
+  const counts = {
+    SAME_UTC_DATE: [true, true, false, true], OTHER_UTC_DATE: [true, true, true, true],
+    TRACE_A: [true, true], TRACE_B: [true, true], TRACE_C: [true, true],
+  };
+  for (const metric of METRICS) {
+    test(`T8 ${profile} ${metric}: stale-row watering counts`, () => {
+      const decideAt = (checks) => {
+        const db = farm(metric);
+        return checks.map(([when, flag]) => tick(profile, db, metric, Date.parse(when), flag || undefined));
+      };
+      for (const [name, checks] of Object.entries(stale)) {
+        const outs = decideAt(checks);
+        assert.deepEqual(outs.map((o) => o.watered), counts[name], name);
+      }
+      assert.equal(decideAt(stale.SAME_UTC_DATE)[2].reason, 'clock_jump_backward_suppressed');
+      // With the row stored, C does not run.
+      const watered = (checks) => decideAt(checks).filter((o) => o.watered).length;
+      const storedRow = (checks) => checks.filter((_, i) => i !== 2);
+      assert.equal(watered(stale.SAME_UTC_DATE) - watered(storedRow(stale.SAME_UTC_DATE)), 0);
+      assert.equal(watered(stale.OTHER_UTC_DATE) - watered(storedRow(stale.OTHER_UTC_DATE)), 1);
     });
   }
 

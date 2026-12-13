@@ -25,4 +25,15 @@ const rows = [
 // UTC -> Zurich, the saved zone removed again between A and B: A, B, C, D.
 const reverted = [at('07-01T06:00'), at('07-02T04:00'), at('07-02T06:00'), at('07-03T06:00')];
 
-module.exports = { rows, reverted };
+// T8 stale row (section 4 and traces a-c): B's row was never stored, then a
+// restart. The checks that run, as [instant, flagged].
+// test-tz1-s1-changeover.js proves them; test-tz1-s2-twelve-hour.js decides.
+const stale = {
+  SAME_UTC_DATE: [[at('07-01T06:00'), false], [at('07-02T04:00'), true], [at('07-02T06:00'), false], [at('07-03T04:00'), true]],
+  OTHER_UTC_DATE: [[at('07-01T00:30'), false], [at('07-01T23:00'), true], [at('07-02T00:30'), false], [at('07-02T23:00'), true]],
+  TRACE_A: [[at('10-23T04:00'), false], [at('10-25T06:00'), false]],
+  TRACE_B: [[at('10-31T11:00'), false], [at('11-02T11:00'), false]],
+  TRACE_C: [[at('07-02T04:00'), false], [at('07-04T04:00'), false]],
+};
+
+module.exports = { rows, reverted, stale };

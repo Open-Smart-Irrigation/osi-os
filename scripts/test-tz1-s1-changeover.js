@@ -9,7 +9,7 @@
 
 const assert = require('node:assert/strict');
 const { run, MAIN_ID } = require('./lib/tz1-s1-rig');
-const { rows, reverted } = require('./lib/tz1-t4-rows');
+const { rows, reverted, stale } = require('./lib/tz1-t4-rows');
 
 const HOUR = 3600000;
 const at = (s) => `2026-${s}:00.000Z`;
@@ -278,6 +278,10 @@ run(__filename, { siblings: true, main: true }, (test) => {
   });
 
   // Stale row after B: B ran, the row was never stored, restart before C.
+  function assertChecks(rig, checks) {
+    assert.deepEqual(rig.times(), checks.map(([when]) => when));
+    assert.deepEqual(flagged(rig), checks.filter(([, flag]) => flag).map(([when]) => when));
+  }
   const { sameLogicalWindow } = require(process.env.OSI_TZ1_SCHEDULER_DIR ||
     `../conf/${process.env.OSI_X1_PROFILE || 'full_raspberrypi_bcm27xx_bcm2712'}/files/usr/share/node-red/osi-daily-scheduler`);
 
@@ -286,8 +290,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
     await boot(rig, { now: '2026-07-01T05:00:00Z', zone: 'Europe/Zurich' });
     await outage(rig, '2026-07-02T04:30:00Z', '2026-07-02T05:00:00Z');
     await to(rig, '2026-07-03T04:00:05Z');
-    assert.deepEqual(rig.times(), [at('07-01T06:00'), at('07-02T04:00'), at('07-02T06:00'), at('07-03T04:00')]);
-    assert.deepEqual(flagged(rig), [at('07-02T04:00'), at('07-03T04:00')], 'C is unflagged and changes over again');
+    assertChecks(rig, stale.SAME_UTC_DATE); // C is unflagged and changes over again
     assert.equal(sameLogicalWindow(Date.parse(at('07-02T06:00')), at('07-02T04:00')), true);
   });
 
@@ -296,7 +299,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
     await boot(rig, { now: '2026-07-01T00:00:00Z', row: 'Asia/Kolkata', zone: 'Asia/Bangkok' });
     await outage(rig, '2026-07-01T23:10:00Z', '2026-07-01T23:30:00Z');
     await to(rig, '2026-07-02T23:00:05Z');
-    assert.deepEqual(rig.times(), [at('07-01T00:30'), at('07-01T23:00'), at('07-02T00:30'), at('07-02T23:00')]);
+    assertChecks(rig, stale.OTHER_UTC_DATE);
     assert.equal(sameLogicalWindow(Date.parse(at('07-02T00:30')), at('07-01T23:00')), false);
   });
 
@@ -313,7 +316,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
     await boot(rig, { now: '2026-10-23T03:00:00Z', tz: 'Antarctica/Troll', row: 'Antarctica/Troll', zone: 'UTC' });
     await outage(rig, '2026-10-23T04:30:00Z', '2026-10-24T04:30:00Z');
     await to(rig, '2026-10-25T06:00:05Z');
-    assert.deepEqual(rig.times(), [at('10-23T04:00'), at('10-25T06:00')]);
+    assertChecks(rig, stale.TRACE_A);
     assert.deepEqual(main(rig), rig.times());
     assert.equal(hours(...rig.times()), 50);
   });
@@ -326,7 +329,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
   test('T8_TRACE_B_ONLINE_AT_C_STALE_ROW', async (rig) => {
     rig.db.failWrite = () => true;
     await traceB(rig, '2026-11-02T11:00:05Z'); // D; it then changes over again
-    assert.deepEqual(rig.times(), [at('10-31T11:00'), at('11-02T11:00')]);
+    assertChecks(rig, stale.TRACE_B);
     assert.deepEqual(main(rig), [at('10-31T11:00'), at('11-01T11:00'), at('11-02T11:00')]);
     assert.equal(hours(...rig.times()), 48);
   });
@@ -340,7 +343,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
     await boot(rig, { now: '2026-07-02T03:00:00Z', tz, row: 'Europe/Zurich', zone: 'Africa/Kampala' });
     await outage(rig, '2026-07-03T02:30:00Z', '2026-07-03T05:00:00Z');
     await to(rig, '2026-07-04T06:00:05Z');
-    assert.deepEqual(rig.times(), [at('07-02T04:00'), at('07-04T04:00')]);
+    assertChecks(rig, stale.TRACE_C);
   }
   test('T8_TRACE_C_PROCESS_ZONE_UTC_MAIN_FIRES_P', async (rig) => {
     await traceC(rig, 'UTC');
