@@ -94,7 +94,7 @@ const scratchFlow = [
   { id: SQLITE_ID, type: X2_SINK_TYPE, z: SCHED_TAB_ID, x: 900, y: 120, wires: [] },
 ];
 
-const TMPDIR = path.join('/home/phil/builds/ftz1-r6-preflight.48KQOPDX', 't2f-scratch');
+const TMPDIR = path.join(process.env.OSI_X1_SCRATCH || require('node:os').tmpdir(), 't2f-scratch');
 fs.mkdirSync(TMPDIR, { recursive: true });
 const userDir = fs.mkdtempSync(path.join(TMPDIR, 'nrd-'));
 

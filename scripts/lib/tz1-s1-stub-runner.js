@@ -51,7 +51,7 @@ module.exports = async function runStub({ tag, profile, flowsPath, schedulerPath
     { id: SQLITE_ID, type: SINK_TYPE, z: SCHED_TAB_ID, x: 900, y: 120, wires: [] },
   ];
 
-  const SCRATCH = '/home/phil/builds/ftz1-r6-preflight.48KQOPDX/t1t3-scratch';
+  const SCRATCH = path.join(process.env.OSI_X1_SCRATCH || require('node:os').tmpdir(), 't1t3-scratch');
   fs.mkdirSync(SCRATCH, { recursive: true });
   const userDir = fs.mkdtempSync(path.join(SCRATCH, `nrd-${tag.toLowerCase()}-`));
 
