@@ -20,12 +20,20 @@ Do this on every gateway before its first upgrade, after the owner of the host h
 
 ```sh
 sqlite3 -readonly /data/db/farming.db "SELECT value FROM app_settings WHERE key='gateway_timezone';"
-pid=$(pgrep -f '[n]ode-red' | head -n 1)
-tr '\0' '\n' < /proc/$pid/environ | grep '^TZ=' || echo 'TZ not set'
-( unset TZ; node -e "console.log(Intl.DateTimeFormat().resolvedOptions().timeZone, new Date(2027,0,15,6).toISOString(), new Date(2027,6,15,6).toISOString())" )
+pid=$(ubus call service list '{"name":"node-red"}' | jsonfilter -e '@["node-red"].instances.*.pid')
+node - "$pid" <<'JS'
+const pid = process.argv[2];
+if (!/^[1-9][0-9]*$/.test(pid)) throw Error('Expected one running Node-RED instance');
+const tz = require('fs').readFileSync('/proc/' + pid + '/environ', 'utf8')
+  .split('\0').find(entry => entry.startsWith('TZ='));
+if (tz === undefined) delete process.env.TZ;
+else process.env.TZ = tz.slice(3);
+console.log(Intl.DateTimeFormat().resolvedOptions().timeZone,
+  new Date(2027, 0, 15, 6).toISOString(), new Date(2027, 6, 15, 6).toISOString());
+JS
 ```
 
-The last line prints the process zone, then 06:00 process time in January and in July, written in UTC. If the third command printed a `TZ=` value, replace `unset TZ` with `export TZ='<value>'`. Read the saved zone from the table: the settings page shows `UTC` when nothing is saved, and saving it as shown stores `UTC`.
+Stop if either check fails. The Node command prints the process zone and the UTC times for 06:00 in January and July. Use the database result for the saved zone. The settings page shows `UTC` when nothing is saved, and saving it as shown stores `UTC`.
 
 | Saved zone | Process zone | Action |
 |---|---|---|
@@ -60,7 +68,7 @@ A working start logs `F-TZ-1: armed, next check <UTC time>`, newer than the last
 sqlite3 -readonly /data/db/farming.db "SELECT value FROM app_settings WHERE key='daily_irrigation_tick';"
 ```
 
-Without an armed line, no daily check is scheduled. Deploy the same release again. If the line is still missing, roll back.
+If the armed line is missing, treat the schedule as unconfirmed. Check the window in step 2 before deploying the same release again. If the line is still missing, roll back.
 
 ## The transition: accepted behaviour
 
@@ -78,7 +86,7 @@ A skip can stretch the time between two waterings to about 37 h (38 h with `Anta
 These cases were also accepted:
 
 - **Gateway off at the first new-zone check.** That check is lost. Moving from UTC to the Zurich or Kampala zones, the two checks that do run are then 45 to 47 h apart. The worst zone pair calculated gives 50 h.
-- **Restart before the new zone was stored** (a failed write or a power cut). The change happens a second time, which can cost one check or allow one extra watering.
+- **Restart before the new zone was stored** (a failed write or a power cut). The change can happen a second time, costing one check or allowing one extra watering. For example, in July a gateway moving from Zurich to Kampala checks at 04:00 UTC. If it keeps the Zurich row and is off from 02:30 to 05:00 UTC the next day, it misses both 03:00 and 04:00. Its next check is at 04:00 the following day, a 48-hour gap. The previous build running in UTC would have checked at 06:00 on the day of the outage.
 - **The check fails to arm.** One error is logged and no check runs. Some failures retry every 60 s; a failure to find the inject or the Node-RED runtime needs a redeploy or restart. Step 4 is how you notice.
 - **The watering command failed or was never sent** before a skip. The skip relies on the gateway's record of the decision to water.
 
