@@ -249,6 +249,19 @@ describe('fan control state is the gateway\'s, not the click\'s', () => {
     expect(fanButton('fanMedium').className).toContain('bg-[var(--primary)]');
   });
 
+  it('clears the last speed when PWM becomes unreadable', async () => {
+    apiMocks.getStats
+      .mockResolvedValueOnce({ ...baseStats, fan_value: 128, fan_control_mode: 'manual' })
+      .mockResolvedValueOnce({ ...baseStats, fan_value: null, fan_control_mode: 'manual' });
+    await renderPanel();
+    const current = screen.getByText('systemPanel.fanCurrent', { exact: false });
+    expect(current).toHaveTextContent('128');
+    fireEvent.click(fanButton('fanLow'));
+    await waitFor(() => expect(current).toHaveTextContent('—'));
+    expect(current).not.toHaveTextContent('fanOff');
+    expect(fanButton('fanMedium').className).not.toContain('bg-[var(--primary)]');
+  });
+
   it('does not claim the requested speed when the kernel took it back', async () => {
     apiMocks.getStats
       .mockResolvedValueOnce({ ...baseStats, fan_value: 0, fan_control_mode: 'auto' })

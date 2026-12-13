@@ -49,7 +49,7 @@ export const SystemPanel: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
-  const [fanSpeed, setFanSpeed] = useState<number>(0);
+  const fanSpeed = stats?.fan_value ?? null;
   const [fanBusy, setFanBusy] = useState(false);
   const [fanError, setFanError] = useState<string | null>(null);
 
@@ -63,7 +63,6 @@ export const SystemPanel: React.FC = () => {
       setStats(data);
       setLastUpdated(new Date());
       setError(null);
-      if (data.fan_value !== null) setFanSpeed(data.fan_value);
     } catch (e: any) {
       setError(e.response?.data?.error || e.message || t('systemPanel.loadError'));
     } finally {
@@ -208,8 +207,8 @@ export const SystemPanel: React.FC = () => {
             {stats.fan_available ? (
               <>
                 <p className="text-[var(--text)] text-sm mb-2">
-                  {t('systemPanel.fanCurrent')} <strong>{fanSpeed === 0 ? t('systemPanel.fanOff') : fanSpeed >= 255 ? t('systemPanel.fanMax') : fanSpeed}</strong>
-                  {stats.fan_mode === 'pwm' && <span className="text-[var(--text-tertiary)]"> / 255</span>}
+                  {t('systemPanel.fanCurrent')} <strong>{fanSpeed === null ? '—' : fanSpeed === 0 ? t('systemPanel.fanOff') : fanSpeed >= 255 ? t('systemPanel.fanMax') : fanSpeed}</strong>
+                  {fanSpeed !== null && stats.fan_mode === 'pwm' && <span className="text-[var(--text-tertiary)]"> / 255</span>}
                 </p>
                 {fanMode && (
                   <p className="text-[var(--text-tertiary)] text-xs mb-2" data-testid="fan-control-mode">

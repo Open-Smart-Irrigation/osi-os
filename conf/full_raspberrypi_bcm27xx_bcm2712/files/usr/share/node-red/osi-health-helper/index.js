@@ -716,32 +716,38 @@ function readTrimmed(fs, file) {
 // disabled or on user_space. Anything else, including a mode or policy that
 // cannot be read, is 'unknown' and is treated as unsafe by the callers.
 function zoneState(mode, policy) {
+  if (!mode || !policy) return 'unknown';
   if (mode === 'disabled' || policy === 'user_space') return 'manual';
   if (mode === 'enabled' && policy !== null) return 'auto';
   return 'unknown';
 }
 
 // The thermal zone whose cooling device is the pwm-fan, with its current
-// control state; null when none is bound (Pi 4, unbound driver, no sysfs).
+// control state. Only a complete scan can establish an unbound fan.
 function resolveThermalZone(fs) {
   let zones;
   try {
     zones = fs.readdirSync(THERMAL_ROOT);
-  } catch (_) {
-    return null;
+  } catch (error) {
+    return { state: 'unknown', lookupError: error };
   }
+  let lookupError;
   for (const zoneName of zones) {
     if (!/^thermal_zone\d+$/.test(zoneName)) continue;
     const zonePath = THERMAL_ROOT + '/' + zoneName;
     let entries;
     try {
       entries = fs.readdirSync(zonePath);
-    } catch (_) {
+    } catch (error) {
+      lookupError = error;
       continue;
     }
     for (const entry of entries) {
       if (!/^cdev\d+$/.test(entry)) continue;
-      if (readTrimmed(fs, zonePath + '/' + entry + '/type') !== 'pwm-fan') continue;
+      const typePath = zonePath + '/' + entry + '/type';
+      const type = readTrimmed(fs, typePath);
+      if (!type) lookupError = new Error('cannot read ' + typePath);
+      if (type !== 'pwm-fan') continue;
       const mode = readTrimmed(fs, zonePath + '/mode');
       const policy = readTrimmed(fs, zonePath + '/policy');
       const available = (readTrimmed(fs, zonePath + '/available_policies') || '').split(/\s+/).filter(Boolean);
@@ -756,7 +762,7 @@ function resolveThermalZone(fs) {
       };
     }
   }
-  return null;
+  return lookupError ? { state: 'unknown', lookupError } : null;
 }
 
 function readZoneTempC(fs, zone) {
@@ -813,6 +819,9 @@ function handBackToKernel(fs, ctrl, target, tempC) {
     const pwm = tempC !== null && tempC < FAN_IDLE_C ? '0' : String(FAN_SAFE_PWM);
     try {
       fs.writeFileSync(ctrl.path + '/pwm1', pwm);
+      if (target.policy === 'user_space' && readTrimmed(fs, ctrl.path + '/pwm1') !== pwm) {
+        pwmError = new Error('PWM hand-back could not be confirmed');
+      }
     } catch (e) {
       pwmError = e;
     }
@@ -839,7 +848,7 @@ function readFanState(fs, probe) {
   let value = null;
   try {
     value = ctrl.type === 'hwmon'
-      ? (parseInt(String(fs.readFileSync(ctrl.path + '/pwm1', 'utf8')).trim(), 10) || 0)
+      ? parseInt(String(fs.readFileSync(ctrl.path + '/pwm1', 'utf8')).trim(), 10)
       : readRawPwmValue(fs, ctrl);
     if (!Number.isFinite(value)) value = null;
   } catch (_) {
@@ -904,6 +913,7 @@ function applyFanSpeed(fs, speed, options) {
   }
 
   const zone = resolveThermalZone(fs);
+  if (zone && zone.lookupError) throw fanError('thermal_unavailable', 'thermal zone lookup failed', 503, zone.lookupError);
   // Hand the zone back from a failed or refused manual request; restore_failed
   // replaces the original error, which stays on .cause.
   const handBack = (target, tempC, cause) => {
@@ -990,7 +1000,7 @@ function applyFanSpeed(fs, speed, options) {
 //    Node-RED process, or the tick after a failed hand-back);
 //  - its mode or policy cannot be read at all (unsafe until shown otherwise).
 // pwm1 is set first (see handBackToKernel). Never throws.
-// Returns {action: 'none'|'restored'|'restore_failed', reason?, tempC?}.
+// Returns {action: 'none'|'restored'|'restore_failed', reason?, tempC?, pwmFailed?}.
 // A manual speed on a CPU below FAN_RESTORE_C, with nothing forcing a restore,
 // is left alone. That is the bounded part: nothing here runs while Node-RED is
 // stopped or hung. See "Fan telemetry/control" in docs/api/sync-endpoints.md.
@@ -999,11 +1009,16 @@ function enforceThermalSafety(fs, warn) {
   let zone = null;
   let ctrl = null;
   try {
-    zone = resolveThermalZone(fs);
     ctrl = findFanControl(fs);
+    zone = resolveThermalZone(fs);
+    if (zone && zone.lookupError) {
+      if (!ctrl && isAbsence(zone.lookupError)) return { action: 'none' };
+      throw zone.lookupError;
+    }
   } catch (e) {
+    thermalSafetyState.forceRestore = true;
     say('Thermal safety: zone lookup failed: ' + errText(e));
-    return { action: 'none' };
+    return { action: 'restore_failed' };
   }
   if (!zone) return { action: 'none' };
   if (zone.state === 'auto') {
@@ -1023,7 +1038,7 @@ function enforceThermalSafety(fs, warn) {
     if (handed.pwmError) say('Thermal safety PWM hand-back failed: ' + errText(handed.pwmError));
     thermalSafetyState.forceRestore = false;
     say('Thermal safety override: ' + reason + '; kernel thermal control restored, manual fan speed cancelled');
-    return { action: 'restored', reason, tempC };
+    return { action: 'restored', reason, tempC, ...(handed.pwmError ? { pwmFailed: true } : {}) };
   } catch (e) {
     say('Thermal safety override FAILED: ' + reason + '; ' + errText(e));
     return { action: 'restore_failed', reason, tempC };

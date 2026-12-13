@@ -64,7 +64,7 @@ function attachKernel(api, store) {
     if (k.updated) return;
     let target = 0;
     for (const inst of k.instances) if (inst.target !== NO_TARGET && inst.target > target) target = inst.target;
-    setCooling(target);
+    if (target !== k.fanState) setCooling(target);
     k.updated = true;
   };
   // One thermal poll (__thermal_zone_device_update): nothing happens while the
@@ -263,7 +263,7 @@ test('resolveThermalZone: binds by the pwm-fan cooling device; auto, manual and 
   assert.deepEqual({ path: zone.path, mode: zone.mode, policy: zone.policy, state: zone.state, manual: zone.manual, policies: zone.availablePolicies },
     { path: TZ, mode: 'enabled', policy: 'step_wise', state: 'auto', manual: false, policies: ['step_wise'] });
   assert.equal(helper.resolveThermalZone(makeSysfs(pi4Files())), null);
-  assert.equal(helper.resolveThermalZone(makeSysfs({})), null);
+  assert.equal(helper.resolveThermalZone(makeSysfs({})).state, 'unknown');
   assert.equal(helper.resolveThermalZone(makeSysfs(pi5Files({ [TZ + '/mode']: 'disabled' }))).state, 'manual', 'a zone found disabled is still handed back');
   assert.equal(helper.resolveThermalZone(makeSysfs(manualKernel())).state, 'manual');
   assert.equal(helper.resolveThermalZone(makeSysfs(pi5Files(), { readError: (f) => f === TZ + '/mode' })).state, 'unknown');
@@ -422,7 +422,7 @@ test('the rollback goes through the retained zone path, so a lookup that finds n
     readdirError: (dir) => hidden && dir === '/sys/class/thermal',
   });
   assert.throws(() => helper.applyFanSpeed(sys, 128), (e) => e.fanCode === 'write_failed');
-  assert.equal(helper.resolveThermalZone(sys), null, 'the zone really cannot be found any more');
+  assert.equal(helper.resolveThermalZone(sys).state, 'unknown');
   assert.equal(sys.get(TZ + '/policy'), 'step_wise', 'the retained path still got the rollback');
 });
 
@@ -452,8 +452,15 @@ test('a failed restore write is never reported as restored, whatever the readbac
   const unconfirmed = makeSysfs(manualKernel(), { readError: (f) => f === TZ + '/mode' });
   assert.throws(() => helper.applyFanSpeed(unconfirmed, 0), (e) => e.fanCode === 'restore_failed' && /mode reads unreadable/.test(e.message));
   // A write that fails while the readback looks fine is still a failure.
-  const looksFine = makeSysfs(manualKernel({ [TZ + '/policy']: 'step_wise', [TZ + '/mode']: 'disabled' }), { failWrite: (f) => f === TZ + '/mode' });
-  assert.throws(() => helper.applyFanSpeed(looksFine, 0), (e) => e.fanCode === 'restore_failed');
+  const looksFine = makeSysfs(manualKernel({ [TZ + '/policy']: 'step_wise', [TZ + '/mode']: 'disabled' }), {
+    failWrite(file, value) {
+      if (file !== TZ + '/mode') return false;
+      looksFine.store.set(file, value);
+      return true;
+    },
+  });
+  assert.throws(() => helper.applyFanSpeed(looksFine, 0), (e) => e.fanCode === 'restore_failed' && /mode: .*write/.test(e.message));
+  assert.equal(looksFine.get(TZ + '/mode'), 'enabled');
 });
 
 test('speed 0 with a failing pwm1 write still hands the zone back, then reports write_failed', () => {
@@ -546,7 +553,9 @@ test('enforceThermalSafety: the restore at 76 C does not depend on the governor 
   sys.heat([76, 76, 76]);
   assert.equal(sys.get(HW + '/pwm1'), '255');
   sys.heat([77]);
-  assert.equal(sys.get(HW + '/pwm1'), '250', 'the governor takes over at its next target change');
+  assert.equal(sys.get(HW + '/pwm1'), '255', 'state 4 already active, no driver write');
+  sys.heat([69]);
+  assert.equal(sys.get(HW + '/pwm1'), '175', 'a transition to state 3 changes PWM');
 });
 
 test('enforceThermalSafety: an unreadable temperature restores too; a failed pwm1 write does not stop the zone restore', () => {
@@ -629,7 +638,7 @@ test('enforceThermalSafety never throws: a restore that cannot be written is rep
   broken = false;
   assert.equal(helper.enforceThermalSafety(sys, () => {}).action, 'restored');
   const hostile = { readdirSync() { throw new Error('boom'); } };
-  assert.deepEqual(helper.enforceThermalSafety(hostile, () => {}), { action: 'none' });
+  assert.deepEqual(helper.enforceThermalSafety(hostile, () => {}), { action: 'restore_failed' });
 });
 
 // ---------------------------------------------------------------- Pi 4
@@ -753,6 +762,9 @@ for (const profile of PROFILES) {
       [stats.msg.payload.fan_available, stats.msg.payload.fan_mode, stats.msg.payload.fan_value, stats.msg.payload.fan_max, stats.msg.payload.fan_control_mode],
       [true, 'pwm', 75, 255, 'manual']);
     assert.equal(pi5.writes.length, 0, 'reading stats never writes');
+    const blind = makeSysfs(manualKernel(), { readError: (file) => file === HW + '/pwm1' });
+    const missing = (await runNode(profile, 'sys-stats-fn', { fsImpl: blind })).msg.payload;
+    assert.deepEqual([missing.fan_available, missing.fan_control_mode, missing.fan_value], [true, 'manual', null]);
 
     const pi4 = makeSysfs(pi4Files());
     const none = await runNode(profile, 'sys-stats-fn', { fsImpl: pi4 });
@@ -952,8 +964,45 @@ for (const profile of PROFILES) test(`${profile}: telemetry warns for failed sys
     const failing = makeSysfs(pi4Files(), { readError: (file) => file === TZ + '/temp' || file.endsWith('/get_throttled') });
     const observed = await runNode(profile, id, { fsImpl: failing, libs: { osiDb } });
     assert.ok(observed.warnings.some((message) => /(?:Heartbeat|Gateway health) temp:/.test(message)));
+    if (id === 'gateway-health-persist-fn') assert.ok(observed.warnings.some((m) => /Gateway health throttle:/.test(m)));
     const absent = makeSysfs({});
     const quiet = await runNode(profile, id, { fsImpl: absent, libs: { osiDb } });
     assert.ok(!quiet.warnings.some((message) => /(?:Heartbeat|Gateway health) (?:temp|throttle):/.test(message)));
   }
+});
+
+test('an incomplete zone scan cannot authorize Auto or manual writes', () => {
+  for (const fault of [
+    { readdirError: (dir) => dir === '/sys/class/thermal' },
+    { readdirError: (dir) => dir === TZ },
+    { readError: (file) => file.endsWith('/type') },
+  ]) {
+    const sys = makeSysfs(userSpaceKernel({ [TZ + '/temp']: '90000' }), fault);
+    for (const speed of [0, 75]) assert.throws(() => helper.applyFanSpeed(sys, speed), (e) => e.statusCode === 503);
+    assert.equal(helper.readFanState(sys).control, null);
+    const warnings = [];
+    assert.equal(helper.enforceThermalSafety(sys, (m) => warnings.push(m)).action, 'restore_failed');
+    assert.match(warnings[0], /lookup failed/);
+    assert.equal(sys.writes.length, 0);
+  }
+  const free = makeSysfs(pi5Files({ [TZ + '/cdev0/type']: 'other', [TZ + '/cdev1/type']: 'other' }));
+  assert.equal(helper.applyFanSpeed(free, 75).applied_pwm, 75);
+  assert.equal(helper.applyFanSpeed(free, 0).applied_pwm, 0);
+});
+
+test('unreadable mode with user_space is unknown even when cool', () => {
+  armed(helper);
+  const sys = makeSysfs(manualKernel(), { readError: (file) => file === TZ + '/mode' });
+  assert.equal(helper.readFanState(sys).control, null);
+  assert.equal(helper.enforceThermalSafety(sys, () => {}).action, 'restore_failed');
+  assert.equal(sys.get(TZ + '/policy'), 'step_wise');
+});
+
+test('an ignored safety boost is reported while the kernel still gets control', () => {
+  const sys = makeSysfs(manualKernel({ [TZ + '/temp']: '90000' }), { ignoreWrite: (file) => file === HW + '/pwm1' });
+  const warnings = [];
+  const result = helper.enforceThermalSafety(sys, (m) => warnings.push(m));
+  assert.equal(result.pwmFailed, true);
+  assert.ok(warnings.some((m) => m.includes('PWM hand-back failed')));
+  assert.equal(sys.get(TZ + '/policy'), 'step_wise');
 });
