@@ -8,6 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { assertNewEvidencePath, writeEvidence } = require('./lib/x3-evidence-writer');
 const { compare, assertFrozenInput, assertOriginalBlobs } = require('./lib/x3-parity-contract');
+const { expectColumnReads, runAdapted } = require('./lib/x3-zone-env-column-reads');
 const { execute, scenarios, LEGACY, PROFILES, FIXTURES, share } = require('./lib/x3-zone-env-harness');
 async function main() {
   const mode = process.argv[2] || '--verify';
@@ -41,12 +42,14 @@ async function main() {
       const node = mode === '--verify'
         ? require('./x3-zone-env-adapters').adaptNode(current.find(n => n.id === c.node))
         : mode === '--capture' ? current.find(n => n.id === c.node) : LEGACY.find(n => n.id === c.node);
-      const result = await execute(profile, node, c);
+      const result = mode === '--verify'
+        ? await runAdapted(x => execute(profile, node, x), c, expected[c.name])
+        : await execute(profile, node, c);
       assert.equal(!!result.thrown, !!c.expectThrown, `${profile} ${c.name}: ${JSON.stringify(result.thrown)}`);
       assert.equal(result.closes, c.expectedCloses ?? (c.openError ? 0 : result.trace.filter(t => t.kind === 'open').length), `${c.name} close count`);
       if (expected) {
         const before = nonUtc ? await execute(profile, LEGACY.find(n => n.id === c.node), c) : expected[c.name];
-        compare(before,result,`${profile} ${c.name}`);
+        compare(mode === '--verify' ? expectColumnReads(before, c) : before,result,`${profile} ${c.name}`);
         const message = value => Array.isArray(value.result) ? value.result.find(Boolean) : value.result;
         const brief = value => {
           const msg = message(value);

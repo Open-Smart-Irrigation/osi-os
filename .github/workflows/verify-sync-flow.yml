@@ -151,6 +151,7 @@ jobs:
           node scripts/test-zone-env-unknown-rain.js
           node scripts/test-zone-env-rain-policy.js
           node --test scripts/test-zone-env-fallback-reason-code.js
+          node --test scripts/test-zone-env-compat-ddl.js
           node scripts/test-zone-timezone-route.js
           node scripts/verify-chameleon-calibration.js
           node scripts/verify-lsn50-chameleon-persistence.js

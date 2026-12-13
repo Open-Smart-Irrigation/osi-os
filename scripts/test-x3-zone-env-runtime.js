@@ -6,6 +6,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const {execute,LEGACY,PROFILES,FIXTURES,share}=require('./lib/x3-zone-env-harness');
 const {cases:extra,assertCase}=require('./lib/x3-zone-env-extra-cases');
 const {compare,assertOriginalBlobs}=require('./lib/x3-parity-contract');
+const {expectColumnReads,runAdapted}=require('./lib/x3-zone-env-column-reads');
 const {adaptNode}=require('./x3-zone-env-adapters');
 const {assertNativeLoaderReply}=require('./lib/x3-loader-replies');
 function plain(value) { return JSON.parse(JSON.stringify(value, (key,v)=>key==='stack'?undefined:v&&typeof v==='object'&&typeof v.message==='string'&&typeof v.name==='string'?{name:v.name,message:v.message}:v)); }
@@ -103,7 +104,8 @@ async function main() {
    const captured=new Map();
    for(const mode of ['legacy','adapter']) for(const c of allCases) {
     const legacy=LEGACY.find(n=>n.id===c.node);
-    const actual=await execute(profile,mode==='legacy'?legacy:adaptNode(legacy),c,executor),native=lastNative;
+    const actual=mode==='legacy'?await execute(profile,legacy,c,executor)
+      :await runAdapted(x=>execute(profile,adaptNode(legacy),x,executor),c,captured.get(c.name).actual),native=lastNative;
     delete actual.msg;
     if(mode==='legacy') {
      const reference=c.extended||process.env.TZ!=='UTC'?await execute(profile,legacy,c):frozen[c.name];
@@ -115,7 +117,7 @@ async function main() {
      const before=captured.get(c.name);
      if(c.extended)assertCase(c,actual,true);
      if(!c.loaderChange) {
-      compare(before.actual,actual,profile+' '+c.name+' native adapter');cardinality(native,before.reference,c.name);
+      compare(expectColumnReads(before.actual,c),actual,profile+' '+c.name+' native adapter');cardinality(native,before.reference,c.name);
       assert.deepEqual(native,before.native,c.name+' native outputs, Catch messages and error arguments');
      } else { assertNativeLoaderReply(c.node,native.outputs,actual.result);assert.equal(native.caught.length,1);assert.equal(native.errorCalls.length,1); }
     }

@@ -87,6 +87,7 @@ async function summary(profile, db, intercept = () => undefined) {
   return {
     status: reply.statusCode,
     error: reply.payload && reply.payload.error,
+    statements,
     alters: statements.filter((sql) => sql.startsWith('ALTER TABLE ')),
     warnings: warnings.filter((message) => message.startsWith('zone-env compatibility')),
   };
@@ -139,19 +140,31 @@ for (const profile of ['bcm2712', 'bcm2709']) {
     assert.deepEqual(result.warnings, []);
   });
 
-  test(profile + ': a failed ADD COLUMN warns and is retried on the next request', async () => {
-    const db = database({ old: true });
-    const first = await summary(profile, db, (kind, sql) => {
-      if (sql.includes('ADD COLUMN area_m2 ')) throw new Error('SQLITE_BUSY: database is locked');
-    });
-    assert.equal(first.warnings.length, 1);
-    assert.match(first.warnings[0], /^zone-env compatibility DDL failed: ALTER TABLE irrigation_zones ADD COLUMN area_m2 .*SQLITE_BUSY/);
-    const second = await summary(profile, db);
-    assert.equal(second.status, 200, second.error);
-    assert.equal(second.alters.length, 1);
-    assert.deepEqual(second.warnings, []);
-    assertComplete(db);
+  test(profile + ': the columns are read before any compatibility DDL', async () => {
+    const current = await summary(profile, database());
+    assert.deepEqual(current.statements.slice(0, 2), ['PRAGMA table_info(irrigation_zones)', 'PRAGMA table_info(devices)']);
+    assert.match(current.statements[2], /^CREATE TABLE IF NOT EXISTS zone_shared_environment/);
   });
+
+  for (const [table, names] of Object.entries(COMPAT_COLUMNS)) for (const column of names) {
+    test(profile + ': a failed ADD COLUMN ' + table + '.' + column + ' warns and is retried', async () => {
+      const db = database({ old: true });
+      const failing = `ALTER TABLE ${table} ADD COLUMN ${column} `;
+      const first = await summary(profile, db, (kind, sql) => {
+        if (sql.startsWith(failing)) throw new Error('SQLITE_BUSY: database is locked');
+      });
+      assert.equal(first.alters.length, 10);
+      assert.equal(first.warnings.length, 1);
+      assert.ok(first.warnings[0].startsWith('zone-env compatibility DDL failed: ' + failing), first.warnings[0]);
+      assert.ok(first.warnings[0].endsWith(': SQLITE_BUSY: database is locked'), first.warnings[0]);
+      const second = await summary(profile, db);
+      assert.equal(second.status, 200, second.error);
+      assert.equal(second.alters.length, 1);
+      assert.ok(second.alters[0].startsWith(failing), second.alters[0]);
+      assert.deepEqual(second.warnings, []);
+      assertComplete(db);
+    });
+  }
 
   for (const prefix of ['', 'SQLITE_ERROR: ']) {
     test(profile + ': a duplicate-column race is quiet, prefix "' + prefix + '"', async () => {
@@ -190,14 +203,27 @@ for (const profile of ['bcm2712', 'bcm2709']) {
     assert.match(result.warnings[0], /^zone-env compatibility DDL failed: ALTER TABLE devices .*SQLITE_CORRUPT/);
   });
 
-  test(profile + ': a failed schema read warns and still attempts the ADD COLUMNs', async () => {
-    const db = database({ old: true });
-    const result = await summary(profile, db, (kind, sql) => {
-      if (sql === 'PRAGMA table_info(irrigation_zones)') throw new Error('SQLITE_BUSY: database is locked');
+  for (const table of Object.keys(COMPAT_COLUMNS)) {
+    const failRead = (kind, sql) => {
+      if (sql === `PRAGMA table_info(${table})`) throw new Error('SQLITE_BUSY: database is locked');
+    };
+    const readWarning = `zone-env compatibility schema read failed: ${table}: SQLITE_BUSY: database is locked`;
+
+    test(profile + ': a failed ' + table + ' read warns and still adds the missing columns', async () => {
+      const db = database({ old: true });
+      const result = await summary(profile, db, failRead);
+      assert.equal(result.status, 200, result.error);
+      assert.equal(result.alters.length, 10);
+      assert.deepEqual(result.warnings, [readWarning]);
+      assertComplete(db);
     });
-    assert.equal(result.status, 200, result.error);
-    assert.equal(result.alters.length, 10);
-    assert.deepEqual(result.warnings, ['zone-env compatibility schema read failed: irrigation_zones: SQLITE_BUSY: database is locked']);
-    assertComplete(db);
-  });
+
+    test(profile + ': a failed ' + table + ' read on a current database stays quiet about duplicates', async () => {
+      const result = await summary(profile, database(), failRead);
+      assert.equal(result.status, 200, result.error);
+      assert.equal(result.alters.length, COMPAT_COLUMNS[table].length);
+      assert.ok(result.alters.every((sql) => sql.startsWith(`ALTER TABLE ${table} `)));
+      assert.deepEqual(result.warnings, [readWarning]);
+    });
+  }
 }
