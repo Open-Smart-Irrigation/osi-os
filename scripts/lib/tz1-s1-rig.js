@@ -34,7 +34,8 @@ const realImmediate = setImmediate;
 
 // ── Fake clock ───────────────────────────────────────────────────────────────
 
-function installClock(startIso) {
+// `settle` runs after each fired timer, for callers whose timers start real IO.
+function installClock(startIso, settle = async () => {}) {
   let now = RealDate.parse(startIso);
   let seq = 0;
   const timers = new Map();
@@ -84,6 +85,7 @@ function installClock(startIso) {
       if (next.every) next.at = now + next.every; else timers.delete(next.id);
       try { next.fn(...next.args); } catch (e) { escaped.push(e); }
       await drain(4);
+      await settle();
     }
     now = Math.max(now, target);
     await drain();
@@ -386,4 +388,4 @@ async function run(file, options, define) {
   process.exit(failed ? 1 : passed ? 0 : 2);
 }
 
-module.exports = { run, boot, INJECT_ID, EVALUATOR_ID, MAIN_ID, DAY, TICK_KEY, ZONE_KEY };
+module.exports = { run, boot, installClock, INJECT_ID, EVALUATOR_ID, MAIN_ID, DAY, TICK_KEY, ZONE_KEY };
