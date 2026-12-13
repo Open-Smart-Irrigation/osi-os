@@ -54,6 +54,7 @@ and tags free of customer-specific history.
 
 ## Live-deploy safety rules
 
+- **Upgrade blocker:** [daily check zone](docs/operations/daily-check-zone.md).
 - **Flaky link (Uganda-class Tailscale/cellular):** the default `deploy.sh`
   tunnel flow dies with the SSH session, mid-deploy. Use the bundle path
   (`scripts/deploy-bundle.sh`, `deploy-push-bundle.sh`, `deploy-offline.sh`

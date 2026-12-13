@@ -34,7 +34,19 @@ const sharedEnvironmentJson = typeof zone.shared_environment_json === 'string' ?
 const sharedEnvironmentReceivedAt = zone.shared_environment_received_at || null;
 
 const nowIso = new Date().toISOString();
-const __scheduleDebounce = sameLogicalWindow(Date.now(), zone.last_triggered_at);
+// F-TZ-1: on the first check after a gateway time zone change (flag set by
+// index.js) a 12-hour rule replaces the UTC-date test. A missing, unreadable or
+// future last_triggered_at gives NaN or a negative age, so it does not skip.
+const __zoneChange = msg._zoneChangeCheck === true;
+const __sinceMs = __zoneChange ? Date.now() - Date.parse(String(zone.last_triggered_at || '')) : NaN;
+const __scheduleDebounce = __zoneChange
+  ? __sinceMs >= 0 && __sinceMs < 12 * 3600000
+  : sameLogicalWindow(Date.now(), zone.last_triggered_at);
+const __skipReason = __zoneChange ? 'zone_change_recent_watering' : 'clock_jump_backward_suppressed';
+const __skipWhy = __zoneChange ? 'was watered under 12 h before the first check in a new time zone' : "already fired for today's window";
+const __skipDetail = __zoneChange
+  ? { last_triggered_at: zone.last_triggered_at, hours_since_last_triggered: Math.floor(__sinceMs / 360000) / 10 }
+  : {};
 const triggerMetric = String(zone.trigger_metric || "").toUpperCase();
 // Duration (minutes) comes from schedule; fallback to DB default (20)
 let durationMinutesRaw =
@@ -226,16 +238,17 @@ if (triggerMetric === "DENDRO") {
 
   const effectiveAction = recommendationAction;
   if (__scheduleDebounce) {
-    node.warn(`clock_jump_backward_suppressed: dendro zone ${zoneId} already fired for today's window (last_triggered_at=${zone.last_triggered_at}); skipping re-fire`);
+    node.warn(`${__skipReason}: dendro zone ${zoneId} ${__skipWhy} (last_triggered_at=${zone.last_triggered_at}); skipping re-fire`);
     const __suppressPayloadJson = {
-      zone_id: zoneId, action: "SKIP", reason: "clock_jump_backward_suppressed",
-      trigger_metric: triggerMetric, threshold_kpa: threshold
+      zone_id: zoneId, action: "SKIP", reason: __skipReason,
+      trigger_metric: triggerMetric, threshold_kpa: threshold,
+      ...__skipDetail
     };
     const __suppressSql = `
       INSERT INTO irrigation_events
         (user_id, irrigation_zone_id, action, reason, aggregate_kpa, threshold_kpa, duration_minutes, valve_deveui, payload_json)
       VALUES
-        (${userId}, ${zoneId}, 'SKIP', 'clock_jump_backward_suppressed', NULL, ${threshold}, ${durationMinutes}, ${valveOk ? `'${escapeSqlString(valveDevEui)}'` : 'NULL'}, '${escapeSqlString(JSON.stringify(__suppressPayloadJson))}');
+        (${userId}, ${zoneId}, 'SKIP', '${__skipReason}', NULL, ${threshold}, ${durationMinutes}, ${valveOk ? `'${escapeSqlString(valveDevEui)}'` : 'NULL'}, '${escapeSqlString(JSON.stringify(__suppressPayloadJson))}');
     `.trim();
     return [null, { topic: __suppressSql }, null];
   }
@@ -354,17 +367,18 @@ if (!valveOk) {
 // Decision rule: irrigate when mean_kpa >= threshold
 const __wouldIrrigate = (meanKpa >= threshold);
 if (__wouldIrrigate && __scheduleDebounce) {
-  node.warn(`clock_jump_backward_suppressed: zone ${zoneId} already fired for today's window (last_triggered_at=${zone.last_triggered_at}); skipping re-fire`);
+  node.warn(`${__skipReason}: zone ${zoneId} ${__skipWhy} (last_triggered_at=${zone.last_triggered_at}); skipping re-fire`);
   const __suppressPayload = {
-    zone_id: zoneId, action: "SKIP", reason: "clock_jump_backward_suppressed",
+    zone_id: zoneId, action: "SKIP", reason: __skipReason,
     trigger_metric: zone.trigger_metric, threshold_kpa: threshold,
-    mean_kpa: meanKpa, n_points: nPoints, valve_deveui: valveDevEui, timestamp: nowIso
+    mean_kpa: meanKpa, n_points: nPoints, valve_deveui: valveDevEui, timestamp: nowIso,
+    ...__skipDetail
   };
   const __suppressSql = `
     INSERT INTO irrigation_events
       (user_id, irrigation_zone_id, action, reason, aggregate_kpa, threshold_kpa, duration_minutes, valve_deveui, payload_json)
     VALUES
-      (${userId}, ${zoneId}, 'SKIP', 'clock_jump_backward_suppressed', ${meanKpa}, ${threshold}, ${durationMinutes}, '${escapeSqlString(valveDevEui)}', '${escapeSqlString(JSON.stringify(__suppressPayload))}');
+      (${userId}, ${zoneId}, 'SKIP', '${__skipReason}', ${meanKpa}, ${threshold}, ${durationMinutes}, '${escapeSqlString(valveDevEui)}', '${escapeSqlString(JSON.stringify(__suppressPayload))}');
   `.trim();
   return [null, { topic: __suppressSql }, null];
 }

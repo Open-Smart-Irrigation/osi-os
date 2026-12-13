@@ -2323,12 +2323,19 @@
     "props": [
       {
         "p": "payload"
+      },
+      {
+        "p": "dailyTick",
+        "v": {
+          "job": "scheduler"
+        },
+        "vt": "marker"
       }
     ],
     "repeat": "",
-    "crontab": "00 06 * * *",
-    "once": false,
-    "onceDelay": "10",
+    "crontab": "",
+    "once": true,
+    "onceDelay": 0.1,
     "topic": "",
     "payload": "",
     "payloadType": "date",
