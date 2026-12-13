@@ -9,7 +9,7 @@ This page is written from the code, its automated tests and calendar arithmetic.
 - The zone is the **Gateway time zone** saved in the gateway settings (`app_settings.gateway_timezone`). The per-zone time zone of an irrigation zone never moves the check. With nothing saved, the check stays at 06:00 in the Node-RED process time zone.
 - A zone edit changes nothing until the next check has run at the old time. The check after that is the first 06:00 in the new zone. An edit saved within a minute before a check may take effect one check later. If startup reads run past 06:00, the scheduler makes up the missed check once. That late check leaves a pending edit in place until the next scheduled check at the old time.
 - At that first new-zone check only, a zone watered less than 12 hours earlier is skipped, with reason `zone_change_recent_watering`. A missing, unreadable or future `last_triggered_at` does not cause a skip.
-- On restart the gateway reads the last zone it successfully stored in `app_settings.daily_irrigation_tick`.
+- On restart the gateway tries to read the last zone it stored in `app_settings.daily_irrigation_tick`. If the read still fails after 60 seconds, it starts in the process zone.
 - The other scheduled jobs keep their process-time schedules.
 
 **Scope:** Follow the upgrade, armed-line and rollback steps only on bcm2712 and bcm2709. The unchanged bcm2708 profile emits no armed line. Its absence there is no reason to roll back.
@@ -76,13 +76,19 @@ logread | grep 'F-TZ-1' | tail -n 5
 grep 'F-TZ-1' /data/log/osi-system.log | tail -n 5
 ```
 
-A working start logs `F-TZ-1: armed, next check <UTC time>`, newer than the last Node-RED start. On the first start after the upgrade that time is 06:00 in the **process** zone even when a different zone is saved. The change to the saved zone happens at the scheduled check and logs no new armed line. This query shows only the last stored zone and first check in it. After a failed write the live zone may differ.
+Find `F-TZ-1: armed, next check <UTC time>` from the latest Node-RED start. Check the same startup logs for `F-TZ-1: db read failed on arm`. Then read the stored schedule.
 
 ```sh
 sqlite3 -readonly /data/db/farming.db "SELECT value FROM app_settings WHERE key='daily_irrigation_tick';"
 ```
 
-No row is expected before the first switch or when no zone has ever been saved. If the row is stale or missing after an expected switch, wait for the next 60-second retry and query again. If it still disagrees, check the gateway log and irrigation history with the operator before restarting or redeploying. Do not edit the row. A restart can repeat the transition.
+Compare the logged UTC time with the expected next check at startup.
+
+- **No stored zone.** Expect 06:00 in the process zone, even if a different gateway zone is saved. This is normal before the first switch.
+- **Valid stored zone.** Expect 06:00 in that zone. This includes a re-upgrade after rollback. For example, with a stored `Europe/Zurich` zone in July, expect 04:00 UTC even if the process uses UTC.
+- **Read error at startup.** Treat the live zone as unconfirmed. The first failure logs the error even if a retry succeeds. If all retries fail over 60 seconds, the scheduler starts in the process zone and the old row can still show Zurich. Check the logged time against both zones and confirm the next check in irrigation history before declaring success.
+
+The query shows only the last stored zone and first check in it. A scheduled switch logs no new armed line. After a failed write the live zone may differ. If the row is stale or missing after an expected switch, wait for the next 60-second retry and query again. If it still disagrees, check the gateway log and irrigation history with the operator before restarting or redeploying. Do not edit the row. A restart can repeat the transition.
 
 If the armed line is missing on bcm2712 or bcm2709, treat the schedule as unconfirmed. Check the window in step 2 before deploying the same release again. If the line is still missing, roll back.
 
@@ -117,4 +123,4 @@ These cases were also accepted:
    node -e "console.log(require('/srv/node-red/flows.json').filter(n=>n.type==='inject'&&n.name==='Schedule time').map(n=>n.crontab))"
    ```
 
-An automatic rollback by `deploy.sh` restores flow and modules together; run the command in point 4 after it. To upgrade again, repeat steps 1 to 4. The kept row makes the new build start in the zone it last stored.
+An automatic rollback by `deploy.sh` restores flow and modules together. Run the command in point 4 after it. To upgrade again, repeat steps 1 to 4. In step 4, use the retained zone if the scheduler could read it and follow the read-error instructions if startup logged a failure.
