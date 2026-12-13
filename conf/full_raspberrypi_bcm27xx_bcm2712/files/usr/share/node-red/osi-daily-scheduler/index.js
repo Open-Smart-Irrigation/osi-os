@@ -269,7 +269,7 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
       if (tgt instanceof Date) targetMs = tgt.getTime();
     } catch (_e) { void _e; }
 
-    // Build the task with the fire callback
+    let lastRunMs;
     const task = new CronosTask({ nextDate: computeNextDate });
     task.on('run', ts => {
       // Nothing may escape into the timer pass shared with the other injects.
@@ -280,6 +280,7 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
         _justFired = true;
         // ts is a number (milliseconds) per cronosjs: this._emit('run', this._timestamp)
         const tsMs = typeof ts === 'number' ? ts : (ts instanceof Date ? ts.getTime() : NaN);
+        lastRunMs = tsMs;
         injectNode.send(runMessage(tsMs));
       } catch (e) {
         _justFired = false;
@@ -311,8 +312,10 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
     const nextCheckStr = nextCheck instanceof Date ? nextCheck.toISOString() : '(unknown)';
     node.log('F-TZ-1: armed, next check ' + nextCheckStr);
 
-    // Late run: if the ownership-time 06:00 has passed during the boot read or retry
-    if (Number.isFinite(targetMs) && targetMs <= Date.now()) {
+    // start() may already have fired 06:00 or queued it just before the clock
+    // crossed 06:00. Catch up only if the boot read or retry missed it.
+    if (Number.isFinite(targetMs) && targetMs <= Date.now() &&
+        lastRunMs !== targetMs && nextCheck?.getTime() !== targetMs) {
       try { injectNode.send(runMessage(targetMs)); }
       catch (e) { node.error('F-TZ-1: late run send failed: ' + (e && e.message || e)); }
     }

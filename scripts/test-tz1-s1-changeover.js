@@ -64,11 +64,33 @@ run(__filename, { siblings: true, main: true }, (test) => {
       held = true;
       return new Promise((resolve) => setTimeout(resolve, 30000));
     };
-    await boot(rig, { now: '2026-07-01T05:59:50Z' });
+    await boot(rig, { now: '2026-07-01T05:59:50Z', zone: 'Europe/Zurich' });
+    await to(rig, '2026-07-01T06:00:21Z');
+    assert.equal(rig.nextRun(), at('07-02T06:00'), 'late send does not advance a pending edit');
+    assert.deepEqual(rig.state.errors, []);
     await to(rig, '2026-07-02T06:00:05Z');
     assert.deepEqual(main(rig), [at('07-01T06:00'), at('07-02T06:00')]);
     assert.deepEqual(rig.times(), ['2026-07-01T06:00:20.000Z', at('07-02T06:00')]);
   });
+
+  // Cross 06:00 after the task picks its date, either before the synchronous
+  // due pass in start() or while the already queued timer awaits its turn.
+  for (const [phase, method] of [['DATE_SELECTION', '_updateTimestamp'], ['START', 'start']]) {
+    test('T1_ARM_CROSSES_0600_AFTER_' + phase, async (rig, patch) => {
+      const proto = rig.cronos.CronosTask.prototype;
+      const original = proto[method];
+      const due = at('07-01T06:00');
+      patch(proto, method, function () {
+        const result = original.call(this);
+        if (rig.isOwn(this) && this.nextRun?.toISOString() === due) rig.clock.set(due);
+        return result;
+      });
+      await boot(rig, { now: '2026-07-01T05:59:59.999Z' });
+      await rig.clock.advance(5);
+      assert.deepEqual(rig.times(), [due]);
+      assert.equal(rig.nextRun(), at('07-02T06:00'));
+    });
+  }
 
   test('T1_CLOCK_STEPS_OVER_B_AND_BACK', async (rig) => {
     await boot(rig, { now: '2026-07-01T05:00:00Z', zone: 'Europe/Zurich' });
