@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useMemo, useState, type Ref } from 'react'
 import { useTranslation } from 'react-i18next';
 import type { AnalysisPoint, AnalysisSeries, AnalysisWorkspaceMode, TimelineLayout } from '../../analysis/types';
 import { groupByUnit } from '../../analysis/unitGrouping';
-import { buildSmallMultiplesOption, buildTimeSeriesOption, formatPointNote } from '../../analysis/echartsOptions';
+import { buildSmallMultiplesOption, buildTimeSeriesOption, formatPointNote, type AxisLabelResolver } from '../../analysis/echartsOptions';
 import type { ChannelMeta } from '../../analysis/channelLabels';
 import type { EChartHandle } from './EChart';
 import { CHART_SIZE_STEP, smallMultiplesColumns, type ChartViewport } from '../../analysis/chartGeometry';
@@ -23,7 +23,7 @@ interface AnalysisChartPanelProps {
   channelMeta: ChannelMeta;
   zoneNameById?: Map<number, string>;
   chartRef?: Ref<EChartHandle>;
-  resolveAxisLabel?: (channelKey: string, unit: string | null) => string;
+  resolveAxisLabel?: AxisLabelResolver;
   onAxisRename?: (channelKey: string, label: string | null) => void;
 }
 

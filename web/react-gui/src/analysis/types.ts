@@ -35,6 +35,8 @@ export interface AnalysisCatalogEntry {
   sourceKind: string;
   deviceSourceId?: string | null;
   configurationState?: 'current' | 'other_supported';
+  /** Set by the Data view on a reading from inside a valve's housing; never sent by the gateway. */
+  enclosureName?: string;
 }
 
 export function analysisSourceKey(channel: AnalysisCatalogEntry): string {
@@ -94,6 +96,8 @@ export interface AnalysisSeries {
   /** 'daily' when each point stands for one zone-local day. */
   cadence: 'hourly' | 'daily';
   timezone: string | null;
+  /** Copied from the catalog entry by the Data view; never sent by the gateway. */
+  enclosureName?: string;
 }
 
 export interface AnalysisDropped {

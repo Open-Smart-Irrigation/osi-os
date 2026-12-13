@@ -230,7 +230,8 @@
       "dendro": "Dendro",
       "environment": "Obudde",
       "irrigation": "Okusukkulirira",
-      "gateway": "Gateway"
+      "gateway": "Gateway",
+      "device_health": "Device health"
     },
     "viewMode": {
       "soil-profile": "Obutaka mu Buziba",

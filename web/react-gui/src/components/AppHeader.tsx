@@ -42,7 +42,7 @@ const HEADER_BUTTON_ACTIVE =
  * The title is the app brand on every page. A page that needs its own heading
  * renders an h2 inside its main content instead of replacing the brand.
  *
- * DashboardHeader and HistoryMobileHeader compose this same navigation.
+ * DashboardHeader composes this same navigation.
  */
 export const AppHeader: React.FC<AppHeaderProps> = ({
   title,

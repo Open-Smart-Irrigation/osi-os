@@ -19,13 +19,16 @@ import {
   tickLabelWidth,
 } from './axisBands';
 
+/** Names a value axis; `axisSeries` are the series drawn on it. */
+export type AxisLabelResolver = (channelKey: string, unit: string | null, axisSeries?: AnalysisSeries[]) => string;
+
 export interface TimeSeriesOptionInput {
   panels: UnitPanel[];
   series: AnalysisSeries[];
   normalize: boolean;
   multiAxis: boolean;
   includeLegend?: boolean;
-  resolveAxisLabel?: (channelKey: string, unit: string | null) => string;
+  resolveAxisLabel?: AxisLabelResolver;
   formatPartial?: PartialFormatter;
   /** Measured chart size. Margins and title fitting use it; a default stands in before the first measurement. */
   viewport?: ChartViewport;
@@ -219,7 +222,7 @@ interface AxisTitle {
 function axisTitle(
   axisSeries: AnalysisSeries[],
   normalize: boolean,
-  resolveAxisLabel?: (channelKey: string, unit: string | null) => string,
+  resolveAxisLabel?: AxisLabelResolver,
 ): AxisTitle {
   if (normalize) return { full: '%', short: null };
   if (axisSeries.length === 0) return { full: '', short: null };
@@ -229,7 +232,7 @@ function axisTitle(
   }
   const key = canonicalize(axisSeries[0]?.resolved.channelKey ?? '');
   const unit = axisSeries[0]?.unit ?? null;
-  const full = resolveAxisLabel ? resolveAxisLabel(key, unit) : (unit ? `${key} (${prettyUnit(unit)})` : key);
+  const full = resolveAxisLabel ? resolveAxisLabel(key, unit, axisSeries) : (unit ? `${key} (${prettyUnit(unit)})` : key);
   return { full, short: unit ? prettyUnit(unit) : null, editableKey: key };
 }
 
@@ -491,7 +494,7 @@ function cellContext(label: string, displayLabel: string): string {
 export function buildSmallMultiplesOption(
   series: AnalysisSeries[],
   normalize: boolean,
-  resolveAxisLabel?: (channelKey: string, unit: string | null) => string,
+  resolveAxisLabel?: AxisLabelResolver,
   formatPartial?: PartialFormatter,
   viewport?: ChartViewport,
   theme?: ChartTheme,

@@ -28,6 +28,8 @@ function availableMetricOptions(channels: AnalysisCatalogEntry[]): MetricOption[
   for (const channel of channels) {
     // Weather sources would add identical series for zones on one location.
     if (channel.sourceKind !== 'device' || channel.availability !== 'available' || channel.zoneId === null) continue;
+    // A valve's housing reading is not the ambient metric its channel key names.
+    if (channel.enclosureName) continue;
     const channelKey = canonicalize(channel.channelKey);
     if (seen.has(channelKey)) continue;
     seen.add(channelKey);
