@@ -78,6 +78,7 @@ const FIXED: Record<string, string> = {
   'zone.assignDevice': 'Assign Device',
   'zone.deleteZone': 'Delete Zone',
   'addMenu.activity': 'Log activity',
+  'zoneConfig.cropOther': 'Other crop',
   'zoneConfig.soil.clay_loam': 'Clay loam',
 };
 
@@ -568,6 +569,11 @@ describe('IrrigationZoneCard context chips', () => {
     expect(screen.getByText(/Potato — Test/)).toBeInTheDocument();
     expect(screen.getByText(/Clay loam/)).toBeInTheDocument();
     expect(screen.queryByText(/clay_loam/)).not.toBeInTheDocument();
+  });
+
+  it('uses the crop selector label for the other option', () => {
+    renderCard([], { cropType: 'Other' });
+    expect(screen.getByText(/Other crop/)).toBeInTheDocument();
   });
 
   it('keeps values outside the known lists as stored', () => {

@@ -9,7 +9,7 @@ vi.mock('react-i18next', () => ({
     t: (k: string, o?: Record<string, unknown>) => {
       if (k === 'analysis.tray.unknownSite') return 'Unknown site';
       // As i18next: a card type with a history label resolves to it, any other to its default.
-      if (k === 'history.cardType.environment') return 'Environment';
+      if (k === 'history.cardType.environment') return 'Umgebung';
       if (k.startsWith('history.cardType.')) return String(o?.defaultValue ?? k);
       if (k === 'analysis.tray.reason.unsupported') return 'Unsupported';
       if (k === 'analysis.tray.limit') return `limit ${String(o?.max)}`;
@@ -312,7 +312,10 @@ describe('AnalysisSeriesTray card types', () => {
       { ...channels[0]!, seriesId: 'env', cardType: 'environment', displayName: 'Air temperature' },
       { ...channels[0]!, seriesId: 'health', cardType: 'device_health', displayName: 'Battery' },
     ]} selectedIds={[]} onAdd={vi.fn()} onRemove={vi.fn()} />);
-    expect(screen.getByText('Environment')).toBeInTheDocument();
+    expect(screen.getByText('Umgebung')).toBeInTheDocument();
     expect(screen.getByText('device_health')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'umgebung' } });
+    expect(screen.getByText('Umgebung')).toBeInTheDocument();
+    expect(screen.queryByText('device_health')).not.toBeInTheDocument();
   });
 });
