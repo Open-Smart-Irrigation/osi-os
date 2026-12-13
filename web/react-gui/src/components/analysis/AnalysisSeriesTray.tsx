@@ -183,7 +183,7 @@ export function AnalysisSeriesTray({ channels, sources, gatewayModules, selected
                         'flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] focus-visible:ring-offset-1',
                         disabled ? 'cursor-not-allowed border-[var(--border)] bg-[var(--surface)] text-[var(--text-disabled)]' : isSelected ? 'border-[var(--primary)] bg-[var(--card)] text-[var(--text)]' : 'border-[var(--border)] bg-[var(--card)] text-[var(--text-secondary)] hover:bg-[var(--secondary-bg)]',
                       ].join(' ')}>
-                        <span className="min-w-0 flex-1"><span className="block truncate font-medium">{channelName(c)}</span><span className="block truncate text-xs text-[var(--text-tertiary)]">{c.cardType}</span>{disabled && reasonKey ? <span className="block truncate text-xs text-[var(--text-tertiary)]">{t(reasonKey)}</span> : null}</span>
+                        <span className="min-w-0 flex-1"><span className="block truncate font-medium">{channelName(c)}</span><span className="block truncate text-xs text-[var(--text-tertiary)]">{t(`history.cardType.${c.cardType}`, { ns: 'history', defaultValue: c.cardType })}</span>{disabled && reasonKey ? <span className="block truncate text-xs text-[var(--text-tertiary)]">{t(reasonKey)}</span> : null}</span>
                         {c.unit ? <span className="shrink-0 rounded bg-[var(--surface)] px-1.5 py-0.5 text-xs text-[var(--text-secondary)]">{c.unit}</span> : null}
                         <span className="w-4 shrink-0 text-[var(--primary)]" aria-hidden>{isSelected ? '✓' : ''}</span>
                       </button>

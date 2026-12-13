@@ -20,6 +20,7 @@ import { EnvironmentCard } from './environment/EnvironmentCard';
 import { RainGaugeAmbiguityBanner } from './environment/RainGaugeAmbiguityBanner';
 import { rainCoverageNote } from './environment/WaterTab';
 import { ZoneConfigModal } from './ZoneConfigModal';
+import { cropById } from '../../agronomy/cropKc';
 import { AdvancedScheduleDrawer } from './AdvancedScheduleDrawer';
 import { IrrigationPolicyEditor } from './IrrigationPolicyEditor';
 import { useTranslation } from 'react-i18next';
@@ -523,12 +524,12 @@ export const IrrigationZoneCard: React.FC<IrrigationZoneCardProps> = ({
       <div className="flex flex-wrap gap-2 mb-4">
         {cropType && (
           <span className="inline-flex items-center gap-1 bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] text-xs px-2.5 py-1 rounded-full">
-            <span>🌱</span> {cropType}{(zone.variety) ? ` — ${zone.variety}` : ''}
+            <span>🌱</span> {cropById(cropType)?.label ?? cropType}{(zone.variety) ? ` — ${zone.variety}` : ''}
           </span>
         )}
         {soilType && (
           <span className="inline-flex items-center gap-1 bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] text-xs px-2.5 py-1 rounded-full">
-            <span>⛰</span> {soilType}
+            <span>⛰</span> {t(`zoneConfig.soil.${soilType}`, { defaultValue: soilType })}
           </span>
         )}
         {hasDendroDevices && (
