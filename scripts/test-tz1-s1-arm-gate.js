@@ -117,6 +117,7 @@ test('INVALID_MARKER_INHERITED: inherited dailyTick must return null and log one
   assert.strictEqual(ctx.errors.length, 1,
     'INVALID_MARKER_INHERITED: must log exactly one error for an inherited marker. ' +
     'Got ' + ctx.errors.length);
+  assert.match(ctx.errors[0], /invalid dailyTick marker .*own=false/);
 });
 
 // ── T_INVALID_NULL: null marker → null + one error ───────────────────────────

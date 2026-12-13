@@ -199,7 +199,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
 
   // ── T8: boot table ─────────────────────────────────────────────────────────
   test('T8_EVERY_ZONE_ARMS_AT_ITS_OWN_0600', async (rig) => {
-    const zones = [...Intl.supportedValuesOf('timeZone'), 'UTC', 'CET', 'Etc/GMT+12', 'Etc/GMT-14'];
+    const zones = [...Intl.supportedValuesOf('timeZone'), 'Asia/Kathmandu', 'UTC', 'CET', 'Etc/GMT+12', 'Etc/GMT-14'];
     assert.ok(zones.length > 400);
     const wrong = [];
     for (const now of ['2026-07-01T00:00:00Z', '2026-10-24T12:00:00Z']) {
@@ -208,6 +208,10 @@ run(__filename, { siblings: true, main: true }, (test) => {
         rig.tasks.length = 0;
         await boot(rig, { now, row: zone, zone });
         const next = rig.task() && rig.task().nextRun;
+        // Both today and tomorrow can be within 26 hours of the start.
+        if (zone === 'Asia/Kathmandu' && now === '2026-07-01T00:00:00Z') {
+          assert.equal(next?.toISOString(), at('07-01T00:15'));
+        }
         const local = next && new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(next);
         const ahead = next ? (next.getTime() - Date.parse(now)) / HOUR : NaN;
         if (local !== '06:00' || !(ahead > 0 && ahead <= 26)) wrong.push(`${zone} at ${now}: ${local} in ${ahead} h`);

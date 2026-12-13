@@ -120,9 +120,14 @@ module.exports = { ...real, Database: class {
 
   // Real quiescence: wait for database operations, and after flow messages
   // until no node has sent or received for a moment.
+  // Each native SQLite node has one outgoing wire. Its callback sends one
+  // result, even for an empty query. Do not advance time while it is pending.
+  const sqlNodes = new Set([ID.zonesDb, ID.meanDb, ID.eventDb, ID.scheduleDb]);
   let settled = 0;
   async function settle() {
+    const limit = RealDate.now() + 15000;
     for (;;) {
+      if (RealDate.now() > limit) throw new Error('flow did not settle, pending SQL: ' + io.pending);
       await sleep(0);
       if (io.pending) { await sleep(1); continue; }
       if (io.activity === settled) return;
@@ -165,6 +170,7 @@ module.exports = { ...real, Database: class {
   });
   RED.hooks.add('preRoute.tz1', (event) => {
     io.activity++;
+    if (sqlNodes.has(event.source.node.id)) io.pending--;
     if (event.source.node.id !== ID.inject) return undefined;
     state.markers.push(event.msg);
     if (!state.hold) return undefined;
@@ -173,6 +179,7 @@ module.exports = { ...real, Database: class {
   });
   RED.hooks.add('onReceive.tz1', (event) => {
     io.activity++;
+    if (sqlNodes.has(event.destination.id)) io.pending++;
     const msg = event.msg;
     if (event.destination.id === ID.zonesDb) state.evaluations.push(stamp());
     if (event.destination.id === ID.decide) {

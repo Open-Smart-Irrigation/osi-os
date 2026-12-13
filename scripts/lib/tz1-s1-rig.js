@@ -350,6 +350,7 @@ async function run(file, options, define) {
   define((name, fn) => tests.push({ name, fn }), rig);
   let passed = 0;
   let failed = 0;
+  let rigFailed = false;
   for (const { name, fn } of tests) {
     if (only && !only.test(name)) continue;
     const restore = [];
@@ -375,7 +376,12 @@ async function run(file, options, define) {
       console.log('[PASS] ' + name);
       passed++;
     } catch (error) {
-      console.log('[FAIL] ' + name + ': ' + (error && error.code === 'ERR_ASSERTION' ? error.message : (error && error.stack) || error));
+      if (error?.code !== 'ERR_ASSERTION') {
+        console.error('[RIG ERROR] ' + name, error);
+        rigFailed = true;
+        break;
+      }
+      console.log('[FAIL] ' + name + ': ' + error.message);
       failed++;
     } finally {
       while (restore.length) restore.pop()();
@@ -385,7 +391,7 @@ async function run(file, options, define) {
   await rig.disarm();
   await rig.close();
   console.log(`${path.basename(file)} node-red ${rig.version} ${rig.profile}: ${passed} passed, ${failed} failed`);
-  process.exit(failed ? 1 : passed ? 0 : 2);
+  process.exit(rigFailed ? 2 : failed ? 1 : passed ? 0 : 2);
 }
 
 module.exports = { run, boot, installClock, INJECT_ID, EVALUATOR_ID, MAIN_ID, DAY, TICK_KEY, ZONE_KEY };

@@ -288,11 +288,13 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
       }
     });
 
+    let startConfirmed = false;
     _task = task;
     if (!guardOwner()) return;
 
     try {
       task.start();
+      startConfirmed = true;
     } catch (e) {
       armError(node, 'F-TZ-1: task.start() threw: ' + (e && e.message || e));
     }
@@ -310,7 +312,8 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
 
     const nextCheck = task.nextRun;
     const nextCheckStr = nextCheck instanceof Date ? nextCheck.toISOString() : '(unknown)';
-    node.log('F-TZ-1: armed, next check ' + nextCheckStr);
+    // A sibling can throw after registration but before the timer is set.
+    if (startConfirmed) node.log('F-TZ-1: armed, next check ' + nextCheckStr);
 
     // start() may already have fired 06:00 or queued it just before the clock
     // crossed 06:00. Catch up only if the boot read or retry missed it.

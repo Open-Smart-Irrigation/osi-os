@@ -8,7 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Changed
-- The 06:00 irrigation check follows the saved gateway time zone (F-TZ-1).
+- On bcm2712 and bcm2709 the 06:00 irrigation check follows the saved gateway time zone (F-TZ-1).
   With no saved zone it stays at 06:00 in the process time zone. A zone change
   takes effect after one more check at the old time, and at the first new-zone
   check a zone watered under 12 h earlier is skipped. Across that change-over,
@@ -16,11 +16,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   with `Antarctica/Troll`).
 
 ### Upgrade notes
-- **Before the first upgrade, read each gateway's saved and process time
+- **Before the first bcm2712 or bcm2709 upgrade, read each gateway's saved and process time
   zones.** A saved `UTC` on a process zone that is not UTC blocks the upgrade
   until the owner's zone is confirmed. Upgrade and rollback stay outside 02:30
   to 06:30 UTC, and each upgrade ends with a check for the `F-TZ-1: armed` log
-  line. Do not re-save the Schedule time inject in the Node-RED editor.
+  line. The unchanged bcm2708 profile has no such line. Do not roll it back
+  for that reason. Do not re-save the Schedule time inject in the Node-RED editor.
   Runbook: [daily check time zone](docs/operations/daily-check-zone.md).
 
 ### Fixed

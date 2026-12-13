@@ -32,6 +32,8 @@ fs.mkdirSync(scratch, { recursive: true });
 let failed = 0;
 for (const [name, testCase, mutation] of controls) {
   const env = { ...process.env };
+  delete env.OSI_TZ1_SCHEDULER_DIR;
+  delete env.OSI_TZ1_FLOW_CONTROL;
   const dir = fs.mkdtempSync(path.join(scratch, 'tz1-s3-control-'));
   let applied = true;
   if (mutation.module) {

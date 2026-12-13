@@ -109,7 +109,7 @@ run(__filename, {}, (test) => {
     rig.clock.set(ARM_AT);
     await rig.arm();
     assert.equal(rig.running(), 1, 'queued despite the throw');
-    assert.equal(rig.armedLines().length, 1, 'counts as armed');
+    assert.equal(rig.armedLines().length, 0, 'a queued task does not confirm a timer wake');
     assert.equal(rig.state.errors.length, 1);
     assert.match(rig.state.errors[0], /synthetic sibling failure/);
     await rig.clock.advance(3 * 60000);
@@ -136,6 +136,7 @@ run(__filename, {}, (test) => {
     assert.deepEqual(ran, [FIRST], 'the sibling ran');
     assert.equal(rig.running(), 1, 'the task stays armed');
     const next = rig.task().nextRun.getTime();
+    assert.ok(Number.isFinite(next), 'the next check must be a valid date');
     await rig.clock.advanceTo(next + 5000);
     assert.equal(rig.times().at(-1), iso(next), 'the following check runs');
     other.stop();
@@ -216,7 +217,7 @@ run(__filename, {}, (test) => {
       assert.equal(ran.length, 1, 'the sibling ran');
       assert.equal(rig.times().length, 1, 'one check: a due next date would fire again at once');
       assert.equal(rig.running(), 1);
-      assert.equal(rig.nextRun(), iso(late + DAY), 'the next fallback is used');
+      assert.equal(rig.task().nextRun.getTime(), late + DAY, 'the next fallback is used');
       other.stop();
     });
   }

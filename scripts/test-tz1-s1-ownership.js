@@ -44,7 +44,12 @@ run(__filename, { once: true }, (test) => {
   }
 
   test('T2_START_UP_ARMS_WITHOUT_EVALUATING', async (rig) => {
-    await armed(rig);
+    rig.clock.set(BEFORE);
+    // Start a fresh inject with the task observer already attached.
+    await rig.redeploy('full');
+    await rig.clock.advance(200);
+    assert.equal(rig.counts.starts, 1);
+    assert.equal(rig.armedLines().length, 1);
     assert.equal(rig.nextRun(), '2026-07-01T06:00:00.000Z');
     assert.ok(rig.armedLines()[0].endsWith(rig.nextRun()), 'armed line names the next check');
     assert.deepEqual(rig.times(), [], 'start-up must not evaluate');
