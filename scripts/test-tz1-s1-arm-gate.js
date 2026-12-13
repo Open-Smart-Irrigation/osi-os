@@ -37,13 +37,13 @@ const PROFILE = process.env.OSI_X1_PROFILE || 'full_raspberrypi_bcm27xx_bcm2712'
 const MODULE  = path.join(ROOT, 'conf', PROFILE, 'files/usr/share/node-red/osi-daily-scheduler');
 
 // A synthetic context for unit testing (no real getNode or cronosjs).
-// The arm gate is tested via the RETURN VALUE of buildZonesQuery.
+// Check both the return value and the diagnostic emitted by each branch.
 // Identity-check tests require the real Node-RED registry (see test-tz1-s1-ownership.js).
 function makeContext(overrides = {}) {
   const errors = [];
   const node = {
     error(msg) { errors.push(String(msg)); },
-    warn(msg)  { errors.push('WARN:' + String(msg)); },
+    warn(msg)  { assert.fail('unexpected warning: ' + msg); },
   };
   const osiLib = {
     require() { return { ok: false, error: 'x2: not provided' }; },
@@ -99,6 +99,7 @@ test('ARM_GATE_INTERCEPTS_VALID_MARKER: valid object dailyTick returns null and 
   assert.strictEqual(ctx.errors.length, 1,
     'ARM_GATE_INTERCEPTS_VALID_MARKER: must log exactly one error (RED runtime not found in unit test). ' +
     'Got ' + ctx.errors.length);
+  assert.match(ctx.errors[0], /RED runtime not found/);
 });
 
 // ── T_INVALID_INHERITED: inherited dailyTick → null + one error ──────────────
@@ -133,6 +134,7 @@ test('INVALID_MARKER_NULL_OBJECT: null dailyTick must return null and log one er
   assert.strictEqual(ctx.errors.length, 1,
     'INVALID_MARKER_NULL_OBJECT: must log exactly one error for a null marker. ' +
     'Got ' + ctx.errors.length);
+  assert.match(ctx.errors[0], /invalid dailyTick marker .*own=true/);
 });
 
 // ── T_INVALID_STRING: string marker → null + one error ───────────────────────
@@ -148,6 +150,7 @@ test('INVALID_MARKER_STRING: string dailyTick must return null and log one error
   assert.strictEqual(ctx.errors.length, 1,
     'INVALID_MARKER_STRING: must log exactly one error for a string marker. ' +
     'Got ' + ctx.errors.length);
+  assert.match(ctx.errors[0], /invalid dailyTick marker .*own=true/);
 });
 
 // ── T_INVALID_FALSE: false marker → null + one error ─────────────────────────
@@ -160,6 +163,7 @@ test('INVALID_MARKER_FALSE: false dailyTick must return null and log one error',
     'INVALID_MARKER_FALSE: false dailyTick must return null.');
   assert.strictEqual(ctx.errors.length, 1,
     'INVALID_MARKER_FALSE: must log one error for false marker.');
+  assert.match(ctx.errors[0], /invalid dailyTick marker .*own=true/);
 });
 
 // ── T_INVALID_ZERO: 0 (falsy non-null) → null + one error ────────────────────
@@ -170,6 +174,7 @@ test('INVALID_MARKER_ZERO: numeric 0 dailyTick must return null and log one erro
   const result = mod.buildZonesQuery(msg, ctx);
   assert.strictEqual(result, null, 'INVALID_MARKER_ZERO: 0 must return null.');
   assert.strictEqual(ctx.errors.length, 1, 'INVALID_MARKER_ZERO: must log one error.');
+  assert.match(ctx.errors[0], /invalid dailyTick marker .*own=true/);
 });
 
 // ── T_NEGATIVE_CONTROL: undefined dailyTick (own property) ───────────────────
@@ -186,6 +191,7 @@ test('INVALID_MARKER_OWN_UNDEFINED: own undefined dailyTick must return null and
     'INVALID_MARKER_OWN_UNDEFINED: own undefined dailyTick must return null.');
   assert.strictEqual(ctx.errors.length, 1,
     'INVALID_MARKER_OWN_UNDEFINED: must log one error.');
+  assert.match(ctx.errors[0], /invalid dailyTick marker .*own=true/);
 });
 
 // ── Summary ───────────────────────────────────────────────────────────────────
