@@ -9,6 +9,7 @@
 
 const assert = require('node:assert/strict');
 const { run, MAIN_ID } = require('./lib/tz1-s1-rig');
+const { rows, reverted } = require('./lib/tz1-t4-rows');
 
 const HOUR = 3600000;
 const at = (s) => `2026-${s}:00.000Z`;
@@ -83,23 +84,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
   });
 
   // ── T4: section 3 rows ─────────────────────────────────────────────────────
-  // [name, old zone (null: none saved, process UTC), new zone, A, B, N]
-  const rows = [
-    ['UTC_ZURICH_SUMMER', null, 'Europe/Zurich', at('07-01T06:00'), at('07-02T04:00'), at('07-03T04:00')],
-    ['UTC_CET_WINTER', null, 'CET', at('12-01T06:00'), at('12-02T05:00'), at('12-03T05:00')],
-    ['UTC_CET_OVER_SPRING', null, 'CET', '2027-03-26T06:00:00.000Z', '2027-03-27T05:00:00.000Z', '2027-03-28T04:00:00.000Z'],
-    ['UTC_KAMPALA', null, 'Africa/Kampala', at('07-01T06:00'), at('07-02T03:00'), at('07-03T03:00')],
-    ['ZURICH_KAMPALA', 'Europe/Zurich', 'Africa/Kampala', at('07-01T04:00'), at('07-02T03:00'), at('07-03T03:00')],
-    ['KAMPALA_ZURICH', 'Africa/Kampala', 'Europe/Zurich', at('07-01T03:00'), at('07-01T04:00'), at('07-02T04:00')],
-    ['KAMPALA_CET_WINTER', 'Africa/Kampala', 'CET', at('12-01T03:00'), at('12-01T05:00'), at('12-02T05:00')],
-    ['UTC_NEW_YORK', null, 'America/New_York', at('07-01T06:00'), at('07-01T10:00'), at('07-02T10:00')],
-    ['ZURICH_LOS_ANGELES', 'Europe/Zurich', 'America/Los_Angeles', at('07-01T04:00'), at('07-01T13:00'), at('07-02T13:00')],
-    ['BANGKOK_KOLKATA', 'Asia/Bangkok', 'Asia/Kolkata', at('06-30T23:00'), at('07-01T00:30'), at('07-02T00:30')],
-    ['KOLKATA_BANGKOK', 'Asia/Kolkata', 'Asia/Bangkok', at('07-01T00:30'), at('07-01T23:00'), at('07-02T23:00')],
-    ['KAMPALA_KIRITIMATI', 'Africa/Kampala', 'Pacific/Kiritimati', at('07-01T03:00'), at('07-01T16:00'), at('07-02T16:00')],
-    ['YANGON_CHICAGO', 'Asia/Yangon', 'America/Chicago', at('10-30T23:30'), at('10-31T11:00'), at('11-01T12:00')],
-    ['CHATHAM_ZURICH', 'Pacific/Chatham', 'Europe/Zurich', '2029-10-26T16:15:00.000Z', '2029-10-27T04:00:00.000Z', '2029-10-28T05:00:00.000Z'],
-  ];
+  // The instants are shared with the S2 decision test.
   for (const [name, from, zone, A, B, N] of rows) {
     test(`T4_${name}`, async (rig) => {
       await boot(rig, { now: Date.parse(A) - HOUR, row: from === null ? undefined : from, zone });
@@ -118,6 +103,16 @@ run(__filename, { siblings: true, main: true }, (test) => {
     await to(rig, '2026-07-03T03:00:05Z');
     assert.deepEqual(rig.times(), [at('07-01T06:00'), at('07-02T04:00'), at('07-03T03:00')]);
     assert.deepEqual(flagged(rig), [at('07-02T04:00'), at('07-03T03:00')]);
+  });
+
+  test('T6_EDIT_REVERTED_BETWEEN_A_AND_B_FLAGS_B_AND_THE_CHECK_BACK', async (rig) => {
+    const [A, B, C, D] = reverted;
+    await boot(rig, { now: '2026-07-01T05:00:00Z', zone: 'Europe/Zurich' });
+    await to(rig, '2026-07-01T12:00:00Z');
+    rig.zone(null);
+    await to(rig, Date.parse(D) + 5000);
+    assert.deepEqual(rig.times(), [A, B, C, D]);
+    assert.deepEqual(flagged(rig), [B, C]);
   });
 
   test('T4_READ_ERROR_OR_REJECTED_ZONE_KEEPS_THE_ZONE_IN_USE', async (rig) => {
