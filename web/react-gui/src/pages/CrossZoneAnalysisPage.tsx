@@ -190,12 +190,12 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
         ? clearAxisLabelOverride(currentWorkspace, channelKey)
         : setAxisLabelOverride(currentWorkspace, channelKey, label)
     ));
-  const applyMetricPreset = (channelKey: string) => {
+  const applyMetricPreset = (channelKey: string, enclosure: boolean) => {
     const canonicalChannelKey = canonicalize(channelKey);
     const selectors = displayedCatalog
       .filter((channel) => (
         channel.sourceKind === 'device'
-        && !channel.enclosureName
+        && Boolean(channel.enclosureName) === enclosure
         && channel.availability === 'available'
         && channel.zoneId !== null
         && canonicalize(channel.channelKey) === canonicalChannelKey

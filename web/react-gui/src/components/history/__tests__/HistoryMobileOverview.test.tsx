@@ -115,7 +115,7 @@ function RouteLocation() {
 
 function renderWithProviders(ui: React.ReactElement, route = '/history') {
   return render(
-    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, focusThrottleInterval: 0 }}>
       <MemoryRouter initialEntries={[route]}>{ui}</MemoryRouter>
     </SWRConfig>,
   );

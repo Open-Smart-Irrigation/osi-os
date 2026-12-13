@@ -34,7 +34,17 @@ describe('MetricAcrossZonesPicker', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /SWT 1/i }));
 
-    expect(onApply).toHaveBeenCalledWith('swt_1');
+    expect(onApply).toHaveBeenCalledWith('swt_1', false);
+  });
+
+  it('keeps enclosure and ambient shortcuts distinct for the same channel key', () => {
+    const onApply = vi.fn();
+    const valve = { ...channels[2], seriesId: 'valve', enclosureName: 'Valve enclosure', displayName: 'Valve enclosure · Temperature' };
+    render(<MetricAcrossZonesPicker channels={[valve, ...channels]} onApply={onApply} />);
+    fireEvent.click(screen.getByRole('button', { name: /Valve enclosure/ }));
+    expect(onApply).toHaveBeenLastCalledWith('ambient_temperature', true);
+    fireEvent.click(screen.getByRole('button', { name: /Air temperature/ }));
+    expect(onApply).toHaveBeenLastCalledWith('ambient_temperature', false);
   });
 
   it('offers device channels only, so weather sources add no button', () => {

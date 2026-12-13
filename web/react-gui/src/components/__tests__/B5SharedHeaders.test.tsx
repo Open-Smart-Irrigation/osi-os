@@ -79,6 +79,19 @@ it('keeps language selection outside the collapsed phone utility panel', () => {
   expect(panel).not.toContainElement(screen.getByRole('button', { name: 'Language' }));
 });
 
+it('keeps desktop Data on History in the public simulator', () => {
+  vi.stubEnv('VITE_PUBLIC_SIMULATOR', 'true');
+  vi.stubGlobal('matchMedia', undefined);
+  vi.stubGlobal('innerWidth', 1440);
+  try {
+    render(<MemoryRouter initialEntries={['/history']}><AppHeader activeTab="data" username={null} onLogout={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'tabs.data' })).toHaveAttribute('href', '/history');
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('routes Data through History when a desktop browser narrows below 1024 px', () => {
   vi.stubGlobal('matchMedia', undefined);
   vi.stubGlobal('innerWidth', 1440);

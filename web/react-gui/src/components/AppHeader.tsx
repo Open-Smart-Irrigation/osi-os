@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { HeaderMenu } from './HeaderMenu';
 import { LanguageSwitcher } from './LanguageSwitcher';
+import { isPublicSimulatorBuild } from '../utils/publicSimulatorDeviceDefaults';
 import { isDesktopBrowser } from '../utils/isDesktopBrowser';
 import { useGatewayModules } from '../hooks/useGatewayModules';
 import { useDesktopData } from '../history/useDesktopData';
@@ -37,7 +38,7 @@ const HEADER_BUTTON_ACTIVE =
  * navigation and the action buttons. On a wide screen it is a single row;
  * as space runs out the tabs and actions drop together under the title.
  * Data uses Analysis on desktop and History on narrow screens and mobile
- * browsers.
+ * browsers. The public simulator only supports History.
  *
  * The title is the app brand on every page. A page that needs its own heading
  * renders an h2 inside its main content instead of replacing the brand.
@@ -65,7 +66,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   // answer arrives.
   const modules = useGatewayModules();
 
-  const dataTarget = useDesktopData() ? '/analysis' : '/history';
+  const dataTarget = useDesktopData() && !isPublicSimulatorBuild() ? '/analysis' : '/history';
   const dataActive =
     activeTab === 'data' ||
     pathname.startsWith('/history') ||
