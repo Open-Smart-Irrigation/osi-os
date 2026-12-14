@@ -1,6 +1,9 @@
 const COMPASS_POINTS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 
 export function roundWindDirectionDegrees(value: number | null | undefined): number | null {
+  if (value == null) {
+    return null;
+  }
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) {
     return null;

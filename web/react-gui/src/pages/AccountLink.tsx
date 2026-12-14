@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { accountLinkAPI, isSyncTokenAuthFailure } from '../services/api';
@@ -42,11 +42,17 @@ export const AccountLink: React.FC = () => {
     .then(setSyncState)
     .catch(() => setSyncState(null));
 
+  // A successful unlink bumps this, so a status read still in flight from before
+  // it cannot restore the linked view (#772).
+  const statusGeneration = useRef(0);
+
   // The gateway decides who may unlink (canUnlink), and a link changes the
   // answer: read the status again after linking instead of guessing it.
   const refreshStatus = async () => {
+    const generation = statusGeneration.current;
     try {
-      setStatus(await accountLinkAPI.getStatus());
+      const next = await accountLinkAPI.getStatus();
+      if (generation === statusGeneration.current) setStatus(next);
     } catch {
       // Keep the status built from the link response; the next page load reads it again.
     }
@@ -108,6 +114,7 @@ export const AccountLink: React.FC = () => {
     setUnlinking(true);
     try {
       await accountLinkAPI.unlink();
+      statusGeneration.current += 1;
       setStatus((previous) => ({ linked: false, serverUsername: null, linkedAt: null, gatewayLinked: false, canUnlink: previous?.canUnlink }));
       setUnlinkedHere(true);
       setResult(null);
