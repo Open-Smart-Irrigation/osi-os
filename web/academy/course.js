@@ -18,6 +18,17 @@ const course = [
     icon: 'radio',
     intro:
       'Follow a drop of water from the pipe to the roots, and a reading from the soil to your phone.',
+    minutes: 3,
+    technician: [
+      'Label a probe and note its reporting interval. Record the reading time at the gateway.',
+      'Move the phone from farm Wi-Fi to mobile data. Explain why a locally addressed page may stop loading while reports continue.',
+      'Reconnect locally and compare the latest time with your first note.',
+    ],
+    advisor: [
+      'Draw the valve boundaries on a map of soil texture and slope. Mark where each soil unit crosses a boundary.',
+      'Walk the proposed sites. Reject atypical wet spots and record which soil and crop stage each site represents.',
+      'List any part of the block where you could miss stress even if all your selected probes report wet soil.',
+    ],
     steps: [
       'Walk one row. Find the pipe that brings water, the valve that starts and stops the flow, and a dripper that lets water out beside a plant.',
       'Find the soil probe. Its radio sends a reading to a small local computer called the gateway. Open the OSI dashboard on your phone to see what the gateway received.',
@@ -65,6 +76,17 @@ const course = [
     group: 0,
     icon: 'box',
     intro: 'Get the dashboard working near the kit before carrying anything out to the field.',
+    minutes: 5,
+    technician: [
+      'Confirm the board model and fitted concentrator against the kit list. For a new image, complete the installer guide above.',
+      'With the antenna attached and power on, confirm the local address and open the OSI dashboard on the operator’s phone.',
+      'Record the first local login and first received sample separately. Repeat at the intended mounting position.',
+    ],
+    advisor: [
+      'Agree with the operator on the farthest block that needs coverage and the longest acceptable gap between readings.',
+      'Observe the same sensor near the gateway and at the edge of that block. Compare received times with its configured interval.',
+      'Document any missed reports and the part of the block still untested. Decide whether the evidence supports handover.',
+    ],
     steps: [
       'Start with a prepared OSI kit. Check for the gateway, its matching radio antenna, an OSI memory card and the supplied power adapter. For a bare board, have the installer fit the radio and prepare the card first.',
       'With power off, follow the kit diagram to seat the card and attach the antenna to its matching port. Keep the gateway dry. Connect it to your local router by Ethernet, then use the supplied power adapter.',
@@ -119,6 +141,17 @@ const course = [
     group: 1,
     icon: 'sensor',
     intro: 'Match the label on the sensor to the name you will see on the dashboard.',
+    minutes: 4,
+    technician: [
+      'Open Add → Add device as owner. Match Device Type to the model label before entering a location-based name.',
+      'Copy the 16-character DevEUI. If required, enter the matching 32-character AppKey privately on the gateway. Select Add Device.',
+      'Activate the sensor according to its manual. Record which channel arrives, the unit and the time.',
+    ],
+    advisor: [
+      'Pick one physical probe. Trace its field tag to the registered device and channel.',
+      'Check the displayed units against the probe specification. Set aside any series whose identity or depth you cannot confirm.',
+      'Compare a wetting event with the expected direction of change for that measurement. Record uncertainties before combining series.',
+    ],
     steps: [
       'As the farm owner, open Add → Add device. On an empty dashboard you can use Add Device directly. If you have read-only access, ask the owner to do this step.',
       'Choose the exact Device Type. Under Device Name, use a spot you can find again, such as “East beans, row 4”. Copy the DevEUI, the device ID with 16 digits or letters A to F.',
@@ -166,6 +199,17 @@ const course = [
     group: 1,
     icon: 'sprout',
     intro: 'Find a spot that gets the same water as most of the plants in the row.',
+    minutes: 5,
+    technician: [
+      'Check reception at the proposed site and mark buried services before digging. Follow the probe manual for preparation.',
+      'Measure the offset from the dripper and the depth from the soil surface. Match each cable to its input while you can still see it.',
+      'Seat the probe in firm contact with soil. Record the channel map and verify the next report from that location.',
+    ],
+    advisor: [
+      'Expose a small section of the row and measure where roots are active. Mark the edge of the wetted strip.',
+      'Select depths that sample those roots and a point near their lower limit. Repeat in a second representative area.',
+      'Revisit the depth plan when the crop enters a different growth stage. Note any period when a probe sat below active roots.',
+    ],
     steps: [
       'After a normal watering, look beside a typical plant to see how far the damp soil spreads. Avoid a leaking dripper, a wheel track or a low spot where water collects.',
       'Pick a spot among active roots inside that damp patch. Confirm a new report reaches the gateway from there before digging. Check for buried lines.',
@@ -221,6 +265,17 @@ const course = [
     group: 1,
     icon: 'map',
     intro: 'Group the right sensor and valve under a name you recognise in the field.',
+    minutes: 4,
+    technician: [
+      'Use Add → Add zone and give the block the same name as on the valve map. Select Create Irrigation Zone.',
+      'Choose + Device → Assign existing. Match the sensor and valve by label and assign each to this zone.',
+      'Open Configure. Check units for area, flow and efficiency. Save, reopen and verify against your field record.',
+    ],
+    advisor: [
+      'Measure the area actually served by the valve. Exclude paths and other blocks from the irrigated area.',
+      'Compare that area with Configure → Area (m²). Find out how the irrigation efficiency estimate was obtained.',
+      'Recalculate a recorded application with the measured area. Report how much the estimate changes across plausible efficiencies.',
+    ],
     steps: [
       'Trace one valve to the beds it serves. As owner, choose Add → Add zone. Enter a Zone Name such as “East beans” and select Create Irrigation Zone.',
       'On that zone card, choose + Device → Assign existing. Select your unassigned sensor and choose Assign Device. Repeat for the matching registered valve. Check the names against your sketch.',
@@ -272,6 +327,17 @@ const course = [
     group: 1,
     icon: 'chart',
     intro: 'Check the time on a reading before you use it to make a watering decision.',
+    minutes: 4,
+    technician: [
+      'Open Data. Select the device and choose a range that includes a known watering event. Use Raw where available.',
+      'Check the last report time against the expected interval. Mark missing samples, including any from the rain gauge.',
+      'Confirm delivery at both ends of the line during the next planned run. Compare that observation with the event record.',
+    ],
+    advisor: [
+      'Get the operator’s start and stop times, time zone and affected beds. Align those times with the raw sensor series.',
+      'Bracket the first change at each depth between consecutive valid samples. Flag intervals that contain gaps.',
+      'Compare those intervals with the field observations. Report where you can establish the order of responses and where you cannot.',
+    ],
     steps: [
       'Open Data and find the zone and sensor. On a history card, open the chart and choose a period that includes the last watering. On desktop with Data analysis, pick the channel under Series and use Raw for individual samples.',
       'Check the most recent time against the sensor’s normal reporting interval. Look for missing reports or a calibration warning. A blank rain record leaves rainfall unknown.',
@@ -319,6 +385,17 @@ const course = [
     group: 2,
     icon: 'drop',
     intro: 'Use cups and a timer to find out why the far end of a row looks dry.',
+    minutes: 3,
+    technician: [
+      'Select emitters with the same nominal rate at the head, middle and tail of several lines.',
+      'Time each catch equally. Label the cups by position and measure the volume in each. Repeat suspicious results.',
+      'Compare the pattern with the whole-zone meter reading. Record the flow with the tested outlet configuration.',
+    ],
+    advisor: [
+      'Convert the target net depth to litres using irrigated area and the estimated application efficiency.',
+      'Use a measured whole-zone flow to convert gross litres to total minutes.',
+      'Compare that average with low catches. Record whether distribution or infiltration limits the proposed application.',
+    ],
     steps: [
       'Place matching cups under drippers of the same rating near the start, middle and end of the line. Collect water for the same length of time at each spot.',
       'Compare the amounts. Repeat at neighbouring drippers. If the far cups consistently get less, check for blockages or a pressure problem before extending the run.',
@@ -366,6 +443,17 @@ const course = [
     group: 3,
     icon: 'layers',
     intro: 'Watch what happens at two depths as water moves through soil.',
+    minutes: 4,
+    technician: [
+      'Check the unit and installed depth for both channels. Mark the last valid sample before watering.',
+      'Find the first lower tension reading after the event on each channel. Note any missed reports.',
+      'Repeat on the next cycle. If the response order reverses, inspect cable labels, probe contact and possible flow down cracks.',
+    ],
+    advisor: [
+      'Separate the records by position, depth and unit. Identify which depths currently contain active roots.',
+      'Inspect each trace around a known event. Distinguish a change in the shallow layer from a change throughout the profile.',
+      'If a pF summary is needed, combine comparable samples in kPa first. Retain the original samples with their times.',
+    ],
     steps: [
       'Check the unit beside the reading. Soil water tension in kilopascals (kPa) tells you how tightly soil holds water. On the same probe, rising tension usually means drying.',
       'Compare a shallow and a deeper probe before and after watering. A fall in shallow tension suggests wetting there. The deeper probe may respond later.',
@@ -413,6 +501,17 @@ const course = [
     group: 4,
     icon: 'leaf',
     intro: 'Compare two beds to see how much difference soil cover makes on your farm.',
+    minutes: 3,
+    technician: [
+      'Choose two similar beds and verify equivalent delivery with timed catches. Mark the sensor positions.',
+      'Log the date and area mulched. Keep probe depths and emitter offsets alike in the two beds.',
+      'Record both beds at the same hour after each run. Flag rain, cultivation or equipment changes that could affect the comparison.',
+    ],
+    advisor: [
+      'Define the outcome and choose pairs of strips that share soil type, crop stage and exposure.',
+      'Measure both strips before treatment. Randomly assign mulch to one side of each pair and record the water applied per square metre.',
+      'Compare the change within each pair. Report the range across pairs and check whether one unusual site drives the result.',
+    ],
     steps: [
       'Choose similar beds with the same crop, soil and exposure. Check how they dry after watering before changing either bed.',
       'Leave suitable clean crop residue on the surface of one bed as mulch. Keep the other under your usual practice. Give both the same depth of water and record rain.',
@@ -459,6 +558,136 @@ const course = [
         ],
         1,
         'The initial difference predates treatment. Compare changes and report variation across pairs before recommending a wider trial.',
+      ),
+    ],
+  },
+  {
+    titles: ['Watch water soak in', 'Run a paired ring test', 'Interpret infiltration rates'],
+    topic: 'Infiltration and surface crusts',
+    group: 4,
+    icon: 'drop',
+    minutes: 4,
+    intro:
+      'After a shower, one bed has puddles and another has none. Find out how quickly water enters each surface.',
+    steps: [
+      'Choose a bare patch and a covered patch on similar soil. Check whether one feels wetter before you start.',
+      'Use a field infiltration ring at each spot. Follow the kit instructions to seat it without breaking the surface inside.',
+      'Add the same depth of water gently to both rings. Time how long the water takes to disappear. Repeat with a second equal pour and compare the second times at several spots.',
+    ],
+    technician: [
+      'Match the ring diameter, insertion depth and starting moisture across sites. Avoid fresh footprints. Record any surface crust.',
+      'Use a measured water depth for the first pour. After it enters the soil, time a second pour of the same depth. Discard a test if water leaks around the ring.',
+      'Record the second time, water depth and site. Repeat at several matched pairs before comparing the treatments.',
+    ],
+    advisor: [
+      'Pair sites by soil texture, slope and starting moisture. Record recent traffic and the fraction of soil covered.',
+      'For each timed pour, divide depth in mm by elapsed minutes and multiply by 60 for the average rate in mm/h.',
+      'Compare rates within pairs and inspect variation between pairs. Check runoff during a real irrigation before advising on a change to the application rate.',
+    ],
+    detail:
+      'Infiltration measures how fast water enters soil. The test cannot tell you how much stays near the roots. A single ring allows sideways movement, and the rate can change as the soil wets.',
+    work: [
+      [
+        'Check the slow spot',
+        'Inspect the soil surface after the test. A crust, traffic or an initially wetter patch could explain a difference. Repeat away from wheel tracks before blaming the treatment.',
+      ],
+      [
+        'Report a time window',
+        'A 2 mm pour that enters in 10 minutes averages 12 mm/h over those ten minutes. A longer run may produce a lower rate as the soil wets. Report the test depth and time alongside the rate.',
+      ],
+    ],
+    cases: [
+      scenario(
+        'Look for places where water runs off the bed into the path.',
+        'One patch was already soaked. How can you make the comparison fairer?',
+        [
+          'Pour more on the dry patch',
+          'Find patches with similar starting moisture',
+          'Time the wet patch only',
+        ],
+        1,
+        'The starting moisture affects how fast the next pour enters.',
+      ),
+      scenario(
+        'Write the site ID on the timing sheet before each test.',
+        'Water escapes along the ring edge. What belongs in the record?',
+        ['A high infiltration rate', 'Zero minutes', 'A failed test and a repeat nearby'],
+        2,
+        'Water escaping past the ring makes the measured time too short.',
+      ),
+      scenario(
+        'Compare two 2 mm pours that entered in 8 and 20 minutes.',
+        'What were the average rates during those pours?',
+        ['15 and 6 mm/h', '4 and 10 mm/h', '8 and 20 mm/h'],
+        0,
+        'Two millimetres times 60 divided by 8 or 20 gives 15 or 6 mm/h. Neither rate establishes a safe irrigation setting.',
+      ),
+    ],
+  },
+  {
+    titles: [
+      'Check a living cover before planting',
+      'Track a cover crop through termination',
+      'Plan the handover to the next crop',
+    ],
+    topic: 'Living cover and water for the next crop',
+    group: 4,
+    icon: 'sprout',
+    minutes: 4,
+    intro:
+      'A living cover can shade the ground while its roots still take up water. Check the soil where your next crop will start.',
+    steps: [
+      'Mark the date you expect to plant. Look at how much green cover is still growing.',
+      'Check the soil at seed depth and a little deeper. Compare with a nearby strip of similar soil where the cover has already stopped growing.',
+      'If the seedbed is drying and rain is uncertain, discuss ending the cover sooner with your local advisor. Check the seedbed again before planting.',
+    ],
+    technician: [
+      'Mark comparable sites under live cover and under residue. Check that both sensors report the same unit at the same depth.',
+      'Record the last day of active growth and the date the cover was cut or otherwise managed. Inspect for regrowth.',
+      'Log rain, watering and soil readings through planting. Flag any sensor moved during field work and record its new depth.',
+    ],
+    advisor: [
+      'Identify the water needs of the next crop at emergence and the likely interval between ending the cover and planting.',
+      'Compare a dry forecast with a timely-rain scenario. Use observed seed-zone drying, deeper water and available irrigation to decide when to reassess.',
+      'Agree on a field observation that would bring the decision forward. Record emergence and residual ground cover after planting to evaluate the trade-off.',
+    ],
+    detail:
+      'A growing cover uses water through transpiration. After growth ends, surface residue can still reduce evaporation. Timing depends on local weather, species, crop sequence and available water.',
+    work: [
+      [
+        'Check for a broken comparison',
+        'After field work, a shallow probe may sit closer to the surface. Verify its depth before treating a sudden rise in tension as a change in water use.',
+      ],
+      [
+        'Compare two seasons cautiously',
+        'More biomass can leave more surface protection, but another week of growth also uses water. Compare seed-zone moisture and emergence at a similar planting stage. Note rainfall differences between years.',
+      ],
+    ],
+    cases: [
+      scenario(
+        'Lift the residue and feel the soil at the depth where you plan to sow.',
+        'Why check under a green cover even when the ground looks shaded?',
+        ['Shade guarantees wet soil', 'Growing roots still use water', 'Green leaves measure rainfall'],
+        1,
+        'Shading can slow evaporation while the living cover continues taking up water.',
+      ),
+      scenario(
+        'Mark the day equipment passed the sensor in the field log.',
+        'A probe moved during cutting. What should you verify first?',
+        ['Its depth and contact', 'The colour of the chart', 'Last year’s planting date'],
+        0,
+        'A change of position can shift readings even when moisture has barely changed.',
+      ),
+      scenario(
+        'The next crop depends on rain and the shallow layer is drying faster than expected.',
+        'Which observation most strongly supports reconsidering a planned delay?',
+        [
+          'A higher residue target',
+          'One wet reading below the seed zone',
+          'Continued seed-zone drying with no reliable replenishment',
+        ],
+        2,
+        'The next crop needs water near its seed. Recheck the field and weigh the cost of further cover growth against establishment risk.',
       ),
     ],
   },

@@ -1010,3 +1010,20 @@ summary {
 .task p {
   margin: 5px 0 0;
 }
+.rates {
+  font-weight: 650;
+}
+.rates div {
+  margin: 4px 0 12px;
+  background: #edf3ed;
+  border-radius: 6px;
+}
+.rates i {
+  display: block;
+  height: 15px;
+  background: var(--green);
+  border-radius: 6px;
+}
+.rates div:first-child i {
+  background: #965534;
+}

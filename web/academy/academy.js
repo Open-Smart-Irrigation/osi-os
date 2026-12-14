@@ -58,7 +58,7 @@ const next = () => ids.find((i) => !done(i));
 const title = (i) => course[i].titles[level];
 const pad = (n) => String(n).padStart(2, '0');
 const back = (route, label) => `<a class="back" href="#${route}">${icon('back', 18)}${label}</a>`;
-const minutes = (i) => [3, 5, 4, 5, 4, 4, 3, 4, 3][i] + level;
+const minutes = (i) => course[i].minutes + level;
 const tile = (i) => `<span class="tile tone${i % 5}">${icon(course[i].icon, 28)}</span>`;
 const escapeText = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const list = (steps) => `<ol>${steps.map((step) => `<li>${escapeText(step)}</li>`).join('')}</ol>`;
@@ -121,6 +121,8 @@ function search() {
       [
         c.topic,
         ...c.steps,
+        ...c.technician,
+        ...c.advisor,
         ...(c.setup || []),
         c.detail,
         groups[c.group],
@@ -150,6 +152,14 @@ function installation(c) {
 function article(i) {
   const c = course[i];
   const sources = {
+    9: [
+      'https://www.nrcs.usda.gov/sites/default/files/2022-10/Soil%20Infiltration.pdf',
+      'USDA NRCS · Soil infiltration (PDF)',
+    ],
+    10: [
+      'https://extension.umn.edu/agriculture/crop-production/cover-crops/planting-green-in-minnesota-crops',
+      'University of Minnesota Extension · Planting into living cover',
+    ],
     3: [
       'https://extension.umn.edu/natural-resources/conservation/agricultural-soil-and-water/irrigation/soil-moisture-sensors-for-irrigation-scheduling',
       'University of Minnesota Extension · Soil sensors',
@@ -162,7 +172,7 @@ function article(i) {
   return `<article class="narrow">
     <div class="sectionHead">${back('wiki', 'Field wiki')}<button class="save" data-save="${i}" aria-pressed="${saved.includes(i)}">${saveLabel(i)}</button></div>
     ${badge(groups[c.group])}<h1>${c.topic}</h1>${installation(c)}${list(c.steps)}<p>${c.detail}</p>
-    ${c.cases.map((item, j) => `<h2>${levels[j]} field task</h2><p>${item.task}</p>${j ? workshop(c, j) : ''}`).join('')}
+    ${c.cases.map((item, j) => `<h2>${levels[j]} field task</h2><p>${item.task}</p>${j ? `<details><summary>${c.work[j - 1][0]}</summary>${list(j === 1 ? c.technician : c.advisor)}<p>${c.work[j - 1][1]}</p></details>` : ''}`).join('')}
     ${sources[i] ? `<p><a class="source" href="${sources[i][0]}">${sources[i][1]} ↗</a></p>` : ''}
     <a class="cta" href="#lesson/${i}">Try this lesson ${icon('arrow')}</a>
     <h2>Related topics</h2>${articleRow((i + 1) % ids.length)}${articleRow((i + ids.length - 1) % ids.length)}
@@ -181,9 +191,10 @@ function lesson(i) {
     <h1>${title(i)}</h1><p class="intro">${level ? item.task : c.intro}</p>
     ${i === 0 ? '<img class="scene" alt="A radio gateway receiving a soil sensor report from a drip-irrigated field" src="farm.svg">' : ''}
     ${installation(c)}
-    ${level === 2 ? `<details><summary>Review the field procedure</summary>${list(c.steps)}</details>` : list(c.steps)}
+    ${list([c.steps, c.technician, c.advisor][level])}
+    ${level ? `<details><summary>Review the field basics</summary>${list(c.steps)}</details>` : ''}
     ${level ? `<p>${c.detail}</p>${workshop(c, level)}` : `<p class="task"><strong>In the field</strong> ${item.task}</p>`}
-    ${i === 0 ? linkDemo() : i === 2 ? registerDemo() : i === 3 ? siteDemo() : i === 4 ? zoneDemo() : i === 6 ? flowLab() : i === 7 ? soilLab() : ''}
+    ${i === 0 ? linkDemo() : i === 2 ? registerDemo() : i === 3 ? siteDemo() : i === 4 ? zoneDemo() : i === 6 ? flowLab() : i === 7 ? soilLab() : i === 9 ? infiltrationLab() : ''}
     <section class="panel quiz">${badge('Knowledge check')}<h2>${item.question}</h2>
     ${item.choices.map((choice, j) => `<button data-choice="${j}">${String.fromCharCode(65 + j)}. ${choice}</button>`).join('')}
     <div id="feedback" role="status"></div></section>
@@ -349,6 +360,15 @@ function soilLab() {
     <p id="depth" role="status"></p>
     <small>Depth (cm) = water added ÷ water needed per layer × 10. Real soil wets unevenly. Check with probes before changing irrigation.</small></section>`;
 }
+function infiltrationLab() {
+  return `<section class="panel lab"><h2>Which patch takes in water faster?</h2>
+    <p>Each ring gets 2 mm of water. On bare soil it took 12 minutes to soak in. Change the time on the covered patch until the rates match.</p>
+    ${slider('infiltration', 'Covered patch', 4, 30, 16, 1, 'min')}
+    <div class="rates" aria-hidden="true">Bare soil · 10 mm/h<div><i style="width:33.333%"></i></div>
+    Covered soil<div><i id="coveredRate"></i></div></div>
+    <p id="soak" role="status"></p>
+    <small>Average rate in mm/h = 2 mm × 60 ÷ minutes. These short pours compare two patches. Check several spots before drawing a conclusion.</small></section>`;
+}
 function flowLab() {
   return `<section class="panel lab"><h2>From minutes to millimetres</h2>
     <p>Can you deliver an estimated 4 mm net to a 1,000 m² plot at 80% efficiency?</p>
@@ -371,6 +391,19 @@ function calculate() {
           ? 'The lower roots are still dry in this model.'
           : 'Water moved below the roots in this model.');
   }
+  if (document.getElementById('soak')) {
+    const rate = 120 / value('infiltration');
+    document.getElementById('coveredRate').style.width = (rate / 30) * 100 + '%';
+    document.getElementById('soak').textContent =
+      'Covered soil · ' +
+      Number(rate.toFixed(1)) +
+      ' mm/h · ' +
+      (rate === 10
+        ? 'Equal rates. Both took 12 minutes.'
+        : rate > 10
+          ? 'Faster than the bare patch.'
+          : 'Slower than the bare patch.');
+  }
   if (document.getElementById('volume')) {
     const litres = value('rate') * value('duration');
     document.getElementById('volume').textContent =
@@ -383,7 +416,7 @@ function calculate() {
 }
 function practice() {
   return `<section class="narrow"><h1>Field lab</h1><p class="intro">Practise on a sample farm. Nothing here controls real equipment.</p>
-    ${[soilLab, siteDemo, registerDemo, zoneDemo, flowLab, linkDemo].map((build) => build()).join('')}</section>`;
+    ${[soilLab, siteDemo, registerDemo, zoneDemo, flowLab, infiltrationLab, linkDemo].map((build) => build()).join('')}</section>`;
 }
 
 let currentId, delivery;

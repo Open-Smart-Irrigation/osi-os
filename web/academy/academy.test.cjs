@@ -42,6 +42,10 @@ const url = pathToFileURL(__dirname + '/index.html').href;
     assert.match(await page.innerText('#depth'), /reached/);
     await page.locator('#duration').fill('100');
     assert.match(await page.innerText('#volume'), /On target/);
+    await page.locator('#infiltration').fill('8');
+    assert.match(await page.innerText('#soak'), /15 mm/);
+    await page.locator('#infiltration').fill('20');
+    assert.match(await page.innerText('#soak'), /6 mm/);
     await page.locator('[data-site="1"]').click();
     assert.match(await page.innerText('#siteResult'), /Good spot/);
     for (let j = 1; j <= 5; j++) {
@@ -56,12 +60,18 @@ const url = pathToFileURL(__dirname + '/index.html').href;
     await page.waitForFunction(() =>
       document.querySelector('#arrival').textContent.includes('received'),
     );
+    const count = await page.evaluate(() => course.length);
+    assert.equal(count, 11);
+    const procedures = Array.from({ length: count }, () => new Set());
     for (let tier = 0; tier < 3; tier++) {
       await visit('learn');
       await page.locator('select').selectOption(String(tier));
       assert.equal(await page.locator('[data-progress]').innerText(), '0%');
-      for (let i = 0; i < 9; i++) {
+      for (let i = 0; i < count; i++) {
         await visit('lesson/' + i);
+        const procedure = await page.locator('article > ol').innerText();
+        assert(!procedures[i].has(procedure), 'Each level needs its own procedure for lesson ' + i);
+        procedures[i].add(procedure);
         const correct = await page.evaluate((i) => course[i].cases[level].answer, i);
         await page
           .locator('[data-choice]')
@@ -69,7 +79,7 @@ const url = pathToFileURL(__dirname + '/index.html').href;
           .click();
         assert.equal(await page.locator('[data-next]').count(), 0);
         await page.locator('[data-choice]').nth(correct).click();
-        assert(await page.locator('[data-next]').evaluate(el => document.activeElement === el));
+        assert(await page.locator('[data-next]').evaluate((el) => document.activeElement === el));
         await page.locator('[data-next]').click();
       }
       await visit('learn');
@@ -101,7 +111,7 @@ const url = pathToFileURL(__dirname + '/index.html').href;
     assert.equal(await page.locator('[data-next]').count(), 1);
     assert.deepEqual(errors, []);
     console.log(
-      'Academy passed: four viewport sizes, six practice tools, three paths, 27 checks, wiki, persistence and storage fallback.',
+      'Academy passed: four viewport sizes, seven practice tools, three paths, 33 checks, wiki, persistence and storage fallback.',
     );
   } finally {
     await browser.close();

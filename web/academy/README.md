@@ -7,7 +7,7 @@ The external reference links need internet access.
 Choose **Farmer** to follow a prepared kit from the bench to a field check.
 **Technician** includes first boot and troubleshooting. **Professional** adds
 sampling decisions, calculations and a field trial. Switch levels in the header.
-Each level has nine knowledge checks. A correct answer completes a lesson.
+Each level has eleven knowledge checks. A correct answer completes a lesson.
 
 Progress and wiki bookmarks stay in the current browser when local storage is
 available. Private browsing, opening a copy from a different location or clearing
