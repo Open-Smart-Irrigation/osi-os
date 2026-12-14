@@ -5,7 +5,11 @@ B=${B:-$HOME/.cache/osi-twatch}
 mkdir -p "$B/user/libraries"
 export PATH="$B:$PATH" ARDUINO_DIRECTORIES_DATA="$B/data" ARDUINO_DIRECTORIES_USER="$B/user"
 if [[ ! -x "$B/arduino-cli" ]]; then
-  curl -fsSL https://downloads.arduino.cc/arduino-cli/arduino-cli_1.6.0_Linux_64bit.tar.gz | tar -xz -C "$B" arduino-cli
+  archive=$(mktemp "$B/arduino-cli.XXXXXX")
+  trap 'rm -f "$archive"' EXIT
+  curl -fsSL https://downloads.arduino.cc/arduino-cli/arduino-cli_1.6.0_Linux_64bit.tar.gz -o "$archive"
+  echo "321ee249f44c78053234fec0f36101092bc6021bf24939e15e0cc2449c5ed250  $archive" | sha256sum --check
+  tar -xzf "$archive" -C "$B" arduino-cli
 fi
 arduino-cli version | grep 'Version: 1.6.0 '
 arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json

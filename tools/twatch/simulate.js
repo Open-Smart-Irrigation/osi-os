@@ -64,6 +64,14 @@ async function measure(size) {
       if (i % 8 === 0) pages.push((await f.exchange([1, 0, 0, i / 8])).length);
       details.push((await f.exchange([2, 0, 0, i])).length);
     }
+    // Repeat the first page, then change only the first plot’s schedule flag.
+    await f.exchange([1, 1, 0, 0]);
+    const unchanged = await f.exchange([1, 2, 0, 0, 1, 0]);
+    const create = Buffer.from([4, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0]);
+    create.writeUInt32LE(f.start, 6);
+    create.writeUInt32LE(f.start + 30, 10);
+    if ((await f.exchange(create))[8] !== 0) throw Error('fixture schedule failed');
+    const changed = await f.exchange([1, 4, 0, 0, 2, 0]);
     return [7, 10, 12].map((sf) => {
       const total = (frames) => Math.round(frames.reduce((sum, n) => sum + airtime(n, sf), 0));
       return {
@@ -74,9 +82,11 @@ async function measure(size) {
         upMs: Math.round(pages.length * airtime(4, sf, true)),
         downMs: total(pages),
         detailOnlyDownMs: total(details),
-        // Hypothetical bitmap + one changed slot. Assumes the same 8-byte
-        // header and one byte per 8 slots, with a known matching cached base.
-        oneChangeDownMs: Math.round(airtime(8 + Math.ceil(size / 8) + 2, sf)),
+        refreshUpMs: airtime(6, sf, true),
+        unchangedBytes: unchanged.length,
+        unchangedDownMs: airtime(unchanged.length, sf),
+        oneChangeBytes: changed.length,
+        oneChangeDownMs: airtime(changed.length, sf),
       };
     });
   } finally {

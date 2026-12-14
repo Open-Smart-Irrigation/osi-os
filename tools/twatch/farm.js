@@ -96,11 +96,36 @@ async function farm(size = 8) {
     return { data, flags, revision: plans.length, active };
   }
   const receipts = new Map();
+  let page,
+    highestPageSequence = -1;
+  // Rebuild the synthetic endpoint's volatile state from the committed fixture.
+  // A test schedule label is stored atomically by the existing scheduling API.
+  async function restart() {
+    await tail;
+    page = undefined;
+    highestPageSequence = -1;
+    receipts.clear();
+    const reopened = new DatabaseSync(path, { readOnly: true });
+    try {
+      for (const { label } of reopened
+        .prepare("SELECT label FROM valve_schedules WHERE label LIKE 'bench:%'")
+        .all()) {
+        const [, request, stamp] = label.split(':');
+        const q = Buffer.from(request, 'hex');
+        const reply = Buffer.alloc(9);
+        q.copy(reply, 0, 0, 4);
+        reply.writeUInt32LE(Number(stamp), 4);
+        receipts.set(q.readUInt16LE(1), { q, reply });
+      }
+    } finally {
+      reopened.close();
+    }
+  }
   async function handle(q) {
     const [op, , , index] = q;
     if (
       ![1, 2, 3, 4].includes(op) ||
-      q.length !== (op === 4 ? 16 : 4) ||
+      (op === 1 ? ![4, 6].includes(q.length) : q.length !== (op === 4 ? 16 : 4)) ||
       (op === 1 ? index * 8 : index) >= size
     )
       throw Error('invalid request');
@@ -114,6 +139,21 @@ async function farm(size = 8) {
       for (let i = index * 8; i < Math.min(size, index * 8 + 8); i++) {
         const s = snapshot(i);
         cells.push(kPa(s.data?.swt_1), s.flags);
+      }
+      const base = page;
+      const seq = q.readUInt16LE(1);
+      // A repeated or reordered read can observe newer values under an old
+      // sequence. Give it a full reply and invalidate that ambiguous base.
+      page = seq > highestPageSequence ? { index, seq, cells } : undefined;
+      highestPageSequence = Math.max(seq, highestPageSequence);
+      if (page && q.length === 6 && base?.index === index && q.readUInt16LE(4) === base.seq) {
+        const patch = [0];
+        for (let i = 0; i < cells.length; i += 2) {
+          if (cells[i] === base.cells[i] && cells[i + 1] === base.cells[i + 1]) continue;
+          patch[0] |= 1 << (i / 2);
+          patch.push(cells[i], cells[i + 1]);
+        }
+        if (patch.length < cells.length) return reply(patch);
       }
       out[3] |= (cells.length / 2) << 3;
       return reply(cells);
@@ -132,7 +172,7 @@ async function farm(size = 8) {
         info[10] = once.duration_minutes;
       }
       info[11] = active.filter((p) => p.kind === 'WEEKLY').length;
-      return reply(info);
+      return reply(active.length ? info : info.subarray(0, 6));
     }
     if (op === 3) {
       const bins = Array.from({ length: 28 }, () => []);
@@ -160,6 +200,7 @@ async function farm(size = 8) {
       const body = mask
         ? { kind: 'WEEKLY', weekdays_mask: mask, start_time: iso(when).slice(11, 16), duration_minutes }
         : { kind: 'ONCE', fire_at: iso(when), duration_minutes };
+      body.label = 'bench:' + q.toString('hex') + ':' + now;
       const result = await create(device, body);
       status = result.statusCode === 201 ? 0 : 3;
     }
@@ -187,6 +228,6 @@ async function farm(size = 8) {
       warn: console.warn,
     });
   }
-  return { exchange, advance, sent, snapshot, start, cleanup };
+  return { exchange, advance, restart, sent, snapshot, start, cleanup };
 }
 module.exports = { farm, kPa };

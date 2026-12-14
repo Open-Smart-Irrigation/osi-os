@@ -30,7 +30,9 @@ The first command uses g++ or the local Podman image docker.io/library/node:22-b
 If the image is absent, pull it before offline use. Enter the button number printed
 by the console and press Return. Try 0, 1, 1, 0, 2, 3 to read the overview, open
 plot 1, inspect history, go back and confirm a one-time test schedule. Enter q to quit.
-The console prints the two payload lengths for each exchange.
+The console prints the two payload lengths for each exchange. Try 0, 3, 1, 2,
+3, 0 in a new session to see a full overview, an unchanged refresh, a detail read,
+a one-time schedule and a refresh with one changed row.
 
 For the full run, install the pinned vendor libraries and toolchain once with network
 access. Run the checks offline after setup.
@@ -62,10 +64,18 @@ little-endian 32-bit value. All other multi-byte fields are little-endian.
 
 | Action | Request bytes | Reply bytes | Content |
 | --- | ---: | ---: | --- |
-| 1 Overview | 4 | 10–24 | Page bits 0–2, row count bits 3–6, more bit 7. Per plot, shallow kPa and flags for old data and an active plan. |
-| 2 Detail | 4 | 20 | Three depths, flags, revision, next one-time UTC minute and length, number of weekly plans. |
+| 1 Overview | 4 or 6 | 9–24 | Page bits 0–2, row count bits 3–6, more bit 7. Per plot, shallow kPa and flags for old data and an active plan. |
+| 2 Detail | 4 | 14 or 20 | Three depths, flags, revision, next one-time UTC minute and length, number of weekly plans. |
 | 3 History | 4 | 36 | 28 rolling six-hour shallow kPa means, oldest first. |
 | 4 Create | 16 | 9 | Revision, detail minute, start minute, duration and weekday mask. The receipt reports saved, conflict, expired or rejected. |
+
+The watch keeps its last overview page. To refresh that page it appends the
+cached 16-bit sequence to the request. A reply with a zero row count uses byte
+8 as a bitmap (low bit first) followed by changed pairs in plot order. An
+unchanged page costs nine bytes. A mismatch, duplicate request, reordered read
+or patch as large as a full page triggers a full snapshot. The watch validates
+the mask and length before replacing its cache. Details omit the last six bytes
+when there is no active schedule. The client clears the previous fields.
 
 The fixture assumes 15, 30 and 60 cm. The watch displays whole kPa after averaging.
 254 means above 253 kPa, 255 means unknown. Old means over 60 minutes at query time.
@@ -77,9 +87,11 @@ only. A database receipt says nothing about water flow.
 ## Results and limits
 
 At SF12 the eight-plot overview costs 1.810432 seconds of gateway airtime.
-Eight separate detail replies cost 14.483456 seconds and carry more information.
-The bitmap estimate assumes a matching cache and one changed cell. The client
-uses whole pages. No delta sync runs on the bench.
+Eight separate detail replies for plots without plans cost 11.862016 seconds
+and carry more information. Repeating the first page costs 1.318912 seconds
+down if unchanged, or 1.482752 seconds after scheduling one plot. At SF12
+both four- and six-byte requests use 1.318912 seconds up. These figures exclude
+the wait between transmissions. Large farms need multiple pages.
 
 The seeded loss sweep gives each transaction at most three attempts. At 30%
 independent loss per direction and a 10% chance of a late response, 833 of 1,000
@@ -94,10 +106,47 @@ after that read at SF12. The five-minute edit expires. Re-read the schedule
 before making a fresh decision. Retrying the original bytes after a lost receipt
 returns the recorded outcome within the session.
 
+### Combined timing and loss
+
+Run `node timing.js` for the paired experiment. Each trial starts after a
+successful detail read. The model allows 15 seconds to edit, chooses a random
+offset within the UTC minute and reuses the same three sets of packet losses
+for each strategy. A create expires when the difference between the two whole
+minute stamps exceeds five. The first delivered attempt fixes the outcome.
+A lost reply leaves that outcome unknown to the watch until it gets a receipt.
+The model assumes a valid, conflict-free request. Five fault traces also run
+through the native watch and the disposable SQLite fixture.
+
+The coordinated strategy delays the next uplink just enough for RX1 to clear
+the gateway cooldown inferred from the last heard reply. Only the simulation
+uses this strategy. The serial sketch has no radio scheduler.
+
+With SF12, 30% loss per direction and 10% late replies, each row covers 1,000
+trials. Expired includes rejections whose replies were lost.
+
+| Send strategy | Detail bytes | Saved and confirmed | Saved without confirmation | Expired | Never reached gateway |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Earliest permitted uplink | 20 | 671 | 246 | 56 | 27 |
+| Coordinated | 20 | 667 | 88 | 218 | 27 |
+| Coordinated | 14 | 759 | 111 | 103 | 27 |
+
+Waiting for RX1 reduces uncertainty but can leave less time for retries.
+Shorter detail packets reduce that wait when no plan exists. The 14-byte case
+still produces more expiries than sending immediately. These comparisons do
+not establish a field default.
+
+### Restart boundary
+
 This experiment runs one watch, one disposable database and an append-only
-schedule list. The revision is the row count. The receipt cache lives in memory
-for one session. It cannot cover a reboot, identifier wrap, another writer or
-edits to existing rows. No production credentials, network endpoints, radio
+schedule list. The revision is the row count. The test endpoint writes the
+request bytes and receipt minute into the synthetic schedule label as part of
+the API insert. A simulated endpoint restart clears both caches and reopens
+the fixture read-only to reconstruct successful receipts, including fired
+schedules. Rejections stay in memory. The test helper deletes the database at
+exit. Start a new session after a watch reboot. Sequence wrap, simultaneous
+writers and edits to existing rows remain outside the experiment.
+
+No production credentials, network endpoints, radio
 transmissions or live valve queues participate. The Class A timing model omits
 RX2, channel selection, MAC options, joins and other farm traffic. It does not
 measure coexistence or coverage.

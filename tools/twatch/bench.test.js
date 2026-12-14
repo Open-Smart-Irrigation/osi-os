@@ -156,12 +156,14 @@ test('loss model separates never received from receipt unknown', () => {
   assert.ok(mixed.unknown > 0 && mixed.completed > 700 && mixed.completed < 950);
 });
 
-test('all farm sizes fit the EU868 baseline', async () => {
+test('overview pages fit the EU868 payload budget at every farm size', async () => {
   for (const n of [1, 5, 8, 10, 25, 50]) {
     for (const row of await measure(n)) {
       assert.equal(row.pages, Math.ceil(n / 8));
       assert.equal(row.downBytes, 8 * row.pages + n * 2);
       assert.ok(row.downMs <= row.detailOnlyDownMs);
+      assert.equal(row.unchangedBytes, 9);
+      assert.equal(row.oneChangeBytes, n === 1 ? 10 : 11);
     }
   }
 });
@@ -203,9 +205,172 @@ test('USB simulator accepts watch lines, ignores boot chatter and returns matchi
   assert.equal(trace.length, 3);
   assert.deepEqual(
     trace.map((hex) => Buffer.from(hex, 'hex').length),
-    [24, 20, 36],
+    [24, 14, 36],
   );
   assert.match(trace[0], /^010100c0/);
   assert.match(trace[1], /^02020001/);
   assert.match(trace[2], /^03030001/);
+});
+
+test('watch refresh patches one row, rejects invalid deltas and survives a lost reply', async (t) => {
+  const { f, w, tap } = await bench(t);
+  const original = await tap(0);
+  const refresh = await w.action(3);
+  assert.equal(refresh.bytes.length, 6);
+  const unchanged = await f.exchange(refresh.bytes);
+  assert.equal(unchanged.length, 9);
+  assert.equal((await w.action(unchanged)).text, original.text);
+  await tap(1);
+  await tap(2);
+  await tap(3);
+  const back = await w.action(0);
+  const changed = await f.exchange(back.bytes);
+  assert.equal(changed.length, 11);
+  assert.equal(changed[8], 1);
+  assert.equal((await w.action(changed.subarray(0, 10))).ok, false);
+  assert.match((await w.action(changed)).text, /01   18 kPa  plan/);
+  const next = await w.action(3);
+  await f.exchange(next.bytes); // Drop the delta after the gateway advanced its base.
+  const retry = await w.action(0);
+  assert.deepEqual(retry.bytes, next.bytes);
+  const full = await f.exchange(retry.bytes);
+  assert.equal(full.length, 24);
+  assert.match((await w.action(full)).text, /01   18 kPa  plan/);
+});
+
+test('one-slot last page rejects masks outside the page and recovers on gateway restart', async (t) => {
+  const { f, w, tap } = await bench(t, 9);
+  await tap(0);
+  await tap(2);
+  const refresh = await w.action(3);
+  const reply = await f.exchange(refresh.bytes);
+  assert.equal(reply.length, 9);
+  reply[8] = 2;
+  assert.equal((await w.action(Buffer.concat([reply, Buffer.from([30, 0])]))).ok, false);
+  await f.restart();
+  const retry = await w.action(0);
+  const full = await f.exchange(retry.bytes);
+  assert.equal(full.length, 10);
+  assert.match((await w.action(full)).text, /09 /);
+});
+
+test('recover a committed create from the disposable DB after a lost reply and restart', async (t) => {
+  const { f, w, tap } = await bench(t);
+  await tap(0);
+  await tap(1);
+  await tap(2);
+  const bytes = (await w.action(3)).bytes;
+  const lost = await f.exchange(bytes);
+  await f.advance(31);
+  await f.restart();
+  const retry = await f.exchange(bytes);
+  assert.deepEqual(retry, lost);
+  assert.equal(retry[8], 0);
+  assert.equal(f.snapshot(0).revision, 1);
+  const collision = Buffer.from(bytes);
+  collision[3] = 1;
+  assert.equal((await f.exchange(collision))[8], 3);
+  assert.equal(f.snapshot(1).revision, 0);
+  await f.advance(1);
+  assert.equal(f.sent.length, 1);
+});
+
+test('coordinating the first RX1 window avoids a busy reply at all bench spreading factors', () => {
+  const { schedule } = require('./timing');
+  for (const sf of [7, 10, 12]) {
+    const a = schedule({ sf, coordinate: false });
+    const b = schedule({ sf, coordinate: true });
+    assert.equal(a.attempts[0].status, 'busy');
+    assert.equal(a.attempts.length, 2);
+    assert.equal(b.attempts.length, 1);
+    assert.equal(b.outcome, 'confirmed');
+    assert.ok(b.elapsed < a.elapsed);
+    assert.ok(b.upMs < a.upMs);
+  }
+});
+
+test('paced trace matches native watch and SQLite for loss, expiry, delayed RX1 and receipt retries', async (t) => {
+  const { schedule } = require('./timing');
+  for (const [faults, outcome] of [
+    [[{ miss: true }, { miss: true }], 'expired'],
+    [[{ drop: true }, { miss: true }], 'confirmed'],
+    [[{ late: true }, { drop: true }, { drop: true }], 'savedUnknown'],
+    [Array(3).fill({ miss: true }), 'unreached'],
+    [[{ miss: true }, { miss: true }, { drop: true }], 'expiredUnknown'],
+  ]) {
+    const trace = schedule({ sf: 12, coordinate: true, detailBytes: 14, faults });
+    assert.equal(trace.outcome, outcome);
+    const { f, w, tap } = await bench(t);
+    await tap(0);
+    await tap(1);
+    await tap(2);
+    const create = await w.action(3);
+    let minute = 0;
+    for (const [i, a] of trace.attempts.entries()) {
+      await f.advance(a.ageMinutes - minute);
+      minute = a.ageMinutes;
+      const attempt = i ? await w.action(0) : create;
+      assert.deepEqual(attempt.bytes, create.bytes);
+      if (a.status === 'lost uplink') continue;
+      const reply = await f.exchange(attempt.bytes);
+      assert.equal(reply[8], outcome.startsWith('expired') ? 2 : 0);
+      if (a.status === 'received') assert.equal((await w.action(reply)).ok, true);
+    }
+    assert.equal(f.snapshot(0).revision, Number(['confirmed', 'savedUnknown'].includes(outcome)));
+  }
+});
+
+test('paired sweep counts every transaction and captures expiry tradeoff', () => {
+  const { sweep } = require('./timing');
+  const rows = sweep(12, 0.3);
+  assert.deepEqual(rows, sweep(12, 0.3));
+  for (const r of rows)
+    assert.equal(r.confirmed + r.savedUnknown + r.expired + r.expiredUnknown + r.unreached, r.trials);
+  assert.equal(rows[0].unreached, rows[1].unreached);
+  assert.ok(rows[0].busy > 0);
+  assert.equal(rows[1].busy, 0);
+  assert.ok(rows[1].uplinks < rows[0].uplinks);
+  assert.ok(rows[1].expired + rows[1].expiredUnknown > rows[0].expired + rows[0].expiredUnknown);
+});
+
+test('short detail clears old fields and a truncated active schedule cannot masquerade as empty', async (t) => {
+  const { f, w, tap } = await bench(t);
+  await tap(0);
+  await tap(1);
+  await tap(2);
+  await tap(3);
+  await tap(0);
+  const q = await w.action(1);
+  const full = await f.exchange(q.bytes);
+  assert.equal(full.length, 20);
+  assert.equal((await w.action(full.subarray(0, 14))).ok, false);
+  assert.match((await w.action(full)).text, /Once /);
+  await tap(0);
+  await tap(0);
+  const empty = await f.exchange((await w.action(1)).bytes);
+  assert.equal(empty.length, 14);
+  const screen = await w.action(empty);
+  assert.equal(screen.ok, true);
+  assert.doesNotMatch(screen.text, /Once /);
+  assert.match(screen.text, /Weekly plans   0/);
+});
+
+test('compact detail reduces gateway cooldown without spending another uplink', () => {
+  const { sweep } = require('./timing');
+  const normal = sweep(12, 0.3, 20)[1];
+  const compact = sweep(12, 0.3, 14)[1];
+  assert.equal(compact.uplinks, normal.uplinks);
+  assert.ok(compact.expired < normal.expired);
+  assert.ok(compact.confirmed > normal.confirmed);
+});
+
+test('duplicate overview uplink cannot silently replace the base the watch received', async (t) => {
+  const { w, f, tap } = await bench(t);
+  const request = (await w.action(0)).bytes;
+  const original = await f.exchange(request);
+  await w.action(original);
+  await f.advance(61);
+  await f.exchange(request);
+  const updated = await tap(3);
+  assert.match(updated.text, /01   18 kPa  old/);
 });

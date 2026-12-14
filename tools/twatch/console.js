@@ -41,7 +41,7 @@ async function main() {
     if (w) show(await w.action());
     for await (const line of input) {
       if (serial) {
-        if (/^OSI (?:[0-9a-f]{8}|[0-9a-f]{32})$/.test(line)) {
+        if (/^OSI (?:[0-9a-f]{8}|01[0-9a-f]{10}|[0-9a-f]{32})$/.test(line)) {
           console.log((await f.exchange(Buffer.from(line.slice(4), 'hex'))).toString('hex'));
         }
         continue;

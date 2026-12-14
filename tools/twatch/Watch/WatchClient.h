@@ -13,6 +13,9 @@ struct WatchClient {
   const char *keys[4] = {"Read", "", "", ""};
   uint8_t request[16] = {}, data[36] = {};
   unsigned length = 0, count = 0, selected = 0, delayMinutes = 30, duration = 10;
+  // Keep one complete page. The gateway may always fall back to a full snapshot.
+  uint8_t pageCache[24] = {};
+  unsigned pageBytes = 0;
   uint16_t sequence = 0;
   bool weekly = false;
 
@@ -83,6 +86,10 @@ struct WatchClient {
     request[2] = uint8_t(sequence >> 8);
     request[3] = slot;
     length = op == 4 ? 16 : 4;
+    if (op == 1 && pageBytes && (pageCache[3] & 7) == slot) {
+      memcpy(request + 4, pageCache + 1, 2);
+      length = 6;
+    }
     if (op == 4) {
       memcpy(request + 4, data + 12, 2);
       memcpy(request + 6, data + 4, 4);
@@ -163,15 +170,41 @@ struct WatchClient {
   bool receive(const uint8_t *p, unsigned n) {
     if (screen != Waiting || n < 8 || n > sizeof data || memcmp(p, request, 3))
       return false;
+    uint8_t rebuilt[24];
+    if (p[0] == 1 && !(p[3] & 0x78)) {
+      // A zero count carries a change mask. Check every byte before touching the cache.
+      if (length != 6 || !pageBytes || n < 9 || n >= pageBytes || p[3] != (pageCache[3] & 0x87) ||
+          memcmp(request + 4, pageCache + 1, 2))
+        return false;
+      memcpy(rebuilt, pageCache, pageBytes);
+      memcpy(rebuilt, p, 8);
+      rebuilt[3] = pageCache[3];
+      unsigned offset = 9;
+      for (unsigned i = 0; i < 8; i++) {
+        if (!(p[8] & (1u << i)))
+          continue;
+        if (10 + i * 2 > pageBytes || offset + 2 > n)
+          return false;
+        memcpy(rebuilt + 8 + 2 * i, p + offset, 2);
+        offset += 2;
+      }
+      if (offset != n)
+        return false;
+      p = rebuilt;
+      n = pageBytes;
+    }
     if (p[0] == 1) {
       if ((p[3] & 7) != request[3] || n != 8u + 2u * ((p[3] >> 3) & 15) || n < 10 || n > 24 ||
           ((p[3] & 128) && n != 24))
         return false;
-    } else if (p[3] != request[3] || (p[0] == 2 && n != 20) || (p[0] == 3 && n != 36) ||
-               (p[0] == 4 && (n != 9 || p[8] > 3)))
+    } else if (p[3] != request[3] || (p[0] == 2 && n != 20 && (n != 14 || (p[11] & 2))) ||
+               (p[0] == 3 && n != 36) || (p[0] == 4 && (n != 9 || p[8] > 3)))
       return false;
+    memset(data, 0, sizeof data);
     memcpy(data, p, n);
     if (p[0] == 1) {
+      memcpy(pageCache, p, n);
+      pageBytes = n;
       count = (n - 8) / 2;
       selected = 0;
       summary();
