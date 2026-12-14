@@ -786,6 +786,8 @@ export const HistoryCardDetailPage: React.FC = () => {
     );
   }
 
+  const legacySoilLine = displayCard.cardType === 'soil' && selectedView === 'line-chart' && !useMobileSoilUplot;
+
   return (
     <div className={`flex min-h-screen flex-col bg-[var(--bg)] ${isLandscape ? 'h-[100dvh] overflow-hidden' : ''}`}>
       <HistoryDetailHeader
@@ -836,8 +838,8 @@ export const HistoryCardDetailPage: React.FC = () => {
           aggregationLabel={formatAggregationLabel(t, timeViewport.viewport.aggregation)}
           disableGestures={useMobileSoilUplot}
           hideLegacyChrome={useMobileSoilUplot}
-          // Environment charts start with their legend: keep a row free for the floating labels.
-          className={displayCard.cardType === 'environment' ? 'pt-7' : ''}
+          // Keep floating labels clear of the first row of legend chips.
+          className={displayCard.cardType === 'environment' || legacySoilLine ? 'pt-7' : ''}
         >
           {!useMobileSoilUplot && <div
             data-testid="view-mode-label"
