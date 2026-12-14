@@ -102,4 +102,4 @@ export const CROP_OPTION_GROUPS = [...CATALOGUE.groups].sort((a, b) => a.order -
   crops: CATALOGUE.crops.filter((c) => c.group === group.id && !c.variant_of).map((crop) => ({ crop, variants: CATALOGUE.crops.filter((v) => v.variant_of === crop.id) })),
 }));
 
-export const PREDICTION_CROP_NAMES: string[] = (predictionCropCatalog as Array<{ displayName: string }>).map((c) => c.displayName);
+export const PREDICTION_CROPS = predictionCropCatalog as Array<{ code: string; displayName: string }>;

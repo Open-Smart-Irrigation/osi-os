@@ -21,6 +21,7 @@ import { RainGaugeAmbiguityBanner } from './environment/RainGaugeAmbiguityBanner
 import { rainCoverageNote } from './environment/WaterTab';
 import { ZoneConfigModal } from './ZoneConfigModal';
 import { cropById, formCropValue } from '../../agronomy/cropKc';
+import { cropName } from '../../agronomy/stageLabels';
 import { AdvancedScheduleDrawer } from './AdvancedScheduleDrawer';
 import { IrrigationPolicyEditor } from './IrrigationPolicyEditor';
 import { useTranslation } from 'react-i18next';
@@ -283,9 +284,10 @@ export const IrrigationZoneCard: React.FC<IrrigationZoneCardProps> = ({
   const schedMetric = zone.schedule?.triggerMetric ?? zone.schedule?.trigger_metric;
   const schedEnabled = zone.schedule?.enabled ?? false;
   const cropType = zone.cropType;
+  const catalogueCrop = cropById(cropType);
   const cropLabel = formCropValue(cropType) === 'other'
     ? t('zoneConfig.cropOther', { defaultValue: 'Other crop' })
-    : cropById(cropType)?.label ?? cropType;
+    : catalogueCrop ? cropName(t, catalogueCrop.id, catalogueCrop.label) : cropType;
   const soilType = zone.soilType;
   // The card, the trigger form and the scheduler must all be talking about the
   // same channel: one screen used to say "56.5 kPa · Moderate" above a form

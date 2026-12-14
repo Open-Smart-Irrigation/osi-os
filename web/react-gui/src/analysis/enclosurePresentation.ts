@@ -1,5 +1,6 @@
 import { canonicalize } from '../channels/registry';
 import { prettyUnit } from './channelLabels';
+import type { QuantityNamer } from './quantityNames';
 import type { AnalysisCatalogEntry, AnalysisSeries, DeviceSource } from './types';
 
 // A STREGA valve measures the air inside its own housing. The gateway sends these
@@ -29,15 +30,15 @@ export function presentEnclosureCatalog(
  * Title of a value axis that draws an enclosure reading, or null when none does.
  * An axis it shares with other readings gets a title that claims neither.
  */
-export function enclosureAxisLabel(series: AnalysisSeries[], unit: string | null): string | null {
+export function enclosureAxisLabel(series: AnalysisSeries[], unit: string | null, namer?: QuantityNamer): string | null {
   const enclosureName = series.find((item) => item.enclosureName)?.enclosureName;
   if (!enclosureName) return null;
   const shownUnit = prettyUnit(unit);
   const keys = new Set(series.map((item) => canonicalize(item.resolved.channelKey)));
-  const quantity = shownUnit === '°C'
-    ? 'Temperature'
-    : keys.size === 1 ? ENCLOSURE_QUANTITIES[[...keys][0]] : undefined;
-  if (!quantity) return shownUnit;
+  const key = shownUnit === '°C' ? 'ambient_temperature' : keys.size === 1 ? [...keys][0]! : undefined;
+  const english = key ? ENCLOSURE_QUANTITIES[key] : undefined;
+  if (!key || !english) return shownUnit;
+  const quantity = namer ? namer(key, english) : english;
   const title = shownUnit ? `${quantity} (${shownUnit})` : quantity;
   return series.every((item) => item.enclosureName) ? `${enclosureName} · ${title}` : title;
 }

@@ -1,6 +1,7 @@
 import { canonicalize } from '../channels/registry';
 import manifest from '../channels/channels.json';
 import type { AnalysisCatalogEntry } from './types';
+import type { QuantityNamer } from './quantityNames';
 
 export type ChannelMeta = Map<string, { displayName: string; unit: string | null }>;
 
@@ -38,9 +39,10 @@ export function axisLabel(channelKey: string, meta: ChannelMeta): string {
   return unit ? `${entry.displayName} (${unit})` : entry.displayName;
 }
 
-export function axisQuantityLabel(channelKey: string, unit: string | null, aggregation?: string): string {
+export function axisQuantityLabel(channelKey: string, unit: string | null, aggregation?: string, namer?: QuantityNamer): string {
   const key = canonicalize(channelKey);
-  const display = (aggregation ? rainfallLabel(key, aggregation) : null) ?? DISPLAY_NAMES.get(key) ?? key;
+  const english = (aggregation ? rainfallLabel(key, aggregation) : null) ?? DISPLAY_NAMES.get(key) ?? key;
+  const display = namer ? namer(key, english) : english;
   const quantity = display.replace(SENSOR_SUFFIX, '').trim() || display;
   const u = prettyUnit(unit);
   return u ? `${quantity} (${u})` : quantity;

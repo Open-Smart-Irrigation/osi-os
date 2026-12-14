@@ -16,7 +16,7 @@ import {
 } from '../../services/deviceLocation';
 import {
   CROP_OPTION_GROUPS,
-  PREDICTION_CROP_NAMES,
+  PREDICTION_CROPS,
   STAGES,
   cropById,
   formCropValue,
@@ -24,7 +24,7 @@ import {
   stageLengths,
   type StageId,
 } from '../../agronomy/cropKc';
-import { stageOptionLabel } from '../../agronomy/stageLabels';
+import { cropName, stageOptionLabel } from '../../agronomy/stageLabels';
 import { HelpTip } from './shared/HelpTip';
 import { DataExportSection } from './DataExportSection';
 import { TimezoneInput } from './TimezoneInput';
@@ -637,7 +637,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
               </label>
               <HelpTip label={t('zoneConfig.cropHelpLabel', { defaultValue: 'About the crop list' })}>
                 {t('zoneConfig.cropHelp', {
-                  crops: PREDICTION_CROP_NAMES.join(', '),
+                  crops: PREDICTION_CROPS.map((crop) => cropName(t, crop.code, crop.displayName)).join(', '),
                   defaultValue: 'Crop coefficients follow FAO-56 Table 12. The prediction advisor supports {{crops}} only.',
                 })}
               </HelpTip>
@@ -654,9 +654,9 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
                 {CROP_OPTION_GROUPS.map(({ group, crops }) => (
                   <optgroup key={group.id} label={t(`zoneConfig.cropGroup.${group.id}`, { defaultValue: group.label })}>
                     {crops.flatMap(({ crop, variants }) => [
-                      <option key={crop.id} value={crop.id}>{crop.label}</option>,
+                      <option key={crop.id} value={crop.id}>{cropName(t, crop.id, crop.label)}</option>,
                       ...variants.map((variant) => (
-                        <option key={variant.id} value={variant.id}>{VARIANT_PREFIX + variant.label}</option>
+                        <option key={variant.id} value={variant.id}>{VARIANT_PREFIX + cropName(t, variant.id, variant.label)}</option>
                       )),
                     ])}
                   </optgroup>
