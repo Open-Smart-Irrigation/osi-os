@@ -35,7 +35,7 @@ Append to `scripts/reconcile-ledger-scratch-cleanup.test.js`. CI already runs th
 
 const { cliRunner } = require('../lib/osi-migrate/runner-iface');
 const { ensureLedger, successInsertSql } = require('../lib/osi-migrate/ledger');
-const { fixtureWrite } = require('../lib/osi-migrate/__tests__/helpers/migration-fixture');
+const { writeFixture } = require('../lib/osi-migrate/__tests__/helpers/migration-fixture');
 
 const RECONCILER = path.join(REPO, 'scripts/reconcile-ledger-numbering.js');
 const CHAIN_PREFIX = 'osi-reconcile-refchain-';
@@ -46,9 +46,20 @@ const CHAIN_SPY = `
 const fs = require('node:fs');
 const path = require('node:path');
 const original = fs.mkdtempSync;
+let owned;
+if (process.env.CHAIN_FAIL_REMOVE === '1') {
+  const remove = fs.rmSync;
+  fs.rmSync = function (target, ...args) {
+    if (owned && target === owned) throw new Error('CHAIN_REMOVE_FAILED');
+    return remove.call(this, target, ...args);
+  };
+}
 fs.mkdtempSync = function (prefix, ...rest) {
   const dir = original.call(this, prefix, ...rest);
-  if (path.basename(String(prefix)) === '${CHAIN_PREFIX}') fs.appendFileSync(process.env.CHAIN_LOG, dir + '\\n');
+  if (path.basename(String(prefix)) === '${CHAIN_PREFIX}') {
+    owned = dir;
+    fs.appendFileSync(process.env.CHAIN_LOG, dir + '\\n');
+  }
   return dir;
 };
 `;
@@ -57,7 +68,6 @@ const LIBRARY_CHILD = `
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const { runReconcile } = require(${JSON.stringify(RECONCILER)});
 const [dbPath, migrationsDir, fixturesDir, ending] = process.argv.slice(2);
 (async () => {
@@ -78,12 +88,7 @@ function checksum(text) { return require('node:crypto').createHash('sha256').upd
 
 function writeCorpus(dir, files) {
   fs.mkdirSync(dir, { recursive: true });
-  const sums = {};
-  for (const [name, body] of Object.entries(files)) {
-    fixtureWrite(path.join(dir, name), body);
-    sums[name] = checksum(body);
-  }
-  fixtureWrite(path.join(dir, 'CHECKSUMS.json'), JSON.stringify(sums));
+  writeFixture(dir, files);
 }
 
 // A two-row ledger whose second row differs from main only in its header, so
@@ -122,9 +127,12 @@ async function chainFixture(t, { unknownRow = false } = {}) {
   return fx;
 }
 
-function runChainChild(fx, args) {
+function runChainChild(fx, args, { native = false, failRemove = false } = {}) {
   const env = { ...process.env, TMPDIR: fx.tmp, CHAIN_LOG: fx.log };
   delete env.NODE_TEST_CONTEXT;
+  delete env.OSI_BASELINE_RUNNER;
+  if (native) env.OSI_BASELINE_RUNNER = 'node-sqlite';
+  env.CHAIN_FAIL_REMOVE = failRemove ? '1' : '0';
   const child = spawnSync(process.execPath, ['--require', fx.spy, ...args], {
     cwd: REPO, encoding: 'utf8', env, timeout: 60_000, maxBuffer: 1024 * 1024,
   });
@@ -159,12 +167,21 @@ for (const outcome of CLI_OUTCOMES) {
   });
 }
 
-for (const [ending, status] of [['return', 0], ['crash', 1]]) {
-  test(`two calls share one reference chain, removed when the caller ends by ${ending}`, async (t) => {
+test('cleanup failure warns without changing a successful exit', async (t) => {
+  const fx = await chainFixture(t);
+  const child = runChainChild(fx, [RECONCILER, fx.db, '--migrations-dir', fx.main, '--fixtures-dir', fx.fixtures, '--report'], { failRemove: true });
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stderr, /\[reconcile\] could not remove .*CHAIN_REMOVE_FAILED/);
+  assert.ok(fs.existsSync(fs.readFileSync(fx.log, 'utf8').trim()));
+  assert.deepEqual(fs.readFileSync(path.join(fx.tmp, FOREIGN_CHAIN, 'sentinel.bin')), SENTINEL);
+});
+
+for (const [ending, status] of [['return', 0], ['crash', 1], ['node-sqlite', 0]]) {
+  test(`two calls share one reference chain, removed on exit (${ending})`, async (t) => {
     const fx = await chainFixture(t);
     const script = path.join(fx.root, 'caller.cjs');
     fs.writeFileSync(script, LIBRARY_CHILD);
-    const child = runChainChild(fx, [script, fx.db, fx.main, fx.fixtures, ending]);
+    const child = runChainChild(fx, [script, fx.db, fx.main, fx.fixtures, ending], { native: ending === 'node-sqlite' });
     assert.equal(child.status, status, child.stderr);
     assert.match(child.stdout, /BOTH_CALLS_OK/);
     if (ending === 'crash') assert.match(child.stderr, /CALLER_CRASH_448/);
@@ -179,7 +196,9 @@ Run:
 node --test --test-reporter=tap scripts/reconcile-ledger-scratch-cleanup.test.js
 ```
 
-Expected before the fix: `# tests 8`, `# pass 3`, `# fail 5`; each of the five new tests reports `scratch left behind, or a foreign directory removed`. Any other failure means stop.
+On Node 22 expect `# tests 10`, `# pass 3`, `# fail 7` before the fix. Six cases detect leftover scratch and the injected failure lacks its warning. Stop on any other failure.
+
+The children select the gateway CLI runner explicitly by clearing the inherited setting. One repeat-call case selects node-sqlite on Linux, where unlinking an open database is supported. The fixture uses the default journal mode. The warning test captures piped stderr under ordinary conditions. Like the runner, it cannot guarantee delivery to a blocked pipe.
 
 ## Step 2: fix
 
@@ -218,18 +237,18 @@ function getReferenceScratchRoot() {
 }
 ```
 
-Run both SQLite runners; CI uses the second:
+Run under both parent environments to check that child selection is independent of CI settings.
 
 ```bash
 node --test --test-reporter=tap scripts/reconcile-ledger-scratch-cleanup.test.js
 OSI_BASELINE_RUNNER=node-sqlite node --test --test-reporter=tap scripts/reconcile-ledger-scratch-cleanup.test.js
 ```
 
-Expected each time: `# pass 8`, `# fail 0`.
+Expect 10 passes and zero failures each time.
 
 ## Step 3: review the diff, then update the pin
 
-`deploy.sh` checks the fetched reconciler against `scripts/deploy-runner-checksums.json`. After a non-author has reviewed the script diff:
+`deploy.sh` checks the fetched reconciler against `scripts/deploy-runner-checksums.json`. Compare `git diff -- scripts/reconcile-ledger-numbering.js` with step 2 verbatim before writing the pin. An independent reviewer checks the committed script and pin together afterwards.
 
 ```bash
 node scripts/deploy-runner-checksums.js --write
@@ -241,14 +260,17 @@ Expected: exactly one changed line, `scripts/reconcile-ledger-numbering.js`, fro
 
 ## Step 4: gates and commit
 
+Use hosted CI for the long reconciler, migration and deploy suites. Locally run the focused scratch and checksum tests, hygiene and diff checks before the commit. The full verification commands follow.
+
 ```bash
-OSI_BASELINE_RUNNER=node-sqlite node --test scripts/reconcile-ledger-numbering.test.js scripts/reconcile-ledger-scratch-cleanup.test.js scripts/deploy-runner-checksums.test.js scripts/test-deploy-migration-wiring.js scripts/test-deploy-reconcile-probe.js scripts/deploy-renumbered-ledger-cuts.test.js scripts/migration-caller-corpus.test.js
+OSI_BASELINE_RUNNER=node-sqlite node --test scripts/reconcile-ledger-numbering.test.js scripts/reconcile-ledger-scratch-cleanup.test.js scripts/deploy-runner-checksums.test.js scripts/test-deploy-migration-wiring.js scripts/test-deploy-reconcile-probe.js scripts/migration-caller-corpus.test.js
+node --test --test-concurrency=1 scripts/deploy-renumbered-ledger-cuts.test.js
 node scripts/verify-doc-hygiene.js
 git diff --check
 git diff --stat
 ```
 
-Expected: `fail 0`, exit 0, and three files changed (test, reconciler, manifest). The reconciler suite alone took about 6.5 minutes on the workstation. The last three test files were not run while planning.
+Expected: `fail 0`, exit 0, and three working-tree files changed (test, reconciler, manifest), plus the already committed plan in the branch diff. The reconciler suite alone took about 6.5 minutes on the workstation. The last three test files were not run while planning.
 
 Commit the three together, so no commit carries a stale pin:
 
@@ -261,7 +283,7 @@ Add the executor's attribution trailer. Council and lead-architect approval appl
 
 ## Independent verification
 
-A non-author re-runs steps 2 to 4, checks the diff hunk by hunk against this plan, then removes the `process.once` block and confirms the five new tests fail again. Probe: two calls in one process; a chain first built by the other consumer (`runner.js`'s drift path shares the cache); a `TMPDIR` holding a foreign `osi-reconcile-refchain-*` directory.
+A non-author checks the committed diff and pin, verifies the gates, then removes the `process.once` block in a disposable copy and confirms all seven new tests fail again. Discard the copy and verify the candidate stays clean. Probe: two calls in one process; a chain first built by the other consumer (`runner.js`'s drift path shares the cache); a `TMPDIR` holding a foreign `osi-reconcile-refchain-*` directory.
 
 ## Rollback
 
@@ -269,4 +291,4 @@ A non-author re-runs steps 2 to 4, checks the diff hunk by hunk against this pla
 
 ## Out of scope, file as follow-up
 
-`scripts/baseline-existing-db.js` `runBaseline` creates `osi-baseline-*` in `os.tmpdir()` and never removes it. `deploy.sh` runs that script for a database without a ledger, so it is the same kind of leak on a separate path.
+`scripts/baseline-existing-db.js` `runBaseline` creates `osi-baseline-*` in `os.tmpdir()` on each call and never removes it. Track that separately before closing #448 and consider shared ownership of the default scratch root. `deploy.sh` runs that script for a database without a ledger, so it is the same kind of leak on a separate path.
