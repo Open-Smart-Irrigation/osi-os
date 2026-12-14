@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   collectHelperNames, checkRegistryParity, checkSurfaces, checkCodecs, inspectModuleDir, checkCallerNames,
-  checkHelperModuleCallers,
+  checkHelperModuleCallers, collectHelperModuleFiles,
 } = require('./verify-helper-registration');
 
 const NAME_TO_PATH = {
@@ -299,6 +299,42 @@ test('checkHelperModuleCallers: comments and strings are masked', () => {
   });
   assert.equal(result.calls, 1);
   assert.deepEqual(result.issues, []);
+});
+
+// #771: the caller scan took its directory list from the registrations, so a
+// shipped helper with no file: dep and no NAME_TO_PATH entry was never read.
+test('an unknown literal in a shipped unregistered helper is detected', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-helper-registration-'));
+  try {
+    const dir = path.join(base, 'osi-unregistered');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'worker.js'), "osiLib.require('no-such-module');\n");
+
+    const result = checkHelperModuleCallers({
+      moduleFiles: collectHelperModuleFiles(base),
+      nameToPath: { rain: 'osi-rain' },
+    });
+
+    assert.equal(result.calls, 1);
+    assert.equal(result.issues.length, 1);
+    assert.match(result.issues[0], /osi-unregistered\/worker\.js: 'no-such-module' is not a NAME_TO_PATH key/);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('the helper caller scan reads the unregistered shipped helpers, in both profiles', () => {
+  for (const soc of ['bcm2712', 'bcm2709']) {
+    const nodeRedDir = path.join(__dirname, '..', 'conf', `full_raspberrypi_bcm27xx_${soc}`, 'files', 'usr', 'share', 'node-red');
+    const labels = collectHelperModuleFiles(nodeRedDir).map((file) => file.label);
+    for (const label of [
+      'osi-db-integrity/index.js',
+      'osi-sync-protocol-state/index.js',
+      'osi-watermark-binding/canonicalization.js',
+    ]) {
+      assert.ok(labels.includes(label), soc + ': ' + label + ' was not scanned');
+    }
+  }
 });
 
 test('every shipped osi-lib caller names a registered module, in both profiles', () => {
