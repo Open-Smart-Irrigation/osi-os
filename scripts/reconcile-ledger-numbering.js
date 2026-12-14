@@ -282,15 +282,20 @@ async function applyRawMigrationSql(dbPath, { sql, risk }) {
 // migrationsDir in one test run) is therefore a cache HIT that reuses file
 // paths anchored under whichever scratchRoot was passed on the FIRST call
 // ever made for that dir. Those files must outlive any single call, so they
-// are kept in one process-lifetime scratch directory that is never deleted —
-// the same (undeleted) contract baseline-existing-db.js's own scratchRoot
-// already relies on; runReconcile's per-call scratchRoot (which IS cleaned
-// up) is used only for the ephemeral structural-proof copies below, never
-// for the reference chain itself.
+// are kept in one process-lifetime scratch directory, removed when the process
+// exits (#448; on a gateway os.tmpdir() is RAM), as runner.js's
+// graceScratchRoot does. A signal or a kill skips 'exit' and leaves the
+// directory behind. runReconcile's per-call scratchRoot holds only the
+// structural-proof copies below, never the reference chain itself.
 let referenceScratchRoot = null;
 function getReferenceScratchRoot() {
-  if (!referenceScratchRoot) referenceScratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-reconcile-refchain-'));
-  return referenceScratchRoot;
+  if (referenceScratchRoot) return referenceScratchRoot;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-reconcile-refchain-'));
+  process.once('exit', () => {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { console.error(`[reconcile] could not remove ${dir}: ${e && e.message ? e.message : e}`); }
+  });
+  referenceScratchRoot = dir;
+  return dir;
 }
 
 // "reference(n)" means "a DB with every migration whose version <= n
