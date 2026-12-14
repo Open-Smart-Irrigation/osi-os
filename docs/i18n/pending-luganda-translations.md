@@ -554,3 +554,9 @@ in the same change.
 | Keys | Reason |
 |---|---|
 | `passwordChange.*` (12 keys in `auth.json`) | Added for the sign-in step that asks an account to set a new password before the session opens. de-CH, es, fr, it and pt were translated in the same change; no human Luganda pass yet, so `lg` ships the English source text. |
+
+## `devices.json` — German crop and quantity names
+
+`zoneConfig.cropName.*` and `environment.channelName.*` in `lg/devices.json`
+use the English catalogue names pending human review. When the quantity names
+are ready, enable them for `lg` in `web/react-gui/src/analysis/quantityNames.ts`.

@@ -7,6 +7,7 @@ import { axisQuantityLabel, type ChannelMeta } from '../../analysis/channelLabel
 import { useChartTheme } from '../../analysis/chartTheme';
 import { canonicalize } from '../../channels/registry';
 import { enclosureAxisLabel } from '../../analysis/enclosurePresentation';
+import { useQuantityNamer } from '../../analysis/quantityNames';
 import { EChart, type EChartHandle } from './EChart';
 import { useElementSize } from '../../hooks/useElementSize';
 import { CHART_SIZE_STEP } from '../../analysis/chartGeometry';
@@ -46,11 +47,12 @@ export function CorrelationPanel({ series, channelMeta, zoneNameById, chartRef }
     ? canonicalChannelY
     : channels.find((c) => c !== x) ?? '';
 
+  const namer = useQuantityNamer();
   const quantityLabel = useCallback((channelKey: string) => {
     const unit = channelMeta.get(channelKey)?.unit ?? null;
     const drawn = series.filter((item) => canonicalize(item.resolved.channelKey) === channelKey);
-    return enclosureAxisLabel(drawn, unit) ?? axisQuantityLabel(channelKey, unit);
-  }, [channelMeta, series]);
+    return enclosureAxisLabel(drawn, unit, namer) ?? axisQuantityLabel(channelKey, unit, undefined, namer);
+  }, [channelMeta, namer, series]);
 
   const pairs = useMemo(() => (x && y ? zonePairs(series, x, y, zoneNameById) : []), [series, x, y, zoneNameById]);
   const result = useMemo(

@@ -45,6 +45,7 @@ import { useGatewayModules } from '../hooks/useGatewayModules';
 import { useDisplayPreferences } from '../utils/displayPreferences';
 import { presentSwtCatalog, presentSwtSeries } from '../analysis/swtPresentation';
 import { enclosureAxisLabel, presentEnclosureCatalog } from '../analysis/enclosurePresentation';
+import { nameEntry, useQuantityNamer } from '../analysis/quantityNames';
 
 function toRequest(ws: AnalysisWorkspaceState): AnalysisSeriesRequest | null {
   if (ws.selectors.length === 0) return null;
@@ -102,6 +103,10 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
     () => presentEnclosureCatalog(presentSwtCatalog(catalog?.channels ?? [], swtUnit), catalog?.sources, enclosureName),
     [catalog, enclosureName, swtUnit],
   );
+  // German quantity names are for the screen. `displayedCatalog` keeps the
+  // gateway's names, which the CSV export writes.
+  const namer = useQuantityNamer();
+  const namedCatalog = useMemo(() => displayedCatalog.map((entry) => nameEntry(entry, namer)), [displayedCatalog, namer]);
   const channelMeta = useMemo(() => channelMetaFromCatalog(displayedCatalog), [displayedCatalog]);
   const catalogById = useMemo(
     () => new Map(displayedCatalog.map((c) => [c.seriesId, c])),
@@ -122,11 +127,11 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
     () => presentSwtSeries(data?.series ?? [], swtUnit).map((item) => {
       const entry = catalogById.get(item.seriesId);
       if (!entry) return item;
-      const label = presentRainfallName(entry, appliedAggregation);
+      const label = nameEntry({ ...entry, displayName: presentRainfallName(entry, appliedAggregation) }, namer).displayName;
       if (label === item.label && !entry.enclosureName) return item;
       return { ...item, label, enclosureName: entry.enclosureName };
     }),
-    [appliedAggregation, catalogById, data, swtUnit],
+    [appliedAggregation, catalogById, data, namer, swtUnit],
   );
   // With series from more than one zone, a label leads with its zone so two
   // devices of the same kind read apart. A user's rename still wins.
@@ -182,8 +187,8 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
     ));
   const resolveAxisLabel = (channelKey: string, unit: string | null, axisSeries: AnalysisSeries[] = []) =>
     activeWorkspace.axisLabelOverrides[canonicalize(channelKey)]
-    ?? enclosureAxisLabel(axisSeries, unit)
-    ?? axisQuantityLabel(channelKey, unit, appliedAggregation);
+    ?? enclosureAxisLabel(axisSeries, unit, namer)
+    ?? axisQuantityLabel(channelKey, unit, appliedAggregation, namer);
   const renameAxis = (channelKey: string, label: string | null) =>
     updateWorkspace((currentWorkspace) => (
       label === null
@@ -241,7 +246,7 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
       <div className="analysis-layout mx-auto flex min-h-0 w-full max-w-7xl flex-col gap-4 px-4 py-4 lg:flex-1 lg:flex-row lg:overflow-hidden">
         <aside className="analysis-sidebar min-w-0 lg:overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 shadow-sm lg:w-[320px] lg:shrink-0">
           <AnalysisSeriesTray
-            channels={displayedCatalog}
+            channels={namedCatalog}
             sources={catalog?.sources}
             gatewayModules={gatewayModules}
             selectedIds={selectedIds}
@@ -305,7 +310,7 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
               ) : null}
               {advancedControls && activeWorkspace.mode === 'timeline' && activeWorkspace.layout === 'overlaid' ? (
                 <MetricAcrossZonesPicker
-                  channels={displayedCatalog}
+                  channels={namedCatalog}
                   onApply={applyMetricPreset}
                 />
               ) : null}

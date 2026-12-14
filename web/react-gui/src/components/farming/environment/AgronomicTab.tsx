@@ -2,7 +2,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AgronomicEnvironment } from '../../../types/farming';
 import { cropById, resolveKc } from '../../../agronomy/cropKc';
-import { STAGE_FALLBACK } from '../../../agronomy/stageLabels';
+import { cropName, STAGE_FALLBACK } from '../../../agronomy/stageLabels';
 import { formatWeatherValue } from '../../../utils/forecastFormat';
 import { HelpTip } from '../shared/HelpTip';
 
@@ -78,6 +78,7 @@ const ETSection: React.FC<ETSectionProps> = ({
   const serverProvided = serverKc != null;
   const etc = serverEtc ?? (et0 != null ? et0 * kc : null);
   const crop = cropById(cropType);
+  const cropLabel = crop ? cropName(t, crop.id, crop.label) : '';
   const stageLabel = resolved.stage
     ? t(`zoneConfig.stage.${resolved.stage}`, { defaultValue: STAGE_FALLBACK[resolved.stage] })
     : t('environment.water.stageNotSet', { defaultValue: 'stage not set' });
@@ -102,7 +103,7 @@ const ETSection: React.FC<ETSectionProps> = ({
             {crop && (
               <HelpTip label={t('environment.agronomic.kcHelpLabel', { defaultValue: 'About the crop coefficient' })}>
                 {t('environment.agronomic.kcHelp', {
-                  crop: crop.label,
+                  crop: cropLabel,
                   ini: formatWeatherValue(crop.kc_ini, i18n.language, 2),
                   mid: formatWeatherValue(crop.kc_mid, i18n.language, 2),
                   end: formatWeatherValue(crop.kc_end, i18n.language, 2),
@@ -120,7 +121,7 @@ const ETSection: React.FC<ETSectionProps> = ({
           ) : (
             <span className="text-[10px] text-[var(--text-tertiary)]">
               {t(`environment.water.kcSource.${resolved.kcSource}`, {
-                crop: crop?.label ?? '',
+                crop: cropLabel,
                 stage: stageLabel,
                 defaultValue: resolved.kcSource,
               })}
