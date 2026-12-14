@@ -11,6 +11,7 @@ function formatNumericInput(value: number | null | undefined): string {
 }
 
 function formatStemChangeUm(value: number | null | undefined): string | null {
+  if (value == null) return null;
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return null;
   const rounded = Math.round(numeric);
