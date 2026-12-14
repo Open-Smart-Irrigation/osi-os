@@ -114,7 +114,7 @@ for (const [index, locale] of locales.entries()) {
     await expect(phone.getByText(copy['settings:swtSample'], {exact: true})).toBeVisible();
     if (index === 0 && screens) await page.screenshot({path: join(screens, 'settings.png')});
 
-    await phone.getByRole('link', {name: translate(locale, 'settings:backToDashboard'), exact: true}).click();
+    await phone.locator('header').getByRole('link', {name: translate(locale, 'dashboard:tabs.zones'), exact: true}).click();
     await expect(phone.getByRole('heading', {name: 'Tomato bed', exact: true})).toBeVisible();
     if (await menu.getAttribute('aria-expanded') === 'false') await menu.click();
     await clickHeaderControl(phone, phone.locator('header').getByRole('button', {
@@ -159,7 +159,7 @@ test('hides Dendrometer while keeping the adjacent zone delete Cancel visible', 
   await openSettingsFromHeader(phone, translate('en', 'settings:entryPoint'));
   await phone.getByRole('group', {name: translate('en', 'settings:waterCard'), exact: true})
     .getByRole('button', {name: translate('en', 'settings:off'), exact: true}).click();
-  await phone.getByRole('link', {name: translate('en', 'settings:backToDashboard'), exact: true}).click();
+  await phone.locator('header').getByRole('link', {name: translate('en', 'dashboard:tabs.zones'), exact: true}).click();
 
   await expect(phone.getByTestId('water-today-card')).toHaveCount(0);
   await phone.getByRole('button', {name: translate('en', 'devices:schedule.irrigationSchedule')}).click();
