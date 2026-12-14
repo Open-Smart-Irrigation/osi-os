@@ -239,12 +239,33 @@ function signInGate() {
     console.error = original;
   }
 }
-// Answers 'allowed' or the refusal code for a request with this token.
-function gateDecision(token, method, reqPath) {
-  let decision = null;
-  const res = { status(code) { decision = String(code); return this; }, json(body) { decision += ' ' + body.code; return this; } };
-  signInGate()({ method, path: reqPath, headers: { authorization: 'Bearer ' + token } }, res, () => { decision = 'allowed'; });
-  return decision;
+// Answers 'allowed' or the refusal for a request with this token. The gate
+// verifies the signature with the gateway's secret and reads the account through
+// the osi-db-helper path: here the test's own signing value and this test
+// gateway's database. Both are restored afterwards.
+async function gateDecision(g, token, method, reqPath) {
+  const gate = signInGate();
+  const load = Module._load;
+  const secret = process.env.AUTH_TOKEN_SECRET;
+  Module._load = function (request, ...rest) {
+    if (request !== '/srv/node-red/node_modules/osi-db-helper') return load.call(this, request, ...rest);
+    return { Database: class { async get(sql, params) { return g.native.prepare(sql).get(...params); } close() {} } };
+  };
+  process.env.AUTH_TOKEN_SECRET = SECRET;
+  try {
+    return await new Promise((resolve) => {
+      let status = null;
+      const res = {
+        status(code) { status = code; return this; },
+        json(body) { resolve(status + ' ' + (body.code || body.message)); return this; },
+      };
+      gate({ method, path: reqPath, headers: { authorization: 'Bearer ' + token } }, res, () => resolve('allowed'));
+    });
+  } finally {
+    Module._load = load;
+    if (secret === undefined) delete process.env.AUTH_TOKEN_SECRET;
+    else process.env.AUTH_TOKEN_SECRET = secret;
+  }
 }
 const REFUSED = '403 password_change_required';
 
@@ -511,15 +532,15 @@ for (const profile of PROFILES) {
     const first = await g.login({ username: 'first-owner', password: 'synthetic-old-value-1' });
     const pending = first.payload.token;
     assert.deepEqual(Object.keys(tokenClaims(pending)), [...ORDINARY_CLAIMS, 'mustChangePassword']);
-    assert.equal(gateDecision(pending, 'GET', '/api/devices'), REFUSED);
-    assert.equal(gateDecision(pending, 'POST', '/api/valve/A840410000000001'), REFUSED);
-    assert.equal(gateDecision(pending, 'GET', '/api/me'), 'allowed');
-    assert.equal(gateDecision(pending, 'POST', '/auth/login'), 'allowed');
+    assert.equal(await gateDecision(g, pending, 'GET', '/api/devices'), REFUSED);
+    assert.equal(await gateDecision(g, pending, 'POST', '/api/valve/A840410000000001'), REFUSED);
+    assert.equal(await gateDecision(g, pending, 'GET', '/api/me'), 'allowed');
+    assert.equal(await gateDecision(g, pending, 'POST', '/auth/login'), 'allowed');
     const changed = await g.login({ username: 'first-owner', password: 'synthetic-old-value-1', newPassword: 'chosen-pass-42' });
     assert.equal(changed.payload.passwordChange, 'changed');
     assert.deepEqual(Object.keys(tokenClaims(changed.payload.token)), ORDINARY_CLAIMS);
-    assert.equal(gateDecision(changed.payload.token, 'GET', '/api/devices'), 'allowed');
-    assert.equal(gateDecision(pending, 'GET', '/api/devices'), REFUSED, 'the earlier step token stays restricted');
+    assert.equal(await gateDecision(g, changed.payload.token, 'GET', '/api/devices'), 'allowed');
+    assert.equal(await gateDecision(g, pending, 'GET', '/api/devices'), REFUSED, 'the earlier step token stays restricted');
     const later = await g.login({ username: 'first-owner', password: 'chosen-pass-42' });
     assert.deepEqual(Object.keys(tokenClaims(later.payload.token)), ORDINARY_CLAIMS);
   });
@@ -532,10 +553,10 @@ for (const profile of PROFILES) {
     const again = await g.login({ username: 'first-owner', password: 'synthetic-old-value-1' });
     assert.equal(again.payload.passwordChangeRequired, true);
     assert.equal(tokenClaims(again.payload.token).mustChangePassword, true);
-    assert.equal(gateDecision(again.payload.token, 'GET', '/api/irrigation-zones'), REFUSED);
-    assert.equal(gateDecision(again.payload.token, 'GET', '/api/me'), 'allowed');
+    assert.equal(await gateDecision(g, again.payload.token, 'GET', '/api/irrigation-zones'), REFUSED);
+    assert.equal(await gateDecision(g, again.payload.token, 'GET', '/api/me'), 'allowed');
     const changed = await g.login({ username: 'first-owner', password: 'synthetic-old-value-1', newPassword: 'chosen-pass-42' });
-    assert.equal(gateDecision(changed.payload.token, 'GET', '/api/irrigation-zones'), 'allowed');
+    assert.equal(await gateDecision(g, changed.payload.token, 'GET', '/api/irrigation-zones'), 'allowed');
   });
 
   t('other local accounts and linked accounts get ordinary tokens the gate lets through', async () => {
@@ -555,8 +576,18 @@ for (const profile of PROFILES) {
       assert.equal(res.status, 200, body.username);
       assert.deepEqual(Object.keys(res.payload), ['token']);
       assert.deepEqual(Object.keys(tokenClaims(res.payload.token)), ORDINARY_CLAIMS, body.username);
-      assert.equal(gateDecision(res.payload.token, 'GET', '/api/devices'), 'allowed', body.username);
+      assert.equal(await gateDecision(g, res.payload.token, 'GET', '/api/devices'), 'allowed', body.username);
     }
+  });
+
+  t('a token the sign-in node issued is refused while its account is disabled', async () => {
+    const g = gateway(profile);
+    g.addUser({ username: 'first-owner', password_hash: g.bcrypt.hashSync('owner-pass-1', 10) });
+    const { payload } = await g.login({ username: 'first-owner', password: 'owner-pass-1' });
+    g.native.prepare("UPDATE users SET disabled_at='2026-01-01T00:00:00.000Z' WHERE id=1").run();
+    assert.equal(await gateDecision(g, payload.token, 'GET', '/api/devices'), '401 Unauthorized');
+    g.native.prepare('UPDATE users SET disabled_at=NULL WHERE id=1').run();
+    assert.equal(await gateDecision(g, payload.token, 'GET', '/api/devices'), 'allowed');
   });
 
   t('a new password that bcrypt cannot tell apart from the current one is refused', async () => {
@@ -587,13 +618,13 @@ for (const profile of PROFILES) {
     const first = await g.login({ username: 'first-owner', password: long });
     assert.equal(first.status, 200);
     assert.equal(first.payload.passwordChangeRequired, true);
-    assert.equal(gateDecision(first.payload.token, 'GET', '/api/devices'), REFUSED);
+    assert.equal(await gateDecision(g, first.payload.token, 'GET', '/api/devices'), REFUSED);
     assert.equal(g.user(1).password_hash, long);
     assert.equal(g.pending(1), undefined);
     assert.equal((await g.login({ username: 'first-owner', password: 'a'.repeat(72) })).status, 401);
     const changed = await g.login({ username: 'first-owner', password: long, newPassword: 'chosen-pass-42' });
     assert.equal(changed.payload.passwordChange, 'changed');
-    assert.equal(gateDecision(changed.payload.token, 'GET', '/api/devices'), 'allowed');
+    assert.equal(await gateDecision(g, changed.payload.token, 'GET', '/api/devices'), 'allowed');
   });
 
   t('a pending record that cannot be read still asks for a new password and leaves the token ordinary', async () => {
