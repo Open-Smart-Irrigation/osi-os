@@ -107,7 +107,7 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
   // gateway's names, which the CSV export writes.
   const namer = useQuantityNamer();
   const namedCatalog = useMemo(() => displayedCatalog.map((entry) => nameEntry(entry, namer)), [displayedCatalog, namer]);
-  const channelMeta = useMemo(() => channelMetaFromCatalog(namedCatalog), [namedCatalog]);
+  const channelMeta = useMemo(() => channelMetaFromCatalog(displayedCatalog), [displayedCatalog]);
   const catalogById = useMemo(
     () => new Map(displayedCatalog.map((c) => [c.seriesId, c])),
     [displayedCatalog],

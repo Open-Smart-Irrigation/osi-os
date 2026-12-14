@@ -70,6 +70,7 @@ export function useQuantityNamer(): QuantityNamer | undefined {
 interface NamedEntry {
   channelKey: string;
   deviceName: string | null;
+  sourceKind?: string;
   displayName: string;
   enclosureName?: string;
 }
@@ -84,9 +85,14 @@ export function nameEntry<T extends NamedEntry>(entry: T, namer: QuantityNamer |
   let lead = '';
   let quantity = entry.displayName;
   if (entry.deviceName) {
-    lead = `${entry.deviceName} - `;
-    if (!quantity.startsWith(lead)) return entry;
-    quantity = quantity.slice(lead.length);
+    const prefix = `${entry.deviceName} - `;
+    if (quantity.startsWith(prefix)) {
+      lead = prefix;
+      quantity = quantity.slice(prefix.length);
+    } else if (entry.sourceKind !== 'zone_daily_agronomy') {
+      // The demo sends bare daily agronomy quantities alongside a source name.
+      return entry;
+    }
   }
   const enclosure = entry.enclosureName ? `${entry.enclosureName} · ` : '';
   if (enclosure && quantity.startsWith(enclosure)) {

@@ -9,7 +9,8 @@ import i18next from 'i18next';
 import { axisQuantityLabel } from '../src/analysis/channelLabels';
 import { enclosureAxisLabel } from '../src/analysis/enclosurePresentation';
 import { germanQuantityNamer, nameEntry } from '../src/analysis/quantityNames';
-import type { AnalysisSeries } from '../src/analysis/types';
+import { toTidyCsv } from '../src/analysis/csv';
+import type { AnalysisCatalogEntry, AnalysisSeries } from '../src/analysis/types';
 import manifest from '../src/channels/channels.json';
 
 const localesRoot = join(import.meta.dirname, '..', 'public', 'locales');
@@ -100,4 +101,38 @@ test('the Data page hands the German names to the screen and not to the CSV expo
   assert.match(page, /channels=\{namedCatalog\}[\s\S]*channels=\{namedCatalog\}/);
   assert.match(page, /catalogById=\{catalogById\}/);
   assert.match(page, /const catalogById = useMemo\(\s*\(\) => new Map\(displayedCatalog\.map/);
+});
+
+test('flow volume does not claim a single reporting interval for summed buckets', async () => {
+  const namer = (await namerFor('de-CH'))!;
+  for (const period of ['raw', 'hourly', 'daily', 'weekly']) {
+    assert.equal(axisQuantityLabel('flow_liters_delta', 'L', period, namer), 'Durchflussmenge (L)');
+  }
+});
+
+test('daily agronomy quantities can arrive without a device prefix in the demo', async () => {
+  const namer = (await namerFor('de-CH'))!;
+  const daily = { sourceKind: 'zone_daily_agronomy', deviceName: 'Weather data' };
+  for (const [channelKey, displayName, expected] of [
+    ['et0_mm', 'Reference ET (ET0)', 'Referenz-ET₀'],
+    ['etc_mm', 'Crop water demand (ETc)', 'Pflanzenwasserbedarf (ETc)'],
+    ['etc_mm', 'My field', 'My field'],
+  ]) {
+    const named = nameEntry({ ...daily, channelKey, displayName }, namer);
+    assert.equal(named.displayName, expected);
+    assert.equal(named.deviceName, daily.deviceName);
+  }
+});
+
+test('CSV uses the original catalogue label even when the chart is in German', async () => {
+  const original = entry('ambient_temperature', 'Kiwi', 'Ambient temperature') as AnalysisCatalogEntry;
+  const label = nameEntry(original, await namerFor('de-CH')).displayName;
+  assert.equal(label, 'Kiwi - Umgebungstemperatur');
+  const series = {
+    seriesId: original.seriesId, label, unit: original.unit,
+    resolved: { channelKey: original.channelKey, zoneId: 1, cardType: 'environment', sourceKey: 'kiwi' },
+    points: [{ t: '2026-07-01T00:00:00Z', value: 0, count: 1 }],
+  } as AnalysisSeries;
+  const csv = toTidyCsv([series], new Map([[original.seriesId, original]]));
+  assert.match(csv, /,Kiwi - Ambient temperature,environment,kiwi,ambient_temperature,,,°C,0,/);
 });

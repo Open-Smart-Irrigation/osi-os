@@ -15,7 +15,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { parseCalendarDay, useDateFormat } from '../../../utils/datetime';
 import { cropById, normalizeStage, stageLengths } from '../../../agronomy/cropKc';
-import { STAGE_FALLBACK } from '../../../agronomy/stageLabels';
+import { cropName, STAGE_FALLBACK } from '../../../agronomy/stageLabels';
 import type { Device, WaterEnvironment } from '../../../types/farming';
 import { HelpTip } from '../shared/HelpTip';
 import { buildWaterChartRows, hasWaterTrendData, waterChartMaxMm, waterChartSeries, waterSourceVisibility, type WaterChartKey, type WaterChartRow, type WaterChartSeries } from './waterChart';
@@ -226,7 +226,8 @@ export function sourceText(
   const et0Mm = row.et0Mm != null && Number.isFinite(row.et0Mm)
     ? t('environment.water.et0Line', { et0: row.et0Mm.toFixed(1), defaultValue: 'ET0 {{et0}} mm' })
     : null;
-  const crop = cropById(row.cropType)?.label ?? row.cropType ?? '';
+  const catalogueCrop = cropById(row.cropType);
+  const crop = catalogueCrop ? cropName(t, catalogueCrop.id, catalogueCrop.label) : (row.cropType ?? '');
   // Today's forecast demand is computed by the cloud bundle ('server') or by
   // this gateway ('local'); the zone's crop is named beside it when known.
   const computedBy = row.kcSource === 'server' || row.kcSource === 'local'

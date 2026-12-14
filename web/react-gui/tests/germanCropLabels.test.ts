@@ -99,3 +99,26 @@ test('all locales cover crop and quantity names, with English fallbacks pending 
   assert.deepEqual(bundle('lg', 'devices').zoneConfig.cropName, en.zoneConfig.cropName);
   assert.deepEqual(bundle('lg', 'devices').environment.channelName, en.environment.channelName);
 });
+
+test('Water sources show the local crop name and preserve custom crops', async () => {
+  const { sourceText } = await import('../src/components/farming/environment/WaterTab');
+  const i18n = i18next.createInstance();
+  await i18n.init({ lng: 'de-CH', resources: { 'de-CH': { devices: bundle('de-CH', 'devices') } } });
+  const t = i18n.getFixedT('de-CH', 'devices');
+  const row = { demandSource: 'calculated' as const, cropType: 'potato', kc: 1.15, kcSource: 'fao56_crop', phenologicalStage: 'mid_season' };
+  assert.match(sourceText(t, row) ?? '', /Kartoffel/);
+  assert.match(sourceText(t, { ...row, kcSource: 'server', cropType: 'Plot A' }) ?? '', /Plot A/);
+});
+
+test('Agronomic crop coefficient uses the same German crop as the zone card', async () => {
+  const { AgronomicTab } = await import('../src/components/farming/environment/AgronomicTab');
+  const html = await render('de-CH', React.createElement(AgronomicTab, {
+    cropType: 'potato', phenologicalStage: 'mid_season',
+    agronomic: { preferredSource: 'auto', current: {
+      thermodynamicSource: 'local', evapotranspirationSource: 'local', cropCoefficientSource: 'local',
+      airTemperatureC: null, relativeHumidityPct: null, vpdKpa: null, dewPointC: null, heatIndexC: null,
+      thi: null, referenceEt0MmDay: null, cropCoefficientKc: null, etcMmDay: null,
+    } },
+  }));
+  assert.match(html, /Kartoffel/);
+});
