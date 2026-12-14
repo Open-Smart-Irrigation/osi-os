@@ -266,7 +266,7 @@ export const DraginoTempCard: React.FC<DraginoTempCardProps> = ({
           <div className="rounded-lg bg-[var(--card)] p-3">
             <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--text-tertiary)]">Chameleon SWT</p>
             {chameleonDataInvalid ? (
-              <p className="text-base font-bold text-[var(--warn-text)]">No valid Chameleon sample</p>
+              <p className="text-base font-bold text-[var(--warn-text)]">{t('deviceCard.chameleonNoValidSample', { defaultValue: 'No valid Chameleon sample' })}</p>
             ) : (
               <div className="grid grid-cols-1 gap-2">
                 {chameleonChannels.map((channel) => (
@@ -411,14 +411,14 @@ export const DraginoTempCard: React.FC<DraginoTempCardProps> = ({
                 Out of range
               </button>
             ) : dendroNeedsCalibration ? (
-              <p className="text-base font-bold text-[var(--warn-text)]">Calibration required</p>
+              <p className="text-base font-bold text-[var(--warn-text)]">{t('dendroCalibration.statusLabelCalibrationRequired', { defaultValue: 'Calibration required' })}</p>
             ) : dendroSensorError ? (
               <p className="text-base font-bold text-[var(--error-text)]">SENSOR ERROR</p>
             ) : (
               <p className="text-2xl font-bold tabular-nums text-[var(--text)]">—</p>
             )}
             {dendroHasStemChange && (
-              <p className="mt-1 text-xs text-[var(--text-tertiary)]">Tap to monitor stem change over time</p>
+              <p className="mt-1 text-xs text-[var(--text-tertiary)]">{t('deviceCard.tapToMonitorStemChange', { defaultValue: 'Tap to monitor stem change over time' })}</p>
             )}
             {dendroAwaitingBaseline && (
               <p className="mt-1 text-xs text-[var(--text-tertiary)]">

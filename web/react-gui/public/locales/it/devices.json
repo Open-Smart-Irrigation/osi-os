@@ -1345,6 +1345,9 @@
     },
     "settings": "Impostazioni dispositivo",
     "closeSettings": "Chiudi impostazioni dispositivo",
+    "advancedSettings": "Impostazioni avanzate dispositivo",
+    "chameleonNoValidSample": "Nessun campione Chameleon valido",
+    "tapToMonitorStemChange": "Tocca per seguire la variazione del fusto nel tempo",
     "zones": "Zone:",
     "noZones": "Nessuna zona assegnata"
   },

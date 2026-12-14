@@ -560,3 +560,11 @@ in the same change.
 `zoneConfig.cropName.*` and `environment.channelName.*` in `lg/devices.json`
 use the English catalogue names pending human review. When the quantity names
 are ready, enable them for `lg` in `web/react-gui/src/analysis/quantityNames.ts`.
+
+## `devices.json` — LSN50 card and settings labels (#309)
+
+| Key | Reason |
+|---|---|
+| `deviceCard.advancedSettings` | The disclosure button in the LSN50 device settings. No human Luganda pass yet, so `lg` ships the English source text. |
+| `deviceCard.chameleonNoValidSample` | The LSN50 card's invalid-sample notice. No human Luganda pass yet, so `lg` ships the English source text. |
+| `deviceCard.tapToMonitorStemChange` | The hint under the LSN50 card's stem change value. No human Luganda pass yet, so `lg` ships the English source text. |

@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { readFileSync } from 'node:fs';
+import i18next from 'i18next';
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { I18nextProvider } from 'react-i18next';
 
 import { DraginoChameleonSwtSection } from '../src/components/farming/DraginoChameleonSwtSection.tsx';
 import { DraginoDendroCalibrationSection } from '../src/components/farming/DraginoDendroCalibrationSection.tsx';
@@ -174,6 +177,48 @@ test('renders invalid Chameleon samples as unavailable on the LSN50 card', () =>
   assert.doesNotMatch(html, /12\.3 kPa/);
   assert.doesNotMatch(html, /45\.7 kPa/);
   assert.doesNotMatch(html, /89\.0 kPa/);
+});
+
+test('translates the LSN50 card and settings labels through the devices namespace', async () => {
+  // A private instance without initReactI18next, so the other tests in this file keep the English fallbacks.
+  const i18n = i18next.createInstance();
+  await i18n.init({
+    lng: 'de-CH',
+    fallbackLng: false,
+    ns: ['devices'],
+    defaultNS: 'devices',
+    resources: {
+      'de-CH': { devices: JSON.parse(readFileSync(new URL('../public/locales/de-CH/devices.json', import.meta.url), 'utf8')) },
+    },
+    react: { useSuspense: false },
+  });
+  const render = (element: React.ReactElement) => renderToStaticMarkup(
+    React.createElement(I18nextProvider, { i18n }, element),
+  );
+
+  const modal = render(React.createElement(DraginoSettingsModal, {
+    device: buildDevice(),
+    dendroNeedsCalibration: false,
+    onUpdate: () => {},
+    onClose: () => {},
+  }));
+  assert.match(modal, />Geräteeinstellungen<\/h2>/);
+  assert.match(modal, />Erweiterte Geräteeinstellungen<\/span>/);
+
+  const invalidSample = render(React.createElement(DraginoTempCard, {
+    device: buildDevice({ chameleon_enabled: 1 }, { chameleon_i2c_missing: 1 }),
+  }));
+  assert.match(invalidSample, />Keine gültige Chameleon-Messung<\/p>/);
+
+  const needsCalibration = render(React.createElement(DraginoTempCard, {
+    device: buildDevice({}, { dendro_mode_used: 'ratio_mod3', dendro_ratio: 0.5 }),
+  }));
+  assert.match(needsCalibration, />Kalibrierung erforderlich<\/p>/);
+
+  const stemChange = render(React.createElement(DraginoTempCard, {
+    device: buildDevice({}, { dendro_valid: 1, dendro_stem_change_um: 12 }),
+  }));
+  assert.match(stemChange, />Antippen, um die Stammänderung im Zeitverlauf zu verfolgen<\/p>/);
 });
 
 test('does not render generic ADC input when dendrometer is disabled', () => {
