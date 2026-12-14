@@ -1,0 +1,96 @@
+// Run with Node and Playwright (Chromium installed).
+const { chromium } = require('playwright');
+const { pathToFileURL } = require('node:url');
+const assert = require('node:assert/strict');
+const url = pathToFileURL(__dirname + '/index.html').href;
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  try {
+    const page = await browser.newPage({ reducedMotion: 'reduce' });
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.setDefaultTimeout(3500);
+    async function visit(route) {
+      await page.goto(url + '#' + route);
+      await page.waitForFunction(
+        (hash) => document.querySelector('main')?.dataset.route === hash,
+        route,
+      );
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), route);
+    }
+    for (const width of [320, 390, 768, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const route of ['learn', 'wiki', 'practice', 'saved', 'lesson/0', 'article/3'])
+        await visit(route);
+    }
+    await page.setViewportSize({ width: 360, height: 740 });
+    await visit('practice');
+    await page.locator('#water').fill('30');
+    assert.match(await page.innerText('#depth'), /reached/);
+    await page.locator('#duration').fill('100');
+    assert.match(await page.innerText('#volume'), /On target/);
+    await page.locator('[data-site="1"]').click();
+    assert.match(await page.innerText('#siteResult'), /Good spot/);
+    for (let j = 1; j <= 5; j++) {
+      await page.locator('[data-move="1"]').click();
+      assert.equal(await page.locator('[data-frame]').getAttribute('data-frame'), String(j));
+      await page.locator('[data-hint]').click();
+      assert(await page.innerText('#help'));
+      await page.locator('[data-step]').click();
+    }
+    assert.match(await page.innerText('#walk'), /one sensor/);
+    await page.locator('[data-send]').click();
+    await page.waitForFunction(() =>
+      document.querySelector('#arrival').textContent.includes('received'),
+    );
+    for (let tier = 0; tier < 3; tier++) {
+      await visit('learn');
+      await page.locator('select').selectOption(String(tier));
+      assert.equal(await page.locator('[data-progress]').innerText(), '0%');
+      for (let i = 0; i < 9; i++) {
+        await visit('lesson/' + i);
+        const correct = await page.evaluate((i) => course[i].cases[level].answer, i);
+        await page
+          .locator('[data-choice]')
+          .nth((correct + 1) % 3)
+          .click();
+        assert.equal(await page.locator('[data-next]').count(), 0);
+        await page.locator('[data-choice]').nth(correct).click();
+        await page.locator('[data-next]').click();
+      }
+      await visit('learn');
+      await page.reload();
+      assert.equal(await page.locator('[data-progress]').innerText(), '100%');
+    }
+    await visit('wiki');
+    await page.fill('input[type=search]', 'deveui');
+    await page.locator('main a[href^="#article"]').first().click();
+    await page.locator('[data-save]').first().click();
+    await visit('saved');
+    assert.equal(await page.locator('main a[href^="#article"]').count(), 1);
+    await page.reload();
+    assert.equal(await page.locator('main a[href^="#article"]').count(), 1);
+    await visit('wiki');
+    await page.locator('[data-filter="3"]').click();
+    assert.equal(await page.locator('main a[href^="#article"]').count(), 1);
+    await page.addInitScript(() =>
+      Object.defineProperty(window, 'localStorage', {
+        get() {
+          throw Error('disabled');
+        },
+      }),
+    );
+    await page.reload();
+    assert.match(await page.innerText('#notice'), /Storage unavailable/);
+    await visit('lesson/0');
+    await page.locator('[data-choice="1"]').click();
+    assert.equal(await page.locator('[data-next]').count(), 1);
+    assert.deepEqual(errors, []);
+    console.log(
+      'Academy passed: four viewport sizes, six practice tools, three paths, 27 checks, wiki, persistence and storage fallback.',
+    );
+  } finally {
+    await browser.close();
+  }
+})();
