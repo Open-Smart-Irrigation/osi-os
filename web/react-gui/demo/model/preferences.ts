@@ -24,6 +24,15 @@ export function readSystemSettings(settings: GatewayPreferences): SystemSettings
   return {...settings, moduleDefaults: {...PUBLIC_GATEWAY_MODULE_DEFAULTS}};
 }
 
+/** The trimmed IANA zone, for the gateway and for a single irrigation zone alike. */
+export function requireTimezone(value: unknown, field: string): string {
+  const timezone = String(value || '').trim();
+  if (!timezone) throw Object.assign(new Error(`${field} is required`), {status: 422, code: 'invalid_timezone'});
+  try { new Intl.DateTimeFormat('en', {timeZone: timezone}); }
+  catch { throw Object.assign(new Error(`${field} must be a valid IANA time zone`), {status: 422, code: 'invalid_timezone'}); }
+  return timezone;
+}
+
 export function updateSystemSettings(
   current: GatewayPreferences,
   zones: IrrigationZone[],
@@ -43,12 +52,8 @@ export function updateSystemSettings(
   const hasTimezone = Object.prototype.hasOwnProperty.call(input, 'gatewayTimezone');
   let applyTimezone = current.gatewayTimezone;
   if (hasTimezone || moduleWrites.length === 0) {
-    const timezone = String(input.gatewayTimezone || '').trim();
-    if (!timezone) throw Object.assign(new Error('gatewayTimezone is required'), {status: 422, code: 'invalid_timezone'});
-    try { new Intl.DateTimeFormat('en', {timeZone: timezone}); }
-    catch { throw Object.assign(new Error('gatewayTimezone must be a valid IANA time zone'), {status: 422, code: 'invalid_timezone'}); }
-    applyTimezone = timezone;
-    next.gatewayTimezone = timezone;
+    applyTimezone = requireTimezone(input.gatewayTimezone, 'gatewayTimezone');
+    next.gatewayTimezone = applyTimezone;
     changed = true;
   }
   let zonesChanged = false;
