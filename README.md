@@ -41,7 +41,7 @@ Nine `devices.type_id` values are supported in `database/seed-blank.sql` and pro
 | Device type | Default ChirpStack app | Measurements and capabilities |
 |---|---|---|
 | `KIWI_SENSOR` | `OSI Sensors` | Soil water tension (kPa), ambient temperature, humidity, light |
-| `TEKTELIC_CLOVER` | `OSI Sensors` | Soil moisture, soil temperature, ambient telemetry |
+| `TEKTELIC_CLOVER` | `OSI Sensors` | Light, ambient temperature and humidity. Supported soil reports include soil temperature and gravimetric water content (by mass). The VWC field stays empty. |
 | `DRAGINO_LSN50` | `OSI Sensors` | Multi-mode: temperature probe, ADC dendrometer, rain gauge, flow meter, Chameleon or WATERMARK SWT |
 | `DRAGINO_SDI12` | `OSI Sensors` | SDI-12 probes (VWC, soil temperature, EC, pF/kPa), including Sentek EnviroSCAN/TriSCAN, PR2, TEROS, Tensiomark |
 | `SENSECAP_S2120` | `OSI Sensors` | 8-in-1 weather station (wind, rain, UV, light, barometric pressure, temperature, humidity) |

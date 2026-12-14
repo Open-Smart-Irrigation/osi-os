@@ -114,7 +114,9 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
     const procedures = Array.from({ length: count }, () => new Set());
     for (let tier = 0; tier < 3; tier++) {
       await visit('learn');
+      await page.locator('select').focus();
       await page.locator('select').selectOption(String(tier));
+      assert(await page.locator('select').evaluate((el) => el === document.activeElement));
       assert.equal(await page.locator('[data-progress]').innerText(), '0%');
       await page.locator('.hero a').click();
       for (const i of order) {
@@ -164,6 +166,15 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
           await page.locator('#weekly').check();
           await page.locator('[data-check-plan]').click();
           assert.match(await page.innerText('#planResult'), /Confirmed/);
+          assert(await first.isEnabled());
+          await page.locator('#start').fill('06:15');
+          assert(await first.isDisabled());
+          await page.locator('[data-check-plan]').click();
+          assert.match(await page.innerText('#planResult'), /overlap/i);
+          assert(await first.isDisabled());
+          await page.locator('#start').fill('06:40');
+          assert(await first.isDisabled());
+          await page.locator('[data-check-plan]').click();
         }
         assert(await first.isEnabled());
         const procedure = await page.locator('article > ol').innerText();
@@ -183,6 +194,9 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
         assert(await page.locator('[data-next]').evaluate((el) => document.activeElement === el));
         await page.locator('[data-next]').click();
       }
+      await visit('lesson/13');
+      await page.locator('#run').fill('22');
+      assert(await page.locator('[data-choice]').first().isEnabled());
       await visit('learn');
       await page.reload();
       assert.equal(await page.locator('[data-progress]').innerText(), '100%');
@@ -225,9 +239,10 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
     assert.equal(await page.locator('[data-next]').count(), 1);
     assert.deepEqual(errors, []);
     if (process.argv[2] || (await page.locator('#academy-license').count())) {
+      await page.locator('footer summary').click();
       assert.match(
-        await page.locator('#academy-license').evaluate((el) => el.content.textContent),
-        /MIT License/,
+        await page.innerText('#academy-license'),
+        /MIT License[\s\S]*SIL OPEN FONT LICENSE/,
       );
       const preview = await browser.newPage({
         javaScriptEnabled: false,
@@ -247,6 +262,23 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
         .click();
       await preview.getByText('How soil changes the refill point', { exact: true }).click();
       assert.match(await preview.innerText('main'), /Clay loam/);
+      assert.match(await preview.innerText('main'), /paper record of the date, block/);
+      for (const role of ['Technician', 'Professional']) {
+        const section = preview.locator('#field-guide > details').filter({
+          has: preview.getByText('2 · Gateway assembly and local access', { exact: true }),
+        });
+        const fold = section.locator(':scope > details').filter({
+          has: preview.locator('summary').filter({ hasText: role + ' ·' }),
+        });
+        await fold.locator(':scope > summary').click();
+        await fold.getByText('Review the field basics', { exact: true }).click();
+        assert.match(await fold.innerText(), /No account/);
+      }
+      await preview.locator('footer summary').click();
+      assert.match(await preview.innerText('#academy-license'), /SIL OPEN FONT LICENSE/);
+      await preview.locator('.brand').click();
+      await preview.waitForURL('**#learn', { timeout: 5000 });
+      assert((await preview.locator('#learn').boundingBox()).y < 200);
       assert(!(await preview.locator('header select').isVisible()));
       assert(await preview.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await preview.close();

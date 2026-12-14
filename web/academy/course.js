@@ -886,7 +886,7 @@ const course = [
     steps: [
       'In Valve control below the zones, find the right STREGA valve and open Schedule. Check the farm clock and any watering already planned for that day.',
       'For a repeat, choose + Weekly. Select Days, Start and Duration (min). Read the end time aloud. Leave space between runs and stay within four windows per day.',
-      'For a single extra run, use + One-time instead. Set Date, Time and Duration (min). The gateway must be online at that minute to send it.',
+      'For a single extra run, use + One-time instead. Set Date, Time and Duration (min). Keep the gateway online. It can send the request up to 10 minutes late, but the request may expire sooner. Check its status before scheduling another run.',
       'Check the preview and choose Save. For weekly watering, look at Compiled week and wait for valve confirmation. Watch the first run. Revisit the plan after rain or a change of crop.',
     ],
     technician: [
@@ -915,7 +915,7 @@ const course = [
     cases: [
       scenario(
         'A single transplant bed needs water tomorrow only. Show the owner how to avoid repeating it next week.',
-        'What must be working when a one-time opening is due?',
+        'What sends a one-time opening request?',
         ['The gateway', 'Your phone screen', 'A second weekly plan'],
         0,
         'The gateway sends the one-time request. Leave it running and check the bed afterwards.',
@@ -1151,6 +1151,7 @@ const drills = {
 };
 
 // Prompts for a supervised field demonstration. No farm data is collected.
+const recordTask = 'Pair up with the farm operator. Demonstrate these tasks on site and keep a paper record of the date, block and anything still to fix.';
 const handover = [
   [
     [
@@ -1229,4 +1230,4 @@ function reference(i) {
 
 // The phone export also uses these steps for viewers that block scripting.
 if (typeof module !== 'undefined' && module.exports)
-  module.exports = { course, ids, levels, handover, glossary, reference, escapeText, list };
+  module.exports = { course, ids, levels, handover, recordTask, glossary, reference, escapeText, list };

@@ -173,12 +173,11 @@ function kit() {
     </g></svg><figcaption>Assembly order only. Align the keyed socket and both pin rows with the power disconnected.</figcaption></figure>`;
 }
 
-function unlock() {
+function setPracticePassed(passed) {
   const gate = main.querySelector('[data-gate]');
-  if (gate) {
-    gate.remove();
-    main.querySelectorAll('[data-choice]').forEach((b) => (b.disabled = false));
-  }
+  if (!gate || done(currentId)) return;
+  gate.hidden = passed;
+  main.querySelectorAll('[data-choice]').forEach((b) => (b.disabled = !passed));
 }
 // Picture changes with the farmer's decision. The written prompt carries the same evidence.
 function fieldPicture(id, step) {
@@ -266,7 +265,7 @@ function play(button) {
       return;
     }
     step = Number(d.stage) + 1;
-    if (step === drills[i][level].length) unlock();
+    if (step === drills[i][level].length) setPracticePassed(true);
   }
   const fresh = document.createElement('template');
   fresh.innerHTML = drill(i, step);
@@ -338,7 +337,7 @@ function planPreview(check = false) {
           '1,600 L net requires 2,000 L gross, or 40 minutes.',
         ][level] +
         ' In the field, wait for valve confirmation.';
-      unlock();
+      setPracticePassed(true);
     }
   }
   document.getElementById('planResult').textContent = feedback;
@@ -657,7 +656,7 @@ function calculate() {
 }
 function fieldCheck() {
   return `<details ${next() === undefined ? 'open' : ''}><summary>In the field · ${levels[level]} handover</summary>
-    <p>Pair up with the farm operator. Demonstrate these tasks on site and keep a paper record of the date, block and anything still to fix. Use the links for a refresher.</p>
+    <p>${recordTask} Use the links for a refresher.</p>
     <ol>${handover[level].map(([i, task]) => `<li>${task} <a href="#article/${i}" class="source">${course[i].topic}</a></li>`).join('')}</ol></details>`;
 }
 function practice() {
@@ -666,7 +665,7 @@ function practice() {
 }
 
 let currentId, delivery;
-function render() {
+function render(focusTarget = main) {
   clearTimeout(delivery);
   let [route, id] = location.hash.slice(1).split('/');
   currentId = ids.includes(Number(id)) ? Number(id) : 0;
@@ -694,16 +693,19 @@ function render() {
   document.title = main.querySelector('h1').textContent + ' · OSI Academy';
   calculate();
   planPreview();
-  main.focus({ preventScroll: true });
+  focusTarget.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
 select.onchange = () => {
   level = Number(select.value);
   persist();
-  render();
+  render(select);
 };
 main.oninput = ({ target }) => {
-  if (target.closest('.plan')) planPreview();
+  if (target.closest('.plan')) {
+    planPreview();
+    setPracticePassed(false);
+  }
   if (target.type === 'search') search();
   if (target.type === 'range') {
     const value = target.value + ' ' + target.dataset.unit;
@@ -766,5 +768,5 @@ main.onclick = (event) => {
     }, 1600);
   }
 };
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => render());
 render();

@@ -1,5 +1,5 @@
 // Build the same page as a single file for phones that cannot open sibling assets.
-const { readFileSync } = require('node:fs');
+const { readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 
 const read = (name, encoding = 'utf8') => readFileSync(join(__dirname, name), encoding);
@@ -13,7 +13,17 @@ replaceOnce(
   '<style>' + read('academy.css') + '</style>',
 );
 // Android HTML Viewer and some file previews render HTML with scripts disabled.
-const { course, ids, levels, handover, glossary, reference, escapeText, list } = require('./course.js');
+const {
+  course,
+  ids,
+  levels,
+  handover,
+  recordTask,
+  glossary,
+  reference,
+  escapeText,
+  list,
+} = require('./course.js');
 const fold = (title, body) => `<details><summary>${escapeText(title)}</summary>${body}</details>`;
 const guide = ids
   .map((id, n) => {
@@ -23,7 +33,10 @@ const guide = ids
         fold(
           role + ' · ' + c.titles[j],
           list([c.steps, c.technician, c.advisor][j]) +
-            (j ? `<p>${escapeText(c.work[j - 1][1])}</p>` : '') +
+            (j
+              ? fold('Review the field basics', list(c.steps)) +
+                `<p>${escapeText(c.work[j - 1][1])}</p>`
+              : '') +
             `<p>${escapeText(c.cases[j].task)}</p>`,
         ),
       )
@@ -46,12 +59,12 @@ replaceOnce(
   '<main tabindex="-1" class="wrap">',
   `<main tabindex="-1" class="wrap">
   <section class="narrow" id="field-guide">
-    <h1>Field guide</h1>
+    <h1 id="learn">Field guide</h1>
     <p>Open a topic and choose your role. For exercises and saved progress, open this file in a browser with JavaScript enabled.</p>
     ${fold('Field glossary', `<dl>${glossary.map(([term, definition]) => `<dt>${escapeText(term)}</dt><dd>${escapeText(definition)}</dd>`).join('')}</dl>`)}
     ${guide}
     <h2>Field handover</h2>
-    <p>Demonstrate each task with the farm operator.</p>
+    <p>${escapeText(recordTask)}</p>
     ${levels.map((role, j) => fold(role, list(handover[j].map(([, task]) => task)))).join('')}
   </section>`,
 );
@@ -63,11 +76,14 @@ const scripts = ['course.js', 'academy.js'];
 for (const file of scripts) replaceOnce('<script defer src="' + file + '"></script>', '');
 replaceOnce(
   '</body>',
-  '<template id="academy-license">' +
-    read('../../LICENSE') +
-    '</template><template id="font-license">' +
-    read('font-license.txt') +
-    '</template>\n<script>"use strict";\n' +
+  '<footer class="wrap" style="padding-bottom:110px">' +
+    fold(
+      'Software and font licences',
+      '<pre id="academy-license" style="white-space:pre-wrap;overflow-wrap:anywhere">' +
+        escapeText(read('../../LICENSE') + '\n' + read('font-license.txt')) +
+        '</pre>',
+    ) +
+    '</footer>\n<script>"use strict";\n' +
     scripts.map((file) => read(file)).join('\n') +
     "\ndocument.querySelectorAll('header [hidden]').forEach(el => el.hidden = false);" +
     '</script>\n</body>',
@@ -81,4 +97,4 @@ for (const [name, mime] of [
   html = html.replaceAll('url(' + name + ')', 'url(' + url + ')');
   if (name === 'farm.svg') replaceOnce('src="farm.svg"', 'src="' + url + '"');
 }
-process.stdout.write(html);
+writeFileSync(1, html);
