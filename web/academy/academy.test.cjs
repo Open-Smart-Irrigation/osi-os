@@ -21,7 +21,18 @@ const url = pathToFileURL(__dirname + '/index.html').href;
     }
     for (const width of [320, 390, 768, 1280]) {
       await page.setViewportSize({ width, height: 800 });
-      for (const route of ['learn', 'wiki', 'practice', 'saved', 'lesson/0', 'article/3'])
+      for (const route of [
+        'learn',
+        'wiki',
+        'practice',
+        'saved',
+        'lesson/0',
+        'article/3',
+        'lesson/1',
+        'lesson/11',
+        'lesson/12',
+        'lesson/13',
+      ])
         await visit(route);
     }
     await page.setViewportSize({ width: 360, height: 740 });
@@ -42,10 +53,23 @@ const url = pathToFileURL(__dirname + '/index.html').href;
     assert.match(await page.innerText('#depth'), /reached/);
     await page.locator('#duration').fill('100');
     assert.match(await page.innerText('#volume'), /On target/);
-    await page.locator('#infiltration').fill('8');
-    assert.match(await page.innerText('#soak'), /15 mm/);
-    await page.locator('#infiltration').fill('20');
-    assert.match(await page.innerText('#soak'), /6 mm/);
+    for (const name of [
+      'Water entering soil',
+      'Water needed per 10 cm of soil',
+      'Zone flow',
+      'Time',
+      'Covered patch',
+    ]) {
+      assert.equal(await page.getByRole('slider', { name, exact: true }).count(), 1, name);
+    }
+    const ring = page.locator('#infiltration');
+    await ring.fill('15');
+    assert.match(await page.innerText('#soak'), /100 mm/);
+    await ring.fill('30');
+    assert.match(await page.innerText('#soak'), /Equal rates/);
+    assert.equal(await ring.getAttribute('aria-valuetext'), '30 min');
+    await ring.fill('60');
+    assert.match(await page.innerText('#soak'), /25 mm/);
     await page.locator('[data-site="1"]').click();
     assert.match(await page.innerText('#siteResult'), /Good spot/);
     for (let j = 1; j <= 5; j++) {
@@ -61,14 +85,62 @@ const url = pathToFileURL(__dirname + '/index.html').href;
       document.querySelector('#arrival').textContent.includes('received'),
     );
     const count = await page.evaluate(() => course.length);
-    assert.equal(count, 11);
+    assert.equal(count, 14);
+    const order = [0, 1, 2, 3, 4, 11, 5, 6, 7, 12, 13, 8, 9, 10];
+    const drills = {
+      1: [
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ],
+      11: [
+        [0, 1],
+        [1, 0],
+        [0, 0],
+      ],
+      12: [
+        [1, 1],
+        [1, 0],
+        [0, 1],
+      ],
+    };
     const procedures = Array.from({ length: count }, () => new Set());
     for (let tier = 0; tier < 3; tier++) {
       await visit('learn');
       await page.locator('select').selectOption(String(tier));
       assert.equal(await page.locator('[data-progress]').innerText(), '0%');
-      for (let i = 0; i < count; i++) {
-        await visit('lesson/' + i);
+      await page.locator('.hero a').click();
+      for (const i of order) {
+        await page.waitForFunction(
+          (i) => document.querySelector('main').dataset.route === 'lesson/' + i,
+          i,
+        );
+        const first = page.locator('[data-choice]').first();
+        if (drills[i]) {
+          assert(await first.isDisabled());
+          for (const answer of drills[i][tier]) {
+            await page
+              .locator('[data-drill]')
+              .nth(1 - answer)
+              .click();
+            assert(await first.isDisabled());
+            assert(await page.innerText('[data-coach]'));
+            await page.locator('[data-drill]').nth(answer).click();
+          }
+        }
+        if (i === 13) {
+          assert(await first.isDisabled());
+          await page.locator('[data-check-plan]').click();
+          assert.match(await page.innerText('#planResult'), /overlap/i);
+          await page.locator('#start').fill('06:40');
+          await page.locator('#run').fill(String([10, 20, 40][tier]));
+          await page.locator('[data-check-plan]').click();
+          assert(await first.isDisabled());
+          await page.locator('#weekly').check();
+          await page.locator('[data-check-plan]').click();
+          assert.match(await page.innerText('#planResult'), /Confirmed/);
+        }
+        assert(await first.isEnabled());
         const procedure = await page.locator('article > ol').innerText();
         assert(!procedures[i].has(procedure), 'Each level needs its own procedure for lesson ' + i);
         procedures[i].add(procedure);
@@ -78,6 +150,10 @@ const url = pathToFileURL(__dirname + '/index.html').href;
           .nth((correct + 1) % 3)
           .click();
         assert.equal(await page.locator('[data-next]').count(), 0);
+        assert.equal(
+          await page.locator('#feedback').innerText(),
+          'Try again. Check the field steps above.',
+        );
         await page.locator('[data-choice]').nth(correct).click();
         assert(await page.locator('[data-next]').evaluate((el) => document.activeElement === el));
         await page.locator('[data-next]').click();
@@ -87,6 +163,8 @@ const url = pathToFileURL(__dirname + '/index.html').href;
       assert.equal(await page.locator('[data-progress]').innerText(), '100%');
     }
     await visit('wiki');
+    await page.fill('input[type=search]', 'field capacity');
+    assert.match(await page.innerText('#results'), /drain/);
     await page.fill('input[type=search]', 'deveui');
     await page.locator('main a[href^="#article"]').first().click();
     await page.locator('[data-save]').first().click();
@@ -96,7 +174,7 @@ const url = pathToFileURL(__dirname + '/index.html').href;
     assert.equal(await page.locator('main a[href^="#article"]').count(), 1);
     await visit('wiki');
     await page.locator('[data-filter="3"]').click();
-    assert.equal(await page.locator('main a[href^="#article"]').count(), 1);
+    assert.equal(await page.locator('main a.row[href^="#article"]').count(), 2);
     await page.addInitScript(() =>
       Object.defineProperty(window, 'localStorage', {
         get() {
@@ -111,7 +189,7 @@ const url = pathToFileURL(__dirname + '/index.html').href;
     assert.equal(await page.locator('[data-next]').count(), 1);
     assert.deepEqual(errors, []);
     console.log(
-      'Academy passed: four viewport sizes, seven practice tools, three paths, 33 checks, wiki, persistence and storage fallback.',
+      'Academy passed: four viewport sizes, eleven practice tools, three paths, 42 checks, wiki, persistence and storage fallback.',
     );
   } finally {
     await browser.close();

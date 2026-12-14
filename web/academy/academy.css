@@ -1027,3 +1027,105 @@ summary {
 .rates div:first-child i {
   background: #965534;
 }
+
+.kit {
+  margin: 16px 0;
+  padding: 12px;
+  background: #ecf4e5;
+  border-radius: 16px;
+}
+.kit svg {
+  display: block;
+  width: 100%;
+  max-width: 430px;
+  margin: auto;
+}
+.kit figcaption,
+dd {
+  font-size: 15px;
+  color: var(--muted);
+}
+dt {
+  margin-top: 14px;
+  font-weight: 750;
+}
+dd {
+  margin: 4px 0 0;
+}
+table {
+  border-collapse: collapse;
+  font-size: clamp(13px, 3vw, 16px);
+  width: 100%;
+  table-layout: fixed;
+}
+caption {
+  margin-bottom: 8px;
+}
+th,
+td {
+  padding: 8px 4px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+[data-gate] {
+  color: var(--muted);
+}
+[data-gate] ~ button {
+  background: var(--paper);
+  color: var(--muted);
+}
+.plan fieldset {
+  border: 0;
+  margin: 0 0 12px;
+  padding: 0;
+  min-width: 0;
+}
+.plan label {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 650;
+  gap: 10px;
+}
+.plan input {
+  accent-color: var(--green);
+}
+.plan input[type='radio'] {
+  height: 20px;
+  width: 20px;
+}
+.plan input:not([type='radio']) {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  background: white;
+  border: 1px solid var(--muted);
+  border-radius: 10px;
+  padding: 8px;
+}
+.timeline {
+  position: relative;
+  height: 36px;
+  border-radius: 6px;
+  background: #eff2ed;
+  margin: 20px 0 6px;
+  overflow: hidden;
+}
+.timeline i,
+.timeline b {
+  display: block;
+  position: absolute;
+  top: 0;
+  width: 33.3333%;
+  height: 18px;
+  background: var(--green);
+}
+.timeline b {
+  top: 18px;
+  background: #bf740c;
+}
+#planResult,
+[data-coach] {
+  font-weight: 600;
+}

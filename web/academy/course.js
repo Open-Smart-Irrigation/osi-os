@@ -80,31 +80,37 @@ const course = [
     technician: [
       'Confirm the board model and fitted concentrator against the kit list. For a new image, complete the installer guide above.',
       'With the antenna attached and power on, confirm the local address and open the OSI dashboard on the operator’s phone.',
-      'Record the first local login and first received sample separately. Repeat at the intended mounting position.',
+      'Record a local login. After registering the sensor in the next lesson, check for a new reading here and at the intended mounting position.',
     ],
     advisor: [
       'Agree with the operator on the farthest block that needs coverage and the longest acceptable gap between readings.',
-      'Observe the same sensor near the gateway and at the edge of that block. Compare received times with its configured interval.',
+      'After registration, observe the same sensor near the gateway and at the edge of that block. Compare received times with its configured interval.',
       'Document any missed reports and the part of the block still untested. Decide whether the evidence supports handover.',
     ],
     steps: [
-      'Start with a prepared OSI kit. Check for the gateway, its matching radio antenna, an OSI memory card and the supplied power adapter. For a bare board, have the installer fit the radio and prepare the card first.',
-      'With power off, follow the kit diagram to seat the card and attach the antenna to its matching port. Keep the gateway dry. Connect it to your local router by Ethernet, then use the supplied power adapter.',
+      'These steps assume your installer has already set up the radio and secured the gateway. For a new kit, use the installer guide above. Check for the gateway, its matching radio antenna, an OSI memory card and the supplied power adapter. For a bare board, have the installer fit the radio and prepare the card first.',
+      'With power off, seat the card in the Pi’s microSD slot and attach the antenna to the LoRa port. Keep the gateway dry. Connect it to your local router by Ethernet, then use the supplied power adapter.',
       'Join the same network on your phone. Ask the installer for the local address or find the gateway in the router’s device list. Open http://<gateway-ip>:1880/gui with that address in place of <gateway-ip>. Sign in with your farm account.',
       'Setting up a new farm without an account? On the gateway sign-in screen choose “No account? Register here”. Pick a username, enter and confirm a password, then choose Create Account. Sign in when the page returns.',
     ],
     setup: [
       'For a new gateway only, get the OSI factory image for the board from OSI releases. Use the rpi5 image for Pi 5 and the rpi4 image for Pi 4, 400, 3 or 2. Check the release notes for your kit.',
       'Use Raspberry Pi Imager to write the downloaded .img.gz to a blank microSD card. Confirm the target before writing. This erases the selected card. Keep any card with farm records separate.',
-      'After assembly, join the OSI-OS Wi-Fi network shown in your setup instructions. Open 192.168.0.1 for initial configuration. Follow the ChirpStack guide to select the installed radio concentrator and the correct regional frequency plan, then enable it.',
-      'Check the local dashboard and a fresh sensor report separately. Seeing the dashboard proves that the web interface works. The radio still needs its own test.',
+      'Worked kit for a European site using EU868: Raspberry Pi 4B, Seeed WM1302 Pi HAT (adapter board), WM1302 EU868 SPI module and matching LoRa antenna. Check the label on each part. Other countries and USB modules need different settings.',
+      'Unplug power. Slide the keyed module into the HAT socket and secure it with its screws. Seat the HAT squarely across both rows of the Pi’s 40 pins. Check for a row or end pin left outside the socket. Fit the supports so the boards stay apart.',
+      'Align the antenna lead directly over the module’s round U.FL antenna connector and press straight down. Stop if it resists. Attach the matching aerial, support the lead and insert the flashed card. Connect the Pi 4 supply last. Leave Ethernet unplugged for setup.',
+      'On your phone, join OSI-OS-<mac> using the suffix for this gateway. Before travelling, get the setup Wi-Fi password from the OSI README, Path A, step 4. Stay connected even if the phone reports no internet.',
+      'Open http://192.168.0.1 on that network. Sign in to the router as root using the kit’s initial login instructions. On a fresh image with no password set, follow the prompt to set a private Router Password under System → Administration before joining the farm network.',
+      'Open ChirpStack → Concentratord. Under Enabled chipset select SX1302 / SX1303. On its tab set Shield model to Seeed - WM1302. Leave USB off for SPI. Choose the EU868 Channel-plan for this example. Check your local plan and device region before applying.',
+      'Choose Save & Apply. Refresh after startup. Look for a Gateway ID in the footer. If missing, recheck the model, interface and plan. Disconnect power before inspecting the fit. Once the ID appears, connect Ethernet and follow the local login steps below.',
+      'With the operator on the same trusted network, find the Pi in the router’s device list. Open http://<gateway-ip>:1880/gui using that address. For a new farm, choose “No account? Register here”, enter a username and matching passwords, then Create Account. Sign in on return. This farm account is separate from the router login.',
     ],
     detail:
-      'Use a trusted farm network. If the page will not open, check power and the Ethernet link, confirm the current address and check that the phone is on the same network. Guest Wi-Fi may keep devices apart. Use the kit instructions for enclosure, weather protection and mounting.',
+      'Use a trusted farm network. If the page will not open, check power and the Ethernet link, confirm the current address and check that the phone is on the same network. Guest Wi-Fi may keep devices apart. Mount the gateway above splash height, under cover, with the antenna clear of metal. Keep the power supply dry and give the Pi room to cool.',
     work: [
       [
         'Separate power, network and radio',
-        'Work from the gateway out. Check power indicators against the kit manual. Confirm the router lists the gateway and open its local address. Only then test a known device beside the gateway. Keep the same device and reporting interval when you repeat the test outside.',
+        'Work from the gateway out. Check that the board has power and finishes booting. Confirm the router lists the gateway and open its local address. After registration, test a known device beside the gateway. Keep the same device and reporting interval when you repeat the test outside.',
       ],
       [
         'Define acceptance before installation',
@@ -158,7 +164,7 @@ const course = [
       'If your setup needs an AppKey, enter the private 32-character key supplied for that device in OSI only. Select Add Device. Activate the sensor as its manual describes and check for a new report before leaving the bench.',
     ],
     detail:
-      'A device can be listed before it sends data. If no report arrives after its normal interval, check the battery, activation procedure, model and label with the installer. Keep private keys out of field notes and photographs.',
+      'For a KIWI with the magnetic switch described in the v2 guide, hold the supplied magnet on its mark for five seconds, then move it away for at least three seconds. Allow up to ten minutes for the first join. Other models have different wake-up steps. A listing alone does not prove reception. If no report arrives after its normal interval, check the battery, activation procedure, model and label with the installer. Keep private keys out of field notes and photographs.',
     work: [
       [
         'Separate registration from reception',
@@ -203,7 +209,7 @@ const course = [
     technician: [
       'Check reception at the proposed site and mark buried services before digging. Follow the probe manual for preparation.',
       'Measure the offset from the dripper and the depth from the soil surface. Match each cable to its input while you can still see it.',
-      'Seat the probe in firm contact with soil. Record the channel map and verify the next report from that location.',
+      'Seat the probe firmly. On the device, enter the installed depth in centimetres for each connected channel. Leave unused channels blank. Reopen the depth settings and verify the next report.',
     ],
     advisor: [
       'Expose a small section of the row and measure where roots are active. Mark the edge of the wetted strip.',
@@ -216,7 +222,7 @@ const course = [
       'Follow the probe manual for preparation and orientation. Fit the sensing surface firmly against soil without air gaps. Mark the spot and record each channel’s depth below the surface in centimetres.',
     ],
     detail:
-      'Use more than one depth to see how far wetting reaches. Where soil texture changes, check each area separately. Keep the distance from the dripper consistent when comparing sites. Check contact again if readings barely move through wetting and drying.',
+      'For an IRROMETER WATERMARK probe, wet and dry the sensing tip two or three times in advance if possible. Soak it for at least five minutes just before installation. Keep the radio dry. Other probes may need different preparation. Where soil texture changes, check each area separately. Keep the distance from the dripper consistent when comparing sites. Check contact again if readings barely move through wetting and drying.',
     work: [
       [
         'Check the channel map',
@@ -268,7 +274,7 @@ const course = [
     minutes: 4,
     technician: [
       'Use Add → Add zone and give the block the same name as on the valve map. Select Create Irrigation Zone.',
-      'Choose + Device → Assign existing. Match the sensor and valve by label and assign each to this zone.',
+      'Register a new STREGA through Add → Add device with its own DevEUI, key if required and correct Valve generation. For each registered unit use + Device → Assign existing → Assign Device on the right zone.',
       'Open Configure. Check units for area, flow and efficiency. Save, reopen and verify against your field record.',
     ],
     advisor: [
@@ -278,6 +284,7 @@ const course = [
     ],
     steps: [
       'Trace one valve to the beds it serves. As owner, choose Add → Add zone. Enter a Zone Name such as “East beans” and select Create Irrigation Zone.',
+      'For a new STREGA valve, first use Add → Add device. Match Device Type and Valve generation (Gen-1 or Gen-2) to its label. Enter its own name, DevEUI and required key privately. Choose Add Device. Check for recent contact before use.',
       'On that zone card, choose + Device → Assign existing. Select your unassigned sensor and choose Assign Device. Repeat for the matching registered valve. Check the names against your sketch.',
       'Open Configure on the zone card. Choose the crop and irrigation method. Check Area (m²) and Irrigation efficiency (%) with the installer. Leave unknown values for a field check. Review the saved zone before setting any watering schedule.',
     ],
@@ -571,12 +578,12 @@ const course = [
       'After a shower, one bed has puddles and another has none. Find out how quickly water enters each surface.',
     steps: [
       'Choose a bare patch and a covered patch on similar soil. Check whether one feels wetter before you start.',
-      'Use a field infiltration ring at each spot. Follow the kit instructions to seat it without breaking the surface inside.',
-      'Add the same depth of water gently to both rings. Time how long the water takes to disappear. Repeat with a second equal pour and compare the second times at several spots.',
+      'Set a 15 cm inside-diameter ring about 7.5 cm into each patch. Keep the surface inside intact. Lay a thin plastic sheet inside to protect the surface during the pour.',
+      'Pour 442 mL onto the sheet for a 25 mm layer. Pull the sheet out gently and time until the water disappears. Repeat with a second equal pour and compare the second times at several spots.',
     ],
     technician: [
-      'Match the ring diameter, insertion depth and starting moisture across sites. Avoid fresh footprints. Record any surface crust.',
-      'Use a measured water depth for the first pour. After it enters the soil, time a second pour of the same depth. Discard a test if water leaks around the ring.',
+      'Use a ring 15 cm across inside, set 7.5 cm deep. Match starting moisture across sites. Avoid fresh footprints. Record any surface crust.',
+      'Pour 442 mL (25 mm) onto a plastic liner and withdraw it gently. After it enters the soil, time a second pour of the same depth. Discard a test if water leaks around the ring.',
       'Record the second time, water depth and site. Repeat at several matched pairs before comparing the treatments.',
     ],
     advisor: [
@@ -593,7 +600,7 @@ const course = [
       ],
       [
         'Report a time window',
-        'A 2 mm pour that enters in 10 minutes averages 12 mm/h over those ten minutes. A longer run may produce a lower rate as the soil wets. Report the test depth and time alongside the rate.',
+        'A 25 mm pour that enters in 15 minutes averages 100 mm/h over those fifteen minutes. A longer run may produce a lower rate as the soil wets. Report the test depth and time alongside the rate.',
       ],
     ],
     cases: [
@@ -616,11 +623,11 @@ const course = [
         'Water escaping past the ring makes the measured time too short.',
       ),
       scenario(
-        'Compare two 2 mm pours that entered in 8 and 20 minutes.',
+        'Compare two 25 mm pours that entered in 15 and 60 minutes.',
         'What were the average rates during those pours?',
-        ['15 and 6 mm/h', '4 and 10 mm/h', '8 and 20 mm/h'],
+        ['100 and 25 mm/h', '25 and 100 mm/h', '15 and 60 mm/h'],
         0,
-        'Two millimetres times 60 divided by 8 or 20 gives 15 or 6 mm/h. Neither rate establishes a safe irrigation setting.',
+        'Divide 1,500 by 15 or 60 to get 100 or 25 mm/h. Neither rate establishes a safe irrigation setting.',
       ),
     ],
   },
@@ -691,4 +698,400 @@ const course = [
       ),
     ],
   },
+  {
+    titles: ['Watch a valve open and stop', 'Commission a timed STREGA run', 'Audit first delivery'],
+    topic: 'STREGA valves, timed openings and cancellation',
+    group: 1,
+    icon: 'clock',
+    minutes: 5,
+    intro:
+      'Stand where you can see the water arrive. Ask a second person to watch the far end of the row.',
+    steps: [
+      'Find the valve on your map and check its name on the zone card. Agree who will shut off the supply by hand if water goes to the wrong bed or fails to stop. Postpone the test if nobody can do that.',
+      'Check for another run due soon. As owner, scroll below the zones to Valve control. Choose Open on the STREGA valve. For a short supervised test, select Custom and enter the agreed Duration (min). Read back the name and minutes before choosing Open for that duration.',
+      'Wait for the valve to receive the request. Watch the first dripper, the last dripper and the neighbouring bed. If nothing starts, check contact and the water supply before asking for another run.',
+      'The valve times its own close. Check the flow at the supply when the run ends. Water left in the line may drip for a while. If fresh water keeps flowing, use the agreed shutoff and call the installer.',
+    ],
+    technician: [
+      'Match the STREGA label, generation, zone and recent contact to the installation record. Check the line for leaks and confirm the operator can isolate the supply. Keep the test clear of scheduled runs.',
+      'As owner, find Valve control below the zones. If missing, check the dashboard module and STREGA registration. On the valve card select Open → Custom. Set Duration (min) within 1 to 255 minutes. Pick the shortest agreed test that allows the line to fill. Record the initial meter reading and confirm Open for the displayed duration once.',
+      'Record the request time, valve report and observed start of flow separately. Check both ends of the intended line. If the request stays pending, inspect last contact before retrying.',
+      'Confirm that the timer stopped supply flow. Record the final meter reading. Isolate unexpected flow and resolve any discrepancy before scheduling.',
+    ],
+    advisor: [
+      'Agree on a test duration that allows the line to fill. Record the isolated block area, meter units and any other outlets on that meter.',
+      'Ask the operator to show the correct valve and manual shutoff, then supervise a timed Open. Compare the request and observed flow times.',
+      'Reconcile the change on the meter with the measured flow and actual minutes. Inspect distant emitters before accepting the zone average. Record any leak or unexpected flow after the timed close.',
+    ],
+    detail:
+      'Cancel can withdraw a request that is still waiting to go out. It cannot shut an open valve. If the result is uncertain, keep watching the line and treat the request as still possible.',
+    work: [
+      [
+        'No water at the far end',
+        'If the meter turns and the first dripper runs, inspect the pipe and tail pressure. Sending another radio command could water the head twice without fixing the tail.',
+      ],
+      [
+        'Reconcile the meter',
+        'A steady 40 L/min for 5 minutes predicts 200 L. A meter rise of 0.15 m³ gives 150 L. Check the actual flow interval, other outlets and the rate measurement before using either figure for advice.',
+      ],
+    ],
+    cases: [
+      scenario(
+        'Ask a helper to point to the supply shutoff. Take turns watching the first and last plants.',
+        'Water keeps entering the wrong row. What comes first?',
+        ['Wait for another report', 'Use the agreed supply shutoff', 'Send the same request again'],
+        1,
+        'Stop the unintended flow. Then trace the valve to the right zone before the next test.',
+      ),
+      scenario(
+        'Build a record that separates radio delivery, valve state and water movement.',
+        'The valve reports open but the meter has not moved. What is proven?',
+        ['The valve reported its state', 'The whole block received water', 'The meter is faulty'],
+        0,
+        'Check the supply, meter and line. A state report gives no measured volume.',
+      ),
+      scenario(
+        'The isolated meter rose 0.18 m³ during a six-minute run on 300 m².',
+        'What gross depth does the meter support?',
+        ['6 mm', '0.48 mm', '0.6 mm'],
+        2,
+        '180 L divided by 300 m² gives 0.6 mm gross. Estimating net depth needs an efficiency value.',
+      ),
+    ],
+  },
+  {
+    titles: [
+      'Does this bed need water today?',
+      'Check the refill point',
+      'Set and revise a refill rule',
+    ],
+    topic: 'When to irrigate, field capacity and refill points',
+    group: 3,
+    icon: 'sprout',
+    minutes: 6,
+    intro:
+      'The surface can look dry while soil around the roots is still damp. Check a little deeper before you start the pump.',
+    steps: [
+      'After a thorough wetting, let excess water drain. Check the soil by hand and write down the steady reading at root depth. This is a starting estimate of field capacity, the water the soil holds after drainage.',
+      'As the bed dries, compare fresh readings with the soil around healthy roots. Ask a local advisor to help choose a refill point for this crop and growth stage. Aim to water before the plants suffer.',
+      'At the agreed point, check a second spot, recent rain and the deeper probe. If the roots are dry and rain has missed the bed, use your measured run time. If rain has wetted the roots, hold off and check again later today.',
+      'After the water spreads, check both depths again. If only the surface got wet, look for a blocked dripper or runoff. Write down what happened before changing the next run.',
+    ],
+    technician: [
+      'Confirm the channel is soil water tension in kPa. Check its depth, calibration and last report. Compare a second station in the same soil before trusting a change.',
+      'Record the drained reading after wetting. With the grower, compare several drying cycles against the agreed refill point, crop stage and forecast. Check actual rainfall in the bed.',
+      'For a manual run, use measured zone flow to deliver the planned depth. Verify the next shallow and deep readings. If the decision would depend on an old sample, inspect the bed now and restore reporting.',
+    ],
+    advisor: [
+      'Map active root depth and soil layers. Estimate field capacity for each layer after free drainage. Establish a local tension versus water-content relationship or use measured water content for the deficit.',
+      'Choose how much available water the crop can use before stress. Adjust that limit for growth stage, expected demand and the time needed to reach the last block.',
+      'Track the deficit between readings. Add crop evapotranspiration (ET), the water lost through soil and leaves. Subtract rain retained in the root zone and net irrigation. Check against sensors after redistribution and investigate disagreement.',
+      'Verify the refill rule over several cycles. Bring the next check forward in hot weather or if roots are shallow. Revisit the limit when the stage changes.',
+    ],
+    detail:
+      'Suppose this bed’s refill point is 35 kPa. A fresh rise from 25 to 36 kPa calls for a field check. A reading of 36% is water content and uses a different scale. Never copy another bed’s number without checking the soil and crop.',
+    work: [
+      [
+        'Check what OSI can use',
+        'Where the legacy zone trigger is available, Trigger Metric and Threshold (kPa) apply at the daily 06:00 check. Tension must reach or exceed that threshold. Conditional irrigation uses its selected times. Neither responds instantly to a rising graph. OSI excludes readings linked to its WATERMARK integration from automatic decisions. Check source eligibility in OSI. A probe brand alone cannot tell you which integration supplied the reading.',
+      ],
+      [
+        'Estimate the deficit by layer',
+        'In a uniform 300 mm root zone, field capacity of 27% by volume and a current 23% leave a 12 mm deficit (0.04 × 300). If wilting point is 12%, available storage is 45 mm. A locally chosen 30% depletion limit gives 13.5 mm. With 4 mm of crop ET and 1 mm of effective rain before the next turn, projected deficit reaches 15 mm. Plan for that turn and verify actual rain.',
+      ],
+    ],
+    cases: [
+      scenario(
+        'Check two plants this morning. Decide whether to inspect again at midday or start the planned run.',
+        'Rain fell overnight. Both root sites are damp and tension fell well below the refill point. What now?',
+        ['Double the time', 'Water by yesterday’s reading', 'Hold off and recheck later today'],
+        2,
+        'The rain reached the roots. Check again as the day warms.',
+      ),
+      scenario(
+        'A probe reports every 15 minutes. Its last value was above the refill point three hours ago.',
+        'What should you do before relying on that reading?',
+        ['Use it as current', 'Inspect the bed and check missing reports', 'Treat the gap as 0 kPa'],
+        1,
+        'Conditions can change across twelve missed reports. Check the crop while tracing the gap.',
+      ),
+      scenario(
+        'A second block starts 8 mm short of field capacity. It loses 5 mm to crop ET and retains 2 mm of rain. There is no irrigation.',
+        'Where is it relative to a 10 mm refill limit?',
+        ['1 mm past the limit', '3 mm below the limit', 'Exactly at the limit'],
+        0,
+        '8 + 5 − 2 = 11 mm. Confirm the estimate in the root zone before prescribing a run.',
+      ),
+    ],
+  },
+  {
+    titles: ['Set a watering time', 'Build and verify a valve schedule', 'Review a watering plan'],
+    topic: 'Weekly schedules, one-time runs and conditional irrigation',
+    group: 2,
+    icon: 'clock',
+    minutes: 5,
+    intro:
+      'Choose whether you need one extra watering or a repeat every week. Use a valve you have already watched open and stop.',
+    steps: [
+      'In Valve control below the zones, find the right STREGA valve and open Schedule. Check the farm clock and any watering already planned for that day.',
+      'For a repeat, choose + Weekly. Select Days, Start and Duration (min). Read the end time aloud. Leave space between runs and stay within four windows per day.',
+      'For a single extra run, use + One-time instead. Set Date, Time and Duration (min). The gateway must be online at that minute to send it.',
+      'Check the preview and choose Save. For weekly watering, look at Compiled week and wait for valve confirmation. Watch the first run. Revisit the plan after rain or a change of crop.',
+    ],
+    technician: [
+      'Confirm the valve clock and farm time agree. In Valve control, open Schedule and check Compiled week. Map shared pump use across other valves.',
+      'Choose + Weekly, Days, Start and Duration (min). Allow time for the line to settle. Check all selected days for overlaps and the four-window daily limit. Save.',
+      'Wait for confirmation and inspect the compiled windows. A saved plan can still be waiting for the valve. If unconfirmed, check contact and reconcile the plan before making another edit.',
+      'For a single exception, use + One-time with Date, Time and Duration (min). Verify gateway availability at dispatch and observe the result. Check the field again after any change.',
+    ],
+    advisor: [
+      'Convert the net target into gross litres and minutes using the zone area, efficiency and measured flow. Check how much can enter before ponding.',
+      'Inspect each valve’s Compiled week with the operator. Compare the combined demand during overlaps with available pump flow. Split or stagger applications within the daily window limit.',
+      'For each proposed weekly change, specify when to reassess soil, rainfall and crop stage. Verify delivery on the first run before using the plan in a water balance.',
+    ],
+    detail:
+      'The valve stores a confirmed weekly plan. Losing the internet does not stop it. A one-time opening relies on the gateway. Check for a pending run before adding a replacement.',
+    work: [
+      [
+        'When a condition matters',
+        'On a qualified gateway, Configure conditional irrigation lets you choose a condition, source, check times, duration and valves. Verify the policy timezone, source and limits. Review the conversion before saving. Switching clears the fixed valve program. Check the update and Next check. Pausing does not restore the old program.',
+      ],
+      [
+        'Audit a skipped run',
+        'Compare Last check with the planned time, source freshness and field observations. A dry reading between checks does not trigger an immediate run. Verify delivered water separately before crediting any irrigation.',
+      ],
+    ],
+    cases: [
+      scenario(
+        'A single transplant bed needs water tomorrow only. Show the owner how to avoid repeating it next week.',
+        'What must be working when a one-time opening is due?',
+        ['The gateway', 'Your phone screen', 'A second weekly plan'],
+        0,
+        'The gateway sends the one-time request. Leave it running and check the bed afterwards.',
+      ),
+      scenario(
+        'Tuesday already has four separate weekly windows. A new crop needs a fifth turn.',
+        'What fits the valve’s weekly plan?',
+        ['Save all five', 'Review demand and redesign within four windows', 'Overlap two windows'],
+        1,
+        'Check the compiled day, keep the runs separate and confirm the revised plan.',
+      ),
+      scenario(
+        'Two valves would each draw 45 L/min from a 70 L/min pump during the same half hour.',
+        'What change protects the measured application rates?',
+        ['Assume equal delivery', 'Raise the estimated efficiency', 'Stagger runs and verify flow'],
+        2,
+        'Together the valves demand 90 L/min. Confirm each flow under the new operating conditions.',
+      ),
+    ],
+  },
 ];
+
+// Lesson indexes are also saved in bookmarks. Change the path without renumbering them.
+const ids = [0, 1, 2, 3, 4, 11, 5, 6, 7, 12, 13, 8, 9, 10];
+const related = [
+  [1, 4],
+  [2, 5],
+  [1, 4],
+  [7, 9],
+  [2, 11],
+  [11, 7],
+  [4, 13],
+  [3, 12],
+  [9, 10],
+  [6, 8],
+  [8, 12],
+  [4, 13],
+  [7, 6],
+  [11, 12],
+];
+const glossary = [
+  ['AppKey', 'Private key used when a device joins the radio network. Keep it off shared notes.', 2],
+  ['DevEUI', 'A 16-character device identifier. Match it to the label before assigning a device.', 2],
+  ['LoRaWAN', 'The radio network between field devices and the gateway.', 0],
+  ['Concentrator', 'The gateway radio that listens for devices on several channels.', 1],
+  ['Uplink', 'A message from a field device to the gateway.', 5],
+  ['Zone', 'Beds you manage together, along with their sensors and valves.', 4],
+  [
+    'SWT · kPa',
+    'Soil water tension, measured in kilopascals. On OSI a higher value means the soil holds water more tightly.',
+    7,
+  ],
+  ['VWC · %', 'Volumetric water content. At 20%, a litre of soil contains about 200 mL of water.', 7],
+  ['pF', 'A logarithmic way to express tension. OSI shows 10 kPa as pF 2 and 100 kPa as pF 3.', 7],
+  ['Field capacity', 'The water left in soil once excess water drains away.', 12],
+  [
+    'Refill point',
+    'The locally chosen point at which you plan to replace water used from the root zone.',
+    12,
+  ],
+  ['ET', 'Evapotranspiration combines water lost by evaporation with water released by plants.', 12],
+  [
+    'Net depth',
+    'Water available for the intended use, expressed as a layer over the irrigated area.',
+    6,
+  ],
+  ['Infiltration', 'Water entering the soil surface. Compare rates over the same test depth.', 9],
+  ['Mulch', 'A layer of material laid on the soil to protect the surface.', 8],
+  ['Cover crop', 'A crop grown to protect or improve soil. Its roots also draw water.', 10],
+  [
+    'Pending opening',
+    'A valve request awaiting further action. Confirm what happened before retrying.',
+    11,
+  ],
+  ['Weekly plan', 'Repeating watering windows stored on the valve after confirmation.', 13],
+];
+
+// Each decision presents two actions and a consequence for the tempting mistake.
+const drills = {
+  1: [
+    [
+      [
+        'The prepared gateway is still in its box. What goes on first?',
+        'Power supply',
+        'LoRa antenna',
+        1,
+        'Keep power disconnected until the antenna is attached.',
+      ],
+      [
+        'Your phone is on guest Wi-Fi. The installer can open the dashboard.',
+        'Join the installer’s trusted farm network',
+        'Pull out the card',
+        0,
+        'A guest network can isolate the phone from the gateway.',
+      ],
+    ],
+    [
+      [
+        'The module reads WM1302 SPI, EU868. The site uses EU868.',
+        'Select SX1302 / SX1303 and leave USB off',
+        'Select SX1302 / SX1303 and enable USB',
+        0,
+        'The module uses the SPI connection on this HAT.',
+      ],
+      [
+        'The local page opens. The footer still cannot read the Gateway ID.',
+        'Go straight to field installation',
+        'Recheck the shield and channel plan',
+        1,
+        'A page can load with an inactive concentrator.',
+      ],
+    ],
+    [
+      [
+        'You have a successful local login. What will test radio coverage?',
+        'A screenshot of the dashboard',
+        'Timed reports from a registered probe',
+        1,
+        'A screenshot might show a cached value.',
+      ],
+      [
+        'Reports arrive every 15 minutes on the bench. At the far bed they arrive at 09:00 and 09:45 only.',
+        'Sign off the same coverage',
+        'Investigate two gaps at the far bed',
+        1,
+        'Reports due at 09:15 and 09:30 are missing.',
+      ],
+    ],
+  ],
+  11: [
+    [
+      [
+        'East beans is ready. Nobody has found the supply shutoff.',
+        'Find it before opening',
+        'Try a short opening now',
+        0,
+        'Even a short test can send water to the wrong bed.',
+      ],
+      [
+        'Water starts in the next bed. The screen still says pending.',
+        'Tap Cancel and walk away',
+        'Isolate the supply and check the map',
+        1,
+        'Cancel cannot stop water already flowing.',
+      ],
+    ],
+    [
+      [
+        'A test request is pending and the line is dry.',
+        'Send another request',
+        'Check last contact and watch the line',
+        1,
+        'The first request may still reach the valve.',
+      ],
+      [
+        'The timer has elapsed. The meter is steady, with a few drops at the tail.',
+        'Watch for drainage and verify the meter stays still',
+        'Send a second opening to test closure',
+        0,
+        'Residual water can drain after shutoff. A second opening obscures the first result.',
+      ],
+    ],
+    [
+      [
+        'The valve reports open for five minutes at an expected 40 L/min. The meter gains 0.15 m³.',
+        'Flag a 50 L shortfall',
+        'Credit the full 200 L',
+        0,
+        'The measured change is 150 L. Investigate the difference.',
+      ],
+      [
+        'The same 150 L served 100 m². You have no efficiency estimate.',
+        'Record 1.5 mm gross only',
+        'Record 1.5 mm net',
+        0,
+        'Losses between the meter and roots are still unknown.',
+      ],
+    ],
+  ],
+  12: [
+    [
+      [
+        'At dawn both probes reach the bed’s refill point. A shower has just ended.',
+        'Start the pump immediately',
+        'Check the soil under two plants',
+        1,
+        'The rain may have reached the roots since the last report.',
+      ],
+      [
+        'By midday the roots are dry at both spots. Fresh readings still exceed the refill point. No further rain is expected.',
+        'Wait until the leaves wilt',
+        'Use the planned run and recheck the roots',
+        1,
+        'Waiting for visible stress defeats the refill plan.',
+      ],
+    ],
+    [
+      [
+        'The agreed threshold is 35 kPa. A fresh channel reads 37%.',
+        'Treat it as past the threshold',
+        'Find the tension channel and its depth',
+        1,
+        'That percentage measures water content.',
+      ],
+      [
+        'The tension source is OSI’s WATERMARK integration. It reads 38 kPa.',
+        'Inspect the field and review a manual run',
+        'Assume OSI will open the valve',
+        0,
+        'The scheduler excludes WATERMARK readings.',
+      ],
+    ],
+    [
+      [
+        'A 200 mm layer is at 20% water content. Drained field capacity is 25%.',
+        'Record a 10 mm deficit',
+        'Record a 5 mm deficit',
+        0,
+        'Multiply the fractional difference by the layer thickness.',
+      ],
+      [
+        'The refill limit is 12 mm. Until the next turn, expect 4 mm crop ET and 1 mm effective rain.',
+        'Skip the next turn without checking',
+        'Plan a check at the next turn',
+        1,
+        'Projected depletion will exceed the limit. Confirm actual rainfall.',
+      ],
+    ],
+  ],
+};

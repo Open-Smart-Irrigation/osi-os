@@ -30,7 +30,7 @@ function icon(name, size = 21) {
 const main = document.querySelector('main');
 const select = document.querySelector('select');
 const key = 'osi-academy';
-const ids = course.map((_, i) => i);
+const number = (i) => pad(ids.indexOf(i) + 1);
 const validIds = (list) => ids.filter((i) => Array.isArray(list) && list.includes(i));
 let level = 0,
   saved = [],
@@ -70,7 +70,7 @@ function path() {
   const percent = Math.round((count / course.length) * 100);
   return `<section class="hero">
     <div class="heroCopy">
-      ${badge(`<i></i>${current === undefined ? 'Path complete' : 'Lesson ' + pad(n + 1) + ' of ' + pad(course.length)}`)}
+      ${badge(`<i></i>${current === undefined ? 'Path complete' : 'Lesson ' + number(n) + ' of ' + pad(course.length)}`)}
       <h1>${current === undefined ? 'Well done, ' + levels[level].toLowerCase() + '!' : title(n)}</h1>
       <p>${current === undefined ? 'Revisit a lesson or choose another level to try a different set of field problems.' : level === 0 ? course[n].intro : course[n].cases[level].task}</p>
       <a href="#lesson/${n}" class="cta">${count === 0 ? 'Start lesson' : current === undefined ? 'Review lessons' : 'Continue learning'} ${icon('arrow')}</a>
@@ -82,7 +82,7 @@ function path() {
       <div class="road">${ids
         .map(
           (i) => `<a href="#lesson/${i}" class="row ${i === current ? 'current' : ''}">
-        <span class="number">${done(i) ? icon('check', 17) : pad(i + 1)}</span>
+        <span class="number">${done(i) ? icon('check', 17) : number(i)}</span>
         ${tile(i)}<span class="rowText"><strong>${title(i)}</strong><small>${groups[course[i].group]} <span>·</span> ${minutes(i)} min</small></span>
         <span class="go">${i === current ? icon('play', 15) : done(i) ? 'Review' : icon('right', 19)}</span></a>`,
         )
@@ -109,7 +109,7 @@ function library(onlySaved) {
         : `<label class="search">${icon('search')}<input type="search" placeholder="Search the wiki" aria-label="Search the field wiki"></label>
     <div class="filters">${['All', ...groups].map((g, i) => `<button data-filter="${i - 1}" aria-pressed="${!i}">${g}</button>`).join('')}</div>`
     }
-    <div id="results">${onlySaved && !saved.length ? '<p>Bookmark a field wiki article to keep it here.</p><a class="cta" href="#wiki">Browse wiki</a>' : (onlySaved ? saved : ids).map(articleRow).join('')}</div></section>`;
+    <div id="results">${onlySaved ? '' : terms()}${onlySaved && !saved.length ? '<p>Bookmark a field wiki article to keep it here.</p><a class="cta" href="#wiki">Browse wiki</a>' : (onlySaved ? saved : ids).map(articleRow).join('')}</div></section>`;
 }
 function search() {
   const query = main.querySelector('input').value.trim().toLowerCase();
@@ -120,6 +120,7 @@ function search() {
       (group === -1 || c.group === group) &&
       [
         c.topic,
+        c.intro,
         ...c.steps,
         ...c.technician,
         ...c.advisor,
@@ -136,14 +137,177 @@ function search() {
     );
   });
   document.getElementById('results').innerHTML =
-    matches.map(articleRow).join('') ||
+    terms(query, group) + matches.map(articleRow).join('') ||
     '<p role="status">No matches. Try a shorter term or choose All.</p>';
 }
 const saveLabel = (i) => icon('saved', 18) + (saved.includes(i) ? 'Saved' : 'Save');
+function terms(query = '', group = -1) {
+  const matches = glossary.filter(
+    ([term, definition, i]) =>
+      (group === -1 || course[i].group === group) &&
+      (term + ' ' + definition).toLowerCase().includes(query),
+  );
+  return matches.length
+    ? `<details ${query ? 'open' : ''}><summary>Field glossary (${matches.length})</summary>
+    <dl>${matches.map(([term, definition, i]) => `<dt><a class="source" href="#article/${i}">${term}</a></dt><dd>${definition}</dd>`).join('')}</dl></details>`
+    : '';
+}
+
+function reference(i) {
+  if (i !== 12) return '';
+  return `<details><summary>How soil changes the refill point</summary>
+    <p>Virginia Cooperative Extension gives these examples in kPa. Use them to compare soils. Choose a local trigger with your advisor for the crop, growth stage and sensor depth.</p>
+    <table><caption>Typical tensions in kPa</caption><thead><tr><th scope="col">Soil</th><th scope="col">After drainage</th><th scope="col">Refill range</th></tr></thead>
+    <tbody>${[
+      ['Loamy sand', 10, '25–30'],
+      ['Sandy loam', 15, '30–40'],
+      ['Loam', 20, '35–50'],
+      ['Silt loam', 20, '40–60'],
+      ['Clay loam', 25, '60–80'],
+    ]
+      .map(
+        ([name, fc, trigger]) =>
+          `<tr><th scope="row">${name}</th><td>${fc}</td><td>${trigger}</td></tr>`,
+      )
+      .join('')}</tbody></table>
+    <p>A reading of 35 kPa could already be past the refill point on loamy sand while clay loam still has a reserve.</p>
+    <a class="source" href="https://www.pubs.ext.vt.edu/content/pubs_ext_vt_edu/en/BSE/BSE-339/BSE-339.html">Virginia Tech · Table 1a ↗</a></details>`;
+}
+
+function kit() {
+  return `<figure class="kit"><svg viewBox="0 0 310 190" role="img" aria-label="From the bottom up, a Pi 4B, a 40-pin adapter board and an SPI radio with antenna.">
+    <g fill="none" stroke="#126650" stroke-width="2" stroke-linejoin="round">
+      <path d="M26 119V55M140 119V55" stroke-dasharray="4 4"/>
+      <path d="M10 133l110-16 41 18-110 18z" fill="#0e7b5e"/>
+      <path d="M10 133v9l41 20 110-18v-9L51 153z" fill="#145546"/>
+      <path d="M24 129v-12l84-12v12z" stroke="#19483d" fill="#deaf4a"/>
+      <path d="M10 83l110-16 41 18-110 18z" fill="#31a288"/>
+      <path d="M10 83v7l41 20 110-18v-7L51 103z" fill="#0a6556"/>
+      <path d="M37 47l62-9 31 15-62 10z" fill="#e5c56a"/>
+      <path d="M48 46l48-7 23 11-48 7z" fill="white"/>
+      <path d="M114 46Q151 38 149 23h22M171 28V9" stroke-width="4" stroke-linecap="round"/>
+      <path d="M134 53h44M164 85h14M164 136h14"/>
+    </g>
+    <g fill="#133e34" font-family="inherit" font-size="15" font-weight="700">
+      <text x="187" y="23">Antenna</text><text x="187" y="57">WM1302 SPI</text>
+      <text x="187" y="90">Pi HAT</text><text x="187" y="141">Pi 4B</text>
+    </g></svg><figcaption>Assembly order only. Align the keyed socket and both pin rows with the power disconnected.</figcaption></figure>`;
+}
+
+function unlock() {
+  const gate = main.querySelector('[data-gate]');
+  if (gate) {
+    gate.remove();
+    main.querySelectorAll('[data-choice]').forEach((b) => (b.disabled = false));
+  }
+}
+function drill(i, step = 0) {
+  const stages = drills[i][level];
+  if (step === stages.length)
+    return `<section class="panel lab" data-exercise><strong tabindex="-1">Field check complete</strong><p>${['The kit is ready for a reception test.', 'You checked delivery separately from the command.', 'Use fresh observations to verify the refill decision.'][[1, 11, 12].indexOf(i)]}</p><button data-replay="${i}">Try again</button></section>`;
+  const [prompt, a, b] = stages[step];
+  return `<section class="panel lab quiz" data-exercise>${badge('Practice · ' + (step + 1) + ' of ' + stages.length)}
+    <h2 tabindex="-1">${prompt}</h2>
+    ${[a, b].map((choice, j) => `<button data-drill="${i}" data-stage="${step}" data-action="${j}">${choice}</button>`).join('')}
+    <p role="status" data-coach></p></section>`;
+}
+
+function play(button) {
+  const d = button.dataset;
+  const panel = button.closest('[data-exercise]');
+  const i = Number(d.drill ?? d.replay);
+  let step = 0;
+  if ('drill' in d) {
+    const [, , , answer, hint] = drills[i][level][d.stage];
+    if (Number(d.action) !== answer) {
+      button.className = 'miss';
+      panel.querySelector('[data-coach]').textContent = hint;
+      return;
+    }
+    step = Number(d.stage) + 1;
+    if (step === drills[i][level].length) unlock();
+  }
+  const fresh = document.createElement('template');
+  fresh.innerHTML = drill(i, step);
+  const nextPanel = fresh.content.firstElementChild;
+  panel.replaceWith(nextPanel);
+  nextPanel.querySelector('[tabindex]').focus();
+}
+
+function scheduleLab() {
+  const brief = [
+    'Add 10 minutes every Monday.',
+    'Add a weekly Monday run for 800 L at 40 L/min.',
+    'Add 4 mm net every Monday on 400 m² at 80% efficiency and 50 L/min.',
+  ][level];
+  return `<section class="panel lab plan">
+    ${badge('Practice · East beans')}<h2>Fit a run into Monday</h2>
+    <p>${brief} The first run is 06:00–06:30. Allow 10 minutes for the pump to rest. Finish by 07:30.</p>
+    <fieldset><legend>Repeat</legend>
+      <label><input type="radio" name="repeat" checked> One-time</label>
+      <label><input type="radio" name="repeat" id="weekly"> Weekly</label>
+    </fieldset>
+    <label for="start">Start</label><input type="time" value="06:15" id="start" required>
+    <label for="run">Duration (min)</label><input type="number" id="run" min="1" max="255" value="15" required>
+    <div class="timeline" aria-hidden="true"><i></i><b></b></div>
+    <small>06:00–07:30 · Green is booked. Gold is your run.</small>
+    <p id="preview"></p>
+    <button data-check-plan>Check plan</button>
+    <p id="planResult" role="status"></p><small>Simulation only. No valve is connected.</small>
+  </section>`;
+}
+function planPreview(check = false) {
+  if (!main.querySelector('.plan')) return;
+  const start = document.getElementById('start');
+  const duration = document.getElementById('run');
+  const time = start.value.split(':').map(Number);
+  const offset = time[0] * 60 + time[1] - 360;
+  const length = Number(duration.value);
+  const end = offset + length;
+  const ok = start.validity.valid && duration.validity.valid && Number.isFinite(offset);
+  const bar = main.querySelector('.timeline b');
+  const left = Math.max(0, offset);
+  bar.style.left = (ok ? (Math.min(90, left) / 90) * 100 : 0) + '%';
+  bar.style.width = (ok ? (Math.max(0, Math.min(90, end) - left) / 90) * 100 : 0) + '%';
+  const clock = (n) => pad(Math.floor(n / 60) % 24) + ':' + pad(n % 60);
+  document.getElementById('preview').textContent = ok
+    ? 'Proposed run · ' + start.value + '–' + clock(end + 360) + ' · ' + length + ' min'
+    : 'Enter a start time and 1 to 255 whole minutes.';
+  let feedback = '';
+  if (check) {
+    if (!ok) feedback = 'Check the start time and duration.';
+    else if (offset < 30 && end > 0)
+      feedback = 'This overlaps the 06:00 run. Check the pump rest time too.';
+    else if (offset < 40 || end > 90) feedback = 'Keep the full run between 06:40 and 07:30.';
+    else if (!document.getElementById('weekly').checked)
+      feedback = 'This would run only once. The bed needs the same turn next Monday.';
+    else if (length !== [10, 20, 40][level])
+      feedback = [
+        'Check the requested number of minutes.',
+        'Divide litres by litres per minute.',
+        'Multiply net depth by area, divide by 0.8, then divide the litres by flow.',
+      ][level];
+    else {
+      feedback =
+        'Confirmed in practice. ' +
+        [
+          'The weekly plan has two separate windows.',
+          '800 L ÷ 40 L/min gives 20 minutes.',
+          '1,600 L net requires 2,000 L gross, or 40 minutes.',
+        ][level] +
+        ' In the field, wait for valve confirmation.';
+      unlock();
+    }
+  }
+  document.getElementById('planResult').textContent = feedback;
+}
+
 function installation(c) {
   return c.setup
     ? `<details ${level === 1 ? 'open' : ''}><summary>Installer guide for a fresh OSI image</summary>
-    ${list(c.setup)}
+    ${kit()}${list(c.setup)}
+    <a class="source" href="https://github.com/Open-Smart-Irrigation/osi-os#path-a--flash-the-osi-os-image">OSI first boot · Path A ↗</a> ·
+    <a class="source" href="https://wiki.seeedstudio.com/WM1302_module/">Seeed assembly photos ↗</a> ·
     <a class="source" href="https://github.com/Open-Smart-Irrigation/osi-os/releases">OSI releases ↗</a> ·
     <a class="source" href="https://www.chirpstack.io/docs/chirpstack-gateway-os/getting-started.html">ChirpStack setup guide ↗</a>
   </details>`
@@ -152,6 +316,10 @@ function installation(c) {
 function article(i) {
   const c = course[i];
   const sources = {
+    2: [
+      'https://tektelic.com/wp-content/uploads/TEKTELIC_KIWI_User-Guide.pdf',
+      'TEKTELIC · KIWI activation, section 3.1 (PDF)',
+    ],
     9: [
       'https://www.nrcs.usda.gov/sites/default/files/2022-10/Soil%20Infiltration.pdf',
       'USDA NRCS · Soil infiltration (PDF)',
@@ -171,11 +339,12 @@ function article(i) {
   };
   return `<article class="narrow">
     <div class="sectionHead">${back('wiki', 'Field wiki')}<button class="save" data-save="${i}" aria-pressed="${saved.includes(i)}">${saveLabel(i)}</button></div>
-    ${badge(groups[c.group])}<h1>${c.topic}</h1>${installation(c)}${list(c.steps)}<p>${c.detail}</p>
+    ${badge(groups[c.group])}<h1>${c.topic}</h1>${installation(c)}${list(c.steps)}<p>${c.detail}</p>${reference(i)}
     ${c.cases.map((item, j) => `<h2>${levels[j]} field task</h2><p>${item.task}</p>${j ? `<details><summary>${c.work[j - 1][0]}</summary>${list(j === 1 ? c.technician : c.advisor)}<p>${c.work[j - 1][1]}</p></details>` : ''}`).join('')}
+    ${i === 3 ? '<p><a class="source" href="https://www.irrometer.com/old/basics.html">IRROMETER · WATERMARK preparation ↗</a></p>' : ''}
     ${sources[i] ? `<p><a class="source" href="${sources[i][0]}">${sources[i][1]} ↗</a></p>` : ''}
     <a class="cta" href="#lesson/${i}">Try this lesson ${icon('arrow')}</a>
-    <h2>Related topics</h2>${articleRow((i + 1) % ids.length)}${articleRow((i + ids.length - 1) % ids.length)}
+    <h2>Related topics</h2>${related[i].map(articleRow).join('')}
   </article>`;
 }
 
@@ -187,16 +356,17 @@ function lesson(i) {
   const c = course[i],
     item = c.cases[level];
   return `<article class="narrow">
-    ${back('learn', 'Learning path')}<br>${badge(levels[level] + ' · Lesson ' + pad(i + 1) + ' / ' + pad(course.length))}
+    ${back('learn', 'Learning path')}<br>${badge(levels[level] + ' · Lesson ' + number(i) + ' / ' + pad(course.length))}
     <h1>${title(i)}</h1><p class="intro">${level ? item.task : c.intro}</p>
     ${i === 0 ? '<img class="scene" alt="A radio gateway receiving a soil sensor report from a drip-irrigated field" src="farm.svg">' : ''}
     ${installation(c)}
     ${list([c.steps, c.technician, c.advisor][level])}
     ${level ? `<details><summary>Review the field basics</summary>${list(c.steps)}</details>` : ''}
-    ${level ? `<p>${c.detail}</p>${workshop(c, level)}` : `<p class="task"><strong>In the field</strong> ${item.task}</p>`}
-    ${i === 0 ? linkDemo() : i === 2 ? registerDemo() : i === 3 ? siteDemo() : i === 4 ? zoneDemo() : i === 6 ? flowLab() : i === 7 ? soilLab() : i === 9 ? infiltrationLab() : ''}
+    <p>${c.detail}</p>${reference(i)}${level ? workshop(c, level) : `<p class="task"><strong>In the field</strong> ${item.task}</p>`}
+    ${i === 0 ? linkDemo() : i === 2 ? registerDemo() : i === 3 ? siteDemo() : i === 4 ? zoneDemo() : i === 6 ? flowLab() : i === 7 ? soilLab() : i === 9 ? infiltrationLab() : drills[i] ? drill(i) : i === 13 ? scheduleLab() : ''}
     <section class="panel quiz">${badge('Knowledge check')}<h2>${item.question}</h2>
-    ${item.choices.map((choice, j) => `<button data-choice="${j}">${String.fromCharCode(65 + j)}. ${choice}</button>`).join('')}
+    ${(drills[i] || i === 13) && !done(i) ? '<p data-gate>Finish the practice above to unlock this check.</p>' : ''}
+    ${item.choices.map((choice, j) => `<button ${(drills[i] || i === 13) && !done(i) ? 'disabled' : ''} data-choice="${j}">${String.fromCharCode(65 + j)}. ${choice}</button>`).join('')}
     <div id="feedback" role="status"></div></section>
     <a class="back" href="#article/${i}">${icon('wiki')} ${c.topic}</a>
   </article>`;
@@ -212,9 +382,9 @@ function answer(button, i) {
     }
     main.querySelectorAll('[data-choice]').forEach((b) => (b.disabled = true));
   }
-  const following = ids.find((j) => j > i && !done(j)) ?? next();
+  const following = ids.slice(ids.indexOf(i) + 1).find((j) => !done(j)) ?? next();
   document.getElementById('feedback').innerHTML =
-    `<p><strong>${correct ? 'Correct.' : 'Try again.'}</strong> ${item.reason}</p>` +
+    `<p><strong>${correct ? 'Correct.' : 'Try again.'}</strong> ${correct ? item.reason : 'Check the field steps above.'}</p>` +
     (correct
       ? `<a class="cta" data-next href="#${following === undefined ? 'learn' : 'lesson/' + following}">${following === undefined ? 'See progress' : 'Next lesson'} ${icon('arrow')}</a>`
       : '');
@@ -348,8 +518,8 @@ function walk(j) {
 }
 
 function slider(id, label, min, max, value, step, unit) {
-  return `<label class="slider">${label}<output for="${id}">${value} ${unit}</output>
-    <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" data-unit="${unit}"></label>`;
+  return `<div class="slider"><label for="${id}">${label}</label><output for="${id}">${value} ${unit}</output>
+    <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" aria-valuetext="${value} ${unit}" data-unit="${unit}"></div>`;
 }
 function soilLab() {
   return `<section class="panel lab"><h2>How deep will the water go?</h2>
@@ -362,12 +532,12 @@ function soilLab() {
 }
 function infiltrationLab() {
   return `<section class="panel lab"><h2>Which patch takes in water faster?</h2>
-    <p>Each ring gets 2 mm of water. On bare soil it took 12 minutes to soak in. Change the time on the covered patch until the rates match.</p>
-    ${slider('infiltration', 'Covered patch', 4, 30, 16, 1, 'min')}
-    <div class="rates" aria-hidden="true">Bare soil · 10 mm/h<div><i style="width:33.333%"></i></div>
+    <p>Each ring gets 25 mm of water. On bare soil it took 30 minutes to soak in. Change the time on the covered patch until the rates match.</p>
+    ${slider('infiltration', 'Covered patch', 10, 90, 45, 1, 'min')}
+    <div class="rates">Bare soil · 50 mm/h<div><i style="width:33.333%"></i></div>
     Covered soil<div><i id="coveredRate"></i></div></div>
     <p id="soak" role="status"></p>
-    <small>Average rate in mm/h = 2 mm × 60 ÷ minutes. These short pours compare two patches. Check several spots before drawing a conclusion.</small></section>`;
+    <small>Average rate in mm/h = 25 mm × 60 ÷ minutes. These short pours compare two patches. Check several spots before drawing a conclusion.</small></section>`;
 }
 function flowLab() {
   return `<section class="panel lab"><h2>From minutes to millimetres</h2>
@@ -392,15 +562,15 @@ function calculate() {
           : 'Water moved below the roots in this model.');
   }
   if (document.getElementById('soak')) {
-    const rate = 120 / value('infiltration');
-    document.getElementById('coveredRate').style.width = (rate / 30) * 100 + '%';
+    const rate = 1500 / value('infiltration');
+    document.getElementById('coveredRate').style.width = (rate / 150) * 100 + '%';
     document.getElementById('soak').textContent =
       'Covered soil · ' +
       Number(rate.toFixed(1)) +
       ' mm/h · ' +
-      (rate === 10
-        ? 'Equal rates. Both took 12 minutes.'
-        : rate > 10
+      (rate === 50
+        ? 'Equal rates. Both took 30 minutes.'
+        : rate > 50
           ? 'Faster than the bare patch.'
           : 'Slower than the bare patch.');
   }
@@ -416,7 +586,7 @@ function calculate() {
 }
 function practice() {
   return `<section class="narrow"><h1>Field lab</h1><p class="intro">Practise on a sample farm. Nothing here controls real equipment.</p>
-    ${[soilLab, siteDemo, registerDemo, zoneDemo, flowLab, infiltrationLab, linkDemo].map((build) => build()).join('')}</section>`;
+    ${[soilLab, siteDemo, registerDemo, zoneDemo, flowLab, infiltrationLab, linkDemo, () => drill(1), () => drill(11), () => drill(12), scheduleLab].map((build) => build()).join('')}</section>`;
 }
 
 let currentId, delivery;
@@ -447,6 +617,7 @@ function render() {
   main.dataset.route = ['lesson', 'article'].includes(route) ? route + '/' + currentId : route;
   document.title = main.querySelector('h1').textContent + ' · OSI Academy';
   calculate();
+  planPreview();
   main.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
@@ -456,9 +627,12 @@ select.onchange = () => {
   render();
 };
 main.oninput = ({ target }) => {
+  if (target.closest('.plan')) planPreview();
   if (target.type === 'search') search();
   if (target.type === 'range') {
-    target.previousElementSibling.textContent = target.value + ' ' + target.dataset.unit;
+    const value = target.value + ' ' + target.dataset.unit;
+    target.previousElementSibling.textContent = value;
+    target.setAttribute('aria-valuetext', value);
     calculate();
   }
 };
@@ -466,6 +640,8 @@ main.onclick = (event) => {
   const b = event.target.closest('button');
   if (!b) return;
   const d = b.dataset;
+  if ('drill' in d || 'replay' in d) play(b);
+  if ('checkPlan' in d) planPreview(true);
   if ('choice' in d) answer(b, currentId);
   if ('save' in d) {
     saved = saved.includes(currentId) ? saved.filter((i) => i !== currentId) : [...saved, currentId];
