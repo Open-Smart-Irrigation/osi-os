@@ -61,7 +61,11 @@ jobs:
       - name: Install scripts AJV dependencies
         run: npm ci --ignore-scripts --prefix scripts
       - name: Install sqlite3 CLI
-        run: sudo apt-get update && sudo apt-get install -y sqlite3
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
       - name: Fetch migration base ref
         run: git fetch --no-tags origin main:refs/remotes/origin/main
       # Test files are listed one by one: node --test skips a pattern or path
@@ -416,5 +420,9 @@ jobs:
         with:
           node-version: '22'  # node:sqlite requires Node >=22.5
       - name: Install sqlite3 CLI
-        run: sudo apt-get update && sudo apt-get install -y sqlite3
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
       - run: node --test scripts/rehearse-ledger-cutover.test.js

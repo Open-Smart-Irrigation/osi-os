@@ -35,7 +35,11 @@ jobs:
         with:
           node-version: '22.23.1'
       - name: Install SQLite CLI for the producer fixtures
-        run: sudo apt-get update && sudo apt-get install -y sqlite3
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
       # The gate must not pass vacuously: this removes the projector export in an isolated copy.
       - name: Gate self-test
         run: node --test scripts/eb7a-outcomes/ci-guard.test.js
