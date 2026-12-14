@@ -4,13 +4,31 @@ Open `index.html` in a browser. Keep the folder together to use the course offli
 A static web host can serve the same files. No build step or gateway is required.
 The external reference links need internet access.
 
+## Take the course to a phone
+
+Use the single HTML file if the phone cannot load a folder of linked files.
+From the repository root, make it with Node.js 22. No packages are required.
+
+```sh
+node web/academy/standalone.cjs > OSI-Academy.html
+```
+
+Copy `OSI-Academy.html` to the device and open it in a browser that runs
+JavaScript from local files. Test in airplane mode before leaving coverage.
+A file preview may show a blank page or a static document. If the device
+does not allow local HTML in its browser, serve the folder from a trusted
+static host on the farm network. That route needs a connection to the host.
+
+## Choose a path
+
 Choose **Farmer** to follow a prepared kit from the bench to a field check.
 **Technician** includes first boot and troubleshooting. **Professional** adds
 sampling decisions, calculations and a field trial. Switch levels in the header.
 Each path has 14 lessons. Pass the knowledge check to mark a lesson complete.
 Gateway, valve, refill and scheduling lessons also require a practice task first.
 Practice outside a lesson lets you rehearse without changing your progress.
-Completion records work in the course. Arrange supervised commissioning on
+At the end of each path, open the field handover in Practice. Demonstrate
+the four tasks for your role. Arrange supervised commissioning on
 the actual equipment before handing over control of a farm.
 
 Before going offline, download the factory image and get the initial access
@@ -29,13 +47,15 @@ cannot send commands to a farm.
   and [radio setup](../../docs/build/rpi5-full-osi-image.md).
 - [Device and zone labels](../react-gui/public/locales/en/devices.json)
   and [Data and History labels](../react-gui/public/locales/en/history.json).
+- [Gateway defaults](../react-gui/public/locales/en/settings.json) and
+  [rainfall instruments](../../docs/contracts/rainfall/README.md).
 - [OSI tension conversion](../../docs/contracts/matric-potential/v1.md).
 - [University of Minnesota Extension on sensor placement](https://extension.umn.edu/natural-resources/conservation/agricultural-soil-and-water/irrigation/soil-moisture-sensors-for-irrigation-scheduling)
   and [USDA NRCS on cover crop termination](https://www.nrcs.usda.gov/sites/default/files/2025-04/Cover_Crop_Termination-FS_0.pdf).
 - [Seeed WM1302 hardware](https://wiki.seeedstudio.com/WM1302_module/)
   and [ChirpStack setup](https://www.chirpstack.io/docs/chirpstack-gateway-os/getting-started.html).
 - [KIWI activation, section 3.1](https://tektelic.com/wp-content/uploads/TEKTELIC_KIWI_User-Guide.pdf)
-  and [WATERMARK preparation](https://www.irrometer.com/old/basics.html).
+  and [WATERMARK preparation](https://www.irrometer.com/basics.html).
 - [Valve control and schedule labels](../react-gui/public/locales/en/valves.json)
   and [timed operation](../../.claude/skills/osi-agronomy-sensors-reference/references/strega-valves.md).
 - [Virginia Cooperative Extension on refill points, Table 1a](https://www.pubs.ext.vt.edu/content/pubs_ext_vt_edu/en/BSE/BSE-339/BSE-339.html).
@@ -54,9 +74,10 @@ cd web/react-gui
 npm ci
 npx playwright install chromium
 NODE_PATH="$PWD/node_modules" node ../academy/academy.test.cjs
+NODE_PATH="$PWD/node_modules" node ../academy/academy.test.cjs ../../OSI-Academy.html
 ```
 
 Set `CHROME` to use an existing Chromium executable instead of installing one.
-The test opens local files in an isolated browser profile.
+The second run checks the single file generated above. The test opens local files in an isolated browser profile.
 
 DM Sans is bundled under the [SIL Open Font License](font-license.txt).

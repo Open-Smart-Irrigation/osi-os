@@ -2,7 +2,7 @@
 const { chromium } = require('playwright');
 const { pathToFileURL } = require('node:url');
 const assert = require('node:assert/strict');
-const url = pathToFileURL(__dirname + '/index.html').href;
+const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
 
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME });
@@ -62,6 +62,12 @@ const url = pathToFileURL(__dirname + '/index.html').href;
     ]) {
       assert.equal(await page.getByRole('slider', { name, exact: true }).count(), 1, name);
     }
+    await page.locator('[data-trial="1"]').click();
+    assert.match(await page.innerText('#trial'), /22 kPa/);
+    await page.locator('[data-trial="2"]').click();
+    assert.equal((await page.innerText('#trial')).split('+16 kPa').length, 3);
+    await page.locator('[data-trial="0"]').click();
+    assert.match(await page.innerText('#trial'), /38 kPa/);
     const ring = page.locator('#infiltration');
     await ring.fill('15');
     assert.match(await page.innerText('#soak'), /100 mm/);
@@ -104,6 +110,7 @@ const url = pathToFileURL(__dirname + '/index.html').href;
         [0, 1],
       ],
     };
+    const hints = new Set();
     const procedures = Array.from({ length: count }, () => new Set());
     for (let tier = 0; tier < 3; tier++) {
       await visit('learn');
@@ -128,7 +135,17 @@ const url = pathToFileURL(__dirname + '/index.html').href;
             await page.locator('[data-drill]').nth(answer).click();
           }
         }
+        if (i === 1 && tier === 1) {
+          assert.match(await page.innerText('article'), /Gateway time zone/);
+          assert.match(await page.innerText('article'), /wider than 600 pixels/);
+        }
+        if (i === 12 && tier === 1)
+          assert.match(await page.innerText('article'), /Watering preference → Custom/);
         if (i === 13) {
+          await page.locator('#run').fill('51');
+          await page.locator('[data-check-plan]').click();
+          assert.match(await page.innerText('#planResult'), /50/);
+          await page.locator('#run').fill('15');
           assert(await first.isDisabled());
           await page.locator('[data-check-plan]').click();
           assert.match(await page.innerText('#planResult'), /overlap/i);
@@ -150,10 +167,10 @@ const url = pathToFileURL(__dirname + '/index.html').href;
           .nth((correct + 1) % 3)
           .click();
         assert.equal(await page.locator('[data-next]').count(), 0);
-        assert.equal(
-          await page.locator('#feedback').innerText(),
-          'Try again. Check the field steps above.',
-        );
+        const hint = await page.innerText('#feedback');
+        assert.match(hint, /^Try again. .{20,}/);
+        assert(!hints.has(hint), 'A hint should address this particular problem');
+        hints.add(hint);
         await page.locator('[data-choice]').nth(correct).click();
         assert(await page.locator('[data-next]').evaluate((el) => document.activeElement === el));
         await page.locator('[data-next]').click();
@@ -161,6 +178,13 @@ const url = pathToFileURL(__dirname + '/index.html').href;
       await visit('learn');
       await page.reload();
       assert.equal(await page.locator('[data-progress]').innerText(), '100%');
+      await page.locator('.hero a').click();
+      await page.locator('summary').first().click();
+      assert.equal(await page.locator('details li a').count(), 4);
+      assert.match(
+        await page.innerText('details summary'),
+        new RegExp(['Farmer', 'Technician', 'Professional'][tier]),
+      );
     }
     await visit('wiki');
     await page.fill('input[type=search]', 'field capacity');
@@ -189,7 +213,7 @@ const url = pathToFileURL(__dirname + '/index.html').href;
     assert.equal(await page.locator('[data-next]').count(), 1);
     assert.deepEqual(errors, []);
     console.log(
-      'Academy passed: four viewport sizes, eleven practice tools, three paths, 42 checks, wiki, persistence and storage fallback.',
+      'Academy passed: four viewport sizes, twelve practice tools, three paths, 42 checks, wiki, persistence and storage fallback.',
     );
   } finally {
     await browser.close();

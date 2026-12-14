@@ -7,8 +7,8 @@ const groups = [
   'Soil water',
   'Regenerative farming',
 ];
-function scenario(task, question, choices, answer, reason) {
-  return { task, question, choices, answer, reason };
+function scenario(task, question, choices, answer, reason, hint) {
+  return { task, question, choices, answer, reason, hint };
 }
 const course = [
   {
@@ -53,6 +53,7 @@ const course = [
         ['The probe', 'The valve', 'The phone screen'],
         1,
         'The valve controls flow. The probe measures conditions where it sits.',
+        'Follow the pipe back from the dripper. Which part can block the flow?',
       ),
       scenario(
         'Draw the LoRaWAN link and the local network link separately. Label the gateway where the links meet.',
@@ -60,6 +61,7 @@ const course = [
         ['The radio link to the gateway', 'The cloud connection', 'The phone’s mobile data'],
         0,
         'A fresh field reading on the local dashboard confirms the radio path to OSI. Cloud sync can wait.',
+        'Trace the route from the probe to the local computer. Where does that route end?',
       ),
       scenario(
         'A block spans sand and loam. Mark each soil unit and valve boundary. Sample both units before deciding whether they can share one watering plan.',
@@ -67,6 +69,7 @@ const course = [
         ['Average all three', 'Increase the reporting rate', 'Include a representative sandy site'],
         2,
         'Repeated measurements on loam cannot show how the sand dries.',
+        'Which part of the block has no probe at all?',
       ),
     ],
   },
@@ -78,8 +81,9 @@ const course = [
     intro: 'Get the dashboard working near the kit before carrying anything out to the field.',
     minutes: 5,
     technician: [
-      'Confirm the board model and fitted concentrator against the kit list. For a new image, complete the installer guide above.',
+      'Match the board and radio module to the kit list. For a new image, complete the installer guide above.',
       'With the antenna attached and power on, confirm the local address and open the OSI dashboard on the operator’s phone.',
+      'Before creating zones, open Settings → Time zone as owner. Set Gateway time zone to the local region and city (for example Europe/Rome), select Save and check the confirmation. This default applies to new zones. Apply to all zones overwrites existing time zones, so use it only if that is your intention.',
       'Record a local login. After registering the sensor in the next lesson, check for a new reading here and at the intended mounting position.',
     ],
     advisor: [
@@ -91,7 +95,7 @@ const course = [
       'These steps assume your installer has already set up the radio and secured the gateway. For a new kit, use the installer guide above. Check for the gateway, its matching radio antenna, an OSI memory card and the supplied power adapter. For a bare board, have the installer fit the radio and prepare the card first.',
       'With power off, seat the card in the Pi’s microSD slot and attach the antenna to the LoRa port. Keep the gateway dry. Connect it to your local router by Ethernet, then use the supplied power adapter.',
       'Join the same network on your phone. Ask the installer for the local address or find the gateway in the router’s device list. Open http://<gateway-ip>:1880/gui with that address in place of <gateway-ip>. Sign in with your farm account.',
-      'Setting up a new farm without an account? On the gateway sign-in screen choose “No account? Register here”. Pick a username, enter and confirm a password, then choose Create Account. Sign in when the page returns.',
+      'Setting up a new farm without an account? On the gateway sign-in screen choose “No account? Register here”. Pick a username, enter and confirm a password, then choose Create Account. Sign in when the page returns. If someone already set up the farm, ask the administrator for your own account.',
     ],
     setup: [
       'For a new gateway only, get the OSI factory image for the board from OSI releases. Use the rpi5 image for Pi 5 and the rpi4 image for Pi 4, 400, 3 or 2. Check the release notes for your kit.',
@@ -102,8 +106,8 @@ const course = [
       'On your phone, join OSI-OS-<mac> using the suffix for this gateway. Before travelling, get the setup Wi-Fi password from the OSI README, Path A, step 4. Stay connected even if the phone reports no internet.',
       'Open http://192.168.0.1 on that network. Sign in to the router as root using the kit’s initial login instructions. On a fresh image with no password set, follow the prompt to set a private Router Password under System → Administration before joining the farm network.',
       'Open ChirpStack → Concentratord. Under Enabled chipset select SX1302 / SX1303. On its tab set Shield model to Seeed - WM1302. Leave USB off for SPI. Choose the EU868 Channel-plan for this example. Check your local plan and device region before applying.',
-      'Choose Save & Apply. Refresh after startup. Look for a Gateway ID in the footer. If missing, recheck the model, interface and plan. Disconnect power before inspecting the fit. Once the ID appears, connect Ethernet and follow the local login steps below.',
-      'With the operator on the same trusted network, find the Pi in the router’s device list. Open http://<gateway-ip>:1880/gui using that address. For a new farm, choose “No account? Register here”, enter a username and matching passwords, then Create Account. Sign in on return. This farm account is separate from the router login.',
+      'Choose Save & Apply. Refresh after startup. Look for a Gateway ID at the bottom of the page. The footer is hidden on narrow phones. Turn the phone sideways or use a laptop to get a view wider than 600 pixels. If the visible footer still reports an error, recheck the model, interface and plan. Disconnect power before inspecting the fit. Once the ID appears, connect Ethernet and check local access below.',
+      'With the operator on the same trusted network, find the Pi in the router’s device list. Open http://<gateway-ip>:1880/gui using that address. For a new farm, choose “No account? Register here”, enter a username and matching passwords, then Create Account. Sign in on return. The first account is the farm administrator. Public registration then closes. Keep the router login separate.',
     ],
     detail:
       'Use a trusted farm network. If the page will not open, check power and the Ethernet link, confirm the current address and check that the phone is on the same network. Guest Wi-Fi may keep devices apart. Mount the gateway above splash height, under cover, with the antenna clear of metal. Keep the power supply dry and give the Pi room to cool.',
@@ -124,6 +128,7 @@ const course = [
         ['Move closer to the probe', 'Join the farm Wi-Fi', 'Change the valve name'],
         1,
         'The local address works from the gateway’s network. The phone does not talk directly to the probe.',
+        'The address is local. Which network is the gateway using?',
       ),
       scenario(
         'Record the gateway address, network name and a successful local login. Recheck from the operator’s usual phone.',
@@ -131,6 +136,7 @@ const course = [
         ['A missing soil probe', 'An incorrect sensor type', 'Network isolation'],
         2,
         'Guest networks often block access to local devices. Confirm access on the trusted network.',
+        'The laptop works. What is different about the phone’s route to the same page?',
       ),
       scenario(
         'Define a handover test for a farm with unreliable internet. Include a local login and a new field reading with its time and location.',
@@ -138,6 +144,7 @@ const course = [
         ['A new time-stamped local reading', 'A saved dashboard image', 'Yesterday’s cloud chart'],
         0,
         'A fresh sample shows the local path still works. A saved image can hide an outage.',
+        'What would change on screen if a probe sent a new report right now?',
       ),
     ],
   },
@@ -151,7 +158,8 @@ const course = [
     technician: [
       'Open Add → Add device as owner. Match Device Type to the model label before entering a location-based name.',
       'Copy the 16-character DevEUI. If required, enter the matching 32-character AppKey privately on the gateway. Select Add Device.',
-      'Activate the sensor according to its manual. Record which channel arrives, the unit and the time.',
+      'Activate the sensor. Record which channel arrives, the unit and the time.',
+      'Once the KIWI is assigned to a zone, use the gear on its device card. Under Desired interval (minutes), enter the agreed whole minutes, for example 15. Choose Apply interval. The request is pending until the sensor receives it. Verify the spacing of several new reports before leaving.',
     ],
     advisor: [
       'Pick one physical probe. Trace its field tag to the registered device and channel.',
@@ -182,6 +190,7 @@ const course = [
         ['The crop name', 'The battery level', 'The DevEUI on the label'],
         2,
         'Each device has its own ID. Match the label before you bury a probe.',
+        'Look for the code that stays with the sensor when you move it.',
       ),
       scenario(
         'Match the hardware model to the catalog. For a STREGA valve, also match the generation on the unit. Record the first report time for each sensor.',
@@ -189,6 +198,7 @@ const course = [
         ['A fresh, plausible reading', 'A new zone name', 'A photograph of the box'],
         0,
         'Registration creates an entry. A fresh report checks communication and gives you a value to inspect.',
+        'What evidence could only arrive after the sensor joined the network?',
       ),
       scenario(
         'Record model, channel, unit and installed depth for every series. Distinguish an SDI-12 probe’s volumetric water content reading (%) from a tension reading (kPa).',
@@ -196,6 +206,7 @@ const course = [
         ['Yes, the digits match', 'No, they measure different properties', 'Yes, if the depth matches'],
         1,
         'Water content measures how much water occupies the soil. Tension describes how tightly the soil holds it.',
+        'Think about what each instrument actually measures before comparing the numbers.',
       ),
     ],
   },
@@ -209,7 +220,7 @@ const course = [
     technician: [
       'Check reception at the proposed site and mark buried services before digging. Follow the probe manual for preparation.',
       'Measure the offset from the dripper and the depth from the soil surface. Match each cable to its input while you can still see it.',
-      'Seat the probe firmly. On the device, enter the installed depth in centimetres for each connected channel. Leave unused channels blank. Reopen the depth settings and verify the next report.',
+      'Seat the probe firmly. After assigning the KIWI to a zone in the next lesson, choose the gear on its card. Match SWT 1 depth (cm) and SWT 2 depth (cm) to your cable map. Leave unused channels blank. Choose Save sensor depths and reopen to check.',
     ],
     advisor: [
       'Expose a small section of the row and measure where roots are active. Mark the edge of the wetted strip.',
@@ -240,6 +251,7 @@ const course = [
         ['Beside typical roots in the wet patch', 'Under a leaking joint', 'On the dry footpath'],
         0,
         'A leak stays unusually wet. The path may stay dry even when roots have enough water.',
+        'Imagine checking the soil beside ten healthy plants. Which spot would look most like those ten?',
       ),
       scenario(
         'Sketch the cable route and channel order before backfilling. Compare installed depths with the device settings in OSI.',
@@ -247,6 +259,7 @@ const course = [
         ['Average a week of readings', 'Change the depth label', 'Refit it for firm soil contact'],
         2,
         'An air gap separates the sensor from the soil it should measure.',
+        'Can the sensing surface follow changes in the soil across an air gap?',
       ),
       scenario(
         'For an example 60 cm active root zone, consider 20 and 40 cm as starting depths. Verify root distribution in the field and revise for crop stage.',
@@ -258,6 +271,7 @@ const course = [
         ],
         1,
         'Deep readings add context. Check moisture where the young roots actually reach.',
+        'Sketch the root tips and the probe on the same depth scale.',
       ),
     ],
   },
@@ -275,7 +289,7 @@ const course = [
     technician: [
       'Use Add → Add zone and give the block the same name as on the valve map. Select Create Irrigation Zone.',
       'Register a new STREGA through Add → Add device with its own DevEUI, key if required and correct Valve generation. For each registered unit use + Device → Assign existing → Assign Device on the right zone.',
-      'Open Configure. Check units for area, flow and efficiency. Save, reopen and verify against your field record.',
+      'Open Configure. Check Timezone against the farm location. Check units for area, flow and efficiency. Save, reopen and verify against your field record.',
     ],
     advisor: [
       'Measure the area actually served by the valve. Exclude paths and other blocks from the irrigated area.',
@@ -286,7 +300,7 @@ const course = [
       'Trace one valve to the beds it serves. As owner, choose Add → Add zone. Enter a Zone Name such as “East beans” and select Create Irrigation Zone.',
       'For a new STREGA valve, first use Add → Add device. Match Device Type and Valve generation (Gen-1 or Gen-2) to its label. Enter its own name, DevEUI and required key privately. Choose Add Device. Check for recent contact before use.',
       'On that zone card, choose + Device → Assign existing. Select your unassigned sensor and choose Assign Device. Repeat for the matching registered valve. Check the names against your sketch.',
-      'Open Configure on the zone card. Choose the crop and irrigation method. Check Area (m²) and Irrigation efficiency (%) with the installer. Leave unknown values for a field check. Review the saved zone before setting any watering schedule.',
+      'Open Configure on the zone card. Check Timezone with the installer. Choose the crop and irrigation method. Check Area (m²) and Irrigation efficiency (%) with the installer. Leave unknown values for a field check. Review the saved zone before setting any watering schedule.',
     ],
     detail:
       'Use New device only for equipment you have yet to register. If a registered sensor is missing from the picker, check its current zone. Reassign only after confirming which beds depend on it. A shared pipe can limit what you can control separately.',
@@ -307,6 +321,7 @@ const course = [
         ['New device', 'Assign existing', 'Add zone'],
         1,
         'Assign existing links the device you already added.',
+        'You already did the registration on the bench. What still needs linking?',
       ),
       scenario(
         'Compare the zone card with the physical valve label. Check area in m². Under Irrigation calibration use measured zone flow in L/min when available.',
@@ -314,6 +329,7 @@ const course = [
         ['The rainfall chart', 'The crop calendar', 'Other zone cards'],
         2,
         'A device already assigned elsewhere will not appear as unassigned. Confirm the map before moving it.',
+        'The picker lists equipment that is free to assign. Where might the valve already be listed?',
       ),
       scenario(
         'Estimate net depth as litres × efficiency fraction ÷ irrigated m². For 12,000 L at 85% on 2,400 m², the estimate is 4.25 mm.',
@@ -321,6 +337,7 @@ const course = [
         ['2.55 mm', '4.25 mm', '7.08 mm'],
         0,
         '12,000 × 0.85 ÷ 4,000 = 2.55 mm. The larger area understates depth by 40%.',
+        'Keep the same litres and efficiency. Replace only the area in the denominator.',
       ),
     ],
   },
@@ -338,16 +355,18 @@ const course = [
     technician: [
       'Open Data. Select the device and choose a range that includes a known watering event. Use Raw where available.',
       'Check the last report time against the expected interval. Mark missing samples, including any from the rain gauge.',
+      'When two gauges serve the zone, open Configure → Rain gauge for this zone. Choose the representative gauge and save. OSI recalculates the last 30 days. Record the change before comparing past totals.',
       'Confirm delivery at both ends of the line during the next planned run. Compare that observation with the event record.',
     ],
     advisor: [
       'Get the operator’s start and stop times, time zone and affected beds. Align those times with the raw sensor series.',
       'Bracket the first change at each depth between consecutive valid samples. Flag intervals that contain gaps.',
       'Compare those intervals with the field observations. Report where you can establish the order of responses and where you cannot.',
+      'Verify the rain instrument and units. In MOD9 a Dragino LSN50 counts tips. At the assumed 0.2 mm per tip, 38 tips give 7.6 mm. With a 0.5 mm bucket, those same tips represent 19 mm. Document and resolve a factor mismatch before using the daily balance.',
     ],
     steps: [
       'Open Data and find the zone and sensor. On a history card, open the chart and choose a period that includes the last watering. On desktop with Data analysis, pick the channel under Series and use Raw for individual samples.',
-      'Check the most recent time against the sensor’s normal reporting interval. Look for missing reports or a calibration warning. A blank rain record leaves rainfall unknown.',
+      'Check the most recent time against the sensor’s normal reporting interval. Look for missing reports or a calibration warning. A blank rain record leaves rainfall unknown. If OSI asks you to choose between two gauges, check which one covers this bed. Adding their readings would count the same storm twice.',
       'Write down when watering started and stopped. Inspect the first and last drippers during a supervised run. Compare the soil by hand with readings at each depth over the next wetting and drying cycle.',
     ],
     detail:
@@ -369,6 +388,7 @@ const course = [
         ['None', 'Exactly yesterday’s amount', 'The chart cannot tell us'],
         2,
         'A gap means no usable report. Check a local gauge or field conditions.',
+        'Can a gauge tell you what happened while it was silent?',
       ),
       scenario(
         'Compare arrival times on the bench and at the final site. If the link fails only after moving, check placement and radio coverage before changing registration.',
@@ -376,6 +396,7 @@ const course = [
         ['A command was accepted', 'Water collected from the last dripper', 'The zone card exists'],
         1,
         'A closed supply or blocked line can leave plants dry even if a command was accepted.',
+        'What could you see at the last plant even with your phone switched off?',
       ),
       scenario(
         'Align raw samples with the run log. Mark gaps and compare response timing across depths before summarising the day.',
@@ -383,6 +404,7 @@ const course = [
         ['Inspect raw samples around the run', 'Declare a failed valve', 'Fill gaps with zero'],
         0,
         'A daily average can hide a short response. Pair time-stamped readings with a physical flow check.',
+        'How long was the event compared with the time span of one point on the chart?',
       ),
     ],
   },
@@ -427,6 +449,7 @@ const course = [
         ['Check the line and drippers', 'Double every run', 'Move the last cup to the start'],
         0,
         'Extra time also gives the wetter plants more water. Find the reason for the difference first.',
+        'Which end of the row would get too much if you simply ran the water longer?',
       ),
       scenario(
         'Read the zone meter before and after a stable ten-minute test. Record the date and which outlets were open.',
@@ -434,6 +457,7 @@ const course = [
         ['8 L/min', '80 L/min', '800 L/min'],
         1,
         '800 litres divided by 10 minutes gives 80 L/min. One dripper’s rate would describe only that outlet.',
+        'You need litres for one minute. How many minutes did the meter test cover?',
       ),
       scenario(
         'For 6 mm net over 2,400 m² at 85% efficiency, gross volume is 6 × 2,400 ÷ 0.85 ≈ 16,941 L. Use measured zone flow. Check infiltration and runoff before planning any run.',
@@ -441,6 +465,7 @@ const course = [
         ['90 minutes', '180 minutes', 'About 212 minutes'],
         2,
         '16,941 ÷ 80 ≈ 212 minutes. This is a volume estimate. Field conditions may call for split applications.',
+        'Write the units beside each figure. Dividing litres by litres per minute leaves time.',
       ),
     ],
   },
@@ -485,6 +510,7 @@ const course = [
         ['The soil got wetter', 'The soil dried', 'Rain doubled'],
         1,
         'As soil dries, roots work harder to take up water. Higher tension reflects that change.',
+        'Does a plant need to pull harder or less hard as the bed dries?',
       ),
       scenario(
         'Match each channel to its installed depth. Compare the time of the first response after watering at each depth.',
@@ -492,6 +518,7 @@ const course = [
         ['The shallow layer shows wetting', 'Water has passed all roots', 'The deep sensor is broken'],
         0,
         'A deeper response may lag. Check later reports and soil contact before diagnosing a fault.',
+        'Which layer has actually changed so far? A later report might tell you more.',
       ),
       scenario(
         'Keep depths separate. For two equally weighted samples from one channel, aggregate in kPa before converting to OSI’s logarithmic pF display.',
@@ -499,6 +526,7 @@ const course = [
         ['2.50', '3.00', 'About 2.74'],
         2,
         'The mean is 55 kPa. log₁₀(55) + 1 ≈ 2.74. Averaging the displayed pF values would give 2.50.',
+        'Find the mean in the original unit before taking the logarithm.',
       ),
     ],
   },
@@ -547,6 +575,7 @@ const course = [
         ],
         2,
         'Matching the beds makes it easier to see what changed when you added mulch.',
+        'Which two beds differed least before the mulch went on?',
       ),
       scenario(
         'Match probe depths and distances from drippers. Log the start date, rainfall and litres per square metre on both strips.',
@@ -554,6 +583,7 @@ const course = [
         ['Water depth applied', 'Valve minutes', 'Total litres'],
         0,
         'Compare litres per square metre with similar delivery losses. Equal run times can deliver different depths.',
+        'Divide litres by the area of each strip and compare what reaches each square metre.',
       ),
       scenario(
         'Repeat paired strips across the field. Randomly choose the mulched side within each pair. Record a baseline, then compare change within each pair across several drying cycles.',
@@ -565,6 +595,7 @@ const course = [
         ],
         1,
         'The initial difference predates treatment. Compare changes and report variation across pairs before recommending a wider trial.',
+        'Sketch both starting values alongside the final values. What changed within each strip?',
       ),
     ],
   },
@@ -614,6 +645,7 @@ const course = [
         ],
         1,
         'The starting moisture affects how fast the next pour enters.',
+        'Think about the room left for water in each patch before the pour.',
       ),
       scenario(
         'Write the site ID on the timing sheet before each test.',
@@ -621,6 +653,7 @@ const course = [
         ['A high infiltration rate', 'Zero minutes', 'A failed test and a repeat nearby'],
         2,
         'Water escaping past the ring makes the measured time too short.',
+        'Where did the water go? The timer counts every route out of the ring.',
       ),
       scenario(
         'Compare two 25 mm pours that entered in 15 and 60 minutes.',
@@ -628,6 +661,7 @@ const course = [
         ['100 and 25 mm/h', '25 and 100 mm/h', '15 and 60 mm/h'],
         0,
         'Divide 1,500 by 15 or 60 to get 100 or 25 mm/h. Neither rate establishes a safe irrigation setting.',
+        'For each pour, multiply 25 by 60 and divide by its own time in minutes.',
       ),
     ],
   },
@@ -677,6 +711,7 @@ const course = [
         ['Shade guarantees wet soil', 'Growing roots still use water', 'Green leaves measure rainfall'],
         1,
         'Shading can slow evaporation while the living cover continues taking up water.',
+        'What are the living roots doing while the leaves shade the soil?',
       ),
       scenario(
         'Mark the day equipment passed the sensor in the field log.',
@@ -684,6 +719,7 @@ const course = [
         ['Its depth and contact', 'The colour of the chart', 'Last year’s planting date'],
         0,
         'A change of position can shift readings even when moisture has barely changed.',
+        'Could the same instrument now be measuring a different layer?',
       ),
       scenario(
         'The next crop depends on rain and the shallow layer is drying faster than expected.',
@@ -695,6 +731,7 @@ const course = [
         ],
         2,
         'The next crop needs water near its seed. Recheck the field and weigh the cost of further cover growth against establishment risk.',
+        'Look at the water available to the next crop where its seed will sit.',
       ),
     ],
   },
@@ -742,6 +779,7 @@ const course = [
         ['Wait for another report', 'Use the agreed supply shutoff', 'Send the same request again'],
         1,
         'Stop the unintended flow. Then trace the valve to the right zone before the next test.',
+        'Which action can stop supply flow even if the radio is silent?',
       ),
       scenario(
         'Build a record that separates radio delivery, valve state and water movement.',
@@ -749,6 +787,7 @@ const course = [
         ['The valve reported its state', 'The whole block received water', 'The meter is faulty'],
         0,
         'Check the supply, meter and line. A state report gives no measured volume.',
+        'Separate the message the valve sent from the evidence you need at the pipe.',
       ),
       scenario(
         'The isolated meter rose 0.18 m³ during a six-minute run on 300 m².',
@@ -756,6 +795,7 @@ const course = [
         ['6 mm', '0.48 mm', '0.6 mm'],
         2,
         '180 L divided by 300 m² gives 0.6 mm gross. Estimating net depth needs an efficiency value.',
+        'Convert cubic metres to litres first. Then spread that volume over the measured area.',
       ),
     ],
   },
@@ -793,7 +833,7 @@ const course = [
     work: [
       [
         'Check what OSI can use',
-        'Where the legacy zone trigger is available, Trigger Metric and Threshold (kPa) apply at the daily 06:00 check. Tension must reach or exceed that threshold. Conditional irrigation uses its selected times. Neither responds instantly to a rising graph. OSI excludes readings linked to its WATERMARK integration from automatic decisions. Check source eligibility in OSI. A probe brand alone cannot tell you which integration supplied the reading.',
+        'Where the owner has the scheduler module, expand Trigger-based irrigation on the zone. Choose Soil moisture SWT, then match Sensor to the installed depth. Under Threshold (kPa), choose Watering preference → Custom. For the example, enter 35 in Advanced threshold. Review Duration (min) and Enabled before Save schedule. Leave a training example off live equipment. The legacy scheduler checks for tension at or above the threshold daily at 06:00 on the gateway process clock. Conditional irrigation uses its selected times. Neither responds instantly to a rising graph. OSI excludes readings linked to its WATERMARK integration from automatic decisions. Check source eligibility in OSI. A probe brand alone cannot tell you which integration supplied the reading.',
       ],
       [
         'Estimate the deficit by layer',
@@ -807,6 +847,7 @@ const course = [
         ['Double the time', 'Water by yesterday’s reading', 'Hold off and recheck later today'],
         2,
         'The rain reached the roots. Check again as the day warms.',
+        'Which observation tells you what reached the roots since yesterday?',
       ),
       scenario(
         'A probe reports every 15 minutes. Its last value was above the refill point three hours ago.',
@@ -814,6 +855,7 @@ const course = [
         ['Use it as current', 'Inspect the bed and check missing reports', 'Treat the gap as 0 kPa'],
         1,
         'Conditions can change across twelve missed reports. Check the crop while tracing the gap.',
+        'How many reports should have arrived in those three hours?',
       ),
       scenario(
         'A second block starts 8 mm short of field capacity. It loses 5 mm to crop ET and retains 2 mm of rain. There is no irrigation.',
@@ -821,6 +863,7 @@ const course = [
         ['1 mm past the limit', '3 mm below the limit', 'Exactly at the limit'],
         0,
         '8 + 5 − 2 = 11 mm. Confirm the estimate in the root zone before prescribing a run.',
+        'Start with the deficit. Add water lost and subtract rain retained, then compare with the limit.',
       ),
     ],
   },
@@ -839,7 +882,7 @@ const course = [
       'Check the preview and choose Save. For weekly watering, look at Compiled week and wait for valve confirmation. Watch the first run. Revisit the plan after rain or a change of crop.',
     ],
     technician: [
-      'Confirm the valve clock and farm time agree. In Valve control, open Schedule and check Compiled week. Map shared pump use across other valves.',
+      'Check Configure → Timezone on the zone and confirm the valve clock and farm time agree. In Valve control, open Schedule and check Compiled week. Map shared pump use across other valves.',
       'Choose + Weekly, Days, Start and Duration (min). Allow time for the line to settle. Check all selected days for overlaps and the four-window daily limit. Save.',
       'Wait for confirmation and inspect the compiled windows. A saved plan can still be waiting for the valve. If unconfirmed, check contact and reconcile the plan before making another edit.',
       'For a single exception, use + One-time with Date, Time and Duration (min). Verify gateway availability at dispatch and observe the result. Check the field again after any change.',
@@ -850,7 +893,7 @@ const course = [
       'For each proposed weekly change, specify when to reassess soil, rainfall and crop stage. Verify delivery on the first run before using the plan in a water balance.',
     ],
     detail:
-      'The valve stores a confirmed weekly plan. Losing the internet does not stop it. A one-time opening relies on the gateway. Check for a pending run before adding a replacement.',
+      'A weekly plan can keep watering through an outage once the valve confirms it. A one-time opening relies on the gateway. Check for a pending run before adding a replacement.',
     work: [
       [
         'When a condition matters',
@@ -868,6 +911,7 @@ const course = [
         ['The gateway', 'Your phone screen', 'A second weekly plan'],
         0,
         'The gateway sends the one-time request. Leave it running and check the bed afterwards.',
+        'Where does the instruction wait until its scheduled minute?',
       ),
       scenario(
         'Tuesday already has four separate weekly windows. A new crop needs a fifth turn.',
@@ -875,6 +919,7 @@ const course = [
         ['Save all five', 'Review demand and redesign within four windows', 'Overlap two windows'],
         1,
         'Check the compiled day, keep the runs separate and confirm the revised plan.',
+        'Count the separate windows the valve would need on Tuesday.',
       ),
       scenario(
         'Two valves would each draw 45 L/min from a 70 L/min pump during the same half hour.',
@@ -882,12 +927,13 @@ const course = [
         ['Assume equal delivery', 'Raise the estimated efficiency', 'Stagger runs and verify flow'],
         2,
         'Together the valves demand 90 L/min. Confirm each flow under the new operating conditions.',
+        'Add the simultaneous flows. Compare that total with what the pump can supply.',
       ),
     ],
   },
 ];
 
-// Lesson indexes are also saved in bookmarks. Change the path without renumbering them.
+// Append lessons. Their indexes identify bookmarks, progress, related topics, sources and practice tools. Reorder only the path below.
 const ids = [0, 1, 2, 3, 4, 11, 5, 6, 7, 12, 13, 8, 9, 10];
 const related = [
   [1, 4],
@@ -936,7 +982,7 @@ const glossary = [
   ['Cover crop', 'A crop grown to protect or improve soil. Its roots also draw water.', 10],
   [
     'Pending opening',
-    'A valve request awaiting further action. Confirm what happened before retrying.',
+    'The request may still reach the valve. Watch the line before retrying. Cancel cannot shut an open valve.',
     11,
   ],
   ['Weekly plan', 'Repeating watering windows stored on the valve after confirmation.', 13],
@@ -970,7 +1016,7 @@ const drills = {
         'The module uses the SPI connection on this HAT.',
       ],
       [
-        'The local page opens. The footer still cannot read the Gateway ID.',
+        'The local page opens on a laptop. The visible footer still cannot read the Gateway ID.',
         'Go straight to field installation',
         'Recheck the shield and channel plan',
         1,
@@ -1095,3 +1141,55 @@ const drills = {
     ],
   ],
 };
+
+// Prompts for a supervised field demonstration. No farm data is collected.
+const handover = [
+  [
+    [
+      4,
+      'Point to the valve, the beds it serves and the supply shutoff. Show the same zone on your phone.',
+    ],
+    [5, 'Show a fresh reading. Find its time and check how the soil feels beside a plant.'],
+    [
+      11,
+      'With the operator, watch a planned run. Check both ends of a row and verify that supply flow stops.',
+    ],
+    [12, 'Decide when to check again. Explain what you would do differently after rain.'],
+  ],
+  [
+    [
+      1,
+      'Show the owner a local login, the correct time zone and a valid Gateway ID. Keep passwords off the record.',
+    ],
+    [
+      3,
+      'Match field labels, depths and channels. Record three expected and actual report times at the farthest bed.',
+    ],
+    [
+      11,
+      'Time a supervised run. Record meter readings, first and last dripper observations and the stop time.',
+    ],
+    [
+      13,
+      'Have the owner show the next planned run and its confirmation. Leave any unresolved fault with a named person and a retest date.',
+    ],
+  ],
+  [
+    [
+      0,
+      'Mark the least represented soil or crop stage. Name the site where you will check for early stress.',
+    ],
+    [
+      6,
+      'Reconcile a measured application with the planned net depth. State the assumed efficiency and check the lowest catches.',
+    ],
+    [
+      12,
+      'Write a refill rule with a depth, unit, threshold and review date. Test it against an observed rain event and a missing report.',
+    ],
+    [
+      8,
+      'Compare a covered bed with a matched bed. Record their starting conditions, applied depths and the result that would change your advice.',
+    ],
+  ],
+];

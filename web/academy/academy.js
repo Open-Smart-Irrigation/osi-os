@@ -58,7 +58,7 @@ const next = () => ids.find((i) => !done(i));
 const title = (i) => course[i].titles[level];
 const pad = (n) => String(n).padStart(2, '0');
 const back = (route, label) => `<a class="back" href="#${route}">${icon('back', 18)}${label}</a>`;
-const minutes = (i) => course[i].minutes + level;
+const minutes = (i) => (i === 1 && level === 1 ? 12 : course[i].minutes + level);
 const tile = (i) => `<span class="tile tone${i % 5}">${icon(course[i].icon, 28)}</span>`;
 const escapeText = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const list = (steps) => `<ol>${steps.map((step) => `<li>${escapeText(step)}</li>`).join('')}</ol>`;
@@ -72,9 +72,9 @@ function path() {
     <div class="heroCopy">
       ${badge(`<i></i>${current === undefined ? 'Path complete' : 'Lesson ' + number(n) + ' of ' + pad(course.length)}`)}
       <h1>${current === undefined ? 'Well done, ' + levels[level].toLowerCase() + '!' : title(n)}</h1>
-      <p>${current === undefined ? 'Revisit a lesson or choose another level to try a different set of field problems.' : level === 0 ? course[n].intro : course[n].cases[level].task}</p>
-      <a href="#lesson/${n}" class="cta">${count === 0 ? 'Start lesson' : current === undefined ? 'Review lessons' : 'Continue learning'} ${icon('arrow')}</a>
-      <span class="time">${icon('clock', 17)}${minutes(n)} min</span>
+      <p>${current === undefined ? 'Open Practice for your field handover. Demonstrate the checks with the farm operator.' : level === 0 ? course[n].intro : course[n].cases[level].task}</p>
+      <a href="#${current === undefined ? 'practice' : 'lesson/' + n}" class="cta">${count === 0 ? 'Start lesson' : current === undefined ? 'Field handover' : 'Continue learning'} ${icon('arrow')}</a>
+      ${current === undefined ? '' : `<span class="time">${icon('clock', 17)}${minutes(n)} min</span>`}
     </div>
   </section>
   <div class="layout">
@@ -248,7 +248,7 @@ function scheduleLab() {
       <label><input type="radio" name="repeat" id="weekly"> Weekly</label>
     </fieldset>
     <label for="start">Start</label><input type="time" value="06:15" id="start" required>
-    <label for="run">Duration (min)</label><input type="number" id="run" min="1" max="255" value="15" required>
+    <label for="run">Duration (min)</label><input type="number" id="run" min="1" max="50" value="15" required>
     <div class="timeline" aria-hidden="true"><i></i><b></b></div>
     <small>06:00–07:30 · Green is booked. Gold is your run.</small>
     <p id="preview"></p>
@@ -272,10 +272,11 @@ function planPreview(check = false) {
   const clock = (n) => pad(Math.floor(n / 60) % 24) + ':' + pad(n % 60);
   document.getElementById('preview').textContent = ok
     ? 'Proposed run · ' + start.value + '–' + clock(end + 360) + ' · ' + length + ' min'
-    : 'Enter a start time and 1 to 255 whole minutes.';
+    : 'Enter a start time and 1 to 50 whole minutes for this practice window.';
   let feedback = '';
   if (check) {
-    if (!ok) feedback = 'Check the start time and duration.';
+    if (!ok)
+      feedback = 'This pump window allows 50 minutes at most. Check the time and enter whole minutes.';
     else if (offset < 30 && end > 0)
       feedback = 'This overlaps the 06:00 run. Check the pump rest time too.';
     else if (offset < 40 || end > 90) feedback = 'Keep the full run between 06:40 and 07:30.';
@@ -341,7 +342,7 @@ function article(i) {
     <div class="sectionHead">${back('wiki', 'Field wiki')}<button class="save" data-save="${i}" aria-pressed="${saved.includes(i)}">${saveLabel(i)}</button></div>
     ${badge(groups[c.group])}<h1>${c.topic}</h1>${installation(c)}${list(c.steps)}<p>${c.detail}</p>${reference(i)}
     ${c.cases.map((item, j) => `<h2>${levels[j]} field task</h2><p>${item.task}</p>${j ? `<details><summary>${c.work[j - 1][0]}</summary>${list(j === 1 ? c.technician : c.advisor)}<p>${c.work[j - 1][1]}</p></details>` : ''}`).join('')}
-    ${i === 3 ? '<p><a class="source" href="https://www.irrometer.com/old/basics.html">IRROMETER · WATERMARK preparation ↗</a></p>' : ''}
+    ${i === 3 ? '<p><a class="source" href="https://www.irrometer.com/basics.html">IRROMETER · WATERMARK preparation ↗</a></p>' : ''}
     ${sources[i] ? `<p><a class="source" href="${sources[i][0]}">${sources[i][1]} ↗</a></p>` : ''}
     <a class="cta" href="#lesson/${i}">Try this lesson ${icon('arrow')}</a>
     <h2>Related topics</h2>${related[i].map(articleRow).join('')}
@@ -363,7 +364,7 @@ function lesson(i) {
     ${list([c.steps, c.technician, c.advisor][level])}
     ${level ? `<details><summary>Review the field basics</summary>${list(c.steps)}</details>` : ''}
     <p>${c.detail}</p>${reference(i)}${level ? workshop(c, level) : `<p class="task"><strong>In the field</strong> ${item.task}</p>`}
-    ${i === 0 ? linkDemo() : i === 2 ? registerDemo() : i === 3 ? siteDemo() : i === 4 ? zoneDemo() : i === 6 ? flowLab() : i === 7 ? soilLab() : i === 9 ? infiltrationLab() : drills[i] ? drill(i) : i === 13 ? scheduleLab() : ''}
+    ${i === 0 ? linkDemo() : i === 2 ? registerDemo() : i === 3 ? siteDemo() : i === 4 ? zoneDemo() : i === 6 ? flowLab() : i === 7 ? soilLab() : i === 8 ? trialLab() : i === 9 ? infiltrationLab() : drills[i] ? drill(i) : i === 13 ? scheduleLab() : ''}
     <section class="panel quiz">${badge('Knowledge check')}<h2>${item.question}</h2>
     ${(drills[i] || i === 13) && !done(i) ? '<p data-gate>Finish the practice above to unlock this check.</p>' : ''}
     ${item.choices.map((choice, j) => `<button ${(drills[i] || i === 13) && !done(i) ? 'disabled' : ''} data-choice="${j}">${String.fromCharCode(65 + j)}. ${choice}</button>`).join('')}
@@ -384,7 +385,7 @@ function answer(button, i) {
   }
   const following = ids.slice(ids.indexOf(i) + 1).find((j) => !done(j)) ?? next();
   document.getElementById('feedback').innerHTML =
-    `<p><strong>${correct ? 'Correct.' : 'Try again.'}</strong> ${correct ? item.reason : 'Check the field steps above.'}</p>` +
+    `<p><strong>${correct ? 'Correct.' : 'Try again.'}</strong> ${correct ? item.reason : item.hint}</p>` +
     (correct
       ? `<a class="cta" data-next href="#${following === undefined ? 'learn' : 'lesson/' + following}">${following === undefined ? 'See progress' : 'Next lesson'} ${icon('arrow')}</a>`
       : '');
@@ -530,6 +531,33 @@ function soilLab() {
     <p id="depth" role="status"></p>
     <small>Depth (cm) = water added ÷ water needed per layer × 10. Real soil wets unevenly. Check with probes before changing irrigation.</small></section>`;
 }
+function trialLab() {
+  return `<section class="panel lab"><h2>Did the mulch slow drying?</h2>
+    <p>Two bean beds received equal water on Monday. No rain fell. On Friday the mulched bed reads 32 kPa and the bare bed reads 38 kPa. Which bed dried faster?</p>
+    <div class="filters">
+      <button data-trial="0" aria-pressed="true">Friday</button>
+      <button data-trial="1" aria-pressed="false">Monday</button>
+      <button data-trial="2" aria-pressed="false">Change</button>
+    </div>
+    <div id="trial" role="status">${trialBars(0)}</div>
+    <small>Same probe depth, soil texture and time of day. Higher tension means drier soil. Bars use the same 0–40 kPa scale.</small></section>`;
+}
+function trialBars(view) {
+  const start = [16, 22],
+    finish = [32, 38];
+  const values = view === 0 ? finish : view === 1 ? start : finish.map((v, j) => v - start[j]);
+  const notes = [
+    'The covered bed ends the week wetter. Check Monday before crediting the mulch.',
+    'The covered bed started wetter too. Compare how much each reading rose.',
+    [
+      'Both rose by 16 kPa. The gap was already there on Monday. Try another pair before changing your watering.',
+      'Both rose by 16 kPa. Verify the depth and emitter spacing, then compare several more pairs after the next run.',
+      'The difference in changes is 0 kPa. Equal shifts in tension can represent different changes in stored water. Use a local retention curve and replicate pairs before estimating water savings.',
+    ][level],
+  ];
+  return `<div class="rates">${values.map((value, j) => `${j ? 'Bare' : 'Mulched'} · ${view === 2 ? '+' : ''}${value} kPa<div><i style="width:${value * 2.5}%"></i></div>`).join('')}</div><p>${notes[view]}</p>`;
+}
+
 function infiltrationLab() {
   return `<section class="panel lab"><h2>Which patch takes in water faster?</h2>
     <p>Each ring gets 25 mm of water. On bare soil it took 30 minutes to soak in. Change the time on the covered patch until the rates match.</p>
@@ -584,9 +612,14 @@ function calculate() {
       (litres === 5000 ? 'On target!' : litres < 5000 ? 'Below target' : 'Above target');
   }
 }
+function fieldCheck() {
+  return `<details><summary>In the field · ${levels[level]} handover</summary>
+    <p>Pair up with the farm operator. Demonstrate these tasks on site and keep a paper record of the date, block and anything still to fix. Use the links for a refresher.</p>
+    <ol>${handover[level].map(([i, task]) => `<li>${task} <a href="#article/${i}" class="source">${course[i].topic}</a></li>`).join('')}</ol></details>`;
+}
 function practice() {
-  return `<section class="narrow"><h1>Field lab</h1><p class="intro">Practise on a sample farm. Nothing here controls real equipment.</p>
-    ${[soilLab, siteDemo, registerDemo, zoneDemo, flowLab, infiltrationLab, linkDemo, () => drill(1), () => drill(11), () => drill(12), scheduleLab].map((build) => build()).join('')}</section>`;
+  return `<section class="narrow"><h1>Field lab</h1><p class="intro">Practise on a sample farm. Nothing here controls real equipment.</p>${fieldCheck()}
+    ${[soilLab, siteDemo, registerDemo, zoneDemo, flowLab, infiltrationLab, trialLab, linkDemo, () => drill(1), () => drill(11), () => drill(12), scheduleLab].map((build) => build()).join('')}</section>`;
 }
 
 let currentId, delivery;
@@ -660,6 +693,10 @@ main.onclick = (event) => {
     main.querySelector('[data-move="-1"]').disabled = j === 0;
     main.querySelector('[data-move="1"]').textContent =
       j === demoFrames.length - 1 ? 'Replay' : 'Next step';
+  }
+  if ('trial' in d) {
+    main.querySelectorAll('[data-trial]').forEach((btn) => btn.setAttribute('aria-pressed', btn === b));
+    document.getElementById('trial').innerHTML = trialBars(Number(d.trial));
   }
   if ('site' in d) {
     main.querySelectorAll('[data-site]').forEach((btn) => btn.setAttribute('aria-pressed', btn === b));
