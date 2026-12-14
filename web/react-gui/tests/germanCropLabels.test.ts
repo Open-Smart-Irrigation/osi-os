@@ -87,3 +87,15 @@ test('the zone card names the catalogue crop in German and leaves the variety al
   assert.match(await card('en', 'potato', 'Agria'), /Potato — Agria/);
   assert.match(await card('fr', 'potato', 'Agria'), /Potato — Agria/);
 });
+
+test('all locales cover crop and quantity names, with English fallbacks pending Luganda review', () => {
+  const de = bundle('de-CH', 'devices');
+  const en = bundle('en', 'devices');
+  for (const locale of ['en', 'es', 'fr', 'it', 'lg', 'pt']) {
+    const devices = bundle(locale, 'devices');
+    assert.deepEqual(Object.keys(devices.zoneConfig.cropName).sort(), Object.keys(de.zoneConfig.cropName).sort(), locale);
+    assert.deepEqual(Object.keys(devices.environment.channelName).sort(), Object.keys(de.environment.channelName).sort(), locale);
+  }
+  assert.deepEqual(bundle('lg', 'devices').zoneConfig.cropName, en.zoneConfig.cropName);
+  assert.deepEqual(bundle('lg', 'devices').environment.channelName, en.environment.channelName);
+});

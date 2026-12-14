@@ -9,7 +9,7 @@ type Translate = (key: string, options?: Record<string, unknown>) => string;
 export type QuantityNamer = (channelKey: string, english: string) => string;
 
 // Channels that a German key elsewhere in devices.json already names. Every
-// other channel has `environment.channelName.<channel>`, in de-CH only.
+// other channel has `environment.channelName.<channel>`.
 const EXISTING_KEYS: Record<string, string> = {
   ambient_temperature: 'kiwiSensor.ambientTemperature',
   relative_humidity: 'kiwiSensor.relativeHumidity',

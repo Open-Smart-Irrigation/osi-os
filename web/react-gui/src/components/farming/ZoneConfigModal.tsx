@@ -128,7 +128,7 @@ function optionLabel(t: Translate, option: Option): string {
 }
 
 export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSaved, siblingZones = [] }) => {
-  const { t } = useTranslation('devices');
+  const { t, i18n } = useTranslation('devices');
   const { t: tc } = useTranslation('common');
   // #378: the save is up to three writes in a row; stop it if the session
   // ends between them.
@@ -637,7 +637,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
               </label>
               <HelpTip label={t('zoneConfig.cropHelpLabel', { defaultValue: 'About the crop list' })}>
                 {t('zoneConfig.cropHelp', {
-                  crops: PREDICTION_CROPS.map((crop) => cropName(t, crop.code, crop.displayName)).join(', '),
+                  crops: PREDICTION_CROPS.map((crop) => i18n?.resolvedLanguage === 'de-CH' ? cropName(t, crop.code, crop.displayName) : crop.displayName).join(', '),
                   defaultValue: 'Crop coefficients follow FAO-56 Table 12. The prediction advisor supports {{crops}} only.',
                 })}
               </HelpTip>

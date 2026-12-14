@@ -557,8 +557,6 @@ in the same change.
 
 ## `devices.json` — German crop and quantity names
 
-`zoneConfig.cropName.*` and `environment.channelName.*` exist in `de-CH` only.
-Every other language, Luganda included, shows the catalogue's own English name,
-so `lg` has no key and no machine-made text. A human Luganda pass adds the keys
-to `lg/devices.json`; the quantity names also need
-`web/react-gui/src/analysis/quantityNames.ts` to accept `lg`.
+`zoneConfig.cropName.*` and `environment.channelName.*` in `lg/devices.json`
+use the English catalogue names pending human review. When the quantity names
+are ready, enable them for `lg` in `web/react-gui/src/analysis/quantityNames.ts`.

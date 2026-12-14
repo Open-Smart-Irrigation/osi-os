@@ -33,8 +33,8 @@ export const STAGE_FALLBACK: Record<StageId, string> = {
 };
 
 /**
- * A catalogue crop's name by its id. Only de-CH carries `zoneConfig.cropName`;
- * every other language shows the catalogue's own English label.
+ * A catalogue crop's name by its id. The catalogue label is the
+ * fallback for older locale bundles.
  */
 export function cropName(t: TFunction<'devices'>, id: string, label: string): string {
   return t(`zoneConfig.cropName.${id}`, { defaultValue: label });
