@@ -291,6 +291,21 @@ async function stamp(dbPath, migrations, n) {
   await syncFingerprints(runner);
 }
 
+// runBaseline's scratch root: one per process, removed at exit (#448; on a
+// gateway os.tmpdir() is RAM), as the ledger reconciler does. It must outlive
+// each call, because referenceChains keeps paths inside it. A signal or a kill
+// skips 'exit' and leaves the directory behind.
+let baselineScratchRoot = null;
+function getBaselineScratchRoot() {
+  if (baselineScratchRoot) return baselineScratchRoot;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-baseline-'));
+  process.once('exit', () => {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { console.error(`[baseline] could not remove ${dir}: ${e && e.message ? e.message : e}`); }
+  });
+  baselineScratchRoot = dir;
+  return dir;
+}
+
 async function runBaseline({ dbPath, version = null, report = false, migrationsDir = DEFAULT_MIGRATIONS_DIR, log = console.error, runnerFactory = null }) {
   if (!dbPath) throw new Error('usage: baseline-existing-db.js <path-to-farming.db> [--version N] [--report]');
   if (!fs.existsSync(dbPath)) {
@@ -311,7 +326,7 @@ async function runBaseline({ dbPath, version = null, report = false, migrationsD
     throw new Error(`--version ${version} has no migration file at that version (gap in ${migrationsDir})`);
   }
 
-  const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-baseline-'));
+  const scratchRoot = getBaselineScratchRoot();
   const liveSnap = await snapshotSchema(cliRunner(dbPath));
   const runnerOptions = { runnerFactory, corpus };
   const headSnap = await referenceSnapshot(migrationsDir, head, scratchRoot, runnerOptions);
