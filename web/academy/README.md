@@ -10,20 +10,28 @@ Use the single HTML file if the phone cannot load a folder of linked files.
 From the repository root, make it with Node.js 22. No packages are required.
 
 ```sh
-node web/academy/standalone.cjs > OSI-Academy.html
+node web/academy/standalone.cjs > ../OSI-Academy.html
 ```
 
 Copy `OSI-Academy.html` to the device and open it in a browser that runs
 JavaScript from local files. Test in airplane mode before leaving coverage.
-A file preview may show a blank page or a static document. If the device
-does not allow local HTML in its browser, serve the folder from a trusted
-static host on the farm network. That route needs a connection to the host.
+On an Android 15 emulator in airplane mode, opening the file from Downloads
+in Chrome 124 preserved progress after closing and reopening Chrome. Android
+HTML Viewer blocked scripts. It opened the read-only field guide instead.
+The guide includes the same procedures and handovers. Quizzes, labs, search
+and saved progress need a browser.
+
+Phone file viewers vary. On an iPhone or another device that only previews
+the file, use the guide if it renders. For all interactive features, open
+the course in a browser from a trusted static host on the farm network.
+That route needs a connection to the host. Physical phones were not tested.
 
 ## Choose a path
 
 Choose **Farmer** to follow a prepared kit from the bench to a field check.
 **Technician** includes first boot and troubleshooting. **Professional** adds
 sampling decisions, calculations and a field trial. Switch levels in the header.
+Times estimate study only. Allow extra time to install and observe equipment.
 Each path has 14 lessons. Pass the knowledge check to mark a lesson complete.
 Gateway, valve, refill and scheduling lessons also require a practice task first.
 Practice outside a lesson lets you rehearse without changing your progress.
@@ -47,6 +55,7 @@ cannot send commands to a farm.
   and [radio setup](../../docs/build/rpi5-full-osi-image.md).
 - [Device and zone labels](../react-gui/public/locales/en/devices.json)
   and [Data and History labels](../react-gui/public/locales/en/history.json).
+- [Daily check time zone](../../docs/operations/daily-check-zone.md).
 - [Gateway defaults](../react-gui/public/locales/en/settings.json) and
   [rainfall instruments](../../docs/contracts/rainfall/README.md).
 - [OSI tension conversion](../../docs/contracts/matric-potential/v1.md).
@@ -74,7 +83,7 @@ cd web/react-gui
 npm ci
 npx playwright install chromium
 NODE_PATH="$PWD/node_modules" node ../academy/academy.test.cjs
-NODE_PATH="$PWD/node_modules" node ../academy/academy.test.cjs ../../OSI-Academy.html
+NODE_PATH="$PWD/node_modules" node ../academy/academy.test.cjs ../../../OSI-Academy.html
 ```
 
 Set `CHROME` to use an existing Chromium executable instead of installing one.

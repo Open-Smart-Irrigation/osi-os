@@ -95,7 +95,7 @@ const course = [
       'These steps assume your installer has already set up the radio and secured the gateway. For a new kit, use the installer guide above. Check for the gateway, its matching radio antenna, an OSI memory card and the supplied power adapter. For a bare board, have the installer fit the radio and prepare the card first.',
       'With power off, seat the card in the Pi’s microSD slot and attach the antenna to the LoRa port. Keep the gateway dry. Connect it to your local router by Ethernet, then use the supplied power adapter.',
       'Join the same network on your phone. Ask the installer for the local address or find the gateway in the router’s device list. Open http://<gateway-ip>:1880/gui with that address in place of <gateway-ip>. Sign in with your farm account.',
-      'Setting up a new farm without an account? On the gateway sign-in screen choose “No account? Register here”. Pick a username, enter and confirm a password, then choose Create Account. Sign in when the page returns. If someone already set up the farm, ask the administrator for your own account.',
+      'Setting up a new farm without an account? On the gateway sign-in screen choose “No account? Register here”. Pick a username, enter and confirm a password, then choose Create Account. Sign in when the page returns. If the farm already has an account, ask the administrator how to access OSI. A standard gateway starts with one farm account. Separate staff accounts require the installer to enable scoped access.',
     ],
     setup: [
       'For a new gateway only, get the OSI factory image for the board from OSI releases. Use the rpi5 image for Pi 5 and the rpi4 image for Pi 4, 400, 3 or 2. Check the release notes for your kit.',
@@ -107,7 +107,7 @@ const course = [
       'Open http://192.168.0.1 on that network. Sign in to the router as root using the kit’s initial login instructions. On a fresh image with no password set, follow the prompt to set a private Router Password under System → Administration before joining the farm network.',
       'Open ChirpStack → Concentratord. Under Enabled chipset select SX1302 / SX1303. On its tab set Shield model to Seeed - WM1302. Leave USB off for SPI. Choose the EU868 Channel-plan for this example. Check your local plan and device region before applying.',
       'Choose Save & Apply. Refresh after startup. Look for a Gateway ID at the bottom of the page. The footer is hidden on narrow phones. Turn the phone sideways or use a laptop to get a view wider than 600 pixels. If the visible footer still reports an error, recheck the model, interface and plan. Disconnect power before inspecting the fit. Once the ID appears, connect Ethernet and check local access below.',
-      'With the operator on the same trusted network, find the Pi in the router’s device list. Open http://<gateway-ip>:1880/gui using that address. For a new farm, choose “No account? Register here”, enter a username and matching passwords, then Create Account. Sign in on return. The first account is the farm administrator. Public registration then closes. Keep the router login separate.',
+      'With the operator on the same trusted network, find the Pi in the router’s device list. Open http://<gateway-ip>:1880/gui using that address. For a new farm, choose “No account? Register here”, enter a username and matching passwords, then Create Account. Sign in on return. The first account is the farm administrator. Public registration then closes. Keep the router login separate. Once wired access works, ask the installer to switch off the setup Wi-Fi if the farm no longer needs it.',
     ],
     detail:
       'Use a trusted farm network. If the page will not open, check power and the Ethernet link, confirm the current address and check that the phone is on the same network. Guest Wi-Fi may keep devices apart. Mount the gateway above splash height, under cover, with the antenna clear of metal. Keep the power supply dry and give the Pi room to cool.',
@@ -167,7 +167,7 @@ const course = [
       'Compare a wetting event with the expected direction of change for that measurement. Record uncertainties before combining series.',
     ],
     steps: [
-      'As the farm owner, open Add → Add device. On an empty dashboard you can use Add Device directly. If you have read-only access, ask the owner to do this step.',
+      'As the farm owner, open Add → Add device. On an empty dashboard you can use Add Device directly. If your farm uses separate accounts and yours is read-only, ask the owner to register the device.',
       'Choose the exact Device Type. Under Device Name, use a spot you can find again, such as “East beans, row 4”. Copy the DevEUI, the device ID with 16 digits or letters A to F.',
       'If your setup needs an AppKey, enter the private 32-character key supplied for that device in OSI only. Select Add Device. Activate the sensor as its manual describes and check for a new report before leaving the bench.',
     ],
@@ -233,7 +233,7 @@ const course = [
       'Follow the probe manual for preparation and orientation. Fit the sensing surface firmly against soil without air gaps. Mark the spot and record each channel’s depth below the surface in centimetres.',
     ],
     detail:
-      'For an IRROMETER WATERMARK probe, wet and dry the sensing tip two or three times in advance if possible. Soak it for at least five minutes just before installation. Keep the radio dry. Other probes may need different preparation. Where soil texture changes, check each area separately. Keep the distance from the dripper consistent when comparing sites. Check contact again if readings barely move through wetting and drying.',
+      'For an IRROMETER WATERMARK probe, wet and dry the sensing tip two or three times in advance if possible. Soak it for at least five minutes just before installation. Mix local soil and water into a thin mud. Coat the white sensor body, add mud at the bottom of the hole, seat the probe and fill around it with the same mixture to keep out air. Keep the radio dry. Other probes may need different preparation. Where soil texture changes, check each area separately. Keep the distance from the dripper consistent when comparing sites. Check contact again if readings barely move through wetting and drying.',
     work: [
       [
         'Check the channel map',
@@ -820,6 +820,8 @@ const course = [
     technician: [
       'Confirm the channel is soil water tension in kPa. Check its depth, calibration and last report. Compare a second station in the same soil before trusting a change.',
       'Record the drained reading after wetting. With the grower, compare several drying cycles against the agreed refill point, crop stage and forecast. Check actual rainfall in the bed.',
+      'As owner, check Settings → Modules → Trigger-based irrigation. If available, expand Trigger-based irrigation on the zone. Choose Soil moisture SWT, then match Sensor to the cable map. If SWT 1 is at 20 cm and SWT 2 at 40 cm, choose Sensor 1 for a 20 cm decision depth.',
+      'Under Threshold (kPa), choose Watering preference → Custom. For the 35 kPa example, find the input under Advanced threshold. Use only locally agreed values on a real farm. Review Duration (min) and Enabled with the operator before choosing Save schedule.',
       'For a manual run, use measured zone flow to deliver the planned depth. Verify the next shallow and deep readings. If the decision would depend on an old sample, inspect the bed now and restore reporting.',
     ],
     advisor: [
@@ -833,7 +835,7 @@ const course = [
     work: [
       [
         'Check what OSI can use',
-        'Where the owner has the scheduler module, expand Trigger-based irrigation on the zone. Choose Soil moisture SWT, then match Sensor to the installed depth. Under Threshold (kPa), choose Watering preference → Custom. For the example, enter 35 in Advanced threshold. Review Duration (min) and Enabled before Save schedule. Leave a training example off live equipment. The legacy scheduler checks for tension at or above the threshold daily at 06:00 on the gateway process clock. Conditional irrigation uses its selected times. Neither responds instantly to a rising graph. OSI excludes readings linked to its WATERMARK integration from automatic decisions. Check source eligibility in OSI. A probe brand alone cannot tell you which integration supplied the reading.',
+        'The daily check runs at 06:00 in the saved Gateway time zone (Settings → Time zone). With no zone saved it uses the gateway process clock. An irrigation zone’s own Timezone does not move this check. After a change, expect the next check on the old clock before the new one takes effect. Conditional irrigation uses its selected times. Neither responds instantly to a rising graph. OSI excludes readings linked to its WATERMARK integration from automatic decisions. Check source eligibility in OSI. A probe brand alone cannot tell you which integration supplied the reading.',
       ],
       [
         'Estimate the deficit by layer',
@@ -1193,3 +1195,6 @@ const handover = [
     ],
   ],
 ];
+
+// The phone export also uses these steps for viewers that block scripting.
+if (typeof module !== 'undefined' && module.exports) module.exports = { course, ids, levels, handover };

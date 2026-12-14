@@ -126,6 +126,8 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
         if (drills[i]) {
           assert(await first.isDisabled());
           for (const answer of drills[i][tier]) {
+            if (tier === 0 && i !== 1)
+              assert(await page.locator('[data-exercise] svg[role=img]').isVisible());
             await page
               .locator('[data-drill]')
               .nth(1 - answer)
@@ -139,8 +141,12 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
           assert.match(await page.innerText('article'), /Gateway time zone/);
           assert.match(await page.innerText('article'), /wider than 600 pixels/);
         }
-        if (i === 12 && tier === 1)
-          assert.match(await page.innerText('article'), /Watering preference → Custom/);
+        if (i === 12 && tier === 1) {
+          const text = await page.innerText('article');
+          assert.match(text, /Watering preference → Custom/);
+          assert.match(text, /06:00 in the saved Gateway time zone/);
+          assert.match(text, /choose Sensor 1 for a 20 cm decision depth/);
+        }
         if (i === 13) {
           await page.locator('#run').fill('51');
           await page.locator('[data-check-plan]').click();
@@ -179,7 +185,7 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
       await page.reload();
       assert.equal(await page.locator('[data-progress]').innerText(), '100%');
       await page.locator('.hero a').click();
-      await page.locator('summary').first().click();
+      await page.locator('details[open] li').first().waitFor();
       assert.equal(await page.locator('details li a').count(), 4);
       assert.match(
         await page.innerText('details summary'),
@@ -187,6 +193,8 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
       );
     }
     await visit('wiki');
+    await page.fill('input[type=search]', 'clay loam');
+    assert.equal(await page.locator('#results a.row[href="#article/12"]').count(), 1);
     await page.fill('input[type=search]', 'field capacity');
     assert.match(await page.innerText('#results'), /drain/);
     await page.fill('input[type=search]', 'deveui');
@@ -212,6 +220,24 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
     await page.locator('[data-choice="1"]').click();
     assert.equal(await page.locator('[data-next]').count(), 1);
     assert.deepEqual(errors, []);
+    if (process.argv[2] || (await page.locator('#academy-license').count())) {
+      assert.match(
+        await page.locator('#academy-license').evaluate((el) => el.content.textContent),
+        /MIT License/,
+      );
+      const preview = await browser.newPage({
+        javaScriptEnabled: false,
+        viewport: { width: 320, height: 740 },
+      });
+      await preview.goto(url);
+      assert.equal(await preview.locator('#field-guide > details').count(), 17);
+      await preview.getByText('2 · Gateway assembly and local access', { exact: true }).click();
+      await preview.getByText('Installer guide for a fresh OSI image', { exact: true }).click();
+      assert.match(await preview.innerText('main'), /Seeed - WM1302/);
+      assert(!(await preview.locator('header select').isVisible()));
+      assert(await preview.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await preview.close();
+    }
     console.log(
       'Academy passed: four viewport sizes, twelve practice tools, three paths, 42 checks, wiki, persistence and storage fallback.',
     );

@@ -74,7 +74,7 @@ function path() {
       <h1>${current === undefined ? 'Well done, ' + levels[level].toLowerCase() + '!' : title(n)}</h1>
       <p>${current === undefined ? 'Open Practice for your field handover. Demonstrate the checks with the farm operator.' : level === 0 ? course[n].intro : course[n].cases[level].task}</p>
       <a href="#${current === undefined ? 'practice' : 'lesson/' + n}" class="cta">${count === 0 ? 'Start lesson' : current === undefined ? 'Field handover' : 'Continue learning'} ${icon('arrow')}</a>
-      ${current === undefined ? '' : `<span class="time">${icon('clock', 17)}${minutes(n)} min</span>`}
+      ${current === undefined ? '' : `<span class="time">${icon('clock', 17)}${minutes(n)} min study</span>`}
     </div>
   </section>
   <div class="layout">
@@ -83,7 +83,7 @@ function path() {
         .map(
           (i) => `<a href="#lesson/${i}" class="row ${i === current ? 'current' : ''}">
         <span class="number">${done(i) ? icon('check', 17) : number(i)}</span>
-        ${tile(i)}<span class="rowText"><strong>${title(i)}</strong><small>${groups[course[i].group]} <span>·</span> ${minutes(i)} min</small></span>
+        ${tile(i)}<span class="rowText"><strong>${title(i)}</strong><small>${groups[course[i].group]} <span>·</span> ${minutes(i)} min study</small></span>
         <span class="go">${i === current ? icon('play', 15) : done(i) ? 'Review' : icon('right', 19)}</span></a>`,
         )
         .join('')}</div>
@@ -120,6 +120,7 @@ function search() {
       (group === -1 || c.group === group) &&
       [
         c.topic,
+        ...(i === 12 ? soilTensions.flat() : []),
         c.intro,
         ...c.steps,
         ...c.technician,
@@ -153,18 +154,19 @@ function terms(query = '', group = -1) {
     : '';
 }
 
+const soilTensions = [
+  ['Loamy sand', 10, '25–30'],
+  ['Sandy loam', 15, '30–40'],
+  ['Loam', 20, '35–50'],
+  ['Silt loam', 20, '40–60'],
+  ['Clay loam', 25, '60–80'],
+];
 function reference(i) {
   if (i !== 12) return '';
   return `<details><summary>How soil changes the refill point</summary>
     <p>Virginia Cooperative Extension gives these examples in kPa. Use them to compare soils. Choose a local trigger with your advisor for the crop, growth stage and sensor depth.</p>
     <table><caption>Typical tensions in kPa</caption><thead><tr><th scope="col">Soil</th><th scope="col">After drainage</th><th scope="col">Refill range</th></tr></thead>
-    <tbody>${[
-      ['Loamy sand', 10, '25–30'],
-      ['Sandy loam', 15, '30–40'],
-      ['Loam', 20, '35–50'],
-      ['Silt loam', 20, '40–60'],
-      ['Clay loam', 25, '60–80'],
-    ]
+    <tbody>${soilTensions
       .map(
         ([name, fc, trigger]) =>
           `<tr><th scope="row">${name}</th><td>${fc}</td><td>${trigger}</td></tr>`,
@@ -201,13 +203,48 @@ function unlock() {
     main.querySelectorAll('[data-choice]').forEach((b) => (b.disabled = false));
   }
 }
+// Picture changes with the farmer's decision. The written prompt carries the same evidence.
+function fieldPicture(id, step) {
+  if (level !== 0) return '';
+  if (id === 12) {
+    const values = step ? [25, 35, 36] : [25, 35];
+    const points = values.map((v, n) => [44 + 99 * n, 200 - 4 * v]);
+    return `<figure class="kit">
+      <svg role="img" aria-label="Root tension in kPa. ${step ? '25 yesterday, 35 at dawn and 36 at noon.' : '25 yesterday and 35 at dawn. No reading after the shower yet.'}" viewBox="0 0 300 154">
+        <g fill="#174838" font-size="15" font-weight="700">
+          <text x="10" y="18">Soil tension · kPa</text>
+          <text x="290" y="18" text-anchor="end" fill="#87410a">Refill 35</text>
+          <path d="M10 60H290" fill="none" stroke="#99551c" stroke-width="2" stroke-dasharray="5 4"/>
+          <polyline points="${points.join(' ')}" fill="none" stroke="#08705a" stroke-width="4" />
+          ${points.map(([x, y], n) => `<circle cx="${x}" cy="${y}" r="6" fill="#08705a"/><text x="${x}" y="${y - 12}" text-anchor="middle">${values[n]}</text>`).join('')}
+          <g text-anchor="middle"><text x="44" y="142">Yesterday</text><text x="143" y="142">Dawn</text><text x="242" y="142">Noon</text></g>
+          ${step ? '' : '<text x="242" y="90" text-anchor="middle">?</text>'}
+        </g>
+      </svg><figcaption>${step ? 'Still above this bed’s refill point after the shower.' : 'The dashed line is this bed’s refill point. What did the shower change?'}</figcaption>
+    </figure>`;
+  }
+  if (id !== 11) return '';
+  return `<figure class="kit">
+    <svg role="img" aria-label="Supply branches to East beans and the next bed. ${step ? 'Flow is in the next bed.' : 'Find the shutoff before testing.'}" viewBox="0 0 300 152">
+      <g font-weight="700" font-size="15" fill="#174838">
+        <text x="10" y="20">Supply</text><text x="135" y="20">East beans</text>
+        <text x="135" y="98">Next bed</text>
+        <path d="M12 75H102V36H286M102 75V114H286" fill="none" stroke="#37594e" stroke-width="8" stroke-linejoin="round"/>
+        <circle cx="50" cy="75" r="17" fill="#a14417"/><path d="M40 75H60M50 65V85" stroke="white" stroke-width="4"/>
+        <text x="50" y="110" text-anchor="middle">Shutoff</text>
+        ${step ? `<path d="M12 75H32M68 75H102V114H286" fill="none" stroke="#62cdf6" stroke-width="4"/>${[157, 207, 257].map((x) => `<path transform="translate(${x} 120)" fill="#00718d" d="M0 0Q-13 19 0 19Q13 19 0 0"/>`).join('')}` : ''}
+      </g>
+    </svg><figcaption>${step ? 'Dashboard · Pending. Water is already flowing.' : 'Trace both lines back to the supply.'}</figcaption>
+  </figure>`;
+}
+
 function drill(i, step = 0) {
   const stages = drills[i][level];
   if (step === stages.length)
     return `<section class="panel lab" data-exercise><strong tabindex="-1">Field check complete</strong><p>${['The kit is ready for a reception test.', 'You checked delivery separately from the command.', 'Use fresh observations to verify the refill decision.'][[1, 11, 12].indexOf(i)]}</p><button data-replay="${i}">Try again</button></section>`;
   const [prompt, a, b] = stages[step];
   return `<section class="panel lab quiz" data-exercise>${badge('Practice · ' + (step + 1) + ' of ' + stages.length)}
-    <h2 tabindex="-1">${prompt}</h2>
+    ${fieldPicture(i, step)}<h2 tabindex="-1">${prompt}</h2>
     ${[a, b].map((choice, j) => `<button data-drill="${i}" data-stage="${step}" data-action="${j}">${choice}</button>`).join('')}
     <p role="status" data-coach></p></section>`;
 }
@@ -561,7 +598,7 @@ function trialBars(view) {
 function infiltrationLab() {
   return `<section class="panel lab"><h2>Which patch takes in water faster?</h2>
     <p>Each ring gets 25 mm of water. On bare soil it took 30 minutes to soak in. Change the time on the covered patch until the rates match.</p>
-    ${slider('infiltration', 'Covered patch', 10, 90, 45, 1, 'min')}
+    ${slider('infiltration', 'Covered patch', 10, 90, 20, 1, 'min')}
     <div class="rates">Bare soil · 50 mm/h<div><i style="width:33.333%"></i></div>
     Covered soil<div><i id="coveredRate"></i></div></div>
     <p id="soak" role="status"></p>
@@ -613,7 +650,7 @@ function calculate() {
   }
 }
 function fieldCheck() {
-  return `<details><summary>In the field · ${levels[level]} handover</summary>
+  return `<details ${next() === undefined ? 'open' : ''}><summary>In the field · ${levels[level]} handover</summary>
     <p>Pair up with the farm operator. Demonstrate these tasks on site and keep a paper record of the date, block and anything still to fix. Use the links for a refresher.</p>
     <ol>${handover[level].map(([i, task]) => `<li>${task} <a href="#article/${i}" class="source">${course[i].topic}</a></li>`).join('')}</ol></details>`;
 }

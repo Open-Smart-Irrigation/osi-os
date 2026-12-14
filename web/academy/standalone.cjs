@@ -12,14 +12,59 @@ replaceOnce(
   '<link rel="stylesheet" href="academy.css" />',
   '<style>' + read('academy.css') + '</style>',
 );
+// Android HTML Viewer and some file previews render HTML with scripts disabled.
+const { course, ids, levels, handover } = require('./course.js');
+const escapeText = (s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+const list = (steps) => `<ol>${steps.map((s) => `<li>${escapeText(s)}</li>`).join('')}</ol>`;
+const fold = (title, body) => `<details><summary>${escapeText(title)}</summary>${body}</details>`;
+const guide = ids
+  .map((id, n) => {
+    const c = course[id];
+    const roles = levels
+      .map((role, j) =>
+        fold(
+          role + ' · ' + c.titles[j],
+          list([c.steps, c.technician, c.advisor][j]) +
+            (j ? `<p>${escapeText(c.work[j - 1][1])}</p>` : '') +
+            `<p>${escapeText(c.cases[j].task)}</p>`,
+        ),
+      )
+      .join('');
+    return fold(
+      n + 1 + ' · ' + c.topic,
+      (c.setup ? fold('Installer guide for a fresh OSI image', list(c.setup)) : '') +
+        roles +
+        `<p>${escapeText(c.detail)}</p>`,
+    );
+  })
+  .join('');
+replaceOnce(
+  '<main tabindex="-1" class="wrap">',
+  `<main tabindex="-1" class="wrap">
+  <section class="narrow" id="field-guide">
+    <h1>Field guide</h1>
+    <p>Open a topic and choose your role. For exercises and saved progress, open this file in a browser with JavaScript enabled.</p>
+    ${guide}
+    <h2>Field handover</h2>
+    <p>Demonstrate each task with the farm operator.</p>
+    ${levels.map((role, j) => fold(role, list(handover[j].map(([, task]) => task)))).join('')}
+  </section>`,
+);
+replaceOnce('<label class="switcher"', '<label hidden class="switcher"');
+replaceOnce('<nav aria-label="Academy"', '<nav hidden aria-label="Academy"');
+replaceOnce('<style>', '<style>[hidden]{display:none!important}#field-guide+p{display:none}');
+
 const scripts = ['course.js', 'academy.js'];
 for (const file of scripts) replaceOnce('<script defer src="' + file + '"></script>', '');
 replaceOnce(
   '</body>',
-  '<template id="font-license">' +
+  '<template id="academy-license">' +
+    read('../../LICENSE') +
+    '</template><template id="font-license">' +
     read('font-license.txt') +
-    '</template>\n<script>' +
+    '</template>\n<script>"use strict";\n' +
     scripts.map((file) => read(file)).join('\n') +
+    "\ndocument.querySelectorAll('header [hidden]').forEach(el => el.hidden = false);" +
     '</script>\n</body>',
 );
 for (const [name, mime] of [
@@ -27,7 +72,8 @@ for (const [name, mime] of [
   ['dm-sans-latin-wght-normal.woff2', 'font/woff2'],
 ]) {
   const url = 'data:' + mime + ';base64,' + read(name, 'base64');
-  if (!html.includes(name)) throw Error('Missing ' + name);
-  html = html.replaceAll(name, url);
+  if (!html.includes('url(' + name + ')')) throw Error('Missing ' + name);
+  html = html.replaceAll('url(' + name + ')', 'url(' + url + ')');
+  if (name === 'farm.svg') replaceOnce('src="farm.svg"', 'src="' + url + '"');
 }
 process.stdout.write(html);
