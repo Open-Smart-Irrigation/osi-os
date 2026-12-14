@@ -275,6 +275,8 @@ jobs:
       # after the last), then the deploy run again, on a real database with
       # the real migration runner.
       - name: Cut during the migration
+        env:
+          OSI_BASELINE_RUNNER: node-sqlite
         run: node --test --test-concurrency=1 scripts/deploy-cut-during-migration.test.js
       # The same cuts after a ledger renumber (#759): the old line's 81 moved
       # to 84, then 81 to 83 applied; each cut state, the boot, the deploy's
