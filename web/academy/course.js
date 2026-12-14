@@ -95,9 +95,15 @@ const course = [
       'These steps assume your installer has already set up the radio and secured the gateway. For a new kit, use the installer guide above. Check for the gateway, its matching radio antenna, an OSI memory card and the supplied power adapter. For a bare board, have the installer fit the radio and prepare the card first.',
       'With power off, seat the card in the Pi’s microSD slot and attach the antenna to the LoRa port. Keep the gateway dry. Connect it to your local router by Ethernet, then use the supplied power adapter.',
       'Join the same network on your phone. Ask the installer for the local address or find the gateway in the router’s device list. Open http://<gateway-ip>:1880/gui with that address in place of <gateway-ip>. Sign in with your farm account.',
-      'Setting up a new farm without an account? On the gateway sign-in screen choose “No account? Register here”. Pick a username, enter and confirm a password, then choose Create Account. Sign in when the page returns. If the farm already has an account, ask the administrator how to access OSI. A standard gateway starts with one farm account. Separate staff accounts require the installer to enable scoped access.',
+      'Setting up a new farm without an account? On the gateway sign-in screen choose “No account? Register here”. Pick a username, enter and confirm a password, then choose Create Account. Sign in when the page returns. If the farm already has an account, ask the administrator how to access OSI. A standard gateway starts with one farm account. If each person needs a separate sign-in, ask the installer to turn that option on.',
+    ],
+    alternate: [
+      'For a Pi 4B and RAK2287 SPI module with its matching Pi HAT, use the rpi4 OSI factory image. Confirm the radio and local frequency plan match. Prepare the card in steps 2 and 3 below. Replace steps 4–6 and 9 with the RAK instructions here.',
+      'With power unplugged, seat the RAK2287 in the HAT’s keyed mini PCIe socket and secure it. Align the HAT with both rows of the Pi header. Match the LoRa and GPS leads to their own marked sockets and attach both antennas before power. Check the fit against the RAK hardware diagram. Insert the flashed card, leave Ethernet unplugged and connect the Pi supply last. Now follow steps 7 and 8 below.',
+      'In ChirpStack → Concentratord, choose SX1302 / SX1303 and RAK - RAK2287. Leave USB off for SPI. Select the site’s Channel-plan. Keep the model defaults for this kit. Continue with Save & Apply and the checks in steps 10 and 11. After registration, look for a new sensor report.',
     ],
     setup: [
+      'Check the label first. These steps use a Pi 4B and a Seeed WM1302 SPI radio. If you have a RAK2287 SPI kit, open the alternative instructions above and use those for the hardware and radio settings.',
       'For a new gateway only, get the OSI factory image for the board from OSI releases. Use the rpi5 image for Pi 5 and the rpi4 image for Pi 4, 400, 3 or 2. Check the release notes for your kit.',
       'Use Raspberry Pi Imager to write the downloaded .img.gz to a blank microSD card. Confirm the target before writing. This erases the selected card. Keep any card with farm records separate.',
       'Worked kit for a European site using EU868: Raspberry Pi 4B, Seeed WM1302 Pi HAT (adapter board), WM1302 EU868 SPI module and matching LoRa antenna. Check the label on each part. Other countries and USB modules need different settings.',
@@ -835,7 +841,7 @@ const course = [
     work: [
       [
         'Check what OSI can use',
-        'The daily check runs at 06:00 in the saved Gateway time zone (Settings → Time zone). With no zone saved it uses the gateway process clock. An irrigation zone’s own Timezone does not move this check. After a change, expect the next check on the old clock before the new one takes effect. Conditional irrigation uses its selected times. Neither responds instantly to a rising graph. OSI excludes readings linked to its WATERMARK integration from automatic decisions. Check source eligibility in OSI. A probe brand alone cannot tell you which integration supplied the reading.',
+        'The daily check runs at 06:00 in the saved Gateway time zone (Settings → Time zone). With no zone saved it uses the gateway process clock. An irrigation zone’s own Timezone does not move this check. After a change, expect the next check on the old clock before the new one takes effect. At the first check on the new clock only, OSI skips a zone if its last recorded trigger was less than 12 hours ago. Conditional irrigation uses its selected times. Neither responds instantly to a rising graph. OSI excludes readings linked to its WATERMARK integration from automatic decisions. Check source eligibility in OSI. A probe brand alone cannot tell you which integration supplied the reading.',
       ],
       [
         'Estimate the deficit by layer',
@@ -1045,7 +1051,7 @@ const drills = {
   11: [
     [
       [
-        'East beans is ready. Nobody has found the supply shutoff.',
+        'East beans is ready. Nobody has checked the shutoff marked on the plan.',
         'Find it before opening',
         'Try a short opening now',
         0,
@@ -1196,5 +1202,31 @@ const handover = [
   ],
 ];
 
+// Both the interactive wiki and the script-free phone guide use these helpers.
+const escapeText = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const list = (steps) => `<ol>${steps.map((step) => `<li>${escapeText(step)}</li>`).join('')}</ol>`;
+const soilTensions = [
+  ['Loamy sand', 10, '25–30'],
+  ['Sandy loam', 15, '30–40'],
+  ['Loam', 20, '35–50'],
+  ['Silt loam', 20, '40–60'],
+  ['Clay loam', 25, '60–80'],
+];
+function reference(i) {
+  if (i !== 12) return '';
+  return `<details><summary>How soil changes the refill point</summary>
+    <p>Virginia Cooperative Extension gives these examples in kPa. Use them to compare soils. Choose a local trigger with your advisor for the crop, growth stage and sensor depth.</p>
+    <table><caption>Typical tensions in kPa</caption><thead><tr><th scope="col">Soil</th><th scope="col">After drainage</th><th scope="col">Refill range</th></tr></thead>
+    <tbody>${soilTensions
+      .map(
+        ([name, fc, trigger]) =>
+          `<tr><th scope="row">${name}</th><td>${fc}</td><td>${trigger}</td></tr>`,
+      )
+      .join('')}</tbody></table>
+    <p>A reading of 35 kPa could already be past the refill point on loamy sand while clay loam still has a reserve.</p>
+    <a class="source" href="https://www.pubs.ext.vt.edu/content/pubs_ext_vt_edu/en/BSE/BSE-339/BSE-339.html">Virginia Tech · Table 1a ↗</a></details>`;
+}
+
 // The phone export also uses these steps for viewers that block scripting.
-if (typeof module !== 'undefined' && module.exports) module.exports = { course, ids, levels, handover };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { course, ids, levels, handover, glossary, reference, escapeText, list };

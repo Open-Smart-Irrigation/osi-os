@@ -60,8 +60,6 @@ const pad = (n) => String(n).padStart(2, '0');
 const back = (route, label) => `<a class="back" href="#${route}">${icon('back', 18)}${label}</a>`;
 const minutes = (i) => (i === 1 && level === 1 ? 12 : course[i].minutes + level);
 const tile = (i) => `<span class="tile tone${i % 5}">${icon(course[i].icon, 28)}</span>`;
-const escapeText = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const list = (steps) => `<ol>${steps.map((step) => `<li>${escapeText(step)}</li>`).join('')}</ol>`;
 const badge = (label) => `<span class="eyebrow">${label}</span>`;
 function path() {
   const current = next();
@@ -126,6 +124,7 @@ function search() {
         ...c.technician,
         ...c.advisor,
         ...(c.setup || []),
+        ...(c.alternate || []),
         c.detail,
         groups[c.group],
         ...c.titles,
@@ -152,28 +151,6 @@ function terms(query = '', group = -1) {
     ? `<details ${query ? 'open' : ''}><summary>Field glossary (${matches.length})</summary>
     <dl>${matches.map(([term, definition, i]) => `<dt><a class="source" href="#article/${i}">${term}</a></dt><dd>${definition}</dd>`).join('')}</dl></details>`
     : '';
-}
-
-const soilTensions = [
-  ['Loamy sand', 10, '25–30'],
-  ['Sandy loam', 15, '30–40'],
-  ['Loam', 20, '35–50'],
-  ['Silt loam', 20, '40–60'],
-  ['Clay loam', 25, '60–80'],
-];
-function reference(i) {
-  if (i !== 12) return '';
-  return `<details><summary>How soil changes the refill point</summary>
-    <p>Virginia Cooperative Extension gives these examples in kPa. Use them to compare soils. Choose a local trigger with your advisor for the crop, growth stage and sensor depth.</p>
-    <table><caption>Typical tensions in kPa</caption><thead><tr><th scope="col">Soil</th><th scope="col">After drainage</th><th scope="col">Refill range</th></tr></thead>
-    <tbody>${soilTensions
-      .map(
-        ([name, fc, trigger]) =>
-          `<tr><th scope="row">${name}</th><td>${fc}</td><td>${trigger}</td></tr>`,
-      )
-      .join('')}</tbody></table>
-    <p>A reading of 35 kPa could already be past the refill point on loamy sand while clay loam still has a reserve.</p>
-    <a class="source" href="https://www.pubs.ext.vt.edu/content/pubs_ext_vt_edu/en/BSE/BSE-339/BSE-339.html">Virginia Tech · Table 1a ↗</a></details>`;
 }
 
 function kit() {
@@ -206,11 +183,38 @@ function unlock() {
 // Picture changes with the farmer's decision. The written prompt carries the same evidence.
 function fieldPicture(id, step) {
   if (level !== 0) return '';
+  if (id === 1)
+    return `<figure class="kit">
+    <svg viewBox="0 0 300 140" role="img" aria-label="${step ? 'The gateway connects to the farm router. The phone is on guest Wi-Fi.' : 'Gateway with a LoRa antenna and power plug still disconnected.'}">
+      <g stroke="#15564a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none">
+        <rect x="108" y="58" width="82" height="43" rx="8" fill="white"/>
+        <circle cx="172" cy="80" r="5" fill="${step ? '#93d431' : '#d7dcd8'}"/>
+        <path d="M122 77h23m-23 8h23"/>
+        ${
+          step
+            ? `<path d="M120 58V22M108 79H74M15 77h59v22H15zM23 77V52M65 77V52"/>
+          <path d="M24 40Q44 21 64 40M34 48Q44 38 54 48"/>
+          <rect x="236" y="38" width="38" height="62" rx="5" fill="#fff"/>
+          <path d="M247 92h16M240 22Q255 9 270 22M248 29Q255 23 262 29"/>
+          <path d="M201 68l20 20m0-20-20 20" stroke="#a34817" stroke-width="4"/>`
+            : `<path d="M120 58V49M37 23v55m-4 0h8v12h-8z" stroke-width="5"/>
+          <path d="M288 27v28q0 24-24 24h-8M233 69h22v20h-22zM220 79h13M190 79h8"/>
+          <path d="M51 85Q82 84 108 41" stroke-dasharray="4 6"/>`
+        }
+      </g>
+      <g text-anchor="middle" font-size="15" font-weight="700" fill="#174838">
+        <text x="46" y="125">${step ? 'Farm Wi-Fi' : 'Antenna'}</text>
+        <text x="149" y="125">Gateway</text>
+        <text x="255" y="125">${step ? 'Guest Wi-Fi' : 'Power'}</text>
+      </g>
+    </svg><figcaption>${step ? 'Two networks can share a building and still keep devices apart.' : 'Find the LoRa port and the power socket on the kit.'}</figcaption>
+  </figure>`;
+
   if (id === 12) {
     const values = step ? [25, 35, 36] : [25, 35];
     const points = values.map((v, n) => [44 + 99 * n, 200 - 4 * v]);
     return `<figure class="kit">
-      <svg role="img" aria-label="Root tension in kPa. ${step ? '25 yesterday, 35 at dawn and 36 at noon.' : '25 yesterday and 35 at dawn. No reading after the shower yet.'}" viewBox="0 0 300 154">
+      <svg role="img" aria-label="Soil tension in kPa. ${step ? '25 yesterday, 35 at dawn and 36 at noon.' : '25 yesterday and 35 at dawn. No reading after the shower yet.'}" viewBox="0 0 300 154">
         <g fill="#174838" font-size="15" font-weight="700">
           <text x="10" y="18">Soil tension · kPa</text>
           <text x="290" y="18" text-anchor="end" fill="#87410a">Refill 35</text>
@@ -220,7 +224,7 @@ function fieldPicture(id, step) {
           <g text-anchor="middle"><text x="44" y="142">Yesterday</text><text x="143" y="142">Dawn</text><text x="242" y="142">Noon</text></g>
           ${step ? '' : '<text x="242" y="90" text-anchor="middle">?</text>'}
         </g>
-      </svg><figcaption>${step ? 'Still above this bed’s refill point after the shower.' : 'The dashed line is this bed’s refill point. What did the shower change?'}</figcaption>
+      </svg><figcaption>${step ? 'The roots are still on the dry side of this bed’s refill point.' : 'The dashed line is this bed’s refill point. What did the shower change?'}</figcaption>
     </figure>`;
   }
   if (id !== 11) return '';
@@ -343,6 +347,8 @@ function planPreview(check = false) {
 function installation(c) {
   return c.setup
     ? `<details ${level === 1 ? 'open' : ''}><summary>Installer guide for a fresh OSI image</summary>
+    <details><summary>Alternative kit · RAK2287 SPI</summary>${list(c.alternate)}
+    <a class="source" href="https://docs.rakwireless.com/product-categories/wislink/rak2287/installation-guide/">RAK hardware photos ↗</a></details>
     ${kit()}${list(c.setup)}
     <a class="source" href="https://github.com/Open-Smart-Irrigation/osi-os#path-a--flash-the-osi-os-image">OSI first boot · Path A ↗</a> ·
     <a class="source" href="https://wiki.seeedstudio.com/WM1302_module/">Seeed assembly photos ↗</a> ·

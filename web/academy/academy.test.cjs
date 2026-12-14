@@ -126,8 +126,7 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
         if (drills[i]) {
           assert(await first.isDisabled());
           for (const answer of drills[i][tier]) {
-            if (tier === 0 && i !== 1)
-              assert(await page.locator('[data-exercise] svg[role=img]').isVisible());
+            if (tier === 0) assert(await page.locator('[data-exercise] svg[role=img]').isVisible());
             await page
               .locator('[data-drill]')
               .nth(1 - answer)
@@ -140,11 +139,14 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
         if (i === 1 && tier === 1) {
           assert.match(await page.innerText('article'), /Gateway time zone/);
           assert.match(await page.innerText('article'), /wider than 600 pixels/);
+          await page.getByText('Alternative kit · RAK2287 SPI', { exact: true }).click();
+          assert.match(await page.innerText('article'), /RAK - RAK2287/);
         }
         if (i === 12 && tier === 1) {
           const text = await page.innerText('article');
           assert.match(text, /Watering preference → Custom/);
           assert.match(text, /06:00 in the saved Gateway time zone/);
+          assert.match(text, /last recorded trigger was less than 12 hours/);
           assert.match(text, /choose Sensor 1 for a 20 cm decision depth/);
         }
         if (i === 13) {
@@ -193,6 +195,8 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
       );
     }
     await visit('wiki');
+    await page.fill('input[type=search]', 'RAK2287');
+    assert.equal(await page.locator('#results a.row[href="#article/1"]').count(), 1);
     await page.fill('input[type=search]', 'clay loam');
     assert.equal(await page.locator('#results a.row[href="#article/12"]').count(), 1);
     await page.fill('input[type=search]', 'field capacity');
@@ -230,10 +234,19 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
         viewport: { width: 320, height: 740 },
       });
       await preview.goto(url);
-      assert.equal(await preview.locator('#field-guide > details').count(), 17);
+      assert.equal(await preview.locator('#field-guide > details').count(), 18);
       await preview.getByText('2 · Gateway assembly and local access', { exact: true }).click();
       await preview.getByText('Installer guide for a fresh OSI image', { exact: true }).click();
       assert.match(await preview.innerText('main'), /Seeed - WM1302/);
+      await preview.getByText('Alternative kit · RAK2287 SPI', { exact: true }).click();
+      assert.match(await preview.innerText('main'), /RAK - RAK2287/);
+      await preview.getByText('Field glossary', { exact: true }).click();
+      assert.match(await preview.innerText('main'), /Volumetric water content/);
+      await preview
+        .getByText('10 · When to irrigate, field capacity and refill points', { exact: true })
+        .click();
+      await preview.getByText('How soil changes the refill point', { exact: true }).click();
+      assert.match(await preview.innerText('main'), /Clay loam/);
       assert(!(await preview.locator('header select').isVisible()));
       assert(await preview.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await preview.close();

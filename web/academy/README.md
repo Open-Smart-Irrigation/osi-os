@@ -10,7 +10,7 @@ Use the single HTML file if the phone cannot load a folder of linked files.
 From the repository root, make it with Node.js 22. No packages are required.
 
 ```sh
-node web/academy/standalone.cjs > ../OSI-Academy.html
+node web/academy/standalone.cjs > web/academy/OSI-Academy.html
 ```
 
 Copy `OSI-Academy.html` to the device and open it in a browser that runs
@@ -41,7 +41,8 @@ the actual equipment before handing over control of a farm.
 
 Before going offline, download the factory image and get the initial access
 details from Path A in the main README. The worked build uses a Pi 4B with
-a Seeed WM1302 SPI module and EU868 equipment. For a different kit, take the
+a Seeed WM1302 SPI module and EU868 equipment. A second set of steps covers
+the RAK2287 SPI kit. For a different kit, take the
 matching installation guide and confirm the regional plan with the installer.
 
 Progress and wiki bookmarks stay in the current browser when local storage is
@@ -61,6 +62,7 @@ cannot send commands to a farm.
 - [OSI tension conversion](../../docs/contracts/matric-potential/v1.md).
 - [University of Minnesota Extension on sensor placement](https://extension.umn.edu/natural-resources/conservation/agricultural-soil-and-water/irrigation/soil-moisture-sensors-for-irrigation-scheduling)
   and [USDA NRCS on cover crop termination](https://www.nrcs.usda.gov/sites/default/files/2025-04/Cover_Crop_Termination-FS_0.pdf).
+- [RAK2287 hardware](https://docs.rakwireless.com/product-categories/wislink/rak2287/installation-guide/).
 - [Seeed WM1302 hardware](https://wiki.seeedstudio.com/WM1302_module/)
   and [ChirpStack setup](https://www.chirpstack.io/docs/chirpstack-gateway-os/getting-started.html).
 - [KIWI activation, section 3.1](https://tektelic.com/wp-content/uploads/TEKTELIC_KIWI_User-Guide.pdf)
@@ -83,7 +85,7 @@ cd web/react-gui
 npm ci
 npx playwright install chromium
 NODE_PATH="$PWD/node_modules" node ../academy/academy.test.cjs
-NODE_PATH="$PWD/node_modules" node ../academy/academy.test.cjs ../../../OSI-Academy.html
+NODE_PATH="$PWD/node_modules" node ../academy/academy.test.cjs ../academy/OSI-Academy.html
 ```
 
 Set `CHROME` to use an existing Chromium executable instead of installing one.

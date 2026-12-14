@@ -13,9 +13,7 @@ replaceOnce(
   '<style>' + read('academy.css') + '</style>',
 );
 // Android HTML Viewer and some file previews render HTML with scripts disabled.
-const { course, ids, levels, handover } = require('./course.js');
-const escapeText = (s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-const list = (steps) => `<ol>${steps.map((s) => `<li>${escapeText(s)}</li>`).join('')}</ol>`;
+const { course, ids, levels, handover, glossary, reference, escapeText, list } = require('./course.js');
 const fold = (title, body) => `<details><summary>${escapeText(title)}</summary>${body}</details>`;
 const guide = ids
   .map((id, n) => {
@@ -32,8 +30,14 @@ const guide = ids
       .join('');
     return fold(
       n + 1 + ' · ' + c.topic,
-      (c.setup ? fold('Installer guide for a fresh OSI image', list(c.setup)) : '') +
+      (c.setup
+        ? fold(
+            'Installer guide for a fresh OSI image',
+            fold('Alternative kit · RAK2287 SPI', list(c.alternate)) + list(c.setup),
+          )
+        : '') +
         roles +
+        reference(id) +
         `<p>${escapeText(c.detail)}</p>`,
     );
   })
@@ -44,6 +48,7 @@ replaceOnce(
   <section class="narrow" id="field-guide">
     <h1>Field guide</h1>
     <p>Open a topic and choose your role. For exercises and saved progress, open this file in a browser with JavaScript enabled.</p>
+    ${fold('Field glossary', `<dl>${glossary.map(([term, definition]) => `<dt>${escapeText(term)}</dt><dd>${escapeText(definition)}</dd>`).join('')}</dl>`)}
     ${guide}
     <h2>Field handover</h2>
     <p>Demonstrate each task with the farm operator.</p>
