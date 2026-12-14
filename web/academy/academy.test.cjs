@@ -177,6 +177,8 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
           await page.locator('[data-check-plan]').click();
         }
         assert(await first.isEnabled());
+        const background = (choice) => choice.evaluate((el) => getComputedStyle(el).backgroundColor);
+        if (drills[i] || i === 13) assert.equal(await background(first), 'rgb(255, 255, 255)');
         const procedure = await page.locator('article > ol').innerText();
         assert(!procedures[i].has(procedure), 'Each level needs its own procedure for lesson ' + i);
         procedures[i].add(procedure);
@@ -186,11 +188,15 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
           .nth((correct + 1) % 3)
           .click();
         assert.equal(await page.locator('[data-next]').count(), 0);
+        if (drills[i] || i === 13)
+          assert.equal(await background(page.locator('[data-choice].miss')), 'rgb(255, 242, 222)');
         const hint = await page.innerText('#feedback');
         assert.match(hint, /^Try again. .{20,}/);
         assert(!hints.has(hint), 'A hint should address this particular problem');
         hints.add(hint);
         await page.locator('[data-choice]').nth(correct).click();
+        if (drills[i] || i === 13)
+          assert.equal(await background(page.locator('[data-choice].good')), 'rgb(228, 246, 227)');
         assert(await page.locator('[data-next]').evaluate((el) => document.activeElement === el));
         await page.locator('[data-next]').click();
       }

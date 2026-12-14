@@ -1071,7 +1071,7 @@ td {
 [data-gate] {
   color: var(--muted);
 }
-[data-gate] ~ button {
+[data-gate]:not([hidden]) ~ button {
   background: var(--paper);
   color: var(--muted);
 }
