@@ -289,3 +289,144 @@ test('candidate scan across a migrations-dir version gap matches at the highest 
     /--version 3 has no migration file/,
   );
 });
+
+// --- scratch root (#448) ---------------------------------------------------
+// runBaseline keeps one scratch root per process and removes it at exit. Each
+// child gets a private TMPDIR holding a foreign directory with the same prefix,
+// which must survive. A preload records every root the child creates, so a run
+// that created none fails.
+
+const { spawnSync } = require('node:child_process');
+const SCRATCH_PREFIX = 'osi-baseline-';
+const FOREIGN_ROOT = `${SCRATCH_PREFIX}foreign`;
+const TABLES = {
+  '0001__a.sql': 'CREATE TABLE a (id INTEGER PRIMARY KEY);\n',
+  '0002__b.sql': 'CREATE TABLE b (id INTEGER PRIMARY KEY);\n',
+};
+
+const SCRATCH_SPY = `
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+let owned;
+const mkdtemp = fs.mkdtempSync;
+fs.mkdtempSync = function (prefix, ...rest) {
+  const dir = mkdtemp.call(this, prefix, ...rest);
+  if (path.basename(String(prefix)) === '${SCRATCH_PREFIX}') {
+    owned = dir;
+    fs.appendFileSync(process.env.SCRATCH_LOG, dir + '\\n');
+  }
+  return dir;
+};
+if (process.env.SCRATCH_FAULT === 'fail-remove') {
+  const remove = fs.rmSync;
+  fs.rmSync = function (target, ...rest) {
+    if (owned && target === owned) throw new Error('SCRATCH_REMOVE_FAILED');
+    return remove.call(this, target, ...rest);
+  };
+}
+`;
+
+const REPEAT_CHILD = `
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { runBaseline } = require(${JSON.stringify(path.join(REPO, 'scripts/baseline-existing-db.js'))});
+const [dbPath, migrationsDir] = process.argv.slice(2);
+(async () => {
+  for (let call = 1; call <= 2; call += 1) {
+    assert.equal((await runBaseline({ dbPath, migrationsDir, log: () => {} })).matched, 2);
+    const roots = fs.readFileSync(process.env.SCRATCH_LOG, 'utf8').trim().split('\\n');
+    assert.equal(roots.length, 1, 'one scratch root per process, got ' + roots.length + ' after call ' + call);
+    const chains = fs.readdirSync(roots[0]).filter((n) => n.startsWith('ref-chain-'));
+    assert.equal(chains.length, 1, 'the root holds the reference chain');
+    assert.ok(fs.existsSync(path.join(roots[0], chains[0], 'ref-0002.db')), 'reference(2) must outlive call ' + call);
+  }
+  process.stdout.write('BOTH_CALLS_OK\\n');
+})().catch((e) => { console.error(e); process.exitCode = 9; });
+`;
+
+async function scratchFixture(t, liveSql = Object.values(TABLES).join('')) {
+  const root = scratch();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const fx = {
+    tmp: path.join(root, 'tmp'),
+    db: path.join(root, 'live.db'),
+    migrations: path.join(root, 'migrations'),
+    spy: path.join(root, 'spy.cjs'),
+    log: path.join(root, 'scratch.log'),
+    caller: path.join(root, 'caller.cjs'),
+  };
+  fs.mkdirSync(path.join(fx.tmp, FOREIGN_ROOT), { recursive: true });
+  fs.writeFileSync(path.join(fx.tmp, FOREIGN_ROOT, 'sentinel.bin'), 'keep');
+  fs.mkdirSync(fx.migrations);
+  for (const [name, sql] of Object.entries(TABLES)) {
+    fixtureWrite(path.join(fx.migrations, name), `-- risk: additive\n${sql}`);
+  }
+  fs.writeFileSync(fx.spy, SCRATCH_SPY);
+  fs.writeFileSync(fx.caller, REPEAT_CHILD);
+  await cliRunner(fx.db).exec(liveSql);
+  return fx;
+}
+
+function runScratchChild(fx, args, { native = false, fault = '' } = {}) {
+  const env = { ...process.env, TMPDIR: fx.tmp, SCRATCH_LOG: fx.log, SCRATCH_FAULT: fault };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.OSI_BASELINE_RUNNER; // the gateway's default CLI runner
+  if (native) env.OSI_BASELINE_RUNNER = 'node-sqlite';
+  const child = spawnSync(process.execPath, ['--require', fx.spy, ...args], {
+    cwd: REPO, encoding: 'utf8', env, timeout: 60_000,
+  });
+  assert.equal(child.error, undefined, `child launch/timeout: ${child.error || ''}`);
+  assert.equal(child.signal, null, `child ended by signal ${child.signal}`);
+  return child;
+}
+
+const baselineCli = (fx) => [path.join(REPO, 'scripts/baseline-existing-db.js'), fx.db, '--migrations-dir', fx.migrations];
+
+function assertOnlyForeignRootLeft(fx) {
+  const roots = fs.readFileSync(fx.log, 'utf8').trim().split('\n');
+  assert.equal(roots.length, 1, `expected one scratch root, got ${roots.join(', ')}`);
+  assert.equal(path.dirname(roots[0]), fx.tmp);
+  assert.equal(fs.existsSync(roots[0]), false, 'scratch left behind');
+  assert.deepEqual(fs.readdirSync(fx.tmp), [FOREIGN_ROOT]);
+  assert.equal(fs.readFileSync(path.join(fx.tmp, FOREIGN_ROOT, 'sentinel.bin'), 'utf8'), 'keep');
+}
+
+for (const runner of ['cli', 'node-sqlite']) {
+  test(`two runBaseline calls share one scratch root, removed on exit (${runner})`, async (t) => {
+    const fx = await scratchFixture(t);
+    const child = runScratchChild(fx, [fx.caller, fx.db, fx.migrations], { native: runner === 'node-sqlite' });
+    assert.equal(child.status, 0, child.stderr);
+    assert.match(child.stdout, /BOTH_CALLS_OK/);
+    assertOnlyForeignRootLeft(fx);
+  });
+}
+
+for (const outcome of [
+  { name: 'match', status: 0, stderr: /stamped versions 1\.\.2/ },
+  { name: 'no match', status: 1, stderr: /NO VERSION MATCHES/, liveSql: 'CREATE TABLE rogue (x TEXT);' },
+  { name: 'error', status: 2, stderr: /\[baseline\] FAILED:/, corrupt: true },
+]) {
+  test(`baseline CLI ${outcome.name} removes its scratch root and exits ${outcome.status}`, async (t) => {
+    const fx = await scratchFixture(t, outcome.liveSql);
+    if (outcome.corrupt) fs.writeFileSync(fx.db, 'not a database\n'.repeat(100));
+    const child = runScratchChild(fx, baselineCli(fx));
+    assert.equal(child.status, outcome.status, child.stderr);
+    assert.match(child.stderr, outcome.stderr);
+    assertOnlyForeignRootLeft(fx);
+  });
+}
+
+test('baseline warns on failed scratch removal and preserves exit 0', async (t) => {
+  const fx = await scratchFixture(t);
+  const child = runScratchChild(fx, baselineCli(fx), { fault: 'fail-remove' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stderr, /\[baseline\] could not remove .*SCRATCH_REMOVE_FAILED/);
+  const owned = fs.readFileSync(fx.log, 'utf8').trim();
+  assert.equal(path.dirname(owned), fx.tmp);
+  assert.ok(fs.existsSync(owned));
+  assert.equal(fs.readFileSync(path.join(fx.tmp, FOREIGN_ROOT, 'sentinel.bin'), 'utf8'), 'keep');
+  assert.throws(() => assertOnlyForeignRootLeft(fx), /scratch left behind/);
+});
