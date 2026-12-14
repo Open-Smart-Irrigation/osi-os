@@ -23,12 +23,11 @@ Tradeoffs:
 
 - A signal, a kill, the OOM killer or power loss skips `'exit'`; the directory stays until reboot or manual removal.
 - A library caller keeps the root until its process ends. Peak use during a run is unchanged.
-- The removal-failure warning has no test of its own; #829 tests the same line in the reconciler.
 - If someone deletes the root while the process runs, a later call with a new corpus fails with `ENOENT`. Cached keys already fail that way on the base.
 
 ## Step 1: tests only
 
-Append to `scripts/baseline-existing-db.test.js`. It reuses that file's imports, `REPO` and `scratch()`.
+Start on the reviewed plan revision on top of `2f95e4f6`, including the plan and its amendments. Append to `scripts/baseline-existing-db.test.js`. It reuses that file's imports, `REPO` and `scratch()`.
 
 ```js
 
@@ -50,22 +49,22 @@ const SCRATCH_SPY = `
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+let owned;
 const mkdtemp = fs.mkdtempSync;
 fs.mkdtempSync = function (prefix, ...rest) {
   const dir = mkdtemp.call(this, prefix, ...rest);
   if (path.basename(String(prefix)) === '${SCRATCH_PREFIX}') {
+    owned = dir;
     fs.appendFileSync(process.env.SCRATCH_LOG, dir + '\\n');
   }
   return dir;
 };
-// Negative control: drop every 'exit' registration.
-if (process.env.SCRATCH_FAULT === 'no-exit-handler') {
-  for (const method of ['on', 'once']) {
-    const register = process[method];
-    process[method] = function (event, ...args) {
-      return event === 'exit' ? this : register.call(this, event, ...args);
-    };
-  }
+if (process.env.SCRATCH_FAULT === 'fail-remove') {
+  const remove = fs.rmSync;
+  fs.rmSync = function (target, ...rest) {
+    if (owned && target === owned) throw new Error('SCRATCH_REMOVE_FAILED');
+    return remove.call(this, target, ...rest);
+  };
 }
 `;
 
@@ -112,10 +111,11 @@ async function scratchFixture(t, liveSql = Object.values(TABLES).join('')) {
   return fx;
 }
 
-function runScratchChild(fx, args, fault = '') {
+function runScratchChild(fx, args, { native = false, fault = '' } = {}) {
   const env = { ...process.env, TMPDIR: fx.tmp, SCRATCH_LOG: fx.log, SCRATCH_FAULT: fault };
   delete env.NODE_TEST_CONTEXT;
   delete env.OSI_BASELINE_RUNNER; // the gateway's default CLI runner
+  if (native) env.OSI_BASELINE_RUNNER = 'node-sqlite';
   const child = spawnSync(process.execPath, ['--require', fx.spy, ...args], {
     cwd: REPO, encoding: 'utf8', env, timeout: 60_000,
   });
@@ -130,17 +130,20 @@ function assertOnlyForeignRootLeft(fx) {
   const roots = fs.readFileSync(fx.log, 'utf8').trim().split('\n');
   assert.equal(roots.length, 1, `expected one scratch root, got ${roots.join(', ')}`);
   assert.equal(path.dirname(roots[0]), fx.tmp);
-  assert.deepEqual(fs.readdirSync(fx.tmp), [FOREIGN_ROOT], 'scratch left behind, or a foreign directory removed');
+  assert.equal(fs.existsSync(roots[0]), false, 'scratch left behind');
+  assert.deepEqual(fs.readdirSync(fx.tmp), [FOREIGN_ROOT]);
   assert.equal(fs.readFileSync(path.join(fx.tmp, FOREIGN_ROOT, 'sentinel.bin'), 'utf8'), 'keep');
 }
 
-test('two runBaseline calls share one scratch root, removed on exit', async (t) => {
-  const fx = await scratchFixture(t);
-  const child = runScratchChild(fx, [fx.caller, fx.db, fx.migrations]);
-  assert.equal(child.status, 0, child.stderr);
-  assert.match(child.stdout, /BOTH_CALLS_OK/);
-  assertOnlyForeignRootLeft(fx);
-});
+for (const runner of ['cli', 'node-sqlite']) {
+  test(`two runBaseline calls share one scratch root, removed on exit (${runner})`, async (t) => {
+    const fx = await scratchFixture(t);
+    const child = runScratchChild(fx, [fx.caller, fx.db, fx.migrations], { native: runner === 'node-sqlite' });
+    assert.equal(child.status, 0, child.stderr);
+    assert.match(child.stdout, /BOTH_CALLS_OK/);
+    assertOnlyForeignRootLeft(fx);
+  });
+}
 
 for (const outcome of [
   { name: 'match', status: 0, stderr: /stamped versions 1\.\.2/ },
@@ -157,10 +160,15 @@ for (const outcome of [
   });
 }
 
-test('negative control: without the exit handler the scratch oracle fails', async (t) => {
+test('baseline warns on failed scratch removal and preserves exit 0', async (t) => {
   const fx = await scratchFixture(t);
-  const child = runScratchChild(fx, baselineCli(fx), 'no-exit-handler');
+  const child = runScratchChild(fx, baselineCli(fx), { fault: 'fail-remove' });
   assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stderr, /\[baseline\] could not remove .*SCRATCH_REMOVE_FAILED/);
+  const owned = fs.readFileSync(fx.log, 'utf8').trim();
+  assert.equal(path.dirname(owned), fx.tmp);
+  assert.ok(fs.existsSync(owned));
+  assert.equal(fs.readFileSync(path.join(fx.tmp, FOREIGN_ROOT, 'sentinel.bin'), 'utf8'), 'keep');
   assert.throws(() => assertOnlyForeignRootLeft(fx), /scratch left behind/);
 });
 ```
@@ -175,17 +183,17 @@ git commit -m "test(migrate): pin baseline scratch cleanup (#448)"
 
 ## Step 2: hosted red run
 
-Tests run in hosted CI only. Do not run them locally. Pushing and opening a draft PR need authorization in the executor's brief; without it, stop here and report. Scan the commit with the pre-push hygiene guard, push, open a draft PR and let `Edge Migrations` finish. Do not push step 3 first: a new push cancels the in-progress PR run.
+Tests run in hosted CI only. The lead runs `node scripts/verify-doc-hygiene.js` (expect OK), then uses `pull_request_create` on `fix/448-baseline-scratch` with base `main` and `draft: true`. The push runs the installed pre-push hook. Leave auto-merge off. Wait for the `migrations` job in Edge Migrations to finish before pushing step 3. The separate `cutover-rehearsal` job can still be running. The next push can cancel unfinished jobs.
 
 Expected in the log of the long `node --test` step, not yet observed:
 
 | New test | Expected on the base |
 |---|---|
-| two calls | fail: child exits 9, `one scratch root per process, got 2 after call 2` |
+| two calls (cli and node-sqlite) | fail: child exits 9, `one scratch root per process, got 2 after call 2` |
 | CLI `match`, `no match`, `error` | fail: `scratch left behind` |
-| negative control | pass (there is no handler to drop yet) |
+| failed removal | fail because stderr lacks the expected cleanup warning |
 
-Four failures, all new, and every other test in the step passes. The job stops at this step, so later steps do not run. Stop on any other failure or a different reason. Record the run URL and the four names for the PR body.
+Six failures, all new, and every other test in the step passes. The job stops at this step, so later steps do not run. Stop on any other failure or a different reason. Record the run URL and the six names for the PR body.
 
 ## Step 3: fix and pin
 
@@ -221,10 +229,11 @@ with
   const scratchRoot = getBaselineScratchRoot();
 ```
 
-Compare `git diff -- scripts/baseline-existing-db.js` with the two blocks above, then write the pin. These two commands hash files and run no tests:
+Compare `git diff -- scripts/baseline-existing-db.js` with the two blocks above, then write the pin. Check for `deploy-runner-checksums: OK (22 files)` before committing.
 
 ```bash
 node scripts/deploy-runner-checksums.js --write
+node scripts/deploy-runner-checksums.js
 git diff scripts/deploy-runner-checksums.json
 ```
 
@@ -240,12 +249,12 @@ Script and pin share a commit, because `deploy.sh` refuses a fetched script whos
 
 ## Step 4: hosted green run and review
 
-Push and let CI finish. Expected: all five new tests pass, including the negative control, and every required check is green, `deploy-runner-checksums` among them. The negative control now shows that the oracle fails when the handler is absent, so a green run cannot come from a check that examines nothing.
+The lead runs `node scripts/verify-doc-hygiene.js`, then `git push origin HEAD:refs/heads/fix/448-baseline-scratch` after the expected red run. Expect six new passes and all required checks green. The failed-removal case confirms the warning, exit status and survival of both directories. It also proves that the normal cleanup assertion detects the leftover.
 
-The independent verifier reads the diff and pin against this plan and the two CI runs, without local test runs. Probes: a chain built first by another consumer of the cache (`runBaseline`'s root then stays empty and is still removed); a caller that runs both the reconciler and `runBaseline`. Council and lead-architect approval apply to the green head.
+The independent verifier reads the diff and pin against this plan and the two CI runs, without local test runs. Trace two cases statically in the code without running probes locally. Check a chain built first by another consumer of the cache (`runBaseline`'s root then stays empty and is still removed) and a caller that runs both the reconciler and `runBaseline`. Council and lead-architect approval apply to the green head.
 
 Close #448 only if the maintainer agrees that no other path in the issue remains.
 
 ## Rollback
 
-`git revert` the fix commit and the test commit. No database, schema, payload or gateway state is touched. Reverting the script without its pin makes `deploy.sh` refuse the download.
+After a squash merge, revert the single squash commit on main. No database, schema, payload or gateway state is touched. Reverting the script without its pin makes `deploy.sh` refuse the download.
