@@ -14,7 +14,7 @@
   "lib/osi-migrate/sql-normalize.js": "3658c474ef8b68951de854c55dc60fccce4ba7dff6c1ed060b50c39e8795f6c5",
   "scripts/baseline-existing-db.js": "16f7c4b8fd1f16f2365110fd33fc59a80e855a192a1a878156006b49f0cf7072",
   "scripts/migrate-cli.js": "734fa239d37b0787a7d1f48a9cf9e747edd206ce9eb4d84327712f240bd30a34",
-  "scripts/reconcile-ledger-numbering.js": "672250c746f1217d90ed9edb1120172682cd6308db20042852493c9ae43950ad",
+  "scripts/reconcile-ledger-numbering.js": "c8fb8ef23979699cc482325d2edd12b73a10ae0dc41260bc29077a78d5253204",
   "scripts/repair-sync-outbox-v2.js": "ba10491638debbae0e451f8569bdc5026dd2a0b2277554bb23d43643bef72ab1",
   "scripts/restamp-fingerprints.js": "9da420ddc80945fcf4d175bfccc00b73219aff8afb646b569abb32fa1659f3db",
   "scripts/semantic-schema-compare.js": "5e2616621038f354c895d135ba5519e94b88869d1dc496dceb1f96c8ccb98865",
