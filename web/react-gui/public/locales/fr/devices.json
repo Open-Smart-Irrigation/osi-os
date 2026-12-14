@@ -1345,6 +1345,9 @@
     },
     "settings": "Paramètres de l'appareil",
     "closeSettings": "Fermer les paramètres de l'appareil",
+    "advancedSettings": "Paramètres avancés de l'appareil",
+    "chameleonNoValidSample": "Aucun échantillon Chameleon valide",
+    "tapToMonitorStemChange": "Touchez pour suivre la variation du tronc dans le temps",
     "zones": "Zones :",
     "noZones": "Aucune zone attribuée"
   },

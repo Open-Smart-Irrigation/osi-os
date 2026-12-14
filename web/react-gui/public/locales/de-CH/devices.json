@@ -1345,6 +1345,9 @@
     },
     "settings": "Geräteeinstellungen",
     "closeSettings": "Geräteeinstellungen schliessen",
+    "advancedSettings": "Erweiterte Geräteeinstellungen",
+    "chameleonNoValidSample": "Keine gültige Chameleon-Messung",
+    "tapToMonitorStemChange": "Antippen, um die Stammänderung im Zeitverlauf zu verfolgen",
     "zones": "Zonen:",
     "noZones": "Keine Zonen zugewiesen"
   },

@@ -1345,6 +1345,9 @@
     },
     "settings": "Definições do dispositivo",
     "closeSettings": "Fechar definições do dispositivo",
+    "advancedSettings": "Definições avançadas do dispositivo",
+    "chameleonNoValidSample": "Nenhuma amostra Chameleon válida",
+    "tapToMonitorStemChange": "Toque para acompanhar a variação do caule ao longo do tempo",
     "zones": "Zonas:",
     "noZones": "Nenhuma zona atribuída"
   },

@@ -1345,6 +1345,9 @@
     },
     "settings": "Device settings",
     "closeSettings": "Close device settings",
+    "advancedSettings": "Advanced device settings",
+    "chameleonNoValidSample": "No valid Chameleon sample",
+    "tapToMonitorStemChange": "Tap to monitor stem change over time",
     "zones": "Zones:",
     "noZones": "No zones assigned"
   },
