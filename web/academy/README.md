@@ -26,8 +26,17 @@ cannot send commands to a farm.
 
 ## Browser check
 
-With Node.js, Playwright and its Chromium browser installed, run
-`node academy.test.cjs` in this directory. Set `CHROME` to use a local Chromium
-executable. The test opens local files and uses an isolated browser profile.
+The browser check uses the dashboard’s pinned Playwright dependency. From
+the repository root with Node.js 22 and npm 10, run
+
+```sh
+cd web/react-gui
+npm ci
+npx playwright install chromium
+NODE_PATH="$PWD/node_modules" node ../academy/academy.test.cjs
+```
+
+Set `CHROME` to use an existing Chromium executable instead of installing one.
+The test opens local files in an isolated browser profile.
 
 DM Sans is bundled under the [SIL Open Font License](font-license.txt).

@@ -69,6 +69,7 @@ const course = [
       'Start with a prepared OSI kit. Check for the gateway, its matching radio antenna, an OSI memory card and the supplied power adapter. For a bare board, have the installer fit the radio and prepare the card first.',
       'With power off, follow the kit diagram to seat the card and attach the antenna to its matching port. Keep the gateway dry. Connect it to your local router by Ethernet, then use the supplied power adapter.',
       'Join the same network on your phone. Ask the installer for the local address or find the gateway in the router’s device list. Open http://<gateway-ip>:1880/gui with that address in place of <gateway-ip>. Sign in with your farm account.',
+      'Setting up a new farm without an account? On the gateway sign-in screen choose “No account? Register here”. Pick a username, enter and confirm a password, then choose Create Account. Sign in when the page returns.',
     ],
     setup: [
       'For a new gateway only, get the OSI factory image for the board from OSI releases. Use the rpi5 image for Pi 5 and the rpi4 image for Pi 4, 400, 3 or 2. Check the release notes for your kit.',
@@ -151,7 +152,7 @@ const course = [
         'Registration creates an entry. A fresh report checks communication and gives you a value to inspect.',
       ),
       scenario(
-        'Record model, channel, unit and installed depth for every series. Distinguish a CLOVER water content reading (%) from a tension reading (kPa).',
+        'Record model, channel, unit and installed depth for every series. Distinguish an SDI-12 probe’s volumetric water content reading (%) from a tension reading (kPa).',
         'Two sensors both read 25, one in % and one in kPa. Can you pool the values?',
         ['Yes, the digits match', 'No, they measure different properties', 'Yes, if the depth matches'],
         1,

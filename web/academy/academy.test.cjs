@@ -26,6 +26,18 @@ const url = pathToFileURL(__dirname + '/index.html').href;
     }
     await page.setViewportSize({ width: 360, height: 740 });
     await visit('practice');
+    // In the example soil the top 30 cm extends from the surface to the dashed line.
+    async function checkWettingFront(fraction) {
+      const wet = await page.locator('.wet').boundingBox();
+      const line = await page.locator('.soil span').boundingBox();
+      const expected = (line.y - wet.y) * fraction;
+      assert(Math.abs(wet.height - expected) < 1, 'Wetting front at ' + fraction * 30 + ' cm');
+    }
+    await checkWettingFront(0.5);
+    await page.locator('#water').fill('30');
+    await checkWettingFront(1);
+    await page.locator('#water').fill('60');
+    await checkWettingFront(2);
     await page.locator('#water').fill('30');
     assert.match(await page.innerText('#depth'), /reached/);
     await page.locator('#duration').fill('100');
@@ -57,6 +69,7 @@ const url = pathToFileURL(__dirname + '/index.html').href;
           .click();
         assert.equal(await page.locator('[data-next]').count(), 0);
         await page.locator('[data-choice]').nth(correct).click();
+        assert(await page.locator('[data-next]').evaluate(el => document.activeElement === el));
         await page.locator('[data-next]').click();
       }
       await visit('learn');

@@ -162,7 +162,7 @@ function article(i) {
   return `<article class="narrow">
     <div class="sectionHead">${back('wiki', 'Field wiki')}<button class="save" data-save="${i}" aria-pressed="${saved.includes(i)}">${saveLabel(i)}</button></div>
     ${badge(groups[c.group])}<h1>${c.topic}</h1>${installation(c)}${list(c.steps)}<p>${c.detail}</p>
-    ${c.cases.map((item, j) => `<h3>${levels[j]} field task</h3><p>${item.task}</p>${j ? workshop(c, j) : ''}`).join('')}
+    ${c.cases.map((item, j) => `<h2>${levels[j]} field task</h2><p>${item.task}</p>${j ? workshop(c, j) : ''}`).join('')}
     ${sources[i] ? `<p><a class="source" href="${sources[i][0]}">${sources[i][1]} ↗</a></p>` : ''}
     <a class="cta" href="#lesson/${i}">Try this lesson ${icon('arrow')}</a>
     <h2>Related topics</h2>${articleRow((i + 1) % ids.length)}${articleRow((i + ids.length - 1) % ids.length)}
@@ -207,6 +207,7 @@ function answer(button, i) {
     (correct
       ? `<a class="cta" data-next href="#${following === undefined ? 'learn' : 'lesson/' + following}">${following === undefined ? 'See progress' : 'Next lesson'} ${icon('arrow')}</a>`
       : '');
+  if (correct) main.querySelector('[data-next]').focus();
 }
 
 function plant() {
@@ -231,8 +232,8 @@ const demoFrames = [
   ],
   [
     'Device Type',
-    'TEKTELIC CLOVER',
-    'Match the model on the box. This example measures soil water content.',
+    'Tektelic Kiwi Soil Sensor',
+    'Match the model on the box. This example uses a soil water tension probe.',
   ],
   ['Device Name', 'East beans, row 4', 'Choose a name another person can find on the farm.'],
   [
@@ -359,7 +360,8 @@ function calculate() {
   const value = (id) => Number(document.getElementById(id).value);
   if (document.getElementById('depth')) {
     const depth = (value('water') / value('deficit')) * 10;
-    main.querySelector('.wet').style.height = Math.min(100, (depth / 60) * 100) + '%';
+    // The lower half of the illustration represents 60 cm of soil.
+    main.querySelector('.wet').style.height = Math.min(50, (depth / 60) * 50) + '%';
     document.getElementById('depth').textContent =
       depth.toFixed(1) +
       ' cm · ' +

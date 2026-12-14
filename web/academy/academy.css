@@ -124,6 +124,7 @@ nav a[aria-current] {
 }
 .switcher {
   position: relative;
+  overflow: hidden;
   border-radius: 30px;
   padding: 5px 13px 5px 6px;
   font-size: 14px;
@@ -441,9 +442,6 @@ small span {
 }
 .narrow h2 {
   margin: 30px 0 15px;
-}
-.narrow h3 {
-  margin-top: 24px;
 }
 .narrow p,
 li {
