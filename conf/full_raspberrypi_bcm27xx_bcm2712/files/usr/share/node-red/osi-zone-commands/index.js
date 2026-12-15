@@ -1491,8 +1491,6 @@ function legacyZoneStatement(cmd, context) {
     if (cmd.irrigation_method !== undefined) sets.push('irrigation_method = ' + s(cmd.irrigation_method));
     if (cmd.notes !== undefined) sets.push('notes = ' + s(cmd.notes));
     if (cmd.timezone !== undefined) sets.push('timezone = ' + s(cmd.timezone));
-    if (cmd.phenologicalStage !== undefined) sets.push('phenological_stage = ' + s(cmd.phenologicalStage));
-    if (cmd.phenological_stage !== undefined) sets.push('phenological_stage = ' + s(cmd.phenological_stage));
     if (cmd.calibrationKey !== undefined) sets.push('calibration_key = ' + s(cmd.calibrationKey));
     if (cmd.calibration_key !== undefined) sets.push('calibration_key = ' + s(cmd.calibration_key));
     if (cmd.areaM2 !== undefined || cmd.area_m2 !== undefined) {
@@ -1521,8 +1519,9 @@ function legacyZoneStatement(cmd, context) {
       else node.warn('Build UPDATE SQL: UPSERT_ZONE_CONFIG carried an invalid weather_source for ' + String(cmd.zoneUuid || cmd.zone_uuid) + '; keeping the stored provider');
     }
     var configStageStartedOn = stageStartedOnOf(cmd, cmd.zoneUuid || cmd.zone_uuid);
-    if (cmd.phenologicalStage !== undefined || cmd.phenological_stage !== undefined) {
-      var configStage = cmd.phenologicalStage !== undefined ? cmd.phenologicalStage : cmd.phenological_stage;
+    var configStage = cmd.phenological_stage !== undefined ? cmd.phenological_stage : cmd.phenologicalStage;
+    if (configStage !== undefined) {
+      sets.push('phenological_stage = ' + s(configStage));
       sets.push('stage_started_on = ' + stageStartedOnRuleSql('phenological_stage', 'stage_started_on', configStage, configStageStartedOn.present ? configStageStartedOn.sql : null, cmd.timezone));
     } else if (configStageStartedOn.present) {
       sets.push('stage_started_on = ' + configStageStartedOn.sql);
