@@ -11,7 +11,7 @@ const { cliRunner } = require('../lib/osi-migrate/runner-iface');
 const { createTestScratch } = require('./helpers/test-owned-scratch');
 const { applyPending, verifyHead } = require('../lib/osi-migrate');
 const { loadMigrations } = require('../lib/osi-migrate/migrations-loader');
-const { runBaseline, buildReference, referenceSnapshot, recreatedTriggerNames } = require('./baseline-existing-db');
+const { runBaseline, buildReference, referenceSnapshot, recreatedTriggerNames, chooseBaselineN } = require('./baseline-existing-db');
 
 const REPO = path.resolve(__dirname, '..');
 const MIGRATIONS_DIR = path.join(REPO, 'database/migrations/ordered');
@@ -476,26 +476,69 @@ test('#758: a stock 0.7.0 database that ran its own boot node baselines at 17 an
   assert.deepEqual(await verifyHead(cliRunner(db), { migrationsDir: MIGRATIONS_DIR }), { ok: true });
 });
 
-test('#758: a boot-managed trigger no later migration recreates still refuses a changed body', async () => {
+// Refusals run without --version, as deploy.sh does: the whole scan must find nothing.
+async function bootedWith(mutate) {
   const db = await makePreLedgerDeviceAt(17);
   const rewrite = await stock070BootRewrites(db);
-  const [row] = await cliRunner(db).all("SELECT sql FROM sqlite_master WHERE name='trg_gateway_locations_outbox_ai'");
-  rewrite.trg_gateway_locations_outbox_ai = row.sql.replace("'gateway_device_eui'", "'gateway_device_eui_x'");
-  assert.notEqual(rewrite.trg_gateway_locations_outbox_ai, row.sql);
+  const sqlOf = async (name) => (await cliRunner(db).all(`SELECT sql FROM sqlite_master WHERE name='${name}'`))[0].sql;
+  await mutate(rewrite, sqlOf, db);
   await bootRewrite(db, rewrite);
-  const { matched } = await runBaseline({ dbPath: db, version: 17, log: () => {} });
-  assert.equal(matched, null);
+  return db;
+}
+async function assertRefused(db, message) {
+  const { matched } = await runBaseline({ dbPath: db, log: () => {} });
+  assert.equal(matched, null, message);
+}
+
+test('#758: a boot-managed trigger no later migration recreates still refuses a changed body', async () => {
+  const db = await bootedWith(async (rewrite, sqlOf) => {
+    const sql = await sqlOf('trg_gateway_locations_outbox_ai');
+    rewrite.trg_gateway_locations_outbox_ai = sql.replace("'gateway_device_eui'", "'gateway_device_eui_x'");
+    assert.notEqual(rewrite.trg_gateway_locations_outbox_ai, sql);
+  });
+  await assertRefused(db);
 });
 
-test('#758: a changed migration-owned trigger still refuses', async () => {
-  const db = await makePreLedgerDeviceAt(17);
-  const rewrite = await stock070BootRewrites(db);
-  const [row] = await cliRunner(db).all("SELECT sql FROM sqlite_master WHERE name='trg_improvement_requests_outbox_ai'");
-  rewrite.trg_improvement_requests_outbox_ai = row.sql.replace('INSERT OR IGNORE INTO', 'INSERT INTO');
-  assert.notEqual(rewrite.trg_improvement_requests_outbox_ai, row.sql);
-  await bootRewrite(db, rewrite);
-  const { matched } = await runBaseline({ dbPath: db, version: 17, log: () => {} });
-  assert.equal(matched, null);
+test('#758: a missing boot-managed trigger still refuses', async () => {
+  const db = await bootedWith(async () => {});
+  await cliRunner(db).exec('DROP TRIGGER trg_dp_device_data_outbox_ai;');
+  await assertRefused(db);
+});
+
+test('#758: arbitrary SQL under a recreated boot-managed trigger name refuses', async () => {
+  const db = await bootedWith(async (rewrite) => {
+    rewrite.trg_sync_zones_defaults_ai = 'CREATE TRIGGER trg_sync_zones_defaults_ai AFTER INSERT ON irrigation_zones BEGIN DELETE FROM users; END';
+  });
+  await assertRefused(db);
+});
+
+test('#758: a recreated boot-managed trigger attached to another table refuses', async () => {
+  const db = await bootedWith(async (rewrite, sqlOf) => {
+    const sql = await sqlOf('trg_sync_zones_defaults_ai');
+    rewrite.trg_sync_zones_defaults_ai = sql.replace(/\bON\s+irrigation_zones\b/i, 'ON irrigation_events');
+    assert.notEqual(rewrite.trg_sync_zones_defaults_ai, sql);
+  });
+  await assertRefused(db);
+});
+
+test('#758: a migration-owned trigger that a later migration recreates is not excused', async () => {
+  // A comment is invisible to the runner's v3 normalizer but not to the strict compare,
+  // so only the MIGRATION_OWNED_TRIGGERS check keeps this from being excused (0086 recreates it).
+  const db = await bootedWith(async (rewrite, sqlOf) => {
+    const sql = await sqlOf('sync_dendro_to_readings');
+    rewrite.sync_dendro_to_readings = sql.replace(/\bBEGIN\b/i, 'BEGIN /* boot rewrite */');
+    assert.notEqual(rewrite.sync_dendro_to_readings, sql);
+  });
+  await assertRefused(db);
+});
+
+test('#758: a strict match wins over an excusable one at a higher N', async () => {
+  for (const n of [15, 16, 64]) {
+    const db = await makePreLedgerDeviceAt(n);
+    const logs = [];
+    const { matched } = await runBaseline({ dbPath: db, log: (l) => logs.push(l) });
+    assert.equal(matched, n, logs.join('\n'));
+  }
 });
 
 test('#758: recreatedTriggerNames lists only triggers a migration drops and then creates', () => {
@@ -503,6 +546,19 @@ test('#758: recreatedTriggerNames lists only triggers a migration drops and then
     DROP TRIGGER IF EXISTS a; CREATE TRIGGER a AFTER INSERT ON t BEGIN SELECT 'DROP TRIGGER b'; END;
     CREATE TRIGGER only_created AFTER INSERT ON t BEGIN SELECT 1; END;
     DROP TRIGGER only_dropped;
-    CREATE TRIGGER before_drop AFTER INSERT ON t BEGIN SELECT 1; END; DROP TRIGGER before_drop;`;
-  assert.deepEqual([...recreatedTriggerNames(sql)], ['a']);
+    CREATE TRIGGER before_drop AFTER INSERT ON t BEGIN SELECT 1; END; DROP TRIGGER before_drop;
+    DROP TRIGGER c; CREATE TRIGGER c AFTER INSERT ON t BEGIN SELECT 1; END; DROP TRIGGER c;
+    DROP TRIGGER IF EXISTS main.d; CREATE TRIGGER IF NOT EXISTS main.d AFTER INSERT ON t BEGIN SELECT 1; END;
+    DROP TRIGGER e; CREATE TEMP TRIGGER e AFTER INSERT ON t BEGIN SELECT 1; END;
+    /* DROP TRIGGER f; */ CREATE TRIGGER f AFTER INSERT ON t BEGIN SELECT 1; END;`;
+  assert.deepEqual([...recreatedTriggerNames(sql)].sort(), ['a', 'd']);
+});
+
+test('#758: chooseBaselineN prefers a strict match below an excused one, else the highest excused', () => {
+  const ok = (n, excused) => ({ n, res: { ok: true }, excused });
+  const no = (n) => ({ n, res: { ok: false }, excused: false });
+  assert.equal(chooseBaselineN([no(18), ok(17, true), ok(16, false), ok(15, false)]), 16);
+  assert.equal(chooseBaselineN([ok(65, true), ok(64, false)]), 64);
+  assert.equal(chooseBaselineN([no(18), ok(17, true), no(16), ok(15, true)]), 17);
+  assert.equal(chooseBaselineN([no(18), no(17)]), null);
 });

@@ -12,7 +12,7 @@
   "lib/osi-migrate/runner-iface.js": "57de24bb4b783aebc47153b528f769beb0692ada7d9f00d8cb77b76890693d14",
   "lib/osi-migrate/runner.js": "82be8b1808c3daf6472e237691873da02e20feab25dbf5a1fc8d88022aa01d67",
   "lib/osi-migrate/sql-normalize.js": "3658c474ef8b68951de854c55dc60fccce4ba7dff6c1ed060b50c39e8795f6c5",
-  "scripts/baseline-existing-db.js": "5fcc2415dcd40e9d372ef3a2712fff86a43a904f04fb0fde4086a14314c9fab3",
+  "scripts/baseline-existing-db.js": "bc49c21e38f29981769084af576427e3a41577fed91e6c4ae1af519e3dd6d82a",
   "scripts/migrate-cli.js": "734fa239d37b0787a7d1f48a9cf9e747edd206ce9eb4d84327712f240bd30a34",
   "scripts/reconcile-ledger-numbering.js": "c8fb8ef23979699cc482325d2edd12b73a10ae0dc41260bc29077a78d5253204",
   "scripts/repair-sync-outbox-v2.js": "ba10491638debbae0e451f8569bdc5026dd2a0b2277554bb23d43643bef72ab1",
