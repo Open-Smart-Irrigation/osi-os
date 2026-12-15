@@ -76,17 +76,23 @@ remote_run() {
   "$SSH_CMD" "$HOST" "$@"
 }
 
-remote_size() {
-  # Braces + a leading redirect on the whole group, not a trailing one on the
-  # simple command: if the `< file` open itself fails, a trailing
-  # `2>/dev/null` never gets applied in time to swallow the shell's own
-  # "No such file or directory" diagnostic (redirections apply in written
-  # order; the failing one fires before a later one is even set up).
-  remote_run "{ wc -c < '$remote_bundle'; } 2>/dev/null || echo 0"
-}
+remote_part="$remote_bundle.part"
+digest_mismatch=42
 
-remote_sha() {
-  remote_run "{ sha256sum '$remote_bundle'; } 2>/dev/null | cut -d ' ' -f1"
+# A stale uploader may still hold the shared partial file open. Renaming
+# that inode would let it change published bytes, so verify a private copy.
+publish_bundle() {
+  remote_run "
+    umask 077
+    candidate=\$(mktemp '$remote_bundle.XXXXXX') || exit 1
+    trap 'rm -f \"\$candidate\"' 0
+    trap 'exit 1' HUP INT TERM
+    cp '$remote_part' \"\$candidate\" || exit 1
+    digest=\$(sha256sum \"\$candidate\") || exit 1
+    [ \"\${digest%% *}\" = '$local_sha' ] || exit $digest_mismatch
+    mv -f \"\$candidate\" '$remote_bundle' || exit 1
+    rm -f '$remote_part'
+  "
 }
 
 echo "=== Push deploy bundle to $HOST ==="
@@ -97,47 +103,60 @@ uploaded_ok=0
 while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
   echo "--- Upload attempt $attempt/$MAX_ATTEMPTS ---"
 
-  existing_size="$(remote_size | tr -d '[:space:]')"
-  case "$existing_size" in
-    ''|*[!0-9]*) existing_size=0 ;;
-  esac
+  if [ "$(remote_run "{ sha256sum '$remote_bundle'; } 2>/dev/null | cut -d ' ' -f1")" = "$local_sha" ]; then
+    echo "OK: remote bundle already present and sha256-verified; skipping upload"
+    uploaded_ok=1
+    break
+  fi
+
+  # Older uploaders left interrupted transfers at the final path.
+  existing_size="$(remote_run "
+    umask 077
+    mkdir -p '${remote_bundle%/*}' || exit 1
+    if [ ! -f '$remote_part' ] && [ -f '$remote_bundle' ]; then
+      cp '$remote_bundle' '$remote_part' || exit 1
+    fi
+    { wc -c < '$remote_part'; } 2>/dev/null || echo 0
+  " | tr -d '[:space:]')"
+  case "$existing_size" in ''|*[!0-9]*) existing_size=0 ;; esac
 
   if [ "$existing_size" -ge "$local_size" ] && [ "$existing_size" -gt 0 ]; then
-    existing_sha="$(remote_sha)"
-    if [ "$existing_sha" = "$local_sha" ]; then
-      echo "OK: remote bundle already present and sha256-verified; skipping upload"
+    if publish_bundle; then
       uploaded_ok=1
       break
+    elif [ "$?" -ne "$digest_mismatch" ]; then
+      # Only a digest mismatch warrants discarding a complete transfer.
+      echo "WARN: publication failed on attempt $attempt; keeping partial for retry" >&2
+      attempt=$((attempt + 1))
+      continue
     fi
-    echo "Remote file present but sha256 mismatch (or oversized); restarting from scratch"
-    remote_run "rm -f '$remote_bundle'"
+    remote_run "rm -f '$remote_part'"
     existing_size=0
   fi
 
   if [ "$existing_size" -gt 0 ]; then
     echo "Resuming upload from byte $existing_size (of $local_size)"
-    if ! tail -c "+$((existing_size + 1))" "$BUNDLE" | remote_run "cat >> '$remote_bundle'"; then
+    if ! tail -c "+$((existing_size + 1))" "$BUNDLE" | remote_run "umask 077; cat >> '$remote_part'"; then
       echo "WARN: resumed upload attempt $attempt failed; will retry" >&2
       attempt=$((attempt + 1))
       continue
     fi
   else
     echo "Uploading $local_size bytes"
-    if ! remote_run "umask 077; mkdir -p '${remote_bundle%/*}' && cat > '$remote_bundle'" < "$BUNDLE"; then
+    if ! remote_run "umask 077; cat > '$remote_part'" < "$BUNDLE"; then
       echo "WARN: upload attempt $attempt failed; will retry" >&2
       attempt=$((attempt + 1))
       continue
     fi
   fi
 
-  final_sha="$(remote_sha)"
-  if [ "$final_sha" = "$local_sha" ]; then
+  if publish_bundle; then
     echo "OK: remote sha256 verified after upload"
     uploaded_ok=1
     break
   fi
 
-  echo "WARN: remote sha256 ($final_sha) did not match local ($local_sha) after attempt $attempt; will retry" >&2
+  echo "WARN: could not publish verified bundle after attempt $attempt; will retry" >&2
   attempt=$((attempt + 1))
 done
 

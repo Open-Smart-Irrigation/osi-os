@@ -24,6 +24,24 @@ cat > "$ssh_stub" <<'EOF'
 set -eu
 host="$1"
 shift
+if [ -n "${PUBLISH_SIGNAL:-}" ]; then
+  # Interrupt the remote shell with a full candidate, before hashing it.
+  exec sh -c 'cp() { command cp "$@" || return 1; kill -"$PUBLISH_SIGNAL" "$$"; }
+  '"$1"
+fi
+# Pause the first writer after its size check. Let a second push finish,
+# then deliver only a prefix of the stale writer's stream.
+case "$1" in
+  *"cat > "*"bundle.tar.gz"*)
+    if [ -n "${INTERRUPT_UPLOAD:-}" ]; then
+      if [ -n "${RACE_PUSH:-}" ]; then
+        INTERRUPT_UPLOAD= bash "$RACE_PUSH" "$host" "$RACE_BUNDLE" </dev/null
+        ln "$RACE_FINAL" "$RACE_FINAL.verified"
+      fi
+      head -c 1000 | sh -c "$1"
+      exit 1
+    fi ;;
+esac
 sh -c "$1"
 EOF
 chmod +x "$ssh_stub"
@@ -98,6 +116,63 @@ grep -qi "already present and sha256-verified" "$work/skip.out"
 after_mtime=$(date -r "$remote_bundle" +%s 2>/dev/null || stat -c %Y "$remote_bundle")
 [ "$before_mtime" = "$after_mtime" ] || { echo "expected remote bundle to be left untouched" >&2; exit 1; }
 echo "OK"
+
+echo "=== interrupted publication cleans the private copy and preserves resume ==="
+for signal in HUP INT TERM; do
+  rm -f "$remote_bundle" "$remote_bundle.part"
+  if PUBLISH_SIGNAL="$signal" MAX_ATTEMPTS=1 push; then
+    echo "unexpected publication after $signal" >&2
+    exit 1
+  fi
+  [ ! -e "$remote_bundle" ]
+  cmp "$bundle" "$remote_bundle.part"
+  for file in "$remote_bundle".*; do
+    [ "$file" = "$remote_bundle.part" ] || { echo "leaked $file after $signal" >&2; exit 1; }
+  done
+done
+
+echo "=== retrying publication keeps a complete .part without retransmission ==="
+rm -f "$remote_bundle"
+cp "$bundle" "$remote_bundle.part"
+if PUBLISH_SIGNAL=HUP MAX_ATTEMPTS=1 push > "$work/retry-publish.out" 2>&1; then
+  echo "unexpected publication after HUP" >&2
+  exit 1
+fi
+[ ! -e "$remote_bundle" ]
+cmp "$bundle" "$remote_bundle.part"
+grep -q "keeping partial for retry" "$work/retry-publish.out"
+if grep -Eq '^(Uploading|Resuming upload)' "$work/retry-publish.out"; then
+  echo "unexpected retransmission of a complete partial" >&2
+  exit 1
+fi
+MAX_ATTEMPTS=1 push
+cmp "$bundle" "$remote_bundle"
+rm -f "$remote_bundle.part"
+
+echo "=== a stale concurrent writer cannot truncate a published bundle ==="
+rm -f "$remote_bundle"
+if INTERRUPT_UPLOAD=1 RACE_PUSH="$pusher" RACE_BUNDLE="$bundle" RACE_FINAL="$remote_bundle" MAX_ATTEMPTS=1 push; then
+  echo 'expected an interrupted stale writer' >&2
+  exit 1
+fi
+cmp "$bundle" "$remote_bundle.verified"
+cmp "$bundle" "$remote_bundle"
+rm -f "$remote_bundle" "$remote_bundle.verified" "$remote_bundle.part"
+
+echo "=== a dropped first push resumes across invocations ==="
+if INTERRUPT_UPLOAD=1 MAX_ATTEMPTS=1 push; then
+  echo 'expected an interrupted upload' >&2
+  exit 1
+fi
+[ ! -e "$remote_bundle" ]
+[ "$(wc -c < "$remote_bundle.part")" -eq 1000 ]
+# A concurrent uploader can keep its descriptor open across publication.
+exec 9>> "$remote_bundle.part"
+push > "$work/retry.out"
+printf stale >&9
+exec 9>&-
+grep -q 'Resuming upload from byte 1000' "$work/retry.out"
+cmp "$bundle" "$remote_bundle"
 
 echo "=== a partial remote file is resumed, not restarted ==="
 rm -f "$remote_bundle" "$remote_bundle.sha256"
