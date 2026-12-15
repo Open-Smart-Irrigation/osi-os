@@ -1193,7 +1193,7 @@ export class Simulator {
           for (const device of this.devices) if (device.type_id === 'STREGA_VALVE' && device.irrigation_zone_id === id) rescheduleSkipTodayRollover(this.planPort(), device.deveui);
           return result;
         }
-        catch (error) { return fail(Number((error as {status?: number}).status ?? 422), (error as Error).message); }
+        catch (error) { return fail(Number((error as {status?: number}).status ?? 422), (error as {code?: string}).code ?? (error as Error).message); }
       }
       if (part === 'calibration' && method === 'POST') {
         const rate = Number(body.measuredFlowRateLpm);

@@ -1,6 +1,7 @@
 import type {IrrigationZone} from '../../src/types/farming';
 import {zoneFixture, iso} from '../fixtures';
 import {normalizeEntityName} from '../../src/utils/entityName';
+import {requireTimezone} from './preferences';
 
 type Body = Record<string, unknown>;
 export type FarmState = {zones: IrrigationZone[]; nextZoneId: number; now: number; settings: {defaultTimezone: string; gatewayTimezone: string}};
@@ -32,7 +33,7 @@ export function configureZone(zone: IrrigationZone, body: Body, now: number): Ir
   };
   const patch: Record<string, unknown> = {};
   for (const [input, output] of Object.entries(fields)) if (input in body) {
-    const value = body[input];
+    const value = input === 'timezone' ? requireTimezone(body[input], input) : body[input];
     if ((input === 'areaM2' && value != null && !(Number(value) > 0)) ||
       (input === 'irrigationEfficiencyPct' && value != null && !(Number(value) > 0 && Number(value) <= 100))) {
       throw Object.assign(new Error('invalid'), {status: 422});
