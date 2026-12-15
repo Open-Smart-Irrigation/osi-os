@@ -27,6 +27,7 @@ function backups(g, count, mb) {
 test('B1: exactly the retained copies: refused before any change, the tree byte-identical', () => {
   const g = gateway({ layout: 'linked' });
   try {
+    fs.writeFileSync(path.join(g.srv, '.payload-swap.js'), '// installed version\n');
     backups(g, 3, 20);
     g.setCapacityKb(g.usedKb() + 30 * MB);
     const before = g.manifest();
@@ -41,12 +42,15 @@ test('B1: exactly the retained copies: refused before any change, the tree byte-
 test('B1: copies beyond the retained three supply the space: passes, and the late gate passes after the prune', () => {
   const g = gateway({ layout: 'linked' });
   try {
+    fs.unlinkSync(path.join(g.srv, '.payload-swap.js'));
     backups(g, 5, 20);
     g.setCapacityKb(g.usedKb() + 30 * MB);
     const r = runPrefix(g, AFTER_SETTINGS, 'stage_command_ledger_dependency\nrun_schema_migration || exit $?\necho RAN', { MIGRATE_MIN_FREE_MARGIN_MB: '40' });
     const out = r.stdout + r.stderr;
     assert.equal(r.status, 0, out);
     assert.match(out, /RAN/, out);
+    assert.deepEqual(fs.readFileSync(path.join(g.srv, '.payload-swap.js')),
+      fs.readFileSync(require.resolve('./deploy-payload-swap')));
     assert.doesNotMatch(out, /insufficient disk/);
     assert.match(out, /--- Stop Node-RED for schema migration ---/);
     assert.equal(fs.readdirSync(g.backups).filter((f) => f.startsWith('farming.db.premigrate-2026110')).length, 3, 'the prune kept the newest three');
@@ -203,9 +207,6 @@ function cutFactoryRetry(g) {
   return { live: live.join(','), head: String(head), pending: path.join(g.srv, 'payloads', RETRY, 'pending-switch.json') };
 }
 
-// The published swap helper is the one file the deploy changes before this.
-const gatewayTree = (g) => Object.fromEntries(Object.entries(g.manifest()).filter(([rel]) => rel !== 'srv/node-red/.payload-swap.js'));
-
 for (const [label, lose, kept] of [
   ['the marker is missing', (g) => fs.rmSync(markerOf(g)), [SERVED]],
   ['the marker is stale and its capture is gone', (g) => fs.rmSync(path.join(g.srv, 'payloads', SERVED), { recursive: true }), []],
@@ -215,10 +216,13 @@ for (const [label, lose, kept] of [
     try {
       const { live, head, pending } = cutFactoryRetry(g);
       lose(g);
+      // Exercise both an image without a boot helper and an older installed copy.
+      const helper = path.join(g.srv, '.payload-swap.js');
+      if (!kept.length) fs.writeFileSync(helper, '// installed version\n', { mode: 0o600 });
       // The boot holds this state for the owner; the deploy must not end that.
       assert.match(swapHelper.bootSchemaDecision(g.srv, g.gui, head, live), /the schema the served flows ran on cannot be established/);
       assert.equal(swapHelper.readPayloadState(g.srv).state, 'held');
-      const before = gatewayTree(g);
+      const before = g.manifest();
       const record = fs.readFileSync(pending, 'utf8');
 
       const r = runPrefix(g, RECAPTURE_END, 'echo PREFIX_REACHED');
@@ -236,7 +240,7 @@ for (const [label, lose, kept] of [
       assert.match(r.stderr, /refusing before any file is replaced/);
       assert.doesNotMatch(r.stderr, /[Rr]un the deploy again|remove that pending-switch|rm -f/);
       assert.equal(swapHelper.readPayloadState(g.srv).state, 'held', 'the hold stands');
-      assert.deepEqual(gatewayTree(g), before, 'the gateway-side tree is byte-identical');
+      assert.deepEqual(g.manifest(), before, 'the gateway-side tree is byte-identical');
     } finally { g.cleanup(); }
   });
 }
