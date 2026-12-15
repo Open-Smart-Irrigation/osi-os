@@ -218,6 +218,8 @@ test('migration upgrades the worker of the previous schema fingerprint, but no o
   const previousSchemaFingerprint = 'a2a455a7ab2279dd51b66390173bcede6e3460c0785208d9ffbc1b737ce79092';
   const flows = JSON.parse(serialize(migrator.EXPECTED_NODES));
   const worker = flows.find((node) => node.id === 'journal-v2-replication-worker');
+  worker.func = source('scripts/fixtures/journal-v2-worker-before-722.txt').toString().trimEnd();
+  assert.deepEqual(migrator.migrate(serialize(flows)), serialize(migrator.EXPECTED_NODES));
   worker.func = worker.func.replace(migrator.SCHEMA_FINGERPRINT, previousSchemaFingerprint);
 
   assert.equal(
