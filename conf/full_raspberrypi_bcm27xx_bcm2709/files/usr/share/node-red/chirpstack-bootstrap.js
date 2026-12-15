@@ -203,17 +203,12 @@ async function getOrCreateProfileWithCodec(client, tenantId, name, description, 
   const existing = profiles.find((profile) => profile.name === name);
   if (existing) {
     if (desiredCodecScript) {
-      const existingProfile = await client.getDeviceProfile(existing.id);
-      // keepExistingCodec: a profile that already runs a JS codec keeps it. Used
-      // for the Kiwi and Clover profiles, which older gateways set up by hand
-      // with the vendor's own decoder; replacing it would change the decoded
-      // field names under devices that already report.
-      if (options.keepExistingCodec && existingProfile
-        && Number(existingProfile.getPayloadCodecRuntime()) === 2
-        && normalizeCodecScript(existingProfile.getPayloadCodecScript())) {
-        console.log(`  ✓ Profile exists: "${name}" (${existing.id}), keeps its own codec`);
+      if (options.keepExistingCodec) {
+        const result = await ensureProfileCodec(client, existing.id, name, desiredCodecScript);
+        if (result === 'missing') throw new Error(`Profile disappeared during bootstrap: ${name}`);
         return existing.id;
       }
+      const existingProfile = await client.getDeviceProfile(existing.id);
       const existingCodecRuntime = existingProfile && typeof existingProfile.getPayloadCodecRuntime === 'function'
         ? Number(existingProfile.getPayloadCodecRuntime())
         : null;
@@ -1161,17 +1156,7 @@ async function ensureProfileCodec(client, profileId, label, codecScript) {
     console.log(`  ✓ ${label} profile ${profileId} keeps its codec`);
     return 'kept';
   }
-  await client.updateDeviceProfile({
-    id: profileId,
-    tenantId: profileGetter(profile, 'getTenantId'),
-    name: profileGetter(profile, 'getName'),
-    description: profileGetter(profile, 'getDescription'),
-    region: CFG.region,
-    uplinkInterval: profileGetter(profile, 'getUplinkInterval') || 3600,
-    deviceStatusReqInterval: profileGetter(profile, 'getDeviceStatusReqInterval') || 1,
-    autoDetectMeasurements: true,
-    payloadCodecScript: normalizeCodecScript(codecScript)
-  });
+  await client.setDeviceProfileCodec(profile, normalizeCodecScript(codecScript));
   console.log(`  ~ ${label} profile ${profileId}: Tektelic codec attached`);
   return 'attached';
 }
