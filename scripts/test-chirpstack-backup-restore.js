@@ -732,10 +732,19 @@ echo 123
     assert.equal(fs.existsSync(g.p('redis.running')), false, 'unattempted service stays stopped');
     assert.doesNotMatch(fs.readFileSync(g.p('calls'), 'utf8'), /redis start/);
   });
+  for (const running of ['chirpstack', 'redis', 'unknown']) test(`${label}: failed stop with absent Redis dump and ${running} probe`, t => {
+    const g = gateway(t); g.backup(); fs.unlinkSync(g.live('chirpstack.redis'));
+    for (const name of ['chirpstack', 'redis']) if (running !== name) fs.unlinkSync(g.p(name + '.running'));
+    if (running === 'unknown') fs.writeFileSync(g.p('bin/pidof'), '#!/bin/sh\nexit 2\n');
+    const r = g.run('restore', { STOP_ERROR: 'chirpstack' }); bad(r);
+    assert.match(r.stdout, /original inventory verified; service stop unverified/);
+    assert.doesNotMatch(r.stdout, /services remain stopped/);
+  });
   test(`${label}: failure during move with absent Redis restores inventory without starting`, t => {
     const g = gateway(t); g.backup(); fs.unlinkSync(g.live('chirpstack.redis'));
     const main = fs.readFileSync(g.live('chirpstack.sqlite'));
     const r = g.run('restore', { FAIL_MOVE: 'chirpstack.sqlite-wal' }); bad(r);
+    assert.match(r.stdout, /services remain stopped/);
     assert.match(r.stdout, /ROLLED BACK:/); assert.deepEqual(fs.readFileSync(g.live('chirpstack.sqlite')), main);
     assert.equal(fs.existsSync(g.p('srv/backup/.chirpstack-maintenance.lock')), false);
     assert.doesNotMatch(fs.readFileSync(g.p('calls'), 'utf8'), /start/);
