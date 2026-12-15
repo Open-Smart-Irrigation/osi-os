@@ -504,15 +504,22 @@ async function verifyOldCodecV3Dropped() {
     { payload: uplinkEvent(V3_HEALTHY_R2_OPEN, OLD_CODEC_V3_OBJECT, 80) }, telemetryOpts);
   assert.strictEqual(droppedTelemetry.result, null, 'Build Telemetry drops the old-codec V3 uplink');
   assert.strictEqual(opened, 0, 'Build Telemetry dropped it before reading any configuration');
-  for (const [label, frame, object] of [
-    ['valid V3', V3_HEALTHY_R2_OPEN, shippedObject(V3_HEALTHY_R2_OPEN)],
-    ['V1', V1_FRAME, shippedObject(V1_FRAME)],
-    ['stock MOD3', STOCK_MOD3, shippedObject(STOCK_MOD3)]
+  const setTemp = db.prepare('UPDATE devices SET temp_enabled = ? WHERE deveui = ?');
+  for (const [label, frame, object, expected, enabled = 1] of [
+    ['V1', V1_FRAME, shippedObject(V1_FRAME), null],
+    ['V2', V2_FRAME, shippedObject(V2_FRAME), null],
+    ['valid V3', V3_HEALTHY_R2_OPEN, shippedObject(V3_HEALTHY_R2_OPEN), null],
+    ['explicit', V1_FRAME, { ...shippedObject(V1_FRAME), TempC1: 18.5 }, 18.5],
+    ['zero', V2_FRAME, { ...shippedObject(V2_FRAME), TempC1: 0 }, 0],
+    ['disabled', V1_FRAME, { ...shippedObject(V1_FRAME), TempC1: 18.5 }, null, 0],
+    ['stock MOD3', STOCK_MOD3, shippedObject(STOCK_MOD3), 202]
   ]) {
+    setTemp.run(enabled, V3_EUI);
     const out = await runShipped(db, '8809bb5239dfb3d4', { payload: uplinkEvent(frame, object, 81) }, telemetryOpts);
     assert(out.result && typeof out.result.payload === 'string', label + ' still reaches the cloud telemetry mirror');
     const body = JSON.parse(out.result.payload);
     assert.strictEqual(body.deviceType, 'DRAGINO_LSN50', label + ' device type');
+    assert.strictEqual(body.ext_temperature_c, expected, label + ' telemetry temperature');
     assert.strictEqual(body.bat_v, 3.3, label + ' battery comes from the frame the codec read');
   }
   assert(opened > 0, 'the control uplinks did read the device configuration');
