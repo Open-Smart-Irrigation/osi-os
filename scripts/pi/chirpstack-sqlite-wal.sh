@@ -907,7 +907,15 @@ while :; do
 done
 RECOVERY_END
     else
-        log "echo 'RECOVERY: original inventory verified; services remain stopped; retry restore.sh'" >&2
+        cat >&2 <<'RECOVERY_STATUS'
+recovery_running chirpstack; cs_status=$?
+recovery_running redis-server; redis_status=$?
+if [ "$cs_status:$redis_status" = 1:1 ]; then
+    echo 'RECOVERY: original inventory verified; services remain stopped; retry restore.sh'
+else
+    echo 'RECOVERY: original inventory verified; service stop unverified; check ChirpStack and Redis before retrying restore.sh'
+fi
+RECOVERY_STATUS
     fi
     if [ -n "$TMP" ]; then
         quote_path "$TMP"; log "rm -rf $QUOTED || recovery_fail 'cleanup verified recovery snapshot'" >&2
@@ -1035,7 +1043,13 @@ finish() {
             ERROR="$ERROR; original live set unverified"
             report_recovery
         elif ! restartable_live; then
-            log 'RECOVERY: original inventory verified; services remain stopped; retry restore.sh'
+            process_running chirpstack; cs_status=$?
+            process_running redis; redis_status=$?
+            if [ "$cs_status:$redis_status" = 1:1 ]; then
+                log 'RECOVERY: original inventory verified; services remain stopped; retry restore.sh'
+            else
+                log 'RECOVERY: original inventory verified; service stop unverified; check ChirpStack and Redis before retrying restore.sh'
+            fi
         elif ! start_services; then
             ERROR="$ERROR; recovery service start failed"
             RECOVERY_INCOMPLETE=1
