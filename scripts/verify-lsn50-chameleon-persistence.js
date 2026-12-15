@@ -484,6 +484,8 @@ async function verifyOldCodecV3Dropped() {
     ['stock MOD3', STOCK_MOD3, 2, shippedObject(STOCK_MOD3), undefined],
     ['V1', V1_FRAME, 2, shippedObject(V1_FRAME), 1],
     ['V2', V2_FRAME, 2, shippedObject(V2_FRAME), 2],
+    ['V3', V3_HEALTHY_R2_OPEN, 2, shippedObject(V3_HEALTHY_R2_OPEN), 3],
+    ['V3 with explicit temperature', V3_HEALTHY_R2_OPEN, 2, { ...shippedObject(V3_HEALTHY_R2_OPEN), TempC1: 17 }, 3],
     ['V3-tagged, 40 bytes (stock per the codec)', V3_HEALTHY_R2_OPEN.slice(0, 40), 2, shippedObject(V3_HEALTHY_R2_OPEN.slice(0, 40)), undefined],
     ['V3 bytes on another port', V3_HEALTHY_R2_OPEN, 3, OLD_CODEC_V3_OBJECT, undefined]
   ];
@@ -492,6 +494,7 @@ async function verifyOldCodecV3Dropped() {
     assert(out.result && out.result.formattedData, label + ' passes Decode LSN50');
     assert.strictEqual(out.result.formattedData.chameleonPayloadVersion, version, label + ' payload version');
     assert.strictEqual(out.result.formattedData.isChameleon, version === undefined ? undefined : true, label + ' Chameleon flag');
+    if (version) assert.strictEqual(out.result.formattedData.tempC1, object.TempC1 ?? null, label + ' temperature');
   }
 
   // 4. "Build Telemetry": no cloud message for the old-codec V3 uplink, and no database access.
