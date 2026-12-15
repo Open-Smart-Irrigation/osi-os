@@ -192,7 +192,10 @@ CLI_TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$CLI_TMP_DIR"' 0 1 2 15
 CLI_HELPER="$CLI_TMP_DIR/osi-gateway-identity.sh"
 CLI_UCI_LOG="$CLI_TMP_DIR/uci.log"
-cp "$HELPER" "$CLI_HELPER"
+mkdir "$CLI_TMP_DIR/config"
+touch "$CLI_TMP_DIR/config/osi-server"
+sed "s|/etc/config|$CLI_TMP_DIR/config|g" "$HELPER" > "$CLI_HELPER"
+printf '%s\n' 'example=temporary' > "$CLI_TMP_DIR/foreign"
 
 cat > "$CLI_TMP_DIR/sh" <<'EOF'
 #!/bin/sh
@@ -204,6 +207,14 @@ cat > "$CLI_TMP_DIR/uci" <<'EOF'
 
 printf '%s\n' "$*" >> "$GATEWAY_IDENTITY_TEST_UCI_LOG"
 
+if [ "$1" = "-c" ]; then
+    config="$2"
+    shift 2
+    [ "$1" = "-t" ] || exit 1
+    shift 2
+    package="${3%%.*}"
+    [ "$config/$package" -ef "$GATEWAY_IDENTITY_TEST_ROOT/config/osi-server" ] || exit 1
+fi
 if [ "$1" = "-q" ]; then
     shift
 fi
@@ -217,6 +228,13 @@ case "$1:$2" in
         ;;
     'get:chirpstack-concentratord.@sx1301[0].gateway_id')
         ;;
+    set:*.cloud.device_eui_source=*)
+        [ "${FAIL_SOURCE_WRITE:-0}" = 0 ] || exit 1
+        ;;
+    commit:osi-server)
+        # A normal package commit consumes all staged options.
+        : > "$GATEWAY_IDENTITY_TEST_ROOT/foreign"
+        ;;
     set:*|delete:*|commit:*)
         ;;
     *)
@@ -227,7 +245,7 @@ EOF
 
 chmod 755 "$CLI_HELPER" "$CLI_TMP_DIR/sh" "$CLI_TMP_DIR/uci"
 if ! CLI_OUTPUT="$(
-    GATEWAY_IDENTITY_TEST_UCI_LOG="$CLI_UCI_LOG" \
+    GATEWAY_IDENTITY_TEST_ROOT="$CLI_TMP_DIR" GATEWAY_IDENTITY_TEST_UCI_LOG="$CLI_UCI_LOG" \
     PATH="$CLI_TMP_DIR:$PATH" \
     "$CLI_HELPER" heal
 )"; then
@@ -244,8 +262,19 @@ ACTIVE_GATEWAY_READS="$(awk '
     END { print count + 0 }
 ' "$CLI_UCI_LOG")"
 assert_eq "3" "$ACTIVE_GATEWAY_READS" "CLI heal executes resolve, repair, then resolve"
-assert_contains "$(cat "$CLI_UCI_LOG")" \
-    "-q set osi-server.cloud.device_eui=AABBCCDDEEFF0011" \
-    "CLI heal persists the resolved EUI"
+assert_eq 'example=temporary' "$(cat "$CLI_TMP_DIR/foreign")" "CLI heal preserves foreign staged changes"
+identity_package="$(awk '$6 == "set" && $7 ~ /[.]cloud.device_eui=AABBCCDDEEFF0011$/ { split($7, a, /[.]/); print a[1] }' "$CLI_UCI_LOG")"
+[ -n "$identity_package" ] && [ "$identity_package" != osi-server ] || fail "identity writes need a private package"
+assert_contains "$(cat "$CLI_UCI_LOG")" "-q commit $identity_package" "CLI heal commits only the private package"
+assert_eq "osi-server" "$(ls -A "$CLI_TMP_DIR/config")" "private staging cleanup"
+
+if FAIL_SOURCE_WRITE=1 GATEWAY_IDENTITY_TEST_ROOT="$CLI_TMP_DIR" \
+    GATEWAY_IDENTITY_TEST_UCI_LOG="$CLI_TMP_DIR/failure.log" PATH="$CLI_TMP_DIR:$PATH" "$CLI_HELPER" heal; then
+    fail "CLI heal accepted a failed identity write"
+fi
+if grep -q 'commit ' "$CLI_TMP_DIR/failure.log"; then
+    fail "CLI heal committed an incomplete identity"
+fi
+assert_eq "osi-server" "$(ls -A "$CLI_TMP_DIR/config")" "failed staging cleanup"
 
 printf '%s\n' "PASS: gateway identity heal ordering and state propagation"
