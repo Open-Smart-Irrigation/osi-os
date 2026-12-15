@@ -16,9 +16,15 @@ these ceilings:
 |---|---:|---|
 | Per-read input rows | 30,000 | One source-window's SQL candidates plus carried date-margin rows, including nulls |
 | Per-read input cells | 200,000 | Those candidates multiplied by the device's selected SQL fields, including legacy aliases |
-| Request input work | 5,000,000 rows / 40,000,000 cells | Newly fetched candidates across every source, card and zone; margin rows count once per source-window sequence |
+| Request input work | 5,000,000 rows / 40,000,000 cells | Newly fetched `device_data` candidates across every source, card and zone; margin rows count once per source-window sequence |
 | Output rows / aggregate cells | 200,000 | Actual output expansion, plus preflight of empty source/channel/bucket cells and potential pF |
 | CSV bytes | 8 MiB | Actual encoded UTF-8, including BOM, header, CSV escaping and newlines |
+
+The request input work ceiling covers only `device_data` reads. Both raw and
+aggregate exports look up the latest Chameleon array ID per device with
+`MAX(recorded_at)` on `chameleon_readings`. That lookup can scan every matching
+reading in the requested range, even if the first measurement read then
+exceeds the limit and the export returns HTTP 413.
 
 Options can lower these limits for tests or smaller callers; they cannot raise
 them. Output and request work share a budget across the response. Input memory
