@@ -77,6 +77,7 @@ remote_run() {
 }
 
 remote_part="$remote_bundle.part"
+digest_mismatch=42
 
 # A stale uploader may still hold the shared partial file open. Renaming
 # that inode would let it change published bytes, so verify a private copy.
@@ -88,7 +89,7 @@ publish_bundle() {
     trap 'exit 1' HUP INT TERM
     cp '$remote_part' \"\$candidate\" || exit 1
     digest=\$(sha256sum \"\$candidate\") || exit 1
-    [ \"\${digest%% *}\" = '$local_sha' ] || exit 1
+    [ \"\${digest%% *}\" = '$local_sha' ] || exit $digest_mismatch
     mv -f \"\$candidate\" '$remote_bundle' || exit 1
     rm -f '$remote_part'
   "
@@ -123,6 +124,11 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
     if publish_bundle; then
       uploaded_ok=1
       break
+    elif [ "$?" -ne "$digest_mismatch" ]; then
+      # Only a digest mismatch warrants discarding a complete transfer.
+      echo "WARN: publication failed on attempt $attempt; keeping partial for retry" >&2
+      attempt=$((attempt + 1))
+      continue
     fi
     remote_run "rm -f '$remote_part'"
     existing_size=0

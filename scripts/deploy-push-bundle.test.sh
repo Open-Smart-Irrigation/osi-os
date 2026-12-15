@@ -130,6 +130,23 @@ for signal in HUP INT TERM; do
     [ "$file" = "$remote_bundle.part" ] || { echo "leaked $file after $signal" >&2; exit 1; }
   done
 done
+
+echo "=== retrying publication keeps a complete .part without retransmission ==="
+rm -f "$remote_bundle"
+cp "$bundle" "$remote_bundle.part"
+if PUBLISH_SIGNAL=HUP MAX_ATTEMPTS=1 push > "$work/retry-publish.out" 2>&1; then
+  echo "unexpected publication after HUP" >&2
+  exit 1
+fi
+[ ! -e "$remote_bundle" ]
+cmp "$bundle" "$remote_bundle.part"
+grep -q "keeping partial for retry" "$work/retry-publish.out"
+if grep -Eq '^(Uploading|Resuming upload)' "$work/retry-publish.out"; then
+  echo "unexpected retransmission of a complete partial" >&2
+  exit 1
+fi
+MAX_ATTEMPTS=1 push
+cmp "$bundle" "$remote_bundle"
 rm -f "$remote_bundle.part"
 
 echo "=== a stale concurrent writer cannot truncate a published bundle ==="
