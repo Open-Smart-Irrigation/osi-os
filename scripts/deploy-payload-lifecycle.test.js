@@ -587,6 +587,7 @@ export SWAP_ROOT SWAP_JS NODE_RED_STATE_FILE NODE_RED_LOG
 ${swapCallFunction()}
 ${identity}
 ${payload}
+install_swap_helper() { :; }
 wait_for_node_red_health() { echo 'OK: rollback Node-RED readiness confirmed' >&2; return 0; }
 cleanup() { :; }
 restart_node_red() {

@@ -3429,15 +3429,22 @@ same_fs_or_die /srv/node-red "$PAYLOADS_ROOT"
 # A damaged database is refused here, before anything on the gateway changes.
 check_live_db_readonly || exit 1
 gateway_state_preflight || exit 1
-# node-red.init runs this copy at start to finish a switch a power cut
-# interrupted; it is in place before this deploy changes any live link.
-swap_stage="$(mktemp /srv/node-red/.payload-swap.js.osi-stage.XXXXXX)"
-if ! { cp "$SWAP_JS" "$swap_stage" && node --check < "$swap_stage" &&
-       publish_boot_file "$swap_stage" /srv/node-red/.payload-swap.js 644; }; then
-    rm -f "$swap_stage"
-    echo "ERROR: could not keep the payload swap helper for node-red.init; refusing before any file is replaced" >&2
-    exit 1
-fi
+# Preflights use the private download. Only a restart or a new init needs
+# the durable copy, so a later staging refusal must not publish it.
+node --check "$SWAP_JS" || exit 1
+swap_helper_installed=0
+install_swap_helper() {
+    local swap_stage
+    [ "$swap_helper_installed" = 0 ] || return 0
+    swap_stage="$(mktemp /srv/node-red/.payload-swap.js.osi-stage.XXXXXX)" || return 1
+    if ! { cp "$SWAP_JS" "$swap_stage" && node --check < "$swap_stage" &&
+           publish_boot_file "$swap_stage" /srv/node-red/.payload-swap.js 644; }; then
+        rm -f "$swap_stage"
+        echo "ERROR: could not keep the payload swap helper for node-red.init" >&2
+        return 1
+    fi
+    swap_helper_installed=1
+}
 echo "OK"
 
 # legacy capture preflight begin
@@ -3483,6 +3490,7 @@ if recovery_hold_present; then
     # Leave the owed pair untouched until the new checker and init are installed.
     echo "HELD: deferring owed health check ($owed_plan) until the retirement payload is installed; writers remain stopped"
 elif [ -n "$owed_plan" ]; then
+    install_swap_helper || exit 1
     owed_payload="${owed_plan%%|*}"
     owed_rest="${owed_plan#*|}"
     owed_migrated="${owed_rest%%|*}"
@@ -4599,6 +4607,7 @@ if [ -e /etc/uci-defaults/98_osi_node_red_seed ]; then
 fi
 
 # Publish dependencies before their consumers; each file uses atomic publication.
+install_swap_helper || exit 1
 fetch_required "Database recovery hold policy" \
     "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-db-integrity/recovery-hold.js" \
     "/usr/share/node-red/osi-db-integrity/recovery-hold.js" 644 || exit 1
