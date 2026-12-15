@@ -100,7 +100,7 @@ test('an SQLite open or lock failure never selects an older backup', async t => 
   const previousPath = process.env.PATH;
   t.after(() => { process.env.PATH = previousPath; });
   process.env.PATH = dir + ':' + previousPath;
-  for (const result of ['database is locked (5)', 'unable to open database file (14)']) {
+  for (const result of ['database is locked (5)', 'unable to open database file (14)', 'malformed (10)']) {
     fs.writeFileSync(path.join(dir, 'sqlite3'), `#!/bin/sh\nprintf '%s\n' 'Error: ${result}' >&2\nexit 1\n`, { mode: 0o755 });
     await assert.rejects(runBootIntegrityCheck(dbPath), /restoration refused/);
     assert.deepEqual(fs.readFileSync(dbPath), original);
@@ -262,4 +262,111 @@ test('the service wrapper propagates the check failure even when logger succeeds
   const source = fs.readFileSync(path.join(__dirname, '../../../../etc/init.d/osi-db-integrity'), 'utf8');
   const result = spawnSync('sh', ['-c', source + '\nnode() { return 47; }; logger() { :; }; start']);
   assert.equal(result.status, 47);
+});
+
+// Change only the index entry. The table and the index are each structurally
+// valid, so quick_check cannot see that the values disagree.
+function mismatchedBackup(dbPath) {
+  const file = makeBackup(dbPath, '2026-07-01');
+  execFileSync('sqlite3', [file, "UPDATE t SET x='alpha'; CREATE INDEX by_x ON t(x);"], EXEC_OPTS);
+  const bytes = fs.readFileSync(file);
+  const index = bytes.lastIndexOf('alpha');
+  assert.ok(index > bytes.indexOf('alpha'));
+  bytes.write('bravo', index);
+  fs.writeFileSync(file, bytes);
+  const check = pragma => execFileSync('sqlite3', [file, 'PRAGMA ' + pragma], EXEC_OPTS).trim();
+  assert.equal(check('quick_check'), 'ok');
+  assert.match(check('integrity_check'), /missing from index by_x/);
+  return file;
+}
+
+for (const fallback of [true, false]) {
+  test('full staged validation rejects the newest backup and ' +
+    (fallback ? 'restores the next valid copy' : 'preserves all evidence under the hold'), async t => {
+    const dir = scratch();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const dbPath = makeDb(dir);
+    const older = makeBackup(dbPath, '2026-01-01');
+    if (!fallback) fs.writeFileSync(older + '-wal', 'not standalone');
+    const newest = mismatchedBackup(dbPath);
+    fs.writeFileSync(dbPath, Buffer.alloc(8192, 0xff));
+    for (const suffix of ['-wal', '-shm', '-journal']) fs.writeFileSync(dbPath + suffix, 'evidence');
+    const originals = fs.readdirSync(dir).map(name => [path.join(dir, name), fs.readFileSync(path.join(dir, name))]);
+    const warnings = [];
+    t.mock.method(console, 'error', line => warnings.push(line));
+    const result = await runBootIntegrityCheck(dbPath);
+    assert.equal(result.status, fallback ? 'recovered' : 'unrecoverable');
+    assert.ok(warnings.some(line => line.includes(newest) && /integrity_check.*missing from index by_x/.test(line)));
+    if (fallback) {
+      assert.equal(result.restoredFrom, older);
+      assert.deepEqual(fs.readFileSync(dbPath), fs.readFileSync(older));
+      assert.equal(fs.existsSync(dbPath + '.osi-recovery'), false);
+    } else {
+      assert.ok(warnings.some(line => line.includes(older) && line.includes('-wal')));
+      assert.equal((await runBootIntegrityCheck(dbPath)).status, 'held');
+      assert.equal(JSON.parse(fs.readFileSync(result.stampPath)).event, 'unrecoverable');
+    }
+    for (const [file, bytes] of originals) {
+      const target = fallback && !file.includes('.bak-') ? file.replace(dbPath, result.quarantinedTo) : file;
+      assert.deepEqual(fs.readFileSync(target), bytes, target);
+    }
+    assert.ok(!fs.readdirSync(dir).some(name => name.startsWith('.integrity-restore-')));
+  });
+}
+
+test('changes to live evidence during staged validation stop publication', async t => {
+  const dir = scratch();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dbPath = makeDb(dir);
+  const backup = makeBackup(dbPath, '2026-01-01');
+  const damaged = Buffer.alloc(8192, 0xff);
+  fs.writeFileSync(dbPath, damaged);
+  const copy = fs.copyFileSync;
+  t.mock.method(fs, 'copyFileSync', (source, ...args) => {
+    copy(source, ...args);
+    if (source === backup) fs.writeFileSync(dbPath + '-wal', 'late write');
+  });
+  await assert.rejects(runBootIntegrityCheck(dbPath), /live database set changed/);
+  assert.deepEqual(fs.readFileSync(dbPath), damaged);
+  assert.equal(fs.readFileSync(dbPath + '-wal', 'utf8'), 'late write');
+  assert.equal((await runBootIntegrityCheck(dbPath)).status, 'held');
+});
+
+test('a corrupt WAL database with no sidecars stays sidecar-free under the hold', async t => {
+  const dir = scratch();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dbPath = makeWalDb(dir);
+  corrupt(dbPath);
+  const original = fs.readFileSync(dbPath);
+  const sidecars = () => fs.readdirSync(dir).filter(name => /-(wal|shm|journal)$/.test(name));
+  assert.deepEqual(sidecars(), []);
+  assert.equal((await runBootIntegrityCheck(dbPath)).status, 'unrecoverable');
+  assert.deepEqual(sidecars(), []);
+  assert.deepEqual(fs.readFileSync(dbPath), original);
+});
+
+test('uncoded SQLite corruption messages allow fallback to an older backup', async t => {
+  const previousPath = process.env.PATH;
+  t.after(() => { process.env.PATH = previousPath; });
+  for (const message of ['database disk image is malformed', 'file is not a database']) {
+    const dir = scratch();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    process.env.PATH = previousPath;
+    const dbPath = makeDb(dir);
+    const older = makeBackup(dbPath, '2026-01-01');
+    makeCorruptBackup(dbPath, '2026-02-01');
+    corrupt(dbPath);
+    fs.writeFileSync(path.join(dir, 'sqlite3'), `#!/bin/sh
+case "$*" in
+  *integrity_check*) if [ ! -f "$0.seen" ]; then
+    touch "$0.seen"
+    echo "Error: ${message}" >&2
+    exit 1
+  fi ;;
+esac
+PATH="${previousPath}" exec sqlite3 "$@"
+`, { mode: 0o755 });
+    process.env.PATH = dir + ':' + previousPath;
+    assert.equal((await runBootIntegrityCheck(dbPath)).restoredFrom, older);
+  }
 });
