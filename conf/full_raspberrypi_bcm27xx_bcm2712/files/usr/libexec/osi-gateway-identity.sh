@@ -207,23 +207,32 @@ gateway_identity_repair_concentratord_config() {
     uci commit chirpstack-concentratord
 }
 
-gateway_identity_persist() {
-    local eui source confidence verified
-    eui="$GATEWAY_IDENTITY_DEVICE_EUI"
-    source="$GATEWAY_IDENTITY_DEVICE_EUI_SOURCE"
-    confidence="$GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE"
+gateway_identity_persist() (
+    local dir package verified
+    [ -n "$GATEWAY_IDENTITY_DEVICE_EUI" ] || return 1
+
+    # UCI -t still reads the default delta directory. Give this transaction
+    # its own package name too. UCI commits through the symlink's real path,
+    # so keep its temporary file on the same filesystem as osi-server.
+    dir="$(mktemp -d /etc/config/.osi-identity-XXXXXX)" || return 1
+    trap 'rm -rf "$dir"' EXIT
+    package="${dir##*/.}"
+    ln -s ../osi-server "$dir/$package" || return 1
+    identity_uci() {
+        uci -c "$dir" -t "$dir/delta" -q "$@"
+    }
+
+    identity_uci set "$package.cloud.device_eui=$GATEWAY_IDENTITY_DEVICE_EUI" || return 1
+    identity_uci set "$package.cloud.device_eui_source=$GATEWAY_IDENTITY_DEVICE_EUI_SOURCE" || return 1
+    identity_uci set "$package.cloud.device_eui_confidence=$GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE" || return 1
     verified="$GATEWAY_IDENTITY_DEVICE_EUI_LAST_VERIFIED_AT"
-    [ -n "$eui" ] || return 1
-    uci -q set osi-server.cloud.device_eui="$eui"
-    uci -q set osi-server.cloud.device_eui_source="$source"
-    uci -q set osi-server.cloud.device_eui_confidence="$confidence"
     if [ -n "$verified" ]; then
-        uci -q set osi-server.cloud.device_eui_last_verified_at="$verified"
-    else
-        uci -q delete osi-server.cloud.device_eui_last_verified_at 2>/dev/null || true
+        identity_uci set "$package.cloud.device_eui_last_verified_at=$verified" || return 1
+    elif identity_uci get "$package.cloud.device_eui_last_verified_at" >/dev/null; then
+        identity_uci delete "$package.cloud.device_eui_last_verified_at" || return 1
     fi
-    uci commit osi-server
-}
+    identity_uci commit "$package"
+)
 
 gateway_identity_heal() {
     gateway_identity_resolve || return 1
