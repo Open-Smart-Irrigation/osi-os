@@ -1,0 +1,80 @@
+return (async () => {
+const helperLoad = osiLib.require('journal-replication');
+if (!helperLoad.ok) {
+  node.error('Journal V2 replication helper unavailable: ' + helperLoad.error, msg);
+  return null;
+}
+const replication = helperLoad.value;
+const fs = global.get('fs');
+if (!fs) {
+  node.error('Journal V2 replication fs global is unavailable', msg);
+  return null;
+}
+const identityStatePath = '/var/run/osi-identity-restart.json';
+let identityBlock = null;
+try {
+  if (fs.existsSync(identityStatePath)) {
+    JSON.parse(fs.readFileSync(identityStatePath, 'utf8'));
+    identityBlock = 'gateway identity restart is pending';
+  }
+} catch (cause) {
+  identityBlock = 'gateway identity restart state is unreadable: ' +
+    String(cause && cause.message ? cause.message : cause);
+}
+if (identityBlock) {
+  node.warn('Journal V2 replication blocked: ' + identityBlock);
+  return null;
+}
+const db = new osiDb.Database('/data/db/farming.db');
+const q = (sql, params = []) => new Promise((resolve, reject) => db.all(sql, params, (cause, rows) => cause ? reject(cause) : resolve(rows || [])));
+const close = () => new Promise((resolve) => db.close((cause) => {
+  if (cause) node.warn('Journal V2 replication DB close failed: ' + String(cause.message || cause));
+  resolve();
+}));
+try {
+  // Journal module off => this worker does nothing at all. See the migration
+  // script for why the gate sits here and why it fails open.
+  if (!(await replication.journalModuleEnabled(db))) {
+    node.status({fill:'grey',shape:'ring',text:'journal module off'});
+    return null;
+  }
+  const gatewayDeviceEui = String(env.get('DEVICE_EUI') || '').trim().toUpperCase();
+  const linked = await q("SELECT server_url,server_sync_token FROM users WHERE auth_mode='server' AND server_url IS NOT NULL AND server_sync_token IS NOT NULL ORDER BY server_linked_at DESC,id DESC LIMIT 1", []);
+  if (linked.length !== 1 || !gatewayDeviceEui) {
+    node.warn('Journal V2 replication waiting for a linked cloud account and stable gateway identity');
+    return null;
+  }
+  const result = await replication.runReplicationTick(db, {
+    requestJsonIpv4: osiCloudHttp.requestJsonIpv4
+  }, fs, {
+    gateway_device_eui: gatewayDeviceEui,
+    server_url: linked[0].server_url,
+    sync_token: linked[0].server_sync_token,
+    release_id: String(env.get('FIRMWARE_VERSION') || 'unknown'),
+    schema_fingerprint: 'fcfd44e2de2ed39d65695970da8880a3e06b50894a21dffd9a08a1d649363171',
+    photo_cache_bytes: env.get('JOURNAL_PHOTO_CACHE_BYTES'),
+    min_free_bytes: env.get('JOURNAL_MIN_FREE_BYTES'),
+    media_root: env.get('JOURNAL_MEDIA_ROOT')
+  });
+  msg.payload = result;
+  return msg;
+} catch (cause) {
+  const detail = String(cause && cause.message ? cause.message : cause);
+  if (cause && cause.journalUnsupported) {
+    if (cause.attempted) {
+      node.error(detail, msg);
+    } else {
+      node.status({fill:'yellow',shape:'ring',text:detail.slice(0,48)});
+    }
+    return null;
+  }
+  if (cause && cause.retryable) {
+    node.warn('Journal V2 replication transient retry: ' + detail);
+    return null;
+  }
+  node.error('Journal V2 replication rejected malformed authority or envelope data: ' + detail, msg);
+  return null;
+} finally {
+  await close();
+}
+})();

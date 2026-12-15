@@ -439,7 +439,7 @@ jobs:
       # Pins the wiring (both scoped and legacy routes tap it) and the gate's
       # bounded coalescing behaviour against the shipped function-node source.
       - name: Event-driven outbox flush gate
-        run: node --test scripts/test-outbox-event-flush.js
+        run: node --test scripts/test-outbox-event-flush.js scripts/test-sync-wait-logging.js
       # F140: the zone timezone and location routes must bump sync_version, or the
       # outbox trigger emits at a version the cloud already applied and the change is
       # dead-lettered as equal_version_payload_conflict. Runs the shipped UPDATE against
