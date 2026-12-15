@@ -43,6 +43,7 @@ function helper(events) {
     { id: '00000000-0000-4000-8000-000000000013', name: 'OSI CLOVER Sensor', tenantId, runtime: 2, script: 'function decodeUplink(input) { return input; }', auto: true }
   ];
   const view = p => ({
+    getId: () => p.id,
     getPayloadCodecRuntime: () => p.runtime, getPayloadCodecScript: () => p.script,
     getAutoDetectMeasurements: () => p.auto, getName: () => p.name,
     getDescription: () => p.description || '', getTenantId: () => p.tenantId,
@@ -58,6 +59,12 @@ function helper(events) {
     async createDeviceProfile(x) {
       const p = { id: next(), name: x.name, tenantId: x.tenantId, runtime: x.payloadCodecScript ? 2 : 0, script: x.payloadCodecScript || '', auto: Boolean(x.autoDetectMeasurements) };
       profiles.push(p); events.push(['createProfile', p.name]); return { getId: () => p.id };
+    },
+    async setDeviceProfileCodec(message, script) {
+      const profile = profiles.find(p => p.id === message.getId());
+      profile.runtime = 2;
+      profile.script = script;
+      events.push(['updateProfile', profile.name]);
     },
     async updateDeviceProfile(x) {
       const p = profiles.find(y => y.id === x.id);
