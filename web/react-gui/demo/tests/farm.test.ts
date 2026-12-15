@@ -71,6 +71,12 @@ test('FA08 rejects an invalid zone time zone without changing the zone or stalli
       {status: 422, code: 'invalid_timezone'});
     assert.deepEqual(sim.zones.find(zone => zone.id === 1), before);
   }
+  // The typed client cannot send malformed JSON field types, but the route can receive them.
+  for (const timezone of [{toString: null}, ['Europe/Zurich']]) {
+    assert.throws(() => sim.request('PUT', '/api/irrigation-zones/1/config', {areaM2: 250, timezone}),
+      {status: 422, code: 'invalid_timezone'});
+    assert.deepEqual(sim.zones.find(zone => zone.id === 1), before);
+  }
   sim.advanceTo(sim.now + 60 * 60 * 1000);
 });
 

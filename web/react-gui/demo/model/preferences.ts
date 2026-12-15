@@ -26,7 +26,7 @@ export function readSystemSettings(settings: GatewayPreferences): SystemSettings
 
 /** The trimmed IANA zone, for the gateway and for a single irrigation zone alike. */
 export function requireTimezone(value: unknown, field: string): string {
-  const timezone = String(value || '').trim();
+  const timezone = typeof value === 'string' ? value.trim() : '';
   if (!timezone) throw Object.assign(new Error(`${field} is required`), {status: 422, code: 'invalid_timezone'});
   try { new Intl.DateTimeFormat('en', {timeZone: timezone}); }
   catch { throw Object.assign(new Error(`${field} must be a valid IANA time zone`), {status: 422, code: 'invalid_timezone'}); }
