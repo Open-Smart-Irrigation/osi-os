@@ -6,9 +6,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { cliRunner } = require('../lib/osi-migrate/runner-iface');
+const { createTestScratch } = require('./helpers/test-owned-scratch');
 const { applyPending, verifyHead } = require('../lib/osi-migrate');
 const { loadMigrations } = require('../lib/osi-migrate/migrations-loader');
 const { runBaseline, buildReference, referenceSnapshot } = require('./baseline-existing-db');
@@ -16,7 +16,8 @@ const { runBaseline, buildReference, referenceSnapshot } = require('./baseline-e
 const REPO = path.resolve(__dirname, '..');
 const MIGRATIONS_DIR = path.join(REPO, 'database/migrations/ordered');
 
-function scratch() { return fs.mkdtempSync(path.join(os.tmpdir(), 'baseline-test-')); }
+// One suite-level removal: the memoized reference chains below outlive single tests.
+const scratch = createTestScratch('baseline-test-');
 
 function migrationVersionsAfter(version) {
   return loadMigrations(MIGRATIONS_DIR)
@@ -347,9 +348,8 @@ const [dbPath, migrationsDir] = process.argv.slice(2);
 })().catch((e) => { console.error(e); process.exitCode = 9; });
 `;
 
-async function scratchFixture(t, liveSql = Object.values(TABLES).join('')) {
+async function scratchFixture(liveSql = Object.values(TABLES).join('')) {
   const root = scratch();
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const fx = {
     tmp: path.join(root, 'tmp'),
     db: path.join(root, 'live.db'),
@@ -395,8 +395,8 @@ function assertOnlyForeignRootLeft(fx) {
 }
 
 for (const runner of ['cli', 'node-sqlite']) {
-  test(`two runBaseline calls share one scratch root, removed on exit (${runner})`, async (t) => {
-    const fx = await scratchFixture(t);
+  test(`two runBaseline calls share one scratch root, removed on exit (${runner})`, async () => {
+    const fx = await scratchFixture();
     const child = runScratchChild(fx, [fx.caller, fx.db, fx.migrations], { native: runner === 'node-sqlite' });
     assert.equal(child.status, 0, child.stderr);
     assert.match(child.stdout, /BOTH_CALLS_OK/);
@@ -409,8 +409,8 @@ for (const outcome of [
   { name: 'no match', status: 1, stderr: /NO VERSION MATCHES/, liveSql: 'CREATE TABLE rogue (x TEXT);' },
   { name: 'error', status: 2, stderr: /\[baseline\] FAILED:/, corrupt: true },
 ]) {
-  test(`baseline CLI ${outcome.name} removes its scratch root and exits ${outcome.status}`, async (t) => {
-    const fx = await scratchFixture(t, outcome.liveSql);
+  test(`baseline CLI ${outcome.name} removes its scratch root and exits ${outcome.status}`, async () => {
+    const fx = await scratchFixture(outcome.liveSql);
     if (outcome.corrupt) fs.writeFileSync(fx.db, 'not a database\n'.repeat(100));
     const child = runScratchChild(fx, baselineCli(fx));
     assert.equal(child.status, outcome.status, child.stderr);
@@ -419,8 +419,8 @@ for (const outcome of [
   });
 }
 
-test('baseline warns on failed scratch removal and preserves exit 0', async (t) => {
-  const fx = await scratchFixture(t);
+test('baseline warns on failed scratch removal and preserves exit 0', async () => {
+  const fx = await scratchFixture();
   const child = runScratchChild(fx, baselineCli(fx), { fault: 'fail-remove' });
   assert.equal(child.status, 0, child.stderr);
   assert.match(child.stderr, /\[baseline\] could not remove .*SCRATCH_REMOVE_FAILED/);
