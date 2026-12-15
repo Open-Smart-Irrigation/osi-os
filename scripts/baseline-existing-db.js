@@ -266,6 +266,57 @@ async function buildReferenceForApplied(migrationsDir, appliedVersions, scratchR
   return pending;
 }
 
+// The triggers a migration drops and recreates, by name: "DROP TRIGGER [IF
+// EXISTS] x" followed by "CREATE TRIGGER x". Comments and string literals are
+// blanked first, as in migrationObjectNames.
+function recreatedTriggerNames(sql) {
+  const src = String(sql)
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/'(?:[^']|'')*'/g, "''");
+  const id = '["`\\[]?([A-Za-z0-9_]+)["`\\]]?';
+  const drops = new Map();
+  for (const m of src.matchAll(new RegExp(`\\bDROP\\s+TRIGGER\\s+(?:IF\\s+EXISTS\\s+)?${id}`, 'gi'))) {
+    const name = m[1].toLowerCase();
+    if (!drops.has(name)) drops.set(name, m.index);
+  }
+  const recreated = new Set();
+  for (const m of src.matchAll(new RegExp(`\\bCREATE\\s+(?:TEMP(?:ORARY)?\\s+)?TRIGGER\\s+${id}`, 'gi'))) {
+    const name = m[1].toLowerCase();
+    if (drops.has(name) && drops.get(name) < m.index) recreated.add(name);
+  }
+  return recreated;
+}
+
+// #758: the boot node rewrites every boot-managed trigger on each start, so on a
+// gateway that has booted the body of such a trigger records what its own
+// version's boot node wrote, not which migrations ran. A stock 0.7.0 gateway's
+// boot node writes twelve bodies that differ from reference(17), and migration
+// 0058 drops and recreates all twelve unconditionally. A changed body is
+// therefore excused only when (a) the trigger is boot-managed (not in
+// MIGRATION_OWNED_TRIGGERS, the set the runner's own drift grace uses) and (b) a
+// migration above the candidate N that the deploy will go on to apply drops and
+// recreates it, so whatever body the live database holds is replaced before it
+// matters. A missing trigger, any other object, a migration-owned trigger, or a
+// boot-managed trigger no later migration recreates still fails.
+function excuseRecreatedBootTriggers(res, refSnap, migrations, n) {
+  const changedTriggers = res.diffs.filter((d) => d.kind === 'trigger' && d.class === 'changed');
+  if (changedTriggers.length === 0) return res;
+  const { MIGRATION_OWNED_TRIGGERS } = require('./verify-runtime-schema-parity');
+  const recreatedLater = new Set();
+  for (const m of migrations) {
+    if (m.version > n) for (const name of recreatedTriggerNames(m.sql)) recreatedLater.add(name);
+  }
+  const diffs = res.diffs.map((d) => {
+    if (d.kind !== 'trigger' || d.class !== 'changed') return d;
+    const name = d.name.toLowerCase();
+    if (!(d.name in refSnap.triggers) || MIGRATION_OWNED_TRIGGERS.has(d.name) || !recreatedLater.has(name)) return d;
+    return { ...d, class: 'tolerated_boot_trigger', detail: `boot-managed trigger body differs from reference(${n}); a later migration recreates it` };
+  });
+  const failingCount = diffs.filter((d) => FAILING_CLASSES.has(d.class)).length;
+  return { ok: failingCount === 0, diffs, failingCount };
+}
+
 function summarize(diffs) {
   return diffs.map((d) => `${d.class}:${d.kind}:${d.name}`).join(', ') || 'none';
 }
@@ -346,7 +397,7 @@ async function runBaseline({ dbPath, version = null, report = false, migrationsD
     const refSnap = n === head
       ? headSnap
       : await referenceSnapshot(migrationsDir, n, scratchRoot, runnerOptions);
-    const res = compareSchemas(liveSnap, refSnap, headSnap);
+    const res = excuseRecreatedBootTriggers(compareSchemas(liveSnap, refSnap, headSnap), refSnap, migrations, n);
     tried.push({ n, res });
     const failing = res.diffs.filter((d) => FAILING_CLASSES.has(d.class));
     const tolerated = res.diffs.filter((d) => !FAILING_CLASSES.has(d.class));
@@ -397,4 +448,4 @@ if (require.main === module) {
   })().catch((e) => { console.error(`[baseline] FAILED: ${e.message}`); process.exit(2); });
 }
 
-module.exports = { runBaseline, buildReference, buildReferenceForApplied, appliedReferencePlan, migrationObjectNames, assertOrderIndependent, referenceSnapshot, parseArgs, APP_VERSION };
+module.exports = { runBaseline, recreatedTriggerNames, buildReference, buildReferenceForApplied, appliedReferencePlan, migrationObjectNames, assertOrderIndependent, referenceSnapshot, parseArgs, APP_VERSION };

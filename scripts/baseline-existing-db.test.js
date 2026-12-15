@@ -11,7 +11,7 @@ const { cliRunner } = require('../lib/osi-migrate/runner-iface');
 const { createTestScratch } = require('./helpers/test-owned-scratch');
 const { applyPending, verifyHead } = require('../lib/osi-migrate');
 const { loadMigrations } = require('../lib/osi-migrate/migrations-loader');
-const { runBaseline, buildReference, referenceSnapshot } = require('./baseline-existing-db');
+const { runBaseline, buildReference, referenceSnapshot, recreatedTriggerNames } = require('./baseline-existing-db');
 
 const REPO = path.resolve(__dirname, '..');
 const MIGRATIONS_DIR = path.join(REPO, 'database/migrations/ordered');
@@ -429,4 +429,80 @@ test('baseline warns on failed scratch removal and preserves exit 0', async () =
   assert.ok(fs.existsSync(owned));
   assert.equal(fs.readFileSync(path.join(fx.tmp, FOREIGN_ROOT, 'sentinel.bin'), 'utf8'), 'keep');
   assert.throws(() => assertOnlyForeignRootLeft(fx), /scratch left behind/);
+});
+
+// #758: a stock 0.7.0 gateway has run its own boot node, which rewrites every
+// boot-managed trigger with the 0.7.0 bodies. Twelve of them differ from
+// reference(17): ten only by the gateway-EUI literal, two (the Chameleon and
+// device_data outbox emitters) by a missing gateway-attribution guard. All
+// twelve are dropped and recreated unconditionally by migration 0058.
+const STOCK_070_BOOT_TRIGGERS = [
+  'trg_dp_chameleon_readings_outbox_ai', 'trg_dp_dendro_daily_outbox_ai', 'trg_dp_dendro_daily_outbox_au',
+  'trg_dp_device_data_outbox_ai', 'trg_dp_zone_env_outbox_ai', 'trg_dp_zone_env_outbox_au',
+  'trg_dp_zone_recs_outbox_ai', 'trg_dp_zone_recs_outbox_au', 'trg_sync_devices_defaults_ai',
+  'trg_sync_devices_outbox_au', 'trg_sync_zones_defaults_ai', 'trg_sync_zones_outbox_au',
+];
+const SEED_EUI = '0016C001F11715E2';
+const BOOT_EUI = '0016C001F1000001';
+const BOOT_TRIGGER_FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/boot-triggers-0.7.0.json'), 'utf8')).triggers;
+
+async function bootRewrite(db, rewrite) {
+  const r = cliRunner(db);
+  const statements = [];
+  for (const name of Object.keys(rewrite)) {
+    statements.push(`DROP TRIGGER ${name};`, `${rewrite[name]};`);
+  }
+  await r.exec(statements.join('\n'));
+}
+
+async function stock070BootRewrites(db) {
+  const rows = await cliRunner(db).all("SELECT name, sql FROM sqlite_master WHERE type='trigger'");
+  const rewrite = {};
+  for (const name of STOCK_070_BOOT_TRIGGERS) {
+    rewrite[name] = BOOT_TRIGGER_FIXTURE[name] || rows.find((row) => row.name === name).sql.split(SEED_EUI).join(BOOT_EUI);
+  }
+  return rewrite;
+}
+
+test('#758: a stock 0.7.0 database that ran its own boot node baselines at 17 and reaches head', async () => {
+  const db = await makePreLedgerDeviceAt(17);
+  await bootRewrite(db, await stock070BootRewrites(db));
+  const logs = [];
+  const { matched } = await runBaseline({ dbPath: db, log: (l) => logs.push(l) });
+  assert.equal(matched, 17, logs.join('\n'));
+  assert.match(logs.join('\n'), /tolerated_boot_trigger:trigger:trg_dp_device_data_outbox_ai/);
+  const res = await applyPending(cliRunner(db), { migrationsDir: MIGRATIONS_DIR, appVersion: 'test', writersStopped: true });
+  assert.deepEqual(res.applied, migrationVersionsAfter(17));
+  assert.deepEqual(await verifyHead(cliRunner(db), { migrationsDir: MIGRATIONS_DIR }), { ok: true });
+});
+
+test('#758: a boot-managed trigger no later migration recreates still refuses a changed body', async () => {
+  const db = await makePreLedgerDeviceAt(17);
+  const rewrite = await stock070BootRewrites(db);
+  const [row] = await cliRunner(db).all("SELECT sql FROM sqlite_master WHERE name='trg_gateway_locations_outbox_ai'");
+  rewrite.trg_gateway_locations_outbox_ai = row.sql.replace("'gateway_device_eui'", "'gateway_device_eui_x'");
+  assert.notEqual(rewrite.trg_gateway_locations_outbox_ai, row.sql);
+  await bootRewrite(db, rewrite);
+  const { matched } = await runBaseline({ dbPath: db, version: 17, log: () => {} });
+  assert.equal(matched, null);
+});
+
+test('#758: a changed migration-owned trigger still refuses', async () => {
+  const db = await makePreLedgerDeviceAt(17);
+  const rewrite = await stock070BootRewrites(db);
+  const [row] = await cliRunner(db).all("SELECT sql FROM sqlite_master WHERE name='trg_improvement_requests_outbox_ai'");
+  rewrite.trg_improvement_requests_outbox_ai = row.sql.replace('INSERT OR IGNORE INTO', 'INSERT INTO');
+  assert.notEqual(rewrite.trg_improvement_requests_outbox_ai, row.sql);
+  await bootRewrite(db, rewrite);
+  const { matched } = await runBaseline({ dbPath: db, version: 17, log: () => {} });
+  assert.equal(matched, null);
+});
+
+test('#758: recreatedTriggerNames lists only triggers a migration drops and then creates', () => {
+  const sql = `-- DROP TRIGGER IF EXISTS in_comment;
+    DROP TRIGGER IF EXISTS a; CREATE TRIGGER a AFTER INSERT ON t BEGIN SELECT 'DROP TRIGGER b'; END;
+    CREATE TRIGGER only_created AFTER INSERT ON t BEGIN SELECT 1; END;
+    DROP TRIGGER only_dropped;
+    CREATE TRIGGER before_drop AFTER INSERT ON t BEGIN SELECT 1; END; DROP TRIGGER before_drop;`;
+  assert.deepEqual([...recreatedTriggerNames(sql)], ['a']);
 });
