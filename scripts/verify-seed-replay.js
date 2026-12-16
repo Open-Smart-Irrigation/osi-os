@@ -7,9 +7,11 @@ const { computeFingerprints } = require('../lib/osi-migrate/fingerprints');
 
 (async () => {
   const repo = path.resolve(__dirname, '..');
-  const replayDb = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'seedreplay-')), 'r.db');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seedreplay-'));
+  process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
+  const replayDb = path.join(root, 'r.db');
   await bootstrapFresh(cliRunner(replayDb), { migrationsDir: path.join(repo, 'database/migrations/ordered'), appVersion: 'ci' });
-  const seedDb = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'seedreplay-')), 's.db');
+  const seedDb = path.join(root, 's.db');
   const seedR = cliRunner(seedDb);
   await seedR.exec(fs.readFileSync(path.join(repo, 'database/seed-blank.sql'), 'utf8'));
   const appOnly = (xs) => xs.filter((x) => !['schema_migrations', 'schema_object_fingerprints'].includes(x.object_name));
