@@ -40,6 +40,10 @@ jobs:
       - run: npm run demo:test
       - name: Release GUI package smoke
         run: node scripts/run-mobile-tension-build-matrix.mjs --release-only
+      - name: Conditional irrigation browser tests
+        run: npm run test:browser:conditional
+      - name: Device registration browser tests
+        run: npm run test:browser:device-registration
       - name: Academy browser tests
         run: |
           node ../academy/academy.test.cjs
@@ -47,10 +51,6 @@ jobs:
           node ../academy/academy.test.cjs "$RUNNER_TEMP/OSI-Academy.html"
         env:
           NODE_PATH: ${{ github.workspace }}/web/react-gui/node_modules
-      - name: Conditional irrigation browser tests
-        run: npm run test:browser:conditional
-      - name: Device registration browser tests
-        run: npm run test:browser:device-registration
   # Production build of the dashboard. The typecheck job above never runs
   # the bundler, so a broken import or an unresolved module is invisible to it.
   gui-build:

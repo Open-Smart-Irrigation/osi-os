@@ -7,6 +7,28 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME });
   try {
+    // Each tab starts with an empty snapshot. Its next action must preserve other tabs’ changes.
+    const context = await browser.newContext();
+    const learner = await context.newPage();
+    const reader = await context.newPage();
+    await learner.goto(url + '#lesson/0');
+    await reader.goto(url + '#article/2');
+    await learner.locator('[data-choice="1"]').click();
+    await reader.locator('[data-save]').click();
+    await learner.locator('select').selectOption('1');
+    await reader.goto(url + '#article/4');
+    await reader.locator('[data-save]').click();
+    await learner.goto(url + '#article/1');
+    await learner.locator('[data-save]').click();
+    await reader.goto(url + '#article/2');
+    await reader.locator('[data-save]').click();
+    await learner.reload();
+    const state = await learner.evaluate(() => JSON.parse(localStorage.getItem('osi-academy')));
+    assert.equal(state.level, 1);
+    assert.deepEqual(state.saved.sort(), [1, 4]);
+    assert.deepEqual(state.progress, [[0], [], []]);
+    await context.close();
+
     const page = await browser.newPage({ reducedMotion: 'reduce' });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -78,6 +100,16 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
     assert.match(await page.innerText('#soak'), /25 mm/);
     await page.locator('[data-site="1"]').click();
     assert.match(await page.innerText('#siteResult'), /Good spot/);
+    const back = page.locator('[data-move="-1"]');
+    const forward = page.locator('[data-move="1"]');
+    const focused = (el) => el.evaluate((node) => node === document.activeElement);
+    await forward.press('Enter');
+    await forward.press('Enter');
+    await back.press('Enter');
+    assert(await focused(back));
+    await back.press('Enter');
+    assert(await back.isDisabled());
+    assert(await focused(forward));
     for (let j = 1; j <= 5; j++) {
       await page.locator('[data-move="1"]').click();
       assert.equal(await page.locator('[data-frame]').getAttribute('data-frame'), String(j));
@@ -86,10 +118,21 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
       await page.locator('[data-step]').click();
     }
     assert.match(await page.innerText('#walk'), /one sensor/);
-    await page.locator('[data-send]').click();
+    const send = page.locator('[data-send]');
+    await send.press('Enter');
+    assert.equal(await send.getAttribute('aria-disabled'), 'true');
+    assert(await focused(send));
+    assert(await page.evaluate(() => {
+      const pending = delivery;
+      document.querySelector('[data-send]').click();
+      return pending === delivery;
+    }));
+    await forward.focus();
     await page.waitForFunction(() =>
       document.querySelector('#arrival').textContent.includes('received'),
     );
+    assert(await focused(forward));
+    assert.equal(await send.getAttribute('aria-disabled'), null);
     const count = await page.evaluate(() => course.length);
     assert.equal(count, 14);
     const order = [0, 1, 2, 3, 4, 11, 5, 6, 7, 12, 13, 8, 9, 10];
@@ -144,6 +187,10 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
           await page.getByText('Alternative kit · RAK2287 SPI', { exact: true }).click();
           assert.match(await page.innerText('article'), /RAK - RAK2287/);
         }
+        if (i === 4 && tier === 1)
+          assert.match(await page.innerText('article'), /800 ÷ 10 = 80 L\/min/);
+        if (i === 5 && tier === 1)
+          assert.match(await page.innerText('article'), /30 days.*rain coverage stay unchanged/);
         if (i === 12 && tier === 1) {
           const text = await page.innerText('article');
           assert.match(text, /Watering preference → Custom/);
@@ -280,6 +327,16 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
         await fold.getByText('Review the field basics', { exact: true }).click();
         assert.match(await fold.innerText(), /No account/);
       }
+      const refreshers = preview.locator('#field-guide a[href^="#topic-"]');
+      assert.equal(await refreshers.count(), 12);
+      assert(await refreshers.evaluateAll((links) => links.every((a) =>
+        document.querySelector(a.hash + ' > summary')?.textContent.endsWith(' · ' + a.textContent),
+      )));
+      await preview.getByText('Farmer', { exact: true }).click();
+      await refreshers.first().click();
+      await preview.waitForURL('**#topic-4');
+      const target = await preview.locator('#topic-4 > summary').boundingBox();
+      assert(target.y >= 0 && target.y < 740);
       await preview.locator('footer summary').click();
       assert.match(await preview.innerText('#academy-license'), /SIL OPEN FONT LICENSE/);
       await preview.locator('.brand').click();

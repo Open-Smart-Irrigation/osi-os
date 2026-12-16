@@ -34,21 +34,38 @@ const number = (i) => pad(ids.indexOf(i) + 1);
 const validIds = (list) => ids.filter((i) => Array.isArray(list) && list.includes(i));
 let level = 0,
   saved = [],
-  progress = levels.map(() => []);
-const warn = () =>
-  (document.getElementById('notice').textContent =
-    'Storage unavailable. Progress and saved articles may only last for this visit.');
-try {
-  const data = JSON.parse(localStorage.getItem(key) || '{}');
-  if (Number.isInteger(data.level) && levels[data.level]) level = data.level;
-  saved = validIds(data.saved);
-  if (Array.isArray(data.progress)) progress = levels.map((_, i) => validIds(data.progress[i]));
-} catch {
-  warn();
+  progress = levels.map(() => []),
+  memoryOnly = false;
+function warn() {
+  memoryOnly = true;
+  document.getElementById('notice').textContent =
+    'Storage unavailable. Progress and saved articles may only last for this visit.';
 }
-function persist() {
+function readState() {
+  if (!memoryOnly) {
+    try {
+      const data = JSON.parse(localStorage.getItem(key) || '{}');
+      return {
+        level: Number.isInteger(data.level) && levels[data.level] ? data.level : 0,
+        saved: validIds(data.saved),
+        progress: levels.map((_, i) => validIds(data.progress?.[i])),
+      };
+    } catch {
+      warn();
+    }
+  }
+  return { level, saved, progress };
+}
+({ level, saved, progress } = readState());
+// Apply only this tab’s action. Keep its visible role until the learner switches it.
+function persist(change) {
+  const state = readState();
+  change(state);
+  saved = state.saved;
+  progress = state.progress;
+  if (memoryOnly) return;
   try {
-    localStorage.setItem(key, JSON.stringify({ level, saved, progress }));
+    localStorage.setItem(key, JSON.stringify(state));
   } catch {
     warn();
   }
@@ -420,8 +437,9 @@ function answer(button, i) {
   button.className = correct ? 'good' : 'miss';
   if (correct) {
     if (!done(i)) {
-      progress[level].push(i);
-      persist();
+      persist((state) => {
+        if (!state.progress[level].includes(i)) state.progress[level].push(i);
+      });
     }
     main.querySelectorAll('[data-choice]').forEach((b) => (b.disabled = true));
   }
@@ -698,7 +716,7 @@ function render(focusTarget = main) {
 }
 select.onchange = () => {
   level = Number(select.value);
-  persist();
+  persist((state) => (state.level = level));
   render(select);
 };
 main.oninput = ({ target }) => {
@@ -722,8 +740,11 @@ main.onclick = (event) => {
   if ('checkPlan' in d) planPreview(true);
   if ('choice' in d) answer(b, currentId);
   if ('save' in d) {
-    saved = saved.includes(currentId) ? saved.filter((i) => i !== currentId) : [...saved, currentId];
-    persist();
+    const remove = b.getAttribute('aria-pressed') === 'true';
+    persist((state) => {
+      if (remove) state.saved = state.saved.filter((i) => i !== currentId);
+      else if (!state.saved.includes(currentId)) state.saved.push(currentId);
+    });
     b.setAttribute('aria-pressed', saved.includes(currentId));
     b.innerHTML = saveLabel(currentId);
   }
@@ -736,8 +757,9 @@ main.onclick = (event) => {
       (Number(main.querySelector('[data-frame]').dataset.frame) + Number(d.move)) % demoFrames.length;
     main.querySelector('.demo').innerHTML = frame(j);
     main.querySelector('[data-move="-1"]').disabled = j === 0;
-    main.querySelector('[data-move="1"]').textContent =
-      j === demoFrames.length - 1 ? 'Replay' : 'Next step';
+    const forward = main.querySelector('[data-move="1"]');
+    forward.textContent = j === demoFrames.length - 1 ? 'Replay' : 'Next step';
+    if (b.disabled) forward.focus();
   }
   if ('trial' in d) {
     main.querySelectorAll('[data-trial]').forEach((btn) => btn.setAttribute('aria-pressed', btn === b));
@@ -756,15 +778,15 @@ main.onclick = (event) => {
     main.querySelector('#walk button').focus();
   }
   if ('hint' in d) document.getElementById('help').textContent = walkthrough[d.hint][3];
-  if ('send' in d) {
-    b.disabled = true;
+  if ('send' in d && !b.hasAttribute('aria-disabled')) {
+    b.setAttribute('aria-disabled', 'true');
     const arrival = document.getElementById('arrival');
     arrival.textContent = 'Sending 24 kPa by radio…';
     main.querySelector('.signal').classList.add('live');
     delivery = setTimeout(() => {
       arrival.textContent = 'The gateway received 24 kPa. Your dashboard can show the new reading.';
       main.querySelector('.signal').classList.remove('live');
-      b.disabled = false;
+      b.removeAttribute('aria-disabled');
     }, 1600);
   }
 };

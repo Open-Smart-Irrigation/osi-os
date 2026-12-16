@@ -24,7 +24,8 @@ const {
   escapeText,
   list,
 } = require('./course.js');
-const fold = (title, body) => `<details><summary>${escapeText(title)}</summary>${body}</details>`;
+const fold = (title, body, id) =>
+  `<details${id === undefined ? '' : ` id="topic-${id}"`}><summary>${escapeText(title)}</summary>${body}</details>`;
 const guide = ids
   .map((id, n) => {
     const c = course[id];
@@ -52,6 +53,7 @@ const guide = ids
         roles +
         reference(id) +
         `<p>${escapeText(c.detail)}</p>`,
+      id,
     );
   })
   .join('');
@@ -65,7 +67,9 @@ replaceOnce(
     ${guide}
     <h2>Field handover</h2>
     <p>${escapeText(recordTask)}</p>
-    ${levels.map((role, j) => fold(role, list(handover[j].map(([, task]) => task)))).join('')}
+    ${levels.map((role, j) => fold(role, `<ol>${handover[j]
+      .map(([id, task]) => `<li>${escapeText(task)} <a class="source" href="#topic-${id}">${escapeText(course[id].topic)}</a></li>`)
+      .join('')}</ol>`)).join('')}
   </section>`,
 );
 replaceOnce('<label class="switcher"', '<label hidden class="switcher"');

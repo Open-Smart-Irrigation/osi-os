@@ -68,7 +68,8 @@ button,
   font-weight: 650;
   min-height: 44px;
 }
-button:disabled {
+button:disabled,
+button[aria-disabled="true"] {
   cursor: default;
 }
 svg {

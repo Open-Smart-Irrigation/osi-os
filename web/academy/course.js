@@ -313,7 +313,7 @@ const course = [
     work: [
       [
         'Check calibration units',
-        'With only the target zone running, note the meter’s starting and ending volumes and elapsed minutes. Convert cubic metres to litres by multiplying by 1,000. Enter Flow rate (L/min) under Irrigation calibration and record the Measurement method. Reopen the zone and verify the saved values.',
+        'Run only this zone. Subtract the starting meter reading from the final reading. Multiply cubic metres by 1,000 to get litres, then divide by the elapsed minutes. For example, 0.8 m³ in 10 minutes gives 800 ÷ 10 = 80 L/min. Enter your measured rate under Irrigation calibration → Flow rate (L/min). Record the Measurement method. Reopen the zone and verify the saved values.',
       ],
       [
         'Report a range',
@@ -361,7 +361,7 @@ const course = [
     technician: [
       'Open Data. Select the device and choose a range that includes a known watering event. Use Raw where available.',
       'Check the last report time against the expected interval. Mark missing samples, including any from the rain gauge.',
-      'When two gauges serve the zone, open Configure → Rain gauge for this zone. Choose the representative gauge and save. OSI recalculates the last 30 days. Record the change before comparing past totals.',
+      'When two gauges serve the zone, open Configure → Rain gauge for this zone. Choose the representative gauge and save. OSI recalculates eligible days within the last 30 days. Totals recorded before OSI tracked rain coverage stay unchanged. Missing days stay blank. Record the change before comparing past totals.',
       'Confirm delivery at both ends of the line during the next planned run. Compare that observation with the event record.',
     ],
     advisor: [
