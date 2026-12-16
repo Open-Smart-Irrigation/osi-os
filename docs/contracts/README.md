@@ -64,11 +64,17 @@ cloud checkout. The example assumes sibling repositories. Without a path,
 the agronomy check covers only the edge and the dendrometer check looks
 for `osi-server/` inside the edge repository.
 
+The sync parity check searches for `EdgeSyncService.java` in a sibling
+`osi-server` checkout and in nearby worktrees. To select the checkout
+explicitly, the example sets `OSI_SERVER_EDGE_SYNC_SERVICE` to the Java
+file for that command.
+
 ```bash
 server=../osi-server
 node scripts/verify-communication-contract.js
 node scripts/verify-sync-contract.js
-node scripts/verify-sync-op-parity.js
+OSI_SERVER_EDGE_SYNC_SERVICE="$server/backend/src/main/java/org/osi/server/sync/EdgeSyncService.java" \
+  node scripts/verify-sync-op-parity.js
 node scripts/verify-agronomy-contract.js "$server"
 node scripts/verify-dendro-contract-mirror.js "$server"
 node scripts/verify-history-api-contract.js
