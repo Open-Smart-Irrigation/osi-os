@@ -3,17 +3,18 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const adapter = require('./installation-recovery-adapter');
 const protocolCli = require('./sync-protocol-capability-cli');
+const { createTestScratch } = require('./helpers/test-owned-scratch');
 
 const INSTALLATION_UUID = '8e9c6f90-6a18-4a1a-9f10-9b1c8861703a';
 const OPERATION_UUID = 'f6daf6b2-af75-41d2-9bbc-e9afef193ba5';
 const BUNDLE_UUID = '123b810e-bc12-4ed1-8a95-800870270fa7';
 const GATEWAY_EUI = 'AABBCCDDEEFF0011';
 const SEED = path.resolve('database/farming.db');
+const scratch = createTestScratch('osi-recovery-adapter-');
 
 test('prepare emits the exact pinned protocol command without mutation authority', () => {
   const fixture = setup();
@@ -87,7 +88,7 @@ test('prepare rejects an incomplete future protocol invocation', () => {
 });
 
 function setup() {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-recovery-adapter-'));
+  const directory = scratch();
   const database = path.join(directory, 'downloaded.db');
   fs.copyFileSync(SEED, database);
   const bytes = fs.readFileSync(database);
