@@ -422,6 +422,98 @@ exec ${q(fstoolsLifecycle())} done "$FIXTURE/overlay"`);
   });
 
 }
+// Characterization of osi-db-integrity dispatch (#717). This pins today's
+// behaviour; it is not approval of it. `node` and `logger` are shell functions,
+// so the init cannot reach a host checker, syslog or database.
+const dbIntegrityShell = String.raw`
+list_contains() { case " $(eval "echo \$$1") " in *" $2 "*) return 0;; *) return 1;; esac; }
+logger() { printf 'logger %s\n' "$*" >> "$FIXTURE/calls"; }
+node() {
+  echo "checker $*" >> "$FIXTURE/calls"
+  if [ -n "$REAL_CHECKER" ]; then "$REAL_NODE" "$REAL_CHECKER" "$FIXTURE/data/db/farming.db"; return; fi
+  echo "stub checker report" >&2
+  return "$STUB_STATUS"
+}
+`;
+const checkerCall = 'checker /usr/share/node-red/osi-db-integrity/index.js\n';
+const procdOnly = 'procd open osi-db-integrity\nprocd close set\n';
+function dbIntegrityFixture(t, shell, args, profile, { unsetProcdFlag = false } = {}) {
+  const files = path.join(repo, `conf/full_raspberrypi_bcm27xx_${profile}/files`);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-db-integrity-init-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const p = f => path.join(root, f);
+  for (const dir of ['bin', 'etc/init.d', 'etc/rc.d', 'lib/functions', 'data/db']) fs.mkdirSync(p(dir), { recursive: true });
+  for (const cmd of ['basename', 'ln', 'readlink']) fs.symlinkSync(find('busybox') || find(cmd), p(`bin/${cmd}`));
+  fs.copyFileSync(path.join(repo, 'openwrt/package/base-files/files/etc/rc.common'), p('rc.common'));
+  fs.writeFileSync(p('lib/functions.sh'), dbIntegrityShell);
+  fs.writeFileSync(p('lib/functions/service.sh'), '');
+  fs.writeFileSync(p('lib/functions/procd.sh'), `procd_open_service() { echo "procd open $1" >> "$FIXTURE/calls"; }
+procd_close_service() { echo "procd close $1" >> "$FIXTURE/calls"; }
+`);
+  let init = fs.readFileSync(path.join(files, 'etc/init.d/osi-db-integrity'), 'utf8');
+  if (unsetProcdFlag) {
+    // Positive control, in this temporary copy only. Never ship this edit: it
+    // would switch on an automatic restore nobody has decided on.
+    assert.match(init, /^USE_PROCD=0$/m);
+    init = init.replace(/^USE_PROCD=0\n/m, '');
+  }
+  fs.writeFileSync(p('etc/init.d/osi-db-integrity'), init);
+  const rc = (script, action, env = {}) => {
+    const result = spawnSync(shell, [...args, p('rc.common'), p(script), action], {
+      encoding: 'utf8', timeout: 5000,
+      env: { PATH: p('bin'), FIXTURE: root, IPKG_INSTROOT: root, STUB_STATUS: '0', ...env },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.stderr, '');
+    return result;
+  };
+  assert.equal(rc('etc/init.d/osi-db-integrity', 'enable').status, 0);
+  return {
+    p,
+    // rcS runs the rc.d link with `boot`; an operator runs the init with `start`.
+    run: (action, env) => rc(action === 'boot' ? 'etc/rc.d/S90osi-db-integrity' : 'etc/init.d/osi-db-integrity', action, env),
+    calls: () => fs.existsSync(p('calls')) ? fs.readFileSync(p('calls'), 'utf8') : '',
+    realChecker: { REAL_NODE: process.execPath, REAL_CHECKER: path.join(files, 'usr/share/node-red/osi-db-integrity/index.js') },
+  };
+}
+for (const [shell, args] of shells) for (const profile of ['bcm2712', 'bcm2709']) for (const action of ['boot', 'start']) {
+  const label = `${path.basename(shell)} ${profile} osi-db-integrity ${action}`;
+  for (const status of [0, 47]) {
+    test(`${label}: current USE_PROCD=0 skips a checker that would exit ${status}`, t => {
+      const g = dbIntegrityFixture(t, shell, args, profile);
+      assert.equal(g.run(action, { STUB_STATUS: String(status) }).status, 0);
+      assert.equal(g.calls(), procdOnly);
+    });
+    test(`${label}: control without the flag runs the checker and returns ${status}`, t => {
+      const g = dbIntegrityFixture(t, shell, args, profile, { unsetProcdFlag: true });
+      assert.equal(g.run(action, { STUB_STATUS: String(status) }).status, status);
+      const failure = status ? `logger -t osi-db-integrity database recovery check exited ${status}\n` : '';
+      assert.equal(g.calls(), `${checkerCall}logger -t osi-db-integrity stub checker report\n${failure}`);
+    });
+  }
+  // The shipped checker returns on a hold before it looks for a database, so
+  // these fixtures hold no database at all.
+  for (const suffix of ['.osi-recovery', '.legacy-device-fk-repair.lock', '.legacy-device-fk-writer-hold']) {
+    for (const unsetProcdFlag of [false, true]) {
+      test(`${label}: ${suffix} hold ${unsetProcdFlag ? 'fails the control start' : 'is not reported by the current init'}`, t => {
+        const g = dbIntegrityFixture(t, shell, args, profile, { unsetProcdFlag });
+        const marker = g.p('data/db/farming.db' + suffix);
+        fs.writeFileSync(marker, 'held');
+        const result = g.run(action, g.realChecker);
+        assert.equal(result.status, unsetProcdFlag ? 1 : 0);
+        if (unsetProcdFlag) {
+          assert.ok(g.calls().startsWith(checkerCall), g.calls());
+          assert.ok(g.calls().includes(`[osi-db-integrity] HELD: resolve ${marker} before starting Node-RED\n`), g.calls());
+          assert.ok(g.calls().endsWith('logger -t osi-db-integrity database recovery check exited 1\n'), g.calls());
+        } else {
+          assert.equal(g.calls(), procdOnly);
+        }
+        assert.deepEqual(fs.readdirSync(g.p('data/db')), ['farming.db' + suffix]);
+        assert.equal(fs.readFileSync(marker, 'utf8'), 'held');
+      });
+    }
+  }
+}
 // rc.common enables procd for *any* nonempty value. Keep the unsafe legacy
 // doctor inert until IM2 replaces it; enabling that script is not a dispatch fix.
 test('image init scripts have matching rc.common entry points, with NEW-16 reserved for IM2', () => {
