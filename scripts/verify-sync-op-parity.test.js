@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
+const { createTestScratch } = require('./helpers/test-owned-scratch');
 
 const {
   checkSyncOpParity,
@@ -15,6 +16,7 @@ const {
 } = require('./verify-sync-op-parity');
 
 const ROOT = path.resolve(__dirname, '..');
+const scratch = createTestScratch('sync-op-parity-');
 const SERVER_RELATIVE_SOURCE = path.join('backend', 'src', 'main', 'java', 'org', 'osi', 'server', 'sync', 'EdgeSyncService.java');
 const SERVER_SOURCE_CANDIDATES = [
   process.env.OSI_SERVER_EDGE_SYNC_SERVICE
@@ -32,7 +34,7 @@ const SERVER_SOURCE = SERVER_SOURCE_CANDIDATES.find((candidate) => fs.existsSync
   SERVER_SOURCE_CANDIDATES[0];
 
 function copyFixtureTree() {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-parity-'));
+  const tmp = scratch();
   const schemaDir = path.join(tmp, 'docs/contracts/sync-schema');
   const flow2712Dir = path.join(tmp, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share');
   const flow2709Dir = path.join(tmp, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share');
@@ -107,7 +109,7 @@ function copyFixtureTree() {
 }
 
 function writeServerFixture(source) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-server-'));
+  const tmp = scratch();
   const fixture = path.join(tmp, 'EdgeSyncService.java');
   fs.writeFileSync(fixture, source);
   return fixture;
@@ -181,7 +183,7 @@ function exactJournalStaging() {
 }
 
 function createStagedParityFixture(overrides) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-staging-'));
+  const tmp = scratch();
   const schemaPath = path.join(tmp, 'events.schema.json');
   const flowPath = path.join(tmp, 'flows.json');
   const moduleDir = path.join(
@@ -268,7 +270,7 @@ ${POLICY_EVENT_OPS.map((op) => `      case "${op}" -> { return true; }`).join('\
 }
 
 function createSeedBlankDb() {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-seed-db-'));
+  const tmp = scratch();
   const dbPath = path.join(tmp, 'farming.db');
   execFileSync('sqlite3', ['-bail', dbPath], {
     input: fs.readFileSync(path.join(ROOT, 'database/seed-blank.sql'), 'utf8'),
@@ -444,7 +446,7 @@ class GatewayLocationApplier implements SyncEventApplier {
 });
 
 function writeServerPackageFixture(files) {
-  const packageRoot = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-package-')), 'org', 'osi', 'server');
+  const packageRoot = path.join(scratch(), 'org', 'osi', 'server');
   for (const [relative, source] of Object.entries(files)) {
     const target = path.join(packageRoot, relative);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -533,7 +535,7 @@ public class UnregisteredApplier implements SyncEventApplier {
 });
 
 test('parity counts switch and applier ops and still fails an op with neither', () => {
-  const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-parity-'));
+  const fixtureRoot = scratch();
   const schemaPath = path.join(fixtureRoot, 'events.schema.json');
   const flowPath = path.join(fixtureRoot, 'flows.json');
   const serverSource = writeServerPackageFixture({
@@ -594,7 +596,7 @@ public class ZoneDeleteApplier implements SyncEventApplier {
 });
 
 test('default server lookup reaches a sibling repo from a nested worktree', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-sibling-'));
+  const tmp = scratch();
   const nestedRoot = path.join(tmp, 'osi-os', '.claude', 'worktrees', 'feature');
   const siblingSource = path.join(tmp, 'osi-server', SERVER_RELATIVE_SOURCE);
   fs.mkdirSync(nestedRoot, { recursive: true });
@@ -1033,7 +1035,7 @@ class EdgeSyncService {
 });
 
 test('parity check reports runtime dispatch switch missing an op even if an allow list includes it', () => {
-  const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-parity-'));
+  const fixtureRoot = scratch();
   const schemaPath = path.join(fixtureRoot, 'events.schema.json');
   const flowPath = path.join(fixtureRoot, 'flows.json');
   const serverSource = writeServerFixture(`
@@ -1098,7 +1100,7 @@ return msg;
 });
 
 test('server extractor ignores non-case quoted constants in applyEvent', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-server-'));
+  const tmp = scratch();
   const fixture = path.join(tmp, 'EdgeSyncService.java');
   const source = fs.readFileSync(SERVER_SOURCE, 'utf8').replace(
     'private void applyEvent(String gatewayDeviceEui, SyncEventRecord event) {',
@@ -1113,7 +1115,7 @@ test('server extractor ignores non-case quoted constants in applyEvent', () => {
 });
 
 test('server extractor ignores commented-out case labels inside applyEvent switch', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-server-'));
+  const tmp = scratch();
   const fixture = path.join(tmp, 'EdgeSyncService.java');
   const source = fs.readFileSync(SERVER_SOURCE, 'utf8').replace(
     /switch\s*\(\s*event\.op\(\)\s*\)\s*\{/,
@@ -1169,7 +1171,7 @@ test('seed zone outbox trigger emits location config structural and delete ops',
 });
 
 test('flow extractor handles lowercase and multiline sync_outbox inserts', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-flow-'));
+  const tmp = scratch();
   const flowPath = path.join(tmp, 'flows.json');
   fs.writeFileSync(flowPath, JSON.stringify([
     {
@@ -1195,7 +1197,7 @@ return msg;
 });
 
 test('flow extractor handles INSERT OR IGNORE/REPLACE sync_outbox inserts', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-flow-'));
+  const tmp = scratch();
   const flowPath = path.join(tmp, 'flows.json');
   fs.writeFileSync(flowPath, JSON.stringify([
     {
@@ -1224,7 +1226,7 @@ return msg;
 });
 
 test('flow extractor rejects nested-only contract_version payloads', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-op-flow-'));
+  const tmp = scratch();
   const flowPath = path.join(tmp, 'flows.json');
   fs.writeFileSync(flowPath, JSON.stringify([
     {
