@@ -8,7 +8,10 @@ const { computeFingerprints } = require('../lib/osi-migrate/fingerprints');
 (async () => {
   const repo = path.resolve(__dirname, '..');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seedreplay-'));
-  process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
+  process.once('exit', () => {
+    try { fs.rmSync(root, { recursive: true, force: true }); }
+    catch (error) { console.error('verify-seed-replay: could not remove', root, error.message); }
+  });
   const replayDb = path.join(root, 'r.db');
   await bootstrapFresh(cliRunner(replayDb), { migrationsDir: path.join(repo, 'database/migrations/ordered'), appVersion: 'ci' });
   const seedDb = path.join(root, 's.db');
