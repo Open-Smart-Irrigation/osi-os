@@ -79,7 +79,7 @@ node scripts/verify-agronomy-contract.js "$server"
 node scripts/verify-dendro-contract-mirror.js "$server"
 node scripts/verify-history-api-contract.js
 node scripts/verify-history-hash-fixtures.js
-node scripts/verify-history-source-v2-fixtures.js
+HISTORY_SOURCE_CLOUD_ROOT="$server" node scripts/verify-history-source-v2-fixtures.js
 node scripts/verify-valve-command-fixtures.js
 node scripts/verify-channel-manifest-parity.js
 ```
