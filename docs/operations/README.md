@@ -23,7 +23,7 @@ Never overwrite `/data/db/farming.db` on a provisioned gateway. Node-RED runs th
 | Document | When to use |
 |---|---|
 | [damaged-farm-database.md](damaged-farm-database.md) | Full operator recovery procedure when `/data/db/farming.db` fails startup checks or deploy preflight |
-| [farm-database-startup-check.md](farm-database-startup-check.md) | How the single-module SQLite guard and read-only startup check protect `farming.db` |
+| [farm-database-startup-check.md](farm-database-startup-check.md) | How Node-RED selects the SQLite driver and reports startup check results |
 | [edge-history-retention.md](edge-history-retention.md) | Foreign-key fencing rules preventing `ON DELETE CASCADE` history loss during table rebuilds |
 | [cloud-parity-dr.md](cloud-parity-dr.md) | Cloud parity disaster-recovery posture and recovery boundaries |
 

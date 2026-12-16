@@ -42,14 +42,15 @@ Measured on a device with two pages of a 103 MiB file overwritten, under the fix
 
 ### Manual recovery hold
 
-The integrity service does not dispatch the checker at boot (#717). When run
-manually, `osi-db-integrity` inspects the live database set without altering
-its sidecars: when `-wal`, `-shm`, or `-journal` sidecars exist, `checkLiveSet`
-copies the database and sidecars into a private temporary directory
-(`.integrity-check-*`) and checks the copy first; without sidecars, it runs an
-immutable standalone `PRAGMA quick_check` before any writable open (#852). Only
-a set that passes that private check goes through the normal lock-aware live
-open.
+The integrity service does not dispatch the checker at boot (#717). Before
+running it manually, [follow step 2](#2-first-copy-the-database-and-its-side-files-before-any-deploy)
+to stop all writers and preserve the database and its sidecars.
+
+If `-wal`, `-shm` or `-journal` files exist, `checkLiveSet` checks a private
+copy of the database and sidecars in `.integrity-check-*`. Otherwise it runs
+an immutable `PRAGMA quick_check` on the database (#852). Only after this
+first check passes does it open the live database read-write with normal
+locking. SQLite can then replay a hot rollback journal or change sidecars.
 
 When a manual check finds corruption, it records
 `/data/db/farming.db.osi-recovery`, rechecks the live set while recording its

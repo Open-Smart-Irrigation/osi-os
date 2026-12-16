@@ -77,6 +77,6 @@ The [plans and specs index](superpowers/README.md) explains which records stay i
 
 Every file under `docs/` and root Markdown files are checked in CI by `.github/workflows/doc-hygiene.yml`:
 
-- Run `node scripts/verify-doc-hygiene.js` to confirm no real 16-hex EUI-64s, RFC 6598 CGNAT addresses, `tail*.ts.net` hostnames, or private deployment identities appear in docs. Use example values from `AGENTS.md` (`0016C001F1000001`, `A840410000000001`, `100.x.y.z`, `<tailnet>.ts.net`).
+- Run `node scripts/verify-doc-hygiene.js` to check for EUI-64s, RFC 6598 CGNAT addresses and `tail*.ts.net` hostnames. The script checks private deployment names only when maintainers supply `OSI_DOC_HYGIENE_TERMS`. Run `node scripts/verify-doc-hygiene.js --require-terms` to fail if the list is missing. Use example values from `AGENTS.md` (`0016C001F1000001`, `A840410000000001`, `100.x.y.z`, `<tailnet>.ts.net`).
 - Run `node .claude/skills/anti-slop-writing/slop-check.js <files>` before opening a PR on prose changes.
 - Keep `AGENTS.md` under 30,720 bytes (`node scripts/verify-agents-size.js`); place long reference material under `docs/` and link to it.

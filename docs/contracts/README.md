@@ -48,7 +48,7 @@ Do not rename or move JSON schemas or fixtures under `docs/contracts/` without u
 | [matric-potential/v1.md](matric-potential/v1.md) | `matric-potential/observation-v1.json`, `vectors.json` | Shared kPa-to-pF conversion (hPa convention) used by `osi-matric-potential` and both GUIs |
 | [swt-water-status/README.md](swt-water-status/README.md) | `swt-water-status/vectors.json` | Wet / Moist / Dry pill classifier operating on canonical positive kPa magnitudes |
 | [vwc-display/README.md](vwc-display/README.md) | `vwc-display/vectors.json` | Volumetric water content (VWC) formatting, validity, and probe-profile display rules |
-| [radio-observations/v1.md](radio-observations/v1.md) | `radio-observations/fixtures/uplink-v1.json` | `radio.db` (`radio_uplinks`) row schema, history key `RADIO_UPLINK|<gatewayEui>|<id>`, and history sync hash v1 rules |
+| [radio-observations/v1.md](radio-observations/v1.md) | `radio-observations/fixtures/uplink-v1.json` | `radio.db` (`radio_uplinks`) row schema, history key `RADIO_UPLINK\|<gatewayEui>\|<id>`, and history sync hash v1 rules |
 
 ## Companion sync and API docs
 
@@ -59,12 +59,18 @@ Do not rename or move JSON schemas or fixtures under `docs/contracts/` without u
 
 ## Contract verification commands
 
+Run these commands from the edge repository root. Set `server` to your
+cloud checkout. The example assumes sibling repositories. Without a path,
+the agronomy check covers only the edge and the dendrometer check looks
+for `osi-server/` inside the edge repository.
+
 ```bash
+server=../osi-server
 node scripts/verify-communication-contract.js
 node scripts/verify-sync-contract.js
 node scripts/verify-sync-op-parity.js
-node scripts/verify-agronomy-contract.js
-node scripts/verify-dendro-contract-mirror.js
+node scripts/verify-agronomy-contract.js "$server"
+node scripts/verify-dendro-contract-mirror.js "$server"
 node scripts/verify-history-api-contract.js
 node scripts/verify-history-hash-fixtures.js
 node scripts/verify-history-source-v2-fixtures.js

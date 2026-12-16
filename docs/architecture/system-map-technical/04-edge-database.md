@@ -145,9 +145,11 @@ restored in `finally`. Any touch to that block re-runs four gates
 `verify-devices-rebuild-fence.js`, `node --test
 scripts/rehearse-devices-rebuild.test.js`).
 
-At runtime, `osi-db-helper/sqlite-driver.js` enforces a single native `sqlite3`
-addon per Node-RED process and `osi-db-helper/startup.js` runs a read-only
-start-up check beside the flows (#651; see
+In Node-RED, `osi-db-helper/sqlite-driver.js` selects the native `sqlite3`
+addon used by the SQLite nodes. The helper refuses farm connections if it
+cannot find that addon. `osi-db-helper/startup.js` reports a second loaded
+addon without blocking farm database access. It also runs a read-only
+startup check (#651; see
 [farm-database-startup-check.md](../../operations/farm-database-startup-check.md)).
 Manual recovery via `osi-db-integrity` inspects live sidecars in a private
 copy and validates each staged `.bak-*` candidate with standalone
