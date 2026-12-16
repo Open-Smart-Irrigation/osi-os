@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn, spawnSync } = require('node:child_process');
 
 const EXEC_OPTS = { encoding: 'utf8', timeout: 30_000 };
 
@@ -107,6 +107,67 @@ test('an SQLite open or lock failure never selects an older backup', async t => 
     assert.equal(fs.existsSync(dbPath + '.osi-recovery'), false);
   }
 });
+
+// A second process takes the lock, as a live writer does: POSIX locks do not
+// conflict within one process. The marker is printed only after the statements
+// before it succeeded, because -bail exits on the first error.
+async function holdExclusive(t, dbPath, statements) {
+  const holder = spawn('sqlite3', ['-batch', '-bail', dbPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const closed = new Promise(resolve => holder.once('close', resolve));
+  t.after(() => { holder.kill('SIGKILL'); return closed; });
+  let output = '';
+  let errors = '';
+  holder.stderr.on('data', chunk => { errors += chunk; });
+  await new Promise((resolve, reject) => {
+    holder.once('error', reject);
+    holder.once('close', code => reject(new Error(`lock holder exited ${code}: ${errors}`)));
+    holder.stdout.on('data', chunk => {
+      output += chunk;
+      if (output.includes('locked\n')) resolve();
+    });
+    holder.stdin.write(`BEGIN EXCLUSIVE;\n${statements}.print locked\n`);
+  });
+  return () => {
+    holder.stdin.end('ROLLBACK;\n');
+    return closed;
+  };
+}
+
+for (const [label, statements] of [
+  ['before its first write', ''],
+  ['with an uncommitted write', "UPDATE t SET x = 'uncommitted';\n"],
+]) {
+  test(`a real exclusive lock ${label} refuses restoration from an older backup`, { timeout: 60_000 }, async t => {
+    const dir = scratch();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const dbPath = makeDb(dir);
+    const query = (file, sql) => execFileSync('sqlite3', ['-batch', '-bail', file, sql], EXEC_OPTS).trim();
+    query(dbPath, "UPDATE t SET x = 'older backup';");
+    const backup = makeBackup(dbPath, '2026-01-01T00-00-00-000Z');
+    query(dbPath, "UPDATE t SET x = 'latest committed';");
+    assert.equal(query(backup, 'PRAGMA integrity_check; SELECT x FROM t;'), 'ok\nolder backup');
+    const release = await holdExclusive(t, dbPath, statements);
+    const evidence = () => fs.readdirSync(dir).sort().map(name => {
+      const file = path.join(dir, name);
+      return [name, fs.statSync(file).ino, fs.readFileSync(file)];
+    });
+    const before = evidence();
+    assert.equal(before.some(([name]) => name === 'farming.db-journal'), statements !== '');
+    const check = () => spawnSync(process.execPath, [path.join(__dirname, 'index.js'), dbPath], EXEC_OPTS);
+
+    const refused = check();
+    assert.equal(refused.status, 1, refused.stderr);
+    assert.match(refused.stderr, /restoration refused: .*database is locked/);
+    // Same names, inodes and bytes: no hold, quarantine, staging or replacement.
+    assert.deepEqual(evidence(), before);
+
+    assert.equal(await release(), 0);
+    const released = check();
+    assert.equal(released.status, 0, released.stderr);
+    assert.equal(query(dbPath, 'SELECT x FROM t;'), 'latest committed');
+    assert.equal(query(backup, 'SELECT x FROM t;'), 'older backup');
+  });
+}
 
 test('the live SQLite open cannot create a database that disappeared after the path check', async t => {
   const dir = scratch();
