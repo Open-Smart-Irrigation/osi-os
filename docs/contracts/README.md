@@ -1,6 +1,6 @@
 # OSI OS contracts
 
-`docs/contracts/` is the cross-repository contract surface owned by `osi-os` (21 Markdown specifications, 69 JSON files and three Python scripts across 13 domains at `6d694eff`). `osi-server` mirrors shared fixtures from here and enforces parity in CI (see [ADR 2026-06-30](../adr/2026-06-30-schema-and-contract-ownership.md)).
+`docs/contracts/` is the cross-repository contract surface owned by `osi-os` (21 Markdown specifications, 69 JSON files and three Python scripts across 14 domains at `6d694eff`). `osi-server` mirrors shared fixtures from here and enforces parity in CI (see [ADR 2026-06-30](../adr/2026-06-30-schema-and-contract-ownership.md)).
 
 Do not rename or move JSON schemas or fixtures under `docs/contracts/` without updating their verifier scripts and `osi-server` mirrors in lockstep.
 

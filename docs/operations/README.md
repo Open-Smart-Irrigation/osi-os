@@ -4,7 +4,7 @@ This hub organizes all 36 documents under `docs/operations/` by operator task, s
 
 ## Offline and tunnel deployment
 
-Use the reverse-tunnel `deploy.sh` flow on a stable LAN and the detached offline bundle path (`scripts/deploy-bundle.sh`, `scripts/deploy-push-bundle.sh`, `scripts/deploy-offline.sh` under `setsid`) on cellular or Tailscale links that can drop mid-session. Refusal checks now run before publishing `/srv/node-red/.payload-swap.js` (`#851`), so a refused deploy leaves the gateway untouched.
+Use the reverse-tunnel `deploy.sh` flow on a stable LAN and the detached offline bundle path (`scripts/deploy-bundle.sh`, `scripts/deploy-push-bundle.sh`, `scripts/deploy-offline.sh` under `setsid`) on cellular or Tailscale links that can drop mid-session. An early preflight refusal leaves `/srv/node-red/.payload-swap.js` untouched (#851). A [later refusal during migration](damaged-farm-database.md#what-a-refused-deploy-leaves-on-the-gateway) can leave replaced runtime files and a staged payload.
 
 | Document | When to use |
 |---|---|

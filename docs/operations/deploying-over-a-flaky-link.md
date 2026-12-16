@@ -190,11 +190,6 @@ publication guard still exists or after a persistence failure. If the
 supervisor is still finishing, check again after it exits. Treat a persistent
 74 as unconfirmed and inspect the log.
 
-The detached deploy test waits for the supervisor’s temporary `.deploy.rc`
-marker before reading the result once (#856). This avoids a read during
-publication while still catching persistence failures. Operators should use
-the printed `--result` command even if the temporary marker is missing.
-
 The raw `.result` file is diagnostic data: `cat` can expose a candidate between
 rename and directory fsync. A raw `state=complete` alone is not an acknowledgement.
 Never source a receipt or manually remove `.publishing`. If a reboot clears the

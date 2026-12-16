@@ -32,17 +32,17 @@ For full component diagrams, payload switching mechanics, and runtime internals,
 
 Nine `devices.type_id` values are supported in `database/seed-blank.sql` and provisioned across 10 ChirpStack device profiles by `scripts/chirpstack-bootstrap.js`. See the [device catalog](docs/devices/README.md) for codec paths, commissioning guides, and protocol audits.
 
-| Device type | ChirpStack app | Measurements and capabilities |
+| Device type | Default ChirpStack app | Measurements and capabilities |
 |---|---|---|
-| `KIWI_SENSOR` | `Sensors` | Soil water tension (kPa), ambient temperature, humidity, light |
-| `TEKTELIC_CLOVER` | `Sensors` | Soil moisture, soil temperature, ambient telemetry |
-| `DRAGINO_LSN50` | `Sensors` | Multi-mode: temperature probe, ADC dendrometer, rain gauge, flow meter, Chameleon or WATERMARK SWT |
-| `DRAGINO_SDI12` | `Sensors` | SDI-12 probes (VWC, soil temperature, EC, pF/kPa), including Sentek EnviroSCAN/TriSCAN, PR2, TEROS, Tensiomark |
-| `SENSECAP_S2120` | `Sensors` | 8-in-1 weather station (wind, rain, UV, light, barometric pressure, temperature, humidity) |
-| `AQUASCOPE_LORAIN` | `Sensors` | Interval rain gauge with ambient temperature and battery |
-| `STREGA_VALVE` | `Actuators` | Gen1 and Gen2 (SV2) motorized or solenoid valve with timed `OPEN_FOR_DURATION` and on-valve scheduler |
-| `MILESIGHT_UC512` | `Actuators` | Dual-channel solenoid valve controller with pulse counters and pipe pressure |
-| `RAK10701_FIELD_TESTER` | `Field Tester` | LoRaWAN coverage tester; requires `osi-server.cloud.radio_capture_enabled=1` |
+| `KIWI_SENSOR` | `OSI Sensors` | Soil water tension (kPa), ambient temperature, humidity, light |
+| `TEKTELIC_CLOVER` | `OSI Sensors` | Soil moisture, soil temperature, ambient telemetry |
+| `DRAGINO_LSN50` | `OSI Sensors` | Multi-mode: temperature probe, ADC dendrometer, rain gauge, flow meter, Chameleon or WATERMARK SWT |
+| `DRAGINO_SDI12` | `OSI Sensors` | SDI-12 probes (VWC, soil temperature, EC, pF/kPa), including Sentek EnviroSCAN/TriSCAN, PR2, TEROS, Tensiomark |
+| `SENSECAP_S2120` | `OSI Sensors` | 8-in-1 weather station (wind, rain, UV, light, barometric pressure, temperature, humidity) |
+| `AQUASCOPE_LORAIN` | `OSI Sensors` | Interval rain gauge with ambient temperature and battery |
+| `STREGA_VALVE` | `OSI Actuators` | Gen1 and Gen2 (SV2) motorized or solenoid valve with timed `OPEN_FOR_DURATION` and on-valve scheduler |
+| `MILESIGHT_UC512` | `OSI Actuators` | Dual-channel solenoid valve controller with pulse counters and pipe pressure |
+| `RAK10701_FIELD_TESTER` | `OSI Field Tester` | LoRaWAN coverage tester; requires `osi-server.cloud.radio_capture_enabled=1` |
 
 ## Repository layout
 
@@ -71,7 +71,7 @@ npm run dev
 
 The Vite dev server listens on `http://localhost:3000/gui/` and proxies `/api` and `/auth` to `http://localhost:1880`. To target a remote Pi, run `VITE_NODERED_URL=http://<pi-ip>:1880 npm run dev`. Build production assets with `npm run build` (outputs to `web/react-gui/build/`).
 
-Never copy `flows.json` or GUI files onto a running gateway by hand. On a managed gateway, `/srv/node-red/flows.json`, `/usr/lib/node-red/gui`, and `/srv/node-red/osi-*` are symlinks through `payloads/active` into one versioned payload directory, and manual copies bypass `lib/osi-migrate` schema migrations.
+Never copy `flows.json` or GUI files onto a running gateway by hand. On a managed gateway, `/srv/node-red/flows.json`, `/usr/lib/node-red/gui`, and most `/srv/node-red/osi-*` modules are symlinks through `payloads/active` into one versioned payload directory, and manual copies bypass `lib/osi-migrate` schema migrations.
 
 ## Building firmware images
 
@@ -94,6 +94,8 @@ Check the [first-boot seed retry release gate](https://github.com/Open-Smart-Irr
 |---|---|---|---|
 | Path A (pre-built image) | New gateway or deliberate reset using a release | OSI OS `.img.gz` from GitHub Releases | Boot, wait for `osi-bootstrap`, open `http://<pi-ip>:1880/gui` |
 | Path B (stock CGOS + deploy) | Latest code from `main` or custom branch | ChirpStack Gateway OS Full | Run `deploy.sh` (or offline bundle), then `/etc/init.d/osi-bootstrap start` |
+
+**Path B first boot.** A stock ChirpStack Gateway OS Full image accepts SSH as `root` without a password. Connect only through the gateway’s own Wi-Fi access point. Run `ssh -t root@192.168.0.1 passwd` and set a root password before connecting the gateway to the LAN or any other network.
 
 ### Deploying over a stable LAN (reverse tunnel)
 
@@ -126,6 +128,14 @@ On Path A images, `/etc/init.d/osi-bootstrap` (`START=99`) provisions ChirpStack
 ```bash
 rm -f /etc/osi-bootstrap.done && CHIRPSTACK_API_KEY="$(sed -n 's/^CHIRPSTACK_API_KEY=//p' /srv/node-red/.chirpstack.env | head -1)" /etc/init.d/osi-bootstrap start
 ```
+
+The bootstrap service can return zero even when provisioning fails. Before rebooting, check the stamp on the gateway.
+
+```sh
+ls -l /etc/osi-bootstrap.done || logread | grep -i osi-bootstrap | tail -20
+```
+
+If the stamp is missing, correct the logged error and repeat provisioning with the existing key. Rebooting without the stamp can create a second API key.
 
 OSI Pi images include Tailscale and `/usr/share/nftables.d/chain-pre/input/10-osi-tailscale.nft` so `fw4` allows input on `tailscale0`. Join a tailnet with `ssh root@<pi-ip> 'tailscale up --accept-dns=false --hostname=<device-name>'`.
 

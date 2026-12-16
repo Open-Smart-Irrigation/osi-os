@@ -23,7 +23,9 @@ and dirty-history tracking under its own ordered migration set
 
 ## Tables by domain
 
-112 tables at commit `6d694eff` (2026-12-16). Column detail lives in the seed file.
+At `6d694eff`, `database/seed-blank.sql` defines 112 application tables.
+The seven stamped seed databases also contain `schema_migrations` and
+`schema_object_fingerprints`, for 114 tables each.
 
 | Domain | Tables | Notes |
 |---|---|---|
@@ -41,7 +43,7 @@ and dirty-history tracking under its own ordered migration set
 
 ## Trigger architecture
 
-The seed defines 72 triggers in three groups:
+Each stamped seed has 70 triggers. Their main roles include the following.
 
 - Outbox enqueue (`trg_dp_*_outbox_ai/au`, `trg_sync_*_outbox_au`): synced
   tables emit `sync_outbox` events on insert/update. The `device_data`
