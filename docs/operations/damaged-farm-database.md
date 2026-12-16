@@ -2,7 +2,7 @@
 
 This is the operator procedure for a gateway whose farm database (`/data/db/farming.db`) is damaged, whether the start-up check or a refused deploy says so. Most of these files were damaged by NEW-15 (#637): on factory images up to v0.8.2, overlapping valve commands left the file malformed. Nothing here runs by itself. Apply it to a gateway only on the owner's word, in one session, from step 1 to the end.
 
-Figures marked `<builder: …>` are measurements the image builder has not yet delivered. Every command is for BusyBox `ash` on the gateway, run as root. Write the session's output into a log you keep.
+Every command is for BusyBox `ash` on the gateway, run as root. Write the session's output into a log you keep.
 
 ## Requirements
 
@@ -42,13 +42,29 @@ Measured on a device with two pages of a 103 MiB file overwritten, under the fix
 
 ### Manual recovery hold
 
-The integrity service does not dispatch the checker at boot in 0.8.3
-(#717). A manual check that finds corruption records
-`/data/db/farming.db.osi-recovery` before it stages a backup. It opens the
-copy read-only for an integrity check and syncs it before moving the damaged
-database and sidecars. It clears the record after the restored database and
-recovery report reach storage. If the operation is interrupted, the record
-holds Node-RED and both seeding paths even when `farming.db` is absent.
+The integrity service does not dispatch the checker at boot (#717). When run
+manually, `osi-db-integrity` inspects the live database set without altering
+its sidecars: when `-wal`, `-shm`, or `-journal` sidecars exist, `checkLiveSet`
+copies the database and sidecars into a private temporary directory
+(`.integrity-check-*`) and checks the copy first; without sidecars, it runs an
+immutable standalone `PRAGMA quick_check` before any writable open (#852). Only
+a set that passes that private check goes through the normal lock-aware live
+open.
+
+When a manual check finds corruption, it records
+`/data/db/farming.db.osi-recovery`, rechecks the live set while recording its
+file metadata (`dev`, `ino`, `size`, `ctimeNs`), and scans `.bak-*` backups
+newest-first inside a private staging directory (`.integrity-restore-*`).
+`stagePassingBackup` ignores sidecar-suffixed entries and rejects any backup
+that is not a regular file, is smaller than 100 bytes, or carries a `-wal`,
+`-shm`, or `-journal` sidecar. The checker runs `PRAGMA integrity_check` on the staged copy,
+checks its size and syncs it to storage. It skips corrupt backups but stops
+on a staging or I/O error. Before quarantining the damaged live database
+and sidecars (`farming.db.corrupt-*`), `liveSetVersion` confirms the live set
+did not change during the scan. Recovery clears the record after the restored
+database and recovery report reach storage. If the operation is interrupted,
+the record holds Node-RED and both seeding paths even when `farming.db` is
+absent.
 
 Keep the recovery record in place through the whole repair. If the live
 database is missing, preserve the matching `farming.db.corrupt-*` files
@@ -84,7 +100,11 @@ On the measured device the line before it was SQLite's own `Error in 2nd command
 
 ### What a refused deploy leaves on the gateway
 
-From the order of `deploy.sh` (the database check is in the migration step, after the files below are written) and the device run:
+On releases with `check_live_db_readonly` and deferred swap-helper publication
+(#851), an early preflight refusal exits before `install_swap_helper()`
+publishes `/srv/node-red/.payload-swap.js` or replaces runtime files. When a
+deploy refuses later at the migration-step check (after the files below are
+written, as observed on the measured device):
 
 - **Already replaced, with no copy kept:** `/srv/node-red/settings.js`, `/etc/init.d/node-red`, `/etc/init.d/osi-identityd` and its `uci-defaults` script, the identity helper and daemon under `/usr/libexec`, `/srv/node-red/chirpstack-bootstrap.js`, `/etc/init.d/osi-bootstrap` and the NTP clock hook. `npm install` has run in `/srv/node-red`, which also installs the release's `node-red-node-sqlite` there.
 - **Staged, not active:** the new flows, GUI and helpers in `/srv/node-red/payloads/<new stamp>/`.

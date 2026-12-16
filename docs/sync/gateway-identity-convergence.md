@@ -20,6 +20,22 @@ Node-RED with `/etc/init.d/node-red restart`. That restart switches `DEVICE_EUI`
 MQTT credentials/client ID, sync triggers, link requests, and sync requests
 together.
 
+`gateway_identity_persist()` in `/usr/libexec/osi-gateway-identity.sh` isolates
+its UCI commit inside a temporary directory on the same filesystem
+(`/etc/config/.osi-identity-XXXXXX`) using a unique symlink package name
+pointing to `../osi-server` (`uci -c "$dir" -t "$dir/delta"`). Writing
+`device_eui`, `device_eui_source`, `device_eui_confidence`, and
+`device_eui_last_verified_at` through that isolated transaction prevents
+identity convergence from committing unrelated staged `osi-server` UCI changes
+(#843).
+
+While gateway identity or cloud account linking is still provisional,
+`sync-pending-build`, `sync-outbox-build`, and `journal-v2-replication-worker`
+throttle repeated identical wait warnings through `osiLib.logWait(node,
+context, message)` to once every 15 minutes per worker node (#849). When the
+wait ends, each worker logs one `Wait ended: ...` line; health refresh and
+retries continue on every tick.
+
 `osi-bootstrap`, account link, and account unlink publish restart requests under
 `/var/run/osi-node-red-restart-requests/` instead of restarting Node-RED
 directly. `/api/system/stats` exposes only

@@ -5,7 +5,7 @@ Follow the mandatory [migration source and SSH prerequisites](migration-manifest
 `deploy.sh` normally fetches every file it needs via `curl $BASE/<path>`,
 where `$BASE` is an SSH reverse tunnel (`ssh -R 9876:localhost:9876 ...`)
 back to a `python3 -m http.server` on your workstation (see
-[README.md](../../README.md#step-2--deploy-osi-os-components)). That tunnel
+[README.md](../../README.md#deploying-over-a-stable-lan-reverse-tunnel)). That tunnel
 and the `curl … | sh` pipeline share one SSH session. The Uganda gateway
 rides Tailscale over an intermittent rural link; if the session drops, both
 die at once, potentially mid schema-migration.
@@ -21,7 +21,7 @@ choice on a stable LAN.
 | Script | Runs on | Job |
 |---|---|---|
 | `scripts/deploy-bundle.sh` | workstation | Packs every file `deploy.sh` can fetch, plus `deploy.sh` and `deploy-local-server.js` themselves, into `dist/deploy-bundle-<sha>.tar.gz` + a `.sha256` sidecar. |
-| `scripts/deploy-push-bundle.sh` | workstation | Streams that tarball to the gateway over one `ssh … 'cat > /tmp/...'` pipe (resumable), then launches `deploy-offline.sh` there. |
+| `scripts/deploy-push-bundle.sh` | workstation | Resumes the upload over SSH, verifies a private copy, publishes it by atomic rename and launches `deploy-offline.sh`. |
 | `scripts/deploy-local-server.js` | gateway | Serves an immutable verified byte snapshot on `127.0.0.1`; a trusted copy travels beside the launcher. |
 | `scripts/deploy-offline.sh` | gateway | Starts a detached Node supervisor that verifies inputs, owns the server and deploy child, and records the final outcome. |
 
@@ -110,22 +110,29 @@ scripts/deploy-push-bundle.sh root@<pi-ip> dist/deploy-bundle-<sha>.tar.gz
 #   Launch accepted; the result is pending until state=complete.
 ```
 
-If the SSH session then drops (during the upload, during `--wait`, or any
-time after hand-off), the deploy itself is unaffected:
+### Recovering from a dropped connection
 
-- **Upload drops mid-transfer**: re-run `deploy-push-bundle.sh`. It checks
-  the remote file's size and, once the upload finishes, its sha256; a
-  partial remote file is resumed from the last byte (`tail -c +N`), not
-  restarted from zero. A remote file whose sha256 doesn't match on
-  completion is deleted and re-uploaded. Archive staging is keyed by SHA-256,
-  so different GUI builds with one source label cannot replace each other.
-  Each invocation uploads its trusted launcher set into a new mode-0700
-  directory and passes the workstation digest directly to that launcher.
-- **Session drops after hand-off**: the supervisor runs in its own session,
-  without a controlling terminal. Launcher HUP or TERM leaves it running.
-  HUP or TERM sent directly to the supervisor is forwarded to the deploy
-  process group; the supervisor waits for the deploy's recovery handler and
-  records its actual exit status. Reconnect and read the result and deploy log.
+**During upload**, rerun the same push command. The uploader groups bundles
+by SHA-256 so different GUI builds with the same source label stay separate.
+It skips a verified final file and resumes a partial transfer at the next
+byte in `bundle.tar.gz.part`. It can also resume an incomplete file left at
+the final path by an older uploader.
+
+Allow room for one extra bundle on the gateway. The uploader copies the
+shared `.part` into a private file in the same directory, checks its SHA-256
+against the workstation digest and renames it to `bundle.tar.gz` (#855).
+A stale writer can still interrupt a shared transfer, but its open file
+descriptor cannot change the published bytes. A digest mismatch triggers a
+fresh upload. If publication fails before the rename, the next attempt can
+reuse a complete `.part` without retransmitting it.
+
+**After hand-off**, reconnect and read the result and deploy log before
+starting another deploy. Each push gives the trusted launcher its own
+mode-0700 directory and passes the workstation digest directly to it.
+The supervisor runs in its own session without a controlling terminal.
+Launcher HUP or TERM leaves it running. If the supervisor itself receives
+HUP or TERM, it forwards the signal to the deploy process group, waits for
+the recovery handler and records the actual exit status.
 
 ### Manually, without `deploy-push-bundle.sh`
 
@@ -178,8 +185,15 @@ sh /tmp/osi-deploy-run.<id>/deploy-offline.sh --result /data/deploy-<run>.result
 Use the trusted reader command printed for the run. It checks the publication
 guard and syncs the result directory before acknowledging a committed receipt.
 The waiter uses the same reader. `state=pending` or `state=running` returns 125.
-An uncommitted complete candidate returns the reserved recovery receipt and 74;
-it cannot acknowledge success, even if both publication and fallback fail.
+Exit 74 means the reader cannot confirm publication. It can occur while the
+publication guard still exists or after a persistence failure. If the
+supervisor is still finishing, check again after it exits. Treat a persistent
+74 as unconfirmed and inspect the log.
+
+The detached deploy test waits for the supervisor’s temporary `.deploy.rc`
+marker before reading the result once (#856). This avoids a read during
+publication while still catching persistence failures. Operators should use
+the printed `--result` command even if the temporary marker is missing.
 
 The raw `.result` file is diagnostic data: `cat` can expose a candidate between
 rename and directory fsync. A raw `state=complete` alone is not an acknowledgement.
@@ -220,6 +234,15 @@ read the result file to learn the deploy outcome.
 The deploy's lifecycle traps still handle migration recovery and `identityd`
 restoration. Offline delivery feeds the verified script buffer to `sh`, as the
 tunnel flow feeds the initial `curl` response to `sh`.
+
+`deploy.sh` validates its private downloaded `scripts/deploy-payload-swap.js`
+copy (`node --check "$SWAP_JS"`) and runs preflight refusal checks
+(`check_live_db_readonly`, `gateway_state_preflight`, interrupted-switch
+resume, and legacy-capture preflight) against that private copy.
+`install_swap_helper()` defers durable publication of
+`/srv/node-red/.payload-swap.js` until refusal checks pass, right before an
+owed health check or runtime helper publication (#851), so a preflight refusal
+leaves `/srv/node-red/.payload-swap.js` untouched.
 
 ### The ordering rule this path (and every deploy path) must preserve
 

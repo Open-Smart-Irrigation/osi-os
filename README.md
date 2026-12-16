@@ -1,108 +1,67 @@
-# OSI OS — Open Smart Irrigation OS
+# OSI OS
 
-**v0.8.3**
+OSI OS is an open-source, offline-first smart irrigation gateway operating system built on [ChirpStack Gateway OS](https://www.chirpstack.io/docs/chirpstack-gateway-os/) (OpenWrt 24.10). It runs on Raspberry Pi LoRaWAN gateways and combines field sensing, automated valve scheduling, local SQLite storage, and a farmer-facing React dashboard without requiring internet connectivity. `main` targets the `0.9.0` release line (default `osi-server.cloud.firmware_version=0.9.0` in `96_osi_server_config`).
 
-OSI OS is an open-source, offline-first smart irrigation platform for smallholder farmers. It runs on a Raspberry Pi 5 LoRaWAN gateway and combines soil sensing, automated irrigation scheduling, and a farmer-facing web dashboard — all without requiring internet connectivity.
+Start with the [documentation hub](docs/README.md) for architecture guides, field runbooks, sync contracts, and device references. Operational rules for contributors and agents live in [AGENTS.md](AGENTS.md) and [docs/engineering-playbook.md](docs/engineering-playbook.md).
 
-Built on [ChirpStack Gateway OS](https://www.chirpstack.io/docs/chirpstack-gateway-os/) (OpenWrt 24.10).
+## Supported hardware targets
 
----
+| Target hardware | OpenWrt config | Role |
+|---|---|---|
+| Raspberry Pi 5 | `full_raspberrypi_bcm27xx_bcm2712` | Primary target and canonical source of truth for all OSI runtime payload files (`flows.json`, `osi-*` helpers, codecs, bootstrap scripts, seed DB) |
+| Raspberry Pi 4 / 400 / 3 / 2 | `full_raspberrypi_bcm27xx_bcm2709` | 32-bit ARMv7 universal image mirroring the `bcm2712` runtime payload byte-for-byte (`scripts/verify-profile-parity.js`) |
 
-## Features
+Other board configs under `conf/` (`base_*`, `full_raspberrypi_bcm27xx_bcm2708`, third-party concentrator directories) come from the upstream ChirpStack Gateway OS tree and are not the primary OSI 0.9 targets.
 
-- **LoRaWAN integration** — Flexible device support, continuous addition of sensors and actuators
-- **Automated irrigation scheduling** — threshold-based triggers on soil moisture or dendrometers
-- **Irrigation zones** — group devices into zones with per-zone schedules
-- **Web dashboard** — React-based UI accessible on local Wi-Fi at `http://<device-ip>:1880/gui`
-- **Multi-user support** — individual user accounts per device
-- **Offline-first** — fully functional without internet; cloud sync optional
-- **OSI Cloud integration** — remote monitoring and control via OSI Server
-- **Raspberry Pi system monitoring** — CPU temperature, memory usage, CPU load, and fan speed visible in the web dashboard
-- **Forecast** — Weather forecast,agronomic indicators and irrigation prediction (experimental)
+## Architecture at a glance
 
----
+The edge gateway owns canonical farm state. When linked to an optional `osi-server` cloud instance, REST over HTTPS is the only cloud-to-edge command path (edge-initiated polling), and MQTT over WebSocket (`wss`, port 443) carries edge-to-cloud telemetry, heartbeats, status, and ACKs only. The edge never subscribes to the cloud MQTT broker.
 
-## Architecture
-
-```
-Farmer's Browser  (http://<device-ip>:1880/gui)
-        ↕ HTTP
-Node-RED  (localhost:1880)
-  ├── REST API   — /api/* and /auth/*
-  ├── Scheduler  — SWT threshold evaluation, valve triggering
-  └── MQTT       — ChirpStack sensor uplinks / valve downlinks
-        ↕ SQLite  (/data/db/farming.db)
-ChirpStack  (LoRaWAN network server, localhost:8080)
-        ↕ LoRa radio
-Field devices  (e.g.KIWI soil sensors, Strega valves, Dragino LSN50V2)
-
-        ↕ MQTT over WebSocket (wss, port 443)
-OSI Server  (optional cloud — remote monitoring & control)
-  └── Web dashboard — multi-device overview, fan control, reboot
+```text
+Farmer browser  -->  Node-RED (:1880/gui/ and /api/)
+                       |-- Local scheduler and device helpers
+                       |-- SQLite: farming.db and radio.db
+                       |-- Local MQTT <--> ChirpStack <--> LoRaWAN devices
+                       |-- HTTPS polling <--> OSI Server (optional)
+                       +-- MQTT over WSS:443 --> OSI Server (optional)
 ```
 
----
+For full component diagrams, payload switching mechanics, and runtime internals, see [docs/architecture/README.md](docs/architecture/README.md).
 
-## Supported Hardware
+## Supported field devices
 
-| Device                       | Target config                      | Notes                        |
-| ---------------------------- | ---------------------------------- | ---------------------------- |
-| Raspberry Pi 5 (**primary**) | `full_raspberrypi_bcm27xx_bcm2712` |                              |
-| Raspberry Pi 4 / 400 / 3 / 2 | `full_raspberrypi_bcm27xx_bcm2709` | 32-bit ARMv7 universal image |
+Nine `devices.type_id` values are supported in `database/seed-blank.sql` and provisioned across 10 ChirpStack device profiles by `scripts/chirpstack-bootstrap.js`. See the [device catalog](docs/devices/README.md) for codec paths, commissioning guides, and protocol audits.
 
-> Primary target is the Raspberry Pi 5 (`bcm2712`); a universal 32-bit image for Pi 2/3/4/400 is built from `bcm2709`.
+| Device type | ChirpStack app | Measurements and capabilities |
+|---|---|---|
+| `KIWI_SENSOR` | `Sensors` | Soil water tension (kPa), ambient temperature, humidity, light |
+| `TEKTELIC_CLOVER` | `Sensors` | Soil moisture, soil temperature, ambient telemetry |
+| `DRAGINO_LSN50` | `Sensors` | Multi-mode: temperature probe, ADC dendrometer, rain gauge, flow meter, Chameleon or WATERMARK SWT |
+| `DRAGINO_SDI12` | `Sensors` | SDI-12 probes (VWC, soil temperature, EC, pF/kPa), including Sentek EnviroSCAN/TriSCAN, PR2, TEROS, Tensiomark |
+| `SENSECAP_S2120` | `Sensors` | 8-in-1 weather station (wind, rain, UV, light, barometric pressure, temperature, humidity) |
+| `AQUASCOPE_LORAIN` | `Sensors` | Interval rain gauge with ambient temperature and battery |
+| `STREGA_VALVE` | `Actuators` | Gen1 and Gen2 (SV2) motorized or solenoid valve with timed `OPEN_FOR_DURATION` and on-valve scheduler |
+| `MILESIGHT_UC512` | `Actuators` | Dual-channel solenoid valve controller with pulse counters and pipe pressure |
+| `RAK10701_FIELD_TESTER` | `Field Tester` | LoRaWAN coverage tester; requires `osi-server.cloud.radio_capture_enabled=1` |
 
----
+## Repository layout
 
-## Supported Field Devices
+| Path | Purpose |
+|---|---|
+| `web/react-gui/` | React + TypeScript + Tailwind + Vite farmer dashboard (builds to `web/react-gui/build/`) |
+| `conf/full_raspberrypi_bcm27xx_bcm2712/files/` | Canonical Pi 5 OpenWrt rootfs overlay: `flows.json`, 54 `osi-*` helpers, 10 codecs, init scripts, `uci-defaults`, stamped seed `farming.db` |
+| `conf/full_raspberrypi_bcm27xx_bcm2709/files/` | Pi 4/400/3/2 mirror of the canonical runtime payload |
+| `database/` | Source-of-truth schema (`seed-blank.sql`), 86 ordered `farming.db` migrations (`migrations/ordered/`), `radio.db` migration (`radio-migrations/ordered/`) |
+| `lib/osi-migrate/` | Checksummed SQLite migration runner, ledger, backup/restore, and fingerprint verification library |
+| `feeds/chirpstack-openwrt-feed/` | OpenWrt packages for ChirpStack, Node-RED (`settings.js`, `node-red.init`), and ChirpStack backup/restore scripts |
+| `openwrt/` | OpenWrt 24.10 source tree (git submodule) |
+| `scripts/` | Deploy tooling (`deploy-bundle.sh`, `deploy-push-bundle.sh`, `deploy-offline.sh`, `migrate-cli.js`), verification gates, and unit tests |
+| `deploy.sh` | Live gateway update script (atomic payload switching, deploy-time migrations, DB integrity preflight) |
+| `docs/` | Architecture, operations runbooks, cross-repo contracts, device guides, build docs, ADRs, and historical plans |
 
-| Device type          | Description                                                                            |
-| -------------------- | -------------------------------------------------------------------------------------- |
-| **KIWI_SENSOR**      | Soil water tension (kPa), soil moisture                                                |
-| **TEKTELIC_CLOVER**  | Volumetric water content (%), soil moisture                                            |
-| **DRAGINO_LSN50**    | Multi-mode: temperature probe, ADC (dendrometer potentiometer), rain gauge, flow meter, Chameleon or WATERMARK soil water tension (custom LSN50 firmware) |
-| **DRAGINO_SDI12**    | SDI-12 soil probes (VWC, soil temperature, EC), including Sentek EnviroSCAN and TriSCAN |
-| **SENSECAP_S2120**   | Weather station (wind, rain, UV, barometric pressure)                                  |
-| **AQUASCOPE_LORAIN** | Interval rain gauge with ambient temperature and battery                               |
-| **STREGA_VALVE**     | Gen1 and Gen2 (SV2) motorized or solenoid irrigation valve with on-valve scheduler     |
-| **MILESIGHT_UC512**  | Two-channel valve controller with pulse counters and pipe pressure                     |
-| **RAK10701_FIELD_TESTER** | LoRaWAN coverage tester; needs `osi-server.cloud.radio_capture_enabled=1`     |
+## Local development
 
----
-
-## Repository Structure
-
-```
-osi-os/
-├── web/react-gui/          # React frontend (TypeScript, Tailwind CSS, Vite)
-├── conf/                   # Per-target OpenWrt configs, Node-RED flows, seed database
-│   └── full_raspberrypi_bcm27xx_bcm2712/
-│       └── files/usr/share/
-│           ├── flows.json  # Node-RED backend logic
-│           └── db/farming.db  # Seed SQLite database for first boot only
-├── feeds/                  # ChirpStack + Node-RED OpenWrt packages
-│   └── chirpstack-openwrt-feed/
-├── openwrt/                # OpenWrt 24.10 source (git submodule)
-├── database/farming.db     # Source-of-truth database schema
-├── scripts/                # Deploy + verification scripts
-├── Makefile                # Build system entry point
-├── Jenkinsfile             # Legacy; CI runs from .github/workflows/
-├── AGENTS.md               # Architecture, sync model, conventions
-├── CHANGELOG.md            # Release history
-└── docs/                   # Build, contracts, hardware, versioning
-```
-
----
-
-## Quick Start — Development
-
-### Prerequisites
-
-- Node.js 22.12 or later (or 24+) and npm; `web/react-gui/package.json` requires `^22.12.0 || >=24.0.0`
-- A running Node-RED instance (local or on a Pi) with the flows loaded
-- A copy of `farming.db` accessible at the path configured in Node-RED
-
-### Run the React frontend locally
+Prerequisites: Node.js `^22.12.0 || >=24.0.0` (`web/react-gui/package.json`), npm, a local or remote Node-RED instance with OSI flows loaded, and a readable `farming.db`.
 
 ```bash
 cd web/react-gui
@@ -110,232 +69,97 @@ npm ci
 npm run dev
 ```
 
-The dev server runs on `http://localhost:3000/gui/` and proxies all API calls to `http://localhost:1880`.
+The Vite dev server listens on `http://localhost:3000/gui/` and proxies `/api` and `/auth` to `http://localhost:1880`. To target a remote Pi, run `VITE_NODERED_URL=http://<pi-ip>:1880 npm run dev`. Build production assets with `npm run build` (outputs to `web/react-gui/build/`).
 
-To point at a remote Pi instead:
+Never copy `flows.json` or GUI files onto a running gateway by hand. On a managed gateway, `/srv/node-red/flows.json`, `/usr/lib/node-red/gui`, and `/srv/node-red/osi-*` are symlinks through `payloads/active` into one versioned payload directory, and manual copies bypass `lib/osi-migrate` schema migrations.
 
-```bash
-VITE_NODERED_URL=http://<pi-ip>:1880 npm run dev
-```
+## Building firmware images
 
-### Build the React frontend
+Requirements: Docker, 20 GB free disk space, and 8 GB RAM. See [docs/build/building-firmware.md](docs/build/building-firmware.md) for the full build walkthrough and [docs/build/rpi5-full-osi-image.md](docs/build/rpi5-full-osi-image.md) for release gates and known build pitfalls.
 
 ```bash
-cd web/react-gui
-npm run build
-```
-
-### Put a change on a running Pi
-
-Re-run `deploy.sh` (see [Re-deploying after changes](#re-deploying-after-changes)). Do not copy `flows.json` or the GUI build onto the Pi by hand: on a gateway that `deploy.sh` manages, `/srv/node-red/flows.json` and `/usr/lib/node-red/gui` are symlinks into one versioned payload pair, and a hand copy also skips the schema migrations.
-
----
-
-## Building the firmware
-
-See [docs/build/building-firmware.md](docs/build/building-firmware.md) for full instructions.
-
-**Requirements:** Docker, 20 GB free disk space, 8 GB RAM.
-
-```bash
-# One-time setup
 make init
-
-# Enter build environment
 make devshell
-
-# Switch to Raspberry Pi 5 target
 make switch-env ENV=full_raspberrypi_bcm27xx_bcm2712
-
-# Build (1–3 hours)
 make
 ```
 
-Output images are in `openwrt/bin/targets/bcm27xx/bcm2712/`.
+Output images land in `openwrt/bin/targets/bcm27xx/bcm2712/` (or `bcm2709/` for Pi 4/400/3/2).
 
----
+## Device setup and deployment
 
-## Device Setup
+Check the [first-boot seed retry release gate](https://github.com/Open-Smart-Irrigation/osi-os/issues/729) before shipping an image. An image re-flash erases all farm data. Never upgrade a gateway in use by flashing an image: use `deploy.sh` on a stable LAN or the detached offline bundle path on a flaky cellular or Tailscale link.
 
-An image upgrade over a gateway in use erases the farm's data. Never upgrade
-a gateway in use by image: use `deploy.sh` as described under
-[Re-deploying after changes](#re-deploying-after-changes), or the
-[bundle path over a flaky link](docs/operations/deploying-over-a-flaky-link.md).
-Flash an image only for a new device or a deliberate reset.
+| Setup path | When to use | Starting image | Next step |
+|---|---|---|---|
+| Path A (pre-built image) | New gateway or deliberate reset using a release | OSI OS `.img.gz` from GitHub Releases | Boot, wait for `osi-bootstrap`, open `http://<pi-ip>:1880/gui` |
+| Path B (stock CGOS + deploy) | Latest code from `main` or custom branch | ChirpStack Gateway OS Full | Run `deploy.sh` (or offline bundle), then `/etc/init.d/osi-bootstrap start` |
 
-Two ways to get OSI OS running on a Raspberry Pi 5:
+### Deploying over a stable LAN (reverse tunnel)
 
-|                    | Path A — Pre-built image                                                                            | Path B — ChirpStack Gateway OS + deploy                             |
-| ------------------ | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| **When to use**    | Fastest start; no build tools needed                                                                | Latest code from this repo; or no release available for your target |
-| **What you flash** | OSI OS `.img.gz` from the [Releases page](https://github.com/Open-Smart-Irrigation/osi-os/releases) | ChirpStack Gateway OS Full                                          |
-| **After flash**    | Open the UI — done                                                                                  | Run `deploy.sh`, then `/etc/init.d/osi-bootstrap start` (or reboot) |
-
----
-
-### Path A — Flash the OSI OS image
-
-1. Download the latest factory image from the [Releases page](https://github.com/Open-Smart-Irrigation/osi-os/releases): `osi-os_<version>-rpi5-factory.img.gz` for a Raspberry Pi 5, `osi-os_<version>-rpi4-factory.img.gz` for a Pi 4 / 400 / 3 / 2 (the 0.6.5 assets are named `osi-os_0.65-…`).
-2. Flash it to a microSD card (e.g. with [Raspberry Pi Imager](https://www.raspberrypi.com/software/) or `dd`).
-3. Boot the Pi — OSI OS starts automatically.
-4. Connect to the Wi-Fi AP `OSI-OS-<mac>` (password `opensmartirrigation`) and open the configuration page at 192.168.0.1
-5. Proceed with the initial ChirpStack setup using the guide (https://www.chirpstack.io/docs/chirpstack-gateway-os/getting-started.html).
-6. Navigate to `http://<device-ip>:1880/gui`.
-
-No further setup required. See [Step 4 — Install Tailscale](#step-4--install-tailscale-remote-access) if you want remote access.
-
----
-
-### Path B — ChirpStack Gateway OS + deploy script
-
-> Use this path when no pre-built release is available, or when you want to deploy the latest code from this repo.
-
-#### Prerequisites
-
-- This repository cloned on your dev machine
-- Node.js 22.12 or later (or 24+) and npm on your dev machine
-
-### Step 1 — Flash ChirpStack Gateway OS
-
-1. Flash the latest **ChirpStack Gateway OS Full** image for Raspberry Pi 5 to a microSD card and boot the Pi.
-2. Connect to it over its own Wi-Fi access point only (`192.168.0.1`), not yet over your local network. A gateway on a stock base image accepts `root` over SSH with no password at first boot.
-3. Set a root password before the gateway goes on any other network:
-   ```bash
-   ssh -t root@192.168.0.1 passwd
-   ```
-   `passwd` is BusyBox's and works on the stock base. A password keeps the console login (keyboard and screen on the Pi) as the way back in. Closing password login over SSH (`uci set dropbear.@dropbear[0].PasswordAuth='off'`, `uci set dropbear.@dropbear[0].RootPasswordAuth='off'`, `uci commit dropbear`, `/etc/init.d/dropbear restart`) is possible once a key is in `/etc/dropbear/authorized_keys`; it is not the default here, because a lost key then leaves only the console. An operator locked out logs in at the console and runs `passwd` there.
-4. Then connect the gateway to your local network.
-
-`deploy.sh` warns, and carries on, when root still has no password.
-
-### Step 2 — Deploy OSI OS components
-
-The `deploy.sh` script uses an SSH reverse tunnel to pull all files from your dev machine — no manual `scp` needed:
+Before deployment, follow the [preflight checks](.claude/skills/osi-live-ops-runbook/references/deploy.md). Build the GUI archive, serve the repository on loopback and have the gateway fetch the script.
 
 ```bash
-# 1. Build and package the React GUI
 cd web/react-gui && npm ci && npm run build && cd ../..
-tar czf react_gui.tar.gz -C web/react-gui/build .
+bash scripts/package-deploy-gui.sh web/react-gui/build react_gui.tar.gz
 
-# 2. Serve the repo from your dev machine
+# Terminal 1 (repo root):
 python3 -m http.server 9876 --bind 127.0.0.1
 
-# 3. In a second terminal - deploy via tunnel (runs on the Pi, pulls from your machine).
-#    Download first, then run: a piped `curl ... | sh` exits 0 even when curl fails.
+# Terminal 2:
 ssh -R 9876:localhost:9876 root@<pi-ip> \
   'curl -fsSL http://127.0.0.1:9876/deploy.sh -o /tmp/osi-os-deploy.sh && sh /tmp/osi-os-deploy.sh; rc=$?; rm -f /tmp/osi-os-deploy.sh; exit "$rc"'
-
-# 4. Nothing to restart: deploy.sh restarts Node-RED itself and prints a verdict.
-#    Read the verdict; a manual restart after a green deploy only hides a failed one.
 ```
 
-If the SSH session drops, the deploy ends through its exit path: before the database is changed the gateway runs as before, and after a cut the next boot either completes the switch or holds the gateway with the line "run the deploy again" in `/srv/node-red/DEPLOY-HELD`. In every case, run the same command again. On a link that drops often, use the offline bundle (below), which runs detached and writes its log to `/data/deploy-<time>.log`. The deploy ends with `OK`, with an `UNVERIFIED` payload line (the new release runs, and the next deploy checks it again), or with `ERROR`/`HELD` and its reason.
+`deploy.sh` verifies `/data/db/farming.db` read-only during preflight, backs up the database, applies pending ordered migrations via `scripts/migrate-cli.js`, stages the new payload and `osi-*` helper modules, switches `payloads/active` atomically, restarts Node-RED, and prints an explicit verdict (`OK`, `UNVERIFIED`, `ERROR`, or `HELD`). It never overwrites an existing `/data/db/farming.db` and refuses to seed if orphaned `-wal`, `-shm`, or `-journal` sidecars exist.
 
-The script deploys `settings.js`, the Node-RED init script, the gateway identity daemon (`osi-identityd`), the `osi-bootstrap` init script (installed and enabled), `flows.json` together with the React GUI bundle as one versioned payload, every Node-RED local helper module (list them with `grep -o 'fetch_required "[^"]*package.json"' deploy.sh`), `chirpstack-bootstrap.js`, and the device codecs (STREGA Gen1 and Gen2, LSN50, S2120, LoRain, UC512, and SDI12), then runs `npm install` on-device. On a gateway with an existing database it stops Node-RED, backs up the database and applies pending ordered migrations with `scripts/migrate-cli.js` before activating the new payload. It also fixes Mosquitto file ownership.
+### Deploying over a flaky link (offline bundle)
 
-**Database safety:** `deploy.sh` never overwrites `/data/db/farming.db`. It seeds the bundled `farming.db` only when the target file is absent, and refuses to seed if orphaned SQLite WAL/SHM/journal sidecars exist. On already-provisioned devices the live DB is always preserved.
+A dropped SSH session kills the tunnel deploy loop. On rural cellular or unreliable Tailscale links, build a self-contained bundle with `scripts/deploy-bundle.sh`, push it with `scripts/deploy-push-bundle.sh`, and let `scripts/deploy-offline.sh` execute detached under `setsid` (logging to `/data/deploy-<time>.log`). Full procedure: [docs/operations/deploying-over-a-flaky-link.md](docs/operations/deploying-over-a-flaky-link.md).
 
-**Fresh gateways start at the migration head.** The bundled `farming.db` ships with its `schema_migrations` ledger and `schema_object_fingerprints` already stamped for every ordered migration, so the schema step that runs straight after seeding finds nothing pending and completes in seconds rather than rebuilding the migration chain on the Pi. Rebuild the bundled images with `node scripts/build-seed-db.js` whenever a migration is added — applying SQL to the `.db` files by hand leaves the ledger behind, and `node scripts/verify-seed-db-ledger.js` will fail.
+Read the deploy verdict before restarting any service. Open `http://<pi-ip>:1880/gui/` to check the dashboard.
 
-**Flaky link?** The reverse tunnel above ties the whole fetch loop to one SSH session; a dropped connection (a Tailscale link over rural cellular, for example) kills the deploy along with it, potentially mid-migration. `scripts/deploy-bundle.sh` + `scripts/deploy-push-bundle.sh` build and push a self-contained bundle instead, then run `deploy.sh` on the gateway under `setsid` so it survives the session ending. See [docs/operations/deploying-over-a-flaky-link.md](docs/operations/deploying-over-a-flaky-link.md).
+### ChirpStack provisioning and Tailscale
 
-On first boot after a Path B deploy, OSI OS attempts a one-shot in-place resize of the Raspberry Pi writable partition when the SD layout is the expected two-partition `mmcblk0` layout. The helper uses `parted resizepart` without deleting or recreating the root partition, reboots, then runs `resize2fs` on the next boot. It is idempotent: power loss between the reboot and `resize2fs` is recovered on the next boot. It never touches `/data/db/farming.db`.
-
-<details>
-<summary>Alternative: no reverse tunnel available</summary>
-
-A manual file-by-file copy is not a supported install: it misses most helper modules, the identity daemon and the schema migrations. When the reverse tunnel cannot be held open, use the offline bundle from **Flaky link?** above: `scripts/deploy-push-bundle.sh` pushes the bundle and starts `scripts/deploy-offline.sh` on the gateway.
-
-</details>
-
-### Step 3 — ChirpStack auto-provision
-
-ChirpStack applications, device profiles (KIWI, LSN50, STREGA Gen1 and Gen2, S2120, LoRain, UC512, SDI-12, RAK10701), and UCI identity fields are provisioned automatically on first boot of the OSI OS image (Path A) by the `osi-bootstrap` init script (`START=99`).
-
-On Path B, `deploy.sh` enables `osi-bootstrap`, which provisions ChirpStack at the next boot. To provision at once, run `ssh root@<pi-ip> '/etc/init.d/osi-bootstrap start'`. Do not run `chirpstack-bootstrap.js` directly: only the service writes the stamp `/etc/osi-bootstrap.done`, and without it the next boot runs the script again, which creates a second API key and rewrites `/srv/node-red/.chirpstack.env`.
-
-To re-provision manually (e.g. after wiping profiles), run on the gateway:
+On Path A images, `/etc/init.d/osi-bootstrap` (`START=99`) provisions ChirpStack applications, 10 device profiles, codecs, and UCI identity keys on first boot and writes `/etc/osi-bootstrap.done`. On Path B, run `ssh root@<pi-ip> '/etc/init.d/osi-bootstrap start'` after `deploy.sh` rather than invoking `chirpstack-bootstrap.js` directly. To re-provision while keeping the existing API key:
 
 ```bash
 rm -f /etc/osi-bootstrap.done && CHIRPSTACK_API_KEY="$(sed -n 's/^CHIRPSTACK_API_KEY=//p' /srv/node-red/.chirpstack.env | head -1)" /etc/init.d/osi-bootstrap start
 ```
 
-This reuses the existing API key, writes the stamp and requests the coordinated Node-RED restart. It rewrites `.chirpstack.env` with the `CHIRPSTACK_*` keys only.
+OSI Pi images include Tailscale and `/usr/share/nftables.d/chain-pre/input/10-osi-tailscale.nft` so `fw4` allows input on `tailscale0`. Join a tailnet with `ssh root@<pi-ip> 'tailscale up --accept-dns=false --hostname=<device-name>'`.
 
-The service returns 0 even when provisioning fails; errors go to `logread`. Before you reboot, confirm the stamp is back:
+### Default Wi-Fi access point (first boot)
 
-```bash
-ls -l /etc/osi-bootstrap.done || logread | grep -i osi-bootstrap | tail -20
-```
+| Image | SSID | Password | Gateway IP |
+|---|---|---|---|
+| OSI OS firmware (Path A) | `OSI-OS-<mac6>` | `opensmartirrigation` | `192.168.0.1` |
+| ChirpStack Gateway OS base (Path B) | `ChirpstackAP-<mac6>` | `ChirpStackAP` | `192.168.0.1` |
 
-If the stamp is missing, fix the cause and run the command again. A reboot without the stamp runs the bootstrap with no key and creates a second API key.
+## Verification and test entry points
 
-### Step 4 — Install Tailscale (remote access)
-
-Tailscale provides persistent SSH access to field-deployed devices without needing to know their local IP or be on the same network.
-
-OSI Pi images include Tailscale. Run these commands only if you need to install it manually.
+Run targeted checks locally before opening a pull request. See [the CI workflows](.github/workflows/) for the checks that run on each change.
 
 ```bash
-ssh root@<pi-ip> 'opkg update && opkg install tailscale'
-ssh root@<pi-ip> '/etc/init.d/tailscale enable && /etc/init.d/tailscale start'
+node scripts/verify-sync-flow.js                   # flows, schema consistency, profile parity
+node scripts/verify-migrations.js                  # 86 ordered migrations and CHECKSUMS.json
+node scripts/verify-seed-db-ledger.js              # stamped migration head on all 7 seed DBs
+node scripts/verify-communication-contract.js      # edge/cloud sync contract preflight
+node scripts/verify-no-new-silent-catch.js         # empty catch block ratchet
+node scripts/verify-doc-hygiene.js                 # deployment identity guard across docs
+node scripts/verify-agents-size.js                 # AGENTS.md byte budget and headings
+node .claude/skills/anti-slop-writing/slop-check.js README.md docs/README.md
+
+cd web/react-gui && npm run test:unit && npm run typecheck && npm run build
 ```
 
-If `/usr/share/nftables.d/chain-pre/input/10-osi-tailscale.nft` exists, fw4 already allows input from `tailscale0`. Skip the firewall commands below. On older gateways without the drop-in, run these commands once if you have yet to add the rule.
+## Documentation map
 
-```bash
-ssh root@<pi-ip> "printf '#!/bin/sh\nnft insert rule inet fw4 input iifname \"tailscale0\" accept comment \"tailscale-allow\"\n' > /etc/tailscale-firewall.sh && chmod +x /etc/tailscale-firewall.sh"
-ssh root@<pi-ip> "uci add firewall include && uci set firewall.@include[-1].path='/etc/tailscale-firewall.sh' && uci set firewall.@include[-1].type='script' && uci commit firewall && /etc/init.d/firewall restart"
-```
-
-If the gateway has yet to join your tailnet, connect it now:
-
-```bash
-ssh root@<pi-ip> 'tailscale up --accept-dns=false --hostname=<device-name>'
-```
-
-Visit the auth URL printed in the output to approve the device in your Tailscale admin console. Once approved, the device is reachable at its Tailscale IP from anywhere on your tailnet — including via SSH: `ssh root@<tailscale-ip>`.
-
-Tailscale stores its state at `/etc/tailscale/tailscaled.state` on the overlayfs and reconnects after reboot. The fw4 drop-in and the legacy UCI include both persist across firewall reloads.
-
-### Step 5 — Open the UI
-
-Navigate to `http://<pi-ip>:1880/gui` in a browser (use the Tailscale IP for remote access).
-
----
-
-### Re-deploying after changes
-
-Re-run `deploy.sh` to update application components. It is safe to re-run on live devices because it preserves `/data/db/farming.db` and only seeds the DB on devices where that file is absent:
-
-```bash
-# Rebuild and repackage the GUI if frontend changed
-cd web/react-gui && npm ci && npm run build && cd ../..
-tar czf react_gui.tar.gz -C web/react-gui/build .
-
-# Serve and deploy
-python3 -m http.server 9876 --bind 127.0.0.1
-# second terminal:
-ssh -R 9876:localhost:9876 root@<pi-ip> \
-  'curl -fsSL http://127.0.0.1:9876/deploy.sh -o /tmp/osi-os-deploy.sh && sh /tmp/osi-os-deploy.sh; rc=$?; rm -f /tmp/osi-os-deploy.sh; exit "$rc"'
-```
-
-No need to provision ChirpStack again after the first provisioning unless ChirpStack was re-provisioned or device profiles are missing; then use the re-provision command in Step 3.
-
----
-
-## Default Wi-Fi Access Point (first boot)
-
-| Path                                | SSID                  | Password              | Device IP     |
-| ----------------------------------- | --------------------- | --------------------- | ------------- |
-| ChirpStack Gateway OS base (Path B) | `ChirpstackAP-<mac6>` | `ChirpStackAP`        | `192.168.0.1` |
-| OSI OS firmware (Path A)            | `OSI-OS-<mac6>`       | `opensmartirrigation` | `192.168.0.1` |
-
----
-
-## Links
-
-- [ChirpStack documentation](https://www.chirpstack.io/)
-- [ChirpStack Gateway OS](https://www.chirpstack.io/docs/chirpstack-gateway-os/)
-- [chirpstack-openwrt-feed](https://github.com/chirpstack/chirpstack-openwrt-feed)
-- [OpenWrt build system](https://openwrt.org/docs/guide-developer/toolchain/use-buildsystem)
+| Area | Entry point | Covers |
+|---|---|---|
+| Master index | [docs/README.md](docs/README.md) | All active docs, playbooks, ADRs, build guides, UX specs, and historical archive |
+| Architecture | [docs/architecture/README.md](docs/architecture/README.md) | Node-RED runtime, SQLite `farming.db` + `radio.db`, `osi-lib`, `osi-identityd`, atomic payloads, Option B status |
+| Operations and runbooks | [docs/operations/README.md](docs/operations/README.md) | Flaky-link deploy, DB integrity recovery, ChirpStack restore, diagnostics, troubleshooting |
+| Contracts and sync | [docs/contracts/README.md](docs/contracts/README.md) | Sync schemas, authority boundaries, conditional irrigation, valve commands, golden vectors |
+| Devices and hardware | [docs/devices/README.md](docs/devices/README.md) | All 9 supported device types, codecs, SDI-12 guides, Chameleon and STREGA references |
+| Engineering process | [docs/engineering-playbook.md](docs/engineering-playbook.md) | Working loops, risk classes, definition of done, and versioning ([docs/versioning-workflow.md](docs/versioning-workflow.md)) |
