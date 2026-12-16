@@ -101,18 +101,15 @@ test('detached deploy publishes the final result after its launcher is gone', { 
   const result = await run(f, false);
   assert.equal(result.code, 0, result.output);
   assert.match(result.output, /launched/);
-  // Poll the acknowledged result, not the raw receipt: a raw state=complete
-  // is not an acknowledgement while publication is still guarded.
-  let read;
-  for (let n = 0; n < 100; n++) {
-    read = await exec('sh', [offline, '--result', f.result]).then(r => ({ code: 0, out: r.stdout }), e => ({ code: e.code, out: e.stdout }));
-    if (read.code !== 125) break;
-    await pause(100);
-  }
-  assert.equal(read.code, 1, read.out);
-  assert.match(read.out, /^verdict=auto-rollback$/m);
+  // The supervisor writes this fixture's marker after receipt.finish returns.
+  // A read during publication can legitimately report 74. Synchronize on
+  // completion, then require an acknowledged result without retrying errors.
   const marker = path.join(f.env.DEPLOY_OFFLINE_TMP_ROOT, 'deploy-bundle-fixture/.deploy.rc');
   for (let n = 0; n < 100 && !fs.existsSync(marker); n++) await pause(100);
+  const read = await exec('sh', [offline, '--result', f.result]).then(
+    r => ({ code: 0, out: r.stdout }), e => ({ code: e.code, out: e.stdout }));
+  assert.equal(read.code, 1, read.out);
+  assert.match(read.out, /^verdict=auto-rollback$/m);
   assert.equal(fs.readFileSync(marker, 'utf8'), '1\n');
 });
 
