@@ -525,16 +525,20 @@ test('a same-release deploy can stage past a missing held flow and switch only t
   assert.equal(swap.currentStamp(fx.userDir), 'replacement');
 });
 
-test('a missing DB with a recovery hold refuses a cold start before payload checking', t => {
-  const fx = fixture(t);
-  fs.unlinkSync(fx.db);
-  fs.writeFileSync(fx.db + '.osi-recovery', '');
-  const result = fx.start({ expectFailure: true });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /HELD: Database recovery is incomplete/);
-  assert.doesNotMatch(result.stdout, /procd start/);
-  assert.equal(fs.existsSync(fx.db), false);
-});
+for (const suffix of ['.osi-recovery', '.legacy-device-fk-repair.lock', '.legacy-device-fk-writer-hold']) {
+  test(`a missing DB with a ${suffix} recovery hold refuses a cold start before payload checking`, t => {
+    const fx = fixture(t);
+    fs.unlinkSync(fx.db);
+    fs.writeFileSync(fx.db + suffix, '');
+    const result = fx.start({ expectFailure: true });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /HELD: Database recovery is incomplete/);
+    assert.ok(result.stderr.includes(`Resolve ${fx.db}${suffix} before starting Node-RED.`), result.stderr);
+    assert.doesNotMatch(result.stdout, /procd start/);
+    assert.equal(fs.existsSync(fx.db), false);
+    assert.equal(fs.existsSync(fx.db + suffix), true);
+  });
+}
 
 test('a transient flow read failure stops only the attempted start', t => {
   const fx = fixture(t, { linked: true });
