@@ -213,40 +213,96 @@ async function persistReplayAck(tx, row, deliveryId, exactDelivery) {
   return ack;
 }
 
-// The STREGA writer records a durable pending owner before the encoder can
-// call ChirpStack.  That row is deliberately not a terminal command result,
-// but older/current writers use applied_commands as the crash marker.  Never
-// replay its unsupported IN_PROGRESS detail to cloud: the expectation row is
-// the transport owner. A durable pre-acceptance rejection keeps the encoder's
-// terminal REJECTED_PERMANENT/NACKED result; every unresolved or acceptance-
-// marked owner becomes FAILED_RETRYABLE with UNKNOWN and is never re-enqueued.
-async function recoverPendingTransportReplay(tx, row, deliveryId) {
-  let expectation = null;
+// A delivery number can survive a change of issuer. Never answer for a
+// different reservation, even if the other valve was definitely rejected.
+async function requireTransportOwner(tx, row, envelope) {
+  // Older VALVE_COMMAND reservations lost the issuance key before dispatch.
+  // The incoming lease cannot establish which issuance made that reservation.
+  if (row.effect_key == null) {
+    throw commandError('command_owner_mismatch',
+      'Valve reservation ' + deliveryCommandId(envelope) + ' has no stored effect key. Check valve state and reconcile manually before retrying.');
+  }
+  const type = commandType(envelope);
+  const payload = envelope.payload || {};
+  const device = String(row.device_eui || '').trim().toUpperCase();
+  const targets = [payload.deviceEui, payload.device_eui, payload.devEui].filter(v => v != null);
+  const action = PHYSICAL_ACTION_SETTINGS[type];
+  const manual = ['OPEN_FOR_DURATION', 'VALVE_COMMAND', 'CLOSE', 'CANCEL_VALVE_ACTUATION'].includes(type);
+  const key = action ? 'action:' + device + ':' + action + ':' + envelope.eventUuid
+    : 'irrigation:manual:' + device + ':cloud:' + envelope.eventUuid;
+  if ((!manual && !action) || row.command_type !== type ||
+      !/^[0-9A-F]{16}$/.test(device) || !targets.length ||
+      targets.some(v => typeof v !== 'string' || v.trim().toUpperCase() !== device) ||
+      typeof envelope.eventUuid !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(envelope.eventUuid) ||
+      row.effect_key !== key || envelope.effectKey !== key ||
+      [payload.effect_key, payload.effectKey].some(v => v != null && v !== key)) {
+    throw commandError('command_owner_mismatch', 'Cannot bind pending valve command to this delivery');
+  }
+  // Protect the outbox slot we will replace, including on a second number.
+  // Older recovered answers without eventUuid or effectKey cannot prove
+  // ownership, so leave those pending answers intact too.
+  const pending = await tx.all(
+    'SELECT payload_json FROM command_ack_outbox WHERE command_id=? AND delivered_at IS NULL',
+    [String(envelope.commandId)]
+  );
+  for (const entry of pending) {
+    const ack = parsedResultDetail({ result_detail: entry.payload_json });
+    if (ack.commandId !== envelope.commandId || ack.eventUuid !== envelope.eventUuid ||
+        ack.effectKey !== key || (ack.commandType != null && ack.commandType !== type)) {
+      throw commandError('command_owner_mismatch', 'Pending valve answer belongs to another delivery');
+    }
+  }
+}
+
+// Multiple records cannot prove which attempt failed. Only a single matching
+// pre-acceptance rejection without contrary evidence can settle as rejected.
+async function provenRejection(tx, row) {
+  let records;
   try {
-    expectation = await tx.get(
-      'SELECT expectation_id,device_eui,transport_json FROM valve_actuation_expectations WHERE command_id=? ORDER BY rowid DESC LIMIT 1',
+    records = await tx.all(
+      'SELECT device_eui,effect_key,observed_open_at,observed_close_at,reconciliation_state,transport_json ' +
+        'FROM valve_actuation_expectations WHERE command_id=? LIMIT 2',
       [String(row.command_id)]
     );
   } catch (error) {
-    if (!/no such table/i.test(String(error && error.message || error))) throw error;
+    if (/no such (table|column)/i.test(String(error.message))) return null;
+    throw error;
   }
-  if (!expectation) return null;
-  let transport = {};
-  try { transport = expectation.transport_json ? JSON.parse(expectation.transport_json) : {}; } catch (_) { transport = {}; }
-  const phase = String(transport.phase || '').trim().toUpperCase();
-  const acceptanceMarker = transport.accepted === true || transport.queue_id != null || transport.accepted_at != null;
-  const preAcceptanceRejection = !acceptanceMarker &&
-    (phase === 'ENQUEUE_REJECTED' || phase === 'ENQUEUE_FAILED_BEFORE_ACCEPTANCE');
-  const result = preAcceptanceRejection ? 'REJECTED_PERMANENT' : 'FAILED_RETRYABLE';
-  const transportPhase = preAcceptanceRejection
-    ? (phase === 'ENQUEUE_REJECTED' ? 'enqueue_rejected' : 'enqueue_failed_before_acceptance')
-    : 'UNKNOWN';
+  const record = records[0];
+  if (records.length !== 1 || String(record.device_eui).toUpperCase() !== row.device_eui.toUpperCase() ||
+      record.effect_key !== row.effect_key || record.reconciliation_state !== 'PENDING_OBSERVATION' ||
+      record.observed_open_at != null || record.observed_close_at != null) return null;
+  let transport;
+  try {
+    transport = JSON.parse(record.transport_json);
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+  if (!transport || typeof transport.phase !== 'string' ||
+      (transport.accepted != null && transport.accepted !== false) ||
+      transport.queue_id != null || transport.accepted_at != null || transport.unknown_at != null) return null;
+  const phase = transport.phase;
+  // persistAttempt writes nowIso(). Round-trip to reject normalized invalid dates.
+  const failedAt = transport.failed_at;
+  if (transport.failure_code !== phase || typeof failedAt !== 'string' ||
+      !Number.isFinite(Date.parse(failedAt)) || new Date(failedAt).toISOString() !== failedAt) return null;
+  if (transport.effect_snapshot != null && transport.effect_snapshot.device_eui !== row.device_eui) return null;
+  return ['enqueue_rejected', 'enqueue_failed_before_acceptance'].includes(phase) ? phase : null;
+}
+
+async function recoverPendingTransportReplay(tx, row, envelope) {
+  const phase = await provenRejection(tx, row);
+  const result = phase ? 'REJECTED_PERMANENT' : 'FAILED_RETRYABLE';
+  const transportPhase = phase || 'UNKNOWN';
   const appliedAt = row.applied_at || new Date().toISOString();
   const ack = {
-    commandId: deliveryId,
-    eventUuid: null,
-    aggregateType: null,
-    aggregateKey: null,
+    // The stored answer always belongs to the original reservation.
+    commandId: queueCommandId({ commandId: row.command_id }).ack,
+    eventUuid: envelope.eventUuid,
+    aggregateType: envelope.aggregateType ?? null,
+    aggregateKey: envelope.aggregateKey ?? null,
     commandType: row.command_type,
     effectKey: row.effect_key == null ? null : row.effect_key,
     status: replayStatus(result),
@@ -255,7 +311,7 @@ async function recoverPendingTransportReplay(tx, row, deliveryId) {
     appliedSyncVersion: null,
     duplicate: false,
     reason: 'transport_pending',
-    detail: 'STREGA transport owner is unresolved',
+    detail: phase ? 'STREGA enqueue failed before acceptance' : 'STREGA transport owner is unresolved',
     transportPhase,
   };
   const resultDetail = JSON.stringify(ack);
@@ -263,7 +319,15 @@ async function recoverPendingTransportReplay(tx, row, deliveryId) {
     'UPDATE applied_commands SET result=?, result_detail=?, last_error=? WHERE command_id=?',
     [result, resultDetail, 'transport_pending', String(row.command_id)]
   );
-  return persistReplayAck(tx, Object.assign({}, row, { result, result_detail: resultDetail }), deliveryId, true);
+  return Object.assign({}, row, { result, result_detail: resultDetail });
+}
+
+async function replayDelivery(tx, row, envelope, exactDelivery) {
+  if (row.result === 'IN_PROGRESS' || row.last_error === 'transport_pending') {
+    await requireTransportOwner(tx, row, envelope);
+    if (row.result === 'IN_PROGRESS') row = await recoverPendingTransportReplay(tx, row, envelope);
+  }
+  return { handled: true, ack: await persistReplayAck(tx, row, envelope.commandId, exactDelivery) };
 }
 
 function canonicalIntentHash(value) {
@@ -651,11 +715,7 @@ async function deduplicatePendingCommandInTransaction(tx, envelope, runtime) {
           !protectedBindingMatches(row, trusted))) {
         throw commandError('protected_command_conflict', 'WATERMARK command replay binding conflicts with the terminal ledger');
       }
-      if (row.result === 'IN_PROGRESS') {
-        const recovered = await recoverPendingTransportReplay(tx, row, deliveryId);
-        if (recovered) return { handled: true, ack: recovered };
-      }
-      return { handled: true, ack: await persistReplayAck(tx, row, deliveryId, true) };
+      return replayDelivery(tx, row, envelope, true);
     }
     // The expiry check answers in place of every dispatch below, after both
     // replay lookups: a command, or an effect, that already ran keeps its
@@ -739,7 +799,7 @@ async function deduplicatePendingCommandInTransaction(tx, envelope, runtime) {
       );
     }
     if (!row) return notHandled();
-    return { handled: true, ack: await persistReplayAck(tx, row, deliveryId, false) };
+    return replayDelivery(tx, row, envelope, false);
   })();
 }
 

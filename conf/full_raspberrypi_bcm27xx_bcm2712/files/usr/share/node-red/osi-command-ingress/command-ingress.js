@@ -17,6 +17,24 @@ var piEui = env.get('DEVICE_EUI') || 'UNKNOWN';
 
 
 
+// Keep the cloud reservation and the ACK on the same delivery. A payload
+// command_id can be a caller's identifier, independent of the lease number.
+const delivery = cmd._pendingCommandEnvelope;
+switch (commandType) {
+    case 'VALVE_COMMAND':
+        // This route rebuilds the payload and drops the effect key.
+        if (delivery) msg._stregaExpectationCommand = { command_id: delivery.commandId, effect_key: delivery.effectKey };
+        break;
+    case 'OPEN_FOR_DURATION':
+    case 'SET_STREGA_TIMED_ACTION':
+        // These routes copy cmd into the expectation, including both aliases.
+        if (delivery) cmd = Object.assign({}, cmd, {
+            commandId: delivery.commandId, command_id: delivery.commandId,
+            effectKey: delivery.effectKey, effect_key: delivery.effectKey
+        });
+        break;
+}
+
 if (commandType === 'OPEN_FOR_DURATION' || commandType === 'CLOSE') {
     var registryTargetEui = String(cmd.deviceEui || cmd.device_eui || cmd.devEui || '').trim().toUpperCase();
     var durationSeconds = Number(cmd.duration_seconds || (cmd.durationMinutes ? cmd.durationMinutes * 60 : 0) || (cmd.duration_minutes ? cmd.duration_minutes * 60 : 0));

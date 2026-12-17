@@ -16,6 +16,34 @@ Use the reverse-tunnel `deploy.sh` flow on a stable LAN and the detached offline
 | [ledger-catchup-runbook.md](ledger-catchup-runbook.md) | Planning a pre-ledger schema catch-up on an older gateway |
 | [lsn50-writer-cutover-runbook.md](lsn50-writer-cutover-runbook.md) | Gated runbook for LSN50 narrow-waist writer cutover (do not execute until shadow-parity criteria pass) |
 
+### Interrupted valve commands from before an upgrade
+
+If the log says `Valve reservation … has no stored effect key`, assume
+the valve may have opened. The older gateway could lose the key before
+sending the command. A matching command number and device cannot prove
+that a later delivery refers to that same watering. The gateway keeps
+the reservation, sends no answer and does not queue another opening.
+
+1. Check the physical valve and recent observations with the operator.
+   A cloud expiry or failed delivery alone cannot tell you whether water flowed.
+2. On an authorized, consistent backup, inspect the rows with this read-only
+   query. Compare the reservation time and device with the original cloud
+   command and any available radio queue history. Keep the evidence private.
+
+   ```sql
+   SELECT a.command_id, a.command_type, a.device_eui, a.applied_at, e.device_eui AS target,
+          e.commanded_at, e.observed_open_at, e.observed_close_at, e.transport_json
+     FROM applied_commands AS a
+     LEFT JOIN valve_actuation_expectations AS e ON e.command_id = a.command_id
+    WHERE a.result = 'IN_PROGRESS'
+      AND a.effect_key IS NULL;
+   ```
+
+3. Record the observed outcome with the operator. If the outcome remains
+   uncertain, escalate before any further watering. Leave the reservation
+   intact even if the valve is closed now. Never copy a retry's key into the
+   old row, delete the row or resend the command to clear the warning.
+
 ## Database integrity and recovery
 
 Never overwrite `/data/db/farming.db` on a provisioned gateway. Node-RED runs the read-only check in `osi-db-helper/startup.js` (#651). The separate `osi-db-integrity` service does not dispatch its checker at boot (#717). During manual recovery it checks a private copy when sidecars exist and validates each staged backup before restore (#852).
