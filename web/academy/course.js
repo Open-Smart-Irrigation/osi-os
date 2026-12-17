@@ -98,7 +98,7 @@ const course = [
     ],
     access: [
       [
-        'The hotspot disappeared after I plugged in the cable',
+        'The cable is connected but I can’t find the Pi',
         [
           'Leave the cable connected. Join the farm’s main Wi-Fi. Ask the owner to open the farm router’s app or the address on its label. You don’t need to open the Pi’s settings.',
           'Menu names vary. Try Connected devices, Clients, Attached devices or DHCP leases. Include wired devices. If the hotspot was OSI-OS-aabbcc, look for chirpstack-aabbcc. The last six characters usually match. If there is no name, check the wired MAC address for an ending like aa:bb:cc. Ask the installer if you are unsure.',
@@ -128,7 +128,7 @@ const course = [
         'I’m on the hotspot and can open the Pi’s settings',
         [
           'Stay on OSI-OS-… even if your phone says “No internet”. Write down the last six characters. On this network the Pi’s settings are at http://192.168.0.1 and the OSI dashboard is at http://192.168.0.1:1880/gui.',
-          'Before connecting to the farm network, set the Pi’s Router Password under System → Administration. This protects the settings. Skipping that step does not switch off the hotspot.',
+          'Before connecting to the farm network, set the Pi’s Router Password under System → Administration. The password protects the Pi’s settings. Leaving it blank won’t turn off the hotspot when the Pi restarts.',
           'Plug the network cable into a LAN port on the farm router. Only if the Pi’s setup page still responds, go to Network → Interfaces. Read IPv4 under LAN. For 192.168.1.43/24, copy only 192.168.1.43. Your address may differ. If the page stops responding, use the cable instructions above.',
           'Join the farm’s main Wi-Fi on your phone. Use the address you copied. A guest network may block access. If the Pi can stay on the cable, only your phone needs Wi-Fi.',
         ],
@@ -146,7 +146,7 @@ const course = [
         [
           'On the same network as the Pi, type the full address in your browser. For example, if the Pi is 192.168.1.43, open http://192.168.1.43:1880/gui. Replace the example number with yours.',
           'If you see OSI, bookmark the page. If you see the farm router, check the device list again. If the farm also uses 192.168.0.x, tell the installer the two networks may overlap.',
-          'If the address worked yesterday, check it again. A router can give the Pi a different address. If the Pi is online but the page won’t load, check that your phone is on the main Wi-Fi. A guest network can keep devices apart.',
+          'If yesterday’s address no longer works, look up the Pi in the router’s device list again. The router may have given it a new address. If the Pi is online but the page won’t load, check that your phone is on the main Wi-Fi. A guest network can keep devices apart.',
         ],
       ],
       [
@@ -326,7 +326,7 @@ const course = [
     work: [
       [
         'Keep a clear cable map',
-        'Sketch the ground line and every cable before closing the hole, noting both depth and distance from the emitter. Two probes at the same depth behave differently if one sits outside the wetted strip. Take a photo of the layout before backfilling, keeping private keys and labels out of view.',
+        'Sketch the ground line and every cable before closing the hole, noting both depth and distance from the emitter. Two probes at the same depth behave differently if one sits outside the wetted strip. Take a photo of the layout before backfilling, keeping any labels that show private keys or passwords out of view.',
       ],
       [
         'Separate vertical and sideways movement',
@@ -920,7 +920,7 @@ const course = [
     work: [
       [
         'Know what OSI’s automatic check uses',
-        'OSI checks once a day at 06:00 in the saved Gateway time zone (Settings → Time zone). Without a saved setting it uses the gateway’s own clock. The irrigation zone’s Timezone does not move this check. After a change, the next check still uses the old clock. At the first check on the new clock, OSI skips a zone if its last recorded trigger was less than 12 hours ago. Conditional irrigation uses its own check times. Neither system waters the instant a line crosses a threshold on the chart. OSI excludes readings linked to its WATERMARK integration from automatic decisions. Check the source in OSI before choosing a channel.',
+        'OSI checks once a day at 06:00 in the saved Gateway time zone (Settings → Time zone). Without a saved setting it uses the gateway’s own clock. The irrigation zone’s Timezone does not move this check. After a change, the next check still uses the old clock. At the first check on the new clock, OSI skips a zone if its last recorded trigger was less than 12 hours ago. Conditional irrigation uses its own check times. Neither system waters the instant a line crosses a threshold on the chart. OSI excludes readings linked to its WATERMARK integration from automatic decisions. Check the source in OSI before choosing a channel. The brand on the probe alone won’t tell you which integration supplied the reading.',
       ],
       [
         'Work out the deficit layer by layer',
@@ -1109,7 +1109,7 @@ const course = [
     topic: 'Dry rows, blocked drippers and leaks',
     group: 2,
     icon: 'drop',
-    intro: 'The first plants look fine. At the far end, leaves are drooping. Before adding minutes to the run, check where the water goes.',
+    intro: 'The first plants look fine. At the far end, leaves are drooping. Before adding minutes to the run, compare a few drippers along the row. You may also hear them called emitters.',
     minutes: 5,
     technician: [
       'With the same outlets running, compare today’s zone flow with the rate measured when the system worked well.',
@@ -1234,7 +1234,7 @@ const course = [
         ],
         1,
         'The soil check tells you the deeper layer is still dry at that spot. Check a second plant and allow time for water to move before changing the run.',
-        'Compare the water that ran down the furrow with how the soil felt at 30 cm.',
+        'Compare the water that ran down the furrow with how the soil felt at 35 cm.',
       ),
       scenario(
         'In Data, line up the storm’s rain timestamps with the 15 cm and 35 cm tension channels on the tomato bed, then walk the mulched ridge.',
@@ -1278,7 +1278,7 @@ const course = [
     ],
     technician: [
       'After planting, mark a 15 m tape at 15 cm intervals. Start at 15 cm and finish at 15 m to get 100 points.',
-      'Stretch the tape at about 45 degrees to the rows. Keep it close to the ground without dragging the residue.',
+      'Stretch the tape at about 45 degrees to the rows. This counting line is called a transect. Keep the tape close to the ground without dragging the residue.',
       'Look straight down at the same edge of each mark. Count each point once if it falls on dead crop residue. Record living cover separately.',
       'Repeat in several places. Note the date, field operation and position of each line so the next person can repeat the count.',
     ],
