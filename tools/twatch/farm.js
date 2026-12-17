@@ -103,7 +103,7 @@ async function farm(size = 8) {
   async function restart() {
     await tail;
     page = undefined;
-    highestPageSequence = -1;
+    // Keep the session watermark: a pre-restart reply may still be in flight.
     receipts.clear();
     const reopened = new DatabaseSync(path, { readOnly: true });
     try {

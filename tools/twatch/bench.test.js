@@ -374,3 +374,15 @@ test('duplicate overview uplink cannot silently replace the base the watch recei
   const updated = await tap(3);
   assert.match(updated.text, /01   18 kPa  old/);
 });
+
+test('a delayed overview survives a duplicate request across a simulated restart', async (t) => {
+  const { w, f, tap } = await bench(t);
+  const request = (await w.action(0)).bytes;
+  const delayed = await f.exchange(request);
+  await f.advance(61);
+  await f.restart();
+  const duplicate = await f.exchange(request);
+  assert.equal((await w.action(delayed)).ok, true);
+  assert.equal((await w.action(duplicate)).ok, false);
+  assert.match((await tap(3)).text, /01   18 kPa  old/);
+});
