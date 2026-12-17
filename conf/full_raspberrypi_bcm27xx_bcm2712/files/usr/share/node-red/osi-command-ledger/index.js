@@ -218,7 +218,7 @@ async function persistReplayAck(tx, row, deliveryId, exactDelivery) {
 async function requireTransportOwner(tx, row, envelope) {
   // Older VALVE_COMMAND reservations lost the issuance key before dispatch.
   // The incoming lease cannot establish which issuance made that reservation.
-  if (row.command_type === 'VALVE_COMMAND' && row.effect_key == null) {
+  if (row.effect_key == null) {
     throw commandError('command_owner_mismatch',
       'Valve reservation ' + deliveryCommandId(envelope) + ' has no stored effect key. Check valve state and reconcile manually before retrying.');
   }
@@ -239,11 +239,12 @@ async function requireTransportOwner(tx, row, envelope) {
       [payload.effect_key, payload.effectKey].some(v => v != null && v !== key)) {
     throw commandError('command_owner_mismatch', 'Cannot bind pending valve command to this delivery');
   }
-  // persistReplayAck replaces pending answers by number. Preserve a different
-  // issuance's answer even if the reservation itself matches.
+  // Protect the outbox slot we will replace, including on a second number.
+  // Older recovered answers without eventUuid or effectKey cannot prove
+  // ownership, so leave those pending answers intact too.
   const pending = await tx.all(
     'SELECT payload_json FROM command_ack_outbox WHERE command_id=? AND delivered_at IS NULL',
-    [String(row.command_id)]
+    [String(envelope.commandId)]
   );
   for (const entry of pending) {
     const ack = parsedResultDetail({ result_detail: entry.payload_json });
@@ -282,20 +283,23 @@ async function provenRejection(tx, row) {
   if (!transport || typeof transport.phase !== 'string' ||
       (transport.accepted != null && transport.accepted !== false) ||
       transport.queue_id != null || transport.accepted_at != null || transport.unknown_at != null) return null;
-  const phase = transport.phase.toLowerCase();
-  if (transport.failure_code != null && transport.failure_code !== phase) return null;
+  const phase = transport.phase;
+  // persistAttempt writes nowIso(). Round-trip to reject normalized invalid dates.
+  const failedAt = transport.failed_at;
+  if (transport.failure_code !== phase || typeof failedAt !== 'string' ||
+      !Number.isFinite(Date.parse(failedAt)) || new Date(failedAt).toISOString() !== failedAt) return null;
   if (transport.effect_snapshot != null && transport.effect_snapshot.device_eui !== row.device_eui) return null;
   return ['enqueue_rejected', 'enqueue_failed_before_acceptance'].includes(phase) ? phase : null;
 }
 
 async function recoverPendingTransportReplay(tx, row, envelope) {
-  const deliveryId = deliveryCommandId(envelope);
   const phase = await provenRejection(tx, row);
   const result = phase ? 'REJECTED_PERMANENT' : 'FAILED_RETRYABLE';
   const transportPhase = phase || 'UNKNOWN';
   const appliedAt = row.applied_at || new Date().toISOString();
   const ack = {
-    commandId: deliveryId,
+    // The stored answer always belongs to the original reservation.
+    commandId: queueCommandId({ commandId: row.command_id }).ack,
     eventUuid: envelope.eventUuid,
     aggregateType: envelope.aggregateType ?? null,
     aggregateKey: envelope.aggregateKey ?? null,
@@ -315,7 +319,15 @@ async function recoverPendingTransportReplay(tx, row, envelope) {
     'UPDATE applied_commands SET result=?, result_detail=?, last_error=? WHERE command_id=?',
     [result, resultDetail, 'transport_pending', String(row.command_id)]
   );
-  return persistReplayAck(tx, Object.assign({}, row, { result, result_detail: resultDetail }), deliveryId, true);
+  return Object.assign({}, row, { result, result_detail: resultDetail });
+}
+
+async function replayDelivery(tx, row, envelope, exactDelivery) {
+  if (row.result === 'IN_PROGRESS' || row.last_error === 'transport_pending') {
+    await requireTransportOwner(tx, row, envelope);
+    if (row.result === 'IN_PROGRESS') row = await recoverPendingTransportReplay(tx, row, envelope);
+  }
+  return { handled: true, ack: await persistReplayAck(tx, row, envelope.commandId, exactDelivery) };
 }
 
 function canonicalIntentHash(value) {
@@ -703,13 +715,7 @@ async function deduplicatePendingCommandInTransaction(tx, envelope, runtime) {
           !protectedBindingMatches(row, trusted))) {
         throw commandError('protected_command_conflict', 'WATERMARK command replay binding conflicts with the terminal ledger');
       }
-      if (row.result === 'IN_PROGRESS' || row.last_error === 'transport_pending') {
-        await requireTransportOwner(tx, row, envelope);
-        if (row.result === 'IN_PROGRESS') {
-          return { handled: true, ack: await recoverPendingTransportReplay(tx, row, envelope) };
-        }
-      }
-      return { handled: true, ack: await persistReplayAck(tx, row, deliveryId, true) };
+      return replayDelivery(tx, row, envelope, true);
     }
     // The expiry check answers in place of every dispatch below, after both
     // replay lookups: a command, or an effect, that already ran keeps its
@@ -793,10 +799,7 @@ async function deduplicatePendingCommandInTransaction(tx, envelope, runtime) {
       );
     }
     if (!row) return notHandled();
-    if (row.result === 'IN_PROGRESS' || row.last_error === 'transport_pending') {
-      throw commandError('command_owner_mismatch', 'Valve transport evidence belongs to another delivery');
-    }
-    return { handled: true, ack: await persistReplayAck(tx, row, deliveryId, false) };
+    return replayDelivery(tx, row, envelope, false);
   })();
 }
 

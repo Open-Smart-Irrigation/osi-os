@@ -31,11 +31,11 @@ the reservation, sends no answer and does not queue another opening.
    command and any available radio queue history. Keep the evidence private.
 
    ```sql
-   SELECT a.command_id, a.device_eui, a.applied_at, e.device_eui AS target,
+   SELECT a.command_id, a.command_type, a.device_eui, a.applied_at, e.device_eui AS target,
           e.commanded_at, e.observed_open_at, e.observed_close_at, e.transport_json
      FROM applied_commands AS a
      LEFT JOIN valve_actuation_expectations AS e ON e.command_id = a.command_id
-    WHERE a.command_type = 'VALVE_COMMAND' AND a.result = 'IN_PROGRESS'
+    WHERE a.result = 'IN_PROGRESS'
       AND a.effect_key IS NULL;
    ```
 

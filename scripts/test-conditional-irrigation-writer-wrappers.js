@@ -166,10 +166,10 @@ async function main() {
     { name: 'INTENT', transport: { phase: 'INTENT' }, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
     { name: 'ATTEMPTED', transport: { phase: 'ATTEMPTED' }, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
     { name: 'UNKNOWN', transport: { phase: 'UNKNOWN' }, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
-    { name: 'enqueue_rejected', transport: { phase: 'enqueue_rejected' }, result: 'REJECTED_PERMANENT', phase: 'enqueue_rejected' },
-    { name: 'enqueue_failed_before_acceptance', transport: { phase: 'enqueue_failed_before_acceptance' }, result: 'REJECTED_PERMANENT', phase: 'enqueue_failed_before_acceptance' },
+    { name: 'enqueue_rejected', transport: { phase: 'enqueue_rejected', failure_code: 'enqueue_rejected', failed_at: '2026-10-17T10:00:01.000Z' }, result: 'REJECTED_PERMANENT', phase: 'enqueue_rejected' },
+    { name: 'enqueue_failed_before_acceptance', transport: { phase: 'enqueue_failed_before_acceptance', failure_code: 'enqueue_failed_before_acceptance', failed_at: '2026-10-17T10:00:01.000Z' }, result: 'REJECTED_PERMANENT', phase: 'enqueue_failed_before_acceptance' },
     { name: 'ACCEPTED', transport: { phase: 'ACCEPTED' }, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
-    { name: 'rejection with acceptance marker', transport: { phase: 'enqueue_rejected', queue_id: 'conflicting-queue' }, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
+    { name: 'rejection with acceptance marker', transport: { phase: 'enqueue_rejected', failure_code: 'enqueue_rejected', failed_at: '2026-10-17T10:00:01.000Z', queue_id: 'conflicting-queue' }, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
   ];
   const reservations = phaseCases.flatMap(fixture => [fixture, { ...fixture, legacy: true }]);
   for (const [index, fixture] of reservations.entries()) {
