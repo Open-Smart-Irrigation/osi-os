@@ -47,6 +47,8 @@ function arm(root, sync = syncDir) {
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
+    // Only a completed rename publishes a token. Discard an interrupted write.
+    fs.rmSync(path.join(root, 'next'), { force: true });
     // Exercise writability even when the previous token was missing.
     const probe = fs.mkdtempSync(path.join(root, 'probe-'));
     fs.rmdirSync(probe);
@@ -60,13 +62,16 @@ function arm(root, sync = syncDir) {
 function finish(root, session, fence, sync = syncDir) {
   if (!session.armed || !fence.closed || !fence.exited || !fence.flushed) return 'unknown';
   const token = path.join(root, 'clean');
+  const stage = path.join(root, 'next');
+  let published = false;
   try {
-    fs.writeFileSync(path.join(root, 'next'), 'clean\n', { flush: true, flag: 'wx' });
-    fs.renameSync(path.join(root, 'next'), token);
+    fs.writeFileSync(stage, 'clean\n', { flush: true, flag: 'wx' });
+    fs.renameSync(stage, token);
+    published = true;
     sync(root);
     return 'clean';
   } catch (error) {
-    try { fs.rmSync(token, { force: true }); } catch (cleanup) {
+    try { fs.rmSync(published ? token : stage, { force: true }); } catch (cleanup) {
       process.emitWarning('Marker cleanup failed: ' + cleanup.code);
     }
     return 'unknown';
@@ -84,6 +89,26 @@ test('clean counts once, interrupted sessions and invalid records stay unknown',
   assert.equal(arm(root).prior, 'clean');
   assert.equal(arm(root).prior, 'unknown');
   fs.writeFileSync(path.join(root, 'clean'), 'clean');
+  assert.equal(arm(root).prior, 'unknown');
+});
+
+test('a staged token left by a crash cannot prevent the next clean shutdown', () => {
+  const root = scratch();
+  const stage = path.join(root, 'next');
+  fs.writeFileSync(stage, 'clean\n');
+  const session = arm(root);
+  assert.equal(session.prior, 'unknown');
+  assert.equal(finish(root, session, drained), 'clean');
+  assert.equal(arm(root).prior, 'clean');
+});
+
+test('a failed rename discards the stage without publishing clean', t => {
+  const root = scratch();
+  const session = arm(root);
+  const rename = t.mock.method(fs, 'renameSync', fail);
+  assert.equal(finish(root, session, drained), 'unknown');
+  rename.mock.restore();
+  assert.equal(fs.existsSync(path.join(root, 'next')), false);
   assert.equal(arm(root).prior, 'unknown');
 });
 
