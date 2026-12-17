@@ -25,11 +25,26 @@ function startAnimation(draw: (elapsed: number, tier: FrameQuality['current']) =
 }
 
 export async function bootDemo(mount: HTMLElement) {
-  const renderer = await createFarmRenderer(mount, new URL('generated/', document.baseURI));
+  const params = new URLSearchParams(location.search);
+  const reviewPhone = params.has('render-review') && params.has('phone');
+  const scene = reviewPhone ? mount.appendChild(document.createElement('div')) : mount;
+  if (reviewPhone) scene.id = 'farm-scene';
+  const renderer = await createFarmRenderer(scene, new URL('generated/', document.baseURI));
   const header = defaultHeader('wp7');
-  if (new URLSearchParams(location.search).has('render-review')) {
+  if (params.has('render-review')) {
     const {makeReview} = await import('./render-review');
     window.farmRenderReview = makeReview(renderer, header);
+    if (reviewPhone) {
+      const {createPhoneFrame} = await import('./ui/phone-frame');
+      const slot = mount.appendChild(document.createElement('div'));
+      slot.id = 'farm-phone';
+      const phone = createPhoneFrame(slot, () => { slot.hidden = true; });
+      const sample = window.farmRenderReview.frame('t1-noon');
+      phone.updateClock(sample.now);
+      const placeholder = phone.app.appendChild(document.createElement('p'));
+      placeholder.className = 'phone-starting';
+      placeholder.textContent = 'Phone pane reserved';
+    }
     return;
   }
   const world = new World(header, TUTORIAL_SCENARIO);

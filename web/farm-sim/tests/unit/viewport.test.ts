@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {FARM_HEIGHT, FARM_SITES, FARM_WIDTH, farmMap} from '../../src/core/map';
-import {fitViewport, followCamera, portraitViewport, TILE_SIZE} from '../../src/view/camera';
+import {bedOverview, fitViewport, followCamera, landscapeViewport, portraitViewport, TILE_SIZE} from '../../src/view/camera';
 
 const MAP_HEIGHT = FARM_HEIGHT * TILE_SIZE;
 
@@ -69,4 +69,25 @@ test('the camera follows the player inside the map for the portrait view', () =>
   // A view as tall as the map never scrolls north or south.
   assert.equal(followCamera(map, FARM_SITES.houseDoor, {width: 274, height: MAP_HEIGHT}).y, 0);
   assert.equal(followCamera(map, {x: 20, y: FARM_HEIGHT - 1}, {width: 274, height: MAP_HEIGHT}).y, 0);
+});
+
+test('the playable landscape pane fills its rectangle and the phone can frame both beds', () => {
+  const map = {width: FARM_WIDTH, height: FARM_HEIGHT, tiles: farmMap(3)};
+  const extent = {width: map.width * TILE_SIZE, height: map.height * TILE_SIZE};
+  for (const [w, h] of [[1280, 730], [1366, 610], [1920, 954], [761, 375]]) {
+    const fit = landscapeViewport(w, h, extent);
+    assert.ok(w - fit.width < fit.scale && h - fit.height < fit.scale);
+    assert.equal(fit.width / fit.view.width, fit.scale);
+    assert.equal(fit.height / fit.view.height, fit.scale);
+  }
+  const overview = bedOverview(map)!;
+  for (const [w, h] of [[860, 824], [398, 364]]) {
+    const fit = landscapeViewport(w, h, extent, overview.width);
+    if (w === 860) assert.ok(h - fit.height < fit.scale);
+    const camera = followCamera(map, overview.focus, fit.view);
+    for (const tile of map.tiles.filter(tile => tile.bed)) {
+      assert.ok(tile.at.x * TILE_SIZE >= camera.x && (tile.at.x + 1) * TILE_SIZE <= camera.x + fit.view.width);
+      assert.ok(tile.at.y * TILE_SIZE >= camera.y && (tile.at.y + 1) * TILE_SIZE <= camera.y + fit.view.height);
+    }
+  }
 });

@@ -1,0 +1,8 @@
+<resources>
+  <style name="FarmTheme" parent="android:style/Theme.Material.NoActionBar">
+    <item name="android:colorAccent">#f4dc8c</item>
+    <item name="android:windowBackground">#183c36</item>
+    <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    <item name="android:windowLayoutInDisplayCutoutMode">never</item>
+  </style>
+</resources>

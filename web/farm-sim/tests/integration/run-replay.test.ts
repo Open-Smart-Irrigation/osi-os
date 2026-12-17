@@ -77,6 +77,7 @@ test('sliced sleep preserves overnight events, wake hash, checkpoints and the re
   const jump = new SleepJump(split);
   assert.equal(jump.advance(), false);
   assert.ok(split.now > bedtime && split.now < oneShot.now);
+  assert.throws(() => split.save(), /sleep/);
   let done = false;
   while (!done) {
     const previous = split.now;

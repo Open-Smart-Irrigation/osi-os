@@ -1,5 +1,6 @@
 import {Container, Sprite} from 'pixi.js';
 import type {FarmAtlas} from './atlas';
+import {CUE_MS, type ChoreCue} from './chore-cue';
 import {TILE_SIZE, tileFoot, type followCamera, type ViewSize} from './camera';
 import {tileAt} from './terrain';
 import type {ViewModel} from './view-model';
@@ -34,17 +35,73 @@ export class Particles {
     sprite.visible = true;
   }
 
-  sync(vm: ViewModel, camera: Camera, view: ViewSize, ms: number, limit: number, wetEmitters: readonly Point[]) {
+  private chore(cue: ChoreCue, ms: number) {
+    const t = (ms - cue.started) / CUE_MS;
+    if (t < 0 || t >= 1) return;
+    const target = tileFoot(cue.target);
+    const hand = tileFoot(cue.player);
+    hand.y -= 8;
+    const alpha = Math.min(1, (1 - t) * 4);
+    switch (cue.kind) {
+      case 'harvest': {
+        // The picked fruit lifts clear of its stake and arcs into the farmer's basket.
+        const travel = Math.max(0, (t - .18) / .82);
+        this.emit('tomato', target.x + (hand.x - target.x) * travel - 3,
+          (target.y - 10) * (1 - travel) + hand.y * travel - 18 * Math.sin(Math.PI * t), alpha);
+        break;
+      }
+      case 'pour':
+        hand.x += 5 * Math.sign(target.x - hand.x);
+        target.y += 4;
+        for (let i = 0; i < 3; i++) {
+          const drop = t * 1.7 - i * .19;
+          if (drop < 0 || drop >= 1) continue;
+          this.emit('pour-bead', hand.x + (target.x - hand.x) * drop,
+            hand.y + (target.y - hand.y) * drop - 13 * drop * (1 - drop), alpha);
+        }
+        if (t > .55) this.emit('splash.' + Math.min(3, Math.floor((t - .55) * 9)), target.x - 2, target.y, alpha);
+        break;
+      case 'pump':
+        this.emit('splash.' + Math.floor(t * 4), target.x - 4, target.y - 4, alpha);
+        break;
+      case 'tap':
+        // A mechanical click at the tank outlet, including when the tank is dry.
+        this.emit('click', target.x + 13, target.y - 11 - 3 * t, alpha);
+        break;
+    }
+  }
+
+  sync(vm: ViewModel, camera: Camera, view: ViewSize, ms: number, limit: number, wetEmitters: readonly Point[], cue?: ChoreCue) {
     const previous = this.used;
     this.used = 0;
     const width = view.width + TILE_SIZE;
     const height = view.height + TILE_SIZE;
+    if (cue) this.chore(cue, ms);
+    // A glint travels along each running lateral, then a bead falls from a real emitter.
+    if (wetEmitters.length) {
+      for (const segment of vm.dripLine) {
+        if (!segment.wet || !(segment.connections & 8) || this.used >= limit) continue;
+        const {x, y} = segment.at;
+        const offset = wrap(Math.floor(ms / 65) + y * 7 - x * TILE_SIZE, 64);
+        if (offset >= TILE_SIZE || (segment.connections === 8 && offset > 8)) continue;
+        if (tileAt(vm.map, x, y)?.bed !== 'A') continue;
+        this.emit('sheen.1', x * TILE_SIZE + offset, y * TILE_SIZE + 8, .85);
+      }
+    }
+    for (let i = 0; i < wetEmitters.length && this.used < limit; i++) {
+      const {x, y} = wetEmitters[i];
+      if (x < camera.x - 4 || y < camera.y - 4 || x > camera.x + width || y > camera.y + height) continue;
+      const phase = (Math.floor(ms / 90) + Math.floor(sample(i, 852) * 9)) % 9;
+      if (phase < 3) this.emit('drip.' + phase, x, y + 1 + phase, .94);
+      else if (phase === 3) this.emit('landing', x - 2, y + 4, .9);
+    }
+
     if (vm.sky.raining) {
       // Streaks lean with the wind: they drift west as they fall, along their own slant.
       const intensity = Math.min(1, vm.sky.rainMmPerHour / 12);
       const count = Math.round(limit * (.50 + intensity * .30));
       const fall = .30 + intensity * .10;
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < count && this.used < limit; i++) {
         const drop = ms * fall + sample(i, 3227) * height;
         const x = camera.x + wrap(sample(i, 429) * width - drop * .34, width);
         const y = camera.y + wrap(drop, height);
@@ -58,13 +115,6 @@ export class Particles {
         this.emit('splash.' + frame % 4, camera.x + sample(location, 884) * width,
           camera.y + sample(location, 483) * height, .8);
       }
-    }
-
-    for (let i = 0; i < wetEmitters.length && this.used < limit; i++) {
-      const {x, y} = wetEmitters[i];
-      if (x < camera.x - 4 || y < camera.y - 4 || x > camera.x + width || y > camera.y + height) continue;
-      const phase = (Math.floor(ms / 90) + Math.floor(sample(i, 852) * 9)) % 9;
-      if (phase < 3) this.emit('drip.' + phase, x, y + 1 + phase, .94);
     }
 
     const {at, activity} = vm.player;

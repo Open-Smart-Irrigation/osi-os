@@ -4,6 +4,15 @@ import {pathToFileURL} from 'node:url';
 import {inflateSync} from 'node:zlib';
 import {isPaletteKey, palette} from '../art/palette';
 import {dripRows} from '../art/sprites/world';
+import {BufferImageSource, Sprite, Texture} from 'pixi.js';
+import {FARM_SITES} from '../src/core/map';
+import {defaultHeader, TUTORIAL_SCENARIO} from '../src/core/scenario';
+import {World} from '../src/core/world';
+import {Actors} from '../src/view/actors';
+import {FarmAtlas} from '../src/view/atlas';
+import {tileFoot} from '../src/view/camera';
+import type {ChoreCue} from '../src/view/chore-cue';
+import {Particles} from '../src/view/particles';
 import {gradePixel, lightingAt} from '../src/view/lighting';
 import {type bakeAtlas, type Bitmap, encodePng, generatedDirectory, spriteFamilies} from './bake-atlas';
 
@@ -37,15 +46,20 @@ function board(width: number, height: number, css: string): Bitmap {
   return {width, height, rgba: Buffer.alloc(width * height * 4, Buffer.from(css.slice(1) + 'ff', 'hex'))};
 }
 
-function paint(target: Bitmap, source: Bitmap, frame: Frame, x: number, y: number) {
+function paint(target: Bitmap, source: Bitmap, frame: Pick<Frame, 'x' | 'y' | 'width' | 'height'>,
+  x: number, y: number, turns = 0, mirror = false, opacity = 1) {
   for (let sy = 0; sy < frame.height; sy++) {
     for (let sx = 0; sx < frame.width; sx++) {
-      const dx = x + sx;
-      const dy = y + sy;
+      const dx = x + [mirror ? frame.width - 1 - sx : sx, frame.height - 1 - sy, frame.width - 1 - sx, sy][turns];
+      const dy = y + [sy, sx, frame.height - 1 - sy, frame.width - 1 - sx][turns];
       if (dx < 0 || dx >= target.width || dy < 0 || dy >= target.height) continue;
       const src = ((frame.y + sy) * source.width + frame.x + sx) * 4;
       if (!source.rgba[src + 3]) continue;
-      source.rgba.copy(target.rgba, (dy * target.width + dx) * 4, src, src + 4);
+      const dest = (dy * target.width + dx) * 4;
+      if (opacity === 1) source.rgba.copy(target.rgba, dest, src, src + 4);
+      else for (let channel = 0; channel < 3; channel++) {
+        target.rgba[dest + channel] = Math.round(source.rgba[src + channel] * opacity + target.rgba[dest + channel] * (1 - opacity));
+      }
     }
   }
 }
@@ -191,7 +205,8 @@ export function sampleScene(atlas: Atlas, image: Bitmap): Bitmap {
     for (let x = 10; x <= 17; x++) {
       const stage = stages[Math.min(4, Math.floor((x - 10) * 5 / 8))];
       const state = y === 7 && x > 14 ? 'rolling' : 'turgid';
-      actor(`crop.tomato.${stage}.${state}.${(x + y) % 3}`, x * 16 + 8, y * 16 + 12, stage === 'transplant' ? 3 : 6);
+      const truss = (stage === 'ripe-fruit' || stage === 'green-fruit') && x % 2 === 0 ? '.truss' : '';
+      actor(`crop.tomato.${stage}.${state}.${(x + y) % 3}${truss}`, x * 16 + 8, y * 16 + 12, stage === 'transplant' ? 3 : 6);
     }
   }
   for (const x of [22, 23, 24]) {
@@ -202,6 +217,12 @@ export function sampleScene(atlas: Atlas, image: Bitmap): Bitmap {
     actor(`nature.hedge.${x === 8 ? 4 : x === 17 ? 64 : ['68', '68.1', '68.2'][x * 7 % 3]}`, x * 16 + 8, 83);
   }
   actor('structure.farmhouse', 70, 79, 27);
+  actor('yard.wash-line', 119, 74, 8);
+  actor('yard.hen.0', 108, 92, 4);
+  actor('yard.hen.1', 122, 98, 4);
+  actor('yard.pots', 392, 114, 6);
+  actor('yard.marker.a', 139, 94);
+  actor('yard.marker.b', 347, 110);
   actor('nature.acacia', 399, 80, 24);
   actor('nature.acacia', 33, 247, 21);
   actor('water.well.hand-dug', 43, 134, 15);
@@ -218,6 +239,9 @@ export function sampleScene(atlas: Atlas, image: Bitmap): Bitmap {
   actor('nature.rock.0', 36, 156, 4);
   actor('nature.rock.1', 100, 109, 4);
   actor('nature.tuft.2', 394, 122);
+  for (const [x, y] of [[42, 236], [57, 243], [209, 252], [218, 246], [225, 251], [360, 237], [371, 242]]) {
+    actor('yard.seed-heads', x, y);
+  }
 
   for (const {x, y, shadow} of actors) {
     if (!shadow) continue;
@@ -249,6 +273,54 @@ function graded(scene: Bitmap, hour: number): Bitmap {
   return {width: scene.width, height: scene.height, rgba};
 }
 
+// Freeze the real actor and particle layers at four instants in a stroke. The
+// targets and poses are staged for inspection; this sheet does not run a chore.
+function choreSheet(data: Atlas, image: Bitmap, font: Font, glyphs: Bitmap): Bitmap {
+  const page = new Texture({source: new BufferImageSource({resource: image.rgba, width: image.width, height: image.height})});
+  const atlas = new FarmAtlas(data, page);
+  const actors = new Actors(atlas);
+  const particles = new Particles(atlas);
+  const header = defaultHeader('art-review');
+  const world = new World(header, TUTORIAL_SCENARIO);
+  const base = world.viewModel(header.start);
+  const tasks = [
+    ['harvest', FARM_SITES.firstBed], ['pour', FARM_SITES.firstBed],
+    ['pump', FARM_SITES.pump], ['tap', FARM_SITES.tank],
+    ['hoe', {x: 22, y: 4}], ['carry', base.map.tiles.find(tile => tile.feature === 'shared-well')!.at],
+  ] as const;
+  const sheet = board(4 * 64, tasks.length * 49, palette.c);
+  for (const [row, [kind, target]] of tasks.entries()) {
+    const player = {x: target.x - 1, y: target.y};
+    const vm = {...base, player: {...base.player, at: player, facing: 'east' as const}};
+    const area = tileFoot(target);
+    const camera = {x: area.x - 38, y: area.y - 30, subX: 0, subY: 0};
+    const cue: ChoreCue = {kind, player, target, started: 0};
+    for (const [column, ms] of [40, 150, 280, 410].entries()) {
+      const panel = board(62, 35, palette.B);
+      actors.sync(vm, lightingAt(vm.sky), ms, undefined, cue);
+      particles.sync(vm, camera, panel, ms, 150, [], cue);
+      actors.sprites.sortChildren();
+      for (const sprite of [...actors.sprites.children, ...particles.container.children]) {
+        if (!(sprite instanceof Sprite) || !sprite.visible) continue;
+        const f = sprite.texture.frame;
+        let x = Math.round(sprite.x) - camera.x;
+        const y = Math.round(sprite.y) - camera.y;
+        if (sprite.scale.x < 0) x -= f.width;
+        if (x < panel.width && y < panel.height && x + f.width > 0 && y + f.height > 0) {
+          paint(panel, image, f, x, y, 0, sprite.scale.x < 0, sprite.alpha);
+        }
+      }
+      paint(sheet, panel, {x: 0, y: 0, width: panel.width, height: panel.height}, column * 64, row * 49 + 12);
+    }
+    Array.from(kind.toUpperCase()).forEach((letter, i) =>
+      paint(sheet, glyphs, font.frames['font.heading.' + letter.codePointAt(0)], i * 7, row * 49 + 1));
+  }
+  for (const layer of [actors.sprites, actors.shadows, actors.pipes, particles.container]) layer.destroy({children: true});
+  actors.destroy();
+  atlas.destroy();
+  return scaleFour(sheet);
+}
+
 async function main() {
   const output = process.argv[2];
   if (!output) throw new Error('usage: render-art-review.ts <output-directory>');
@@ -259,6 +331,7 @@ async function main() {
   await mkdir(out, {recursive: true});
   const scene = sampleScene(atlas, image);
   for (const [file, bitmap] of [
+    ['chores.png', choreSheet(atlas, image, font, glyphs)],
     ['contact-sheet.png', contactSheet(atlas, image, font, glyphs)],
     ['sample-scene.png', scene],
     ['sample-scene-dawn.png', graded(scene, 6.5)],

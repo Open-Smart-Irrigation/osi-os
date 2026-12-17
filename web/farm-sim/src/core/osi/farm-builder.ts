@@ -12,7 +12,7 @@ export const VALVE_PATH = '/api/valve/' + VALVE_EUI;
 export const PLANS_PATH = '/api/valves/' + VALVE_EUI;
 
 export function buildFarm(header: ReplayHeader, scenario: Scenario,
-  sources: Pick<SimulatorOptions, 'readingSource' | 'weatherSource'>): Simulator {
+  sources: Pick<SimulatorOptions, 'readingSource' | 'weatherSource' | 'deliveredValveLiters'>): Simulator {
   const sim = new Simulator({mode: 'public', fictionalHistory: false, ...sources});
   const write = (method: string, path: string, body?: unknown) => {
     const response = sim.requestResponse(method, path, body);

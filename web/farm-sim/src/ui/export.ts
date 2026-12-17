@@ -34,14 +34,17 @@ export class LogExport {
 
   jsonl(sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
     byte => byte.toString(16).padStart(2, '0')).join('')): string {
-    const {scenario, seed, build, tier} = this.header;
+    const {scenario, seed, build, tier, story} = this.header;
     return this.events.map(({record, offset}) => JSON.stringify({
       ...record, wall_offset_s: offset, session_id: sessionId, scenario, seed, build, tier,
+      ...(story ? {story} : {}),
     })).join('\n') + (this.events.length ? '\n' : '');
   }
 }
 
 export function download(filename: string, content: string, type: string): void {
+  const host = (window as Window & {FarmFiles?: {save(name: string, value: string): void}}).FarmFiles;
+  if (host) { host.save(filename, content); return; }
   const url = URL.createObjectURL(new Blob([content], {type}));
   const anchor = document.createElement('a');
   anchor.href = url;

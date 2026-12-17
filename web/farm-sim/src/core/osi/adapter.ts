@@ -2,13 +2,16 @@ import type {Simulator} from '@osi-demo/model';
 import type {ValvePlan} from '@osi-demo/model/plans';
 import type {Command} from '../commands';
 import type {OsiAdapter, ReplayHeader, Scenario, ToolId} from '../types';
+import {STORY_KITS, type StoryKit} from '../story-equipment';
 import type {WeatherSource} from '../weather';
+import {WATER} from '../water';
+import {BED_A_ZONE} from '../map';
 import {World} from '../world';
 import {checkWrite} from './allow-list';
 import {PhoneBridge, type PhoneDispatcher, type PhoneTraffic} from './bridge';
-import {buildFarm, PROBE_EUI} from './farm-builder';
+import {buildFarm, METER_EUI, PROBE_EUI, VALVE_EUI} from './farm-builder';
 import {createReadingSource} from './reading-source';
-import {advanceOsi, drainNow, sleepBoundaries} from './stepping';
+import {advanceOsi, drainNow, sleepBoundaries, type ClockAppointment} from './stepping';
 import type {DemoResponse} from './types';
 import {WaterTap} from './water-tap';
 import {createWeatherSource} from './weather-source';
@@ -24,10 +27,11 @@ interface AdapterOptions {
   weather?: WeatherSource;
   sensorNoise?: boolean;
   logPhoneTraffic?: (event: PhoneTraffic) => void;
+  appointment?: ClockAppointment;
 }
 
 export class FarmOsiAdapter implements OsiAdapter {
-  private farm?: {tier: ReplayHeader['tier']; sim: Simulator; world: World; water: WaterTap; bridge: PhoneBridge};
+  private farm?: {sim: Simulator; world: World; water: WaterTap; bridge: PhoneBridge; scenario: Scenario};
 
   constructor(private readonly options: AdapterOptions) {}
 
@@ -38,29 +42,62 @@ export class FarmOsiAdapter implements OsiAdapter {
 
   build(header: ReplayHeader, scenario: Scenario): void {
     const world = new World(header, scenario, this.options.weather);
+    let water: WaterTap | undefined;
     const sim = buildFarm(header, scenario, {
       readingSource: createReadingSource(world, header.start, header.seed, this.options.sensorNoise ?? true),
       weatherSource: createWeatherSource(world.weather),
+      deliveredValveLiters: header.story ? (id, from, to) => water?.deliveredFor(id, from, to) ?? 0 : undefined,
     });
-    const water = new WaterTap(sim, world);
+    water = new WaterTap(sim, world, !!header.story);
     if (header.tier >= 3) world.attachValveTap(water);
-    const bridge = new PhoneBridge(sim, header.tier, this.options.dispatcher, this.options.logPhoneTraffic);
-    this.farm = {tier: header.tier, sim, world, water, bridge};
+    const bridge = new PhoneBridge(sim, () => world.tier, this.options.dispatcher, this.options.logPhoneTraffic);
+    this.farm = {sim, world, water, bridge, scenario};
     this.drainNow();
   }
 
   get world(): World { return this.built.world; }
   get now(): number { return this.built.sim.now; }
   get clockRevision(): number { return this.built.sim.clock.revision; }
+  get tier() { return this.built.world.tier; }
 
   advance(simMs: number): void {
     const {sim, world, water} = this.built;
-    advanceOsi(sim, world, water, simMs);
+    advanceOsi(sim, world, water, simMs, this.options.appointment);
   }
 
   sleepBoundaries(target: number): Generator<void> {
     const {sim, world, water} = this.built;
-    return sleepBoundaries(sim, world, water, target);
+    return sleepBoundaries(sim, world, water, target, this.options.appointment);
+  }
+
+  installKit(kit: StoryKit): {ok: true} | {ok: false; reason: string} {
+    const {sim, world, water, bridge, scenario} = this.built;
+    const next = STORY_KITS.findIndex(item => item.id === kit);
+    const target = STORY_KITS[next];
+    if (!target || (STORY_KITS[next - 1]?.tier ?? 0) !== world.tier) throw new Error('Equipment order does not match the farm');
+    const install = (device: Parameters<Simulator['provisionPublicDevice']>[0]) => {
+      world.withEquipmentHandoff(sim.now, () => {
+        sim.provisionPublicDevice(device, () => world.installKitAt(sim.now, target.tier, water));
+      });
+    };
+    const common = {zone_id: BED_A_ZONE};
+    try {
+      if (kit === 'soil') {
+        install({...common, deveui: PROBE_EUI, name: 'Bed soil probe', type_id: 'KIWI_SENSOR'});
+      } else if (kit === 'weather') {
+        install({...common, deveui: METER_EUI, name: 'Rain and flow meter', type_id: 'DRAGINO_LSN50'});
+      } else {
+        const trigger = scenario.reference.tiers.find(policy => policy.kind === 'swt-trigger');
+        if (!trigger) throw new Error('The farm has no soil trigger setup');
+        install({...common, deveui: VALVE_EUI, name: 'Bed valve', type_id: 'STREGA_VALVE',
+          flowRateLpm: WATER.dripRateLpm, thresholdKpa: trigger.kPa, durationMinutes: trigger.minutes,
+          triggerMetric: trigger.sensor});
+      }
+    } catch (error) {
+      return {ok: false, reason: error instanceof Error ? error.message : 'Device setup failed'};
+    }
+    bridge.invalidate();
+    return {ok: true};
   }
 
   drainNow(): void {
@@ -82,9 +119,9 @@ export class FarmOsiAdapter implements OsiAdapter {
   /** Called by the single Run dispatcher, which logs the command and then drains the instant. */
   executePhoneWrite(command: Extract<Command, {kind: 'phoneRequest'}>): DemoResponse {
     if (command.simNow !== this.now) throw new Error('Phone write must dispatch at the current simulator instant');
-    const {tier, sim} = this.built;
+    const {sim} = this.built;
     // Loaded saves also use this entry point. Validate their writes before entering the simulator.
-    const result = checkWrite(tier, command.method, command.path, command.body);
+    const result = checkWrite(this.tier, command.method, command.path, command.body);
     if ('code' in result || !this.isPhoneOpen()) throw new Error('Invalid dispatched phone write');
     return sim.requestResponse(command.method, command.path, result.body);
   }

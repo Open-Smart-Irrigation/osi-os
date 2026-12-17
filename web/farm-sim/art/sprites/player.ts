@@ -9,15 +9,15 @@ const cell = [24, 32] as const;
 const foot = [12, 29] as const;
 
 // Faces read as lit skin with dark eyes under the hat brim; the back of the head is hair.
-// Skin keys 3 4 5 (rim, base, shade) keep every frame within the 12-colour budget.
+// Skin keys 2, 4 and 5 (lit cheek, midtone and shade) keep every frame within the 12-colour budget.
 const downHead = [
   '..GGGGG..',
   '.GGHHHGG.',
   'GGHHHHHHG',
   'HHHHHHHHH',
-  '.k45554k.',
-  '.53k3k35.',
-  '..43334..',
+  '.k42224k.',
+  '.52k2k25.',
+  '..42224..',
   '...45....',
 ];
 const upHead = [
@@ -35,9 +35,9 @@ const sideHead = [
   '.GGGHHHG.',
   'GGGHHHHHG',
   '.HHHHHHHH',
-  '.kk5555..',
-  '.kk43k33.',
-  '..k4334..',
+  '.kk4222..',
+  '.kk42k22.',
+  '..k4224..',
   '...45....',
 ];
 
