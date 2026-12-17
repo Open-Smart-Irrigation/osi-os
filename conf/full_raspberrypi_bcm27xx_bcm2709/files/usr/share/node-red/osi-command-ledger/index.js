@@ -216,6 +216,12 @@ async function persistReplayAck(tx, row, deliveryId, exactDelivery) {
 // A delivery number can survive a change of issuer. Never answer for a
 // different reservation, even if the other valve was definitely rejected.
 async function requireTransportOwner(tx, row, envelope) {
+  // Older VALVE_COMMAND reservations lost the issuance key before dispatch.
+  // The incoming lease cannot establish which issuance made that reservation.
+  if (row.command_type === 'VALVE_COMMAND' && row.effect_key == null) {
+    throw commandError('command_owner_mismatch',
+      'Valve reservation ' + deliveryCommandId(envelope) + ' has no stored effect key. Check valve state and reconcile manually before retrying.');
+  }
   const type = commandType(envelope);
   const payload = envelope.payload || {};
   const device = String(row.device_eui || '').trim().toUpperCase();
