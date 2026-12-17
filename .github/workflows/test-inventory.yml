@@ -67,7 +67,7 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y sqlite3
           fi
-          node --test scripts/test-node-red-init-flows.js scripts/test-deploy-db-integrity-first.js \
+          node --test scripts/shutdown-marker.test.js scripts/test-node-red-init-flows.js scripts/test-deploy-db-integrity-first.js \
             conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-db-integrity/index.test.js
       - name: Shell tests
         run: |
