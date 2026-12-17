@@ -55,6 +55,10 @@ jobs:
             scripts/test-valve-ack-time-selector.test.js \
             scripts/test-deploy-node-red-service-state.js \
             web/react-gui/scripts/css-rule-diff.test.mjs
+      - name: T-Watch Ultra synthetic farm and radio timing
+        run: |
+          bash tools/twatch/native.sh
+          node --test tools/twatch/bench.test.js
       - name: ChirpStack SQLite WAL one-shot
         run: node --test scripts/test-chirpstack-sqlite-wal.js
       - name: Recover Node-RED startup files and fence database restoration
