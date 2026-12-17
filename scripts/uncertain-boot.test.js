@@ -47,6 +47,10 @@ function trial(source, { enabled = false, prior = 'unknown', fenced = false, bud
   }
 }
 
+function fixtureSql(db, statement) {
+  return execFileSync('sqlite3', ['-init', '/dev/null', db, statement], { encoding: 'utf8', timeout: 5000 }).trim();
+}
+
 const on = { enabled: true, fenced: true };
 const schema = 'CREATE TABLE users(x); CREATE TABLE devices(x); CREATE TABLE irrigation_zones(x);';
 function snapshot(dir) {
@@ -61,7 +65,7 @@ test('default off, skip clean, refuse an unfenced copy, expired budget and missi
   assert.equal(trial(db), 'off');
   assert.equal(trial(db, { ...on, prior: 'clean' }), 'skip');
   assert.equal(trial(db, on), 'inconclusive');
-  execFileSync('sqlite3', [db, schema]);
+  fixtureSql(db, schema);
   assert.equal(trial(db, { enabled: true }), 'inconclusive');
   assert.equal(trial(db, { ...on, budget: 0 }), 'inconclusive');
   assert.equal(trial(db, on), 'healthy');
@@ -70,7 +74,7 @@ test('default off, skip clean, refuse an unfenced copy, expired budget and missi
   try {
     writer.exec('BEGIN EXCLUSIVE');
     assert.equal(trial(db, { enabled: true, fenced: false }), 'inconclusive');
-    const locked = spawnSync('sqlite3', ['-readonly', db, sql], { encoding: 'utf8', timeout: 2000 });
+    const locked = spawnSync('sqlite3', ['-init', '/dev/null', '-readonly', db, sql], { encoding: 'utf8', timeout: 2000 });
     assert.match(locked.stderr, /locked/);
     assert.equal(classify(locked).status, 'not_checked');
   } finally { writer.close(); }
@@ -81,13 +85,17 @@ test('default off, skip clean, refuse an unfenced copy, expired budget and missi
 test('a blocked copy is killed at its deadline', () => {
   const pipe = path.join(scratch(), 'blocked');
   execFileSync('mkfifo', [pipe]);
+  const start = performance.now();
   assert.equal(trial(pipe, { ...on, budget: 100 }), 'inconclusive');
+  const elapsed = performance.now() - start;
+  // Allow scheduling jitter while rejecting immediate errors and the 5 s default.
+  assert.ok(elapsed >= 75 && elapsed < 1500, 'blocked copy took ' + elapsed + ' ms');
 });
 
 test('a committed table in a stranded WAL participates without changing source files', () => {
   const root = scratch();
   const db = path.join(root, 'farm.db');
-  execFileSync('sqlite3', [db, 'CREATE TABLE users(x); CREATE TABLE devices(x);']);
+  fixtureSql(db, 'CREATE TABLE users(x); CREATE TABLE devices(x);');
   assert.equal(trial(db, on), 'missing_core_tables');
   const writer = spawnSync('python3', ['-c', `
 import os, sqlite3, sys
@@ -107,9 +115,30 @@ os._exit(0)
 test('report damage without changing the file or replacing it from backup', () => {
   const root = scratch();
   const db = path.join(root, 'farm.db');
-  execFileSync('sqlite3', [db + '.bak-1', schema]);
+  fixtureSql(db + '.bak-1', schema);
   fs.writeFileSync(db, Buffer.alloc(4096, 42));
   const before = snapshot(root);
   assert.equal(trial(db, on), 'damaged');
   assert.deepEqual(snapshot(root), before);
+});
+
+test('quick check misses an index entry that disagrees with its row', () => {
+  const db = path.join(scratch(), 'farm.db');
+  fixtureSql(db, schema + "INSERT INTO users VALUES ('alpha'); CREATE INDEX by_x ON users(x);");
+  // As in the integrity recovery fixture, change only the later, indexed copy.
+  const bytes = fs.readFileSync(db);
+  const index = bytes.lastIndexOf('alpha');
+  assert.ok(bytes.indexOf('alpha') >= 0 && index > bytes.indexOf('alpha'));
+  bytes.write('bravo', index);
+  fs.writeFileSync(db, bytes);
+  assert.equal(trial(db, on), 'healthy');
+  assert.match(fixtureSql(db, 'PRAGMA integrity_check(1);'), /missing from index by_x/);
+});
+
+test('quick check misses a reference to a missing parent', () => {
+  const db = path.join(scratch(), 'farm.db');
+  fixtureSql(db, schema + 'PRAGMA foreign_keys=OFF; CREATE TABLE parent(id INTEGER PRIMARY KEY);' +
+    'CREATE TABLE child(id REFERENCES parent(id)); INSERT INTO child VALUES (4);');
+  assert.equal(trial(db, on), 'healthy');
+  assert.equal(fixtureSql(db, 'PRAGMA foreign_key_check;'), 'child|1|parent|0');
 });
