@@ -69,6 +69,7 @@ jobs:
           fi
           node --test scripts/shutdown-marker.test.js scripts/test-node-red-init-flows.js scripts/test-deploy-db-integrity-first.js \
             conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-db-integrity/index.test.js
+          node --test scripts/uncertain-boot.test.js
       - name: Shell tests
         run: |
           sh scripts/test-gateway-identity-helper.sh
