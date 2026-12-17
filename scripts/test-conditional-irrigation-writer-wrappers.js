@@ -174,6 +174,8 @@ async function main() {
   for (const [index, fixture] of phaseCases.entries()) {
     const phaseDb = await tempDb();
     const commandId = String(2100 + index);
+    const eventUuid = '11111111-1111-4111-8111-' + commandId.padStart(12, '0');
+    const effectKey = 'irrigation:manual:' + EUI + ':cloud:' + eventUuid;
     await phaseDb.db.run('INSERT INTO applied_commands(command_id,device_eui,command_type,applied_at,result,result_detail,originator) VALUES (?,?,?,?,?,?,?)', [
       commandId, EUI, 'VALVE_COMMAND', '2026-10-17T10:00:00.000Z', 'IN_PROGRESS',
       JSON.stringify({ commandId: Number(commandId), commandType: 'VALVE_COMMAND', status: 'PENDING', result: 'IN_PROGRESS', duplicate: false }), 'wrapper-phase-matrix',
@@ -183,7 +185,17 @@ async function main() {
     ]);
     let rpcCalls = 0;
     const noRpcTransport = { async enqueueDownlink() { rpcCalls += 1; throw new Error(fixture.name + ' replay must not enqueue'); } };
-    const envelope = { commandId: Number(commandId), commandType: 'VALVE_COMMAND', payload: { device_eui: EUI } };
+    await phaseDb.db.run('UPDATE applied_commands SET effect_key=?', [effectKey]);
+    await phaseDb.db.run('UPDATE valve_actuation_expectations SET effect_key=?', [effectKey]);
+    const envelope = { commandId: Number(commandId), commandType: 'VALVE_COMMAND', eventUuid, effectKey,
+      payload: { device_eui: EUI, effect_key: effectKey } };
+    const dedupe = flow.find(node => node.id === 'command-dedupe-dispatch');
+    const held = await invokeNode(dedupe, phaseDb.db, noRpcTransport, {
+      payload: { _pendingCommandEnvelope: { ...envelope, eventUuid: 'different' } },
+    }, events);
+    assert.deepEqual([...held], [null, null], 'identity mismatch emits neither command nor ACK');
+    assert.match(events.at(-1)[1], /Cannot bind pending valve command/);
+    assert.equal((await phaseDb.db.get('SELECT COUNT(*) AS n FROM command_ack_outbox')).n, 0);
     const first = await ledger.deduplicatePendingCommand(phaseDb.db, envelope, { transport: noRpcTransport });
     assert.equal(first.ack.result, fixture.result, fixture.name + ' result');
     assert.equal(first.ack.transportPhase, fixture.phase, fixture.name + ' phase');
@@ -207,9 +219,11 @@ async function main() {
 
   const cloud = await tempDb();
   const cloudRoute = flow.find((node) => node.id === '934bf2bc19a8ce22');
+  const cloudKey = 'irrigation:manual:' + EUI + ':cloud:11111111-1111-4111-8111-111111111111';
   const cloudInput = {
     payload: {
-      commandType: 'VALVE_COMMAND', commandId: 205, deviceEui: EUI,
+      commandType: 'VALVE_COMMAND', commandId: 205, deviceEui: EUI, command_id: 999,
+      _pendingCommandEnvelope: { commandId: 205, effectKey: cloudKey },
       action: 'OPEN_FOR_DURATION', duration_seconds: 420,
       actor_user_uuid: 'cloud-wrapper-actor', gateway_device_eui: EUI,
     },
@@ -218,6 +232,17 @@ async function main() {
   assert.ok(routedCloud && routedCloud.payload && routedCloud._actorUserUuid === 'cloud-wrapper-actor', 'cloud route must preserve the authorized actor');
   const cloudWritten = await invokeNode(flow.find((node) => node.id === 'write-strega-expectation'), cloud.db, {}, routedCloud, events);
   assert.ok(cloudWritten && cloudWritten._stregaDispatchCommand, 'cloud VALVE_COMMAND must reach the normalized writer seam');
+  assert.equal(cloudWritten._stregaDispatchCommand.ledger.effect_key, cloudKey);
+  assert.equal(cloudWritten._stregaDispatchCommand.command_id, '205');
+  const open = await invokeNode(cloudRoute, cloud.db, {}, { payload: {
+    commandType: 'OPEN_FOR_DURATION', commandId: 205, command_id: 999, deviceEui: EUI,
+    actor_user_uuid: 'cloud-wrapper-actor', duration_seconds: 420, effect_key: 'untrusted',
+    _pendingCommandEnvelope: { commandId: 205, effectKey: cloudKey },
+  } }, events);
+  const authorized = await invokeNode(crashWriter, cloud.db, {}, open[0], events);
+  assert.equal(authorized._stregaDispatchCommand.command_id, '205');
+  assert.equal(authorized._stregaDispatchCommand.ledger.command_id, '205');
+  assert.equal(authorized._stregaDispatchCommand.ledger.effect_key, cloudKey);
   const cloudCalls = [];
   const cloudOut = await invoke(cloud.db, { async enqueueDownlink(item) { cloudCalls.push(item); return { id: 'cloud-q-1' }; } }, cloudWritten, events, runtimeControl());
   assert.equal(cloudCalls.length, 1, 'cloud route -> writer -> encoder must enqueue exactly once');
