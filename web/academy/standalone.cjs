@@ -44,6 +44,7 @@ const guide = ids
       .join('');
     return fold(
       n + 1 + ' · ' + c.topic,
+      (c.access ? reference(id) : '') +
       (c.setup
         ? fold(
             'Installer guide for a fresh OSI image',
@@ -51,7 +52,7 @@ const guide = ids
           )
         : '') +
         roles +
-        reference(id) +
+        (c.access ? '' : reference(id)) +
         `<p>${escapeText(c.detail)}</p>`,
       id,
     );
@@ -62,7 +63,7 @@ replaceOnce(
   `<main tabindex="-1" class="wrap">
   <section class="narrow" id="field-guide">
     <h1 id="learn">Field guide</h1>
-    <p>Open a topic and choose your role. For exercises and saved progress, open this file in a browser with JavaScript enabled.</p>
+    <p>Open a topic below and pick your role. To use the interactive exercises and save progress, open this file in a browser with JavaScript turned on.</p>
     ${fold('Field glossary', `<dl>${glossary.map(([term, definition]) => `<dt>${escapeText(term)}</dt><dd>${escapeText(definition)}</dd>`).join('')}</dl>`)}
     ${guide}
     <h2>Field handover</h2>

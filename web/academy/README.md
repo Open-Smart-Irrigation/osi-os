@@ -32,7 +32,7 @@ Choose **Farmer** to follow a prepared kit from the bench to a field check.
 **Technician** includes first boot and troubleshooting. **Professional** adds
 sampling decisions, calculations and a field trial. Switch levels in the header.
 Times estimate study only. Allow extra time to install and observe equipment.
-Each path has 14 lessons. Pass the knowledge check to mark a lesson complete.
+Each path has 18 lessons. Pass the knowledge check to mark a lesson complete.
 Gateway, valve, refill and scheduling lessons also require a practice task first.
 Practice outside a lesson lets you rehearse without changing your progress.
 At the end of each path, open the field handover in Practice. Demonstrate
@@ -50,8 +50,25 @@ available. Private browsing, opening a copy from a different location or clearin
 site data can leave you with a fresh path. The exercises use sample readings and
 cannot send commands to a farm.
 
+## Field examples
+
+Each path includes four short field problems. Follow a missing sensor report,
+compare drippers along a row, decide what rain reached the roots of tomatoes
+and count the soil covered by maize stalks. Open the explanation after you
+have made your own call. All four examples also work in the read-only guide.
+
 ## Teaching sources
 
+- [University of California on testing drip uniformity](https://ucanr.edu/site/maintenance-microirrigation-systems/surface-drip-tubing-distribution-uniformity-measures).
+- [FAO on effective rainfall](https://www.fao.org/4/S2022E/s2022e03.htm).
+- [Iowa State University Extension on measuring crop residue](https://crops.extension.iastate.edu/encyclopedia/methods-measuring-crop-residue).
+  The exercise uses 100 points on a metric tape. The ten-knot version is for practice.
+
+- Device lists vary by router. The worked examples use [Huawei AI Life](https://consumer.huawei.com/en/support/content/en-us15806342/),
+  [TP-Link Deco M5](https://www.tp-link.com/us/support/faq/3036/) and
+  [TP-Link TL-WR842ND v2](https://static.tp-link.com/resources/document/TL-WR842ND_V2_UG.pdf#page=57).
+- [OpenWrt wireless join screen at the pinned LuCI revision](https://raw.githubusercontent.com/openwrt/luci/2ac26e56cc55102cb10e7b0867c2b78e0f6d5fd8/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js)
+  and [Concentratord controls](../../feeds/chirpstack-openwrt-feed/chirpstack/luci-app-chirpstack-concentratord/htdocs/luci-static/resources/chirpstack-concentratord.js).
 - [Factory image and first boot](../../README.md#path-a--flash-the-osi-os-image)
   and [radio setup](../../docs/build/rpi5-full-osi-image.md).
 - [Device and zone labels](../react-gui/public/locales/en/devices.json)

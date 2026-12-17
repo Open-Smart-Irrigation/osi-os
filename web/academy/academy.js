@@ -86,8 +86,8 @@ function path() {
   return `<section class="hero">
     <div class="heroCopy">
       ${badge(`<i></i>${current === undefined ? 'Path complete' : 'Lesson ' + number(n) + ' of ' + pad(course.length)}`)}
-      <h1>${current === undefined ? 'Well done, ' + levels[level].toLowerCase() + '!' : title(n)}</h1>
-      <p>${current === undefined ? 'Open Practice for your field handover. Demonstrate the checks with the farm operator.' : level === 0 ? course[n].intro : course[n].cases[level].task}</p>
+      <h1>${current === undefined ? 'Ready for field handover' : title(n)}</h1>
+      <p>${current === undefined ? 'Open Practice for your four handover checks and walk through them on site with the farm operator.' : level === 0 ? course[n].intro : course[n].cases[level].task}</p>
       <a href="#${current === undefined ? 'practice' : 'lesson/' + n}" class="cta">${count === 0 ? 'Start lesson' : current === undefined ? 'Field handover' : 'Continue learning'} ${icon('arrow')}</a>
       ${current === undefined ? '' : `<span class="time">${icon('clock', 17)}${minutes(n)} min study</span>`}
     </div>
@@ -124,7 +124,7 @@ function library(onlySaved) {
         : `<label class="search">${icon('search')}<input type="search" placeholder="Search the wiki" aria-label="Search the field wiki"></label>
     <div class="filters">${['All', ...groups].map((g, i) => `<button data-filter="${i - 1}" aria-pressed="${!i}">${g}</button>`).join('')}</div>`
     }
-    <div id="results">${onlySaved ? '' : terms()}${onlySaved && !saved.length ? '<p>Bookmark a field wiki article to keep it here.</p><a class="cta" href="#wiki">Browse wiki</a>' : (onlySaved ? saved : ids).map(articleRow).join('')}</div></section>`;
+    <div id="results">${onlySaved ? '' : terms()}${onlySaved && !saved.length ? '<p>Save any Field wiki article to keep it handy here.</p><a class="cta" href="#wiki">Browse Field wiki</a>' : (onlySaved ? saved : ids).map(articleRow).join('')}</div></section>`;
 }
 function search() {
   const query = main.querySelector('input').value.trim().toLowerCase();
@@ -135,13 +135,16 @@ function search() {
       (group === -1 || c.group === group) &&
       [
         c.topic,
+        ...glossary.filter(([, , id]) => id === i).map(([term]) => term),
         ...(i === 12 ? soilTensions.flat() : []),
         c.intro,
         ...c.steps,
+        ...(c.example || []),
         ...c.technician,
         ...c.advisor,
         ...(c.setup || []),
         ...(c.alternate || []),
+        ...(c.access || []).flat(2),
         c.detail,
         groups[c.group],
         ...c.titles,
@@ -155,7 +158,7 @@ function search() {
   });
   document.getElementById('results').innerHTML =
     terms(query, group) + matches.map(articleRow).join('') ||
-    '<p role="status">No matches. Try a shorter term or choose All.</p>';
+    '<p role="status">No matches. Try a shorter word or switch the filter to All.</p>';
 }
 const saveLabel = (i) => icon('saved', 18) + (saved.includes(i) ? 'Saved' : 'Save');
 function terms(query = '', group = -1) {
@@ -187,7 +190,7 @@ function kit() {
     <g fill="#133e34" font-family="inherit" font-size="15" font-weight="700">
       <text x="187" y="23">Antenna</text><text x="187" y="57">WM1302 SPI</text>
       <text x="187" y="90">Pi HAT</text><text x="187" y="141">Pi 4B</text>
-    </g></svg><figcaption>Assembly order only. Align the keyed socket and both pin rows with the power disconnected.</figcaption></figure>`;
+    </g></svg><figcaption>Stack order only. Unplug power first, then line up the keyed socket and both rows of pins.</figcaption></figure>`;
 }
 
 function setPracticePassed(passed) {
@@ -223,7 +226,7 @@ function fieldPicture(id, step) {
         <text x="149" y="125">Gateway</text>
         <text x="255" y="125">${step ? 'Guest Wi-Fi' : 'Power'}</text>
       </g>
-    </svg><figcaption>${step ? 'Two networks can share a building and still keep devices apart.' : 'Find the LoRa port and the power socket on the kit.'}</figcaption>
+    </svg><figcaption>${step ? 'Two Wi-Fi networks in the same building can still keep devices from reaching each other.' : 'Find the LoRa port and the power socket on the kit.'}</figcaption>
   </figure>`;
 
   if (id === 12) {
@@ -254,14 +257,14 @@ function fieldPicture(id, step) {
         <text x="50" y="110" text-anchor="middle">Shutoff</text>
         ${step ? `<path d="M12 75H32M68 75H102V114H286" fill="none" stroke="#62cdf6" stroke-width="4"/>${[157, 207, 257].map((x) => `<path transform="translate(${x} 120)" fill="#00718d" d="M0 0Q-13 19 0 19Q13 19 0 0"/>`).join('')}` : ''}
       </g>
-    </svg><figcaption>${step ? 'Dashboard · Pending. Water is already flowing.' : 'Trace both lines back to the supply.'}</figcaption>
+    </svg><figcaption>${step ? 'Dashboard still says Pending, but water is already flowing.' : 'Trace both lines back to the supply.'}</figcaption>
   </figure>`;
 }
 
 function drill(i, step = 0) {
   const stages = drills[i][level];
   if (step === stages.length)
-    return `<section class="panel lab" data-exercise><strong tabindex="-1">Field check complete</strong><p>${['The kit is ready for a reception test.', 'You checked delivery separately from the command.', 'Use fresh observations to verify the refill decision.'][[1, 11, 12].indexOf(i)]}</p><button data-replay="${i}">Try again</button></section>`;
+    return `<section class="panel lab" data-exercise><strong tabindex="-1">Practice complete</strong><p>${['A dashboard that opens confirms the phone can reach the gateway. Look for a new sensor report to check the radio.', 'Watch the pipe and meter until you know the water has stopped.', 'Check the unit, the probe depth and when the reading arrived. Then feel the soil beside the roots.'][[1, 11, 12].indexOf(i)]}</p><button data-replay="${i}">Try again</button></section>`;
   const [prompt, a, b] = stages[step];
   return `<section class="panel lab quiz" data-exercise>${badge('Practice · ' + (step + 1) + ' of ' + stages.length)}
     ${fieldPicture(i, step)}<h2 tabindex="-1">${prompt}</h2>
@@ -293,13 +296,13 @@ function play(button) {
 
 function scheduleLab() {
   const brief = [
-    'Add 10 minutes every Monday.',
-    'Add a weekly Monday run for 800 L at 40 L/min.',
+    'Add a 10-minute run every Monday.',
+    'Add a weekly Monday run to deliver 800 L at 40 L/min.',
     'Add 4 mm net every Monday on 400 m² at 80% efficiency and 50 L/min.',
   ][level];
   return `<section class="panel lab plan">
     ${badge('Practice · East beans')}<h2>Fit a run into Monday</h2>
-    <p>${brief} The first run is 06:00–06:30. Allow 10 minutes for the pump to rest. Finish by 07:30.</p>
+    <p>${brief} The first run is 06:00–06:30. Leave 10 minutes for the pump to rest, and finish by 07:30.</p>
     <fieldset><legend>Repeat</legend>
       <label><input type="radio" name="repeat" checked> One-time</label>
       <label><input type="radio" name="repeat" id="weekly"> Weekly</label>
@@ -310,7 +313,7 @@ function scheduleLab() {
     <small>06:00–07:30 · Green is booked. Gold is your run.</small>
     <p id="preview"></p>
     <button data-check-plan>Check plan</button>
-    <p id="planResult" role="status"></p><small>Simulation only. No valve is connected.</small>
+    <p id="planResult" role="status"></p><small>Simulation only. Nothing here controls a real valve.</small>
   </section>`;
 }
 function planPreview(check = false) {
@@ -329,31 +332,32 @@ function planPreview(check = false) {
   const clock = (n) => pad(Math.floor(n / 60) % 24) + ':' + pad(n % 60);
   document.getElementById('preview').textContent = ok
     ? 'Proposed run · ' + start.value + '–' + clock(end + 360) + ' · ' + length + ' min'
-    : 'Enter a start time and 1 to 50 whole minutes for this practice window.';
+    : 'Enter a start time and a whole number from 1 to 50 minutes for this window.';
   let feedback = '';
   if (check) {
     if (!ok)
-      feedback = 'This pump window allows 50 minutes at most. Check the time and enter whole minutes.';
+      feedback = 'This window fits 50 minutes at most. Check the start time and enter whole minutes.';
     else if (offset < 30 && end > 0)
-      feedback = 'This overlaps the 06:00 run. Check the pump rest time too.';
-    else if (offset < 40 || end > 90) feedback = 'Keep the full run between 06:40 and 07:30.';
+      feedback = 'That overlaps the 06:00–06:30 run. Leave 10 minutes after it for the pump to rest.';
+    else if (offset < 40 || end > 90)
+      feedback = 'Fit the whole run between 06:40 and 07:30 so the pump gets its 10-minute rest.';
     else if (!document.getElementById('weekly').checked)
-      feedback = 'This would run only once. The bed needs the same turn next Monday.';
+      feedback = 'That would run only once. Switch Repeat to Weekly so it runs every Monday.';
     else if (length !== [10, 20, 40][level])
       feedback = [
-        'Check the requested number of minutes.',
-        'Divide litres by litres per minute.',
-        'Multiply net depth by area, divide by 0.8, then divide the litres by flow.',
+        'Match the minutes asked for in the brief above.',
+        'Divide the target litres by the flow rate in litres per minute.',
+        'Multiply net mm by area in m² for net litres, divide by 0.8 for gross litres, then divide by flow in L/min.',
       ][level];
     else {
       feedback =
         'Confirmed in practice. ' +
         [
-          'The weekly plan has two separate windows.',
-          '800 L ÷ 40 L/min gives 20 minutes.',
-          '1,600 L net requires 2,000 L gross, or 40 minutes.',
+          'Monday now has two separate weekly windows.',
+          '800 L ÷ 40 L/min = 20 minutes.',
+          '1,600 L net needs 2,000 L gross, which takes 40 minutes at 50 L/min.',
         ][level] +
-        ' In the field, wait for valve confirmation.';
+        ' On a real farm, wait for the valve to confirm the schedule.';
       setPracticePassed(true);
     }
   }
@@ -376,6 +380,18 @@ function installation(c) {
 function article(i) {
   const c = course[i];
   const sources = {
+    15: [
+      'https://ucanr.edu/site/maintenance-microirrigation-systems/surface-drip-tubing-distribution-uniformity-measures',
+      'University of California · Drip uniformity and pressure',
+    ],
+    16: [
+      'https://www.fao.org/4/S2022E/s2022e03.htm',
+      'FAO · Effective rainfall',
+    ],
+    17: [
+      'https://crops.extension.iastate.edu/encyclopedia/methods-measuring-crop-residue',
+      'Iowa State University Extension · Counting residue cover',
+    ],
     2: [
       'https://tektelic.com/wp-content/uploads/TEKTELIC_KIWI_User-Guide.pdf',
       'TEKTELIC · KIWI activation, section 3.1 (PDF)',
@@ -399,7 +415,7 @@ function article(i) {
   };
   return `<article class="narrow">
     <div class="sectionHead">${back('wiki', 'Field wiki')}<button class="save" data-save="${i}" aria-pressed="${saved.includes(i)}">${saveLabel(i)}</button></div>
-    ${badge(groups[c.group])}<h1>${c.topic}</h1>${installation(c)}${list(c.steps)}<p>${c.detail}</p>${reference(i)}
+    ${badge(groups[c.group])}<h1>${c.topic}</h1>${c.access ? reference(i) : ''}${installation(c)}${list(c.steps)}<p>${c.detail}</p>${c.access ? '' : reference(i)}
     ${c.cases.map((item, j) => `<h2>${levels[j]} field task</h2><p>${item.task}</p>${j ? `<details><summary>${c.work[j - 1][0]}</summary>${list(j === 1 ? c.technician : c.advisor)}<p>${c.work[j - 1][1]}</p></details>` : ''}`).join('')}
     ${i === 3 ? '<p><a class="source" href="https://www.irrometer.com/basics.html">IRROMETER · WATERMARK preparation ↗</a></p>' : ''}
     ${sources[i] ? `<p><a class="source" href="${sources[i][0]}">${sources[i][1]} ↗</a></p>` : ''}
@@ -419,10 +435,11 @@ function lesson(i) {
     ${back('learn', 'Learning path')}<br>${badge(levels[level] + ' · Lesson ' + number(i) + ' / ' + pad(course.length))}
     <h1>${title(i)}</h1><p class="intro">${level ? item.task : c.intro}</p>
     ${i === 0 ? '<img class="scene" alt="A radio gateway receiving a soil sensor report from a drip-irrigated field" src="farm.svg">' : ''}
-    ${installation(c)}
+    ${i === 0 ? '<a class="source" href="#article/1">Can’t find the hotspot or the Pi’s address?</a>' : ''}
+    ${c.access ? reference(i) : ''}${installation(c)}
     ${list([c.steps, c.technician, c.advisor][level])}
     ${level ? `<details><summary>Review the field basics</summary>${list(c.steps)}</details>` : ''}
-    <p>${c.detail}</p>${reference(i)}${level ? workshop(c, level) : `<p class="task"><strong>In the field</strong> ${item.task}</p>`}
+    <p>${c.detail}</p>${c.access ? '' : reference(i)}${level ? workshop(c, level) : `<p class="task"><strong>In the field</strong> ${item.task}</p>`}
     ${i === 0 ? linkDemo() : i === 2 ? registerDemo() : i === 3 ? siteDemo() : i === 4 ? zoneDemo() : i === 6 ? flowLab() : i === 7 ? soilLab() : i === 8 ? trialLab() : i === 9 ? infiltrationLab() : drills[i] ? drill(i) : i === 13 ? scheduleLab() : ''}
     <section class="panel quiz">${badge('Knowledge check')}<h2>${item.question}</h2>
     ${(drills[i] || i === 13) && !done(i) ? '<p data-gate>Finish the practice above to unlock this check.</p>' : ''}
@@ -470,33 +487,33 @@ const demoFrames = [
   [
     'Dashboard',
     'Add → Add device',
-    'Open Add and choose Add device. The owner can register equipment here.',
+    'Open Add and choose Add device. The farm owner registers new equipment here.',
   ],
   [
     'Device Type',
     'Tektelic Kiwi Soil Sensor',
-    'Match the model on the box. This example uses a soil water tension probe.',
+    'Match the exact model on the box. This example uses a soil water tension probe.',
   ],
-  ['Device Name', 'East beans, row 4', 'Choose a name another person can find on the farm.'],
+  ['Device Name', 'East beans, row 4', 'Could someone find the right row from this name alone?'],
   [
     'DevEUI',
     'A840410000000001',
-    'Match all 16 characters on the sensor. This example uses a fictional ID.',
+    'Copy all 16 characters from the sensor label. This example uses a sample ID.',
   ],
   [
     'AppKey',
     '•••• •••• •••• ••••',
-    'Use the private key supplied for this device if required. Never enter a real key in training.',
+    'Enter the private key supplied for this device if your setup needs one. Never type a real key into training.',
   ],
   [
     'Add Device',
     'East beans, row 4',
-    'After saving in OSI, wait for a fresh reading. A device name alone cannot confirm reception.',
+    'After saving in OSI, wait for a fresh reading to arrive. Seeing the name in the list does not prove the radio works.',
   ],
 ];
 function registerDemo() {
   return `<section class="panel lab"><h2>Add a sensor in OSI</h2>
-    <p>Step through an example registration. No typing or farm account needed.</p>
+    <p>Step through a sample registration. No typing or farm account needed.</p>
     <div class="demo" aria-live="polite">${frame(0)}</div>
     <div class="controls"><button data-move="-1" disabled>Back</button><button class="cta" data-move="1">Next step</button></div>
     </section>`;
@@ -511,8 +528,8 @@ function frame(j) {
 
 function siteDemo() {
   return `<section class="panel lab">
-    <h2>Where would you put the probe?</h2>
-    <p>Choose a site to monitor the bean row. The darker soil shows where water reached after the last run.</p>
+    <h2>Where should the probe go?</h2>
+    <p>Pick a spot to monitor the bean row. The darker soil shows where water reached after the last run.</p>
     <div class="sites">
       <div class="pipe"></div>
       ${['Leaking joint', 'Healthy beans', 'Dry path']
@@ -522,54 +539,54 @@ function siteDemo() {
         )
         .join('')}
     </div>
-    <p id="siteResult" role="status">Tap a spot to check it.</p>
+    <p id="siteResult" role="status">Tap a spot to check how well it works.</p>
   </section>`;
 }
 
 function linkDemo() {
   return `<section class="panel lab"><h2>Follow a reading</h2>
     <div class="signal">${['sensor', 'box', 'chart'].map((ic, j) => `<span>${icon(ic, 30)}${['Probe', 'Gateway', 'Dashboard'][j]}</span>`).join(icon('arrow', 16))}</div>
-    <button class="cta" data-send>Send sample</button><p id="arrival" role="status">Practice only. No farm connection.</p></section>`;
+    <button class="cta" data-send>Send sample</button><p id="arrival" role="status">Practice only. Not connected to a farm.</p></section>`;
 }
 
 const walkthrough = [
   [
-    'Create a place for the east bean beds.',
+    'Create a zone for the east bean beds.',
     'Add zone',
     'Add device',
-    'The sensor is already registered. It needs a zone.',
+    'The sensor is already registered. First create a zone to put it in.',
   ],
   [
-    'You entered “East beans” under Zone Name. Save it.',
+    'You typed “East beans” under Zone Name. Save it.',
     'Create Irrigation Zone',
     'Cancel',
-    'Cancel would discard the new name.',
+    'Cancel throws away the name you typed.',
   ],
   [
     'The East beans card is ready. Attach the sensor.',
     '+ Device',
     'Configure',
-    'Configure changes zone settings. Look for the device control.',
+    'Configure edits zone settings. Use the device button instead.',
   ],
   [
-    'The sensor is registered and free. Which tab?',
+    'The sensor is already registered and free. Which tab?',
     'Assign existing',
     'New device',
-    'Use the device already in your list.',
+    'The sensor is already in your list, so pick the existing-device tab.',
   ],
   [
-    'You selected the East beans sensor. Confirm the link.',
+    'You picked the East beans sensor. Finish linking it.',
     'Assign Device',
     'Cancel',
-    'Cancel would leave the sensor unassigned.',
+    'Cancel leaves the sensor unattached.',
   ],
 ];
 function zoneDemo() {
-  return `<section class="panel lab"><h2>Build a zone</h2><p>Practice with a registered sensor. Start in the dashboard’s Add menu.</p><div id="walk" aria-live="polite">${walk(0)}</div></section>`;
+  return `<section class="panel lab"><h2>Build a zone</h2><p>Practise with a registered sensor. Start in the dashboard’s Add menu.</p><div id="walk" aria-live="polite">${walk(0)}</div></section>`;
 }
 function walk(j) {
   if (j === walkthrough.length)
-    return '<p class="task">East beans now has one sensor. Check the tag against the name on the card.</p><button data-step="0">Play again</button>';
+    return '<p class="task">East beans now has one sensor. Check the physical tag against the name on the card.</p><button data-step="0">Play again</button>';
   const [prompt, yes, no] = walkthrough[j];
   const options = [
     `<button data-step="${j + 1}">${yes}</button>`,
@@ -584,35 +601,35 @@ function slider(id, label, min, max, value, step, unit) {
 }
 function soilLab() {
   return `<section class="panel lab"><h2>How deep will the water go?</h2>
-    <p>Try to wet a 30 cm root zone. This model fills an even layer from the top. It assumes no runoff or evaporation.</p>
+    <p>Try to wet a 30 cm root zone. This simple model fills the soil evenly from the top down, with no runoff or evaporation.</p>
     <div class="soil">${plant()}<div class="wet"></div><span>30 cm roots</span></div>
     ${slider('water', 'Water entering soil', 0, 60, 15, 1, 'mm')}
     ${slider('deficit', 'Water needed per 10 cm of soil', 5, 15, 10, 1, 'mm')}
     <p id="depth" role="status"></p>
-    <small>Depth (cm) = water added ÷ water needed per layer × 10. Real soil wets unevenly. Check with probes before changing irrigation.</small></section>`;
+    <small>Depth (cm) = water added ÷ water needed per 10 cm × 10. Real soil wets unevenly, so check probes and soil by hand before changing runs.</small></section>`;
 }
 function trialLab() {
   return `<section class="panel lab"><h2>Did the mulch slow drying?</h2>
-    <p>Two bean beds received equal water on Monday. No rain fell. On Friday the mulched bed reads 32 kPa and the bare bed reads 38 kPa. Which bed dried faster?</p>
+    <p>Two bean beds got the same water on Monday, with no rain all week. On Friday the mulched bed reads 32 kPa and the bare bed reads 38 kPa. Check how wet each bed was on Monday before you decide.</p>
     <div class="filters">
       <button data-trial="0" aria-pressed="true">Friday</button>
       <button data-trial="1" aria-pressed="false">Monday</button>
       <button data-trial="2" aria-pressed="false">Change</button>
     </div>
     <div id="trial" role="status">${trialBars(0)}</div>
-    <small>Same probe depth, soil texture and time of day. Higher tension means drier soil. Bars use the same 0–40 kPa scale.</small></section>`;
+    <small>Same probe depth, soil texture, and time of day. Higher kPa means drier soil. All bars use the same 0–40 kPa scale.</small></section>`;
 }
 function trialBars(view) {
   const start = [16, 22],
     finish = [32, 38];
   const values = view === 0 ? finish : view === 1 ? start : finish.map((v, j) => v - start[j]);
   const notes = [
-    'The covered bed ends the week wetter. Check Monday before crediting the mulch.',
-    'The covered bed started wetter too. Compare how much each reading rose.',
+    'The mulched bed ends Friday wetter, but check Monday before giving the mulch credit.',
+    'The mulched bed was already wetter on Monday. Switch to Change to compare how much each bed dried.',
     [
-      'Both rose by 16 kPa. The gap was already there on Monday. Try another pair before changing your watering.',
-      'Both rose by 16 kPa. Verify the depth and emitter spacing, then compare several more pairs after the next run.',
-      'The difference in changes is 0 kPa. Equal shifts in tension can represent different changes in stored water. Use a local retention curve and replicate pairs before estimating water savings.',
+      'Both beds rose by 16 kPa. The difference was already there on Monday, so test another pair before changing how you water.',
+      'Both beds rose by 16 kPa. Check probe depth and emitter spacing, then compare more pairs after the next run.',
+      'Both shifted by 16 kPa, a 0 kPa difference in change. Equal kPa shifts can still reflect different water losses depending on where each bed sits on the retention curve, so use a local curve and replicate pairs before estimating water savings.',
     ][level],
   ];
   return `<div class="rates">${values.map((value, j) => `${j ? 'Bare' : 'Mulched'} · ${view === 2 ? '+' : ''}${value} kPa<div><i style="width:${value * 2.5}%"></i></div>`).join('')}</div><p>${notes[view]}</p>`;
@@ -620,19 +637,19 @@ function trialBars(view) {
 
 function infiltrationLab() {
   return `<section class="panel lab"><h2>Which patch takes in water faster?</h2>
-    <p>Each ring gets 25 mm of water. On bare soil it took 30 minutes to soak in. Change the time on the covered patch until the rates match.</p>
+    <p>Each ring gets 25 mm of water. On bare soil it took 30 minutes to soak in. Slide the covered-patch time until both rates match.</p>
     ${slider('infiltration', 'Covered patch', 10, 90, 20, 1, 'min')}
     <div class="rates">Bare soil · 50 mm/h<div><i style="width:33.333%"></i></div>
     Covered soil<div><i id="coveredRate"></i></div></div>
     <p id="soak" role="status"></p>
-    <small>Average rate in mm/h = 25 mm × 60 ÷ minutes. These short pours compare two patches. Check several spots before drawing a conclusion.</small></section>`;
+    <small>Average rate (mm/h) = 25 mm × 60 ÷ minutes. Test several pairs of spots before you draw conclusions.</small></section>`;
 }
 function flowLab() {
   return `<section class="panel lab"><h2>From minutes to millimetres</h2>
-    <p>Can you deliver an estimated 4 mm net to a 1,000 m² plot at 80% efficiency?</p>
+    <p>Your plot covers 1,000 m². At 80% efficiency, how long will you need to apply 4 mm net?</p>
     ${slider('rate', 'Zone flow', 10, 150, 50, 5, 'L/min')}
     ${slider('duration', 'Time', 5, 180, 30, 5, 'min')}
-    <p id="volume" role="status"></p><small>Multiply flow by minutes. Multiply the litres by 0.8 and divide by 1,000 m². This example assumes steady flow.</small></section>`;
+    <p id="volume" role="status"></p><small>Flow × minutes = gross litres. Multiply by 0.8 and divide by 1,000 m² for net mm. Assumes steady flow.</small></section>`;
 }
 function calculate() {
   const value = (id) => Number(document.getElementById(id).value);
@@ -644,10 +661,10 @@ function calculate() {
       depth.toFixed(1) +
       ' cm · ' +
       (depth === 30
-        ? 'You reached the roots’ lower edge.'
+        ? 'You reached the bottom of the 30 cm root zone.'
         : depth < 30
-          ? 'The lower roots are still dry in this model.'
-          : 'Water moved below the roots in this model.');
+          ? 'The deeper roots are still dry in this model.'
+          : 'Water pushed past the 30 cm roots in this model.');
   }
   if (document.getElementById('soak')) {
     const rate = 1500 / value('infiltration');
@@ -659,8 +676,8 @@ function calculate() {
       (rate === 50
         ? 'Equal rates. Both took 30 minutes.'
         : rate > 50
-          ? 'Faster than the bare patch.'
-          : 'Slower than the bare patch.');
+          ? 'Soaks in faster than the bare patch.'
+          : 'Soaks in slower than the bare patch.');
   }
   if (document.getElementById('volume')) {
     const litres = value('rate') * value('duration');
@@ -669,7 +686,7 @@ function calculate() {
       ' L · ' +
       ((litres * 0.8) / 1000).toFixed(2) +
       ' mm net · ' +
-      (litres === 5000 ? 'On target!' : litres < 5000 ? 'Below target' : 'Above target');
+      (litres === 5000 ? 'On target.' : litres < 5000 ? 'Below target.' : 'Above target.');
   }
 }
 function fieldCheck() {
@@ -678,7 +695,7 @@ function fieldCheck() {
     <ol>${handover[level].map(([i, task]) => `<li>${task} <a href="#article/${i}" class="source">${course[i].topic}</a></li>`).join('')}</ol></details>`;
 }
 function practice() {
-  return `<section class="narrow"><h1>Field lab</h1><p class="intro">Practise on a sample farm. Nothing here controls real equipment.</p>${fieldCheck()}
+  return `<section class="narrow"><h1>Field lab</h1><p class="intro">Practise on a sample farm. Nothing here touches real equipment.</p>${fieldCheck()}
     ${[soilLab, siteDemo, registerDemo, zoneDemo, flowLab, infiltrationLab, trialLab, linkDemo, () => drill(1), () => drill(11), () => drill(12), scheduleLab].map((build) => build()).join('')}</section>`;
 }
 
@@ -768,9 +785,9 @@ main.onclick = (event) => {
   if ('site' in d) {
     main.querySelectorAll('[data-site]').forEach((btn) => btn.setAttribute('aria-pressed', btn === b));
     document.getElementById('siteResult').textContent = [
-      'This patch gets extra water. A probe here could miss dry soil along the rest of the row.',
-      'Good spot. Check for active roots in the damp patch and test the radio link before digging.',
-      'The path gets less water than the crop. A probe here could make a wet row look dry.',
+      'A leak keeps this spot wetter than the rest of the row. A probe here can hide dry soil nearby.',
+      'Good spot. Check for active roots in the damp patch and test the radio link before you dig.',
+      'The footpath gets less water than the crop. A probe here makes a watered row look dry.',
     ][d.site];
   }
   if ('step' in d) {

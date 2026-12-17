@@ -1130,3 +1130,46 @@ td {
 [data-coach] {
   font-weight: 600;
 }
+
+.access {
+  overflow-wrap: anywhere;
+}
+.access details {
+  margin: 6px 0;
+  padding: 0 14px;
+}
+.access summary {
+  padding: 13px 0;
+}
+.setup-example {
+  margin: 0 0 16px;
+  padding: 12px;
+  background: var(--paper);
+  border-radius: 10px;
+}
+.setup-example figcaption {
+  font-weight: 700;
+  color: var(--green);
+}
+.setup-example mark {
+  background: var(--lime);
+  color: var(--ink);
+}
+.setup-example dl {
+  margin: 8px 0 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.setup-example dt, .setup-example dd {
+  margin: 0;
+  padding: 5px;
+  border-top: 1px solid var(--line);
+}
+.setup-example dt {
+  font-weight: 600;
+  grid-column-start: 1;
+}
+@media (max-width: 480px) {
+  .setup-example dl { display: block; }
+  .setup-example dd { border: 0; padding-top: 0; }
+}

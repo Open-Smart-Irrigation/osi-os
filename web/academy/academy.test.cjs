@@ -29,6 +29,22 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
     assert.deepEqual(state.progress, [[0], [], []]);
     await context.close();
 
+    // A learner who finished the 14-lesson edition should land on the first new topic.
+    const returning = await browser.newPage();
+    await returning.goto(url);
+    await returning.evaluate(() => {
+      const previous = Array.from({ length: 14 }, (_, id) => id);
+      localStorage.setItem('osi-academy', JSON.stringify({
+        level: 2, saved: [11, 13], progress: [[], [], previous],
+      }));
+    });
+    await returning.reload();
+    assert.equal(await returning.locator('.hero a').getAttribute('href'), '#lesson/14');
+    assert.equal(await returning.locator('[data-progress]').innerText(), '78%');
+    await returning.locator('nav a[href="#saved"]').click();
+    for (const id of [11, 13]) await returning.locator('main a[href="#article/' + id + '"]').waitFor();
+    await returning.close();
+
     const page = await browser.newPage({ reducedMotion: 'reduce' });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -134,8 +150,8 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
     assert(await focused(forward));
     assert.equal(await send.getAttribute('aria-disabled'), null);
     const count = await page.evaluate(() => course.length);
-    assert.equal(count, 14);
-    const order = [0, 1, 2, 3, 4, 11, 5, 6, 7, 12, 13, 8, 9, 10];
+    assert.equal(count, 18);
+    const order = [0, 1, 2, 3, 4, 11, 5, 14, 6, 15, 7, 12, 16, 13, 8, 17, 9, 10];
     const drills = {
       1: [
         [1, 0],
@@ -264,6 +280,27 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
     await visit('wiki');
     await page.fill('input[type=search]', 'RAK2287');
     assert.equal(await page.locator('#results a.row[href="#article/1"]').count(), 1);
+    for (const query of ['hotspot', 'IP address', 'chirpstack-aabbcc', 'DHCP leases', 'Huawei', 'Deco M5', 'Concentratord', 'Replace wireless configuration']) {
+      await page.fill('input[type=search]', query);
+      assert.equal(await page.locator('#results a.row[href="#article/1"]').count(), 1);
+    }
+    await page.locator('#results a.row[href="#article/1"]').click();
+    await page.locator('.access summary').first().click();
+    assert.match(await page.innerText('.access'), /chirpstack-aabbcc/);
+    await checkSetup(page);
+    assert.doesNotMatch(await page.locator('.access details').first().innerText(), /Network → Interfaces/);
+    await page.locator('.access summary').filter({hasText: 'open the Pi’s settings'}).click();
+    assert.match(await page.innerText('.access'), /Network → Interfaces/);
+    assert.match(await page.innerText('.access'), /192\.168\.0\.1:1880\/gui/);
+    await visit('wiki');
+    for (const [id, query] of [[14, 'last report'], [15, 'emitter'], [16, 'effective rainfall'], [17, 'residue']]) {
+      await page.fill('input[type=search]', query);
+      await page.locator('#results a.row[href="#article/' + id + '"]').click();
+      await page.locator('[data-case] summary').click();
+      assert((await page.innerText('[data-case] details p')).length > 50);
+      assert.equal(await page.locator('article a.row').count(), 2);
+      await visit('wiki');
+    }
     await page.fill('input[type=search]', 'clay loam');
     assert.equal(await page.locator('#results a.row[href="#article/12"]').count(), 1);
     await page.fill('input[type=search]', 'field capacity');
@@ -277,7 +314,7 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
     assert.equal(await page.locator('main a[href^="#article"]').count(), 1);
     await visit('wiki');
     await page.locator('[data-filter="3"]').click();
-    assert.equal(await page.locator('main a.row[href^="#article"]').count(), 2);
+    assert.equal(await page.locator('main a.row[href^="#article"]').count(), 3);
     await page.addInitScript(() =>
       Object.defineProperty(window, 'localStorage', {
         get() {
@@ -302,16 +339,26 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
         viewport: { width: 320, height: 740 },
       });
       await preview.goto(url);
-      assert.equal(await preview.locator('#field-guide > details').count(), 18);
+      assert.equal(await preview.locator('#field-guide > details').count(), 22);
       await preview.getByText('2 · Gateway assembly and local access', { exact: true }).click();
+      assert.equal(await preview.locator('.access summary').count(), 9);
+      await preview.locator('.access summary').first().click();
+      assert.match(await preview.innerText('.access'), /chirpstack-aabbcc/);
+      await checkSetup(preview);
       await preview.getByText('Installer guide for a fresh OSI image', { exact: true }).click();
       assert.match(await preview.innerText('main'), /Seeed - WM1302/);
       await preview.getByText('Alternative kit · RAK2287 SPI', { exact: true }).click();
       assert.match(await preview.innerText('main'), /RAK - RAK2287/);
+      for (const item of await preview.locator('#field-guide > details').filter({has: preview.locator('[data-case]')}).all()) {
+        await item.locator(':scope > summary').click();
+        await item.locator('[data-case] summary').click();
+        assert(await item.locator('[data-case] details p').isVisible());
+      }
+      assert.equal(await preview.locator('[data-case]').count(), 4);
       await preview.getByText('Field glossary', { exact: true }).click();
       assert.match(await preview.innerText('main'), /Volumetric water content/);
       await preview
-        .getByText('10 · When to irrigate, field capacity and refill points', { exact: true })
+        .getByText('12 · When to irrigate, field capacity and refill points', { exact: true })
         .click();
       await preview.getByText('How soil changes the refill point', { exact: true }).click();
       assert.match(await preview.innerText('main'), /Clay loam/);
@@ -347,9 +394,26 @@ const url = pathToFileURL(process.argv[2] || __dirname + '/index.html').href;
       await preview.close();
     }
     console.log(
-      'Academy passed: four viewport sizes, twelve practice tools, three paths, 42 checks, wiki, persistence and storage fallback.',
+      'Academy passed: four viewport sizes, twelve practice tools, three paths, 54 checks, wiki, persistence and storage fallback.',
     );
   } finally {
     await browser.close();
   }
 })();
+
+async function checkSetup(tab) {
+  const guide = tab.locator('.access');
+  assert.match(await guide.innerText(), /192\.168\.1\.43:1880\/gui/);
+  for (const [label, expected] of [
+    ['device list', /Huawei[\s\S]*Deco M5[\s\S]*Assigned IP/],
+    ['Enable the radio', /Enabled · ON[\s\S]*Seeed - WM1302[\s\S]*RAK - RAK2287[\s\S]*USB · OFF[\s\S]*tick Enabled/],
+    ['needs to join', /Replace wireless configuration unticked[\s\S]*reconnect the cable/],
+    ['no ID', /Could not read Gateway ID[\s\S]*new reading/],
+  ]) {
+    const toggle = guide.locator('summary').filter({hasText: label});
+    await toggle.click();
+    assert.match(await guide.innerText(), expected);
+    assert(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await toggle.click();
+  }
+}
