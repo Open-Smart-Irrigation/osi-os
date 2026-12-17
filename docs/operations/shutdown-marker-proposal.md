@@ -49,8 +49,16 @@ Account for each of these paths before connecting a caller.
 Use a private persistent directory such as /data/osi-session outside
 /data/db and all recovery holds. Verify the actual mount and ownership
 before use. The absence of a clean token represents an uncertain session.
-Read a valid token once, unlink it and sync the directory before trusting
-it. Check writability even on first boot. A missing or malformed token
+Exactly one process arms the marker per boot. It claims a private
+boot-local directory by exclusive creation. A second attempt returns
+unknown and unarmed before touching any persistent file.
+
+Create and sync a persistent consuming directory before reading clean.
+A leftover directory means the previous arming was interrupted. Ignore
+any clean token in that case. Remove only the owned clean and next files,
+sync their directory, then remove the empty consuming directory and sync
+again. A cut before the first durable intent leaves no evidence. No writer
+may start in that interval. A missing or malformed token
 means unknown. Only after a verified drain may shutdown sync a new token,
 rename it into place and sync the directory.
 
