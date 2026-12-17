@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawn, spawnSync } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 
 const EXEC_OPTS = { encoding: 'utf8', timeout: 30_000 };
 
@@ -111,7 +112,7 @@ test('an SQLite open or lock failure never selects an older backup', async t => 
 // A second process takes the lock, as a live writer does: POSIX locks do not
 // conflict within one process. The marker is printed only after the statements
 // before it succeeded, because -bail exits on the first error.
-async function holdExclusive(t, dbPath, statements) {
+async function holdExclusive(t, dbPath, statements, committed = '') {
   const holder = spawn('sqlite3', ['-batch', '-bail', dbPath], { stdio: ['pipe', 'pipe', 'pipe'] });
   const closed = new Promise(resolve => holder.once('close', resolve));
   t.after(() => { holder.kill('SIGKILL'); return closed; });
@@ -125,12 +126,13 @@ async function holdExclusive(t, dbPath, statements) {
       output += chunk;
       if (output.includes('locked\n')) resolve();
     });
-    holder.stdin.write(`BEGIN EXCLUSIVE;\n${statements}.print locked\n`);
+    holder.stdin.write(`${committed}BEGIN EXCLUSIVE;\n${statements}.print locked\n`);
   });
-  return () => {
+  const release = () => {
     holder.stdin.end('ROLLBACK;\n');
     return closed;
   };
+  return Object.assign(release, { output });
 }
 
 for (const [label, statements] of [
@@ -168,6 +170,49 @@ for (const [label, statements] of [
     assert.equal(query(backup, 'SELECT x FROM t;'), 'older backup');
   });
 }
+
+// In WAL mode the same lock still admits readers, so the check must accept the
+// database. The holder stays connected after its commit, which keeps that row
+// out of the main file until it closes.
+test('a live WAL writer keeps the latest committed row and no older backup is restored', { timeout: 60_000 }, async t => {
+  const dir = scratch();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dbPath = makeWalDb(dir);
+  const query = (file, sql) => execFileSync('sqlite3', ['-batch', '-bail', file, sql], EXEC_OPTS).trim();
+  // Reads one file alone: immutable ignores any WAL beside it.
+  const standalone = (file, sql) => query(pathToFileURL(file).href + '?immutable=1', sql);
+  query(dbPath, "UPDATE t SET x = 'older backup';");
+  const backup = makeBackup(dbPath, '2026-01-01T00-00-00-000Z');
+  const backupBytes = fs.readFileSync(backup);
+  const release = await holdExclusive(t, dbPath,
+    "UPDATE t SET x = 'uncommitted';\nSELECT x FROM t;\n",
+    "PRAGMA wal_autocheckpoint=0;\nUPDATE t SET x = 'latest committed';\n");
+  assert.ok(release.output.endsWith('uncommitted\nlocked\n'), release.output);
+  assert.equal(standalone(dbPath, 'SELECT x FROM t;'), 'older backup');
+  assert.equal(standalone(backup, 'PRAGMA integrity_check; SELECT x FROM t;'), 'ok\nolder backup');
+  assert.equal(query(dbPath, 'SELECT x FROM t;'), 'latest committed');
+
+  // SHM holds lock state that any reader may change: compare its inode only.
+  const evidence = () => fs.readdirSync(dir).sort().map(name => {
+    const file = path.join(dir, name);
+    return [name, fs.statSync(file).ino, name.endsWith('-shm') ? null : fs.readFileSync(file)];
+  });
+  const before = evidence();
+  assert.deepEqual(before.map(([name]) => name),
+    ['farming.db', 'farming.db-shm', 'farming.db-wal', path.basename(backup)]);
+  const inode = fs.statSync(dbPath).ino;
+  assert.equal((await runBootIntegrityCheck(dbPath)).status, 'ok');
+  // Same names and inodes: no hold, quarantine, staging or replacement.
+  assert.deepEqual(evidence(), before);
+  assert.equal(query(dbPath, 'SELECT x FROM t;'), 'latest committed');
+
+  assert.equal(await release(), 0);
+  assert.equal((await runBootIntegrityCheck(dbPath)).status, 'ok');
+  assert.equal(query(dbPath, 'SELECT x FROM t;'), 'latest committed');
+  assert.equal(fs.statSync(dbPath).ino, inode);
+  assert.deepEqual(fs.readFileSync(backup), backupBytes);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['farming.db', path.basename(backup)]);
+});
 
 test('the live SQLite open cannot create a database that disappeared after the path check', async t => {
   const dir = scratch();
