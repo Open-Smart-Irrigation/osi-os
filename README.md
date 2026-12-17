@@ -4,6 +4,12 @@ OSI OS is an open-source, offline-first smart irrigation gateway operating syste
 
 Start with the [documentation hub](docs/README.md) for architecture guides, field runbooks, sync contracts, and device references. Operational rules for contributors and agents live in [AGENTS.md](AGENTS.md) and [docs/engineering-playbook.md](docs/engineering-playbook.md).
 
+## OSI Academy
+
+Open [OSI Academy](web/academy/index.html) from a local checkout in a browser.
+Choose a level to practise installation and irrigation decisions on a sample
+farm. [The field guide](web/academy/README.md) covers offline use and testing.
+
 ## Supported hardware targets
 
 | Target hardware | OpenWrt config | Role |
@@ -35,7 +41,7 @@ Nine `devices.type_id` values are supported in `database/seed-blank.sql` and pro
 | Device type | Default ChirpStack app | Measurements and capabilities |
 |---|---|---|
 | `KIWI_SENSOR` | `OSI Sensors` | Soil water tension (kPa), ambient temperature, humidity, light |
-| `TEKTELIC_CLOVER` | `OSI Sensors` | Soil moisture, soil temperature, ambient telemetry |
+| `TEKTELIC_CLOVER` | `OSI Sensors` | Light, ambient temperature and humidity. Supported soil reports include soil temperature and gravimetric water content (by mass). The VWC field stays empty. |
 | `DRAGINO_LSN50` | `OSI Sensors` | Multi-mode: temperature probe, ADC dendrometer, rain gauge, flow meter, Chameleon or WATERMARK SWT |
 | `DRAGINO_SDI12` | `OSI Sensors` | SDI-12 probes (VWC, soil temperature, EC, pF/kPa), including Sentek EnviroSCAN/TriSCAN, PR2, TEROS, Tensiomark |
 | `SENSECAP_S2120` | `OSI Sensors` | 8-in-1 weather station (wind, rain, UV, light, barometric pressure, temperature, humidity) |
@@ -95,7 +101,16 @@ Check the [first-boot seed retry release gate](https://github.com/Open-Smart-Irr
 | Path A (pre-built image) | New gateway or deliberate reset using a release | OSI OS `.img.gz` from GitHub Releases | Boot, wait for `osi-bootstrap`, open `http://<pi-ip>:1880/gui` |
 | Path B (stock CGOS + deploy) | Latest code from `main` or custom branch | ChirpStack Gateway OS Full | Run `deploy.sh` (or offline bundle), then `/etc/init.d/osi-bootstrap start` |
 
-**Path B first boot.** A stock ChirpStack Gateway OS Full image accepts SSH as `root` without a password. Connect only through the gateway’s own Wi-Fi access point. Run `ssh -t root@192.168.0.1 passwd` and set a root password before connecting the gateway to the LAN or any other network.
+### Path A — Flash the OSI OS image
+
+1. For a new gateway, download the [factory image](https://github.com/Open-Smart-Irrigation/osi-os/releases) for your board. Choose `rpi5` for Pi 5 or `rpi4` for Pi 4, 400, 3 or 2.
+2. Write the `.img.gz` to a blank microSD card. Keep cards with farm records separate.
+3. Insert the card and power up the assembled Pi with Ethernet unplugged.
+4. Join the setup Wi-Fi using the name and password in the [OSI OS firmware row](#default-wi-fi-access-point-first-boot). Open `http://192.168.0.1` and set a private root password before connecting the Pi to the farm network.
+
+### Path B first boot
+
+A stock ChirpStack Gateway OS Full image accepts SSH as `root` without a password. Connect only through the gateway’s own Wi-Fi access point. Run `ssh -t root@192.168.0.1 passwd` and set a root password before connecting the gateway to the LAN or any other network.
 
 ### Deploying over a stable LAN (reverse tunnel)
 
