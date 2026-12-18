@@ -93,7 +93,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-70 entries, 382 checks: 382 ok, 0 open. Probes: 328 scenario (parity), 76 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+70 entries, 386 checks: 386 ok, 0 open. Probes: 330 scenario (parity), 82 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 ## Entries
 
@@ -142,8 +142,8 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [sync-token-refresh](#sync-token-refresh) | timer | `sync-token-refresh` | `GO/sync_jobs.go:234` | outbox | 1 ok / 0 open |
 | [sync-pending-calibrations](#sync-pending-calibrations) | timer | `sync-pending-commands` | `GO/sync_jobs.go:203` | history | 1 ok / 0 open |
 | [sdi12-config](#sdi12-config) | http | `PUT /api/devices/:deveui/sdi12/config` | `GO/sdi12_routes.go:179` | outbox, deployment-state | 4 ok / 0 open |
-| [sdi12-recipe-apply](#sdi12-recipe-apply) | http | `POST /api/devices/:deveui/sdi12/recipe/apply` | `GO/sdi12_routes.go:454` | enqueue, deployment-state | 6 ok / 0 open |
-| [sdi12-recipe-rollback](#sdi12-recipe-rollback) | http | `POST /api/devices/:deveui/sdi12/recipe/rollback` | `GO/sdi12_routes.go:458` | enqueue, outbox, deployment-state | 4 ok / 0 open |
+| [sdi12-recipe-apply](#sdi12-recipe-apply) | http | `POST /api/devices/:deveui/sdi12/recipe/apply` | `GO/sdi12_routes.go:454` | enqueue, deployment-state | 8 ok / 0 open |
+| [sdi12-recipe-rollback](#sdi12-recipe-rollback) | http | `POST /api/devices/:deveui/sdi12/recipe/rollback` | `GO/sdi12_routes.go:458` | enqueue, outbox, deployment-state | 6 ok / 0 open |
 | [sdi12-identify](#sdi12-identify) | http | `POST /api/devices/:deveui/sdi12/identify` | `GO/sdi12_routes.go:492` | outbox, identify-attempt, local-mqtt | 6 ok / 0 open |
 | [sdi12-recipe-poll](#sdi12-recipe-poll) | timer | `sdi12-recipe-poll-inject` | `GO/sdi12_deploy.go:519` | deployment-state | 3 ok / 0 open |
 | [sdi12-archive-retention](#sdi12-archive-retention) | timer | `sdi12-archive-retention-tick` | `GO/sdi12_retention.go:73` | archive-retention | 2 ok / 0 open |
@@ -786,12 +786,14 @@ http `POST /api/devices/:deveui/sdi12/recipe/apply`, Go `GO/sdi12_routes.go:454`
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Legacy: bearer token and the caller's own device (401, 404) before any claim | `flows.json:12666` | `GO/sdi12_routes.go:118` | `sdi12-commissioning.json#apply-no-bearer` | ok |
-| 2 | — | A desired recipe must exist and match the saved layout (409 desired_recipe_missing, desired_recipe_mismatch) | `NR/osi-sdi12-commissioning/index.js:191` | `GO/sdi12_deploy.go:203` | `sdi12-recipe-deploy.json#apply-before-config` | ok |
-| 3 | — | A queueing or queued deployment is not claimed again (409 deployment_in_progress) | `NR/osi-sdi12-commissioning/index.js:193` | `GO/sdi12_deploy.go:205` | `sdi12-recipe-deploy.json#apply-in-progress` | ok |
-| 4 | — | The device queue is read first; a nonempty queue or a read failure enqueues nothing (409 device_queue_not_empty, 500) | `NR/osi-sdi12-commissioning/index.js:290` | `GO/sdi12_deploy.go:358` | `sdi12-recipe-deploy.json#apply-busy-queue` | ok |
-| 5 | — | Each frame is a confirmed FPort 2 item; any trimmed nonempty queue id is accepted, a blank one stops the apply | `NR/osi-sdi12-commissioning/index.js:305` | `GO/sdi12_deploy.go:306` | `sdi12-recipe-deploy.json#apply` | ok |
-| 6 | — | A failure after accepted frames leaves the deployment degraded with their queue ids; none accepted leaves not_applied | `NR/osi-sdi12-commissioning/index.js:258` | `GO/sdi12_deploy.go:265` | `sdi12-recipe-deploy.json#apply-partial` | ok |
+| 1 | — | Scoped: Fresh Device Config Scope with the unassigned-owner rule for soil sensors, before any claim (de8abaa0 routes apply and rollback through the guard, as config) | `flows.json:14281` | `GO/sdi12_routes.go:470` | `sdi12-commissioning.json#apply-other-owner`<br>`go:GO#TestSDI12RecipeUnzonedScope`<br>`go:GO#TestSDI12CommissioningScope` | ok |
+| 2 | — | Legacy: bearer token and the caller's own device (401, 404) before any claim | `flows.json:12666` | `GO/sdi12_routes.go:118` | `sdi12-commissioning.json#apply-no-bearer` | ok |
+| 3 | — | Legacy: after the body check, an account behind the token with a user_uuid (401) that is enabled and admin or researcher (403), before the owner lookup and any claim | `flows.json:12666` | `GO/sdi12_routes.go:158` | `go:GO#TestSDI12RecipeLegacyAccount` | ok |
+| 4 | — | A desired recipe must exist and match the saved layout (409 desired_recipe_missing, desired_recipe_mismatch) | `NR/osi-sdi12-commissioning/index.js:191` | `GO/sdi12_deploy.go:203` | `sdi12-recipe-deploy.json#apply-before-config` | ok |
+| 5 | — | A queueing or queued deployment is not claimed again (409 deployment_in_progress) | `NR/osi-sdi12-commissioning/index.js:193` | `GO/sdi12_deploy.go:205` | `sdi12-recipe-deploy.json#apply-in-progress` | ok |
+| 6 | — | The device queue is read first; a nonempty queue or a read failure enqueues nothing (409 device_queue_not_empty, 500) | `NR/osi-sdi12-commissioning/index.js:290` | `GO/sdi12_deploy.go:358` | `sdi12-recipe-deploy.json#apply-busy-queue` | ok |
+| 7 | — | Each frame is a confirmed FPort 2 item; any trimmed nonempty queue id is accepted, a blank one stops the apply | `NR/osi-sdi12-commissioning/index.js:305` | `GO/sdi12_deploy.go:306` | `sdi12-recipe-deploy.json#apply` | ok |
+| 8 | — | A failure after accepted frames leaves the deployment degraded with their queue ids; none accepted leaves not_applied | `NR/osi-sdi12-commissioning/index.js:258` | `GO/sdi12_deploy.go:265` | `sdi12-recipe-deploy.json#apply-partial` | ok |
 
 ### sdi12-recipe-rollback
 
@@ -799,10 +801,12 @@ http `POST /api/devices/:deveui/sdi12/recipe/rollback`, Go `GO/sdi12_routes.go:4
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Legacy: bearer token and the caller's own device (401, 404) before any claim | `flows.json:12666` | `GO/sdi12_routes.go:118` | `sdi12-commissioning.json#rollback-no-bearer` | ok |
-| 2 | — | A compatible recipe must exist (409 compatible_recipe_unavailable) | `NR/osi-sdi12-commissioning/index.js:335` | `GO/sdi12_deploy.go:394` | `sdi12-recipe-deploy.json#rollback-without-compatible` | ok |
-| 3 | — | A queueing or queued deployment is not rolled back (409 deployment_in_progress) | `NR/osi-sdi12-commissioning/index.js:337` | `GO/sdi12_deploy.go:396` | `sdi12-recipe-deploy.json#rollback-in-progress` | ok |
-| 4 | — | Frames queued as for apply; once queued, the compatible layout is written back to devices | `NR/osi-sdi12-commissioning/index.js:377` | `GO/sdi12_deploy.go:456` | `sdi12-recipe-deploy.json#rollback` | ok |
+| 1 | — | Scoped: Fresh Device Config Scope with the unassigned-owner rule for soil sensors, before any claim (de8abaa0 routes apply and rollback through the guard, as config) | `flows.json:14281` | `GO/sdi12_routes.go:470` | `sdi12-commissioning.json#rollback-other-owner`<br>`go:GO#TestSDI12RecipeUnzonedScope`<br>`go:GO#TestSDI12CommissioningScope` | ok |
+| 2 | — | Legacy: bearer token and the caller's own device (401, 404) before any claim | `flows.json:12666` | `GO/sdi12_routes.go:118` | `sdi12-commissioning.json#rollback-no-bearer` | ok |
+| 3 | — | Legacy: after the body check, an account behind the token with a user_uuid (401) that is enabled and admin or researcher (403), before the owner lookup and any claim | `flows.json:12666` | `GO/sdi12_routes.go:158` | `go:GO#TestSDI12RecipeLegacyAccount` | ok |
+| 4 | — | A compatible recipe must exist (409 compatible_recipe_unavailable) | `NR/osi-sdi12-commissioning/index.js:335` | `GO/sdi12_deploy.go:394` | `sdi12-recipe-deploy.json#rollback-without-compatible` | ok |
+| 5 | — | A queueing or queued deployment is not rolled back (409 deployment_in_progress) | `NR/osi-sdi12-commissioning/index.js:337` | `GO/sdi12_deploy.go:396` | `sdi12-recipe-deploy.json#rollback-in-progress` | ok |
+| 6 | — | Frames queued as for apply; once queued, the compatible layout is written back to devices | `NR/osi-sdi12-commissioning/index.js:377` | `GO/sdi12_deploy.go:456` | `sdi12-recipe-deploy.json#rollback` | ok |
 
 ### sdi12-identify
 

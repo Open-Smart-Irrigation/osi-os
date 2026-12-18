@@ -1,9 +1,9 @@
 package main
 
-// The four SDI-12 commissioning routes: PUT .../sdi12/config and POST
-// .../sdi12/identify behind scoped-device-config-guard, and POST
-// .../sdi12/recipe/{apply,rollback}, which the 0.9 flow wires straight to
-// sdi12-config-auth-fn without the guard (no bearer check in scoped mode).
+// The four SDI-12 commissioning routes, PUT .../sdi12/config and POST
+// .../sdi12/{identify,recipe/apply,recipe/rollback}, all behind
+// scoped-device-config-guard as in the 0.9 flow (de8abaa0): Identify with the
+// ordinary device rule, the other three with the unassigned-owner rule.
 // All of them work on an unlinked gateway: they touch only farming.db, the
 // local ChirpStack API and the local broker.
 

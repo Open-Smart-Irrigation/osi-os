@@ -50,7 +50,7 @@ const (
 // both files at that commit. TestFarmReleasePin ties the three to the
 // repository, so a repin changes edge/reference.pin and these values together.
 const (
-	farmReleaseCommit      = "306d0b9a5242bbc62681b9c5f1d8f67086b14b9c"
+	farmReleaseCommit      = "de8abaa01c6bae12f8f4c4ce1e9cb9fcb5ba0daf"
 	farmReleaseSeedSHA     = "f39018a1cc57b6b63ef59c49c8cf9da2014a6dadadbc2249272784a5b57d1cc0"
 	farmReleaseManifestSHA = "5c06e6fa111f9aa6c245a588440e3e439bed1af51edf42632b05df78c8d13c6c"
 )

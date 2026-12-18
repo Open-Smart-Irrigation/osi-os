@@ -5706,7 +5706,7 @@
           "id": "bearer-owner",
           "what": "Legacy: bearer token and the caller's own device (401, 404); a DRAGINO_SDI12 device only (409)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12666",
-          "jsExcerpt": "'SELECT deveui, type_id FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1'",
+          "jsExcerpt": "const sql = 'SELECT deveui, type_id FROM devices WHERE deveui = ? AND deleted_at IS NULL';",
           "go": "edge/go/cmd/osi-edge/sdi12_routes.go:118",
           "goExcerpt": "query = \"SELECT deveui, type_id FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1\"",
           "order": 2,
@@ -5752,14 +5752,40 @@
       "boundary": "Confirmed FPort 2 recipe frames on the device queue; deployment claim and settlement in sdi12_recipe_deployments.",
       "checks": [
         {
+          "id": "scope-guard",
+          "what": "Scoped: Fresh Device Config Scope with the unassigned-owner rule for soil sensors, before any claim (de8abaa0 routes apply and rollback through the guard, as config)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14281",
+          "jsExcerpt": "{\\\"method\\\":\\\"POST\\\",\\\"suffix\\\":\\\"/sdi12/recipe/apply\\\",\\\"index\\\":24,\\\"allowUnassignedOwner\\\":true}",
+          "go": "edge/go/cmd/osi-edge/sdi12_routes.go:470",
+          "goExcerpt": "if !b.deviceConfigGuard(w, r, p, suffix, b.assertSoilDepthAccess) {",
+          "order": 1,
+          "probes": [
+            "edge/harness/scenarios/sdi12-commissioning.json#apply-other-owner",
+            "go:edge/go/cmd/osi-edge#TestSDI12RecipeUnzonedScope",
+            "go:edge/go/cmd/osi-edge#TestSDI12CommissioningScope"
+          ],
+          "status": "ok"
+        },
+        {
           "id": "bearer-owner",
           "what": "Legacy: bearer token and the caller's own device (401, 404) before any claim",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12666",
-          "jsExcerpt": "'SELECT deveui, type_id FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1'",
+          "jsExcerpt": "const sql = 'SELECT deveui, type_id FROM devices WHERE deveui = ? AND deleted_at IS NULL';",
           "go": "edge/go/cmd/osi-edge/sdi12_routes.go:118",
           "goExcerpt": "query = \"SELECT deveui, type_id FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1\"",
-          "order": 1,
+          "order": 2,
           "probe": "edge/harness/scenarios/sdi12-commissioning.json#apply-no-bearer",
+          "status": "ok"
+        },
+        {
+          "id": "legacy-account",
+          "what": "Legacy: after the body check, an account behind the token with a user_uuid (401) that is enabled and admin or researcher (403), before the owner lookup and any claim",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12666",
+          "jsExcerpt": "if (actor.disabled_at != null || !['admin', 'researcher'].includes(actor.role)) return fail(403, 'Forbidden');",
+          "go": "edge/go/cmd/osi-edge/sdi12_routes.go:158",
+          "goExcerpt": "if !zoneEnvNullish(disabled) || !sdi12Is(role, \"admin\") && !sdi12Is(role, \"researcher\") {",
+          "order": 3,
+          "probe": "go:edge/go/cmd/osi-edge#TestSDI12RecipeLegacyAccount",
           "status": "ok"
         },
         {
@@ -5769,7 +5795,7 @@
           "jsExcerpt": "throw commissioningError(409, 'desired_recipe_missing');",
           "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:203",
           "goExcerpt": "return sdi12Fail(409, \"desired_recipe_missing\")",
-          "order": 2,
+          "order": 4,
           "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#apply-before-config",
           "status": "ok"
         },
@@ -5780,7 +5806,7 @@
           "jsExcerpt": "if (ACTIVE_STATUSES.has(deployment.status)) {\n      throw commissioningError(409, 'deployment_in_progress');\n    }\n    if (deployment.desired_layout_hash",
           "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:205",
           "goExcerpt": "if sdi12Active(deployment.Get(\"status\")) {\n\t\t\treturn sdi12Fail(409, \"deployment_in_progress\")\n\t\t}\n\t\tif !sdi12Is(deployment.Get(\"desired_layout_hash\")",
-          "order": 3,
+          "order": 5,
           "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#apply-in-progress",
           "status": "ok"
         },
@@ -5791,7 +5817,7 @@
           "jsExcerpt": "await settleApplyPreflightFailure(db, deveui, claim, now, 'device_queue_not_empty');",
           "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:358",
           "goExcerpt": "return jsvalue.Value{}, sdi12Either(preflight(\"device_queue_not_empty\"), sdi12Fail(409, \"device_queue_not_empty\"))",
-          "order": 4,
+          "order": 6,
           "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#apply-busy-queue",
           "status": "ok"
         },
@@ -5802,7 +5828,7 @@
           "jsExcerpt": "      if (!id) throw Object.assign(new Error('missing queue id'), { code: 'UNKNOWN' });\n      ids.push(id);\n    }\n  } catch (error) {\n    const bounded = chirpStackFailure(error);\n    await settleApplyFailure",
           "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:306",
           "goExcerpt": "if err != nil || id == \"\" {",
-          "order": 5,
+          "order": 7,
           "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#apply",
           "status": "ok"
         },
@@ -5813,7 +5839,7 @@
           "jsExcerpt": "async function settleApplyFailure(db, deveui, claim, ids, now, code) {",
           "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:265",
           "goExcerpt": "func (b *backend) sdi12SettleFailure(",
-          "order": 6,
+          "order": 8,
           "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#apply-partial",
           "status": "ok"
         }
@@ -5835,14 +5861,40 @@
       "boundary": "The last compatible recipe re-queued as confirmed FPort 2 frames; the devices layout restored (outbox through trg_sync_devices_outbox_au when linked).",
       "checks": [
         {
+          "id": "scope-guard",
+          "what": "Scoped: Fresh Device Config Scope with the unassigned-owner rule for soil sensors, before any claim (de8abaa0 routes apply and rollback through the guard, as config)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14281",
+          "jsExcerpt": "{\\\"method\\\":\\\"POST\\\",\\\"suffix\\\":\\\"/sdi12/recipe/rollback\\\",\\\"index\\\":24,\\\"allowUnassignedOwner\\\":true}",
+          "go": "edge/go/cmd/osi-edge/sdi12_routes.go:470",
+          "goExcerpt": "if !b.deviceConfigGuard(w, r, p, suffix, b.assertSoilDepthAccess) {",
+          "order": 1,
+          "probes": [
+            "edge/harness/scenarios/sdi12-commissioning.json#rollback-other-owner",
+            "go:edge/go/cmd/osi-edge#TestSDI12RecipeUnzonedScope",
+            "go:edge/go/cmd/osi-edge#TestSDI12CommissioningScope"
+          ],
+          "status": "ok"
+        },
+        {
           "id": "bearer-owner",
           "what": "Legacy: bearer token and the caller's own device (401, 404) before any claim",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12666",
-          "jsExcerpt": "'SELECT deveui, type_id FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1'",
+          "jsExcerpt": "const sql = 'SELECT deveui, type_id FROM devices WHERE deveui = ? AND deleted_at IS NULL';",
           "go": "edge/go/cmd/osi-edge/sdi12_routes.go:118",
           "goExcerpt": "query = \"SELECT deveui, type_id FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1\"",
-          "order": 1,
+          "order": 2,
           "probe": "edge/harness/scenarios/sdi12-commissioning.json#rollback-no-bearer",
+          "status": "ok"
+        },
+        {
+          "id": "legacy-account",
+          "what": "Legacy: after the body check, an account behind the token with a user_uuid (401) that is enabled and admin or researcher (403), before the owner lookup and any claim",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12666",
+          "jsExcerpt": "if (actor.disabled_at != null || !['admin', 'researcher'].includes(actor.role)) return fail(403, 'Forbidden');",
+          "go": "edge/go/cmd/osi-edge/sdi12_routes.go:158",
+          "goExcerpt": "if !zoneEnvNullish(disabled) || !sdi12Is(role, \"admin\") && !sdi12Is(role, \"researcher\") {",
+          "order": 3,
+          "probe": "go:edge/go/cmd/osi-edge#TestSDI12RecipeLegacyAccount",
           "status": "ok"
         },
         {
@@ -5852,7 +5904,7 @@
           "jsExcerpt": "throw commissioningError(409, 'compatible_recipe_unavailable');",
           "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:394",
           "goExcerpt": "return sdi12Fail(409, \"compatible_recipe_unavailable\")",
-          "order": 2,
+          "order": 4,
           "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#rollback-without-compatible",
           "status": "ok"
         },
@@ -5863,7 +5915,7 @@
           "jsExcerpt": "if (ACTIVE_STATUSES.has(deployment.status)) {\n      throw commissioningError(409, 'deployment_in_progress');\n    }\n    let compatible;",
           "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:396",
           "goExcerpt": "if sdi12Active(deployment.Get(\"status\")) {\n\t\t\treturn sdi12Fail(409, \"deployment_in_progress\")\n\t\t}\n\t\tcompatible, ok :=",
-          "order": 3,
+          "order": 5,
           "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#rollback-in-progress",
           "status": "ok"
         },
@@ -5874,7 +5926,7 @@
           "jsExcerpt": "async function finishRollbackDeployment(db, deveui, claim, ids, now, deadline) {",
           "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:456",
           "goExcerpt": "changed, err := sdi12Changed(tx.ExecContext(ctx, \"UPDATE devices SET sdi12_probe_profile = ?, sdi12_probe_status = ?, \"+",
-          "order": 4,
+          "order": 6,
           "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#rollback",
           "status": "ok"
         }

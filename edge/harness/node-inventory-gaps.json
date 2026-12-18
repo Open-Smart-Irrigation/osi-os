@@ -6,10 +6,10 @@
     "node": {
       "repo": "osi-os",
       "branch": "main",
-      "commit": "306d0b9a5242bbc62681b9c5f1d8f67086b14b9c",
+      "commit": "de8abaa01c6bae12f8f4c4ce1e9cb9fcb5ba0daf",
       "path": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json",
-      "blob": "3ad31bd1ab917c35b840e70895587c5bd9b7a026",
-      "sha256": "6402e164fcafe5705323a4a6ea11e4cbd6d4c32978c8e04fcf2312136b988780",
+      "blob": "30869103903d84d2b872883557db6fbee2d05495",
+      "sha256": "8867690a1cda7bd116e12eb66920048cdccc96448d40fc723b1d687ce0154d1f",
       "counts": {
         "httpNodes": 157,
         "httpPairs": 157,

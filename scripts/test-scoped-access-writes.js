@@ -1664,6 +1664,69 @@ test('W5: every device-config route fresh-checks write scope', async () => {
   }
 });
 
+test('SDI-12 recipe actions follow device scope and owner routing', async () => {
+  const db = seedScopedDb(VALVE_EUI);
+  const deveui = 'A840410000000132';
+  const guard = loadNode('scoped-device-config-guard');
+  const auth = loadNode('sdi12-config-auth-fn');
+  try {
+    db.prepare("UPDATE devices SET deveui = ?, type_id = 'DRAGINO_SDI12' WHERE deveui = 'DENDRO1'").run(deveui);
+    for (const [action, output] of [['apply', 1], ['rollback', 2]]) {
+      const entry = loadNode('sdi12-recipe-' + action + '-http');
+      assert.deepEqual(entry.wires, [[guard.id]]);
+      // mode, actor, zone, device owner, expected HTTP error (0 means forwarded)
+      for (const [mode, id, zone, owner, error, disabled = false] of [
+        ['0', 3, 1, 3, 403],
+        ['0', null, 1, 2, 401],
+        ['0', 1, 1, 2, 404],
+        ['0', 2, 2, 1, 404],
+        ['0', 2, 1, 2, 403, true],
+        ['0', 2, 1, 2, 0],
+        ['1', null, 1, 2, 401],
+        ['1', 3, 1, 3, 403],
+        ['1', 2, 1, 2, 403, true],
+        ['1', 1, 1, 2, 404],
+        ['1', 2, null, 2, 0],
+        ['1', 1, null, 2, 0],
+        ['1', 2, null, 1, 404],
+        ['1', 2, 1, 2, 0],
+        ['1', 2, 2, 1, 0],
+      ]) {
+        scopeHelper._resetForTests();
+        db.prepare('UPDATE devices SET irrigation_zone_id = ?, user_id = ? WHERE deveui = ?')
+          .run(zone, owner, deveui);
+        db.prepare('UPDATE users SET disabled_at = ? WHERE id = 2').run(disabled ? '2026-01-02' : null);
+        const env = { ...ENV, OSI_SCOPED_ACCESS: mode };
+        const actor = db.prepare('SELECT username, user_uuid FROM users WHERE id = ?').get(id);
+        const msg = scopedRequest(id, actor?.username, 'POST', entry.url.replace(':deveui', deveui), { deveui });
+        if (!id) delete msg.req.headers.authorization;
+        const label = JSON.stringify({ action, mode, id, zone, owner, disabled });
+        let scopeLoads = 0;
+        const osiLibModules = { get scope() { scopeLoads++; return scopeHelper; } };
+        const { result } = await executeFunction(guard, { msg, env, db, osiLibModules });
+        assert.equal(result.length, guard.wires.length, label);
+        assert.equal(result.filter(Boolean).length, 1, label);
+        if (mode === '0') assert.equal(scopeLoads, 0, label);
+        if (mode === '1' && error) {
+          assert.equal(result[27]?.statusCode, error, label);
+          continue;
+        }
+        assert.ok(result[24], label);
+        const routed = await executeFunction(auth, { msg: result[24], env, db, osiLibModules });
+        if (mode === '0') assert.equal(scopeLoads, 0, label);
+        assert.equal(routed.result.filter(Boolean).length, 1, label);
+        if (error) assert.equal(routed.result[3]?.statusCode, error, label);
+        else {
+          assert.equal(routed.result[output]?.actor_user_uuid, actor.user_uuid, label);
+          assert.equal(routed.result[output]?.deviceRow.deveui, deveui, label);
+        }
+      }
+    }
+  } finally {
+    db.close();
+  }
+});
+
 test('IB1: denied SDI-12 config cannot write, authorized config does write', async () => {
   const db = seedScopedDb(VALVE_EUI);
   const deveui = 'AABBCCDDEEFF0001';
