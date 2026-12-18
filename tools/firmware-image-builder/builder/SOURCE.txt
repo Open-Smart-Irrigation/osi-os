@@ -18,7 +18,7 @@ The files were read on 2026-12-18 from the clone the builder guest keeps at `/ho
 | `operations/osi-proxy-credential-environment.cjs` | `ce6a981786811b9d9f5cc1d86b8b6664900ac29748b6dd9c0a543809d550e684` | `1ac062e7a811995e7131b26341d084fd06519b15` |
 | `operations/osi-wgetrc` | `21610fb0e4cc78052b4e5a4582300bea2affeaf2f1501d14662a8137cdb443aa` | `f77a24b21e4493c6e6ec2ec699758d8e24d431b0` |
 
-The Dockerfile has changed since, for 1.0. The section "What changes for 1.0" says how. The six files under `operations/` are as taken.
+The Dockerfile has three lines more than the file as taken. The section "What changes for 1.0" says which. Taking those three lines out gives the file as taken, byte for byte. The six files under `operations/` are as taken.
 
 The commit holds five more files under `builder/`: `builder-lock.schema.json`, `derive-dockerfile.ts`, `execution-definition.json`, `validate-builder.ts` and `validate-rust-toolchain.ts`. They belong to the builder service, which derives and validates Dockerfiles. Nothing in the image build calls them, so they are not here.
 
@@ -30,7 +30,7 @@ In the guest, `/home/builder/build-image.sh` changes into `tools/firmware-image-
 
 So the build context is `tools/firmware-image-builder`, and the Dockerfile's `COPY` lines name `builder/operations/…` from there.
 
-## The 0.9 image, from the recipe as taken
+## The recipe as taken: the 0.9 image
 
 `osi-image-builder:0.1.52-candidate`, which the 0.9 build pins by digest, `sha256:2232a4c229d76ce2445c3c60cca107734080dba5bfa19fea6a894359073243e3`.
 
@@ -45,41 +45,30 @@ The image's own record, in the guest's Docker content store, carries the same ar
 
 ## What changes for 1.0
 
-The Dockerfile is the one taken from the commit, with these changes. Each fact below was read before it was written.
+Three lines, each read before it was written. Everything else in the Dockerfile is as taken.
 
-**LLVM 21, in place of the four mentions of LLVM 19.**
+1. **The `trixie-backports` source line, at the 0.9 recipe's own date.**
+   - `trixie-backports` is a suite of the `debian` archive on snapshot.debian.org. The line names the same `DEBIAN_SNAPSHOT` as the `stable` line, `20260715T000000Z`.
+   - At that date the service answers with the archive's run of Tue, 14 Jul 2026 20:12:32 UTC. In that run, `trixie-backports` carries `llvm-21-dev` and `libpolly-21-dev`, both at `1:21.1.8-3~bpo13+2`.
+   - The sha256 of the two packages in that index: `llvm-21-dev_21.1.8-3~bpo13+2_amd64.deb` is `d0c13ebb7e4034563f4752baa579c883d439b179ae253f682685be9792accffb`, and `libpolly-21-dev_21.1.8-3~bpo13+2_amd64.deb` is `97fe4fbd071d4f447948d942fea6f1e83a506a986da3f12c145f81620bc4d71b`.
+   - With the date unchanged, every other package is what it was for 0.9, and the four musl pins are as taken. At that date the four pins equal the archive's entries for arm64 and armhf. That was checked by machine, from the pins in the Dockerfile.
+2. **The install line.** `apt-get install --no-install-recommends --no-install-suggests --yes llvm-21-dev/trixie-backports libpolly-21-dev/trixie-backports`. The release file of `trixie-backports` marks the suite `NotAutomatic`, so the line names the suite on each package: a plain install would not find them, and naming the suite keeps every other package on `stable`. `llvm-21-dev` depends on `llvm-21` at the same version, and `llvm-21` installs `/usr/bin/llvm-config-21`. That is the path that `feed-patches/packages/rust-llvm-workaround.patch` names. OpenWrt's Rust package builds the 1.94.1 compiler against it.
+3. **The z3 link for LLVM 21**, under `/usr/lib/llvm-21/lib`, beside the one for 19.
 
-- The packages are `clang-21`, `llvm-21-dev` and `libpolly-21-dev`, from `trixie-backports`, at `1:21.1.8-3~bpo13+2`. They take the place of `libpolly-19-dev`. The line names the suite on each package, because `trixie-backports` is marked `NotAutomatic` in its release file: a plain `apt-get install` would not find them, and naming the suite keeps every other package on `stable`.
-- `llvm-21-dev` depends on `llvm-21` at the same version, and `llvm-21` installs `/usr/bin/llvm-config-21`. That is the path that `feed-patches/packages/rust-llvm-workaround.patch` names.
-- The z3 link goes under `/usr/lib/llvm-21/lib`.
-- The two cross-compiler wrappers call `clang-21` and include `/usr/lib/llvm-21/lib/clang/21/include`. That directory is in `libclang-common-21-dev`, which `clang-21` depends on.
-- `ARG LLVM_MAJOR` says 21. Nothing uses it.
-- The default `llvm-dev` names no version and stays. At the snapshot it is Debian's LLVM 19.
+**LLVM 19 stays as it was.** The default `llvm-dev`, `libpolly-19-dev`, the z3 link under `/usr/lib/llvm-19`, and `ARG LLVM_MAJOR=19`, which nothing uses.
 
-**One package snapshot for the whole image: `20260516T111458Z`.**
+**The wrappers stay on `clang-19`, and `clang-21` is not added.** I found nothing in the 1.0 build that uses the wrappers or `clang-21`. The wrappers serve the image's own Rust build, which stays as it is.
 
-- `trixie-backports` is a suite of the `debian` archive on snapshot.debian.org. So all three suites come from that archive's run at that date, and from `debian-security` at the same date.
-- The service rounds a date down to each archive's latest run. The 0.9 recipe's date, `20260715T000000Z`, is no exact run of either archive, and both answer for it.
-- The earliest run whose `trixie-backports` carries `llvm-21-dev` at that version is `20260407T203032Z`. I found it by bisecting the archive's runs over the package index. The run at `20260407T142609Z` does not carry the package.
-- At that run the `musl` and `musl-dev` packages for arm64 and armhf are at `1.2.5-3`, and the recipe pins `1.2.5-3.1~deb13u1`. That version first appears in the run `20260516T111458Z`.
-- So the image is pinned to `20260516T111458Z`: the earliest run that carries the LLVM package and leaves the recipe's musl pins as they are. At that run the four pins equal the archive's entries. That was checked by machine, from the pins in the Dockerfile.
-- Those sysroots serve the image's own cross toolchain. OpenWrt builds the firmware's musl itself.
+**The image's Rust stays byte for byte.** It is still 1.85.0, built from source with Debian's `rustc` and `cargo` as the starting compiler. It needs no change: I found nothing in the firmware build that calls it. OpenWrt's Rust package names no starting compiler of its own. It lets Rust's build fetch stage 0 into a cache path, and it builds its compiler against `llvm-config-21`, by the feed patch. The six operations files name `make` and Node.
 
-**Rust 1.94.1 from the official components, not from source.**
+**Why the Rust layer could not have been moved to 1.94.1 the 0.9 way.** Rust 1.94.1 is built with 1.93.0. Its source says so in `src/stage0`, with the hashes of that compiler. Debian 13's `rustc` is `1.85.0+dfsg3-1`. So the layer was left as it is.
 
-- The recipe as taken builds Rust from source, with Debian's `rustc` and `cargo` as the starting compiler. That works for 1.85.0, which is Debian 13's Rust.
-- Rust 1.94.1 is built with 1.93.0. Its source says so in `src/stage0`, with the hashes of that compiler. So Debian's compiler cannot be the starting one.
-- The image now takes six official components from `https://static.rust-lang.org/dist/2026-03-26`: `rustc`, `cargo`, `rust-std` for x86_64, for aarch64 with musl and for armv7 with musl, and `rust-src`. Each is checked against the sha256 in the official manifest for 1.94.1, `channel-rust-1.94.1.toml`, whose own sha256 is `cc2f04dfc883549d683c8cc2a9393f523a3dfbd931f5d5eaef00303cca64a60d`.
-- The manifest agrees with OpenWrt's feed on the source archive. Both give `174fce10ce012317ca995810296d8af199318838180b03d68a853e0f02d4b571` for `rustc-1.94.1-src.tar.xz`.
-- The components are installed under `/opt/rust-1.94.1`. `/usr/bin/rustc` and `/usr/bin/cargo` link there.
-- Read by download: the `cargo` and `rust-src` archives in full, hashed and listed; the first 400 KB of the other four, for their top-level directory; and the installer's options, from the `cargo` component: `--prefix` and `--disable-ldconfig`.
-- Debian's `rustc`, `cargo`, `rust-src` and `rust-llvm` are no longer installed.
-- I found nothing in the firmware build that calls the image's Rust. OpenWrt's Rust package names no starting compiler. It lets Rust's build fetch stage 0 into a cache path. The six operations files name `make` and Node.
+**Why the date is not the earliest one that carries the package.** The earliest run of the archive whose `trixie-backports` carries `llvm-21-dev` at that version is `20260407T203032Z`, found by bisecting the runs over the package index. In that run the `musl` and `musl-dev` packages for arm64 and armhf are at `1.2.5-3`, and the recipe pins `1.2.5-3.1~deb13u1`. So that date would have moved the four musl pins. The aim is one date with the least drift from 0.9, and the 0.9 recipe's own date has the packages.
 
-**Unchanged.** The base image, the musl sysroots, Node and npm, `zstd`, the operations files, and the user.
+**Superseded.** Commit `9153f065cd3c` changed the Dockerfile further, on a reading of the ruling that was withdrawn: the four mentions of LLVM 19 moved to 21, and the image's Rust was replaced by the official 1.94.1 components. This note and the Dockerfile replace that.
 
 ## Not checked
 
 - Nothing of this image has been built. The first build is after the 22 December 0.9 cut, in the guest, under a new tag.
-- The wrappers link with `lld`. No `lld` package is named in the recipe, and neither `clang-19` nor `clang-21` depends on one. I have not followed the whole dependency closure, so I cannot say that the 0.9 image has none. The image's own test only compiles.
-- Whether the builder service's validation still holds for an image whose Rust is not built from source. Its lock records a `rustConfig`, and its validation evidence expects a `rustc` version.
+- The wrappers link with `lld`. No `lld` package is named in the recipe, and `clang-19` does not depend on one. I have not followed the whole dependency closure, so I cannot say that the 0.9 image has none. The image's own test only compiles. This is as in 0.9.
+- Whether adding `trixie-backports` to the sources changes which versions `apt-get install` picks for the packages of the `stable` line. The suite is `NotAutomatic`, so it should not. The first build shows it.

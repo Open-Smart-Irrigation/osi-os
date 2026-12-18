@@ -1,26 +1,22 @@
 ARG BUILDER_PLATFORM=linux/amd64
 FROM --platform=${BUILDER_PLATFORM} docker.io/debian@sha256:4cc40147060d766a649b100b175ac0a346a5b5c8fbcc5677c2f471854ee4e55c
 
-ARG DEBIAN_SNAPSHOT=20260516T111458Z
+ARG DEBIAN_SNAPSHOT=20260715T000000Z
 ARG NODE_VERSION=22.14.0
 ARG NODE_ARCH=linux-x64
 ARG NODE_TARBALL_SHA256=69b09dba5c8dcb05c4e4273a4340db1005abeafe3927efda2bc5b249e80437ec
 ARG NPM_VERSION=11.10.1
 ARG NPM_TARBALL_SHA256=2190945151842685142f5085b3c5dd356b1021ab390d7d02c2bb2c580f0c4840
-ARG RUSTC_SHA256=0a6b16ca476461c6238f48efcb74a7aa08a3983e61adf587f208ba48504d87e1
-ARG CARGO_SHA256=03595624775204f80ff3a67986f69c8918e4cd311877ced635108888013a1e39
-ARG RUST_STD_HOST_SHA256=74109ee2c19098f1d7122087dd338a8f643203b3ce678c9d58169db733e17a03
-ARG RUST_STD_AARCH64_MUSL_SHA256=f9192506a2bef2d2b79a1865200c9df3d4da598ba6b72af978fe0dbe8a2dbfac
-ARG RUST_STD_ARMV7_MUSL_SHA256=c45faf161e256b8f0d0e38c7049c2de9d18504a6ce46649c4c42997c5d83150c
-ARG RUST_SRC_SHA256=cb3756156fe6d2d6cedad327c94ad3721b612c4cd20dfb226d7543250788b66c
+ARG RUST_SOURCE_VERSION=1.85.0
+ARG RUST_SOURCE_SHA256=2f4f3142ffb7c8402139cfa0796e24baaac8b9fd3f96b2deec3b94b4045c6a8a
 ARG MUSL_VERSION=1.2.5-3.1~deb13u1
 ARG MUSL_ARM64_SHA256=46cf1fcaa2d49d1573ef0ceabdb36e04a359a9a37d8e4304024f9018682e3f35
 ARG MUSL_DEV_ARM64_SHA256=384ea029e3694baac696d3993d93246f9a4b3741c493697e1ceb7256d8820748
 ARG MUSL_ARMHF_SHA256=e3a3adee81ad494a4c36521377ed078a453bf4a4400e747fe267a569fd8aa420
 ARG MUSL_DEV_ARMHF_SHA256=db485234c01cb9887da0907f3e47d36d101a3299528afd3bbeb46edd551c8264
-ARG RUST_DIST_DATE=2026-03-26
-ARG RUST_VERSION=1.94.1
-ARG LLVM_MAJOR=21
+ARG RUST_CHANNEL=stable
+ARG RUST_VERSION=1.85.0
+ARG LLVM_MAJOR=19
 
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -43,12 +39,12 @@ RUN export DEBIAN_FRONTEND=noninteractive GCC_COLORS='error=01;31:warning=01;35:
   && apt-get install --no-install-recommends --no-install-suggests --yes \
     build-essential ca-certificates clang flex bison g++ gawk gcc-multilib g++-multilib \
     gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync unzip zlib1g-dev nodejs npm \
-    file wget curl quilt nano diffutils pkg-config gcc-14 g++-14 llvm-dev \
-    libzstd-dev xz-utils sqlite3 \
-  && apt-get install --no-install-recommends --no-install-suggests --yes \
-    clang-21/trixie-backports llvm-21-dev/trixie-backports libpolly-21-dev/trixie-backports \
+    file wget curl quilt nano diffutils pkg-config gcc-14 g++-14 llvm-dev libpolly-19-dev \
+    libzstd-dev rustc cargo rust-src rust-llvm xz-utils sqlite3 \
+  && apt-get install --no-install-recommends --no-install-suggests --yes llvm-21-dev/trixie-backports libpolly-21-dev/trixie-backports \
   && update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 140 \
   && update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 140 \
+  && ln -s /usr/lib/x86_64-linux-gnu/libz3.so /usr/lib/llvm-19/lib/liblibz3.so.so \
   && ln -s /usr/lib/x86_64-linux-gnu/libz3.so /usr/lib/llvm-21/lib/liblibz3.so.so \
   && mkdir -p /tmp/target-musl-packages /opt/target-sysroots/aarch64 /opt/target-sysroots/armv7 \
   && cd /tmp/target-musl-packages \
@@ -63,9 +59,9 @@ RUN export DEBIAN_FRONTEND=noninteractive GCC_COLORS='error=01;31:warning=01;35:
   && test -f /opt/target-sysroots/armv7/usr/include/arm-linux-musleabihf/stdio.h \
   && test -f /opt/target-sysroots/aarch64/usr/lib/aarch64-linux-musl/crt1.o \
   && test -f /opt/target-sysroots/armv7/usr/lib/arm-linux-musleabihf/crt1.o \
-  && printf '%s\n' '#!/bin/sh' 'exec clang-21 --target=aarch64-unknown-linux-musl --sysroot=/opt/target-sysroots/aarch64 -nostdinc -isystem /usr/lib/llvm-21/lib/clang/21/include -isystem /opt/target-sysroots/aarch64/usr/include/aarch64-linux-musl -L/opt/target-sysroots/aarch64/usr/lib/aarch64-linux-musl -fuse-ld=lld "$@"' > /usr/local/bin/aarch64-linux-musl-gcc \
+  && printf '%s\n' '#!/bin/sh' 'exec clang --target=aarch64-unknown-linux-musl --sysroot=/opt/target-sysroots/aarch64 -nostdinc -isystem /usr/lib/llvm-19/lib/clang/19/include -isystem /opt/target-sysroots/aarch64/usr/include/aarch64-linux-musl -L/opt/target-sysroots/aarch64/usr/lib/aarch64-linux-musl -fuse-ld=lld "$@"' > /usr/local/bin/aarch64-linux-musl-gcc \
   && cp /usr/local/bin/aarch64-linux-musl-gcc /usr/local/bin/aarch64-linux-musl-g++ \
-  && printf '%s\n' '#!/bin/sh' 'exec clang-21 --target=armv7-unknown-linux-musleabihf --sysroot=/opt/target-sysroots/armv7 -nostdinc -isystem /usr/lib/llvm-21/lib/clang/21/include -isystem /opt/target-sysroots/armv7/usr/include/arm-linux-musleabihf -L/opt/target-sysroots/armv7/usr/lib/arm-linux-musleabihf -fuse-ld=lld "$@"' > /usr/local/bin/arm-linux-musleabihf-gcc \
+  && printf '%s\n' '#!/bin/sh' 'exec clang --target=armv7-unknown-linux-musleabihf --sysroot=/opt/target-sysroots/armv7 -nostdinc -isystem /usr/lib/llvm-19/lib/clang/19/include -isystem /opt/target-sysroots/armv7/usr/include/arm-linux-musleabihf -L/opt/target-sysroots/armv7/usr/lib/arm-linux-musleabihf -fuse-ld=lld "$@"' > /usr/local/bin/arm-linux-musleabihf-gcc \
   && cp /usr/local/bin/arm-linux-musleabihf-gcc /usr/local/bin/arm-linux-musleabihf-g++ \
   && chmod 0755 /usr/local/bin/aarch64-linux-musl-gcc /usr/local/bin/aarch64-linux-musl-g++ /usr/local/bin/arm-linux-musleabihf-gcc /usr/local/bin/arm-linux-musleabihf-g++ \
   && printf '#include <stdio.h>\nint main(void) { return 0; }\n' > /tmp/target-sysroot.c \
@@ -75,50 +71,45 @@ RUN export DEBIAN_FRONTEND=noninteractive GCC_COLORS='error=01;31:warning=01;35:
   && file -b /tmp/armv7-target-sysroot.o | grep -i 'ARM' \
   && rm -rf /tmp/target-musl-packages /tmp/target-sysroot.c /tmp/aarch64-target-sysroot.o /tmp/armv7-target-sysroot.o
 
-# Rust 1.94.1 is built with 1.93.0 (src/stage0 in its source), so Debian's rustc
-# cannot be the starting compiler, and this image does not build Rust from source.
-# It takes the official 1.94.1 components instead: the compiler, cargo, the standard
-# library for the host and for the two musl targets, and the sources. The hashes
-# are those of the official manifest for 1.94.1.
-RUN mkdir -p /tmp/rust-dist \
-  && cd /tmp/rust-dist \
-  && for component in \
-       "rustc-${RUST_VERSION}-x86_64-unknown-linux-gnu" \
-       "cargo-${RUST_VERSION}-x86_64-unknown-linux-gnu" \
-       "rust-std-${RUST_VERSION}-x86_64-unknown-linux-gnu" \
-       "rust-std-${RUST_VERSION}-aarch64-unknown-linux-musl" \
-       "rust-std-${RUST_VERSION}-armv7-unknown-linux-musleabihf" \
-       "rust-src-${RUST_VERSION}" ; do \
-       curl --fail --silent --show-error --location --retry 3 \
-         --output "$component.tar.xz" \
-         "https://static.rust-lang.org/dist/${RUST_DIST_DATE}/$component.tar.xz"; \
-     done \
-  && printf '%s  %s\n' \
-       "${RUSTC_SHA256}" "rustc-1.94.1-x86_64-unknown-linux-gnu.tar.xz" \
-       "${CARGO_SHA256}" "cargo-1.94.1-x86_64-unknown-linux-gnu.tar.xz" \
-       "${RUST_STD_HOST_SHA256}" "rust-std-1.94.1-x86_64-unknown-linux-gnu.tar.xz" \
-       "${RUST_STD_AARCH64_MUSL_SHA256}" "rust-std-1.94.1-aarch64-unknown-linux-musl.tar.xz" \
-       "${RUST_STD_ARMV7_MUSL_SHA256}" "rust-std-1.94.1-armv7-unknown-linux-musleabihf.tar.xz" \
-       "${RUST_SRC_SHA256}" "rust-src-1.94.1.tar.xz" \
-       | sha256sum --check --status \
-  && for component in *.tar.xz; do tar --extract --file "$component"; done \
-  && for component in \
-       "rustc-${RUST_VERSION}-x86_64-unknown-linux-gnu" \
-       "cargo-${RUST_VERSION}-x86_64-unknown-linux-gnu" \
-       "rust-std-${RUST_VERSION}-x86_64-unknown-linux-gnu" \
-       "rust-std-${RUST_VERSION}-aarch64-unknown-linux-musl" \
-       "rust-std-${RUST_VERSION}-armv7-unknown-linux-musleabihf" \
-       "rust-src-${RUST_VERSION}" ; do \
-       "$component/install.sh" --prefix="/opt/rust-${RUST_VERSION}" --disable-ldconfig; \
-     done \
-  && ln -s "/opt/rust-${RUST_VERSION}/bin/rustc" /usr/bin/rustc \
-  && ln -s "/opt/rust-${RUST_VERSION}/bin/cargo" /usr/bin/cargo \
-  && rustc --version | grep -- "^rustc ${RUST_VERSION} " \
-  && cargo --version | grep -- "^cargo ${RUST_VERSION} " \
-  && test -d "/opt/rust-${RUST_VERSION}/lib/rustlib/aarch64-unknown-linux-musl/lib" \
-  && test -d "/opt/rust-${RUST_VERSION}/lib/rustlib/armv7-unknown-linux-musleabihf/lib" \
-  && test -f "/opt/rust-${RUST_VERSION}/lib/rustlib/src/rust/library/std/src/lib.rs" \
-  && rm -rf /tmp/rust-dist /var/lib/apt/lists/* /var/cache/apt/*
+RUN export CARGO_HOME=/opt/cargo CARGO_BUILD_JOBS=2 \
+  && mkdir -p /tmp/rust-source \
+  && curl --fail --location --retry 3 --output /tmp/rust-source/rust.tar.gz "https://static.rust-lang.org/dist/rustc-${RUST_SOURCE_VERSION}-src.tar.gz" \
+  && printf '%s  %s\n' "${RUST_SOURCE_SHA256}" /tmp/rust-source/rust.tar.gz | sha256sum --check --status \
+  && tar --extract --gzip --file /tmp/rust-source/rust.tar.gz --directory /tmp/rust-source \
+  && printf '%s\n' \
+    '[build]' \
+    'jobs = 2' \
+    'target = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-musl", "armv7-unknown-linux-musleabihf"]' \
+    'host = ["x86_64-unknown-linux-gnu"]' \
+    'cargo = "/usr/bin/cargo"' \
+    'rustc = "/usr/bin/rustc"' \
+    '[llvm]' \
+    'download-ci-llvm = false' \
+    '[target.x86_64-unknown-linux-gnu]' \
+    'llvm-config = "/usr/bin/llvm-config"' \
+    '[target.aarch64-unknown-linux-musl]' \
+    'cc = "/usr/local/bin/aarch64-linux-musl-gcc"' \
+    'cxx = "/usr/local/bin/aarch64-linux-musl-gcc"' \
+    'linker = "/usr/local/bin/aarch64-linux-musl-gcc"' \
+    'ar = "/usr/bin/llvm-ar"' \
+    'musl-root = "/opt/target-sysroots/aarch64"' \
+    'musl-libdir = "/opt/target-sysroots/aarch64/usr/lib/aarch64-linux-musl"' \
+    '[target.armv7-unknown-linux-musleabihf]' \
+    'cc = "/usr/local/bin/arm-linux-musleabihf-gcc"' \
+    'cxx = "/usr/local/bin/arm-linux-musleabihf-gcc"' \
+    'linker = "/usr/local/bin/arm-linux-musleabihf-gcc"' \
+    'ar = "/usr/bin/llvm-ar"' \
+    'musl-root = "/opt/target-sysroots/armv7"' \
+    'musl-libdir = "/opt/target-sysroots/armv7/usr/lib/arm-linux-musleabihf"' \
+    > /tmp/rust-source/rustc-${RUST_SOURCE_VERSION}-src/config.toml \
+  && cd /tmp/rust-source/rustc-${RUST_SOURCE_VERSION}-src \
+  && python3 x.py build --stage 1 library/std \
+  && mkdir -p /opt/rust-system/toolchains/${RUST_VERSION}-x86_64-unknown-linux-gnu \
+  && cp -a build/x86_64-unknown-linux-gnu/stage1/. /opt/rust-system/toolchains/${RUST_VERSION}-x86_64-unknown-linux-gnu/ \
+  && rm -f /usr/bin/rustc \
+  && ln -s /opt/rust-system/toolchains/${RUST_VERSION}-x86_64-unknown-linux-gnu/bin/rustc /usr/bin/rustc \
+  && rm -rf /tmp/rust-source \
+  && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
 
 # Debian stable currently ships Node 20, so use the immutable upstream Node
 # 22.14.0 archive and verify its published SHA-256 before installation.
