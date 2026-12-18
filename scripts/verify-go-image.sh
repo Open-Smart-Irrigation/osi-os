@@ -1,0 +1,299 @@
+#!/bin/sh
+# Checks a Go-only image: its source tree, and a built root filesystem against
+# that tree. Every check prints one line; the exit status is 1 when any fails.
+#
+# Usage:
+#   verify-go-image.sh --source REPO_ROOT
+#       the source checks alone
+#   verify-go-image.sh --source REPO_ROOT --rootfs ROOTFS_DIR --goarch arm|arm64
+#       the source checks and the root filesystem
+#
+# ROOTFS_DIR is the root-bcm27xx directory OpenWrt leaves under build_dir. The
+# osi-edge binary is checked with edge/package/verify-binary.sh, which needs a
+# Go command: GO names it, default "go". The two digests the seed database and
+# the migration manifest must have are read from the Go source's own pins.
+set -u
+LC_ALL=C
+export LC_ALL
+
+usage() {
+	sed -n '/^# Usage:/,/^#$/p' "$0" | sed 's/^# \{0,1\}//' >&2
+	exit 2
+}
+
+source=
+rootfs=
+goarch=
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--source)
+		source=${2:?}
+		shift 2 ;;
+	--rootfs)
+		rootfs=${2:?}
+		shift 2 ;;
+	--goarch)
+		goarch=${2:?}
+		shift 2 ;;
+	*)
+		usage ;;
+	esac
+done
+[ -n "$source" ] || usage
+GO=${GO:-go}
+PROFILES='full_raspberrypi_bcm27xx_bcm2711 full_raspberrypi_bcm27xx_bcm2712'
+OVERLAY=$source/conf/full_raspberrypi_bcm27xx_bcm2712/files
+CHIRP=$source/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile
+GUI_SOURCE=$source/feeds/chirpstack-openwrt-feed/apps/node-red/files/gui
+NGINX_SOURCE=$source/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.nginx
+MANIFEST_SOURCE=$source/database/migrations/ordered/CHECKSUMS.json
+PINS=$source/edge/go/cmd/osi-edge/farm_boot_production.go
+SQLITE_LINE='Build/Compile/Cargo,chirpstack,--locked --no-default-features --features sqlite)'
+# node_lines FILE...: prints "FILE:LINE:TEXT" for every line that starts node
+# as a command, and for a node shebang on the first line. Comment lines are
+# skipped, and leading NAME=value assignments are not part of the command.
+# Each line is judged with plain matches: no alternation that a grep could
+# resolve differently from the next one.
+NODE_AWK='FNR == 1 && /^#!/ && /(\/|[[:space:]])node([[:space:]]|$)/ { print FNR ":" $0; next }
+/^[[:space:]]*#/ { next }
+{
+	line = $0
+	sub(/^[[:space:]]+/, "", line)
+	while (line ~ /^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]/)
+		sub(/^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]+[[:space:]]+/, "", line)
+	if (line ~ /^(exec[[:space:]]+)?node([[:space:]]|$)/) { print FNR ":" $0; next }
+	rest = $0
+	for (;;) {
+		pos = 0
+		if (match(rest, /[;&|()]/))
+			pos = RSTART
+		p = index(rest, "{"); if (p && (!pos || p < pos)) pos = p
+		p = index(rest, "`"); if (p && (!pos || p < pos)) pos = p
+		p = index(rest, "$("); if (p && (!pos || p < pos)) pos = p
+		if (!pos)
+			next
+		rest = substr(rest, pos + 1)
+		if (rest ~ /^[[:space:]]*(exec[[:space:]]+)?node([[:space:]]|$)/) { print FNR ":" $0; next }
+	}
+}'
+checks=0
+failed=0
+
+ok() {
+	checks=$((checks + 1))
+	printf 'ok   %s\n' "$1"
+}
+
+fail() {
+	checks=$((checks + 1))
+	failed=$((failed + 1))
+	printf 'FAIL %s: %s\n' "$1" "$2" >&2
+}
+
+pass() {
+	checks=$((checks + 1))
+}
+
+sha256() {
+	sha256sum "$1" | cut -c1-64
+}
+
+node_lines() {
+	local f
+	for f in "$@"; do
+		if [ ! -f "$f" ]; then
+			printf '%s: not a file\n' "$f"
+			continue
+		fi
+		# A failure of the scan is reported like a finding: a check must not
+		# pass because its tool broke.
+		awk "$NODE_AWK" "$f" 2>&1 | cut -c1-160 | sed "s|^|$f:|"
+	done
+}
+
+# pin NAME: the digest the Go source pins under NAME.
+pin() {
+	sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\([0-9a-f]\{64\}\)\".*/\1/p" "$PINS" | head -1
+}
+
+check_source() {
+	local n profile
+	if [ -f "$CHIRP" ]; then
+		n=$(grep -cF "$SQLITE_LINE" "$CHIRP")
+		if [ "$n" = 1 ]; then
+			ok 'source: chirpstack compiles with --locked --no-default-features --features sqlite, once'
+		else
+			fail 'source: chirpstack sqlite line' "found $n times in $CHIRP, expected 1"
+		fi
+		n=$(grep -c 'Build/Compile/Cargo,chirpstack,' "$CHIRP")
+		[ "$n" = 1 ] || fail 'source: chirpstack cargo rule' "$n Cargo calls for chirpstack, expected 1"
+	else
+		fail 'source: chirpstack package' "$CHIRP is missing"
+	fi
+	for profile in $PROFILES; do
+		local config=$source/conf/$profile/.config name
+		name=${profile##*bcm27xx_}
+		if [ -f "$config" ]; then
+			n=$(grep -cE '^CONFIG_PACKAGE_node[a-z-]*=(y|m)$' "$config")
+			if [ "$n" = 0 ]; then
+				ok "source: $name selects no node package"
+			else
+				fail "source: $name node packages" "$n selected"
+			fi
+			grep -qx 'CONFIG_PACKAGE_osi-edge=y' "$config" && ok "source: $name selects osi-edge" ||
+				fail "source: $name osi-edge" "not selected"
+		else
+			fail "source: $name configuration" "$config is missing"
+		fi
+	done
+	for path in usr/share/flows.json etc/uci-defaults/97_osi_db_seed etc/uci-defaults/98_osi_node_red_seed \
+		etc/init.d/osi-db-integrity usr/libexec/osi-sync-protocol-capability-cli.js; do
+		[ ! -e "$OVERLAY/$path" ] || fail "source: overlay" "$path is back in the bcm2712 overlay"
+	done
+	pass
+	if [ -d "$OVERLAY/usr/share/node-red" ]; then
+		n=$(ls "$OVERLAY/usr/share/node-red" | grep -vc '^codecs$')
+		[ "$n" = 0 ] && ok 'source: the overlay keeps only codecs under usr/share/node-red' ||
+			fail 'source: overlay node-red' "$(ls "$OVERLAY/usr/share/node-red" | grep -v '^codecs$' | tr '\n' ' ')"
+	else
+		fail 'source: overlay codecs' "$OVERLAY/usr/share/node-red is missing"
+	fi
+	n=$(node_lines "$OVERLAY/etc/init.d/osi-bootstrap" "$OVERLAY/etc/uci-defaults/95_osi_bootstrap_enable" | wc -l)
+	[ "$n" = 0 ] && ok 'source: the first-boot caller and its one-shot do not run node' ||
+		fail 'source: first-boot caller' "$(node_lines "$OVERLAY/etc/init.d/osi-bootstrap" "$OVERLAY/etc/uci-defaults/95_osi_bootstrap_enable" | head -3 | tr '\n' ';')"
+}
+
+# node_calls: lines of the root filesystem that invoke node, outside the two
+# path names that carry the GUI and its nginx file.
+node_calls() {
+	(
+		cd "$rootfs" || exit 1
+		find etc usr/bin usr/sbin usr/libexec usr/share -type f 2>/dev/null |
+			grep -vE '^usr/lib/node-red/gui/|^etc/nginx/conf.d/node-red\.locations$' |
+			while read -r f; do
+				if ! head -c 2 "$f" | grep -q '#!'; then
+					case "$f" in
+					etc/* | usr/bin/* | usr/sbin/* | usr/libexec/*) ;;
+					*) continue ;;
+					esac
+				fi
+				grep -Iq . "$f" 2>/dev/null || continue
+				node_lines "$f"
+			done
+	)
+}
+
+check_rootfs() {
+	local n calls pinseed pinmanifest
+	[ -d "$rootfs" ] || {
+		fail 'rootfs' "$rootfs is not a directory"
+		return
+	}
+	case "$goarch" in
+	arm | arm64) ;;
+	*)
+		fail 'usage' '--goarch must be arm or arm64 with --rootfs'
+		return ;;
+	esac
+	# Packages and executables
+	n=0
+	for database in usr/lib/opkg/status lib/apk/db/installed; do
+		# opkg writes "Package: name", apk "P:name".
+	[ -f "$rootfs/$database" ] && n=$((n + $(grep -cE '^(Package: |P:)node[a-z-]*$' "$rootfs/$database")))
+	done
+	[ "$n" = 0 ] && ok 'rootfs: no node package installed' || fail 'rootfs: node packages' "$n"
+	for path in usr/bin/node usr/bin/npm usr/bin/corepack usr/lib/node usr/lib/node_modules; do
+		[ ! -e "$rootfs/$path" ] || fail 'rootfs: node executable' "$path is present"
+	done
+	pass
+	calls=$(node_calls)
+	if [ -z "$calls" ]; then
+		ok 'rootfs: no script calls node'
+	else
+		fail 'rootfs: scripts calling node' "$(printf '%s\n' "$calls" | head -5 | tr '\n' ';')"
+	fi
+	# The service. verify-binary.sh calls the Go command by name.
+	local gobin
+	gobin=$(command -v "$GO" 2>/dev/null)
+	[ -z "$gobin" ] || PATH=$(dirname "$gobin"):$PATH
+	if [ -f "$rootfs/usr/bin/osi-edge" ]; then
+		if sh "$source/edge/package/verify-binary.sh" "$rootfs/usr/bin/osi-edge" "$goarch" >/dev/null 2>&1; then
+			ok "rootfs: usr/bin/osi-edge is a verified $goarch gateway binary"
+		else
+			fail 'rootfs: osi-edge binary' "verify-binary.sh refused it (is the Go command $GO available?)"
+		fi
+	else
+		fail 'rootfs: osi-edge binary' 'usr/bin/osi-edge is missing'
+	fi
+	# The GUI and its nginx file
+	if [ -d "$rootfs/usr/lib/node-red/gui" ]; then
+		n=$(diff -r "$GUI_SOURCE" "$rootfs/usr/lib/node-red/gui" 2>&1 | wc -l)
+		[ "$n" = 0 ] && ok 'rootfs: the GUI is byte-identical to its source' ||
+			fail 'rootfs: GUI' "$(diff -r "$GUI_SOURCE" "$rootfs/usr/lib/node-red/gui" 2>&1 | head -3 | tr '\n' ';')"
+	else
+		fail 'rootfs: GUI' 'usr/lib/node-red/gui is missing'
+	fi
+	cmp -s "$NGINX_SOURCE" "$rootfs/etc/nginx/conf.d/node-red.locations" &&
+		ok 'rootfs: the nginx locations are byte-identical to their source' ||
+		fail 'rootfs: nginx locations' 'etc/nginx/conf.d/node-red.locations differs or is missing'
+	# The inputs the Go farm boot reads
+	pinseed=$(pin farmReleaseSeedSHA)
+	pinmanifest=$(pin farmReleaseManifestSHA)
+	if [ -n "$pinseed" ] && [ -n "$pinmanifest" ]; then
+		ok 'rootfs: the Go source pins both release digests'
+	else
+		fail 'rootfs: release pins' "not both found in $PINS"
+	fi
+	[ "$(sha256 "$rootfs/usr/share/db/farming.db" 2>/dev/null)" = "$pinseed" ] &&
+		ok 'rootfs: the seed database has its pinned digest' ||
+		fail 'rootfs: seed database' "usr/share/db/farming.db is missing or not $pinseed"
+	[ "$(sha256 "$rootfs/usr/share/osi-edge/CHECKSUMS.json" 2>/dev/null)" = "$pinmanifest" ] &&
+		ok 'rootfs: the migration manifest has its pinned digest' ||
+		fail 'rootfs: migration manifest' "usr/share/osi-edge/CHECKSUMS.json is missing or not $pinmanifest"
+	# What stays for the codecs and for manual recovery
+	n=$(diff -r "$OVERLAY/usr/share/node-red/codecs" "$rootfs/usr/share/node-red/codecs" 2>&1 | wc -l)
+	[ "$n" = 0 ] && ok 'rootfs: the codecs are byte-identical to the overlay' ||
+		fail 'rootfs: codecs' "$(diff -r "$OVERLAY/usr/share/node-red/codecs" "$rootfs/usr/share/node-red/codecs" 2>&1 | head -3 | tr '\n' ';')"
+	[ "$(ls "$rootfs/usr/share/node-red" 2>/dev/null | grep -vc '^codecs$')" = 0 ] &&
+		ok 'rootfs: usr/share/node-red holds only codecs' ||
+		fail 'rootfs: usr/share/node-red' "$(ls "$rootfs/usr/share/node-red" | grep -v '^codecs$' | tr '\n' ' ')"
+	[ -x "$rootfs/usr/bin/sqlite3" ] && ok 'rootfs: sqlite3 is installed' || fail 'rootfs: sqlite3' 'usr/bin/sqlite3 is missing'
+	if [ -x "$rootfs/usr/bin/pgrep" ] || grep -q pgrep "$rootfs/bin/busybox" 2>/dev/null; then
+		ok 'rootfs: pgrep is available'
+	else
+		fail 'rootfs: pgrep' 'neither usr/bin/pgrep nor a BusyBox applet'
+	fi
+	# The directory the service reads its ChirpStack ids from
+	if [ -d "$rootfs/srv/node-red" ] && [ ! -L "$rootfs/srv/node-red" ]; then
+		[ "$(stat -c %a "$rootfs/srv/node-red")" = 700 ] &&
+			ok 'rootfs: srv/node-red is a directory with mode 0700' ||
+			fail 'rootfs: srv/node-red' "mode $(stat -c %a "$rootfs/srv/node-red")"
+	else
+		fail 'rootfs: srv/node-red' 'not a real directory'
+	fi
+	# The first-boot caller
+	for link in etc/rc.d/S99osi-bootstrap etc/rc.d/S99osi-edge; do
+		[ -e "$rootfs/$link" ] && ok "rootfs: $link exists" || fail "rootfs: $link" 'missing'
+	done
+	pass
+	[ -z "$(ls "$rootfs/etc/rc.d" 2>/dev/null | grep -i 'node-red')" ] &&
+		ok 'rootfs: no node-red start link' || fail 'rootfs: node-red start link' 'present'
+	grep -q 'provision_fresh' "$rootfs/etc/init.d/osi-bootstrap" 2>/dev/null &&
+		ok 'rootfs: the first-boot caller runs provision_fresh' ||
+		fail 'rootfs: first-boot caller' 'etc/init.d/osi-bootstrap does not name provision_fresh'
+	for path in etc/osi-bootstrap.fresh-install etc/osi-bootstrap.done etc/init.d/osi-db-integrity \
+		etc/uci-defaults/97_osi_db_seed etc/uci-defaults/98_osi_node_red_seed \
+		usr/libexec/osi-sync-protocol-capability-cli.js usr/share/flows.json; do
+		[ ! -e "$rootfs/$path" ] || fail 'rootfs: file that must not ship' "$path is present"
+	done
+	pass
+	# The version, and ChirpStack itself
+	grep -qx 'set osi-server.cloud.firmware_version=1.0.0' "$rootfs/etc/uci-defaults/96_osi_server_config" 2>/dev/null &&
+		ok 'rootfs: firmware_version is 1.0.0' || fail 'rootfs: firmware_version' 'not 1.0.0 in 96_osi_server_config'
+	[ -x "$rootfs/usr/bin/chirpstack" ] && ok 'rootfs: chirpstack is installed' || fail 'rootfs: chirpstack' 'usr/bin/chirpstack is missing'
+}
+
+check_source
+[ -z "$rootfs" ] || check_rootfs
+printf 'verify-go-image: %d checks, %d failed\n' "$checks" "$failed" >&2
+[ "$failed" = 0 ]

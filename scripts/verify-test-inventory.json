@@ -116,6 +116,10 @@
        "reason": "first-boot ChirpStack caller of the Go-only image with its one-shot, on a scratch root. Run by hand: OSI_TEST_SCRATCH=<directory outside /tmp> sh scripts/osi-bootstrap-fresh.test.sh. No workflow on this line runs it; move it under a runner when one does"
      },
      {
+       "path": "scripts/verify-go-image.test.sh",
+       "reason": "stand-in proof of verify-go-image.sh, the gate of the Go-only image: every check on a stand-in that holds its defect. Run by hand: OSI_TEST_SCRATCH=<directory outside /tmp> sh scripts/verify-go-image.test.sh. No workflow on this line runs it; move it under a runner when one does"
+     },
+     {
        "path": "analysis/farming-db/test-load-device-data.R",
       "reason": "R analysis package; needs R and renv, run by scripts/verify-farming-db-r-workflow.sh by hand"
     },

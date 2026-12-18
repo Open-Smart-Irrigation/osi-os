@@ -1,0 +1,215 @@
+#!/bin/sh
+# Runs verify-go-image.sh on a stand-in source tree and root filesystem, once
+# whole and once per defect: every check must pass on the untouched stand-in
+# and fail on the stand-in that holds what the check is there to catch.
+# The Go command and the gateway binary are stand-ins; nothing is built.
+# Run: OSI_TEST_SCRATCH=<directory outside /tmp> sh scripts/verify-go-image.test.sh
+set -eu
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/.." && pwd)
+VERIFIER=$REPO/scripts/verify-go-image.sh
+SCRATCH=${OSI_TEST_SCRATCH:?set OSI_TEST_SCRATCH to a scratch directory}
+work=$(mktemp -d "$SCRATCH/verify-go-image.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+host_path=$PATH
+passed=0
+failed=0
+
+fail() {
+	failed=$((failed + 1))
+	printf 'FAIL %s: %s\n' "$1" "$2" >&2
+}
+
+mkdir -p "$work/bin"
+# Stand-in for `go version -m -- FILE`: prints the metadata a stand-in binary
+# carries, one tab-separated line per field as the real command does.
+cat >"$work/bin/go" <<'STUB'
+#!/bin/sh
+[ "$1" = version ] && [ "$2" = -m ] || exit 1
+shift 2
+[ "${1:-}" = -- ] && shift
+awk '{sub(/^META-\t/, "\t"); print}' "$1"
+STUB
+chmod 755 "$work/bin/go"
+export PATH="$work/bin:$host_path"
+
+OVERLAY=conf/full_raspberrypi_bcm27xx_bcm2712/files
+GUI=feeds/chirpstack-openwrt-feed/apps/node-red/files/gui
+SQLITE='	$(call Build/Compile/Cargo,chirpstack,--locked --no-default-features --features sqlite)'
+
+# make_source DIR: the files the verifier reads from a source tree.
+make_source() {
+	mkdir -p "$1/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack" \
+		"$1/$GUI/assets" "$1/$GUI/locales/en" \
+		"$1/feeds/chirpstack-openwrt-feed/apps/node-red/files" \
+		"$1/database/migrations/ordered" "$1/edge/package" \
+		"$1/edge/go/cmd/osi-edge" "$1/$OVERLAY/usr/share/node-red/codecs" \
+		"$1/$OVERLAY/etc/init.d" "$1/$OVERLAY/etc/uci-defaults"
+	printf 'define Build/Compile\n%s\nendef\n' "$SQLITE" >"$1/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"
+	for profile in bcm2711 bcm2712; do
+		mkdir -p "$1/conf/full_raspberrypi_bcm27xx_$profile"
+		printf '%s\n' 'CONFIG_TARGET_PROFILE="x"' 'CONFIG_PACKAGE_osi-edge=y' 'CONFIG_PACKAGE_busybox=y' \
+			>"$1/conf/full_raspberrypi_bcm27xx_$profile/.config"
+	done
+	printf '%s\n' '<html>stand-in</html>' >"$1/$GUI/index.html"
+	# A GUI asset may say node: its path is one of the two allowed names.
+	printf '%s\n' '// node is not required to serve this' 'export const x = 1;' >"$1/$GUI/assets/app.js"
+	printf '%s\n' '{"a": "b"}' >"$1/$GUI/locales/en/a.json"
+	printf '%s\n' 'location /gui/ {' '    proxy_pass http://127.0.0.1:1880/gui/;' '}' \
+		>"$1/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.nginx"
+	printf '%s\n' '{"ordered": ["one"]}' >"$1/database/migrations/ordered/CHECKSUMS.json"
+	cp "$REPO/edge/package/verify-binary.sh" "$1/edge/package/verify-binary.sh"
+	printf '%s\n' 'export const decode = () => 1;' >"$1/$OVERLAY/usr/share/node-red/codecs/a_decoder.js"
+	printf '%s\n' 'export const decode = () => 2;' >"$1/$OVERLAY/usr/share/node-red/codecs/b_decoder.js"
+	printf '%s\n' '#!/bin/sh /etc/rc.common' 'START=99' 'start() {' '	"$EDGE" provision_fresh' '}' \
+		>"$1/$OVERLAY/etc/init.d/osi-bootstrap"
+	printf '%s\n' '#!/bin/sh' '"$root/etc/init.d/osi-bootstrap" enable || exit 1' \
+		>"$1/$OVERLAY/etc/uci-defaults/95_osi_bootstrap_enable"
+}
+
+# make_rootfs DIR SOURCE: a root filesystem the verifier must accept. The seed
+# and the manifest are copied from the source, and the pins are their digests.
+make_rootfs() {
+	local r="$1" s="$2" seed manifest
+	mkdir -p "$r/usr/bin" "$r/usr/lib/opkg" "$r/usr/libexec" "$r/etc/uci-defaults" "$r/usr/share/db" "$r/usr/share/osi-edge" \
+		"$r/usr/share/node-red/codecs" "$r/usr/lib/node-red/gui" "$r/etc/nginx/conf.d" "$r/srv/node-red" \
+		"$r/etc/rc.d" "$r/etc/init.d" "$r/bin"
+	# A stand-in gateway binary that carries the metadata the verifier reads.
+	printf '%s\n' 'stand-in gateway binary' 'META-	path	osi-edge/cmd/osi-edge' 'META-	mod	osi-edge' \
+		'META-	build	GOOS=linux' 'META-	build	GOARCH=arm64' >"$r/usr/bin/osi-edge"
+	chmod 755 "$r/usr/bin/osi-edge"
+	printf '%s\n' 'Package: busybox' 'Version: 1.36' '' 'Package: osi-edge' 'Version: 1.0.0-1' '' \
+		'Package: chirpstack' 'Version: 4.20.2-1' >"$r/usr/lib/opkg/status"
+	printf '%s\n' '#!/bin/sh' 'uci -q batch <<EOF' 'set osi-server.cloud.firmware_version=1.0.0' 'commit osi-server' 'EOF' \
+		>"$r/etc/uci-defaults/96_osi_server_config"
+	printf 'stand-in seed database\n' >"$r/usr/share/db/farming.db"
+	cp "$s/database/migrations/ordered/CHECKSUMS.json" "$r/usr/share/osi-edge/CHECKSUMS.json"
+	cp "$s/$OVERLAY/usr/share/node-red/codecs/"* "$r/usr/share/node-red/codecs/"
+	cp -R "$s/$GUI/." "$r/usr/lib/node-red/gui/"
+	cp "$s/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.nginx" "$r/etc/nginx/conf.d/node-red.locations"
+	chmod 755 "$r/usr/lib/node-red" "$r/usr/lib/node-red/gui" "$r/usr/lib/node-red/gui/assets"
+	chmod 644 "$r/usr/lib/node-red/gui/index.html" "$r/usr/lib/node-red/gui/assets/app.js"
+	chmod 700 "$r/srv/node-red"
+	: >"$r/etc/rc.d/S99osi-bootstrap"
+	: >"$r/etc/rc.d/S99osi-edge"
+	cp "$s/$OVERLAY/etc/init.d/osi-bootstrap" "$r/etc/init.d/osi-bootstrap"
+	printf '%s\n' '#!/bin/sh /etc/rc.common' 'START=99' >"$r/etc/init.d/osi-edge"
+	printf '%s\n' '#!/bin/sh /etc/rc.common' 'START=99' >"$r/etc/init.d/osi-identityd"
+	printf '%s\n' 'stand-in chirpstack' >"$r/usr/bin/chirpstack"
+	chmod 755 "$r/usr/bin/chirpstack" "$r/etc/init.d/osi-bootstrap" "$r/etc/init.d/osi-edge" "$r/etc/init.d/osi-identityd"
+	: >"$r/usr/bin/sqlite3"
+	: >"$r/usr/bin/pgrep"
+	chmod 755 "$r/usr/bin/sqlite3" "$r/usr/bin/pgrep"
+	printf '%s\n' 'busybox stand-in listing pgrep and nothing of node' >"$r/bin/busybox"
+	seed=$(sha256sum "$r/usr/share/db/farming.db" | cut -c1-64)
+	manifest=$(sha256sum "$r/usr/share/osi-edge/CHECKSUMS.json" | cut -c1-64)
+	printf '%s\n' 'const (' "	farmReleaseSeedSHA     = \"$seed\"" "	farmReleaseManifestSHA = \"$manifest\"" ')' \
+		>"$s/edge/go/cmd/osi-edge/farm_boot_production.go"
+}
+
+# run_verifier ROOTFS GOARCH [PATH]: the verifier's output and exit status.
+run_verifier() {
+	status=0
+	PATH="${3:-$PATH}" sh "$VERIFIER" --source "$repo" --rootfs "$1" --goarch "$2" >"$work/out" 2>"$work/err" || status=$?
+}
+
+# case NAME EXPECT-STATUS WORD SHELL-BODY: a fresh stand-in, the change the
+# body makes, then the verifier. With a status of 1 the word must name a
+# failed check; with 0 no check may fail.
+case_defect() {
+	local name="$1" want="$2" word="$3"
+	rootfs="$work/$name-rootfs"
+	repo="$work/$name-repo"
+	cp -R "$base_rootfs" "$rootfs"
+	cp -R "$base_repo" "$repo"
+	(cd "$work" && eval "$4")
+	run_verifier "$rootfs" "${5:-arm64}" "${6:-$PATH}"
+	if [ "$status" != "$want" ]; then
+		fail "$name" "exit $status, expected $want: $(tail -1 "$work/err")"
+	elif [ "$want" = 1 ] && ! grep -q "FAIL $word" "$work/out" "$work/err"; then
+		fail "$name" "no failed check names '$word': $(grep '^FAIL' "$work/out" "$work/err" | cut -c1-120 | tr '\n' ';')"
+	else
+		passed=$((passed + 1))
+	fi
+}
+
+base_repo="$work/base-repo"
+base_rootfs="$work/base-rootfs"
+make_source "$base_repo"
+make_rootfs "$base_rootfs" "$base_repo"
+repo="$base_repo"
+
+# ---- the untouched stand-in passes
+run_verifier "$base_rootfs" arm64
+if [ "$status" = 0 ] && ! grep -q '^FAIL' "$work/out" "$work/err"; then
+	passed=$((passed + 1))
+else
+	fail whole "exit $status: $(grep '^FAIL' "$work/out" "$work/err" | cut -c1-140 | tr '\n' ';')"
+fi
+grep -q '0 failed' "$work/err" || fail whole "summary: $(tail -1 "$work/err")"
+checks_whole=$(grep -c '^ok ' "$work/out")
+
+# ---- the two allowed path names may name node; anywhere else may not
+case_defect gui-asset-says-node 0 '' 'printf "%s\n" "node nothing.js" >"$repo/$GUI/assets/other.js"; cp "$repo/$GUI/assets/other.js" "$rootfs/usr/lib/node-red/gui/assets/other.js"; chmod 644 "$rootfs/usr/lib/node-red/gui/assets/other.js"'
+case_defect node-executable 1 'rootfs: node executable' ': >"$rootfs/usr/bin/node"'
+case_defect node-package 1 'rootfs: node packages' 'printf "Package: node-red\n\n" >>"$rootfs/usr/lib/opkg/status"'
+case_defect script-calls-node 1 'rootfs: scripts calling node' 'printf "#!/bin/sh\nnode /usr/lib/x.js\n" >"$rootfs/etc/init.d/x"; chmod 755 "$rootfs/etc/init.d/x"'
+case_defect script-shebang-node 1 'rootfs: scripts calling node' 'printf "#!/usr/bin/env node\nx\n" >"$rootfs/usr/libexec/y"; chmod 755 "$rootfs/usr/libexec/y"'
+case_defect script-with-assignments 1 'rootfs: scripts calling node' 'printf "#!/bin/sh\nPATH=/a/b node w\n# node in a comment\n" >"$rootfs/usr/bin/z"; chmod 755 "$rootfs/usr/bin/z"'
+case_defect prose-is-not-a-call 0 '' 'printf "#!/bin/sh\ncommand -v node >/dev/null\n# then node c.js\n[ -x /usr/bin/node ]\n" >"$rootfs/usr/bin/w"; chmod 755 "$rootfs/usr/bin/w"'
+case_defect binary-tagged 1 'rootfs: osi-edge binary' 'printf "META-\tbuild\t-tags=eventtrace\n" >>"$rootfs/usr/bin/osi-edge"'
+case_defect go-missing 1 'rootfs: osi-edge binary' ':' arm64 "$host_path"
+case_defect gui-changed 1 'rootfs: GUI' 'printf "changed\n" >"$rootfs/usr/lib/node-red/gui/index.html"'
+case_defect gui-file-missing 1 'rootfs: GUI' 'rm "$rootfs/usr/lib/node-red/gui/assets/app.js"'
+case_defect nginx-changed 1 'rootfs: nginx locations' 'printf "location /x {}\n" >>"$rootfs/etc/nginx/conf.d/node-red.locations"'
+case_defect firmware-old 1 'rootfs: firmware_version' 'sed -i "s/1.0.0/0.9.0/" "$rootfs/etc/uci-defaults/96_osi_server_config"'
+case_defect seed-changed 1 'rootfs: seed database' 'printf "changed\n" >>"$rootfs/usr/share/db/farming.db"'
+case_defect manifest-changed 1 'rootfs: migration manifest' 'printf "{}\n" >"$rootfs/usr/share/osi-edge/CHECKSUMS.json"'
+case_defect pins-missing 1 'rootfs: release pins' ': >"$repo/edge/go/cmd/osi-edge/farm_boot_production.go"'
+case_defect codec-changed 1 'rootfs: codecs' 'printf "changed\n" >>"$rootfs/usr/share/node-red/codecs/a_decoder.js"'
+case_defect codec-against-source 1 'rootfs: codecs' 'printf "changed\n" >>"$repo/$OVERLAY/usr/share/node-red/codecs/a_decoder.js"'
+case_defect node-red-dir-extra 1 'rootfs: usr/share/node-red:' 'mkdir -p "$rootfs/usr/share/node-red/nodes"; : >"$rootfs/usr/share/node-red/nodes/n.js"'
+case_defect sqlite-missing 1 'rootfs: sqlite3' 'rm "$rootfs/usr/bin/sqlite3"'
+case_defect pgrep-missing 1 'rootfs: pgrep' 'rm "$rootfs/usr/bin/pgrep"; printf "no applet here\n" >"$rootfs/bin/busybox"'
+case_defect srv-mode 1 'rootfs: srv/node-red' 'chmod 755 "$rootfs/srv/node-red"'
+case_defect srv-symlink 1 'rootfs: srv/node-red' 'rm -r "$rootfs/srv/node-red"; ln -s /elsewhere "$rootfs/srv/node-red"'
+case_defect edge-link-missing 1 'rootfs: etc/rc.d/S99osi-edge' 'rm "$rootfs/etc/rc.d/S99osi-edge"'
+case_defect fresh-record-ships 1 'rootfs: file that must not ship' ': >"$rootfs/etc/osi-bootstrap.fresh-install"'
+case_defect stamp-ships 1 'rootfs: file that must not ship' ': >"$rootfs/etc/osi-bootstrap.done"'
+case_defect node-red-link 1 'rootfs: node-red start link' ': >"$rootfs/etc/rc.d/S99node-red"'
+case_defect caller-without-provision 1 'rootfs: first-boot caller' 'printf "#!/bin/sh\n" >"$rootfs/etc/init.d/osi-bootstrap"'
+case_defect chirpstack-missing 1 'rootfs: chirpstack' 'rm "$rootfs/usr/bin/chirpstack"'
+case_defect wrong-goarch 1 'usage' ':' mips
+
+# ---- the source checks
+case_defect source-line-twice 1 'source: chirpstack sqlite line' 'printf "%s\n%s\n" "$SQLITE" "$SQLITE" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
+case_defect source-line-unlocked 1 'source: chirpstack sqlite line' 'printf "%s\n" "$(printf "%s" "$SQLITE" | sed "s/--locked //")" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
+case_defect source-profile-node 1 'source: bcm2711 node packages' 'printf "CONFIG_PACKAGE_node=y\n" >>"$repo/conf/full_raspberrypi_bcm27xx_bcm2711/.config"'
+case_defect source-profile-no-edge 1 'source: bcm2712 osi-edge' 'sed -i "/CONFIG_PACKAGE_osi-edge=y/d" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
+case_defect source-overlay-keeps-node 1 'source: overlay' ': >"$repo/$OVERLAY/usr/share/flows.json"'
+case_defect source-overlay-node-red-extra 1 'source: overlay node-red' 'mkdir -p "$repo/$OVERLAY/usr/share/node-red/nodes"; : >"$repo/$OVERLAY/usr/share/node-red/nodes/n.js"'
+case_defect source-caller-runs-node 1 'source: first-boot caller' 'printf "node /a.js\n" >>"$repo/$OVERLAY/etc/uci-defaults/95_osi_bootstrap_enable"'
+
+# ---- a scan that cannot run is a finding, not a pass
+broken="$work/verifier-broken.sh"
+# The whole scan program gives way to a complete string that no awk can run,
+# in a script the shell still parses: the failure must come from the scan,
+# not from the verifier itself. The apostrophe is written as character 39 so
+# that this program needs none.
+awk '
+	index($0, "NODE_AWK=" sprintf("%c", 39)) == 1 { printf "NODE_AWK=%c(%c\n", 39, 39; skip = 1; next }
+	skip && $0 == "}" sprintf("%c", 39) { skip = 0; next }
+	skip { next }
+	{ print }' "$VERIFIER" >"$broken"
+cmp -s "$VERIFIER" "$broken" && fail broken-scan "the broken copy is the verifier"
+status=0
+sh "$broken" --source "$base_repo" >"$work/out" 2>"$work/err" || status=$?
+if [ "$status" = 1 ] && grep -q 'FAIL source: first-boot caller' "$work/out" "$work/err"; then
+	passed=$((passed + 1))
+else
+	fail broken-scan "a verifier whose scan cannot run must fail the caller check (exit $status)"
+fi
+
+printf 'verify-go-image test: %d checks in the whole stand-in, %d cases passed, %d failed\n' "$checks_whole" "$passed" "$failed"
+[ "$failed" = 0 ]
