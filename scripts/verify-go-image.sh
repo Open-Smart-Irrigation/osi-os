@@ -1,6 +1,9 @@
 #!/bin/sh
 # Checks a Go-only image: its source tree, and a built root filesystem against
-# that tree. Every check prints one line; the exit status is 1 when any fails.
+# that tree. Every check counts, and most print one line. A group of paths that
+# must be absent prints a line for each one that is present, and counts as one
+# check that prints nothing when all are absent. The exit status is 1 when any
+# check fails.
 #
 # Usage:
 #   verify-go-image.sh --source REPO_ROOT
