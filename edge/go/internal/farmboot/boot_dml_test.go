@@ -28,7 +28,7 @@ import (
 
 const (
 	bootJSONPath = "../../../boot/sync-init-fn.generated.json"
-	bootJSONSHA  = "0c9f89b9ea8369028f9ce58817477ec148b97563182675687425e167e5908a0d"
+	bootJSONSHA  = "e7b6d24d6e0c114467967da8196b0161722fb00fa9eb60af611429735be20031"
 	bootFuncSHA  = "fc95ee3765f262acda8d06cfd2d20a8f35094bf65567e425ca631665fb41453e"
 	dmlGateway   = "0016C001F1000001"
 	dmlPeer      = "00AA00BB00CC00DD"

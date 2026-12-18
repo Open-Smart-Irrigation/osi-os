@@ -20,26 +20,19 @@ func (b *backend) publishKiwiTelemetry(_ context.Context, uplink ingest.Uplink) 
 		return err
 	}
 	profileID, profileName := info.Get("deviceProfileId"), info.Get("deviceProfileName")
-	kiwiLike := isKiwiProfile(profileID, profileName)
-	if !kiwiLike {
-		id := jsvalue.Trim(profileID.OrEmpty().MustString())
-		name := jsvalue.Upper(profileName.OrEmpty().MustString())
-		// These recognized profiles have separate branches in Build Telemetry.
-		if matchesProfileID(id, "CHIRPSTACK_PROFILE_SDI12", "CHIRPSTACK_PROFILE_LSN50",
-			"CHIRPSTACK_PROFILE_STREGA", "CHIRPSTACK_PROFILE_STREGA_GEN2") ||
-			strings.Contains(name, "SDI-12") || strings.Contains(name, "SDI12") ||
-			strings.Contains(name, "LSN50") || strings.Contains(name, "DRAGINO") ||
-			strings.Contains(name, "STREGA") {
-			return nil
-		}
+	deviceType := kiwiTelemetryType(profileID, profileName)
+	if deviceType == "" {
+		return nil
 	}
 	decoded := event.Get("object")
 	wm1 := kiwiTelemetryKPa(decoded, "swt_wm1", "watermark1_frequency")
 	wm2 := kiwiTelemetryKPa(decoded, "swt_wm2", "watermark2_frequency")
-	if !kiwiLike && wm1.Kind == jsvalue.Null && wm2.Kind == jsvalue.Null {
+	// An unrecognized profile publishes only with a WATERMARK value.
+	if deviceType == "KIWI_SENSOR" && !isKiwiProfile(profileID, profileName) &&
+		wm1.Kind == jsvalue.Null && wm2.Kind == jsvalue.Null {
 		return nil
 	}
-	topic, value := kiwiTelemetry(event, info, uplink.Received, wm1, wm2)
+	topic, value := kiwiTelemetry(event, info, uplink.Received, deviceType, wm1, wm2)
 	payload, err := jsvalue.Stringify(value)
 	if err != nil {
 		return err
@@ -50,7 +43,32 @@ func (b *backend) publishKiwiTelemetry(_ context.Context, uplink ingest.Uplink) 
 	return b.cloud.Publish(topic, payload)
 }
 
-func kiwiTelemetry(event, info jsvalue.Value, now time.Time, wm1, wm2 jsvalue.Value) (string, jsvalue.Value) {
+// kiwiTelemetryType is Build Telemetry's deviceType for the profiles this
+// publisher serves; "" for a profile whose branch Go does not publish yet.
+// getProfileKind tests SDI-12 before LSN50 and STREGA. An SDI-12 uplink takes
+// the KIWI payload with its own deviceType and is sent even without
+// WATERMARK values.
+func kiwiTelemetryType(profileID, profileName jsvalue.Value) string {
+	if isKiwiProfile(profileID, profileName) {
+		return "KIWI_SENSOR"
+	}
+	id := jsvalue.Trim(profileID.OrEmpty().MustString())
+	name := jsvalue.Upper(profileName.OrEmpty().MustString())
+	switch {
+	case matchesProfileID(id, "CHIRPSTACK_PROFILE_SDI12") ||
+		strings.Contains(name, "SDI-12") || strings.Contains(name, "SDI12"):
+		return "DRAGINO_SDI12"
+	case matchesProfileID(id, "CHIRPSTACK_PROFILE_LSN50") ||
+		strings.Contains(name, "LSN50") || strings.Contains(name, "DRAGINO"):
+		return "" // Build Telemetry's LSN50 branch: item 8.
+	case matchesProfileID(id, "CHIRPSTACK_PROFILE_STREGA", "CHIRPSTACK_PROFILE_STREGA_GEN2") ||
+		strings.Contains(name, "STREGA"):
+		return "" // Build Telemetry's STREGA branch: item 8.
+	}
+	return "KIWI_SENSOR"
+}
+
+func kiwiTelemetry(event, info jsvalue.Value, now time.Time, deviceType string, wm1, wm2 jsvalue.Value) (string, jsvalue.Value) {
 	gateway := os.Getenv("DEVICE_EUI")
 	if gateway == "" {
 		gateway = "UNKNOWN"
@@ -71,7 +89,7 @@ func kiwiTelemetry(event, info jsvalue.Value, now time.Time, wm1, wm2 jsvalue.Va
 	}
 	fields := []jsvalue.Field{
 		jsvalue.Property("deviceEui", jsvalue.Str(jsvalue.Upper(jsvalue.Trim(sensor.MustString())))),
-		jsvalue.Property("deviceType", jsvalue.Str("KIWI_SENSOR")),
+		jsvalue.Property("deviceType", jsvalue.Str(deviceType)),
 		jsvalue.Property("timestamp", stamp),
 		jsvalue.Property("swt_wm1", wm1),
 		jsvalue.Property("swt_wm2", wm2),

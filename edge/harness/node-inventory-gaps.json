@@ -1,6 +1,6 @@
 {
   "schema": "osi-node-inventory-gaps/2",
-  "version": 4,
+  "version": 5,
   "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
   "pins": {
     "node": {
@@ -274,9 +274,30 @@
           ]
         },
         {
-          "key": "telemetry-other-profiles",
+          "key": "telemetry-sdi12",
           "node": "8809bb5239dfb3d4",
-          "effect": "Build Telemetry publishes STREGA, SDI-12 and LSN50 uplinks to devices/<eui>/telemetry, excluding LSN50 fPort 11 and unread Chameleon IM6 V3 frames",
+          "effect": "Build Telemetry sends DRAGINO_SDI12 readings without WATERMARK values to devices/<eui>/telemetry. Go requires the MQTT password and no pending account or identity work.",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:142",
+              "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/kiwi_telemetry.go:60",
+              "text": "return \"DRAGINO_SDI12\""
+            }
+          ]
+        },
+        {
+          "key": "telemetry-strega",
+          "node": "8809bb5239dfb3d4",
+          "effect": "Build Telemetry publishes STREGA_VALVE uplinks (state, battery, environment, alarms) to devices/<eui>/telemetry",
+          "go": []
+        },
+        {
+          "key": "telemetry-lsn50",
+          "node": "8809bb5239dfb3d4",
+          "effect": "Build Telemetry publishes LSN50 uplinks with dendrometer and Chameleon fields to devices/<eui>/telemetry, excluding LSN50 fPort 11 and unread Chameleon IM6 V3 frames",
           "go": []
         }
       ]
@@ -388,8 +409,32 @@
         {
           "key": "identify-reply",
           "node": "sdi12-identify-fn",
-          "effect": "FPort 100 identify replies (sdi12-commissioning handleIdentifyReply), the identify trigger and its downlink; sdi12-write-fn also links to the identify trigger on first join (link out sdi12-firstjoin-link-out, where the wired trace ends)",
-          "go": []
+          "effect": "FPort 100 identify replies (sdi12-commissioning handleIdentifyReply): discovery advances to Identify and sends its downlink to the local ChirpStack broker; an Identify reply sets the probe profile or unmatched",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/sdi12_ingest.go:116",
+              "text": "return s.identifyReply(b, ctx, up, now)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/sdi12_identify.go:162",
+              "text": "b.ingest.Publish(topic, []byte(payload))"
+            }
+          ]
+        },
+        {
+          "key": "first-join-identify",
+          "node": "sdi12-firstjoin-link-out",
+          "effect": "sdi12-write-fn links an unconfigured Sentek probe's first stored reading to the identify trigger (link out sdi12-firstjoin-link-out, where the wired trace ends), which starts discovery",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/sdi12_ingest.go:238",
+              "text": "b.sdi12FirstJoin(ctx, up.eui, row)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/sdi12_identify.go:323",
+              "text": "b.sdi12TriggerFromUplink(ctx, jsvalue.Upper(eui), app, nil)"
+            }
+          ]
         }
       ]
     },
@@ -759,42 +804,6 @@
       "plan": "item 8: Kiwi downlinks"
     },
     {
-      "id": "http PUT /api/devices/:deveui/sdi12/config",
-      "family": "http",
-      "category": "missing",
-      "node": "sdi12-config-http",
-      "source": "flows.json#sdi12-config-http (Device Management)",
-      "reason": "no Go registration for this method and path (SDI-12)",
-      "plan": "item 9: SDI-12"
-    },
-    {
-      "id": "http POST /api/devices/:deveui/sdi12/identify",
-      "family": "http",
-      "category": "missing",
-      "node": "sdi12-identify-http",
-      "source": "flows.json#sdi12-identify-http (Device Management)",
-      "reason": "no Go registration for this method and path (SDI-12)",
-      "plan": "item 9: SDI-12"
-    },
-    {
-      "id": "http POST /api/devices/:deveui/sdi12/recipe/apply",
-      "family": "http",
-      "category": "missing",
-      "node": "sdi12-recipe-apply-http",
-      "source": "flows.json#sdi12-recipe-apply-http (Device Management)",
-      "reason": "no Go registration for this method and path (SDI-12 recipe apply)",
-      "plan": "item 9: SDI-12"
-    },
-    {
-      "id": "http POST /api/devices/:deveui/sdi12/recipe/rollback",
-      "family": "http",
-      "category": "missing",
-      "node": "sdi12-recipe-rollback-http",
-      "source": "flows.json#sdi12-recipe-rollback-http (Device Management)",
-      "reason": "no Go registration for this method and path (SDI-12 recipe rollback)",
-      "plan": "item 9: SDI-12"
-    },
-    {
       "id": "http POST /api/system/reboot",
       "family": "http",
       "category": "missing",
@@ -919,24 +928,6 @@
       "source": "flows.json#support-delivery-tick (OSI-Server Cloud Integration)",
       "reason": "no production Go timer fires this inject (every 300 s): no registerTimer or registerCalendarTimer of this name in stock Go at 2bd255ff6 and no edge/harness/timers.json entry maps one to it",
       "plan": "item 11: support delivery timer, weather provider tick"
-    },
-    {
-      "id": "timer sdi12-recipe-poll-inject",
-      "family": "timer",
-      "category": "missing",
-      "node": "sdi12-recipe-poll-inject",
-      "source": "flows.json#sdi12-recipe-poll-inject (Sensor_SDI12)",
-      "reason": "no production Go timer fires this inject (every 60 s): no registerTimer or registerCalendarTimer of this name in stock Go at 2bd255ff6 and no edge/harness/timers.json entry maps one to it",
-      "plan": "item 9: SDI-12"
-    },
-    {
-      "id": "timer sdi12-archive-retention-tick",
-      "family": "timer",
-      "category": "missing",
-      "node": "sdi12-archive-retention-tick",
-      "source": "flows.json#sdi12-archive-retention-tick (Sensor_SDI12)",
-      "reason": "no production Go timer fires this inject (every 60 s): no registerTimer or registerCalendarTimer of this name in stock Go at 2bd255ff6 and no edge/harness/timers.json entry maps one to it",
-      "plan": "item 9: SDI-12"
     },
     {
       "id": "timer weather-provider-tick",
@@ -1113,14 +1104,24 @@
       "plan": "not an item of plan v2"
     },
     {
-      "id": "mqtt-in #983d2de5486eeb4d telemetry-other-profiles",
+      "id": "mqtt-in #983d2de5486eeb4d telemetry-strega",
       "family": "mqtt-in",
       "category": "missing",
       "node": "983d2de5486eeb4d",
       "effectNode": "8809bb5239dfb3d4",
       "source": "flows.json#983d2de5486eeb4d (OSI-Server Cloud Integration)",
-      "reason": "Build Telemetry returns the STREGA_VALVE message at lines 137–162 and the SDI-12 and eligible LSN50 messages at lines 164–291 (exclusions at 136). The only stock Go publisher for that topic, publishKiwiTelemetry, returns nil for these profiles at edge/go/cmd/osi-edge/kiwi_telemetry.go:27-33.",
-      "plan": "not an item of plan v2"
+      "reason": "Build Telemetry returns the STREGA_VALVE message at lines 137–162. The only stock Go publisher for that topic, publishKiwiTelemetry, returns nil for STREGA profiles at edge/go/cmd/osi-edge/kiwi_telemetry.go:61-63.",
+      "plan": "item 8: Build Telemetry STREGA branch"
+    },
+    {
+      "id": "mqtt-in #983d2de5486eeb4d telemetry-lsn50",
+      "family": "mqtt-in",
+      "category": "missing",
+      "node": "983d2de5486eeb4d",
+      "effectNode": "8809bb5239dfb3d4",
+      "source": "flows.json#983d2de5486eeb4d (OSI-Server Cloud Integration)",
+      "reason": "Build Telemetry returns the eligible LSN50 message at lines 164–291 (exclusions at 136). The only stock Go publisher for that topic, publishKiwiTelemetry, returns nil for LSN50 profiles at edge/go/cmd/osi-edge/kiwi_telemetry.go:58-60.",
+      "plan": "item 8: Build Telemetry LSN50 branch"
     },
     {
       "id": "mqtt-in #lsn50-mqtt-in watermark-ingest",
@@ -1129,7 +1130,7 @@
       "node": "lsn50-mqtt-in",
       "effectNode": "watermark-ingest-fn",
       "source": "flows.json#lsn50-mqtt-in (Sensor_LSN50)",
-      "reason": "no stock Go code writes watermark_readings from an uplink (no INSERT INTO watermark_readings at 2bd255ff6), and publishKiwiTelemetry skips LSN50 profiles (edge/go/cmd/osi-edge/kiwi_telemetry.go:28)",
+      "reason": "no stock Go code writes watermark_readings from an uplink (no INSERT INTO watermark_readings at 2bd255ff6), and publishKiwiTelemetry skips LSN50 profiles (edge/go/cmd/osi-edge/kiwi_telemetry.go:58-60)",
       "plan": "not an item of plan v2"
     },
     {
@@ -1151,16 +1152,6 @@
       "source": "flows.json#c571729fb2943059 (Sensor_UC512)",
       "reason": "no Go uplink handler for UC512 (edge/go/cmd/osi-edge/main.go:119-138 registers kiwi, s2120, lorain, lsn50, lsn50 dendrometer, sdi12, radio, kiwi telemetry and strega). rul.0005 holds full UC512 control, not storing its uplinks, so this is not listed as a hold",
       "plan": "not an item of plan v2"
-    },
-    {
-      "id": "mqtt-in #sdi12-mqtt-in identify-reply",
-      "family": "mqtt-in",
-      "category": "missing",
-      "node": "sdi12-mqtt-in",
-      "effectNode": "sdi12-identify-fn",
-      "source": "flows.json#sdi12-mqtt-in (Sensor_SDI12)",
-      "reason": "Go SDI-12 ingest ignores identify replies (edge/go/cmd/osi-edge/sdi12_ingest.go:113) and has no identify downlink",
-      "plan": "item 9: SDI-12"
     }
   ]
 }

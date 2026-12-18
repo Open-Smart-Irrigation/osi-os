@@ -15,5 +15,7 @@
   "command-ack-flush": { "node-red": "command-ack-flush-inject", "cadence": "30 s" },
   "sync-token-refresh": { "node-red": "sync-refresh-inject", "cadence": "3600 s" },
   "sync-bootstrap": { "node-red": "sync-bootstrap-inject", "cadence": "21600 s" },
-  "journal-v2-replication": { "node-red": "journal-v2-replication-tick", "cadence": "30 s" }
+  "journal-v2-replication": { "node-red": "journal-v2-replication-tick", "cadence": "30 s" },
+  "sdi12-recipe-poll-inject": { "node-red": "sdi12-recipe-poll-inject", "cadence": "60 s" },
+  "sdi12-archive-retention-tick": { "node-red": "sdi12-archive-retention-tick", "cadence": "60 s" }
 }

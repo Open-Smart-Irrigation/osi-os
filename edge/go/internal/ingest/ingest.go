@@ -147,12 +147,41 @@ func (s *Service) Start(ctx context.Context, brokerURL, clientID string, beforeD
 		}
 		s.readyOnce.Do(func() { close(s.ready) })
 	})
-	s.client = mqtt.NewClient(opts)
+	client := mqtt.NewClient(opts)
+	s.mu.Lock()
+	s.client = client
+	s.mu.Unlock()
 	// A persistent session can deliver PUBLISH immediately after CONNACK,
 	// before OnConnect runs or the broker handles the new SUBSCRIBE.
-	s.client.AddRoute(Topic, s.receive)
-	s.client.Connect()
+	client.AddRoute(Topic, s.receive)
+	client.Connect()
 	return nil
+}
+
+// ErrNotConnected is Publish's refusal while the local client is not started
+// or not connected.
+var ErrNotConnected = errors.New("local MQTT not connected")
+
+const publishTimeout = 5 * time.Second
+
+// Publish sends one QoS 0, non-retained message on the local broker
+// connection, as the flows' mqtt out nodes on the uplink broker do (the SDI-12
+// identify and device downlinks to ChirpStack). QoS 0 has no acknowledgement:
+// it waits only for the write. Like the pinned Node-RED 3.1.15 broker node,
+// whose publish does nothing while disconnected, it keeps nothing; the
+// caller logs the refusal.
+func (s *Service) Publish(topic string, payload []byte) error {
+	s.mu.Lock()
+	client := s.client
+	s.mu.Unlock()
+	if client == nil || !client.IsConnectionOpen() {
+		return ErrNotConnected
+	}
+	token := client.Publish(topic, 0, false, payload)
+	if !token.WaitTimeout(publishTimeout) {
+		return fmt.Errorf("local MQTT publish to %s: no write within %s", topic, publishTimeout)
+	}
+	return token.Error()
 }
 
 type localConnection struct {
@@ -394,10 +423,11 @@ func (s *Service) Settle() {
 func (s *Service) Stop() {
 	s.mu.Lock()
 	s.stopped = true
+	client := s.client
 	s.mu.Unlock()
 	s.cancel()
-	if s.client != nil {
-		s.client.Disconnect(1)
+	if client != nil {
+		client.Disconnect(1)
 	}
 	s.receivers.Wait()
 	close(s.queue)

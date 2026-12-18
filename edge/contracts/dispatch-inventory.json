@@ -69,7 +69,7 @@
     "Cloud MQTT: `.cloud.Publish(`, `.cloud.PublishAwait(` and `cloudmqtt.Start(` (cloud-mqtt).",
     "Outbox: `INSERT INTO sync_outbox`, and any INSERT, UPDATE, DELETE or upsert on a table whose trigger in `database/seed-blank.sql` inserts into sync_outbox (outbox). History: writes to a table whose trigger inserts into sync_history_dirty_keys (history).",
     "Files: `os.WriteFile`, `os.CreateTemp`, `os.Rename`, `os.Remove` and similar (file-write; hold-file when the path names a recovery hold or lock).",
-    "Expected absent: local MQTT publishes and hold-file writes. A Go site for either fails the scan.",
+    "Local MQTT: `c.Publish(`, `client.Publish(` and `mqtt.Publish(` in packages ingest and main (local-mqtt). Expected absent: hold-file writes. A Go site fails the scan.",
     "The call graph is name-based and over-approximates: a function name resolves to every Go function the call form allows. An entry that shares a handler with another route (GET schedules, login) therefore has an entry of its own whose checks show the branch that keeps it away from the effect.",
     "Shared entries (kind shared) cover a sink function many entry points reach, such as the auth secret write. The walk stops at a shared function and the shared entry carries its checks."
   ],
@@ -4516,6 +4516,390 @@
           "probe": "edge/harness/scenarios/080-cloud-mqtt.json#gated-uplink",
           "status": "ok",
           "note": "Node-RED calls it from the guard node in front of every cloud MQTT out node (account-cloud-guard-*); Go calls it inside Client.Publish."
+        }
+      ]
+    },
+    {
+      "id": "sdi12-config",
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/devices/:deveui/sdi12/config",
+        "go": "edge/go/cmd/osi-edge/sdi12_routes.go:179",
+        "goExcerpt": "func (b *backend) putSDI12Config("
+      },
+      "effects": [
+        "outbox",
+        "deployment-state"
+      ],
+      "boundary": "devices SDI-12 layout update (outbox through trg_sync_devices_outbox_au when linked) and the desired recipe in sdi12_recipe_deployments. No ChirpStack call.",
+      "checks": [
+        {
+          "id": "scope-guard",
+          "what": "Scoped: Fresh Device Config Scope with the unassigned-owner rule for soil sensors, before any write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14281",
+          "jsExcerpt": "{\\\"method\\\":\\\"PUT\\\",\\\"suffix\\\":\\\"/sdi12/config\\\",\\\"index\\\":24,\\\"allowUnassignedOwner\\\":true}",
+          "go": "edge/go/cmd/osi-edge/sdi12_routes.go:182",
+          "goExcerpt": "if !b.deviceConfigGuard(w, r, p, \"/sdi12/config\", b.assertSoilDepthAccess) {",
+          "order": 1,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#config-other-owner",
+          "status": "ok"
+        },
+        {
+          "id": "bearer-owner",
+          "what": "Legacy: bearer token and the caller's own device (401, 404); a DRAGINO_SDI12 device only (409)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12666",
+          "jsExcerpt": "'SELECT deveui, type_id FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1'",
+          "go": "edge/go/cmd/osi-edge/sdi12_routes.go:118",
+          "goExcerpt": "query = \"SELECT deveui, type_id FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1\"",
+          "order": 2,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#config-no-bearer",
+          "status": "ok"
+        },
+        {
+          "id": "layout",
+          "what": "Layout validated and compiled before any write (400)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/index.js:66",
+          "jsExcerpt": "if (!validated.ok) throw commissioningError(400, 'invalid_layout');",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:101",
+          "goExcerpt": "return canonical, sdi12Fail(400, \"invalid_layout\")",
+          "order": 3,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#config-empty-sensors",
+          "status": "ok"
+        },
+        {
+          "id": "in-progress",
+          "what": "A queueing or queued deployment refuses a new layout (409 deployment_in_progress)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/index.js:110",
+          "jsExcerpt": "if (deployment && ACTIVE_STATUSES.has(deployment.status)) {",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:119",
+          "goExcerpt": "if exists && sdi12Active(deployment.Get(\"status\")) {",
+          "order": 4,
+          "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#config-while-queued",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "sdi12-recipe-apply",
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/devices/:deveui/sdi12/recipe/apply",
+        "go": "edge/go/cmd/osi-edge/sdi12_routes.go:454",
+        "goExcerpt": "func (b *backend) postSDI12RecipeApply("
+      },
+      "effects": [
+        "enqueue",
+        "deployment-state"
+      ],
+      "boundary": "Confirmed FPort 2 recipe frames on the device queue; deployment claim and settlement in sdi12_recipe_deployments.",
+      "checks": [
+        {
+          "id": "bearer-owner",
+          "what": "Legacy: bearer token and the caller's own device (401, 404) before any claim",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12666",
+          "jsExcerpt": "'SELECT deveui, type_id FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1'",
+          "go": "edge/go/cmd/osi-edge/sdi12_routes.go:118",
+          "goExcerpt": "query = \"SELECT deveui, type_id FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1\"",
+          "order": 1,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#apply-no-bearer",
+          "status": "ok"
+        },
+        {
+          "id": "desired",
+          "what": "A desired recipe must exist and match the saved layout (409 desired_recipe_missing, desired_recipe_mismatch)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/index.js:191",
+          "jsExcerpt": "throw commissioningError(409, 'desired_recipe_missing');",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:203",
+          "goExcerpt": "return sdi12Fail(409, \"desired_recipe_missing\")",
+          "order": 2,
+          "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#apply-before-config",
+          "status": "ok"
+        },
+        {
+          "id": "in-progress",
+          "what": "A queueing or queued deployment is not claimed again (409 deployment_in_progress)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/index.js:193",
+          "jsExcerpt": "if (ACTIVE_STATUSES.has(deployment.status)) {\n      throw commissioningError(409, 'deployment_in_progress');\n    }\n    if (deployment.desired_layout_hash",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:205",
+          "goExcerpt": "if sdi12Active(deployment.Get(\"status\")) {\n\t\t\treturn sdi12Fail(409, \"deployment_in_progress\")\n\t\t}\n\t\tif !sdi12Is(deployment.Get(\"desired_layout_hash\")",
+          "order": 3,
+          "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#apply-in-progress",
+          "status": "ok"
+        },
+        {
+          "id": "queue-empty",
+          "what": "The device queue is read first; a nonempty queue or a read failure enqueues nothing (409 device_queue_not_empty, 500)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/index.js:290",
+          "jsExcerpt": "await settleApplyPreflightFailure(db, deveui, claim, now, 'device_queue_not_empty');",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:358",
+          "goExcerpt": "return jsvalue.Value{}, sdi12Either(preflight(\"device_queue_not_empty\"), sdi12Fail(409, \"device_queue_not_empty\"))",
+          "order": 4,
+          "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#apply-busy-queue",
+          "status": "ok"
+        },
+        {
+          "id": "enqueue",
+          "what": "Each frame is a confirmed FPort 2 item; any trimmed nonempty queue id is accepted, a blank one stops the apply",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/index.js:305",
+          "jsExcerpt": "      if (!id) throw Object.assign(new Error('missing queue id'), { code: 'UNKNOWN' });\n      ids.push(id);\n    }\n  } catch (error) {\n    const bounded = chirpStackFailure(error);\n    await settleApplyFailure",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:306",
+          "goExcerpt": "if err != nil || id == \"\" {",
+          "order": 5,
+          "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#apply",
+          "status": "ok"
+        },
+        {
+          "id": "partial",
+          "what": "A failure after accepted frames leaves the deployment degraded with their queue ids; none accepted leaves not_applied",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/index.js:258",
+          "jsExcerpt": "async function settleApplyFailure(db, deveui, claim, ids, now, code) {",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:265",
+          "goExcerpt": "func (b *backend) sdi12SettleFailure(",
+          "order": 6,
+          "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#apply-partial",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "sdi12-recipe-rollback",
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/devices/:deveui/sdi12/recipe/rollback",
+        "go": "edge/go/cmd/osi-edge/sdi12_routes.go:458",
+        "goExcerpt": "func (b *backend) postSDI12RecipeRollback("
+      },
+      "effects": [
+        "enqueue",
+        "outbox",
+        "deployment-state"
+      ],
+      "boundary": "The last compatible recipe re-queued as confirmed FPort 2 frames; the devices layout restored (outbox through trg_sync_devices_outbox_au when linked).",
+      "checks": [
+        {
+          "id": "bearer-owner",
+          "what": "Legacy: bearer token and the caller's own device (401, 404) before any claim",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12666",
+          "jsExcerpt": "'SELECT deveui, type_id FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1'",
+          "go": "edge/go/cmd/osi-edge/sdi12_routes.go:118",
+          "goExcerpt": "query = \"SELECT deveui, type_id FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1\"",
+          "order": 1,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#rollback-no-bearer",
+          "status": "ok"
+        },
+        {
+          "id": "compatible",
+          "what": "A compatible recipe must exist (409 compatible_recipe_unavailable)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/index.js:335",
+          "jsExcerpt": "throw commissioningError(409, 'compatible_recipe_unavailable');",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:394",
+          "goExcerpt": "return sdi12Fail(409, \"compatible_recipe_unavailable\")",
+          "order": 2,
+          "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#rollback-without-compatible",
+          "status": "ok"
+        },
+        {
+          "id": "in-progress",
+          "what": "A queueing or queued deployment is not rolled back (409 deployment_in_progress)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/index.js:337",
+          "jsExcerpt": "if (ACTIVE_STATUSES.has(deployment.status)) {\n      throw commissioningError(409, 'deployment_in_progress');\n    }\n    let compatible;",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:396",
+          "goExcerpt": "if sdi12Active(deployment.Get(\"status\")) {\n\t\t\treturn sdi12Fail(409, \"deployment_in_progress\")\n\t\t}\n\t\tcompatible, ok :=",
+          "order": 3,
+          "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#rollback-in-progress",
+          "status": "ok"
+        },
+        {
+          "id": "enqueue-restore",
+          "what": "Frames queued as for apply; once queued, the compatible layout is written back to devices",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/index.js:377",
+          "jsExcerpt": "async function finishRollbackDeployment(db, deveui, claim, ids, now, deadline) {",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:456",
+          "goExcerpt": "changed, err := sdi12Changed(tx.ExecContext(ctx, \"UPDATE devices SET sdi12_probe_profile = ?, sdi12_probe_status = ?, \"+",
+          "order": 4,
+          "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#rollback",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "sdi12-identify",
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/devices/:deveui/sdi12/identify",
+        "go": "edge/go/cmd/osi-edge/sdi12_routes.go:492",
+        "goExcerpt": "func (b *backend) postSDI12Identify("
+      },
+      "effects": [
+        "outbox",
+        "identify-attempt",
+        "local-downlink"
+      ],
+      "boundary": "Identify attempt row and devices status (outbox through trg_sync_devices_outbox_au when linked); the downlink is a local ChirpStack broker publish (local-mqtt sink in ingest (Service).Publish), QoS 0, not retained.",
+      "checks": [
+        {
+          "id": "scope-guard",
+          "what": "Scoped: Fresh Device Config Scope before any write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14281",
+          "jsExcerpt": "{\\\"method\\\":\\\"POST\\\",\\\"suffix\\\":\\\"/sdi12/identify\\\",\\\"index\\\":23}",
+          "go": "edge/go/cmd/osi-edge/sdi12_routes.go:495",
+          "goExcerpt": "if !b.deviceConfigGuard(w, r, p, \"/sdi12/identify\", b.assertFreshDeviceAccess) {",
+          "order": 1,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#identify-other-owner",
+          "status": "ok"
+        },
+        {
+          "id": "bearer-owner",
+          "what": "Legacy: bearer token and the caller's own device (401, 404); a DRAGINO_SDI12 device without a Tensiomark layout (409)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/identify-handler.js:117",
+          "jsExcerpt": "      msg.payload = { message: 'Device is not a DRAGINO_SDI12 soil node' };",
+          "go": "edge/go/cmd/osi-edge/sdi12_routes.go:506",
+          "goExcerpt": "query = \"SELECT deveui, type_id, chirpstack_app_id, sdi12_channel_layout_json FROM devices WHERE deveui = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1\"",
+          "order": 2,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#identify-no-bearer",
+          "status": "ok"
+        },
+        {
+          "id": "app-fallback",
+          "what": "A device without a ChirpStack application id takes CHIRPSTACK_APP_SENSORS, written to devices",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/identify-handler.js:125",
+          "jsExcerpt": "await db.run('UPDATE devices SET chirpstack_app_id = ? WHERE deveui = ?', [fallbackAppId, deveui]);",
+          "go": "edge/go/cmd/osi-edge/sdi12_routes.go:537",
+          "goExcerpt": "if fallback := jsvalue.Trim(os.Getenv(\"CHIRPSTACK_APP_SENSORS\")); fallback != \"\" {",
+          "order": 3,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#identify-route",
+          "status": "ok"
+        },
+        {
+          "id": "attempt",
+          "what": "The attempt row and pending_identify status are written before the downlink",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/identify-handler.js:247",
+          "jsExcerpt": "'INSERT INTO sdi12_identify_attempts (deveui, stage, discovered_address, requested_at, updated_at) ' +",
+          "go": "edge/go/cmd/osi-edge/sdi12_identify.go:132",
+          "goExcerpt": "if _, err := tx.ExecContext(ctx, \"INSERT INTO sdi12_identify_attempts (deveui, stage, discovered_address, requested_at, updated_at) \"+",
+          "order": 4,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#identify-route",
+          "status": "ok"
+        },
+        {
+          "id": "downlink",
+          "what": "The ?! or aI! frame goes to application/<app>/device/<eui>/command/down on the local broker at QoS 0, not retained; a refused request sends nothing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12889-12895",
+          "jsExcerpt": "\"id\": \"sdi12-identify-mqtt-out\",",
+          "go": "edge/go/cmd/osi-edge/sdi12_identify.go:152",
+          "goExcerpt": "func (b *backend) sdi12SendIdentify(",
+          "order": 5,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#identify-route",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/internal/ingest/ingest.go:180",
+              "excerpt": "token := client.Publish(topic, 0, false, payload)"
+            }
+          ]
+        },
+        {
+          "id": "downlink-disconnected",
+          "what": "Local broker disconnected: the attempt is still recorded, nothing is sent and nothing is kept for a reconnect, as the pinned Node-RED mqtt out node drops a publish while disconnected",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12889-12895",
+          "jsExcerpt": "\"id\": \"sdi12-identify-mqtt-out\",",
+          "go": "edge/go/internal/ingest/ingest.go:177",
+          "goExcerpt": "if client == nil || !client.IsConnectionOpen() {",
+          "order": 6,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#identify-route",
+          "status": "ok",
+          "note": "The harness keeps the local broker connected; TestSDI12IdentifyDownlink (refs) stops the client.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sdi12_deploy_test.go:649",
+              "excerpt": "func TestSDI12IdentifyDownlink(t *testing.T) {"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sdi12-recipe-poll",
+      "entry": {
+        "kind": "timer",
+        "name": "sdi12-recipe-poll-inject",
+        "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:519",
+        "goExcerpt": "func (b *backend) sdi12RecipePoll("
+      },
+      "effects": [
+        "deployment-state"
+      ],
+      "boundary": "Queue drain and delivery deadline in sdi12_recipe_deployments; ChirpStack device queue reads only.",
+      "checks": [
+        {
+          "id": "cadence",
+          "what": "First run 15 s after start, then every 60 s",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12562-12575",
+          "jsExcerpt": "\"id\": \"sdi12-recipe-poll-inject\",",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:33",
+          "goExcerpt": "registerTimer(\"sdi12-recipe-poll-inject\", time.Minute, 15*time.Second, (*backend).sdi12RecipePoll)",
+          "order": 1,
+          "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#recipe-poll",
+          "status": "ok"
+        },
+        {
+          "id": "has-devices",
+          "what": "No SDI-12 deployment to watch: no ChirpStack read",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/index.js:635",
+          "jsExcerpt": "async function recipePollHasDevices({ db, flow, node }) {",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:501",
+          "goExcerpt": "func (b *backend) sdi12PollHasDevices(",
+          "order": 2,
+          "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#recipe-poll",
+          "status": "ok"
+        },
+        {
+          "id": "drain",
+          "what": "A queued deployment is drained when none of its ids is on the device queue, degraded at its deadline; a read failure leaves it",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/index.js:471",
+          "jsExcerpt": "async function pollDeployments(db, client, options) {",
+          "go": "edge/go/cmd/osi-edge/sdi12_deploy.go:531",
+          "goExcerpt": "func (b *backend) sdi12PollDeployments(",
+          "order": 3,
+          "probe": "edge/harness/scenarios/sdi12-recipe-deploy.json#recipe-poll-again",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "sdi12-archive-retention",
+      "entry": {
+        "kind": "timer",
+        "name": "sdi12-archive-retention-tick",
+        "go": "edge/go/cmd/osi-edge/sdi12_retention.go:73",
+        "goExcerpt": "func (b *backend) sdi12ArchiveRetention("
+      },
+      "effects": [
+        "archive-retention"
+      ],
+      "boundary": "Deletes expired sdi12_transmissions rows in batches and keeps the free-space pressure state in app_settings. No sync trigger on either table.",
+      "checks": [
+        {
+          "id": "cadence",
+          "what": "First run 45 s after start, then every 60 s",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12587-12600",
+          "jsExcerpt": "\"id\": \"sdi12-archive-retention-tick\",",
+          "go": "edge/go/cmd/osi-edge/sdi12_retention.go:42",
+          "goExcerpt": "registerTimer(\"sdi12-archive-retention-tick\", time.Minute, 45*time.Second, (*backend).sdi12ArchiveRetention)",
+          "order": 1,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#retention-tick",
+          "status": "ok"
+        },
+        {
+          "id": "batch",
+          "what": "Rows older than 365 days go eight at a time, oldest receipt first",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-archive/index.js:222",
+          "jsExcerpt": "function deleteBatch(db, cutoff, limit = RETENTION_BATCH_SIZE) {",
+          "go": "edge/go/cmd/osi-edge/sdi12_retention.go:198",
+          "goExcerpt": "deleted, err := sdi12DeleteBatch(ctx, conn, cutoff, sdi12RetentionBatch)",
+          "order": 2,
+          "probe": "edge/harness/scenarios/sdi12-commissioning.json#retention-tick-again",
+          "status": "ok"
         }
       ]
     }

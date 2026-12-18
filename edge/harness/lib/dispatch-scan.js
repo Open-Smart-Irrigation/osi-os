@@ -86,8 +86,9 @@ const SINK_EFFECTS = ['enqueue', 'flush', 'device-create', 'device-keys', 'devic
   'cloud-mqtt', 'local-mqtt', 'outbox', 'history', 'hold-file', 'file-write'];
 
 // Effects with no Go sink today. A hit means Go started doing something
-// Node-RED's boundary list has no row for.
-const EXPECTED_ABSENT = ['local-mqtt', 'hold-file'];
+// Node-RED's boundary list has no row for. local-mqtt left the list with the
+// SDI-12 Identify downlink (sdi12-identify-mqtt-out, QoS 0, not retained).
+const EXPECTED_ABSENT = ['hold-file'];
 
 // Tables whose triggers write sync_outbox (effect outbox) or
 // sync_history_dirty_keys (effect history), from the seed schema.

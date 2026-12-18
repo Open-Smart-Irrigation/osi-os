@@ -505,20 +505,24 @@ func TestSDI12IngestTensiomark(t *testing.T) {
 	})
 }
 
-func TestSDI12IngestPassiveOnly(t *testing.T) {
+// Item 9: a reading counts against a drained recipe deployment, and an FPort
+// 100 reply completes the pending Identify.
+func TestSDI12IngestCommissioning(t *testing.T) {
 	r := sdi12NewRig(t)
 	r.exec(`INSERT INTO sdi12_recipe_deployments(deveui,desired_version,desired_layout_hash,desired_recipe_json,status,queue_drained_at,updated_at)
 		VALUES (?,1,?, '{}','queued','2026-10-28T09:00:00.000Z','2026-10-28T09:00:00.000Z')`,
 		sdi12TestEUI, strings.Repeat("a", 64))
 	r.mustSend(sdi12TestFrame(1, sdi12TestRaw))
 	r.counts(1, 1, 0)
-	r.expect("SELECT status||' '||observed_count||' '||failed_observation_count FROM sdi12_recipe_deployments", "queued 0 0")
+	// The desired recipe is not this layout's: one failed observation.
+	r.expect("SELECT status||' '||observed_count||' '||failed_observation_count||' '||last_observed_at FROM sdi12_recipe_deployments",
+		"queued 0 1 2026-10-28T10:00:00.123Z")
 	r.exec("UPDATE devices SET sdi12_probe_profile=NULL, sdi12_channel_layout_json=NULL, sdi12_probe_status='pending_identify'")
 	r.exec(`INSERT INTO sdi12_identify_attempts(deveui,stage,requested_at,updated_at)
 		VALUES (?,'identifying','2026-10-28T09:00:00.000Z','2026-10-28T09:00:00.000Z')`, sdi12TestEUI)
 	const reply = "013SENTEK  XEPI  100"
 	r.mustSend(sdi12TestEnvelope(2, 100, map[string]any{"datas_sum": reply}, []byte(reply)))
-	r.expect("SELECT sdi12_probe_status FROM devices", "pending_identify")
-	r.expect("SELECT stage FROM sdi12_identify_attempts", "identifying")
+	r.expect("SELECT sdi12_probe_status||' '||sdi12_probe_profile||' '||sdi12_identity FROM devices", "identified SENTEK_ENVIROSCAN "+reply)
+	r.expect("SELECT stage||' '||updated_at FROM sdi12_identify_attempts", "identifying 2026-10-28T10:00:00.123Z")
 	r.counts(1, 1, 0)
 }

@@ -81,13 +81,13 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 - Cloud MQTT: `.cloud.Publish(`, `.cloud.PublishAwait(` and `cloudmqtt.Start(` (cloud-mqtt).
 - Outbox: `INSERT INTO sync_outbox`, and any INSERT, UPDATE, DELETE or upsert on a table whose trigger in `database/seed-blank.sql` inserts into sync_outbox (outbox). History: writes to a table whose trigger inserts into sync_history_dirty_keys (history).
 - Files: `os.WriteFile`, `os.CreateTemp`, `os.Rename`, `os.Remove` and similar (file-write; hold-file when the path names a recovery hold or lock).
-- Expected absent: local MQTT publishes and hold-file writes. A Go site for either fails the scan.
+- Local MQTT: `c.Publish(`, `client.Publish(` and `mqtt.Publish(` in packages ingest and main (local-mqtt). Expected absent: hold-file writes. A Go site fails the scan.
 - The call graph is name-based and over-approximates: a function name resolves to every Go function the call form allows. An entry that shares a handler with another route (GET schedules, login) therefore has an entry of its own whose checks show the branch that keeps it away from the effect.
 - Shared entries (kind shared) cover a sink function many entry points reach, such as the auth secret write. The walk stops at a shared function and the shared entry carries its checks.
 
 ## Status
 
-25 entries, 257 checks: 255 ok, 2 open. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+31 entries, 282 checks: 280 ok, 2 open. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 | Entry | Check | Finding | Note |
 |---|---|---|---|
@@ -125,6 +125,12 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [device-rename](#device-rename) | http | `PUT /api/devices/:deveui/name` | `GO/devices_claim.go:1350` | device-update, outbox | 8 ok / 0 open |
 | [kiwi-uplink](#kiwi-uplink) | uplink | `kiwi` | `GO/kiwi.go:41` | outbox, device-data | 4 ok / 0 open |
 | [kiwi-telemetry](#kiwi-telemetry) | uplink | `kiwi telemetry` | `GO/kiwi_telemetry.go:14` | cloud-mqtt | 2 ok / 0 open |
+| [sdi12-config](#sdi12-config) | http | `PUT /api/devices/:deveui/sdi12/config` | `GO/sdi12_routes.go:179` | outbox, deployment-state | 4 ok / 0 open |
+| [sdi12-recipe-apply](#sdi12-recipe-apply) | http | `POST /api/devices/:deveui/sdi12/recipe/apply` | `GO/sdi12_routes.go:454` | enqueue, deployment-state | 6 ok / 0 open |
+| [sdi12-recipe-rollback](#sdi12-recipe-rollback) | http | `POST /api/devices/:deveui/sdi12/recipe/rollback` | `GO/sdi12_routes.go:458` | enqueue, outbox, deployment-state | 4 ok / 0 open |
+| [sdi12-identify](#sdi12-identify) | http | `POST /api/devices/:deveui/sdi12/identify` | `GO/sdi12_routes.go:492` | outbox, identify-attempt, local-downlink | 6 ok / 0 open |
+| [sdi12-recipe-poll](#sdi12-recipe-poll) | timer | `sdi12-recipe-poll-inject` | `GO/sdi12_deploy.go:519` | deployment-state | 3 ok / 0 open |
+| [sdi12-archive-retention](#sdi12-archive-retention) | timer | `sdi12-archive-retention-tick` | `GO/sdi12_retention.go:73` | archive-retention | 2 ok / 0 open |
 
 ### valve-manual
 
@@ -557,3 +563,70 @@ uplink `kiwi telemetry`, Go `GO/kiwi_telemetry.go:14`. Effects: cloud-mqtt. Clou
 |---|---|---|---|---|---|---|
 | 1 | 44 | Telemetry built from sensor uplinks; field-tester application frames skipped | `flows.json:3963` | `GO/kiwi_telemetry.go:14-47` | `080-cloud-mqtt.json#connected-uplink` | ok |
 | 2 | 44 | No cloud publish while account recovery or an identity restart is pending (gatewayWorkBlocked) *Node-RED calls it from the guard node in front of every cloud MQTT out node (account-cloud-guard-*); Go calls it inside Client.Publish.* | `NR/osi-installation-helper/index.js:1008-1030` | `edge/go/internal/cloudmqtt/client.go:139-147` | `080-cloud-mqtt.json#gated-uplink` | ok |
+
+### sdi12-config
+
+http `PUT /api/devices/:deveui/sdi12/config`, Go `GO/sdi12_routes.go:179`. Effects: outbox, deployment-state. devices SDI-12 layout update (outbox through trg_sync_devices_outbox_au when linked) and the desired recipe in sdi12_recipe_deployments. No ChirpStack call.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | Scoped: Fresh Device Config Scope with the unassigned-owner rule for soil sensors, before any write | `flows.json:14281` | `GO/sdi12_routes.go:182` | `sdi12-commissioning.json#config-other-owner` | ok |
+| 2 | — | Legacy: bearer token and the caller's own device (401, 404); a DRAGINO_SDI12 device only (409) | `flows.json:12666` | `GO/sdi12_routes.go:118` | `sdi12-commissioning.json#config-no-bearer` | ok |
+| 3 | — | Layout validated and compiled before any write (400) | `NR/osi-sdi12-commissioning/index.js:66` | `GO/sdi12_deploy.go:101` | `sdi12-commissioning.json#config-empty-sensors` | ok |
+| 4 | — | A queueing or queued deployment refuses a new layout (409 deployment_in_progress) | `NR/osi-sdi12-commissioning/index.js:110` | `GO/sdi12_deploy.go:119` | `sdi12-recipe-deploy.json#config-while-queued` | ok |
+
+### sdi12-recipe-apply
+
+http `POST /api/devices/:deveui/sdi12/recipe/apply`, Go `GO/sdi12_routes.go:454`. Effects: enqueue, deployment-state. Confirmed FPort 2 recipe frames on the device queue; deployment claim and settlement in sdi12_recipe_deployments.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | Legacy: bearer token and the caller's own device (401, 404) before any claim | `flows.json:12666` | `GO/sdi12_routes.go:118` | `sdi12-commissioning.json#apply-no-bearer` | ok |
+| 2 | — | A desired recipe must exist and match the saved layout (409 desired_recipe_missing, desired_recipe_mismatch) | `NR/osi-sdi12-commissioning/index.js:191` | `GO/sdi12_deploy.go:203` | `sdi12-recipe-deploy.json#apply-before-config` | ok |
+| 3 | — | A queueing or queued deployment is not claimed again (409 deployment_in_progress) | `NR/osi-sdi12-commissioning/index.js:193` | `GO/sdi12_deploy.go:205` | `sdi12-recipe-deploy.json#apply-in-progress` | ok |
+| 4 | — | The device queue is read first; a nonempty queue or a read failure enqueues nothing (409 device_queue_not_empty, 500) | `NR/osi-sdi12-commissioning/index.js:290` | `GO/sdi12_deploy.go:358` | `sdi12-recipe-deploy.json#apply-busy-queue` | ok |
+| 5 | — | Each frame is a confirmed FPort 2 item; any trimmed nonempty queue id is accepted, a blank one stops the apply | `NR/osi-sdi12-commissioning/index.js:305` | `GO/sdi12_deploy.go:306` | `sdi12-recipe-deploy.json#apply` | ok |
+| 6 | — | A failure after accepted frames leaves the deployment degraded with their queue ids; none accepted leaves not_applied | `NR/osi-sdi12-commissioning/index.js:258` | `GO/sdi12_deploy.go:265` | `sdi12-recipe-deploy.json#apply-partial` | ok |
+
+### sdi12-recipe-rollback
+
+http `POST /api/devices/:deveui/sdi12/recipe/rollback`, Go `GO/sdi12_routes.go:458`. Effects: enqueue, outbox, deployment-state. The last compatible recipe re-queued as confirmed FPort 2 frames; the devices layout restored (outbox through trg_sync_devices_outbox_au when linked).
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | Legacy: bearer token and the caller's own device (401, 404) before any claim | `flows.json:12666` | `GO/sdi12_routes.go:118` | `sdi12-commissioning.json#rollback-no-bearer` | ok |
+| 2 | — | A compatible recipe must exist (409 compatible_recipe_unavailable) | `NR/osi-sdi12-commissioning/index.js:335` | `GO/sdi12_deploy.go:394` | `sdi12-recipe-deploy.json#rollback-without-compatible` | ok |
+| 3 | — | A queueing or queued deployment is not rolled back (409 deployment_in_progress) | `NR/osi-sdi12-commissioning/index.js:337` | `GO/sdi12_deploy.go:396` | `sdi12-recipe-deploy.json#rollback-in-progress` | ok |
+| 4 | — | Frames queued as for apply; once queued, the compatible layout is written back to devices | `NR/osi-sdi12-commissioning/index.js:377` | `GO/sdi12_deploy.go:456` | `sdi12-recipe-deploy.json#rollback` | ok |
+
+### sdi12-identify
+
+http `POST /api/devices/:deveui/sdi12/identify`, Go `GO/sdi12_routes.go:492`. Effects: outbox, identify-attempt, local-downlink. Identify attempt row and devices status (outbox through trg_sync_devices_outbox_au when linked); the downlink is a local ChirpStack broker publish (local-mqtt sink in ingest (Service).Publish), QoS 0, not retained.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | Scoped: Fresh Device Config Scope before any write | `flows.json:14281` | `GO/sdi12_routes.go:495` | `sdi12-commissioning.json#identify-other-owner` | ok |
+| 2 | — | Legacy: bearer token and the caller's own device (401, 404); a DRAGINO_SDI12 device without a Tensiomark layout (409) | `NR/osi-sdi12-commissioning/identify-handler.js:117` | `GO/sdi12_routes.go:506` | `sdi12-commissioning.json#identify-no-bearer` | ok |
+| 3 | — | A device without a ChirpStack application id takes CHIRPSTACK_APP_SENSORS, written to devices | `NR/osi-sdi12-commissioning/identify-handler.js:125` | `GO/sdi12_routes.go:537` | `sdi12-commissioning.json#identify-route` | ok |
+| 4 | — | The attempt row and pending_identify status are written before the downlink | `NR/osi-sdi12-commissioning/identify-handler.js:247` | `GO/sdi12_identify.go:132` | `sdi12-commissioning.json#identify-route` | ok |
+| 5 | — | The ?! or aI! frame goes to application/<app>/device/<eui>/command/down on the local broker at QoS 0, not retained; a refused request sends nothing | `flows.json:12889-12895` | `GO/sdi12_identify.go:152` | `sdi12-commissioning.json#identify-route` | ok |
+| 6 | — | Local broker disconnected: the attempt is still recorded, nothing is sent and nothing is kept for a reconnect, as the pinned Node-RED mqtt out node drops a publish while disconnected *The harness keeps the local broker connected; TestSDI12IdentifyDownlink (refs) stops the client.* | `flows.json:12889-12895` | `edge/go/internal/ingest/ingest.go:177` | `sdi12-commissioning.json#identify-route` | ok |
+
+### sdi12-recipe-poll
+
+timer `sdi12-recipe-poll-inject`, Go `GO/sdi12_deploy.go:519`. Effects: deployment-state. Queue drain and delivery deadline in sdi12_recipe_deployments; ChirpStack device queue reads only.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | First run 15 s after start, then every 60 s | `flows.json:12562-12575` | `GO/sdi12_deploy.go:33` | `sdi12-recipe-deploy.json#recipe-poll` | ok |
+| 2 | — | No SDI-12 deployment to watch: no ChirpStack read | `NR/osi-sdi12-commissioning/index.js:635` | `GO/sdi12_deploy.go:501` | `sdi12-recipe-deploy.json#recipe-poll` | ok |
+| 3 | — | A queued deployment is drained when none of its ids is on the device queue, degraded at its deadline; a read failure leaves it | `NR/osi-sdi12-commissioning/index.js:471` | `GO/sdi12_deploy.go:531` | `sdi12-recipe-deploy.json#recipe-poll-again` | ok |
+
+### sdi12-archive-retention
+
+timer `sdi12-archive-retention-tick`, Go `GO/sdi12_retention.go:73`. Effects: archive-retention. Deletes expired sdi12_transmissions rows in batches and keeps the free-space pressure state in app_settings. No sync trigger on either table.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | First run 45 s after start, then every 60 s | `flows.json:12587-12600` | `GO/sdi12_retention.go:42` | `sdi12-commissioning.json#retention-tick` | ok |
+| 2 | — | Rows older than 365 days go eight at a time, oldest receipt first | `NR/osi-sdi12-archive/index.js:222` | `GO/sdi12_retention.go:198` | `sdi12-commissioning.json#retention-tick-again` | ok |
