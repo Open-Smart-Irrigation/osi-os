@@ -1674,36 +1674,46 @@ test('SDI-12 recipe actions follow device scope and owner routing', async () => 
     for (const [action, output] of [['apply', 1], ['rollback', 2]]) {
       const entry = loadNode('sdi12-recipe-' + action + '-http');
       assert.deepEqual(entry.wires, [[guard.id]]);
-      for (const [mode, id, username, zone, status] of [
-        ['0', null, '', 1, 401],
-        ['0', 1, 'admin1', 1, 404],
-        ['0', 2, 'res1', 1, 200],
-        ['1', null, '', 1, 401],
-        ['1', 3, 'view1', 1, 403],
-        ['1', 1, 'admin1', 1, 404],
-        ['1', 2, 'res1', null, 404],
-        ['1', 2, 'res1', 1, 200],
-        ['1', 2, 'res1', 2, 200],
+      // mode, actor, zone, device owner, expected HTTP error (0 means forwarded)
+      for (const [mode, id, zone, owner, error, disabled = false] of [
+        ['0', 3, 1, 3, 403],
+        ['0', null, 1, 2, 401],
+        ['0', 1, 1, 2, 404],
+        ['0', 2, 2, 1, 404],
+        ['0', 2, 1, 2, 403, true],
+        ['0', 2, 1, 2, 0],
+        ['1', null, 1, 2, 401],
+        ['1', 3, 1, 3, 403],
+        ['1', 2, 1, 2, 403, true],
+        ['1', 1, 1, 2, 404],
+        ['1', 2, null, 2, 0],
+        ['1', 1, null, 2, 0],
+        ['1', 2, null, 1, 404],
+        ['1', 2, 1, 2, 0],
+        ['1', 2, 2, 1, 0],
       ]) {
         scopeHelper._resetForTests();
         db.prepare('UPDATE devices SET irrigation_zone_id = ?, user_id = ? WHERE deveui = ?')
-          .run(zone, zone === 2 ? 1 : 2, deveui);
+          .run(zone, owner, deveui);
+        db.prepare('UPDATE users SET disabled_at = ? WHERE id = 2').run(disabled ? '2026-01-02' : null);
         const env = { ...ENV, OSI_SCOPED_ACCESS: mode };
-        const msg = scopedRequest(id, username, 'POST', entry.url.replace(':deveui', deveui), { deveui });
+        const actor = db.prepare('SELECT username, user_uuid FROM users WHERE id = ?').get(id);
+        const msg = scopedRequest(id, actor?.username, 'POST', entry.url.replace(':deveui', deveui), { deveui });
         if (!id) delete msg.req.headers.authorization;
-        const label = [action, mode, username || 'anonymous', zone].join('/');
+        const label = JSON.stringify({ action, mode, id, zone, owner, disabled });
         const { result } = await executeFunction(guard, { msg, env, db });
         assert.equal(result.length, guard.wires.length, label);
         assert.equal(result.filter(Boolean).length, 1, label);
-        if (mode === '1' && status !== 200) {
-          assert.equal(result[27]?.statusCode, status, label);
+        // Legacy ownership is checked by the downstream router.
+        if (error && !(mode === '0' && error === 404)) {
+          assert.equal(result[27]?.statusCode, error, label);
           continue;
         }
-        assert.ok(result[24], label);
+        assert.equal(result[24]?.actor_user_uuid, actor.user_uuid, label);
         const routed = await executeFunction(auth, { msg: result[24], env, db });
         assert.equal(routed.result.filter(Boolean).length, 1, label);
-        if (status === 200) assert.equal(routed.result[output]?.deviceRow.deveui, deveui, label);
-        else assert.equal(routed.result[3]?.statusCode, status, label);
+        if (error) assert.equal(routed.result[3]?.statusCode, error, label);
+        else assert.equal(routed.result[output]?.deviceRow.deveui, deveui, label);
       }
     }
   } finally {
