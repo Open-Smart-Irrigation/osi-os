@@ -60,6 +60,8 @@ make_source() {
 		>"$1/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.nginx"
 	printf '%s\n' '{"ordered": ["one"]}' >"$1/database/migrations/ordered/CHECKSUMS.json"
 	cp "$REPO/edge/package/verify-binary.sh" "$1/edge/package/verify-binary.sh"
+	mkdir -p "$1/edge/package/files/etc/init.d"
+	printf '%s\n' '#!/bin/sh /etc/rc.common' 'provision_fresh() { :; }' >"$1/edge/package/files/etc/init.d/osi-edge"
 	printf '%s\n' 'export const decode = () => 1;' >"$1/$OVERLAY/usr/share/node-red/codecs/a_decoder.js"
 	printf '%s\n' 'export const decode = () => 2;' >"$1/$OVERLAY/usr/share/node-red/codecs/b_decoder.js"
 	printf '%s\n' '#!/bin/sh /etc/rc.common' 'START=99' 'start() {' '	"$EDGE" provision_fresh' '}' \
@@ -190,6 +192,7 @@ case_defect source-profile-no-edge 1 'source: bcm2712 osi-edge' 'sed -i "/CONFIG
 case_defect source-overlay-keeps-node 1 'source: overlay' ': >"$repo/$OVERLAY/usr/share/flows.json"'
 case_defect source-overlay-node-red-extra 1 'source: overlay node-red' 'mkdir -p "$repo/$OVERLAY/usr/share/node-red/nodes"; : >"$repo/$OVERLAY/usr/share/node-red/nodes/n.js"'
 case_defect source-caller-runs-node 1 'source: first-boot caller' 'printf "node /a.js\n" >>"$repo/$OVERLAY/etc/uci-defaults/95_osi_bootstrap_enable"'
+case_defect source-init-without-provision 1 'source: osi-edge init' 'sed -i "/^provision_fresh()/d" "$repo/edge/package/files/etc/init.d/osi-edge"'
 
 # ---- a scan that cannot run is a finding, not a pass
 broken="$work/verifier-broken.sh"

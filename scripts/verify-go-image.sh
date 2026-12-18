@@ -161,6 +161,13 @@ check_source() {
 	n=$(node_lines "$OVERLAY/etc/init.d/osi-bootstrap" "$OVERLAY/etc/uci-defaults/95_osi_bootstrap_enable" | wc -l)
 	[ "$n" = 0 ] && ok 'source: the first-boot caller and its one-shot do not run node' ||
 		fail 'source: first-boot caller' "$(node_lines "$OVERLAY/etc/init.d/osi-bootstrap" "$OVERLAY/etc/uci-defaults/95_osi_bootstrap_enable" | head -3 | tr '\n' ';')"
+	# The caller runs `osi-edge provision_fresh`, which the Go init script
+	# offers only once edge/rewrite is merged forward.
+	if grep -q '^provision_fresh()' "$source/edge/package/files/etc/init.d/osi-edge" 2>/dev/null; then
+		ok 'source: the osi-edge init offers provision_fresh'
+	else
+		fail 'source: osi-edge init' 'no provision_fresh: merge edge/rewrite forward before the build'
+	fi
 }
 
 # node_calls: lines of the root filesystem that invoke node, outside the two
