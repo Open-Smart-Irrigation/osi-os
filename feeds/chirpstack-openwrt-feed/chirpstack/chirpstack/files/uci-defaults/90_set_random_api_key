@@ -1,15 +1,25 @@
-uci get chirpstack.@api[0].secret
-if [ $? -eq 0 ]; then
-  exit
+#!/bin/sh
+# First boot: give the ChirpStack API its secret if it has none.
+# OSI's changes to upstream's file, because boot keeps running this file until
+# it exits 0 and logs what it prints: an existing secret is never printed, an
+# empty secret counts as none, and nothing is written unless a secret was
+# generated. A generation that fails is tried again on the next boot.
+
+SECRET=$(uci -q get chirpstack.@api[0].secret)
+if [ "$?" = 0 ] && [ -n "$SECRET" ]; then
+	exit 0
 fi
 
-SECRET=$(openssl rand -base64 32)
-
-uci set chirpstack.@api[0].secret="${SECRET}"
-
-if [ $? -ne 0 ]; then
-  uci add chirpstack api
-  uci set chirpstack.@api[0].secret="${SECRET}"
+SECRET=$(openssl rand -base64 32) || exit 1
+if [ -z "$SECRET" ]; then
+	echo "chirpstack: no API secret was generated; nothing is written" >&2
+	exit 1
 fi
+
+# The default configuration has no api section, so the first set fails there.
+uci set chirpstack.@api[0].secret="${SECRET}" 2>/dev/null || {
+	uci add chirpstack api >/dev/null || exit 1
+	uci set chirpstack.@api[0].secret="${SECRET}" || exit 1
+}
 
 uci commit chirpstack
