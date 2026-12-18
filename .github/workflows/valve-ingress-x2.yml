@@ -21,7 +21,11 @@ jobs:
         with:
           node-version: '22.23.1'
       - name: Install SQLite CLI for existing regression fixtures
-        run: sudo apt-get update && sudo apt-get install -y sqlite3
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
       - name: Compare frozen outputs and proposed adapters on both profiles
         env:
           X2_EVIDENCE: ${{ runner.temp }}/x2-differential.json

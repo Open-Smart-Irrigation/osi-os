@@ -74,6 +74,19 @@ describe('buildTimeSeriesOption', () => {
     }
   });
 
+  it('keeps duplicate device suffixes in small-multiple context titles', () => {
+    const sources = [series('device-a', 'kPa', [1]), series('device-b', 'kPa', [2]), series('device-c', 'kPa', [3])];
+    sources.forEach((s) => { s.resolved.channelKey = 'swt_1'; });
+    sources[0].label = sources[1].label = 'Kiwi - Soil tension 1';
+    sources[2].label = 'Other - Soil tension 1';
+    const option = buildSmallMultiplesOption(sources, false, () => 'Soil tension 1');
+    const names = (option.yAxis as Array<{ name: string }>).map((axis) => axis.name);
+    expect(names[0]).toContain('Kiwi (1)');
+    expect(names[1]).toContain('Kiwi (2)');
+    expect(names[2]).toContain('Other');
+    expect(new Set(names).size).toBe(3);
+  });
+
   it('multiAxis collapses mixed units to one grid with a y-axis per unit', () => {
     const s = [series('a', 'kPa', [1]), series('b', 'C', [20])];
     const option = buildTimeSeriesOption({ panels: groupByUnit(s), series: s, normalize: false, multiAxis: true });

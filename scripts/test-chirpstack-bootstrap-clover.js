@@ -93,6 +93,7 @@ function profileView(profile) {
     getTenantId: () => profile.tenantId,
     getUplinkInterval: () => profile.uplinkInterval || 3600,
     getDeviceStatusReqInterval: () => profile.deviceStatusReqInterval || 1,
+    getId: () => profile.id,
     getPayloadCodecRuntime: () => profile.runtime,
     getPayloadCodecScript: () => profile.script,
     getAutoDetectMeasurements: () => profile.autoDetect,
@@ -141,6 +142,12 @@ function makeChirpStack(world) {
       });
       world.writes.push(['createDeviceProfile', input.name]);
       return { getId: () => id };
+    },
+    async setDeviceProfileCodec(message, script) {
+      const profile = world.profiles.find(p => p.id === message.getId());
+      profile.runtime = 2;
+      profile.script = script;
+      world.writes.push(['updateDeviceProfile', profile.name]);
     },
     async updateDeviceProfile(input) {
       const profile = world.profiles.find((p) => p.id === input.id);
@@ -748,6 +755,7 @@ test('full bootstrap attaches the codec to an existing Clover profile that has n
   assert.equal(world.exitCode, 0, world.logs.join('\n'));
   const bare = world.profiles.find((p) => p.id === bareId);
   assert.equal(bare.runtime, JS_RUNTIME);
+  assert.equal(bare.autoDetect, false);
   assert.equal(bare.script.trim(), tektelicCodec().trim());
   assert.equal(parseEnv(world.files.get(ENV_FILE)).CHIRPSTACK_PROFILE_CLOVER, bareId);
 });
@@ -771,7 +779,7 @@ test('--repair-soil-profiles: provisioned gateway gets the Kiwi codec, one new C
   const kiwi = world.profiles.find((p) => p.id === gw.ids.kiwi);
   assert.equal(kiwi.runtime, JS_RUNTIME, 'the codec-less Kiwi profile gets the codec');
   assert.equal(kiwi.script.trim(), tektelicCodec().trim());
-  for (const field of ['name', 'description', 'uplinkInterval', 'deviceStatusReqInterval', 'tenantId']) {
+  for (const field of ['name', 'description', 'uplinkInterval', 'deviceStatusReqInterval', 'tenantId', 'autoDetect']) {
     assert.equal(kiwi[field], kiwiBefore[field], `Kiwi profile keeps its ${field}`);
   }
   for (const before of profilesBefore) {
@@ -832,6 +840,7 @@ test('--repair-soil-profiles attaches the codec to a configured, distinct Clover
   assert.equal(world.exitCode, 0, world.logs.join('\n'));
   assert.deepEqual(world.writes, [['updateDeviceProfile', 'Clover by hand']]);
   assert.equal(world.profiles.find((p) => p.id === handMade).runtime, JS_RUNTIME);
+  assert.equal(world.profiles.find((p) => p.id === handMade).autoDetect, false);
   assert.equal(world.uci.get('osi-server.cloud.chirpstack_profile_clover'), handMade, 'the configured id is kept');
 });
 

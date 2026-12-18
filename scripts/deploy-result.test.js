@@ -245,6 +245,7 @@ ${payload}
 cleanup() { :; }
 recovery_hold_present() { return 1; }
 schema_compatibility_metadata() { echo '83|main'; }
+install_swap_helper() { :; }
 run_owed_health_check() { NODE_RED_START_VERDICT=failed; NODE_RED_START_REASON=fixture; return 1; }
 wait_for_node_red_stop() { [ '${failure}' != stop ]; }
 swap_call() {

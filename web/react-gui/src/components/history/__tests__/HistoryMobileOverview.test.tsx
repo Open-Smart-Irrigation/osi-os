@@ -12,8 +12,8 @@ import type { HistoryCardSummary } from '../../../history/types';
 
 const { translateForTest } = vi.hoisted(() => {
   const translations: Record<string, string> = {
-    'history.nav.legacyDashboard': 'Legacy dashboard',
-    'history.nav.logout': 'Logout',
+    'dashboard:title': 'Open Smart Irrigation',
+    welcome: 'Welcome, {{username}}',
     'history.shell.title': 'History',
     'history.shell.subtitle': 'Local gateway history for {{username}}',
     'history.shell.loadingLocalCards': 'Loading local history cards...',
@@ -115,7 +115,7 @@ function RouteLocation() {
 
 function renderWithProviders(ui: React.ReactElement, route = '/history') {
   return render(
-    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, focusThrottleInterval: 0 }}>
       <MemoryRouter initialEntries={[route]}>{ui}</MemoryRouter>
     </SWRConfig>,
   );
@@ -347,7 +347,8 @@ describe('History mobile overview', () => {
   it('renders compact mobile cards linking to encoded detail routes without inline full history detail', async () => {
     renderHistoryAtMobileWidth('/history');
 
-    await screen.findByRole('heading', { name: 'History' });
+    await screen.findByRole('heading', { name: 'Open Smart Irrigation', level: 1 });
+    expect(screen.getByRole('main')).toContainElement(screen.getByRole('heading', { name: 'History', level: 2 }));
     expect(await screen.findByRole('link', { name: /Soil Moisture/i })).toHaveAttribute(
       'href',
       '/history/zones/1/cards/soil-card%3Aroot-zone',
@@ -355,6 +356,48 @@ describe('History mobile overview', () => {
     expect(screen.queryByRole('region', { name: 'Timeline viewport' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Soil Profile' })).not.toBeInTheDocument();
     expect(screen.queryByText(/[A-F0-9]{16}/)).not.toBeInTheDocument();
+  });
+
+  it('shows the brand title with the signed-in user in the shared header', async () => {
+    renderHistoryAtMobileWidth('/history');
+
+    expect(await screen.findByRole('heading', { name: 'Open Smart Irrigation', level: 1 })).toBeInTheDocument();
+    expect(screen.getByText('Welcome, operator')).toBeInTheDocument();
+  });
+
+  it('opens a phone on the first zone that has devices and fetches cards only for it', async () => {
+    vi.mocked(irrigationZonesAPI.getAll).mockResolvedValue([
+      zone(1, 'North Block'),
+      { ...zone(2, 'South Block'), device_count: 3 },
+    ]);
+
+    renderHistoryAtMobileWidth('/history');
+
+    await screen.findByRole('link', { name: /Soil Moisture/i });
+    expect(screen.getByRole('combobox')).toHaveValue('2');
+    expect(historyAPI.getZoneCards).toHaveBeenCalledWith(2);
+    expect(historyAPI.getZoneCards).not.toHaveBeenCalledWith(1);
+  });
+
+  it('falls back to the first zone on a phone when none has devices', async () => {
+    renderHistoryAtMobileWidth('/history');
+
+    await screen.findByRole('link', { name: /Soil Moisture/i });
+    expect(screen.getByRole('combobox')).toHaveValue('1');
+  });
+
+  it('keeps a deliberately chosen empty zone when the zone list updates', async () => {
+    const populated = { ...zone(2, 'South Block'), device_count: 3 };
+    vi.mocked(irrigationZonesAPI.getAll).mockResolvedValue([zone(1, 'North Block'), populated]);
+    renderHistoryAtMobileWidth('/history');
+    await screen.findByRole('link', { name: /Soil Moisture/i });
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } });
+    vi.mocked(irrigationZonesAPI.getAll).mockResolvedValue([zone(1, 'North Renamed'), populated]);
+    fireEvent.focus(window);
+
+    await screen.findByRole('option', { name: /North Renamed/ });
+    expect(screen.getByRole('combobox')).toHaveValue('1');
   });
 
   it('does not mark the first card opened when mobile overview renders', async () => {
@@ -368,7 +411,7 @@ describe('History mobile overview', () => {
   it('does not show workspace or comparison controls on mobile overview', async () => {
     renderHistoryAtMobileWidth('/history');
 
-    await screen.findByRole('heading', { name: 'History' });
+    await screen.findByRole('heading', { name: 'Open Smart Irrigation', level: 1 });
     expect(screen.queryByRole('button', { name: 'Single' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Comparison' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Save workspace' })).not.toBeInTheDocument();
@@ -379,7 +422,7 @@ describe('History mobile overview', () => {
     setViewportWidth(390);
     renderWithProviders(<><HistoryDashboard /><RouteLocation /></>);
 
-    await screen.findByRole('heading', { name: 'History' });
+    await screen.findByRole('heading', { name: 'Open Smart Irrigation', level: 1 });
     const menu = screen.getByRole('button', { name: 'Menu' });
     const panel = document.getElementById(menu.getAttribute('aria-controls')!);
     expect(menu).toHaveAttribute('aria-expanded', 'false');
@@ -389,7 +432,7 @@ describe('History mobile overview', () => {
     const data = await screen.findByRole('link', { name: 'Data' });
     expect(data).toHaveAttribute('href', '/history');
     expect(data).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByRole('link', { name: 'Journal' })).toHaveAttribute('href', '/journal');
+    expect(screen.queryByRole('link', { name: 'Journal' })).not.toBeInTheDocument();
 
     fireEvent.click(menu);
     expect(menu).toHaveAttribute('aria-expanded', 'true');

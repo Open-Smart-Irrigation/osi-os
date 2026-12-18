@@ -13,7 +13,7 @@ import (
 )
 
 // Ordered id/name objects from catalog-response in the bcm2712 flows.json
-// at 7f6fd15b9257faf396e1a50ef006e90b20a284d3. The route has no channel fields.
+// at 306d0b9a5242bbc62681b9c5f1d8f67086b14b9c. The route has no channel fields.
 //
 //go:embed device_catalog_data.json
 var deviceCatalogData []byte

@@ -142,7 +142,7 @@ async function execute(profile, source, c, executor) {
     params = params || [];
     const task = () => {
       trace.push({ kind, sql, params });
-      if (++sqlIndex === c.faultSql || c.faultPattern && sql.includes(c.faultPattern)) throw new Error('fixture SQL failure');
+      if (++sqlIndex === c.faultSql || c.faultPattern && sql.includes(c.faultPattern)) { c.onFault?.(sql); throw new Error('fixture SQL failure'); }
       // Real seed already has the compatibility columns; preserve the exact
       // error across SQLite CLI/native engines for parity of caught DDL.
       if (kind === 'run') { db.exec(sql); return undefined; }

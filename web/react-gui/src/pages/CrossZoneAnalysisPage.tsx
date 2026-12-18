@@ -8,11 +8,14 @@ import { applyLabelOverrides } from '../analysis/labelOverrides';
 import { loadWorkspace, migrateWorkspaceSeriesIds, saveWorkspace } from '../analysis/analysisWorkspaceStorage';
 import {
   addSeries,
+  availableSelection,
   basicTimeline,
   clearLabelOverride,
+  clearSelection,
   clearAxisLabelOverride,
   createDefaultWorkspace,
   fromViewJson,
+  MAX_SELECTED_SERIES,
   removeSeries,
   setAxisLabelOverride,
   setLabelOverride,
@@ -23,7 +26,7 @@ import {
   toViewJson,
   type AnalysisWorkspaceState,
 } from '../analysis/workspaceModel';
-import type { AnalysisRange, AnalysisSeriesRequest } from '../analysis/types';
+import type { AnalysisRange, AnalysisSeries, AnalysisSeriesRequest } from '../analysis/types';
 import { canonicalize } from '../channels/registry';
 import { exportGranularity, exportRangeFor } from '../analysis/exportRange';
 import { AnalysisSeriesTray } from '../components/analysis/AnalysisSeriesTray';
@@ -41,18 +44,25 @@ import { useScope } from '../contexts/ScopeContext';
 import { useGatewayModules } from '../hooks/useGatewayModules';
 import { useDisplayPreferences } from '../utils/displayPreferences';
 import { presentSwtCatalog, presentSwtSeries } from '../analysis/swtPresentation';
+import { enclosureAxisLabel, presentEnclosureCatalog } from '../analysis/enclosurePresentation';
+import { nameEntry, useQuantityNamer } from '../analysis/quantityNames';
 
 function toRequest(ws: AnalysisWorkspaceState): AnalysisSeriesRequest | null {
   if (ws.selectors.length === 0) return null;
-  return { selectors: ws.selectors, range: ws.range, aggregation: 'auto' };
+  return { selectors: ws.selectors.slice(0, MAX_SELECTED_SERIES), range: ws.range, aggregation: 'auto' };
 }
 
 export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expandedViewsEnabled?: boolean }) {
   const { t } = useTranslation();
+  const { t: tValves } = useTranslation('valves');
+  const enclosureName = tValves('enclosure');
   const { username, logout } = useAuth();
   const { isAdmin, loading: scopeLoading } = useScope();
   const gatewayModules = useGatewayModules();
-  const { swtUnit } = useDisplayPreferences();
+  const { swtUnit, analysisChartMode } = useDisplayPreferences();
+  // Saved Views stay with `expandedViewsEnabled` (off in 1.0). The Settings
+  // preference only unlocks the chart controls: layout, correlation, normalize.
+  const advancedControls = expandedViewsEnabled || analysisChartMode === 'advanced';
   const [workspace, setWorkspace] = useState<AnalysisWorkspaceState>(() => loadWorkspace(expandedViewsEnabled) ?? createDefaultWorkspace());
   const [viewSaveError, setViewSaveError] = useState<unknown>(null);
   const chartRef = useRef<EChartHandle>(null);
@@ -67,14 +77,22 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
     () => (catalog ? migrateWorkspaceSeriesIds(workspace, catalog.channels) : workspace),
     [catalog, workspace],
   );
-  const activeWorkspace = useMemo(
-    () => expandedViewsEnabled ? migratedWorkspace : basicTimeline(migratedWorkspace, channelsById),
-    [channelsById, expandedViewsEnabled, migratedWorkspace],
+  const activeWorkspace = useMemo(() => {
+    if (expandedViewsEnabled) return migratedWorkspace;
+    return advancedControls
+      ? availableSelection(migratedWorkspace, channelsById)
+      : basicTimeline(migratedWorkspace, channelsById);
+  }, [advancedControls, channelsById, expandedViewsEnabled, migratedWorkspace]);
+  // Simple mode shows a forced timeline; the stored mode, layout and normalize
+  // survive so switching back to Advanced restores them.
+  const storedWorkspace = useMemo(
+    () => (advancedControls ? activeWorkspace : { ...migratedWorkspace, selectors: activeWorkspace.selectors }),
+    [activeWorkspace, advancedControls, migratedWorkspace],
   );
 
   useEffect(() => {
-    if (catalog || expandedViewsEnabled) saveWorkspace(activeWorkspace, expandedViewsEnabled);
-  }, [activeWorkspace, catalog, expandedViewsEnabled]);
+    if (catalog || expandedViewsEnabled) saveWorkspace(storedWorkspace, expandedViewsEnabled);
+  }, [catalog, expandedViewsEnabled, storedWorkspace]);
 
   const request = useMemo(
     () => (catalog ? toRequest(activeWorkspace) : null),
@@ -82,9 +100,13 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
   );
   const { data, isLoading: seriesLoading, error: seriesError } = useAnalysisSeries(request);
   const displayedCatalog = useMemo(
-    () => presentSwtCatalog(catalog?.channels ?? [], swtUnit),
-    [catalog, swtUnit],
+    () => presentEnclosureCatalog(presentSwtCatalog(catalog?.channels ?? [], swtUnit), catalog?.sources, enclosureName),
+    [catalog, enclosureName, swtUnit],
   );
+  // German quantity names are for the screen. `displayedCatalog` keeps the
+  // gateway's names, which the CSV export writes.
+  const namer = useQuantityNamer();
+  const namedCatalog = useMemo(() => displayedCatalog.map((entry) => nameEntry(entry, namer)), [displayedCatalog, namer]);
   const channelMeta = useMemo(() => channelMetaFromCatalog(displayedCatalog), [displayedCatalog]);
   const catalogById = useMemo(
     () => new Map(displayedCatalog.map((c) => [c.seriesId, c])),
@@ -105,27 +127,38 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
     () => presentSwtSeries(data?.series ?? [], swtUnit).map((item) => {
       const entry = catalogById.get(item.seriesId);
       if (!entry) return item;
-      const label = presentRainfallName(entry, appliedAggregation);
-      return label === item.label ? item : { ...item, label };
+      const label = nameEntry({ ...entry, displayName: presentRainfallName(entry, appliedAggregation) }, namer).displayName;
+      if (label === item.label && !entry.enclosureName) return item;
+      return { ...item, label, enclosureName: entry.enclosureName };
     }),
-    [appliedAggregation, catalogById, data, swtUnit],
+    [appliedAggregation, catalogById, data, namer, swtUnit],
   );
+  // With series from more than one zone, a label leads with its zone so two
+  // devices of the same kind read apart. A user's rename still wins.
+  const zonePrefixedSeries = useMemo(() => {
+    const zoneKeys = new Set(presentedSeries.map((item) => {
+      const entry = catalogById.get(item.seriesId);
+      return entry?.zoneId == null ? null : `${entry.hubEui ?? ''}|${entry.zoneId}`;
+    }).filter((key) => key !== null));
+    if (zoneKeys.size < 2) return presentedSeries;
+    return presentedSeries.map((item) => {
+      const zoneName = catalogById.get(item.seriesId)?.zoneName?.trim();
+      if (!zoneName || item.label.startsWith(`${zoneName} · `)) return item;
+      return { ...item, label: `${zoneName} · ${item.label}` };
+    });
+  }, [catalogById, presentedSeries]);
   const displayedSeries = useMemo(
-    () => applyLabelOverrides(presentedSeries, activeWorkspace.labelOverrides),
-    [activeWorkspace.labelOverrides, presentedSeries],
+    () => applyLabelOverrides(zonePrefixedSeries, activeWorkspace.labelOverrides),
+    [activeWorkspace.labelOverrides, zonePrefixedSeries],
   );
   const resolvedExportRange = useMemo(
     () => exportRangeFor(data?.range),
     [data?.range],
   );
-  const updateWorkspace = (
-    mutate: (workspace: AnalysisWorkspaceState) => AnalysisWorkspaceState,
-    preferredSeriesId?: string,
-  ) => {
+  const updateWorkspace = (mutate: (workspace: AnalysisWorkspaceState) => AnalysisWorkspaceState) => {
     setWorkspace((current) => {
       const migrated = catalog ? migrateWorkspaceSeriesIds(current, catalog.channels) : current;
-      if (expandedViewsEnabled) return mutate(migrated);
-      return basicTimeline(mutate(basicTimeline(migrated, channelsById)), channelsById, preferredSeriesId);
+      return mutate(expandedViewsEnabled ? migrated : availableSelection(migrated, channelsById));
     });
   };
   const saveCurrentView = async (name: string) => {
@@ -152,25 +185,28 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
         ? clearLabelOverride(currentWorkspace, seriesId)
         : setLabelOverride(currentWorkspace, seriesId, label)
     ));
-  const resolveAxisLabel = (channelKey: string, unit: string | null) =>
-    activeWorkspace.axisLabelOverrides[canonicalize(channelKey)] ?? axisQuantityLabel(channelKey, unit, appliedAggregation);
+  const resolveAxisLabel = (channelKey: string, unit: string | null, axisSeries: AnalysisSeries[] = []) =>
+    activeWorkspace.axisLabelOverrides[canonicalize(channelKey)]
+    ?? enclosureAxisLabel(axisSeries, unit, namer)
+    ?? axisQuantityLabel(channelKey, unit, appliedAggregation, namer);
   const renameAxis = (channelKey: string, label: string | null) =>
     updateWorkspace((currentWorkspace) => (
       label === null
         ? clearAxisLabelOverride(currentWorkspace, channelKey)
         : setAxisLabelOverride(currentWorkspace, channelKey, label)
     ));
-  const applyMetricPreset = (channelKey: string) => {
+  const applyMetricPreset = (channelKey: string, enclosure: boolean) => {
     const canonicalChannelKey = canonicalize(channelKey);
-    const selectors = (catalog?.channels ?? [])
+    const selectors = displayedCatalog
       .filter((channel) => (
         channel.sourceKind === 'device'
+        && Boolean(channel.enclosureName) === enclosure
         && channel.availability === 'available'
         && channel.zoneId !== null
         && canonicalize(channel.channelKey) === canonicalChannelKey
       ))
       .map((channel) => ({ seriesId: channel.seriesId }));
-    updateWorkspace((currentWorkspace) => ({ ...currentWorkspace, selectors }));
+    updateWorkspace((currentWorkspace) => ({ ...currentWorkspace, selectors: selectors.slice(0, MAX_SELECTED_SERIES) }));
   };
   const aggregationLabel = (applied: string) => {
     switch (applied) {
@@ -194,7 +230,6 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
       {/* Desktop keeps the header above its workspace; narrow screens scroll as one page. */}
       <div className="shrink-0">
         <AppHeader
-          title={t('analysis.title')}
           activeTab="data"
           username={username}
           onLogout={logout}
@@ -211,12 +246,14 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
       <div className="analysis-layout mx-auto flex min-h-0 w-full max-w-7xl flex-col gap-4 px-4 py-4 lg:flex-1 lg:flex-row lg:overflow-hidden">
         <aside className="analysis-sidebar min-w-0 lg:overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 shadow-sm lg:w-[320px] lg:shrink-0">
           <AnalysisSeriesTray
-            channels={displayedCatalog}
+            channels={namedCatalog}
             sources={catalog?.sources}
             gatewayModules={gatewayModules}
             selectedIds={selectedIds}
-            onAdd={(id) => updateWorkspace((currentWorkspace) => addSeries(currentWorkspace, id), id)}
+            onAdd={(id) => updateWorkspace((currentWorkspace) => addSeries(currentWorkspace, id))}
             onRemove={(id) => updateWorkspace((currentWorkspace) => removeSeries(currentWorkspace, id))}
+            onClear={() => updateWorkspace(clearSelection)}
+            maxSelected={MAX_SELECTED_SERIES}
           />
           {catalogLoading && <p className="mt-3 text-sm text-[var(--text-tertiary)]">{t('analysis.catalog.loading')}</p>}
           {expandedViewsEnabled && (
@@ -238,10 +275,11 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
           )}
         </aside>
         <main className="analysis-main flex min-h-0 min-w-0 flex-col lg:flex-1 lg:overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 shadow-sm">
+          <h2 className="sr-only">{t('analysis.title')}</h2>
           <div className="flex flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
             <div className="min-w-0 flex-1 flex flex-col gap-2">
               <AnalysisControls
-                expandedViewsEnabled={expandedViewsEnabled}
+                advancedEnabled={advancedControls}
                 rangeLabel={activeWorkspace.range.label}
                 range={activeWorkspace.range}
                 mode={activeWorkspace.mode}
@@ -270,9 +308,9 @@ export function CrossZoneAnalysisPage({ expandedViewsEnabled = true }: { expande
                   </HelpTip>
                 </div>
               ) : null}
-              {expandedViewsEnabled && activeWorkspace.mode === 'timeline' && activeWorkspace.layout === 'overlaid' ? (
+              {advancedControls && activeWorkspace.mode === 'timeline' && activeWorkspace.layout === 'overlaid' ? (
                 <MetricAcrossZonesPicker
-                  channels={displayedCatalog}
+                  channels={namedCatalog}
                   onApply={applyMetricPreset}
                 />
               ) : null}

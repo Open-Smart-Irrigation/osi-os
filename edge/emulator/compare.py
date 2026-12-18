@@ -360,7 +360,7 @@ def schema_head(vm, evidence, lane):
     query = "SELECT max(version) FROM schema_migrations WHERE status='applied'"
     head = int(vm.sql(query))
     evidence.add(f'{lane}-factory-schema', schema_head=head)
-    if head < 84:
+    if head < 86:
         # Fresh candidate images can lag the spike corpus. Apply the normal
         # ordered migrations to the image-owned DB with the writer stopped.
         details = vm.shell(vm.boot_media_script + r'''root=/root/osi-emulator-migrate
@@ -386,8 +386,8 @@ node scripts/verify-head-cli.js /data/db/farming.db 2>&1
         evidence.add(f'{lane}-migration', original_head=head, output=details)
         vm.wait_http()
         head = int(vm.sql(query))
-    if head != 84:
-        raise RuntimeError(f'expected migration head 84, got {head}')
+    if head != 86:
+        raise RuntimeError(f'expected migration head 86, got {head}')
     return head
 
 

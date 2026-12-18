@@ -16,8 +16,7 @@
           "soil-profile",
           "line-chart",
           "calendar",
-          "irrigation-response",
-          "advanced"
+          "irrigation-response"
         ],
         "supportedRanges": [
           "12h",
@@ -78,8 +77,7 @@
           "growth-timeline",
           "line-chart",
           "stress-events",
-          "calendar",
-          "advanced"
+          "calendar"
         ],
         "supportedRanges": [
           "12h",
@@ -139,8 +137,7 @@
         "views": [
           "line-chart",
           "daily-min-max",
-          "calendar",
-          "advanced"
+          "calendar"
         ],
         "supportedRanges": [
           "12h",
@@ -206,8 +203,7 @@
         "defaultView": "event-timeline",
         "views": [
           "event-timeline",
-          "calendar",
-          "advanced"
+          "calendar"
         ],
         "supportedRanges": [
           "12h",

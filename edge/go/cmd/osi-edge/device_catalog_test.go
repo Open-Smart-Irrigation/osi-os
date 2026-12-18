@@ -41,7 +41,7 @@ func catalogOracleBody(t *testing.T) string {
 		if !found || !closed {
 			t.Fatal("catalog-response no longer contains the expected payload literal")
 		}
-		rowPattern := regexp.MustCompile(`^  \{ id: '([A-Z0-9_]+)', name: '([^'\\]+)' \},?$`)
+		rowPattern := regexp.MustCompile(`^\{id:'([A-Z0-9_]+)',name:'([^'\\]+)'\},?$`)
 		type entry struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`

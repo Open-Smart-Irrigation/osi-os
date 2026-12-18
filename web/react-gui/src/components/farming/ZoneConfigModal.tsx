@@ -5,6 +5,7 @@ import type { IrrigationZone } from '../../types/farming';
 import { irrigationZonesAPI, zoneRainSourceAPI } from '../../services/api';
 import { initialRainGaugeChoice, type ZoneRainSource } from '../../utils/zoneRainSource';
 import { useSessionFence } from '../../contexts/AuthSessionDataBoundary';
+import { useModalFocus } from '../../hooks/useModalFocus';
 import {
   getDeviceLocationErrorMessage,
   getDeviceLocationSupport,
@@ -15,7 +16,7 @@ import {
 } from '../../services/deviceLocation';
 import {
   CROP_OPTION_GROUPS,
-  PREDICTION_CROP_NAMES,
+  PREDICTION_CROPS,
   STAGES,
   cropById,
   formCropValue,
@@ -23,12 +24,13 @@ import {
   stageLengths,
   type StageId,
 } from '../../agronomy/cropKc';
-import { stageOptionLabel } from '../../agronomy/stageLabels';
+import { cropName, stageOptionLabel } from '../../agronomy/stageLabels';
 import { HelpTip } from './shared/HelpTip';
 import { DataExportSection } from './DataExportSection';
 import { TimezoneInput } from './TimezoneInput';
 import { ZoneRainGaugeField } from './ZoneRainGaugeField';
 import { useDateFormat } from '../../utils/datetime';
+import { WEATHER_SOURCES, extractTransferableZoneSettings, transferSourceZones } from './zoneSettingsTransfer';
 
 /** Today in the browser's local time as YYYY-MM-DD (the stage start date pre-fill). */
 export function localTodayIso(now: Date = new Date()): string {
@@ -52,6 +54,7 @@ interface Props {
   zone: IrrigationZone;
   onClose: () => void;
   onSaved: () => void;
+  siblingZones?: IrrigationZone[];
 }
 
 type Translate = TFunction<'devices'>;
@@ -102,8 +105,15 @@ const CALIBRATION_KEYS: Option[] = [
   { value: 'olive', key: 'calibration.olive', fallback: 'Olive' },
 ];
 
-/** The providers the edge implements (osi-weather-provider resolveProvider). */
-const WEATHER_SOURCES = ['auto', 'open_meteo', 'meteoswiss', 'local'];
+const MEASUREMENT_METHODS: Option[] = [
+  { value: 'bucket_test', key: 'measurement.bucket_test', fallback: 'Bucket test' },
+  { value: 'flow_meter', key: 'measurement.flow_meter', fallback: 'Flow meter' },
+  { value: 'catch_cups', key: 'measurement.catch_cups', fallback: 'Catch cups' },
+  { value: 'emitter_spec', key: 'measurement.emitter_spec', fallback: 'Emitter specification' },
+  { value: 'estimate', key: 'measurement.estimate', fallback: 'Estimate' },
+  { value: 'other', key: 'measurement.other', fallback: 'Other' },
+];
+
 const WEATHER_SOURCE_FALLBACK: Record<string, string> = {
   open_meteo: 'Open-Meteo',
   meteoswiss: 'MeteoSwiss',
@@ -117,8 +127,8 @@ function optionLabel(t: Translate, option: Option): string {
   return t(`zoneConfig.${option.key}`, { defaultValue: option.fallback });
 }
 
-export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSaved }) => {
-  const { t } = useTranslation('devices');
+export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSaved, siblingZones = [] }) => {
+  const { t, i18n } = useTranslation('devices');
   const { t: tc } = useTranslation('common');
   // #378: the save is up to three writes in a row; stop it if the session
   // ends between them.
@@ -140,6 +150,10 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
     zone.measuredFlowRateLpm != null ? String(zone.measuredFlowRateLpm) : ''
   );
   const [measurementMethod, setMeasurementMethod] = useState(zone.measurementMethod ?? '');
+  const [copyFromId, setCopyFromId] = useState('');
+  const [copyLocation, setCopyLocation] = useState(false);
+  // Name of the zone whose settings were copied into this form session, or null.
+  const [copiedFrom, setCopiedFrom] = useState<string | null>(null);
   const [notes, setNotes] = useState(zone.notes ?? '');
   const [timezone, setTimezone] = useState(zone.timezone ?? 'UTC');
   const [phenologicalStage, setPhenologicalStage] = useState<string>(normalizeStage(zone.phenologicalStage) ?? '');
@@ -177,6 +191,36 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
   const [rainSource, setRainSource] = useState<ZoneRainSource | null>(null);
   const [rainSourceFailed, setRainSourceFailed] = useState(false);
   const [rainGauge, setRainGauge] = useState('');
+
+  // Focus starts on the dialog, not on a field, so a phone does not open a picker.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef, isOpen, onClose, 'self');
+
+  const transferSources = transferSourceZones(zone, siblingZones);
+  // Fills the form only; nothing is sent until the existing Save.
+  const copyZoneSettings = () => {
+    const source = transferSources.find((candidate) => String(candidate.id) === copyFromId);
+    if (!source) return;
+    const copied = extractTransferableZoneSettings(source, { includeLocation: copyLocation });
+    if (copied.cropType !== undefined) setCropType(copied.cropType);
+    if (copied.variety !== undefined) setVariety(copied.variety);
+    if (copied.soilType !== undefined) setSoilType(copied.soilType);
+    if (copied.irrigationMethod !== undefined) setIrrigationMethod(copied.irrigationMethod);
+    if (copied.irrigationEfficiencyPct !== undefined) setIrrigationEfficiencyPct(copied.irrigationEfficiencyPct);
+    if (copied.calibrationKey !== undefined) setCalibrationKey(copied.calibrationKey);
+    if (copied.phenologicalStage !== undefined) {
+      setPhenologicalStage(copied.phenologicalStage);
+      setStageStartedOn(copied.stageStartedOn ?? '');
+    }
+    if (copied.timezone !== undefined) setTimezone(copied.timezone);
+    if (copied.weatherSource !== undefined) setWeatherSource(copied.weatherSource);
+    if (copied.latitude !== undefined && copied.longitude !== undefined) {
+      setLatitude(copied.latitude);
+      setLongitude(copied.longitude);
+      setDeviceLocationMeta(null);
+    }
+    setCopiedFrom(source.name);
+  };
   const hasLegacyCrop = Boolean(
     cropType && cropType !== 'other' && !cropById(cropType)
   );
@@ -202,6 +246,15 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
     setDeviceLocationError(null);
     setDeviceLocationMeta(null);
   }, [zone]);
+
+  // The copy controls start clean in every modal session and for every zone.
+  // Other unsaved edits are deliberately kept across a close and reopen
+  // (a same-payload retry depends on it), so only the copy state resets here.
+  useEffect(() => {
+    setCopyFromId('');
+    setCopyLocation(false);
+    setCopiedFrom(null);
+  }, [zone, isOpen]);
 
   useLayoutEffect(() => {
     const previous = modalLifecycle.current;
@@ -537,9 +590,16 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={id('title')}
+        className="bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto"
+      >
         <div className="flex items-center justify-between p-5 border-b border-[var(--border)]">
-          <h2 className="text-xl font-bold text-[var(--text)]">
+          <h2 id={id('title')} className="text-xl font-bold text-[var(--text)]">
             {t('zoneConfig.title', { zone: zone.name, defaultValue: 'Configure zone — {{zone}}' })}
           </h2>
           <button
@@ -551,22 +611,20 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
         </div>
 
         <div className="p-5 flex flex-col gap-4">
-          {error && (
-            <div className="bg-red-50 border border-red-200 text-red-800 rounded-lg px-3 py-2 text-sm">
-              <p>{error}</p>
-              {partialSaveStages.length > 0 && (
-                <p className="mt-1">
-                  {t('zoneConfig.partialSave.saved', { defaultValue: 'Saved:' })}{' '}
-                  {partialSaveStages.map((stage) => t(`zoneConfig.partialSave.${stage}`, {
-                    defaultValue: stage === 'config'
-                      ? 'Zone settings'
-                      : stage === 'calibration' ? 'Irrigation calibration' : 'Zone location',
-                  })).join(', ')}
-                </p>
-              )}
-            </div>
+          {transferSources.length > 0 && (
+            <section className="rounded-lg border border-[var(--border)] p-3">
+              <label htmlFor={id('copy-from')} className="mb-2 block text-sm font-semibold">{t('zoneConfig.copy.title', { defaultValue: 'Copy settings from another zone' })}</label>
+              <div className="flex flex-wrap gap-2">
+                <select id={id('copy-from')} value={copyFromId} onChange={(event) => setCopyFromId(event.target.value)} className="min-h-10 rounded border border-[var(--border)] bg-[var(--surface)] px-2 text-sm">
+                  <option value="">{t('zoneConfig.copy.choose', { defaultValue: 'Choose a zone' })}</option>
+                  {transferSources.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+                </select>
+                <button type="button" onClick={copyZoneSettings} disabled={!copyFromId} className="min-h-10 rounded bg-[var(--surface)] px-3 text-sm disabled:opacity-50">{t('zoneConfig.copy.action', { defaultValue: 'Copy into form' })}</button>
+              </div>
+              {copiedFrom !== null && <p role="status" className="mt-2 text-sm text-[var(--text-secondary)]">{t('zoneConfig.copy.review', { zone: copiedFrom, defaultValue: 'Copied settings from {{zone}}. Review them and click Save to apply.' })}</p>}
+              <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={copyLocation} onChange={(event) => setCopyLocation(event.target.checked)} />{t('zoneConfig.copy.location', { defaultValue: 'Also copy location (latitude and longitude)' })}</label>
+            </section>
           )}
-
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 p-4">
             <DataExportSection zoneId={zone.id} todayIso={todayIso} />
           </div>
@@ -579,7 +637,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
               </label>
               <HelpTip label={t('zoneConfig.cropHelpLabel', { defaultValue: 'About the crop list' })}>
                 {t('zoneConfig.cropHelp', {
-                  crops: PREDICTION_CROP_NAMES.join(', '),
+                  crops: PREDICTION_CROPS.map((crop) => i18n?.resolvedLanguage === 'de-CH' ? cropName(t, crop.code, crop.displayName) : crop.displayName).join(', '),
                   defaultValue: 'Crop coefficients follow FAO-56 Table 12. The prediction advisor supports {{crops}} only.',
                 })}
               </HelpTip>
@@ -589,16 +647,16 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
                 id={id('crop')}
                 value={cropType}
                 onChange={e => setCropType(e.target.value)}
-                className="flex-1 bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm"
+                className="flex-1 min-w-0 bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm"
               >
                 <option value="">{t('zoneConfig.selectCrop', { defaultValue: '— Select crop —' })}</option>
                 {hasLegacyCrop && <option value={cropType}>{cropType}</option>}
                 {CROP_OPTION_GROUPS.map(({ group, crops }) => (
                   <optgroup key={group.id} label={t(`zoneConfig.cropGroup.${group.id}`, { defaultValue: group.label })}>
                     {crops.flatMap(({ crop, variants }) => [
-                      <option key={crop.id} value={crop.id}>{crop.label}</option>,
+                      <option key={crop.id} value={crop.id}>{cropName(t, crop.id, crop.label)}</option>,
                       ...variants.map((variant) => (
-                        <option key={variant.id} value={variant.id}>{VARIANT_PREFIX + variant.label}</option>
+                        <option key={variant.id} value={variant.id}>{VARIANT_PREFIX + cropName(t, variant.id, variant.label)}</option>
                       )),
                     ])}
                   </optgroup>
@@ -612,7 +670,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
                 value={variety}
                 onChange={e => setVariety(e.target.value)}
                 placeholder={t('zoneConfig.varietyPlaceholder', { defaultValue: 'Variety (optional)' })}
-                className="flex-1 bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm placeholder:text-[var(--text-tertiary)]"
+                className="flex-1 min-w-0 bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm placeholder:text-[var(--text-tertiary)]"
               />
             </div>
           </div>
@@ -628,6 +686,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
               onChange={e => setSoilType(e.target.value)}
               className="w-full bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm"
             >
+              {soilType && !SOIL_OPTIONS.some(o => o.value === soilType) && <option value={soilType}>{soilType}</option>}
               {SOIL_OPTIONS.map(o => <option key={o.value} value={o.value}>{optionLabel(t, o)}</option>)}
             </select>
           </div>
@@ -643,6 +702,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
               onChange={e => setIrrigationMethod(e.target.value)}
               className="w-full bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm"
             >
+              {irrigationMethod && !IRRIGATION_METHODS.some(o => o.value === irrigationMethod) && <option value={irrigationMethod}>{irrigationMethod}</option>}
               {IRRIGATION_METHODS.map(o => <option key={o.value} value={o.value}>{optionLabel(t, o)}</option>)}
             </select>
           </div>
@@ -708,14 +768,16 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
                 <label htmlFor={id('measurement-method')} className="block text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wide mb-2">
                   {t('zoneConfig.measurementMethod', { defaultValue: 'Measurement method' })}
                 </label>
-                <input
+                <select
                   id={id('measurement-method')}
-                  type="text"
                   value={measurementMethod}
                   onChange={e => setMeasurementMethod(e.target.value)}
-                  placeholder={t('zoneConfig.measurementMethodPlaceholder', { defaultValue: 'Bucket test, meter read, or other method' })}
                   className="w-full bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm placeholder:text-[var(--text-tertiary)]"
-                />
+                >
+                  <option value="">{t('zoneConfig.measurement.unset', { defaultValue: '— Not set —' })}</option>
+                  {!MEASUREMENT_METHODS.some((option) => option.value === measurementMethod) && measurementMethod && <option value={measurementMethod}>{t('zoneConfig.measurement.legacy', { value: measurementMethod, defaultValue: 'Legacy value: {{value}}' })}</option>}
+                  {MEASUREMENT_METHODS.map((option) => <option key={option.value} value={option.value}>{t(`zoneConfig.${option.key}`, { defaultValue: option.fallback })}</option>)}
+                </select>
               </div>
             </div>
           </div>
@@ -730,6 +792,7 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
               onChange={e => setCalibrationKey(e.target.value)}
               className="w-full bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] rounded-lg px-3 py-2 text-sm"
             >
+              {calibrationKey && !CALIBRATION_KEYS.some(o => o.value === calibrationKey) && <option value={calibrationKey}>{calibrationKey}</option>}
               {CALIBRATION_KEYS.map(o => <option key={o.value} value={o.value}>{optionLabel(t, o)}</option>)}
             </select>
           </div>
@@ -959,22 +1022,44 @@ export const ZoneConfigModal: React.FC<Props> = ({ isOpen, zone, onClose, onSave
           </div>
         </div>
 
-        <div className="flex gap-2 justify-end p-5 border-t border-[var(--border)]">
-          <button
-            onClick={onClose}
-            className="bg-[var(--secondary-bg)] hover:bg-[var(--border)] text-[var(--text)] px-5 py-2 rounded-lg text-sm font-semibold"
-          >
-            {tc('cancel')}
-          </button>
-          <button
-            onClick={handleSave}
-            disabled={saving}
-            className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] disabled:opacity-60 text-[var(--on-primary)] px-5 py-2 rounded-lg text-sm font-semibold"
-          >
-            {saving
-              ? t('zoneConfig.saving', { defaultValue: 'Saving…' })
-              : t('zoneConfig.save', { defaultValue: 'Save' })}
-          </button>
+        {/* A save error sits with the Save button and pins to the bottom edge, so it
+            is in view wherever the form is scrolled. */}
+        <div
+          data-testid="zone-config-footer"
+          className={`p-5 border-t border-[var(--border)] ${error ? 'sticky bottom-0 bg-[var(--card)]' : ''}`}
+        >
+          {error && (
+            <div role="alert" className="mb-3 max-h-[30vh] overflow-y-auto bg-red-50 border border-red-200 text-red-800 rounded-lg px-3 py-2 text-sm">
+              <p>{error}</p>
+              {partialSaveStages.length > 0 && (
+                <p className="mt-1">
+                  {t('zoneConfig.partialSave.saved', { defaultValue: 'Saved:' })}{' '}
+                  {partialSaveStages.map((stage) => t(`zoneConfig.partialSave.${stage}`, {
+                    defaultValue: stage === 'config'
+                      ? 'Zone settings'
+                      : stage === 'calibration' ? 'Irrigation calibration' : 'Zone location',
+                  })).join(', ')}
+                </p>
+              )}
+            </div>
+          )}
+          <div className="flex gap-2 justify-end">
+            <button
+              onClick={onClose}
+              className="bg-[var(--secondary-bg)] hover:bg-[var(--border)] text-[var(--text)] px-5 py-2 rounded-lg text-sm font-semibold"
+            >
+              {tc('cancel')}
+            </button>
+            <button
+              onClick={handleSave}
+              disabled={saving}
+              className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] disabled:opacity-60 text-[var(--on-primary)] px-5 py-2 rounded-lg text-sm font-semibold"
+            >
+              {saving
+                ? t('zoneConfig.saving', { defaultValue: 'Saving…' })
+                : t('zoneConfig.save', { defaultValue: 'Save' })}
+            </button>
+          </div>
         </div>
       </div>
     </div>

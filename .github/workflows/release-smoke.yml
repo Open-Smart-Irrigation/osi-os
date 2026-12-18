@@ -8,6 +8,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
 permissions:
   contents: read
 
@@ -21,7 +25,7 @@ jobs:
     name: release-runtime-smoke
     runs-on: ubuntu-latest
     # The NEW-15 SQLite cases add eight Node-RED runs on this runtime.
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,18 +37,28 @@ jobs:
           cache: npm
           cache-dependency-path: scripts/fixtures/release-smoke/package-lock.json
       - name: Install SQLite CLI
-        run: sudo apt-get update && sudo apt-get install -y sqlite3
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
       - name: Install pinned runtime
         run: npm ci --prefix scripts/fixtures/release-smoke --no-audit --no-fund
       - name: X1 scheduler parity on the image runtime
         run: OSI_X1_NODE_RED="$PWD/scripts/fixtures/release-smoke/node_modules/node-red" node scripts/test-daily-scheduler-node-red.js
       - name: X1 native duplicate-send and extra-port negative controls
         run: OSI_X1_NODE_RED="$PWD/scripts/fixtures/release-smoke/node_modules/node-red" node scripts/test-daily-scheduler-native-controls.js
+      - name: F-TZ-1 gateway-zone scheduler on the image runtime
+        run: OSI_X1_NODE_RED="$PWD/scripts/fixtures/release-smoke/node_modules/node-red" node scripts/run-tz1-runtime-tests.js
       - name: X3 applied handoff parity on the image function-node runtime
         env:
           TZ: UTC
           X3_NODE_RED_DIR: ${{ github.workspace }}/scripts/fixtures/release-smoke/node_modules/node-red
         run: node scripts/test-x3-zone-env-integration.js --runtime-only
+      - name: An unlinked gateway opens no cloud broker connection (#766)
+        run: node scripts/test-cloud-broker-unlinked-node-red.js
+      - name: The cloud broker refuses a certificate that does not verify
+        run: node scripts/test-cloud-broker-certificate-node-red.js
       - name: Node file serializes the flows' SQLite connection (three package layouts)
         run: node --test scripts/test-sqlite-serialize-node-file.js
       - name: Deploy keeps a working node file when its fetch fails
@@ -91,7 +105,7 @@ jobs:
     name: release-stock-runtime-smoke
     runs-on: ubuntu-latest
     # The NEW-15 SQLite cases add five Node-RED runs on this runtime.
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -106,7 +120,11 @@ jobs:
             scripts/fixtures/release-smoke-stock/package-lock.json
             conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/package-lock.json
       - name: Install SQLite CLI
-        run: sudo apt-get update && sudo apt-get install -y sqlite3
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
       - name: Install pinned stock firmware runtime (no SQLite)
         run: npm ci --prefix scripts/fixtures/release-smoke-stock --omit=dev --no-audit --no-fund
       - name: Install pinned packages for the node-file layouts and external lock holder
@@ -115,6 +133,10 @@ jobs:
         run: OSI_X1_NODE_RED="$PWD/scripts/fixtures/release-smoke-stock/node_modules/node-red" node scripts/test-daily-scheduler-node-red.js
       - name: X1 native duplicate-send and extra-port negative controls
         run: OSI_X1_NODE_RED="$PWD/scripts/fixtures/release-smoke-stock/node_modules/node-red" node scripts/test-daily-scheduler-native-controls.js
+      - name: F-TZ-1 gateway-zone scheduler on the stock runtime
+        env:
+          OSI_X1_SQLITE_NODE: ${{ github.workspace }}/scripts/fixtures/release-smoke/node_modules/node-red-node-sqlite
+        run: OSI_X1_NODE_RED="$PWD/scripts/fixtures/release-smoke-stock/node_modules/node-red" node scripts/run-tz1-runtime-tests.js
       - name: X3 applied handoff parity on the stock function-node runtime
         env:
           TZ: UTC

@@ -58,8 +58,8 @@ function reading(db, deveui, { at = minutesAgo(5), swt1 = null, swt2 = null, swt
 const CLEAN = { i2c_missing: 0, timeout: 0, data_invalid: 0, ch1_open: 0, ch2_open: 0, ch3_open: 0 };
 function diagnostic(db, deveui, flags = CLEAN, at = minutesAgo(5)) {
   const f = { ...CLEAN, ...flags };
-  return Number(db.prepare(`INSERT INTO chameleon_readings (deveui, recorded_at, i2c_missing, timeout, data_invalid, ch1_open, ch2_open, ch3_open)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`).get(deveui, at, f.i2c_missing, f.timeout, f.data_invalid, f.ch1_open, f.ch2_open, f.ch3_open).id);
+  return Number(db.prepare(`INSERT INTO chameleon_readings (deveui, recorded_at, i2c_missing, timeout, data_invalid, ch1_open, ch2_open, ch3_open, payload_version)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`).get(deveui, at, f.i2c_missing, f.timeout, f.data_invalid, f.ch1_open, f.ch2_open, f.ch3_open, f.payload_version ?? null).id);
 }
 
 function link(db, readingId, dataId) {
@@ -176,6 +176,20 @@ const cases = [
   }, (out) => assertMean(out, 1, 40, false)],
   ['duplicate canonical timestamps are told apart by their links', 'SWT_1', (db) => {
     const at = minutesAgo(5); chameleonRow(db, { swt1: 80, at }, { timeout: 1 }); chameleonRow(db, { swt1: 40, at });
+  }, (out) => assertMean(out, 1, 40, false)],
+
+  // Chameleon V3 (IM6) is not qualified to drive a valve.
+  ['a V3-only Chameleon zone at threshold gives no actuator message', 'SWT_1', (db) => {
+    chameleonRow(db, { swt1: 80 }, { payload_version: 3 });
+  }, assertNoData],
+  ['the same zone with a V1 frame still opens', 'SWT_1', (db) => {
+    chameleonRow(db, { swt1: 80 }, { payload_version: 1 });
+  }, (out) => assertMean(out, 1, 80, true)],
+  ['a V2 frame still opens', 'SWT_1', (db) => {
+    chameleonRow(db, { swt1: 80 }, { payload_version: 2 });
+  }, (out) => assertMean(out, 1, 80, true)],
+  ['a V3 row is dropped while a V1 row beside it counts', 'SWT_1', (db) => {
+    chameleonRow(db, { swt1: 90, at: minutesAgo(30) }, { payload_version: 3 }); chameleonRow(db, { swt1: 40, at: minutesAgo(5) }, { payload_version: 1 });
   }, (out) => assertMean(out, 1, 40, false)],
 
   // Diagnostic flags on the linked row.

@@ -20,8 +20,8 @@ import (
 // source. Every fixture is a copy in a temp directory; the repository files
 // are only read.
 const (
-	pinnedSeedSHA     = "20f4275639b2df37f1be6ac47a4c25a5168485f05003b067e44623d8983d90e8"
-	pinnedManifestSHA = "718499a58952286f8cfdb9b75a383b227e39c96f92663b730f26b72eef15c8a7"
+	pinnedSeedSHA     = "f39018a1cc57b6b63ef59c49c8cf9da2014a6dadadbc2249272784a5b57d1cc0"
+	pinnedManifestSHA = "5c06e6fa111f9aa6c245a588440e3e439bed1af51edf42632b05df78c8d13c6c"
 	seedPath          = "../../../../database/farming.db"
 	manifestPath      = "../../../../database/migrations/ordered/CHECKSUMS.json"
 )
@@ -204,8 +204,8 @@ func TestFarmBootNormalize(t *testing.T) {
 		if len(snap.prints) != 310 || len(snap.stored) != 310 || !samePrints(snap.prints, snap.stored) {
 			t.Fatalf("live %d stored %d, want 310 and an exact match", len(snap.prints), len(snap.stored))
 		}
-		if len(snap.ledger) != 84 || len(snap.views) != 1 || snap.legacy != 0 {
-			t.Fatalf("ledger %d views %d legacy %d, want 84, 1, 0", len(snap.ledger), len(snap.views), snap.legacy)
+		if len(snap.ledger) != 86 || len(snap.views) != 1 || snap.legacy != 0 {
+			t.Fatalf("ledger %d views %d legacy %d, want 86, 1, 0", len(snap.ledger), len(snap.views), snap.legacy)
 		}
 		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 			if _, err := os.Lstat(seedPath + suffix); err == nil {
@@ -246,14 +246,14 @@ func TestFarmBootLedger(t *testing.T) {
 	}{
 		{"a missing ledger table", "DROP TABLE schema_migrations", "unreadable"},
 		{"an empty ledger", "DELETE FROM schema_migrations", "length"},
-		{"a failed row at the head", "UPDATE schema_migrations SET status='failed' WHERE version=84", "status"},
+		{"a failed row at the head", "UPDATE schema_migrations SET status='failed' WHERE version=86", "status"},
 		{"a repair_required row", "UPDATE schema_migrations SET status='repair_required' WHERE version=10", "status"},
-		{"an extra failed row", "INSERT INTO schema_migrations (version,name,checksum,status) VALUES (85,'x','" + strings.Repeat("a", 64) + "','failed')", "status"},
-		{"a higher applied head", "INSERT INTO schema_migrations (version,name,checksum,status) VALUES (85,'x','" + strings.Repeat("a", 64) + "','applied')", "length"},
+		{"an extra failed row", "INSERT INTO schema_migrations (version,name,checksum,status) VALUES (87,'x','" + strings.Repeat("a", 64) + "','failed')", "status"},
+		{"a higher applied head", "INSERT INTO schema_migrations (version,name,checksum,status) VALUES (87,'x','" + strings.Repeat("a", 64) + "','applied')", "length"},
 		{"a gap in the ledger", "DELETE FROM schema_migrations WHERE version=40", "length"},
-		{"a lower head", "DELETE FROM schema_migrations WHERE version=84", "length"},
-		{"a changed checksum at the right head", "UPDATE schema_migrations SET checksum='" + strings.Repeat("b", 64) + "' WHERE version=84", "checksum"},
-		{"a renumbered head", "UPDATE schema_migrations SET version=86 WHERE version=84", "version"},
+		{"a lower head", "DELETE FROM schema_migrations WHERE version=86", "length"},
+		{"a changed checksum at the right head", "UPDATE schema_migrations SET checksum='" + strings.Repeat("b", 64) + "' WHERE version=86", "checksum"},
+		{"a renumbered head", "UPDATE schema_migrations SET version=88 WHERE version=86", "version"},
 	}
 	for _, tc := range ledger {
 		t.Run(tc.name, func(t *testing.T) {
@@ -289,8 +289,8 @@ func TestFarmBootLedger(t *testing.T) {
 	})
 	t.Run("the checksum manifest is read strictly", func(t *testing.T) {
 		entries, err := ParseChecksumsManifest(readPinned(t, manifestPath, pinnedManifestSHA))
-		if err != nil || len(entries) != 84 || entries[0].Version != 1 || entries[83].Version != 84 {
-			t.Fatalf("ParseChecksumsManifest = %d entries, %v, want 84 from 1 to 84", len(entries), err)
+		if err != nil || len(entries) != 86 || entries[0].Version != 1 || entries[85].Version != 86 {
+			t.Fatalf("ParseChecksumsManifest = %d entries, %v, want 86 from 1 to 86", len(entries), err)
 		}
 		good := strings.Repeat("c", 64)
 		bad := []string{

@@ -1706,24 +1706,33 @@ test('expiry fence rolls back the ledger row when the ACK cannot be queued', asy
 
 test('crash replay preserves proven pre-acceptance rejection and quarantines unresolved transport phases', async () => {
   const cases = [
+    ...[
+      { phase: 'enqueue_rejected' },
+      { phase: 'enqueue_rejected', failed_at: '2026-10-17T10:00:01.000Z' },
+      { phase: 'enqueue_rejected', failure_code: 'enqueue_rejected' },
+      { phase: 'enqueue_rejected', failure_code: 'enqueue_rejected', failed_at: '2026-02-30T10:00:01.000Z' },
+      { phase: 'enqueue_rejected', failure_code: 'other', failed_at: '2026-10-17T10:00:01.000Z' },
+    ].map(transport => ({ name: JSON.stringify(transport), transport, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' })),
     { name: 'absent', transport: null, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
     { name: 'INTENT', transport: { phase: 'INTENT' }, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
     { name: 'ATTEMPTED', transport: { phase: 'ATTEMPTED' }, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
     { name: 'UNKNOWN', transport: { phase: 'UNKNOWN' }, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
-    { name: 'enqueue_rejected', transport: { phase: 'enqueue_rejected' }, result: 'REJECTED_PERMANENT', phase: 'enqueue_rejected' },
-    { name: 'enqueue_failed_before_acceptance', transport: { phase: 'enqueue_failed_before_acceptance' }, result: 'REJECTED_PERMANENT', phase: 'enqueue_failed_before_acceptance' },
+    { name: 'enqueue_rejected', transport: { phase: 'enqueue_rejected', failure_code: 'enqueue_rejected', failed_at: '2026-10-17T10:00:01.000Z' }, result: 'REJECTED_PERMANENT', phase: 'enqueue_rejected' },
+    { name: 'enqueue_failed_before_acceptance', transport: { phase: 'enqueue_failed_before_acceptance', failure_code: 'enqueue_failed_before_acceptance', failed_at: '2026-10-17T10:00:01.000Z' }, result: 'REJECTED_PERMANENT', phase: 'enqueue_failed_before_acceptance' },
     { name: 'ACCEPTED', transport: { phase: 'ACCEPTED' }, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
-    { name: 'rejection with acceptance marker', transport: { phase: 'enqueue_rejected', queue_id: 'conflicting-queue' }, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
+    { name: 'rejection with acceptance marker', transport: { phase: 'enqueue_rejected', failure_code: 'enqueue_rejected', failed_at: '2026-10-17T10:00:01.000Z', queue_id: 'conflicting-queue' }, result: 'FAILED_RETRYABLE', phase: 'UNKNOWN' },
   ];
 
   for (const [index, fixture] of cases.entries()) {
     const db = new TestDb();
     const commandId = String(1100 + index);
+    const envelope = valveEnvelope(Number(commandId), 'VALVE_COMMAND');
+    envelope.eventUuid = envelope.effectKey.split(':').pop();
     insertAppliedCommand(db, {
       commandId,
       deviceEui: FENCE_VALVE_EUI,
       commandType: 'VALVE_COMMAND',
-      effectKey: null,
+      effectKey: envelope.effectKey,
       appliedAt: '2026-10-17T10:00:00.000Z',
       result: 'IN_PROGRESS',
       resultDetail: { commandId: Number(commandId), commandType: 'VALVE_COMMAND', status: 'PENDING', result: 'IN_PROGRESS', duplicate: false },
@@ -1733,9 +1742,21 @@ test('crash replay preserves proven pre-acceptance rejection and quarantines unr
       ['recovery-' + commandId, FENCE_VALVE_EUI, commandId, '2026-10-17T10:00:00.000Z', 300, '2026-10-17T10:05:00.000Z', 'unknown', 'PENDING_OBSERVATION', '2026-10-17T10:00:00.000Z', fixture.transport && JSON.stringify(fixture.transport)]
     );
 
-    const envelope = { commandId: Number(commandId), commandType: 'VALVE_COMMAND', payload: { device_eui: FENCE_VALVE_EUI } };
+    await db.run('UPDATE valve_actuation_expectations SET effect_key=? WHERE command_id=?', [envelope.effectKey, commandId]);
+    // A second number can be the first delivery to recover the reservation.
+    const retry = { ...envelope, commandId: 3100 + index };
+    const recovered = await ledger.deduplicatePendingCommand(db, retry, fenceRuntime());
+    assert.equal(recovered.handled, true);
+    assert.equal(recovered.ack.commandId, retry.commandId);
+    assert.equal(recovered.ack.result, fixture.result, fixture.name);
+    assert.equal(recovered.ack.duplicate, true);
+    assert.deepEqual(await ledger.deduplicatePendingCommand(db, retry, fenceRuntime()), recovered);
+    assert.equal((await db.get('SELECT count(*) AS n FROM command_ack_outbox')).n, 1);
+
     const first = await ledger.deduplicatePendingCommand(db, envelope, fenceRuntime());
     assert.equal(first.handled, true, fixture.name);
+    assert.equal(first.ack.commandId, envelope.commandId);
+    assert.equal(first.ack.duplicate, false);
     assert.equal(first.ack.result, fixture.result, fixture.name + ' result');
     assert.equal(first.ack.status, fixture.result === 'REJECTED_PERMANENT' ? 'NACKED' : 'FAILED_RETRYABLE', fixture.name + ' status');
     assert.equal(first.ack.transportPhase, fixture.phase, fixture.name + ' phase');
@@ -1746,6 +1767,125 @@ test('crash replay preserves proven pre-acceptance rejection and quarantines unr
     assert.deepEqual(second.ack, first.ack, fixture.name + ' exact replay must be immutable');
     assert.equal((await db.get('SELECT result_detail FROM applied_commands WHERE command_id=?', [commandId])).result_detail, stored, fixture.name + ' detail must remain immutable');
     assert.equal((await db.get('SELECT COUNT(*) AS n FROM command_ack_outbox WHERE command_id=?', [commandId])).n, 1, fixture.name + ' must keep one pending ACK');
+  }
+});
+
+function pendingValve(db) {
+  const envelope = valveEnvelope(1200, 'VALVE_COMMAND');
+  envelope.eventUuid = envelope.effectKey.split(':').pop();
+  insertAppliedCommand(db, {
+    commandId: '1200', commandType: envelope.commandType, deviceEui: FENCE_VALVE_EUI,
+    effectKey: envelope.effectKey, result: 'IN_PROGRESS', appliedAt: '2026-10-17T10:00:00.000Z',
+    resultDetail: { commandId: '1200', status: 'PENDING', result: 'IN_PROGRESS', duplicate: false },
+  });
+  return envelope;
+}
+
+test('only the bound valve delivery can recover a pending reservation', async () => {
+  for (const change of [
+    e => { e.commandType = 'CLOSE'; },
+    e => { e.payload.deviceEui = e.payload.devEui = FENCE_GATEWAY_EUI; },
+    e => { e.payload.device_eui = FENCE_GATEWAY_EUI; },
+    e => { e.effectKey = e.payload.effect_key = null; },
+    e => { e.eventUuid = crypto.randomUUID(); },
+    e => { e.effectKey = e.payload.effect_key = 'irrigation:manual:' + FENCE_VALVE_EUI + ':cloud:' + crypto.randomUUID(); },
+    e => { e.commandId++; e.eventUuid = crypto.randomUUID(); },
+  ]) {
+    const db = new TestDb();
+    const envelope = pendingValve(db);
+    change(envelope);
+    await assert.rejects(ledger.deduplicatePendingCommand(db, envelope, fenceRuntime()),
+      { code: 'command_owner_mismatch' });
+    assert.equal((await db.get('SELECT result FROM applied_commands')).result, 'IN_PROGRESS');
+    assert.equal((await db.get('SELECT count(*) AS n FROM command_ack_outbox')).n, 0);
+  }
+});
+
+test('a recovered issuance answers a second number without changing the original outbox slot', async () => {
+  const db = new TestDb();
+  const envelope = pendingValve(db);
+  const first = await ledger.deduplicatePendingCommand(db, envelope, fenceRuntime());
+  const retry = { ...envelope, commandId: 1201 };
+  await assert.rejects(ledger.deduplicatePendingCommand(db,
+    { ...retry, eventUuid: crypto.randomUUID() }, fenceRuntime()), { code: 'command_owner_mismatch' });
+  const second = await ledger.deduplicatePendingCommand(db, retry, fenceRuntime());
+  assert.deepEqual(second.ack, { ...first.ack, commandId: 1201, duplicate: true });
+  const answers = await db.all('SELECT command_id,payload_json FROM command_ack_outbox ORDER BY command_id');
+  assert.deepEqual(answers.map(r => [String(r.command_id), JSON.parse(r.payload_json)]),
+    [['1200', first.ack], ['1201', second.ack]]);
+  assert.equal((await db.get('SELECT count(*) AS n FROM applied_commands')).n, 1);
+});
+
+test('a matching envelope cannot repair a different or missing stored key', async () => {
+  for (const key of ['different', null]) {
+    const db = new TestDb();
+    const envelope = pendingValve(db);
+    const type = key === null ? 'CLOSE' : envelope.commandType;
+    envelope.commandType = type;
+    await db.run('UPDATE applied_commands SET effect_key=?, command_type=?', [key, type]);
+    await assert.rejects(ledger.deduplicatePendingCommand(db, envelope, fenceRuntime()),
+      key === null ? /Valve reservation 1200 has no stored effect key/ : { code: 'command_owner_mismatch' });
+    assert.equal((await db.get('SELECT result FROM applied_commands')).result, 'IN_PROGRESS');
+    assert.equal((await db.get('SELECT count(*) AS n FROM command_ack_outbox')).n, 0);
+  }
+});
+
+test('a second number cannot replace a pending answer without issuance proof', async () => {
+  const db = new TestDb();
+  const envelope = pendingValve(db);
+  envelope.commandId++;
+  const prior = JSON.stringify({ commandId: envelope.commandId, result: 'FAILED_RETRYABLE' });
+  await db.run("INSERT INTO command_ack_outbox(command_id,payload_json,created_at) VALUES ('1201',?,datetime('now'))", [prior]);
+  await assert.rejects(ledger.deduplicatePendingCommand(db, envelope, fenceRuntime()),
+    { code: 'command_owner_mismatch' });
+  assert.equal((await db.get('SELECT payload_json FROM command_ack_outbox')).payload_json, prior);
+  assert.equal((await db.get('SELECT result FROM applied_commands')).result, 'IN_PROGRESS');
+});
+
+test('an undelivered answer for a different issuance survives recovery', async () => {
+  const db = new TestDb();
+  const envelope = pendingValve(db);
+  const other = JSON.stringify({ commandId: 1200, eventUuid: crypto.randomUUID(), effectKey: envelope.effectKey });
+  await db.run("INSERT INTO command_ack_outbox(command_id,payload_json,created_at) VALUES ('1200',?,datetime('now'))", [other]);
+  await assert.rejects(ledger.deduplicatePendingCommand(db, envelope, fenceRuntime()),
+    { code: 'command_owner_mismatch' });
+  assert.equal((await db.get('SELECT payload_json FROM command_ack_outbox')).payload_json, other);
+  assert.equal((await db.get('SELECT result FROM applied_commands')).result, 'IN_PROGRESS');
+});
+
+test('owned pending replay reports uncertainty regardless of evidence order and never dispatches', async () => {
+  const rejected = JSON.stringify({ phase: 'enqueue_rejected', failure_code: 'enqueue_rejected', failed_at: '2026-10-17T10:00:01.000Z' });
+  const accepted = JSON.stringify({ phase: 'ACCEPTED', queue_id: 'accepted' });
+  for (const evidence of [[], ['{'], ['null'], [rejected, accepted], [accepted, rejected],
+    [JSON.stringify({ phase: 'enqueue_rejected', failure_code: 'enqueue_rejected', failed_at: '2026-10-17T10:00:01.000Z', effect_snapshot: { device_eui: FENCE_GATEWAY_EUI } })],
+    [JSON.stringify({ phase: 'enqueue_rejected', failure_code: 'enqueue_rejected', failed_at: '2026-10-17T10:00:01.000Z', accepted: true })],
+    [rejected, rejected], ['wrong device'], ['wrong key'], ['observed'], ['missing table']]) {
+    const db = new TestDb();
+    const envelope = pendingValve(db);
+    for (const [i, value] of evidence.entries()) {
+      if (value === 'missing table') {
+        db.native.exec('DROP TABLE valve_actuation_expectations');
+        break;
+      }
+      await db.run(`INSERT INTO valve_actuation_expectations
+        (expectation_id, device_eui, command_id, effect_key, commanded_at, commanded_duration_seconds,
+         expected_close_at, volume_source, reconciliation_state, created_at, transport_json, observed_open_at)
+        VALUES (?,?,?,?,'2026-10-17T10:00:00Z',300,'2026-10-17T10:05:00Z','unknown','PENDING_OBSERVATION',
+          '2026-10-17T10:00:00Z',?,?)`, [String(i), value === 'wrong device' || value === accepted
+        ? FENCE_GATEWAY_EUI : FENCE_VALVE_EUI, '1200', value === 'wrong key' ? 'other' : envelope.effectKey,
+        ['wrong device', 'wrong key', 'observed'].includes(value) ? rejected : value,
+        value === 'observed' ? '2026-10-17T10:01:00Z' : null]);
+    }
+    const first = await ledger.deduplicatePendingCommand(db, envelope, fenceRuntime());
+    assert.equal(first.handled, true);
+    assert.equal(first.ack.result, 'FAILED_RETRYABLE');
+    assert.equal(first.ack.reason, 'transport_pending');
+    assert.equal(first.ack.eventUuid, envelope.eventUuid);
+    assert.equal(first.ack.effectKey, envelope.effectKey);
+    assert.equal((await db.get('SELECT result FROM applied_commands')).result, 'FAILED_RETRYABLE');
+    assert.equal(first.ack.transportPhase, 'UNKNOWN');
+    assert.deepEqual(await ledger.deduplicatePendingCommand(db, envelope, fenceRuntime()), first);
+    assert.deepEqual((await db.all('SELECT payload_json FROM command_ack_outbox')).map(r => JSON.parse(r.payload_json)), [first.ack]);
   }
 });
 

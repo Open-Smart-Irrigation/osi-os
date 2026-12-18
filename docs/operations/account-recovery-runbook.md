@@ -12,7 +12,9 @@ If only the browser session was lost, sign in again as the existing enabled admi
 
 ## Session compromise
 
-Password reset, Node-RED restart and disable/reset/re-enable do not revoke an issued bearer token. In scoped mode disabling blocks the account's freshly checked admin route, but re-enabling permits the same unexpired token again. Tokens normally expire seven days after issuance. Flag-off endpoints and cached guards have different enforcement; this is not proof that disabling revokes every token consumer.
+Password reset, Node-RED restart and disable/reset/re-enable do not revoke an issued bearer token. While an account is disabled or missing, the gate in `settings.js` answers its token with 401 `Unauthorized` on every route that asks for a token, with scoped access on or off. Sign-in, registration, `GET /api/system/features` and `OPTIONS` requests do not read the account. Re-enabling the account makes the same unexpired token work again. Tokens normally expire seven days after issuance. If the gate cannot read the account or the signing secret, signed requests answer 503 `account_check_unavailable` and Node-RED logs a line starting `[osi-sign-in] ERROR account check failed`.
+
+With scoped access off, `POST /auth/login` still issues a token to a disabled account. The other routes refuse that token, so the GUI signs in and is signed out again on its first request. Refusing that sign-in is a separate change that the owner has to decide.
 
 For suspected compromise keep the affected account disabled, retain network containment, and recover administration with a different verified account. Do not re-enable it as a revocation step. Session revocation is tracked in [#520](https://github.com/Open-Smart-Irrigation/osi-os/issues/520) and requires a separate change across token consumers. This procedure does not prescribe signing-key rotation.
 

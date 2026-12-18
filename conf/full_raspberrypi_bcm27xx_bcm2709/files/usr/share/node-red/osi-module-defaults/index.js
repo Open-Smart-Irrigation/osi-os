@@ -31,6 +31,20 @@
 // fieldTesterPresent) resolves to `false`, never `true`: an unproven field
 // tester must not show the tab. See moduleDefaultForKey.
 
+// RELEASE GATE (0.9, EB17): whether the Field Journal USER surface is shown at
+// all. false hides every user entry point -- the header tab, the add-menu entry,
+// the zone link, the /journal route, the Settings switch and section, the chart
+// marker lane -- and answers every /api/journal request with one uniform 404,
+// for EVERY gateway, including one whose stored preference below is on.
+//
+// This is deliberately not the stored preference. journal_module_enabled stays a
+// raw, operator-written value that the replication worker, inbound cloud
+// commands and capability advertisement keep reading exactly as before; the
+// Settings PUT still writes only that preference. A customer branch, or the post-1.0
+// pickup, flips this one constant (and matches the cloud gate) to show Journal again;
+// a stored preference alone never does.
+const JOURNAL_USER_SURFACE_IN_RELEASE = false;
+
 const MODULE_SETTINGS = Object.freeze([
   // The Data header link and the Data tab (/analysis, /history).
   Object.freeze({ field: 'dataModuleEnabled', key: 'data_module_enabled', defaultEnabled: true }),
@@ -110,6 +124,7 @@ function interpretStoredValue(key, rawValue, context) {
 }
 
 module.exports = {
+  JOURNAL_USER_SURFACE_IN_RELEASE,
   MODULE_SETTINGS,
   settingForField,
   MODULE_OFF_VALUES,

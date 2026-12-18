@@ -416,6 +416,16 @@ db.exec('BEGIN IMMEDIATE',e=>{if(e){console.error(e.message);process.exit(3);}pr
     check('changed',changed.status===200&&changed.json?.passwordChange==='changed',changed);
     const allowed=await h.http('GET','/api/devices',undefined,changed.json?.token);httpCheck(check,allowed,200,'allowed');
     const ordinary=await h.http('GET','/api/devices',undefined,token);httpCheck(check,ordinary,200,'ordinary-token');
+    // The same middleware refuses a disabled account's token with a generic 401,
+    // reading through the real osi-db-helper.
+    try {
+      await h.sql("UPDATE users SET disabled_at='2026-01-01T00:00:00.000Z' WHERE id=?",user.id);
+      const off=await h.http('GET','/api/devices',undefined,token);e.disabled=off.json;
+      check('disabled',off.status===401&&off.json?.message==='Unauthorized',off);
+    } finally {
+      await h.sql('UPDATE users SET disabled_at=NULL WHERE id=?',user.id);
+    }
+    const again=await h.http('GET','/api/devices',undefined,token);httpCheck(check,again,200,'enabled-again');
   });
   await test('network-contained',async check=>check('network',!h.state.logs.some(l=>l.level==='NET_REFUSED'),h.state.logs.filter(l=>l.level==='NET_REFUSED')));
   const source=path.join(__dirname,'../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json');

@@ -182,14 +182,9 @@ const INLINE_ACCOUNT_CHECKS = new Map([
   ...[
     'history-zone-cards-http',
     'history-zone-card-data-http',
-    'history-zone-card-advanced-http',
     'history-zone-card-preferences-http',
     'history-zone-card-opened-http',
     'history-zone-export-csv-http',
-    'history-workspaces-get-http',
-    'history-workspaces-post-http',
-    'history-workspaces-put-http',
-    'history-workspaces-delete-http',
   ].map((id) => [
     id,
     'history-api-router-fn reads users.disabled_at itself (scopeCheckForRoute) and ' +
@@ -223,9 +218,6 @@ const FILTERING_ENTRIES = new Map([
 
 const ALLOWLIST = new Set([...PUBLIC_ALLOWLIST, ...PHASE_C_PENDING, ...KNOWN_GAPS.keys()]);
 
-// The admin's saved analysis view in the analysis-views-delete-http fixture;
-// the outcome rule points :id at it.
-const FOREIGN_ANALYSIS_VIEW_ID = '2';
 const probeDeviceType = (type) => "UPDATE devices SET type_id = '" + type + "' WHERE deveui = '" + PROBE_DEVEUI + "';";
 const PROBE_GRANT_UUID = '00000000-0000-4000-8000-00000000c001';
 const PROBE_ZONE2_UUID = '00000000-0000-4000-8000-00000000c003';
@@ -422,14 +414,6 @@ const REQUEST_FIXTURES = {
       zone_uuid: FOREIGN_ZONE_UUID, layout_code: 'open_field', base_sync_version: 0,
     }],
   },
-  'analysis-views-post-http': { body: { view: { name: 'Probe view' } } },
-  // The caller's own saved view (id 1, the default :id) beside one of the
-  // admin's, so a delete that ignored the owner filter would show.
-  'analysis-views-delete-http': {
-    setupSql: 'INSERT INTO analysis_views (id, user_id, owner_user_uuid, name, view_json) VALUES ' +
-      "(1, 2, '" + PROBE_CALLER_UUID + "', 'Probe view', '{}'), (" + FOREIGN_ANALYSIS_VIEW_ID + ", 1, '" +
-      PROBE_ADMIN_UUID + "', 'Foreign view', '{}');",
-  },
   'history-all-zones-export-csv-http': {
     query: { scope: 'allZones', from: '2026-01-01', to: '2026-01-01', granularity: 'daily' },
   },
@@ -587,7 +571,7 @@ const WRITE_TARGETS = new Map([
       'gateway; admin-only with scoped access on',
   }]),
   ...[
-    'history-gateway-cards-http', 'history-gateway-card-data-http', 'history-gateway-card-advanced-http',
+    'history-gateway-cards-http', 'history-gateway-card-data-http',
     'history-gateway-card-preferences-http', 'history-gateway-card-opened-http',
   ].map((id) => [id, { object: 'admin', reason: 'gateway-wide history is admin-only (P2)' }]),
   [
@@ -615,14 +599,6 @@ const WRITE_TARGETS = new Map([
     { object: 'own', reason: 'custom terms are read and written through owner filters' },
   ],
   [
-    'analysis-views-delete-http',
-    {
-      object: 'own',
-      reason: 'the :id is a saved analysis view; the delete is filtered by the caller\'s user id, so only ' +
-        'the caller\'s own view can go',
-    },
-  ],
-  [
     'journal-plot-group-put-http',
     {
       object: 'own',
@@ -634,14 +610,6 @@ const WRITE_TARGETS = new Map([
 // Write entries that need no write-role decision, each with its reason.
 const NO_WRITE_ROLE_NEEDED = new Map([
   ['analysis-series-http', 'a read sent as POST (the query is the body); it writes nothing'],
-  [
-    'analysis-views-post-http',
-    'saves the caller\'s own analysis view, filtered by owner; no farm data changes',
-  ],
-  [
-    'analysis-views-delete-http',
-    'deletes the caller\'s own analysis view, filtered by owner; no farm data changes',
-  ],
   [
     'improvement-requests-post-http',
     'files a support request owned by the caller; any enabled role may report a problem, ' +
@@ -922,7 +890,6 @@ function foreignParams(entry) {
   if (/^\/api\/journal\/plot-groups\/:uuid\b/.test(url)) variants.push({ uuid: FOREIGN_GROUP_UUID });
   if (/^\/api\/journal\/entries\/:uuid\b/.test(url)) variants.push({ uuid: FOREIGN_ENTRY_UUID });
   if (/^\/api\/users\/:uuid\b/.test(url)) variants.push({ uuid: PROBE_ADMIN_UUID });
-  if (/^\/api\/analysis\/views\/:id\b/.test(url)) variants.push({ id: FOREIGN_ANALYSIS_VIEW_ID });
   return variants;
 }
 
@@ -941,6 +908,34 @@ function judgeOutcome(label, trace, how, knownGap) {
       const id = foreignEffect(access.detail);
       if (id) failures.push(`${label} acts on an object outside the caller's scope (${how}): ${access.node}: ${access.what} names ${id}`);
     }
+  }
+  return failures;
+}
+
+// The 0.9 Journal release gate (EB17): with the shipped gate closed, every
+// /api/journal route answers one uniform 404 journal_module_disabled after the
+// bearer is proven and before any scope decision, database read or write. The
+// ordinary checks for these entries run with the gate open (probeEntry's default),
+// so both paths are proven and no entry is exempted.
+const JOURNAL_ROUTE_URL = /^\/api\/journal\//;
+
+async function checkJournalGateClosed(flows, entry, label, probeOptions) {
+  const failures = [];
+  const trace = await probeEntry(flows, entry, { ...probeOptions, journalGate: 'closed' });
+  for (const reason of trace.unanalysable) failures.push(`${label} journal gate cannot be analysed: ${reason}`);
+  if (trace.decisions.length) failures.push(`${label} journal gate: makes ${trace.decisions.length} scope decision(s) before the closed answer`);
+  // The scope checks allow resolution reads. The closed Journal gate permits no database work.
+  const accesses = new Set(trace.accesses.map(({ node, what }) => `${node}: ${what}`));
+  for (const { node, events } of trace.steps) {
+    for (const event of events) {
+      if (event.kind === 'db-open') accesses.add(`${node}: ${event.what}`);
+      if (event.kind === 'sql') accesses.add(`${node}: ${event.sqlKind} ${event.sql}`);
+    }
+  }
+  for (const access of accesses) failures.push(`${label} journal gate: ${access} before the closed answer`);
+  const answers = trace.responses.map((response) => `${response.status}:${response.payload && response.payload.error}`);
+  if (answers.length !== 1 || answers[0] !== '404:journal_module_disabled') {
+    failures.push(`${label} journal gate: expected one 404 journal_module_disabled answer, saw ${JSON.stringify(answers)}`);
   }
   return failures;
 }
@@ -1217,6 +1212,10 @@ async function findFailures(flows, profileLabel, allowlist = ALLOWLIST, options 
       terminalLinkIns,
       fixture: REQUEST_FIXTURES[entry.id],
     };
+
+    if (entry.method !== 'options' && JOURNAL_ROUTE_URL.test(String(entry.url || ''))) {
+      failures.push(...await checkJournalGateClosed(flows, entry, label, probeOptions));
+    }
 
     if (CORS_PREFLIGHT_ENTRIES.has(entry.id) && entry.method === 'options') {
       const trace = await probeEntry(flows, entry, probeOptions);

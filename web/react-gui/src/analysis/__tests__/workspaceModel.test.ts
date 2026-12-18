@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import type { AnalysisCatalogEntry } from '../types';
 import {
+  MAX_SELECTED_SERIES, availableSelection, basicTimeline, clearSelection,
   createDefaultWorkspace, addSeries, removeSeries, setMode, setLayout, setLabelOverride, clearLabelOverride, setAxisLabelOverride, clearAxisLabelOverride, toViewJson, fromViewJson,
 } from '../workspaceModel';
 
@@ -117,5 +119,68 @@ describe('axisLabelOverrides', () => {
     const ws = setAxisLabelOverride(createDefaultWorkspace(), 'swt_1', 'X');
     expect(toViewJson(ws).axisLabelOverrides).toEqual({ swt_1: 'X' });
     expect(fromViewJson({ ...toViewJson(ws), axisLabelOverrides: undefined }).axisLabelOverrides).toEqual({});
+  });
+});
+
+function entry(seriesId: string, zoneId: number | null, sourceKey: string, availability: 'available' | 'unsupported' = 'available'): AnalysisCatalogEntry {
+  return {
+    seriesId, hubEui: 'HUB-1', zoneId, zoneName: zoneId === null ? null : `Zone ${zoneId}`, cardType: 'soil', sourceKey,
+    channelKey: 'swt_1', displayName: seriesId, unit: 'kPa', availability, deviceName: sourceKey, depthCm: null, sourceKind: 'device',
+  };
+}
+const byId = (entries: AnalysisCatalogEntry[]) => new Map(entries.map((e) => [e.seriesId, e]));
+
+describe('basicTimeline (Simple chart mode)', () => {
+  it('keeps selections from several devices and zones, not just the first source', () => {
+    const channels = byId([entry('a', 1, 'kiwi'), entry('b', 2, 'lsn50'), entry('c', null, 'loose')]);
+    const ws = basicTimeline({ ...createDefaultWorkspace(), selectors: [{ seriesId: 'a' }, { seriesId: 'b' }, { seriesId: 'c' }] }, channels);
+    expect(ws.selectors.map((s) => s.seriesId)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('drops unknown and unsupported series and forces a stacked, un-normalized timeline', () => {
+    const channels = byId([entry('a', 1, 'kiwi'), entry('x', 1, 'kiwi', 'unsupported')]);
+    const ws = basicTimeline({
+      ...createDefaultWorkspace(), mode: 'correlation', layout: 'overlaid', toggles: { normalize: true },
+      selectors: [{ seriesId: 'a' }, { seriesId: 'x' }, { seriesId: 'gone' }],
+    }, channels);
+    expect(ws).toMatchObject({ mode: 'timeline', layout: 'stacked', toggles: { normalize: false } });
+    expect(ws.selectors).toEqual([{ seriesId: 'a' }]);
+  });
+
+  it('caps a restored selection at the endpoint limit', () => {
+    const entries = Array.from({ length: MAX_SELECTED_SERIES + 5 }, (_, i) => entry(`s${i}`, 1, 'kiwi'));
+    const ws = basicTimeline({ ...createDefaultWorkspace(), selectors: entries.map((e) => ({ seriesId: e.seriesId })) }, byId(entries));
+    expect(ws.selectors).toHaveLength(MAX_SELECTED_SERIES);
+    expect(ws.selectors[MAX_SELECTED_SERIES - 1]?.seriesId).toBe(`s${MAX_SELECTED_SERIES - 1}`);
+  });
+});
+
+describe('availableSelection (Advanced chart mode)', () => {
+  it('filters the selection but leaves mode, layout and normalize alone', () => {
+    const channels = byId([entry('a', 1, 'kiwi')]);
+    const ws = availableSelection({
+      ...createDefaultWorkspace(), mode: 'correlation', layout: 'small-multiples', toggles: { normalize: true },
+      selectors: [{ seriesId: 'a' }, { seriesId: 'gone' }],
+    }, channels);
+    expect(ws).toMatchObject({ mode: 'correlation', layout: 'small-multiples', toggles: { normalize: true }, selectors: [{ seriesId: 'a' }] });
+  });
+});
+
+describe('selection limit and clear', () => {
+  it('refuses a series beyond the endpoint limit', () => {
+    let ws = createDefaultWorkspace();
+    for (let i = 0; i < MAX_SELECTED_SERIES + 3; i += 1) ws = addSeries(ws, `s${i}`);
+    expect(ws.selectors).toHaveLength(MAX_SELECTED_SERIES);
+    expect(ws.selectors.some((s) => s.seriesId === `s${MAX_SELECTED_SERIES}`)).toBe(false);
+  });
+
+  it('clears the selection and its series label overrides but keeps range and axis labels', () => {
+    let ws = setLabelOverride(addSeries(addSeries(createDefaultWorkspace(), 'a'), 'b'), 'a', 'Mine');
+    ws = setAxisLabelOverride({ ...ws, range: { mode: 'relative', label: '30d', from: null, to: null } }, 'swt_1', 'Tension');
+    const cleared = clearSelection(ws);
+    expect(cleared.selectors).toEqual([]);
+    expect(cleared.labelOverrides).toEqual({});
+    expect(cleared.range.label).toBe('30d');
+    expect(cleared.axisLabelOverrides).toEqual({ swt_1: 'Tension' });
   });
 });

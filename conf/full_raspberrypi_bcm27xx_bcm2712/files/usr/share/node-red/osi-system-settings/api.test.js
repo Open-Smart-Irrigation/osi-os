@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { handleHttpRequest, validateTimezone } = require('./api');
-const { MODULE_DEFAULTS } = require('../osi-module-defaults');
+const { MODULE_DEFAULTS, JOURNAL_USER_SURFACE_IN_RELEASE } = require('../osi-module-defaults');
 
 function facade(raw) {
   return {
@@ -36,7 +36,8 @@ async function tempDb() {
 // osi-module-defaults rather than written out here on purpose: a customer
 // branch flips a default in that one file, and these payload assertions have to
 // follow it instead of needing to be edited in the same pick.
-const DEFAULT_MODULES_PAYLOAD = Object.assign({}, MODULE_DEFAULTS, { moduleDefaults: MODULE_DEFAULTS });
+// journalUserSurface is the 0.9 release gate (EB17), reported next to the raw preference.
+const DEFAULT_MODULES_PAYLOAD = Object.assign({}, MODULE_DEFAULTS, { moduleDefaults: MODULE_DEFAULTS, journalUserSurface: JOURNAL_USER_SURFACE_IN_RELEASE });
 
 const SECRET = 'test-secret';
 function token(userId) {
@@ -774,3 +775,53 @@ test('issue 434 system-settings PUT uses fresh role while GET and flag-off stay 
       fs.rmSync(path.dirname(dbPath), { recursive: true, force: true });
     }
   });
+
+// ---------------------------------------------------------------------------
+// EB17 release gate: every 0.9 Journal user entry is hidden, the stored
+// preference is not touched (plan: EB17-4DEC-INTERFACE.md, section 2).
+// ---------------------------------------------------------------------------
+// The GET route keeps reporting the raw preference in journalModuleEnabled and
+// adds journalUserSurface, which depends on the release gate only. The worker,
+// inbound commands and capability advertisement keep reading the preference.
+
+const JOURNAL_PREFERENCE_VARIANTS = [
+  ['no stored row', null, MODULE_DEFAULTS.journalModuleEnabled],
+  ['stored on', '1', true],
+  ['stored off', '0', false],
+];
+
+function appSettingsRows(dbPath) {
+  const raw = new DatabaseSync(dbPath);
+  const rows = raw.prepare('SELECT key, value, updated_at FROM app_settings ORDER BY key').all();
+  raw.close();
+  return rows;
+}
+
+for (const [label, stored, expected] of JOURNAL_PREFERENCE_VARIANTS) {
+  test('GET reports the raw journal preference (' + label + ') and a hidden user surface, and writes nothing', async () => {
+    const dbPath = await tempDb();
+    if (stored !== null) {
+      const raw = new DatabaseSync(dbPath);
+      raw.prepare("INSERT INTO app_settings(key, value, updated_at) VALUES ('journal_module_enabled', ?, '2026-07-13T00:00:01.000Z')").run(stored);
+      raw.close();
+    }
+    const before = appSettingsRows(dbPath);
+    const out = await call(dbPath, req('GET'));
+    assert.equal(out.statusCode, 200);
+    assert.equal(out.payload.journalModuleEnabled, expected, 'the stored preference is reported as stored');
+    assert.equal(out.payload.journalUserSurface, false, 'the user surface is hidden for every preference');
+    assert.deepEqual(appSettingsRows(dbPath), before, 'reading settings changes no stored row');
+  });
+}
+
+test('PUT keeps writing the journal preference only and never reports a visible surface', async () => {
+  const dbPath = await tempDb();
+  for (const value of [true, false]) {
+    const put = await call(dbPath, req('PUT', { journalModuleEnabled: value }));
+    assert.equal(put.statusCode, 200);
+    assert.equal(put.payload.journalModuleEnabled, value);
+    assert.equal(put.payload.journalUserSurface, false);
+    const row = appSettingsRows(dbPath).find((entry) => entry.key === 'journal_module_enabled');
+    assert.equal(row.value, value ? '1' : '0');
+  }
+});

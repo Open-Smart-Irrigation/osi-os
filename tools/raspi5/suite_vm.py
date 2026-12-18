@@ -1,4 +1,5 @@
 """Disposable Raspberry Pi guests with a serial shell and loopback browser access."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ from run import prepare
 
 
 FLOWS_COMMITTED = rb'node-red\.init: committed flows\.json digest=(?P<digest>[0-9a-f]{64}) stamp=(?P<stamp>[A-Za-z0-9_-]+)\r?\n'
+POWER_DOWN = rb'(?m)^(?:\[[^\r\n]+\][ \t]*)?reboot: Power down\r?\n'
 
 
 def external_path(path, *, off_tmp=False):
@@ -56,6 +58,50 @@ def reap(process, cut=False):
 # ready() and up to 204 s to the marker.
 SLOW_BOOT_SECONDS = 900
 
+
+@contextmanager
+def timed(vm, name, budget):
+    """Time one bounded wait on a guest; its note says how long the wait took against its budget.
+
+    The note reads "<name> ready after 512.3 s (budget 900 s)", or "<name> not
+    ready after 900.0 s (budget 900 s)" when the wait raises, and the exception
+    goes on. Yields the monotonic time the wait began.
+    """
+    began = time.monotonic()
+    try:
+        yield began
+    except BaseException:
+        note_wait(vm, f'{name} not ready after {time.monotonic() - began:.1f} s (budget {budget} s)')
+        raise
+    note_wait(vm, f'{name} ready after {time.monotonic() - began:.1f} s (budget {budget} s)')
+
+
+def note_wait(vm, line):
+    """Put a boot-wait note on the results line of the case that runs the wait, and in harness-events.log.
+
+    A private guest keeps neither. The file is diagnostics: a note the results
+    line already carries must not fail a wait that passed, so a receipt that
+    cannot be written is said on the results line instead.
+    """
+    if vm.private:
+        return
+    vm.waits += (line,)
+    try:
+        vm.note(line)
+    except OSError as error:
+        vm.waits += (f'harness-events.log write failed: {error!r}',)
+
+
+def log_checkpoint(output):
+    """(lines, inode) of the guest's persistent syslog as the console's probe read them.
+
+    (0, '') is a guest without one. The image's BusyBox has no stat, so the
+    inode comes from ls -i and is missing when that fails.
+    """
+    count, _, rest = output.partition('\n')
+    return (int(count) if count.strip().isdigit() else 0), (rest.split() or [''])[0]
+
+
 # PID 1 runs only the shell and the setup needed by mount_root. OpenWrt
 # normally creates block nodes through procd, which must stay stopped here.
 INSPECTION_INIT = (
@@ -80,9 +126,39 @@ INSPECTION_INIT = (
 
 class Guest:
     usb_storage = 'usb-storage,drive=update'
+    # Extra host-loopback forwards to the guest's 192.0.2.15, as
+    # (host port, guest port) pairs, for cases that reach the guest before
+    # its boot reaches a shell.
+    extra_hostfwd = ()
     load_boot = staticmethod(boot_config.load)
     boot_files = ('kernel_2712.img', 'bcm2712-rpi-5-b.dtb', 'cmdline.txt')
     console_args = 'console=ttyAMA10,115200 earlycon=pl011,mmio32,0x107d001000'
+    # Budget of the first 401 from /api/me after a start (upgrade_suite.wait_for_api).
+    # A factory first boot took 232–246 s from the console to it in QEMU. A
+    # restart after a factory first-boot cut repeats first-boot work (osi-bootstrap,
+    # a Node-RED restart and the ChirpStack device import), which the 32-bit Pi 4
+    # model ran past 420 s on a quiet host (0.8.4 re-take, Pi 4 run 2): its guest
+    # class takes SLOW_BOOT_SECONDS (raspi4/pi4.py).
+    API_WAIT_SECONDS = 420
+    # Boot waits noted on this guest by timed(), oldest first. The results line of
+    # the case that ran them lists each once (acceptance.run_cases).
+    waits = ()
+    # Read when a normal boot's console answers: how many lines the guest's
+    # persistent syslog (the sink node-red.init keeps on /data) held, and which
+    # file it is. logd rotates that file by renaming it, so the inode tells
+    # boot_timing whether the lines it reads are the file the console found.
+    # logd can rename the file between the two readings, so the inode is read on
+    # both sides of the count: when it changed, the count is not the new file's
+    # and the guest answers 0 for it, which has the read start at the first line.
+    LOG_CHECKPOINT = ('f=/data/log/osi-system.log\n'
+                      'if [ -f "$f" ]; then\n'
+                      '    id() { set -- $(ls -i "$1" 2>/dev/null); echo "$1"; }\n'
+                      '    a=$(id "$f"); n=$(wc -l < "$f"); b=$(id "$f")\n'
+                      '    if [ "$a" = "$b" ]; then echo "$n"; else echo 0; fi\n'
+                      '    echo "$b"\n'
+                      'fi')
+    log_from = 0
+    log_inode = ''
 
     def __init__(self, work, image, qemu, ram, upgrade=None, *, receipts=None, private=False,
                  direct_io=False):
@@ -97,6 +173,7 @@ class Guest:
         self.direct_io = direct_io
         self.process = self.bridge = self.radio = None
         self.boots = 0
+        self.extra_hostfwd = []
         prepare(image, self.work, self.qemu.with_name('dtmerge'), quiet=private,
                 load_boot=self.load_boot)
         with socket.socket() as port:
@@ -112,13 +189,51 @@ class Guest:
                 self.qemu.with_name('rpi5-bl31.bin'), '-append', cmdline]
 
     def start(self, *, before_console=None, inspection=False, flow_cut=None):
+        self.launch(inspection=inspection, flow_cut=flow_cut)
+        if inspection:
+            with timed(self, 'inspection console', 180):
+                report = self.expect(rb'\r?\nOSI_INSPECT_(READY|FAILED)\r?\n', 180)
+                if report.group(1) != b'READY':
+                    raise RuntimeError('inspection shell could not mount the persistent overlay')
+            self.send(b'stty -echo\n')
+            return
+        return self.console(before_console)
+
+    def console(self, before_console=None):
+        if before_console is not None:
+            with timed(self, 'console marker', SLOW_BOOT_SECONDS):
+                return self.expect(before_console, SLOW_BOOT_SECONDS).groups()
+        with timed(self, 'login prompt', 180):
+            self.expect(b'Please press Enter to activate this console',180)
+        self.shell()
+
+    # A usable shell once the login prompt has been read.
+    def shell(self):
+        self.send(b'\n')
+        with timed(self, 'shell prompt', 40):
+            self.expect(b':~#',40)
+        self.send(b'stty -echo; dmesg -n 1\n')
+        self.console_ready()
+
+    def console_ready(self):
+        """Run once the console of a normal boot answers; a board may record its guest here."""
+        self.log_from, self.log_inode = log_checkpoint(self.command(self.LOG_CHECKPOINT)[1])
+
+    # Starts QEMU and the bridge for the next boot and returns at once. The
+    # console must then be read without a pause: a pipe nobody reads fills,
+    # and the guest blocks on its next console write.
+    def launch(self, *, inspection=False, flow_cut=None, control=False):
         if self.process is not None or self.bridge is not None:
             raise RuntimeError('previous guest or bridge has not been reaped')
+        if control and (inspection or flow_cut is not None or not self.direct_io):
+            raise RuntimeError('invalid disposable control boot')
         self.boots += 1
         d = self.work
         self.buf = b''
         self.started = time.monotonic()
         image = 'inspect.img' if inspection else 'sd.img'
+        if control:
+            image = 'control.img'
         cache = ',cache=none' if self.direct_io else ''
         disk = f'if=sd,format=raw,file={image}{cache}'
         cmdline = (d/'cmdline.txt').read_text().strip() + ' ' + self.console_args
@@ -130,32 +245,22 @@ class Guest:
             cmdline += f' init=/bin/sh loglevel=7 -- -c "{INSPECTION_INIT}"'
         a, b = socket.socketpair()
         self.radio, air = socket.socketpair()
+        user = f'user,id=local,restrict=on,net=192.0.2.0/24,hostfwd=tcp:127.0.0.1:{self.port}-192.0.2.15:1880'
+        for host_port, guest_port in self.extra_hostfwd:
+            user += f',hostfwd=tcp:127.0.0.1:{host_port}-192.0.2.15:{guest_port}'
         with a, b, air, self.stderr('bridge.stderr', 'ab') as err:
             args = self.qemu_args(b.fileno(), disk, cmdline, inspection)
             # A fresh connected pair ties the radio to this QEMU boot and
             # keeps the host out of the AF_UNIX pathname namespace.
             args.extend(['-chardev', f'socket,id=wm1302-air,fd={air.fileno()},server=off'])
             self.bridge = subprocess.Popen(['qemu-system-x86_64','-machine','none','-nodefaults','-display','none','-monitor','none','-serial','none',
-                '-netdev',f'socket,id=wire,fd={a.fileno()}','-netdev',f'user,id=local,restrict=on,net=192.0.2.0/24,hostfwd=tcp:127.0.0.1:{self.port}-192.0.2.15:1880',
+                '-netdev',f'socket,id=wire,fd={a.fileno()}','-netdev',user,
                 '-netdev','hubport,id=a,hubid=0,netdev=wire','-netdev','hubport,id=b,hubid=0,netdev=local'],pass_fds=(a.fileno(),),stdout=subprocess.DEVNULL,stderr=err)
             if self.upgrade and not inspection:
                 media = str(self.upgrade).replace(',', ',,')
                 args.extend(['-drive',f'if=none,id=update,format=raw,readonly=on,file={media}','-device',self.usb_storage])
             with self.stderr(f'qemu-{self.boots}.stderr', 'wb') as stderr:
                 self.process=subprocess.Popen(args,cwd=d,pass_fds=(b.fileno(), air.fileno()),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=stderr)
-        if inspection:
-            report = self.expect(rb'\r?\nOSI_INSPECT_(READY|FAILED)\r?\n', 180)
-            if report.group(1) != b'READY':
-                raise RuntimeError('inspection shell could not mount the persistent overlay')
-            self.send(b'stty -echo\n')
-            return
-        if before_console is not None:
-            return self.expect(before_console, SLOW_BOOT_SECONDS).groups()
-        self.expect(b'Please press Enter to activate this console',180)
-        self.send(b'\n')
-        self.expect(b':~#',40)
-        self.send(b'stty -echo; dmesg -n 1\n')
-        self.command('true')
 
     def stderr(self, filename, mode):
         return open(os.devnull, mode) if self.private else (self.work/filename).open(mode)
@@ -209,9 +314,10 @@ class Guest:
             trace.write(state['tail'])
         state['tail'] = bytearray()
 
-    def note(self, line):
+    def note(self, line, name='harness-events.log'):
+        """Append a harness note to a receipt file; private guests keep none."""
         if not self.private:
-            with (self.receipts/'harness-events.log').open('a') as log:
+            with (self.receipts/name).open('a') as log:
                 print(f'boot={self.boots} {line}', file=log)
 
     def send(self, data):
@@ -326,7 +432,25 @@ class Guest:
     def wait_for_reboot(self):
         self.process.wait(timeout=600)
 
-    def upgrade_reboot(self, shell, *, before_console=None):
+    def poweroff(self):
+        self.buf = b''
+        self.send(b'sync && poweroff\n')
+        with timed(self, 'clean poweroff', 600):
+            self.expect(POWER_DOWN, 600)
+            self.wait_for_reboot()
+            self.stop()
+            self.require_poweroff()
+
+    def require_poweroff(self):
+        self.require_qemu_exit(0)
+        serial = (self.receipts/f'qemu-{self.boots}.serial').read_bytes()
+        if not re.search(POWER_DOWN, serial):
+            raise RuntimeError(f'boot {self.boots}: missing guest power-down receipt')
+
+    # launch_only returns once the next boot runs, before any console
+    # marker: a boot that is held before its shell needs its console read
+    # by the caller instead.
+    def upgrade_reboot(self, shell, *, before_console=None, launch_only=False):
         self.send((shell+'\n').encode())
         self.wait_for_reboot()
         self.stop()
@@ -337,7 +461,15 @@ class Guest:
                            self.qemu.with_name('dtmerge'), quiet=self.private)
             for name in self.boot_files:
                 (Path(tmp)/name).replace(self.work/name)
+        if launch_only:
+            self.launch()
+            return None
         return self.start(before_console=before_console)
+
+    def require_qemu_exit(self, expected):
+        status = (self.receipts/f'qemu-{self.boots}.exit').read_text().strip()
+        if status != str(expected):
+            raise RuntimeError(f'boot {self.boots}: expected QEMU exit {expected}, got {status}')
 
     def flows_receipt(self):
         code, output = self.command("""set -e

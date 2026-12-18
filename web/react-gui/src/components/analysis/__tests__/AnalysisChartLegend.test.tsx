@@ -59,4 +59,13 @@ describe('AnalysisChartLegend', () => {
     expect(button?.getAttribute('title')).toContain(long);
     expect(text.closest('li')).toHaveClass('min-w-0', 'max-w-full');
   });
+
+  it('shows a dot for the first eight series and a dashed stroke once colours repeat', () => {
+    const many = Array.from({ length: 10 }, (_, i) => ({ seriesId: `s${i}`, label: `Series ${i}` }));
+    const { container } = render(<AnalysisChartLegend series={many} onRename={vi.fn()} />);
+    expect(container.querySelectorAll('li > span.rounded-full')).toHaveLength(8);
+    const strokes = container.querySelectorAll('li > svg line');
+    expect(strokes).toHaveLength(2);
+    expect(strokes[0].getAttribute('stroke-dasharray')).toBe('6 3');
+  });
 });

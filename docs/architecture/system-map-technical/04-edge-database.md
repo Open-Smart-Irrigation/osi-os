@@ -11,12 +11,21 @@ ordered migration ledger.
 Schema source of truth for a fresh database:
 [database/seed-blank.sql](../../../database/seed-blank.sql). Seven bundled
 `farming.db` copies (five profile payloads plus `database/farming.db` and
-`web/react-gui/farming.db`) must stay schema-identical to it;
-`scripts/verify-db-schema-consistency.js` checks all seven.
+`web/react-gui/farming.db`) must stay schema-identical to it and pre-stamped at
+the migration head (`0086` at `6d694eff`); `scripts/verify-db-schema-consistency.js`
+and `scripts/verify-seed-db-ledger.js` check all seven.
+
+A companion SQLite store, `/data/db/radio.db`, holds LoRaWAN radio observations
+and dirty-history tracking under its own ordered migration set
+(`database/radio-migrations/ordered/0001__radio_store.sql`:
+`radio_store_schema_ledger`, `radio_store_identity`, `radio_uplinks`, and
+`radio_history_dirty`).
 
 ## Tables by domain
 
-Roughly 44 tables at the snapshot. Column detail lives in the seed file.
+At `6d694eff`, `database/seed-blank.sql` defines 112 application tables.
+The seven stamped seed databases also contain `schema_migrations` and
+`schema_object_fingerprints`, for 114 tables each.
 
 | Domain | Tables | Notes |
 |---|---|---|
@@ -30,11 +39,11 @@ Roughly 44 tables at the snapshot. Column detail lives in the seed file.
 | History/analysis UI | `history_channel_rollups`, `history_workspaces`, `history_card_preferences`, `analysis_views` | Pre-aggregation for chart latency on Pi hardware; saved layouts and views. |
 | Sync | `sync_outbox`, `sync_inbox`, `sync_cursor`, `sync_link_state`, `command_ack_outbox`, `applied_commands`, `sync_history_cursors`, `sync_history_dirty_keys`, `sync_history_segments`, `sync_history_quarantine`, `ingest_quarantine` | Delivery state, inbound dedupe, cursors, effect-key ledger, history shadow bookkeeping, malformed-payload quarantine. Chapter [06](06-edge-cloud-sync.md). |
 | Ops/support | `gateway_health_samples` (14 d), `gateway_health_hourly` (365 d), `improvement_requests`, `field_tester_uplinks`, `field_tester_rxinfo`, `lsn50_shadow_diff` | Health persistence from osi-os #68; work-request intake; RAK10701 coverage data; writer-cutover shadow diffs. |
-| Runner-owned | `schema_migrations`, `schema_object_fingerprints` | Ledger and fingerprint baseline. Created by `lib/osi-migrate/ledger.js`, absent from the seed, never hand-edited. |
+| Runner-owned | `schema_migrations`, `schema_object_fingerprints` | Ledger and fingerprint baseline. Managed by `lib/osi-migrate/ledger.js`; pre-stamped at the migration head (`0086`) in all seven bundled seeds (`scripts/verify-seed-db-ledger.js`), never hand-edited. |
 
 ## Trigger architecture
 
-The seed defines ~30 triggers in three groups:
+Each stamped seed has 70 triggers. Their main roles include the following.
 
 - Outbox enqueue (`trg_dp_*_outbox_ai/au`, `trg_sync_*_outbox_au`): synced
   tables emit `sync_outbox` events on insert/update. The `device_data`
@@ -59,9 +68,9 @@ Files: [database/migrations/ordered/](../../../database/migrations/ordered),
 `NNNN__slug.sql` with a mandatory first-line header
 `-- risk: additive|destructive|data`, checksummed (SHA-256 over raw bytes)
 into `CHECKSUMS.json` and the ledger. `0001__baseline.sql` through
-`0014__improvement_request_status_secret.sql` at the snapshot. Merged files
-are immutable; a checksum mismatch marks the ledger row `repair_required` and
-blocks the runner.
+`0086__dendrometer_projection_evidence.sql` at `6d694eff` (86 migrations).
+Merged files are immutable; a checksum mismatch marks the ledger row
+`repair_required` and blocks the runner.
 
 Runner: [lib/osi-migrate/](../../../lib/osi-migrate) (`runner.js`,
 `migrations-loader.js`, `ledger.js`, `fingerprints.js`, `backup.js`,
@@ -136,12 +145,24 @@ restored in `finally`. Any touch to that block re-runs four gates
 `verify-devices-rebuild-fence.js`, `node --test
 scripts/rehearse-devices-rebuild.test.js`).
 
+In Node-RED, `osi-db-helper/sqlite-driver.js` selects the native `sqlite3`
+addon used by the SQLite nodes. The helper refuses farm connections if it
+cannot find that addon. `osi-db-helper/startup.js` reports a second loaded
+addon without blocking farm database access. It also runs a read-only
+startup check (#651; see
+[farm-database-startup-check.md](../../operations/farm-database-startup-check.md)).
+Manual recovery via `osi-db-integrity` inspects live sidecars in a private
+copy and validates each staged `.bak-*` candidate with standalone
+`PRAGMA integrity_check` under `/data/db/farming.db.osi-recovery` (#852; see
+[damaged-farm-database.md](../../operations/damaged-farm-database.md)).
+
 ## Verifier matrix
 
 | Script (`scripts/`) | Invariant |
 |---|---|
 | `verify-migrations.js` | Migration files well-formed, versions contiguous, checksums consistent. |
 | `verify-seed-replay.js` | Fingerprints of replayed migrations equal fingerprints of the seed. |
+| `verify-seed-db-ledger.js` | All 7 bundled `farming.db` seeds are pre-stamped at the current migration head with matching checksums and fingerprints. |
 | `verify-db-schema-consistency.js` | All 7 bundled DBs match the hand-maintained contract; history query uses `idx_device_data_deveui_recorded_at` (EXPLAIN QUERY PLAN). |
 | `verify-runtime-schema-parity.js` | Boot node cannot downgrade the seed (devices CHECK set, trigger set, both profiles). |
 | `verify-devices-rebuild-fence.js` + `rehearse-devices-rebuild.test.js` | Rebuild stays fail-closed; rehearsal executes the shipped function text against `node:sqlite` across four seeded cases. |

@@ -25,6 +25,20 @@ function packagedFlush() {
   const r = spawnSync('cc', ['-std=c99', '-Wall', '-Wextra', '-Werror', path.join(repo, 'feeds/chirpstack-openwrt-feed/apps/osi-rootfs-flush/src/osi-rootfs-flush.c'), '-o', flushBinary], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr); return flushBinary;
 }
+for (const [name, target, args, status, stderr] of [
+  ['a regular file', __filename, ['179:2'], 1, /Inappropriate ioctl for device/],
+  ['a missing path', null, ['179:2'], 1, /No such file or directory/],
+  ['missing device identity', __filename, [], 2, /usage: .*check-loop-backing/],
+]) test(`compiled helper checks loop backing: ${name}`, () => {
+  const binary = packagedFlush();
+  const device = target ?? path.join(path.dirname(binary), 'missing');
+  const result = spawnSync(binary, ['check-loop-backing', device, ...args], {
+    encoding: 'utf8', timeout: 5000, env: { ...process.env, LC_ALL: 'C' },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, status, result.stderr);
+  assert.match(result.stderr, stderr);
+});
 let lifecycleBinary;
 function fstoolsLifecycle() {
   if (lifecycleBinary) return lifecycleBinary;
@@ -90,6 +104,11 @@ for (const [shell, args] of shells) {
       put('etc/diag.sh', 'set_state() { :; }\n');
       put('usr/libexec/osi-rootfs-flush', `#!${shell}${args.length ? ' ' + args[0] : ''}
 [ "$1" != flush ] || [ "\${FAIL_COMMAND:-}" != flush ] || exit 1
+if [ "$1" = check-loop-backing ] && [ -n "\${FIXTURE_LOOP_BACKING_DEV:-}" ]; then
+  echo "check-loop-backing $*" >> "$FIXTURE/calls"
+  [ "$2" = "$FIXTURE/dev/loop0" ] && [ "$3" = "$FIXTURE_LOOP_BACKING_DEV" ]
+  exit $?
+fi
 exec ${q(packagedFlush())} "$@"
 `);
       fs.chmodSync(p('usr/libexec/osi-rootfs-flush'), 0o755);
@@ -177,6 +196,37 @@ exec ${q(fstoolsLifecycle())} done "$FIXTURE/overlay"`);
     g.put('sys/class/block/loop0/size', '37824\n');
     g.put('etc/osi-rootfs-grow-needs-resize'); ok(g.run());
     assert.match(g.calls(), /resize2fs .*\/dev\/loop0/); assert.ok(g.stamped());
+  });
+  for (const [name, backingPath, device, shouldResize, mount] of [
+    ['matching block device', '/mmcblk0p2', '179:2', true],
+    ['wrong block device', '/mmcblk0p2', '179:1', false],
+    ['regular backing file', '/mmcblk0p2', '0:0', false],
+    ['unexpected path', '/other/mmcblk0p2', '179:2', false],
+    ['loop mounted at root', '/mmcblk0p2', '179:2', false, '/'],
+  ]) test(`${path.basename(shell)} verifies early-boot loop backing: ${name}`, t => {
+    const g = fixture(t);
+    g.mounts('/dev/loop0', 'ext4', mount);
+    const offset = 76808192;
+    const loopSectors = 37824;
+    const partitionSectors = loopSectors + offset / 512;
+    g.put('sys/class/block/mmcblk0/size', `${2048 + partitionSectors}\n`);
+    g.put('sys/class/block/mmcblk0p2/size', `${partitionSectors}\n`);
+    g.put('sys/class/block/loop0/loop/backing_file', backingPath + '\n');
+    g.put('sys/class/block/loop0/loop/offset', `${offset}\n`);
+    g.put('sys/class/block/loop0/loop/sizelimit', '0\n');
+    g.put('sys/class/block/loop0/size', `${loopSectors}\n`);
+    g.put('etc/osi-rootfs-grow-needs-resize');
+    const result = g.run('start', { FIXTURE_LOOP_BACKING_DEV: device });
+    assert.ifError(result.error);
+    assert.equal(result.status, shouldResize ? 0 : 1, result.stdout + result.stderr + g.calls());
+    assert.equal(g.stamped(), shouldResize);
+    assert.equal(g.pending(), !shouldResize);
+    if (shouldResize) {
+      assert.match(g.calls(), /check-loop-backing .*\/dev\/loop0 179:2/);
+      assert.match(g.calls(), /resize2fs .*\/dev\/loop0/);
+    } else {
+      assert.doesNotMatch(g.calls(), /resize2fs /);
+    }
   });
   for (const failure of ['parted', 'touch', 'sync']) test(`${path.basename(shell)} ${failure} failure retains first-boot retry`, t => {
     const g = fixture(t); g.put('sys/class/block/mmcblk0p2/size', '10000\n'); const env = failure === 'parted' ? { PARTED_FAIL: '1' } : { FAIL_COMMAND: failure };
@@ -371,6 +421,98 @@ exec ${q(fstoolsLifecycle())} done "$FIXTURE/overlay"`);
     assert.doesNotMatch(g.calls(), /^reboot$/m);
   });
 
+}
+// Characterization of osi-db-integrity dispatch (#717). This pins today's
+// behaviour; it is not approval of it. `node` and `logger` are shell functions,
+// so the init cannot reach a host checker, syslog or database.
+const dbIntegrityShell = String.raw`
+list_contains() { case " $(eval "echo \$$1") " in *" $2 "*) return 0;; *) return 1;; esac; }
+logger() { printf 'logger %s\n' "$*" >> "$FIXTURE/calls"; }
+node() {
+  echo "checker $*" >> "$FIXTURE/calls"
+  if [ -n "$REAL_CHECKER" ]; then "$REAL_NODE" "$REAL_CHECKER" "$FIXTURE/data/db/farming.db"; return; fi
+  echo "stub checker report" >&2
+  return "$STUB_STATUS"
+}
+`;
+const checkerCall = 'checker /usr/share/node-red/osi-db-integrity/index.js\n';
+const procdOnly = 'procd open osi-db-integrity\nprocd close set\n';
+function dbIntegrityFixture(t, shell, args, profile, { unsetProcdFlag = false } = {}) {
+  const files = path.join(repo, `conf/full_raspberrypi_bcm27xx_${profile}/files`);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-db-integrity-init-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const p = f => path.join(root, f);
+  for (const dir of ['bin', 'etc/init.d', 'etc/rc.d', 'lib/functions', 'data/db']) fs.mkdirSync(p(dir), { recursive: true });
+  for (const cmd of ['basename', 'ln', 'readlink']) fs.symlinkSync(find('busybox') || find(cmd), p(`bin/${cmd}`));
+  fs.copyFileSync(path.join(repo, 'openwrt/package/base-files/files/etc/rc.common'), p('rc.common'));
+  fs.writeFileSync(p('lib/functions.sh'), dbIntegrityShell);
+  fs.writeFileSync(p('lib/functions/service.sh'), '');
+  fs.writeFileSync(p('lib/functions/procd.sh'), `procd_open_service() { echo "procd open $1" >> "$FIXTURE/calls"; }
+procd_close_service() { echo "procd close $1" >> "$FIXTURE/calls"; }
+`);
+  let init = fs.readFileSync(path.join(files, 'etc/init.d/osi-db-integrity'), 'utf8');
+  if (unsetProcdFlag) {
+    // Positive control, in this temporary copy only. Never ship this edit: it
+    // would switch on an automatic restore nobody has decided on.
+    assert.match(init, /^USE_PROCD=0$/m);
+    init = init.replace(/^USE_PROCD=0\n/m, '');
+  }
+  fs.writeFileSync(p('etc/init.d/osi-db-integrity'), init);
+  const rc = (script, action, env = {}) => {
+    const result = spawnSync(shell, [...args, p('rc.common'), p(script), action], {
+      encoding: 'utf8', timeout: 5000,
+      env: { PATH: p('bin'), FIXTURE: root, IPKG_INSTROOT: root, STUB_STATUS: '0', ...env },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.stderr, '');
+    return result;
+  };
+  assert.equal(rc('etc/init.d/osi-db-integrity', 'enable').status, 0);
+  return {
+    p,
+    // rcS runs the rc.d link with `boot`; an operator runs the init with `start`.
+    run: (action, env) => rc(action === 'boot' ? 'etc/rc.d/S90osi-db-integrity' : 'etc/init.d/osi-db-integrity', action, env),
+    calls: () => fs.existsSync(p('calls')) ? fs.readFileSync(p('calls'), 'utf8') : '',
+    realChecker: { REAL_NODE: process.execPath, REAL_CHECKER: path.join(files, 'usr/share/node-red/osi-db-integrity/index.js') },
+  };
+}
+for (const [shell, args] of shells) for (const profile of ['bcm2712', 'bcm2709']) for (const action of ['boot', 'start']) {
+  const label = `${path.basename(shell)} ${profile} osi-db-integrity ${action}`;
+  for (const status of [0, 47]) {
+    test(`${label}: current USE_PROCD=0 skips a checker that would exit ${status}`, t => {
+      const g = dbIntegrityFixture(t, shell, args, profile);
+      assert.equal(g.run(action, { STUB_STATUS: String(status) }).status, 0);
+      assert.equal(g.calls(), procdOnly);
+    });
+    test(`${label}: control without the flag runs the checker and returns ${status}`, t => {
+      const g = dbIntegrityFixture(t, shell, args, profile, { unsetProcdFlag: true });
+      assert.equal(g.run(action, { STUB_STATUS: String(status) }).status, status);
+      const failure = status ? `logger -t osi-db-integrity database recovery check exited ${status}\n` : '';
+      assert.equal(g.calls(), `${checkerCall}logger -t osi-db-integrity stub checker report\n${failure}`);
+    });
+  }
+  // The shipped checker returns on a hold before it looks for a database, so
+  // these fixtures hold no database at all.
+  for (const suffix of ['.osi-recovery', '.legacy-device-fk-repair.lock', '.legacy-device-fk-writer-hold']) {
+    for (const unsetProcdFlag of [false, true]) {
+      test(`${label}: ${suffix} hold ${unsetProcdFlag ? 'fails the control start' : 'is not reported by the current init'}`, t => {
+        const g = dbIntegrityFixture(t, shell, args, profile, { unsetProcdFlag });
+        const marker = g.p('data/db/farming.db' + suffix);
+        fs.writeFileSync(marker, 'held');
+        const result = g.run(action, g.realChecker);
+        assert.equal(result.status, unsetProcdFlag ? 1 : 0);
+        if (unsetProcdFlag) {
+          assert.ok(g.calls().startsWith(checkerCall), g.calls());
+          assert.ok(g.calls().includes(`[osi-db-integrity] HELD: resolve ${marker} before starting Node-RED\n`), g.calls());
+          assert.ok(g.calls().endsWith('logger -t osi-db-integrity database recovery check exited 1\n'), g.calls());
+        } else {
+          assert.equal(g.calls(), procdOnly);
+        }
+        assert.deepEqual(fs.readdirSync(g.p('data/db')), ['farming.db' + suffix]);
+        assert.equal(fs.readFileSync(marker, 'utf8'), 'held');
+      });
+    }
+  }
 }
 // rc.common enables procd for *any* nonempty value. Keep the unsafe legacy
 // doctor inert until IM2 replaces it; enabling that script is not a dispatch fix.

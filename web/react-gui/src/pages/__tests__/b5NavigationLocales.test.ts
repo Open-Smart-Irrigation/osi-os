@@ -4,8 +4,12 @@ import itSettings from '../../../public/locales/it/settings.json';
 import esSettings from '../../../public/locales/es/settings.json';
 import ptSettings from '../../../public/locales/pt/settings.json';
 import enDashboard from '../../../public/locales/en/dashboard.json';
-import deDashboard from '../../../public/locales/de-CH/dashboard.json';
 import lgDashboard from '../../../public/locales/lg/dashboard.json';
+import frDashboard from '../../../public/locales/fr/dashboard.json';
+import itDashboard from '../../../public/locales/it/dashboard.json';
+import esDashboard from '../../../public/locales/es/dashboard.json';
+import ptDashboard from '../../../public/locales/pt/dashboard.json';
+import deDashboard from '../../../public/locales/de-CH/dashboard.json';
 import enCommon from '../../../public/locales/en/common.json';
 import deCommon from '../../../public/locales/de-CH/common.json';
 import enAccountLink from '../../../public/locales/en/accountLink.json';
@@ -31,7 +35,13 @@ describe('B5 navigation and time-zone copy', () => {
     expect(enAccountLink.backToDashboard).toBe('Back to dashboard');
     expect(enCommon.analysis.backToDashboard).toBe('Back to dashboard');
     expect(deCommon.analysis.layout.smallMultiples).toBe('Einzeldiagramme');
-    expect(deDashboard.title).toBe('Bewässerungsübersicht');
+  });
+
+  it.each([
+    ['en', enDashboard], ['de-CH', deDashboard], ['fr', frDashboard], ['it', itDashboard],
+    ['es', esDashboard], ['pt', ptDashboard], ['lg', lgDashboard],
+  ] as const)('shows the same brand title in %s', (_locale, dashboard) => {
+    expect(dashboard.title).toBe('Open Smart Irrigation');
   });
 
   it('records the new Luganda header keys as English pending human translation', () => {

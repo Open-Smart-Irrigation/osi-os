@@ -1628,6 +1628,8 @@ export interface SystemStats {
   fan_mode: 'pwm' | 'cooling' | 'none';
   fan_value: number | null;
   fan_max: number | null;
+  /** 'manual' while a speed set here holds the fan out of the kernel's thermal control; null when it cannot be observed. */
+  fan_control_mode?: 'auto' | 'manual' | null;
   restartPending?: {
     restartAt: string | null;
     reason: string;
@@ -1676,6 +1678,8 @@ export type GatewayModuleDefaults = Required<GatewayModuleSettings>;
 export interface SystemSettings extends GatewayModuleSettings {
   gatewayTimezone: string;
   moduleDefaults?: GatewayModuleDefaults;
+  /** The gateway's 0.9 release gate for the Field Journal user surface. Not the stored preference. */
+  journalUserSurface?: boolean;
 }
 
 /**
@@ -1691,6 +1695,7 @@ export interface UpdateSystemSettingsResult extends GatewayModuleSettings {
   gatewayTimezone: string;
   zonesUpdated: number;
   moduleDefaults?: GatewayModuleDefaults;
+  journalUserSurface?: boolean;
 }
 
 export const systemSettingsAPI = {
@@ -1731,6 +1736,10 @@ export interface AccountLinkStatus {
   serverUsername: string | null;
   linkedAt: string | null;
   serverUrl?: string | null;
+  /** True when the gateway itself is linked, whichever account linked it. */
+  gatewayLinked?: boolean;
+  /** True when the gateway would accept this account's unlink (an enabled admin, or the linked account on a gateway without one). */
+  canUnlink?: boolean;
 }
 
 export interface AccountLinkResult {

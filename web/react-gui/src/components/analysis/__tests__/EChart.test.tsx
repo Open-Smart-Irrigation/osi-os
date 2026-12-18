@@ -15,7 +15,7 @@ vi.mock('echarts/core', () => ({
   use: vi.fn(),
 }));
 vi.mock('echarts/charts', () => ({ BarChart: {}, LineChart: {}, ScatterChart: {} }));
-vi.mock('echarts/components', () => ({ GridComponent: {}, LegendComponent: {}, PolarComponent: {}, TooltipComponent: {} }));
+vi.mock('echarts/components', () => ({ GridComponent: {}, LegendComponent: {}, MarkPointComponent: {}, PolarComponent: {}, TooltipComponent: {} }));
 vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }));
 
 import * as echarts from 'echarts/core';
@@ -59,6 +59,18 @@ describe('EChart', () => {
     expect(setOption).toHaveBeenCalledWith(expect.objectContaining({ a: 2, animation: false }));
     expect(setOption).not.toHaveBeenCalledWith({ a: 2 }, true); // live chart never swapped
     expect(dispose).toHaveBeenCalled(); // offscreen disposed
+  });
+
+  it('preserves hidden zones in the detached light-theme PNG export', () => {
+    const ref = createRef<EChartHandle>();
+    const option = { legend: { type: 'scroll' }, series: [{ name: 'Zone 1' }, { name: 'Zone 2' }] };
+    render(<EChart ref={ref} option={option} exportOption={option} />);
+    handlers.get('legendselectchanged')?.({ selected: { 'Zone 1': true, 'Zone 2': false } });
+    ref.current!.getExportDataURL();
+    expect(setOption).toHaveBeenLastCalledWith(expect.objectContaining({
+      legend: { type: 'scroll', selected: { 'Zone 1': true, 'Zone 2': false } },
+      animation: false,
+    }));
   });
 
   it('keeps the legend selection the user made when a new option arrives (resize rebuilds)', () => {

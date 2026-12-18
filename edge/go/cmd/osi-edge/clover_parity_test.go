@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -33,8 +34,8 @@ func cloverParityUplink(deviceInfo, id, data string) ingest.Uplink {
 		"object":{"ambient_temperature":17.3,"input5_frequency":6500,"input6_frequency":800}}`, id, deviceInfo, data))}
 }
 
-// Actual ingest into the schema-84 seed with upstream 0085 and 0086 applied,
-// then the stored row through the history payload projection.
+// Actual ingest into the schema-86 seed, which already carries upstream 0085
+// and 0086, then the stored row through the history payload projection.
 func TestCloverParityIngestToHistory(t *testing.T) {
 	t.Setenv("CHIRPSTACK_APP_FIELD_TESTER", "")
 	db, err := openTestFarmDB(nodeTextDriver, copySeed(t, t.TempDir()))
@@ -42,14 +43,23 @@ func TestCloverParityIngestToHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	statements := []string{"PRAGMA foreign_keys = ON"}
-	for _, name := range []string{"0085__clover_soil_observations.sql", "0086__dendrometer_projection_evidence.sql"} {
+	// The seed must already hold both migrations, applied from exactly these
+	// fixture texts; nothing is re-applied.
+	for version, name := range map[int]string{85: "0085__clover_soil_observations.sql", 86: "0086__dendrometer_projection_evidence.sql"} {
 		raw, err := os.ReadFile("testdata/clover/" + name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		statements = append(statements, string(raw))
+		sum := sha256.Sum256(raw)
+		var gotName, checksum, status string
+		if err := db.QueryRow("SELECT name, checksum, status FROM schema_migrations WHERE version = ?", version).Scan(&gotName, &checksum, &status); err != nil {
+			t.Fatalf("seed ledger row %d: %v", version, err)
+		}
+		if gotName != name || checksum != hex.EncodeToString(sum[:]) || status != "applied" {
+			t.Fatalf("seed ledger row %d = %s %s %s, want %s %x applied", version, gotName, checksum, status, name, sum)
+		}
 	}
+	statements := []string{"PRAGMA foreign_keys = ON"}
 	statements = append(statements, `INSERT INTO devices (deveui, name, type_id, created_at, updated_at)
 		VALUES ('A840410000000001', 'Synthetic Clover', 'TEKTELIC_CLOVER', '2025-01-01', '2025-01-01')`)
 	for _, statement := range statements {

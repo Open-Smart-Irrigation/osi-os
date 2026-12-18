@@ -225,7 +225,7 @@ func TestFarmOwnershipRunActive(t *testing.T) {
 		}
 	})
 	t.Run("a WAL-only wrong ledger refuses before any runtime effect", func(t *testing.T) {
-		root, dbPath := farmOwnWALStage(t, "UPDATE schema_migrations SET checksum='"+strings.Repeat("c", 64)+"' WHERE version=84")
+		root, dbPath := farmOwnWALStage(t, "UPDATE schema_migrations SET checksum='"+strings.Repeat("c", 64)+"' WHERE version=86")
 		run := &farmOwnRun{t: t}
 		run.install()
 		mainBefore, _ := os.ReadFile(dbPath)

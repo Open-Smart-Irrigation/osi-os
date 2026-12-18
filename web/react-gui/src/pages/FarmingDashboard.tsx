@@ -297,6 +297,7 @@ export const FarmingDashboard: React.FC = () => {
                   <IrrigationZoneCard
                     key={zone.id}
                     zone={zone}
+                    siblingZones={allZones}
                     devices={devicesByZone.get(zone.id) || []}
                     unassignedDevices={unassignedDevices}
                     onUpdate={handleUpdate}

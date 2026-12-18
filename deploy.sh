@@ -95,7 +95,7 @@ COMMAND_LEDGER_STAGE_ROOT="/srv/node-red"
 COMMAND_LEDGER_STAGE="$COMMAND_LEDGER_STAGE_ROOT/.osi-command-ledger-stage.$$"
 COMMAND_LEDGER_HELPER_SHA256="48ae6cd244908c614d2e0f8d78a60e8a119b64853e2e49cefe5dca1f1bc0f5d8"
 COMMAND_LEDGER_PACKAGE_SHA256="3fe84044e9b569cd201d69464e9f579732e856d279d39d6cc5173766fcad6a31"
-COMMAND_LEDGER_INDEX_SHA256="c28b0bceac3c1e2df2a00bbdbea4fde564abc6cc500c9e22c4220c792d02d441"
+COMMAND_LEDGER_INDEX_SHA256="55714b863bb05b221fec7dba1fbfed851857cd22c2da732a72f82e723c7af78f"
 COMMAND_LEDGER_BINDING_SHA256="3c1422dc8fce813b6f5b9d1b205ca983dd8c487d5b5eebc87802c15ecbf9188d"
 NODE_FILES_DIR="${NODE_FILES_DIR:-/srv/node-red/nodes}"
 OSI_SQLITE_SERIALIZE_JS_SHA256="89128084cef60fd0f9a1498103a7c36b21fc13a6a391b9316d6987331a5ef570"
@@ -912,6 +912,107 @@ enable_osi_bootstrap() {
         fi
     fi
     return 0
+}
+
+# tailscale's package init (1.80.3-r1) runs `tailscaled --cleanup` before the
+# daemon, with no time limit, at START=80. A cleanup that does not return
+# then holds every later boot service, ChirpStack and Node-RED included. The
+# OSI copy time-limits that cleanup and starts the service at S99, after
+# ChirpStack, Node-RED and osi-bootstrap. It replaces
+# the package file only while that file still has the package digest: a
+# package that ships a different init brings its own and is left alone.
+# Nothing here restarts tailscale, which would drop an operator's session;
+# the change applies at the next boot. Never fails the deploy. A refusal or
+# a failure leaves the old init untouched and prints one WARN that says the
+# boot protection was not installed and why; the closing banner repeats it.
+TAILSCALE_INIT="${TAILSCALE_INIT:-/etc/init.d/tailscale}"
+TAILSCALE_RC_D="${TAILSCALE_RC_D:-/etc/rc.d}"
+TAILSCALE_INIT_SHA256="da01bb4b08ea043301d9b4172eca66b8756f72bd698641bfbcfe84e92082a328"
+TAILSCALE_PACKAGE_INIT_SHA256="a874f9fd10321e57b00660af11695618e23fb622bb1a40bcd0d366dad1340e56"
+
+install_tailscale_init() {
+    if [ ! -f "$TAILSCALE_INIT" ]; then
+        echo "OK: tailscale is not installed"
+        return 0
+    fi
+    tailscale_init_sha="$(file_sha256 "$TAILSCALE_INIT" 2>/dev/null || true)"
+    if [ "$tailscale_init_sha" != "$TAILSCALE_INIT_SHA256" ]; then
+        if [ "$tailscale_init_sha" != "$TAILSCALE_PACKAGE_INIT_SHA256" ]; then
+            tailscale_init_warning="WARN: tailscale boot protection NOT installed: $TAILSCALE_INIT is neither the tailscale 1.80.3-r1 package file nor the OSI copy; the file was left unchanged"
+            echo "$tailscale_init_warning" >&2
+            return 0
+        fi
+        # Staged beside the target and complete before one rename replaces the
+        # package file, so a deploy cut here leaves the old file or the new.
+        tailscale_init_stage="$(mktemp "$TAILSCALE_INIT.osi-stage.XXXXXX")" || {
+            tailscale_init_warning="WARN: tailscale boot protection NOT installed: could not stage the OSI init beside $TAILSCALE_INIT; the package file stays"
+            echo "$tailscale_init_warning" >&2
+            return 0
+        }
+        tailscale_init_why=""
+        if ! fetch "conf/full_raspberrypi_bcm27xx_bcm2712/files/etc/init.d/tailscale" "$tailscale_init_stage"; then
+            tailscale_init_why="could not download the OSI init"
+        elif [ "$(file_sha256 "$tailscale_init_stage")" != "$TAILSCALE_INIT_SHA256" ]; then
+            tailscale_init_why="the downloaded init does not match its SHA-256 pin"
+        elif ! sh -n "$tailscale_init_stage"; then
+            tailscale_init_why="the downloaded init fails the shell syntax check"
+        elif ! { chmod 755 "$tailscale_init_stage" && sync && mv -f "$tailscale_init_stage" "$TAILSCALE_INIT"; }; then
+            tailscale_init_why="could not replace the package file"
+        fi
+        if [ -n "$tailscale_init_why" ]; then
+            rm -f "$tailscale_init_stage"
+            tailscale_init_warning="WARN: tailscale boot protection NOT installed: $tailscale_init_why; the package file stays"
+            echo "$tailscale_init_warning" >&2
+            return 0
+        fi
+        sync 2>/dev/null || true
+        echo "OK: OSI tailscale init installed (cleanup time-limited, START=99)"
+    fi
+    tailscale_link_count=0
+    tailscale_link_only=""
+    for tailscale_link in "$TAILSCALE_RC_D"/S[0-9][0-9]tailscale; do
+        if [ -e "$tailscale_link" ] || [ -L "$tailscale_link" ]; then
+            tailscale_link_count=$((tailscale_link_count + 1))
+            tailscale_link_only="$tailscale_link"
+        fi
+    done
+    if [ "$tailscale_link_count" = 0 ]; then
+        # Disabled on purpose stays disabled: only the boot position moves.
+        echo "OK: tailscale is disabled at boot; left disabled"
+        return 0
+    fi
+    # One link, as the package leaves it: one rename moves it, so a deploy cut
+    # here leaves one link, never two or none. If the rename fails, the steps
+    # below try again with a new link.
+    if [ "$tailscale_link_count" = 1 ] && [ -L "$tailscale_link_only" ] &&
+        [ "$tailscale_link_only" != "$TAILSCALE_RC_D/S99tailscale" ] &&
+        mv -f "$tailscale_link_only" "$TAILSCALE_RC_D/S99tailscale"; then
+        echo "OK: tailscale starts at S99 from the next boot (after ChirpStack and Node-RED); it was not restarted"
+        return 0
+    fi
+    # Several links: S99 first, so a deploy cut in between leaves two links,
+    # never none. An S99 link that is already right is kept; any other is
+    # replaced by a rename, since `ln -sf` unlinks before it links. `mv -T`
+    # refuses a directory at S99 instead of moving the link into it. The
+    # cleanup is best effort: this step never fails the deploy.
+    if [ "$(readlink "$TAILSCALE_RC_D/S99tailscale" 2>/dev/null)" != "../init.d/tailscale" ] &&
+        ! { ln -sf ../init.d/tailscale "$TAILSCALE_RC_D/.S99tailscale.osi-new" &&
+            mv -f -T "$TAILSCALE_RC_D/.S99tailscale.osi-new" "$TAILSCALE_RC_D/S99tailscale"; }; then
+        rm -f "$TAILSCALE_RC_D/.S99tailscale.osi-new" 2>/dev/null || :
+        tailscale_init_warning="WARN: tailscale boot protection installed, but NOT moved to S99: could not create $TAILSCALE_RC_D/S99tailscale; tailscale keeps its boot position"
+        echo "$tailscale_init_warning" >&2
+        return 0
+    fi
+    for tailscale_link in "$TAILSCALE_RC_D"/S[0-9][0-9]tailscale; do
+        [ "$tailscale_link" != "$TAILSCALE_RC_D/S99tailscale" ] || continue
+        [ -e "$tailscale_link" ] || [ -L "$tailscale_link" ] || continue
+        if ! rm -f "$tailscale_link"; then
+            tailscale_init_warning="WARN: tailscale boot protection installed at S99, but another boot link stays: $tailscale_link could not be removed; tailscale starts twice at boot until it is"
+            echo "$tailscale_init_warning" >&2
+            return 0
+        fi
+    done
+    echo "OK: tailscale starts at S99 from the next boot (after ChirpStack and Node-RED); it was not restarted"
 }
 
 # Closing-banner note on ChirpStack provisioning for the gateway this ran on.
@@ -2057,7 +2158,22 @@ restore_as_found() {
     [ -n "${PRE_STOP_SCHEMA:-}" ] || return 1
     raf_schema="$(schema_compatibility_metadata 2>/dev/null || true)"
     raf_active="$(swap_call currentStamp 2>/dev/null || true)"
+    # A ledger numbering reconciliation cut part way (#759) has either not
+    # committed (the schema as found), or committed exactly the ledger it
+    # announced: ledger rows only, nothing the old payload reads.
+    if [ -n "$raf_schema" ] && [ "$raf_schema" != "$PRE_STOP_SCHEMA" ] \
+        && [ -n "${RECONCILE_PLANNED_SCHEMA:-}" ] && [ -f "$RECONCILE_PLANNED_SCHEMA" ] \
+        && [ "$raf_schema" = "$(cat "$RECONCILE_PLANNED_SCHEMA" 2>/dev/null)" ]; then
+        echo "NOTE: the ledger numbering reconciliation renumbered ledger rows only; the schema the previous payload ran on is unchanged" >&2
+        PRE_STOP_SCHEMA="$raf_schema"
+    fi
     if [ "$raf_schema" != "$PRE_STOP_SCHEMA" ] || [ "$raf_active" != "${PRE_STOP_ACTIVE:-}" ]; then
+        return 1
+    fi
+    # A ledger that still reads proves nothing about the pages behind it (a
+    # file cut while it was being copied back, #762): check them first.
+    if [ "$(sqlite3 -readonly "$DB_PATH" 'PRAGMA quick_check' 2>/dev/null)" != ok ]; then
+        echo "ERROR: the database fails PRAGMA quick_check; not returning to the payload as found" >&2
         return 1
     fi
     if [ "${PRE_STOP_RUNNING:-0}" != "1" ]; then
@@ -2066,7 +2182,7 @@ restore_as_found() {
         return 0
     fi
     if [ -n "${DEPLOY_STAMP:-}" ] && [ "$DEPLOY_STAMP" != "$raf_active" ]; then
-        swap_call discardPayload "$DEPLOY_STAMP" >/dev/null 2>&1 || true
+        swap_call discardPayload "$DEPLOY_STAMP" as-found >/dev/null 2>&1 || return 1
     fi
     if ! repair_health_start restart || ! wait_for_node_red_health "${NODE_RED_HEALTH_TIMEOUT:-30}"; then
         echo "ERROR: Node-RED did not come back on payloads/$raf_active as found" >&2
@@ -2139,16 +2255,16 @@ deploy_exit_handler() {
         { [ "${PAYLOAD_FLIPPED:-0}" = "1" ] || [ "${node_red_restart_needed:-0}" = "1" ]; }; then
         cleanup_failed_first_payload
     else
-        # A pre-activation failure still has the old pair live; remove only
-        # the staged directory before restoring Node-RED.
+        # A pre-activation failure still has the old pair live. Let the init
+        # check see the pending attempt before recording its refusal.
+        restored_as_found=0
+        if [ "${node_red_restart_needed:-0}" = "1" ] && [ -n "${PREV_STAMP:-}" ] && restore_as_found; then
+            restored_as_found=1
+        fi
         if [ "${PAYLOAD_FLIPPED:-0}" != "1" ] && [ -n "${DEPLOY_STAMP:-}" ]; then
             swap_call discardPayload "$DEPLOY_STAMP" >/dev/null 2>&1 || true
         fi
-        # As found first: a refusal that changed neither the database nor the
-        # active payload returns to exactly what ran, and leaves a Node-RED it
-        # found stopped stopped. Only otherwise does it return to the
-        # rollback payload.
-        if [ "${node_red_restart_needed:-0}" = "1" ] && [ -n "${PREV_STAMP:-}" ] && restore_as_found; then
+        if [ "$restored_as_found" = "1" ]; then
             :
         elif [ "${node_red_restart_needed:-0}" = "1" ] && [ -n "${PREV_STAMP:-}" ] && \
             ! restart_previous_payload; then
@@ -2679,6 +2795,51 @@ check_fetched_manifest() {
     ' "$TMP_DIR/lib/osi-migrate/migrations-loader.js" "$1" "$2" "$3"
 }
 
+# Fails, naming the file, when a fetched runner file's bytes differ from the
+# SHA-256 that scripts/deploy-runner-checksums.json (fetched from the same
+# source) records for it. A download cut short can still parse: a prefix
+# that ends between two statements loses module.exports or a CLI block
+# without a syntax error (#762).
+check_fetched_runner_checksums() {
+    node -e '
+        const crypto = require("crypto");
+        const fs = require("fs");
+        const path = require("path");
+        const [manifestFile, root, ...files] = process.argv.slice(1);
+        let manifest;
+        try {
+            manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+            if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) throw new Error("not an object");
+        } catch (error) {
+            console.error("ERROR: " + manifestFile + " is unreadable (truncated or altered download): " + error.message);
+            process.exit(1);
+        }
+        let failed = false;
+        for (const file of files) {
+            const rel = path.relative(root, file);
+            const expected = manifest[rel];
+            if (typeof expected !== "string") {
+                console.error("ERROR: " + file + " has no checksum in deploy-runner-checksums.json");
+                failed = true;
+                continue;
+            }
+            let actual;
+            try {
+                actual = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+            } catch (error) {
+                console.error("ERROR: " + file + " is missing (" + (error.code || error.message) + ")");
+                failed = true;
+                continue;
+            }
+            if (actual !== expected) {
+                console.error("ERROR: " + file + " does not match its checksum (truncated or altered download)");
+                failed = true;
+            }
+        }
+        process.exit(failed ? 1 : 0);
+    ' "$TMP_DIR/scripts/deploy-runner-checksums.json" "$TMP_DIR" "$@"
+}
+
 # Fails, naming the file, when a fetched JavaScript file is missing, empty or
 # does not parse as a CommonJS module (a truncated download usually does not).
 check_fetched_js_files() {
@@ -2718,6 +2879,9 @@ fetch_migration_runner() {
         return 1
     fi
 
+    fetch_required "Migration runner checksums" \
+        "scripts/deploy-runner-checksums.json" \
+        "$TMP_DIR/scripts/deploy-runner-checksums.json" || return 1
     fetch_required "Migration manifest parser" \
         "lib/osi-migrate/migration-manifest.js" \
         "$TMP_DIR/lib/osi-migrate/migration-manifest.js" || return 1
@@ -2725,6 +2889,7 @@ fetch_migration_runner() {
         "lib/osi-migrate/migrations-loader.js" \
         "$TMP_DIR/lib/osi-migrate/migrations-loader.js" || return 1
     check_fetched_js_files "$TMP_DIR/lib/osi-migrate/migration-manifest.js" "$TMP_DIR/lib/osi-migrate/migrations-loader.js" || return 1
+    check_fetched_runner_checksums "$TMP_DIR/lib/osi-migrate/migration-manifest.js" "$TMP_DIR/lib/osi-migrate/migrations-loader.js" || return 1
 
     fetch_required "Migration checksum manifest" \
         "database/migrations/ordered/CHECKSUMS.json" \
@@ -2774,6 +2939,7 @@ fetch_migration_runner() {
         set -- "$@" "$TMP_DIR/lib/osi-migrate/$module"
     done
     check_fetched_js_files "$@" || return 1
+    check_fetched_runner_checksums "$@" || return 1
     MIGRATION_RUNNER_AVAILABLE=1
 }
 
@@ -2786,6 +2952,7 @@ fetch_reconciliation_assets() {
     fetch_required "Ledger numbering reconciliation tool" \
         "scripts/reconcile-ledger-numbering.js" \
         "$TMP_DIR/scripts/reconcile-ledger-numbering.js" || return 1
+    check_fetched_runner_checksums "$TMP_DIR/scripts/reconcile-ledger-numbering.js" || return 1
 
     lineage_fixtures_dir="$TMP_DIR/scripts/fixtures/lineages"
     mkdir -p "$lineage_fixtures_dir" || return 1
@@ -3022,16 +3189,29 @@ run_schema_migration() {
                 echo "ERROR: could not fetch the ledger numbering reconciliation assets; aborting schema migration" >&2
                 return 1
             fi
+            # #759: the reconcile rewrites ledger rows only (no DDL), so the
+            # schema the old payload ran on is unchanged. It writes the ledger
+            # it is about to commit to RECONCILE_PLANNED_SCHEMA first; a deploy
+            # cut or refused while it runs accepts that ledger as "as found"
+            # (restore_as_found), and so does one cut or refused after it,
+            # before the first migration commits.
+            RECONCILE_PLANNED_SCHEMA="$TMP_DIR/reconcile-planned-schema"
+            rm -f "$RECONCILE_PLANNED_SCHEMA"
             if ! node "$TMP_DIR/scripts/reconcile-ledger-numbering.js" "$DB_PATH" \
                 --migrations-dir "$migrations_dir" \
                 --fixtures-dir "$TMP_DIR/scripts/fixtures/lineages" \
                 --backup-dir "$backup_dir" \
+                --planned-schema-out "$RECONCILE_PLANNED_SCHEMA" \
                 --apply
             then
                 echo "ERROR: ledger numbering reconciliation refused or failed; aborting schema migration" >&2
                 return 1
             fi
             echo "OK: ledger numbering reconciliation applied"
+            # reconcile as-found begin
+            PRE_STOP_SCHEMA="$(schema_compatibility_metadata 2>/dev/null || true)"
+            RECONCILE_PLANNED_SCHEMA=""
+            # reconcile as-found end
         fi
     else
         if ! node "$TMP_DIR/scripts/repair-sync-outbox-v2.js" "$DB_PATH"; then
@@ -3249,15 +3429,22 @@ same_fs_or_die /srv/node-red "$PAYLOADS_ROOT"
 # A damaged database is refused here, before anything on the gateway changes.
 check_live_db_readonly || exit 1
 gateway_state_preflight || exit 1
-# node-red.init runs this copy at start to finish a switch a power cut
-# interrupted; it is in place before this deploy changes any live link.
-swap_stage="$(mktemp /srv/node-red/.payload-swap.js.osi-stage.XXXXXX)"
-if ! { cp "$SWAP_JS" "$swap_stage" && node --check < "$swap_stage" &&
-       publish_boot_file "$swap_stage" /srv/node-red/.payload-swap.js 644; }; then
-    rm -f "$swap_stage"
-    echo "ERROR: could not keep the payload swap helper for node-red.init; refusing before any file is replaced" >&2
-    exit 1
-fi
+# Preflights use the private download. Only a restart or a new init needs
+# the durable copy, so a later staging refusal must not publish it.
+node --check "$SWAP_JS" || exit 1
+swap_helper_installed=0
+install_swap_helper() {
+    local swap_stage
+    [ "$swap_helper_installed" = 0 ] || return 0
+    swap_stage="$(mktemp /srv/node-red/.payload-swap.js.osi-stage.XXXXXX)" || return 1
+    if ! { cp "$SWAP_JS" "$swap_stage" && node --check < "$swap_stage" &&
+           publish_boot_file "$swap_stage" /srv/node-red/.payload-swap.js 644; }; then
+        rm -f "$swap_stage"
+        echo "ERROR: could not keep the payload swap helper for node-red.init" >&2
+        return 1
+    fi
+    swap_helper_installed=1
+}
 echo "OK"
 
 # legacy capture preflight begin
@@ -3303,6 +3490,7 @@ if recovery_hold_present; then
     # Leave the owed pair untouched until the new checker and init are installed.
     echo "HELD: deferring owed health check ($owed_plan) until the retirement payload is installed; writers remain stopped"
 elif [ -n "$owed_plan" ]; then
+    install_swap_helper || exit 1
     owed_payload="${owed_plan%%|*}"
     owed_rest="${owed_plan#*|}"
     owed_migrated="${owed_rest%%|*}"
@@ -3458,7 +3646,7 @@ if [ -n "${PREV_STAMP:-}" ] && ! swap_call compatibilityExists "$PREV_STAMP" >/d
     if [ "${PREV_CAPTURED:-0}" != 1 ] && [ "$PREV_STAMP" = "${PREV_LEGACY_STAMP:-}" ]; then
         if lcc_pending="$(swap_call pendingSwitchFiles 2>/dev/null)" && [ -n "$lcc_pending" ]; then
             echo "ERROR: the legacy capture payloads/$PREV_STAMP has no schema record and a migration attempt is recorded; refusing before anything is changed. The attempt's record: $lcc_pending." >&2
-            echo "If that record's from_ledger equals the database's ledger (sqlite3 -readonly $DB_PATH \"SELECT group_concat(version || ':' || checksum, ',') FROM (SELECT version, checksum FROM schema_migrations WHERE status='applied' ORDER BY version)\"), the database is untouched: remove that pending-switch.json and run the deploy again, the same way. If they differ, the database was migrated: keep the file and escalate." >&2
+            echo "Keep that record and the capture as they are. The record does not show whether the database was migrated: a second attempt starts from a database an earlier one migrated. The gateway's owner must establish the schema the served flows ran on from offline evidence from before the first migration attempt, bound to those files independently of the live database; the live ledger is no such evidence, and a hold stays in force." >&2
             exit 1
         fi
         PREV_CAPTURED=1
@@ -3907,6 +4095,14 @@ fetch_required "osi-clover-soil package.json" \
 fetch_required "osi-clover-soil index.js" \
     "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-clover-soil/index.js" \
     "$MODULE_STAGE/osi-clover-soil/index.js"
+
+fetch_required "osi-tektelic-ingest package.json" \
+    "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-tektelic-ingest/package.json" \
+    "$MODULE_STAGE/osi-tektelic-ingest/package.json"
+
+fetch_required "osi-tektelic-ingest index.js" \
+    "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-tektelic-ingest/index.js" \
+    "$MODULE_STAGE/osi-tektelic-ingest/index.js"
 
 fetch_required "osi-watermark-helper package.json" \
     "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-watermark-helper/package.json" \
@@ -4411,6 +4607,7 @@ if [ -e /etc/uci-defaults/98_osi_node_red_seed ]; then
 fi
 
 # Publish dependencies before their consumers; each file uses atomic publication.
+install_swap_helper || exit 1
 fetch_required "Database recovery hold policy" \
     "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-db-integrity/recovery-hold.js" \
     "/usr/share/node-red/osi-db-integrity/recovery-hold.js" 644 || exit 1
@@ -4841,6 +5038,10 @@ DEPLOY_IDENTITYD_STATE=running
 identityd_deploy_state="disarmed"
 echo "OK"
 
+echo "--- Tailscale boot init ---"
+tailscale_init_warning=""
+install_tailscale_init
+
 echo ""
 echo "=== Deploy complete. ==="
 if [ "$PROBE_OK" = "unverified" ]; then
@@ -4855,6 +5056,10 @@ if [ "$soil_profile_repair_failed" = 1 ]; then
     echo "  WARN: the Kiwi/Clover profile repair failed (see above); Kiwi and Clover uplinks"
     echo "        may stay undecoded. Rerun exactly (the /srv/node-red copy, never /usr/share):"
     echo "        node $BOOTSTRAP_SCRIPT_FALLBACK --repair-soil-profiles"
+    echo ""
+fi
+if [ -n "$tailscale_init_warning" ]; then
+    echo "  $tailscale_init_warning"
     echo ""
 fi
 print_bootstrap_note

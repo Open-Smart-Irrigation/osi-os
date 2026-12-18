@@ -32,6 +32,14 @@ export const STAGE_FALLBACK: Record<StageId, string> = {
   dormancy: 'Dormancy',
 };
 
+/**
+ * A catalogue crop's name by its id. The catalogue label is the
+ * fallback for older locale bundles.
+ */
+export function cropName(t: TFunction<'devices'>, id: string, label: string): string {
+  return t(`zoneConfig.cropName.${id}`, { defaultValue: label });
+}
+
 /** The option label for one FAO-56 stage, in the crop's label family. */
 export function stageOptionLabel(t: TFunction<'devices'>, cropType: unknown, stage: StageId): string {
   const family = stageFamily(cropType);

@@ -122,6 +122,7 @@ vi.mock('../../components/journal/capture/JournalCaptureFlow', async () => {
 
 import { JournalPage } from '../JournalPage';
 import { IrrigationZoneCard } from '../../components/farming/IrrigationZoneCard';
+import { GATEWAY_SETTINGS_KEY } from '../../hooks/useGatewayModules';
 import { partitionCarryForward } from '../../journal/carryForward';
 import { compiledSlaCatalog } from '../../journal/__tests__/slaFixture';
 import type {
@@ -1535,12 +1536,12 @@ describe('JournalPage', () => {
     });
 
     const slaZones = [{ ...zones[0], crop_type: 'barley, winter' }];
-    mocks.useSWR.mockReturnValue({
-      data: slaZones,
+    mocks.useSWR.mockImplementation((key: unknown) => ({
+      data: key === GATEWAY_SETTINGS_KEY ? { journalUserSurface: true } : slaZones,
       error: undefined,
       isLoading: false,
       mutate: mocks.retryZones,
-    });
+    }));
 
     const cardZone = {
       id: 1,

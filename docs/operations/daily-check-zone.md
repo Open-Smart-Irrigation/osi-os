@@ -1,0 +1,126 @@
+# Daily irrigation check time zone (F-TZ-1)
+
+On bcm2712 and bcm2709, the 06:00 irrigation check follows the saved gateway time zone. Read this before the first upgrade to a build that carries it, and before rolling that build back.
+
+This page is written from the code, its automated tests and calendar arithmetic. None of the commands or cases below has been run on gateway hardware.
+
+## What the gateway does
+
+- The zone is the **Gateway time zone** saved in the gateway settings (`app_settings.gateway_timezone`). The per-zone time zone of an irrigation zone never moves the check. With nothing saved, the check stays at 06:00 in the Node-RED process time zone.
+- A zone edit changes nothing until the next check has run at the old time. The check after that is the first 06:00 in the new zone. An edit saved within a minute before a check may take effect one check later. If startup reads run past 06:00, the scheduler makes up the missed check once. That late check leaves a pending edit in place until the next scheduled check at the old time.
+- At that first new-zone check only, a zone watered less than 12 hours earlier is skipped, with reason `zone_change_recent_watering`. A missing, unreadable or future `last_triggered_at` does not cause a skip.
+- On restart the gateway tries to read the last zone it stored in `app_settings.daily_irrigation_tick`. If the read still fails after 60 seconds, it starts in the process zone.
+- The other scheduled jobs keep their process-time schedules.
+
+**Scope:** Follow the upgrade, armed-line and rollback steps only on bcm2712 and bcm2709. The unchanged bcm2708 profile emits no armed line. Its absence there is no reason to roll back.
+
+## Step 1 (blocking): read both zones
+
+Do this on each affected gateway before its first upgrade, after the owner of the host has approved the access. These commands only read.
+
+```sh
+(
+  set -e
+  db=/data/db/farming.db
+  has_settings=$(sqlite3 -readonly "$db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='app_settings';")
+  case "$has_settings" in
+    0) echo 'No settings table. No zone saved.' ;;
+    1) sqlite3 -readonly "$db" "SELECT value FROM app_settings WHERE key='gateway_timezone';" ;;
+    *) exit 1 ;;
+  esac
+)
+```
+
+**Stop if the database command fails.** Gateways predating migration 0023 can lack the table. A confirmed absent table or an absent key means no saved zone. In both cases continue with the process check.
+
+```sh
+pid=$(ubus call service list '{"name":"node-red"}' | jsonfilter -e '@["node-red"].instances.*.pid')
+node - "$pid" <<'JS'
+const pid = process.argv[2];
+if (!/^[1-9][0-9]*$/.test(pid)) throw Error('Expected one running Node-RED instance');
+const tz = require('fs').readFileSync('/proc/' + pid + '/environ', 'utf8')
+  .split('\0').find(entry => entry.startsWith('TZ='));
+if (tz === undefined) delete process.env.TZ;
+else process.env.TZ = tz.slice(3);
+console.log(Intl.DateTimeFormat().resolvedOptions().timeZone,
+  new Date(2027, 0, 15, 6).toISOString(), new Date(2027, 6, 15, 6).toISOString());
+JS
+```
+
+Stop if the process check fails. The Node command prints the process zone and the UTC times for 06:00 in January and July. Use the database result for the saved zone. The settings page shows `UTC` when nothing is saved, and saving it as shown stores `UTC`.
+
+| Saved zone | Process zone | Action |
+|---|---|---|
+| `UTC` | not UTC | **Do not upgrade** until the owner's zone is confirmed. The upgrade would move the daily check to 06:00 UTC for good. |
+| none | any | The check keeps its current time. Saving a zone later is a separate decision that moves it. |
+| any other value | any | Confirm it is the owner's zone. The check will move to 06:00 there. |
+
+## Step 2: choose the time
+
+Do not start an upgrade, rollback or re-upgrade, or leave one running, between **02:30 and 06:30 UTC**.
+
+The window was calculated for gateways whose process zone is UTC and whose saved zone lies between UTC and UTC+3. For those, an operation outside it leaves at most 24 h between checks on a re-upgrade and 27 h on a rollback. A rollback or re-upgrade between 03:00 and 06:00 UTC can leave 45 to 47 h. Any other site needs its own calculation before the upgrade: from UTC−7, 31 h is possible even outside the window.
+
+## Step 3: install the packaged flow
+
+Upgrade with the normal deploy path, which switches `flows.json` and the helper modules together. A new flow on an old scheduler module evaluates irrigation at every Node-RED start and never at 06:00, so never copy either one alone.
+
+**Warning:** do not re-save the **Schedule time** inject in the Node-RED editor. The editor may store its `dailyTick` object as a string, and a string never arms the check. If that inject was saved in the editor, deploy the packaged flow again and repeat step 4.
+
+## Step 4: check the armed line
+
+After every upgrade and every redeploy, wait two minutes and read the log:
+
+```sh
+logread | grep 'F-TZ-1' | tail -n 5
+grep 'F-TZ-1' /data/log/osi-system.log | tail -n 5
+```
+
+Find `F-TZ-1: armed, next check <UTC time>` from the latest Node-RED start. Check the same startup logs for `F-TZ-1: db read failed on arm`. Then read the stored schedule.
+
+```sh
+sqlite3 -readonly /data/db/farming.db "SELECT value FROM app_settings WHERE key='daily_irrigation_tick';"
+```
+
+Compare the logged UTC time with the expected next check at startup.
+
+- **No stored zone.** Expect 06:00 in the process zone, even if a different gateway zone is saved. This is normal before the first switch.
+- **Valid stored zone.** Expect 06:00 in that zone. This includes a re-upgrade after rollback. For example, with a stored `Europe/Zurich` zone in July, expect 04:00 UTC even if the process uses UTC.
+- **Read error at startup.** Treat the live zone as unconfirmed. The first failure logs the error even if a retry succeeds. If all retries fail over 60 seconds, the scheduler starts in the process zone and the old row can still show Zurich. Check the logged time against both zones and confirm the next check in irrigation history before declaring success.
+
+The query shows only the last stored zone and first check in it. A scheduled switch logs no new armed line. After a failed write the live zone may differ. If the row is stale or missing after an expected switch, wait for the next 60-second retry and query again. If it still disagrees, check the gateway log and irrigation history with the operator before restarting or redeploying. Do not edit the row. A restart can repeat the transition.
+
+If the armed line is missing on bcm2712 or bcm2709, treat the schedule as unconfirmed. Check the window in step 2 before deploying the same release again. If the line is still missing, roll back.
+
+## The transition: accepted behaviour
+
+On a running gateway with a stable clock, the old-time check and the first new-zone check are at most 25 h apart (26 h for `Antarctica/Troll`). Examples, computed for summer 2026:
+
+| Change | Between those two checks | First new-zone check |
+|---|---|---|
+| UTC to Europe/Zurich | 22 h | waters if the zone needs it |
+| UTC to Africa/Kampala | 21 h | waters if the zone needs it |
+| Africa/Kampala to Europe/Zurich | 1 h | skips a zone watered at the old-time check; next check 24 h later |
+| Africa/Kampala to Pacific/Kiritimati | 13 h | waters again if the zone needs it, 13 h after the last one |
+
+A skip can stretch the time between two waterings to about 37 h (38 h with `Antarctica/Troll`). When the two checks fall exactly 12 h apart, run delay decides between skip and water.
+
+These cases were also accepted:
+
+- **Gateway off at the first new-zone check.** That check is lost. Moving from UTC to the Zurich or Kampala zones, the two checks that do run are then 45 to 47 h apart. The worst zone pair calculated gives 50 h.
+- **Restart before the new zone was stored** (a failed write or a power cut). The change can happen a second time, costing one check or allowing one extra watering. For example, in July a gateway moving from Zurich to Kampala checks at 04:00 UTC. If it keeps the Zurich row and is off from 02:30 to 05:00 UTC the next day, it misses both 03:00 and 04:00. Its next check is at 04:00 the following day, a 48-hour gap. The previous build running in UTC would have checked at 06:00 on the day of the outage.
+- **The check fails to arm.** One error is logged and no check runs. Some failures retry every 60 s; a failure to find the inject or the Node-RED runtime needs a redeploy or restart. Step 4 is how you notice.
+- **The watering command failed or was never sent** before a skip. The skip relies on the gateway's record of the decision to water.
+
+## Rollback on bcm2712 and bcm2709
+
+1. Keep to the window in step 2.
+2. Deploy the previous build as a whole, flow and modules together. F-TZ-1 adds no database migration, but its release may carry others: check that release's notes and the `osi-live-ops-runbook` skill before deploying an older one.
+3. Leave the `daily_irrigation_tick` row in place. The old build ignores it.
+4. Confirm the old schedule is back. This prints `[ '00 06 * * *' ]`:
+
+   ```sh
+   node -e "console.log(require('/srv/node-red/flows.json').filter(n=>n.type==='inject'&&n.name==='Schedule time').map(n=>n.crontab))"
+   ```
+
+An automatic rollback by `deploy.sh` restores flow and modules together. Run the command in point 4 after it. To upgrade again, repeat steps 1 to 4. In step 4, use the retained zone if the scheduler could read it and follow the read-error instructions if startup logged a failure.

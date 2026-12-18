@@ -4,6 +4,9 @@ on:
     branches: [ main, master ]
   pull_request:
     branches: [ main, master ]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 jobs:
   verify-sync-flow:
     runs-on: ubuntu-latest
@@ -29,7 +32,11 @@ jobs:
           node --test scripts/verify-flows-sandbox.test.js
           node scripts/verify-flows-sandbox.js
       - name: Install sqlite3 CLI
-        run: sudo apt-get update && sudo apt-get install -y sqlite3
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
       - name: HTTP auth error replies and SQLite startup configuration
         run: node --test scripts/test-auth-http-error-wiring.js
       - name: Reference-tree ownership and valve-router client lifetime
@@ -96,7 +103,9 @@ jobs:
         run: |
           node scripts/test-account-link-legacy-cloud.js
           node --test scripts/test-account-link-restart-obligation.js
+          node --test scripts/test-unlink-stops-cloud-reporting.js
           node scripts/test-audit-schema.js
+          node --test scripts/test-cloud-endpoint-scheme.js
           node scripts/test-command-ack-mark-delivered.js
           node scripts/test-delete-device-flow.js
           node scripts/test-deploy-init-log-check.js
@@ -131,6 +140,7 @@ jobs:
           node scripts/test-watermark-cloud-command-auth.js
           node scripts/test-watermark-cloud-command-path.js
           node scripts/test-watermark-contact-payload.js
+          node scripts/test-zone-apply-versioned-capability.js
           node scripts/test-zone-device-assignment-flow.js
           TZ=UTC node scripts/test-x3-zone-env-parity.js --verify
           TZ=UTC node scripts/test-x3-zone-env-additive.js
@@ -145,6 +155,7 @@ jobs:
           node scripts/test-zone-env-unknown-rain.js
           node scripts/test-zone-env-rain-policy.js
           node --test scripts/test-zone-env-fallback-reason-code.js
+          node --test scripts/test-zone-env-compat-ddl.js
           node scripts/test-zone-timezone-route.js
           node scripts/verify-chameleon-calibration.js
           node scripts/verify-lsn50-chameleon-persistence.js
@@ -264,7 +275,16 @@ jobs:
       # after the last), then the deploy run again, on a real database with
       # the real migration runner.
       - name: Cut during the migration
+        env:
+          OSI_BASELINE_RUNNER: node-sqlite
         run: node --test --test-concurrency=1 scripts/deploy-cut-during-migration.test.js
+      # The same cuts after a ledger renumber (#759): the old line's 81 moved
+      # to 84, then 81 to 83 applied; each cut state, the boot, the deploy's
+      # exit path and the deploy run again.
+      - name: Cut after a ledger renumber
+        env:
+          OSI_BASELINE_RUNNER: node-sqlite
+        run: node --test --test-concurrency=1 scripts/deploy-renumbered-ledger-cuts.test.js
       # The swap helpers of the v0.8.1 and v0.8.2 tags, read from git, on a
       # gateway in the payloads/active layout: a downgrade ends complete.
       - name: Payload layout downgrade
@@ -289,6 +309,16 @@ jobs:
       # the join key (no tr character class on the gateway bases).
       - name: Tailscale first-boot join key
         run: node --test scripts/test-tailscale-init-authkey.js
+      # The first-boot access point file waits a bounded time for the radio,
+      # exits 1 (so OpenWrt keeps it for the next boot) when the radio is not
+      # there, leaves a configured SSID alone, and configures once.
+      - name: First-boot access point defaults
+        run: node --test scripts/test-ap-uci-defaults.js
+      # The OSI copy of the tailscale init time-limits the cleanup at boot and
+      # starts the service last. deploy.sh replaces the package file only
+      # while it still is the 1.80.3-r1 file, and never restarts the service.
+      - name: Tailscale boot init
+        run: node --test --test-concurrency=1 scripts/test-tailscale-init.js scripts/test-deploy-tailscale-init.js
       # TEKTELIC Kiwi and Clover: chirpstack-bootstrap.js puts the Tektelic codec
       # on the Kiwi profile and gives the Clover its own profile with it instead
       # of aliasing the codec-less field-tester profile; --repair-soil-profiles
@@ -409,7 +439,7 @@ jobs:
       # Pins the wiring (both scoped and legacy routes tap it) and the gate's
       # bounded coalescing behaviour against the shipped function-node source.
       - name: Event-driven outbox flush gate
-        run: node --test scripts/test-outbox-event-flush.js
+        run: node --test scripts/test-outbox-event-flush.js scripts/test-sync-wait-logging.js
       # F140: the zone timezone and location routes must bump sync_version, or the
       # outbox trigger emits at a version the cloud already applied and the change is
       # dead-lettered as equal_version_payload_conflict. Runs the shipped UPDATE against

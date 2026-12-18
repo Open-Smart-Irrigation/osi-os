@@ -17,6 +17,7 @@ describe('display preferences', () => {
     dashboardAutoRefresh: 'on',
     defaultTimezone: null,
     journalDetailLevel: 'farmer_quick',
+    analysisChartMode: 'simple',
     modules: {
       predictionAdvisory: false,
       environment: true,
@@ -45,6 +46,17 @@ describe('display preferences', () => {
     writeDisplayPreferences({ theme: 'dark' });
     expect(window.localStorage.getItem('osi.display.theme')).toBe('dark');
     expect(readDisplayPreferences()).toEqual({ ...defaultPreferences, theme: 'dark' });
+  });
+
+  it('defaults the Data chart mode to simple and persists advanced only when chosen', () => {
+    expect(readDisplayPreferences().analysisChartMode).toBe('simple');
+    writeDisplayPreferences({ analysisChartMode: 'advanced' });
+    expect(window.localStorage.getItem('osi.display.analysisChartMode')).toBe('advanced');
+    expect(readDisplayPreferences().analysisChartMode).toBe('advanced');
+    writeDisplayPreferences({ analysisChartMode: 'simple' });
+    expect(readDisplayPreferences().analysisChartMode).toBe('simple');
+    window.localStorage.setItem('osi.display.analysisChartMode', 'expert');
+    expect(readDisplayPreferences().analysisChartMode).toBe('simple');
   });
 
   it('persists and reloads dashboard module preferences', () => {

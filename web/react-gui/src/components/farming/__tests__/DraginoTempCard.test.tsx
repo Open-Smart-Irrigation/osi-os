@@ -9,6 +9,7 @@ const STATUS_LABELS: Record<string, string> = {
   'history.soil.state.wet': 'Wet',
   'history.soil.state.moist': 'Moist',
   'history.soil.state.dry': 'Dry',
+  'deviceCard.chameleonNoValidSample': 'No valid Chameleon sample',
   'watermark.automation.phase1Notice': 'Phase 1 automation does not use WATERMARK readings to decide irrigation.',
 };
 

@@ -17,6 +17,11 @@ export const RIGHT_PAD_NO_AXIS = 24;
 export const AUTO_STACK_MIN_PLOT_PX = 280;
 /** …or narrower than this share of the frame. */
 export const AUTO_STACK_MIN_PLOT_SHARE = 0.5;
+/**
+ * …or carrying more unit axes than this: five or more value axes and lines
+ * drawn over each other read as noise at any width (7 units at 1440 px).
+ */
+export const AUTO_STACK_MAX_UNITS = 4;
 
 /** ECharts' default value-axis label: the number with thousands separators. */
 export function echartsTickLabel(value: number): string {
@@ -34,8 +39,8 @@ export function axisValues(axisSeries: AnalysisSeries[], normalize: boolean): nu
   return values;
 }
 
-export function tickLabelWidth(values: number[]): number {
-  return valueAxisLabelWidth(values, { fontPx: TICK_FONT_PX, format: echartsTickLabel });
+export function tickLabelWidth(values: number[], count?: number): number {
+  return valueAxisLabelWidth(values, { fontPx: TICK_FONT_PX, format: echartsTickLabel, count });
 }
 
 /** Width of an axis band: tick labels plus, when titled, the rotated title. */
@@ -60,8 +65,9 @@ export function overlaidPlotWidth(axisGroups: AnalysisSeries[][], frameWidth: nu
 }
 
 /**
- * Whether an overlaid multi-unit chart should render stacked: its axes leave
- * under AUTO_STACK_MIN_PLOT_PX or under half the frame for the plot. Only the
+ * Whether an overlaid multi-unit chart should render stacked: it has more than
+ * AUTO_STACK_MAX_UNITS unit axes, or its axes leave under
+ * AUTO_STACK_MIN_PLOT_PX or under half the frame for the plot. Only the
  * rendering changes; the saved view keeps `overlaid`.
  */
 export function shouldAutoStack(input: {
@@ -73,6 +79,7 @@ export function shouldAutoStack(input: {
 }): boolean {
   const { layout, normalize, panels, series, width } = input;
   if (layout !== 'overlaid' || normalize || panels.length < 2 || !width || !(width > 0)) return false;
+  if (panels.length > AUTO_STACK_MAX_UNITS) return true;
   const groups = panels.map((panel) => series.filter((s) => panel.seriesIds.includes(s.seriesId)));
   const plot = overlaidPlotWidth(groups, width);
   return plot < AUTO_STACK_MIN_PLOT_PX || plot < width * AUTO_STACK_MIN_PLOT_SHARE;

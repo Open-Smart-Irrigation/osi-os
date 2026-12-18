@@ -61,6 +61,9 @@
       "openNetwork": "Open Network view",
       "networkDisabled": "Network view is disabled on this gateway.",
       "networkLoading": "Network view availability is still loading.",
+      "clear": "Clear selection",
+      "countLabel": "{{count}} of {{max}} series selected",
+      "limit": "Up to {{max}} series can be shown. Remove one to add another.",
       "reason": {
         "unsupported": "Unsupported",
         "available_no_recent_data": "No recent data available"
@@ -91,6 +94,12 @@
     },
     "toggle": {
       "normalize": "Normalize"
+    },
+    "chartMode": {
+      "label": "Data view charts",
+      "simple": "Simple",
+      "advanced": "Advanced",
+      "help": "Simple stacks the selected series by unit, from any devices and zones. Advanced adds layout, correlation and normalize controls to the Data view."
     },
     "export": {
       "label": "Export",

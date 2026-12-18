@@ -167,7 +167,7 @@ export interface Device {
     soil_ec_6?: number | null;
     soil_ec_7?: number | null;
     soil_ec_8?: number | null;
-    light_lux?: number;         // Light intensity
+    light_lux?: number | null;  // Light intensity
     ambient_temperature?: number;
     relative_humidity?: number;
     ext_temperature_c?: number; // DS18B20 probe temperature (°C) — LSN50

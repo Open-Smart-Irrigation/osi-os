@@ -61,6 +61,7 @@ test('NAME_TO_PATH is exported and lists all launch entries', () => {
     'sdi12-reassemble',
     'sdi12-recipe',
     'station-hours',
+    'tektelic-ingest',
     'uc512-normalize',
     'uplink-dedup',
     'watermark-helper',
@@ -72,6 +73,7 @@ test('NAME_TO_PATH is exported and lists all launch entries', () => {
   assert.equal(osiLib.NAME_TO_PATH['history-sync'], 'osi-history-sync-helper');
   assert.equal(osiLib.NAME_TO_PATH['chirpstack'], 'osi-chirpstack-helper');
   assert.equal(osiLib.NAME_TO_PATH['clover-soil'], 'osi-clover-soil');
+  assert.equal(osiLib.NAME_TO_PATH['tektelic-ingest'], 'osi-tektelic-ingest');
   assert.equal(osiLib.NAME_TO_PATH['dendro-analytics'], 'osi-dendro-analytics');
   assert.equal(osiLib.NAME_TO_PATH['zone-env'], 'osi-zone-env');
   assert.equal(osiLib.NAME_TO_PATH['weather-provider'], 'osi-weather-provider');

@@ -9,7 +9,7 @@ const MODES: AnalysisWorkspaceMode[] = ['timeline', 'correlation'];
 const LAYOUTS: TimelineLayout[] = ['stacked', 'overlaid', 'small-multiples'];
 
 interface AnalysisControlsProps {
-  expandedViewsEnabled?: boolean;
+  advancedEnabled?: boolean;
   rangeLabel: string;
   range?: AnalysisRange;
   mode: AnalysisWorkspaceMode;
@@ -46,7 +46,7 @@ function isoToDatetimeLocal(value: string | null | undefined): string {
 }
 
 export function AnalysisControls({
-  expandedViewsEnabled = true,
+  advancedEnabled = true,
   rangeLabel,
   range,
   mode,
@@ -133,7 +133,7 @@ export function AnalysisControls({
             </button>
           ))}
         </div>
-        {expandedViewsEnabled && (
+        {advancedEnabled && (
           <div
             className="analysis-control-group analysis-modes inline-flex max-w-full flex-wrap gap-1"
             role="group"
@@ -152,7 +152,7 @@ export function AnalysisControls({
             ))}
           </div>
         )}
-        {expandedViewsEnabled && mode === 'timeline' ? (
+        {advancedEnabled && mode === 'timeline' ? (
           <>
             <div
               className="analysis-control-group analysis-layouts inline-flex max-w-full flex-wrap gap-1"

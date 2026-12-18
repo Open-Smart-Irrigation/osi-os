@@ -19,6 +19,7 @@ const rainHelperSource = fs.readFileSync(rainHelperPath, 'utf8');
 const historySyncSource = fs.readFileSync(path.join(nodeRedRoot, 'osi-history-sync-helper', 'index.js'), 'utf8');
 // Issue #356: the Chameleon insert and backfill bodies and the scheduler SWT query
 // live in these modules; their function nodes only delegate.
+const healthHelperSource = fs.readFileSync(path.join(nodeRedRoot, 'osi-health-helper', 'index.js'), 'utf8');
 const chameleonHelperSource = fs.readFileSync(path.join(nodeRedRoot, 'osi-chameleon-helper', 'index.js'), 'utf8');
 const schedulerMeanQuerySource = fs.readFileSync(path.join(nodeRedRoot, 'osi-scheduler-mean-query', 'index.js'), 'utf8');
 const journalCommandsPath = path.join(nodeRedRoot, 'osi-journal', 'commands.js');
@@ -1546,14 +1547,30 @@ expectIncludes('Build server auth request', 'localUserUuid', 'sends the local us
 expectIncludes('Build server auth request', 'localUsernameSnapshot', 'sends the local username snapshot for linked-auth targeting');
 expectIncludes('Build server auth request', 'edgeBuildVersion', 'sends the edge build version during local-sync');
 expectIncludes('Build server auth request', 'syncCapabilities', 'advertises linked-auth sync capabilities during local-sync');
-expectIncludes('Build server auth request', 'linked_auth_sync_v1', 'advertises the linked-auth sync capability');
-expectIncludes('Build server auth request', 'force_edge_sync_v1', 'advertises the force-edge-sync capability');
+expectIncludes('Build server auth request', "const syncCapabilities = reportedSyncCapabilities({ conditionalIrrigation: replicationLoad, zoneCommands: osiLib.require('zone-commands') });", 'builds the advertised list through the shared capability builder from literal module probes');
+// The capability tokens live in the helper's SYNC_CAPABILITY_BASE (shared by
+// the link request and, via their wiring, the bootstrap and force builders).
+for (const capability of [
+  'linked_auth_sync_v1', 'force_edge_sync_v1', 'entity_name_commands_v1', 'zone_config_weather_source_v1',
+  'zone_config_stage_started_on_v1', 'watermark_v1', 'chameleon_config_commands_v1', 'device_soil_depth_commands_v1',
+  'zone_apply_versioned_v1',
+]) {
+  if (!accountLinkSource.includes(`'${capability}'`)) fail(`Build server auth request must advertise ${capability} through the shared capability list`);
+  else console.log(`OK Build server auth request advertises ${capability} through the shared capability list`);
+}
 expectIncludes('Handle server auth response', "const claimed = Array.isArray(data.claimed)", 'accepts claimed device results directly from local-sync');
 expectIncludes('Handle server auth response', 'offlineVerifierVersion', 'requires and stores the offline verifier version from local-sync');
-expectIncludes('Decode token & build query', 'server_offline_verifier_version', 'loads linked-auth verifier metadata for account-link status');
-expectIncludes('Format status response', 'linkedAuthPackageValid', 'reports linked-auth package validity in account-link status');
-expectIncludes('Format status response', 'linkedAuthRepairRequired', 'reports linked-auth repair requirements in account-link status');
-expectIncludes('Format status response', "linkedAuthRepairRequired ? 'repair_required'", 'downgrades stale linked-auth state in account-link status');
+// #766: the status query (named columns, no secrets) and the formatter live in
+// osi-installation-helper.
+// scripts/test-unlink-stops-cloud-reporting.js drives both nodes end to end.
+expectIncludes('Decode token & build query', 'statusLoad.value.ACCOUNT_LINK_STATUS_SQL', 'loads the account-link status row from osi-installation-helper');
+expectFileIncludes('osi-installation-helper/index.js', accountLinkSource, "'COALESCE(server_offline_verifier_version, 0) AS server_offline_verifier_version, '", 'loads linked-auth verifier metadata for account-link status');
+expectFileIncludes('osi-installation-helper/index.js', accountLinkSource, "CASE WHEN TRIM(COALESCE(server_offline_verifier, '')) <> '' THEN 1 ELSE 0 END AS has_offline_verifier", 'reports verifier presence, not the verifier, in account-link status');
+expectIncludes('Format status response', 'load.value.accountLinkStatusResponse({ msg, env })', 'formats account-link status in osi-installation-helper');
+expectFileIncludes('osi-installation-helper/index.js', accountLinkSource, 'const offlineVerifierVersion = Number(user.server_offline_verifier_version || 0) || 0;', 'reads linked-auth verifier metadata for account-link status');
+expectFileIncludes('osi-installation-helper/index.js', accountLinkSource, 'linkedAuthPackageValid: linkedAuthPackageValid,', 'reports linked-auth package validity in account-link status');
+expectFileIncludes('osi-installation-helper/index.js', accountLinkSource, 'linkedAuthRepairRequired: linkedAuthRepairRequired,', 'reports linked-auth repair requirements in account-link status');
+expectFileIncludes('osi-installation-helper/index.js', accountLinkSource, "linkedAuthRepairRequired ? 'repair_required'", 'downgrades stale linked-auth state in account-link status');
 expectIncludes('Build Sync State', 'lastMirroredEventAt', 'returns the last mirrored sync event timestamp');
 expectIncludes('Build Sync State', 'dbHealth: {', 'returns a DB health block in sync state');
 expectIncludes('Build Sync State', "journalMode: helperHealth.journalMode || null", 'returns SQLite journal mode in sync state');
@@ -2226,35 +2243,13 @@ expectIncludesById('cmd-type-registry', 'UPSERT_DEVICE_NAME:', 'allows cloud dev
 expectIncludesById('cmd-type-registry', 'UPSERT_ZONE_NAME:', 'allows cloud zone rename commands through the pending-command guard');
 expectIncludes('Reject Indefinite Open', 'UPSERT_DEVICE_NAME:', 'fallback command registry allows device rename commands before startup registry loads');
 expectIncludes('Reject Indefinite Open', 'UPSERT_ZONE_NAME:', 'fallback command registry allows zone rename commands before startup registry loads');
+// The flows builders delegate to the installation helper's shared
+// reportedSyncCapabilities list (as does the link request's build stage); the
+// tokens themselves are pinned in SYNC_CAPABILITY_BASE above.
 expectIncludesForEach(
-  ['Build Cloud Bootstrap', 'Build server auth request', 'Run Force Sync'],
-  "'entity_name_commands_v1'",
-  'advertises the entity-name command capability to the cloud'
-);
-expectIncludesForEach(
-  ['Build Cloud Bootstrap', 'Build server auth request', 'Run Force Sync'],
-  "'zone_config_weather_source_v1'",
-  'advertises that zone commands may carry weather_source'
-);
-expectIncludesForEach(
-  ['Build Cloud Bootstrap', 'Build server auth request', 'Run Force Sync'],
-  "'zone_config_stage_started_on_v1'",
-  'advertises that zone commands may carry stage_started_on'
-);
-expectIncludesForEach(
-  ['Build Cloud Bootstrap', 'Build server auth request', 'Run Force Sync'],
-  "'watermark_v1'",
-  'advertises the WATERMARK calibration capability'
-);
-expectIncludesForEach(
-  ['Build Cloud Bootstrap', 'Build server auth request', 'Run Force Sync'],
-  "'chameleon_config_commands_v1'",
-  'advertises the protected Chameleon capability'
-);
-expectIncludesForEach(
-  ['Build Cloud Bootstrap', 'Build server auth request', 'Run Force Sync'],
-  "'device_soil_depth_commands_v1'",
-  'advertises the protected soil-depth capability'
+  ['Build Cloud Bootstrap', 'Run Force Sync'],
+  "const syncCapabilities = installation.reportedSyncCapabilities({ conditionalIrrigation: osiLib.require('osi-irrigation-policy'), zoneCommands: osiLib.require('zone-commands') });",
+  'builds the advertised list through the shared capability builder from literal module probes'
 );
 expectIncludesById('sync-bootstrap-build', 'watermark_calibrations', 'includes retained WATERMARK calibration rows in bootstrap');
 expectIncludesById('sync-force-build', 'watermark_calibrations', 'includes retained WATERMARK calibration rows in force sync');
@@ -2554,6 +2549,9 @@ expectIncludes('Decode LSN50', "env.get('CHIRPSTACK_PROFILE_LSN50')", 'filters u
 expectIncludes('Decode LSN50', 'chameleonPayloadVersion', 'normalizes Chameleon payload version from decoder output');
 expectIncludes('Decode LSN50', 'chameleonR1OhmComp', 'normalizes Chameleon compensated resistance fields');
 expectIncludes('Decode LSN50', 'rawPayloadB64: msg._rawPayload', 'keeps the raw LoRaWAN payload base64 for Chameleon replay');
+expectIncludes('Decode LSN50', 'dendro.isUnreadChameleonV3(data)', 'drops an IM6 V3 uplink its profile codec left undecoded before any fallback or write');
+expectIncludes('Decode LSN50', "Number(data.fPort) === 2 && dendro.isUnreadChameleonV3(data)", 'pins the V3 drop to FPort 2');
+expectIncludes('Build Telemetry', 'dendro.isUnreadChameleonV3(data)', 'drops an IM6 V3 uplink its profile codec left undecoded before publishing it to the cloud');
 expectFileIncludes('dragino_lsn50_decoder.js', lsn50CodecSource, 'function isChameleonV2Frame(bytes)', 'ships Chameleon V2 frame detection');
 expectFileIncludes('dragino_lsn50_decoder.js', lsn50CodecSource, 'decode.Chameleon_Data_Invalid', 'ships simplified Chameleon V2 status handling');
 expectIncludes('Apply Config', 'd.modeCodeToStore = d.observedModeCode != null ? d.observedModeCode : effectiveMode;', 'stores observed or configured LSN50 mode on ingest');
@@ -2976,7 +2974,7 @@ expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource
 expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'LEFT JOIN chameleon_reading_links crl', 'scheduler joins the durable Chameleon diagnostic link');
 expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'ON crl.device_data_id = dd.id', 'scheduler links a diagnostic by device_data row id');
 expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'ON cr.id = crl.chameleon_reading_id AND cr.deveui = dd.deveui', 'scheduler reads only the linked diagnostic of the same device');
-expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'WHEN cr.id IS NOT NULL AND cr.i2c_missing IS NOT 1 AND cr.timeout IS NOT 1 AND cr.data_invalid IS NOT 1 THEN 1', 'scheduler counts a Chameleon row only with a clean linked diagnostic');
+expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'WHEN cr.id IS NOT NULL AND cr.i2c_missing IS NOT 1 AND cr.timeout IS NOT 1 AND cr.data_invalid IS NOT 1 AND (cr.payload_version IS NULL OR cr.payload_version IN (1, 2)) THEN 1', 'scheduler counts a Chameleon row only with a clean linked diagnostic and an unqualified-version Chameleon V3 row stays out');
 expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'AND NOT EXISTS (SELECT 1 FROM watermark_readings wr WHERE wr.device_data_id = dd.id)', 'scheduler keeps the WATERMARK interlock');
 expectFileExcludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'cr.recorded_at = dd.recorded_at', 'timestamp association of a Chameleon diagnostic');
 expectIncludesById('dendro-history-fn', 'osiHistory.legacySensorHistory', 'routes legacy dendro history through the history helper rollup path');
@@ -3405,12 +3403,14 @@ expectIncludes('Cancel STREGA Actuation', 'expectationId: body.expectation_id', 
 expectIncludes('Valve Cloud Command Bridge', 'queueClient: queueClient', 'lets a cloud cancel keep the queue items of other commands');
 expectExcludes('Cancel STREGA Actuation', "action: 'CLOSE'", 'bare CLOSE downlink emission from cancel path');
 expectExcludes('Cancel STREGA Actuation', 'return [closeMsg, responseMsg]', 'actuator fanout from cancel path');
-// --- System Stats fan detection: hwmon preferred, raw PWM fallback ---
-expectIncludes('System Stats', 'findFanControl', 'uses findFanControl helper for dual-path fan discovery');
-expectIncludes('System Stats', '/sys/class/hwmon', 'tries hwmon path first');
-expectIncludes('System Stats', "=== 'pwmfan'", 'identifies pwmfan hwmon device by name');
-expectIncludes('System Stats', '/sys/class/pwm/pwmchip2', 'falls back to raw PWM sysfs when hwmon absent');
+// --- System Stats fan state: shared osi-health-helper (hwmon preferred, raw PWM fallback) ---
+expectIncludes('System Stats', "osiLib.require('health-helper')", 'loads the shared fan helper through osiLib');
+expectIncludes('System Stats', 'readFanState', 'reads the fan through the shared fan helper');
+expectIncludes('System Stats', 'fan_control_mode', 'reports whether the kernel or a manual speed controls the fan');
 expectIncludes('System Stats', 'fanAvailable = false', 'fan defaults to unavailable when neither path found');
+expectFileIncludes('osi-health-helper', healthHelperSource, "=== 'pwmfan'", 'identifies pwmfan hwmon device by name');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/sys/class/hwmon'", 'tries hwmon path first');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/sys/class/pwm/pwmchip2'", 'falls back to raw PWM sysfs when hwmon absent');
 pendingChecks.push((async () => {
   // Fixed fixture values mirror the live command-193 failure; the test has no hardware dependency.
   // #427: a VALVE_COMMAND is dispatched only as a timed open, so the fixture carries
@@ -3916,17 +3916,14 @@ for (const seedDatabasePath of v2SeedDatabasePaths) {
   }
 }
 
-// --- firmware version 0.8.3 ---
-const EXPECTED_VERSION = '0.8.3';
+// --- firmware version 0.9.0 ---
+const EXPECTED_VERSION = '0.9.0';
 const osiServerDefaultsContent = fs.existsSync(osiServerDefaultsPath) ? fs.readFileSync(osiServerDefaultsPath, 'utf8') : '';
 expectFileIncludes('96_osi_server_config', osiServerDefaultsContent, `firmware_version=${EXPECTED_VERSION}`, `96_osi_server_config seeds firmware_version ${EXPECTED_VERSION}`);
 expectFileIncludes('node-red.init', nodeRedInitScript, `echo "${EXPECTED_VERSION}"`, `node-red.init fallback version is ${EXPECTED_VERSION}`);
-const flowsRaw = fs.readFileSync(flowPath, 'utf8');
-expectCondition(
-  flowsRaw.includes(`|| '${EXPECTED_VERSION}'`),
-  `flows.json heartbeat fallback version is ${EXPECTED_VERSION}`,
-  `flows.json heartbeat fallback version is not ${EXPECTED_VERSION}`
-);
+expectIncludesById('062a0f9bf66d9789', `env.get('FIRMWARE_VERSION') || '${EXPECTED_VERSION}'`, 'heartbeat firmware fallback');
+expectIncludesById('improvement-requests-api-router', `env.get('EDGE_BUILD_VERSION') || '${EXPECTED_VERSION}').trim() || '${EXPECTED_VERSION}'`, 'build and blank version fallbacks');
+expectIncludesById('improvement-requests-api-router', `fallback_version: '${EXPECTED_VERSION}'`, 'improvement request fallback version');
 
 // --- 97_osi_db_seed ---
 let osiDbSeedScript = '';
@@ -4456,7 +4453,7 @@ if (!dendroHelperPath) {
   let dendroHelper = null;
   try {
     dendroHelper = require(dendroHelperPath);
-    for (const exportName of ['decodeRawAdcPayload', 'detectDendroModeUsed', 'calculateDendroRatio', 'calculateRatioDendroPositionMm', 'calculateRatioDendroPositionRawMm', 'buildDendroDerivedMetrics', 'computeDendroDeltaMm', 'computeDendroStemChangeUm']) {
+    for (const exportName of ['decodeRawAdcPayload', 'detectDendroModeUsed', 'calculateDendroRatio', 'calculateRatioDendroPositionMm', 'calculateRatioDendroPositionRawMm', 'buildDendroDerivedMetrics', 'computeDendroDeltaMm', 'computeDendroStemChangeUm', 'isChameleonV3Frame', 'isUnreadChameleonV3']) {
       if (typeof dendroHelper[exportName] !== 'function') {
         fail(`dendro helper missing export ${exportName}`);
       } else {
@@ -4468,7 +4465,7 @@ if (!dendroHelperPath) {
     const helperSource = fs.existsSync(helperIndexPath) ? fs.readFileSync(helperIndexPath, 'utf8') : '';
     if (error.code === 'MODULE_NOT_FOUND' && helperSource) {
       console.log(`OK dendro helper source present despite missing local runtime deps: ${error.message}`);
-      for (const exportName of ['decodeRawAdcPayload', 'detectDendroModeUsed', 'calculateDendroRatio', 'calculateRatioDendroPositionMm', 'calculateRatioDendroPositionRawMm', 'buildDendroDerivedMetrics', 'computeDendroDeltaMm', 'computeDendroStemChangeUm']) {
+      for (const exportName of ['decodeRawAdcPayload', 'detectDendroModeUsed', 'calculateDendroRatio', 'calculateRatioDendroPositionMm', 'calculateRatioDendroPositionRawMm', 'buildDendroDerivedMetrics', 'computeDendroDeltaMm', 'computeDendroStemChangeUm', 'isChameleonV3Frame', 'isUnreadChameleonV3']) {
         if (!helperSource.includes(exportName)) {
           fail(`dendro helper source missing export ${exportName}`);
         } else {
@@ -5032,23 +5029,23 @@ function assertCommandRegistry(flows) {
     console.log('  ok Command Type Registry node present with required entries');
 }
 
-// --- Build Heartbeat: fan_available + dual-path ---
+// --- Build Heartbeat: fan_available through the shared fan helper ---
 expectIncludesById('062a0f9bf66d9789', 'fan_available:', 'heartbeat payload includes fan_available field');
-expectIncludesById('062a0f9bf66d9789', '/sys/class/hwmon', 'heartbeat tries hwmon path first');
-expectIncludesById('062a0f9bf66d9789', '/sys/class/pwm/pwmchip2', 'heartbeat falls back to raw PWM when hwmon absent');
+expectIncludesById('062a0f9bf66d9789', 'osiHealth.readFanState', 'heartbeat reads the fan through the shared fan helper');
 
-// --- Fan Control API: dual-path (hwmon preferred, raw PWM fallback) ---
-expectIncludes('Fan Control', 'findFanControl', 'uses findFanControl helper for dual-path fan discovery');
-expectIncludes('Fan Control', '/sys/class/hwmon', 'prefers hwmon sysfs when available');
-expectIncludes('Fan Control', 'pwm1_enable', 'sets hwmon fan control mode when driver is loaded');
-expectIncludes('Fan Control', "pwm1_enable', '2'", 'speed=0 switches to thermal auto mode via hwmon');
-expectIncludes('Fan Control', '/sys/class/pwm/pwmchip2', 'falls back to raw PWM sysfs when hwmon absent');
-
-// --- Route Command SET_FAN: dual-path (hwmon preferred, raw PWM fallback) ---
-expectIncludesById('934bf2bc19a8ce22', '/sys/class/hwmon', 'SET_FAN tries hwmon path first');
-expectIncludesById('934bf2bc19a8ce22', 'pwm1_enable', 'SET_FAN sets hwmon fan control mode when driver is loaded');
-expectIncludesById('934bf2bc19a8ce22', "pwm1_enable', '2'", 'SET_FAN speed=0 switches to thermal auto mode via hwmon');
-expectIncludesById('934bf2bc19a8ce22', '/sys/class/pwm/pwmchip2', 'SET_FAN falls back to raw PWM sysfs when hwmon absent');
+// --- Fan Control API and SET_FAN: one applyFanSpeed in osi-health-helper ---
+expectIncludes('Fan Control', "osiLib.require('health-helper')", 'loads the shared fan helper through osiLib');
+expectIncludes('Fan Control', 'applyFanSpeed', 'sets the fan through the shared fan helper');
+expectExcludes('Fan Control', 'pwm1_enable', 'keeps no sysfs fan writes of its own');
+expectFileIncludes('osi-command-ingress/command-routing.js', fs.readFileSync(path.join(nodeRedRoot, 'osi-command-ingress', 'command-routing.js'), 'utf8'), 'applyFanSpeed', 'SET_FAN sets the fan through the shared fan helper');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/pwm1_enable', '1'", 'a manual speed sets hwmon pwm1_enable to 1');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/policy', 'user_space'", 'a manual speed takes thermal_zone0 out of the governor loop through the user_space policy');
+expectFileIncludes('osi-health-helper', healthHelperSource, 'manual_unsupported', 'a kernel without user_space refuses a manual speed explicitly');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/policy', 'step_wise'", 'handing the fan back restores the step_wise policy');
+expectFileIncludes('osi-health-helper', healthHelperSource, "'/mode', 'enabled'", 'handing the fan back re-enables thermal_zone0');
+expectFileIncludes('osi-health-helper', healthHelperSource, 'enforceThermalSafety', 'the health tick restores kernel thermal control at the restore threshold');
+if (/'\/mode',\s*'disabled'/.test(healthHelperSource)) throw new Error('osi-health-helper must never write thermal_zone0 mode=disabled: a disabled zone runs no trips, the critical one included');
+console.log('  ok osi-health-helper never writes thermal_zone0 mode=disabled');
 
 // --- Route Command SET_SDI12_IDENTIFY: dispatches into the existing
 // sdi12-identify-trigger-fn machinery (wave 3, osi-server main issues this as

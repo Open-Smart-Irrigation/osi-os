@@ -10,7 +10,10 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { SHARED_ENV } = require('../lib/backend');
 
 const ROOT = path.resolve(__dirname, '../../..');
-const PIN = '7f6fd15b9257faf396e1a50ef006e90b20a284d3';
+// The oracle commit is the one edge/reference.pin names. Evidence recorded
+// before the 306d0b9a merge was measured on 7f6fd15b9257faf396e1a50ef006e90b20a284d3.
+const PIN = fs.readFileSync(path.join(ROOT, 'edge/reference.pin'), 'utf8').trim();
+assert.match(PIN, /^[0-9a-f]{40}$/, 'edge/reference.pin must hold one full commit id');
 const PAYLOAD = 'conf/full_raspberrypi_bcm27xx_bcm2712/files';
 const FLOWS = PAYLOAD + '/usr/share/flows.json';
 const FIXTURE = path.join(__dirname, 'fixture.sql');

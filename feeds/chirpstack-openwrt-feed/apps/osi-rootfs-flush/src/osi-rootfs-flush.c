@@ -9,6 +9,9 @@
 #include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/ioctl.h>
+#include <sys/sysmacros.h>
+#include <linux/loop.h>
 #include <stdint.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -134,10 +137,33 @@ static void serve(int listener, int overlay, const struct stat *identity)
     }
 }
 
+static int check_loop_backing(const char *loop, const char *expected)
+{
+    int fd = open(loop, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct loop_info64 status = {0};
+    int result = ioctl(fd, LOOP_GET_STATUS64, &status);
+    int saved = errno;
+    close(fd);
+    if (result < 0) { errno = saved; return -1; }
+
+    /* lo_rdevice is the backing inode's block device, zero for a regular file. */
+    dev_t backing = (dev_t)status.lo_rdevice;
+    char actual[24];
+    snprintf(actual, sizeof(actual), "%u:%u", (unsigned)major(backing), (unsigned)minor(backing));
+    if (!backing || strcmp(actual, expected)) { errno = ENODEV; return -1; }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "check-loop-backing")) {
+        if (check_loop_backing(argv[2], argv[3])) goto error;
+        return 0;
+    }
     if (argc != 4 || (strcmp(argv[1], "arm") && strcmp(argv[1], "check") && strcmp(argv[1], "flush") && strcmp(argv[1], "stop"))) {
-        fprintf(stderr, "usage: osi-rootfs-flush arm|check|flush|stop DIRECTORY SOCKET\n");
+        fprintf(stderr, "usage: osi-rootfs-flush arm|check|flush|stop DIRECTORY SOCKET\n"
+                        "usage: osi-rootfs-flush check-loop-backing LOOP MAJOR:MINOR\n");
         return 2;
     }
     struct sockaddr_un address = { .sun_family = AF_UNIX };

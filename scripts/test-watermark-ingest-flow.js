@@ -237,7 +237,7 @@ const FPORT2_GOLDEN_FORMATTED_DATA = Object.freeze({
     observedModeObservedAt: '2026-09-25T10:00:00.000Z', modeCodeToStore: 3, modeLabelToStore: 'MOD3',
   },
   'Chameleon V1': {
-    timestamp: '2026-09-25T10:00:00.000Z', devEui: DEVEUI, tempC1: 202, batV: 3.3,
+    timestamp: '2026-09-25T10:00:00.000Z', devEui: DEVEUI, tempC1: null, batV: 3.3,
     adcV: 1.01, adcCh1V: 2.02, adcCh4V: 3.03, positionMm: null, positionUm: null,
     dendroValid: null, deltaMm: null, dendroRatio: null, dendroModeUsed: null,
     dendroStemChangeUm: null, dendroCalibrationMissing: false, temp2: null, temp3: null,
@@ -255,7 +255,7 @@ const FPORT2_GOLDEN_FORMATTED_DATA = Object.freeze({
     fPort: 2, fCnt: 41,
   },
   'Chameleon V2': {
-    timestamp: '2026-09-25T10:00:00.000Z', devEui: DEVEUI, tempC1: 202, batV: 3.3,
+    timestamp: '2026-09-25T10:00:00.000Z', devEui: DEVEUI, tempC1: null, batV: 3.3,
     adcV: 1.01, adcCh1V: 2.02, adcCh4V: 3.03, positionMm: null, positionUm: null,
     dendroValid: null, deltaMm: null, dendroRatio: null, dendroModeUsed: null,
     dendroStemChangeUm: null, dendroCalibrationMissing: false, temp2: null, temp3: null,
@@ -327,7 +327,7 @@ const CASES = [
     },
   },
   {
-    name: '(b) FPort 2 stock + Chameleon V1/V2: formattedData identical to ' + BASE_REF + ', nothing reaches watermark-ingest-fn',
+    name: '(b) FPort 2 stock + Chameleon V1/V2: except for #785, formattedData matches ' + BASE_REF + ', nothing reaches watermark-ingest-fn',
     async run() {
       const head = headNode('lsn50-decode-fn');
       const base = baseNode('lsn50-decode-fn');
@@ -337,6 +337,8 @@ const CASES = [
         assert.deepEqual(headOut.errors, [], label + ': head decode errors');
         assert.deepEqual(baseOut.errors, [], label + ': base decode errors');
         assert.ok(baseOut.result && baseOut.result.formattedData, label + ': base produced no formattedData');
+        // #785: the ADC prefix is not a temperature on Chameleon frames.
+        if (baseOut.result.formattedData.isChameleon) baseOut.result.formattedData.tempC1 = null;
         assert.deepEqual(headOut.result.formattedData, baseOut.result.formattedData, label + ': formattedData drifted from ' + BASE_REF);
         // Frozen golden, independent of BASE_REF: once this branch merges,
         // BASE_REF *is* HEAD and the comparison above stops proving anything.

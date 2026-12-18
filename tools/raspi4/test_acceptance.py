@@ -5,15 +5,21 @@ import io
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
+import pi4
 from pi4 import DTB, Pi4, acceptance, boot_config
 from minimal_flows import ATOMIC_PUBLISH, CUT_RECEIPT
-from suite_vm import INSPECTION_INIT
+from m1_controls import M1Controls
+from r8_controls import R8Controls
+from offline_flows_controls import OfflineLaterBootControls
+from suite_vm import INSPECTION_INIT, SLOW_BOOT_SECONDS, Guest
+import upgrade_suite
 
 
 def write_upgrade_fixtures(root, data):
@@ -23,6 +29,26 @@ def write_upgrade_fixtures(root, data):
         folder.mkdir()
         (folder/'rpi4.img.gz').write_bytes(data)
         (folder/'SHA256SUMS').write_text(f'{digest}  rpi4.img.gz\n')
+
+
+def api_poll_answer(answer_at):
+    """A guest command stand-in that runs the API poll on the host; the first 401 comes at poll `answer_at`."""
+    def command(script, timeout):
+        # With fast curls and two seconds between polls, each poll stands for two seconds.
+        fixture = (f'polls=0\ncurl() {{ [ "$polls" -ge {answer_at - 1} ] && printf 401; }}\n'
+                   'sleep() { [ "$1" = 2 ] || exit 2; polls=$((polls + 1)); }\n'
+            'date() { echo "Sun Apr 13 16:49:00 2025"; }\n')
+        result = subprocess.run(['sh', '-c', fixture + script], capture_output=True, text=True)
+        return result.returncode, result.stdout.strip()
+    return command
+
+
+class Pi4M1Tests(M1Controls, unittest.TestCase):
+    guest_class = Pi4
+
+
+class Pi4R8Tests(R8Controls, OfflineLaterBootControls, unittest.TestCase):
+    guest_class = Pi4
 
 
 class Pi4Tests(unittest.TestCase):
@@ -218,6 +244,10 @@ class Pi4Tests(unittest.TestCase):
             vm.work = Path(directory)
             vm.qemu = vm.work/'qemu-system-aarch64'
             vm.ram = 2
+            vm.receipts = vm.work/'receipts'
+            vm.receipts.mkdir()
+            vm.boots = 4
+            vm.private = False
             (vm.work/DTB).write_bytes(b'dtb')
             cmdline = f'root=/dev/mmcblk0p2 {vm.console_args} init=/bin/sh -- -c "{INSPECTION_INIT}"'
             disk = 'if=sd,format=raw,file=inspect.img,cache=none'
@@ -231,6 +261,99 @@ class Pi4Tests(unittest.TestCase):
             self.assertIn(disk, args)
             self.assertTrue(any(str(arg).startswith('loader,file=inspect.dtb,') for arg in args))
             self.assertEqual((vm.work/DTB).read_bytes(), b'dtb')
+            self.assertEqual(args[args.index('-nic') + 1], f'socket,fd=5,mac={pi4.Ethernet.MAC}')
+            expected = (f'device tree {pi4.Ethernet.NODE} local-mac-address {pi4.Ethernet.MAC}: expected provisional EUI '
+                        f'{pi4.provisional_eui(pi4.Ethernet.MAC)}')
+            with patch('pi4.subprocess.run'):
+                vm.qemu_args(5, disk, cmdline, False)
+            self.assertEqual((vm.receipts/'gateway-identity.log').read_text().splitlines(), [
+                f'boot=4 inspection launch: {expected} (not observed)',
+                f'boot=4 launch: {expected} (not observed until the console answers)'])
+
+    def test_qemu_argv_carries_a_fixed_mac_distinct_from_the_pi5_model(self):
+        """The fixed MAC reaches QEMU on -nic and is not QEMU's default, which the Pi 5 model keeps."""
+        with tempfile.TemporaryDirectory() as directory:
+            vm = Pi4.__new__(Pi4)
+            vm.work, vm.qemu, vm.ram = Path(directory), Path(directory)/'qemu-system-aarch64', 2
+            vm.receipts, vm.boots, vm.private = vm.work, 1, True
+            (vm.work/DTB).write_bytes(b'dtb')
+            with patch('pi4.subprocess.run'):
+                args = vm.qemu_args(5, 'disk', 'cmdline', False)
+            self.assertRegex(args[args.index('-nic') + 1], r'^socket,fd=5,mac=([0-9a-f:]{17})$')
+            self.assertNotEqual(args[args.index('-nic') + 1], 'socket,fd=5,mac=52:54:00:12:34:56')
+            self.assertEqual(args[args.index('-M') + 1], 'raspi4b')
+
+    def test_launcher_pins_the_ethernet_mac_into_the_device_tree(self):
+        """load_boot writes the fixed MAC as six bytes into the shipped DTB's Ethernet node."""
+        self.assertEqual(pi4.Ethernet.MAC, '52:54:00:27:11:04')
+        self.assertEqual(pi4.Ethernet.NODE, '/scb/ethernet@7d580000')
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            stub = bytearray(256)
+            struct.pack_into('<I', stub, 0xf0, 0x5afe570b)
+            (work/'armstub8-32-gic.bin').write_bytes(stub)
+            with (patch.object(pi4.subprocess, 'check_output', return_value=b'[all]\n'),
+                  patch.object(pi4.subprocess, 'run') as run, patch.object(pi4.shutil, 'which', return_value=None)):
+                Pi4.load_boot('boot.fat', work, work/'dtmerge', quiet=True)
+            fdtput = work/'fdtput'
+            writes = [c.args[0] for c in run.call_args_list if c.args[0] and c.args[0][0] == fdtput]
+            self.assertEqual(writes.count([fdtput, '-t', 'bx', work/DTB, pi4.Ethernet.NODE, 'local-mac-address',
+                                           *pi4.Ethernet.MAC.split(':')]), 1)
+            self.assertIn([fdtput, '-t', 's', work/DTB, '/soc/serial@7e201000', 'status', 'okay'], writes)
+
+    def test_each_boot_records_the_guest_mac_and_its_derived_eui(self):
+        """The console read notes what the kernel gave eth0 and the EUI derived from it; private guests keep no file."""
+        answer = (0, 'mac-eth0=52:54:00:27:11:04\nmac-br-lan=52:54:00:27:11:04\nrandom-mac=0\nuci-eui=\nuci-source=\n')
+        with tempfile.TemporaryDirectory() as directory:
+            vm = Pi4.__new__(Pi4)
+            vm.receipts, vm.boots, vm.private = Path(directory), 7, False
+            with patch.object(Guest, 'command', side_effect=[(0, ''), answer]) as command:
+                vm.console_ready()
+            self.assertEqual(command.call_args_list[0].args[0], Guest.LOG_CHECKPOINT)
+            script = command.call_args_list[1].args[0]
+            for needle in ('/sys/class/net/$interface/address', 'using random Ethernet MAC', 'osi-server.cloud.device_eui'):
+                self.assertIn(needle, script)
+            self.assertEqual((vm.receipts/'gateway-identity.log').read_text(), (
+                f'boot=7 eth0 52:54:00:27:11:04, observed provisional EUI {pi4.provisional_eui(pi4.Ethernet.MAC)}; '
+                'random-MAC warnings 0; uci device_eui - source -\n'))
+            vm.private, vm.boots = True, 8
+            with patch.object(Guest, 'command', side_effect=[(0, ''), answer]):
+                vm.console_ready()
+            self.assertEqual((vm.receipts/'gateway-identity.log').read_text().count('\n'), 1)
+
+    def test_identity_script_counts_kernel_warnings_without_doubling_zero(self):
+        """The guest script through sh: no warning counts 0 once; a dmesg that fails says so."""
+        stubs = ('cat() { case "$1" in */eth0/address) echo 52:54:00:27:11:04;; esac; }\n'
+                 'uci() { return 1; }\n')
+        for dmesg, expected in (('dmesg() { echo "bcmgenet fd580000.ethernet: using random Ethernet MAC"; }', 'random-mac=1'),
+                                ('dmesg() { :; }', 'random-mac=0'),
+                                ('dmesg() { return 1; }', 'random-mac=unreadable')):
+            with self.subTest(expected=expected):
+                result = subprocess.run(['sh', '-c', stubs + dmesg + '\n' + pi4.IDENTITY],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines()[:2], ['mac-eth0=52:54:00:27:11:04', expected])
+
+    def test_board_check_requires_the_fixed_mac(self):
+        """Cold boot fails unless eth0 carries the fixed MAC and the kernel did not fall back to a random one."""
+        for mac, warnings, fails in ((pi4.Ethernet.MAC, '0', False), (pi4.Ethernet.MAC, 'unreadable', False),
+                                     ('52:54:00:aa:bb:cc', '0', True), (pi4.Ethernet.MAC, '1', True)):
+            with self.subTest(mac=mac, warnings=warnings):
+                vm = Mock()
+                vm.command.return_value = (0, f'mac-eth0={mac}\nrandom-mac={warnings}\n')
+                if fails:
+                    with self.assertRaisesRegex(RuntimeError, 'fixed MAC ' + pi4.Ethernet.MAC):
+                        pi4.verify(vm)
+                else:
+                    pi4.verify(vm)
+
+    def test_provisional_eui_follows_the_identity_helper(self):
+        """FFFE between the two halves of the MAC, upper-cased, as osi-gateway-identity.sh derives it."""
+        eui = pi4.provisional_eui(pi4.Ethernet.MAC)
+        self.assertEqual((len(eui), eui[:6], eui[6:10], eui[10:]), (16, '525400', 'FFFE', '271104'))
+        self.assertEqual(pi4.provisional_eui('b8-27-eb-12-34-56'), pi4.provisional_eui('B8:27:EB:12:34:56'))
+        with self.assertRaisesRegex(ValueError, 'invalid MAC'):
+            pi4.provisional_eui('52:54:00:27:11')
 
     def test_pi4_candidate_fails_for_missing_required_case(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -263,6 +386,44 @@ class Pi4Tests(unittest.TestCase):
             self.assertRegex(result, re.escape('Upgrade 0.8.1') + r'\s+PASS')
             self.assertIn('Case totals: 9 passed / 10 required', result)
             self.assertIn('Historical diagnostics: FAIL', result)
+
+    def test_api_wait_budget_is_the_slow_boot_budget(self):
+        """A Pi 4 guest waits 900 s for the first /api/me answer: the budget #742 gave the 0.8.1 boot."""
+        self.assertEqual(Pi4.API_WAIT_SECONDS, 900)
+        self.assertEqual(Pi4.API_WAIT_SECONDS, SLOW_BOOT_SECONDS)
+        self.assertEqual(Guest.API_WAIT_SECONDS, 420)
+        with tempfile.TemporaryDirectory() as directory:
+            vm = Pi4.__new__(Pi4)
+            vm.receipts, vm.boots, vm.private = Path(directory), 3, False
+            seen = []
+
+            def command(script, timeout):
+                # One poll per two seconds, and the host waits the whole budget.
+                self.assertIn('seq 1 450', script)
+                seen.append(timeout)
+                return 0, ''
+
+            vm.command = command
+            upgrade_suite.wait_for_api(vm)
+            self.assertEqual((vm.receipts/'harness-events.log').read_text(),
+                             f'boot=3 {vm.waits[0]}\n')
+            self.assertRegex(vm.waits[0], r'^api ready after \d+\.\d s \(budget 900 s\)$')
+        self.assertEqual(seen, [900])
+
+    def test_pi4_api_wait_still_polls_after_the_pi5_budget_is_spent(self):
+        """The 0.8.4 re-take's Pi 4 restart needed more than the Pi 5's 210 polls."""
+        for board, answer_at, answers in ((Pi4, 450, True), (Pi4, 451, False), (Guest, 300, False)):
+            with self.subTest(board=board.__name__, answer_at=answer_at), tempfile.TemporaryDirectory() as directory:
+                vm = board.__new__(board)
+                vm.receipts, vm.boots, vm.private = Path(directory), 3, False
+                vm.command = api_poll_answer(answer_at)
+                if answers:
+                    upgrade_suite.wait_for_api(vm)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'guest command returned 1'):
+                        upgrade_suite.wait_for_api(vm)
+                outcome = 'ready' if answers else 'not ready'
+                self.assertRegex(vm.waits[0], rf'^api {outcome} after \d+\.\d s \(budget {board.API_WAIT_SECONDS} s\)$')
 
     def test_wrapper_refuses_nested_slot(self):
         wrapper = Path(__file__).with_name('acceptance.sh')

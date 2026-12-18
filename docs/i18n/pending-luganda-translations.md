@@ -52,6 +52,9 @@ once the reviewer confirms the move.
 |---|---|
 | `warning.message` | PR #150 (closed 2026-07-22, never merged) authored a human Luganda translation of this key against an older English string ("OSI OS keeps a secure offline copy of your linked login... so you can still sign in without internet"). The English has since changed to describe a different security mechanism ("OSI OS stores a gateway-specific offline verifier for linked login" — `bcrypt(password::DEVICE_EUI)`, not a synced credential copy; see `AGENTS.md` Security section). The old Luganda translation is a materially incorrect security disclosure against the current product and was replaced with the current English text in PR #248 pending a native-speaker pass. Flagged by Codex review, PR #248. |
 | `rejected.title`, `rejected.count`, `rejected.lastReason`, `reauth.detected` | Added by the sync-health honesty change (branch `fix/sync-health-honesty`), which gave the account-link page two new states: a count of terminally rejected outbox events with the newest rejection reason, and an expired-sync-token banner that now appears without the operator first pressing "Force sync now". No human Luganda pass has seen these strings, and they carry operational meaning an operator acts on, so they ship the English source text rather than a machine translation. |
+| `unlink.stoppedReporting` | Added with issue #766: after a local unlink the page says the gateway stopped sending data and has to be unlinked in the cloud as well. No human Luganda pass has seen it, so it ships the English source text. |
+| `unlink.adminOnly` | Added with issue #766: the page tells an account that may not unlink the gateway why it has no disconnect button. No human Luganda pass has seen it, so it ships the English source text. |
+| `status.gatewayLinkedOtherAccount` | Added with issue #766: the page tells an account whose own row is not linked that another account linked the gateway. No human Luganda pass has seen it, so it ships the English source text. |
 | `sync.outboxCounts.*` | Added to distinguish selected, applied, duplicate, retryable, rejected, protocol-error, and still-pending Force Sync outcomes, including rejected counts grouped by fixed code. No human Luganda pass has reviewed these nine operational strings, so they ship the English source text until that review occurs. |
 
 Tracked in code at
@@ -83,7 +86,7 @@ two cannot drift apart.
 
 | Keys | Reason |
 |---|---|
-| `systemPanel.*` (27 keys in `devices.json`); `adminOnly` (1 key in `common.json`) | New keys added for the Gateway system-status card (SystemPanel.tsx) and the shared "Admin only" role-gating tooltip/hint (SystemPanel.tsx and SettingsPage.tsx), previously fully hardcoded English with no i18n at all (F32/F20, T13e, 2026-09-17). No native Luganda speaker has translated these yet, so `lg` ships the current English source text rather than an unreviewed machine translation, per the edge lg policy. es/it/fr/de-CH/pt received natural human-quality translations in the same change. |
+| `systemPanel.*` (30 keys in `devices.json`); `adminOnly` (1 key in `common.json`) | New keys added for the Gateway system-status card (SystemPanel.tsx) and the shared "Admin only" role-gating tooltip/hint (SystemPanel.tsx and SettingsPage.tsx), previously fully hardcoded English with no i18n at all (F32/F20, T13e, 2026-09-17). No native Luganda speaker has translated these yet, so `lg` ships the current English source text rather than an unreviewed machine translation, per the edge lg policy. es/it/fr/de-CH/pt received natural human-quality translations in the same change. |
 
 Tracked in code at `web/react-gui/tests/systemPanelLocales.test.ts`
 (`PENDING_HUMAN_LUGANDA`), which asserts each key's `lg` value is still
@@ -123,6 +126,8 @@ remove each key from the test set and this section in the same change.
 | `schedule.*` (trigger method, sensor, threshold helper, sensitivity, response mode, advanced settings — 21 keys); `zoneConfig.*` (title, crop, soil, irrigation method, area, efficiency, calibration, phenological stage, timezone, location, device GPS, notes, validation messages — 65 keys); `environment.water.effective`, `rainGaugeReporting`, `flowMeterReporting`, `tooltipRain`, `tooltipMeasuredEffective`, `tooltipEstimatedEffective` (6 keys) | New keys added when `ScheduleSection`'s two sub-forms and `ZoneConfigModal` were routed through `t()` — until then the only screen where a farmer sets the number that opens a valve, and the screen that sets every input to the water balance, rendered wholly in English inside every non-English screen — and when the Water tab's remaining hardcoded strings were keyed (E-21, E-22, F69, T13h, 2026-09-17). No native Luganda speaker has translated these yet, so `lg` ships the current English source text rather than an unreviewed machine translation, per the edge lg policy. de-CH/es/fr/it/pt received natural human-quality translations in the same change. |
 | `zoneConfig.stage.unset`, `initial`, `development`, `mid_season`, `late_season`; `zoneConfig.stageLabel.woody.*` and `zoneConfig.stageLabel.annual.*` (5 stages each); `zoneConfig.stageHelpLabel`, `stageHelp`, `cropHelpLabel`, `cropHelp`, `cropOther`; `zoneConfig.cropGroup.*` (15 FAO-56 crop groups); `environment.agronomic.kcHelpLabel`, `kcHelp`; `environment.water.kcSource.fao56_crop`, `fao56_crop_stage_unset`, `heuristic_phenology`, `server`, `local`, and `environment.water.stageNotSet` (43 keys in `devices.json`) | Added by the daily agronomy record (FAO-56 crop and stage settings, 2026-09-26); no human Luganda pass yet, so `lg` ships the English source text. The same change retired `zoneConfig.stage.default`, `budbreak`, `fruitset`, `veraison` and `harvest`. The `zoneConfig.*` and `environment.agronomic.*` keys are listed in `zoneFormLocales.test.ts`, the `environment.water.*` keys in `waterCardLocales.test.ts`. |
 | `zoneConfig.stageStartedOn`, `stageStartedOnHelpLabel`, `stageStartedOnHelp`, `stageStartedOnHelpNoLength` (4 keys in `devices.json`) | Added by daily agronomy parity (the stage start date of the FAO-56 Kc curve in the zone settings, 2026-09-27). The values are the cloud's `zoneConfigModal.stageStartedOn.*` texts, embedded from plan CB. No human Luganda pass yet, so `lg` ships the English source text. The keys are listed in `zoneFormLocales.test.ts`. |
+| `zoneDeviceModal.registeredNotAssigned`, `zoneDeviceModal.registerUnconfirmed` | These messages explain how to recover when registration succeeds but zone assignment is uncertain. They use English until a human Luganda translation is available. |
+| `zoneConfig.measurement.*` (8 keys in `devices.json`: the six measurement-method labels, `legacy`, `unset`); `zoneConfig.copy.*` (5 keys: `title`, `choose`, `action`, `location`, `review`) | Added by the zone-settings polish (0.9): the measurement-method selector that replaced the free-text field, and "copy settings from another zone". No human Luganda pass yet, so `lg` ships the English source text. The keys are listed in `zoneFormLocales.test.ts`. |
 
 Tracked in code at `web/react-gui/tests/zoneFormLocales.test.ts`, which asserts
 each key's `lg` value is still byte-identical to `en`, the same mechanism
@@ -328,6 +333,7 @@ Luganda pass removes the key from its pending list in the same change.
 
 | Keys | Reason |
 |---|---|
+| `history.cardType.device_health` | The Data series tray shows “Device health” in English until a human translator supplies the Luganda label. |
 | `history.sourceFilter.chooseOne`, `limitsTitle`, `recoveryRaw`, `recoveryPoint`, `shorterRange`, `coarserAggregation`, `availableSources` (7 keys) | Added with source-preserving history (#502): the prompt to choose one source on a multi-source calendar or soil-profile view, and the recovery panel shown when a request exceeds the point or raw-row budget. No human Luganda pass is on record for the `lg` values first written on the branch, so `lg` ships the English source text. de-CH/es/fr/it/pt carry translations. |
 
 Tracked in `web/react-gui/src/history/__tests__/historyLocaleValues.test.ts` (`PENDING_HUMAN_LUGANDA`), which asserts each key's `lg` value is still byte-identical to `en`. A human Luganda pass removes each key from that set and from this row together.
@@ -368,6 +374,17 @@ English meaning instead of adding English:
 
 `soilTensionCardLocales.test.ts` (`HUMAN_LUGANDA_REUSED`) asserts the two
 kept keys still equal their human source strings.
+
+## `common.json` — Data chart mode and series limit
+
+| Keys | Reason |
+|---|---|
+| `analysis.chartMode.label`, `analysis.chartMode.simple`, `analysis.chartMode.advanced`, `analysis.chartMode.help`, `analysis.tray.clear`, `analysis.tray.countLabel`, `analysis.tray.limit` (7 keys in `common.json`) | Added for the Settings choice between Simple and Advanced Data charts, the Clear selection button and the 25-series limit notice. These `lg` values ship the English source text until a native Luganda speaker supplies translations. |
+
+Tracked in `web/react-gui/tests/analysis-locales.test.ts`
+(`PENDING_HUMAN_LUGANDA` in the Data chart mode test), which asserts that each
+key remains byte-identical to English. A human Luganda pass must remove each
+key from that list and this row in the same change.
 
 ## `common.json` — auto-stacked Data view chart
 
@@ -537,3 +554,17 @@ in the same change.
 | Keys | Reason |
 |---|---|
 | `passwordChange.*` (12 keys in `auth.json`) | Added for the sign-in step that asks an account to set a new password before the session opens. de-CH, es, fr, it and pt were translated in the same change; no human Luganda pass yet, so `lg` ships the English source text. |
+
+## `devices.json` — German crop and quantity names
+
+`zoneConfig.cropName.*` and `environment.channelName.*` in `lg/devices.json`
+use the English catalogue names pending human review. When the quantity names
+are ready, enable them for `lg` in `web/react-gui/src/analysis/quantityNames.ts`.
+
+## `devices.json` — LSN50 card and settings labels (#309)
+
+| Key | Reason |
+|---|---|
+| `deviceCard.advancedSettings` | The disclosure button in the LSN50 device settings. No human Luganda pass yet, so `lg` ships the English source text. |
+| `deviceCard.chameleonNoValidSample` | The LSN50 card's invalid-sample notice. No human Luganda pass yet, so `lg` ships the English source text. |
+| `deviceCard.tapToMonitorStemChange` | The hint under the LSN50 card's stem change value. No human Luganda pass yet, so `lg` ships the English source text. |

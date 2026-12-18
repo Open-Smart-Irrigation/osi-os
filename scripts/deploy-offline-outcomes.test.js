@@ -101,18 +101,15 @@ test('detached deploy publishes the final result after its launcher is gone', { 
   const result = await run(f, false);
   assert.equal(result.code, 0, result.output);
   assert.match(result.output, /launched/);
-  // Poll the acknowledged result, not the raw receipt: a raw state=complete
-  // is not an acknowledgement while publication is still guarded.
-  let read;
-  for (let n = 0; n < 100; n++) {
-    read = await exec('sh', [offline, '--result', f.result]).then(r => ({ code: 0, out: r.stdout }), e => ({ code: e.code, out: e.stdout }));
-    if (read.code !== 125) break;
-    await pause(100);
-  }
-  assert.equal(read.code, 1, read.out);
-  assert.match(read.out, /^verdict=auto-rollback$/m);
+  // The supervisor writes this fixture's marker after receipt.finish returns.
+  // A read during publication can legitimately report 74. Synchronize on
+  // completion, then require an acknowledged result without retrying errors.
   const marker = path.join(f.env.DEPLOY_OFFLINE_TMP_ROOT, 'deploy-bundle-fixture/.deploy.rc');
   for (let n = 0; n < 100 && !fs.existsSync(marker); n++) await pause(100);
+  const read = await exec('sh', [offline, '--result', f.result]).then(
+    r => ({ code: 0, out: r.stdout }), e => ({ code: e.code, out: e.stdout }));
+  assert.equal(read.code, 1, read.out);
+  assert.match(read.out, /^verdict=auto-rollback$/m);
   assert.equal(fs.readFileSync(marker, 'utf8'), '1\n');
 });
 
@@ -246,14 +243,31 @@ test('private and public receipts stay 0600, unserved and free of sensitive diag
 });
 for (const signal of ['SIGTERM', 'SIGHUP']) {
   test(`the supervisor reaps a ${signal} child recovery and --wait returns its true status`, { timeout: 20000 }, async t => {
-    const f = await fixture(t, 'hold', 1);
+    const f = await fixture(t, 'refused', 1);
     const script = path.join(f.stage, 'deploy.sh');
     const code = signal === 'SIGTERM' ? 143 : 129;
-    fs.writeFileSync(script, fs.readFileSync(script, 'utf8').replace('touch ', `trap 'DEPLOY_HOLD_SERVICES=1; DEPLOY_SERVICE_STATE=stopped; DEPLOY_IDENTITYD_STATE=stopped; exit ${code}' ${signal.slice(3)}\ntrap 'write_deploy_outcome $?' EXIT\ntouch `).replace(/\nexit 1\n$/, '\nsleep 30\nexit 1\n'));
+    // The foreground process must already be in the signalled group when
+    // readiness is published. A marker before spawning it let the signal
+    // miss it, deferring the shell trap until the foreground command exited.
+    const marker = path.join(f.root, 'started');
+    const hold = `setTimeout(() => process.exit(1), 5000); require('fs').writeFileSync(${JSON.stringify(marker)}, 'ready')`;
+    const source = fs.readFileSync(script, 'utf8').replace(`touch ${quote(marker)}\n`, '');
+    fs.writeFileSync(script, source.replace(/\nexit 1\n$/, `
+trap 'DEPLOY_HOLD_SERVICES=1; DEPLOY_SERVICE_STATE=stopped; DEPLOY_IDENTITYD_STATE=stopped; exit ${code}' ${signal.slice(3)}
+node -e ${quote(hold)}
+exit 1
+`));
     await exec(process.execPath, [manifestTool, 'create', f.stage, 'fixture-commit']); await f.pack();
+    const ready = new Promise((resolve, reject) => {
+      const watcher = fs.watch(f.root, () => {
+        if (fs.existsSync(marker)) resolve();
+      });
+      watcher.on('error', reject);
+      t.after(() => watcher.close());
+    });
     const launcher = spawn('sh', [offline, f.bundle, '--port', String(await freePort()), '--wait'], { env: f.env, stdio: 'ignore' });
     const exited = new Promise(resolve => launcher.once('exit', resolve));
-    for (let n = 0; n < 100 && !fs.existsSync(path.join(f.root, 'started')); n++) await pause(30);
+    await Promise.race([ready, exited.then(status => assert.fail(`launcher exited before readiness: ${status}`))]);
     const pid = Number(fs.readFileSync(path.join(f.env.DEPLOY_OFFLINE_LOG_DIR, '.deploy-fixture/supervisor.pid')));
     process.kill(pid, signal);
     assert.equal(await exited, code);

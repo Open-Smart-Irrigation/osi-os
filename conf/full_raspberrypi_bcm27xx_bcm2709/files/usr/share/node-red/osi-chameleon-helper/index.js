@@ -214,7 +214,38 @@ async function backfillLocalCalibration(db, arrayIds) {
   });
 }
 
+// Value normalizers for the codec object that "Decode LSN50" maps into
+// msg._chameleonDecoded. They moved here, unchanged, from that node so the
+// node stays within its size ratchet; the codec's "NULL" marker reads as null.
+function asNumber(value) {
+  if (value === null || value === undefined || value === '' || value === 'NULL') return null;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
+function asInteger(value) {
+  const numeric = asNumber(value);
+  return numeric === null ? null : Math.trunc(numeric);
+}
+
+function asFlag(value) {
+  if (value === true) return 1;
+  if (value === false) return 0;
+  if (value === 1 || value === '1') return 1;
+  if (value === 0 || value === '0') return 0;
+  return null;
+}
+
+function asString(value) {
+  if (value === null || value === undefined || value === '' || value === 'NULL') return null;
+  return String(value);
+}
+
 module.exports = {
+  asNumber,
+  asInteger,
+  asFlag,
+  asString,
   MAX_VALID_RESISTANCE_OHMS,
   normalizeArrayId,
   resistanceOhmsToKpa,

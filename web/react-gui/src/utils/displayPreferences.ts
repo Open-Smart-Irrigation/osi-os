@@ -6,6 +6,7 @@ const SWT_UNIT_KEY = 'osi.display.swtUnit';
 const THEME_KEY = 'osi.display.theme';
 const DASHBOARD_DENSITY_KEY = 'osi.display.dashboardDensity';
 const DASHBOARD_AUTO_REFRESH_KEY = 'osi.display.dashboardAutoRefresh';
+const ANALYSIS_CHART_MODE_KEY = 'osi.display.analysisChartMode';
 const DEFAULT_TIMEZONE_KEY = 'osi.defaults.timezone';
 const JOURNAL_DETAIL_LEVEL_KEY = 'osi.journal.detailLevel';
 const MODULE_KEYS = {
@@ -19,6 +20,9 @@ const PREFERENCES_EVENT = 'osi-display-preferences';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type DashboardDensity = 'comfortable' | 'compact';
+// Simple: one stacked chart per unit. Advanced unlocks the Data view's layout,
+// correlation and normalize controls. Per browser, default Simple.
+export type AnalysisChartMode = 'simple' | 'advanced';
 // Owner decision (2026-07): the user-selectable setting only ever offers
 // Quick or Full — "Research" is not a choice a farmer/user makes here. The
 // capture flow's `research_observation` template still exists and is still
@@ -66,6 +70,7 @@ export interface DisplayPreferences {
   dashboardAutoRefresh: 'on' | 'off';
   defaultTimezone: string | null;
   journalDetailLevel: JournalDetailLevel;
+  analysisChartMode: AnalysisChartMode;
   modules: ModulePreferences;
 }
 
@@ -133,6 +138,8 @@ export function readDisplayPreferences(): DisplayPreferences {
   const storedDetailLevel = readStorage(JOURNAL_DETAIL_LEVEL_KEY);
   const journalDetailLevel: JournalDetailLevel = normalizeJournalDetailLevel(storedDetailLevel);
 
+  const analysisChartMode: AnalysisChartMode = readStorage(ANALYSIS_CHART_MODE_KEY) === 'advanced' ? 'advanced' : 'simple';
+
   return {
     swtUnit,
     theme,
@@ -140,6 +147,7 @@ export function readDisplayPreferences(): DisplayPreferences {
     dashboardAutoRefresh,
     defaultTimezone: storedTimezone,
     journalDetailLevel,
+    analysisChartMode,
     modules: {
       predictionAdvisory: readBooleanPreference(MODULE_KEYS.predictionAdvisory, DEFAULT_MODULES.predictionAdvisory),
       environment: readBooleanPreference(MODULE_KEYS.environment, DEFAULT_MODULES.environment),
@@ -164,6 +172,9 @@ export function writeDisplayPreferences(next: Partial<DisplayPreferences>): void
   }
   if (isJournalDetailLevel(next.journalDetailLevel ?? null)) {
     writeStorage(JOURNAL_DETAIL_LEVEL_KEY, next.journalDetailLevel as JournalDetailLevel);
+  }
+  if (next.analysisChartMode === 'simple' || next.analysisChartMode === 'advanced') {
+    writeStorage(ANALYSIS_CHART_MODE_KEY, next.analysisChartMode);
   }
   if (next.modules) {
     writeStorage(MODULE_KEYS.predictionAdvisory, String(next.modules.predictionAdvisory));

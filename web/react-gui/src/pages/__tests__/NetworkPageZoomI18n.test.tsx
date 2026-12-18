@@ -33,9 +33,9 @@ vi.mock('../../services/api', () => ({
 }));
 // AppHeader calls useTranslation(['dashboard', 'settings']) and useGatewayModules
 // (SWR against systemSettingsAPI, not mocked here), neither of which this
-// file's French i18n instance carries; replaced with a minimal stand-in that
-// still renders the title as an h1, matching this page's own tests.
-vi.mock('../../components/AppHeader', () => ({ AppHeader: ({ title }: { title: string }) => <header><h1>{title}</h1></header> }));
+// file's French i18n instance carries; replaced with a minimal stand-in. The
+// page's own title is an h2 inside <main>.
+vi.mock('../../components/AppHeader', () => ({ AppHeader: () => <header /> }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ username: 'field-admin', logout: vi.fn() }) }));
 
 async function frenchI18n() {
@@ -89,7 +89,7 @@ describe('network map zoom controls under a French session', () => {
         <MemoryRouter><NetworkPage /></MemoryRouter>
       </I18nextProvider>,
     );
-    await screen.findByRole('heading', { name: 'Observations réseau', level: 1 });
+    await screen.findByRole('heading', { name: 'Observations réseau', level: 2 });
 
     const zoomIn = await waitFor(() => {
       const found = container.querySelector('.leaflet-control-zoom-in');

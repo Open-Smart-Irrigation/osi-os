@@ -1105,3 +1105,33 @@ test('post-start enqueue errors and malformed success responses remain UNKNOWN',
     await assert.rejects(client.enqueueDownlink({ devEui: '00dec0de00000001', fPort: 14, data: 'AQI=' }), (error) => error.classification === 'UNKNOWN');
   }
 });
+
+test('setDeviceProfileCodec preserves custom profile settings in the serialized update', async () => {
+  const { DeviceProfile, Measurement, UpdateDeviceProfileRequest } = require('@chirpstack/chirpstack-api/api/device_profile_pb');
+  const { Region, MacVersion } = require('@chirpstack/chirpstack-api/common/common_pb');
+  const profile = new DeviceProfile();
+  profile.setId('profile-1');
+  profile.setName('Custom soil sensor');
+  profile.setTenantId('tenant-1');
+  profile.setRegion(Region.US915);
+  profile.setMacVersion(MacVersion.LORAWAN_1_1_0);
+  profile.setAdrAlgorithmId('custom');
+  profile.setAbpRx2Freq(923300000);
+  profile.setUplinkInterval(900);
+  profile.setAutoDetectMeasurements(false);
+  profile.getTagsMap().set('mount', 'north');
+  const measurement = new Measurement();
+  measurement.setName('Soil temperature');
+  profile.getMeasurementsMap().set('temp', measurement);
+  const expected = DeviceProfile.deserializeBinary(profile.serializeBinary());
+  expected.setPayloadCodecRuntime(2);
+  expected.setPayloadCodecScript('function decodeUplink() {}');
+  const client = stubClient({}, {});
+  let sent;
+  client.deviceProfileClient.update = (request, metadata, options, callback) => {
+    sent = UpdateDeviceProfileRequest.deserializeBinary(request.serializeBinary()).getDeviceProfile();
+    callback(null, {});
+  };
+  await client.setDeviceProfileCodec(profile, expected.getPayloadCodecScript());
+  assert.deepEqual(sent.toObject(), expected.toObject());
+});

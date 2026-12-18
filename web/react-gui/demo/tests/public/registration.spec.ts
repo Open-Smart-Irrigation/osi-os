@@ -75,7 +75,7 @@ test('registers every supported type with a prefilled DevEUI through native dash
   const app = await openDashboard(page);
   const types = [
     {id: 'KIWI_SENSOR', cardLabel: 'KIWI SENSOR'},
-    {id: 'TEKTELIC_CLOVER', cardLabel: 'KIWI SENSOR'},
+    {id: 'TEKTELIC_CLOVER', cardLabel: 'CLOVER SENSOR'},
     {id: 'STREGA_VALVE', cardLabel: 'STREGA VALVE'},
     {id: 'DRAGINO_LSN50', cardLabel: 'LSN50'},
     {id: 'SENSECAP_S2120', cardLabel: 'S2120'},

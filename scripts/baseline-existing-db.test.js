@@ -6,17 +6,18 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { cliRunner } = require('../lib/osi-migrate/runner-iface');
+const { createTestScratch } = require('./helpers/test-owned-scratch');
 const { applyPending, verifyHead } = require('../lib/osi-migrate');
 const { loadMigrations } = require('../lib/osi-migrate/migrations-loader');
-const { runBaseline, buildReference, referenceSnapshot } = require('./baseline-existing-db');
+const { runBaseline, buildReference, referenceSnapshot, recreatedTriggerNames, chooseBaselineN } = require('./baseline-existing-db');
 
 const REPO = path.resolve(__dirname, '..');
 const MIGRATIONS_DIR = path.join(REPO, 'database/migrations/ordered');
 
-function scratch() { return fs.mkdtempSync(path.join(os.tmpdir(), 'baseline-test-')); }
+// One suite-level removal: the memoized reference chains below outlive single tests.
+const scratch = createTestScratch('baseline-test-');
 
 function migrationVersionsAfter(version) {
   return loadMigrations(MIGRATIONS_DIR)
@@ -288,4 +289,276 @@ test('candidate scan across a migrations-dir version gap matches at the highest 
     () => runBaseline({ dbPath: db, migrationsDir: dir, version: 3, log: () => {} }),
     /--version 3 has no migration file/,
   );
+});
+
+// --- scratch root (#448) ---------------------------------------------------
+// runBaseline keeps one scratch root per process and removes it at exit. Each
+// child gets a private TMPDIR holding a foreign directory with the same prefix,
+// which must survive. A preload records every root the child creates, so a run
+// that created none fails.
+
+const { spawnSync } = require('node:child_process');
+const SCRATCH_PREFIX = 'osi-baseline-';
+const FOREIGN_ROOT = `${SCRATCH_PREFIX}foreign`;
+const TABLES = {
+  '0001__a.sql': 'CREATE TABLE a (id INTEGER PRIMARY KEY);\n',
+  '0002__b.sql': 'CREATE TABLE b (id INTEGER PRIMARY KEY);\n',
+};
+
+const SCRATCH_SPY = `
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+let owned;
+const mkdtemp = fs.mkdtempSync;
+fs.mkdtempSync = function (prefix, ...rest) {
+  const dir = mkdtemp.call(this, prefix, ...rest);
+  if (path.basename(String(prefix)) === '${SCRATCH_PREFIX}') {
+    owned = dir;
+    fs.appendFileSync(process.env.SCRATCH_LOG, dir + '\\n');
+  }
+  return dir;
+};
+if (process.env.SCRATCH_FAULT === 'fail-remove') {
+  const remove = fs.rmSync;
+  fs.rmSync = function (target, ...rest) {
+    if (owned && target === owned) throw new Error('SCRATCH_REMOVE_FAILED');
+    return remove.call(this, target, ...rest);
+  };
+}
+`;
+
+const REPEAT_CHILD = `
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { runBaseline } = require(${JSON.stringify(path.join(REPO, 'scripts/baseline-existing-db.js'))});
+const [dbPath, migrationsDir] = process.argv.slice(2);
+(async () => {
+  for (let call = 1; call <= 2; call += 1) {
+    assert.equal((await runBaseline({ dbPath, migrationsDir, log: () => {} })).matched, 2);
+    const roots = fs.readFileSync(process.env.SCRATCH_LOG, 'utf8').trim().split('\\n');
+    assert.equal(roots.length, 1, 'one scratch root per process, got ' + roots.length + ' after call ' + call);
+    const chains = fs.readdirSync(roots[0]).filter((n) => n.startsWith('ref-chain-'));
+    assert.equal(chains.length, 1, 'the root holds the reference chain');
+    assert.ok(fs.existsSync(path.join(roots[0], chains[0], 'ref-0002.db')), 'reference(2) must outlive call ' + call);
+  }
+  process.stdout.write('BOTH_CALLS_OK\\n');
+})().catch((e) => { console.error(e); process.exitCode = 9; });
+`;
+
+async function scratchFixture(liveSql = Object.values(TABLES).join('')) {
+  const root = scratch();
+  const fx = {
+    tmp: path.join(root, 'tmp'),
+    db: path.join(root, 'live.db'),
+    migrations: path.join(root, 'migrations'),
+    spy: path.join(root, 'spy.cjs'),
+    log: path.join(root, 'scratch.log'),
+    caller: path.join(root, 'caller.cjs'),
+  };
+  fs.mkdirSync(path.join(fx.tmp, FOREIGN_ROOT), { recursive: true });
+  fs.writeFileSync(path.join(fx.tmp, FOREIGN_ROOT, 'sentinel.bin'), 'keep');
+  fs.mkdirSync(fx.migrations);
+  for (const [name, sql] of Object.entries(TABLES)) {
+    fixtureWrite(path.join(fx.migrations, name), `-- risk: additive\n${sql}`);
+  }
+  fs.writeFileSync(fx.spy, SCRATCH_SPY);
+  fs.writeFileSync(fx.caller, REPEAT_CHILD);
+  await cliRunner(fx.db).exec(liveSql);
+  return fx;
+}
+
+function runScratchChild(fx, args, { native = false, fault = '' } = {}) {
+  const env = { ...process.env, TMPDIR: fx.tmp, SCRATCH_LOG: fx.log, SCRATCH_FAULT: fault };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.OSI_BASELINE_RUNNER; // the gateway's default CLI runner
+  if (native) env.OSI_BASELINE_RUNNER = 'node-sqlite';
+  const child = spawnSync(process.execPath, ['--require', fx.spy, ...args], {
+    cwd: REPO, encoding: 'utf8', env, timeout: 60_000,
+  });
+  assert.equal(child.error, undefined, `child launch/timeout: ${child.error || ''}`);
+  assert.equal(child.signal, null, `child ended by signal ${child.signal}`);
+  return child;
+}
+
+const baselineCli = (fx) => [path.join(REPO, 'scripts/baseline-existing-db.js'), fx.db, '--migrations-dir', fx.migrations];
+
+function assertOnlyForeignRootLeft(fx) {
+  const roots = fs.readFileSync(fx.log, 'utf8').trim().split('\n');
+  assert.equal(roots.length, 1, `expected one scratch root, got ${roots.join(', ')}`);
+  assert.equal(path.dirname(roots[0]), fx.tmp);
+  assert.equal(fs.existsSync(roots[0]), false, 'scratch left behind');
+  assert.deepEqual(fs.readdirSync(fx.tmp), [FOREIGN_ROOT]);
+  assert.equal(fs.readFileSync(path.join(fx.tmp, FOREIGN_ROOT, 'sentinel.bin'), 'utf8'), 'keep');
+}
+
+for (const runner of ['cli', 'node-sqlite']) {
+  test(`two runBaseline calls share one scratch root, removed on exit (${runner})`, async () => {
+    const fx = await scratchFixture();
+    const child = runScratchChild(fx, [fx.caller, fx.db, fx.migrations], { native: runner === 'node-sqlite' });
+    assert.equal(child.status, 0, child.stderr);
+    assert.match(child.stdout, /BOTH_CALLS_OK/);
+    assertOnlyForeignRootLeft(fx);
+  });
+}
+
+for (const outcome of [
+  { name: 'match', status: 0, stderr: /stamped versions 1\.\.2/ },
+  { name: 'no match', status: 1, stderr: /NO VERSION MATCHES/, liveSql: 'CREATE TABLE rogue (x TEXT);' },
+  { name: 'error', status: 2, stderr: /\[baseline\] FAILED:/, corrupt: true },
+]) {
+  test(`baseline CLI ${outcome.name} removes its scratch root and exits ${outcome.status}`, async () => {
+    const fx = await scratchFixture(outcome.liveSql);
+    if (outcome.corrupt) fs.writeFileSync(fx.db, 'not a database\n'.repeat(100));
+    const child = runScratchChild(fx, baselineCli(fx));
+    assert.equal(child.status, outcome.status, child.stderr);
+    assert.match(child.stderr, outcome.stderr);
+    assertOnlyForeignRootLeft(fx);
+  });
+}
+
+test('baseline warns on failed scratch removal and preserves exit 0', async () => {
+  const fx = await scratchFixture();
+  const child = runScratchChild(fx, baselineCli(fx), { fault: 'fail-remove' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stderr, /\[baseline\] could not remove .*SCRATCH_REMOVE_FAILED/);
+  const owned = fs.readFileSync(fx.log, 'utf8').trim();
+  assert.equal(path.dirname(owned), fx.tmp);
+  assert.ok(fs.existsSync(owned));
+  assert.equal(fs.readFileSync(path.join(fx.tmp, FOREIGN_ROOT, 'sentinel.bin'), 'utf8'), 'keep');
+  assert.throws(() => assertOnlyForeignRootLeft(fx), /scratch left behind/);
+});
+
+// #758: a stock 0.7.0 gateway has run its own boot node, which rewrites every
+// boot-managed trigger with the 0.7.0 bodies. Twelve of them differ from
+// reference(17): ten only by the gateway-EUI literal, two (the Chameleon and
+// device_data outbox emitters) by a missing gateway-attribution guard. All
+// twelve are dropped and recreated unconditionally by migration 0058.
+const STOCK_070_BOOT_TRIGGERS = [
+  'trg_dp_chameleon_readings_outbox_ai', 'trg_dp_dendro_daily_outbox_ai', 'trg_dp_dendro_daily_outbox_au',
+  'trg_dp_device_data_outbox_ai', 'trg_dp_zone_env_outbox_ai', 'trg_dp_zone_env_outbox_au',
+  'trg_dp_zone_recs_outbox_ai', 'trg_dp_zone_recs_outbox_au', 'trg_sync_devices_defaults_ai',
+  'trg_sync_devices_outbox_au', 'trg_sync_zones_defaults_ai', 'trg_sync_zones_outbox_au',
+];
+const SEED_EUI = '0016C001F11715E2';
+const BOOT_EUI = '0016C001F1000001';
+const BOOT_TRIGGER_FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/boot-triggers-0.7.0.json'), 'utf8')).triggers;
+
+async function bootRewrite(db, rewrite) {
+  const r = cliRunner(db);
+  const statements = [];
+  for (const name of Object.keys(rewrite)) {
+    statements.push(`DROP TRIGGER ${name};`, `${rewrite[name]};`);
+  }
+  await r.exec(statements.join('\n'));
+}
+
+async function stock070BootRewrites(db) {
+  const rows = await cliRunner(db).all("SELECT name, sql FROM sqlite_master WHERE type='trigger'");
+  const rewrite = {};
+  for (const name of STOCK_070_BOOT_TRIGGERS) {
+    rewrite[name] = BOOT_TRIGGER_FIXTURE[name] || rows.find((row) => row.name === name).sql.split(SEED_EUI).join(BOOT_EUI);
+  }
+  return rewrite;
+}
+
+test('#758: a stock 0.7.0 database that ran its own boot node baselines at 17 and reaches head', async () => {
+  const db = await makePreLedgerDeviceAt(17);
+  await bootRewrite(db, await stock070BootRewrites(db));
+  const logs = [];
+  const { matched } = await runBaseline({ dbPath: db, log: (l) => logs.push(l) });
+  assert.equal(matched, 17, logs.join('\n'));
+  assert.match(logs.join('\n'), /tolerated_boot_trigger:trigger:trg_dp_device_data_outbox_ai/);
+  const res = await applyPending(cliRunner(db), { migrationsDir: MIGRATIONS_DIR, appVersion: 'test', writersStopped: true });
+  assert.deepEqual(res.applied, migrationVersionsAfter(17));
+  assert.deepEqual(await verifyHead(cliRunner(db), { migrationsDir: MIGRATIONS_DIR }), { ok: true });
+});
+
+// Refusals run without --version, as deploy.sh does: the whole scan must find nothing.
+async function bootedWith(mutate) {
+  const db = await makePreLedgerDeviceAt(17);
+  const rewrite = await stock070BootRewrites(db);
+  const sqlOf = async (name) => (await cliRunner(db).all(`SELECT sql FROM sqlite_master WHERE name='${name}'`))[0].sql;
+  await mutate(rewrite, sqlOf, db);
+  await bootRewrite(db, rewrite);
+  return db;
+}
+async function assertRefused(db, message) {
+  const { matched } = await runBaseline({ dbPath: db, log: () => {} });
+  assert.equal(matched, null, message);
+}
+
+test('#758: a boot-managed trigger no later migration recreates still refuses a changed body', async () => {
+  const db = await bootedWith(async (rewrite, sqlOf) => {
+    const sql = await sqlOf('trg_gateway_locations_outbox_ai');
+    rewrite.trg_gateway_locations_outbox_ai = sql.replace("'gateway_device_eui'", "'gateway_device_eui_x'");
+    assert.notEqual(rewrite.trg_gateway_locations_outbox_ai, sql);
+  });
+  await assertRefused(db);
+});
+
+test('#758: a missing boot-managed trigger still refuses', async () => {
+  const db = await bootedWith(async () => {});
+  await cliRunner(db).exec('DROP TRIGGER trg_dp_device_data_outbox_ai;');
+  await assertRefused(db);
+});
+
+test('#758: arbitrary SQL under a recreated boot-managed trigger name refuses', async () => {
+  const db = await bootedWith(async (rewrite) => {
+    rewrite.trg_sync_zones_defaults_ai = 'CREATE TRIGGER trg_sync_zones_defaults_ai AFTER INSERT ON irrigation_zones BEGIN DELETE FROM users; END';
+  });
+  await assertRefused(db);
+});
+
+test('#758: a recreated boot-managed trigger attached to another table refuses', async () => {
+  const db = await bootedWith(async (rewrite, sqlOf) => {
+    const sql = await sqlOf('trg_sync_zones_defaults_ai');
+    rewrite.trg_sync_zones_defaults_ai = sql.replace(/\bON\s+irrigation_zones\b/i, 'ON irrigation_events');
+    assert.notEqual(rewrite.trg_sync_zones_defaults_ai, sql);
+  });
+  await assertRefused(db);
+});
+
+test('#758: a migration-owned trigger that a later migration recreates is not excused', async () => {
+  // A comment is invisible to the runner's v3 normalizer but not to the strict compare,
+  // so only the MIGRATION_OWNED_TRIGGERS check keeps this from being excused (0086 recreates it).
+  const db = await bootedWith(async (rewrite, sqlOf) => {
+    const sql = await sqlOf('sync_dendro_to_readings');
+    rewrite.sync_dendro_to_readings = sql.replace(/\bBEGIN\b/i, 'BEGIN /* boot rewrite */');
+    assert.notEqual(rewrite.sync_dendro_to_readings, sql);
+  });
+  await assertRefused(db);
+});
+
+test('#758: a strict match wins over an excusable one at a higher N', async () => {
+  for (const n of [15, 16, 64]) {
+    const db = await makePreLedgerDeviceAt(n);
+    const logs = [];
+    const { matched } = await runBaseline({ dbPath: db, log: (l) => logs.push(l) });
+    assert.equal(matched, n, logs.join('\n'));
+  }
+});
+
+test('#758: recreatedTriggerNames lists only triggers a migration drops and then creates', () => {
+  const sql = `-- DROP TRIGGER IF EXISTS in_comment;
+    DROP TRIGGER IF EXISTS a; CREATE TRIGGER a AFTER INSERT ON t BEGIN SELECT 'DROP TRIGGER b'; END;
+    CREATE TRIGGER only_created AFTER INSERT ON t BEGIN SELECT 1; END;
+    DROP TRIGGER only_dropped;
+    CREATE TRIGGER before_drop AFTER INSERT ON t BEGIN SELECT 1; END; DROP TRIGGER before_drop;
+    DROP TRIGGER c; CREATE TRIGGER c AFTER INSERT ON t BEGIN SELECT 1; END; DROP TRIGGER c;
+    DROP TRIGGER IF EXISTS main.d; CREATE TRIGGER IF NOT EXISTS main.d AFTER INSERT ON t BEGIN SELECT 1; END;
+    DROP TRIGGER e; CREATE TEMP TRIGGER e AFTER INSERT ON t BEGIN SELECT 1; END;
+    /* DROP TRIGGER f; */ CREATE TRIGGER f AFTER INSERT ON t BEGIN SELECT 1; END;`;
+  assert.deepEqual([...recreatedTriggerNames(sql)].sort(), ['a', 'd']);
+});
+
+test('#758: chooseBaselineN prefers a strict match below an excused one, else the highest excused', () => {
+  const ok = (n, excused) => ({ n, res: { ok: true }, excused });
+  const no = (n) => ({ n, res: { ok: false }, excused: false });
+  assert.equal(chooseBaselineN([no(18), ok(17, true), ok(16, false), ok(15, false)]), 16);
+  assert.equal(chooseBaselineN([ok(65, true), ok(64, false)]), 64);
+  assert.equal(chooseBaselineN([no(18), ok(17, true), no(16), ok(15, true)]), 17);
+  assert.equal(chooseBaselineN([no(18), no(17)]), null);
 });

@@ -19,6 +19,11 @@ globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserv
 
 const { listEntries } = vi.hoisted(() => ({ listEntries: vi.fn() }));
 
+// The Journal is hidden in 0.9 unless the gateway reports its release gate open (EB17); these tests prove the wiring with it open.
+vi.mock('../../../hooks/useGatewayModules', () => ({
+  useGatewayModules: () => ({ data: true, network: true, gatewayHub: true, journal: true }),
+}));
+
 vi.mock('../../../services/journalApi', () => ({
   journalApi: { listEntries: (filters: any) => listEntries(filters) },
 }));

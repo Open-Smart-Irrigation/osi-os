@@ -2,6 +2,34 @@
   "$comment": "Read by scripts/verify-test-inventory.js. 'indirect': a test that a runner script (itself run by a workflow) starts; the runner must name the file. 'excluded': a test file or pattern no workflow runs, with the reason. Entries that match nothing, or exclude a test a workflow runs, fail the verifier. Remove an exclusion when its test is wired into a workflow. Test files are those named like tests (see TEST_NAME in the verifier); verifiers such as scripts/verify-*.js are outside the inventory.",
   "indirect": [
     {
+      "path": "scripts/test-tz1-s1-arm-gate.js",
+      "runner": "scripts/run-tz1-runtime-tests.js"
+    },
+    {
+      "path": "scripts/test-tz1-s1-changeover.js",
+      "runner": "scripts/run-tz1-runtime-tests.js"
+    },
+    {
+      "path": "scripts/test-tz1-s1-controls.js",
+      "runner": "scripts/run-tz1-runtime-tests.js"
+    },
+    {
+      "path": "scripts/test-tz1-s1-failures.js",
+      "runner": "scripts/run-tz1-runtime-tests.js"
+    },
+    {
+      "path": "scripts/test-tz1-s1-ownership.js",
+      "runner": "scripts/run-tz1-runtime-tests.js"
+    },
+    {
+      "path": "scripts/test-tz1-s3-controls.js",
+      "runner": "scripts/run-tz1-runtime-tests.js"
+    },
+    {
+      "path": "scripts/test-tz1-s3-live.js",
+      "runner": "scripts/run-tz1-runtime-tests.js"
+    },
+    {
       "path": "scripts/rehearse-legacy-catalog.test.js",
       "runner": "scripts/run-legacy-catalog-rehearsal.js",
       "note": "Runs the real offline repair in an isolated PID namespace so its fail-closed /proc scan sees every fixture process."
@@ -122,6 +150,14 @@
     {
       "pattern": "web/history-zoom-prototypes/**",
       "reason": "pending owner decision D4: prototype app scope. Chart-library comparison app (uPlot, D3, Chart.js, ECharts) whose unit tests and Playwright browser specs run by hand (npm test, npm run test:browser); whether the app lands on main at all is open. Remove this entry when the app is wired into a workflow or dropped from the branch"
+    },
+    {
+      "pattern": "web/farm-sim/**",
+      "reason": "run by the path-filtered, non-required farm-sim.yml (osi-os lead decision 2026-11-23); its coverage step fails if a web/farm-sim test did not execute"
+    },
+    {
+      "path": "scripts/test-journal-hide-upgrade.js",
+      "reason": "EB17 populated-data upgrade proof. It compares this checkout with a prior-tree extract named by OSI_EB17_PRIOR_ROOT and skips without it; remove this exclusion when a workflow step extracts the pinned prior tree and runs it."
     }
   ]
 }

@@ -146,6 +146,7 @@ const REVIEWED_IDENTICAL_KEYS: Record<Locale, ReadonlySet<string>> = {
 // the English source text (docs/i18n/pending-luganda-translations.md). A human
 // pass removes a key here and from that document in the same change.
 const PENDING_HUMAN_LUGANDA: ReadonlySet<string> = new Set([
+  'history.cardType.device_health',
   'mobileUplot.ranges.day', 'mobileUplot.ranges.week', 'mobileUplot.ranges.month',
   'mobileUplot.ranges.ninetyDays', 'mobileUplot.back', 'mobileUplot.forward',
   'mobileUplot.latest', 'mobileUplot.sensors', 'mobileUplot.unitNotReported',
@@ -194,9 +195,10 @@ describe('history locale value parity', () => {
     // history.sourceFilter.chooseOne, limitsTitle, recoveryRaw, recoveryPoint,
     // shorterRange, coarserAggregation and availableSources. The 453 already
     // covers the mobile uPlot keys, the valve-control
-    // irrigationTimeline.eventLabel keys and history.nav.admin. All keys
+    // irrigationTimeline.eventLabel keys and history.nav.admin, plus
+    // history.cardType.device_health. All keys
     // exist in every shipped locale, so adding keys only changes this count.
-    expect(Object.keys(english)).toHaveLength(512);
+    expect(Object.keys(english)).toHaveLength(513);
 
     for (const locale of LOCALES) {
       const translated = localeLeaves(locale);

@@ -10,6 +10,12 @@ description: Use when starting or reviewing OSI OS edge work, writing execution 
 This is the short cross-cutting hazard card. Use the owning skill for depth;
 use this card to catch the repeated mistakes before committing or reporting.
 
+## Simplest change first
+
+Check what actually changed at the source. In each plan, brief or PR body,
+answer **what is the simplest change that reuses what already exists?** Choose it
+unless it is unsafe or wrong. Keep diagnostics-only data in logs.
+
 ## Pitfalls
 
 1. **Unfenced FK rebuild wipes children.** Rebuilding parent tables without

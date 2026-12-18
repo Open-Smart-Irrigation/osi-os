@@ -95,15 +95,13 @@ describe('ZoneConfigModal irrigation calibration', () => {
     );
 
     fireEvent.change(screen.getByPlaceholderText('L/min'), { target: { value: '12.5' } });
-    fireEvent.change(screen.getByPlaceholderText('Bucket test, meter read, or other method'), {
-      target: { value: 'Timed bucket test' },
-    });
+    fireEvent.change(screen.getByLabelText('Measurement method'), { target: { value: 'bucket_test' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => {
       expect(irrigationZonesAPI.updateCalibration).toHaveBeenCalledWith(42, {
         measuredFlowRateLpm: 12.5,
-        measurementMethod: 'Timed bucket test',
+        measurementMethod: 'bucket_test',
       });
     });
     expect(onSaved).toHaveBeenCalled();
@@ -386,5 +384,131 @@ describe('ZoneConfigModal irrigation calibration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'About the stage start date' }));
     expect(screen.getByText(/after the typical length for this crop Kc stays at the stage's end value/)).toBeInTheDocument();
     expect(screen.queryByText(/days\)/)).not.toBeInTheDocument();
+  });
+});
+
+describe('ZoneConfigModal measurement method selector', () => {
+  const method = () => screen.getByLabelText('Measurement method') as HTMLSelectElement;
+  const renderModal = (overrides: Partial<IrrigationZone> = {}) => {
+    const onSaved = vi.fn();
+    render(React.createElement(ZoneConfigModal, { isOpen: true, zone: { ...zone, ...overrides }, onClose: vi.fn(), onSaved }));
+    return { onSaved };
+  };
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('offers the empty option and exactly the six approved tokens, each within the cloud 32-character limit', () => {
+    renderModal();
+    const values = [...method().options].map((option) => option.value);
+    expect(values).toEqual(['', 'bucket_test', 'flow_meter', 'catch_cups', 'emitter_spec', 'estimate', 'other']);
+    expect(values).not.toContain('catch_can');
+    expect(Math.max(...values.map((value) => value.length))).toBeLessThanOrEqual(32);
+    expect([...method().options].map((option) => option.textContent)).toEqual([
+      '— Not set —', 'Bucket test', 'Flow meter', 'Catch cups', 'Emitter specification', 'Estimate', 'Other',
+    ]);
+  });
+
+  it('shows a zone with no stored method as not set and sends no calibration request for unrelated edits', async () => {
+    renderModal();
+    expect(method().value).toBe('');
+    fireEvent.change(screen.getByPlaceholderText('Any additional info about this zone…'), { target: { value: 'n' } });
+    save();
+    await waitFor(() => expect(irrigationZonesAPI.updateConfig).toHaveBeenCalledWith(42, { notes: 'n' }));
+    expect(irrigationZonesAPI.updateCalibration).not.toHaveBeenCalled();
+  });
+
+  it('saves an empty method as null once a flow rate is set', async () => {
+    renderModal();
+    fireEvent.change(screen.getByPlaceholderText('L/min'), { target: { value: '4' } });
+    save();
+    await waitFor(() => expect(irrigationZonesAPI.updateCalibration).toHaveBeenCalledWith(42, { measuredFlowRateLpm: 4, measurementMethod: null }));
+  });
+
+  it.each(['estimate', 'flow_meter', 'catch_cups', 'emitter_spec', 'other'])('saves the stored token %s unchanged next to a new flow rate', async (token) => {
+    renderModal({ measuredFlowRateLpm: 5, measurementMethod: token });
+    expect(method().value).toBe(token);
+    fireEvent.change(screen.getByPlaceholderText('L/min'), { target: { value: '6' } });
+    save();
+    await waitFor(() => expect(irrigationZonesAPI.updateCalibration).toHaveBeenCalledWith(42, { measuredFlowRateLpm: 6, measurementMethod: token }));
+  });
+
+  it.each(['Timed bucket test', 'catch_can'])('keeps the legacy value "%s" selected, labelled, and untouched by an unrelated save', async (legacy) => {
+    renderModal({ measuredFlowRateLpm: 5, measurementMethod: legacy });
+    expect(method().value).toBe(legacy);
+    expect(method().selectedOptions[0].textContent).toBe(`Legacy value: ${legacy}`);
+    expect([...method().options].filter((option) => option.value === legacy)).toHaveLength(1);
+    fireEvent.change(screen.getByPlaceholderText('Any additional info about this zone…'), { target: { value: 'n' } });
+    save();
+    await waitFor(() => expect(irrigationZonesAPI.updateConfig).toHaveBeenCalledWith(42, { notes: 'n' }));
+    expect(irrigationZonesAPI.updateCalibration).not.toHaveBeenCalled();
+  });
+
+  it('keeps a legacy value when only the flow rate changes, and replaces it only by an explicit choice', async () => {
+    renderModal({ measuredFlowRateLpm: 5, measurementMethod: 'catch_can' });
+    fireEvent.change(screen.getByPlaceholderText('L/min'), { target: { value: '7' } });
+    save();
+    await waitFor(() => expect(irrigationZonesAPI.updateCalibration).toHaveBeenCalledWith(42, { measuredFlowRateLpm: 7, measurementMethod: 'catch_can' }));
+    cleanup();
+    vi.clearAllMocks();
+    renderModal({ measuredFlowRateLpm: 5, measurementMethod: 'catch_can' });
+    fireEvent.change(method(), { target: { value: 'catch_cups' } });
+    save();
+    await waitFor(() => expect(irrigationZonesAPI.updateCalibration).toHaveBeenCalledWith(42, { measuredFlowRateLpm: 5, measurementMethod: 'catch_cups' }));
+  });
+
+  it('keeps the flow-rate rule: a method alone is not saved without a flow rate', async () => {
+    renderModal();
+    fireEvent.change(method(), { target: { value: 'bucket_test' } });
+    save();
+    expect(await screen.findByText('Flow rate (L/min) is required to save irrigation calibration.')).toBeInTheDocument();
+    expect(irrigationZonesAPI.updateCalibration).not.toHaveBeenCalled();
+  });
+});
+
+describe('ZoneConfigModal layout and dialog behaviour', () => {
+  const renderModal = (onClose = vi.fn()) =>
+    render(React.createElement(ZoneConfigModal, { isOpen: true, zone, onClose, onSaved: vi.fn() }));
+
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  // jsdom has no layout: a flex item only shrinks below its content width with min-w-0.
+  it('lets the crop select and the variety field shrink inside their row', () => {
+    renderModal();
+    expect(screen.getByLabelText('Crop')).toHaveClass('flex-1', 'min-w-0');
+    expect(screen.getByLabelText('Variety')).toHaveClass('flex-1', 'min-w-0');
+  });
+
+  it('is a modal dialog named by its title that takes focus and closes on Escape', () => {
+    const onClose = vi.fn();
+    renderModal(onClose);
+    const dialog = screen.getByRole('dialog', { name: 'Configure zone — North Block' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(dialog).toHaveFocus();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('announces a save error in the footer, which stays in view while the error shows', async () => {
+    renderModal();
+    const save = screen.getByRole('button', { name: 'Save' });
+    const footer = save.closest('[data-testid="zone-config-footer"]') as HTMLElement;
+    expect(footer).not.toBeNull();
+    expect(footer).not.toHaveClass('sticky');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Measurement method'), { target: { value: 'catch_cups' } });
+    fireEvent.click(save);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Flow rate (L/min) is required to save irrigation calibration.');
+    expect(footer).toContainElement(alert);
+    expect(footer).toHaveClass('sticky', 'bottom-0');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
   });
 });

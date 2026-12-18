@@ -60,7 +60,48 @@ const MIGRATION_OWNED_TRIGGER_NAMES = new Set([
   'trg_watermark_calibrations_outbox_ai',
   'trg_watermark_calibrations_outbox_au',
   'trg_sync_schedules_outbox_ai',
+  'sync_dendro_to_readings',
 ]);
+
+// Migration-owned triggers with exactly one definition: one CREATE in the
+// seed, one in the owning ordered migration, and no DROP or CREATE in any
+// node of a shipped flow (boot DDL or delayed function bodies such as
+// dendro-compute-fn's MIGS). A delayed DROP alone would remove the
+// migration-installed trigger after every start; this catches it.
+const SINGLE_DEFINITION_TRIGGERS = new Map([
+  ['sync_dendro_to_readings', '0086__dendrometer_projection_evidence.sql'],
+]);
+const DEFAULT_MIGRATIONS_DIR = path.join(repoRoot, 'database/migrations/ordered');
+
+function countStatements(text, verb, name) {
+  const guard = verb === 'CREATE' ? '(?:IF\\s+NOT\\s+EXISTS\\s+)?' : '(?:IF\\s+EXISTS\\s+)?';
+  return (String(text).match(new RegExp(`\\b${verb}\\s+TRIGGER\\s+${guard}${name}\\b`, 'gi')) || []).length;
+}
+
+function verifySingleDefinitionTriggers({ flowsPaths, seedPath, migrationsDir = DEFAULT_MIGRATIONS_DIR, triggers = SINGLE_DEFINITION_TRIGGERS }) {
+  const failures = [];
+  const seedText = fs.readFileSync(seedPath, 'utf8');
+  for (const [name, migrationName] of triggers) {
+    const seedCreates = countStatements(seedText, 'CREATE', name);
+    if (seedCreates !== 1) failures.push(`${name}: seed-blank.sql must CREATE it exactly once (found ${seedCreates})`);
+    const migrationPath = path.join(migrationsDir, migrationName);
+    const migrationCreates = fs.existsSync(migrationPath) ? countStatements(fs.readFileSync(migrationPath, 'utf8'), 'CREATE', name) : 0;
+    if (migrationCreates !== 1) failures.push(`${name}: ${migrationName} must CREATE it exactly once (found ${migrationCreates})`);
+    for (const flowsPath of flowsPaths) {
+      for (const node of JSON.parse(fs.readFileSync(flowsPath, 'utf8'))) {
+        if (!node || typeof node !== 'object') continue;
+        for (const [field, value] of Object.entries(node)) {
+          if (typeof value !== 'string') continue;
+          for (const verb of ['DROP', 'CREATE']) {
+            const count = countStatements(value, verb, name);
+            if (count) failures.push(`${name}: ${path.relative(repoRoot, flowsPath)} ${node.id}.${field} has ${count} ${verb} statement(s); ${migrationName} owns this trigger`);
+          }
+        }
+      }
+    }
+  }
+  return failures;
+}
 
 // Rule 1: the interpolated test EUI and the seed's hardcoded fallback EUI.
 const GATEWAY_EUI_LITERALS = [TEST_GATEWAY_SQL, "'0016C001F11715E2'"];
@@ -173,10 +214,19 @@ function run() {
       console.log(`OK ${rel} (all boot-managed trigger bodies match seed-blank.sql after canonicalization)`);
     }
   }
+  const singleDefinition = verifySingleDefinitionTriggers({ flowsPaths: o.flows.map((p) => path.resolve(p)), seedPath: path.resolve(o.seed) });
+  if (singleDefinition.length) {
+    failed = true;
+    console.error('FAIL migration-owned single-definition triggers:');
+    for (const f of singleDefinition) console.error(`  - ${f}`);
+  } else {
+    console.log(`OK migration-owned single-definition triggers (${[...SINGLE_DEFINITION_TRIGGERS.keys()].join(', ')}: one seed and one migration CREATE, no flow DDL)`);
+  }
   // The seed/boot comparison above catches semantic drift.  The checked-in
-  // source adds the stronger completeness contract: both runtime owners must
-  // render exactly the same named set and body as the canonical definition,
-  // including the delayed dendrometer trigger.
+  // source adds the stronger completeness contract: the sync-init-fn runtime
+  // owner must render exactly the same named set and body as the canonical
+  // definition, and no shipped flow node may carry DDL for a migration-owned
+  // trigger.
   if (!o.flows.every((flowPath) => DEFAULT_FLOWS.includes(path.resolve(flowPath)))) {
     throw new Error('canonical trigger-source parity requires the two maintained flow profiles');
   }
@@ -203,4 +253,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { canonicalizeTriggerSql, verifyFlows };
+module.exports = { SINGLE_DEFINITION_TRIGGERS, canonicalizeTriggerSql, verifyFlows, verifySingleDefinitionTriggers };

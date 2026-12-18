@@ -102,6 +102,9 @@ type memberSnap struct {
 	mtimeNs int64
 	ctimeNs int64
 	nlink   uint64
+	uid     uint32
+	gid     uint32
+	mode    uint32
 }
 
 func snapOf(st *unix.Stat_t) memberSnap {
@@ -111,6 +114,9 @@ func snapOf(st *unix.Stat_t) memberSnap {
 		mtimeNs: int64(st.Mtim.Sec)*1000000000 + int64(st.Mtim.Nsec),
 		ctimeNs: int64(st.Ctim.Sec)*1000000000 + int64(st.Ctim.Nsec),
 		nlink:   uint64(st.Nlink),
+		uid:     st.Uid,
+		gid:     st.Gid,
+		mode:    uint32(st.Mode),
 	}
 }
 
@@ -561,6 +567,56 @@ func (o *owner) inspect(ctx context.Context) error {
 	return nil
 }
 
+// inspectOwned runs read (the inspection) and keeps every member exact across
+// it, with one exception. Running as root, SQLite fchowns the -wal it opens to
+// its own owner, which moves the WAL's ctime even though nothing else changes.
+// So for euid 0 and a claimed WAL only, the WAL's ctime may advance across
+// this read and nothing else: the WAL must be unchanged right before the read
+// (no earlier change is excused), its identity, size, mtime, link count,
+// owner and mode must be unchanged after it, and its content is digested again
+// through the pinned descriptor. Only then is the new ctime taken as the
+// baseline, and every later check is exact again, ctime included. The main
+// file and every other stage shape stay fully exact.
+func (o *owner) inspectOwned(ctx context.Context, euid int, read func(context.Context) error) error {
+	settle := euid == 0 && o.req.Stage.WALPresent
+	walNow := func() (memberSnap, error) {
+		var st unix.Stat_t
+		if err := unix.Fstat(o.walFD, &st); err != nil {
+			return memberSnap{}, ownRefuse("verify", "member_changed")
+		}
+		return snapOf(&st), nil
+	}
+	if settle {
+		if now, err := walNow(); err != nil || now != o.walSnap {
+			return ownRefuse("verify", "member_changed")
+		}
+	}
+	if err := read(ctx); err != nil {
+		return err
+	}
+	if !settle {
+		return nil
+	}
+	after, err := walNow()
+	if err != nil {
+		return err
+	}
+	same := after
+	same.ctimeNs = o.walSnap.ctimeNs
+	if same != o.walSnap || after.ctimeNs < o.walSnap.ctimeNs {
+		return ownRefuse("verify", "member_changed")
+	}
+	sum, err := hashDescriptor(ctx, o.walFD)
+	if err != nil {
+		return err
+	}
+	if sum != o.req.Stage.WALSHA256 {
+		return ownRefuse("verify", "digest")
+	}
+	o.walSnap.ctimeNs = after.ctimeNs
+	return nil
+}
+
 func ownInspectError(ctx context.Context, err error) error {
 	var oe *OwnershipError
 	if errors.As(err, &oe) {
@@ -644,7 +700,7 @@ func AcquireAndHandoff(ctx context.Context, req OwnershipRequest, openWritable f
 	if err := o.pinMembers(ctx); err != nil {
 		return fail(err)
 	}
-	if err := o.inspect(ctx); err != nil {
+	if err := o.inspectOwned(ctx, unix.Geteuid(), o.inspect); err != nil {
 		return fail(err)
 	}
 	if err := o.verify(ctx, true); err != nil {

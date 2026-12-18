@@ -19,7 +19,7 @@ vi.mock('../../services/api', () => ({ devicesAPI: { getAll: mocks.getAll }, net
   location: mocks.location, radio: mocks.radio, observations: mocks.observations,
   saveLocation: mocks.saveLocation, saveRadio: mocks.saveRadio,
 } }));
-vi.mock('../../components/AppHeader', () => ({ AppHeader: ({ title }: { title: string }) => <header><h1>{title}</h1></header> }));
+vi.mock('../../components/AppHeader', () => ({ AppHeader: () => <header /> }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ username: 'field-admin', logout: vi.fn() }) }));
 // Mirrors i18next's own precedence for a count-bearing call: the suffixed
 // default wins over the bare one, so a mock that ignored `defaultValue_one`
@@ -233,7 +233,7 @@ describe('the coverage view', () => {
 
   it('asks the endpoint for the chosen window', async () => {
     renderPage();
-    await screen.findByRole('heading', { name: 'Network observations', level: 1 });
+    await screen.findByRole('heading', { name: 'Network observations', level: 2 });
     await waitFor(() => expect(mocks.observations).toHaveBeenCalledWith(500, 0, { hours: 24 }));
 
     fireEvent.change(screen.getByLabelText(/Time window/), { target: { value: '168' } });
@@ -263,7 +263,7 @@ describe('the coverage view', () => {
 
   it('offers no export when the window holds nothing to export', async () => {
     renderPage();
-    await screen.findByRole('heading', { name: 'Network observations', level: 1 });
+    await screen.findByRole('heading', { name: 'Network observations', level: 2 });
     await waitFor(() => expect(screen.getByRole('button', { name: 'GeoJSON' })).toBeDisabled());
     expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled();
   });
@@ -290,7 +290,7 @@ describe('the coverage view', () => {
     // `device` above carries type_id RAK10701_FIELD_TESTER: a unit walked
     // around the farm has no mast to install and no fixed radio link budget.
     renderPage();
-    await screen.findByRole('heading', { name: 'Network observations', level: 1 });
+    await screen.findByRole('heading', { name: 'Network observations', level: 2 });
     expect(screen.queryByText('Installed location')).not.toBeInTheDocument();
     expect(screen.queryByText('Radio configuration')).not.toBeInTheDocument();
   });
@@ -335,7 +335,7 @@ describe('the coverage view', () => {
     const onAdd = vi.spyOn(LeafletTileLayer.prototype, 'onAdd');
     try {
       renderPage();
-      await screen.findByRole('heading', { name: 'Network observations', level: 1 });
+      await screen.findByRole('heading', { name: 'Network observations', level: 2 });
       await waitFor(() => expect(onAdd).toHaveBeenCalled());
       const instance = onAdd.mock.instances[0] as any;
       expect(instance.options.maxNativeZoom).toBe(17);

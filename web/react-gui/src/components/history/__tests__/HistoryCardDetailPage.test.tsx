@@ -1581,6 +1581,7 @@ describe('History card detail route', () => {
     expect(await screen.findByTestId('view-mode-label')).toHaveTextContent('Soil Profile');
 
     const surface = screen.getByTestId('history-visualization-surface');
+    expect(surface).not.toHaveClass('pt-7');
     preparePointerTarget(surface);
     dispatchTouch(surface, 'touchstart', [{ clientX: 160, clientY: 260 }]);
     dispatchTouch(surface, 'touchmove', [{ clientX: 164, clientY: 70 }]);
@@ -1589,6 +1590,7 @@ describe('History card detail route', () => {
     await waitFor(() => {
       expect(screen.getByTestId('view-mode-label')).toHaveTextContent('Line Chart');
     });
+    expect(surface).toHaveClass('pt-7');
   });
 
   it('filters stale API view modes through the frontend selectable-view policy', async () => {
@@ -1612,6 +1614,7 @@ describe('History card detail route', () => {
     expect(await screen.findByTestId('view-mode-label')).toHaveTextContent('Line Chart');
 
     const surface = screen.getByTestId('history-visualization-surface');
+    expect(surface).toHaveClass('pt-7');
     preparePointerTarget(surface);
     dispatchTouch(surface, 'touchstart', [{ clientX: 160, clientY: 260 }]);
     dispatchTouch(surface, 'touchmove', [{ clientX: 164, clientY: 70 }]);

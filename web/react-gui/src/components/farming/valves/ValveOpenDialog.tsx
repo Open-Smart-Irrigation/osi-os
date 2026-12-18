@@ -5,12 +5,21 @@ import type { ValveSummary } from '../../../types/farming';
 import { estimateLiters } from './valveState';
 import { formatTime } from '../../../utils/datetime';
 import { isValveOpenHeld, useValveOpenHeld } from '../../../services/valveCommandHold';
+import { useConfirmSettle } from './useConfirmSettle';
+
+/** What the dialog shows and bounds. A device without a valve-list row has no known time zone. */
+export type ValveOpenTarget =
+  Pick<ValveSummary, 'deviceEui' | 'name' | 'defaultOpenMinutes' | 'flowRateLpm'> & { timezone: string | null };
+
+/** Work that follows an accepted command. It runs after the dialog is released and closed. */
+export type ValveOpenFollowUp = () => void;
 
 export interface ValveOpenDialogProps {
-  valve: ValveSummary;
+  valve: ValveOpenTarget;
   open: boolean;
   onClose: () => void;
-  onSubmit: (minutes: number) => Promise<void>;
+  /** Settles with the command itself; anything later belongs in the returned follow-up. */
+  onSubmit: (minutes: number) => Promise<ValveOpenFollowUp | void>;
 }
 
 const MIN_MINUTES = 1;
@@ -22,9 +31,9 @@ const QUICK_CHIPS = [15, 30, 60];
  * pass `undefined` to `Intl`, which is the operating system's locale, not the
  * app language.
  */
-function formatClosesAt(minutes: number, timeZone: string, language: string | undefined): string {
+function formatClosesAt(minutes: number, timeZone: string | null, language: string | undefined): string {
   const at = new Date(Date.now() + minutes * 60_000);
-  return formatTime(at, language, { timeZone }) ?? '—';
+  return formatTime(at, language, timeZone ? { timeZone } : undefined) ?? '—';
 }
 
 export const ValveOpenDialog: React.FC<ValveOpenDialogProps> = ({ valve, open, onClose, onSubmit }) => {
@@ -34,6 +43,8 @@ export const ValveOpenDialog: React.FC<ValveOpenDialogProps> = ({ valve, open, o
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  // State would let a second activation in the same batch through before the re-render.
+  const submitting = useRef(false);
 
   useEffect(() => {
     if (open) {
@@ -44,7 +55,10 @@ export const ValveOpenDialog: React.FC<ValveOpenDialogProps> = ({ valve, open, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, valve.deviceEui]);
 
-  useModalFocus(dialogRef, open, onClose, 'input[type="number"]');
+  // A command in flight cannot be taken back here, so leaving must not look like a cancel.
+  const requestClose = () => { if (!submitting.current) onClose(); };
+  useModalFocus(dialogRef, open, requestClose, 'input[type="number"]');
+  const settle = useConfirmSettle(open ? valve.deviceEui : null);
   // An earlier open of this valve got no answer (from any surface): confirming stays
   // unavailable, also in a dialog that was already open when that happened.
   const openHeld = useValveOpenHeld(valve.deviceEui);
@@ -58,21 +72,26 @@ export const ValveOpenDialog: React.FC<ValveOpenDialogProps> = ({ valve, open, o
   const titleId = `valve-open-title-${valve.deviceEui}`;
 
   const handleSubmit = async () => {
-    if (!isValid || busy || isValveOpenHeld(valve.deviceEui)) return;
+    if (!isValid || submitting.current || isValveOpenHeld(valve.deviceEui)) return;
+    submitting.current = true;
     setBusy(true);
     setError(null);
+    let followUp: ValveOpenFollowUp | void = undefined;
     try {
-      await onSubmit(minutes);
-      onClose();
+      followUp = await onSubmit(minutes);
     } catch {
       setError(t('openDialog.error'));
+      return;
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
+    onClose();
+    if (typeof followUp === 'function') followUp();
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={requestClose}>
       <div
         ref={dialogRef}
         tabIndex={-1}
@@ -88,7 +107,7 @@ export const ValveOpenDialog: React.FC<ValveOpenDialogProps> = ({ valve, open, o
           </h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={busy}
             aria-label={tc('close')}
             className="-mr-1 -mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-xl leading-none text-[var(--text-tertiary)] transition-colors hover:bg-[var(--secondary-bg)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-60"
@@ -150,7 +169,7 @@ export const ValveOpenDialog: React.FC<ValveOpenDialogProps> = ({ valve, open, o
         <div className="mt-5 flex justify-end gap-2">
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={busy}
             className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--card)] px-4 py-2 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--secondary-bg)] disabled:cursor-not-allowed disabled:opacity-60"
           >
@@ -158,7 +177,8 @@ export const ValveOpenDialog: React.FC<ValveOpenDialogProps> = ({ valve, open, o
           </button>
           <button
             type="button"
-            onClick={handleSubmit}
+            onClick={event => { if (!settle.ignores(event)) void handleSubmit(); }}
+            style={settle.style}
             disabled={!isValid || busy || openHeld}
             className="flex min-h-[44px] items-center gap-2 rounded-lg bg-[var(--primary)] px-4 py-2 text-sm font-semibold text-[var(--on-primary)] transition-colors hover:bg-[var(--primary-hover)] disabled:cursor-not-allowed disabled:opacity-60"
           >

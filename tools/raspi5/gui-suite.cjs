@@ -43,9 +43,17 @@ async function main() {
       await page.locator('#username').fill(USERNAME);
       await page.locator('#password').fill(password);
       await page.locator('#confirmPassword').fill(password);
-      await page.locator('button[type=submit]').click();
+      const [registration] = await Promise.all([
+        postResponse(page, '/auth/register'),
+        page.locator('button[type=submit]').click()
+      ]);
+      if (!registration.ok()) throw new Error('GUI registration failed');
       await page.waitForURL('**/#/login');
-      await login(page, password);
+      const [authentication] = await Promise.all([
+        postResponse(page, '/auth/login'),
+        login(page, password)
+      ]);
+      if (!authentication.ok()) throw new Error('GUI login failed');
       const token = await page.evaluate(() => localStorage.getItem('auth_token'));
       if (!token) throw new Error('GUI session did not store auth_token');
       const profile = await page.evaluate(async (auth) => {
@@ -80,6 +88,12 @@ async function main() {
   } finally {
     await browser.close();
   }
+}
+
+function postResponse(page, pathname) {
+  return page.waitForResponse(response =>
+    new URL(response.url()).pathname === pathname && response.request().method() === 'POST'
+  );
 }
 
 async function login(page, password) {

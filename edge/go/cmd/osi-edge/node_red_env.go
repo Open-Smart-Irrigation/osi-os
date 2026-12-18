@@ -12,15 +12,19 @@ import (
 
 // Node-RED's settings.js fills every still-missing or empty variable from
 // /srv/node-red/.chirpstack.env before the flows start, except the gateway
-// identity keys. Variables node-red.init does not export (the STREGA Gen2,
-// LoRain and UC512 profile ids, CHIRPSTACK_API_URL, CHIRPSTACK_API_KEY)
-// reach Node-RED only this way, so osi-edge reads the same file at start.
+// identity keys and DEVICE_MQTT_PASSWORD. Variables node-red.init does not
+// export (the STREGA Gen2, LoRain and UC512 profile ids, CHIRPSTACK_API_URL,
+// CHIRPSTACK_API_KEY) reach Node-RED only this way, so osi-edge reads the
+// same file at start.
 var nodeRedEnvProtected = map[string]bool{
 	"DEVICE_EUI":                  true,
 	"DEVICE_EUI_SOURCE":           true,
 	"DEVICE_EUI_CONFIDENCE":       true,
 	"DEVICE_EUI_LAST_VERIFIED_AT": true,
 	"LINK_GATEWAY_DEVICE_EUI":     true,
+	// node-red.init exports it empty on an unlinked gateway (#766); the env
+	// file must never refill it and bring cloud reporting back.
+	"DEVICE_MQTT_PASSWORD": true,
 }
 
 func loadNodeRedEnvFile(path string) error {

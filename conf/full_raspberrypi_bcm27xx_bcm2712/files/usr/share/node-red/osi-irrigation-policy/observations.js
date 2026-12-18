@@ -47,10 +47,11 @@ function hasFault(row, selectedChannel) {
 async function chameleonEligibility(db, device, dueMs, selectedChannel) {
   if (Number(device.chameleon_enabled) !== 1) return { eligible: false, reason: 'sensor_not_enabled' };
   const rows = await all(db,
-    'SELECT calibration_status, i2c_missing, timeout, temp_fault, id_fault, ch1_open, ch2_open, ch3_open, data_invalid, comp_pending, recorded_at, id FROM chameleon_readings WHERE deveui = ? AND (julianday(recorded_at) <= julianday(?) OR julianday(recorded_at) IS NULL) ORDER BY CASE WHEN julianday(recorded_at) IS NULL THEN 1 ELSE 0 END DESC, julianday(recorded_at) DESC, id DESC LIMIT 1',
+    'SELECT calibration_status, CASE WHEN payload_version IS NULL OR payload_version IN (1, 2) THEN 1 ELSE 0 END AS version_ok, i2c_missing, timeout, temp_fault, id_fault, ch1_open, ch2_open, ch3_open, data_invalid, comp_pending, recorded_at, id FROM chameleon_readings WHERE deveui = ? AND (julianday(recorded_at) <= julianday(?) OR julianday(recorded_at) IS NULL) ORDER BY CASE WHEN julianday(recorded_at) IS NULL THEN 1 ELSE 0 END DESC, julianday(recorded_at) DESC, id DESC LIMIT 1',
     [device.deveui, new Date(dueMs).toISOString()]);
   const latest = rows[0];
   if (latest && parseInstant(latest.recorded_at) == null) return { eligible: false, reason: 'invalid_health_timestamp' };
+  if (latest && Number(latest.version_ok) === 0) return { eligible: false, reason: 'payload_version_unqualified' };
   if (!latest || latest.calibration_status !== 'calibrated') return { eligible: false, reason: 'calibration_unavailable' };
   if (hasFault(latest, selectedChannel)) return { eligible: false, reason: 'sensor_fault' };
   return { eligible: true };
@@ -128,6 +129,8 @@ function normalizedSamples(rows, dueMs, windowMinutes) {
   for (const row of rows || []) {
     const atMs = parseInstant(row.recorded_at);
     if (atMs == null || atMs > dueMs || atMs < lower) continue;
+    // An unqualified Chameleon row is not evidence and must not displace a qualified row at its instant.
+    if (Number(row.chameleon_ineligible) === 1) continue;
     const previous = best.get(atMs);
     if (!previous || (Number(row.id) || 0) >= (Number(previous.id) || 0)) {
       best.set(atMs, {
@@ -155,7 +158,8 @@ async function readSoilSource(db, source, condition, policyZoneId, dueMs, window
   if (!expression) return { ...result, reason: 'channel_not_allowed' };
   const samples = await all(db,
     `SELECT dd.id, dd.deveui, dd.recorded_at, ${expression} AS value,
-      CASE WHEN EXISTS (SELECT 1 FROM watermark_readings wr WHERE wr.device_data_id = dd.id) THEN 1 ELSE 0 END AS watermark_ineligible
+      CASE WHEN EXISTS (SELECT 1 FROM watermark_readings wr WHERE wr.device_data_id = dd.id) THEN 1 ELSE 0 END AS watermark_ineligible,
+      CASE WHEN EXISTS (SELECT 1 FROM chameleon_reading_links crl JOIN chameleon_readings cr ON cr.id = crl.chameleon_reading_id WHERE crl.device_data_id = dd.id AND cr.payload_version IS NOT NULL AND cr.payload_version NOT IN (1, 2)) THEN 1 ELSE 0 END AS chameleon_ineligible
       FROM device_data dd
       WHERE dd.deveui = ? AND julianday(dd.recorded_at) >= julianday(?) AND julianday(dd.recorded_at) <= julianday(?)`,
     [normalized.device_eui, new Date(dueMs - windowMinutes * 60 * 1000).toISOString(), new Date(dueMs).toISOString()]);

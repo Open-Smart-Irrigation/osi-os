@@ -19,14 +19,8 @@ const REQUIRED_ENDPOINTS = [
   ['GET', '/api/history/zones/:zoneId/export.csv'],
   ['GET', '/api/history/export.csv'],
   ['GET', '/api/history/zones/:zoneId/cards/:cardId/data'],
-  ['GET', '/api/history/zones/:zoneId/cards/:cardId/advanced'],
   ['GET', '/api/history/gateways/:gatewayEui/cards'],
   ['GET', '/api/history/gateways/:gatewayEui/cards/:cardId/data'],
-  ['GET', '/api/history/gateways/:gatewayEui/cards/:cardId/advanced'],
-  ['GET', '/api/history/workspaces'],
-  ['POST', '/api/history/workspaces'],
-  ['PUT', '/api/history/workspaces/:id'],
-  ['DELETE', '/api/history/workspaces/:id'],
   ['PUT', '/api/history/zones/:zoneId/cards/:cardId/preferences'],
   ['POST', '/api/history/zones/:zoneId/cards/:cardId/opened'],
   ['PUT', '/api/history/gateways/:gatewayEui/cards/:cardId/preferences'],
@@ -34,10 +28,7 @@ const REQUIRED_ENDPOINTS = [
   ['POST', '/api/history/rollups/run'],
   ['GET', '/api/system/features'],
   ['GET', '/api/analysis/channels'],
-  ['POST', '/api/analysis/series'],
-  ['GET', '/api/analysis/views'],
-  ['POST', '/api/analysis/views'],
-  ['DELETE', '/api/analysis/views/:id']
+  ['POST', '/api/analysis/series']
 ].map(([method, url]) => ({ method, url }));
 
 const REQUIRED_ENDPOINT_KEYS = new Set(REQUIRED_ENDPOINTS.map(endpointKey));

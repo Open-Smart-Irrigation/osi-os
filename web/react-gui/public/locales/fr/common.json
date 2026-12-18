@@ -61,6 +61,9 @@
       "openNetwork": "Ouvrir la vue Réseau",
       "networkDisabled": "La vue Réseau est désactivée sur cette passerelle.",
       "networkLoading": "La disponibilité de la vue Réseau est encore en cours de chargement.",
+      "clear": "Effacer la sélection",
+      "countLabel": "{{count}} séries sur {{max}} sélectionnées",
+      "limit": "Maximum {{max}} séries affichables. Retirez-en une pour en ajouter une autre.",
       "reason": {
         "unsupported": "Non pris en charge",
         "available_no_recent_data": "Aucune donnée récente disponible"
@@ -91,6 +94,12 @@
     },
     "toggle": {
       "normalize": "Normaliser"
+    },
+    "chartMode": {
+      "label": "Graphiques de la vue Données",
+      "simple": "Simple",
+      "advanced": "Avancé",
+      "help": "Simple empile les séries choisies par unité, quels que soient les appareils et les zones. Avancé ajoute à la vue Données les commandes de disposition, de corrélation et de normalisation."
     },
     "export": {
       "label": "Exporter",

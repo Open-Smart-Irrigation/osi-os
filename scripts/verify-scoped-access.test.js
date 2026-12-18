@@ -896,6 +896,36 @@ function journalModulesRootWith(patch) {
   return root;
 }
 
+test('the closed Journal gate detects database activity despite an unchanged 404', async (t) => {
+  const gate = '    if (!userSurface) {';
+  const open = "      db = new options.Database('/data/db/farming.db');";
+  const mutations = [
+    { name: 'database open alone', code: open, failure: /journal gate: .*opens a database/ },
+    {
+      name: 'scope-resolution read',
+      code: open + "\n      await db.get('SELECT user_uuid FROM users WHERE id = ?', [1]);",
+      failure: /journal gate: .*resolution-read SELECT user_uuid FROM users/,
+    },
+  ];
+
+  for (const { name, code, failure } of mutations) {
+    await t.test(name, async (subtest) => {
+      const modulesRoot = journalModulesRootWith((source) => {
+        assert.ok(source.includes(gate), 'the shipped Journal handler has a closed-gate branch');
+        return source.replace(gate, gate + '\n' + code);
+      });
+      subtest.after(() => fs.rmSync(modulesRoot, { recursive: true, force: true }));
+      const failures = await findFailures(loadFlows(), 'mutation', ALLOWLIST, {
+        only: new Set(['journal-catalog-get-http']),
+        modulesRoot,
+      });
+      const report = failures.join('\n');
+      assert.match(report, failure);
+      assert.doesNotMatch(report, /journal gate: expected one 404/);
+    });
+  }
+});
+
 test('the grantee plot-group run catches a missing group ownership rule (#418) on its own', async (t) => {
   const rule = 'if (caller.scoped && principal.owner_user_uuid !== caller.author_principal_uuid) {';
   const modulesRoot = journalModulesRootWith((source) => {

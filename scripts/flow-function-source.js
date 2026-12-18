@@ -15,7 +15,14 @@ function delegated(node, nodeRedRoot) {
 }
 function functionSource(node, nodeRedRoot) {
   const entry = delegated(node, nodeRedRoot);
-  return entry ? entry.source : String(node.func || '');
+  if (!entry) return String(node.func || '');
+  // The dailyTick gate delegates unmarked messages to the original zone SQL.
+  // Inspect both functions without changing what inlineForMutation executes.
+  if (entry.fn.name === 'buildZonesQuery') {
+    const queries = require(path.join(nodeRedRoot, 'osi-daily-scheduler/queries'));
+    return entry.source + '\n' + queries.buildZonesQuery.toString();
+  }
+  return entry.source;
 }
 function inlineForMutation(node, nodeRedRoot) {
   const entry = delegated(node, nodeRedRoot);

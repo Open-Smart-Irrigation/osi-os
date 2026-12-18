@@ -7,6 +7,89 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- On bcm2712 and bcm2709 the 06:00 irrigation check follows the saved gateway time zone (F-TZ-1).
+  With no saved zone it stays at 06:00 in the process time zone. A zone change
+  takes effect after one more check at the old time, and at the first new-zone
+  check a zone watered under 12 h earlier is skipped. Across that change-over,
+  two waterings can be as close as 12 h or as far apart as about 37 h (38 h
+  with `Antarctica/Troll`).
+
+### Upgrade notes
+- **Before the first bcm2712 or bcm2709 upgrade, read each gateway's saved and process time
+  zones.** A saved `UTC` on a process zone that is not UTC blocks the upgrade
+  until the owner's zone is confirmed. Upgrade and rollback stay outside 02:30
+  to 06:30 UTC, and each upgrade ends with a check for the `F-TZ-1: armed` log
+  line. The unchanged bcm2708 profile has no such line. Do not roll it back
+  for that reason. Do not re-save the Schedule time inject in the Node-RED editor.
+  Runbook: [daily check time zone](docs/operations/daily-check-zone.md).
+
+### Fixed
+- First-boot access point on a Pi 5. The Wi-Fi radio can appear after OpenWrt's
+  `wifi config` has run, and `99_config_chirpstack_ap` then found no wireless
+  configuration, exited 0 and was deleted, so the gateway kept the stock or an
+  empty SSID. The file now waits about 20 seconds at most for the radio, asking
+  `wifi config` for it, and otherwise exits 1 so OpenWrt keeps it and runs it
+  again at the next boot. A gateway whose SSID is neither empty nor `OpenWrt`
+  is left alone. A failed step no longer reports success, `wwan` is listed once
+  in the firewall zone on a retry, and the SSID is written last.
+- The firmware version a new gateway reports before a release writes one is
+  now 0.9.0 (`96_osi_server_config`, the `node-red.init` fallback and the login
+  screen). The Build Heartbeat fallback in `flows.json` follows in the pre-tag
+  flows edit.
+- First script upgrade of a 0.8.0 or 0.8.1 factory image. When the deploy was
+  killed after migration 0073 and the retry was cut before its next commit,
+  the boot approved the start of the old payload, whose boot node would
+  rewrite two triggers the migration had replaced. The boot now holds there,
+  as it does once a payload is linked. It holds as well when the schema the
+  old payload ran on cannot be established. The deploy no longer advises
+  removing the pending-switch record. While one exists and the capture of the
+  old files is lost, it refuses instead of capturing them again at the advanced
+  schema.
+- A deploy that exited on its own after an earlier one was cut dropped the list
+  of objects that earlier attempt had replaced. It now keeps that record when an
+  earlier attempt had advanced the database, and the boot holds until a deploy
+  completes. The boot also holds, linked or not,
+  when the recorded attempts do not reach back to the served payload's schema.
+- The cloud MQTT broker connection now verifies the server certificate
+  (`verifyservercert: true` on the "OSI Cloud Broker" node, both profiles).
+  Cloud REST traffic already verified. A gateway whose broker serves a
+  certificate the bundled Node root store does not verify stops reporting
+  over MQTT and retries automatically; it reconnects by itself once the
+  broker serves a verifying chain again.
+- Cloud endpoints require TLS. `osi-cloud-http` sends to an `http:` address
+  only for a loopback host (`127.0.0.0/8`, `::1`, `localhost`), and the zone
+  environment summary applies the same rule to its cloud call. Account link
+  refuses an `mqtt:`/`ws:` broker address outside loopback in the cloud's
+  reply, reading the address the way the MQTT client does as well. At start,
+  `node-red.init` uses a stored `ws://`/`mqtt://` broker address only for a
+  loopback host; the scheme is read without regard to letter case. For any
+  other value with a scheme that is not TLS it logs one warning and
+  `wss://<server_host>/mqtt` takes over. Without a `server_host`, the default
+  broker takes over only when the ignored address named the default broker's
+  host; otherwise the gateway gets the broker name that never resolves until
+  it is relinked, because its credential belongs to another cloud. A gateway
+  linked over a plain address before this change keeps its link and fails its
+  cloud requests until it is relinked with its `https` address; the first
+  refused request of a start logs that fix once.
+- Cloud broker fallback hardening. A stored broker value that `node-red.init`
+  does not use, whatever its form (no scheme, whitespace or a control
+  character included), now counts as refused: without a `server_host` the
+  default broker is used only when the value named the default broker's host,
+  letter case aside. Whenever a stored value is not used, a literal broker
+  address in an older `flows.json` is replaced by the broker chosen at start.
+  Account link refuses a broker address with whitespace or a control
+  character inside it.
+- A boot no longer waits on the Tailscale cleanup. The init file of tailscale
+  1.80.3-r1 runs `tailscaled --cleanup` before the daemon with no time limit,
+  at `START=80`, so a cleanup that did not return kept ChirpStack and
+  Node-RED from starting. OSI OS ships its own copy of the file: the cleanup is
+  cut short after 15 seconds, and the service starts at `START=99`, after
+  ChirpStack, Node-RED and osi-bootstrap.
+  `deploy.sh` installs the copy while a gateway's file still is the package
+  file, moves the boot link to `S99tailscale`, and does not restart Tailscale;
+  the change applies at the next boot. New images ship the copy.
+
 ---
 
 ## [0.8.3] — 2026-11-19

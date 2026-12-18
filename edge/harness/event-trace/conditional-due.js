@@ -17,7 +17,10 @@ const { startRadio } = require('./radio');
 const { firstTraceDifference } = require('./compare');
 
 const root = path.resolve(__dirname, '../../..');
-const oracleRef = '7f6fd15b9257faf396e1a50ef006e90b20a284d3';
+// The oracle commit is the one edge/reference.pin names. Evidence recorded
+// before the 306d0b9a merge was measured on 7f6fd15b9257faf396e1a50ef006e90b20a284d3.
+const oracleRef = fs.readFileSync(path.join(root, 'edge/reference.pin'), 'utf8').trim();
+assert.match(oracleRef, /^[0-9a-f]{40}$/, 'edge/reference.pin must hold one full commit id');
 // The landed writer merge. The missing-worker binary must carry this
 // revision. Earlier pins stay recorded for the evidence measured on them.
 const base = 'c34d2c9cd0cb5d82eda2e356e71ec6275fdd807a';

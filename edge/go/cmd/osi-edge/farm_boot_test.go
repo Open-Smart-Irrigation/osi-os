@@ -25,8 +25,8 @@ import (
 // only: a correct-seed pass here proves the gate, not full runtime admission.
 
 const (
-	farmBootSeedSHA     = "20f4275639b2df37f1be6ac47a4c25a5168485f05003b067e44623d8983d90e8"
-	farmBootManifestSHA = "718499a58952286f8cfdb9b75a383b227e39c96f92663b730f26b72eef15c8a7"
+	farmBootSeedSHA     = "f39018a1cc57b6b63ef59c49c8cf9da2014a6dadadbc2249272784a5b57d1cc0"
+	farmBootManifestSHA = "5c06e6fa111f9aa6c245a588440e3e439bed1af51edf42632b05df78c8d13c6c"
 	farmBootSeedPath    = "../../../../database/farming.db"
 	farmBootManifest    = "../../../../database/migrations/ordered/CHECKSUMS.json"
 )

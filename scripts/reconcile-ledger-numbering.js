@@ -282,15 +282,20 @@ async function applyRawMigrationSql(dbPath, { sql, risk }) {
 // migrationsDir in one test run) is therefore a cache HIT that reuses file
 // paths anchored under whichever scratchRoot was passed on the FIRST call
 // ever made for that dir. Those files must outlive any single call, so they
-// are kept in one process-lifetime scratch directory that is never deleted —
-// the same (undeleted) contract baseline-existing-db.js's own scratchRoot
-// already relies on; runReconcile's per-call scratchRoot (which IS cleaned
-// up) is used only for the ephemeral structural-proof copies below, never
-// for the reference chain itself.
+// are kept in one process-lifetime scratch directory, removed when the process
+// exits (#448; on a gateway os.tmpdir() is RAM), as runner.js's
+// graceScratchRoot does. A signal or a kill skips 'exit' and leaves the
+// directory behind. runReconcile's per-call scratchRoot holds only the
+// structural-proof copies below, never the reference chain itself.
 let referenceScratchRoot = null;
 function getReferenceScratchRoot() {
-  if (!referenceScratchRoot) referenceScratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-reconcile-refchain-'));
-  return referenceScratchRoot;
+  if (referenceScratchRoot) return referenceScratchRoot;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-reconcile-refchain-'));
+  process.once('exit', () => {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { console.error(`[reconcile] could not remove ${dir}: ${e && e.message ? e.message : e}`); }
+  });
+  referenceScratchRoot = dir;
+  return dir;
 }
 
 // "reference(n)" means "a DB with every migration whose version <= n
@@ -458,6 +463,29 @@ async function applyRemap(runner, rows) {
   return { remapped: remapped.length };
 }
 
+// The "<head>|<v:c,v:c,...>" string deploy.sh's schema_compatibility_metadata
+// will read once applyRemap commits <rows>: the applied rows, each remapped row
+// at its target version and checksum (inserted 'applied'), ordered by version.
+function plannedSchemaMetadata(rows) {
+  const applied = [];
+  for (const r of rows) {
+    if (r.decision === 'remap') applied.push({ version: r.target.version, checksum: r.target.checksum });
+    else if (r.status === 'applied') applied.push({ version: r.version, checksum: r.checksum });
+  }
+  applied.sort((a, b) => a.version - b.version);
+  const head = applied.length ? applied[applied.length - 1].version : 0;
+  return `${head}|${applied.map((r) => `${r.version}:${r.checksum}`).join(',')}`;
+}
+
+// #759: written before the remap commits, so a deploy cut while this tool
+// still runs (restamp, self-check) can tell that the only change to the
+// database is this ledger rewrite and return to the payload it found.
+function writePlannedSchema(file, rows) {
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, `${plannedSchemaMetadata(rows)}\n`);
+  fs.renameSync(tmp, file);
+}
+
 // Orchestrates one full reconcile run against a real DB path: read ledger,
 // classify, and — only in apply mode, and only if nothing refused — back up,
 // remap, re-stamp fingerprints, and self-check with
@@ -470,9 +498,10 @@ async function runReconcile({
   backupDir = null,
   apply = false,
   writersStopped = false,
+  plannedSchemaOut = null,
   log = console.error,
 } = {}) {
-  if (!dbPath) throw new Error('usage: reconcile-ledger-numbering.js <db> [--migrations-dir <dir>] [--backup-dir <dir>] [--report|--apply]');
+  if (!dbPath) throw new Error('usage: reconcile-ledger-numbering.js <db> [--migrations-dir <dir>] [--backup-dir <dir>] [--planned-schema-out <file>] [--report|--apply]');
   if (!fs.existsSync(dbPath)) {
     throw new Error(`refusing: database file does not exist: ${dbPath}`);
   }
@@ -511,6 +540,7 @@ async function runReconcile({
     const backupPath = offDeviceBackup(dbPath, backupDir);
     log(`[reconcile] persistent pre-reconciliation backup: ${backupPath} (fsync'd, integrity ok)`);
 
+    if (plannedSchemaOut) writePlannedSchema(plannedSchemaOut, rows);
     const { remapped } = await applyRemap(runner, rows);
     log(`[reconcile] remapped ${remapped} ledger row(s)`);
     await syncFingerprints(runner);
@@ -611,6 +641,7 @@ function parseArgs(argv) {
     migrationsDir: DEFAULT_MIGRATIONS_DIR,
     fixturesDir: DEFAULT_FIXTURES_DIR,
     backupDir: null,
+    plannedSchemaOut: null,
     apply: false,
     clearRepairRequired: false,
     json: false,
@@ -620,6 +651,7 @@ function parseArgs(argv) {
     if (a === '--migrations-dir') opts.migrationsDir = path.resolve(argv[++i] || '');
     else if (a === '--fixtures-dir') opts.fixturesDir = path.resolve(argv[++i] || '');
     else if (a === '--backup-dir') opts.backupDir = argv[++i];
+    else if (a === '--planned-schema-out') opts.plannedSchemaOut = argv[++i];
     else if (a === '--apply') opts.apply = true;
     else if (a === '--report') opts.apply = false;
     else if (a === '--clear-repair-required') opts.clearRepairRequired = true;
@@ -661,6 +693,7 @@ module.exports = {
   resolveStructuralProofs,
   classifyLedger,
   applyRemap,
+  plannedSchemaMetadata,
   verifyReconciliationConsistency,
   runReconcile,
   clearRepairRequired,

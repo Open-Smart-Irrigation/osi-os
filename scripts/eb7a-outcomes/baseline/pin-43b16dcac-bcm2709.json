@@ -1,0 +1,2065 @@
+{
+  "profile": "bcm2709",
+  "fixtures": {
+    "cloud-accepted-is-pending": {
+      "seeds": {
+        "cloud_receipt": "hand-supplied",
+        "edge_owner_read": "producer readback"
+      },
+      "raw": {
+        "owners": 0
+      }
+    },
+    "edge-reservation-is-not-queue": {
+      "seeds": {
+        "reservation": "producer (reserveValveCommand)",
+        "snapshot_control": "producer (captureEffectSnapshot)"
+      },
+      "raw": {
+        "reserved": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:02:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {}
+        },
+        "with_snapshot": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:02:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T05:00:00.000Z",
+              "future_effect_end": "2026-11-20T05:33:00.000Z",
+              "queue_expires_at": "2026-11-20T05:31:00.000Z",
+              "timing_contract": null
+            }
+          }
+        }
+      }
+    },
+    "enqueue-receipt-is-not-open": {
+      "seeds": {
+        "enqueue": "producer (executeValveAttempt, transport double)",
+        "bookkeeping_failure": "harness-injected fault"
+      },
+      "raw": {
+        "accepted": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:02:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T05:00:00.000Z",
+              "future_effect_end": "2026-11-20T05:33:00.000Z",
+              "queue_expires_at": "2026-11-20T05:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T05:00:00.000Z",
+            "attempted_at": "2026-11-20T05:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T05:00:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T05:00:01.000Z"
+          }
+        },
+        "result": {
+          "accepted": true,
+          "phase": "ACCEPTED",
+          "queue_id": "queue-1"
+        }
+      }
+    },
+    "lost-enqueue-reply": {
+      "seeds": {
+        "attempt": "producer (executeValveAttempt, throwing transport double)",
+        "replay": "producer after SQLite reopen"
+      },
+      "raw": {
+        "after_timeout": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:02:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T05:00:00.000Z",
+              "future_effect_end": "2026-11-20T05:33:00.000Z",
+              "queue_expires_at": "2026-11-20T05:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "UNKNOWN",
+            "intent_at": "2026-11-20T05:00:00.000Z",
+            "attempted_at": "2026-11-20T05:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T05:00:00.000Z",
+            "error": "rpc deadline exceeded",
+            "unknown_at": "2026-11-20T05:00:01.000Z"
+          }
+        },
+        "after_replay": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:02:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T05:00:00.000Z",
+              "future_effect_end": "2026-11-20T05:33:00.000Z",
+              "queue_expires_at": "2026-11-20T05:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "UNKNOWN",
+            "intent_at": "2026-11-20T05:00:00.000Z",
+            "attempted_at": "2026-11-20T05:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T05:00:00.000Z",
+            "error": "rpc deadline exceeded",
+            "unknown_at": "2026-11-20T05:00:01.000Z"
+          }
+        }
+      }
+    },
+    "crash-after-possible-enqueue": {
+      "seeds": {
+        "crash": "harness-injected kill inside the RPC; durable rows from the producer",
+        "conditional_recovery": "producer (recoverValveCommand), not the policy worker"
+      },
+      "raw": {
+        "ordinary": {
+          "before_restart": {
+            "command_id": "cmd-1",
+            "device_eui": "0016C001F1000001",
+            "commanded_at": "2026-11-20T05:00:00.000Z",
+            "commanded_duration_seconds": 120,
+            "expected_close_at": "2026-11-20T05:02:00.000Z",
+            "observed_open_at": null,
+            "observed_close_at": null,
+            "reconciliation_state": "PENDING_OBSERVATION",
+            "cancel_reason": null,
+            "trigger": null,
+            "expectation_id": "owner-1",
+            "transport": {
+              "effect_snapshot": {
+                "effect_class": "SELF_CLOSING_OPEN",
+                "anchor_at": "2026-11-20T05:00:00.000Z",
+                "future_effect_end": "2026-11-20T05:33:00.000Z",
+                "queue_expires_at": "2026-11-20T05:31:00.000Z",
+                "timing_contract": null
+              },
+              "phase": "ATTEMPTED",
+              "intent_at": "2026-11-20T05:00:00.000Z",
+              "attempted_at": "2026-11-20T05:00:00.000Z",
+              "enqueue_timeout_ms": 20000,
+              "attempt_receipt": {
+                "boot_id": "eb7a-boot-ordinary",
+                "uptime_ms": 0
+              },
+              "attempt_trusted_at": "2026-11-20T05:00:00.000Z"
+            }
+          },
+          "after": {
+            "command_id": "cmd-1",
+            "device_eui": "0016C001F1000001",
+            "commanded_at": "2026-11-20T05:00:00.000Z",
+            "commanded_duration_seconds": 120,
+            "expected_close_at": "2026-11-20T05:02:00.000Z",
+            "observed_open_at": null,
+            "observed_close_at": null,
+            "reconciliation_state": "PENDING_OBSERVATION",
+            "cancel_reason": null,
+            "trigger": null,
+            "expectation_id": "owner-1",
+            "transport": {
+              "effect_snapshot": {
+                "effect_class": "SELF_CLOSING_OPEN",
+                "anchor_at": "2026-11-20T05:00:00.000Z",
+                "future_effect_end": "2026-11-20T05:33:00.000Z",
+                "queue_expires_at": "2026-11-20T05:31:00.000Z",
+                "timing_contract": null
+              },
+              "phase": "ATTEMPTED",
+              "intent_at": "2026-11-20T05:00:00.000Z",
+              "attempted_at": "2026-11-20T05:00:00.000Z",
+              "enqueue_timeout_ms": 20000,
+              "attempt_receipt": {
+                "boot_id": "eb7a-boot-ordinary",
+                "uptime_ms": 0
+              },
+              "attempt_trusted_at": "2026-11-20T05:00:00.000Z"
+            }
+          }
+        },
+        "conditional": {
+          "before_restart": {
+            "command_id": "cmd-1",
+            "device_eui": "0016C001F1000001",
+            "commanded_at": "2026-11-20T05:00:00.000Z",
+            "commanded_duration_seconds": 120,
+            "expected_close_at": "2026-11-20T05:02:00.000Z",
+            "observed_open_at": null,
+            "observed_close_at": null,
+            "reconciliation_state": "PENDING_OBSERVATION",
+            "cancel_reason": null,
+            "trigger": null,
+            "expectation_id": "owner-1",
+            "transport": {
+              "effect_snapshot": {
+                "effect_class": "SELF_CLOSING_OPEN",
+                "anchor_at": "2026-11-20T05:00:00.000Z",
+                "future_effect_end": "2026-11-20T05:33:00.000Z",
+                "queue_expires_at": "2026-11-20T05:31:00.000Z",
+                "timing_contract": null
+              },
+              "phase": "ATTEMPTED",
+              "intent_at": "2026-11-20T05:00:00.000Z",
+              "attempted_at": "2026-11-20T05:00:00.000Z",
+              "enqueue_timeout_ms": 20000,
+              "attempt_receipt": {
+                "boot_id": "eb7a-boot-conditional",
+                "uptime_ms": 0
+              },
+              "attempt_trusted_at": "2026-11-20T05:00:00.000Z"
+            }
+          },
+          "after": {
+            "command_id": "cmd-1",
+            "device_eui": "0016C001F1000001",
+            "commanded_at": "2026-11-20T05:00:00.000Z",
+            "commanded_duration_seconds": 120,
+            "expected_close_at": "2026-11-20T05:02:00.000Z",
+            "observed_open_at": null,
+            "observed_close_at": null,
+            "reconciliation_state": "PENDING_OBSERVATION",
+            "cancel_reason": null,
+            "trigger": null,
+            "expectation_id": "owner-1",
+            "transport": {
+              "effect_snapshot": {
+                "effect_class": "SELF_CLOSING_OPEN",
+                "anchor_at": "2026-11-20T05:00:00.000Z",
+                "future_effect_end": "2026-11-20T05:33:00.000Z",
+                "queue_expires_at": "2026-11-20T05:31:00.000Z",
+                "timing_contract": null
+              },
+              "phase": "UNKNOWN",
+              "intent_at": "2026-11-20T05:00:00.000Z",
+              "attempted_at": "2026-11-20T05:00:00.000Z",
+              "enqueue_timeout_ms": 20000,
+              "attempt_receipt": {
+                "boot_id": "eb7a-boot-conditional",
+                "uptime_ms": 0
+              },
+              "attempt_trusted_at": "2026-11-20T05:00:00.000Z",
+              "recovered_at": "2026-11-20T05:01:00.000Z"
+            }
+          }
+        }
+      }
+    },
+    "queue-absence-is-not-delivery": {
+      "seeds": {
+        "accepted_owner": "producer (executeValveAttempt, queue-1)",
+        "queue_read": "transport double read; queue contents test-supplied"
+      },
+      "raw": {
+        "accepted": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:02:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T05:00:00.000Z",
+              "future_effect_end": "2026-11-20T05:33:00.000Z",
+              "queue_expires_at": "2026-11-20T05:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T05:00:00.000Z",
+            "attempted_at": "2026-11-20T05:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T05:00:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T05:00:01.000Z"
+          }
+        },
+        "read": {
+          "device_eui": "0016C001F1000001",
+          "readable": true,
+          "items": [],
+          "read_at": "2026-11-20T05:01:00.000Z"
+        }
+      }
+    },
+    "open-then-closed": {
+      "seeds": {
+        "owner": "producer (executeValveAttempt)",
+        "reports": "producer (recordValveObservation, trusted runtime clock double)"
+      },
+      "raw": {
+        "running": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T06:00:00.000Z",
+          "commanded_duration_seconds": 600,
+          "expected_close_at": "2026-11-20T06:10:00.000Z",
+          "observed_open_at": "2026-11-20T06:01:00.000Z",
+          "observed_close_at": null,
+          "reconciliation_state": "OBSERVED_RUNNING",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T06:00:00.000Z",
+              "future_effect_end": "2026-11-20T06:41:00.000Z",
+              "queue_expires_at": "2026-11-20T06:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T06:00:00.000Z",
+            "attempted_at": "2026-11-20T06:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T06:00:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T06:00:01.000Z",
+            "observation": {
+              "source": "explicit_report",
+              "report_only": false,
+              "proof": {
+                "checked_at": "2026-11-20T06:01:01.000Z",
+                "boot_id": "eb7a-boot",
+                "uptime_ms": 61000
+              },
+              "observed_at": "2026-11-20T06:01:00.000Z"
+            }
+          }
+        },
+        "complete": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T06:00:00.000Z",
+          "commanded_duration_seconds": 600,
+          "expected_close_at": "2026-11-20T06:10:00.000Z",
+          "observed_open_at": "2026-11-20T06:01:00.000Z",
+          "observed_close_at": "2026-11-20T06:11:00.000Z",
+          "reconciliation_state": "OBSERVED_COMPLETE",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T06:00:00.000Z",
+              "future_effect_end": "2026-11-20T06:41:00.000Z",
+              "queue_expires_at": "2026-11-20T06:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T06:00:00.000Z",
+            "attempted_at": "2026-11-20T06:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T06:00:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T06:00:01.000Z",
+            "observation": {
+              "source": "explicit_report",
+              "report_only": false,
+              "proof": {
+                "checked_at": "2026-11-20T06:11:01.000Z",
+                "boot_id": "eb7a-boot",
+                "uptime_ms": 661000
+              },
+              "observed_at": "2026-11-20T06:11:00.000Z"
+            }
+          }
+        },
+        "report_kinds": [
+          "owner",
+          "closed"
+        ]
+      }
+    },
+    "close-owner-observed": {
+      "seeds": {
+        "owner": "producer (executeValveAttempt, CLOSE frame)",
+        "report": "producer (observeClosedEvidence)"
+      },
+      "raw": {
+        "before": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T06:00:00.000Z",
+          "commanded_duration_seconds": 0,
+          "expected_close_at": "2026-11-20T06:00:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "CLOSE_ONLY",
+              "anchor_at": "2026-11-20T06:00:00.000Z",
+              "future_effect_end": "2026-11-20T06:31:00.000Z",
+              "queue_expires_at": "2026-11-20T06:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T06:00:00.000Z",
+            "attempted_at": "2026-11-20T06:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T06:00:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T06:00:01.000Z"
+          }
+        },
+        "after": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T06:00:00.000Z",
+          "commanded_duration_seconds": 0,
+          "expected_close_at": "2026-11-20T06:00:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": "2026-11-20T06:01:00.000Z",
+          "reconciliation_state": "OBSERVED_CLOSED",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "CLOSE_ONLY",
+              "anchor_at": "2026-11-20T06:00:00.000Z",
+              "future_effect_end": "2026-11-20T06:31:00.000Z",
+              "queue_expires_at": "2026-11-20T06:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T06:00:00.000Z",
+            "attempted_at": "2026-11-20T06:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T06:00:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T06:00:01.000Z",
+            "closed_observation": {
+              "observed_state": "CLOSED",
+              "observed_at": "2026-11-20T06:01:00.000Z",
+              "receipt": {
+                "boot_id": "eb7a-boot",
+                "uptime_ms": 61000
+              },
+              "event_identity": "report-close-1"
+            }
+          }
+        },
+        "quiesced": 1
+      }
+    },
+    "stale-pending-observation": {
+      "seeds": {
+        "owner": "producer (executeValveAttempt); anchor chosen so the snapshot deadline equals the fixture context",
+        "monitor": "producer (runReconciliationTick)"
+      },
+      "raw": {
+        "before": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:42:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:44:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T05:42:00.000Z",
+              "future_effect_end": "2026-11-20T06:15:00.000Z",
+              "queue_expires_at": "2026-11-20T06:13:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T05:42:00.000Z",
+            "attempted_at": "2026-11-20T05:42:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T05:42:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T05:42:01.000Z"
+          }
+        },
+        "after": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:42:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:44:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "STALE_NO_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T05:42:00.000Z",
+              "future_effect_end": "2026-11-20T06:15:00.000Z",
+              "queue_expires_at": "2026-11-20T06:13:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T05:42:00.000Z",
+            "attempted_at": "2026-11-20T05:42:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T05:42:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T05:42:01.000Z"
+          }
+        }
+      }
+    },
+    "stale-observed-running": {
+      "seeds": {
+        "owner": "producer (executeValveAttempt + recordValveObservation OPEN); anchor chosen so the snapshot deadline equals the fixture context",
+        "monitor": "producer (runReconciliationTick)"
+      },
+      "raw": {
+        "before": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:42:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:44:00.000Z",
+          "observed_open_at": "2026-11-20T05:50:00.000Z",
+          "observed_close_at": null,
+          "reconciliation_state": "OBSERVED_RUNNING",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T05:42:00.000Z",
+              "future_effect_end": "2026-11-20T06:15:00.000Z",
+              "queue_expires_at": "2026-11-20T06:13:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T05:42:00.000Z",
+            "attempted_at": "2026-11-20T05:42:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T05:42:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T05:42:01.000Z",
+            "observation": {
+              "source": "explicit_report",
+              "report_only": false,
+              "proof": {
+                "checked_at": "2026-11-20T05:50:01.000Z",
+                "boot_id": "eb7a-boot",
+                "uptime_ms": 481000
+              },
+              "observed_at": "2026-11-20T05:50:00.000Z"
+            }
+          }
+        },
+        "after": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:42:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:44:00.000Z",
+          "observed_open_at": "2026-11-20T05:50:00.000Z",
+          "observed_close_at": null,
+          "reconciliation_state": "STALE_OPEN_OBSERVED",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T05:42:00.000Z",
+              "future_effect_end": "2026-11-20T06:15:00.000Z",
+              "queue_expires_at": "2026-11-20T06:13:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T05:42:00.000Z",
+            "attempted_at": "2026-11-20T05:42:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T05:42:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T05:42:01.000Z",
+            "observation": {
+              "source": "explicit_report",
+              "report_only": false,
+              "proof": {
+                "checked_at": "2026-11-20T05:50:01.000Z",
+                "boot_id": "eb7a-boot",
+                "uptime_ms": 481000
+              },
+              "observed_at": "2026-11-20T05:50:00.000Z"
+            }
+          }
+        }
+      }
+    },
+    "stale-boundary-inclusive": {
+      "seeds": {
+        "owner": "producer (executeValveAttempt); anchor chosen so the snapshot deadline equals the fixture context",
+        "monitor": "producer (runReconciliationTick)"
+      },
+      "raw": {
+        "before": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:42:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:44:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T05:42:00.000Z",
+              "future_effect_end": "2026-11-20T06:15:00.000Z",
+              "queue_expires_at": "2026-11-20T06:13:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T05:42:00.000Z",
+            "attempted_at": "2026-11-20T05:42:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T05:42:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T05:42:01.000Z"
+          }
+        },
+        "after": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:42:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:44:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T05:42:00.000Z",
+              "future_effect_end": "2026-11-20T06:15:00.000Z",
+              "queue_expires_at": "2026-11-20T06:13:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T05:42:00.000Z",
+            "attempted_at": "2026-11-20T05:42:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "eb7a-boot",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T05:42:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T05:42:01.000Z"
+          }
+        }
+      }
+    },
+    "no-deadline-does-not-age-out": {
+      "seeds": {
+        "owner": "producer (reserveValveCommand CLOSE; legacy control: reserveValveCommand)",
+        "monitor": "producer (runReconciliationTick)"
+      },
+      "raw": {
+        "before": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:00:00.000Z",
+          "commanded_duration_seconds": 0,
+          "expected_close_at": "2026-11-20T05:00:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {}
+        },
+        "after": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:00:00.000Z",
+          "commanded_duration_seconds": 0,
+          "expected_close_at": "2026-11-20T05:00:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {}
+        },
+        "legacy_aged": {
+          "command_id": "cmd-2",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:02:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "STALE_NO_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {}
+        },
+        "legacy_before": {
+          "command_id": "cmd-2",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T05:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T05:02:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {}
+        }
+      }
+    },
+    "duplicate-reordered-reports": {
+      "raw": {
+        "reports": [
+          {
+            "id": "report-2",
+            "position": "CLOSED",
+            "kind": "closed"
+          },
+          {
+            "id": "report-1",
+            "position": "OPEN",
+            "kind": "stale"
+          },
+          {
+            "id": "report-2",
+            "position": "CLOSED",
+            "kind": "duplicate"
+          }
+        ],
+        "owner_rows": 0,
+        "rows": []
+      }
+    },
+    "ordinary-cancel-can-still-water": {
+      "seeds": {
+        "owner": "producer (executeValveAttempt)",
+        "radio_fetch": "harness: queue emptied after the first read",
+        "open_report": "producer (recordValveObservation kind owner)",
+        "occurrence": "none"
+      },
+      "raw": {
+        "result": {
+          "ok": true,
+          "downlinks": [],
+          "expectationId": "exp-1",
+          "previousState": "PENDING_OBSERVATION",
+          "reason": "operator",
+          "queueScope": "target_only",
+          "queueItemsKept": 0,
+          "queueItemsLost": 0,
+          "droppedOpens": {
+            "count": 0,
+            "expectationIds": []
+          },
+          "outcome": "cancelled",
+          "pending": false,
+          "collateral": null,
+          "transport_uncertain": false,
+          "timestamp": "2026-11-20T06:01:00.000Z"
+        },
+        "thrown": null,
+        "calls": [
+          {
+            "phase": "cancel",
+            "call": "getDeviceQueue",
+            "eui": "0016C001F1000001",
+            "returned": [
+              {
+                "id": "queue-1",
+                "fPort": 2,
+                "hex": "4102"
+              }
+            ]
+          },
+          {
+            "phase": "cancel",
+            "call": "flushDeviceQueue",
+            "eui": "0016C001F1000001",
+            "fails": false
+          }
+        ],
+        "row_after_cancel": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T06:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T06:02:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "CANCELLED",
+          "cancel_reason": "operator",
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T06:00:00.000Z",
+              "future_effect_end": "2026-11-20T06:33:00.000Z",
+              "queue_expires_at": "2026-11-20T06:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T06:00:00.000Z",
+            "attempted_at": "2026-11-20T06:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "r13-ord",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T06:00:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T06:00:01.000Z"
+          }
+        },
+        "row_after_report": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T06:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T06:02:00.000Z",
+          "observed_open_at": "2026-11-20T06:01:30.000Z",
+          "observed_close_at": null,
+          "reconciliation_state": "OBSERVED_RUNNING",
+          "cancel_reason": "operator",
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T06:00:00.000Z",
+              "future_effect_end": "2026-11-20T06:33:00.000Z",
+              "queue_expires_at": "2026-11-20T06:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T06:00:00.000Z",
+            "attempted_at": "2026-11-20T06:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "r13-ord",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T06:00:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T06:00:01.000Z",
+            "observation": {
+              "source": "explicit_report",
+              "report_only": false,
+              "proof": {
+                "checked_at": "2026-11-20T06:01:31.000Z",
+                "boot_id": "r13-ord",
+                "uptime_ms": 91000
+              },
+              "observed_at": "2026-11-20T06:01:30.000Z"
+            }
+          }
+        },
+        "warns": []
+      }
+    },
+    "conditional-cancel-handoff-race": {
+      "seeds": {
+        "owner": "producer (executeValveAttempt)",
+        "occurrence": "hand-seeded (SENT)",
+        "radio_fetch": "harness"
+      },
+      "raw": {
+        "result": {
+          "downlinks": [],
+          "expectationId": "exp-1",
+          "previousState": "PENDING_OBSERVATION",
+          "reason": "operator",
+          "timestamp": "2026-11-20T06:01:00.000Z",
+          "ok": false,
+          "error": "actuation_handed_off",
+          "permanent": true,
+          "outcome": "handed_off",
+          "pending": true,
+          "uncertainty": null,
+          "queueScope": "full_flush",
+          "queueItemsKept": 0,
+          "queueItemsLost": 0,
+          "droppedOpens": {
+            "count": 0,
+            "expectationIds": []
+          },
+          "collateral": []
+        },
+        "thrown": null,
+        "calls": [
+          {
+            "phase": "cancel",
+            "call": "getDeviceQueue",
+            "eui": "0016C001F1000001",
+            "returned": [
+              {
+                "id": "queue-1",
+                "fPort": 2,
+                "hex": "4102"
+              }
+            ]
+          },
+          {
+            "phase": "cancel",
+            "call": "flushDeviceQueue",
+            "eui": "0016C001F1000001",
+            "fails": false
+          }
+        ],
+        "row_after": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T06:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T06:02:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T06:00:00.000Z",
+              "future_effect_end": "2026-11-20T06:33:00.000Z",
+              "queue_expires_at": "2026-11-20T06:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "UNKNOWN",
+            "intent_at": "2026-11-20T06:00:00.000Z",
+            "attempted_at": "2026-11-20T06:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "r13-race",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T06:00:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T06:00:01.000Z",
+            "invalidated_by_flush": "<flush id>",
+            "invalidated_at": "2026-11-20T06:01:00.000Z",
+            "first_invalidated_by_flush": "<flush id>",
+            "unsent_in_snapshot": true
+          }
+        },
+        "warns": []
+      }
+    },
+    "conditional-cancel-never-sent": {
+      "seeds": {
+        "owner": "producer (reserveValveCommand; captureEffectSnapshot for the second variant); INTENT variant hand-set as the fixture context says",
+        "occurrence": "hand-seeded (SENT)"
+      },
+      "raw": {
+        "intent_only_hand_seeded": {
+          "result": {
+            "ok": true,
+            "downlinks": [],
+            "expectationId": "exp-1",
+            "previousState": "PENDING_OBSERVATION",
+            "reason": "operator",
+            "queueScope": "not_queued",
+            "queueItemsKept": 0,
+            "queueItemsLost": 0,
+            "droppedOpens": {
+              "count": 0,
+              "expectationIds": []
+            },
+            "chirpstackQueueStatus": null,
+            "outcome": "cancelled",
+            "pending": false,
+            "collateral": [],
+            "transport_uncertain": false,
+            "timestamp": "2026-11-20T06:01:00.000Z"
+          },
+          "thrown": null,
+          "calls": [],
+          "row_after": {
+            "command_id": "cmd-1",
+            "device_eui": "0016C001F1000001",
+            "commanded_at": "2026-11-20T06:00:00.000Z",
+            "commanded_duration_seconds": 120,
+            "expected_close_at": "2026-11-20T06:02:00.000Z",
+            "observed_open_at": null,
+            "observed_close_at": null,
+            "reconciliation_state": "CANCELLED",
+            "cancel_reason": "operator",
+            "trigger": null,
+            "expectation_id": "owner-1",
+            "transport": {
+              "phase": "enqueue_failed_before_acceptance",
+              "intent_at": "2026-11-20T06:00:00.000Z",
+              "cancelled_before_send_at": "2026-11-20T06:01:00.000Z"
+            }
+          }
+        },
+        "reservation_with_snapshot_producer": {
+          "result": {
+            "ok": true,
+            "downlinks": [],
+            "expectationId": "exp-1",
+            "previousState": "PENDING_OBSERVATION",
+            "reason": "operator",
+            "queueScope": "not_queued",
+            "queueItemsKept": 0,
+            "queueItemsLost": 0,
+            "droppedOpens": {
+              "count": 0,
+              "expectationIds": []
+            },
+            "chirpstackQueueStatus": null,
+            "outcome": "cancelled",
+            "pending": false,
+            "collateral": [],
+            "transport_uncertain": false,
+            "timestamp": "2026-11-20T06:01:00.000Z"
+          },
+          "thrown": null,
+          "calls": [],
+          "row_after": {
+            "command_id": "cmd-1",
+            "device_eui": "0016C001F1000001",
+            "commanded_at": "2026-11-20T06:00:00.000Z",
+            "commanded_duration_seconds": 120,
+            "expected_close_at": "2026-11-20T06:02:00.000Z",
+            "observed_open_at": null,
+            "observed_close_at": null,
+            "reconciliation_state": "CANCELLED",
+            "cancel_reason": "operator",
+            "trigger": null,
+            "expectation_id": "owner-1",
+            "transport": {
+              "effect_snapshot": {
+                "effect_class": "SELF_CLOSING_OPEN",
+                "anchor_at": "2026-11-20T06:00:00.000Z",
+                "future_effect_end": "2026-11-20T06:33:00.000Z",
+                "queue_expires_at": "2026-11-20T06:31:00.000Z",
+                "timing_contract": null
+              },
+              "phase": "enqueue_failed_before_acceptance",
+              "cancelled_before_send_at": "2026-11-20T06:01:00.000Z"
+            }
+          }
+        },
+        "bare_reservation_producer": {
+          "result": {
+            "downlinks": [],
+            "expectationId": "exp-1",
+            "previousState": "PENDING_OBSERVATION",
+            "reason": "operator",
+            "timestamp": "2026-11-20T06:01:00.000Z",
+            "ok": false,
+            "error": "actuation_handed_off",
+            "permanent": true,
+            "outcome": "handed_off",
+            "pending": true,
+            "uncertainty": null,
+            "queueScope": "full_flush",
+            "queueItemsKept": 0,
+            "queueItemsLost": 0,
+            "droppedOpens": {
+              "count": 0,
+              "expectationIds": []
+            },
+            "collateral": []
+          },
+          "thrown": null,
+          "calls": [
+            {
+              "phase": "cancel",
+              "call": "getDeviceQueue",
+              "eui": "0016C001F1000001",
+              "returned": []
+            },
+            {
+              "phase": "cancel",
+              "call": "flushDeviceQueue",
+              "eui": "0016C001F1000001",
+              "fails": false
+            }
+          ],
+          "row_after": {
+            "command_id": "cmd-1",
+            "device_eui": "0016C001F1000001",
+            "commanded_at": "2026-11-20T06:00:00.000Z",
+            "commanded_duration_seconds": 120,
+            "expected_close_at": "2026-11-20T06:02:00.000Z",
+            "observed_open_at": null,
+            "observed_close_at": null,
+            "reconciliation_state": "PENDING_OBSERVATION",
+            "cancel_reason": null,
+            "trigger": null,
+            "expectation_id": "owner-1",
+            "transport": {}
+          }
+        }
+      }
+    },
+    "conditional-cancel-running": {
+      "seeds": {
+        "owner": "producer (executeValveAttempt)",
+        "open_report": "producer (recordValveObservation kind owner)",
+        "occurrence": "hand-seeded (SENT)"
+      },
+      "raw": {
+        "result": {
+          "downlinks": [],
+          "expectationId": "exp-1",
+          "previousState": "OBSERVED_RUNNING",
+          "reason": "operator",
+          "timestamp": "2026-11-20T06:02:00.000Z",
+          "ok": false,
+          "error": "actuation_handed_off",
+          "permanent": true,
+          "outcome": "already_running",
+          "pending": true,
+          "uncertainty": null,
+          "queueScope": "not_queued",
+          "queueItemsKept": 0,
+          "queueItemsLost": 0,
+          "droppedOpens": {
+            "count": 0,
+            "expectationIds": []
+          },
+          "collateral": []
+        },
+        "thrown": null,
+        "calls": [],
+        "row_after": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T06:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T06:02:00.000Z",
+          "observed_open_at": "2026-11-20T06:01:00.000Z",
+          "observed_close_at": null,
+          "reconciliation_state": "OBSERVED_RUNNING",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T06:00:00.000Z",
+              "future_effect_end": "2026-11-20T06:33:00.000Z",
+              "queue_expires_at": "2026-11-20T06:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "ACCEPTED",
+            "intent_at": "2026-11-20T06:00:00.000Z",
+            "attempted_at": "2026-11-20T06:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "r13-run",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T06:00:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T06:00:01.000Z",
+            "observation": {
+              "source": "explicit_report",
+              "report_only": false,
+              "proof": {
+                "checked_at": "2026-11-20T06:01:01.000Z",
+                "boot_id": "r13-run",
+                "uptime_ms": 61000
+              },
+              "observed_at": "2026-11-20T06:01:00.000Z"
+            }
+          }
+        }
+      }
+    },
+    "conditional-cancel-flush-unknown": {
+      "seeds": {
+        "owner": "producer (executeValveAttempt)",
+        "occurrence": "hand-seeded (SENT)",
+        "flush_timeout": "harness-injected RPC fault"
+      },
+      "raw": {
+        "result": {
+          "downlinks": [],
+          "expectationId": "exp-1",
+          "previousState": "PENDING_OBSERVATION",
+          "reason": "operator",
+          "timestamp": "2026-11-20T06:01:00.000Z",
+          "ok": false,
+          "error": "transport_uncertain",
+          "permanent": false,
+          "outcome": "uncertain",
+          "pending": true,
+          "uncertainty": {
+            "ok": false,
+            "phase": "UNKNOWN",
+            "flush_id": "<flush id>",
+            "error": {
+              "code": "deadline_exceeded"
+            },
+            "invalidated_queue_ids": [
+              "queue-1"
+            ],
+            "replayed": false
+          },
+          "queueScope": "flush_uncertain",
+          "queueItemsKept": 0,
+          "queueItemsLost": 0,
+          "droppedOpens": {
+            "count": 0,
+            "expectationIds": []
+          },
+          "collateral": []
+        },
+        "thrown": null,
+        "calls": [
+          {
+            "phase": "cancel",
+            "call": "getDeviceQueue",
+            "eui": "0016C001F1000001",
+            "returned": [
+              {
+                "id": "queue-1",
+                "fPort": 2,
+                "hex": "4102"
+              }
+            ]
+          },
+          {
+            "phase": "cancel",
+            "call": "flushDeviceQueue",
+            "eui": "0016C001F1000001",
+            "fails": true
+          }
+        ],
+        "row_after": {
+          "command_id": "cmd-1",
+          "device_eui": "0016C001F1000001",
+          "commanded_at": "2026-11-20T06:00:00.000Z",
+          "commanded_duration_seconds": 120,
+          "expected_close_at": "2026-11-20T06:02:00.000Z",
+          "observed_open_at": null,
+          "observed_close_at": null,
+          "reconciliation_state": "PENDING_OBSERVATION",
+          "cancel_reason": null,
+          "trigger": null,
+          "expectation_id": "owner-1",
+          "transport": {
+            "effect_snapshot": {
+              "effect_class": "SELF_CLOSING_OPEN",
+              "anchor_at": "2026-11-20T06:00:00.000Z",
+              "future_effect_end": "2026-11-20T06:33:00.000Z",
+              "queue_expires_at": "2026-11-20T06:31:00.000Z",
+              "timing_contract": null
+            },
+            "phase": "UNKNOWN",
+            "intent_at": "2026-11-20T06:00:00.000Z",
+            "attempted_at": "2026-11-20T06:00:00.000Z",
+            "enqueue_timeout_ms": 20000,
+            "attempt_receipt": {
+              "boot_id": "r13-fu",
+              "uptime_ms": 0
+            },
+            "attempt_trusted_at": "2026-11-20T06:00:00.000Z",
+            "queue_id": "queue-1",
+            "accepted_at": "2026-11-20T06:00:01.000Z",
+            "invalidated_by_flush": "<flush id>",
+            "invalidated_at": "2026-11-20T06:01:00.000Z"
+          }
+        }
+      }
+    },
+    "cancel-target-must-not-change-on-retry": {
+      "seeds": {
+        "owners": "producer (executeValveAttempt exp-1, exp-2); no conditional occurrence",
+        "flush_timeout": "harness-injected RPC fault (branch B)"
+      },
+      "raw": {
+        "first_cancel_succeeds": {
+          "first": {
+            "ok": true,
+            "downlinks": [],
+            "expectationId": "exp-1",
+            "previousState": "PENDING_OBSERVATION",
+            "reason": "operator",
+            "queueScope": "target_only",
+            "queueItemsKept": 0,
+            "queueItemsLost": 0,
+            "droppedOpens": {
+              "count": 0,
+              "expectationIds": []
+            },
+            "outcome": "cancelled",
+            "pending": false,
+            "collateral": null,
+            "transport_uncertain": false,
+            "timestamp": "2026-11-20T06:01:00.000Z"
+          },
+          "retry": {
+            "ok": false,
+            "error": "actuation_not_active",
+            "permanent": true,
+            "downlinks": []
+          },
+          "retry_thrown": null,
+          "retry_calls": [
+            {
+              "phase": "cancel",
+              "call": "getDeviceQueue",
+              "eui": "0016C001F1000001",
+              "returned": [
+                {
+                  "id": "queue-1",
+                  "fPort": 2,
+                  "hex": "4102"
+                }
+              ]
+            },
+            {
+              "phase": "cancel",
+              "call": "flushDeviceQueue",
+              "eui": "0016C001F1000001",
+              "fails": false
+            }
+          ],
+          "rows": {
+            "exp-1": "CANCELLED",
+            "exp-2": "PENDING_OBSERVATION"
+          }
+        },
+        "first_flush_times_out": {
+          "first_thrown": {
+            "code": "deadline_exceeded",
+            "message": "flush rpc timed out"
+          },
+          "retry": {
+            "ok": true,
+            "downlinks": [],
+            "expectationId": "exp-1",
+            "previousState": "PENDING_OBSERVATION",
+            "reason": "operator",
+            "queueScope": "target_only",
+            "queueItemsKept": 0,
+            "queueItemsLost": 0,
+            "droppedOpens": {
+              "count": 1,
+              "expectationIds": [
+                "exp-2"
+              ]
+            },
+            "outcome": "cancelled",
+            "pending": false,
+            "collateral": null,
+            "transport_uncertain": false,
+            "timestamp": "2026-11-20T06:02:00.000Z"
+          },
+          "rows": {
+            "exp-1": "CANCELLED",
+            "exp-2": "PENDING_OBSERVATION"
+          },
+          "dropped": {
+            "count": 1,
+            "expectationIds": [
+              "exp-2"
+            ]
+          }
+        }
+      }
+    },
+    "refuse-scope-denied": {
+      "seeds": {
+        "actor": "hand-seeded user without a zone grant",
+        "producer": "real live-authorize + live-transport"
+      },
+      "raw": [
+        {
+          "label": "write-expectation and encoder, actor without a grant",
+          "producer": "live-authorize",
+          "code": "scope_denied",
+          "thrown": null,
+          "raw": {
+            "dispatch_error": {
+              "code": "scope_denied",
+              "message": "device not found",
+              "statusCode": 404
+            },
+            "encoder_outputs": [
+              null,
+              null,
+              null,
+              {
+                "payload": {
+                  "error": "scope_denied",
+                  "message": "device not found"
+                },
+                "statusCode": 404
+              }
+            ]
+          },
+          "enqueues": 0
+        }
+      ]
+    },
+    "refuse-scope-actor-required": {
+      "seeds": {
+        "producer": "real live-authorize + live-transport"
+      },
+      "raw": {
+        "0": {
+          "label": "write-expectation and encoder, no actor",
+          "producer": "live-authorize",
+          "code": "scope_actor_required",
+          "thrown": null,
+          "raw": {
+            "dispatch_error": {
+              "code": "scope_actor_required",
+              "message": "STREGA command requires an authenticated actor",
+              "statusCode": 403
+            },
+            "encoder_outputs": [
+              null,
+              null,
+              null,
+              {
+                "payload": {
+                  "error": "scope_actor_required",
+                  "message": "STREGA command requires an authenticated actor"
+                },
+                "statusCode": 403
+              }
+            ]
+          },
+          "enqueues": 0
+        },
+        "control": {
+          "code": null,
+          "enqueues": 1
+        }
+      }
+    },
+    "refuse-invalid-duration": {
+      "seeds": {
+        "producers": "real dispatch, plan, valve API, live-authorize, manual ingress"
+      },
+      "raw": [
+        {
+          "label": "reserveValveCommand duration 300",
+          "producer": "dispatch",
+          "code": "invalid_duration",
+          "thrown": {
+            "code": "invalid_duration",
+            "message": "duration_minutes must be an integer from 1 to 255"
+          },
+          "raw": null,
+          "enqueues": 0
+        },
+        {
+          "label": "executeValveAttempt duration 300",
+          "producer": "dispatch",
+          "code": "invalid_duration",
+          "thrown": {
+            "code": "invalid_duration",
+            "message": "duration_minutes must be an integer from 1 to 255"
+          },
+          "raw": null,
+          "enqueues": 0
+        },
+        {
+          "label": "validateScheduleInput WEEKLY 2000 min",
+          "producer": "plan",
+          "code": "invalid_duration",
+          "thrown": null,
+          "raw": {
+            "ok": false,
+            "status": 422,
+            "error": "invalid_duration",
+            "details": "duration_minutes must be 1..1439"
+          },
+          "enqueues": 0
+        },
+        {
+          "label": "validateScheduleInput ONCE 300 min",
+          "producer": "plan",
+          "code": "invalid_duration",
+          "thrown": null,
+          "raw": {
+            "ok": false,
+            "status": 422,
+            "error": "invalid_duration",
+            "details": "duration_minutes must be 1..255 for one-time opens"
+          },
+          "enqueues": 0
+        },
+        {
+          "label": "valve API route POST schedules WEEKLY 2000 min",
+          "producer": "api",
+          "code": "invalid_duration",
+          "thrown": null,
+          "raw": {
+            "statusCode": 422,
+            "payload": {
+              "error": "invalid_duration",
+              "message": "duration_minutes must be 1..1439"
+            }
+          },
+          "enqueues": 0
+        },
+        {
+          "label": "write-expectation and encoder, duration 0",
+          "producer": "live-authorize",
+          "code": "missing_or_invalid_expectation_duration",
+          "thrown": null,
+          "raw": {
+            "dispatch_error": {
+              "code": "missing_or_invalid_expectation_duration",
+              "message": "Missing or invalid STREGA duration",
+              "statusCode": 422
+            },
+            "encoder_outputs": [
+              null,
+              null,
+              null,
+              {
+                "payload": {
+                  "error": "missing_or_invalid_expectation_duration",
+                  "message": "Missing or invalid STREGA duration"
+                },
+                "statusCode": 422
+              }
+            ]
+          },
+          "enqueues": 0
+        },
+        {
+          "label": "manual ingress duration 0",
+          "producer": "osi-command-ingress",
+          "code": null,
+          "thrown": null,
+          "raw": {
+            "outputs": [
+              null,
+              {
+                "statusCode": 400,
+                "payload": {
+                  "message": "duration_minutes must be a positive integer"
+                }
+              }
+            ]
+          },
+          "enqueues": 0
+        }
+      ]
+    },
+    "refuse-not-found": {
+      "seeds": {
+        "producers": "real valve API, manual ingress, live-authorize"
+      },
+      "raw": [
+        {
+          "label": "valve API route GET schedules of an unknown valve",
+          "producer": "api",
+          "code": "not_found",
+          "thrown": null,
+          "raw": {
+            "statusCode": 404,
+            "payload": {
+              "error": "not_found",
+              "message": "Valve not found"
+            }
+          },
+          "enqueues": 0
+        },
+        {
+          "label": "buildValveCommand with no device row",
+          "producer": "osi-command-ingress",
+          "code": null,
+          "thrown": null,
+          "raw": {
+            "outputs": [
+              null,
+              null,
+              {
+                "statusCode": 404,
+                "payload": {
+                  "message": "Valve not found in devices table"
+                }
+              }
+            ]
+          },
+          "enqueues": 0
+        },
+        {
+          "label": "liveAdvancedAuthorize with no valve row",
+          "producer": "live-authorize",
+          "code": null,
+          "thrown": null,
+          "raw": {
+            "outputs": [
+              null,
+              null,
+              null,
+              {
+                "statusCode": 404,
+                "payload": {
+                  "message": "Strega valve not found"
+                }
+              }
+            ]
+          },
+          "enqueues": 0
+        }
+      ]
+    },
+    "refuse-unsupported-action": {
+      "seeds": {
+        "producers": "real live-transport, dispatch, manual ingress"
+      },
+      "raw": [
+        {
+          "label": "liveEncoder action EXPLODE",
+          "producer": "live-transport",
+          "code": "unsupported_action",
+          "thrown": null,
+          "raw": {
+            "encoder_outputs": [
+              null,
+              null,
+              null,
+              {
+                "payload": {
+                  "error": "unsupported_action",
+                  "message": "Unsupported STREGA action"
+                },
+                "statusCode": 422
+              }
+            ]
+          },
+          "enqueues": 0
+        },
+        {
+          "label": "reserveValveCommand action EXPLODE",
+          "producer": "dispatch",
+          "code": "unsupported_command",
+          "thrown": {
+            "code": "unsupported_command",
+            "message": "unsupported valve action EXPLODE"
+          },
+          "raw": null,
+          "enqueues": 0
+        },
+        {
+          "label": "manual ingress action EXPLODE",
+          "producer": "osi-command-ingress",
+          "code": null,
+          "thrown": null,
+          "raw": {
+            "outputs": [
+              null,
+              {
+                "statusCode": 400,
+                "payload": {
+                  "message": "Invalid action: EXPLODE"
+                }
+              }
+            ]
+          },
+          "enqueues": 0
+        }
+      ]
+    },
+    "refuse-version-conflict": {
+      "seeds": {
+        "policy": "producer (applyPolicyEdit); occurrence row hand-seeded"
+      },
+      "raw": [
+        {
+          "label": "applyPolicyEdit stale schedule version",
+          "producer": "osi-irrigation-policy",
+          "code": "version_conflict",
+          "thrown": {
+            "code": "version_conflict",
+            "statusCode": 409,
+            "message": "schedule version conflict"
+          },
+          "raw": null,
+          "enqueues": 0
+        },
+        {
+          "label": "applyPolicyEdit stale policy version",
+          "producer": "osi-irrigation-policy",
+          "code": "version_conflict",
+          "thrown": {
+            "code": "version_conflict",
+            "statusCode": 409,
+            "message": "policy version conflict"
+          },
+          "raw": null,
+          "enqueues": 0
+        },
+        {
+          "label": "store claimOccurrence stale policy version",
+          "producer": "osi-irrigation-policy",
+          "code": "version_conflict",
+          "thrown": {
+            "code": "version_conflict",
+            "message": "occurrence policy or schedule version changed"
+          },
+          "raw": null,
+          "enqueues": 0
+        }
+      ]
+    },
+    "conditional-flush-collateral": {
+      "seeds": {
+        "owners": "producer (executeValveAttempt exp-1, exp-2)",
+        "plan_push": "hand-seeded (plan-1 ACCEPTED/QUEUED)",
+        "occurrence": "hand-seeded (SENT)",
+        "plan_state": "producer-surfaced count (store.pushSummary lost); the stored row is FAILED"
+      },
+      "raw": {
+        "result": {
+          "downlinks": [],
+          "expectationId": "exp-1",
+          "previousState": "PENDING_OBSERVATION",
+          "reason": "operator",
+          "timestamp": "2026-11-20T06:01:00.000Z",
+          "ok": false,
+          "error": "actuation_handed_off",
+          "permanent": true,
+          "outcome": "handed_off",
+          "pending": true,
+          "uncertainty": null,
+          "queueScope": "full_flush",
+          "queueItemsKept": 0,
+          "queueItemsLost": 0,
+          "droppedOpens": {
+            "count": 1,
+            "expectationIds": [
+              "exp-2"
+            ]
+          },
+          "collateral": [
+            {
+              "owner_type": "expectation",
+              "owner_id": "exp-2",
+              "expectation_id": "exp-2",
+              "queue_id": "queue-2",
+              "phase_before": "ACCEPTED",
+              "in_queue": true
+            },
+            {
+              "owner_type": "push",
+              "owner_id": "plan-1",
+              "purpose": "WEEKDAY_PLAN",
+              "weekday": 1,
+              "queue_id": "queue-plan",
+              "phase_before": "ACCEPTED",
+              "in_queue": true
+            }
+          ]
+        },
+        "calls": [
+          {
+            "phase": "cancel",
+            "call": "getDeviceQueue",
+            "eui": "0016C001F1000001",
+            "returned": [
+              {
+                "id": "queue-1",
+                "fPort": 2,
+                "hex": "4102"
+              },
+              {
+                "id": "queue-2",
+                "fPort": 2,
+                "hex": "4102"
+              },
+              {
+                "id": "queue-plan",
+                "fPort": 15,
+                "hex": "00"
+              }
+            ]
+          },
+          {
+            "phase": "cancel",
+            "call": "flushDeviceQueue",
+            "eui": "0016C001F1000001",
+            "fails": false
+          }
+        ],
+        "push_summary": {
+          "queued": 0,
+          "acked": 0,
+          "failed": 1,
+          "lost": 1,
+          "scheduler_status_lost": false,
+          "last_plan_queued_at": "<sqlite now>",
+          "last_plan_acked_at": null
+        }
+      }
+    }
+  },
+  "formatter": {
+    "cancel-ambiguity-none-queued": {
+      "statusCode": 409,
+      "payload": {
+        "message": "More than one actuation is active; name the one to cancel (expectation_id)",
+        "error": "ambiguous_actuation",
+        "ambiguity": "none_queued"
+      }
+    },
+    "cancel-ambiguity-several-queued": {
+      "statusCode": 409,
+      "payload": {
+        "message": "More than one actuation is active; name the one to cancel (expectation_id)",
+        "error": "ambiguous_actuation",
+        "ambiguity": "several_queued"
+      }
+    },
+    "cancel-ambiguity-queue-unreadable": {
+      "statusCode": 409,
+      "payload": {
+        "message": "More than one actuation is active; name the one to cancel (expectation_id)",
+        "error": "ambiguous_actuation",
+        "ambiguity": "queue_unreadable"
+      }
+    },
+    "cancel-ambiguity-conditional-irrigation": {
+      "statusCode": 409,
+      "payload": {
+        "message": "More than one actuation is active; name the one to cancel (expectation_id)",
+        "error": "ambiguous_actuation",
+        "ambiguity": "conditional_irrigation"
+      }
+    },
+    "cancel-http-no-active-actuation": {
+      "statusCode": 404,
+      "payload": {
+        "message": "No active actuation to cancel",
+        "error": "no_active_actuation"
+      }
+    },
+    "cancel-http-actuation-not-active": {
+      "statusCode": 409,
+      "payload": {
+        "message": "That actuation is no longer active",
+        "error": "actuation_not_active"
+      }
+    },
+    "cancel-http-not-found": {
+      "statusCode": 404,
+      "payload": {
+        "message": "Valve not found in devices table",
+        "error": "not_found"
+      }
+    },
+    "cancel-http-not-a-valve": {
+      "statusCode": 409,
+      "payload": {
+        "message": "Device A840410000000001 is not a STREGA_VALVE",
+        "error": "not_a_valve"
+      }
+    },
+    "cancel-http-chirpstack-unavailable": {
+      "statusCode": 500,
+      "payload": {
+        "message": "chirpstack_unavailable",
+        "error": "chirpstack_unavailable"
+      }
+    },
+    "cancel-http-handed-off": {
+      "statusCode": 409,
+      "payload": {
+        "message": "The open may already have been sent to the valve, so it was not cancelled. Cancel deletes the pending command. It does not close a valve that is already open.",
+        "error": "actuation_handed_off",
+        "outcome": "handed_off",
+        "expectation_id": "exp-1",
+        "queue_scope": "full_flush",
+        "collateral": [],
+        "dropped_opens": null
+      }
+    },
+    "cancel-http-already-running": {
+      "statusCode": 409,
+      "payload": {
+        "message": "The valve is already open: there is no pending command to delete. Cancel deletes the pending command. It does not close a valve that is already open.",
+        "error": "actuation_handed_off",
+        "outcome": "already_running",
+        "expectation_id": "exp-1",
+        "queue_scope": "not_queued",
+        "collateral": [],
+        "dropped_opens": null
+      }
+    },
+    "cancel-http-uncertain": {
+      "statusCode": 503,
+      "payload": {
+        "message": "Cancellation transport outcome is uncertain",
+        "error": "transport_uncertain",
+        "outcome": "uncertain",
+        "uncertainty": null,
+        "expectation_id": "exp-1",
+        "collateral": null
+      }
+    },
+    "cancel-http-success": {
+      "statusCode": 200,
+      "payload": {
+        "status": "cancelled",
+        "outcome": "cancelled",
+        "confirmation": "queue_flushed",
+        "deveui": "A840410000000001",
+        "cancelled": 1,
+        "expectation_id": "exp-1",
+        "queue_scope": "targeted",
+        "dropped_opens": {
+          "count": 1,
+          "expectationIds": [
+            "exp-2"
+          ]
+        },
+        "collateral": null,
+        "transport_uncertain": false
+      }
+    }
+  }
+}

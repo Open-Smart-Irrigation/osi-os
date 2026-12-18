@@ -24,7 +24,7 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
   const { t } = useTranslation(['dashboard', 'settings']);
   const modules = useGatewayModules();
 
-  return <AppHeader title={t('title')} activeTab="zones" username={username} onLogout={onLogout} showAdmin={showAdmin}
+  return <AppHeader activeTab="zones" username={username} onLogout={onLogout} showAdmin={showAdmin}
     actions={canWrite ? <HeaderMenu label={t('add')} align="left" triggerClassName={HEADER_BUTTON} items={[
       { key: 'zone', label: t('addMenu.zone'), onSelect: onAddZone },
       { key: 'device', label: t('addMenu.device'), onSelect: onAddDevice },

@@ -238,3 +238,165 @@ test('owned.bin setup fails before the intentional assertion', () => {
   assert.deepEqual(roots, [], `setup failure left owned roots: ${roots.join(', ')}`);
   cleanupParent(record);
 });
+
+// --- reference chain (#448) ------------------------------------------------
+// The chain is memoized for the whole process (baseline-existing-db.js), so it
+// is removed at process exit. Each child gets a private TMPDIR holding a
+// foreign directory with the same prefix, which must survive. A preload records
+// every chain root the child creates, so a run that never built one fails.
+
+const { cliRunner } = require('../lib/osi-migrate/runner-iface');
+const { ensureLedger, successInsertSql } = require('../lib/osi-migrate/ledger');
+const { writeFixture } = require('../lib/osi-migrate/__tests__/helpers/migration-fixture');
+
+const RECONCILER = path.join(REPO, 'scripts/reconcile-ledger-numbering.js');
+const CHAIN_PREFIX = 'osi-reconcile-refchain-';
+const FOREIGN_CHAIN = `${CHAIN_PREFIX}foreign`;
+
+const CHAIN_SPY = `
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const original = fs.mkdtempSync;
+let owned;
+if (process.env.CHAIN_FAIL_REMOVE === '1') {
+  const remove = fs.rmSync;
+  fs.rmSync = function (target, ...args) {
+    if (owned && target === owned) throw new Error('CHAIN_REMOVE_FAILED');
+    return remove.call(this, target, ...args);
+  };
+}
+fs.mkdtempSync = function (prefix, ...rest) {
+  const dir = original.call(this, prefix, ...rest);
+  if (path.basename(String(prefix)) === '${CHAIN_PREFIX}') {
+    owned = dir;
+    fs.appendFileSync(process.env.CHAIN_LOG, dir + '\\n');
+  }
+  return dir;
+};
+`;
+
+const LIBRARY_CHILD = `
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { runReconcile } = require(${JSON.stringify(RECONCILER)});
+const [dbPath, migrationsDir, fixturesDir, ending] = process.argv.slice(2);
+(async () => {
+  for (let call = 1; call <= 2; call += 1) {
+    const res = await runReconcile({ dbPath, migrationsDir, fixturesDir, log: () => {} });
+    assert.equal(res.refused, false);
+    assert.equal(res.summary.remapHeaderStripped, 1);
+    const roots = fs.readFileSync(process.env.CHAIN_LOG, 'utf8').trim().split('\\n');
+    assert.equal(roots.length, 1, 'one chain root per process');
+    assert.ok(fs.existsSync(roots[0]), 'chain root must outlive call ' + call);
+  }
+  process.stdout.write('BOTH_CALLS_OK\\n');
+  if (ending === 'crash') setImmediate(() => { throw new Error('CALLER_CRASH_448'); });
+})().catch((e) => { console.error(e); process.exitCode = 9; });
+`;
+
+function checksum(text) { return require('node:crypto').createHash('sha256').update(text).digest('hex'); }
+
+function writeCorpus(dir, files) {
+  fs.mkdirSync(dir, { recursive: true });
+  writeFixture(dir, files);
+}
+
+// A two-row ledger whose second row differs from main only in its header, so
+// classification has to build the chain. <unknownRow> adds a row nothing
+// recognises, which the reconciler refuses after the chain exists.
+async function chainFixture(t, { unknownRow = false } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-refchain-oracle-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const fx = {
+    root,
+    tmp: path.join(root, 'tmp'),
+    db: path.join(root, 'live.db'),
+    main: path.join(root, 'main'),
+    fixtures: path.join(root, 'fixtures'),
+    log: path.join(root, 'chain.log'),
+    spy: path.join(root, 'spy.cjs'),
+  };
+  fs.mkdirSync(path.join(fx.tmp, FOREIGN_CHAIN), { recursive: true });
+  fs.writeFileSync(path.join(fx.tmp, FOREIGN_CHAIN, 'sentinel.bin'), SENTINEL);
+  fs.writeFileSync(fx.spy, CHAIN_SPY);
+
+  const base = '-- risk: additive\nCREATE TABLE t (id INTEGER PRIMARY KEY);\n';
+  const widget = 'CREATE TABLE widget (id INTEGER PRIMARY KEY);\n';
+  const foreign = `-- risk: additive\n-- foreign header\n${widget}`;
+  writeCorpus(fx.main, { '0001__base.sql': base, '0002__widget.sql': `-- risk: additive\n${widget}` });
+  writeCorpus(path.join(fx.fixtures, 'acme'), { '0007__widget.sql': foreign });
+
+  const runner = cliRunner(fx.db);
+  await runner.exec(base);
+  await ensureLedger(runner);
+  const rows = [[1, '0001__base.sql', checksum(base)], [7, '0007__widget.sql', checksum(foreign)]];
+  if (unknownRow) rows.push([9, '0009__unknown.sql', 'f'.repeat(64)]);
+  for (const [version, name, sum] of rows) {
+    await runner.exec(successInsertSql({ version, name, checksum: sum, appVersion: 'test', backupPath: '' }));
+  }
+  return fx;
+}
+
+function runChainChild(fx, args, { native = false, failRemove = false } = {}) {
+  const env = { ...process.env, TMPDIR: fx.tmp, CHAIN_LOG: fx.log };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.OSI_BASELINE_RUNNER;
+  if (native) env.OSI_BASELINE_RUNNER = 'node-sqlite';
+  env.CHAIN_FAIL_REMOVE = failRemove ? '1' : '0';
+  const child = spawnSync(process.execPath, ['--require', fx.spy, ...args], {
+    cwd: REPO, encoding: 'utf8', env, timeout: 60_000, maxBuffer: 1024 * 1024,
+  });
+  assert.equal(child.error, undefined, `child launch/timeout/output limit: ${child.error || ''}`);
+  assert.equal(child.signal, null, `child ended by signal ${child.signal}`);
+  return child;
+}
+
+function assertOnlyForeignChainLeft(fx, child) {
+  const output = `${child.stdout}\n${child.stderr}`;
+  assert.ok(fs.existsSync(fx.log), `child built no reference chain:\n${output}`);
+  const roots = fs.readFileSync(fx.log, 'utf8').trim().split('\n');
+  assert.equal(roots.length, 1, `expected one chain root, got ${roots.join(', ')}`);
+  assert.equal(path.dirname(roots[0]), fx.tmp);
+  assert.deepEqual(fs.readdirSync(fx.tmp), [FOREIGN_CHAIN], 'scratch left behind, or a foreign directory removed');
+  assert.deepEqual(fs.readFileSync(path.join(fx.tmp, FOREIGN_CHAIN, 'sentinel.bin')), SENTINEL);
+}
+
+const CLI_OUTCOMES = [
+  { name: 'success', args: (fx) => ['--apply', '--backup-dir', path.join(fx.root, 'backups')], status: 0, stderr: /post-apply consistency self-check: ok/ },
+  { name: 'refusal', unknownRow: true, args: () => ['--report'], status: 1, stderr: /REFUSED/ },
+  { name: 'error', args: () => ['--apply'], status: 2, stderr: /FAILED: refusing: --backup-dir is required/ },
+];
+
+for (const outcome of CLI_OUTCOMES) {
+  test(`CLI ${outcome.name} removes its reference chain and keeps exit status ${outcome.status}`, async (t) => {
+    const fx = await chainFixture(t, { unknownRow: outcome.unknownRow });
+    const child = runChainChild(fx, [RECONCILER, fx.db, '--migrations-dir', fx.main, '--fixtures-dir', fx.fixtures, ...outcome.args(fx)]);
+    assert.equal(child.status, outcome.status, child.stderr);
+    assert.match(child.stderr, outcome.stderr);
+    assertOnlyForeignChainLeft(fx, child);
+  });
+}
+
+test('cleanup failure warns without changing a successful exit', async (t) => {
+  const fx = await chainFixture(t);
+  const child = runChainChild(fx, [RECONCILER, fx.db, '--migrations-dir', fx.main, '--fixtures-dir', fx.fixtures, '--report'], { failRemove: true });
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stderr, /\[reconcile\] could not remove .*CHAIN_REMOVE_FAILED/);
+  assert.ok(fs.existsSync(fs.readFileSync(fx.log, 'utf8').trim()));
+  assert.deepEqual(fs.readFileSync(path.join(fx.tmp, FOREIGN_CHAIN, 'sentinel.bin')), SENTINEL);
+});
+
+for (const [ending, status] of [['return', 0], ['crash', 1], ['node-sqlite', 0]]) {
+  test(`two calls share one reference chain, removed on exit (${ending})`, async (t) => {
+    const fx = await chainFixture(t);
+    const script = path.join(fx.root, 'caller.cjs');
+    fs.writeFileSync(script, LIBRARY_CHILD);
+    const child = runChainChild(fx, [script, fx.db, fx.main, fx.fixtures, ending], { native: ending === 'node-sqlite' });
+    assert.equal(child.status, status, child.stderr);
+    assert.match(child.stdout, /BOTH_CALLS_OK/);
+    if (ending === 'crash') assert.match(child.stderr, /CALLER_CRASH_448/);
+    assertOnlyForeignChainLeft(fx, child);
+  });
+}

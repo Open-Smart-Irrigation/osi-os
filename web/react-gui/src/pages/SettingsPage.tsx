@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import useSWR from 'swr';
 
+import { AppHeader } from '../components/AppHeader';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { ReadOnlyNotice } from '../components/ReadOnlyNotice';
 import { TimezoneInput } from '../components/farming/TimezoneInput';
+import { useAuth } from '../contexts/AuthContext';
 import { useScope } from '../contexts/ScopeContext';
 import { getApiErrorMessage, irrigationZonesAPI, supportRequestsAPI, systemSettingsAPI } from '../services/api';
+import type { UpdateSystemSettingsResult } from '../services/api';
 import type {
   SupportRequestArea,
   SupportRequestCreateRequest,
@@ -17,6 +19,7 @@ import type {
 } from '../types/farming';
 import {
   applyThemePreference,
+  type AnalysisChartMode,
   type DisplayPreferences,
   type JournalDetailLevel,
   type ModulePreferences,
@@ -134,7 +137,7 @@ function Section({
 }) {
   return (
     <section aria-label={title} className="border-b border-[var(--border)] py-5 last:border-b-0">
-      <h2 className="text-xl font-bold text-[var(--text)]">{title}</h2>
+      <h3 className="text-xl font-bold text-[var(--text)]">{title}</h3>
       <div className="mt-4">{children}</div>
     </section>
   );
@@ -216,6 +219,7 @@ function isValidTimeZone(value: string): boolean {
 export function SettingsPage() {
   const { t } = useTranslation('settings');
   const { t: tc } = useTranslation('common');
+  const { username, logout } = useAuth();
   const { loading: scopeLoading, canWrite, isAdmin, isScoped, resolved: scopeResolved } = useScope();
   // Fail closed while scope is loading (D5): a viewer is not assumed writable
   // just because the permission check hasn't resolved yet.
@@ -283,6 +287,13 @@ export function SettingsPage() {
     ],
     [t],
   );
+  const chartModeOptions = useMemo<Array<Option<AnalysisChartMode>>>(
+    () => [
+      { value: 'simple', label: tc('analysis.chartMode.simple') },
+      { value: 'advanced', label: tc('analysis.chartMode.advanced') },
+    ],
+    [tc],
+  );
   const requestTypeOptions = useMemo<Array<Option<UserRequestType>>>(
     () => [
       { value: 'bug', label: t('bugFix') },
@@ -313,6 +324,7 @@ export function SettingsPage() {
   const updateSwtUnit = (swtUnit: SwtUnit) => writeDisplayPreferences({ swtUnit });
   const updateJournalDetailLevel = (journalDetailLevel: JournalDetailLevel) =>
     writeDisplayPreferences({ journalDetailLevel });
+  const updateChartMode = (analysisChartMode: AnalysisChartMode) => writeDisplayPreferences({ analysisChartMode });
   const updateRefresh = (dashboardAutoRefresh: AutoRefreshPreference) => writeDisplayPreferences({ dashboardAutoRefresh });
   const writeModules = (modules: ModulePreferences) => writeDisplayPreferences({ modules });
   const updateModule = (key: keyof ModulePreferences, enabled: boolean) => {
@@ -376,6 +388,11 @@ export function SettingsPage() {
   // moduleDefaults), so this page reads it from the response instead of keeping
   // a copy that a customer branch would have to flip a second time. The final
   // `true` only covers a gateway older than that contract.
+  // The Journal settings (the module switch and the detail level) belong to the hidden
+  // user surface: shown only while the gateway reports its release gate open.
+  // A failed settings request hides them too, even when SWR still holds an earlier open answer.
+  const showJournalSettings = systemSettings?.journalUserSurface === true && !systemSettingsError;
+
   const gatewayModuleEnabled = (field: GatewayModuleField): boolean =>
     systemSettings?.[field] ?? systemSettings?.moduleDefaults?.[field] ?? true;
 
@@ -399,6 +416,7 @@ export function SettingsPage() {
           networkModuleEnabled: result.networkModuleEnabled,
           gatewayHubModuleEnabled: result.gatewayHubModuleEnabled,
           journalModuleEnabled: result.journalModuleEnabled,
+          journalUserSurface: result.journalUserSurface === true,
           moduleDefaults: result.moduleDefaults ?? current?.moduleDefaults,
           [field]: result[field] ?? enabled,
         }),
@@ -431,6 +449,16 @@ export function SettingsPage() {
   const gatewayTimezoneValid = isValidTimeZone(gatewayTimezone.trim());
   const canSaveTimezone = gatewayTimezone.trim().length > 0 && gatewayTimezoneValid && !timezoneSaving && !applyingAllZones;
 
+  const cacheTimezoneSettings = ({ zonesUpdated: _zonesUpdated, ...settings }: UpdateSystemSettingsResult) =>
+    mutateSystemSettings(
+      (current) => ({
+        ...current,
+        ...settings,
+        journalUserSurface: settings.journalUserSurface === true,
+      }),
+      { revalidate: false },
+    );
+
   const saveGatewayTimezone = async () => {
     if (!canSaveTimezone || !systemSettingsWritable) return;
     setTimezoneNotice(null);
@@ -439,7 +467,7 @@ export function SettingsPage() {
     try {
       const result = await systemSettingsAPI.update({ gatewayTimezone: gatewayTimezone.trim() });
       setGatewayTimezoneInput(result.gatewayTimezone);
-      await mutateSystemSettings({ gatewayTimezone: result.gatewayTimezone }, { revalidate: false });
+      await cacheTimezoneSettings(result);
       setTimezoneNotice(t('timeZoneSaved'));
     } catch (error) {
       setTimezoneError(getApiErrorMessage(error, t('timeZoneSaveError')));
@@ -457,7 +485,7 @@ export function SettingsPage() {
     try {
       const result = await systemSettingsAPI.update({ gatewayTimezone: gatewayTimezone.trim(), applyToAllZones: true });
       setGatewayTimezoneInput(result.gatewayTimezone);
-      await mutateSystemSettings({ gatewayTimezone: result.gatewayTimezone }, { revalidate: false });
+      await cacheTimezoneSettings(result);
       const count = result.zonesUpdated;
       setTimezoneNotice(t(
         count === 1 ? 'timeZoneApplyAllSuccess_one' : 'timeZoneApplyAllSuccess_other',
@@ -526,18 +554,10 @@ export function SettingsPage() {
   }, [preferences.theme]);
 
   return (
-    <main className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:px-8">
-        <Link
-          to="/dashboard"
-          className="inline-flex min-h-11 items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold text-[var(--text)] hover:bg-[var(--secondary-bg)]"
-        >
-          {t('backToDashboard')}
-        </Link>
-
-        <header className="mt-6 border-b border-[var(--border)] pb-4">
-          <h1 className="text-3xl font-bold text-[var(--text)]">{t('title')}</h1>
-        </header>
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <AppHeader username={username} onLogout={logout} showAdmin={!scopeLoading && isAdmin} />
+      <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:px-8">
+        <h2 className="border-b border-[var(--border)] pb-4 text-2xl font-bold text-[var(--text)]">{t('title')}</h2>
 
         <Section title={t('languageTitle')}>
           <LanguageSwitcher
@@ -683,7 +703,7 @@ export function SettingsPage() {
               {gatewayModuleRow('dataModuleEnabled', 'dataModule')}
               {gatewayModuleRow('networkModuleEnabled', 'networkModule')}
               {gatewayModuleRow('gatewayHubModuleEnabled', 'gatewayHub')}
-              {gatewayModuleRow('journalModuleEnabled', 'journalModule')}
+              {showJournalSettings && gatewayModuleRow('journalModuleEnabled', 'journalModule')}
             </>}
           </div>
           {moduleNotice && (
@@ -705,9 +725,20 @@ export function SettingsPage() {
             options={refreshOptions}
             onChange={updateRefresh}
           />
+          <div className="mt-5">
+            <SegmentedControl
+              label={tc('analysis.chartMode.label')}
+              value={preferences.analysisChartMode}
+              options={chartModeOptions}
+              onChange={updateChartMode}
+            />
+            <p className="mt-3 max-w-prose text-sm text-[var(--text-secondary)]">
+              {tc('analysis.chartMode.help')}
+            </p>
+          </div>
         </Section>
 
-        {!publicSimulatorBuild && <Section title={t('journalTitle')}>
+        {!publicSimulatorBuild && showJournalSettings && <Section title={t('journalTitle')}>
           <SegmentedControl
             label={t('journalDetailLevel')}
             value={preferences.journalDetailLevel}
@@ -836,7 +867,7 @@ export function SettingsPage() {
             )}
           </form>
         </Section>
-      </div>
-    </main>
+      </main>
+    </div>
   );
 }

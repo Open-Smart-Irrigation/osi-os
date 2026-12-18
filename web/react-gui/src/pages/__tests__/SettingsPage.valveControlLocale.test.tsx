@@ -46,6 +46,9 @@ vi.mock('../../services/api', () => ({
   ),
 }));
 
+// The shared header has its own tests; this file checks only the module row copy.
+vi.mock('../../components/AppHeader', () => ({ AppHeader: () => <header /> }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ username: 'operator', logout: vi.fn() }) }));
 // Avoid initializing the app-wide HTTP-backed i18n singleton for this isolated resource test.
 vi.mock('../../components/LanguageSwitcher', () => ({ LanguageSwitcher: () => null }));
 

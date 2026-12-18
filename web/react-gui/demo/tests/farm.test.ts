@@ -60,6 +60,35 @@ test('FA08 rejects a late invalid field without partially applying earlier zone 
   assert.equal(after.updated_at, before.updated_at);
 });
 
+test('FA08 rejects an invalid zone time zone without changing the zone or stalling its sensors', async () => {
+  const sim = new Simulator({mode: 'public'});
+  bridge(sim);
+  const before = structuredClone(sim.zones.find(zone => zone.id === 1)!);
+  sim.advanceTo(sim.now + 1000);
+  for (const timezone of ['Not/AZone', '', '   ', null]) {
+    // areaM2 is applied before the time zone and weatherSource after it, so this also covers a partial write.
+    await assert.rejects(irrigationZonesAPI.updateConfig(1, {areaM2: 250, timezone, weatherSource: 'open_meteo'}),
+      {status: 422, code: 'invalid_timezone'});
+    assert.deepEqual(sim.zones.find(zone => zone.id === 1), before);
+  }
+  // The typed client cannot send malformed JSON field types, but the route can receive them.
+  for (const timezone of [{toString: null}, ['Europe/Zurich']]) {
+    assert.throws(() => sim.request('PUT', '/api/irrigation-zones/1/config', {areaM2: 250, timezone}),
+      {status: 422, code: 'invalid_timezone'});
+    assert.deepEqual(sim.zones.find(zone => zone.id === 1), before);
+  }
+  sim.advanceTo(sim.now + 60 * 60 * 1000);
+});
+
+test('FA08 trims a valid zone time zone and keeps it when a later save omits it', async () => {
+  bridge(new Simulator({mode: 'public'}));
+  await irrigationZonesAPI.updateConfig(1, {timezone: '  Europe/Zurich  '});
+  await irrigationZonesAPI.updateConfig(1, {cropType: 'Maize'});
+  const zone = (await irrigationZonesAPI.getAll()).find(item => item.id === 1)!;
+  assert.equal(zone.timezone, 'Europe/Zurich');
+  assert.equal(zone.crop_type, 'Maize');
+});
+
 test('FA10 saves a fictional location without browser geolocation and reopens it in summaries', async () => {
   bridge(new Simulator({mode: 'public'}));
   await irrigationZonesAPI.setZoneLocation(1, {latitude: 46.8523, longitude: 9.5311});

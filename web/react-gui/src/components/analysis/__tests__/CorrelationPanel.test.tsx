@@ -40,7 +40,7 @@ describe('CorrelationPanel', () => {
   it('renders the scatter and a per-zone summary with r when enough samples', () => {
     render(<CorrelationPanel series={[series(1, 'swt_1', 40), series(1, 'dendro', 40)]} channelMeta={channelMeta} />);
     expect(screen.getByTestId('echart')).toBeInTheDocument();
-    expect(screen.getAllByText('Soil water tension 1 (kPa)').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Soil tension 1 (kPa)').length).toBeGreaterThan(0);
     expect(screen.getByText('Zone 1')).toBeInTheDocument();
     expect(screen.getByText('1.00')).toBeInTheDocument();
   });
@@ -82,6 +82,24 @@ describe('CorrelationPanel', () => {
     expect(checkbox).toHaveAttribute('title', 'analysis.pooled.tooltip');
   });
 
+  it('names each X and Y option by quantity, not by the first catalogue device', () => {
+    // channelMetaFromCatalog keeps the first catalogue entry per channel, which may be an unselected device.
+    const meta: ChannelMeta = new Map([
+      ['swt_1', { displayName: 'Unselected probe - Soil tension 1', unit: 'kPa' }],
+      ['ambient_temperature', { displayName: 'Unselected station - Air temperature', unit: 'C' }],
+    ]);
+    render(
+      <CorrelationPanel series={[series(1, 'swt_1', 40), series(1, 'ambient_temperature', 40)]} channelMeta={meta} />,
+    );
+
+    for (const select of screen.getAllByRole('combobox')) {
+      expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual([
+        'Soil tension 1 (kPa)',
+        'Ambient temperature (°C)',
+      ]);
+    }
+  });
+
   it('collapses legacy and canonical channel aliases into a single picker option', () => {
     render(
       <CorrelationPanel
@@ -90,6 +108,6 @@ describe('CorrelationPanel', () => {
       />,
     );
 
-    expect(screen.getAllByRole('option', { name: 'Air temperature (°C)' })).toHaveLength(2);
+    expect(screen.getAllByRole('option', { name: 'Ambient temperature (°C)' })).toHaveLength(2);
   });
 });

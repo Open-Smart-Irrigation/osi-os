@@ -203,6 +203,64 @@ main (e.g. a prior reconcile run committed the remap but crashed before the stat
 flip) — it never clears a row whose checksum still disagrees. Never hand-edit
 `schema_migrations` outside these two sanctioned tools.
 
+### A deploy cut after the renumber (#759)
+
+The reconcile commits on its own, before the first migration. After it, the
+ledger is out of order: a gateway whose old line shipped main's 0084 as its
+own 81 holds `…,80,84` while 81 to 83 are still pending. What a cut leaves:
+
+| Cut | What the gateway does | Next step |
+|---|---|---|
+| Signal (SSH drop, Ctrl-C, TERM) or a refusal before the first migration commits, including during the reconcile itself | the previous payload runs again. A cut while the reconcile itself runs also prints `NOTE: the ledger numbering reconciliation renumbered ledger rows only`; after it, the deploy reports the usual return to the payload it found | run the 0.9 deploy again |
+| Power cut before the first migration commits | the old payload starts, state `unverified` (`recorded for schema 81, the database is at schema 84`) | run the 0.9 deploy again |
+| Power cut after a migration committed, before the last | the old payload starts `unverified` ("cut during its migration"), or the boot holds when a stamped new body would be undone by the old boot node | run the 0.9 deploy again |
+| Signal after a migration committed | held, Node-RED stopped (as on an in-order ledger) | run the 0.9 deploy again |
+| Cut after the last migration | the boot switches forward to the new payload | run the 0.9 deploy again for the owed health check |
+
+A migration committed without its fingerprint stamp is drift the retry
+explains itself: the runner rebuilds the reference from the applied set
+(reference of the contiguous prefix, plus the out-of-order versions), finds the
+live schema equal to it, restamps and continues. It refuses instead when an
+out-of-order migration touches an object a lower migration also touches
+(`ran out of version order and touches …`): the reference cannot follow the
+order the gateway ran them in. For 0.9 no such pair exists. On the first retry that
+reference chain is built on the gateway and takes minutes (211 s for the 0.9
+chain on a 16-core workstation, longer on a Pi). Do not interrupt it.
+
+**Answer a failed 0.9 deploy with the 0.9 deploy, never with an older
+release.** The older line's own `migrate-cli` sees its 81 missing (it is now
+84), runs it again, fails on the trigger that already exists, and leaves a
+`failed` row 81 beside the applied 84. Every later main deploy's reconcile then
+refuses (`version slot 84 is claimed by 2 ledger rows`), and no sanctioned tool
+clears a `failed` row.
+
+Restamp by hand only when the deploy at hand still refuses with `schema drift
+detected before applying migrations` on such a gateway: a deploy tree from
+before this fix, or drift the runner could not explain. Confirm the live schema
+first, on a copy, with a deploy tree that contains the fix:
+
+1. Take the pre-repair backup ("Pre-repair backup script" above) and pull its
+   `farming.db` to the operator machine.
+2. On the copy: `sqlite3 copy.db 'PRAGMA integrity_check'` prints `ok`, and
+   `sqlite3 copy.db "SELECT version, status, app_version FROM schema_migrations WHERE version > 78 ORDER BY version"`
+   shows the renumbered row (`reconcile-ledger-numbering`) and the committed
+   main rows, no `failed` or `repair_required` row.
+3. On the copy: `node scripts/migrate-cli.js copy.db --backup-dir <scratch> --migrations-dir database/migrations/ordered`,
+   then `node scripts/verify-head-cli.js copy.db`. Both succeed only when the
+   live schema equals what its applied migrations make when run in version
+   order, as `scripts/semantic-schema-compare.js` compares schemas (column
+   position is not compared), apart from the triggers the boot node rewrites.
+
+If step 3 succeeds, deploy that tree to the gateway; it repeats the same check
+and needs no restamp. If you must keep the older tree, step 3's success is the
+confirmation `node scripts/restamp-fingerprints.js /data/db/farming.db` needs
+("Stale-fingerprint recovery" above), followed by the deploy again. If step 3
+refuses, the schema differs from that version-order reference, or the order
+check above refused; either way the copy does not prove the schema. A correct
+database can refuse here when the order the gateway ran its migrations in
+matters. Do not restamp: a restamp would record an unproven schema as the
+baseline. Stop and escalate with the copy.
+
 ### Rehearsing that cutover on a copy
 
 `node scripts/rehearse-ledger-cutover.js --db <pulled copy> --work <scratch directory>`
@@ -553,6 +611,106 @@ not a credential shortcut: `al-unlink-db` returns the account to local mode and
 clears the stored verifier, its version and the sync token, so it needs the
 operator's consent.
 
+### Stop an unlinked gateway reporting to the cloud
+
+Use this on a gateway whose firmware predates the #766 fix (0.8.4 and
+earlier, and 0.9 builds without it). On those gateways an unlink
+(`DELETE /api/account-link`, the GUI's disconnect button) clears UCI
+`osi-server.cloud.mqtt_password`, but the gateway keeps reporting:
+
+- MQTT: `node-red.init` writes the "OSI Cloud Broker" credentials into
+  `/srv/node-red/flows_cred.json` when a password is set and never removes
+  them. With the broker settings empty it falls back to the default cloud
+  broker, and the node connects with the old credentials. A restart or a
+  reboot changes nothing.
+- REST: unlink clears only the calling account's row in `users`. If a second
+  local account was linked, the sync nodes keep posting to the cloud with
+  that row's token.
+
+From the fix on, unlink clears every account row, the gateway refuses cloud
+sync requests and MQTT messages while unlinked, and `node-red.init` removes
+the credentials and exports the broker's auto-connect as off. Updating the
+gateway is the lasting repair; this procedure is the manual fallback.
+
+**Check first** (read-only; prints no secret):
+
+```sh
+uci -q get osi-server.cloud.mqtt_password >/dev/null && echo "STOP: mqtt_password is set (still linked?)" || echo "mqtt_password absent"
+node -e 'const fs=require("fs"); const c=JSON.parse(fs.readFileSync("/srv/node-red/flows_cred.json","utf8")); if (Object.prototype.hasOwnProperty.call(c,"$")) { console.log("STOP: flows_cred.json is encrypted; this procedure cannot read it"); process.exit(1); } const id=JSON.parse(fs.readFileSync("/srv/node-red/flows.json","utf8")).find(n=>n.name==="OSI Cloud Broker").id; console.log("cloud broker entry:", c[id] ? "present" : "absent", "| other entries:", Object.keys(c).filter(k=>k!==id).length)'
+sqlite3 -readonly /data/db/farming.db "SELECT username FROM users WHERE server_url IS NOT NULL OR server_sync_token IS NOT NULL OR auth_mode <> 'local'"
+logread | grep "OSI Cloud Broker" | tail -2
+```
+
+Go on only if the account page (or `GET /api/account-link/status`) shows the
+gateway unlinked and `mqtt_password` is absent. Step 2 applies when the
+cloud broker entry is present. Step 3 applies when the `users` query lists an
+account. Other credential entries (another broker's) stay as they are.
+
+A `STOP: flows_cred.json is encrypted` line means Node-RED saved the file
+with a credential key, which happens only after a deploy from the Node-RED
+editor (field repair). This procedure does not handle that file; escalate.
+
+1. Take the pre-repair backup (script above). It copies `flows_cred.json`,
+   which holds the old device password: delete the backup once step 5 has
+   passed.
+
+2. Remove only the cloud broker entry. The script refuses an encrypted file,
+   then writes a temporary file in the same directory with mode 0600, flushes
+   it and renames it over the original, so a power cut leaves the old or the
+   new file, never a partial one:
+
+   ```sh
+   node -e '
+     const fs = require("fs"), path = require("path");
+     const file = fs.realpathSync("/srv/node-red/flows_cred.json");
+     const creds = JSON.parse(fs.readFileSync(file, "utf8"));
+     if (Object.prototype.hasOwnProperty.call(creds, "$")) { console.log("STOP: flows_cred.json is encrypted; nothing changed"); process.exit(1); }
+     const id = JSON.parse(fs.readFileSync("/srv/node-red/flows.json", "utf8")).find(n => n.name === "OSI Cloud Broker").id;
+     if (!creds[id]) { console.log("no cloud broker entry; nothing to do"); process.exit(0); }
+     delete creds[id];
+     const tmp = file + ".unlink-" + process.pid;
+     const fd = fs.openSync(tmp, "wx", 0o600);
+     fs.writeSync(fd, JSON.stringify(creds)); fs.fsyncSync(fd); fs.closeSync(fd);
+     fs.renameSync(tmp, file);
+     const dir = fs.openSync(path.dirname(file), "r"); fs.fsyncSync(dir); fs.closeSync(dir);
+     console.log("cloud broker entry removed; remaining entries:", Object.keys(creds).length);
+   '
+   ```
+
+3. For each account the `users` query listed, the farmer signs in as that
+   account on the gateway's account page and presses the disconnect button.
+   That is the shipped unlink: it clears the account's link and its
+   linked-login data through the supported writer. This runbook has no
+   manual procedure for the offline verifier (rule 4), so do not clear these
+   rows by hand. The account then signs in with its local password.
+
+4. Restart Node-RED so it drops the connection: `/etc/init.d/node-red restart`.
+
+5. Verify:
+   - On the gateway: `ls -l /srv/node-red/flows_cred.json` shows
+     `-rw-------` root. The "Check first" listing shows the cloud broker
+     entry absent, and the `users` query lists no account.
+     `logread | grep "OSI Cloud Broker" | tail -3` shows no new
+     `Connected to broker` after the restart.
+   - In the cloud, as the account the gateway was linked to: the gateway's
+     "last seen" stops advancing within two minutes of the restart. Watch it
+     for 10 minutes.
+
+Expected after the restart: the broker node keeps trying about every 15 s and
+logs `Connection failed to broker` each time (about 40 lines in 10 minutes)
+until the gateway is linked again or updated to firmware with the fix.
+
+Undo: restore `flows_cred.json` from the backup, then restart Node-RED.
+Linking the gateway again from the account page writes fresh credentials and
+link fields either way.
+
+The cloud still lists the gateway under the account after this procedure.
+To remove it there, unlink it in the cloud as well.
+
+Tested so far: steps 1, 2, 4 and 5 on a 0.8.4 test board (23 Nov 2026), where
+"last seen" stayed put for the 10 minutes after the restart and a reboot
+before step 2 had not stopped the reporting. Step 3 uses the shipped unlink.
+
 ### ChirpStack v4 has no plain REST API
 
 ChirpStack v4.x is gRPC-web only; `curl http://127.0.0.1:8080/api/...` 404s
@@ -770,6 +928,54 @@ the image pin and opens `:memory:` before it reads the firmware module, so
 after step 3 it stops refusing even on an image whose firmware module is
 broken.
 
+### Boot stops at the tailscale cleanup
+
+Symptom: after a reboot, SSH and LuCI on the LAN answer, but ChirpStack and
+Node-RED never start and `/gui/` is not served. The serial console may show a
+login prompt: procd prints it while the boot scripts still run, so a prompt
+does not mean the boot finished. Judge by the processes, over LAN SSH:
+
+```sh
+ps w | grep -E '[t]ailscaled|[r]c.d/S|[n]ode-red|[c]hirpstack'
+for p in $(ps w | grep '[t]ailscaled --cleanup' | awk '{print $1}'); do echo "PID $p running for $(( $(cut -d. -f1 /proc/uptime) - $(cut -d' ' -f22 /proc/$p/stat) / 100 )) s"; done
+pidof chirpstack chirpstack-concentratord-sx1302 || echo 'ChirpStack: not running'; ps w | grep -q '[n]ode-red' && echo 'Node-RED: running' || echo 'Node-RED: not running'
+```
+
+It is this hang when the list shows `/etc/rc.d/S80tailscale boot` and
+`tailscaled --cleanup`, the cleanup has run for more than about 60 s (a
+healthy one returns within a second), and the last line prints
+`ChirpStack: not running` and `Node-RED: not running`. `logread` ends at
+`S80tailscale` lines: `Program starting` for `tailscaled --cleanup`, and no
+`flushing log.`
+
+Cause: the gateway runs the tailscale 1.80.3-r1 package init without the OSI
+copy, which runs `tailscaled --cleanup` before the daemon with no time limit.
+A cleanup that does not return holds every later boot service.
+
+Recovery over LAN SSH, in one line:
+
+```sh
+kill -9 $(pgrep -f 'tailscaled --cleanu[p]')
+```
+
+The boot then continues with the next `rc.d` script. In the emulator the
+Tailscale daemon was back within 3 s of the kill, ChirpStack within 11 s and
+the farm page within about 1.5 minutes; allow 3 minutes before calling
+anything missing. The bracket keeps the
+pattern from matching the shell that runs the line. `pgrep` is part of the
+image's BusyBox. Where it is missing, `ps` gives the same pid:
+
+```sh
+kill -9 $(ps w | awk '/[t]ailscaled --cleanu[p]/ {print $1}')
+```
+
+A cleanup that survives `kill -9` is stuck in the kernel; only a power cycle
+ends it.
+
+Afterwards deploy a release that ships the OSI tailscale init (see
+`references/deploy.md`, step 12). `readlink /etc/rc.d/S99tailscale` then prints
+`../init.d/tailscale`.
+
 ### Live valve testing (STREGA)
 
 STREGA valves accept `OPEN_FOR_DURATION` only in normal operation; the valve closes
@@ -789,3 +995,71 @@ its own comment.
   genuine operator cancel intent, not as test cleanup.
 
 ---
+
+## Factory hold: what to record and when to escalate
+
+A gateway whose upgrade was cut can be held by the boot (`payload-state.json`
+says `"state":"held"`, `"writer":"node-red.init"`). Running the ordinary
+deploy again migrates to the head, verifies it and switches the new payload
+in. A successful health check prints "committing payload" and records `healthy`
+in the state and health records. Leave the old payload stopped and preserve
+the hold and its evidence until the deploy switches.
+
+The first `HELD:` line decides:
+
+| The line says | Do |
+|---|---|
+| the schema the served flows ran on cannot be established, with no contradiction named | Keep the gateway held. Record the evidence below and escalate, even if the line also says the reached payload cannot start |
+| a migration's new body is stamped, a retry was refused, the record of an earlier attempt is gone, a schema record contradicts the database, no record explains the advance, or the reached payload cannot be started and no original-schema problem is reported | Run the deploy again, the same way |
+
+Before any deploy on a held gateway, and again after one that refused, copy off
+the gateway (read-only; the paths are on the gateway):
+
+1. Pending records: every `/srv/node-red/payloads/*/pending-switch.json`, with
+   its payload, `from_ledger`, `since_ledger`, `served_stamp`, `boot_owned`, and
+   its SHA-256 and modification time.
+2. The capture: `payloads/.legacy-capture.json`, the capture directory it names
+   with `compatibility.json`, and the SHA-256 of the served and the captured
+   `flows.json` and GUI files.
+3. Backups: every `/data/backups/migrate/*.premigrate-*`, `farming.db.bak-*`
+   and `/data/db/backups/osi-os-*`, each with path, size, time, SHA-256, the
+   result of `PRAGMA integrity_check` and its own applied ledger.
+4. The database, read with `sqlite3 -readonly`: the applied ledger (`version`,
+   `checksum`, `status`, `applied_at`) and all of `schema_object_fingerprints`.
+5. Logs: the boot lines (`logread | grep node-red.init`), `DEPLOY-HELD`,
+   `payload-state.json` and the output of every deploy attempt.
+
+Clock limitation: file times, `applied_at` and payload stamps come from the
+gateway's own clock, which can be wrong or step. Timestamps alone cannot
+establish that a backup is from before the first attempt, and neither can a
+ledger that looks old. A backup counts as evidence only when something
+independent of the gateway shows when and how it was made. A copy from a retry
+is not such evidence: it can already be advanced.
+
+Escalate to the gateway's owner and the release lead, with the list above, when:
+
+- the line says the schema cannot be established and names no contradiction;
+- the deploy run again refuses or ends `held` or `failed`;
+- the deploy ends `unverified` and the next deploy's owed check fails;
+- the capture or its schema record is missing, unreadable or changed, or a
+  pending record is unreadable or changed. If the capture is verified and the
+  hold directs a redeploy because the pending record is gone, run the deploy again.
+
+If pre-deploy evidence is missing, the gateway's owner and the release lead
+assess recovery for that incident. Leave the hold in place while they review
+the evidence.
+
+The boot hold ends at the switch, after verify-head and before the health
+check. When that check ends `unverified`, the new payload stays active,
+the deploy removes the `DEPLOY-HELD` note, and the next deploy runs the owed
+check. A failed check holds the gateway again. On a linked gateway where
+reconciliation renumbered migrations or rewrote checksums, boot may miss a
+lost record because the served payload's ledger can cease to be a subset
+of the live ledger.
+
+Leave the gateway held while escalated. Do not remove a pending record, the
+capture or the hold, and do not edit a ledger row or a fingerprint. A deploy
+that refuses before its first migration of the retry keeps the hold and the
+carried record. That record's directory may then hold only
+`pending-switch.json`; the next deploy takes it over. That record does not let
+the old payload start, at the next boot or after a later cut.

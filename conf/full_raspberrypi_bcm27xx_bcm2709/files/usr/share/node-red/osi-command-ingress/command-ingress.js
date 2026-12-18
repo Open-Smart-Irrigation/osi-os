@@ -2,7 +2,7 @@
 // Extracted from the frozen X2 baseline; preserve error and refusal semantics.
 const { routeNonValveCommand } = require('./command-routing');
 
-function routeCommand(msg, { env, global, node, Date, Buffer, setTimeout }) {
+function routeCommand(msg, { env, global, node, Date, Buffer, setTimeout, osiLib }) {
 var cmd = (typeof msg.payload === 'string') ? JSON.parse(msg.payload) : (msg.payload || {});
 // Customer review R1 (Critical): a scoped gateway's cloud command carries the acting
 // user in the payload (cmd.actor_user_uuid, per docs/contracts/sync-schema/commands.schema.json).
@@ -16,6 +16,24 @@ var commandType = String(cmd.commandType || cmd.command_type || cmd.action || ''
 var piEui = env.get('DEVICE_EUI') || 'UNKNOWN';
 
 
+
+// Keep the cloud reservation and the ACK on the same delivery. A payload
+// command_id can be a caller's identifier, independent of the lease number.
+const delivery = cmd._pendingCommandEnvelope;
+switch (commandType) {
+    case 'VALVE_COMMAND':
+        // This route rebuilds the payload and drops the effect key.
+        if (delivery) msg._stregaExpectationCommand = { command_id: delivery.commandId, effect_key: delivery.effectKey };
+        break;
+    case 'OPEN_FOR_DURATION':
+    case 'SET_STREGA_TIMED_ACTION':
+        // These routes copy cmd into the expectation, including both aliases.
+        if (delivery) cmd = Object.assign({}, cmd, {
+            commandId: delivery.commandId, command_id: delivery.commandId,
+            effectKey: delivery.effectKey, effect_key: delivery.effectKey
+        });
+        break;
+}
 
 if (commandType === 'OPEN_FOR_DURATION' || commandType === 'CLOSE') {
     var registryTargetEui = String(cmd.deviceEui || cmd.device_eui || cmd.devEui || '').trim().toUpperCase();
@@ -245,7 +263,7 @@ if (commandType === 'UC512_OPEN_FOR_DURATION') {
     msg.qos = 1;
     return [null, null, msg, null, null];
 }
-return routeNonValveCommand(msg, { cmd, commandType, piEui, env, global, node, setTimeout });
+return routeNonValveCommand(msg, { cmd, commandType, piEui, env, global, node, setTimeout, osiLib });
 }
 
 module.exports = { routeCommand };

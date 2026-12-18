@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -15,12 +16,32 @@ from archives import verified_archive
 from minimal_flows import (
     CUT_RECEIPT, INIT, derive_probe_image, has_atomic_publish, prepare_probe_release, verify_disk,
 )
-from suite_vm import FLOWS_COMMITTED, SLOW_BOOT_SECONDS, Guest, external_path
+import suite_vm
+from suite_vm import FLOWS_COMMITTED, SLOW_BOOT_SECONDS, Guest, external_path, timed
 from upgrade_suite import build_media, checked, run as upgrade, sql, wait_for_api
-from boot_safety import TRANSFER_TARGETS, verify_zero_recovery, verify_missing_pristine_hold
+from boot_safety import (
+    TRANSFER_TARGETS, later_flows_state,
+    verify_zero_recovery, verify_missing_pristine_hold,
+)
+import offline_flows
+import tailscale_boot
 
 HERE = Path(__file__).resolve().parent
 UPGRADE_VERSIONS = ('0.8.0', '0.8.1')
+# Factory fixtures with the pre-K1 R2, flag-off researcher default. The
+# release revision is pinned by the runner, independently of the guest's role.
+LEGACY_RESEARCHER_FIXTURES = frozenset((
+    'a0fe1ab72e733b49c8a27fecb94dab2b5f9c8b6a',  # v0.8.0
+    '5e20911a6575edaa647d11ae72ba54920c10420f',  # v0.8.1
+    '1f94aa9cd43c44b2bfc57f7d413387cd45c19c0f',  # v0.8.2
+    '904491b1c1b00e2d2e0ccd61228aa40d290cac3c',  # v0.8.3 minimal writer
+    'bc561582ce1e41cb2ca6002ee0f473ece36d6abf',  # v0.8.4
+    '9cb2a0bd92d1634fa1534024683ee3cc743a0c0d',  # v0.8.5 release tree
+    '002602609588166ff464821a08a4c37949e055f8',  # Pi 4 qualification fixture
+    'bdf6c14885f7c197f52c4923927f03003b61e273',  # Pi 4 qualification fixture
+    '7b1a1499f0e0decffe1ad0b62f09b47828fc46db',  # Pi 5 release fixture
+    '3333bcd64a81247a6f82afbe8194fc589001cd49',  # Pi 5 clean-run fixture
+))
 BASE_CASES = ('Cold boot', 'First account and login', 'WM1302 uplinks',
               'Valve open and outcome', 'Reboot persistence',
               'Power cut 1', 'Power cut 2', 'Power cut 3',
@@ -112,6 +133,8 @@ class NotApplicable:
 
 
 def expected_cases(args, image_capability, customer_selected, *, historical=False):
+    if getattr(args, 'tailscale_boot_only', False):
+        return dict.fromkeys(tailscale_boot.CASES)
     if args.flows_power_cut_only:
         return dict.fromkeys(FLOWS_CASES)
     if args.upgrade_boot_safety_only:
@@ -185,7 +208,9 @@ exit 1""", ready_host_timeout(budget, poll)
 
 def ready(vm, *, budget=None, poll=READY_POLL_SECONDS):
     script, timeout = ready_script(budget, poll)
-    checked(vm, script, timeout)
+    # The budget noted is the one the host enforces on the wait.
+    with timed(vm, 'farm page', timeout):
+        checked(vm, script, timeout)
     if sql(vm,'PRAGMA integrity_check;') != 'ok':
         raise RuntimeError('integrity check failed')
 
@@ -207,6 +232,33 @@ def gui(vm, password, mode, *args):
     if result.returncode:
         raise RuntimeError(f'GUI {mode} check failed')
     return result.stdout.strip()
+
+
+def first_account(vm, password, revision, *, historical=False):
+    with timed(vm, 'api', 90):
+        checked(vm,"""for i in $(seq 1 100); do [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:1880/api/me)" = 401 ] && exit 0; sleep 2; done; exit 1""")
+    if sql(vm, 'SELECT count(*) FROM users;', readonly=True) != '0':
+        raise RuntimeError('factory accounts already present')
+    observed = gui(vm, password, 'setup')
+    try:
+        profile = json.loads(observed)
+    except ValueError as error:
+        raise RuntimeError('missing GUI login and authenticated profile receipt') from error
+    if (not isinstance(profile, dict) or profile.get('mode') != 'setup'
+            or profile.get('effectiveRole') != 'admin' or profile.get('scopedAccess') is not False
+            or profile.get('verified') is not True):
+        raise RuntimeError('missing GUI login and authenticated profile receipt')
+    if revision in LEGACY_RESEARCHER_FIXTURES:
+        roles = ('researcher',)
+    elif historical:
+        roles = ('admin', 'researcher')
+    else:
+        roles = ('admin',)
+    account = sql(vm, 'SELECT username, role FROM users;', readonly=True)
+    name, _, role = account.partition('|')
+    if name != 'emulator-admin' or role not in roles:
+        raise RuntimeError(f'expected the sole new account to store role {" or ".join(roles)}')
+    return f'stored {role}; {observed}'
 
 
 def snapshot(vm):
@@ -263,31 +315,59 @@ for i in $(seq 1 30); do test -f /tmp/transaction-open && exit 0; sleep 1; done;
     verify(vm, 'after normal restart' if inspect_disk else '')
 
 
-def cut_after_flows_patch(vm, first_boot):
-    if first_boot:
-        stamp = b'image'
-        receipt = vm.start(before_console=FLOWS_COMMITTED)
-    else:
-        _, stamp = vm.flows_receipt()
-        # Force an actual write on the next boot. UCI settings or identity
-        # resolution may restore a UCI change, so change the fixture client ID.
-        checked(vm, """node - <<'JS'
-const fs = require('fs');
-const filename = '/srv/node-red/flows.json';
-const flows = JSON.parse(fs.readFileSync(filename, 'utf8'));
-const broker = flows.find(node => node.type === 'mqtt-broker' && node.name === 'OSI Cloud Broker');
-if (!broker || !/^device_[0-9A-F]{16}$/.test(broker.clientid)) process.exit(1);
-broker.clientid = 'device_emulator_stale';
-fs.writeFileSync(filename, JSON.stringify(flows));
-JS""")
-        receipt = vm.upgrade_reboot('sync && reboot', before_console=FLOWS_COMMITTED)
+def cut_on_later_boot(vm):
+    geometry = offline_flows.finish_first_boot(vm)
+    boot_one = vm.boots
+    good = later_flows_state(vm)
+    expected = good['digest'].encode(), b'image'
+    vm.poweroff()
+    disk = vm.work/'sd.img'
+    with offline_flows.mounted_overlay(vm, disk, geometry, writable=True) as upper:
+        stale = offline_flows.stage_offline_flows(upper, good)
+        stamp = offline_flows.stamp_receipt(upper)
+        log_before = offline_flows.upper_file(upper, offline_flows.LOG).read_bytes()
+    vm.note(f'offline staging after clean exit: geometry={geometry}', name='later-boot.log')
+    offline_flows.run_no_cut_control(vm, disk, geometry, good, stamp, log_before)
+    with offline_flows.mounted_overlay(vm, disk, geometry) as upper:
+        offline_flows.verify_factory_flows(upper, stale)
+        if offline_flows.stamp_receipt(upper) != stamp:
+            raise RuntimeError('staged disk bootstrap stamp differs before Boot 2')
 
+    def check_disk(guest, phase, state):
+        observed = later_flows_state(guest)
+        guest.note(f'{phase}: {json.dumps(observed, sort_keys=True)}', name='later-boot.log')
+        if observed != state:
+            raise RuntimeError(f'{phase}: flows digest, broker, origin or topology differs')
+
+    vm.note(f'known good: {json.dumps(good, sort_keys=True)}', name='later-boot.log')
+    vm.note(f'expected stale: {json.dumps(stale, sort_keys=True)}', name='later-boot.log')
+    receipt = vm.start(before_console=FLOWS_COMMITTED)
+    if vm.boots <= boot_one or receipt != expected:
+        raise RuntimeError('later boot did not publish the expected corrected flows digest and stamp')
+    # The commit marker came from this QEMU boot. Cut before another guest command.
+    vm.stop(cut=True)
+    vm.require_qemu_exit(-9)
+    vm.note(f'Boot 2 cut: setup_boot={boot_one} digest={expected[0].decode()} stamp=image exit=-9',
+            name='later-boot.log')
+    vm.verify_cut_disk('later boot', expected, inspect=lambda guest: check_disk(guest, 'after Boot 2 cut', good))
+    vm.start()
+    wait_for_api(vm)
+    ready(vm)
+    vm.verify_flows_receipt(expected)
+    check_disk(vm, 'after normal recovery', good)
+    return 'hard cut at later-boot flows commit; recovered digest, stamp and API verified'
+
+
+def cut_after_flows_patch(vm, first_boot):
+    if not first_boot:
+        return cut_on_later_boot(vm)
+    receipt = vm.start(before_console=FLOWS_COMMITTED)
     # The init sends the marker just after publication and before procd
     # starts Node-RED. Kill QEMU immediately, without a guest command.
     vm.stop(cut=True)
-    if receipt[1] != stamp:
+    if receipt[1] != b'image':
         raise RuntimeError('boot commit named an unexpected payload stamp')
-    vm.verify_cut_disk('factory' if first_boot else 'later boot', receipt)
+    vm.verify_cut_disk('factory', receipt)
     vm.start()
     wait_for_api(vm)
     ready(vm)
@@ -302,7 +382,8 @@ JS""")
 
 
 def main(argv=None, *, board='pi5', guest_class=None, memory=(4, 8), verify_board=None):
-    ap=argparse.ArgumentParser()
+    ap=argparse.ArgumentParser(epilog='The later-boot flows cut requires fuse2fs with byte offset support, '
+                                       'fusermount3 and access to /dev/fuse inside the test slot.')
     ap.add_argument('--candidate', type=Path)
     ap.add_argument('--candidate-sha256')
     ap.add_argument('--tools-revision', help='pinned Git commit of the emulator tools checkout')
@@ -325,6 +406,11 @@ def main(argv=None, *, board='pi5', guest_class=None, memory=(4, 8), verify_boar
                     help='rerun only the three flows cut cases on a candidate containing PR #714')
     mode.add_argument('--upgrade-boot-safety-only', action='store_true',
                       help='rerun cases A, B and C using the offline release and 0.8.1 fixture')
+    if board == 'pi5':
+        mode.add_argument('--tailscale-boot-only', action='store_true',
+                          help='run only the tailscale boot cases, on the 0.8.0 fixture and the offline release')
+    else:
+        ap.set_defaults(tailscale_boot_only=False)
     ap.set_defaults(customer_fixture_only=False, historical=False)
     if board == 'pi5':
         mode.add_argument('--customer-fixture-only', action='store_true',
@@ -335,7 +421,7 @@ def main(argv=None, *, board='pi5', guest_class=None, memory=(4, 8), verify_boar
     args=ap.parse_args(argv)
     if not re.fullmatch(r'[0-9a-f]{40}', args.release_revision):
         ap.error('--release-revision must be a full commit SHA')
-    if not args.upgrade_boot_safety_only or args.candidate or args.candidate_sha256:
+    if not (args.upgrade_boot_safety_only or args.tailscale_boot_only) or args.candidate or args.candidate_sha256:
         if args.candidate is None or not re.fullmatch(r'[0-9a-f]{64}', args.candidate_sha256 or ''):
             ap.error('--candidate and a lowercase --candidate-sha256 are required together')
     if board == 'pi4':
@@ -348,6 +434,12 @@ def main(argv=None, *, board='pi5', guest_class=None, memory=(4, 8), verify_boar
         except (OSError, ValueError, RuntimeError):
             ap.error('run root and Pi 4 inputs must exist outside Git trees and /tmp')
     release = args.release.resolve()
+    if args.tailscale_boot_only:
+        try:
+            limit = tailscale_boot.cleanup_limit((release/tailscale_boot.INIT).read_text())
+        except (OSError, ValueError) as error:
+            ap.error(f'the offline release does not ship the OSI tailscale init: {error}')
+        print(f'OSI tailscale init: cleanup cut short after {limit} s', flush=True)
     receipt = (release/'SERVED-FROM.txt').read_text()
     if not re.search(rf'\b{args.release_revision}\b', receipt):
         ap.error('offline release receipt does not identify --release-revision')
@@ -360,6 +452,12 @@ def main(argv=None, *, board='pi5', guest_class=None, memory=(4, 8), verify_boar
         ap.error('set both OSI_RASPI5_CUSTOMER_IMAGE and OSI_RASPI5_CUSTOMER_FIXTURE_DIR')
     if args.customer_fixture_only and not customer_image:
         ap.error('--customer-fixture-only requires both private fixture variables')
+    selected_cases = expected_cases(args, capability, bool(customer_image), historical=args.historical)
+    if capability == 'recovery' and selected_cases.get(FLOWS_CASES[1], False) is None:
+        try:
+            offline_flows.check_host_tools()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            ap.error(f'later-boot flows cut prerequisites: {error}')
     try:
         args.run_root = external_path(args.run_root)
         if customer_image:
@@ -385,6 +483,7 @@ def main(argv=None, *, board='pi5', guest_class=None, memory=(4, 8), verify_boar
         f'offline_flows_capability={capability}\n'
         f'flows_power_cut_only={args.flows_power_cut_only}\n'
         f'upgrade_boot_safety_only={args.upgrade_boot_safety_only}\n'
+        f'tailscale_boot_only={args.tailscale_boot_only}\n'
         f'customer_fixture_only={args.customer_fixture_only}\n')
     if args.keep_scratch:
         scratch = run/'scratch'
@@ -411,18 +510,42 @@ def main(argv=None, *, board='pi5', guest_class=None, memory=(4, 8), verify_boar
 def run_cases(args, run, scratch, release, release_capability, customer_selected, *,
               board='pi5', guest_class=None, verify_board=None):
     make_guest = guest_class if guest_class is not None else Guest
+    guests = []
     results = {}
+
+    def open_guest(*options, **keywords):
+        # A guest of the harness's own class carries its boot waits to the
+        # results line of the case that runs them.
+        vm = make_guest(*options, **keywords)
+        # suite_vm.Guest, not the name above: a test may replace that with a stand-in class.
+        if isinstance(vm, suite_vm.Guest):
+            guests.append([vm, 0])
+        return vm
+
+    def unlisted_waits():
+        """Boot waits noted since the last results line; from now on they count as listed."""
+        lines = []
+        for entry in guests:
+            vm, listed = entry
+            lines += list(vm.waits[listed:])
+            entry[1] = len(vm.waits)
+        return lines
 
     def record(row):
         with (run/'results.log').open('a') as log:
             print(row, file=log)
         print(row, flush=True)
 
-    focused = args.flows_power_cut_only or args.customer_fixture_only or args.upgrade_boot_safety_only
+    focused = (args.flows_power_cut_only or args.customer_fixture_only or args.upgrade_boot_safety_only
+               or getattr(args, 'tailscale_boot_only', False))
     historical = board == 'pi4' and args.historical
     expected = expected_cases(args, None, customer_selected, historical=historical)
 
     def summarize(*, aborted=False):
+        # Boot waits no case row took, as when the run stops before its first case.
+        waits = unlisted_waits()
+        if waits:
+            record('Boot waits no case row took: ' + ', '.join(waits))
         record('Case | Expected | Observed | Verdict | Reason | Required replacements')
         passed = required = 0
         failed = aborted or bool(results.keys() - expected.keys())
@@ -463,6 +586,9 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
                 detail = str(e)
             status='FAIL'
         row=f'{label:26} {status} {time.monotonic()-start:7.1f}s  {detail or ""}'
+        waits = unlisted_waits()
+        if waits:
+            row += ('; ' if detail else '') + 'boot waits: ' + ', '.join(waits)
         results[label] = status
         record(row)
 
@@ -506,7 +632,7 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
         upgrade_media = build_media(probe_release, scratch/'minimal-media',
                                     revision=args.release_revision) if minimal else candidate_media()
         case = f'{old}-{scenario}' if scenario else old
-        guest = make_guest(scratch/case, image, args.qemu, args.ram, upgrade=upgrade_media,
+        guest = open_guest(scratch/case, image, args.qemu, args.ram, upgrade=upgrade_media,
                       receipts=run/case, direct_io=bool(scenario))
         try:
             if minimal:
@@ -530,7 +656,7 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
 
     def factory_minimal_cut(phase):
         case = scratch/f'minimal-factory-{phase}'
-        vm = make_guest(case, probe_image, args.qemu, args.ram, receipts=run/case.name, direct_io=True)
+        vm = open_guest(case, probe_image, args.qemu, args.ram, receipts=run/case.name, direct_io=True)
         try:
             receipt = vm.start(before_console=CUT_RECEIPT, flow_cut=phase)
             committed = verify_disk(vm, receipt, phase=phase, factory=True,
@@ -560,7 +686,7 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
                 record(str(error))
                 return summarize(aborted=True)
         if not focused:
-            vm = make_guest(scratch/'candidate', candidate, args.qemu, args.ram,
+            vm = open_guest(scratch/'candidate', candidate, args.qemu, args.ram,
                        receipts=run/'candidate', direct_io=True)
             try:
                 try:
@@ -599,7 +725,8 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
                     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
                         record(str(error))
                         return summarize(aborted=True)
-                stock_cases(vm, args, test, log=record, verify_board=verify_board, inspect_disk=board == 'pi4')
+                stock_cases(vm, args, test, log=record, verify_board=verify_board,
+                            inspect_disk=board == 'pi4', historical=historical)
             finally:
                 vm.stop()
             for old in UPGRADE_VERSIONS:
@@ -608,12 +735,11 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
             for first_boot, label in zip((True, False), FLOWS_CASES[:2]):
                 def check_cut():
                     case = label.replace(' ', '-')
-                    vm = make_guest(scratch/case, candidate, args.qemu, args.ram,
+                    vm = open_guest(scratch/case, candidate, args.qemu, args.ram,
                                receipts=run/case, direct_io=True)
                     try:
                         if not first_boot:
                             vm.start()
-                            ready(vm)
                         return cut_after_flows_patch(vm, first_boot)
                     finally:
                         vm.stop()
@@ -629,6 +755,9 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
             for phase, label in MINIMAL_FACTORY_CASES.items():
                 test(label, lambda: factory_minimal_cut(phase))
             test(MINIMAL_UPGRADE_CASE, lambda: verify_upgrade('0.8.1', cut_at=CUT_RECEIPT))
+        if expected.get(tailscale_boot.CASES[0], False) is None:
+            tailscale_boot.run(args, run, scratch, release, open_guest, test, record,
+                               fixture_archive, candidate_media, ready)
         if board == 'pi5' and (not focused or args.customer_fixture_only):
             from customer_fixture import QUALIFICATION_SCOPE, run as customer_upgrade
             selection = 'opt-in qualification' if customer_selected else 'off by default'
@@ -642,8 +771,8 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
     return summarize()
 
 
-def stock_cases(vm, args, test, *, log=print, verify_board=None, inspect_disk=False):
-    from radio_suite import Radio, VALVE, radio_diagnostics, run_uplinks, run_valve
+def stock_cases(vm, args, test, *, log=print, verify_board=None, inspect_disk=False, historical=False):
+    from radio_suite import Radio, VALVE, radio_diagnostics, run_uplinks, run_valve, valve_diagnostics
 
     def boot():
         ready(vm)
@@ -652,20 +781,16 @@ def stock_cases(vm, args, test, *, log=print, verify_board=None, inspect_disk=Fa
         versions=checked(vm,'uci get osi-server.cloud.firmware_version; chirpstack --version')
         if versions.splitlines()!=[args.osi_version, f'chirpstack {args.chirpstack_version}']:
             raise RuntimeError('unexpected versions '+versions)
+        # Diagnostics only, after the version check: image_receipt() never
+        # fails the case unless the guest shell stops answering.
+        log('Factory image tailscale init: ' + tailscale_boot.image_receipt(vm))
         return f'OSI {args.osi_version}, ChirpStack {args.chirpstack_version}, /gui/ served, integrity ok'
     test('Cold boot',boot)
     password=None
     def account():
         nonlocal password
         password=checked(vm,"head -c 24 /dev/urandom | hexdump -v -e '1/1 \"%02x\"'")
-        checked(vm,"""for i in $(seq 1 100); do [ \"$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:1880/api/me)\" = 401 ] && exit 0; sleep 2; done; exit 1""")
-        if sql(vm,'SELECT count(*) FROM users;')!='0':
-            raise RuntimeError('factory accounts already present')
-        observed=gui(vm,password,'setup')
-        role=sql(vm,"SELECT role FROM users WHERE username='emulator-admin';")
-        if role!='researcher':
-            raise RuntimeError('unexpected stored role')
-        return 'stored '+role+'; '+observed
+        return first_account(vm, password, args.release_revision, historical=historical)
     test('First account and login',account)
     air = Radio(vm.radio)
     session={}
@@ -678,9 +803,23 @@ def stock_cases(vm, args, test, *, log=print, verify_board=None, inspect_disk=Fa
             radio_diagnostics(vm)
             raise
     test('WM1302 uplinks',uplinks)
+    problems=[]
     def valve():
-        evidence = run_valve(vm,air,session,lambda: gui(vm,password,'open',VALVE))
-        gui(vm,password,'outcome',VALVE)
+        nonlocal problems
+        try:
+            evidence = run_valve(vm,air,session,lambda: gui(vm,password,'open',VALVE), log=log)
+            gui(vm,password,'outcome',VALVE)
+        finally:
+            try:
+                problems = valve_diagnostics(vm)
+            except Exception as error:
+                problems = [f'capture failed: {error!r}']
+                try:
+                    vm.note(f'valve diagnostics failed: {error!r}')
+                except Exception:
+                    pass
+        if problems:
+            evidence += '; evidence capture incomplete: ' + ', '.join(problems)
         return evidence
     test('Valve open and outcome',valve)
     def reboot():

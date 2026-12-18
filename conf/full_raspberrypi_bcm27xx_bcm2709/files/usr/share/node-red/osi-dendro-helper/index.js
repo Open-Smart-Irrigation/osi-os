@@ -39,6 +39,30 @@ function detectLsn50ModeCode(b64) {
   }
 }
 
+// Chameleon V3 (VIA IM6) frame: FPort 2, LSN50 MOD3 ("3ADC+IIC"), at least 41
+// bytes, payload version 3 at byte 8. Same shape as isChameleonV3Frame in
+// codecs/dragino_lsn50_im6_decoder.js (scripts/verify-lsn50-chameleon-codec.js pins
+// the two). A tagged frame shorter than 41 bytes is a stock frame, as in the codec.
+const CHAMELEON_V3_MIN_BYTES = 41;
+
+function isChameleonV3Frame(fPort, b64) {
+  if (Number(fPort) !== 2 || detectLsn50ModeCode(b64) !== 3) return false;
+  const buf = Buffer.from(String(b64 || ''), 'base64');
+  return buf.length >= CHAMELEON_V3_MIN_BYTES && buf[8] === 3;
+}
+
+// True for a V3 frame whose ChirpStack-decoded object does not say
+// Chameleon_Payload_Version 3 (strict): the device profile still runs a codec
+// that predates V3, which decodes the frame as stock MOD3 and invents battery,
+// temperature and humidity from Chameleon bytes. A missing or non-object
+// `object` counts as not decoded. Callers drop the whole uplink.
+function isUnreadChameleonV3(event) {
+  const e = event || {};
+  if (!isChameleonV3Frame(e.fPort, e.data)) return false;
+  const decoded = e.object;
+  return !(decoded && typeof decoded === 'object' && decoded.Chameleon_Payload_Version === 3);
+}
+
 function decodeRawAdcPayload(b64) {
   try {
     const buf = Buffer.from(String(b64 || ''), 'base64');
@@ -324,6 +348,9 @@ module.exports = {
   roundTo,
   lsn50ModeLabel,
   detectLsn50ModeCode,
+  CHAMELEON_V3_MIN_BYTES,
+  isChameleonV3Frame,
+  isUnreadChameleonV3,
   decodeRawAdcPayload,
   detectDendroModeUsed,
   normalizeRatioCalibration,

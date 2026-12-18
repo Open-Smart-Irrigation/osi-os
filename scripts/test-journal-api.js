@@ -873,6 +873,7 @@ test('#403: a farm-wide final is changed only by the farm owner or an admin, a d
     }
   }
   const http = (method, path, uuid, body) => journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: { req: { method, path, headers: { authorization }, query: {}, params: { uuid }, body } },
     Database: ExistingDb,
     environment: { authTokenSecret: secret, deviceEui: GATEWAY_EUI, deviceEuiConfidence: 'authoritative' },
@@ -994,6 +995,7 @@ test('scoped mode: only the farm owner or an enabled admin creates a farm-wide e
   await journal.saveEntry(db, entryInput('22800000-0000-4000-8000-000000000004', plotUuid,
     '2026-07-13T10:00:00', { season_crop: 'barley' }), caller, { mode: 'create' });
   const catalog = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET', path: '/api/journal/catalog', query: {}, params: {},
@@ -1121,6 +1123,7 @@ test('scoped catalog GET rewrites a grantee to the plot owner, while no context 
     }
   }
   const request = (query) => journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -1184,6 +1187,7 @@ test('#400: the scoped catalog refuses a disabled account and keeps its owner fi
     }
   }
   const request = (scoped) => journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -1565,6 +1569,7 @@ test('scoped journal HTTP mutations reject viewers before mutation dispatch', as
   }
   scopeHelper.invalidateScope(OWNER_UUID);
   const response = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'POST',
@@ -1829,6 +1834,7 @@ test('discardEntry via PUT reuses the existing journal-entry transport without a
   async function request(method, requestPath, options) {
     const requestOptions = options || {};
     return journal.handleHttpRequest({
+      userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
       msg: {
         req: {
           method,
@@ -3145,6 +3151,7 @@ test('HTTP export.csv rejects an oversized header before preparing the stream', 
   const sink = new BackpressureSink('drain');
 
   const response = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -3191,6 +3198,7 @@ test('HTTP export.csv returns 413 before preparing or writing the CSV stream', a
   const sink = new BackpressureSink('drain');
 
   const response = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -3512,6 +3520,7 @@ test('HTTP handler returns 401 before secret lookup, 503 for missing secret, and
   for (const authorization of [undefined, 'Basic x', 'Bearer malformed']) {
     const msg = { req: { method: 'GET', path: '/api/journal/catalog', headers: { authorization } } };
     const response = await journal.handleHttpRequest({
+      userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
       msg,
       Database: MustNotOpen,
       environment: { readFile() { secretReads += 1; } },
@@ -3522,6 +3531,7 @@ test('HTTP handler returns 401 before secret lookup, 503 for missing secret, and
 
   const syntactic = 'Bearer ' + base64url('{}') + '.signature';
   const missingSecret = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: { req: { method: 'GET', path: '/api/journal/catalog', headers: { authorization: syntactic } } },
     Database: MustNotOpen,
     environment: {
@@ -3550,6 +3560,7 @@ test('HTTP handler returns 401 before secret lookup, 503 for missing secret, and
     }
   }
   const adapt = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -3599,6 +3610,7 @@ test('HTTP handler enforces ownership and limits, then round-trips a created ent
   async function request(method, requestPath, options) {
     const requestOptions = options || {};
     return journal.handleHttpRequest({
+      userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
       msg: {
         req: {
           method,
@@ -4779,6 +4791,7 @@ test('HTTP close callback errors are bounded and visible', async () => {
   });
   const warnings = [];
   const response = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -4825,6 +4838,7 @@ test('export.csv streams through a Node-RED msg.res wrapper (msg.res._res)', asy
     type() { return wrapper; },
   };
   const response = await journal.handleHttpRequest({
+    userSurface: true, // the release gate is open for the route tests; the gate-off test below omits it
     msg: {
       req: {
         method: 'GET',
@@ -4892,4 +4906,148 @@ test('catalog delivers parsed definitions under include=definitions and stays li
   }
   assertNoRawJsonKeys(light);
   assertNoRawJsonKeys(full);
+});
+
+test('HTTP handler keeps 401 and 503 ahead of the uniform disabled answer, which opens no database', async () => {
+  const secret = 'disabled-answer-secret';
+  const bearer = (signingSecret, payload) => 'Bearer ' + token(signingSecret, payload);
+  const claims = { userId: 1, username: 'field-user', exp: Date.now() + 60_000 };
+  const signed = bearer(secret, claims);
+  const entryUuid = '74000000-0000-4000-8000-000000000001';
+  const plotUuid = '74000000-0000-4000-8000-000000000002';
+  const probes = [
+    { method: 'GET', path: '/api/journal/entries', query: { status: 'final' } },
+    {
+      method: 'POST',
+      path: '/api/journal/entries',
+      body: entryInput(entryUuid, plotUuid, '2026-07-13T15:00:00'),
+    },
+    {
+      method: 'PUT',
+      path: '/api/journal/entries/' + entryUuid,
+      params: { uuid: entryUuid },
+      body: entryInput(entryUuid, plotUuid, '2026-07-13T16:00:00'),
+    },
+    { method: 'GET', path: '/api/journal/no-such-endpoint' },
+    { method: 'POST', path: '/api/journal/no-such-endpoint', body: {} },
+  ];
+  const refused = [
+    ['a missing bearer', undefined],
+    ['a non-Bearer scheme', 'Basic x'],
+    ['a malformed token', 'Bearer malformed'],
+    ['a forged signature', bearer('wrong-secret', claims)],
+    ['an expired token', bearer(secret, Object.assign({}, claims, { exp: Date.now() - 60_000 }))],
+    ['a bad payload', bearer(secret, {})],
+  ];
+  const database = { opens: 0, statements: 0 };
+  class CountingDb {
+    constructor() {
+      database.opens += 1;
+      return {
+        prepare() {
+          database.statements += 1;
+          return {
+            get() { return undefined; },
+            all() { return []; },
+            run() { return { changes: 0 }; },
+          };
+        },
+        close(callback) {
+          callback(null);
+        },
+      };
+    }
+  }
+  const noSecret = {
+    readFile() {
+      const error = new Error('missing');
+      error.code = 'ENOENT';
+      throw error;
+    },
+  };
+  function request(probe, authorization, environment) {
+    return journal.handleHttpRequest({
+      msg: {
+        req: {
+          method: probe.method,
+          path: probe.path,
+          headers: { authorization },
+          body: probe.body,
+          query: probe.query || {},
+          params: probe.params || {},
+        },
+      },
+      Database: CountingDb,
+      environment: environment || {
+        authTokenSecret: secret,
+        deviceEui: GATEWAY_EUI,
+        deviceEuiConfidence: 'authoritative',
+      },
+    });
+  }
+
+  let retainedHeaders = null;
+  for (const probe of probes) {
+    const target = probe.method + ' ' + probe.path;
+    for (const [refusal, authorization] of refused) {
+      const response = await request(probe, authorization);
+      assert.equal(response.statusCode, 401, target + ' must answer ' + refusal + ' with 401');
+      assert.equal(response.payload.error, 'unauthorized',
+        target + ' must answer ' + refusal + ' before the disabled answer');
+    }
+    const unavailable = await request(probe, signed, noSecret);
+    assert.equal(unavailable.statusCode, 503, target + ' must answer a missing auth secret with 503');
+    assert.equal(unavailable.payload.error, 'auth_unavailable',
+      target + ' must report a missing auth secret before the disabled answer');
+    retainedHeaders = unavailable.headers;
+  }
+  assert.deepEqual(database, { opens: 0, statements: 0 }, 'a refused bearer must not open the database');
+
+  const answers = [];
+  for (const probe of probes) {
+    const response = await request(probe, signed);
+    assert.deepEqual(
+      { statusCode: response.statusCode, error: response.payload.error, database },
+      { statusCode: 404, error: 'journal_module_disabled', database: { opens: 0, statements: 0 } },
+      probe.method + ' ' + probe.path +
+        ' must answer a valid signature with the disabled response before any database or principal work'
+    );
+    answers.push({ payload: response.payload, headers: response.headers });
+  }
+  for (const answer of answers.slice(1)) {
+    assert.deepEqual(answer, answers[0], 'the disabled answer must be the same for every method and path');
+  }
+  const disabled = answers[0].payload;
+  assert.ok(disabled.details === undefined || disabled.details === null,
+    'the disabled answer must carry no details');
+  assert.ok(typeof disabled.message === 'string' && disabled.message.length > 0,
+    'the disabled answer must carry a message');
+  assert.deepEqual(answers[0].headers, retainedHeaders,
+    'the disabled answer must keep the CORS headers of the retained answers');
+});
+
+// The release gate's test seam (`options.userSurface`) must never be reachable from a request: no
+// shipped flow node and no module other than osi-journal/api.js itself may mention it.
+test('no shipped caller passes the userSurface test seam', () => {
+  const profiles = ['bcm2712', 'bcm2709'];
+  for (const profile of profiles) {
+    const base = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_' + profile + '/files/usr/share');
+    const flows = JSON.parse(fs.readFileSync(path.join(base, 'flows.json'), 'utf8'));
+    for (const node of flows) {
+      assert.ok(!JSON.stringify(node).includes('userSurface'), profile + ' flow node ' + node.id + ' must not mention userSurface');
+    }
+    const mentions = [];
+    (function walk(directory) {
+      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        if (entry.name === 'node_modules') continue;
+        const full = path.join(directory, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(?:js|json)$/.test(entry.name) && !/\.test\.js$/.test(entry.name) &&
+            fs.readFileSync(full, 'utf8').includes('userSurface')) {
+          mentions.push(path.relative(path.join(base, 'node-red'), full));
+        }
+      }
+    }(path.join(base, 'node-red')));
+    assert.deepEqual(mentions, ['osi-journal/api.js'], profile + ': only the journal API reads the seam');
+  }
 });

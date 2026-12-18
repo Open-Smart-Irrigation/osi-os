@@ -14,7 +14,10 @@ const protectedKeys = new Set([
     'DEVICE_EUI_SOURCE',
     'DEVICE_EUI_CONFIDENCE',
     'DEVICE_EUI_LAST_VERIFIED_AT',
-    'LINK_GATEWAY_DEVICE_EUI'
+    'LINK_GATEWAY_DEVICE_EUI',
+    // node-red.init exports it empty on an unlinked gateway (#766); the env
+    // file must never refill it and bring cloud reporting back.
+    'DEVICE_MQTT_PASSWORD'
 ]);
 
 function loadChirpstackEnvFile(filePath) {
@@ -70,15 +73,35 @@ try {
     console.error('[osi-sign-in] ERROR session refresh did not run: ' + (error && error.message ? error.message : error));
 }
 
-// Sign-in step gate (httpNodeMiddleware, runs before every HTTP-in route).
-// A token issued while its account must set a new password carries the
-// claim mustChangePassword (osi-local-password-reset TOKEN_CLAIM). Such a
-// token reaches only GET /api/me and POST /auth/login (where the new password
-// is set); every other route answers 403 password_change_required. The gate
-// reads the claim without checking the signature: a forged claim can only
-// restrict its own request, and the route still verifies every token as
-// before. Kept dependency-free so it cannot fail to load.
+// Sign-in gate (httpNodeMiddleware, runs before every HTTP-in route).
+//
+// Account state. On every route that asks for a bearer token, a token signed by
+// this gateway must be unexpired and name an enabled account: otherwise 401
+// Unauthorized. The signature is checked with the secret the routes use before
+// anything is read from the database. A token that does not verify is left to
+// the route, which refuses it as before. A failed account read answers 503
+// account_check_unavailable. Both scoped-access modes. Nothing is cached.
+//
+// Sign-in step. A token issued while its account must set a new password
+// carries the claim mustChangePassword (osi-local-password-reset TOKEN_CLAIM).
+// Such a token reaches only GET /api/me and POST /auth/login (where the new
+// password is set); every other route answers 403 password_change_required.
+//
+// Nothing is loaded here at settings time, so the gate cannot fail to load.
+const crypto = require('crypto');
 const SIGN_IN_STEP_ALLOWED = new Set(['GET /api/me', 'POST /auth/login']);
+// Public whatever token comes with them. GET /api/system/features is public
+// too, on that exact path only: the History router asks for a token otherwise.
+const SIGN_IN_ROUTES = new Set(['POST /auth/login', 'POST /auth/register']);
+// The routes' order after AUTH_TOKEN_SECRET and JWT_SECRET.
+const AUTH_SECRET_PATHS = [
+    '/data/db/osi_auth_token_secret',
+    '/var/lib/node-red/.node-red/osi_auth_token_secret'
+];
+// The path Node-RED resolves for the function nodes' osiDb, so this read uses
+// their connection and queue. Loaded on the first request: at settings time
+// Node-RED has not loaded its SQLite driver yet.
+const ACCOUNT_DB_HELPER = '/srv/node-red/node_modules/osi-db-helper';
 
 function tokenClaims(authorization) {
     if (typeof authorization !== 'string' || !authorization.startsWith('Bearer ')) return null;
@@ -93,16 +116,96 @@ function tokenClaims(authorization) {
     }
 }
 
+// True when a route would accept the token's signature. Read only: a route
+// creates a missing secret file, the gate never does. Throws when a secret file
+// cannot be read and no other secret verifies, because a route might.
+function signedByThisGateway(authorization) {
+    if (typeof authorization !== 'string' || !authorization.startsWith('Bearer ')) return false;
+    // Some routes ignore segments after the second, so the gate does too.
+    const [body, signature] = authorization.slice(7).trim().split('.');
+    if (!body || !signature) return false;
+    let secret = String(process.env.AUTH_TOKEN_SECRET || process.env.JWT_SECRET || '').trim();
+    let readFault = null;
+    for (let index = 0; !secret && index < AUTH_SECRET_PATHS.length; index += 1) {
+        try {
+            secret = String(fs.readFileSync(AUTH_SECRET_PATHS[index], 'utf8') || '').trim();
+        } catch (error) {
+            if (!error || error.code !== 'ENOENT') readFault = error;
+        }
+    }
+    if (secret) {
+        const expected = Buffer.from(crypto.createHmac('sha256', secret).update(body).digest('base64url'));
+        const actual = Buffer.from(signature);
+        if (actual.length === expected.length && crypto.timingSafeEqual(actual, expected)) return true;
+    }
+    if (readFault) throw readFault;
+    return false;
+}
+
+async function accountActive(userId) {
+    const osiDb = require(ACCOUNT_DB_HELPER);
+    const db = new osiDb.Database('/data/db/farming.db');
+    try {
+        let row;
+        try {
+            row = await db.get('SELECT disabled_at FROM users WHERE id = ?', [userId]);
+        } catch (error) {
+            // A users table from before migration 0044 has no disabled_at
+            // column, and so no disabled account.
+            if (!/no such column: disabled_at\b/.test(String(error && error.message))) throw error;
+            row = await db.get('SELECT 1 AS present FROM users WHERE id = ?', [userId]);
+        }
+        return Boolean(row) && !row.disabled_at;
+    } finally {
+        db.close();
+    }
+}
+
 function signInStepGate(req, res, next) {
-    const claims = tokenClaims(req && req.headers ? req.headers.authorization : undefined);
-    if (claims && claims.mustChangePassword === true) {
-        const route = String(req.method || '').toUpperCase() + ' ' + String(req.path || '').replace(/\/+$/, '');
-        if (!SIGN_IN_STEP_ALLOWED.has(route)) {
+    const method = String((req && req.method) || '').toUpperCase();
+    if (method === 'OPTIONS') {
+        next();
+        return;
+    }
+    const authorization = req && req.headers ? req.headers.authorization : undefined;
+    const claims = tokenClaims(authorization) || {};
+    const path = String((req && req.path) || '');
+    const route = method + ' ' + path.replace(/\/+$/, '');
+    const applyStepRule = () => {
+        if (claims.mustChangePassword === true && !SIGN_IN_STEP_ALLOWED.has(route)) {
             res.status(403).json({ code: 'password_change_required', message: 'Set a new password to continue.' });
             return;
         }
+        next();
+    };
+    const unauthorized = () => res.status(401).json({ message: 'Unauthorized' });
+    const unavailable = (error) => {
+        console.error('[osi-sign-in] ERROR account check failed: ' + (error && error.message ? error.message : error));
+        res.status(503).json({ code: 'account_check_unavailable', message: 'The account could not be checked. Try again.' });
+    };
+
+    if (SIGN_IN_ROUTES.has(route) || (method === 'GET' && path === '/api/system/features')) {
+        applyStepRule();
+        return;
     }
-    next();
+    let signed;
+    try {
+        signed = signedByThisGateway(authorization);
+    } catch (error) {
+        unavailable(error);
+        return;
+    }
+    if (!signed) {
+        applyStepRule();
+        return;
+    }
+    const userId = Number(claims.userId);
+    const expiresAt = Number(claims.exp || 0);
+    if ((expiresAt && Date.now() > expiresAt) || !Number.isSafeInteger(userId) || userId <= 0) {
+        unauthorized();
+        return;
+    }
+    accountActive(userId).then((active) => (active ? applyStepRule() : unauthorized()), unavailable);
 }
 
 module.exports = {
@@ -127,7 +230,7 @@ module.exports = {
     httpStatic: '/usr/lib/node-red/gui',
     httpStaticRoot: '/gui',
 
-    // Every HTTP-in route passes the sign-in step gate first (see above).
+    // Every HTTP-in route passes the sign-in gate first (see above).
     httpNodeMiddleware: signInStepGate,
 
     mqttReconnectTime: 15000,

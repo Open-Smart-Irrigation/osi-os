@@ -4,8 +4,8 @@ import {normalizedName} from './farm';
 import {iso} from '../fixtures';
 
 export const DEVICE_CATALOG = [
-  {id: 'KIWI_SENSOR', name: 'Kiwi Soil Sensor'},
-  {id: 'TEKTELIC_CLOVER', name: 'Clover Soil Sensor'},
+  {id: 'KIWI_SENSOR', name: 'Tektelic Kiwi Soil Sensor'},
+  {id: 'TEKTELIC_CLOVER', name: 'Tektelic Clover Soil Sensor'},
   {id: 'STREGA_VALVE', name: 'Strega Smart Valve'},
   {id: 'DRAGINO_LSN50', name: 'Dragino LSN50 Sensor Node'},
   {id: 'SENSECAP_S2120', name: 'SenseCAP S2120 Weather Station'},

@@ -70,17 +70,22 @@ function readProfile(profile) {
   const flows = JSON.parse(fs.readFileSync(path.join(share, 'flows.json'), 'utf8'));
   const byId = new Map(flows.map((node) => [node.id, node]));
   const csv = byId.get('history-zone-export-csv-http');
-  const workspace = flows.find((node) => node.type === 'http in' && node.method === 'get' && node.url === '/api/history/workspaces');
+  const cards = byId.get('history-zone-cards-http');
+  const cardData = byId.get('history-zone-card-data-http');
+  for (const { url, type } of flows) {
+    if (type === 'http in') assert.doesNotMatch(url, /\/history\/(?:workspaces(?:\/|$)|.*\/advanced$)|\/analysis\/views(?:\/|$)/);
+  }
   const router = byId.get('history-api-router-fn');
   const response = byId.get('history-api-response');
   const options = byId.get('device-options-http');
   const optionsResponse = byId.get('device-options-response');
-  assert.ok(csv && workspace && router && response && options && optionsResponse);
+  assert.ok(csv && cards && cardData && router && response && options && optionsResponse);
   assert.deepEqual(csv.wires, [[router.id]]);
-  assert.deepEqual(workspace.wires, [[router.id]]);
+  assert.deepEqual(cards.wires, [[router.id]]);
+  assert.deepEqual(cardData.wires, [[router.id]]);
   assert.deepEqual(router.wires, [[response.id]]);
   assert.deepEqual(options.wires, [[optionsResponse.id]]);
-  return { share, csv, workspace, router, response, options, optionsResponse };
+  return { share, csv, cards, cardData, router, response, options, optionsResponse };
 }
 
 function database() {
@@ -222,7 +227,7 @@ async function withServer(config, raw, source, work) {
     },
   };
   require(source)(RED);
-  for (const definition of [config.response, config.optionsResponse, config.csv, config.workspace, config.options]) {
+  for (const definition of [config.response, config.optionsResponse, config.csv, config.cards, config.cardData, config.options]) {
     assert.ok(types[definition.type], 'loaded real ' + definition.type + ' constructor');
     nodes.set(definition.id, new types[definition.type](definition));
   }
@@ -287,13 +292,27 @@ for (const profile of ['bcm2712', 'bcm2709']) {
       disposition(csv, CSV_NAME);
       assertCors(csv);
 
+      const cards = await request('GET', '/api/history/zones/13/cards', token);
+      console.log(JSON.stringify({ profile, case: 'cards', ...cards }));
+      assert.equal(cards.status, 200);
+      assert.deepEqual(cards.seen, [config.cards.id, config.router.id, config.response.id]);
+      const summary = JSON.parse(cards.body);
+      assert.equal(summary.generatedAt, FIXED_NOW);
+      assert.equal(summary.zoneId, 13);
+      assert.ok(summary.cards.length);
+      for (const card of summary.cards) assert.ok(!card.views.includes('advanced'), card.cardId);
+      contentType(cards, 'application/json'); disposition(cards); assertCors(cards);
+
+      const advancedPath = '/api/history/zones/13/cards/' + encodeURIComponent(summary.cards[0].cardId) + '/data?view=advanced';
+      const advanced = await request('GET', advancedPath, token);
+      assert.equal(advanced.status, 404);
+      assert.deepEqual(advanced.seen, [config.cardData.id, config.router.id, config.response.id]);
+      assert.deepEqual(JSON.parse(advanced.body), { error: 'Not found' });
+      contentType(advanced, 'application/json'); disposition(advanced); assertCors(advanced);
+
       const workspace = await request('GET', '/api/history/workspaces', token);
-      console.log(JSON.stringify({ profile, case: 'workspace', ...workspace }));
-      assert.equal(workspace.status, 200);
-      assert.deepEqual(workspace.seen, [config.workspace.id, config.router.id, config.response.id]);
-      assert.equal(workspace.body, '{"generatedAt":"2026-07-03T12:00:00.000Z","workspaces":[]}');
-      assert.deepEqual(JSON.parse(workspace.body), { generatedAt: FIXED_NOW, workspaces: [] });
-      contentType(workspace, 'application/json'); disposition(workspace); assertCors(workspace);
+      assert.equal(workspace.status, 404);
+      assert.deepEqual(workspace.seen, []);
 
       const anonymous = await request('GET', csvPath);
       console.log(JSON.stringify({ profile, case: 'anonymous', ...anonymous }));

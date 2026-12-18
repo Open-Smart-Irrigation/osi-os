@@ -5,6 +5,7 @@ const {execute,LEGACY,PROFILES,FIXTURES,share}=require('./lib/x3-zone-env-harnes
 const {cases,assertCase}=require('./lib/x3-zone-env-extra-cases');
 const {adaptNode}=require('./x3-zone-env-adapters');
 const {compare,assertFrozenInput,assertOriginalBlobs}=require('./lib/x3-parity-contract');
+const {expectColumnReads}=require('./lib/x3-zone-env-column-reads');
 async function main() {
  assertOriginalBlobs();
  const capture=process.argv.includes('--capture-additive');
@@ -25,7 +26,7 @@ async function main() {
   else {
    const after=await execute(profile,adaptNode(legacy),c);
    assertCase(c,after,true);
-   if(!c.loaderChange) compare(before,after,profile+' '+c.name);
+   if(!c.loaderChange) compare(expectColumnReads(before,c),after,profile+' '+c.name);
   }
   count++;
  }

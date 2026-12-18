@@ -172,8 +172,8 @@ func TestFarmReadOnlySnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("WithReadOnlySnapshot: %v", err)
 		}
-		if rows != 84 {
-			t.Fatalf("ledger rows = %d, want the seed's 84", rows)
+		if rows != 86 {
+			t.Fatalf("ledger rows = %d, want the seed's 86", rows)
 		}
 		if writes[0] == nil || writes[1] == nil {
 			t.Fatal("a write inside the snapshot was accepted")

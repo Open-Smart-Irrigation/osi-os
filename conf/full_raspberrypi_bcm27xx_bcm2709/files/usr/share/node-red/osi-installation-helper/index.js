@@ -1,6 +1,9 @@
 'use strict';
 
 const crypto = require('crypto');
+const cloudHttp = require('../osi-cloud-http');
+// mqtt.js reads a broker address with url.parse(), not with the URL class.
+const nodeUrl = require('url');
 
 function normalizeInstallationUuid(value) {
   const text = String(value || '').trim().toLowerCase();
@@ -69,6 +72,36 @@ function canonicalWritesAllowed(recoveryState) {
   return String(recoveryState || '').trim().toUpperCase() === 'ACTIVE';
 }
 
+// The capability list every edge reporter (link request, bootstrap upload,
+// force sync) sends the cloud. Conditional capabilities are dropped when the
+// module backing them cannot load: conditional_irrigation_v1 (owner decision
+// 2026-10-22) and zone_apply_versioned_v1, which needs osi-zone-commands to
+// expose the version-checked applyLegacyZoneCommand. Callers pass the osi-lib
+// load RESULTS of literal osiLib.require(...) probes, so the caller-name
+// audit in verify-helper-registration sees and validates every probe name.
+const SYNC_CAPABILITY_BASE = [
+  'linked_auth_sync_v1',
+  'force_edge_sync_v1',
+  'installation_recovery_v1',
+  'installation_locations_v1',
+  'entity_name_commands_v1',
+  'zone_config_weather_source_v1',
+  'zone_config_stage_started_on_v1',
+  'watermark_v1',
+  'chameleon_config_commands_v1',
+  'device_soil_depth_commands_v1',
+];
+
+function reportedSyncCapabilities(loads) {
+  const capabilities = SYNC_CAPABILITY_BASE.concat(['conditional_irrigation_v1', 'zone_apply_versioned_v1']);
+  const drop = (name) => { const at = capabilities.indexOf(name); if (at >= 0) capabilities.splice(at, 1); };
+  const conditional = loads && loads.conditionalIrrigation;
+  if (!conditional || !conditional.ok) drop('conditional_irrigation_v1');
+  const zoneCommands = loads && loads.zoneCommands;
+  if (!zoneCommands || !zoneCommands.ok || typeof zoneCommands.value.applyLegacyZoneCommand !== 'function') drop('zone_apply_versioned_v1');
+  return capabilities;
+}
+
 module.exports = {
   normalizeInstallationUuid,
   newInstallationUuid,
@@ -77,7 +110,8 @@ module.exports = {
   verifierVersion,
   verifierSubject,
   assertMatchingInstallation,
-  canonicalWritesAllowed
+  canonicalWritesAllowed,
+  reportedSyncCapabilities
 };
 
 // Account-link lifecycle. Request credentials belong to one message; the
@@ -105,8 +139,7 @@ const gatewayDeviceEuiConfidence = String(flow.get('al_gateway_device_eui_confid
 const localUserId = Number(msg.authUserId || flow.get('al_local_user_id') || 0);
 const localUsername = String(msg.authUsername || flow.get('al_local_username') || '').trim();
 const edgeBuildVersion = String(env.get('FIRMWARE_VERSION') || env.get('IMAGE_VERSION') || '').trim() || null;
-const syncCapabilities = ['linked_auth_sync_v1', 'force_edge_sync_v1', 'installation_recovery_v1', 'installation_locations_v1', 'entity_name_commands_v1', 'zone_config_weather_source_v1', 'zone_config_stage_started_on_v1', 'watermark_v1', 'chameleon_config_commands_v1', 'device_soil_depth_commands_v1', 'conditional_irrigation_v1'];
-if (!replicationLoad.ok) { const at = syncCapabilities.indexOf('conditional_irrigation_v1'); if (at >= 0) syncCapabilities.splice(at, 1); }
+const syncCapabilities = reportedSyncCapabilities({ conditionalIrrigation: replicationLoad, zoneCommands: osiLib.require('zone-commands') });
 if (!serverUrl) {
   msg.statusCode = 400;
   msg.payload = { message: 'Server URL is not configured' };
@@ -349,6 +382,14 @@ function extractHostFromAbsoluteUrl(value) {
 if (!extractHostFromAbsoluteUrl(mqttBrokerUrl)) {
   msg.statusCode = 502;
   msg.payload = { message: 'Server authentication returned an invalid MQTT broker URL' };
+  return [null, msg];
+}
+// Reported here, where the reply is turned into a message for the farmer;
+// linkMqttConfig refuses the same address again before anything is stored.
+const brokerRefusal = cloudBrokerRefusal(mqttBrokerUrl);
+if (brokerRefusal) {
+  msg.statusCode = 502;
+  msg.payload = { message: brokerRefusal.message, reason: brokerRefusal.code };
   return [null, msg];
 }
 
@@ -639,15 +680,31 @@ try {
     await close();
     return [msg, null];
   }
+  // Who may unlink: see unlinkPermitted(). With OSI_SCOPED_ACCESS on, the
+  // route's admin guard decides through the scope helper. With it off, this
+  // check reads the caller's row and the admin count, so no flag-off path
+  // needs the scope helper, and it fails closed.
+  const scoped = String(env.get('OSI_SCOPED_ACCESS') || '') === '1';
+  const caller = scoped ? null : await db.get(UNLINK_CALLER_SQL, [Number(auth.userId), String(auth.username).trim()]);
+  if (!scoped && !unlinkPermitted(caller)) {
+    releaseAccountOperation(msg);
+    await close();
+    msg.statusCode = 403;
+    msg.payload = { message: 'Forbidden', code: 'forbidden' };
+    return [null, msg];
+  }
   await accountConfigTransaction(db, {
     fs: global.get('fs'), cp: global.get('cp'), desired: emptyMqttConfig(),
     marker: { kind: 'disconnect', username: auth.username },
   }, async (tx) => {
   const local = await tx.get('SELECT id FROM users WHERE id=? AND username=?', [Number(auth.userId), auth.username]);
   if (!local) throw new Error('Local account no longer exists');
+  // The link belongs to the gateway, not to one local account (#766): the REST
+  // sync nodes send for any account row that still holds a cloud address, so
+  // every row gives up its link. Each keeps its own local password.
   await tx.run(
-    'UPDATE users SET auth_mode = ?, server_username = NULL, server_password_hash = NULL, server_offline_verifier = NULL, server_offline_verifier_version = 0, server_linked_at = NULL, server_url = NULL, server_sync_token = NULL, server_sync_token_expires_at = NULL, cloud_user_id = NULL, last_auth_sync_at = NULL, last_auth_sync_status = NULL, last_auth_sync_error = NULL WHERE id = ? AND username = ?',
-    ['local', Number(auth.userId), String(auth.username || '').trim()]
+    "UPDATE users SET auth_mode = 'local', server_username = NULL, server_password_hash = NULL, server_offline_verifier = NULL, server_offline_verifier_version = 0, server_linked_at = NULL, server_url = NULL, server_sync_token = NULL, server_sync_token_expires_at = NULL, cloud_user_id = NULL, last_auth_sync_at = NULL, last_auth_sync_status = NULL, last_auth_sync_error = NULL WHERE auth_mode <> 'local' OR server_url IS NOT NULL OR server_sync_token IS NOT NULL OR server_username IS NOT NULL OR server_linked_at IS NOT NULL OR cloud_user_id IS NOT NULL OR server_offline_verifier IS NOT NULL",
+    []
   );
   await tx.run("UPDATE sync_link_state SET linked=0, server_url=NULL, cloud_user_id=NULL, gateway_device_eui=NULL, peer_capabilities_json=NULL, peer_capabilities_context_json=NULL, peer_capabilities_request_id=NULL, link_attempt_json=NULL, updated_at=? WHERE peer_node='cloud'", [new Date().toISOString()]);
   await tx.run("DELETE FROM sync_history_dirty_keys WHERE peer_node='cloud'", []);
@@ -722,11 +779,43 @@ function emptyMqttConfig() {
   return Object.fromEntries(MQTT_KEYS.map(key => [key, '']));
 }
 
+// The cloud endpoint scheme policy for the broker address in the cloud's
+// link reply: TLS unless the host is loopback. An address with whitespace or
+// a control character inside is refused first: the address that is stored
+// must be the one that was checked. The address is then read twice, with the
+// URL class and with the parser the MQTT client uses; a plain address passes
+// only when both read the same loopback host (osi-cloud-http compares them).
+// Null when the address passes or cannot be parsed here; linkMqttConfig
+// still rejects one it cannot parse.
+const UNPRINTABLE_IN_ADDRESS = /[\s\u0000-\u001f\u007f-\u009f]/;
+
+function cloudBrokerRefusal(mqttBrokerUrl) {
+  const text = String(mqttBrokerUrl);
+  if (UNPRINTABLE_IN_ADDRESS.test(text)) {
+    return Object.assign(new Error('Server authentication returned an invalid MQTT broker URL'), {
+      code: 'invalid_mqtt_broker_url', statusCode: 502,
+    });
+  }
+  let broker;
+  let clientReading;
+  try { broker = new URL(text); } catch (error) { return null; }
+  try { clientReading = nodeUrl.parse(text); } catch (error) { clientReading = null; }
+  const refusal = cloudHttp.cloudEndpointRefusal(broker.protocol, broker.hostname, {
+    quiet: true, clientHostname: clientReading && clientReading.hostname,
+  });
+  if (!refusal) return null;
+  return Object.assign(new Error('The MQTT broker address returned by the cloud must use wss:// or mqtts:// outside loopback'), {
+    code: 'cloud_endpoint_scheme', statusCode: 502,
+  });
+}
+
 function linkMqttConfig(state) {
   const mqttPassword = String(state.get('al_mqtt_password') || '').trim();
   const mqttBrokerUrl = String(state.get('al_mqtt_broker_url') || '').trim();
   const gateway = normalizeGatewayDeviceEui(state.get('al_gateway_device_eui'));
   if (!mqttPassword || !gateway) throw new Error('Linked account response is missing MQTT credentials or gateway identity');
+  const brokerRefusal = cloudBrokerRefusal(mqttBrokerUrl);
+  if (brokerRefusal) throw brokerRefusal;
   const broker = new URL(mqttBrokerUrl);
   if (!broker.host || !['mqtt:', 'mqtts:', 'ws:', 'wss:'].includes(broker.protocol)) throw new Error('Invalid MQTT broker URL');
   return { server_host: broker.host, mqtt_password: mqttPassword, mqtt_broker_url: mqttBrokerUrl, link_gateway_device_eui: gateway };
@@ -996,11 +1085,35 @@ module.exports.recoverAccountConfig = recoverAccountConfig;
 
 // Both normal finalization and startup use the same receipt/publication rule.
 async function recoverAccountConfigOnStart({osiDb, fs, cp, warn}) {
-  if (!fs || !fs.existsSync(ACCOUNT_CONFIG_JOURNAL)) return;
-  const db = new osiDb.Database('/data/db/farming.db');
-  try { await recoverAccountConfig(db, {fs, cp, warn}); }
-  catch (error) { warn('Account-link configuration recovery is pending; retry link or disconnect'); }
-  finally { await db.close(); }
+  if (fs && fs.existsSync(ACCOUNT_CONFIG_JOURNAL)) {
+    const db = new osiDb.Database('/data/db/farming.db');
+    try { await recoverAccountConfig(db, {fs, cp, warn}); }
+    catch (error) { warn('Account-link configuration recovery is pending; retry link or disconnect'); }
+    finally { await db.close(); }
+  }
+  await warnLinkWithoutPassword({osiDb, fs, warn});
+}
+
+// #766: a process without an MQTT password reports nothing to the cloud. If
+// the database still records the cloud peer as linked, say so once at start:
+// the account page would show a link that no longer reports. Stale users rows
+// left by an older unlink do not trigger this; only the peer record does.
+async function warnLinkWithoutPassword({osiDb, fs, warn}) {
+  if (cloudHttp.gatewayLinked() || (fs && fs.existsSync(ACCOUNT_CONFIG_JOURNAL))) return;
+  let db = null;
+  try {
+    db = new osiDb.Database('/data/db/farming.db');
+    const peer = await db.get("SELECT linked FROM sync_link_state WHERE peer_node='cloud' LIMIT 1", []);
+    if (peer && Number(peer.linked) === 1) {
+      warn('The database records a cloud link, but no MQTT password is in UCI; cloud reporting stays off until the gateway is linked again');
+    }
+  } catch (error) {
+    warn('Cloud link check at start failed: ' + String(error && error.message ? error.message : error));
+  } finally {
+    if (db) {
+      try { await db.close(); } catch (error) { warn('Cloud link check DB close failed: ' + String(error && error.message ? error.message : error)); }
+    }
+  }
 }
 module.exports.publishAccountRestart = publishAccountRestart;
 module.exports.recoverAccountConfigOnStart = recoverAccountConfigOnStart;
@@ -1175,8 +1288,81 @@ try {
 }
 
 // The MQTT connection keeps boot-time credentials until identityd restarts it.
-// Stop new cloud publications while an account operation/receipt is unresolved.
+// Stop new cloud publications while an account operation/receipt is unresolved,
+// and in a process that started unlinked (#766).
+let unlinkedDropReported = false;
 function accountCloudMessage({msg, node, global}) {
+  if (!cloudHttp.gatewayLinked()) {
+    if (!unlinkedDropReported) {
+      unlinkedDropReported = true;
+      node.warn('No MQTT password in UCI: the gateway is not linked, so cloud MQTT messages are dropped');
+    }
+    return null;
+  }
   return gatewayWorkBlocked({fs: global.get('fs'), warn: text => node.warn(text)}) ? null : msg;
 }
 module.exports.accountCloudMessage = accountCloudMessage;
+
+// Unlinking stops the whole gateway's cloud reporting, a gateway system
+// command (#766). The edge holds no proof of the cloud gateway owner
+// (authority contract K1, "Gateway owner"), so an enabled admin may unlink;
+// on a gateway with no enabled admin, the enabled, currently linked account
+// stands in for the owner, unless it is a viewer. A disabled account never
+// may. row: role, disabled_at, auth_mode, server_url, enabled_admins.
+function unlinkPermitted(row) {
+  if (!row || row.disabled_at) return false;
+  if (row.role === 'admin') return true;
+  const linked = row.auth_mode === 'server' && String(row.server_url || '').trim() !== '';
+  return Number(row.enabled_admins) === 0 && linked && row.role !== 'viewer';
+}
+const ENABLED_ADMINS_SQL = "(SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled_at IS NULL) AS enabled_admins";
+// Whether the gateway itself is linked (the cloud peer record), whichever
+// account linked it: an admin whose own row is local may still unlink it.
+const GATEWAY_LINKED_SQL = "COALESCE((SELECT MAX(linked) FROM sync_link_state WHERE peer_node = 'cloud'), 0) AS gateway_linked";
+const UNLINK_CALLER_SQL = 'SELECT role, disabled_at, auth_mode, server_url, ' + ENABLED_ADMINS_SQL +
+  ' FROM users WHERE id = ? AND username = ? LIMIT 1';
+// The account-link status query (al-status-decode): named columns only, no
+// password hash, verifier or token; the verifier is reported as present or not.
+const ACCOUNT_LINK_STATUS_SQL = 'SELECT server_username, server_linked_at, server_url, auth_mode, ' +
+  "CASE WHEN TRIM(COALESCE(server_offline_verifier, '')) <> '' THEN 1 ELSE 0 END AS has_offline_verifier, " +
+  'COALESCE(server_offline_verifier_version, 0) AS server_offline_verifier_version, ' +
+  'last_auth_sync_at, last_auth_sync_status, last_auth_sync_error, role, disabled_at, ' +
+  ENABLED_ADMINS_SQL + ', ' + GATEWAY_LINKED_SQL + ' FROM users WHERE id = ? AND username = ?';
+module.exports.unlinkPermitted = unlinkPermitted;
+module.exports.ACCOUNT_LINK_STATUS_SQL = ACCOUNT_LINK_STATUS_SQL;
+
+// GET /api/account-link/status response from the row ACCOUNT_LINK_STATUS_SQL
+// selects. canUnlink follows the unlink rule: the route guard's admin check
+// with scoped access on, unlinkPermitted() with it off.
+function accountLinkStatusResponse({msg, env}) {
+  const result = msg.payload;
+  if (!Array.isArray(result) || result.length === 0) {
+    msg.statusCode = 401;
+    msg.payload = { message: 'User not found' };
+    return msg;
+  }
+  const user = result[0];
+  const scoped = String((env && env.get('OSI_SCOPED_ACCESS')) || '') === '1';
+  const linked = user.auth_mode === 'server';
+  const hasOfflineVerifier = Number(user.has_offline_verifier) === 1;
+  const offlineVerifierVersion = Number(user.server_offline_verifier_version || 0) || 0;
+  const linkedAuthPackageValid = linked && hasOfflineVerifier && offlineVerifierVersion >= 1;
+  const linkedAuthRepairRequired = linked && !linkedAuthPackageValid;
+  msg.statusCode = 200;
+  msg.payload = {
+    linked: linked,
+    serverUsername: user.server_username || null,
+    linkedAt: user.server_linked_at || null,
+    serverUrl: user.server_url || null,
+    linkedAuthPackageValid: linkedAuthPackageValid,
+    linkedAuthRepairRequired: linkedAuthRepairRequired,
+    linkedAuthSyncStatus: linkedAuthRepairRequired ? 'repair_required' : (user.last_auth_sync_status || null),
+    offlineVerifierVersion: linked ? offlineVerifierVersion : 0,
+    lastAuthSyncAt: user.last_auth_sync_at || null,
+    lastAuthSyncError: user.last_auth_sync_error || null,
+    gatewayLinked: Number(user.gateway_linked) === 1,
+    canUnlink: scoped ? (user.role === 'admin' && !user.disabled_at) : unlinkPermitted(user),
+  };
+  return msg;
+}
+module.exports.accountLinkStatusResponse = accountLinkStatusResponse;

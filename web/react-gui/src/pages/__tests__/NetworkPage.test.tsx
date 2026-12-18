@@ -16,10 +16,10 @@ const translate = (key: string, options?: Record<string, unknown>) => String(opt
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
 // AppHeader carries the app-wide chrome (brand header, tabs, account menu) and
 // pulls in useGatewayModules/SWR of its own; NetworkPage's tests care about the
-// page body, so AppHeader is replaced with a minimal stand-in that still
-// renders the title as an h1 -- the same shape JournalPage.test.tsx uses for
-// the real header.
-vi.mock('../../components/AppHeader', () => ({ AppHeader: ({ title }: { title: string }) => <header><h1>{title}</h1></header> }));
+// page body, so AppHeader is replaced with a minimal stand-in -- the same
+// shape JournalPage.test.tsx uses for the real header. The page's own title is
+// an h2 inside <main>; the header h1 is the app brand.
+vi.mock('../../components/AppHeader', () => ({ AppHeader: () => <header /> }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ username: 'field-admin', logout: vi.fn() }) }));
 
 const device = { deveui: 'ABCDEF0123456789', name: 'Gateway radio', type_id: 'KIWI_SENSOR' } as any;
@@ -47,7 +47,9 @@ describe('NetworkPage', () => {
   it('saves a location with a CAS base and shows the persisted position', async () => {
     mocks.saveLocation.mockResolvedValue({ revisionUuid: 'r2', revisionNo: 2, latitude: 46.8, longitude: 8.2, effectiveFrom: '2026-09-10T00:00:00Z', coordinateSource: 'manual' });
     renderPage();
-    await screen.findByRole('heading', { name: 'Network observations', level: 1 });
+    await screen.findByRole('heading', { name: 'Network observations', level: 2 });
+    expect(screen.getByRole('heading', { name: 'Installed location', level: 3 })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Radio configuration', level: 3 })).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Latitude'), { target: { value: '46.8' } });
     fireEvent.change(screen.getByPlaceholderText('Longitude'), { target: { value: '8.2' } });
     fireEvent.submit(screen.getAllByRole('button', { name: 'Save' })[0].closest('form')!);
@@ -58,7 +60,7 @@ describe('NetworkPage', () => {
   it('reports a stale revision conflict', async () => {
     mocks.saveLocation.mockRejectedValue({ response: { status: 409 } });
     renderPage();
-    await screen.findByRole('heading', { name: 'Network observations', level: 1 });
+    await screen.findByRole('heading', { name: 'Network observations', level: 2 });
     fireEvent.change(screen.getByPlaceholderText('Latitude'), { target: { value: '46.8' } });
     fireEvent.change(screen.getByPlaceholderText('Longitude'), { target: { value: '8.2' } });
     fireEvent.submit(screen.getAllByRole('button', { name: 'Save' })[0].closest('form')!);
@@ -112,7 +114,7 @@ describe('NetworkPage', () => {
 
   it('shows the installed-location and radio-configuration panels for a fixed installation', async () => {
     renderPage();
-    await screen.findByRole('heading', { name: 'Network observations', level: 1 });
+    await screen.findByRole('heading', { name: 'Network observations', level: 2 });
     expect(screen.getByText('Installed location')).toBeInTheDocument();
     expect(screen.getByText('Radio configuration')).toBeInTheDocument();
   });

@@ -525,16 +525,47 @@ test('a same-release deploy can stage past a missing held flow and switch only t
   assert.equal(swap.currentStamp(fx.userDir), 'replacement');
 });
 
-test('a missing DB with a recovery hold refuses a cold start before payload checking', t => {
-  const fx = fixture(t);
-  fs.unlinkSync(fx.db);
-  fs.writeFileSync(fx.db + '.osi-recovery', '');
-  const result = fx.start({ expectFailure: true });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /HELD: Database recovery is incomplete/);
-  assert.doesNotMatch(result.stdout, /procd start/);
-  assert.equal(fs.existsSync(fx.db), false);
-});
+for (const board of ['bcm2712', 'bcm2709']) {
+  for (const suffix of ['.osi-recovery', '.legacy-device-fk-repair.lock', '.legacy-device-fk-writer-hold']) {
+    test(`${board} first boot with a missing DB and a ${suffix} recovery hold neither reseeds nor starts`, t => {
+      const fx = fixture(t);
+      const { run, defaults } = seedDefaults(fx, `conf/full_raspberrypi_bcm27xx_${board}/files`);
+      const dbDir = path.dirname(fx.db);
+      // Recovery stopped between quarantine and publication of the restored DB.
+      fs.unlinkSync(fx.db);
+      fs.unlinkSync(fx.origin);
+      fs.writeFileSync(fx.db + '.corrupt-2026-01-02T00-00-00-000Z', 'quarantined database');
+      fs.writeFileSync(fx.db + '.bak-2026-01-01T00-00-00-000Z', 'older backup');
+      fs.writeFileSync(fx.db + suffix, 'interrupted recovery');
+      const evidence = () => fs.readdirSync(dbDir).sort().map(name => {
+        const file = path.join(dbDir, name);
+        return [name, fs.statSync(file).ino, fs.readFileSync(file, 'utf8')];
+      });
+      const before = evidence();
+
+      for (const boot of ['first', 'next']) {
+        const seeded = run();
+        assert.match(seeded.stderr, /osi-db-seed HELD: database recovery in progress/, boot);
+        assert.match(seeded.stderr, /osi-node-red-seed HELD:/, boot);
+        assert.deepEqual(fs.readdirSync(defaults).sort(), ['97_osi_db_seed', '98_osi_node_red_seed'], boot);
+        const result = fx.start({ expectFailure: true });
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, /HELD: Database recovery is incomplete/);
+        assert.ok(result.stderr.includes(`Resolve ${fx.db}${suffix} before starting Node-RED.`), result.stderr);
+        assert.doesNotMatch(result.stdout, /procd start/);
+        assert.deepEqual(evidence(), before, boot);
+        assert.deepEqual(fs.readdirSync(fx.userDir), [], boot);
+      }
+
+      // Fixture control only: the marker is all that stopped the seed and start.
+      fs.unlinkSync(fx.db + suffix);
+      run();
+      assert.deepEqual(fs.readdirSync(defaults), []);
+      assert.deepEqual(fs.readFileSync(fx.db), fs.readFileSync(fx.imageDb));
+      assert.match(fx.start(), /procd start/);
+    });
+  }
+}
 
 test('a transient flow read failure stops only the attempted start', t => {
   const fx = fixture(t, { linked: true });
@@ -558,7 +589,7 @@ test('a broken public flow link records a hold for the selected payload', t => {
   assert.equal(swap.flowRecoveryHeld(fx.userDir), true);
 });
 
-function seedDefaults(fx) {
+function seedDefaults(fx, files = profile) {
   const rom = path.join(fx.root, 'rom');
   const native = path.join(rom, 'sqlite3');
   const defaults = path.join(fx.root, 'etc', 'uci-defaults');
@@ -574,10 +605,10 @@ function seedDefaults(fx) {
   fs.writeFileSync(path.join(native, 'index.js'),
     'exports.Database = function (_, callback) { this.close = done => done(); process.nextTick(callback); };\n');
 
-  fs.writeFileSync(dbSeed, fs.readFileSync(profile + '/etc/uci-defaults/97_osi_db_seed', 'utf8')
+  fs.writeFileSync(dbSeed, fs.readFileSync(files + '/etc/uci-defaults/97_osi_db_seed', 'utf8')
     .replace(/^SEED_SRC=.*$/m, () => 'SEED_SRC=' + JSON.stringify(fx.imageDb))
     .replace(/^DATA_DIR=.*$/m, () => 'DATA_DIR=' + JSON.stringify(path.dirname(fx.db))));
-  fs.writeFileSync(nodeRedSeed, imageSeedScript
+  fs.writeFileSync(nodeRedSeed, fs.readFileSync(files + '/etc/uci-defaults/98_osi_node_red_seed', 'utf8')
     .replaceAll('/srv/node-red', fx.userDir)
     .replaceAll('/usr/share/flows.json', fx.bundled)
     .replaceAll('/usr/share/db/farming.db', fx.imageDb)

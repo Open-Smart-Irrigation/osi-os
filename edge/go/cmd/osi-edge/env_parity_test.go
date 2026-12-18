@@ -185,8 +185,15 @@ func jsSetLiteral(t *testing.T, source, name string) map[string]bool {
 	}
 	body := source[start:]
 	body = body[strings.Index(body, "[")+1 : strings.Index(body, "])")]
+	// Drop comment-only lines first: their text is not a key.
+	var lines []string
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "//") {
+			lines = append(lines, line)
+		}
+	}
 	keys := map[string]bool{}
-	for _, part := range strings.Split(body, ",") {
+	for _, part := range strings.Split(strings.Join(lines, "\n"), ",") {
 		if key := strings.Trim(strings.TrimSpace(part), `'"`); key != "" {
 			keys[key] = true
 		}

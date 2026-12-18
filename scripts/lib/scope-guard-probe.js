@@ -439,6 +439,7 @@ function makeRecordingDatabaseModule(sqlite, recorder) {
   }
   class Database {
     constructor(filename, mode, callback) {
+      recorder.events.push({ kind: 'db-open', what: 'opens a database' });
       const done = typeof mode === 'function' ? mode : callback;
       Object.assign(this, scopeApi());
       if (typeof done === 'function') process.nextTick(() => done.call(this, null));
@@ -1041,7 +1042,9 @@ function describeEvent(event) {
 // variant ('truthy': unknown query, body and header fields read as set;
 // { fill: value }: unknown query and body fields read as that value),
 // params / body (override the fixture's), snapshot (record trace.changes:
-// every row version added or removed in the probe database).
+// every row version added or removed in the probe database), journalGate
+// ('closed': leave the Journal API on its shipped release gate; any other value
+// opens the gate so the scope checks behind it can be probed).
 async function probeEntry(flows, entry, options = {}) {
   const modulesRoot = options.modulesRoot;
   const byId = options.byId || new Map(flows.map((n) => [n.id, n]));
@@ -1110,7 +1113,19 @@ async function probeEntry(flows, entry, options = {}) {
           const relative = registry[name];
           if (!relative) return { ok: false, error: 'unknown osi-lib module: ' + name };
           try {
-            return { ok: true, value: loadRealModule(modulesRoot, relative) };
+            const loaded = loadRealModule(modulesRoot, relative);
+            // The Journal API answers one uniform 404 for every request while the
+            // 0.9 release gate is closed (osi-journal: JOURNAL_USER_SURFACE_IN_RELEASE).
+            // Every ordinary probe opens the gate through the module's own test seam
+            // so the scope checks behind it are still proven; journalGate 'closed'
+            // leaves the module on its shipped constant to prove the closed answer.
+            if (relative === 'osi-journal' && options.journalGate !== 'closed') {
+              return {
+                ok: true,
+                value: { ...loaded, handleHttpRequest: (request) => loaded.handleHttpRequest({ ...request, userSurface: true }) },
+              };
+            }
+            return { ok: true, value: loaded };
           } catch (error) {
             return { ok: false, error: `probe could not load ${name}: ${error.message}` };
           }

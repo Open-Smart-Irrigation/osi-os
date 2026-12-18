@@ -32,7 +32,7 @@ const translate = (key: string, options?: Record<string, unknown>) => {
   return String(plural ?? options?.defaultValue ?? key).replace('{{count}}', String(options?.count ?? ''));
 };
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
-vi.mock('../../components/AppHeader', () => ({ AppHeader: ({ title }: { title: string }) => <header><h1>{title}</h1></header> }));
+vi.mock('../../components/AppHeader', () => ({ AppHeader: () => <header /> }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ username: 'field-admin', logout: vi.fn() }) }));
 
 const device = { deveui: 'AC1F09FFFE000001', name: 'Field tester', type_id: 'RAK10701_FIELD_TESTER' } as any;

@@ -29,6 +29,8 @@ const PRIOR_WORKER_SHA256 = '3073defc99cc70a06d7f14c75dd54a7dd29b5795a62863824ab
 // PLOT_GROUP_SNAPSHOT (a2a455a7...).
 const COMPATIBLE_PRIOR_WORKER_SHA256S = new Set([
   PRIOR_WORKER_SHA256,
+  // Last worker before the wait-log throttle (#722).
+  '70ea5cca5ac9b2b3f0dd6292185a878b3ce9c44c14aebc388b758788c3750e0a',
   '968796c0293777bce62294cf77b0ac97296e84d910de82b40d50a16ecff9b7fc',
 ]);
 
@@ -52,7 +54,7 @@ function parseExact(buffer, label) {
 // PUT /api/system/settings and read here through the journal-replication helper.
 //
 // Placement matters as much as presence: the gate sits inside the try, ahead of
-// the linked-account lookup (which warns on every tick of an unlinked gateway)
+// the linked-account lookup (which warns when an unlinked gateway starts waiting)
 // and ahead of runReplicationTick, so a gateway with the module off produces no
 // request, no retry and no log line -- just an idle node status. The helper's
 // own read fails OPEN, so a DB that predates the setting keeps replicating
@@ -85,25 +87,23 @@ if (identityBlock) {
   return null;
 }
 const db = new osiDb.Database('/data/db/farming.db');
-const q = (sql, params = []) => new Promise((resolve, reject) => db.all(sql, params, (cause, rows) => cause ? reject(cause) : resolve(rows || [])));
-const close = () => new Promise((resolve) => db.close((cause) => {
-  if (cause) node.warn('Journal V2 replication DB close failed: ' + String(cause.message || cause));
+const q = sql => new Promise((resolve, reject) => db.all(sql, [], (cause, rows) => cause ? reject(cause) : resolve(rows || [])));
+const close = () => new Promise(resolve => db.close(cause => {
+  if (cause) node.warn('Journal V2 replication DB close failed: ' + (cause.message || cause));
   resolve();
 }));
 try {
-  // Journal module off => this worker does nothing at all. See the migration
-  // script for why the gate sits here and why it fails open.
   if (!(await replication.journalModuleEnabled(db))) {
     node.status({fill:'grey',shape:'ring',text:'journal module off'});
     return null;
   }
   const gatewayDeviceEui = String(env.get('DEVICE_EUI') || '').trim().toUpperCase();
-  const linked = await q("SELECT server_url,server_sync_token FROM users WHERE auth_mode='server' AND server_url IS NOT NULL AND server_sync_token IS NOT NULL ORDER BY server_linked_at DESC,id DESC LIMIT 1", []);
+  const linked = await q("SELECT server_url,server_sync_token FROM users WHERE auth_mode='server' AND server_url IS NOT NULL AND server_sync_token IS NOT NULL ORDER BY server_linked_at DESC,id DESC LIMIT 1");
   if (linked.length !== 1 || !gatewayDeviceEui) {
-    node.warn('Journal V2 replication waiting for a linked cloud account and stable gateway identity');
+    osiLib.logWait(node, context, 'Journal V2 replication waiting for a linked cloud account and stable gateway identity');
     return null;
   }
-  const result = await replication.runReplicationTick(db, {
+  msg.payload = await replication.runReplicationTick(db, {
     requestJsonIpv4: osiCloudHttp.requestJsonIpv4
   }, fs, {
     gateway_device_eui: gatewayDeviceEui,
@@ -115,11 +115,11 @@ try {
     min_free_bytes: env.get('JOURNAL_MIN_FREE_BYTES'),
     media_root: env.get('JOURNAL_MEDIA_ROOT')
   });
-  msg.payload = result;
+  if (msg.payload.capability_state !== 'disabled') osiLib.logWait(node, context);
   return msg;
 } catch (cause) {
-  const detail = String(cause && cause.message ? cause.message : cause);
-  if (cause && cause.journalUnsupported) {
+  const detail = String(cause?.message || cause);
+  if (cause?.journalUnsupported) {
     if (cause.attempted) {
       node.error(detail, msg);
     } else {
@@ -127,8 +127,10 @@ try {
     }
     return null;
   }
-  if (cause && cause.retryable) {
-    node.warn('Journal V2 replication transient retry: ' + detail);
+  if (cause?.retryable) {
+    const text = 'Journal V2 replication transient retry: ' + detail;
+    if (cause.code === 'workspace_not_linked') osiLib.logWait(node, context, text);
+    else node.warn(text);
     return null;
   }
   node.error('Journal V2 replication rejected malformed authority or envelope data: ' + detail, msg);

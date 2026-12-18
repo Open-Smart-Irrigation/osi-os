@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { HashRouter, Route, Routes } from 'react-router-dom';
 import { SWRConfig } from 'swr';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -84,7 +84,7 @@ describe('1.0 Data through the hash route', () => {
     [1024, 'enabled'],
     [1440, 'disabled'],
     [1440, 'unavailable'],
-  ] as const)('keeps one authorized source, chart and CSV at %i px with Data settings %s', async (width, settings) => {
+  ] as const)('keeps every selected authorized source, one chart and CSV at %i px with Data settings %s', async (width, settings) => {
     arrangeBrowser(width, false);
     if (settings === 'unavailable') api.settings.mockRejectedValue(new Error('Gateway settings unavailable'));
     else api.settings.mockResolvedValue({ dataModuleEnabled: settings === 'enabled' });
@@ -111,7 +111,7 @@ describe('1.0 Data through the hash route', () => {
 
     expect(await screen.findByTestId('timeline-plot')).toBeInTheDocument();
     expect(api.series).toHaveBeenCalledWith(expect.objectContaining({
-      selectors: [{ seriesId: assigned.seriesId }, { seriesId: pulse.seriesId }],
+      selectors: [{ seriesId: assigned.seriesId }, { seriesId: pulse.seriesId }, { seriesId: unassigned.seriesId }],
     }));
     expect(api.settings).toHaveBeenCalled();
     expect(api.listViews).not.toHaveBeenCalled();
@@ -119,23 +119,64 @@ describe('1.0 Data through the hash route', () => {
     expect(screen.queryByRole('group', { name: 'analysis.layout.label' })).toBeNull();
     expect(screen.queryByRole('checkbox', { name: 'analysis.toggle.normalize' })).toBeNull();
     expect(localStorage.getItem('osi.analysis.workspace.v1')).toBe(existingView);
+    expect(screen.getByRole('button', { name: 'analysis.tray.clear' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('analysis.export.label'));
     fireEvent.click(screen.getByRole('button', { name: 'analysis.export.csv' }));
     expect(api.download).toHaveBeenCalledWith(expect.stringMatching(/\.csv$/), expect.stringContaining('pipe_pressure_kpa'), 'text/csv');
 
-    // Expand the authorized, unassigned device and pick its pressure channel.
-    fireEvent.click(screen.getByText('Unassigned UC512'));
-    fireEvent.click(screen.getByText(unassigned.displayName));
+    // The unassigned device's channel is one of several selections; toggling it
+    // leaves the assigned device's series in place.
+    const trayChannel = () => within(screen.getByRole('region', { name: 'analysis.tray.label' })).getByText(unassigned.displayName);
+    fireEvent.click(trayChannel());
     await waitFor(() => expect(api.series).toHaveBeenLastCalledWith(expect.objectContaining({
-      selectors: [{ seriesId: unassigned.seriesId }],
+      selectors: [{ seriesId: assigned.seriesId }, { seriesId: pulse.seriesId }],
+    })));
+    fireEvent.click(trayChannel());
+    await waitFor(() => expect(api.series).toHaveBeenLastCalledWith(expect.objectContaining({
+      selectors: [{ seriesId: assigned.seriesId }, { seriesId: pulse.seriesId }, { seriesId: unassigned.seriesId }],
     })));
     expect(screen.getByTestId('timeline-plot')).toBeInTheDocument();
+    // Saved Views and workspaces stay closed in 1.0, so neither route is requested.
+    expect(api.listViews).not.toHaveBeenCalled();
 
     const requests = api.series.mock.calls.length;
     vi.stubGlobal('innerWidth', 768);
     act(() => window.dispatchEvent(new Event('resize')));
     expect(await screen.findByRole('heading', { name: 'History' })).toBeInTheDocument();
     expect(api.series).toHaveBeenCalledTimes(requests);
+  });
+
+  it('unlocks chart controls from the Settings preference without opening saved Views', async () => {
+    arrangeBrowser(1440, false);
+    api.settings.mockResolvedValue({ dataModuleEnabled: true });
+    api.catalog.mockResolvedValue({ channels, generatedAt: '2026-11-20T09:00:00Z' });
+    api.series.mockImplementation(async ({ selectors }: AnalysisSeriesRequest) => ({
+      range: { label: '7d', from: '2026-11-13T00:00:00Z', to: '2026-11-20T00:00:00Z', timezone: 'UTC' },
+      aggregation: { applied: 'hourly' },
+      series: selectors.map(({ seriesId }) => {
+        const channel = channels.find((item) => item.seriesId === seriesId)!;
+        return { seriesId, resolved: channel, label: channel.displayName, unit: channel.unit,
+          points: [{ t: '2026-11-19T00:00:00Z', value: 30, count: 1, quality: 'ok' }] };
+      }),
+    }));
+    localStorage.setItem('osi.display.analysisChartMode', 'advanced');
+    localStorage.setItem('osi.analysis.timeline.v1', JSON.stringify({
+      schemaVersion: 1, mode: 'timeline', layout: 'overlaid', toggles: { normalize: true },
+      selectors: [assigned, unassigned].map(({ seriesId }) => ({ seriesId })),
+    }));
+
+    await import('../CrossZoneAnalysisPage');
+    openData();
+
+    expect(await screen.findByTestId('timeline-plot')).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'analysis.mode.label' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'analysis.layout.overlaid' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('checkbox', { name: 'analysis.toggle.normalize' })).toBeChecked();
+    expect(screen.queryByRole('region', { name: 'analysis.views.title' })).toBeNull();
+    expect(api.listViews).not.toHaveBeenCalled();
+    expect(api.series).toHaveBeenCalledWith(expect.objectContaining({
+      selectors: [{ seriesId: assigned.seriesId }, { seriesId: unassigned.seriesId }],
+    }));
   });
 });

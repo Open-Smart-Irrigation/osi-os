@@ -67,6 +67,20 @@ async function todayAround(timezone, work) {
 
 const CONFIG = { commandType: 'UPSERT_ZONE_CONFIG' };
 
+test('UPSERT_ZONE_CONFIG: the winning snake_case stage also determines the start date', async () => {
+  const db = fixture();
+  try {
+    await apply(db, { ...CONFIG, phenologicalStage: 'default', phenological_stage: 'development' });
+    assert.equal(row(db).phenological_stage, 'development');
+    assert.equal(row(db).stage_started_on, '2026-04-20');
+    await apply(db, { ...CONFIG, phenologicalStage: 'development', phenological_stage: 'default' });
+    assert.equal(row(db).phenological_stage, 'default');
+    assert.equal(row(db).stage_started_on, null);
+  } finally {
+    db.close();
+  }
+});
+
 test('UPSERT_ZONE_CONFIG: stageStartedOn sets, null clears, the snake-case key works', async () => {
   const db = fixture();
   try {

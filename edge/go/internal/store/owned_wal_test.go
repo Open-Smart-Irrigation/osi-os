@@ -117,8 +117,8 @@ func TestFarmOwnedWALSnapshot(t *testing.T) {
 		path := copySeed(t, t.TempDir())
 		report, err := WithOwnedWALSnapshot(ctx, path, true, func(ctx context.Context, tx *sql.Tx) error {
 			n, err := count(ctx, tx, "SELECT count(*) FROM schema_migrations")
-			if n != 84 {
-				t.Errorf("ledger rows = %d, want 84", n)
+			if n != 86 {
+				t.Errorf("ledger rows = %d, want 86", n)
 			}
 			return err
 		})

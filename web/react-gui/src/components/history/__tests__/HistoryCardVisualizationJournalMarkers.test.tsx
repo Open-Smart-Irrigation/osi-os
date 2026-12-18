@@ -11,7 +11,13 @@ class ResizeObserverStub {
 }
 globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
 
-const { listEntries } = vi.hoisted(() => ({ listEntries: vi.fn() }));
+const { listEntries, gateway } = vi.hoisted(() => ({
+  listEntries: vi.fn(),
+  // What useGatewayModules reports: null while the settings request is unanswered.
+  gateway: { flags: null as null | { data: boolean; network: boolean; gatewayHub: boolean; journal: boolean } },
+}));
+
+vi.mock('../../../hooks/useGatewayModules', () => ({ useGatewayModules: () => gateway.flags }));
 
 vi.mock('../../../services/journalApi', () => ({
   journalApi: { listEntries: (filters: any) => listEntries(filters) },
@@ -67,8 +73,28 @@ function renderVisualization(props: Partial<React.ComponentProps<typeof HistoryC
   );
 }
 
+const OPEN_FLAGS = { data: true, network: true, gatewayHub: true, journal: true };
+
 describe('HistoryCardVisualization journal marker integration', () => {
-  beforeEach(() => listEntries.mockReset());
+  beforeEach(() => {
+    listEntries.mockReset();
+    gateway.flags = OPEN_FLAGS;
+  });
+
+  // EB17: the Journal is hidden in 0.9. A card that names a zone must not start a journal request
+  // while the gateway's release gate is closed, while the settings request is unanswered, or after it failed
+  // (a failed request is reported as the same hidden flags).
+  it.each([
+    ['the release gate is closed', { ...OPEN_FLAGS, journal: false }],
+    ['the gateway has not answered yet', null],
+  ])('makes no journal request and mounts no lane for a zone card while %s', async (_label, flags) => {
+    gateway.flags = flags;
+    renderVisualization({ card: soilCard({ metadata: { coveragePct: null, coverageConfidence: 'unknown', zoneUuid: 'zone-abc' } }) });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(listEntries).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('journal-marker-lane')).not.toBeInTheDocument();
+  });
 
   it('does not request journal entries when the card has no zone UUID', () => {
     renderVisualization({ card: soilCard() });

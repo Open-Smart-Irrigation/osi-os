@@ -273,8 +273,8 @@ func TestFarmOwnershipCommittedWAL(t *testing.T) {
 		statements []string
 		detail     string
 	}{
-		{"a WAL-only wrong ledger checksum", []string{"UPDATE schema_migrations SET checksum='" + strings.Repeat("b", 64) + "' WHERE version=84"}, "ledger/checksum"},
-		{"a WAL-only extra ledger row", []string{"INSERT INTO schema_migrations (version,name,checksum,status) VALUES (85,'x','" + strings.Repeat("a", 64) + "','applied')"}, "ledger/length"},
+		{"a WAL-only wrong ledger checksum", []string{"UPDATE schema_migrations SET checksum='" + strings.Repeat("b", 64) + "' WHERE version=86"}, "ledger/checksum"},
+		{"a WAL-only extra ledger row", []string{"INSERT INTO schema_migrations (version,name,checksum,status) VALUES (87,'x','" + strings.Repeat("a", 64) + "','applied')"}, "ledger/length"},
 		{"a WAL-only catalog change", []string{"CREATE TABLE zz_extra (a)"}, "catalog/objects"},
 		{"a WAL-only changed table", []string{"ALTER TABLE schema_migrations DROP COLUMN backup_path"}, "catalog/fingerprints"},
 	}
@@ -728,6 +728,192 @@ func TestFarmOwnershipCheckpointedWAL(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// pinnedOwner runs the handoff's own steps up to the inspection: the four
+// directory pins, the lock and the pinned, digested members.
+func pinnedOwner(t *testing.T, f *ownFixture) *owner {
+	t.Helper()
+	req := f.req
+	o := &owner{req: req, ref: req.Reference.clone(), lockFD: -1, mainFD: -1, walFD: -1,
+		dbBase: filepath.Base(req.DBPath), lockBase: filepath.Base(req.LockPath),
+		journalBase: filepath.Base(req.AccountLinkJournalPath), sentBase: filepath.Base(req.IdentitySentinelPath)}
+	t.Cleanup(func() { _ = o.closeAll() })
+	for _, pin := range []struct {
+		to     *dirPin
+		path   string
+		strict bool
+	}{
+		{&o.lockParent, req.LockPath, false},
+		{&o.dbParent, req.DBPath, true},
+		{&o.journalPin, req.AccountLinkJournalPath, false},
+		{&o.sentPin, req.IdentitySentinelPath, false},
+	} {
+		got, err := o.walkDir(filepath.Dir(pin.path), pin.strict)
+		if err != nil {
+			t.Fatalf("walkDir: %v", err)
+		}
+		*pin.to = got
+	}
+	if err := o.acquireLock(); err != nil {
+		t.Fatalf("acquireLock: %v", err)
+	}
+	if err := o.pinMembers(context.Background()); err != nil {
+		t.Fatalf("pinMembers: %v", err)
+	}
+	return o
+}
+
+// touchCtime stands in for SQLite's fchown of the -wal as root: it sets the
+// same mode again until the ctime has moved, and changes nothing else.
+func touchCtime(t *testing.T, p string) {
+	t.Helper()
+	var st unix.Stat_t
+	if err := unix.Lstat(p, &st); err != nil {
+		t.Fatal(err)
+	}
+	before := snapOf(&st)
+	for i := 0; i < 1000000; i++ {
+		if err := unix.Chmod(p, st.Mode&0o7777); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Lstat(p, &st); err != nil {
+			t.Fatal(err)
+		}
+		if snapOf(&st).ctimeNs > before.ctimeNs {
+			return
+		}
+	}
+	t.Fatal("the ctime did not move")
+}
+
+func TestFarmOwnershipRootWALCtimeAcrossInspection(t *testing.T) {
+	ctx := context.Background()
+	newOwner := func(t *testing.T) (*ownFixture, *owner) {
+		m, w := walStageFiles(t, "INSERT INTO app_settings (key, value) VALUES ('wal_only', 'yes')")
+		f := newOwnFixture(t, m, w)
+		return f, pinnedOwner(t, f)
+	}
+	restoreMtime := func(t *testing.T, p string, o *owner) {
+		at := time.Unix(0, o.walSnap.mtimeNs)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("as root only the WAL ctime moves once, and every later check is exact", func(t *testing.T) {
+		f, o := newOwner(t)
+		mainBefore, walBefore := o.mainSnap, o.walSnap
+		err := o.inspectOwned(ctx, 0, func(ctx context.Context) error {
+			if err := o.inspect(ctx); err != nil {
+				return err
+			}
+			touchCtime(t, f.dbPath+"-wal")
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("inspectOwned: %v", err)
+		}
+		rest := o.walSnap
+		rest.ctimeNs = walBefore.ctimeNs
+		if o.mainSnap != mainBefore || rest != walBefore || o.walSnap.ctimeNs <= walBefore.ctimeNs {
+			t.Fatal("more than the WAL ctime was taken as the new baseline")
+		}
+		if err := o.verify(ctx, true); err != nil {
+			t.Fatalf("exact verify after the read: %v", err)
+		}
+		touchCtime(t, f.dbPath+"-wal")
+		wantOwn(t, o.verify(ctx, true), "verify", "member_changed")
+	})
+	cases := []struct {
+		name           string
+		euid           int
+		before, during func(t *testing.T, f *ownFixture, o *owner)
+		detail         string // the refusal from inspectOwned; empty: it passes and the exact verify refuses
+	}{
+		{"as root, a content-only WAL change with the same size and mtime", 0, nil, func(t *testing.T, f *ownFixture, o *owner) {
+			p := f.dbPath + "-wal"
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := os.OpenFile(p, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.WriteAt([]byte{raw[len(raw)-1] ^ 0xff}, int64(len(raw)-1)); err != nil {
+				t.Fatal(err)
+			}
+			_ = h.Close()
+			restoreMtime(t, p, o)
+		}, "digest"},
+		{"as root, a WAL size change", 0, nil, func(t *testing.T, f *ownFixture, o *owner) {
+			p := f.dbPath + "-wal"
+			h, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = h.Write([]byte{0})
+			_ = h.Close()
+			restoreMtime(t, p, o)
+		}, "member_changed"},
+		{"as root, a WAL mode change", 0, nil, func(t *testing.T, f *ownFixture, o *owner) {
+			if err := os.Chmod(f.dbPath+"-wal", 0o400); err != nil {
+				t.Fatal(err)
+			}
+		}, "member_changed"},
+		{"as root, a WAL ctime move before the read", 0, func(t *testing.T, f *ownFixture, o *owner) {
+			touchCtime(t, f.dbPath+"-wal")
+		}, nil, "member_changed"},
+		{"as root, a main-file ctime move", 0, nil, func(t *testing.T, f *ownFixture, o *owner) {
+			touchCtime(t, f.dbPath)
+		}, ""},
+		{"not root, the same WAL ctime move", 1000, nil, func(t *testing.T, f *ownFixture, o *owner) {
+			touchCtime(t, f.dbPath+"-wal")
+		}, ""},
+	}
+	for _, tc := range cases {
+		t.Run("refuses "+tc.name, func(t *testing.T) {
+			f, o := newOwner(t)
+			walBefore := o.walSnap
+			if tc.before != nil {
+				tc.before(t, f, o)
+			}
+			read := false
+			err := o.inspectOwned(ctx, tc.euid, func(ctx context.Context) error {
+				read = true
+				if err := o.inspect(ctx); err != nil {
+					return err
+				}
+				if tc.during != nil {
+					tc.during(t, f, o)
+				}
+				return nil
+			})
+			if tc.detail != "" {
+				wantOwn(t, err, "verify", tc.detail)
+				if o.walSnap != walBefore {
+					t.Fatal("a refusal moved the WAL baseline")
+				}
+				if tc.before != nil && read {
+					t.Fatal("a change before the read did not stop the read")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("inspectOwned: %v", err)
+			}
+			if tc.euid == 0 {
+				rest := o.walSnap
+				rest.ctimeNs = walBefore.ctimeNs
+				if rest != walBefore || o.walSnap.ctimeNs < walBefore.ctimeNs {
+					t.Fatal("the WAL baseline changed beyond a ctime advance")
+				}
+			} else if o.walSnap != walBefore {
+				t.Fatal("the WAL baseline moved")
+			}
+			wantOwn(t, o.verify(ctx, true), "verify", "member_changed")
+		})
 	}
 }
 

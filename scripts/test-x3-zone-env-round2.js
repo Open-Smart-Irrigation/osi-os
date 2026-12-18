@@ -5,6 +5,7 @@ const test = require('node:test');
 const { execute, LEGACY, PROFILES } = require('./lib/x3-zone-env-harness');
 const { adaptNode } = require('./x3-zone-env-adapters');
 const { compare, assertOriginalBlobs } = require('./lib/x3-parity-contract');
+const { expectColumnReads } = require('./lib/x3-zone-env-column-reads');
 const { cases, assertCase } = require('./lib/x3-zone-env-extra-cases');
 const { assertLoaderReply, assertNativeLoaderReply } = require('./lib/x3-loader-replies');
 async function main() {
@@ -27,7 +28,7 @@ async function main() {
         httpFaults: [{ match, failure, statusCode, responseBody: failure === 'malformed' ? '{' + marker : marker, failureMessage: marker }] };
       const before = await execute(profile, legacy, c);
       const after = await execute(profile, adaptNode(legacy), c);
-      compare(before, after, profile + ' provider fallback and cache parity');
+      compare(expectColumnReads(before, c), after, profile + ' provider fallback and cache parity');
       assert.equal(after.result.statusCode, 200);
       const warnings = after.diagnostics.filter(d => d.kind === 'warn').map(d => String(d.value));
       assert.ok(warnings.includes('zone-env ' + operation + ' failed: status=' + (statusCode || 'none') + ' reason=' + reason), c.name);

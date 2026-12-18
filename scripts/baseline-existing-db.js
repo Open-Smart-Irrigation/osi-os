@@ -147,6 +147,207 @@ async function buildReference(migrationsDir, n, scratchRoot, runnerOptions = {})
   return state.byVersion.get(n).dbPath;
 }
 
+// reference(applied set) (#759): a DB with exactly the migrations of
+// <appliedVersions> applied, for a ledger that is not a contiguous prefix of
+// the corpus. A foreign-numbered gateway whose ledger was renumbered has, for
+// example, 1..80 and 84 applied (84 ran first, under the old line's own
+// number) and then 81 once the main deploy starts filling the gap; its applied
+// head is 84, yet 82 and 83 never ran. reference(84) would contain them, so it
+// cannot describe that database.
+//
+// Built as reference(P), P being the end of the corpus's leading run whose
+// versions are all applied (the shared chain's cached copy, never modified),
+// plus the applied versions above P, applied by the runner on a private copy
+// in version order. When the applied set is a contiguous prefix this is
+// buildReference(P) itself, so an in-order ledger gets exactly the reference
+// it always had. STRICT, like buildReference: an applied version with no
+// migration file, or no applied prefix at all, throws.
+//
+// Memoized per chain (corpus and runner mode) and applied set: the result is
+// a pure function of both, and a deploy reaches it at most twice (the drift
+// preflight and verifyHead).
+const appliedSetReferences = new Map();
+
+function appliedReferencePlan(entries, appliedVersions) {
+  const versions = [...new Set(Array.from(appliedVersions, Number))].sort((a, b) => a - b);
+  const known = new Set(entries.map((m) => m.version));
+  for (const v of versions) {
+    if (!Number.isInteger(v) || !known.has(v)) throw new TypeError(`applied version ${v} has no migration file`);
+  }
+  const applied = new Set(versions);
+  let prefixHead = 0;
+  for (const m of entries) {
+    if (!applied.has(m.version)) break;
+    prefixHead = m.version;
+  }
+  if (prefixHead === 0) throw new TypeError('the applied set has no applied prefix to build a reference from');
+  return { versions, prefixHead, extras: versions.filter((v) => v > prefixHead) };
+}
+
+// The schema objects a migration creates, drops or alters, as "<type> <name>"
+// ("column <table>.<column>" for ADD/DROP/RENAME COLUMN). Comments and string
+// literals are blanked first, so a trigger body that only reads a table does
+// not name it.
+function migrationObjectNames(sql) {
+  const src = String(sql)
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/'(?:[^']|'')*'/g, "''");
+  const id = '["`\\[]?([A-Za-z0-9_]+)["`\\]]?';
+  const names = new Set();
+  const created = new RegExp(`\\b(?:CREATE|DROP)\\s+(?:TEMP(?:ORARY)?\\s+)?(?:UNIQUE\\s+)?(TABLE|INDEX|TRIGGER|VIEW)\\s+(?:IF\\s+(?:NOT\\s+)?EXISTS\\s+)?${id}`, 'gi');
+  for (const m of src.matchAll(created)) names.add(`${m[1].toLowerCase()} ${m[2].toLowerCase()}`);
+  const altered = new RegExp(`\\bALTER\\s+TABLE\\s+${id}\\s+(ADD|DROP|RENAME)\\s+(?:COLUMN\\s+)?(TO\\s+)?${id}(?:\\s+TO\\s+${id})?`, 'gi');
+  for (const m of src.matchAll(altered)) {
+    const table = m[1].toLowerCase();
+    if (m[2].toUpperCase() === 'RENAME' && m[3]) {
+      names.add(`table ${table}`);
+      names.add(`table ${m[4].toLowerCase()}`);
+    } else {
+      names.add(`column ${table}.${m[4].toLowerCase()}`);
+      if (m[5]) names.add(`column ${table}.${m[5].toLowerCase()}`);
+    }
+  }
+  return names;
+}
+
+// The reference applies the out-of-order versions after the prefix, in
+// version order; the gateway may have run them before versions below them
+// (#762). The two orders give the same schema unless two of those migrations
+// touch the same object. The ledger keeps no reliable history of the order,
+// so every out-of-order version is checked against every lower version of
+// the corpus, and a shared object refuses: the reference cannot then be
+// proven to be what the gateway ran.
+function assertOrderIndependent(entries, extras) {
+  const names = new Map(entries.map((m) => [m.version, migrationObjectNames(m.sql)]));
+  for (const extra of extras) {
+    const own = names.get(extra);
+    for (const m of entries) {
+      if (m.version >= extra) break;
+      const shared = [...own].filter((n) => names.get(m.version).has(n));
+      if (shared.length) {
+        const e = new Error(`applied migration ${extra} ran out of version order and touches ${shared.join(', ')}, as migration ${m.version} does; the reference cannot follow the order the gateway ran them in`);
+        e.code = 'ERR_REFERENCE_ORDER';
+        throw e;
+      }
+    }
+  }
+}
+
+async function buildReferenceForApplied(migrationsDir, appliedVersions, scratchRoot, runnerOptions = {}) {
+  const state = getChainState(migrationsDir, scratchRoot, runnerOptions);
+  const plan = appliedReferencePlan(state.entries, appliedVersions);
+  if (plan.extras.length === 0) return buildReference(migrationsDir, plan.prefixHead, scratchRoot, runnerOptions);
+  assertOrderIndependent(state.entries, plan.extras);
+  const key = `${state.dir}\0${plan.versions.join(',')}`;
+  let pending = appliedSetReferences.get(key);
+  if (!pending) {
+    pending = (async () => {
+      await ensureReferenceUpTo(state, plan.prefixHead);
+      const dir = fs.mkdtempSync(path.join(state.dir, 'applied-'));
+      const dbPath = path.join(dir, 'reference.db');
+      fs.copyFileSync(state.byVersion.get(plan.prefixHead).dbPath, dbPath);
+      const subset = path.join(dir, 'migrations');
+      const applied = new Set(plan.versions);
+      const runner = state.runnerFactory(dbPath);
+      try {
+        const corpus = materializeMigrations(subset, state.entries.filter((m) => applied.has(m.version))
+          .map((m) => ({ corpus: state.corpus, name: m.name })));
+        await applyPending(runner, { migrationsDir: subset, corpus, appVersion: 'stage0-reference', writersStopped: true });
+      } finally {
+        await runner.close();
+        fs.rmSync(subset, { recursive: true, force: true });
+      }
+      return dbPath;
+    })();
+    appliedSetReferences.set(key, pending);
+    pending.catch(() => appliedSetReferences.delete(key));
+  }
+  return pending;
+}
+
+// The triggers a migration drops and then recreates, by name, tracked in order:
+// "DROP TRIGGER [IF EXISTS] [main.]x" then "CREATE TRIGGER [IF NOT EXISTS] x".
+// A later DROP undoes the recreate. CREATE TEMP TRIGGER is a different object
+// and never counts. Comments and string literals are blanked in one pass.
+function recreatedTriggerNames(sql) {
+  const src = String(sql).replace(/'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === "'" ? "''" : ' '));
+  const id = '(?:["`\\[]?[A-Za-z0-9_]+["`\\]]?\\s*\\.\\s*)?["`\\[]?([A-Za-z0-9_]+)["`\\]]?';
+  const events = [];
+  for (const m of src.matchAll(new RegExp(`\\bDROP\\s+TRIGGER\\s+(?:IF\\s+EXISTS\\s+)?${id}`, 'gi'))) events.push([m.index, 'drop', m[1].toLowerCase()]);
+  for (const m of src.matchAll(new RegExp(`\\bCREATE\\s+TRIGGER\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?${id}`, 'gi'))) events.push([m.index, 'create', m[1].toLowerCase()]);
+  const state = new Map();
+  for (const [, kind, name] of events.sort((x, y) => x[0] - y[0])) {
+    if (kind === 'drop') state.set(name, 'dropped');
+    else if (state.get(name) === 'dropped') state.set(name, 'recreated');
+  }
+  return new Set([...state].filter(([, v]) => v === 'recreated').map(([k]) => k));
+}
+
+// The WHEN clause of the 0.7.0 boot node's Chameleon and device_data outbox
+// triggers has no gateway-attribution guard; reference(17) has one. In a
+// normalized body the guard sits between "linked=1)" and "begin".
+function withoutGatewayGuard(normalizedSql) {
+  return normalizedSql.replace(/(when exists\(select 1 from sync_link_state where peer_node='cloud' and linked=1\))and .*?(?=begin)/, '$1');
+}
+
+// #758: the boot node rewrites every boot-managed trigger on each start, so on a
+// gateway that has booted the body of such a trigger records what its own
+// version's boot node wrote, not which migrations ran. A stock 0.7.0 gateway's
+// boot node writes twelve bodies that differ from reference(17), and migration
+// 0058 drops and recreates all twelve unconditionally. A changed trigger is
+// excused only when ALL of these hold:
+//   - the shipped corpus is in use (the boot-managed set is only proven for it,
+//     as in runner.js isBootOwnedTriggerBodyDrift);
+//   - it is boot-managed: in the reference and not in MIGRATION_OWNED_TRIGGERS;
+//   - live and reference attach it to the same table;
+//   - its body is the reference body up to the gateway-EUI literal and SQL
+//     formatting (the runner's v3 normalizer), or the same with the gateway
+//     guard removed: the two historical shapes, never arbitrary SQL;
+//   - a migration above the candidate N recreates it, so the live body is
+//     replaced before anything depends on it.
+// Any other diff, a missing trigger, or any other object still refuses.
+async function excuseRecreatedBootTriggers({ res, liveRunner, refDbPath, refSnap, migrations, n, migrationsDir }) {
+  if (path.resolve(migrationsDir) !== DEFAULT_MIGRATIONS_DIR) return res;
+  const failing = res.diffs.filter((d) => FAILING_CLASSES.has(d.class));
+  if (failing.length === 0 || !failing.every((d) => d.kind === 'trigger' && d.class === 'changed' && d.name in refSnap.triggers)) return res;
+  const { MIGRATION_OWNED_TRIGGERS } = require('./verify-runtime-schema-parity');
+  const { normalizeSqlV3 } = require('../lib/osi-migrate/fingerprints');
+  const owned = new Set([...MIGRATION_OWNED_TRIGGERS.keys()].map((k) => k.toLowerCase()));
+  const recreatedLater = new Set();
+  for (const m of migrations) {
+    if (m.version > n) for (const name of recreatedTriggerNames(m.sql)) recreatedLater.add(name);
+  }
+  const rows = async (runner) => new Map((await runner.all("SELECT name, tbl_name, sql FROM sqlite_master WHERE type='trigger'"))
+    .map((r) => [r.name, r]));
+  const live = await rows(liveRunner);
+  const ref = await rows(cliRunner(await refDbPath()));
+  const excusable = (d) => {
+    const name = d.name.toLowerCase();
+    const l = live.get(d.name);
+    const r = ref.get(d.name);
+    if (!l || !r || owned.has(name) || !recreatedLater.has(name)) return false;
+    if (String(l.tbl_name).toLowerCase() !== String(r.tbl_name).toLowerCase()) return false;
+    const liveBody = normalizeSqlV3(l.sql);
+    const refBody = normalizeSqlV3(r.sql);
+    return liveBody === refBody || liveBody === withoutGatewayGuard(refBody);
+  };
+  if (!failing.every(excusable)) return res;
+  const diffs = res.diffs.map((d) => (FAILING_CLASSES.has(d.class)
+    ? { ...d, class: 'tolerated_boot_trigger', detail: `boot-managed trigger body is a historical boot-node rewrite of reference(${n}); a later migration recreates it` }
+    : d));
+  return { ok: true, diffs, failingCount: 0 };
+}
+
+// The N to stamp from the scan results, in the order scanned (highest first):
+// the highest strict match, else the highest excused one (#758). A strict match
+// below an excused one wins, so a pristine reference(15) stamps 15, not 17.
+function chooseBaselineN(tried) {
+  const ok = tried.filter((t) => t.res.ok);
+  const pick = ok.find((t) => !t.excused) || ok[0];
+  return pick ? pick.n : null;
+}
+
 function summarize(diffs) {
   return diffs.map((d) => `${d.class}:${d.kind}:${d.name}`).join(', ') || 'none';
 }
@@ -172,6 +373,21 @@ async function stamp(dbPath, migrations, n) {
   await syncFingerprints(runner);
 }
 
+// runBaseline's scratch root: one per process, removed at exit (#448; on a
+// gateway os.tmpdir() is RAM), as the ledger reconciler does. It must outlive
+// each call, because referenceChains keeps paths inside it. A signal or a kill
+// skips 'exit' and leaves the directory behind.
+let baselineScratchRoot = null;
+function getBaselineScratchRoot() {
+  if (baselineScratchRoot) return baselineScratchRoot;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-baseline-'));
+  process.once('exit', () => {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { console.error(`[baseline] could not remove ${dir}: ${e && e.message ? e.message : e}`); }
+  });
+  baselineScratchRoot = dir;
+  return dir;
+}
+
 async function runBaseline({ dbPath, version = null, report = false, migrationsDir = DEFAULT_MIGRATIONS_DIR, log = console.error, runnerFactory = null }) {
   if (!dbPath) throw new Error('usage: baseline-existing-db.js <path-to-farming.db> [--version N] [--report]');
   if (!fs.existsSync(dbPath)) {
@@ -192,7 +408,7 @@ async function runBaseline({ dbPath, version = null, report = false, migrationsD
     throw new Error(`--version ${version} has no migration file at that version (gap in ${migrationsDir})`);
   }
 
-  const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-baseline-'));
+  const scratchRoot = getBaselineScratchRoot();
   const liveSnap = await snapshotSchema(cliRunner(dbPath));
   const runnerOptions = { runnerFactory, corpus };
   const headSnap = await referenceSnapshot(migrationsDir, head, scratchRoot, runnerOptions);
@@ -212,18 +428,23 @@ async function runBaseline({ dbPath, version = null, report = false, migrationsD
     const refSnap = n === head
       ? headSnap
       : await referenceSnapshot(migrationsDir, n, scratchRoot, runnerOptions);
-    const res = compareSchemas(liveSnap, refSnap, headSnap);
-    tried.push({ n, res });
+    const strict = compareSchemas(liveSnap, refSnap, headSnap);
+    const res = strict.ok ? strict : await excuseRecreatedBootTriggers({
+      res: strict, liveRunner: cliRunner(dbPath), refSnap, migrations, n, migrationsDir,
+      refDbPath: () => buildReference(migrationsDir, n, scratchRoot, runnerOptions),
+    });
+    const excused = !strict.ok && res.ok;
+    tried.push({ n, res, excused });
     const failing = res.diffs.filter((d) => FAILING_CLASSES.has(d.class));
     const tolerated = res.diffs.filter((d) => !FAILING_CLASSES.has(d.class));
     log(res.ok
       ? `[baseline] N=${n}: PASS${tolerated.length ? ` (tolerated: ${summarize(tolerated)})` : ''}`
       : `[baseline] N=${n}: FAIL (${failing.length} failing: ${summarize(failing)})`);
-    if (res.ok && matched === null) {
-      matched = n;
-      if (!report) break;
-    }
+    // The scan stops at a strict match; an excused one is only a fallback, so
+    // it goes on below it (chooseBaselineN).
+    if (res.ok && !excused && !report) break;
   }
+  matched = chooseBaselineN(tried);
   if (matched === null) {
     const best = tried.slice().sort((a, b) => a.res.failingCount - b.res.failingCount)[0];
     log('[baseline] NO VERSION MATCHES - refusing to stamp.');
@@ -263,4 +484,4 @@ if (require.main === module) {
   })().catch((e) => { console.error(`[baseline] FAILED: ${e.message}`); process.exit(2); });
 }
 
-module.exports = { runBaseline, buildReference, referenceSnapshot, parseArgs, APP_VERSION };
+module.exports = { runBaseline, recreatedTriggerNames, chooseBaselineN, buildReference, buildReferenceForApplied, appliedReferencePlan, migrationObjectNames, assertOrderIndependent, referenceSnapshot, parseArgs, APP_VERSION };

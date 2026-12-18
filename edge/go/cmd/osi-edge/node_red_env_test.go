@@ -59,3 +59,26 @@ func TestLoadNodeRedEnvFileMatchesSettings(t *testing.T) {
 		t.Error("an unreadable file stops the start, as settings.js throws")
 	}
 }
+
+// node-red.init exports DEVICE_MQTT_PASSWORD empty on an unlinked gateway
+// (#766). A stale password in the env file must not refill it, while another
+// empty variable still loads from the same file.
+func TestLoadNodeRedEnvFileKeepsMQTTPasswordEmpty(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".chirpstack.env")
+	content := "DEVICE_MQTT_PASSWORD=synthetic-stale-password\n" +
+		"CHIRPSTACK_PROFILE_SDI12=file-sdi12\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEVICE_MQTT_PASSWORD", "")
+	t.Setenv("CHIRPSTACK_PROFILE_SDI12", "")
+	if err := loadNodeRedEnvFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("DEVICE_MQTT_PASSWORD"); got != "" {
+		t.Errorf("DEVICE_MQTT_PASSWORD = %q, want it left empty", got)
+	}
+	if got := os.Getenv("CHIRPSTACK_PROFILE_SDI12"); got != "file-sdi12" {
+		t.Errorf("CHIRPSTACK_PROFILE_SDI12 = %q, want %q", got, "file-sdi12")
+	}
+}

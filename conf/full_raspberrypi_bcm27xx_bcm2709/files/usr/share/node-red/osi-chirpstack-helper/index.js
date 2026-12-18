@@ -647,7 +647,16 @@ class ChirpStackClient {
   }
 
   async updateDeviceProfile(input) {
-    const profile = buildDeviceProfileMessage(input);
+    return this.updateDeviceProfileMessage(buildDeviceProfileMessage(input));
+  }
+
+  async setDeviceProfileCodec(profile, script) {
+    profile.setPayloadCodecRuntime(2); // CodecRuntime.JS
+    profile.setPayloadCodecScript(script);
+    return this.updateDeviceProfileMessage(profile);
+  }
+
+  async updateDeviceProfileMessage(profile) {
     const request = new profilePb.UpdateDeviceProfileRequest();
     request.setDeviceProfile(profile);
     return await grpcInvoke(this.deviceProfileClient, 'update', request, this.metadata, 'updateDeviceProfile');
