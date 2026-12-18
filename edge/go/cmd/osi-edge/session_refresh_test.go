@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -61,15 +62,16 @@ func fixtureSQL(t *testing.T, path, statement string) []byte {
 func TestSessionRefreshStartupParity(t *testing.T) {
 	const oldKey = "synthetic-cutover-session-key"
 	const firstUser = "cutover-fixture"
-	const insert = "INSERT INTO users (id,username,password_hash,created_at) VALUES (1,'cutover-fixture','synthetic-legacy-password','2026-01-01');"
+	const insert = "INSERT INTO users (id,username,password_hash,created_at,user_uuid,server_offline_verifier_version) VALUES (1,'cutover-fixture','synthetic-legacy-password','2026-01-01','0123456789abcdef0123456789abcdef',0);"
 	const otherKey = "synthetic-unused-fallback-key"
 	const secondPath = "/var/lib/node-red/.node-red/osi_auth_token_secret"
 	const firstPath = "/data/db/osi_auth_token_secret"
 
-	goRoot, nodeRoot := t.TempDir(), t.TempDir()
+	farmBootInject(t)
+	goRoot, goDB := farmBootFixture(t, false)
+	nodeRoot := t.TempDir()
 	writeFixture(t, filepath.Join(goRoot, "etc/osi-backend"), []byte("edge\n"))
 	procRoot := t.TempDir()
-	goDB := copySeed(t, goRoot)
 	fixtureSQL(t, goDB, insert)
 	nodeDB := filepath.Join(nodeRoot, "/data/db/farming.db")
 	writeFixture(t, nodeDB, readFixture(t, goDB))
@@ -96,6 +98,19 @@ func TestSessionRefreshStartupParity(t *testing.T) {
 	if err := run(); !errors.As(err, &listenErr) || listenErr.Op != "listen" {
 		t.Fatalf("startup did not reach the HTTP listener: %v", err)
 	}
+	// Check before the sqlite3 dump can clean up sidecars, then again at restart.
+	checkDrained := func() {
+		t.Helper()
+		if header := readFixture(t, goDB); header[18] != 2 || header[19] != 2 {
+			t.Fatalf("database header after the first run = %d,%d, want 2,2", header[18], header[19])
+		}
+		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+			if _, err := os.Lstat(goDB + suffix); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("%s beside the database before the second run: %v", suffix, err)
+			}
+		}
+	}
+	checkDrained()
 	marker := readFixture(t, imagePath(sessionRefreshMarker))
 	refresh, err := jsvalue.Parse(marker)
 	if err != nil || refresh.Get("status").ToString() != "rotated" {
@@ -135,6 +150,7 @@ func TestSessionRefreshStartupParity(t *testing.T) {
 			t.Fatal("session rotation changed database rows")
 		}
 	}
+	checkDrained()
 	goKey := readFixture(t, imagePath(firstPath))
 	if err := run(); !errors.As(err, &listenErr) || listenErr.Op != "listen" {
 		t.Fatalf("second startup did not reach the HTTP listener: %v", err)
@@ -142,6 +158,9 @@ func TestSessionRefreshStartupParity(t *testing.T) {
 	if !bytes.Equal(goKey, readFixture(t, imagePath(firstPath))) ||
 		!bytes.Equal(marker, readFixture(t, imagePath(sessionRefreshMarker))) {
 		t.Fatal("restart repeated the one-time refresh")
+	}
+	if !bytes.Equal(fixtureSQL(t, goDB, ".dump"), rowsBefore) {
+		t.Fatal("restart changed database rows")
 	}
 
 	db, err := openDB(goDB)

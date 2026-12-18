@@ -1,0 +1,28 @@
+# Disposable C3 configuration for the ChirpStack 4.20.2 SQLite build.
+# run-c3.sh replaces the one placeholder with a random secret in a private file.
+# No integration, no region, no MQTT, no radio. Do not add dollar signs: the
+# server substitutes environment variables into this text.
+[logging]
+level = "warn"
+
+# Path form and pragmas as feeds/.../chirpstack.init writes them on a gateway.
+[sqlite]
+path = "/data/chirpstack.sqlite"
+pragmas = [
+	"busy_timeout = 5000",
+	"journal_mode = WAL",
+	"foreign_keys = ON",
+]
+
+[redis]
+servers = ["redis://127.0.0.1/"]
+
+[api]
+bind = "0.0.0.0:8080"
+secret = "__API_SECRET__"
+
+[network]
+enabled_regions = []
+
+[integration]
+enabled = []

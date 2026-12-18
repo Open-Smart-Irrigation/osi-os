@@ -81,7 +81,7 @@ func sqlValue(raw *any) jsvalue.Value {
 	}
 }
 
-func queryValues(ctx context.Context, db *farmDB, query string, args ...any) ([]jsvalue.Value, error) {
+func queryValues(ctx context.Context, db farmReadQueries, query string, args ...any) ([]jsvalue.Value, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

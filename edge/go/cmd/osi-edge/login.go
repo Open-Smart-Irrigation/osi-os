@@ -73,11 +73,11 @@ func (b *backend) register(w http.ResponseWriter, r *http.Request, body jsvalue.
 		message(w, 500, "Authentication request failed")
 		return
 	}
-	scoped := scopedAccess()
-	insert := "INSERT INTO users (username, password_hash, created_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users)"
+	// #773: the first account is stored as admin in both modes, as in the
+	// shipped Insert User node; the modes differ only in the refusal text.
+	insert := "INSERT INTO users (username, password_hash, created_at, role) SELECT ?, ?, ?, 'admin' WHERE NOT EXISTS (SELECT 1 FROM users)"
 	closed := "Registration is closed: this gateway already has an account. Sign in with an existing account."
-	if scoped {
-		insert = "INSERT INTO users (username, password_hash, created_at, role) SELECT ?, ?, ?, 'admin' WHERE NOT EXISTS (SELECT 1 FROM users)"
+	if scopedAccess() {
 		closed = "Public registration is closed. Ask an administrator to create your account, or contact the gateway operator for account recovery."
 	}
 	written, err := b.db.ExecContext(ctx, insert, username, hash, now)

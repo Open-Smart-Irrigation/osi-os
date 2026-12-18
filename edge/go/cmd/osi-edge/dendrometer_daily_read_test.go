@@ -92,9 +92,10 @@ func TestDendrometerDailyLegacyRead(t *testing.T) {
 	dailyCheck(t, read("/API/DENDROMETER/a840410000000001/DAILY/?days=1", farmer), 200, dailyOwnedJSON)
 	dailyCheck(t, read(dailyOwnedPath+"?days=1", historySessionToken(t, 1, "different-name")), 200, dailyOwnedJSON)
 	dailyCheck(t, read(dailyOtherPath, farmer), 200, `[]`)
-	dailyCheck(t, read(dailyOwnedPath, historySessionToken(t, 4, "disabled")), 200, `[]`)
+	checkSignInRefusal(t, read(dailyOwnedPath, historySessionToken(t, 4, "disabled")))
 	historyRun(t, b, sqlSteps["disable-owner"])
-	dailyCheck(t, read(dailyOwnedPath+"?days=1", farmer), 200, dailyOwnedJSON)
+	checkSignInRefusal(t, read(dailyOwnedPath+"?days=1", farmer))
+	b.historyExec(t, "UPDATE users SET disabled_at=NULL WHERE id=1")
 	dailyCheck(t, read("/api/dendrometer/daily-orphan/daily", farmer), 200, `[]`)
 	dailyCheck(t, read("/api/dendrometer/%20a840410000000001%20/daily", farmer), 200, `[]`)
 	foreign := dailyRead(t, read(dailyOtherPath, historySessionToken(t, 2, "observer")), 1)[0]
@@ -111,9 +112,9 @@ func TestDendrometerDailyLegacyRead(t *testing.T) {
 	if quoted["deveui"] != "LAB'STRASSE" {
 		t.Fatalf("quoted and uppercased EUI = %q", quoted["deveui"])
 	}
-	// The flag-off comparison uses the SQL literal spelled by String(userId).
+	// An id above the safe integer range names no account.
 	wide := historySignedToken(`{"userId":123456789012345696,"username":"ghost"}`)
-	dailyRead(t, read("/api/dendrometer/daily-spelled/daily", wide), 1)
+	checkSignInRefusal(t, read("/api/dendrometer/daily-spelled/daily", wide))
 
 	for _, tc := range []struct {
 		query string
@@ -171,14 +172,19 @@ func TestDendrometerDailyBearer(t *testing.T) {
 				{"", 401, `{"error":"Unauthorized"}`},
 				{"bearer abc.def", 401, `{"error":"Unauthorized"}`},
 				{"Bearer abc.def", 401, `{"error":"Invalid token"}`},
-				{historySignedToken(`{"userId":1,"username":"farmer","exp":1}`), 401, `{"error":"Token expired"}`},
-				{historySignedToken(`{"userId":"not-numeric","username":"farmer"}`), 401, `{"error":"Invalid token"}`},
-				{historySignedToken(`null`), 500, `{"error":"Cannot read properties of null (reading 'userId')"}`},
-				{historySignedToken(`undefined`), 500, `{"error":"\"undefined\" is not valid JSON"}`},
-				{historySignedToken(`{"userId":{"toString":1},"username":"farmer"}`), 500, `{"error":"Cannot convert object to primitive value"}`},
 				{historySignedToken(`{"userId":"1","username":["farmer"],"exp":"nan"}`), 200, `[]`},
 			} {
 				dailyCheck(t, historyRequest(b, http.MethodGet, dailyOwnedPath, tc.auth), tc.status, tc.body)
+			}
+			// Signed claims that name no current session stop at the sign-in gate.
+			for _, payload := range []string{
+				`{"userId":1,"username":"farmer","exp":1}`,
+				`{"userId":"not-numeric","username":"farmer"}`,
+				`null`,
+				`undefined`,
+				`{"userId":{"toString":1},"username":"farmer"}`,
+			} {
+				checkSignInRefusal(t, historyRequest(b, http.MethodGet, dailyOwnedPath, historySignedToken(payload)))
 			}
 		})
 	}
@@ -194,26 +200,36 @@ func TestDendrometerDailyScopedRead(t *testing.T) {
 		return historyRequest(b, http.MethodGet, path, bearer)
 	}
 	for _, bearer := range []string{
-		historySessionToken(t, 99, "ghost"),
 		historySessionToken(t, 1, "different-name"),
 		historySessionToken(t, 5, "unbound"),
 	} {
 		dailyCheck(t, read(dailyOwnedPath, bearer), 403, `{"error":"forbidden"}`)
 	}
-	dailyCheck(t, read(dailyOwnedPath, historySessionToken(t, 4, "disabled")), 403, `{"error":"account disabled"}`)
+	ghost := historySessionToken(t, 99, "ghost")
+	checkSignInRefusal(t, read(dailyOwnedPath, ghost))
+	checkSignInRefusal(t, read(dailyOwnedPath, historySessionToken(t, 4, "disabled")))
 	dailyRead(t, read(dailyOtherPath, farmer), 1)
 	dailyCheck(t, read(dailyOwnedPath, viewer), 200, dailyOwnedJSON)
 	dailyCheck(t, read(dailyOwnedPath, admin), 200, dailyOwnedJSON)
 	dailyRead(t, read(dailyOtherPath, historySessionToken(t, 6, "blob-owner")), 1)
 	dailyCheck(t, read("/api/dendrometer/daily-orphan/daily", farmer), 200, `[]`)
+	// The gate reads the account on every request; behind it the route's scope
+	// stays cached until the account's UUID changes.
+	behindGate := func() *httptest.ResponseRecorder {
+		return routeBehindGate(b, (*backend).readDendrometerDaily, dailyOwnedPath, viewer, params{"deveui": "a840410000000001"})
+	}
 	historyRun(t, b, sqlSteps["disable-viewer-in-place"])
-	dailyCheck(t, read(dailyOwnedPath, viewer), 200, dailyOwnedJSON)
+	checkSignInRefusal(t, read(dailyOwnedPath, viewer))
+	dailyCheck(t, behindGate(), 200, dailyOwnedJSON)
 	historyRun(t, b, sqlSteps["change-viewer-uuid"])
-	dailyCheck(t, read(dailyOwnedPath, viewer), 403, `{"error":"account disabled"}`)
+	checkSignInRefusal(t, read(dailyOwnedPath, viewer))
+	dailyCheck(t, behindGate(), 403, `{"error":"account disabled"}`)
 
 	historyRun(t, b, sqlSteps["change-admin-uuid"], sqlSteps["scope-load-unavailable"])
 	dailyCheck(t, read(dailyOwnedPath, admin), 500, `{"error":"SQLITE_ERROR: no such table: user_plot_assignments"}`)
 	dailyRead(t, read(dailyOtherPath, farmer), 1)
-	dailyCheck(t, read(dailyOwnedPath+"?days%5BtoString%5D=x", historySessionToken(t, 99, "ghost")), 500,
+	// days is converted before the route looks the account up.
+	dailyCheck(t, read(dailyOwnedPath+"?days%5BtoString%5D=x", historySessionToken(t, 1, "different-name")), 500,
 		`{"error":"Cannot convert object to primitive value"}`)
+	checkSignInRefusal(t, read(dailyOwnedPath+"?days%5BtoString%5D=x", ghost))
 }

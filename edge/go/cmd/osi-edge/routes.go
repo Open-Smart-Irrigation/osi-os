@@ -102,6 +102,10 @@ func (rt route) params(segments []string) (params, string, bool) {
 // lookup matches an escaped path and returns any malformed parameter that
 // Express would encounter while walking its matching layers.
 func lookup(method, path string) (*route, params, string, string) {
+	return lookupIn(routes, method, path)
+}
+
+func lookupIn(routes []route, method, path string) (*route, params, string, string) {
 	segments := split(path)
 	var allow []string
 	seen := map[string]bool{}

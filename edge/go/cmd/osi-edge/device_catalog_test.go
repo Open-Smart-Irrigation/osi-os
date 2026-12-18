@@ -126,13 +126,13 @@ func TestDeviceCatalogScoped(t *testing.T) {
 	const path = "/api/catalog"
 	checkCatalog(t, b, path, "", http.StatusUnauthorized, `{"message":"Unauthorized"}`)
 	checkCatalog(t, b, path, "Bearer abc.def", http.StatusUnauthorized, `{"message":"Invalid token"}`)
-	checkCatalog(t, b, path, expired, http.StatusUnauthorized, `{"message":"Token expired"}`)
-	checkCatalog(t, b, path, bearer, http.StatusForbidden, `{"message":"Forbidden"}`)
-	exec(`UPDATE users SET user_uuid='' WHERE id=1`)
+	checkSignInRefusal(t, historyRequest(b, http.MethodGet, path, expired))
+	checkSignInRefusal(t, historyRequest(b, http.MethodGet, path, bearer))
+	// An enabled account without a UUID passes the gate; the route refuses it.
+	exec(`UPDATE users SET user_uuid='', disabled_at=NULL WHERE id=1`)
 	checkCatalog(t, b, path, bearer, http.StatusUnauthorized, `{"message":"Unauthorized"}`)
 
-	// Change the UUID to force a scope-cache miss without a timing dependency.
-	exec(`UPDATE users SET user_uuid='catalog-enabled', disabled_at=NULL WHERE id=1`)
+	exec(`UPDATE users SET user_uuid='catalog-enabled' WHERE id=1`)
 	checkCatalog(t, b, path, bearer, http.StatusOK, catalogOracleBody(t))
 	exec(`UPDATE users SET username='catalog-renamed' WHERE id=1`)
 	checkCatalog(t, b, path, bearer, http.StatusUnauthorized, `{"message":"Unauthorized"}`)

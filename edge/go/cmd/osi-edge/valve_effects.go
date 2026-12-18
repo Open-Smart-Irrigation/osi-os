@@ -20,7 +20,14 @@ import (
 // idx_irrigation_occurrences_command, so by command_id). The first owner that
 // holds, or the first malformed one, decides.
 func (b *backend) conditionalValveHold(ctx context.Context, valve valveDevice, id string, now time.Time) (bool, error) {
-	rows, err := b.db.QueryContext(ctx, `SELECT o.expires_at,o.reservation_end_at,o.decision_evidence_json,
+	return conditionalHoldOn(ctx, b.db, valve, id, now)
+}
+
+func conditionalHoldOn(ctx context.Context, db scheduleQueryer, valve valveDevice, id string, now time.Time) (bool, error) {
+	return conditionalHoldWithHorizon(ctx, db, valve, id, now, nil)
+}
+func conditionalHoldWithHorizon(ctx context.Context, db scheduleQueryer, valve valveDevice, id string, now time.Time, h *policyHorizon) (bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT o.expires_at,o.reservation_end_at,o.decision_evidence_json,
 		e.expectation_id,e.transport_json,e.observed_open_at,e.observed_close_at
 		FROM irrigation_occurrences o LEFT JOIN valve_actuation_expectations e
 		ON e.command_id=o.command_id AND UPPER(e.device_eui)=UPPER(o.device_eui)
@@ -45,7 +52,7 @@ func (b *backend) conditionalValveHold(ctx context.Context, valve valveDevice, i
 		}
 		opened, closed := valveInstant(open.String), valveInstant(close.String)
 		if snapshot := transport.Get("effect_snapshot"); snapshot.Truthy() {
-			if valveEffectHolds(snapshot, transport, valve, opened, closed, open.Valid, close.Valid) {
+			if h.holds(snapshot, transport, valve, opened, closed, open.Valid, close.Valid) {
 				return true, nil
 			}
 			continue

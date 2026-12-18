@@ -23,11 +23,7 @@ func TestSDI12ProbeProfilesRoute(t *testing.T) {
 	for _, mode := range []struct{ name, flag string }{{"legacy", "0"}, {"scoped", "1"}} {
 		t.Run(mode.name, func(t *testing.T) {
 			t.Setenv("OSI_SCOPED_ACCESS", mode.flag)
-			b := &backend{}
-			// Legacy mode has no DB handle. Any lookup would fail the request.
-			if mode.flag == "1" {
-				b.db = newSDI12ProfileTestDB(t)
-			}
+			b := newSDI12ProfileBackend(t, mode.flag)
 			viewer := sdi12ProfileTestBearer(t, 910001, "sdi12-test-viewer", 0)
 			part, _, _ := strings.Cut(viewer, ".")
 			for _, example := range []struct {
@@ -44,9 +40,6 @@ func TestSDI12ProbeProfilesRoute(t *testing.T) {
 				{"missing-bearer", http.MethodGet, sdi12TestPath, "", 401, "Unauthorized", 401, "Unauthorized"},
 				{"head-missing-bearer", http.MethodHead, sdi12TestPath, "", 401, "Unauthorized", 401, "Unauthorized"},
 				{"bad-signature", http.MethodGet, sdi12TestPath, part + ".invalid", 401, "Invalid token", 401, "Invalid token"},
-				{"expired", http.MethodGet, sdi12TestPath, sdi12ProfileTestBearer(t, 910001, "sdi12-test-viewer", 1), 401, "Token expired", 401, "Token expired"},
-				{"disabled-viewer", http.MethodGet, sdi12TestPath, sdi12ProfileTestBearer(t, 910002, "sdi12-test-disabled", 0), 200, "", 403, "Forbidden"},
-				{"unknown-account", http.MethodGet, sdi12TestPath, sdi12ProfileTestBearer(t, 910003, "sdi12-test-unknown", 0), 200, "", 401, "Unauthorized"},
 				{"wrong-username", http.MethodGet, sdi12TestPath, sdi12ProfileTestBearer(t, 910001, "sdi12-test-other", 0), 200, "", 401, "Unauthorized"},
 				{"missing-uuid", http.MethodGet, sdi12TestPath, sdi12ProfileTestBearer(t, 910004, "sdi12-test-no-uuid", 0), 200, "", 401, "Unauthorized"},
 			} {
@@ -56,6 +49,16 @@ func TestSDI12ProbeProfilesRoute(t *testing.T) {
 						status, message = example.scopedStatus, example.scopedMessage
 					}
 					checkSDI12ProfileResponse(t, b, example.method, example.path, example.bearer, status, message)
+				})
+			}
+			// The sign-in gate refuses these before the route, in both modes.
+			for name, bearer := range map[string]string{
+				"expired":         sdi12ProfileTestBearer(t, 910001, "sdi12-test-viewer", 1),
+				"disabled-viewer": sdi12ProfileTestBearer(t, 910002, "sdi12-test-disabled", 0),
+				"unknown-account": sdi12ProfileTestBearer(t, 910003, "sdi12-test-unknown", 0),
+			} {
+				t.Run(name, func(t *testing.T) {
+					checkSignInRefusal(t, historyRequest(b, http.MethodGet, sdi12TestPath, bearer))
 				})
 			}
 		})
@@ -69,10 +72,7 @@ func TestSDI12ProbeProfilesUnavailable(t *testing.T) {
 	for _, mode := range []struct{ name, flag string }{{"legacy", "0"}, {"scoped", "1"}} {
 		t.Run(mode.name, func(t *testing.T) {
 			t.Setenv("OSI_SCOPED_ACCESS", mode.flag)
-			b := &backend{}
-			if mode.flag == "1" {
-				b.db = newSDI12ProfileTestDB(t)
-			}
+			b := newSDI12ProfileBackend(t, mode.flag)
 			viewer := sdi12ProfileTestBearer(t, 910001, "sdi12-test-viewer", 0)
 			for _, asset := range []string{"", "[]"} {
 				sdi12PublicProbeProfilesCatalog = asset
@@ -85,16 +85,44 @@ func TestSDI12ProbeProfilesUnavailable(t *testing.T) {
 
 func TestSDI12ProbeProfilesScopedQueryFailure(t *testing.T) {
 	t.Setenv("OSI_SCOPED_ACCESS", "1")
-	b := &backend{db: newSDI12ProfileTestDB(t)}
 	viewer := sdi12ProfileTestBearer(t, 910001, "sdi12-test-viewer", 0)
-	for _, table := range []string{"journal_plots", "users"} {
-		t.Run(table, func(t *testing.T) {
-			if _, err := b.db.Exec("DROP TABLE " + table); err != nil {
-				t.Fatal(err)
-			}
+	for name, statement := range map[string]string{
+		"journal_plots":       "DROP TABLE journal_plots",
+		"users scope columns": "ALTER TABLE users DROP COLUMN user_uuid",
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newSDI12ProfileBackend(t, "1")
+			b.historyExec(t, statement)
 			checkSDI12ProfileResponse(t, b, http.MethodGet, sdi12TestPath, viewer, 500, "Unable to authorize SDI-12 profiles")
 		})
 	}
+	// Without a users table the sign-in gate cannot check the account.
+	t.Run("users", func(t *testing.T) {
+		b := newSDI12ProfileBackend(t, "1")
+		b.historyExec(t, "DROP TABLE users")
+		checkGate(t, b, http.MethodGet, sdi12TestPath, viewer, "", http.StatusServiceUnavailable, accountUnchecked)
+	})
+}
+
+// newSDI12ProfileBackend cuts the legacy database down to what the sign-in
+// gate reads, so a scope lookup by the legacy route would fail the request.
+func newSDI12ProfileBackend(t *testing.T, scoped string) *backend {
+	t.Helper()
+	b := &backend{db: newSDI12ProfileTestDB(t)}
+	if scoped == "0" {
+		for _, statement := range []string{
+			"ALTER TABLE users DROP COLUMN username",
+			"ALTER TABLE users DROP COLUMN user_uuid",
+			"ALTER TABLE users DROP COLUMN role",
+			"DROP TABLE irrigation_zones",
+			"DROP TABLE user_zone_assignments",
+			"DROP TABLE journal_plots",
+			"DROP TABLE user_plot_assignments",
+		} {
+			b.historyExec(t, statement)
+		}
+	}
+	return b
 }
 
 func newSDI12ProfileTestDB(t *testing.T) *farmDB {

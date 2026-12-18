@@ -107,6 +107,15 @@ func TestFarmDBRawPoolBoundary(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, direct := range []string{"sql.Open", "*sql.DB", ".pool", "store.Open("} {
+			// The separate radio.db store owns one pool. Keep the farming.db
+			// gate and the ban on direct .pool access in force here too.
+			if file == "radio_ingest_store.go" {
+				want := map[string]int{"sql.Open": 1, "*sql.DB": 3}[direct]
+				if got := strings.Count(string(code), direct); got != want {
+					t.Errorf("%s contains %d uses of %s, want %d", file, got, direct, want)
+				}
+				continue
+			}
 			if strings.Contains(string(code), direct) {
 				t.Errorf("%s accesses the raw database through %s", file, direct)
 			}

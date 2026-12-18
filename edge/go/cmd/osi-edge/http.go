@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"log"
@@ -20,6 +22,17 @@ import (
 )
 
 type backend struct {
+	supportReads     *supportRuntime  // Disposable snapshots only.
+	rawCSVNow        func() time.Time // Disposable raw downloads only.
+	todayLitersNow   func() time.Time // Disposable clock with the gateway process location.
+	chameleonRefresh *chameleonRefreshAdapter
+	watermarkWrites  bool // Opt in only on a disposable backend.
+	// Explicit outbox cycles share one lease per backend.
+	outboxDelivery outboxDelivery
+	accountChanges *accountChanges
+	forceSync      *forceAdapter    // Injected for disposable manual sync only.
+	recoveryNow    func() time.Time // Injected only for disposable outbox recovery.
+
 	guiDir    string
 	db        *farmDB
 	testHooks bool
@@ -27,6 +40,22 @@ type backend struct {
 	cloud     *cloudmqtt.Client
 	writes    sync.RWMutex
 	valves    valveWriters
+	// Only disposable backends inject a recorder. No live route or transport default.
+	recordValve         func(eui, action string, frames []planPush) error
+	projections         *policyPublisher
+	recordPolicy        func(policyIntent) jsvalue.Value
+	policyQualification func(jsvalue.Value) jsvalue.Value
+	fan                 fanControl
+	// healthSampling lets the sample tick read procfs and sysfs and store a
+	// gateway health row; the zero value samples nothing. healthError is the
+	// last failed write already logged.
+	healthSampling bool
+	healthError    string
+	// radio owns radio.db, shared by the history lane and the observations GET.
+	radio radioIngest
+	// exportDir receives the nightly history CSV files; empty writes none.
+	exportDir   string
+	exportDaily sync.Mutex
 	// cloudSequences tracks background cloud publish sequences, so the
 	// test settle hook can attribute them to the step that started them.
 	cloudSequences     sync.WaitGroup
@@ -35,6 +64,12 @@ type backend struct {
 	valveClockLastTick time.Time
 	// Pre-write duplicate hints for ordered sensor ingest.
 	dedup ingest.DedupGuard
+	// forecastHTTP serves current weather, forecasts and the OSI Server
+	// bundle. Production leaves it nil so the summary uses only the caches.
+	forecastHTTP http.RoundTripper
+	// calendarClock replaces the clock of the calendar loop and of the
+	// dendrometer run it delivers. Only tests set it.
+	calendarClock loopClock
 }
 
 func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +129,42 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rt, p, allow, malformed := lookup(r.Method, requestTargetPath(r))
+	// The existing GET route already contributes GET,HEAD to Allow.
+	if b.watermarkWrites && rt == nil && malformed == "" && allow != "" && (r.Method == "PUT" || r.Method == "DELETE" || r.Method == "OPTIONS") {
+		write, args, methods, _ := lookupIn(watermarkWriteRoutes, r.Method, requestTargetPath(r))
+		if write != nil {
+			rt, p, allow = write, args, ""
+		} else if methods != "" && r.Method == "OPTIONS" {
+			allow += "," + methods
+		}
+	}
+	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.supportReads.canFile() {
+		rt, p, allow, malformed = lookupIn(supportFileRoutes, r.Method, requestTargetPath(r))
+	}
+	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.supportReads != nil && b.supportReads.now != nil {
+		rt, p, allow, malformed = lookupIn(supportReadRoutes, r.Method, requestTargetPath(r))
+	}
+	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.rawCSVNow != nil {
+		rt, p, allow, malformed = lookupIn(rawCSVRoutes, r.Method, requestTargetPath(r))
+	}
+	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.todayLitersNow != nil {
+		rt, p, allow, malformed = lookupIn(todayLitersRoutes, r.Method, requestTargetPath(r))
+	}
+	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.chameleonRefresh.enabled() {
+		rt, p, allow, malformed = lookupIn(chameleonRefreshRoutes, r.Method, requestTargetPath(r))
+	}
+	if rt == nil && allow == "" && malformed == "" && b.accountChanges != nil && b.accountChanges.io != nil {
+		rt, p, allow, malformed = lookupIn(accountChangeRoutes, r.Method, requestTargetPath(r))
+	}
+	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.forceEnabled() {
+		rt, p, allow, malformed = lookupIn(forceRoutes, r.Method, requestTargetPath(r))
+	}
+	if rt == nil && allow == "" && malformed == "" && b.recoveryNow != nil {
+		rt, p, allow, malformed = lookupIn(recoveryRoutes, r.Method, requestTargetPath(r))
+	}
+	if rt == nil && allow == "" && malformed == "" && b.recordValve != nil {
+		rt, p, allow, malformed = lookupIn(recordedValveRoutes, r.Method, requestTargetPath(r))
+	}
 	if malformed != "" {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
@@ -108,20 +179,22 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// A limited session reaches only GET /api/me and POST /auth/login.
-	stepRoute := r.Method + " " + strings.TrimRight(r.URL.Path, "/")
-	if stepRoute != "GET /api/me" && stepRoute != "POST /auth/login" {
-		switch passwordStepStatus(r.Header.Get("Authorization")) {
-		case http.StatusUnauthorized:
-			sendJSON(w, http.StatusUnauthorized, jsvalue.Obj(jsvalue.Property("message", jsvalue.Str("Unauthorized"))))
-			return
-		case http.StatusForbidden:
-			sendJSON(w, http.StatusForbidden, jsvalue.Obj(
-				jsvalue.Property("code", jsvalue.Str("password_change_required")),
-				jsvalue.Property("message", jsvalue.Str("Set a new password to continue.")),
-			))
-			return
-		}
+	switch b.signInGate(r) {
+	case http.StatusUnauthorized:
+		sendJSON(w, http.StatusUnauthorized, jsvalue.Obj(jsvalue.Property("message", jsvalue.Str("Unauthorized"))))
+		return
+	case http.StatusForbidden:
+		sendJSON(w, http.StatusForbidden, jsvalue.Obj(
+			jsvalue.Property("code", jsvalue.Str("password_change_required")),
+			jsvalue.Property("message", jsvalue.Str("Set a new password to continue.")),
+		))
+		return
+	case http.StatusServiceUnavailable:
+		sendJSON(w, http.StatusServiceUnavailable, jsvalue.Obj(
+			jsvalue.Property("code", jsvalue.Str("account_check_unavailable")),
+			jsvalue.Property("message", jsvalue.Str("The account could not be checked. Try again.")),
+		))
+		return
 	}
 	body, err := httpbody.Parse(r)
 	if err != nil {
@@ -132,29 +205,104 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rt.handler(b, w, r, p, body)
 }
 
-func passwordStepStatus(header string) int {
-	payload, failure := auth.VerifyBearerPayload(header, passwordStepSecret)
-	if failure != nil || !payload.Get("mustChangePassword").Bool {
+// signInGate is settings.js signInStepGate: the status that refuses the request,
+// or 0 to pass it to the route. A token signed by this gateway must be unexpired
+// and name an enabled account, and one that carries mustChangePassword reaches
+// only GET /api/me and POST /auth/login. The signature is checked before the
+// account is read, nothing is cached and no secret is written.
+func (b *backend) signInGate(r *http.Request) int {
+	route := r.Method + " " + strings.TrimRight(r.URL.Path, "/")
+	if r.Method == http.MethodOptions || route == "POST /auth/login" {
+		return 0
+	}
+	// These read no account; the password step still applies to them.
+	public := route == "POST /auth/register" || (r.Method == http.MethodGet && r.URL.Path == systemFeaturesPath)
+
+	// Some route verifiers ignore segments after the second, so the gate does too.
+	header := r.Header.Get("Authorization")
+	if token, ok := strings.CutPrefix(header, "Bearer "); ok {
+		if parts := strings.SplitN(token, ".", 3); len(parts) == 3 {
+			header = "Bearer " + parts[0] + "." + parts[1]
+		}
+	}
+	var fault error
+	payload, failure := auth.VerifyBearerPayload(header, func() (string, error) {
+		secret := configuredAuthSecret()
+		if secret == "" {
+			_, secret, fault = readAuthSecret(authSecretPaths())
+		}
+		if secret == "" {
+			return "", errors.New("authentication secret is unavailable")
+		}
+		return secret, nil
+	})
+	// A signed null or non-JSON payload is signed and has no claims.
+	if failure != nil && failure.SignedPayload == nil {
+		// An unreadable secret might be the one a route accepts.
+		if fault != nil && !public {
+			log.Printf("[osi-sign-in] ERROR account check failed: %v", fault)
+			return http.StatusServiceUnavailable
+		}
 		// The endpoint owns ordinary bearer admission and its error envelope.
 		return 0
 	}
-	id, name, exp := payload.Get("userId"), payload.Get("username"), payload.Get("exp")
-	if id.Kind != jsvalue.Number || id.Num <= 0 || id.Num > 1<<53-1 || math.Trunc(id.Num) != id.Num ||
-		name.Kind != jsvalue.String || !name.TrimmedString().Truthy() ||
-		exp.Kind != jsvalue.Number || !(exp.Num > float64(time.Now().UnixMilli())) || math.IsInf(exp.Num, 0) {
-		return http.StatusUnauthorized
+
+	step := route != "GET /api/me" && payload.Get("mustChangePassword").Bool
+	id, exp := payload.Get("userId"), payload.Get("exp")
+	now := float64(time.Now().UnixMilli())
+	if step {
+		name := payload.Get("username")
+		if id.Kind != jsvalue.Number || id.Num <= 0 || id.Num > 1<<53-1 || math.Trunc(id.Num) != id.Num ||
+			name.Kind != jsvalue.String || !name.TrimmedString().Truthy() ||
+			exp.Kind != jsvalue.Number || !(exp.Num > now) || math.IsInf(exp.Num, 0) {
+			return http.StatusUnauthorized
+		}
 	}
-	return http.StatusForbidden
+	if !public {
+		// Number(claims.userId) and Number(claims.exp || 0), as the reference.
+		userID, idErr := id.CoerceNumber()
+		expiresAt, expErr := exp.OrEmpty().CoerceNumber()
+		if idErr != nil || expErr != nil || (expiresAt != 0 && now > expiresAt) ||
+			!(userID > 0 && userID <= 1<<53-1 && math.Trunc(userID) == userID) {
+			return http.StatusUnauthorized
+		}
+		active, err := b.accountActive(r.Context(), int64(userID))
+		if err != nil {
+			log.Printf("[osi-sign-in] ERROR account check failed: %v", err)
+			return http.StatusServiceUnavailable
+		}
+		if !active {
+			return http.StatusUnauthorized
+		}
+	}
+	if step {
+		return http.StatusForbidden
+	}
+	return 0
 }
 
-func passwordStepSecret() (string, error) {
-	if secret := configuredAuthSecret(); secret != "" {
-		return secret, nil
+// accountActive reports whether the account exists and is not disabled.
+func (b *backend) accountActive(ctx context.Context, id int64) (bool, error) {
+	if b.db == nil {
+		return false, errors.New("account database unavailable")
 	}
-	if _, secret := existingAuthSecret(authSecretPaths()); secret != "" {
-		return secret, nil
+	var disabled any
+	err := b.db.QueryRowContext(ctx, "SELECT disabled_at FROM users WHERE id = ?", id).Scan(&disabled)
+	// A users table from before migration 0044 has no disabled_at column, and
+	// so no disabled account.
+	if err != nil && strings.Contains(err.Error(), "no such column: disabled_at") {
+		var present int
+		err = b.db.QueryRowContext(ctx, "SELECT 1 FROM users WHERE id = ?", id).Scan(&present)
+		disabled = nil
 	}
-	return "", errors.New("authentication secret is unavailable")
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// !row.disabled_at, JavaScript truthiness.
+	return !storedTruthy(disabled), nil
 }
 
 func scopedAccess() bool { return os.Getenv("OSI_SCOPED_ACCESS") == "1" }

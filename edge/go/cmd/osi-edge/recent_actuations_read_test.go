@@ -55,14 +55,19 @@ func (step recentActuationsFixtureStep) seed(t *testing.T, b *backend) {
 	}
 }
 
-func (step recentActuationsFixtureStep) request(t *testing.T, b *backend, status int) string {
-	t.Helper()
+func (step recentActuationsFixtureStep) serve(b *backend) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(step.HTTP.Method, step.HTTP.Path, nil)
 	for name, value := range step.HTTP.Headers {
 		r.Header.Set(name, value)
 	}
 	w := httptest.NewRecorder()
 	b.ServeHTTP(w, r)
+	return w
+}
+
+func (step recentActuationsFixtureStep) request(t *testing.T, b *backend, status int) string {
+	t.Helper()
+	w := step.serve(b)
 	if w.Code != status || w.Header().Get("Content-Type") != "application/json; charset=utf-8" ||
 		w.Header().Get("Access-Control-Allow-Origin") != "*" ||
 		w.Header().Get("Access-Control-Allow-Methods") != "GET,POST,PUT,DELETE,OPTIONS" ||
@@ -109,8 +114,6 @@ func TestRecentActuationsLegacy(t *testing.T) {
 	}{
 		{"missing", `{"message":"Unauthorized"}`},
 		{"invalid", `{"message":"Invalid token"}`},
-		{"expired", `{"message":"Token expired"}`},
-		{"unknown", `{"message":"User not found"}`},
 		{"wrong-name", `{"message":"User not found"}`},
 	} {
 		if got := steps[test.id].request(t, b, 401); got != test.body {
@@ -118,15 +121,9 @@ func TestRecentActuationsLegacy(t *testing.T) {
 		}
 	}
 
-	for _, test := range []struct {
-		id, body string
-	}{
-		{"signed-null", `{"message":"Cannot read properties of null (reading 'userId')"}`},
-		{"claim-coercion", `{"message":"Cannot convert object to primitive value"}`},
-	} {
-		if got := steps[test.id].request(t, b, 500); got != test.body {
-			t.Fatalf("%s: got %s, want %s", test.id, got, test.body)
-		}
+	// The sign-in gate refuses these before the route.
+	for _, id := range []string{"expired", "unknown", "signed-null", "claim-coercion"} {
+		t.Run(id, func(t *testing.T) { checkSignInRefusal(t, steps[id].serve(b)) })
 	}
 
 	steps["seed"].seed(t, b)
@@ -150,9 +147,14 @@ func TestRecentActuationsLegacy(t *testing.T) {
 		!strings.Contains(got, `"estimatedGrossLiters":null`) || !strings.Contains(got, `"observedOpenAt":null`) {
 		t.Fatalf("pending row should preserve JS numeric and empty-string serialization: %s", got)
 	}
+	checkSignInRefusal(t, steps["disabled-owner-in-legacy"].serve(b))
+	// Enabled again, the second owner sees only its own actuation.
+	if _, err := b.db.Exec("UPDATE users SET disabled_at=NULL WHERE id=72"); err != nil {
+		t.Fatal(err)
+	}
 	other := recentActuationsResponseRows(t, steps["disabled-owner-in-legacy"].request(t, b, 200))
 	if len(other) != 1 {
-		t.Fatalf("want one actuation for legacy disabled account, got %s", other)
+		t.Fatalf("want one actuation for the second owner, got %s", other)
 	}
 	checkRecentActuation(t, other[0], "other-owner", "PENDING_OPEN")
 	variant := recentActuationsResponseRows(t, steps["case-and-ignored-query"].request(t, b, 200))
@@ -188,14 +190,14 @@ func TestRecentActuationsScoped(t *testing.T) {
 		status int
 		body   string
 	}{
-		{"disabled", 403, `{"message":"Forbidden"}`},
 		{"missing-uuid", 401, `{"message":"Unauthorized"}`},
-		{"unknown", 401, `{"message":"User not found"}`},
 	} {
 		if got := steps[test.id].request(t, b, test.status); got != test.body {
 			t.Fatalf("%s: got %s, want %s", test.id, got, test.body)
 		}
 	}
+	checkSignInRefusal(t, steps["disabled"].serve(b))
+	checkSignInRefusal(t, steps["unknown"].serve(b))
 	rows := recentActuationsResponseRows(t, steps["viewer-all-devices-no-zone-grants"].request(t, b, 200))
 	if len(rows) != 2 {
 		t.Fatalf("enabled viewer should see both actuations, got %s", rows)

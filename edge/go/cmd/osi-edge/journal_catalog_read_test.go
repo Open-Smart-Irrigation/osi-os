@@ -127,10 +127,18 @@ func TestJournalCatalogControls(t *testing.T) {
 					continue
 				}
 				responses[step.ID] = historyRequest(b, step.HTTP.Method, step.HTTP.Path, step.HTTP.Auth)
+				// The gate answers this step over HTTP; the route's own
+				// farm-wide hint must still be fresh behind it.
+				if step.ID == "fresh-farm-wide-hint-for-disabled-cached-account" {
+					responses["route-farm-wide-hint"] = routeBehindGate(b, (*backend).getJournalCatalog, step.HTTP.Path, step.HTTP.Auth, nil)
+				}
 			}
-			for _, name := range []string{"missing-bearer", "wrong-signature", "missing-expiry", "expired-bearer",
-				"fractional-user-id", "wrong-username", "unknown-principal"} {
+			for _, name := range []string{"missing-bearer", "wrong-signature", "missing-expiry", "wrong-username"} {
 				checkJournalHTTP(t, responses[name], 401, `{"error":"unauthorized","message":"Unauthorized","details":null}`)
+			}
+			for _, name := range []string{"expired-bearer", "fractional-user-id", "unknown-principal",
+				"disabled-account", "fresh-farm-wide-hint-for-disabled-cached-account"} {
+				checkSignInRefusal(t, responses[name])
 			}
 			checkJournalHTTP(t, responses["missing-catalog-state"], 500, `{"error":"internal_error","message":"Journal request failed"}`)
 			for _, name := range []string{"case-variant", "trailing-slash"} {
@@ -232,15 +240,14 @@ func TestJournalCatalogControls(t *testing.T) {
 						t.Fatalf("%s custom terms = %v, want %v", name, got, want)
 					}
 				}
-				checkJournalHTTP(t, responses["disabled-account"], 403, `{"error":"forbidden","message":"Account is disabled","details":null}`)
 				checkJournalHTTP(t, responses["admin-no-plot-grant"], 404, `{"error":"internal_error","message":"plot not found","details":null}`)
 				checkJournalHTTP(t, responses["filtered-plot-from-other-gateway"], 404, `{"error":"not_found","message":"Plot was not found","details":null}`)
 				checkJournalHTTP(t, responses["invalid-filter"], 400, `{"error":"invalid_uuid","message":"plot_uuid must be a UUID","details":null}`)
-				if read("fresh-farm-wide-hint-for-disabled-cached-account").Capture.FarmWide {
+				if read("route-farm-wide-hint").Capture.FarmWide {
 					t.Fatal("fresh hint allowed the newly disabled account")
 				}
 			} else {
-				if !read("disabled-account").Capture.FarmWide ||
+				if !read("viewer-own-summary").Capture.FarmWide ||
 					!reflect.DeepEqual(customCodes(read("viewer-granted-plot")), []string{"fixture-viewer"}) {
 					t.Fatal("legacy owner or hint changed")
 				}
@@ -265,7 +272,8 @@ func TestJournalCatalogRejectsUnreadyIdentityAndMissingSecret(t *testing.T) {
 			t.Fatalf("unexpected secret file status %v", err)
 		}
 	}
-	t.Setenv("AUTH_TOKEN_SECRET", historyTestSecret)
+	// Signed sessions reach the gate's account check, so seed an enabled account.
+	b = newHistoryWorkspacesBackend(t, "0")
 	mustChange := historySignedToken(`{"userId":1,"username":"owner","exp":4102444800000,"mustChangePassword":true}`)
 	passwordGate := historyRequest(b, "GET", path, mustChange)
 	if passwordGate.Code != 403 || passwordGate.Body.String() !=

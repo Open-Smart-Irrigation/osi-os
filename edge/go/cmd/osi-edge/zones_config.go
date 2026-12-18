@@ -118,6 +118,11 @@ func (b *backend) configureZone(w http.ResponseWriter, r *http.Request, path par
 		configResponseError(w, 400, "Invalid zone ID", handler)
 		return
 	}
+	// Stricter than the flow: the guard authorized Number(raw), not parseInt(raw).
+	if authorized, _ := zoneIntegerID(rawID); scoped && id != authorized {
+		configResponseError(w, 400, "Invalid zone ID", guard)
+		return
+	}
 	var timezone string
 	// The flow embeds zone and owner ids as SQL literals in all three statements.
 	// A scoped owner is Number(zone.user_id); when that is NaN or ±Infinity the

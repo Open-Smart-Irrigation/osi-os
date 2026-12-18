@@ -378,7 +378,7 @@ func withProcessZone(t *testing.T, loc *time.Location) {
 // Node-RED main runs its five crontab injects on one shared cronosjs timer:
 // a wake dispatches every overdue task, and dendro's task, created 30 s after
 // the flows start, dispatches the overdue ones when it starts. The 06:00
-// daily schedule is the one of the five that Go ports; it must fire at the
+// daily schedule must fire at the
 // same monotonic and wall instants as on Node-RED, also when an occurrence
 // is still running when the clock steps.
 func TestDailyScheduleMatchesNodeRedSharedCronTimer(t *testing.T) {
@@ -399,7 +399,7 @@ func TestDailyScheduleMatchesNodeRedSharedCronTimer(t *testing.T) {
 	}
 }
 
-// All five crontab tasks, the four Go keeps only as wake sources included,
+// All five crontab tasks, the one Go keeps only as a wake source included,
 // run in the same order at the same instants as on Node-RED: every batch
 // wake, every start pass and dendro's once-run.
 func TestNodeRedCronWakeSourcesMatchSharedCronTimer(t *testing.T) {
@@ -419,8 +419,9 @@ func TestNodeRedCronWakeSourcesMatchSharedCronTimer(t *testing.T) {
 	}
 }
 
-// The 06:00 cron Go runs is the timer it registers, not a wake source.
-func TestNodeRedCronsPortOnlyTheDailySchedule(t *testing.T) {
+// The 06:00, 08:00 dendrometer, outbox retention, gateway health rollup and
+// history rollup crons Go runs are the timers it registers, not wake sources.
+func TestNodeRedCronsPortTheRegisteredSchedules(t *testing.T) {
 	var ported []string
 	for _, cron := range nodeRedCrons {
 		if timer, ok := timers[cron.name]; ok {
@@ -430,7 +431,7 @@ func TestNodeRedCronsPortOnlyTheDailySchedule(t *testing.T) {
 			ported = append(ported, cron.name)
 		}
 	}
-	if !slices.Equal(ported, []string{"daily-schedule-0600"}) {
+	if !slices.Equal(ported, []string{"daily-schedule-0600", "dendro-daily-inject", "outbox-retention-tick", "gateway-health-rollup-tick", "history-rollups-schedule"}) {
 		t.Fatalf("ported crons = %v", ported)
 	}
 	for name, timer := range timers {

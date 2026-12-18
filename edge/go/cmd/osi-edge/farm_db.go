@@ -61,6 +61,7 @@ type farmDB struct {
 	pool              *sql.DB
 	gate              dbGate
 	syncStartupHealth syncdbhealth.Snapshot
+	startup           *startupHealth // nil unless runActive started the check
 }
 
 func (db *farmDB) Close() error       { return db.pool.Close() }

@@ -36,10 +36,10 @@ func callPasswordStep(b *backend, method, target, header, body string) *httptest
 	return w
 }
 
-func callPasswordStepWithWriterHeld(t *testing.T, method, target, header, body string) *httptest.ResponseRecorder {
+func callPasswordStepWithWriterHeld(t *testing.T, b *backend, method, target, header, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	// A rejection must finish with the writer held and no database attached.
-	b := &backend{}
+	// A rejection must finish with the writer held. A backend without a
+	// database shows that the refusal read no account.
 	b.writes.Lock()
 	defer b.writes.Unlock()
 	done := make(chan *httptest.ResponseRecorder, 1)
@@ -57,11 +57,11 @@ func TestPasswordStepRequiresValidSignature(t *testing.T) {
 	t.Setenv("AUTH_TOKEN_SECRET", historyTestSecret)
 	t.Setenv("OSI_SCOPED_ACCESS", "1")
 	invalid := issuePasswordStep(t, "separate-fixture-key", time.Now())
-	w := callPasswordStepWithWriterHeld(t, http.MethodGet, "/api/users", invalid, "")
+	w := callPasswordStepWithWriterHeld(t, &backend{}, http.MethodGet, "/api/users", invalid, "")
 	if w.Code != http.StatusUnauthorized || w.Body.String() != `{"message":"Invalid token"}` {
 		t.Fatalf("invalid signature status = %d, want 401, body = %q", w.Code, w.Body.String())
 	}
-	w = callPasswordStepWithWriterHeld(t, http.MethodPut, "/api/system/settings", invalid, "{}")
+	w = callPasswordStepWithWriterHeld(t, &backend{}, http.MethodPut, "/api/system/settings", invalid, "{}")
 	if w.Code != http.StatusUnauthorized || w.Body.String() != `{"error":"unauthorized","message":"Unauthorized"}` {
 		t.Fatalf("invalid signature on write = %d %q", w.Code, w.Body.String())
 	}
@@ -82,7 +82,12 @@ func TestPasswordStepChecksExpiryBeforeWriter(t *testing.T) {
 		{"missing expiry", historySignedToken(`{"userId":1,"username":"farmer","mustChangePassword":true}`), 401, `{"message":"Unauthorized"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := callPasswordStepWithWriterHeld(t, http.MethodPut, "/api/system/settings", tc.token, "{")
+			b := &backend{}
+			if tc.code == http.StatusForbidden {
+				// The step refusal follows the account check.
+				b = newHistoryWorkspacesBackend(t, "1")
+			}
+			w := callPasswordStepWithWriterHeld(t, b, http.MethodPut, "/api/system/settings", tc.token, "{")
 			if w.Code != tc.code || w.Body.String() != tc.body ||
 				w.Header().Get("Content-Type") != "application/json; charset=utf-8" ||
 				w.Header().Get("Access-Control-Allow-Origin") != "" {
@@ -118,8 +123,8 @@ func TestPasswordStepPreservesRouting(t *testing.T) {
 			if w.Code != tc.code {
 				t.Fatalf("routing status = %d, want %d, body = %q", w.Code, tc.code, w.Body.String())
 			}
-			if tc.method == http.MethodOptions && w.Header().Get("Allow") != "GET,HEAD" {
-				t.Fatalf("Allow = %q, want GET,HEAD", w.Header().Get("Allow"))
+			if tc.method == http.MethodOptions && w.Header().Get("Allow") != "GET,HEAD,POST" {
+				t.Fatalf("Allow = %q, want GET,HEAD,POST", w.Header().Get("Allow"))
 			}
 			if tc.code == 404 && w.Body.String() != "404 page not found\n" {
 				t.Fatalf("unmatched body = %q", w.Body.String())

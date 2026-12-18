@@ -76,8 +76,8 @@ func processHost() jstimezone.Host {
 // dist-node/index.js:626-698) for "minute hour * * *" with no timezone
 // option, as an inject node gives it: the defaults skipRepeatedHour true and
 // missingHour "insert", local time in the process zone loc, second
-// resolution. Node-RED's other four crontab injects use it; Go keeps them
-// only as wake sources of the shared timer.
+// resolution. The four process-local crons use this calculation, including
+// the outbox retention wake that has no Go handler.
 func cronosDailyNext(after time.Time, loc *time.Location, hour, minute int) time.Time {
 	const hourMs = time.Hour
 	fields := func(at time.Time) time.Time {

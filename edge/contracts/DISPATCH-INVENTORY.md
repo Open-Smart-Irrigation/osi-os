@@ -87,7 +87,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-24 entries, 249 checks: 247 ok, 2 open. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+25 entries, 257 checks: 255 ok, 2 open. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 | Entry | Check | Finding | Note |
 |---|---|---|---|
@@ -111,13 +111,14 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [strega-uplink](#strega-uplink) | uplink | `strega` | `GO/valve_uplink.go:25` | device-update, enqueue, flush, outbox, history, valve-state, device-data | 10 ok / 0 open |
 | [outbox-valve-runtime](#outbox-valve-runtime) | shared | `emitPlanRuntime` | `GO/valve_plan_runtime.go:53` | outbox | 3 ok / 0 open |
 | [outbox-valve-archive](#outbox-valve-archive) | shared | `emitValveActuationArchive` | `GO/valve_plan_runtime.go:167` | outbox | 1 ok / 0 open |
-| [startup](#startup) | startup | `main` | `GO/main.go:24` | cloud-mqtt, file-write, process-start | 2 ok / 2 open |
-| [auth-secret](#auth-secret) | shared | `(backend).authSecret` | `GO/secret.go:43` | file-write | 1 ok / 0 open |
+| [startup](#startup) | startup | `main` | `GO/main.go:29` | cloud-mqtt, file-write, process-start | 2 ok / 2 open |
+| [auth-secret](#auth-secret) | shared | `(backend).authSecret` | `GO/secret.go:51` | file-write | 1 ok / 0 open |
 | [auth-register](#auth-register) | http | `POST /auth/register` | `GO/login.go:26` | outbox | 3 ok / 0 open |
 | [auth-login](#auth-login) | http | `POST /auth/login` | `GO/login.go:26` | outbox | 4 ok / 0 open |
 | [zone-create](#zone-create) | http | `POST /api/irrigation-zones` | `GO/zones.go:256` | outbox | 12 ok / 0 open |
 | [zone-rename](#zone-rename) | http | `PUT /api/irrigation-zones/:id/name` | `GO/zones.go:410` | outbox | 10 ok / 0 open |
 | [zone-config](#zone-config) | http | `PUT /api/irrigation-zones/:zone_id/config` | `GO/zones_config.go:86` | outbox | 10 ok / 0 open |
+| [zone-calibration](#zone-calibration) | http | `POST /api/irrigation-zones/:id/calibration` | `GO/zone_calibration.go:40` | outbox | 8 ok / 0 open |
 | [zone-schedule](#zone-schedule) | http | `PUT /api/irrigation-zones/:id/schedule` | `GO/daily_schedule_route.go:25` | outbox, schedule-state | 15 ok / 0 open |
 | [system-settings](#system-settings) | http | `PUT /api/system/settings` | `GO/system_settings.go:271` | outbox, settings-state | 5 ok / 0 open |
 | [device-claim](#device-claim) | http | `POST /api/devices` | `GO/devices_claim.go:386` | device-create, device-keys, device-update, device-delete, outbox, device-row | 32 ok / 0 open |
@@ -173,21 +174,21 @@ timer `daily-schedule-0600`, Go `GO/daily_schedule.go:31`. Effects: enqueue, his
 |---|---|---|---|---|---|---|
 | 1 | 14 | Zone query: enabled, not deleted, no live policy, first owner-matching STREGA | `NR/osi-daily-scheduler/queries.js:8-62` | `GO/daily_schedule_queries.go:7-60` | `090-daily-schedule.json#swt-and-dendro-skips` | ok |
 | 2 | 15 | Scoped: enabled_scope_holders < 1 disables the schedule | `NR/osi-daily-scheduler/decision.js:106-121` | `GO/daily_schedule.go:88-92` | `090-daily-schedule.json#without-enabled-scope-holders` | ok |
-| 3 | 16 | valveOk requires typeof valve_deveui === 'string' with length > 0 *Fixed in round 1 (B3): only a non-empty string valve EUI is a valve; a BLOB gives SKIP missing_valve with no stamp. rd-daily-blob-valve and r1-dispatch-daily-blob-valve replay GREEN.* | `NR/osi-daily-scheduler/decision.js:124` | `GO/daily_schedule.go:167-177` | `dispatch/rd-daily-blob-valve.json#daily-tick` | ok |
-| 3 | — | decision.js splices the stored valve deveui into every irrigation_events INSERT that names a valve (quotes doubled only); a NUL ends that statement, so no event row is written. The schedule stamp of an IRRIGATE decision is a separate statement and is still written; dispatch refuses the non-16-hex key *Go bound the valve and wrote every event. The probe covers all eight INSERT sites (SWT irrigate, below, no data and clock jump; DENDRO no recommendation, stale, clock jump and irrigate). Base 7e8bb54071 RED 4/5 both modes; review A's dispatch/ca-daily-nul-valve RED 12/13.* | `NR/osi-daily-scheduler/decision.js:432` | `GO/daily_schedule.go:105` | `r3-q3-daily-nul-valve.json#daily-tick` | ok |
-| 4 | 17 | Same-UTC-day debounce; threshold; duration clamp | `NR/osi-daily-scheduler/decision.js:37-56` | `GO/daily_schedule.go:184-196` | `090-daily-schedule.json#swt-same-utc-day` | ok |
-| 5 | 18 | _systemActuation with source scheduler is exempt from the scope gate | `NR/osi-daily-scheduler/decision.js:303` | `GO/daily_schedule.go:150-151` | `090-daily-schedule.json#dendro-10` | ok |
+| 3 | 16 | valveOk requires typeof valve_deveui === 'string' with length > 0 *Fixed in round 1 (B3): only a non-empty string valve EUI is a valve; a BLOB gives SKIP missing_valve with no stamp. rd-daily-blob-valve and r1-dispatch-daily-blob-valve replay GREEN.* | `NR/osi-daily-scheduler/decision.js:124` | `GO/daily_schedule.go:170-180` | `dispatch/rd-daily-blob-valve.json#daily-tick` | ok |
+| 3 | — | decision.js splices the stored valve deveui into every irrigation_events INSERT that names a valve (quotes doubled only); a NUL ends that statement, so no event row is written. The schedule stamp of an IRRIGATE decision is a separate statement and is still written; dispatch refuses the non-16-hex key *Go bound the valve and wrote every event. The probe covers all eight INSERT sites (SWT irrigate, below, no data and clock jump; DENDRO no recommendation, stale, clock jump and irrigate). Base 7e8bb54071 RED 4/5 both modes; review A's dispatch/ca-daily-nul-valve RED 12/13.* | `NR/osi-daily-scheduler/decision.js:432` | `GO/daily_schedule.go:108` | `r3-q3-daily-nul-valve.json#daily-tick` | ok |
+| 4 | 17 | Same-UTC-day debounce; threshold; duration clamp *The regular check uses the UTC date. On the first check in a new gateway zone, e1274a8c suppresses watering only for ages from zero up to, but excluding, 12 hours. TestDailyGatewayTwelveHourRule covers this difference from the pinned flow.* | `NR/osi-daily-scheduler/decision.js:37-56` | `GO/daily_schedule.go:189-208` | `090-daily-schedule.json#swt-same-utc-day` | ok |
+| 5 | 18 | _systemActuation with source scheduler is exempt from the scope gate | `NR/osi-daily-scheduler/decision.js:303` | `GO/daily_schedule.go:153-154` | `090-daily-schedule.json#dendro-10` | ok |
 | 6 | — | The scheduler reaches write-strega-expectation through the scheduler/manual link with device.zone_id set, so the calibration is read before the encoder's key, hex and hold checks; a read error sets _stregaDispatchError and the encoder sends nothing (no commandId, so no ACK) *Dispatch round 4: row added. Round 3 moved the read before the hex and hold checks on every non-schedule open (dispatchValve), which includes this path. The confirm-B2 probe (16-hex and non-hex valve, cloud captured) is GREEN legacy and --scoped; Node-RED wrote both IRRIGATE events and made no radio call.* | `NR/osi-valve-control/live-authorize.js:315-327` | `GO/valve_transport.go:269` | `dispatch/cb2-daily-calibration-fault.json#daily-tick` | ok |
 | 8 | — | The 06:00 open reaches the same encoder, so the client is built after the calibration read and before the hex check and the hold; a throw sends nothing and writes nothing (no commandId, no ACK) *Dispatch round 4 sweep. No observable difference before the change (neither side writes); the order now matches the encoder. Probe needs CHIRPSTACK_API_KEY empty on both sides (oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> "$@"`).* | `NR/osi-valve-control/live-transport.js:284` | `GO/valve_transport.go:281-283` | `dispatch/r4-dispatch-nokey-timer-states.json#daily-tick` | ok |
-| 6 | 19 | Encoder refuses when CHIRPSTACK_APP_ACTUATORS is empty *Record with the no-app oracle wrapper (see Running the probes).* | `NR/osi-valve-control/live-transport.js:165` | `GO/daily_schedule.go:130-132` | `dispatch/dc-noapp-daily.json#daily-tick` | ok |
-| 7 | 20 | command_mutated for a fractional stored duration | `NR/osi-valve-control/live-transport.js:297-307` | `GO/daily_schedule.go:133-136` | `092-daily-data-edges.json#fractional-legacy-swt-duration` | ok |
-| 8 | 21 | The reservation reads the device current_state inside its transaction under withValveWriter; Go takes valveWriter before findValve reads the state the hold decision uses *Round 3: Go read the valve in findValve before valveWriter.Lock(), so a STREGA report that landed while the tick waited for the lock (a manual command holds it for up to the 20 s gRPC deadline) left a stale state; valveEffectHolds holds on OPEN, so a stale non-OPEN read could release a hold Node-RED keeps. The lock now comes first, as on the manual path (state-read-in-lock). The probe exercises the read on both backends; the race itself is not deterministic under the harness, so the fix is by construction.* | `NR/osi-valve-control/dispatch.js:1267` | `GO/daily_schedule.go:140-144` | `090-daily-schedule.json#swt-and-dendro-skips` | ok |
+| 6 | 19 | Encoder refuses when CHIRPSTACK_APP_ACTUATORS is empty *Record with the no-app oracle wrapper (see Running the probes).* | `NR/osi-valve-control/live-transport.js:165` | `GO/daily_schedule.go:133-135` | `dispatch/dc-noapp-daily.json#daily-tick` | ok |
+| 7 | 20 | command_mutated for a fractional stored duration | `NR/osi-valve-control/live-transport.js:297-307` | `GO/daily_schedule.go:136-139` | `092-daily-data-edges.json#fractional-legacy-swt-duration` | ok |
+| 8 | 21 | The reservation reads the device current_state inside its transaction under withValveWriter; Go takes valveWriter before findValve reads the state the hold decision uses *Round 3: Go read the valve in findValve before valveWriter.Lock(), so a STREGA report that landed while the tick waited for the lock (a manual command holds it for up to the 20 s gRPC deadline) left a stale state; valveEffectHolds holds on OPEN, so a stale non-OPEN read could release a hold Node-RED keeps. The lock now comes first, as on the manual path (state-read-in-lock). The probe exercises the read on both backends; the race itself is not deterministic under the harness, so the fix is by construction.* | `NR/osi-valve-control/dispatch.js:1267` | `GO/daily_schedule.go:143-147` | `090-daily-schedule.json#swt-and-dendro-skips` | ok |
 | 9 | 22 | normalizeDevice: the encoder trims and upper-cases the stored deveui and refuses non-16-hex *Fixed in round 1 (B1): the 06:00 open goes through dispatchValve after the decision and stamp, as in JS. rd-daily-nonhex replays GREEN.* | `NR/osi-valve-control/live-transport.js:101` | `GO/valve_transport.go:285-288` | `dispatch/rd-daily-nonhex.json#daily-tick` | ok |
-| 10 | 22 | executeValveAttempt matches the stored deveui with UPPER(deveui), so a lowercase stored EUI still opens *Fixed in round 1 (S1): the 06:00 path matches UPPER(deveui). Go's findValve also filters deleted_at IS NULL where the JS state read does not; that matters only for a deleted duplicate of the same key (round 1 report).* | `NR/osi-valve-control/dispatch.js:1267` | `GO/daily_schedule.go:145` | `dispatch/rd-daily-nonhex.json#daily-tick` | ok |
+| 10 | 22 | executeValveAttempt matches the stored deveui with UPPER(deveui), so a lowercase stored EUI still opens *Fixed in round 1 (S1): the 06:00 path matches UPPER(deveui). Go's findValve also filters deleted_at IS NULL where the JS state read does not; that matters only for a deleted duplicate of the same key (round 1 report).* | `NR/osi-valve-control/dispatch.js:1267` | `GO/daily_schedule.go:148` | `dispatch/rd-daily-nonhex.json#daily-tick` | ok |
 | 11 | 23 | Conflict check: a valve held by a reserved conditional occurrence gets no 06:00 downlink (valve_busy) | `NR/osi-valve-control/dispatch.js:409-469` | `GO/valve_transport.go:299-305` | `dispatch/dc-timer-states.json#daily-tick` | ok |
-| 12 | — | An IRRIGATE decision stamps irrigation_schedules.last_triggered_at (outbox row through trg_sync_schedules_outbox_au when linked) | `NR/osi-daily-scheduler/decision.js:303` | `GO/daily_schedule.go:125-129` | `090-daily-schedule.json#swt-and-dendro-skips` | ok |
-| 13 | 44 | An accepted 06:00 open publishes devices/{eui}/status to the cloud broker *Topic and gatewayDeviceEui use valveGatewayTopicEUI (round 3 N1). Published only after the actuator_log insert. GREEN 6/6 since the round 2 comparator normalises same-form instants inside canonical JSON payloads.* | `flows.json:4158` | `GO/daily_schedule.go:351-355` | `dispatch/dc-cloud-status-daily.json#daily-tick` | ok |
-| 13 | — | The 06:00 acceptance logs actuator_log with the zone spelled as run-log-adapters.js does (zone 123456789012345696 logs as …700) *ids r2 F2b.* | `NR/osi-command-ingress/run-log-adapters.js:75` | `GO/daily_schedule.go:347` | `r2-ids-daily-actuator-zone.json#tick` | ok |
+| 12 | — | An IRRIGATE decision stamps irrigation_schedules.last_triggered_at (outbox row through trg_sync_schedules_outbox_au when linked) | `NR/osi-daily-scheduler/decision.js:303` | `GO/daily_schedule.go:128-132` | `090-daily-schedule.json#swt-and-dendro-skips` | ok |
+| 13 | 44 | An accepted 06:00 open publishes devices/{eui}/status to the cloud broker *Topic and gatewayDeviceEui use valveGatewayTopicEUI (round 3 N1). Published only after the actuator_log insert. GREEN 6/6 since the round 2 comparator normalises same-form instants inside canonical JSON payloads.* | `flows.json:4158` | `GO/daily_schedule.go:369-373` | `dispatch/dc-cloud-status-daily.json#daily-tick` | ok |
+| 13 | — | The 06:00 acceptance logs actuator_log with the zone spelled as run-log-adapters.js does (zone 123456789012345696 logs as …700) *ids r2 F2b.* | `NR/osi-command-ingress/run-log-adapters.js:75` | `GO/daily_schedule.go:365` | `r2-ids-daily-actuator-zone.json#tick` | ok |
 | 14 | — | The zone row's scheduling_mode, last_triggered_at, threshold_kpa and duration_minutes are read through String() and Number(), so a value stored as a BLOB counts as its UTF-8 text: a BLOB stamp of today debounces, a BLOB 'server_preferred' takes the shared recommendation, a BLOB threshold or duration is its number *Found by the inventory mutation pass (blob-text on irrigation_schedules.last_triggered_at in r3-q3-daily-nul-valve, on irrigation_zones.scheduling_mode in 090). Go read the Buffer-shaped value as '[object Object]' or NaN and opened a valve a second time in one UTC day. trigger_metric has a CHECK that refuses a BLOB.* | `NR/osi-daily-scheduler/decision.js:30` | `GO/daily_schedule.go:54` | `r6-mut-daily-blob-text.json#daily-tick` | ok |
 
 ### valve-once
@@ -343,7 +344,7 @@ shared `emitValveActuationArchive`, Go `GO/valve_plan_runtime.go:167`. Effects: 
 
 ### startup
 
-startup `main`, Go `GO/main.go:24`. Effects: cloud-mqtt, file-write, process-start. Process start; cloud broker connect; one-time session secret refresh.
+startup `main`, Go `GO/main.go:29`. Effects: cloud-mqtt, file-write, process-start. Process start; cloud broker connect; one-time session secret refresh.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -354,11 +355,11 @@ startup `main`, Go `GO/main.go:24`. Effects: cloud-mqtt, file-write, process-sta
 
 ### auth-secret
 
-shared `(backend).authSecret`, Go `GO/secret.go:43`. Effects: file-write. Writes osi_auth_token_secret on first use when no secret is configured or stored. Reached from every authenticated route.
+shared `(backend).authSecret`, Go `GO/secret.go:51`. Effects: file-write. Writes osi_auth_token_secret on first use when no secret is configured or stored. Reached from every authenticated route.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Generate and write the secret only when neither the environment nor a stored file has one | `NR/osi-scope-helper/index.js:31-55` | `GO/secret.go:43-60` | `011-auth-slice.json#login-ok` | ok |
+| 1 | — | Generate and write the secret only when neither the environment nor a stored file has one | `NR/osi-scope-helper/index.js:31-55` | `GO/secret.go:51-68` | `011-auth-slice.json#login-ok` | ok |
 
 ### auth-register
 
@@ -433,6 +434,21 @@ http `PUT /api/irrigation-zones/:zone_id/config`, Go `GO/zones_config.go:86`. Ef
 | 4 | — | Field validation (area, efficiency, scheduling mode, weather source, dates) answers 400 before any write | `flows.json:6242` | `GO/zones_config.go:139` | `030-zones.json#zone-config-bad-area` | ok |
 | 4 | — | zone-config-fn embeds each text field with s(v) (quotes doubled); a NUL ends the UPDATE inside the literal (500 unrecognized token) with no write *zsd r4.* | `flows.json:6242` | `GO/zones_config.go:194` | `030-zones.json#zone-config-nul-in-text` | ok |
 | 5 | — | Update only the sent fields, scoped to user_id (outbox through trg_sync_zones_outbox_au when linked) | `flows.json:6242` | `GO/zones_config.go:151` | `030-zones.json#zone-config-unlinked-write` | ok |
+
+### zone-calibration
+
+http `POST /api/irrigation-zones/:id/calibration`, Go `GO/zone_calibration.go:40`. Effects: outbox. zone_irrigation_calibration upsert (outbox through trg_sync_zone_irrigation_calibration_outbox_au when linked).
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | The guard matches the path itself (case-sensitive, no trailing slash): 404 with no write | `flows.json:14475` | `GO/zone_calibration.go:42` | `035-zone-calibration.json#path` | ok |
+| 2 | — | Bearer token present and valid | `flows.json:10550` | `GO/zone_calibration.go:47` | `035-zone-calibration.json#bearer` | ok |
+| 3 | — | Scoped: fresh role that can mutate, live zone and zone grant | `flows.json:14475` | `GO/zone_calibration.go:64` | `035-zone-calibration.json#scope` | ok |
+| 4 | — | parseInt of the path id is finite *Go returns 400 when scoped authorization and the parsed write ID disagree. This deliberately tightens the Node-RED behavior.* | `flows.json:10550` | `GO/zone_calibration.go:71` | `035-zone-calibration.json#zone-id` | ok |
+| 5 | — | A flow rate is given (first defined alias, not null or empty) | `flows.json:10550` | `GO/zone_calibration.go:82` | `035-zone-calibration.json#flow-required` | ok |
+| 6 | — | The flow rate is a finite number above 0 | `flows.json:10550` | `GO/zone_calibration.go:88` | `035-zone-calibration.json#flow-positive` | ok |
+| 7 | — | The trimmed measurement method is at most 200 UTF-16 units | `flows.json:10550` | `GO/zone_calibration.go:100` | `035-zone-calibration.json#method-length` | ok |
+| 8 | — | The zone is live and belongs to the caller (scoped: to the zone owner the guard read) | `flows.json:10550` | `GO/zone_calibration.go:113` | `035-zone-calibration.json#owner` | ok |
 
 ### zone-schedule
 
@@ -528,10 +544,10 @@ uplink `kiwi`, Go `GO/kiwi.go:41`. Effects: outbox, device-data. device_data ins
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | 44 | Only KIWI and CLOVER profiles (by id or name) are handled | `flows.json:2784` | `GO/kiwi.go:57-63` | `061-clover-ingest.json#missing-profile` | ok |
+| 1 | 44 | Only KIWI and CLOVER profiles (by id or name) are handled | `flows.json:2784` | `GO/kiwi.go:58-73` | `061-clover-ingest.json#missing-profile` | ok |
 | 1 | — | The KIWI storage node returns before any write for an uplink whose deviceInfo.applicationId, trimmed and lower-cased, equals CHIRPSTACK_APP_FIELD_TESTER (trimmed, lower-cased, non-empty) *Dispatch round 4: row added. Needs the field-tester wrappers (see strega-uplink field-tester-skip). 061-clover-ingest#kiwi-field-tester sends such an uplink with the variable unset, so it does not reach the skip. The KIWI uplink key (dedup-insert) is already a row; kiwi-report-repeat in the same probe shows it.* | `flows.json:2784` | `GO/kiwi.go:35` | `dispatch/r4-dispatch-uplink-field-tester.json#kiwi-field-tester` | ok |
-| 2 | — | The KIWI storage node's in-memory uplink dedup (uplink-dedup isDuplicateUplink, source kiwi, keyed by the event) drops a repeat before the insert; it runs after the field-tester skip and the devEui check and is separate from the uplink key the insert carries (dedup-insert) *Dispatch round 4: row added. The repeat writes nothing on either side, but the step cannot tell this in-memory guard from the keyed insert (dedup-insert) that would also refuse it: both are in place on both sides, and the probe shows only their combined effect. Needs the field-tester wrappers (see strega-uplink field-tester-skip).* | `flows.json:2784` | `GO/kiwi.go:88` | `dispatch/r4-dispatch-uplink-field-tester.json#kiwi-report-repeat` | ok |
-| 2 | 44 | Uplink dedup key, then device_data insert; unknown devices are left to the triggers | `flows.json:2810` | `GO/kiwi.go:76-118` | `061-clover-ingest.json#keyed-repeat` | ok |
+| 2 | — | The KIWI storage node's in-memory uplink dedup (uplink-dedup isDuplicateUplink, source kiwi, keyed by the event) drops a repeat before the insert; it runs after the field-tester skip and the devEui check and is separate from the uplink key the insert carries (dedup-insert) *Dispatch round 4: row added. The repeat writes nothing on either side, but the step cannot tell this in-memory guard from the keyed insert (dedup-insert) that would also refuse it: both are in place on both sides, and the probe shows only their combined effect. Needs the field-tester wrappers (see strega-uplink field-tester-skip).* | `flows.json:2784` | `GO/kiwi.go:98` | `dispatch/r4-dispatch-uplink-field-tester.json#kiwi-report-repeat` | ok |
+| 2 | 44 | Uplink dedup key, then device_data insert; unknown devices are left to the triggers | `flows.json:2810` | `GO/kiwi.go:86-174` | `061-clover-ingest.json#keyed-repeat` | ok |
 
 ### kiwi-telemetry
 

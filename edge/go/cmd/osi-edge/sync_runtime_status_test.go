@@ -54,8 +54,8 @@ func TestSyncRuntimeStatusReadsLiveDatabase(t *testing.T) {
 
 	res := httptest.NewRecorder()
 	(&backend{db: db}).ServeHTTP(res, httptest.NewRequest("GET", "/api/sync/state", nil))
-	if res.Code != http.StatusNotFound {
-		t.Fatalf("public sync state = %d, want gated 404", res.Code)
+	if res.Code != http.StatusUnauthorized {
+		t.Fatalf("public sync state = %d, want unauthorized 401", res.Code)
 	}
 }
 

@@ -50,7 +50,7 @@ func (b *backend) readZoneRainSource(w http.ResponseWriter, r *http.Request, pat
 		return
 	}
 
-	view, err := b.zoneRainSourceView(ctx, id)
+	view, err := b.zoneRainSourceView(ctx, b.db, id)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		zoneRainSourceError(w, http.StatusNotFound, "Zone not found")
@@ -113,9 +113,9 @@ func (b *backend) zoneRainSourceAccess(ctx context.Context, id float64, session 
 // zoneRainSourceView mirrors osi-rain's undated view at the pinned oracle.
 // It reads the candidates for selection and again for the displayed list,
 // which can differ when another connection updates the zone between reads.
-func (b *backend) zoneRainSourceView(ctx context.Context, id float64) (jsvalue.Value, error) {
+func (b *backend) zoneRainSourceView(ctx context.Context, db farmReadQueries, id float64) (jsvalue.Value, error) {
 	var deleted storedValue
-	err := b.db.QueryRowContext(ctx, "SELECT id, timezone, deleted_at FROM irrigation_zones WHERE id = ?", id).
+	err := db.QueryRowContext(ctx, "SELECT id, timezone, deleted_at FROM irrigation_zones WHERE id = ?", id).
 		Scan(new(storedValue), new(storedValue), &deleted)
 	if err != nil {
 		return jsvalue.Value{}, err
@@ -124,22 +124,22 @@ func (b *backend) zoneRainSourceView(ctx context.Context, id float64) (jsvalue.V
 		return jsvalue.Value{}, sql.ErrNoRows
 	}
 
-	choices, err := b.zoneRainCandidates(ctx, id)
+	choices, err := zoneRainCandidates(ctx, db, id)
 	if err != nil {
 		return jsvalue.Value{}, err
 	}
 	var storedChoice storedValue
-	err = b.db.QueryRowContext(ctx, "SELECT selected_deveui FROM zone_rain_source WHERE zone_id = ?", id).Scan(&storedChoice)
+	err = db.QueryRowContext(ctx, "SELECT selected_deveui FROM zone_rain_source WHERE zone_id = ?", id).Scan(&storedChoice)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return jsvalue.Value{}, err
 	}
 	state, selected, basis, suggested := zoneRainSelection(choices, zoneRainEUI(storedChoice))
 
-	candidates, err := b.zoneRainCandidates(ctx, id)
+	candidates, err := zoneRainCandidates(ctx, db, id)
 	if err != nil {
 		return jsvalue.Value{}, err
 	}
-	names, err := b.zoneRainCandidateNames(ctx, candidates)
+	names, err := b.zoneRainCandidateNames(ctx, db, candidates)
 	if err != nil {
 		return jsvalue.Value{}, err
 	}
@@ -214,8 +214,8 @@ func zoneRainEUI(raw storedValue) string {
 	return jsvalue.Upper(jsvalue.Trim(raw.orString("")))
 }
 
-func (b *backend) zoneRainCandidates(ctx context.Context, id float64) ([]zoneRainCandidate, error) {
-	rows, err := b.db.QueryContext(ctx, `SELECT d.deveui, d.type_id, CASE WHEN d.irrigation_zone_id = ? THEN 1 ELSE 0 END AS direct
+func zoneRainCandidates(ctx context.Context, db farmReadQueries, id float64) ([]zoneRainCandidate, error) {
+	rows, err := db.QueryContext(ctx, `SELECT d.deveui, d.type_id, CASE WHEN d.irrigation_zone_id = ? THEN 1 ELSE 0 END AS direct
 		FROM devices d WHERE d.deleted_at IS NULL
 		AND (d.irrigation_zone_id = ? OR EXISTS (SELECT 1 FROM weather_station_zones w WHERE w.deveui = d.deveui AND w.zone_id = ?))
 		AND (d.type_id IN ('`+zoneRainLoRainType+`','`+zoneRainS2120Type+`') OR d.rain_gauge_enabled = 1)`, id, id, id)
@@ -259,7 +259,7 @@ func (b *backend) zoneRainCandidates(ctx context.Context, id float64) ([]zoneRai
 	return candidates, nil
 }
 
-func (b *backend) zoneRainCandidateNames(ctx context.Context, candidates []zoneRainCandidate) (map[string]storedValue, error) {
+func (b *backend) zoneRainCandidateNames(ctx context.Context, db farmReadQueries, candidates []zoneRainCandidate) (map[string]storedValue, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -268,7 +268,7 @@ func (b *backend) zoneRainCandidateNames(ctx context.Context, candidates []zoneR
 		args[i] = candidate.eui
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
-	rows, err := b.db.QueryContext(ctx, `SELECT deveui, name FROM devices WHERE deleted_at IS NULL
+	rows, err := db.QueryContext(ctx, `SELECT deveui, name FROM devices WHERE deleted_at IS NULL
 		AND upper(deveui) IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, err

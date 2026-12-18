@@ -1,11 +1,13 @@
 # Go edge binary staging
 
-The `osi-edge` init script expects `/usr/bin/osi-edge`. This tree has service files and host tests. The full Pi image build selects a profile with `make switch-env` before OpenWrt assembles the image. An `osi-edge` package recipe or profile overlay that installs the Go executable has yet to be wired into that build.
+The `osi-edge` init script expects `/usr/bin/osi-edge`. The staging-only recipe is `openwrt/package/utils/osi-edge/Makefile`. It accepts an explicit prebuilt executable through the build variable `OSI_EDGE_BINARY`; it does not compile Go or select a package in either image profile. `PKG_VERSION=0` identifies this staging prerequisite, not an approved product release.
 
-When the recipe is added, invoke the check on the staged executable before creating the package or rootfs image. Treat every nonzero status as a packaging failure. Use the target recipe's Go architecture and the host Go toolchain.
+During package installation, the recipe checks the exact staged executable before copying the unchanged service files. Every nonzero verifier status fails packaging. OpenWrt `ARCH=arm` maps to Go `arm`, and `ARCH=aarch64` maps to `arm64`; other targets are refused. A host `go` command must be available on the build PATH for metadata inspection. The verifier is host-only and is not installed on the gateway.
 
 ```sh
 edge/package/verify-binary.sh "$staging/usr/bin/osi-edge" "$target_goarch"
 ```
 
-The check reads the Go executable's build metadata. It rejects `eventtrace` and refuses a binary whose package path, module or Linux target cannot be established. The future osi-edge gateway recipe must run `verify-binary.sh` on the exact staged artifact before image assembly. The standalone check can be tested with cross-built Linux ARM binaries from a host. Gateway image protection remains unproven pending integration into a real packaging recipe.
+The check reads the Go executable's build metadata. It rejects `eventtrace` and refuses a binary whose package path, module or Linux target cannot be established. Source paths assume the repository layout: OpenWrt at `openwrt/` and canonical service files at `edge/package/files/` beside it. The supplied binary and canonical verifier/service files participate in the package input stamp.
+
+The recipe creates no `/etc/osi-backend` selection marker and adds no profile entry, custom post-install hook or activation command. Existing service files still include the legacy Node boot runner; native boot-service cutover remains a separate disposition. Package dependencies and target execution are not qualified by a source-only staging review. A real cross-build, package assembly and matched Pi image verification remain B1 gates.

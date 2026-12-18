@@ -16,7 +16,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
-const { snapshot, diff, rootpageDiff, effects } = require('./db-compare');
 
 const ROOT = path.resolve(__dirname, '../..');
 const EUI = '0016C001F1000001'; // example value; the release-smoke runtime sets the same
@@ -61,6 +60,12 @@ async function oracleBoot(node, input, run) {
     env: { PATH: process.env.PATH, HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: '4',
       OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: '0', OSI_HARNESS_CLOUD: '0' },
   });
+  // Registered before the first await so the exit is never missed. A spawn
+  // failure has no pid and no exit; the readiness wait then times out.
+  const gone = new Promise((resolve) => child.once('exit', resolve));
+  child.on('error', () => {});
+  const running = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null;
+  try {
   let info;
   for (const end = Date.now() + 120000; !info; await sleep(100)) {
     if (fs.existsSync(ready)) info = JSON.parse(fs.readFileSync(ready, 'utf8'));
@@ -77,9 +82,17 @@ async function oracleBoot(node, input, run) {
   await get(info.control, '/settle', {});
   logs = await get(info.control, '/logs');
   await get(info.control, '/stop', {}).catch(() => {});
-  await new Promise((r) => (child.exitCode !== null || child.signalCode !== null ? r() : child.once('exit', r)));
+  let timer;
+  await Promise.race([gone, new Promise((r) => { timer = setTimeout(r, 30000); })]);
+  clearTimeout(timer);
+  if (running()) throw new Error('oracle did not stop, see ' + path.join(run, 'oracle.log'));
   fs.writeFileSync(path.join(run, 'logs.json'), JSON.stringify(logs, null, 1));
   return { db: dbFile, info, seconds: (Date.now() - t0) / 1000, syncInit: logs.filter((l) => l.id === 'sync-init-fn'), otherLogs: logs.filter((l) => l.id !== 'sync-init-fn' && (l.level === 'error' || l.level === 'warn')) };
+  } finally {
+    // A failed or interrupted boot must not leave its own child running.
+    if (running()) { child.kill('SIGKILL'); await gone; }
+    fs.closeSync(out);
+  }
 }
 
 function runnerBoot(node, input, run, userDir) {
@@ -109,6 +122,9 @@ function makeUserDir(dir) {
 }
 
 async function paritySource(name, input, out, { node, userDir, oracleRuns = 2 }) {
+  // Loaded here, not at the top: db-compare.js needs node:sqlite (Node >= 22.5),
+  // and oracle-bridge.js imports oracleBoot under the pinned Node 20.
+  const { snapshot, diff, rootpageDiff, effects } = require('./db-compare');
   const dir = path.join(out, name);
   fs.rmSync(dir, { recursive: true, force: true });
   const oracles = [];

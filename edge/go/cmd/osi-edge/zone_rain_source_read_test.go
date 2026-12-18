@@ -18,7 +18,6 @@ func TestZoneRainSourceRead(t *testing.T) {
 	const (
 		unauthorized = `{"error":"Unauthorized"}`
 		invalidToken = `{"error":"Invalid token"}`
-		nullPayload  = `{"error":"Cannot read properties of null (reading 'userId')"}`
 		missing      = `{"error":"Zone not found"}`
 		forbidden    = `{"error":"Forbidden"}`
 		invalidID    = `{"error":"Invalid zone ID"}`
@@ -35,11 +34,13 @@ func TestZoneRainSourceRead(t *testing.T) {
 		explicit  = `{"state":"selected","selected_deveui":"A840410000000002","basis":"explicit","candidates":` + multiple + `,"suggested_deveui":null}`
 	)
 
+	// The sign-in gate refuses these before the route.
+	signInRefused := zoneRainExpectation{401, unauthorizedResponse}
 	t.Run("legacy", func(t *testing.T) {
 		testZoneRainScenario(t, "0", "wave2-zone-rain-source.json", map[string]zoneRainExpectation{
 			"missing-token":        {401, unauthorized},
 			"bad-token":            {401, invalidToken},
-			"signed-null":          {500, nullPayload},
+			"signed-null":          signInRefused,
 			"absent-selection-row": {200, ambiguous},
 			"no-gauges":            {200, noGauges},
 			"only-station":         {200, single},
@@ -54,15 +55,22 @@ func TestZoneRainSourceRead(t *testing.T) {
 		})
 	})
 	t.Run("scoped", func(t *testing.T) {
-		testZoneRainScenario(t, "1", "wave2-zone-rain-source-scoped.json", map[string]zoneRainExpectation{
+		b, authorization := testZoneRainScenario(t, "1", "wave2-zone-rain-source-scoped.json", map[string]zoneRainExpectation{
 			"cross-owner-no-grant":           {200, scopedSingle},
 			"missing-uuid":                   {404, missing},
 			"deleted-zone":                   {404, missing},
 			"unknown-account-missing-zone":   {403, forbidden},
-			"disabled-account-missing-zone":  {404, missing},
-			"disabled-account-existing-zone": {403, forbidden},
-			"invalid-id-precedes-account":    {400, invalidID},
+			"disabled-account-missing-zone":  signInRefused,
+			"disabled-account-existing-zone": signInRefused,
+			"invalid-id-precedes-account":    signInRefused,
 		})
+		// The id check still precedes the route's account check: an enabled
+		// account under another name passes the gate.
+		b.historyExec(t, "UPDATE users SET disabled_at=NULL, username='renamed' WHERE id=1")
+		w := historyRequest(b, "GET", "/api/irrigation-zones/16junk/rain-source", authorization)
+		if w.Code != 400 || w.Body.String() != invalidID {
+			t.Fatalf("got %d %s, want 400 %s", w.Code, w.Body.String(), invalidID)
+		}
 	})
 }
 
@@ -71,7 +79,7 @@ type zoneRainExpectation struct {
 	body   string
 }
 
-func testZoneRainScenario(t *testing.T, scoped, file string, expected map[string]zoneRainExpectation) {
+func testZoneRainScenario(t *testing.T, scoped, file string, expected map[string]zoneRainExpectation) (*backend, string) {
 	t.Helper()
 	const fixtureSecret = "synthetic-smoke-secret"
 	t.Setenv("AUTH_TOKEN_SECRET", fixtureSecret)
@@ -137,6 +145,10 @@ func testZoneRainScenario(t *testing.T, scoped, file string, expected map[string
 			r.Header.Set("Authorization", authorization)
 			w := httptest.NewRecorder()
 			b.ServeHTTP(w, r)
+			if want.body == unauthorizedResponse {
+				checkSignInRefusal(t, w)
+				return
+			}
 			if w.Code != want.status || w.Body.String() != want.body {
 				t.Fatalf("got %d %s, want %d %s", w.Code, w.Body.String(), want.status, want.body)
 			}
@@ -152,4 +164,5 @@ func testZoneRainScenario(t *testing.T, scoped, file string, expected map[string
 	if len(expected) != 0 {
 		t.Fatalf("missing fixture steps: %v", expected)
 	}
+	return b, "Bearer " + token
 }

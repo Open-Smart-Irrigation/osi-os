@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"osi-edge/internal/jsvalue"
 )
 
 const zoneAssignmentsTestSecret = "synthetic-zone-assignments-test"
@@ -59,23 +61,28 @@ func TestDeviceZoneAssignmentsRead(t *testing.T) {
 				('OTHER-TYPE',8),('DELETED',8)`)
 			exec("PRAGMA foreign_keys=ON")
 
+			get := func(eui, authorization string) *httptest.ResponseRecorder {
+				return historyRequest(b, http.MethodGet, zoneAssignmentsTestPath+eui+"/zone-assignments", authorization)
+			}
+			checkRoute := func(t *testing.T, res *httptest.ResponseRecorder, status int, body string) {
+				t.Helper()
+				if res.Code != status || res.Body.String() != body {
+					t.Fatalf("got %d %s, want %d %s", res.Code, res.Body.String(), status, body)
+				}
+				if res.Header().Get("Content-Type") != "application/json; charset=utf-8" ||
+					res.Header().Get("Access-Control-Allow-Origin") != "*" ||
+					res.Header().Get("Access-Control-Allow-Methods") != "" ||
+					res.Header().Get("Access-Control-Allow-Headers") != "" {
+					t.Fatalf("headers = %v", res.Header())
+				}
+			}
 			check := func(name, eui, authorization string, status int, body string) {
 				t.Helper()
-				t.Run(name, func(t *testing.T) {
-					req := httptest.NewRequest(http.MethodGet, zoneAssignmentsTestPath+eui+"/zone-assignments", nil)
-					req.Header.Set("Authorization", authorization)
-					res := httptest.NewRecorder()
-					b.ServeHTTP(res, req)
-					if res.Code != status || res.Body.String() != body {
-						t.Fatalf("got %d %s, want %d %s", res.Code, res.Body.String(), status, body)
-					}
-					if res.Header().Get("Content-Type") != "application/json; charset=utf-8" ||
-						res.Header().Get("Access-Control-Allow-Origin") != "*" ||
-						res.Header().Get("Access-Control-Allow-Methods") != "" ||
-						res.Header().Get("Access-Control-Allow-Headers") != "" {
-						t.Fatalf("headers = %v", res.Header())
-					}
-				})
+				t.Run(name, func(t *testing.T) { checkRoute(t, get(eui, authorization), status, body) })
+			}
+			refused := func(name, eui, authorization string) {
+				t.Helper()
+				t.Run(name, func(t *testing.T) { checkSignInRefusal(t, get(eui, authorization)) })
 			}
 
 			const notFound = `{"error":"Device not found"}`
@@ -96,41 +103,53 @@ func TestDeviceZoneAssignmentsRead(t *testing.T) {
 			check("missing device", "unknown", viewer, 404, notFound)
 			check("missing bearer", "unknown", "", 401, `{"error":"Unauthorized"}`)
 			check("invalid token", "unknown", "Bearer bad.token", 401, `{"error":"Invalid token"}`)
-			check("expired before user id conversion", "unknown", zoneAssignmentsToken(`{"userId":{"valueOf":0,"toString":0},"exp":-1}`), 401,
-				`{"error":"Token expired"}`)
-			check("signed null", "unknown", zoneAssignmentsToken("null"), 500, `{"error":"Cannot read properties of null (reading 'exp')"}`)
-			check("malformed signed JSON", "unknown", zoneAssignmentsToken("["), 500, `{"error":"Unexpected end of JSON input"}`)
+			refused("expired before user id conversion", "unknown", zoneAssignmentsToken(`{"userId":{"valueOf":0,"toString":0},"exp":-1}`))
+			refused("signed null", "unknown", zoneAssignmentsToken("null"))
+			refused("malformed signed JSON", "unknown", zoneAssignmentsToken("["))
 
-			check("invalid JSON escape", "unknown", zoneAssignmentsToken(`{"x":"\q"}`), 500,
-				`{"error":"Bad escaped character in JSON at position 7"}`)
-			check("invalid JSON Unicode escape after a supplementary character", "unknown",
-				zoneAssignmentsToken(`{"💧":"\uG000"}`), 500,
-				`{"error":"Bad Unicode escape in JSON at position 9"}`)
-			check("truncated JSON Unicode escape", "unknown", zoneAssignmentsToken(`{"💧":"\u12`), 500,
-				`{"error":"Bad Unicode escape in JSON at position 11"}`)
-			check("space at end of JSON Unicode escape", "unknown", zoneAssignmentsToken(`{"💧":"\u12 `), 500,
-				`{"error":"Bad Unicode escape in JSON at position 11"}`)
-
+			refused("disabled account before device lookup", "unknown", disabled)
+			refused("disabled owner", "DISABLED-OWNED", disabled)
+			refused("missing account before device lookup", "unknown", unknown)
 			if scoped == "1" {
 				check("viewer can read another owner's assignments", "LEGACY-STATION", viewer, 200, stationRows)
-				check("disabled account before device lookup", "unknown", disabled, 403, `{"error":"account disabled"}`)
-				check("disabled owner", "DISABLED-OWNED", disabled, 403, `{"error":"account disabled"}`)
-				check("missing account before device lookup", "unknown", unknown, 500, `{"error":"resolveScope called without user_uuid"}`)
 				check("account without UUID", "LEGACY-STATION", zoneAssignmentsToken(`{"userId":4}`), 500,
 					`{"error":"resolveScope called without user_uuid"}`)
 				exec("UPDATE users SET disabled_at='2026-01-02' WHERE id=1")
-				check("enabled scope stays cached", "LEGACY-STATION", viewer, 200, stationRows)
+				refused("disabled account while its scope is cached", "LEGACY-STATION", viewer)
+				behindGate := func() *httptest.ResponseRecorder {
+					return routeBehindGate(b, (*backend).getDeviceZoneAssignments, zoneAssignmentsTestPath+"LEGACY-STATION/zone-assignments",
+						viewer, params{"deveui": "LEGACY-STATION"})
+				}
+				t.Run("enabled scope stays cached", func(t *testing.T) { checkRoute(t, behindGate(), 200, stationRows) })
 				b.invalidateScope(storedOf("wave2-viewer"))
-				check("disabled after scope invalidation", "LEGACY-STATION", viewer, 403, `{"error":"account disabled"}`)
+				t.Run("disabled after scope invalidation", func(t *testing.T) {
+					checkRoute(t, behindGate(), 403, `{"error":"account disabled"}`)
+				})
 			} else {
 				check("viewer cannot read another owner's assignments", "LEGACY-STATION", viewer, 404, notFound)
-				check("missing account id is an ownership miss", "LEGACY-STATION", unknown, 404, notFound)
-				check("disabled account can read its own device", "DISABLED-OWNED", disabled, 200, `[]`)
 			}
 
 			exec("ALTER TABLE weather_station_zones RENAME TO wave2_wsz_hidden")
 			check("assignment query error", "LEGACY-STATION", owner, 500, `{"error":"SQLITE_ERROR: no such table: weather_station_zones"}`)
 			check("device lookup precedes assignment query", "unknown", owner, 404, notFound)
 		})
+	}
+}
+
+// The sign-in gate refuses a signed payload that is not JSON before any route,
+// so the routes' Node-compatible parser diagnostics are checked directly.
+func TestSignedPayloadDiagnostics(t *testing.T) {
+	for payload, want := range map[string]string{
+		`[`:                     "Unexpected end of JSON input",
+		`undefined`:             `"undefined" is not valid JSON`,
+		`{"x":"\q"}`:            "Bad escaped character in JSON at position 7",
+		`{"💧":"\uG000"}`:        "Bad Unicode escape in JSON at position 9",
+		`{"💧":"\u12`:            "Bad Unicode escape in JSON at position 11",
+		`{"💧":"\u12 `:           "Bad Unicode escape in JSON at position 11",
+		"{\"s\":\"\xe2\x82\",}": "Expected double-quoted property name in JSON at position 9",
+	} {
+		if got := legacyConfigTokenError(jsvalue.DecodeUTF8(payload)); got != want {
+			t.Errorf("%q: got %q, want %q", payload, got, want)
+		}
 	}
 }

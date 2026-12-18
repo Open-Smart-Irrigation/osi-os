@@ -54,9 +54,12 @@ func TestJournalEntriesSnapshotCacheBoundary(t *testing.T) {
 	entries := historyRequest(b, "GET", journalEntriesPath, auth)
 	catalog := historyRequest(b, "GET", journalCatalogPath, auth)
 	t.Logf("WP15-CACHE first=200 next-entries=%d next-catalog=%d", entries.Code, catalog.Code)
+	checkSignInRefusal(t, entries)
+	checkSignInRefusal(t, catalog)
+	// Behind the gate, the old snapshot must not have entered the shared cache.
 	const denied = `{"error":"forbidden","message":"Account is disabled","details":null}`
-	checkJournalHTTP(t, entries, 403, denied)
-	checkJournalHTTP(t, catalog, 403, denied)
+	checkJournalHTTP(t, routeBehindGate(b, (*backend).getJournalEntries, journalEntriesPath, auth, nil), 403, denied)
+	checkJournalHTTP(t, routeBehindGate(b, (*backend).getJournalCatalog, journalCatalogPath, auth, nil), 403, denied)
 }
 
 func TestJournalEntriesAdmission(t *testing.T) {
@@ -69,6 +72,8 @@ func TestJournalEntriesAdmission(t *testing.T) {
 	checkJournalHTTP(t, historyRequest(b, "GET", journalEntriesPath, ""), 401, `{"error":"unauthorized","message":"Unauthorized","details":null}`)
 	checkJournalHTTP(t, historyRequest(b, "GET", journalEntriesPath, auth), 503, `{"error":"auth_unavailable","message":"Journal authentication is unavailable","details":null}`)
 	t.Setenv("AUTH_TOKEN_SECRET", historyTestSecret)
+	// The signed session reaches the gate's account check, so seed an enabled account.
+	b.db = openSnapshotFixture(t)
 	checkJournalHTTP(t, historyRequest(b, "GET", journalEntriesPath, auth), 503, `{"error":"gateway_identity_unavailable","message":"Gateway identity is not ready","details":null}`)
 	if _, err := os.Stat(imagePath("/data/db/osi_auth_token_secret")); !os.IsNotExist(err) {
 		t.Fatalf("secret lookup changed the fixture: %v", err)

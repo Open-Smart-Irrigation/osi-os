@@ -81,21 +81,34 @@ func (b *backend) getJournalCatalog(w http.ResponseWriter, r *http.Request, _ pa
 }
 
 func (b *backend) journalPrincipal(ctx context.Context, header string) (journalReadPrincipal, *journalReadProblem) {
+	id, name, problem := journalBearer(header)
+	if problem != nil {
+		return journalReadPrincipal{}, problem
+	}
+	return b.journalAccount(ctx, id, name)
+}
+
+// EB17 checks the bearer before consulting gateway identity or the database.
+func journalBearer(header string) (float64, string, *journalReadProblem) {
 	payload, failure := auth.VerifyBearerPayload(header, journalReadSecret)
 	if failure != nil {
 		if failure.Status == 500 {
-			return journalReadPrincipal{}, &journalNoSecret
+			return 0, "", &journalNoSecret
 		}
-		return journalReadPrincipal{}, &journalUnauthorized
+		return 0, "", &journalUnauthorized
 	}
 	id, idErr := payload.Get("userId").CoerceNumber()
 	name, nameErr := payload.Get("username").OrEmpty().CoerceTrimmedString()
 	exp, expErr := payload.Get("exp").OrEmpty().CoerceNumber()
 	if idErr != nil || nameErr != nil || expErr != nil || math.IsInf(id, 0) || id <= 0 || math.Trunc(id) != id ||
 		!name.Truthy() || len(name.Text) > 120 || math.IsInf(exp, 0) || !(exp > 0 && exp >= float64(time.Now().UnixMilli())) {
-		return journalReadPrincipal{}, &journalUnauthorized
+		return 0, "", &journalUnauthorized
 	}
 
+	return id, name.MustString(), nil
+}
+
+func (b *backend) journalAccount(ctx context.Context, id float64, name string) (journalReadPrincipal, *journalReadProblem) {
 	gateway := journalGatewayIdentity()
 	if gateway == "" {
 		return journalReadPrincipal{}, &journalNoIdentity
@@ -103,7 +116,7 @@ func (b *backend) journalPrincipal(ctx context.Context, header string) (journalR
 	var uuid storedValue
 	var userID float64
 	err := b.db.QueryRowContext(ctx, "SELECT id,user_uuid FROM users WHERE id=? AND username=? LIMIT 1",
-		id, name.MustString()).Scan(&userID, &uuid)
+		id, name).Scan(&userID, &uuid)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return journalReadPrincipal{}, &journalUnauthorized

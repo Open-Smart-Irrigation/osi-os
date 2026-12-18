@@ -1,6 +1,6 @@
 // Package history implements the durable history row hash (hashVersion 1)
 // from osi-history-sync-helper: buildCanonicalColumns, hashHistoryRow and
-// historyKey for the tables covered by edge/vectors/history-row-hash.vectors.json.
+// historyKey for the durable history sources.
 package history
 
 import (
@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
@@ -26,6 +27,78 @@ type Column struct {
 }
 
 var tableColumns = map[string][]Column{
+	"tensiomark_observations": {
+		{"id", "INTEGER", jsvalue.Value{}},
+		{"device_data_id", "INTEGER", jsvalue.Value{}},
+		{"deveui", "TEXT", jsvalue.Value{}},
+		{"recorded_at", "TIMESTAMP", jsvalue.Value{}},
+		{"received_at", "TIMESTAMP", jsvalue.Value{}},
+		{"raw_response_hex", "TEXT", jsvalue.Value{}},
+		{"payload_base64", "TEXT", jsvalue.Value{}},
+		{"configuration_hash", "TEXT", jsvalue.Value{}},
+		{"configuration_json", "TEXT", jsvalue.Value{}},
+		{"disposition", "TEXT", jsvalue.Value{}},
+		{"normalized_json", "TEXT", jsvalue.Value{}},
+	},
+	"chameleon_readings": {
+		{"id", "INTEGER", jsvalue.Value{}},
+		{"deveui", "TEXT", jsvalue.Value{}},
+		{"recorded_at", "TIMESTAMP", jsvalue.Value{}},
+		{"payload_version", "INTEGER", jsvalue.Value{}},
+		{"status_flags", "INTEGER", jsvalue.Value{}},
+		{"data_invalid", "BOOLEAN", jsvalue.Value{}},
+		{"comp_pending", "BOOLEAN", jsvalue.Value{}},
+		{"f_port", "INTEGER", jsvalue.Value{}},
+		{"f_cnt", "INTEGER", jsvalue.Value{}},
+		{"calibration_status", "TEXT", jsvalue.Value{}},
+	},
+	"dendrometer_readings": {
+		{"id", "INTEGER", jsvalue.Value{}},
+		{"deveui", "TEXT", jsvalue.Value{}},
+		{"recorded_at", "TIMESTAMP", jsvalue.Value{}},
+		{"position_um", "REAL", jsvalue.Value{}},
+		{"is_valid", "BOOLEAN", jsvalue.Value{}},
+		{"is_outlier", "BOOLEAN", jsvalue.Value{}},
+		{"dendro_saturated", "BOOLEAN", jsvalue.Value{}},
+	},
+	"dendrometer_daily": {
+		{"deveui", "TEXT", jsvalue.Value{}},
+		{"date", "TEXT", jsvalue.Value{}},
+		{"mds_um", "REAL", jsvalue.Value{}},
+		{"twd_um", "REAL", jsvalue.Value{}},
+		{"stress_level", "TEXT", jsvalue.Value{}},
+		{"computed_at", "TIMESTAMP", jsvalue.Value{}},
+	},
+	"zone_daily_environment": {
+		{"zone_uuid", "TEXT", jsvalue.Value{}},
+		{"date", "TEXT", jsvalue.Value{}},
+		{"rainfall_mm", "REAL", jsvalue.Value{}},
+		{"flow_liters", "REAL", jsvalue.Value{}},
+		{"rain_source", "TEXT", jsvalue.Value{}},
+		{"computed_at", "TIMESTAMP", jsvalue.Value{}},
+	},
+	"zone_daily_recommendations": {
+		{"zone_uuid", "TEXT", jsvalue.Value{}},
+		{"date", "TEXT", jsvalue.Value{}},
+		{"recommendation_json", "JSON", jsvalue.Value{}},
+	},
+	"valve_actuation_expectations": {
+		{"expectation_id", "TEXT", jsvalue.Value{}},
+		{"device_eui", "TEXT", jsvalue.Value{}},
+		{"zone_uuid", "TEXT", jsvalue.Value{}},
+		{"commanded_at", "TIMESTAMP", jsvalue.Value{}},
+		{"commanded_duration_seconds", "INTEGER", jsvalue.Value{}},
+		{"expected_close_at", "TIMESTAMP", jsvalue.Value{}},
+		{"estimated_gross_liters", "REAL", jsvalue.Value{}},
+		{"volume_source", "TEXT", jsvalue.Value{}},
+		{"observed_open_at", "TIMESTAMP", jsvalue.Value{}},
+		{"observed_close_at", "TIMESTAMP", jsvalue.Value{}},
+		{"reconciliation_state", "TEXT", jsvalue.Value{}},
+		{"cancel_reason", "TEXT", jsvalue.Value{}},
+		{"valve_channel", "INTEGER", jsvalue.Value{}},
+		{"created_at", "TIMESTAMP", jsvalue.Value{}},
+	},
+
 	"radio_uplinks": {
 		{"id", "INTEGER", jsvalue.Value{}},
 		{"installation_uuid", "TEXT", jsvalue.Value{}},
@@ -98,6 +171,30 @@ func HashHistoryRow(table, historyKey string, row jsvalue.Value) (string, error)
 	return hex.EncodeToString(hash[:]), nil
 }
 
+// DeviceDataPayload is prepareRow's device_data projection. The deduplication
+// key stays on the gateway. A Clover row carries its mass ratio or its Dry/Wet
+// category, never both; the v1 hash covers neither.
+func DeviceDataPayload(row jsvalue.Value) jsvalue.Value {
+	ratio, category := row.Get("clover_gwc_mass_ratio"), row.Get("clover_gwc_category")
+	fields := make([]jsvalue.Field, 0, len(row.Fields))
+	for _, field := range row.Fields {
+		switch string(utf16.Decode(field.Key)) {
+		case "uplink_key", "clover_gwc_mass_ratio", "clover_gwc_category":
+		default:
+			fields = append(fields, field)
+		}
+	}
+	absent := func(v jsvalue.Value) bool { return v.Kind == jsvalue.Undefined || v.Kind == jsvalue.Null }
+	switch {
+	case ratio.Kind == jsvalue.Number && ratio.Num >= 0 && !math.IsInf(ratio.Num, 0) && absent(category):
+		fields = append(fields, jsvalue.Property("clover_gwc_mass_ratio", ratio))
+	case absent(ratio) && category.Kind == jsvalue.String &&
+		(category.MustString() == "Dry" || category.MustString() == "Wet"):
+		fields = append(fields, jsvalue.Property("clover_gwc_category", category))
+	}
+	return jsvalue.Obj(fields...)
+}
+
 // HistoryKey is the durable identity of one row within a gateway's history.
 func HistoryKey(table, gatewayEui string, row jsvalue.Value) (string, error) {
 	gateway := jsvalue.Upper(jsvalue.Trim(gatewayEui))
@@ -107,6 +204,20 @@ func HistoryKey(table, gatewayEui string, row jsvalue.Value) (string, error) {
 		return "RADIO_UPLINK|" + gateway + "|" + id, nil
 	case "device_data":
 		return "DEVICE_DATA|" + gateway + "|" + id, nil
+	case "chameleon_readings":
+		return "CHAMELEON_READING|" + gateway + "|" + id, nil
+	case "dendrometer_readings":
+		return "DENDRO_READING|" + gateway + "|" + id, nil
+	case "tensiomark_observations":
+		return "TENSIOMARK_OBSERVATION|" + gateway + "|" + id, nil
+	case "dendrometer_daily":
+		return "DENDRO_DAILY|" + jsvalue.Upper(row.Get("deveui").OrEmpty().MustString()) + "|" + row.Get("date").MustString(), nil
+	case "zone_daily_environment":
+		return "ZONE_ENVIRONMENT|" + row.Get("zone_uuid").MustString() + "|" + row.Get("date").MustString(), nil
+	case "zone_daily_recommendations":
+		return "ZONE_RECOMMENDATION|" + row.Get("zone_uuid").MustString() + "|" + row.Get("date").MustString(), nil
+	case "valve_actuation_expectations":
+		return "VALVE_ACTUATION|" + gateway + "|" + row.Get("expectation_id").MustString(), nil
 	case "irrigation_events":
 		return "IRRIGATION_EVENT|" + row.Get("event_uuid").MustString() + "|" + id, nil
 	}
@@ -297,4 +408,29 @@ func encodeTimestamp(value jsvalue.Value) (string, error) {
 		return "", errors.New("Error: invalid timestamp " + value.MustString())
 	}
 	return jsdate.ISOString(instant), nil
+}
+
+// NaturalKey is the second identity sent with the durable history row.
+func NaturalKey(table string, row jsvalue.Value) (string, error) {
+	switch table {
+	case "irrigation_events":
+		return row.Get("event_uuid").OrEmpty().MustString(), nil
+	case "valve_actuation_expectations":
+		return row.Get("expectation_id").OrEmpty().MustString(), nil
+	case "zone_daily_environment", "zone_daily_recommendations":
+		return row.Get("zone_uuid").MustString() + "|" + row.Get("date").MustString(), nil
+	case "dendrometer_daily":
+		return jsvalue.Upper(row.Get("deveui").OrEmpty().MustString()) + "|" + row.Get("date").MustString(), nil
+	case "radio_uplinks":
+		return row.Get("installation_uuid").MustString() + "|" + row.Get("deduplication_id").MustString(), nil
+	}
+	stamp, err := encodeTimestamp(row.Get("recorded_at"))
+	if err != nil {
+		return "", err
+	}
+	id, err := encodeInteger(row.Get("id"))
+	if err != nil {
+		return "", err
+	}
+	return jsvalue.Upper(row.Get("deveui").OrEmpty().MustString()) + "|" + stamp + "|" + id.MustString(), nil
 }

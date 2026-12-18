@@ -4,6 +4,8 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -125,6 +127,7 @@ var errValvePolicyBusy = errors.New("schedule writers are busy; retry the operat
 // Reserve the complete writer set or leave it untouched. The deadline bounds
 // a single blocked wait; the attempt budget also bounds repeated contention.
 func (w *valveWriters) lockPolicy(ctx context.Context, keys map[string]struct{}) (func(), error) {
+	ordered := slices.Sorted(maps.Keys(keys))
 	wait, cancel := context.WithTimeout(ctx, valvePolicyWait)
 	defer cancel()
 	for attempt := 0; attempt < valvePolicyAttempts; attempt++ {
@@ -134,7 +137,7 @@ func (w *valveWriters) lockPolicy(ctx context.Context, keys map[string]struct{})
 			break
 		}
 		var busy <-chan struct{}
-		for key := range keys {
+		for _, key := range ordered {
 			if q := w.queues[key]; q != nil {
 				busy = q.Back().Value.(valveWriterWaiter).done
 				break
@@ -142,7 +145,7 @@ func (w *valveWriters) lockPolicy(ctx context.Context, keys map[string]struct{})
 		}
 		if busy == nil {
 			entries := make(map[string]*list.Element, len(keys))
-			for key := range keys {
+			for _, key := range ordered {
 				entries[key] = w.append(key)
 			}
 			w.mu.Unlock()

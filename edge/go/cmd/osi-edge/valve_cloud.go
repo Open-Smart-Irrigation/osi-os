@@ -118,6 +118,15 @@ func (b *backend) replayValveLedgerAck(ctx context.Context, commandID string) (j
 	if err != nil {
 		return jsvalue.Value{}, false, err
 	}
+	return ledgerReplayPayload(jsvalue.Str(commandID), detail, commandType, effectKey, appliedAt, result), true, nil
+}
+
+func ledgerReplayPayload(id jsvalue.Value, detail, commandType, effectKey, appliedAt, result sql.NullString) jsvalue.Value {
+	return ledgerReplayFacts(id, detail, commandType, effectKey, appliedAt, result, true)
+}
+
+// Cross-ID replay always overlays the delivery ID and outcome, even on complete ACKs.
+func ledgerReplayFacts(id jsvalue.Value, detail, commandType, effectKey, appliedAt, result sql.NullString, exact bool) jsvalue.Value {
 	p := jsvalue.Property
 	facts := jsvalue.Obj()
 	if detail.Valid && detail.String != "" {
@@ -132,8 +141,8 @@ func (b *backend) replayValveLedgerAck(ctx context.Context, commandID string) (j
 		}
 	}
 	has := func(key string) bool { return facts.Get(key).Kind != jsvalue.Undefined }
-	if has("commandId") && has("status") && has("result") && has("duplicate") {
-		return facts, true, nil
+	if exact && has("commandId") && has("status") && has("result") && has("duplicate") {
+		return facts
 	}
 	text := func(v sql.NullString) jsvalue.Value {
 		if !v.Valid {
@@ -142,7 +151,7 @@ func (b *backend) replayValveLedgerAck(ctx context.Context, commandID string) (j
 		return jsvalue.Str(v.String)
 	}
 	ack := facts
-	ack.Set(p("commandId", jsvalue.Str(commandID)))
+	ack.Set(p("commandId", id))
 	if !facts.Get("commandType").Truthy() {
 		ack.Set(p("commandType", text(commandType)))
 	}
@@ -155,7 +164,7 @@ func (b *backend) replayValveLedgerAck(ctx context.Context, commandID string) (j
 	ack.Set(p("status", jsvalue.Str(ledgerReplayStatus(result.String))))
 	ack.Set(p("result", text(result)))
 	ack.Set(p("duplicate", jsvalue.Bool(true)))
-	return ack, true, nil
+	return ack
 }
 
 func ledgerReplayStatus(result string) string {

@@ -45,8 +45,11 @@ func analysisChannelsError(w http.ResponseWriter, status int, message string) {
 	analysisChannelsRespond(w, status, jsvalue.Property("error", jsvalue.Str(message)))
 }
 
-func (b *backend) readAnalysisChannels(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
-	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
+// analysisAdmission is what the Analysis router does before it picks a route:
+// the bearer, the token's account, the scoped-mode zone list, then the exact
+// method and path. ok is false once it has answered.
+func (b *backend) analysisAdmission(w http.ResponseWriter, r *http.Request, method, path string, resolveSecret func() (string, error)) (session auth.Session, scoped bool, zoneUUIDs []any, ok bool) {
+	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), resolveSecret)
 	if failure != nil {
 		if signedNullPayload(failure) {
 			analysisChannelsError(w, 500, nullPayloadMessage)
@@ -69,8 +72,7 @@ func (b *backend) readAnalysisChannels(w http.ResponseWriter, r *http.Request, _
 
 	// This read uses the token's ID to find its account, and the UUID to
 	// assert that the account is enabled. Its zone list is account-wide.
-	scoped := scopedAccess()
-	var zoneUUIDs []any
+	scoped = scopedAccess()
 	if scoped {
 		if problem := b.assertEnabledAccount(ctx, ownerUUID); problem != nil {
 			analysisChannelsError(w, problem.status, problem.message)
@@ -88,17 +90,30 @@ func (b *backend) readAnalysisChannels(w http.ResponseWriter, r *http.Request, _
 			}
 		}
 	}
-	if r.Method != http.MethodGet || requestTargetPath(r) != analysisChannelsPath {
+	if r.Method != method || requestTargetPath(r) != path {
 		analysisChannelsError(w, 404, "Analysis endpoint not found")
 		return
 	}
+	return session, scoped, zoneUUIDs, true
+}
+
+// analysisHub is the router's gatewayDeviceEui.
+func analysisHub() string {
+	return cmp.Or(upperTrim(cmp.Or(os.Getenv("DEVICE_EUI"), os.Getenv("GATEWAY_DEVICE_EUI"))), "UNKNOWN")
+}
+
+func (b *backend) readAnalysisChannels(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
+	session, scoped, zoneUUIDs, ok := b.analysisAdmission(w, r, http.MethodGet, analysisChannelsPath, b.authSecret)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
 	if session.UserID <= 0 || math.Trunc(session.UserID) != session.UserID {
 		analysisChannelsError(w, 400, "userId is required")
 		return
 	}
 
-	hub := cmp.Or(upperTrim(cmp.Or(os.Getenv("DEVICE_EUI"), os.Getenv("GATEWAY_DEVICE_EUI"))), "UNKNOWN")
-	catalog := analysisChannelsCatalog{hub: jsvalue.Str(hub)}
+	catalog := analysisChannelsCatalog{hub: jsvalue.Str(analysisHub())}
 	if err := catalog.load(ctx, b.db, session.UserID, scoped, zoneUUIDs); err != nil {
 		analysisChannelsError(w, 500, zoneDBMessage(err))
 		return
@@ -162,7 +177,7 @@ var analysisChannelsManifest = func() analysisChannelsData {
 
 type analysisChannelsRow map[string]storedValue
 
-func analysisChannelsRows(ctx context.Context, db *farmDB, query string, args ...any) ([]analysisChannelsRow, error) {
+func analysisChannelsRows(ctx context.Context, db farmReadQueries, query string, args ...any) ([]analysisChannelsRow, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -301,6 +316,9 @@ func analysisChannelsDevices(ctx context.Context, db *farmDB, where string, args
 type analysisChannelsCatalog struct {
 	hub               jsvalue.Value
 	channels, sources []jsvalue.Value
+	// entries is the reference's entriesById, filled only when not nil.
+	entries        map[string]analysisSeriesEntry
+	weatherMissing bool
 }
 
 func (catalog *analysisChannelsCatalog) load(ctx context.Context, db *farmDB, userID float64, scoped bool, zoneUUIDs []any) error {
@@ -319,6 +337,7 @@ func (catalog *analysisChannelsCatalog) load(ctx context.Context, db *farmDB, us
 	if err != nil {
 		return err
 	}
+	catalog.weatherMissing = len(zones) != 0 && !weather.available
 	for _, zone := range zones {
 		deviceWhere := " AND d.irrigation_zone_id = ?"
 		args := []any{zone["id"].number()}
@@ -385,6 +404,7 @@ func (catalog *analysisChannelsCatalog) appendDevices(zone analysisChannelsRow, 
 					state = "current"
 				}
 				ids = append(ids, catalog.appendChannel(zone, family.Card, sourceKey, key, name, "device", sourceID, label, state, depth))
+				catalog.keep(zone, storedOf(eui), "", device)
 			}
 		}
 		catalog.sources = append(catalog.sources, jsvalue.Obj(
@@ -845,19 +865,20 @@ func (catalog *analysisChannelsCatalog) appendWeather(zone analysisChannelsRow, 
 		return
 	}
 	zoneID := zone["id"].number()
-	add := func(kind, sourceKey, name string) {
+	add := func(kind, sourceKey, name string, owner storedValue, provider string) {
 		for _, key := range analysisChannelsManifest.Weather[kind] {
 			catalog.appendChannel(zone, "environment", sourceKey, key, name, kind, "", "", "current", jsvalue.Nil())
+			catalog.keep(zone, owner, provider, nil)
 		}
 	}
 	if location := weather.provider[zoneID]; location != nil {
 		sourceKey := "weather-src-" + analysisChannelsHash(location["location_key"].jsString(), 12)
-		add("weather_provider", sourceKey, analysisChannelsProviderName(location))
+		add("weather_provider", sourceKey, analysisChannelsProviderName(location), location["location_key"], location["provider"].orString(""))
 	}
 	for i, station := range weather.stations[zoneID] {
 		sourceKey := "station-src-" + analysisChannelsHash(cmp.Or(station.eui(), "null"), 12)
-		add("weather_station", sourceKey, station.deviceName(i)+" (hourly)")
+		add("weather_station", sourceKey, station.deviceName(i)+" (hourly)", station["deveui"], "")
 	}
 	name := cmp.Or(jsvalue.Trim(zone["name"].orString("")), "Zone "+zone["id"].jsString())
-	add("zone_daily_agronomy", "agronomy-src-zone", name+" daily agronomy")
+	add("zone_daily_agronomy", "agronomy-src-zone", name+" daily agronomy", zone["id"], "")
 }

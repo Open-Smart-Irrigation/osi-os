@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -79,10 +78,7 @@ func TestGatewayLocationRead(t *testing.T) {
 
 			read := func(path, bearer string, status int, body string) {
 				t.Helper()
-				r := httptest.NewRequest(http.MethodGet, path, nil)
-				r.Header.Set("Authorization", bearer)
-				w := httptest.NewRecorder()
-				b.ServeHTTP(w, r)
+				w := historyRequest(b, http.MethodGet, path, bearer)
 				if w.Code != status || w.Body.String() != body {
 					t.Errorf("GET %s returned %d %s, want %d %s", path, w.Code, w.Body, status, body)
 				}
@@ -117,13 +113,12 @@ func TestGatewayLocationRead(t *testing.T) {
 			read("/api/gateways/0016C001F1000002/location", owner, 200, gatewayLocationFix)
 			t.Setenv("DEVICE_EUI", "0016C001F1000001")
 
+			checkSignInRefusal(t, historyRequest(b, http.MethodGet, gatewayLocationTestPath, expired))
 			if scoped {
 				read(gatewayLocationTestPath, "", 401, `{"message":"Unauthorized"}`)
-				read(gatewayLocationTestPath, expired, 401, `{"message":"Token expired"}`)
 				read(gatewayLocationTestPath, wrongName, 401, `{"message":"Unauthorized"}`)
 			} else {
 				read(gatewayLocationTestPath, "", 401, `{"error":"Unauthorized","message":"Unauthorized"}`)
-				read(gatewayLocationTestPath, expired, 401, `{"error":"Unauthorized","message":"Token expired"}`)
 				read(gatewayLocationTestPath, wrongName, 200, gatewayLocationNoFix)
 			}
 			exec("UPDATE users SET role='viewer' WHERE id=501")

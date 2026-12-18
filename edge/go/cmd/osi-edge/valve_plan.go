@@ -294,6 +294,10 @@ func insertPlanPushes(ctx context.Context, tx planWriter, eui string, pushes []p
 }
 
 func invalidatePlanLifecycle(ctx context.Context, tx *farmTx, eui string, now time.Time) error {
+	return invalidatePlanFor(ctx, tx, eui, now, "schedule_changed")
+}
+
+func invalidatePlanFor(ctx context.Context, tx *farmTx, eui string, now time.Time, reason string) error {
 	control, err := loadValveControl(ctx, tx, eui)
 	if err != nil {
 		return err
@@ -308,7 +312,7 @@ func invalidatePlanLifecycle(ctx context.Context, tx *farmTx, eui string, now ti
 	lifecycle := control.Get("lifecycle_clear")
 	lifecycle.Set(p("state", jsvalue.Str("SUPERSEDED")))
 	lifecycle.Set(p("superseded_at", jsvalue.Str(valveISO(now))))
-	lifecycle.Set(p("superseded_reason", jsvalue.Str("schedule_changed")))
+	lifecycle.Set(p("superseded_reason", jsvalue.Str(reason)))
 	control.Set(p("lifecycle_clear", lifecycle))
 	setFixedPlanMode(&control, "lifecycle_clear_superseded")
 	return writePlanControl(ctx, tx, eui, control)

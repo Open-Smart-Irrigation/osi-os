@@ -28,16 +28,24 @@ func authSecretPaths() []string {
 }
 
 func existingAuthSecret(paths []string) (path, secret string) {
+	path, secret, _ = readAuthSecret(paths)
+	return path, secret
+}
+
+// readAuthSecret is existingAuthSecret that also reports a read failure other
+// than a missing file, met before the secret it returns.
+func readAuthSecret(paths []string) (path, secret string, fault error) {
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("read auth secret: %v", err)
+			fault = err
 		}
 		if secret := jsvalue.Trim(jsvalue.DecodeUTF8(string(data))); err == nil && secret != "" {
-			return path, secret
+			return path, secret, fault
 		}
 	}
-	return "", ""
+	return "", "", fault
 }
 
 func (b *backend) authSecret() (string, error) {

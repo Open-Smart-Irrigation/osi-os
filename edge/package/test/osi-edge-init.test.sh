@@ -79,11 +79,14 @@ test_host=
 start_service
 expect 'DEVICE_EUI=0016C001F1000001'
 expect 'DEVICE_EUI_CONFIDENCE=persisted'
+expect 'DEVICE_EUI_SOURCE=persisted'
+expect 'DEVICE_EUI_LAST_VERIFIED_AT='
 expect 'LINK_GATEWAY_DEVICE_EUI=0016C0FFFE000001'
 expect 'OSI_CLOUD_BROKER_URL=wss://server.opensmartirrigation.org/mqtt'
 expect 'DEVICE_MQTT_PASSWORD='
 expect 'FIRMWARE_VERSION=0.8.3'
 expect 'CHIRPSTACK_PROFILE_CLOVER=legacy-clover'
+expect 'OSI_RADIO_CAPTURE_ENABLED='
 
 [ "$(cat "$root/runner-eui")" = '0016C001F1000001' ]
 [ ! -s "$root/boot-log" ]
@@ -91,9 +94,14 @@ expect 'CHIRPSTACK_PROFILE_CLOVER=legacy-clover'
 
 export TEST_RUNNER_MODE=1
 GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE=authoritative
+GATEWAY_IDENTITY_DEVICE_EUI_SOURCE=concentratord
+GATEWAY_IDENTITY_DEVICE_EUI_LAST_VERIFIED_AT=2026-01-02T00:00:00Z
 rm "$root/procd-open"
 start_service
 expect 'DEVICE_EUI_CONFIDENCE=authoritative'
+expect 'DEVICE_EUI_SOURCE=concentratord'
+expect 'DEVICE_EUI_LAST_VERIFIED_AT=2026-01-02T00:00:00Z'
+unset GATEWAY_IDENTITY_DEVICE_EUI_SOURCE GATEWAY_IDENTITY_DEVICE_EUI_LAST_VERIFIED_AT
 unset GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE
 [ -e "$root/procd-open" ]
 printf '%s\n' 'sync-init-fn ERROR  synthetic failure' '    detail' > "$root/expected-log"
@@ -152,12 +160,15 @@ sed -e "s|/srv/|$root/srv/|g" \
 cat > "$root/uci" <<'UCI'
 osi-server.cloud.device_eui=00:16:c0:01:f1:00:00:01
 osi-server.cloud.link_gateway_device_eui=00:16:c0:01:f1:00:00:01
+osi-server.cloud.device_eui_source=stored
+osi-server.cloud.device_eui_last_verified_at=2026-01-01T00:00:00Z
 osi-server.cloud.mqtt_password=synthetic-pw
 osi-server.cloud.server_host=example.invalid:443
 osi-server.cloud.scoped_access_enabled=1
 osi-server.cloud.firmware_version=fixture-release
 osi-server.cloud.weather_provider_default=bogus
 osi-server.cloud.chirpstack_app_sensors=uci-sensors
+osi-server.cloud.radio_capture_enabled=1
 osi-server.cloud.chirpstack_profile_kiwi=uci-kiwi
 osi-server.cloud.chirpstack_profile_lsn50=11111111-1111-4111-8111-111111111113
 osi-server.cloud.chirpstack_profile_sdi12=11111111-1111-4111-8111-111111111118
@@ -167,6 +178,7 @@ cat > "$root/srv/node-red/.chirpstack.env" <<'ENVFILE'
 # CHIRPSTACK_PROFILE_RAK10701=commented-out
   CHIRPSTACK_PROFILE_KIWI = "env-kiwi-loses-to-uci"
 CHIRPSTACK_PROFILE_CLOVER = "legacy-clover"
+OSI_RADIO_CAPTURE_ENABLED=0
 CHIRPSTACK_PROFILE_S2120='env-s2120'
 CHIRPSTACK_APP_ACTUATORS=env-actuators
 CHIRPSTACK_APP_FIELD_TESTER=legacy-tester
@@ -227,6 +239,7 @@ done < "$root/edge-env"
 for name in $(sed -n 's/^\(CHIRPSTACK_[A-Z0-9_]*\)=.*/\1/p' "$root/node-red-env"); do
     grep -q "^$name=" "$root/edge-env" || { printf 'FAIL: edge does not export %s\n' "$name" >&2; exit 1; }
 done
+grep -Fxq 'OSI_RADIO_CAPTURE_ENABLED=1' "$root/edge-env" || { echo 'FAIL: radio capture UCI override' >&2; exit 1; }
 grep -Fxq 'CHIRPSTACK_PROFILE_LSN50=11111111-1111-4111-8111-111111111113' "$root/edge-env" || { echo 'FAIL: LSN50 id' >&2; exit 1; }
 grep -Fxq 'CHIRPSTACK_PROFILE_KIWI=uci-kiwi' "$root/edge-env" || { echo 'FAIL: UCI wins over the env file' >&2; exit 1; }
 grep -Fxq 'CHIRPSTACK_PROFILE_CLOVER=legacy-clover' "$root/edge-env" || { echo 'FAIL: env-file fallback' >&2; exit 1; }

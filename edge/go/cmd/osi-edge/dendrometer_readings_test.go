@@ -110,10 +110,8 @@ func TestDendrometerReadings(t *testing.T) {
 			other := "/api/dendrometer/raw-other/readings" + readingsRange
 			dailyRead(t, historyRequest(b, http.MethodGet, other, farmer), crossOwner)
 			dailyRead(t, historyRequest(b, http.MethodGet, other, historySessionToken(t, 2, "observer")), 2)
-			if mode == "scoped" {
-				dailyCheck(t, historyRequest(b, http.MethodGet, readingsPath+readingsRange, historySessionToken(t, 4, "disabled")),
-					403, `{"error":"account disabled"}`)
-			} else {
+			checkSignInRefusal(t, historyRequest(b, http.MethodGet, readingsPath+readingsRange, historySessionToken(t, 4, "disabled")))
+			if mode == "legacy" {
 				historyRun(t, b, sqlSteps["seed-result-cap"])
 				rows = get("/api/dendrometer/raw-cap/readings?from=2001-01-01&to=2001-01-02", farmer)
 				if len(rows) != 2000 || rows[0]["id"] != float64(10000) || rows[1999]["id"] != float64(11999) {
@@ -126,14 +124,9 @@ func TestDendrometerReadings(t *testing.T) {
 				`{"error":"SQLITE_ERROR: no such table: dendrometer_readings"}`)
 			for _, path := range []string{readingsPath, dailyOwnedPath} {
 				badExpired := historySignedToken(`{"userId":"bad","username":"","exp":1}`)
-				dailyCheck(t, historyRequest(b, http.MethodGet, path, badExpired), 401, `{"error":"Token expired"}`)
-
-				route := path[strings.LastIndexByte(path, '/')+1:]
-				t.Run(route+"-utf8-diagnostic", func(t *testing.T) {
-					malformed := historySignedToken("{\"s\":\"\xe2\x82\",}")
-					dailyCheck(t, historyRequest(b, http.MethodGet, path, malformed), http.StatusInternalServerError,
-						`{"error":"Expected double-quoted property name in JSON at position 9"}`)
-				})
+				checkSignInRefusal(t, historyRequest(b, http.MethodGet, path, badExpired))
+				malformed := historySignedToken("{\"s\":\"\xe2\x82\",}")
+				checkSignInRefusal(t, historyRequest(b, http.MethodGet, path, malformed))
 			}
 		})
 	}

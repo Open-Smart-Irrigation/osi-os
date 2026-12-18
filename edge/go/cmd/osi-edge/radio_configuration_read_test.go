@@ -43,6 +43,9 @@ func TestRadioConfigurationReadOracle(t *testing.T) {
 		"legacy": oracle.Legacy,
 		"scoped": oracle.Scoped,
 	}
+	// The recorded responses are the route's. The sign-in gate in front of it
+	// refuses these steps first.
+	signInRefused := map[string]bool{"expired": true, "disabled-account": true}
 	for _, mode := range []string{"legacy", "scoped"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("AUTH_TOKEN_SECRET", "synthetic-smoke-secret")
@@ -92,6 +95,10 @@ func TestRadioConfigurationReadOracle(t *testing.T) {
 					}
 					w := httptest.NewRecorder()
 					b.ServeHTTP(w, r)
+					if signInRefused[step.ID] {
+						checkSignInRefusal(t, w)
+						return
+					}
 					if w.Code != want.Status {
 						t.Fatalf("status = %d, want %d, body = %.1000s", w.Code, want.Status, w.Body.String())
 					}

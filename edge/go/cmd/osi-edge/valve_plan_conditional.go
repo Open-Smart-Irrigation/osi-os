@@ -18,6 +18,12 @@ import (
 // A disabled weekly edit can leave the existing conditional mode in place.
 // Persist its replacement clear before trying the transport.
 func (b *backend) compileConditionalClear(ctx context.Context, eui, reason string, now time.Time) (int, error) {
+	return b.prepareValveClear(ctx, eui, reason, now, func(control jsvalue.Value, _ []planPush) error {
+		return b.sendConditionalPlanClear(ctx, eui, control, now)
+	})
+}
+
+func (b *backend) prepareValveClear(ctx context.Context, eui, reason string, now time.Time, send func(jsvalue.Value, []planPush) error) (int, error) {
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -27,29 +33,42 @@ func (b *backend) compileConditionalClear(ctx context.Context, eui, reason strin
 	if err != nil {
 		return 0, err
 	}
-	control, err := loadValveControl(ctx, tx, eui)
+	control, frames, err := prepareValveClearTx(ctx, tx, eui, reason, settings.Get("strega_generation"), now)
 	if err != nil {
 		return 0, err
 	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+
+	err = send(control, frames)
+	return len(frames), err
+}
+
+func prepareValveClearTx(ctx context.Context, tx planWriter, eui, reason string, generation jsvalue.Value, now time.Time) (jsvalue.Value, []planPush, error) {
+	control, err := loadValveControl(ctx, tx, eui)
+	if err != nil {
+		return jsvalue.Value{}, nil, err
+	}
 	prior, err := queryZones(ctx, tx, "SELECT push_id FROM valve_schedule_pushes WHERE UPPER(device_eui)=? AND state<>'ACKED' AND purpose IN "+planPushPurposes+" ORDER BY rowid", eui)
 	if err != nil {
-		return 0, err
+		return jsvalue.Value{}, nil, err
 	}
 	predecessors := make([]jsvalue.Value, 0, len(prior))
 	for _, row := range prior {
 		predecessors = append(predecessors, row.Get("push_id"))
 	}
 	if err := supersedePlanPushes(ctx, tx, eui); err != nil {
-		return 0, err
+		return jsvalue.Value{}, nil, err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM app_settings WHERE key=?", pendingValvePlan+eui); err != nil {
-		return 0, err
+		return jsvalue.Value{}, nil, err
 	}
-	generation := settings.Get("strega_generation")
+
 	frames := weekdayFrames([7][]planWindow{}, generation.MustString(), false)
 	ids, err := insertPlanPushes(ctx, tx, eui, frames, jsvalue.Value{})
 	if err != nil {
-		return 0, err
+		return jsvalue.Value{}, nil, err
 	}
 	p := jsvalue.Property
 	revision := jsvalue.Str(uuid.NewString())
@@ -66,14 +85,9 @@ func (b *backend) compileConditionalClear(ctx context.Context, eui, reason strin
 		control.Set(p("incident", incident))
 	}
 	if err := writePlanControl(ctx, tx, eui, control); err != nil {
-		return 0, err
+		return jsvalue.Value{}, nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-
-	err = b.sendConditionalPlanClear(ctx, eui, control, now)
-	return len(ids), err
+	return control, frames, nil
 }
 
 func planClearReadiness(revision jsvalue.Value, state, reason string) jsvalue.Value {

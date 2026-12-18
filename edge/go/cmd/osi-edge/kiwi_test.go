@@ -101,12 +101,13 @@ func testKiwiBackend(t *testing.T) *backend {
 	t.Cleanup(func() { db.Close() })
 	_, err = db.Exec(`
 		PRAGMA foreign_keys = ON;
-		CREATE TABLE devices (deveui TEXT PRIMARY KEY);
+		CREATE TABLE devices (deveui TEXT PRIMARY KEY, type_id TEXT, deleted_at TEXT);
 		CREATE TABLE device_data (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			deveui TEXT NOT NULL REFERENCES devices(deveui),
 			swt_wm1 REAL, swt_wm2 REAL, swt_1 REAL, swt_2 REAL, light_lux REAL,
-			ambient_temperature REAL, relative_humidity REAL, recorded_at TEXT, uplink_key TEXT
+			ambient_temperature REAL, relative_humidity REAL, recorded_at TEXT, uplink_key TEXT,
+			soil_temp_1 REAL, clover_gwc_mass_ratio REAL, clover_gwc_category TEXT
 		);
 		CREATE UNIQUE INDEX device_data_key ON device_data (deveui, uplink_key) WHERE uplink_key IS NOT NULL;
 		INSERT INTO devices (deveui) VALUES ('SAMPLE');

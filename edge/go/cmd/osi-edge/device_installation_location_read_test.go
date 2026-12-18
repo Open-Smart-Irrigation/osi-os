@@ -26,6 +26,7 @@ func TestDeviceInstallationLocationRead(t *testing.T) {
 		revisions []int
 		current   int
 		count     int
+		refused   bool // by the sign-in gate, before the route
 	}
 	legacy := map[string]expectation{
 		"no-bearer-before-eui":                     {status: 401, body: `{"error":"Unauthorized"}`},
@@ -46,7 +47,7 @@ func TestDeviceInstallationLocationRead(t *testing.T) {
 		"missing-device":                           {status: 404, body: `{"error":"device not found"}`},
 		"current-excludes-even-future-superseders": {status: 200, current: 6},
 		"inactive-installation":                    {status: 503, body: `{"error":"active installation unavailable"}`},
-		"disabled-before-identity":                 {status: 403, body: `{"error":"account disabled"}`},
+		"disabled-before-identity":                 {refused: true},
 	}
 	scoped := map[string]expectation{
 		"known-out-of-scope":           {status: 403, body: `{"error":"forbidden"}`},
@@ -57,7 +58,7 @@ func TestDeviceInstallationLocationRead(t *testing.T) {
 		"viewer-granted-history":       {status: 200, revisions: []int{4, 3, 2, 6, 1}},
 		"revoked-fresh":                {status: 403, body: `{"error":"forbidden"}`},
 		"owned-zone":                   {status: 200, current: 3},
-		"disabled-weather":             {status: 403, body: `{"error":"account disabled"}`},
+		"disabled-weather":             {refused: true},
 	}
 
 	for _, mode := range []struct {
@@ -129,6 +130,10 @@ func TestDeviceInstallationLocationRead(t *testing.T) {
 					}
 					w := httptest.NewRecorder()
 					b.ServeHTTP(w, r)
+					if want.refused {
+						checkSignInRefusal(t, w)
+						return
+					}
 					if w.Code != want.status {
 						t.Fatalf("status = %d, want %d, body = %.400q", w.Code, want.status, w.Body.String())
 					}

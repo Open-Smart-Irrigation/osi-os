@@ -117,7 +117,7 @@ func ToCsv(columns []string, rows []jsvalue.Value) (string, error) {
 		if written+1 > maxRows {
 			return "", errors.New("Error: export exceeds " + strconv.Itoa(maxRows) + " rows")
 		}
-		line := renderRow(columns, row)
+		line := Row(columns, row)
 		if b.Len()+len(line) > maxBytes {
 			return "", errors.New("Error: export exceeds the CSV byte budget")
 		}
@@ -127,7 +127,9 @@ func ToCsv(columns []string, rows []jsvalue.Value) (string, error) {
 	return b.String(), nil
 }
 
-func renderRow(columns []string, row jsvalue.Value) string {
+// Row renders one line, newline included, as ToCsv does. A caller that sorts or
+// budgets rows itself applies the limits.
+func Row(columns []string, row jsvalue.Value) string {
 	cells := make([]string, len(columns))
 	for i, column := range columns {
 		cells[i] = rowCell(row, column)

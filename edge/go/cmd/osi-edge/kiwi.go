@@ -48,18 +48,28 @@ func (k *kiwiIngest) handle(b *backend, ctx context.Context, uplink ingest.Uplin
 	profileID := kiwiFirstPresent(info.Get("deviceProfileId"), event.Get("deviceProfileId"))
 	profileName := kiwiFirstPresent(info.Get("deviceProfileName"), event.Get("deviceProfileName"))
 
-	if !isKiwiProfile(profileID, profileName) {
+	kiwi, clover := kiwiRoutes(profileID, profileName)
+	if !kiwi && !clover {
 		return nil
 	}
-	return k.store(b, ctx, event, info, time.Now())
+	return k.store(b, ctx, event, info, kiwi, clover, time.Now())
 }
 
 func isKiwiProfile(id, name jsvalue.Value) bool {
+	kiwi, clover := kiwiRoutes(id, name)
+	return kiwi || clover
+}
+
+// kiwiRoutes matches both families separately: an uplink that names both
+// confirms neither.
+func kiwiRoutes(id, name jsvalue.Value) (kiwi, clover bool) {
 	profileID := jsvalue.Trim(id.OrEmpty().MustString())
 	profileName := jsvalue.Upper(name.OrEmpty().MustString())
-	return profileID == kiwiLegacyProfileID || profileID == cloverLegacyProfileID ||
-		matchesProfileID(profileID, "CHIRPSTACK_PROFILE_KIWI", "CHIRPSTACK_PROFILE_CLOVER") ||
-		strings.Contains(profileName, "KIWI") || strings.Contains(profileName, "CLOVER")
+	kiwi = profileID == kiwiLegacyProfileID || matchesProfileID(profileID, "CHIRPSTACK_PROFILE_KIWI") ||
+		strings.Contains(profileName, "KIWI")
+	clover = profileID == cloverLegacyProfileID || matchesProfileID(profileID, "CHIRPSTACK_PROFILE_CLOVER") ||
+		strings.Contains(profileName, "CLOVER")
+	return kiwi, clover
 }
 
 func matchesProfileID(id string, envKeys ...string) bool {
@@ -73,7 +83,7 @@ func matchesProfileID(id string, envKeys ...string) bool {
 	return false
 }
 
-func (k *kiwiIngest) store(b *backend, ctx context.Context, event, info jsvalue.Value, now time.Time) error {
+func (k *kiwiIngest) store(b *backend, ctx context.Context, event, info jsvalue.Value, kiwiRoute, cloverRoute bool, now time.Time) error {
 	decoded := event.Get("object")
 	if !decoded.Truthy() {
 		return errors.New("unexpected payload structure")
@@ -110,21 +120,56 @@ func (k *kiwiIngest) store(b *backend, ctx context.Context, event, info jsvalue.
 	light, temperature, humidity := decoded.Get("light_intensity"), decoded.Get("ambient_temperature"), decoded.Get("relative_humidity")
 
 	wm1, wm2 := kiwiKPa(kiwiFinite(rawWM1)), kiwiKPa(kiwiFinite(rawWM2))
+	if cloverRoute && (kiwiRoute || wm1.Kind != jsvalue.Null || wm2.Kind != jsvalue.Null) {
+		log.Printf("ingest kiwi: conflicting profiles or WATERMARK inputs on CLOVER route: %s", eui)
+	}
+	// A decoder rejection still stores the ambient readings.
+	var soil cloverSoil
+	if cloverRoute && !kiwiRoute {
+		soil = readCloverSoil(event)
+	}
 	// Keep the partial-index conflict target and let the existing FK and
-	// triggers govern unknown devices and outbox writes.
+	// triggers govern unknown devices and outbox writes. Registration is read
+	// by the statement that writes the observation: an active Clover takes the
+	// soil fields and never SWT.
 	b.writes.RLock()
 	defer b.writes.RUnlock()
 	_, err := b.db.ExecContext(ctx, `
+		WITH candidate(deveui, confirmed_kiwi_route, wm1, wm2, light_lux, ambient_temperature,
+			relative_humidity, recorded_at, uplink_key, soil_temp_1,
+			clover_gwc_mass_ratio, clover_gwc_category) AS (
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		), guarded AS (
+			SELECT candidate.*, EXISTS (
+				SELECT 1 FROM devices AS d
+				WHERE d.deveui = candidate.deveui
+					AND d.type_id = 'TEKTELIC_CLOVER'
+					AND d.deleted_at IS NULL
+			) AS active_clover
+			FROM candidate
+		)
 		INSERT INTO device_data (
-			deveui, swt_wm1, swt_wm2, swt_1, swt_2, light_lux,
-			ambient_temperature, relative_humidity, recorded_at, uplink_key
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			deveui, swt_wm1, swt_wm2, swt_1, swt_2, light_lux, ambient_temperature,
+			relative_humidity, recorded_at, uplink_key, soil_temp_1,
+			clover_gwc_mass_ratio, clover_gwc_category
+		)
+		SELECT deveui,
+			CASE WHEN confirmed_kiwi_route AND NOT active_clover THEN wm1 END,
+			CASE WHEN confirmed_kiwi_route AND NOT active_clover THEN wm2 END,
+			CASE WHEN confirmed_kiwi_route AND NOT active_clover THEN wm1 END,
+			CASE WHEN confirmed_kiwi_route AND NOT active_clover THEN wm2 END,
+			light_lux, ambient_temperature, relative_humidity, recorded_at, uplink_key,
+			CASE WHEN active_clover THEN soil_temp_1 END,
+			CASE WHEN active_clover THEN clover_gwc_mass_ratio END,
+			CASE WHEN active_clover THEN clover_gwc_category END
+		FROM guarded WHERE 1
 		ON CONFLICT(deveui, uplink_key) WHERE uplink_key IS NOT NULL DO NOTHING`,
-		eui, kiwiSQLNumber(wm1), kiwiSQLNumber(wm2), kiwiSQLNumber(wm1), kiwiSQLNumber(wm2),
+		eui, kiwiRoute && !cloverRoute, kiwiSQLNumber(wm1), kiwiSQLNumber(wm2),
 		kiwiSQLNumber(kiwiFinite(light)),
 		kiwiSQLNumber(kiwiFinite(temperature)),
 		kiwiSQLNumber(kiwiFinite(humidity)),
-		jsdate.ISOString(stamp), kiwiSQLKey(key))
+		jsdate.ISOString(stamp), kiwiSQLKey(key),
+		soil.temperature, soil.ratio, soil.category)
 	return err
 }
 

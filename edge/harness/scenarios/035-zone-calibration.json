@@ -1,0 +1,25 @@
+{
+  "name": "zone-calibration",
+  "description": "Calibration validation, owned write and catch_cups readback. Record in both scoped modes.",
+  "steps": [
+    {"id": "register", "http": {"method": "POST", "path": "/auth/register", "body": {"username": "farmer", "password": "synthetic-pass-1"}}},
+    {"id": "login", "http": {"method": "POST", "path": "/auth/login", "body": {"username": "farmer", "password": "synthetic-pass-1"}}, "capture": {"token": "json.token"}},
+    {"id": "zone-create-ok", "http": {"method": "POST", "path": "/api/irrigation-zones", "auth": "token", "body": {"name": "Field A", "timezone": "Europe/Zurich"}}},
+    {"id": "path", "http": {"method": "POST", "path": "/api/irrigation-zones/1/calibration/", "auth": "token", "body": {"flowRateLpm": 5, "measurementMethod": "catch_cups"}}},
+    {"id": "bearer", "http": {"method": "POST", "path": "/api/irrigation-zones/1/calibration", "body": {"flowRateLpm": 5, "measurementMethod": "catch_cups"}}},
+    {"id": "seed-foreign", "why": "Use a live zone owned by another researcher and check the current role.", "sql": "INSERT INTO users(id,username,password_hash,created_at,user_uuid,role) VALUES(2,'other','synthetic-unused','2026-01-01','other-user','researcher'); INSERT INTO irrigation_zones(id,name,user_id,zone_uuid,gateway_device_eui) VALUES(2,'Foreign',2,'foreign-zone','0016C001F1000001'); UPDATE users SET role='viewer' WHERE id=1"},
+    {"id": "scope", "http": {"method": "POST", "path": "/api/irrigation-zones/2/calibration", "auth": "token", "body": {"flowRateLpm": 5, "measurementMethod": "catch_cups"}}},
+    {"id": "restore-writer", "why": "Exercise ungranted ownership separately from the viewer refusal.", "sql": "UPDATE users SET role='researcher' WHERE id=1"},
+    {"id": "zone-id", "http": {"method": "POST", "path": "/api/irrigation-zones/abc/calibration", "auth": "token", "body": {"flowRateLpm": 5, "measurementMethod": "catch_cups"}}},
+    {"id": "flow-required", "http": {"method": "POST", "path": "/api/irrigation-zones/1/calibration", "auth": "token", "body": {}}},
+    {"id": "flow-positive", "http": {"method": "POST", "path": "/api/irrigation-zones/1/calibration", "auth": "token", "body": {"flowRateLpm": 0}}},
+    {"id": "method-length", "http": {"method": "POST", "path": "/api/irrigation-zones/1/calibration", "auth": "token", "body": {"flowRateLpm": 1, "measurementMethod": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+    {"id": "owner", "http": {"method": "POST", "path": "/api/irrigation-zones/2/calibration", "auth": "token", "body": {"flowRateLpm": 5, "measurementMethod": "catch_cups"}}},
+    {"id": "grant", "why": "Test an assigned foreign zone in scoped mode.", "sql": "INSERT INTO user_zone_assignments(assignment_uuid,user_uuid,zone_uuid,created_at) SELECT 'grant',user_uuid,'foreign-zone','2026-01-01' FROM users WHERE id=1"},
+    {"id": "granted", "http": {"method": "POST", "path": "/api/irrigation-zones/2/calibration", "auth": "token", "body": {"flowRateLpm": 5, "measurementMethod": "catch_cups"}}},
+    {"id": "enable-outbox", "why": "Give the owned zone a synthetic gateway and enable calibration events.", "sql": "UPDATE irrigation_zones SET gateway_device_eui='0016C001F1000001' WHERE id=1; INSERT INTO sync_link_state(peer_node, linked, gateway_device_eui, updated_at) VALUES ('cloud', 1, '0016C001F1000001', '2026-11-23T00:00:00.000Z') ON CONFLICT(peer_node) DO UPDATE SET linked=1, gateway_device_eui=excluded.gateway_device_eui, updated_at=excluded.updated_at"},
+    {"id": "save", "http": {"method": "POST", "path": "/api/irrigation-zones/1/calibration", "auth": "token", "body": {"flowRateLpm": 5, "measurementMethod": "catch_cups"}}},
+    {"id": "edit", "http": {"method": "POST", "path": "/api/irrigation-zones/1/calibration", "auth": "token", "body": {"measured_flow_rate_lpm": 12.34567, "measurement_method": "catch_cups"}}},
+    {"id": "read", "http": {"method": "GET", "path": "/api/irrigation-zones", "auth": "token"}}
+  ]
+}

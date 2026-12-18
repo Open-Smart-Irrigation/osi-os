@@ -95,7 +95,10 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	if len(rows) > 0 {
 		measurement = rows[0]
 	}
-	d := decideDailyZone(zone, measurement, metric, now)
+	d := decideDailyZone(zone, measurement, metric, now, ctx.Value(zoneChangeKey{}) != nil)
+	if d.reason == "zone_change_recent_watering" {
+		log.Printf("%s: zone %g was watered under 12 h before the first check in a new time zone", d.reason, id)
+	}
 	valve := dailyValveEUI(zone)
 	threshold := zone.Get("threshold_kpa").MustNumber()
 	// The flow interpolates NaN or Infinity as a bare SQL token, so the event
@@ -172,7 +175,9 @@ func dailyValveEUI(zone jsvalue.Value) jsvalue.Value {
 	return valve
 }
 
-func decideDailyZone(zone, reading jsvalue.Value, metric string, now time.Time) dailyDecision {
+// zoneChange is msg._zoneChangeCheck (daily_zone.go): on that check a watering
+// under 12 h old replaces the UTC-date test as the reason to skip.
+func decideDailyZone(zone, reading jsvalue.Value, metric string, now time.Time, zoneChange bool) dailyDecision {
 	raw := zone.Get("duration_minutes")
 	minutes := 20.0
 	if raw.Kind != jsvalue.Null && raw.Kind != jsvalue.Undefined {
@@ -184,10 +189,23 @@ func decideDailyZone(zone, reading jsvalue.Value, metric string, now time.Time) 
 	minutes = min(240, minutes)
 	last, valid := jsdate.Parse(zone.Get("last_triggered_at").OrEmpty().MustString(), dailyScheduleLocation())
 	alreadyFired := valid && last.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly)
-	if metric == "DENDRO" {
-		return decideDailyDendro(zone, reading, minutes, alreadyFired, now)
+	since := now.UnixMilli() - last.UnixMilli()
+	if zoneChange {
+		alreadyFired = valid && since >= 0 && since < (12*time.Hour).Milliseconds()
 	}
-	return decideDailySWT(zone, reading, minutes, alreadyFired, now)
+	var d dailyDecision
+	if metric == "DENDRO" {
+		d = decideDailyDendro(zone, reading, minutes, alreadyFired, now)
+	} else {
+		d = decideDailySWT(zone, reading, minutes, alreadyFired, now)
+	}
+	if zoneChange && d.reason == "clock_jump_backward_suppressed" {
+		d.reason = "zone_change_recent_watering"
+		d.payload.Set(jsvalue.Property("reason", jsvalue.Str(d.reason)))
+		d.payload.Set(jsvalue.Property("last_triggered_at", zone.Get("last_triggered_at")))
+		d.payload.Set(jsvalue.Property("hours_since_last_triggered", jsvalue.Num(math.Floor(float64(since)/360000)/10)))
+	}
+	return d
 }
 
 func dailyPayload(zone jsvalue.Value, action, reason string, tail ...jsvalue.Field) jsvalue.Value {

@@ -1,0 +1,116 @@
+package main
+
+// What the MOD9, dendrometer and Chameleon writers share of the flows' Decode
+// LSN50 node and of osi-device-writer: which uplinks are an LSN50's, the frame's
+// own mode and leading bytes, and the stored instant.
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"osi-edge/internal/ingest"
+	"osi-edge/internal/jsdate"
+	"osi-edge/internal/jsvalue"
+)
+
+// lsn50Uplink is one LSN50 uplink before a writer takes its mode.
+type lsn50Uplink struct {
+	event jsvalue.Value
+	eui   string
+	raw   []byte
+	// mode is the frame's own mode 1 to 9, or 0 when the frame gives none.
+	mode int
+}
+
+// readLSN50Uplink returns nil for an uplink no LSN50 mode writer owns.
+func readLSN50Uplink(payload []byte) (*lsn50Uplink, error) {
+	event, err := jsvalue.Parse(payload)
+	if err != nil {
+		return nil, fmt.Errorf("parse uplink: %w", err)
+	}
+	info := event.Get("deviceInfo")
+	if !event.Truthy() || !info.Truthy() {
+		return nil, nil
+	}
+	profileID := jsvalue.Trim(info.Get("deviceProfileId").OrEmpty().MustString())
+	profileName := jsvalue.Upper(info.Get("deviceProfileName").OrEmpty().MustString())
+	if !matchesProfileID(profileID, "CHIRPSTACK_PROFILE_LSN50") && !strings.Contains(profileName, "LSN50") &&
+		!strings.Contains(profileName, "DRAGINO") {
+		return nil, nil
+	}
+	eui := jsvalue.Upper(jsvalue.Trim(info.Get("devEui").OrEmpty().MustString()))
+	if eui == "" {
+		return nil, errors.New("missing devEui")
+	}
+	// FPort 11 is WATERMARK.
+	if event.Get("fPort").MustNumber() == 11 {
+		return nil, nil
+	}
+
+	uplink := &lsn50Uplink{event: event, eui: eui}
+	if data := event.Get("data"); data.Truthy() {
+		uplink.raw = loRainBase64(data.MustString())
+	}
+	if len(uplink.raw) >= 7 {
+		if observed := int((uplink.raw[6]>>2)&0x1f) + 1; observed <= 9 {
+			uplink.mode = observed
+		}
+	}
+	return uplink, nil
+}
+
+// chameleon reports a frame the codec decoded as a Chameleon one.
+func (u *lsn50Uplink) chameleon() bool {
+	return !zoneEnvNullish(u.event.Get("object").Get("Chameleon_Payload_Version"))
+}
+
+// unreadChameleonV3 is isUnreadChameleonV3 of osi-dendro-helper: a V3 (IM6)
+// frame the codec did not decode as V3. An older codec reads it as stock MOD3
+// and invents values from the probe's bytes.
+func (u *lsn50Uplink) unreadChameleonV3() bool {
+	if u.event.Get("fPort").MustNumber() != 2 || u.mode != 3 || len(u.raw) < 41 || u.raw[8] != 3 {
+		return false
+	}
+	version := u.event.Get("object").Get("Chameleon_Payload_Version")
+	return version.Kind != jsvalue.Number || version.Num != 3
+}
+
+// stamp is the uplink time, or now when the uplink has none.
+func (u *lsn50Uplink) stamp(now time.Time) (time.Time, error) {
+	value := u.event.Get("time")
+	if !value.Truthy() {
+		return now, nil
+	}
+	stamp, valid := ingest.EventTime(value)
+	if !valid {
+		return time.Time{}, errors.New("invalid uplink time")
+	}
+	return stamp, nil
+}
+
+// temperature needs at least 4 bytes; 0x7fff is a disconnected probe.
+func (u *lsn50Uplink) temperature() jsvalue.Value {
+	if u.raw[2] == 0x7f && u.raw[3] == 0xff {
+		return jsvalue.Nil()
+	}
+	return jsvalue.Num(float64(int16(uint16(u.raw[2])<<8|uint16(u.raw[3]))) / 10)
+}
+
+// word is the unsigned millivolt value at byte i, in volts.
+func (u *lsn50Uplink) word(i int) jsvalue.Value {
+	return jsvalue.Num(float64(int(u.raw[i])<<8|int(u.raw[i+1])) / 1000)
+}
+
+// lsn50RecordedAt is clampRecordedAt of osi-device-writer on an ISO timestamp.
+func lsn50RecordedAt(eui, timestamp string, now time.Time) string {
+	at, _ := rainInstant(jsvalue.Str(timestamp))
+	if at >= kiwiTimestampFloor.UnixMilli() && at <= now.Add(time.Hour).UnixMilli() {
+		return timestamp
+	}
+	clamped := jsdate.ISOString(time.UnixMilli(now.UnixMilli()))
+	log.Printf("ingest lsn50: timestamp_clamped: implausible timestamp for %s clamped to %s", eui, clamped)
+	return clamped
+}

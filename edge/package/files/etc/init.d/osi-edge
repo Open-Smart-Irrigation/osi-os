@@ -206,7 +206,9 @@ start_service() {
         if command -v gateway_identity_resolve >/dev/null 2>&1; then gateway_identity_resolve || true; fi
     fi
     device_eui="${GATEWAY_IDENTITY_DEVICE_EUI:-$(uci -q get osi-server.cloud.device_eui 2>/dev/null || echo "")}"
+    local device_eui_source="${GATEWAY_IDENTITY_DEVICE_EUI_SOURCE:-$(uci -q get osi-server.cloud.device_eui_source 2>/dev/null || echo "persisted")}"
     local device_eui_confidence="${GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE:-$(uci -q get osi-server.cloud.device_eui_confidence 2>/dev/null || echo "provisional")}"
+    local device_eui_last_verified_at="${GATEWAY_IDENTITY_DEVICE_EUI_LAST_VERIFIED_AT:-$(uci -q get osi-server.cloud.device_eui_last_verified_at 2>/dev/null || echo "")}"
     link_eui="$(uci -q get osi-server.cloud.link_gateway_device_eui 2>/dev/null || echo "")"
     device_eui="$(edge_runtime_eui "$device_eui")"
     run_boot_init "$device_eui" || return 1
@@ -218,7 +220,7 @@ start_service() {
     weather_provider_default="$(uci -q get osi-server.cloud.weather_provider_default 2>/dev/null || echo "open_meteo")"
     case "$weather_provider_default" in open_meteo|meteoswiss) ;; *) weather_provider_default="open_meteo" ;; esac
     local cs_app_sensors cs_app_actuators cs_app_field_tester cs_profile_kiwi cs_profile_sdi12 cs_profile_strega
-    local cs_profile_lsn50 cs_profile_clover cs_profile_rak10701 cs_profile_s2120
+    local cs_profile_lsn50 cs_profile_clover cs_profile_rak10701 cs_profile_s2120 osi_radio_capture
     cs_app_sensors=$(resolve_chirpstack_value osi-server.cloud.chirpstack_app_sensors CHIRPSTACK_APP_SENSORS)
     cs_app_actuators=$(resolve_chirpstack_value osi-server.cloud.chirpstack_app_actuators CHIRPSTACK_APP_ACTUATORS)
     cs_app_field_tester=$(resolve_chirpstack_value osi-server.cloud.chirpstack_app_field_tester CHIRPSTACK_APP_FIELD_TESTER)
@@ -229,6 +231,7 @@ start_service() {
     cs_profile_clover=$(resolve_chirpstack_value osi-server.cloud.chirpstack_profile_clover CHIRPSTACK_PROFILE_CLOVER)
     cs_profile_rak10701=$(resolve_chirpstack_value osi-server.cloud.chirpstack_profile_rak10701 CHIRPSTACK_PROFILE_RAK10701)
     cs_profile_s2120=$(resolve_chirpstack_value osi-server.cloud.chirpstack_profile_s2120 CHIRPSTACK_PROFILE_S2120)
+    osi_radio_capture=$(resolve_chirpstack_value osi-server.cloud.radio_capture_enabled OSI_RADIO_CAPTURE_ENABLED)
     # No TZ: node-red.init exports none, so both backends take the zone from
     # /etc/TZ (OpenWrt's musl reads it when TZ is unset). See
     # cmd/osi-edge/process_zone.go.
@@ -239,13 +242,22 @@ start_service() {
         OSI_EDGE_HTTP_ADDR=0.0.0.0:1880 \
         OSI_EDGE_MQTT_URL=tcp://127.0.0.1:1883 \
         DEVICE_EUI="$device_eui" \
+        DEVICE_EUI_SOURCE="$device_eui_source" \
         DEVICE_EUI_CONFIDENCE="$device_eui_confidence" \
+        DEVICE_EUI_LAST_VERIFIED_AT="$device_eui_last_verified_at" \
         LINK_GATEWAY_DEVICE_EUI="$link_eui" \
         DEVICE_MQTT_PASSWORD="$mqtt_password" \
         OSI_CLOUD_BROKER_URL="$(edge_cloud_broker_url)" \
         OSI_SCOPED_ACCESS="$(uci -q get osi-server.cloud.scoped_access_enabled 2>/dev/null || echo 0)" \
         FIRMWARE_VERSION="$(uci -q get osi-server.cloud.firmware_version 2>/dev/null || echo 0.8.3)" \
         OSI_WEATHER_PROVIDER_DEFAULT="$weather_provider_default" \
+        OPENAGRI_WEATHER_URL="$(uci -q get osi-server.cloud.openagri_weather_url 2>/dev/null || echo "")" \
+        OPENAGRI_WEATHER_USERNAME="$(uci -q get osi-server.cloud.openagri_weather_username 2>/dev/null || echo "")" \
+        OPENAGRI_WEATHER_PASSWORD="$(uci -q get osi-server.cloud.openagri_weather_password 2>/dev/null || echo "")" \
+        OPENAGRI_WEATHER_BEARER_TOKEN="$(uci -q get osi-server.cloud.openagri_weather_bearer_token 2>/dev/null || echo "")" \
+        OPENAGRI_WEATHER_RADIUS_KM="$(uci -q get osi-server.cloud.openagri_weather_radius_km 2>/dev/null || echo 10)" \
+        OPENAGRI_WEATHER_CURRENT_CACHE_MINUTES="$(uci -q get osi-server.cloud.openagri_weather_current_cache_minutes 2>/dev/null || echo 30)" \
+        OPENAGRI_WEATHER_FORECAST_CACHE_MINUTES="$(uci -q get osi-server.cloud.openagri_weather_forecast_cache_minutes 2>/dev/null || echo 120)" \
         CHIRPSTACK_APP_SENSORS="$cs_app_sensors" \
         CHIRPSTACK_APP_ACTUATORS="$cs_app_actuators" \
         CHIRPSTACK_APP_FIELD_TESTER="$cs_app_field_tester" \
@@ -255,7 +267,8 @@ start_service() {
         CHIRPSTACK_PROFILE_LSN50="$cs_profile_lsn50" \
         CHIRPSTACK_PROFILE_CLOVER="$cs_profile_clover" \
         CHIRPSTACK_PROFILE_RAK10701="$cs_profile_rak10701" \
-        CHIRPSTACK_PROFILE_S2120="$cs_profile_s2120"
+        CHIRPSTACK_PROFILE_S2120="$cs_profile_s2120" \
+        OSI_RADIO_CAPTURE_ENABLED="$osi_radio_capture"
     # Two retries, five seconds apart. Three consecutive exits before 60 s
     # exhaust the runtime instance, which the fallback monitor observes.
     procd_set_param respawn 60 5 2

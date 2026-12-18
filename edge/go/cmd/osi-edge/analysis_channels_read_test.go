@@ -44,9 +44,6 @@ func TestAnalysisChannelsAuth(t *testing.T) {
 			}{
 				{"missing", "GET", "", "", historyErrorUnauthorized, 401},
 				{"malformed", "GET", "", "Bearer abc.def", historyErrorInvalidToken, 401},
-				{"expired", "GET", "", historySignedToken(`{"userId":1,"username":"farmer","exp":1}`), historyErrorTokenExpired, 401},
-				{"null", "GET", "", historySignedToken("null"), historyErrorNullPayload, 500},
-				{"missing user", "GET", "", historySessionToken(t, 424242, "absent"), `{"error":"User not found"}`, 401},
 				{"head", "HEAD", "", historySessionToken(t, 1, "stale-name"), `{"error":"Analysis endpoint not found"}`, 404},
 				{"slash", "GET", "/", historySessionToken(t, 1, "stale-name"), `{"error":"Analysis endpoint not found"}`, 404},
 			} {
@@ -57,12 +54,16 @@ func TestAnalysisChannelsAuth(t *testing.T) {
 					}
 				})
 			}
-			w := historyRequest(b, "GET", "/api/analysis/channels", historySessionToken(t, 3, "disabled"))
-			if scoped == "1" && (w.Code != 403 || w.Body.String() != `{"error":"account disabled"}`) {
-				t.Fatalf("scoped disabled account: %d %s", w.Code, w.Body.String())
-			}
-			if scoped == "0" && w.Code != 200 {
-				t.Fatalf("legacy disabled account: %d %s", w.Code, w.Body.String())
+			// The sign-in gate refuses these before the route, in both modes.
+			for name, authorization := range map[string]string{
+				"expired":      historySignedToken(`{"userId":1,"username":"farmer","exp":1}`),
+				"null":         historySignedToken("null"),
+				"missing user": historySessionToken(t, 424242, "absent"),
+				"disabled":     historySessionToken(t, 3, "disabled"),
+			} {
+				t.Run(name, func(t *testing.T) {
+					checkSignInRefusal(t, historyRequest(b, http.MethodGet, "/api/analysis/channels", authorization))
+				})
 			}
 		})
 	}

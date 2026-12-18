@@ -94,7 +94,12 @@ func dendrometerReadingBound(value jsvalue.Value, offset time.Duration) string {
 }
 
 func (b *backend) dendrometerReadSession(w http.ResponseWriter, r *http.Request) (auth.Session, bool) {
-	payload, failure := auth.VerifyBearerPayload(r.Header.Get("Authorization"), b.authSecret)
+	return dendrometerSession(w, r, b.authSecret)
+}
+
+// dendrometerSession is dendrometerReadSession with the caller's secret lookup.
+func dendrometerSession(w http.ResponseWriter, r *http.Request, secret func() (string, error)) (auth.Session, bool) {
+	payload, failure := auth.VerifyBearerPayload(r.Header.Get("Authorization"), secret)
 	if failure != nil {
 		switch {
 		case signedNullPayload(failure):

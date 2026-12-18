@@ -133,12 +133,16 @@ func (b *backend) queueValvePlanResend(ctx context.Context, eui, fallback string
 }
 
 func fixedPlanFrames(ctx context.Context, db scheduleQueryer, eui string, leavingConditional bool) ([]planPush, error) {
+	return fixedStatusFrames(ctx, db, eui, leavingConditional, "", false)
+}
+
+func fixedStatusFrames(ctx context.Context, db scheduleQueryer, eui string, leavingConditional bool, override string, statusOnlyOnConflict bool) ([]planPush, error) {
 	schedules, err := queryZones(ctx, db, planRowsSQL, eui)
 	if err != nil {
 		return nil, err
 	}
 	plan := compileValvePlan(schedules)
-	if len(plan.errors) > 0 {
+	if len(plan.errors) > 0 && !statusOnlyOnConflict {
 		return nil, plan.conflict(true)
 	}
 	settings, err := planSettings(ctx, db, eui)
@@ -146,7 +150,10 @@ func fixedPlanFrames(ctx context.Context, db scheduleQueryer, eui string, leavin
 		return nil, err
 	}
 	var status byte
-	switch jsvalue.Upper(settings.Get("scheduler_status").MustString()) {
+	if override == "" {
+		override = settings.Get("scheduler_status").MustString()
+	}
+	switch jsvalue.Upper(override) {
 	case "ACTIVE":
 		status = '0'
 	case "SKIP_TODAY":
@@ -157,6 +164,9 @@ func fixedPlanFrames(ctx context.Context, db scheduleQueryer, eui string, leavin
 		return nil, scheduleRefusal(422, "invalid_status", "invalid_status")
 	}
 	pushes := []planPush{{purpose: "SCHEDULER_STATUS", port: 21, data: []byte{status}}}
+	if len(plan.errors) > 0 {
+		return pushes, nil
+	}
 	if !leavingConditional {
 		var hasPlan bool
 		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM valve_schedules WHERE UPPER(device_eui)=? AND kind='WEEKLY')
@@ -172,6 +182,10 @@ func fixedPlanFrames(ctx context.Context, db scheduleQueryer, eui string, leavin
 }
 
 func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now time.Time) (int, jsvalue.Value, error) {
+	return b.queueFixedSnapshot(ctx, eui, fallback, now, jsvalue.Value{}, b.flushPlanQueue, nil)
+}
+
+func (b *backend) queueFixedSnapshot(ctx context.Context, eui, fallback string, now time.Time, patch jsvalue.Value, flush func(context.Context, string, string, time.Time) (planFlushResult, error), record func(string, string, []planPush) error) (int, jsvalue.Value, error) {
 	var waits jsvalue.Value
 	control, err := loadValveControl(ctx, b.db, eui)
 	if err != nil {
@@ -196,7 +210,9 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 			return 0, waits, err
 		}
 	}
-	if _, err := fixedPlanFrames(ctx, b.db, eui, leavingConditional); err != nil {
+	statusOnlyOnConflict := patch.Get("scheduler_status").Kind != jsvalue.Undefined
+	override := patch.Get("scheduler_status").OrEmpty().MustString()
+	if _, err := fixedStatusFrames(ctx, b.db, eui, leavingConditional, override, statusOnlyOnConflict); err != nil {
 		return 0, waits, err
 	}
 	blocked, err := planBlockingObservation(ctx, b.db, eui)
@@ -205,7 +221,7 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 	}
 	var flushed planFlushResult
 	if !blocked {
-		flushed, err = b.flushPlanQueue(ctx, eui, "plan_push", now)
+		flushed, err = flush(ctx, eui, "plan_push", now)
 		if err != nil {
 			return 0, waits, err
 		}
@@ -215,7 +231,10 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 		return 0, waits, err
 	}
 	defer tx.Rollback()
-	pushes, err := fixedPlanFrames(ctx, tx, eui, leavingConditional)
+	if err := writeValveSettings(ctx, tx, eui, patch); err != nil {
+		return 0, waits, err
+	}
+	pushes, err := fixedStatusFrames(ctx, tx, eui, leavingConditional, "", statusOnlyOnConflict)
 	if err != nil {
 		return 0, waits, err
 	}
@@ -251,6 +270,11 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, waits, err
+	}
+	if record != nil {
+		if err := record(eui, "snapshot", pushes); err != nil {
+			return 0, waits, err
+		}
 	}
 	return len(ids), waits, flushed.failure()
 }

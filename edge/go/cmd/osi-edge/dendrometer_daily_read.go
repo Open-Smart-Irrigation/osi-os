@@ -42,7 +42,7 @@ func (b *backend) readDendrometerDaily(w http.ResponseWriter, r *http.Request, p
 	}
 
 	deveui := jsvalue.Upper(p["deveui"])
-	days := dendrometerDailyLimit(httpbody.ParseQuery(r.URL.RawQuery).Get("days"))
+	days := dendrometerDaysLimit(httpbody.ParseQuery(r.URL.RawQuery).Get("days"), 7, 90)
 	ctx := r.Context()
 	query := dendrometerDailySelect
 	args := []any{deveui}
@@ -71,11 +71,12 @@ func (b *backend) readDendrometerDaily(w http.ResponseWriter, r *http.Request, p
 var dendrometerDaysPrefix = regexp.MustCompile(`(?i)^([+-]?)(?:0x([0-9a-f]*)|([0-9]+))`)
 
 // parseInt(days) infers hex from 0x and consumes a digit prefix after trimming
-// JavaScript whitespace. Zero and NaN use 7 before the clamp to [1,90].
-func dendrometerDailyLimit(days jsvalue.Value) int {
+// JavaScript whitespace. Zero and NaN use fallback before the clamp to
+// [1,limit].
+func dendrometerDaysLimit(days jsvalue.Value, fallback, limit int) int {
 	prefix := dendrometerDaysPrefix.FindStringSubmatch(jsvalue.Trim(days.MustString()))
 	if prefix == nil {
-		return 7
+		return fallback
 	}
 	digits, radix := prefix[3], 10
 	if prefix[2] != "" {
@@ -84,12 +85,12 @@ func dendrometerDailyLimit(days jsvalue.Value) int {
 	// ParseUint saturates on overflow, which the clamp handles.
 	n, _ := strconv.ParseUint(digits, radix, 64)
 	if n == 0 {
-		return 7
+		return fallback
 	}
 	if prefix[1] == "-" {
 		return 1
 	}
-	return int(min(n, 90))
+	return int(min(n, uint64(limit)))
 }
 
 func (b *backend) queryDendrometerDaily(ctx context.Context, query string, args ...any) (jsvalue.Value, error) {

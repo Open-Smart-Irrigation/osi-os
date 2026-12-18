@@ -20,6 +20,10 @@ import (
 
 func init() {
 	registerWithCatch("GET", "/api/users", (*backend).adminUsersList, authCoercionCatch)
+	registerWithCatch("POST", "/api/users", adminAccountHandler("create"), authCoercionCatch)
+	registerWithCatch("POST", "/api/users/:uuid/password-reset", adminAccountHandler("password-reset"), authCoercionCatch)
+	registerWithCatch("PUT", "/api/users/:uuid/role", adminAccountHandler("role"), authCoercionCatch)
+	registerWithCatch("PUT", "/api/users/:uuid/disabled", adminAccountHandler("disabled"), authCoercionCatch)
 }
 
 func (b *backend) adminUsersList(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
@@ -35,27 +39,13 @@ func (b *backend) adminUsersList(w http.ResponseWriter, r *http.Request, _ param
 	}
 
 	ctx := r.Context()
-	var uuid, actorRole storedValue
-	err := b.db.QueryRowContext(ctx, "SELECT user_uuid, role FROM users WHERE id=? AND username=? LIMIT 1",
-		session.UserID, session.Username.MustString()).Scan(&uuid, &actorRole)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	_, status, err := freshAdmin(ctx, b.db, session.UserID, session.Username.MustString())
+	if err != nil {
 		adminUsersListDBError(w, r, err)
 		return
 	}
-	if !uuid.truthy() {
-		adminUsersMessage(w, r, http.StatusUnauthorized, "Unauthorized")
-		return
-	}
-
-	// scoped-admin-account-router uses the role from scope.assertFreshRole,
-	// which reloads the account and its current grants.
-	scope, err := b.loadScope(ctx, uuid)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		adminUsersListDBError(w, r, err)
-		return
-	}
-	if err != nil || scope.disabled || !scope.roleValue.is("admin") {
-		adminUsersMessage(w, r, http.StatusForbidden, "Forbidden")
+	if status != 0 {
+		adminUsersMessage(w, r, status, http.StatusText(status))
 		return
 	}
 
@@ -146,11 +136,31 @@ func adminUsersRespond(w http.ResponseWriter, r *http.Request, status int, field
 
 	noneMatch := strings.Join(r.Header.Values("If-None-Match"), ",")
 	cacheControl := strings.Join(r.Header.Values("Cache-Control"), ",")
-	if status == http.StatusOK && noneMatch != "" && r.Header.Get("If-Modified-Since") == "" &&
+	if r.Method == http.MethodGet && status == http.StatusOK && noneMatch != "" && r.Header.Get("If-Modified-Since") == "" &&
 		!guiNoCache(cacheControl) && guiETagMatches(noneMatch, tag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	headers.Set("Content-Length", strconv.Itoa(len(body)))
 	sendText(w, status, mediaType, body)
+}
+
+// The account router checks the current role even when /api/me has a cached scope.
+func freshAdmin(ctx context.Context, db farmReadQueries, id float64, username string) (storedValue, int, error) {
+	var uuid storedValue
+	err := db.QueryRowContext(ctx, "SELECT user_uuid FROM users WHERE id=? AND username=? LIMIT 1", id, username).Scan(&uuid)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return uuid, 0, err
+	}
+	if !uuid.truthy() {
+		return uuid, http.StatusUnauthorized, nil
+	}
+	scope, err := loadUserScope(ctx, db, uuid)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return uuid, 0, err
+	}
+	if err != nil || scope.disabled || !scope.roleValue.is("admin") {
+		return uuid, http.StatusForbidden, nil
+	}
+	return uuid, 0, nil
 }

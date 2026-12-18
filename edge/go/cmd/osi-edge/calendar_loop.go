@@ -33,32 +33,37 @@ import (
 // Every timer source goes through setTimeout/clearTimeout and every callback
 // through runCallback; all of them assert that they run on the loop goroutine.
 
-// nodeRedCron is one crontab inject of the shipped flows.json. The four that
-// Go does not port are kept as wake sources: their occurrences wake the
-// shared timer, and a wake dispatches every overdue task, including the 06:00
-// daily schedule.
+// nodeRedCron is one crontab inject of the shipped flows.json. A cron without
+// a registered timer is only a wake source: its occurrences wake the shared
+// timer, and a wake dispatches every overdue task, including the 06:00 daily
+// schedule.
 type nodeRedCron struct {
 	name         string // the Go timer name for a ported cron, else the inject id
 	hour, minute int
-	once         time.Duration // once:true inject: first run and task start after this delay
+	once         time.Duration             // once:true inject: first run and task start after this delay
+	next         func(time.Time) time.Time // replaces the crontab (daily_zone.go)
+	crontab      bool                      // a ported cron that follows hour and minute in the loop's zone
 }
 
 // nodeRedCrons lists the crontab injects in flows.json order, which is the
 // order Node-RED constructs them in: their timers are created in this order,
 // and cronosjs breaks timestamp ties by insertion order.
 var nodeRedCrons = []nodeRedCron{
-	{name: "daily-schedule-0600", hour: 6},                         // 4b7b6d3b8d1f0d31 '00 06 * * *'
-	{name: "dendro-daily-inject", hour: 8, once: 30 * time.Second}, // '0 8 * * *', once after 30 s
-	{name: "outbox-retention-tick", hour: 2},                       // '0 2 * * *'
-	{name: "gateway-health-rollup-tick", hour: 2, minute: 10},      // '10 2 * * *'
-	{name: "history-rollups-schedule", hour: 2},                    // '0 2 * * *'
+	{name: dailyCronName, hour: 6},                                          // 4b7b6d3b8d1f0d31 06:00, zone per daily_zone.go
+	{name: dendroDailyCron, hour: 8, once: 30 * time.Second, crontab: true}, // '0 8 * * *', once after 30 s (dendro_schedule.go)
+	{name: outboxRetentionCron, hour: 2, crontab: true},                     // '0 2 * * *' (outbox_retention.go)
+	{name: healthRollupCron, hour: 2, minute: 10, crontab: true},            // '10 2 * * *' (gateway_health.go)
+	{name: historyRollupCron, hour: 2, crontab: true},                       // '0 2 * * *' (history_rollup.go)
 }
 
-// nodeRedCronNext is the cron's next occurrence: the ported timer's own next
-// for a cron Go runs, else cronosjs's for "minute hour * * *" in the process
-// zone.
+// nodeRedCronNext is the cron's next occurrence: the cron's own override,
+// else the ported timer's next for a cron Go runs and that is not marked
+// crontab, else cronosjs's for "minute hour * * *" in the process zone.
 func nodeRedCronNext(cron nodeRedCron, loc *time.Location) func(time.Time) time.Time {
-	if timer, ok := timers[cron.name]; ok && timer.next != nil {
+	if cron.next != nil {
+		return cron.next
+	}
+	if timer, ok := timers[cron.name]; ok && timer.next != nil && !cron.crontab {
 		return timer.next
 	}
 	return func(after time.Time) time.Time { return cronosDailyNext(after, loc, cron.hour, cron.minute) }
@@ -77,6 +82,14 @@ type systemLoopClock struct{ start time.Time }
 
 func (c systemLoopClock) Now() time.Time      { return eventTraceNow() }
 func (c systemLoopClock) Mono() time.Duration { return time.Since(c.start) }
+
+// calendarNow is the calendar loop's wall time.
+func (b *backend) calendarNow() time.Time {
+	if b.calendarClock != nil {
+		return b.calendarClock.Now()
+	}
+	return eventTraceNow()
+}
 
 func (c systemLoopClock) Sleep(ctx context.Context, until time.Duration) {
 	d := until - c.Mono()
@@ -567,12 +580,18 @@ func startCalendarLoopDelivering(ctx context.Context, clock loopClock, loc *time
 func (b *backend) startCalendarTimers(ctx context.Context, workers *sync.WaitGroup) (stop func()) {
 	var gate sync.Mutex
 	closed := false
-	emit := func(name string) { eventTrace("calendar-wake", name) }
-	clock := eventTraceLoopClock(systemLoopClock{start: time.Now()})
-	stopLoop := startCalendarLoopDelivering(ctx, clock, dailyScheduleLocation(), nodeRedCrons, emit, func(name string) {
-		if timer, ok := timers[name]; !ok || timer.next == nil {
-			return // a Node-RED cron Go does not port: a wake source only
+	check := newDailyZone()
+	emit := func(name string) {
+		eventTrace("calendar-wake", name)
+		if name == dailyCronName {
+			check.fire()
 		}
+	}
+	clock := b.calendarClock
+	if clock == nil {
+		clock = eventTraceLoopClock(systemLoopClock{start: time.Now()})
+	}
+	run := func(name string, zoneChange bool) {
 		gate.Lock()
 		defer gate.Unlock()
 		// A wake that races shutdown never starts a tick on a cancelled
@@ -580,21 +599,45 @@ func (b *backend) startCalendarTimers(ctx context.Context, workers *sync.WaitGro
 		if closed || ctx.Err() != nil {
 			return
 		}
-		// The tick runs off the loop, handed over in the check phase after
-		// the timers pass, as Node-RED delivers the inject's message with
-		// setImmediate.
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			if err := b.tick(ctx, name); err != nil {
+			if err := b.tick(dailyMessage(ctx, zoneChange), name); err != nil {
 				log.Printf("timer %s: %v", name, err)
 			}
 		}()
-	})
+	}
+	// The tick runs off the loop, handed over in the check phase after the
+	// timers pass, as Node-RED delivers the inject's message with
+	// setImmediate.
+	deliver := func(name string) {
+		if timer, ok := timers[name]; !ok || timer.next == nil {
+			return // a Node-RED cron Go does not port: a wake source only
+		}
+		run(name, name == dailyCronName && check.flagged())
+	}
+	loopCtx, cancel := context.WithCancel(ctx)
+	start := func(crons []nodeRedCron) func() {
+		return startCalendarLoopDelivering(loopCtx, clock, dailyScheduleLocation(), crons, emit, deliver)
+	}
+	var stopLoop func()
+	if b.db == nil { // no farm database to read a zone from (tests)
+		stopLoop = start(nodeRedCrons)
+	} else {
+		done := make(chan struct{})
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer close(done)
+			b.runDailyCheck(loopCtx, check, start, run)
+		}()
+		stopLoop = func() { <-done }
+	}
 	return func() {
 		gate.Lock()
 		closed = true
 		gate.Unlock()
+		cancel()
 		stopLoop()
 	}
 }
