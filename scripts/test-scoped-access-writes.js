@@ -1701,19 +1701,25 @@ test('SDI-12 recipe actions follow device scope and owner routing', async () => 
         const msg = scopedRequest(id, actor?.username, 'POST', entry.url.replace(':deveui', deveui), { deveui });
         if (!id) delete msg.req.headers.authorization;
         const label = JSON.stringify({ action, mode, id, zone, owner, disabled });
-        const { result } = await executeFunction(guard, { msg, env, db });
+        let scopeLoads = 0;
+        const osiLibModules = { get scope() { scopeLoads++; return scopeHelper; } };
+        const { result } = await executeFunction(guard, { msg, env, db, osiLibModules });
         assert.equal(result.length, guard.wires.length, label);
         assert.equal(result.filter(Boolean).length, 1, label);
-        // Legacy ownership is checked by the downstream router.
-        if (error && !(mode === '0' && error === 404)) {
+        if (mode === '0') assert.equal(scopeLoads, 0, label);
+        if (mode === '1' && error) {
           assert.equal(result[27]?.statusCode, error, label);
           continue;
         }
-        assert.equal(result[24]?.actor_user_uuid, actor.user_uuid, label);
-        const routed = await executeFunction(auth, { msg: result[24], env, db });
+        assert.ok(result[24], label);
+        const routed = await executeFunction(auth, { msg: result[24], env, db, osiLibModules });
+        if (mode === '0') assert.equal(scopeLoads, 0, label);
         assert.equal(routed.result.filter(Boolean).length, 1, label);
         if (error) assert.equal(routed.result[3]?.statusCode, error, label);
-        else assert.equal(routed.result[output]?.deviceRow.deveui, deveui, label);
+        else {
+          assert.equal(routed.result[output]?.actor_user_uuid, actor.user_uuid, label);
+          assert.equal(routed.result[output]?.deviceRow.deveui, deveui, label);
+        }
       }
     }
   } finally {
