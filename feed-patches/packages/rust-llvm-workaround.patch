@@ -1,5 +1,5 @@
 diff --git a/lang/rust/Makefile b/lang/rust/Makefile
-index 25a8bcd..3fd46b2 100644
+index 25a8bcd..e98a885 100644
 --- a/lang/rust/Makefile
 +++ b/lang/rust/Makefile
 @@ -76,6 +76,8 @@ HOST_CONFIGURE_ARGS = \
@@ -7,7 +7,7 @@ index 25a8bcd..3fd46b2 100644
  	--bootstrap-cache-path=$(DL_DIR)/rustc \
  	--set=llvm.download-ci-llvm=false \
 +	--set=build.jobs=3 \
-+	--set=target.$(RUSTC_HOST_ARCH).llvm-config=/usr/bin/llvm-config-20 \
++	--set=target.$(RUSTC_HOST_ARCH).llvm-config=/usr/bin/llvm-config-21 \
  	$(TARGET_CONFIGURE_ARGS)
  
  define Host/Uninstall
