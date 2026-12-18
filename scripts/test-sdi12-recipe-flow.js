@@ -114,18 +114,17 @@ test('recipe Apply and Rollback routes share the scoped/authenticated SDI-12 pat
   const rollback = nodeById('sdi12-recipe-rollback-http', 'http in');
   assert.equal(apply.method, 'post');
   assert.equal(apply.url, '/api/devices/:deveui/sdi12/recipe/apply');
-  assert.deepEqual(apply.wires, [['sdi12-config-auth-fn']]);
+  assert.deepEqual(apply.wires, [['scoped-device-config-guard']]);
   assert.equal(rollback.method, 'post');
   assert.equal(rollback.url, '/api/devices/:deveui/sdi12/recipe/rollback');
-  assert.deepEqual(rollback.wires, [['sdi12-config-auth-fn']]);
+  assert.deepEqual(rollback.wires, apply.wires);
 
-  // Port adaptation: the source branch fans these routes out through its scoped-access
-  // node `scoped-device-config-guard`, which does not exist on this line. Here
-  // both routes enter sdi12-config-auth-fn directly -- the same node the source branch's
-  // guard forwarded them to (guard outputs 25/26) -- which is both the bearer
-  // authenticator and the suffix router. Pin that: neither recipe action node
-  // performs its own bearer check, so a route that skipped this node would be
-  // an unauthenticated recipe-apply endpoint.
+  const guard = nodeById('scoped-device-config-guard', 'function');
+  assert.deepEqual(guard.wires[24], ['sdi12-config-auth-fn']);
+  assert.deepEqual(guard.wires[27], ['device-response']);
+  const sources = flows.flatMap(n => (n.wires || []).flatMap((targets, index) =>
+    targets.includes('sdi12-config-auth-fn') ? [[n.id, index]] : []));
+  assert.deepEqual(sources, [[guard.id, 24]]);
   const authRouter = nodeById('sdi12-config-auth-fn', 'function');
   assert.match(authRouter.func, /verifyBearer/);
   assert.match(authRouter.func, /'\/sdi12\/recipe\/apply'/);
@@ -180,9 +179,6 @@ test('handled SDI-12 HTTP failures emit one bounded response without a Catch dup
   });
 
   const scenarios = [
-    // (the source branch's scoped-device-config-guard scenario is not portable: the node
-    // does not exist on this line. The remaining scenarios still cover the
-    // helper-load-failure -> single bounded 500 contract.)
     {
       name: 'Identify normalizer load',
       nodeId: 'sdi12-identify-action-fn',

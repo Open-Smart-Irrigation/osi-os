@@ -278,8 +278,8 @@ const CASES = [
       assert.deepEqual(guard.wires[26], ['watermark-cal-fn']);
       assert.deepEqual(guard.wires[27], ['device-response']);
       const routes = guardRouteTable();
-      assert.equal(routes.length, 27);
-      assert.deepEqual(routes.slice(25).map((route) => [route.method, route.suffix, route.index]), [
+      assert.equal(routes.length, 29);
+      assert.deepEqual(routes.slice(27).map((route) => [route.method, route.suffix, route.index]), [
         ['PUT', '/watermark/calibration', 25],
         ['DELETE', '/watermark/calibration', 26],
       ]);

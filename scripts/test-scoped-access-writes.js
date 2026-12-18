@@ -1664,6 +1664,53 @@ test('W5: every device-config route fresh-checks write scope', async () => {
   }
 });
 
+test('SDI-12 recipe actions follow device scope and owner routing', async () => {
+  const db = seedScopedDb(VALVE_EUI);
+  const deveui = 'A840410000000132';
+  const guard = loadNode('scoped-device-config-guard');
+  const auth = loadNode('sdi12-config-auth-fn');
+  try {
+    db.prepare("UPDATE devices SET deveui = ?, type_id = 'DRAGINO_SDI12' WHERE deveui = 'DENDRO1'").run(deveui);
+    for (const [action, output] of [['apply', 1], ['rollback', 2]]) {
+      const entry = loadNode('sdi12-recipe-' + action + '-http');
+      assert.deepEqual(entry.wires, [[guard.id]]);
+      for (const [mode, id, username, zone, status] of [
+        ['0', null, '', 1, 401],
+        ['0', 1, 'admin1', 1, 404],
+        ['0', 2, 'res1', 1, 200],
+        ['1', null, '', 1, 401],
+        ['1', 3, 'view1', 1, 403],
+        ['1', 1, 'admin1', 1, 404],
+        ['1', 2, 'res1', null, 404],
+        ['1', 2, 'res1', 1, 200],
+        ['1', 2, 'res1', 2, 200],
+      ]) {
+        scopeHelper._resetForTests();
+        db.prepare('UPDATE devices SET irrigation_zone_id = ?, user_id = ? WHERE deveui = ?')
+          .run(zone, zone === 2 ? 1 : 2, deveui);
+        const env = { ...ENV, OSI_SCOPED_ACCESS: mode };
+        const msg = scopedRequest(id, username, 'POST', entry.url.replace(':deveui', deveui), { deveui });
+        if (!id) delete msg.req.headers.authorization;
+        const label = [action, mode, username || 'anonymous', zone].join('/');
+        const { result } = await executeFunction(guard, { msg, env, db });
+        assert.equal(result.length, guard.wires.length, label);
+        assert.equal(result.filter(Boolean).length, 1, label);
+        if (mode === '1' && status !== 200) {
+          assert.equal(result[27]?.statusCode, status, label);
+          continue;
+        }
+        assert.ok(result[24], label);
+        const routed = await executeFunction(auth, { msg: result[24], env, db });
+        assert.equal(routed.result.filter(Boolean).length, 1, label);
+        if (status === 200) assert.equal(routed.result[output]?.deviceRow.deveui, deveui, label);
+        else assert.equal(routed.result[3]?.statusCode, status, label);
+      }
+    }
+  } finally {
+    db.close();
+  }
+});
+
 test('IB1: denied SDI-12 config cannot write, authorized config does write', async () => {
   const db = seedScopedDb(VALVE_EUI);
   const deveui = 'AABBCCDDEEFF0001';
