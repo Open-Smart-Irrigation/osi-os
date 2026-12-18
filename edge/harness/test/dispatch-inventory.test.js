@@ -197,10 +197,17 @@ test('the canary fails when a sink class matches no Go site', () => {
   assert.match(problems(r), /canary: sink class cloud-mqtt matched no Go site/);
 });
 
-test('a registration the parser cannot read fails the scan', () => {
-  const src = GO_ROUTES.replace('registerUplink("strega", (*backend).ingestSTREGA)', 'registerUplink(\n\t\t"strega", (*backend).ingestSTREGA)');
+test('a registration whose name the scan cannot evaluate fails the scan', () => {
+  const src = GO_ROUTES.replace('registerUplink("strega", (*backend).ingestSTREGA)', 'registerUplink(uplinkName(), (*backend).ingestSTREGA)');
   const r = run(fakeInventory(), fakeRepo({ 'edge/go/cmd/osi-edge/routes.go': src }));
-  assert.match(problems(r), /registration call registerUplink\(\.\.\.\) did not parse/);
+  assert.match(problems(r), /registration call registerUplink\(\.\.\.\) names uplinkName\(\), which the scan cannot evaluate/);
+});
+
+test('a registration split over lines still parses', () => {
+  const src = GO_ROUTES.replace('registerUplink("strega", (*backend).ingestSTREGA)', 'registerUplink(\n\t\t"strega", (*backend).ingestSTREGA)');
+  const s = scan([{ file: 'edge/go/cmd/osi-edge/routes.go', text: src }], SCHEMA, [], { canary: false });
+  assert.deepStrictEqual(s.problems, []);
+  assert.ok(s.entries.find((e) => e.kind === 'uplink' && e.name === 'strega').effects.outbox);
 });
 
 test('a sink outside any function body fails the scan', () => {
@@ -225,6 +232,104 @@ test('a local variable named like a package function is not a call edge', () => 
   const src = 'package main\n\nfunc run() {\n\tos.WriteFile("x", nil, 0)\n}\n\nfunc (b *backend) h(run string) {\n\tuse(run)\n}\n\nfunc init() {\n\tregister("GET", "/x", (*backend).h)\n}\n';
   const s = scan([{ file: 'edge/go/cmd/osi-edge/a.go', text: src }], '', [], { canary: false });
   assert.deepStrictEqual(s.entries.find((e) => e.kind === 'http').effects, {});
+});
+
+// ---- Typed call resolution (regressions from the 18 Dec drift batch) ------
+
+const A = 'edge/go/cmd/osi-edge/a.go';
+const scanGo = (text, extra = [], schema = '') => scan([{ file: A, text }, ...extra], schema, [], { canary: false });
+const effectsOf = (s, key) => {
+  const e = s.entries.find((x) => `${x.kind} ${x.name}` === key);
+  assert.ok(e, `no entry ${key}; have ${s.entries.map((x) => x.kind + ' ' + x.name).join(', ')}`);
+  return e.effects;
+};
+const REG = (h) => `\nfunc init() {\n\tregister("GET", "/x", (*backend).${h})\n}\n`;
+const RELEASE = 'package main\n\ntype radioIngest struct{}\n\nfunc (r *radioIngest) release() {\n\tos.WriteFile("x", nil, 0)\n}\n\ntype farmRows struct {\n\trelease func()\n\tuser    string\n}\n\nfunc (f *farmRows) Close() {\n\tf.release()\n}\n';
+
+test('a call through a func-typed struct field is not an edge to a method of that name', () => {
+  // The false (farmRows).Close > (radioIngest).release edge.
+  const s = scanGo(RELEASE + '\nfunc (b *backend) h() {\n\tvar rows farmRows\n\trows.Close()\n}\n' + REG('h'));
+  assert.deepStrictEqual(effectsOf(s, 'http GET /x'), {});
+  assert.deepStrictEqual(s.ambiguous, []);
+});
+
+test('a field read is not a call edge', () => {
+  const src = RELEASE + '\ntype localDelivery struct{}\n\nfunc (l *localDelivery) user() {\n\tos.Remove("y")\n}\n\nfunc (b *backend) h(c farmRows) {\n\tuse(c.user)\n}\n' + REG('h');
+  assert.deepStrictEqual(effectsOf(scanGo(src), 'http GET /x'), {});
+});
+
+test('a typed method call keeps its edge', () => {
+  const s = scanGo(RELEASE + '\nfunc (b *backend) h() {\n\tr := &radioIngest{}\n\tr.release()\n}\n' + REG('h'));
+  const site = effectsOf(s, 'http GET /x')['file-write'];
+  assert.ok(site, 'file-write reached');
+  assert.deepStrictEqual(site.nameOnly, []);
+  assert.match(site.chain.join(' > '), /\(radioIngest\)\.release/);
+});
+
+test('a chained selector resolves through the field type', () => {
+  const src = 'package main\n\ntype farmDB struct{}\n\nfunc (d *farmDB) wipe() {\n\tos.Remove("x")\n}\n\ntype backend struct {\n\tdb *farmDB\n}\n\nfunc (b *backend) h() {\n\tb.db.wipe()\n}\n' + REG('h');
+  const site = effectsOf(scanGo(src), 'http GET /x')['file-write'];
+  assert.ok(site, 'file-write reached through b.db.wipe()');
+  assert.deepStrictEqual(site.nameOnly, []);
+});
+
+test('an unexported method of another package is never a candidate', () => {
+  const other = { file: 'edge/go/internal/store/store.go', text: 'package store\n\ntype T struct{}\n\nfunc (t *T) flush() {\n\tos.WriteFile("x", nil, 0)\n}\n' };
+  const s = scanGo('package main\n\nfunc (b *backend) h(v unknown) {\n\tv.flush()\n}\n' + REG('h'), [other]);
+  assert.deepStrictEqual(effectsOf(s, 'http GET /x'), {});
+});
+
+test('an interface call is a name-only edge and is reported as ambiguous', () => {
+  const src = 'package main\n\ntype store interface {\n\tsave() error\n}\n\ntype fileStore struct{}\n\nfunc (fileStore) save() error {\n\treturn os.WriteFile("x", nil, 0)\n}\n\nfunc (b *backend) h(s store) {\n\ts.save()\n}\n' + REG('h');
+  const s = scanGo(src);
+  const site = effectsOf(s, 'http GET /x')['file-write'];
+  assert.ok(site, 'the name-only edge is kept');
+  assert.ok(site.nameOnly.length > 0);
+  assert.ok(s.ambiguous.some((a) => a.name === 'save' && a.candidates.includes('(fileStore).save')), JSON.stringify(s.ambiguous));
+});
+
+test('closure, constant-named and range-loop registrations are entry points', () => {
+  const src = 'package main\n\nconst pathX = "/api/x"\n\nfunc init() {\n\tregister(\n\t\t"POST", pathX,\n\t\tfunc(b *backend, w http.ResponseWriter, r *http.Request) {\n\t\t\tos.WriteFile("x", nil, 0)\n\t\t})\n\tfor _, n := range []string{"a", "b"} {\n\t\tregisterTimer("t-"+n, time.Minute, 0, (*backend).tick)\n\t}\n}\n\nfunc (b *backend) tick(ctx context.Context) error {\n\treturn nil\n}\n';
+  const s = scanGo(src);
+  assert.ok(effectsOf(s, 'http POST /api/x')['file-write']);
+  assert.deepStrictEqual(effectsOf(s, 'timer t-a'), {});
+  assert.deepStrictEqual(effectsOf(s, 'timer t-b'), {});
+  assert.deepStrictEqual(s.problems, []);
+});
+
+test('SQL in a package constant is charged to the function that runs it', () => {
+  const src = 'package main\n\nconst wipeSQL = `UPDATE devices SET x=1`\n\nfunc (b *backend) h() {\n\tb.db.Exec(wipeSQL)\n}\n' + REG('h');
+  assert.ok(effectsOf(scanGo(src, [], SCHEMA), 'http GET /x').outbox);
+});
+
+test('a package initializer call is charged to startup, not to its readers', () => {
+  const src = 'package main\n\nvar traceFile = openTrace()\n\nfunc openTrace() string {\n\tos.WriteFile("trace", nil, 0)\n\treturn "trace"\n}\n\nfunc main() {\n}\n\nfunc (b *backend) h() {\n\tuse(traceFile)\n}\n' + REG('h');
+  const s = scanGo(src);
+  assert.ok(effectsOf(s, 'startup main')['file-write']);
+  assert.deepStrictEqual(effectsOf(s, 'http GET /x'), {});
+});
+
+test('ChirpStack provisioning requests are the provision effect', () => {
+  const src = 'package main\n\nfunc (b *backend) h() {\n\tb.cs.Create(ctx, &api.CreateTenantRequest{})\n}\n' + REG('h');
+  assert.deepStrictEqual(Object.keys(effectsOf(scanGo(src), 'http GET /x')), ['provision']);
+});
+
+test('a test-only gated route table is not walked; a stock one is split into routes', () => {
+  const src = 'package main\n\ntype route struct {\n\tmethod   string\n\tsegments []string\n\thandler  handlerFunc\n}\n\nvar gatedRoutes = []route{\n\t{method: "POST", segments: split("/api/g"), handler: (*backend).g},\n}\n\nfunc (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {\n\trt, p, allow, malformed := lookup(r.Method, requestTargetPath(r))\n\tif rt == nil && allow == "" && b.gate != nil {\n\t\trt, p, allow, malformed = lookupIn(gatedRoutes, r.Method, requestTargetPath(r))\n\t}\n\t_, _ = p, malformed\n}\n\nfunc (b *backend) g(w http.ResponseWriter, r *http.Request) {\n\tos.WriteFile("g", nil, 0)\n}\n';
+  const off = scanGo(src);
+  assert.deepStrictEqual(effectsOf(off, 'http ServeHTTP'), {});
+  assert.ok(!off.entries.some((e) => e.name === 'POST /api/g'));
+  assert.deepStrictEqual(off.gated.map((t) => [t.table, t.tier]), [['gatedRoutes', 'test']]);
+  const on = scanGo(src + '\nfunc wire(b *backend) {\n\tb.gate = &gate{}\n}\n');
+  assert.ok(effectsOf(on, 'http POST /api/g')['file-write']);
+  assert.deepStrictEqual(effectsOf(on, 'http ServeHTTP'), {});
+});
+
+test('a file behind a build tag the stock binary does not set is not scanned', () => {
+  const tagged = { file: 'edge/go/cmd/osi-edge/trace.go', text: '//go:build eventtrace\n\npackage main\n\nfunc (b *backend) h() {\n\tos.WriteFile("t", nil, 0)\n}\n\nfunc init() {\n\tregister("GET", "/t", (*backend).h)\n}\n' };
+  const s = scanGo('package main\n', [tagged]);
+  assert.deepStrictEqual(s.unshipped, ['edge/go/cmd/osi-edge/trace.go']);
+  assert.ok(!s.entries.some((e) => e.name === 'GET /t'));
 });
 
 test('comment stripping keeps line numbers and string contents', () => {

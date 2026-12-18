@@ -177,7 +177,8 @@ function verify({ inventory, io, canary = true }) {
     for (const [effect, how] of Object.entries(s.effects)) {
       if (!have.has(effect)) {
         missing.push({ kind: s.kind, name: s.name, effect, how });
-        fail(`${s.kind} ${s.name}`, `reaches ${effect} (${how.sink} at ${how.at}, via ${how.chain.join(' > ')}) but no inventory entry lists it`);
+        const nameOnly = how.nameOnly && how.nameOnly.length ? `; name-only edge(s): ${how.nameOnly.join(', ')}` : '';
+        fail(`${s.kind} ${s.name}`, `reaches ${effect} (${how.sink} at ${how.at}, via ${how.chain.join(' > ')}${nameOnly}) but no inventory entry lists it`);
       }
     }
     // Canary: a claimed sink effect the scan cannot reach means the row or the scan is stale.
@@ -304,9 +305,17 @@ function scanText(result) {
   const out = [];
   for (const e of result.scanResult.entries) {
     out.push(`${e.kind} ${e.name}  [${e.recv ? '(' + e.recv + ').' : ''}${e.handler} ${e.go || '?'}]`);
-    for (const v of e.sites || []) out.push(`    ${v.effect}: ${v.sink} at ${v.at} via ${v.chain.join(' > ')}`);
+    for (const v of e.sites || []) out.push(`    ${v.effect}: ${v.sink} at ${v.at} via ${v.chain.join(' > ')}${v.nameOnly && v.nameOnly.length ? ' (name-only: ' + v.nameOnly.join(', ') + ')' : ''}`);
     for (const [k, v] of Object.entries(e.viaShared || {})) out.push(`    shared ${k} via ${v.join(' > ')}`);
   }
+  const { gated = [], ambiguous = [], unshipped = [] } = result.scanResult;
+  if (unshipped.length) out.push('', `Go files outside the stock build (not scanned): ${unshipped.join(', ')}`);
+  const off = gated.filter((t) => t.tier !== 'stock');
+  if (off.length) {
+    out.push('', 'Route tables ServeHTTP consults behind a gate no stock code sets (not walked):');
+    for (const t of off) out.push(`  ${t.table} gated at ${t.gate} by unset b.${t.unset.join(', b.')}`);
+  }
+  out.push('', `${ambiguous.length} selector(s) resolved by name only (receiver type not known to the scan); ${ambiguous.filter((a) => a.candidates.length > 1).length} of them match more than one method. A reach through one is marked "name-only" above.`);
   return out.join('\n');
 }
 

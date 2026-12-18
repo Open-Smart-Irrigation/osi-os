@@ -815,4 +815,6 @@ module.exports = {
   sha256, gitBlobId, normPath, httpKey, pathMatches, extractNode, extractGo, anchorHolds, compare, ratchet, evaluate,
   checkGapsDoc, checkTraces, checkRemoved, checkFindings, checkPins, checkCounts,
   evalConstraint, tierOf, splitTop, gateReads, assignedValue, SCHEMA, CATEGORIES, ALLOWED,
+  // Shared with edge/harness/lib/dispatch-scan.js (registration arguments).
+  closeOf, packageIndex, evalStr, callEnvs, callArgs,
 };
