@@ -1,0 +1,35 @@
+# Rust feed LLVM workaround
+
+`rust-llvm-workaround.patch` changes one file of the OpenWrt packages feed, `lang/rust/Makefile`, in the host configure invocation of the Rust package. One line is replaced and two are added:
+
+    -	--set=llvm.download-ci-llvm=true \
+    +	--set=llvm.download-ci-llvm=false \
+    +	--set=build.jobs=3 \
+    +	--set=target.$(RUSTC_HOST_ARCH).llvm-config=/usr/bin/llvm-config-19 \
+
+The build does not download a prebuilt LLVM for Rust. It compiles with three jobs and takes LLVM 19 from the build host.
+
+Build-host requirement: the builder guest must provide `/usr/bin/llvm-config-19`.
+
+No build step applies this patch yet. The 1.0 build recipe gets that step, after the feeds are installed.
+
+## Source
+
+The change existed only as an edit in the builder guest's warm trees, in the untracked packages feed checkout:
+
+- `/home/builder/builds/pi5-partuuid-20261208/source/openwrt/feeds/packages/lang/rust/Makefile`
+- `/home/builder/builds/pi4-partuuid-20261209/source/openwrt/feeds/packages/lang/rust/Makefile`
+
+The two files are identical: 3418 bytes, 111 lines, sha256 `c45af07d77338ff30488f5421509b7cec914c5da8378ae51b790e03a81828b3b`, git blob `23d6589a50ad6ba007df89adfd2e8772ca4020cf`. Both feed checkouts are at commit `d8cd30f4e281d6853b3de134c4f147a807583e43` (2025-04-09, "lua-eco: update to 3.8.0"), the commit that `openwrt/feeds.conf.default` pins.
+
+Upstream's file at that commit is git blob `f63c5a5a8a75b7e2f2ab2b06114c1a25413d0ae1`: 3324 bytes, 109 lines, sha256 `e6a9895c3e4e36b1699fa472f8943ee7bc838ca7daeae1902c2abfb83379d5cb`. Its git hash was recomputed after the fetch and equals the blob id in the commit's tree.
+
+## How it was read
+
+On 2026-12-18 the guest's disk was opened with `guestfish --ro` (libguestfs 1.61.6, direct backend) from `/home/phil/vms/osi-builder/osi-builder.qcow2`. The guest was shut off before and after, and the image's modification time did not change. No heavy slot was used.
+
+The patch applies to upstream's file with `git apply` and reproduces the guest's file byte for byte. The patch's sha256 is `40291dcfd8a75de840e9c764995c9b7ec5299682788531bd9f0eb41a3577cf09`.
+
+## Not checked
+
+Whether the guest's trees carry other edits to feed files. Every edit found later becomes a patch beside this one, with its source named.

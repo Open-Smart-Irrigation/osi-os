@@ -1,0 +1,13 @@
+--- a/lang/rust/Makefile
++++ b/lang/rust/Makefile
+@@ -75,7 +75,9 @@
+ 	--release-channel=stable \
+ 	--enable-cargo-native-static \
+ 	--bootstrap-cache-path=$(DL_DIR)/rustc \
+-	--set=llvm.download-ci-llvm=true \
++	--set=llvm.download-ci-llvm=false \
++	--set=build.jobs=3 \
++	--set=target.$(RUSTC_HOST_ARCH).llvm-config=/usr/bin/llvm-config-19 \
+ 	$(TARGET_CONFIGURE_ARGS)
+ 
+ define Host/Uninstall
