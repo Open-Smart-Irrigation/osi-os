@@ -257,17 +257,46 @@ func TestCloudDialGate(t *testing.T) {
 	}
 	h.b.accountChanges.active.Store(false)
 	t.Setenv("DEVICE_EUI_CONFIDENCE", "provisional")
-	if !errors.Is(h.b.cloudDialGate(ctx, open)(), errGatewayUnlinked) {
-		t.Fatal("a provisional identity")
+	if err := h.b.cloudDialGate(ctx, open)(); err != nil {
+		t.Fatal("provisional confidence must not block MQTT", err)
 	}
-	t.Setenv("DEVICE_EUI_CONFIDENCE", "authoritative")
-	t.Setenv("DEVICE_MQTT_PASSWORD", "")
-	if !errors.Is(h.b.cloudDialGate(ctx, open)(), errGatewayUnlinked) {
+	t.Setenv("DEVICE_MQTT_PASSWORD", " ")
+	cold := h.b.cloudDialGate(ctx, open)
+	if !errors.Is(cold(), errGatewayUnlinked) {
 		t.Fatal("no MQTT password")
 	}
 	t.Setenv("DEVICE_MQTT_PASSWORD", "synthetic-mqtt-password")
-	h.b.historyExec(t, "UPDATE sync_link_state SET linked=0 WHERE peer_node='cloud'")
-	if !errors.Is(h.b.cloudDialGate(ctx, open)(), errGatewayUnlinked) {
-		t.Fatal("a stale broker after unlink")
+	if !errors.Is(cold(), errGatewayUnlinked) {
+		t.Fatal("started unlinked")
+	}
+	dial := h.b.cloudDialGate(ctx, open)
+	for _, sql := range []string{
+		"UPDATE installation_identity SET recovery_state='BLOCKED', recovery_operation_uuid='synthetic'",
+		"DELETE FROM sync_link_state",
+		"UPDATE users SET server_url=NULL,server_sync_token=NULL,server_linked_at=NULL",
+	} {
+		h.b.historyExec(t, sql)
+		if err := dial(); err != nil || !h.b.cloudLinked() {
+			t.Fatal(sql, err)
+		}
+	}
+	t.Setenv("OSI_EDGE_DATA_ROOT", t.TempDir())
+	for _, path := range []string{accountJournalPath, "/var/run/osi-node-red-restart-requests/account_link-x.json", "/var/run/osi-node-red-restart-requests/account_unlink-x.json", statsRestartPath} {
+		file := imagePath(path)
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(dial(), errGatewayUnlinked) || h.b.cloudLinked() {
+			t.Fatal(path)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := dial(); err != nil {
+			t.Fatal(path, err)
+		}
 	}
 }

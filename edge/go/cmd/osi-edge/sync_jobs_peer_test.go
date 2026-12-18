@@ -715,7 +715,7 @@ func TestCloudLegacyLink(t *testing.T) {
 			before := jwrDB(t, h.b, stored)
 			ctx := t.Context()
 			p, err := readOutboxPeer(ctx, h.b.db)
-			if err != nil || p.gateway != jwrTestGateway || p.installation != grantAdmin || !p.legacyLink || p.supportsConditional() || !h.b.cloudLinked(ctx) {
+			if err != nil || p.gateway != jwrTestGateway || p.installation != grantAdmin || !p.legacyLink || p.supportsConditional() || !h.b.cloudLinked() {
 				t.Fatal("ordinary peer not available or conditional support inferred", err)
 			}
 			target, err := readBootstrapTarget(ctx, h.b.db)
@@ -759,8 +759,8 @@ func TestCloudLegacyLinkRefusals(t *testing.T) {
 			historyRun(t, h.b, "UPDATE sync_link_state SET gateway_device_eui=NULL", tc.change)
 			ctx := t.Context()
 			p, err := readOutboxPeer(ctx, h.b.db)
-			if err != nil || p != (outboxPeer{}) || h.b.cloudLinked(ctx) {
-				t.Fatal("outbox or heartbeat accepted invalid peer", err)
+			if err != nil || p != (outboxPeer{}) || !h.b.cloudLinked() {
+				t.Fatal("expected HTTP refusal and independent MQTT permission", err)
 			}
 			target, err := readBootstrapTarget(ctx, h.b.db)
 			if err != nil || target.peer != (outboxPeer{}) {

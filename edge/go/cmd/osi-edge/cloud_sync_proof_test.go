@@ -208,7 +208,7 @@ func (p *proofRig) silent(stage string, before, published int) {
 	if len(p.published) != published {
 		p.t.Fatalf("%s: heartbeat published %v", stage, p.published[published:])
 	}
-	if p.b.cloudLinked(p.t.Context()) || p.b.cloudDialGate(p.t.Context(), func() error { return nil })() == nil {
+	if p.b.cloudLinked() || p.b.cloudDialGate(p.t.Context(), func() error { return nil })() == nil {
 		p.t.Fatalf("%s: the cloud MQTT dial is open", stage)
 	}
 }
@@ -217,8 +217,8 @@ func TestCloudSyncProofHTTPS(t *testing.T) {
 	cloud := newProofCloud(t)
 	p := newProofRig(t, cloud.trusted(), cloud)
 
-	// Unlinked: no timer, heartbeat or dial reaches the cloud, although a
-	// password and a broker are set.
+	// Unlinked: a stored broker without a current password cannot dial.
+	t.Setenv("DEVICE_MQTT_PASSWORD", "")
 	p.silent("unlinked", 0, 0)
 
 	jwrWant(t, p.link(200), linkOK)
@@ -301,9 +301,9 @@ func TestCloudSyncProofHTTPS(t *testing.T) {
 		}
 	}
 	p.silent("unlink pending", sent, 1)
-	p.restart("fixture-broker") // stale: the daemon has not reloaded it
+	p.restart("") // the daemon reloads the cleared UCI password
 	p.seed("after-unlink")
-	p.silent("unlinked with a stale password", sent, 1)
+	p.silent("unlinked after restart", sent, 1)
 	p.check("SELECT count(*) FROM sync_outbox WHERE event_uuid='after-unlink' AND delivered_at IS NULL", "1")
 	t.Logf("unlink: all eight timers ran twice afterwards; cloud requests stayed at %d, heartbeats at %d, MQTT dial refused, new row undelivered", cloud.count(), len(p.published))
 }
@@ -478,7 +478,7 @@ func TestAccountFilesRestartFailure(t *testing.T) {
 	if err != nil || j == nil || j.kind != "disconnect" || !j.restartPending {
 		t.Fatalf("receipt %+v, %v", j, err)
 	}
-	if !p.b.accountChanges.restartPending() || p.b.cloudLinked(t.Context()) {
+	if !p.b.accountChanges.restartPending() || p.b.cloudLinked() {
 		t.Fatal("a kept receipt must hold the cloud work")
 	}
 	p.b.accountChanges.io = files
@@ -510,7 +510,7 @@ func TestAccountFilesInterruptedChange(t *testing.T) {
 	if err := p.b.accountChanges.io.writeConfig(accountMQTT{empty, empty, empty, empty}); err != nil {
 		t.Fatal(err)
 	}
-	if !p.b.accountChanges.restartPending() || p.b.cloudLinked(t.Context()) {
+	if !p.b.accountChanges.restartPending() || p.b.cloudLinked() {
 		t.Fatal("an unresolved receipt must hold the cloud work")
 	}
 	jwrWant(t, p.unlink(p.admin, 503), `"account_restart_queued"`, "reason")
@@ -541,17 +541,14 @@ func (p *proofRig) processRestart() {
 	p.b.outboxDelivery = outboxDelivery{}
 }
 
-// rolloverHeld are the six cloud paths the exact link holds after a
-// rollover: outbox, poll, ACK, history batch, history manifest, heartbeat.
+// Only HTTP waits for relink. MQTT continues under the current EUI.
 var rolloverHeld = []string{"sync-outbox-flush", "sync-pending-commands", "command-ack-flush", "sync-history-batch", "sync-history-manifest", "cloud-heartbeat"}
 
 // A genuine EUI rollover over verified TLS: the gateway was linked under
 // its previous EUI and now runs under a stable new one. Bootstrap migrates
 // and sends; the cloud's success is refused locally as stale and the
-// migration stays pending. The six paths stay silent, also after a restart
-// that clears the local pause, with nothing marked or retired. A relink
-// through the account link path and the restart resume delivery, the poll
-// and the heartbeat.
+// migration stays pending. HTTP stays silent even after a restart clears
+// the pause. Relinking resumes delivery and polling.
 func TestCloudSyncProofRollover(t *testing.T) {
 	p := linkedProofRig(t)
 	cloud := p.cloud
@@ -580,15 +577,16 @@ func TestCloudSyncProofRollover(t *testing.T) {
 	held := func(stage string) {
 		t.Helper()
 		sent := cloud.count()
+		prior := len(p.published)
 		p.tick(rolloverHeld...)
 		if n := cloud.count(); n != sent {
 			t.Fatalf("%s: the cloud received %v", stage, cloud.seen()[sent:])
 		}
-		if len(p.published) != 0 {
+		if len(p.published) != prior+1 || !strings.HasPrefix(p.published[prior], "devices/"+jwrTestGateway+"/heartbeat ") {
 			t.Fatalf("%s: heartbeat published %v", stage, p.published)
 		}
-		if p.b.cloudDialGate(t.Context(), func() error { return nil })() == nil {
-			t.Fatalf("%s: the cloud MQTT dial is open", stage)
+		if err := p.b.cloudDialGate(t.Context(), func() error { return nil })(); err != nil {
+			t.Fatalf("%s: MQTT dial blocked: %v", stage, err)
 		}
 		p.check("SELECT count(*) FROM sync_outbox WHERE event_uuid='held-row' AND delivered_at IS NULL AND rejected_at IS NULL", "1")
 		p.check("SELECT count(*) FROM command_ack_outbox WHERE command_id='held-ack' AND delivered_at IS NULL AND last_error IS NULL", "1")
@@ -600,7 +598,7 @@ func TestCloudSyncProofRollover(t *testing.T) {
 		t.Fatal("the restart kept the pause")
 	}
 	held("locally clear")
-	t.Logf("held: outbox, poll, ACK, history batch, manifest and heartbeat sent nothing while paused and after a restart cleared the pause; row and ACK pending, link unchanged (%d requests)", cloud.count())
+	t.Logf("held: outbox, poll, ACK, history batch, manifest sent nothing and MQTT heartbeat continued while paused and after a restart cleared the pause; row and ACK pending, link unchanged (%d requests)", cloud.count())
 
 	sent = cloud.count()
 	jwrWant(t, p.link(200), linkOK)
@@ -625,7 +623,7 @@ func TestCloudSyncProofRollover(t *testing.T) {
 	p.check("SELECT count(*) FROM sync_outbox WHERE event_uuid='held-row' AND delivered_at IS NOT NULL", "1")
 	jwrWant(t, p.b.cloudJobs.prior(), "1", "lastPendingCommandCount")
 	p.check("SELECT count(*) FROM command_ack_outbox WHERE command_id='cloud-cmd-2'", "0")
-	if len(p.published) != 1 || !strings.HasPrefix(p.published[0], "devices/"+jwrTestGateway+"/heartbeat ") {
+	if len(p.published) != 3 || !strings.HasPrefix(p.published[2], "devices/"+jwrTestGateway+"/heartbeat ") {
 		t.Fatal("heartbeat", p.published)
 	}
 	cloud.mu.Lock()

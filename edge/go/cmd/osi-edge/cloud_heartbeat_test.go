@@ -263,6 +263,7 @@ func TestHeartbeatTick(t *testing.T) {
 	}
 
 	// Unlinked: built and gathered, never sent.
+	t.Setenv("DEVICE_MQTT_PASSWORD", "")
 	h.b.historyExec(t, "UPDATE sync_link_state SET linked=0 WHERE peer_node='cloud'")
 	if err := h.tick("cloud-heartbeat"); err != nil {
 		t.Fatal(err)

@@ -447,12 +447,13 @@ func (b *backend) wireCloud(database string, roots *x509.CertPool) {
 
 // cloudDialGate wraps the cloud MQTT client's dial check: every dial,
 // reconnects included, needs the current link (cloudLinked).
-func (b *backend) cloudDialGate(ctx context.Context, beforeDial func() error) func() error {
+func (b *backend) cloudDialGate(_ context.Context, beforeDial func() error) func() error {
+	startedLinked := jsvalue.Trim(os.Getenv("DEVICE_MQTT_PASSWORD")) != ""
 	return func() error {
 		if err := beforeDial(); err != nil {
 			return err
 		}
-		if !b.cloudLinked(ctx) {
+		if !startedLinked || !b.cloudLinked() {
 			return errGatewayUnlinked
 		}
 		return nil

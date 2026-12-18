@@ -44,6 +44,9 @@ func (b *backend) publishKiwiTelemetry(_ context.Context, uplink ingest.Uplink) 
 	if err != nil {
 		return err
 	}
+	if !b.cloudLinked() {
+		return nil
+	}
 	return b.cloud.Publish(topic, payload)
 }
 

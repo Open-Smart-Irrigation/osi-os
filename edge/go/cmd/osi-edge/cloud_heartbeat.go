@@ -18,10 +18,7 @@ package main
 //   - The crash counter is read, never registered: only Node-RED's start
 //     wrote /data/node-red-crash-count.
 //   - disk_free_pct comes from statfs only; Node falls back to df.
-//   - The send also requires the current cloud link (cloudLinked), not only
-//     the MQTT password and the account-work gate, so a stale broker or
-//     password after an unlink sends nothing; a committed account change
-//     also retires the MQTT client (wireCloud).
+//   - A committed account change retires the MQTT client until restart.
 
 import (
 	"cmp"
@@ -587,7 +584,7 @@ func (b *backend) cloudHeartbeatTick(ctx context.Context) error {
 	if j.publish != nil {
 		publish = j.publish
 	}
-	if b.cloudLinked(ctx) {
+	if b.cloudLinked() {
 		if err := publish(topic, payload); err != nil {
 			log.Printf("heartbeat publish: %v", err)
 		}

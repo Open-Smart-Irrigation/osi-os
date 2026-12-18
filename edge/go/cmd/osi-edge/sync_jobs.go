@@ -47,6 +47,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -293,14 +294,8 @@ func init() {
 	}
 }
 
-// cloudLinked: the gateway may talk to the cloud now. A stable identity, the
-// MQTT password, no account or identity work pending and the current link
-// row (readOutboxPeer), and no account change in progress. Read at every
-// dial and heartbeat, so a stale broker or password sends nothing.
-func (b *backend) cloudLinked(ctx context.Context) bool {
-	if b.db == nil || b.accountChanges != nil && b.accountChanges.active.Load() {
-		return false
-	}
-	peer, err := readOutboxPeer(ctx, b.db)
-	return err == nil && peer.gateway != ""
+// MQTT follows accountCloudMessage. HTTP sync checks the database peer separately.
+func (b *backend) cloudLinked() bool {
+	return jsvalue.Trim(os.Getenv("DEVICE_MQTT_PASSWORD")) != "" &&
+		(b.accountChanges == nil || !b.accountChanges.active.Load()) && !diagnosticRestartPending()
 }
