@@ -11,11 +11,4 @@
 include distroconfig.txt
 
 [all]
-dtparam=spi=on
-enable_uart=1
-dtparam=i2c1=on
-dtparam=i2c_arm=on
-dtoverlay=dwc2
-
-# Uncomment the line below when shield uses PIN26 as GPIO7"
-#dtoverlay=spi0-1cs
+# Place your custom settings here.
