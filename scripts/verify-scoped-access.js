@@ -136,20 +136,6 @@ const PUBLIC_ALLOWLIST = new Set([
 // entries left it when their admin guards landed, and WRITE_TARGETS now holds
 // them to an admin decision.)
 const PHASE_C_PENDING = new Set([
-  // Wave 3 scoped-access port: these routes don't exist anywhere in AgroLink's
-  // scope arc (valve-control and SDI-12 landed on main after AgroLink's fork;
-  // AgroLink itself never scoped them). Tracked debt, same discipline as the
-  // rest of this list -- not a blanket exemption for the two features.
-  // sdi12-config-http and sdi12-identify-http are guard reconciliation done:
-  // both now route through scoped-device-config-guard (routeTable extended
-  // with POST /sdi12/identify -> sdi12-identify-action-fn and PUT /sdi12/config
-  // -> sdi12-config-auth-fn), matching AgroLink's own guard scope exactly.
-  // sdi12-recipe-apply-http/sdi12-recipe-rollback-http stay pending: AgroLink's
-  // own guard-extension commit (853c1b3584) never added routeTable entries for
-  // the recipe apply/rollback routes either -- this is upstream's own scope,
-  // not a gap introduced by this port.
-  'sdi12-recipe-apply-http',
-  'sdi12-recipe-rollback-http',
   'valve-list-get-http',
   'valve-schedules-get-http',
   'valve-schedules-post-http',
@@ -219,6 +205,27 @@ const FILTERING_ENTRIES = new Map([
 const ALLOWLIST = new Set([...PUBLIC_ALLOWLIST, ...PHASE_C_PENDING, ...KNOWN_GAPS.keys()]);
 
 const probeDeviceType = (type) => "UPDATE devices SET type_id = '" + type + "' WHERE deveui = '" + PROBE_DEVEUI + "';";
+// Seed a saved layout and its last compatible recipe so both operations
+// reach the commissioning transaction with an empty request body.
+function recipeFixture() {
+  const { compileSentekRecipe } = require(path.join(DEFAULT_MODULES_ROOT, 'osi-sdi12-recipe'));
+  const layout = { version: 1, address: '0', sensors: [
+    { channel: 1, response_position: 1, depth_cm: 10, type: 'ENVIROSCAN' },
+  ] };
+  const { recipe } = compileSentekRecipe(layout);
+  const layoutJson = JSON.stringify(layout);
+  const recipeJson = JSON.stringify(recipe);
+  return {
+    recipeTransport: true,
+    setupSql: `UPDATE devices SET type_id = 'DRAGINO_SDI12', sdi12_probe_profile = 'SENTEK_ENVIROSCAN',
+      sdi12_channel_layout_json = '${layoutJson}' WHERE deveui = '${PROBE_DEVEUI}';
+      INSERT INTO sdi12_recipe_deployments (deveui, desired_version, desired_layout_hash,
+        desired_recipe_json, status, compatible_recipe_json, compatible_layout_json, updated_at)
+      VALUES ('${PROBE_DEVEUI}', 1, '${recipe.layoutHash}', '${recipeJson}', 'not_applied',
+        '${recipeJson}', '${layoutJson}', '2026-01-01T00:00:00Z');`,
+  };
+}
+const PROBE_RECIPE = recipeFixture();
 const PROBE_GRANT_UUID = '00000000-0000-4000-8000-00000000c001';
 const PROBE_ZONE2_UUID = '00000000-0000-4000-8000-00000000c003';
 // A plot group of the caller's, holding the caller's plot.
@@ -356,6 +363,8 @@ const REQUEST_FIXTURES = {
       'series_rev_1_ohm, pullup_2_ohm, pulldown_2_ohm, series_fwd_2_ohm, series_rev_2_ohm) ' +
       "VALUES ('" + PROBE_DEVEUI + "', 41670, 41260, 130, 112, 42530, 42070, 46, 27);",
   },
+  'sdi12-recipe-apply-http': PROBE_RECIPE,
+  'sdi12-recipe-rollback-http': PROBE_RECIPE,
   'sdi12-config-http': { body: { probe_profile: 'GENERIC_VWC' }, setupSql: probeDeviceType('DRAGINO_SDI12') },
   'network-api-http-2': {
     body: {
