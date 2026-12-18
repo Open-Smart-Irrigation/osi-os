@@ -48,7 +48,7 @@ So 21 is the lowest version that the distribution offers and Rust's CI exercises
 
 Not in the builder guest's own system, which has no LLVM. The 0.9 build runs in a container from the image `osi-image-builder`. That image is Debian stable at a fixed package snapshot, `20260715T000000Z`, with Debian's default `llvm-dev`, which is 19 there, and a Rust 1.85.0 of its own that it builds against that LLVM.
 
-For 1.0 the image is built again, from the recipe on this branch: `tools/firmware-image-builder/builder/Dockerfile`. It is the 0.9 recipe at the same package snapshot, with LLVM 21 from `trixie-backports` added beside 19. `llvm-21` installs `/usr/bin/llvm-config-21`, the path the patch above names, and OpenWrt's Rust package builds its 1.94.1 compiler against it. The image's own Rust stays as it is: I found nothing in the firmware build that calls it. `SOURCE.txt` beside the recipe lists the changes. The image is built after the 0.9 build on 22 December. The 0.9 image and its tag stay unchanged.
+For 1.0 the image is built again, from the recipe on this branch: `tools/firmware-image-builder/builder/Dockerfile`. It is the 0.9 recipe at the same package snapshot, with LLVM 21 from `trixie-backports` added beside 19. `llvm-21` installs `/usr/bin/llvm-config-21`, the path the patch above names, and OpenWrt's Rust package builds its 1.94.1 compiler against it. The image's own Rust stays 1.85.0, as in 0.9: I found nothing in the firmware build that calls it. `SOURCE.txt` beside the recipe lists the changes. The image is built after the 0.9 build on 22 December. The 0.9 image and its tag stay unchanged.
 
 ### Where the change comes from
 

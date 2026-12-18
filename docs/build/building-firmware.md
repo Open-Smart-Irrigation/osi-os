@@ -231,7 +231,7 @@ Targets, in this order: `full_raspberrypi_bcm27xx_bcm2712` (Pi 5), then `full_ra
   apt-get install --no-install-recommends --no-install-suggests --yes llvm-21-dev/trixie-backports libpolly-21-dev/trixie-backports
   ```
 
-  Everything else in the recipe is as in 0.9. The image's own Rust stays as it is: OpenWrt's Rust package builds the 1.94.1 compiler against `llvm-config-21`.
+  Everything else in the recipe is as in 0.9. The image's own Rust stays 1.85.0, as in 0.9. OpenWrt's Rust package builds the 1.94.1 compiler against `llvm-config-21`.
 
   After the cut, in the guest, build it from a clone of this branch with the command the 0.9 build script uses: in `tools/firmware-image-builder`, `docker buildx build --builder osi-buildkit --platform linux/amd64 --load -f builder/Dockerfile -t osi-image-builder:1.0.0-candidate .` Then pin the digest it prints here. `feed-patches/packages/SOURCE.txt` says why 21.
 
