@@ -100,7 +100,10 @@ RESTART
 	printf '#!/bin/sh\necho "$*" >>"%s/log"\n' "$root" >"$root/bin/logger"
 	printf '#!/bin/sh\necho "$1" >>"%s/curl-tries"\n[ -f "%s/curl-ready" ]\n' "$root" "$root" >"$root/bin/curl"
 	printf '#!/bin/sh\n[ "$1" = -x ] && [ -f "%s/runtime-running" ]\n' "$root" >"$root/bin/pgrep"
-	printf '#!/bin/sh\n[ -f "%s/uci-show" ] && cat "%s/uci-show"\n' "$root" "$root" >"$root/bin/uci"
+	# Stand-in for uci show: it fails when the fixture asks for a failed read,
+	# and otherwise prints what the fixture put in uci-show, in the form uci
+	# prints (each value in single quotes).
+	printf '#!/bin/sh\n[ -f "%s/uci-fail" ] && exit 1\n[ -f "%s/uci-show" ] && cat "%s/uci-show"\nexit 0\n' "$root" "$root" "$root" >"$root/bin/uci"
 	printf '#!/bin/sh\nexit 0\n' >"$root/bin/sync"
 	printf '#!/bin/sh\nexit 0\n' >"$root/bin/sleep"
 	chmod 755 "$root/bin/"*
@@ -277,7 +280,9 @@ for state in stamp credentials provision-dir farm-db farm-wal farm-shm farm-jour
 	recovery-hold) : >"$root/data/db/farming.db.osi-recovery" ;;
 	repair-lock) : >"$root/data/db/farming.db.legacy-device-fk-repair.lock" ;;
 	writer-hold) : >"$root/data/db/farming.db.legacy-device-fk-writer-hold" ;;
-	uci-slot) printf '%s\n' 'osi-server.cloud.chirpstack_app_sensors=11111111-2222-3333-4444-555555555555' >"$root/uci-show" ;;
+	uci-slot)
+		: >"$root/etc/config/osi-server"
+		printf '%s\n' "osi-server.cloud.chirpstack_app_sensors='11111111-2222-3333-4444-555555555555'" >"$root/uci-show" ;;
 	esac
 	one_shot
 	check "f10-$state" no-record test ! -f "$fresh"
@@ -285,10 +290,36 @@ for state in stamp credentials provision-dir farm-db farm-wal farm-shm farm-jour
 	run_caller
 	check "f10-$state" never-provisions calls 0
 done
+
+# ---- the configuration exists (96_osi_server_config has run, or state was
+# copied): its ChirpStack slots decide, and a read that fails decides against.
 make_root
-printf '%s\n' 'osi-server.cloud.chirpstack_app_sensors=' >"$root/uci-show"
+: >"$root/etc/config/osi-server"
+printf '%s\n' "osi-server.cloud.firmware_version='0.9.0'" \
+	"osi-server.cloud.chirpstack_app_sensors=''" "osi-server.cloud.chirpstack_profile_kiwi=''" >"$root/uci-show"
 one_shot
-check f10-empty-slot-is-blank records test -f "$fresh"
+check f10-empty-quoted-slots-are-blank records test -f "$fresh"
+
+make_root
+: >"$root/etc/config/osi-server"
+printf '%s\n' "osi-server.cloud.firmware_version='1.0.0'" >"$root/uci-show"
+one_shot
+check f10-configuration-without-slots-is-blank records test -f "$fresh"
+
+make_root
+: >"$root/etc/config/osi-server"
+: >"$root/uci-fail"
+one_shot
+check f11 unreadable-configuration-makes-no-record test ! -f "$fresh"
+check f11 enables-the-caller test -f "$root/enabled"
+check f11 says-why logged "cannot be read"
+check f11 says-ambiguous logged "ambiguous"
+check f11 not-called-blank not_logged "blank installation recorded"
+run_caller
+check f11 never-provisions calls 0
+rm -f "$root/uci-fail"
+one_shot
+check f11 readable-again-records test -f "$fresh"
 
 # ---- neither script runs JavaScript
 check f11 caller-has-no-node no_node_call "$OVERLAY/etc/init.d/osi-bootstrap"

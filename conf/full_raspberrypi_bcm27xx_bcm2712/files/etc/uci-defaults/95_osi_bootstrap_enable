@@ -7,6 +7,7 @@
 # OSI_BOOTSTRAP_ROOT prefixes every path, for the tests.
 root="${OSI_BOOTSTRAP_ROOT:-}"
 fresh="$root/etc/osi-bootstrap.fresh-install"
+config="$root/etc/config/osi-server"
 
 "$root/etc/init.d/osi-bootstrap" enable || exit 1
 [ -f "$fresh" ] && exit 0
@@ -29,16 +30,30 @@ do
 	fi
 done
 # Any saved ChirpStack application or profile slot means this card was
-# provisioned before.
-if [ "$blank" = 1 ]; then
-	if uci -c "$root/etc/config" -t "$root/tmp/.uci" -q show osi-server.cloud 2>/dev/null |
-		grep -qE '\.chirpstack_[a-z0-9_]+=..*'; then
+# provisioned before. The package does not exist until 96_osi_server_config
+# runs after this script, so on a blank installation there is nothing to read.
+# uci returns 1 for a missing package and for every other failed read alike,
+# so a configuration that exists and cannot be read is neither blank nor
+# known: the card is left alone and the state is logged.
+# `uci show` prints each value in single quotes (uci's cli.c,
+# uci_print_value), so an empty slot prints as two quotes and is not populated.
+if [ "$blank" = 1 ] && { [ -e "$config" ] || [ -L "$config" ]; }; then
+	slots=$(uci -c "$root/etc/config" -t "$root/tmp/.uci" -q show osi-server.cloud 2>/dev/null)
+	if [ "$?" != 0 ]; then
+		blank=2
+	elif printf '%s\n' "$slots" |
+		sed -n "s/^osi-server\.cloud\.chirpstack_[A-Za-z0-9_]*='\([^']*\)'.*\$/\1/p" |
+		grep -q .; then
 		blank=0
 	fi
 fi
 
 if [ "$blank" = 0 ]; then
 	logger -t osi-bootstrap "earlier state found at first boot; this card is not recorded as blank"
+	exit 0
+fi
+if [ "$blank" = 2 ]; then
+	logger -t osi-bootstrap "the osi-server configuration exists but its ChirpStack slots cannot be read; provisioning state is ambiguous; this card is not recorded as blank"
 	exit 0
 fi
 if ! (: > "$fresh" && sync); then
