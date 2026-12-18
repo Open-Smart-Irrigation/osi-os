@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"runtime/debug"
@@ -58,17 +59,21 @@ func (b *backend) tick(ctx context.Context, name string) (err error) {
 		if p := recover(); p != nil {
 			if exception, ok := p.(*jsvalue.JSError); ok {
 				log.Printf("timer %s: %s: %s", name, exception.Name, exception.Message)
+				b.errorCounts.record(name, errors.New(exception.Message), eventTraceNow())
 				return
 			}
 			err = fmt.Errorf("timer %s panic: %v", name, p)
 			log.Printf("%v\n%s", err, debug.Stack())
+			b.errorCounts.record(name, err, eventTraceNow())
 		}
 	}()
 	if !timer.ownLocks {
 		b.writes.RLock()
 		defer b.writes.RUnlock()
 	}
-	return timer.fn(b, ctx)
+	err = timer.fn(b, ctx)
+	b.errorCounts.record(name, err, eventTraceNow())
+	return err
 }
 
 func (b *backend) startTimers(parent context.Context) (stop func()) {

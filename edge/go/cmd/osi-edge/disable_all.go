@@ -20,10 +20,6 @@ type disableSelection struct {
 }
 
 func (b *backend) disableAll(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
-	if b.recordValve == nil {
-		http.NotFound(w, r)
-		return
-	}
 	now := time.Now()
 	// This node compares exp in seconds, including the exact expiry instant.
 	actor, failure := auth.VerifyBearer(r.Header.Get("Authorization"), now.Unix(), b.authSecret)
@@ -246,10 +242,13 @@ func (b *backend) disableWithWriters(ctx context.Context, s disableSelection, he
 	if err != nil {
 		return 0, false, err
 	}
-	// This node has no transport. Recording cannot acknowledge or undo a
-	// committed plan, even if the observer fails.
-	for _, c := range clears {
-		_ = b.recordValve(c.eui, "lifecycle_clear", weekdayFrames([7][]planWindow{}, c.generation, false))
+	// This node has no transport: the prepared clears stay queued for the
+	// valve clock tick. Recording cannot acknowledge or undo a committed plan,
+	// even if the observer fails.
+	if b.recordValve != nil {
+		for _, c := range clears {
+			_ = b.recordValve(c.eui, "lifecycle_clear", weekdayFrames([7][]planWindow{}, c.generation, false))
+		}
 	}
 	return count, len(clears) > 0, nil
 }

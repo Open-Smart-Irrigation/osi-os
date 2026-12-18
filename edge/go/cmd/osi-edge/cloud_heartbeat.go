@@ -9,12 +9,11 @@ package main
 // before. cloudHeartbeatTick keeps that order.
 //
 // Differences from the flow:
-//   - errors_total and errors_last_at are null. Node reads them from global
-//     error_counts, which only "Record Error" writes (osi-health-helper
-//     recordError), fed by the tab-wide catch nodes record-error-catch-*.
-//     The Go service has no such catch-all error path, so there is no count
-//     to report. health_state is therefore never "degraded" for logged
-//     errors, only for recent sync rejections.
+//   - errors_total and errors_last_at come from b.errorCounts, read once
+//     per tick as refreshGlobal reads global error_counts. Node fills it
+//     from the tab-wide catch nodes record-error-catch-*; Go has no such
+//     catch-all and counts only the errors its timer runner and ingest
+//     worker already receive (error_counts.go).
 //   - The crash counter is read, never registered: only Node-RED's start
 //     wrote /data/node-red-crash-count.
 //   - disk_free_pct comes from statfs only; Node falls back to df.
@@ -336,8 +335,9 @@ func sqlTruthy(v any) bool {
 }
 
 // gatherEdgeHealth is gatherWork: each figure independently, null when its
-// read fails. errors_total is unknown to this service (see the file note).
-func gatherEdgeHealth(ctx context.Context, db farmReadQueries, now time.Time) map[string]jsvalue.Value {
+// read fails. errorsTotal is the errorCount option: a positive count is
+// degraded.
+func gatherEdgeHealth(ctx context.Context, db farmReadQueries, now time.Time, errorsTotal jsvalue.Value) map[string]jsvalue.Value {
 	h := allNullHealth()
 	if db != nil {
 		gatherDatabaseHealth(ctx, db, h)
@@ -350,7 +350,7 @@ func gatherEdgeHealth(ctx context.Context, db farmReadQueries, now time.Time) ma
 	state := "healthy"
 	if h["crash_looping"].Bool {
 		state = "crash_looping"
-	} else if recent := h["sync_rejected_recent"]; recent.Kind == jsvalue.Number && recent.Num > 0 {
+	} else if recent := h["sync_rejected_recent"]; positiveCount(errorsTotal) || recent.Kind == jsvalue.Number && recent.Num > 0 {
 		state = "degraded"
 	}
 	if payload := readPayloadState(); payload != "" && !h["crash_looping"].Bool {
@@ -414,14 +414,14 @@ func withDatabaseState(gathered jsvalue.Value, database string) jsvalue.Value {
 
 // baseState is the gathered state of a tick whose own gather has not
 // finished: crash loop, then the payload state, then degraded, then healthy.
-func baseState(crashLooping bool, sample map[string]jsvalue.Value) jsvalue.Value {
+func baseState(crashLooping bool, errorsTotal jsvalue.Value, sample map[string]jsvalue.Value) jsvalue.Value {
 	if crashLooping {
 		return jsvalue.Str("crash_looping")
 	}
 	if payload := readPayloadState(); payload != "" {
 		return jsvalue.Str(payload)
 	}
-	if recent := sample["sync_rejected_recent"]; recent.Kind == jsvalue.Number && recent.Num > 0 {
+	if recent := sample["sync_rejected_recent"]; positiveCount(errorsTotal) || recent.Kind == jsvalue.Number && recent.Num > 0 {
 		return jsvalue.Str("degraded")
 	}
 	return jsvalue.Str("healthy")
@@ -430,7 +430,7 @@ func baseState(crashLooping bool, sample map[string]jsvalue.Value) jsvalue.Value
 // overlayDatabaseState is refreshGlobal's synchronous part: with a farm
 // database state, edge_health becomes the last fresh sample, the crash state
 // and that database state.
-func (s *heartbeatState) overlayDatabaseState(database string, now time.Time) {
+func (s *heartbeatState) overlayDatabaseState(database string, errs heartbeatErrors, now time.Time) {
 	if database == "" {
 		return
 	}
@@ -444,15 +444,15 @@ func (s *heartbeatState) overlayDatabaseState(database string, now time.Time) {
 			h[k] = v
 		}
 	}
-	h["errors_total"], h["errors_last_at"] = jsvalue.Nil(), jsvalue.Nil()
+	h["errors_total"], h["errors_last_at"] = errs.fields()
 	crashFields(h, now)
-	h["health_state"] = withDatabaseState(baseState(h["crash_looping"].Bool, sample), database)
+	h["health_state"] = withDatabaseState(baseState(h["crash_looping"].Bool, errs.total, sample), database)
 	s.health = &edgeHealth{at: float64(now.UnixMilli()), fields: h}
 }
 
 // store is refreshGlobal after its gather: a gather that timed out (all
 // null) is not a sample, and the database state is laid over the result.
-func (s *heartbeatState) store(h map[string]jsvalue.Value, database string, at, now time.Time) {
+func (s *heartbeatState) store(h map[string]jsvalue.Value, database string, errs heartbeatErrors, at, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if h["crash_count"].Kind != jsvalue.Null || h["schema_sig"].Kind != jsvalue.Null {
@@ -464,11 +464,11 @@ func (s *heartbeatState) store(h map[string]jsvalue.Value, database string, at, 
 		}
 		state := h["health_state"]
 		if !state.Truthy() {
-			state = baseState(h["crash_looping"].Bool, h)
+			state = baseState(h["crash_looping"].Bool, errs.total, h)
 		}
 		h["health_state"] = withDatabaseState(state, database)
 	}
-	h["errors_total"], h["errors_last_at"] = jsvalue.Nil(), jsvalue.Nil()
+	h["errors_total"], h["errors_last_at"] = errs.fields()
 	s.health = &edgeHealth{at: float64(at.UnixMilli()), fields: h}
 }
 
@@ -573,7 +573,8 @@ func (b *backend) cloudHeartbeatTick(ctx context.Context) error {
 	if state := b.statsDatabase().Get("health_state"); state.Kind == jsvalue.String {
 		database = state.MustString()
 	}
-	j.heartbeat.overlayDatabaseState(database, now)
+	errs := b.errorCounts.heartbeat()
+	j.heartbeat.overlayDatabaseState(database, errs, now)
 	topic, payload, err := b.buildHeartbeat(j.heartbeat.heartbeatHealth(now), now)
 	if err != nil {
 		return err
@@ -593,15 +594,15 @@ func (b *backend) cloudHeartbeatTick(ctx context.Context) error {
 	defer cancel()
 	var h map[string]jsvalue.Value
 	if err := b.db.withReadSnapshot(gatherCtx, func(db farmReadQueries) error {
-		h = gatherEdgeHealth(gatherCtx, db, now)
+		h = gatherEdgeHealth(gatherCtx, db, now, errs.total)
 		return nil
 	}); err != nil && h == nil {
 		// Each database figure fails on its own in Node; the files still count.
-		h = gatherEdgeHealth(gatherCtx, nil, now)
+		h = gatherEdgeHealth(gatherCtx, nil, now, errs.total)
 	}
 	if gatherCtx.Err() != nil {
 		h = allNullHealth() // a gather past its bound answers all null
 	}
-	j.heartbeat.store(h, database, now, j.clock())
+	j.heartbeat.store(h, database, errs, now, j.clock())
 	return nil
 }

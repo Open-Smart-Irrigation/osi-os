@@ -1661,7 +1661,7 @@
           "what": "Conditional cancel flushes through dispatch.flushValveQueue, which refuses a non-16-hex deveui",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1811",
           "jsExcerpt": "const device = normalizeDevice(deviceEui);\n  if (!db || !transport) throw new TypeError('flushValveQueue requires db and transport');",
-          "go": "edge/go/cmd/osi-edge/valve_plan_flush.go:116-118",
+          "go": "edge/go/cmd/osi-edge/valve_plan_flush.go:133-135",
           "order": 6,
           "probe": "edge/harness/scenarios/r2-dispatch-cancel-conditional-flush.json#cancel-accepted-nonhex",
           "status": "ok",
@@ -1865,7 +1865,7 @@
           "what": "Snapshot due, debounce, cap, blocking observation, raw compare",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1172-1236",
           "jsExcerpt": "async function emitPendingSnapshots({ db, now, appId, warn, debounceMs, transpor",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:310-380",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:353-423",
           "goExcerpt": "func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro",
           "order": 1,
           "probe": "edge/harness/scenarios/053-valve-frame-limits.json#send-snapshots",
@@ -1893,7 +1893,7 @@
               "excerpt": "const eui = String(p.device_eui).toUpperCase();"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_plan_push.go:387",
+              "at": "edge/go/cmd/osi-edge/valve_plan_push.go:430",
               "excerpt": "func pendingPlanDevice(key jsvalue.Value) string {"
             }
           ]
@@ -1903,7 +1903,7 @@
           "what": "The marker is claimed in the emit transaction by the TEXT key SNAPSHOT_PENDING_PREFIX + eui and only with the listed value (current.raw === p.raw), not by the listed key: a marker under a lower-case EUI or a BLOB key clears and sends nothing; a BLOB twin of a TEXT marker finds it already cleared",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1198",
           "jsExcerpt": "const current = await store.getSnapshotPending(tx, eui);",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:427",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:470",
           "goExcerpt": "deleted, err := tx.ExecContext(ctx, \"DELETE FROM app_settings WHERE key=? AND value=?\", pendingValvePlan+eui, raw)",
           "order": 1,
           "probe": "edge/harness/scenarios/r5-conn-snapshot-key.json#clock-tick-2",
@@ -1916,7 +1916,7 @@
           "what": "emitPendingSnapshots: when a due, unblocked snapshot needs the transport and the client cannot be built (ensure() false), it and every later snapshot stay pending (transportDown) and the tick goes on",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1191",
           "jsExcerpt": "      if (via && typeof via.ensure === 'function' && !via.ensure()) { out.transportDown = true; break; }",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:347-350",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:390-393",
           "goExcerpt": "\t\t\tif configErr := chirpstackClientConfigError(); configErr != nil {",
           "order": 1,
           "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-clock-plans.json#clock-with-pending-fixed-plan",
@@ -1929,7 +1929,7 @@
           "what": "Lifecycle and conversion clears that could not be sent at commit are retried by the tick (flush, then enqueue)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1298-1299",
           "jsExcerpt": "// R19 finding 1: lifecycle and conversion clears that could not be sent at comm",
-          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:284",
+          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:527",
           "goExcerpt": "func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time",
           "order": 2,
           "probe": "edge/harness/scenarios/07I-lifecycle-clear-retry.json#clock-tick-gets-definitive-clear-rejection",
@@ -1950,7 +1950,7 @@
           "what": "emitPendingClears: after the parse pass, with candidates and a client that cannot be built (ensure() false), nothing is sent or written",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1278",
           "jsExcerpt": "    if (!via || (typeof via.ensure === 'function' && !via.ensure())) return out;",
-          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:303-306",
+          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:546-549",
           "goExcerpt": "\tif configErr := chirpstackClientConfigError(); len(candidates) > 0 && configErr != nil {",
           "order": 2,
           "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-clock-lifecycle.json#clock-with-pending-lifecycle",
@@ -2296,7 +2296,7 @@
           "what": "Compile the plan and queue pushes; the frame limit refuses a fifth window",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1486",
           "jsExcerpt": "module.exports = { buildPlanPushes, buildDownlinkMessage, buildStatusPush, build",
-          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:460",
+          "go": "edge/go/cmd/osi-edge/valve_plan_push.go:503",
           "goExcerpt": "func enqueuePlanPush(ctx context.Context, db *farmDB, radio *valveRadio, eui str",
           "order": 5,
           "probe": "edge/harness/scenarios/053-valve-frame-limits.json#fifth-refused-0",
@@ -2319,7 +2319,7 @@
           "what": "The valve API builds its client lazily (liveValveApiRouter transportFactory, lazyTransport): a schedule save that flushes stores the flush intent, the queue read rejects with chirpstack_transport_unavailable (intent UNKNOWN, that error) and the 503 transport_uncertain answer carries details.error = { code: 'transport_unavailable' }",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:479",
           "jsExcerpt": "const transportFactory = function () {\n  try { return chirpstack.createProvisioningClientFromEnv(env); }",
-          "go": "edge/go/cmd/osi-edge/valve_plan_flush.go:150",
+          "go": "edge/go/cmd/osi-edge/valve_plan_flush.go:167",
           "goExcerpt": "\tradio, openErr := openValveRadioLazy()",
           "refs": [
             {
@@ -2327,7 +2327,7 @@
               "excerpt": "function lazyTransport(transportFactory, warn) {"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_plan_flush.go:59",
+              "at": "edge/go/cmd/osi-edge/valve_plan_flush.go:76",
               "excerpt": "\tif errors.Is(err, errValveTransportUnavailable) {"
             }
           ],
@@ -2436,6 +2436,768 @@
           "status": "ok",
           "finding": "fix round connections, item 6 (unordered-result audit)",
           "note": "Go had only the julianday bound; four Julian-day-text rows took LIMIT slots and the stored once_interval_minutes was 10 instead of 50 (base RED). The same window feeds the once tick's SKIP decision (valve-once)."
+        }
+      ]
+    },
+    {
+      "id": "valve-settings-edit",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/valves/:deveui/settings",
+        "aliases": [
+          "PUT /api/valves/:deveui/schedules/:uuid",
+          "DELETE /api/valves/:deveui/schedules/:uuid",
+          "POST /api/valves/:deveui/scheduler-status"
+        ],
+        "go": "edge/go/cmd/osi-edge/valve_settings.go:32",
+        "goExcerpt": "func (b *backend) editValve("
+      },
+      "effects": [
+        "enqueue",
+        "flush",
+        "outbox",
+        "push-state",
+        "schedule-state"
+      ],
+      "boundary": "valve_settings and valve_schedules writes (outbox through their triggers when linked). A WEEKLY edit or a generation change compiles the fixed plan and flushes the queue; the snapshot then waits for the valve tick, and a conditional valve gets its clear sent at once. A scheduler status on a fixed valve rides the snapshot flush; on a conditional valve it is enqueued at once with no flush. The four routes share editValve: only scheduler-status reaches recordSchedulerStatus.",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:220",
+          "jsExcerpt": "const auth = verifyBearer(msg.req && msg.req.headers && msg.req.headers.authorization, secret);",
+          "go": "edge/go/cmd/osi-edge/valve_settings.go:34",
+          "goExcerpt": "session, ok := valveAPISession(w, r, now)",
+          "order": 1,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#settings-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "invalid-status",
+          "what": "scheduler-status: status must be ACTIVE, SKIP_TODAY or DEACTIVATED (422) before the valve lookup",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:351",
+          "jsExcerpt": "if (!code) return respond(422, { error: 'invalid_status'",
+          "go": "edge/go/cmd/osi-edge/valve_settings.go:55",
+          "goExcerpt": "replyScheduleError(w, scheduleRefusal(422, \"invalid_status\"",
+          "order": 2,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#status-invalid",
+          "status": "ok"
+        },
+        {
+          "id": "valve-authorized",
+          "what": "Device by UPPER(deveui), not deleted; STREGA only (UC512 gets 409 not_a_valve before any write or radio call); owner, or fresh scope when scoped",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:185",
+          "jsExcerpt": "if (row.type_id !== 'STREGA_VALVE') throw apiError(409, 'not_a_valve'",
+          "go": "edge/go/cmd/osi-edge/valve_schedule_api.go:217",
+          "goExcerpt": "return storedValue{}, scheduleRefusal(409, \"not_a_valve\"",
+          "order": 3,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#settings-uc512",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_settings.go:60",
+              "excerpt": "tz, err := authorizeValveSchedule(ctx, b.db, eui, session, scoped)"
+            }
+          ],
+          "note": "Go test TestValveSettingsStockRefusesUC512 covers the same refusal on the stock wiring."
+        },
+        {
+          "id": "invalid-generation",
+          "what": "settings: strega_generation must be GEN1 or GEN2 (422 invalid_generation) before any write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:382",
+          "jsExcerpt": "if (b.strega_generation !== undefined) { if (!['GEN1', 'GEN2'].includes(b.strega_generation)) return respond(422, { error: 'invalid_generation' });",
+          "go": "edge/go/cmd/osi-edge/valve_settings.go:257",
+          "goExcerpt": "return patch, scheduleRefusal(422, \"invalid_generation\", \"\")",
+          "order": 4,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#settings-invalid-generation",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_settings.go:80",
+              "excerpt": "patch, err = valveSettingsPatch(body.Value, now)"
+            }
+          ]
+        },
+        {
+          "id": "schedule-missing",
+          "what": "schedules/:uuid: the uuid must be a live schedule of this valve (404 not_found) before any write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:288",
+          "jsExcerpt": "if (!current) return respond(404, { error: 'not_found', message: 'Schedule not found' });",
+          "go": "edge/go/cmd/osi-edge/valve_settings.go:117",
+          "goExcerpt": "err = missingValveSchedule()",
+          "order": 4,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#schedule-delete-missing",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:297",
+              "excerpt": "if (!fresh || fresh.deleted_at !== null) throw apiError(404, 'not_found', 'Schedule not found');"
+            }
+          ]
+        },
+        {
+          "id": "writer-lock",
+          "what": "Every write runs under the per-valve writer and rechecks the valve inside it",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:363",
+          "jsExcerpt": "q = await dispatch.withValveWriter(eui, async () => {",
+          "go": "edge/go/cmd/osi-edge/valve_settings.go:126",
+          "goExcerpt": "unlock, err := b.valves.lock(ctx, eui, \"\")",
+          "order": 5,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#schedule-put-weekly",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:392",
+              "excerpt": "await store.upsertSettings(tx, eui, patch);"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_settings.go:164",
+              "excerpt": "err = writeValveSettings(ctx, tx, eui, patch)"
+            }
+          ]
+        },
+        {
+          "id": "conditional-readiness",
+          "what": "scheduler-status ACTIVE on a conditional valve without a READY desired revision is refused (409 conditional_readiness_pending) before any push",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:368",
+          "jsExcerpt": "if (e && e.code === 'conditional_readiness_pending') throw apiError(409,",
+          "go": "edge/go/cmd/osi-edge/valve_settings_plan.go:141",
+          "goExcerpt": "return scheduleRefusal(409, \"conditional_readiness_pending\"",
+          "order": 6,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#conditional-resume-pending",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_settings_plan.go:118",
+              "excerpt": "func (b *backend) recordSchedulerStatus("
+            }
+          ]
+        },
+        {
+          "id": "flush-failure",
+          "what": "A fixed-plan flush the transport does not confirm answers 503 transport_uncertain",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/api.js:144",
+          "jsExcerpt": "function throwTransportFailure(",
+          "go": "edge/go/cmd/osi-edge/valve_plan_flush.go:33",
+          "goExcerpt": "func (f planFlushResult) failure() error {",
+          "order": 7,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#status-skip-flush-unavailable",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_settings.go:184",
+              "excerpt": "count, waits, err = b.recordValvePlan(ctx, eui, fallback.jsString(), settings, now)"
+            }
+          ],
+          "note": "Go test TestValveSettingsStockFlushFailure covers the same path."
+        },
+        {
+          "id": "status-enqueue-failure",
+          "what": "A conditional-valve status push the ChirpStack enqueue refuses is reported as a send failure, never as queued",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:977",
+          "jsExcerpt": "async function sendRows({ db, deviceEui, rows, transport, now }) {",
+          "go": "edge/go/cmd/osi-edge/valve_settings_plan.go:203",
+          "goExcerpt": "return planSendFailure(row, phase, problem)",
+          "order": 7,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#conditional-skip-enqueue-refused",
+          "status": "ok",
+          "note": "Go test TestValveSettingsStockConditional covers the conditional status send."
+        }
+      ]
+    },
+    {
+      "id": "policy-write",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/irrigation-zones/:id/irrigation-policy",
+        "aliases": [
+          "POST /api/irrigation-zones/:id/irrigation-policy/pause",
+          "POST /api/irrigation-zones/:id/irrigation-policy/retry-valve"
+        ],
+        "go": "edge/go/cmd/osi-edge/policy_ops.go:95",
+        "goExcerpt": "func (b *backend) policyOperation("
+      },
+      "effects": [
+        "enqueue",
+        "flush",
+        "outbox",
+        "history",
+        "policy-state",
+        "valve-state"
+      ],
+      "boundary": "irrigation_policies, irrigation_schedules, valve_schedules and conditional revision writes (outbox through their triggers when linked); retry-valve sends the clear revision (enqueue); an edit that converts a fixed valve flushes its queue; pause cancels each active conditional open through the valve cancellation path (whole-queue flush, CANCELLED expectation: history). After commit the stock publisher inserts the policy, valve and decision projection events into sync_outbox (policy_projection.go:189).",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15474",
+          "jsExcerpt": "const auth=scope.verifyBearer(msg.req&&msg.req.headers&&msg.req.headers.authorization,{configuredSecret",
+          "go": "edge/go/cmd/osi-edge/policy_ops.go:103",
+          "goExcerpt": "session, failure := b.zoneBearer(r)",
+          "order": 1,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#policy-get-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "actor",
+          "what": "The token user exists by id and username and is not disabled (403)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15474",
+          "jsExcerpt": "if(!actor||actor.disabled_at)return respond(403,{error:'forbidden',reason:'forbidden'});",
+          "go": "edge/go/cmd/osi-edge/policy_ops.go:111",
+          "goExcerpt": "if errors.Is(err, sql.ErrNoRows) || disabled.truthy() {",
+          "order": 2,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#policy-get-no-token",
+          "status": "ok",
+          "note": "Go test TestPolicyOpsGuards covers the disabled-user and scoped-role refusals."
+        },
+        {
+          "id": "write-role",
+          "what": "Scoped: PUT and POST need a role that may mutate, for the actor and for the zone grant (403)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15474",
+          "jsExcerpt": "if(write&&!scope.canMutate(actorScope.role))",
+          "go": "edge/go/cmd/osi-edge/policy_ops.go:98",
+          "goExcerpt": "write := r.Method == \"POST\" || r.Method == \"PUT\"",
+          "order": 3,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#policy-get-no-token",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15474",
+              "excerpt": "if(write&&!scope.canMutate(zoneScope.role))"
+            }
+          ],
+          "note": "The fresh gateway probe is unscoped; TestPolicyOpsGuards exercises the scoped viewer refusal."
+        },
+        {
+          "id": "retry-eui",
+          "what": "retry-valve: device_eui must be 16 hex characters (422) and a generation in the request is refused (400)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/api.js:45",
+          "jsExcerpt": "if (!EUI_RE.test(eui)) throw apiError(422, 'invalid_device_eui'",
+          "go": "edge/go/cmd/osi-edge/policy_ops.go:162",
+          "goExcerpt": "if !hex16.MatchString(eui) {",
+          "order": 4,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#retry-uc512",
+          "status": "ok",
+          "note": "TestPolicyOpsValidation covers the malformed EUI and the generation field."
+        },
+        {
+          "id": "retry-in-zone",
+          "what": "retry-valve: the device is a live STREGA in this zone (422 device_not_in_zone; a UC512 is never a policy valve)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/api.js:1123",
+          "jsExcerpt": "if (!device || String(device.type_id) !== 'STREGA_VALVE' || Number(device.irrigation_zone_id) !== Number(zone.id)) {",
+          "go": "edge/go/cmd/osi-edge/policy_retry.go:64",
+          "goExcerpt": "return jsvalue.Value{}, nil, refuse(422, \"device_not_in_zone\"",
+          "order": 5,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#retry-uc512",
+          "status": "ok"
+        },
+        {
+          "id": "activation-qualified",
+          "what": "Enabling a policy with conditional rows needs a qualified activation (503 qualification_unavailable) before any write or radio call",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/api.js:846",
+          "jsExcerpt": "if (policy.enabled && policyRows.some((row) => row.condition_policy_uuid) && !qualification.qualified)",
+          "go": "edge/go/cmd/osi-edge/policy_edit.go:202",
+          "goExcerpt": "return policyRefusal(503, \"qualification_unavailable\"",
+          "order": 6,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#policy-enable-refused",
+          "status": "ok",
+          "note": "TestPolicyEditLifecycle checks the same refusal on resume."
+        },
+        {
+          "id": "membership-drift",
+          "what": "The held valve writers must equal the affected valve set after the write, otherwise retry and finally 409 membership_drift",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/api.js:1082",
+          "jsExcerpt": "if (!sameSet(heldKeys, state.valve_euis || [])) {",
+          "go": "edge/go/cmd/osi-edge/policy_pause.go:84",
+          "goExcerpt": "err = scheduleRefusal(409, \"membership_drift\", \"affected valve membership changed; retry the pause\")",
+          "order": 7,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#pause",
+          "status": "ok",
+          "note": "TestPolicyOpsWriterRecheck drives the drift branch."
+        },
+        {
+          "id": "retry-transport",
+          "what": "retry-valve sends the clear revision through the valve transport; a refused flush is reported as a FAILED revision",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/api.js:733",
+          "jsExcerpt": "async function completeRetryValveTransport(",
+          "go": "edge/go/cmd/osi-edge/policy_ops.go:198",
+          "goExcerpt": "result, err = b.retryPolicyValve(ctx, a, eui)",
+          "order": 8,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#retry-flush-unavailable",
+          "status": "ok",
+          "note": "retry-valve shows the accepted send; TestPolicyStockRetry covers both."
+        },
+        {
+          "id": "pause-cancellation",
+          "what": "pause cancels each active conditional open with a whole-queue flush; a pending or uncertain cancellation answers 202",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/api.js:715",
+          "jsExcerpt": "async function completePauseTransport(",
+          "go": "edge/go/cmd/osi-edge/policy_pause.go:103",
+          "goExcerpt": "} else if result, err = b.pauseCancellation(ctx, eui, id, now); err != nil {",
+          "order": 8,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#pause",
+          "status": "ok",
+          "note": "TestPolicyStockPause covers the never-sent and the handed_off cancellations."
+        },
+        {
+          "id": "projection-after-commit",
+          "what": "After commit the policy, valve and decision projection keys are published; a failure is a warning and never changes the reply",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/api.js:745",
+          "jsExcerpt": "async function notifyAfterCommit(",
+          "go": "edge/go/cmd/osi-edge/policy_projection.go:37",
+          "goExcerpt": "func (b *backend) publishPolicyKeys(",
+          "order": 9,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#pause",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/policy_projection.go:189",
+              "excerpt": "return policyDueOne(ctx, tx, `INSERT INTO sync_outbox(event_uuid"
+            }
+          ],
+          "note": "TestPolicyStockProjection, TestPolicyStockProjectionHardError and TestPolicyStockProjectionFailure cover the stock publisher. Known divergence: the trusted clock reason comes from the valve observation clock, not runtimeClockStatus, until the separate clock batch."
+        }
+      ]
+    },
+    {
+      "id": "policy-read",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "GET /api/irrigation-zones/:id/irrigation-policy",
+        "aliases": [
+          "GET /api/irrigation-zones/:id/irrigation-policy/decisions"
+        ],
+        "go": "edge/go/cmd/osi-edge/policy_ops.go:95",
+        "goExcerpt": "func (b *backend) policyOperation("
+      },
+      "effects": [
+        "enqueue",
+        "flush",
+        "outbox",
+        "history"
+      ],
+      "boundary": "Shares policyOperation with the write routes. The scan reaches the write effects through the shared handler; the method and child branch keeps GET to the editor read and the decision list. The one write on GET is the readiness marker (readiness-persist): it touches only conditional_control_json, which trg_sync_valve_settings_outbox_au does not watch, so no outbox row and no command.",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15474",
+          "jsExcerpt": "const auth=scope.verifyBearer(msg.req&&msg.req.headers&&msg.req.headers.authorization,{configuredSecret",
+          "go": "edge/go/cmd/osi-edge/policy_ops.go:103",
+          "goExcerpt": "session, failure := b.zoneBearer(r)",
+          "order": 1,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#policy-get-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "read-branch",
+          "what": "GET with no child reads the policy editor only",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/api.js:1229",
+          "jsExcerpt": "if (!child && method === 'GET') result = await readPolicy(common);",
+          "go": "edge/go/cmd/osi-edge/policy_ops.go:183",
+          "goExcerpt": "result, err = b.readPolicyEditor(ctx, a, time.Now())",
+          "order": 2,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#policy-get",
+          "status": "ok"
+        },
+        {
+          "id": "decisions-branch",
+          "what": "GET decisions lists stored decisions only",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/api.js:1229",
+          "jsExcerpt": "if (!child && method === 'GET') result = await readPolicy(common);",
+          "go": "edge/go/cmd/osi-edge/policy_ops.go:193",
+          "goExcerpt": "result, err = policyDecisions(ctx, b.db, a.uuid.jsString(), r.URL.Query())",
+          "order": 2,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#policy-decisions",
+          "status": "ok"
+        },
+        {
+          "id": "readiness-persist",
+          "what": "GET with no child persists a READY readiness marker by compare-and-swap once every required clear push is ACKED; the write touches only conditional_control_json, which the valve_settings outbox trigger does not watch, and sends no command",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:308",
+          "jsExcerpt": "async function conditionalReadinessTx(db, deviceEui) {",
+          "go": "edge/go/cmd/osi-edge/policy_readiness.go:97",
+          "goExcerpt": "_, err = tx.ExecContext(ctx, \"UPDATE valve_settings SET conditional_control_json=?",
+          "order": 3,
+          "probe": "edge/harness/scenarios/item7-policy-routes.json#policy-get-ready",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/api.js:1029",
+              "excerpt": ": (typeof push.conditionalReadiness === 'function' ? await push.conditionalReadiness(db, eui) : null);"
+            }
+          ],
+          "note": "TestPolicyEditorReadiness checks the persisted READY state and an unchanged sync_outbox count."
+        }
+      ]
+    },
+    {
+      "id": "disable-all",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/irrigation-zones/schedules/disable-all",
+        "aliases": [],
+        "go": "edge/go/cmd/osi-edge/disable_all.go:22",
+        "goExcerpt": "func (b *backend) disableAll("
+      },
+      "effects": [
+        "outbox",
+        "schedule-state",
+        "policy-state",
+        "push-state"
+      ],
+      "boundary": "irrigation_schedules enabled=0 and a disable_all pause of each enabled conditional policy (outbox through trg_sync_schedules_outbox_au and trg_sync_irrigation_policies_outbox_au when linked), and a prepared lifecycle clear per affected valve (valve_settings plan control), all under the reserved valve writers. No radio call: the prepared clears wait for the valve clock tick.",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present and valid, exp compared at the exact instant",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:2035",
+          "jsExcerpt": "code: 'MISSING_BEARER', sourceId: 'settings-disable-schedules-fn'",
+          "go": "edge/go/cmd/osi-edge/disable_all.go:25",
+          "goExcerpt": "actor, failure := auth.VerifyBearer(",
+          "order": 1,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#disable-all-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "zone-selection",
+          "what": "Unscoped: the actor's own live zones; scoped: the fresh owned-plus-granted set with a role that may mutate",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:2035",
+          "jsExcerpt": "'SELECT id FROM irrigation_zones WHERE user_id = ? AND deleted_at IS NULL)'",
+          "go": "edge/go/cmd/osi-edge/disable_all.go:87",
+          "goExcerpt": "func (s *disableSelection) selectZones(",
+          "order": 2,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#disable-all",
+          "status": "ok",
+          "note": "TestDisableAllSelection and TestDisableAllFreshAccess cover both modes."
+        },
+        {
+          "id": "writer-reservation",
+          "what": "Reserve every affected valve writer, recheck membership inside the transaction, retry on drift and finally 409 membership_drift",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:2035",
+          "jsExcerpt": "operation: 'disable_all',",
+          "go": "edge/go/cmd/osi-edge/disable_all.go:157",
+          "goExcerpt": "func (b *backend) disableSelected(",
+          "order": 3,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#disable-all",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/disable_all.go:169",
+              "excerpt": "return 0, false, scheduleRefusal(409, \"membership_drift\""
+            }
+          ],
+          "note": "TestDisableAllWriterDrift and TestDisableAllPostWriteDrift drive the drift branches."
+        },
+        {
+          "id": "policy-pause",
+          "what": "Each zone with a conditional policy pauses it with reason disable_all in the same transaction",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:452",
+          "jsExcerpt": "const policy = await pausePolicyTx(tx, state.policy, at, 'disable_all');",
+          "go": "edge/go/cmd/osi-edge/disable_all.go:209",
+          "goExcerpt": "if err := pauseMembershipPolicy(ctx, tx, z.policy.Get(\"policy_uuid\").MustString(), \"disable_all\", at); err != nil {",
+          "order": 4,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#tick-after-disable",
+          "status": "ok"
+        },
+        {
+          "id": "schedule-disable",
+          "what": "Enabled zone schedules get enabled=0 and sync_version+1; a second call changes nothing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:2035",
+          "jsExcerpt": "'SET enabled = 0, sync_version = COALESCE(sync_version, 0) + 1, updated_at = ? ' +",
+          "go": "edge/go/cmd/osi-edge/disable_all.go:216",
+          "goExcerpt": "result, err := tx.ExecContext(ctx, `UPDATE irrigation_schedules SET enabled=0",
+          "order": 5,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#disable-all-again",
+          "status": "ok"
+        },
+        {
+          "id": "prepared-clears",
+          "what": "Each paused conditional zone prepares a lifecycle clear per valve inside the transaction; nothing is sent by the route",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:452",
+          "jsExcerpt": "const policy = await pausePolicyTx(tx, state.policy, at, 'disable_all');",
+          "go": "edge/go/cmd/osi-edge/disable_all.go:234",
+          "goExcerpt": "_, err := prepareDailyClears(ctx, tx, z.policy.Get(\"policy_uuid\").MustString(), now, func(eui, generation string) { clears = append(clears, intent{eui, generation}) })",
+          "order": 6,
+          "probe": "edge/harness/scenarios/item7-valve-settings.json#tick-after-disable",
+          "status": "ok",
+          "note": "TestDisableAllLifecycle covers the prepared clears; tick-after-disable shows the valve tick sending them."
+        }
+      ]
+    },
+    {
+      "id": "watermark-calibration-write",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/devices/:deveui/watermark/calibration",
+        "aliases": [
+          "DELETE /api/devices/:deveui/watermark/calibration"
+        ],
+        "go": "edge/go/cmd/osi-edge/watermark_calibration_write.go:63",
+        "goExcerpt": "func (b *backend) writeWatermarkCalibration("
+      },
+      "effects": [
+        "outbox",
+        "history"
+      ],
+      "boundary": "watermark_calibrations insert, update or tombstone (outbox through trg_watermark_calibrations_outbox_ai/au when linked) and the device_data backfill of null swt values (history through trg_sync_device_data_dirty_au when linked). No radio call.",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present, valid and not expired",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:10338",
+          "jsExcerpt": "code: 'MISSING_BEARER', sourceId: 'watermark-cal-fn'",
+          "go": "edge/go/cmd/osi-edge/watermark_calibration_write.go:70",
+          "goExcerpt": "if !b.deviceConfigGuard(w, r, p, \"/watermark/calibration\", b.assertSoilDepthAccess) {",
+          "order": 1,
+          "probe": "edge/harness/scenarios/item7-local-routes.json#calibration-put-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "stale-version",
+          "what": "expected_sync_version must equal the stored version (409 stale_sync_version) before any write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-watermark-helper/calibration.js:194",
+          "jsExcerpt": "throw httpError(409, 'stale_sync_version', 'Calibration changed since it was loaded', { currentSyncVersion: current.sync_version });",
+          "go": "edge/go/cmd/osi-edge/watermark_calibration_write.go:161",
+          "goExcerpt": "case \"stale_sync_version\":",
+          "order": 2,
+          "probe": "edge/harness/scenarios/item7-local-routes.json#calibration-put-stale",
+          "status": "ok",
+          "note": "TestWatermarkWriteVersions covers PUT and DELETE."
+        },
+        {
+          "id": "save",
+          "what": "The calibration write and its sync_version bump commit in one immediate transaction",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:10338",
+          "jsExcerpt": ": await wm.saveCalibration(db, Object.assign(access, { body: msg.payload }));",
+          "go": "edge/go/cmd/osi-edge/watermark_calibration_write.go:146",
+          "goExcerpt": "refusal, e = job.save(ctx, tx, key, expected, intent, deleting)",
+          "order": 3,
+          "probe": "edge/harness/scenarios/item7-local-routes.json#calibration-put",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-watermark-helper/calibration.js:203",
+              "excerpt": "async function saveCalibration(db, { deveui, userId, scoped, body }) {"
+            }
+          ],
+          "note": "calibration-delete and calibration-delete-again show the tombstone and the 404 after it; TestWatermarkWriteOutbox checks the outbox rows."
+        },
+        {
+          "id": "backfill",
+          "what": "Only null swt values of the device are backfilled from the new calibration",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-watermark-helper/calibration.js:269",
+          "jsExcerpt": "'UPDATE device_data SET swt_' + n + ' = ? WHERE id = ? AND deveui = ? AND swt_' + n + ' IS NULL',",
+          "go": "edge/go/cmd/osi-edge/sync_watermark_calibration.go:195",
+          "goExcerpt": "_, err = tx.ExecContext(ctx, \"UPDATE device_data SET swt_\"+n+\"=? WHERE id=? AND deveui=? AND swt_\"+n+\" IS NULL\"",
+          "order": 4,
+          "probe": "edge/harness/scenarios/item7-local-routes.json#calibration-put",
+          "status": "ok",
+          "note": "TestWatermarkWriteResume and TestWatermarkWriteStop cover the batched backfill."
+        }
+      ]
+    },
+    {
+      "id": "support-file",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/improvement-requests",
+        "aliases": [],
+        "go": "edge/go/cmd/osi-edge/support_reads.go:50",
+        "goExcerpt": "func (b *backend) supportHTTP("
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "improvement_requests insert; trg_improvement_requests_outbox_ai queues WORK_REQUEST_SUBMITTED unconditionally. No file write.",
+      "checks": [
+        {
+          "id": "filing-branch",
+          "what": "Only POST on /api/improvement-requests files a request",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:11750",
+          "jsExcerpt": "const filing = requestMethod === 'POST' && requestPath === '/api/improvement-requests';",
+          "go": "edge/go/cmd/osi-edge/support_reads.go:52",
+          "goExcerpt": "filing := r.Method == \"POST\"",
+          "order": 1,
+          "probe": "edge/harness/scenarios/item7-local-routes.json#support-file-invalid",
+          "status": "ok",
+          "note": "TestSupportFileSession and TestSupportFileViewer cover the bearer and role refusals."
+        },
+        {
+          "id": "insert",
+          "what": "The validated request is inserted once",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:11750",
+          "jsExcerpt": "'INSERT INTO improvement_requests(request_uuid,user_id,type",
+          "go": "edge/go/cmd/osi-edge/support_file.go:150",
+          "goExcerpt": "_, err = b.db.ExecContext(r.Context(), `INSERT INTO improvement_requests(",
+          "order": 2,
+          "probe": "edge/harness/scenarios/item7-local-routes.json#support-file",
+          "status": "ok",
+          "note": "TestSupportFileEvent checks the outbox event; TestSupportFileRollback the failed insert."
+        }
+      ]
+    },
+    {
+      "id": "support-read",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "GET /api/improvement-requests",
+        "aliases": [
+          "GET /api/improvement-requests/diagnostics-preview"
+        ],
+        "go": "edge/go/cmd/osi-edge/support_reads.go:50",
+        "goExcerpt": "func (b *backend) supportHTTP("
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "Shares supportHTTP with filing. The scan reaches the improvement_requests insert through the shared handler; the method branch keeps GET to the list and the redacted diagnostics preview, which write nothing.",
+      "checks": [
+        {
+          "id": "read-branch",
+          "what": "GET never files: filing is POST only",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:11750",
+          "jsExcerpt": "const filing = requestMethod === 'POST' && requestPath === '/api/improvement-requests';",
+          "go": "edge/go/cmd/osi-edge/support_reads.go:52",
+          "goExcerpt": "filing := r.Method == \"POST\"",
+          "order": 1,
+          "probe": "edge/harness/scenarios/item7-local-routes.json#support-list",
+          "status": "ok"
+        },
+        {
+          "id": "preview",
+          "what": "The diagnostics preview is built and redacted without a write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:11750",
+          "jsExcerpt": "if (requestMethod === 'GET' && requestPath === '/api/improvement-requests/diagnostics-preview') {",
+          "go": "edge/go/cmd/osi-edge/support_reads.go:50",
+          "goExcerpt": "func (b *backend) supportHTTP(",
+          "order": 2,
+          "probe": "edge/harness/scenarios/item7-support-preview.json#preview",
+          "status": "ok",
+          "note": "preview-no-token shows the bearer refusal; TestSupportReadPreview and TestSupportReadRedaction cover the content."
+        }
+      ]
+    },
+    {
+      "id": "chameleon-refresh",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/devices/:deveui/chameleon/refresh-calibration",
+        "aliases": [],
+        "go": "edge/go/cmd/osi-edge/chameleon_refresh.go:47",
+        "goExcerpt": "func (b *backend) refreshChameleon("
+      },
+      "effects": [
+        "history",
+        "cloud-http"
+      ],
+      "boundary": "HTTPS GET of the array calibration from the linked cloud; on 200 a chameleon_calibrations upsert and chameleon_readings calibration_status=calibrated (history through trg_sync_chameleon_readings_dirty_au when linked); on 404 a chameleon_calibration_misses row only.",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:10096",
+          "jsExcerpt": "code: 'MISSING_BEARER', sourceId: '44e7d74f",
+          "go": "edge/go/cmd/osi-edge/chameleon_refresh.go:56",
+          "goExcerpt": "session, failure := auth.VerifyBearer(r.Header.Get(\"Authorization\"), time.Now().UnixMilli(), b.authSecret)",
+          "order": 1,
+          "probe": "edge/harness/scenarios/item7-chameleon-refresh.json#refresh-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "sync-configured",
+          "what": "No cloud link or sync token gives 503 sync not configured before any fetch",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:10148",
+          "jsExcerpt": "msg.payload = {error: 'sync not configured'};",
+          "go": "edge/go/cmd/osi-edge/chameleon_refresh.go:96",
+          "goExcerpt": "chameleonRefreshError(w, 503, \"sync not configured\")",
+          "order": 2,
+          "probe": "edge/harness/scenarios/item7-chameleon-refresh.json#refresh-sync-not-configured",
+          "status": "ok"
+        },
+        {
+          "id": "persist",
+          "what": "A 200 upserts the calibration and marks the array's readings calibrated in one transaction",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:10176",
+          "jsExcerpt": "msg.payload = { status: 'calibrated', source: body.source",
+          "go": "edge/go/cmd/osi-edge/chameleon_refresh.go:118",
+          "goExcerpt": "_, err = b.persistPeerCalibrations(ctx, jsvalue.Obj(prop(\"calibrations\", jsvalue.Arr(body))), now, &peer)",
+          "order": 3,
+          "probe": "edge/harness/scenarios/item7-chameleon-refresh.json#refresh-sync-not-configured",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/chameleon_persist.go:95",
+              "excerpt": "if _, err := tx.ExecContext(ctx, \"UPDATE chameleon_readings SET calibration_status = 'calibrated' WHERE array_id = ?\","
+            }
+          ],
+          "note": "No offline scenario reaches a cloud 200 (no live endpoint); TestChameleonRefreshReplace, TestChameleonRefreshMiss and TestChameleonRefreshRollback cover the persist. The probe shows the gate in front of it."
+        }
+      ]
+    },
+    {
+      "id": "outbox-recover",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/sync/outbox/recover",
+        "aliases": [],
+        "go": "edge/go/cmd/osi-edge/sync_recovery.go:25",
+        "goExcerpt": "func (b *backend) recoverOutbox("
+      },
+      "effects": [
+        "outbox-requeue"
+      ],
+      "boundary": "execute=true clears the rejection of selected repairable sync_outbox rows (UPDATE sync_outbox) and writes one sync_outbox_recovery_audit row each, so the sync worker delivers them again. The scan classes only INSERT INTO sync_outbox as an outbox sink, so this entry carries a label instead of outbox; reported to the scanner owner. A dry run writes nothing.",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present and valid",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15192",
+          "jsExcerpt": "if (!authHeader || !String(authHeader).startsWith('Bearer ')) {",
+          "go": "edge/go/cmd/osi-edge/sync_recovery.go:31",
+          "goExcerpt": "session, failure := auth.VerifyBearer(r.Header.Get(\"Authorization\"), time.Now().UnixMilli(), recentActuationsSecret)",
+          "order": 1,
+          "probe": "edge/harness/scenarios/item7-local-routes.json#recover-no-token",
+          "status": "ok"
+        },
+        {
+          "id": "admin",
+          "what": "Scoped: only a gateway admin may recover",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15192",
+          "jsExcerpt": "msg._recoveryActor = String(scope && scope.username || 'admin').trim() || 'admin';",
+          "go": "edge/go/cmd/osi-edge/sync_recovery.go:39",
+          "goExcerpt": "if problem := b.gatewayLocationAdmin(ctx, session); problem != nil {",
+          "order": 2,
+          "probe": "edge/harness/scenarios/item7-local-routes.json#recover-empty",
+          "status": "ok",
+          "note": "TestSyncRecoveryGuard covers the scoped refusal."
+        },
+        {
+          "id": "requeue",
+          "what": "Only execute=true rewrites rows, and only rows still undelivered with the repairable rejection and generation 0",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-rejection-recovery/index.js:215",
+          "jsExcerpt": "await tx.run('UPDATE sync_outbox SET rejected_at = NULL",
+          "go": "edge/go/cmd/osi-edge/sync_recovery.go:181",
+          "goExcerpt": "_, err = tx.ExecContext(ctx, `UPDATE sync_outbox SET rejected_at=NULL",
+          "order": 3,
+          "probe": "edge/harness/scenarios/item7-local-routes.json#recover-dry-run",
+          "status": "ok",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sync_recovery.go:44",
+              "excerpt": "execute := body.Value.Get(\"execute\").Bool"
+            }
+          ],
+          "note": "The probe is the dry run; TestSyncRecoveryReceipt, TestSyncRecoveryAudit and TestSyncRecoveryOnce cover the executed requeue."
         }
       ]
     },
@@ -4713,7 +5475,7 @@
           "what": "The heartbeat is published only while the gateway is linked (MQTT password present) and no account operation or restart is pending",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:1294",
           "jsExcerpt": "function accountCloudMessage({msg, node, global}) {",
-          "go": "edge/go/cmd/osi-edge/cloud_heartbeat.go:587",
+          "go": "edge/go/cmd/osi-edge/cloud_heartbeat.go:588",
           "goExcerpt": "\tif b.cloudLinked() {",
           "order": 1,
           "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25). Go tests the account operation and the diagnostic restart sentinel (cloudLinked); Node tests gatewayWorkBlocked, which also refuses while the account journal exists. Equal only if Go never publishes while the journal exists; not shown here."
@@ -5081,7 +5843,7 @@
           "status": "ok",
           "refs": [
             {
-              "at": "edge/go/internal/ingest/ingest.go:180",
+              "at": "edge/go/internal/ingest/ingest.go:184",
               "excerpt": "token := client.Publish(topic, 0, false, payload)"
             }
           ]
@@ -5091,7 +5853,7 @@
           "what": "Local broker disconnected: the attempt is still recorded, nothing is sent and nothing is kept for a reconnect, as the pinned Node-RED mqtt out node drops a publish while disconnected",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:12889-12895",
           "jsExcerpt": "\"id\": \"sdi12-identify-mqtt-out\",",
-          "go": "edge/go/internal/ingest/ingest.go:177",
+          "go": "edge/go/internal/ingest/ingest.go:181",
           "goExcerpt": "if client == nil || !client.IsConnectionOpen() {",
           "order": 6,
           "probe": "edge/harness/scenarios/sdi12-commissioning.json#identify-route",

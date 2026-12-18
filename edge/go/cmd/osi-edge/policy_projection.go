@@ -12,8 +12,9 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-// Only injected on disposable recording backends. The clock probe is
-// independent of the evaluation and editor qualification providers.
+// wireStockRoutes injects the stock publisher (stockPolicyPublisher);
+// recording backends inject their own. The clock probe is independent of the
+// evaluation and editor qualification providers.
 type policyPublisher struct {
 	now     func() time.Time
 	clock   func() jsvalue.Value
@@ -34,7 +35,7 @@ var projectionSpecs = []projectionSpec{
 // Publication cannot roll back the original mutation. A nil set reconciles
 // every current and previously published key, including deleted sources.
 func (b *backend) publishPolicyKeys(ctx context.Context, keys *projectionKeys) {
-	if b.recordValve == nil || b.projections == nil {
+	if b.projections == nil {
 		return
 	}
 	if err := b.projections.publish(ctx, b.db, keys); err != nil && b.projections.warn != nil {
@@ -46,6 +47,14 @@ func (pub *policyPublisher) publish(ctx context.Context, db *farmDB, keys *proje
 	defer jsvalue.CatchConversion(&err)
 	if pub.now == nil {
 		return errors.New("projection time required")
+	}
+	// Both 0.9 callers read runtimeClockStatus once and hand every key the
+	// same status (replication.js readClock).
+	p := jsvalue.Property
+	clock := jsvalue.Obj(p("trusted", jsvalue.Bool(false)), p("reason", jsvalue.Str("clock_untrusted")))
+	if pub.clock != nil {
+		v := pub.clock()
+		clock = jsvalue.Obj(p("trusted", jsvalue.Bool(v.Get("trusted").Bool)), p("reason", projectionString(v.Get("reason"))))
 	}
 	for _, spec := range projectionSpecs {
 		var list []string
@@ -82,12 +91,6 @@ func (pub *policyPublisher) publish(ctx context.Context, db *farmDB, keys *proje
 			now := pub.now().UTC().Truncate(time.Millisecond)
 			if now.IsZero() {
 				return errors.New("invalid projection time")
-			}
-			p := jsvalue.Property
-			clock := jsvalue.Obj(p("trusted", jsvalue.Bool(false)), p("reason", jsvalue.Str("clock_untrusted")))
-			if pub.clock != nil {
-				v := pub.clock()
-				clock = jsvalue.Obj(p("trusted", jsvalue.Bool(v.Get("trusted").Bool)), p("reason", projectionString(v.Get("reason"))))
 			}
 			err = db.withImmediateTx(ctx, func(tx *farmConn) (e error) {
 				defer jsvalue.CatchConversion(&e)

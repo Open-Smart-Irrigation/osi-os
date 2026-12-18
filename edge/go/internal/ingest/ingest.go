@@ -62,6 +62,10 @@ type Service struct {
 	reports     map[uint16]*reportAttempts // pending or failed in this persistent MQTT session
 	deadLetters atomic.Uint64
 
+	// OnError, when set before Start, sees each handler error the worker
+	// logs, with the handler's name.
+	OnError func(name string, err error)
+
 	handlers  []named
 	onReceipt []named
 	deferred  string
@@ -379,6 +383,9 @@ func (s *Service) handle(h named, u Uplink) error {
 	err := run(s.ctx, h, u)
 	if err != nil && !(u.replay != nil && errors.Is(err, errReplay)) {
 		log.Printf("ingest %s: %v", h.name, err)
+		if s.OnError != nil {
+			s.OnError(h.name, err)
+		}
 	}
 	return err
 }

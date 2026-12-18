@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -322,4 +323,22 @@ func TestDeferredReplayExhaustsKeylessDeliveryAndAllowsPacketIDReuse(t *testing.
 			cancel(nil)
 		}
 	})
+}
+
+// OnError sees each handler error the worker logs, with the handler name,
+// including a thrown JS error; a replay marker on a replayed uplink is not
+// an error.
+func TestOnErrorSeesHandlerErrors(t *testing.T) {
+	s := New()
+	s.ctx = context.Background()
+	var seen []string
+	s.OnError = func(name string, err error) { seen = append(seen, name+": "+err.Error()) }
+	s.handle(named{"synthetic", func(context.Context, Uplink) error { return errors.New("synthetic failure") }}, Uplink{})
+	s.handle(named{"thrown", func(context.Context, Uplink) error {
+		panic(&jsvalue.JSError{Name: "TypeError", Message: "synthetic thrown"})
+	}}, Uplink{})
+	s.handle(named{"quiet", func(context.Context, Uplink) error { return nil }}, Uplink{})
+	if strings.Join(seen, "|") != "synthetic: synthetic failure|thrown: synthetic thrown" {
+		t.Fatal(seen)
+	}
 }

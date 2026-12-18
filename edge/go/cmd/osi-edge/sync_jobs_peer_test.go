@@ -374,7 +374,7 @@ func TestHeartbeatSnapshot(t *testing.T) {
 		t.Fatal("a snapshot before the first sample")
 	}
 	h := hbSample()
-	s.store(h, "", hbNow.Add(-time.Hour), hbNow)
+	s.store(h, "", heartbeatErrors{}, hbNow.Add(-time.Hour), hbNow)
 	at, fields, ok := s.snapshot()
 	if !ok || at != float64(hbNow.Add(-time.Hour).UnixMilli()) || jwrJSON(t, fields["schema_sig"]) != `"0123456789abcdef"` {
 		t.Fatal("snapshot", at, ok)

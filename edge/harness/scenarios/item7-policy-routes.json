@@ -1,0 +1,184 @@
+{
+  "name": "item7-policy-routes",
+  "description": "Item 7: the five conditional policy routes on a fresh gateway, without a recorder. Reads are served; enabling a policy is refused before any write or radio call; retry-valve sends the clear revision through the ChirpStack stand-in and reports a refused flush as a FAILED revision; pause cancels each active conditional open through the valve cancellation path (a never-sent open locally, an accepted open by a whole-queue flush answered handed_off). A UC512 is never a policy valve. Synthetic devices only.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "create-zone",
+      "http": {
+        "method": "POST",
+        "path": "/api/irrigation-zones",
+        "auth": "token",
+        "body": {
+          "name": "Policy zone",
+          "timezone": "Europe/Zurich"
+        }
+      }
+    },
+    {
+      "id": "seed-devices",
+      "why": "An owned STREGA valve and a UC512 controller without ChirpStack provisioning; UC512 control stays held.",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,created_at,updated_at,claimed_at,current_state,target_state) VALUES ('A840410000000002','Valve east','STREGA_VALVE',1,1,'2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','CLOSED','CLOSED'),('A840410000000006','Controller','MILESIGHT_UC512',1,1,'2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z',NULL,NULL);"
+    },
+    {
+      "id": "fresh-fixture-clocks",
+      "why": "Mark the valve clock fresh so no clock sync joins the plan traffic.",
+      "sql": "INSERT INTO valve_settings(device_eui,strega_generation,last_clock_sync_queued_at) VALUES ('A840410000000002','GEN1',strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+      "id": "seed-policy",
+      "why": "A disabled policy with one conditional weekly schedule on the valve.",
+      "sql": "INSERT INTO irrigation_policies(policy_uuid,zone_uuid,condition_json,timezone,enabled) SELECT 'synthetic-item7-policy',zone_uuid,'{\"kind\":\"SWT\",\"sources\":[]}','UTC',0 FROM irrigation_zones WHERE id=1; INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,weekdays_mask,start_time,duration_minutes,timezone,condition_policy_uuid) VALUES ('66666666-6666-4666-8666-666666666666','A840410000000002','WEEKLY',1,'07:00',10,'UTC','synthetic-item7-policy')"
+    },
+    {
+      "id": "policy-get-no-token",
+      "http": {
+        "method": "GET",
+        "path": "/api/irrigation-zones/1/irrigation-policy"
+      }
+    },
+    {
+      "id": "policy-get",
+      "http": {
+        "method": "GET",
+        "path": "/api/irrigation-zones/1/irrigation-policy",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "policy-options",
+      "http": {
+        "method": "OPTIONS",
+        "path": "/api/irrigation-zones/1/irrigation-policy"
+      }
+    },
+    {
+      "id": "policy-decisions",
+      "http": {
+        "method": "GET",
+        "path": "/api/irrigation-zones/1/irrigation-policy/decisions",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "policy-enable-refused",
+      "http": {
+        "method": "PUT",
+        "path": "/api/irrigation-zones/1/irrigation-policy",
+        "auth": "token",
+        "body": {
+          "expected_policy_version": 1,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": "retry-uc512",
+      "http": {
+        "method": "POST",
+        "path": "/api/irrigation-zones/1/irrigation-policy/retry-valve",
+        "auth": "token",
+        "body": {
+          "device_eui": "A840410000000006"
+        }
+      }
+    },
+    {
+      "id": "retry-valve",
+      "http": {
+        "method": "POST",
+        "path": "/api/irrigation-zones/1/irrigation-policy/retry-valve",
+        "auth": "token",
+        "body": {
+          "device_eui": "A840410000000002"
+        }
+      }
+    },
+    {
+      "id": "ack-retry-clear",
+      "why": "The valve acknowledges every push of the clear revision retry-valve sent, so the next editor read can persist readiness READY (TestPolicyEditorReadiness).",
+      "sql": "UPDATE valve_schedule_pushes SET state='ACKED' WHERE UPPER(device_eui)='A840410000000002' AND state='QUEUED'"
+    },
+    {
+      "id": "policy-get-ready",
+      "http": {
+        "method": "GET",
+        "path": "/api/irrigation-zones/1/irrigation-policy",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "retry-flush-unavailable",
+      "http": {
+        "method": "POST",
+        "path": "/api/irrigation-zones/1/irrigation-policy/retry-valve",
+        "auth": "token",
+        "body": {
+          "device_eui": "A840410000000002"
+        }
+      },
+      "radioFault": [
+        {
+          "rpc": "flushQueue",
+          "eui": "A840410000000002",
+          "code": 14,
+          "details": "synthetic queue RPC unavailable"
+        }
+      ]
+    },
+    {
+      "id": "seed-active-opens",
+      "why": "Two active conditional opens: one never sent, one accepted by ChirpStack with a queue id.",
+      "sql": "INSERT INTO valve_actuation_expectations(expectation_id,device_eui,zone_id,command_id,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,reconciliation_state,created_at,trigger,transport_json) VALUES ('synthetic-open-local','A840410000000002',1,'synthetic-command-1','2026-11-23T06:00:00.000Z',480,'2026-11-23T06:08:00.000Z','unknown','PENDING_OBSERVATION','2026-11-23T06:00:00.000Z','conditional','{}'),('synthetic-open-accepted','A840410000000002',1,'synthetic-command-2','2026-11-23T06:01:00.000Z',480,'2026-11-23T06:09:00.000Z','unknown','PENDING_OBSERVATION','2026-11-23T06:01:00.000Z','conditional','{\"phase\":\"ACCEPTED\",\"queue_id\":\"00000000-0000-4000-8000-000000000099\"}')"
+    },
+    {
+      "id": "pause",
+      "http": {
+        "method": "POST",
+        "path": "/api/irrigation-zones/1/irrigation-policy/pause",
+        "auth": "token",
+        "body": {}
+      }
+    },
+    {
+      "id": "policy-get-after-pause",
+      "http": {
+        "method": "GET",
+        "path": "/api/irrigation-zones/1/irrigation-policy",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "valve-schedules-after",
+      "http": {
+        "method": "GET",
+        "path": "/api/valves/A840410000000002/schedules",
+        "auth": "token"
+      }
+    }
+  ]
+}

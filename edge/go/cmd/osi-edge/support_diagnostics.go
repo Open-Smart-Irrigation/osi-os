@@ -129,7 +129,7 @@ func (rt *supportRuntime) health(now time.Time) jsvalue.Value {
 	p := jsvalue.Property
 	source, health := "gateway_health", rt.flow.Get("gateway_health")
 	if !health.Truthy() {
-		source, health = "edge_health", rt.globals.Get("edge_health")
+		source, health = "edge_health", rt.global("edge_health")
 	}
 	at := health.Get("at")
 	fresh := at.Kind == jsvalue.Number && !math.IsInf(at.Num, 0) && float64(now.UnixMilli())-at.Num < 180000
@@ -144,7 +144,7 @@ func (rt *supportRuntime) health(now time.Time) jsvalue.Value {
 		summary.Set(p(key, supportNumber(health.Get(key))))
 	}
 	summary.Set(p("fan_available", flag("fan_available")))
-	counts := rt.globals.Get("error_counts")
+	counts := rt.global("error_counts")
 	last := jsvalue.Nil()
 	if e := counts.Get("last"); e.Truthy() {
 		last = jsvalue.Obj(p("at", commandFirst(e.Get("at"))), p("src", commandFirst(e.Get("src"))), p("message", commandFirst(e.Get("message"))))

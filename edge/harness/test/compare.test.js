@@ -246,3 +246,104 @@ test('anchorTimeZone: a stamp is anchored on the zone\'s local day', () => {
   // A real one-day difference in the zone still goes red.
   assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-25T22:30:00Z'), '2026-11-26 00:00:00 GMT', zone)).pass, false);
 });
+
+// Field-scoped 64-hex values: a support request's random status_secret, its
+// stored SHA-256 and a projection's payload_hash (the SHA-256 of payload_json,
+// which itself is compared as JSON text). Numbered like other identities.
+const hexA = 'a'.repeat(63) + '1', hexB = 'b'.repeat(63) + '2', hexC = 'c'.repeat(63) + '3', hexD = 'd'.repeat(63) + '4';
+const hexCassette = (secret, digest, payloadHash, extra = {}) => ({ steps: [{
+  id: 's', kind: 'http',
+  response: { status: 201, headers: { 'content-type': 'application/json; charset=utf-8' }, bomUtf8: false, text: null,
+    json: { local_status: 'QUEUED', status_secret: secret } },
+  db: {
+    improvement_requests: { added: [{ __rowid: 1, status_secret_hash: digest }], removed: [], changed: [] },
+    conditional_irrigation_sync_projections: { added: [{ __rowid: 1, payload_hash: payloadHash, payload_json: '{"as_of":"2026-12-18T19:24:02.534Z","n":1}' }], removed: [], changed: [] },
+    device_data: { added: [{ __rowid: 1, ...extra }], removed: [], changed: [] },
+  },
+}] });
+test('status_secret, status_secret_hash and payload_hash: the same form with other values stays green', () => {
+  assert.strictEqual(compare(hexCassette(hexA, hexB, hexC), hexCassette(hexB, hexC, hexD)).pass, true);
+});
+test('status_secret, status_secret_hash and payload_hash: numbering and form still count', () => {
+  const a = hexCassette(hexA, hexB, hexC);
+  // One side reuses a value where the other has two distinct ones.
+  assert.strictEqual(compare(a, hexCassette(hexA, hexA, hexC)).pass, false);
+  for (const bad of [hexA.toUpperCase(), hexA.slice(1), hexA + '0', 'g' + hexA.slice(1), null, 7]) {
+    assert.strictEqual(compare(a, hexCassette(bad, hexB, hexC)).pass, false, 'secret ' + bad);
+    assert.strictEqual(compare(a, hexCassette(hexA, bad, hexC)).pass, false, 'digest ' + bad);
+    assert.strictEqual(compare(a, hexCassette(hexA, hexB, bad)).pass, false, 'payload_hash ' + bad);
+  }
+  // payload_json is still compared.
+  const b = hexCassette(hexB, hexC, hexD);
+  b.steps[0].db.conditional_irrigation_sync_projections.added[0].payload_json = '{"as_of":"2026-12-18T19:24:05.711Z","n":2}';
+  assert.strictEqual(compare(a, b).pass, false);
+});
+test('other 64-hex fields, uplink_key among them, stay exact', () => {
+  for (const key of ['uplink_key', 'hash', 'secret', 'payload_sha256']) {
+    assert.strictEqual(compare(hexCassette(hexA, hexB, hexC, { [key]: hexA }), hexCassette(hexA, hexB, hexC, { [key]: hexA })).pass, true, key);
+    assert.strictEqual(compare(hexCassette(hexA, hexB, hexC, { [key]: hexA }), hexCassette(hexA, hexB, hexC, { [key]: hexD })).pass, false, key);
+  }
+});
+test('a changed payload_hash keeps its field scope', () => {
+  const mk = (from, to) => ({ steps: [{ id: 's', kind: 'http', db: { conditional_irrigation_sync_projections: {
+    added: [], removed: [], changed: [{ __rowid: 1, cols: { payload_hash: { from, to } } }] } } }] });
+  assert.strictEqual(compare(mk(hexA, hexB), mk(hexC, hexD)).pass, true);
+  assert.strictEqual(compare(mk(hexA, hexB), mk(hexC, hexC.toUpperCase())).pass, false);
+  const uplink = (from, to) => ({ steps: [{ id: 's', kind: 'http', db: { device_data: {
+    added: [], removed: [], changed: [{ __rowid: 1, cols: { uplink_key: { from, to } } }] } } }] });
+  assert.strictEqual(compare(uplink(hexA, hexB), uplink(hexC, hexD)).pass, false);
+});
+
+// Header-scoped instant: the raw sensor download's file name.
+const disposition = (value, header = 'content-disposition') => ({ steps: [{ id: 's', kind: 'http',
+  response: { status: 200, headers: { 'content-type': 'text/csv; charset=utf-8', [header]: value }, bomUtf8: false, text: '', json: null } }] });
+const sensorName = (stamp) => `attachment; filename="sensordata_${stamp}.csv"`;
+test('the sensordata file name instant: the same form at another time stays green', () => {
+  assert.strictEqual(compare(disposition(sensorName('2026-12-18T19-23-35.594Z')), disposition(sensorName('2027-01-02T04-05-06.007Z'))).pass, true);
+});
+test('the sensordata file name instant: any other form or name goes red', () => {
+  const a = disposition(sensorName('2026-12-18T19-23-35.594Z'));
+  for (const b of [
+    sensorName('2026-12-18T19:23:35.594Z'), sensorName('2026-12-18T19-23-35Z'), sensorName('2026-12-18T19-23-35.59Z'),
+    sensorName('2026-12-18T19-23-35.594+00-00'), sensorName('2026-13-18T19-23-35.594Z'),
+    'attachment; filename="fieldtest_2026-12-18T19-23-41.318Z.csv"', 'attachment; filename=sensordata_2026-12-18T19-23-41.318Z.csv',
+    'inline; filename="sensordata_2026-12-18T19-23-41.318Z.csv"', sensorName('2026-12-18T19-23-41.318Z') + ' ',
+  ]) assert.strictEqual(compare(a, disposition(b)).pass, false, b);
+  // Only the content-disposition header carries the rule.
+  assert.strictEqual(compare(disposition(sensorName('2026-12-18T19-23-35.594Z'), 'location'), disposition(sensorName('2027-01-02T04-05-06.007Z'), 'location')).pass, false);
+});
+
+// Field-scoped work request event: event_uuid is exactly 'work-request-' plus
+// the lowercase request UUID, numbered with the request_id and aggregate_key.
+const workRequest = (requestId, eventUuid = 'work-request-' + requestId, key = 'event_uuid', aggregateKey = requestId) => ({ steps: [{
+  id: 's', kind: 'http',
+  response: { status: 201, headers: { 'content-type': 'application/json; charset=utf-8' }, bomUtf8: false, text: null,
+    json: { request_id: requestId, local_status: 'QUEUED' } },
+  db: {
+    improvement_requests: { added: [{ __rowid: 1, request_uuid: requestId }], removed: [], changed: [] },
+    sync_outbox: { added: [{ __rowid: 1, [key]: eventUuid, aggregate_type: 'WORK_REQUEST', aggregate_key: aggregateKey }], removed: [], changed: [] },
+  },
+}] });
+const reqA = '63c9309f-4a34-44f2-b7f3-93f844d07b6a', reqB = '1a660774-5d8b-4ecb-9442-d266d575198f', reqC = '0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11';
+test('work request event_uuid: the same request with another UUID stays green', () => {
+  assert.strictEqual(compare(workRequest(reqA), workRequest(reqB)).pass, true);
+});
+test('work request event_uuid: other prefix, upper case, wrong UUID or malformed suffix goes red', () => {
+  const a = workRequest(reqA);
+  for (const event of [
+    'work-requests-' + reqB, 'support-request-' + reqB, 'work-request:' + reqB, 'WORK-REQUEST-' + reqB, // other prefix
+    'work-request-' + reqB.toUpperCase(), // upper case
+    'work-request-' + reqC, // a UUID that is not this side's request
+    'work-request-' + reqB.slice(1), 'work-request-' + reqB + '0', 'work-request-' + reqB + '-1', 'work-request-' + reqB.replace(/-/g, ''),
+    'work-request-' + reqB.slice(0, 14) + '9' + reqB.slice(15), 'work-request-', reqB, // malformed suffix
+  ]) assert.strictEqual(compare(a, workRequest(reqB, event)).pass, false, event);
+  // aggregate_key must stay the same request too.
+  assert.strictEqual(compare(a, workRequest(reqB, undefined, undefined, reqC)).pass, false);
+});
+test('work request event_uuid: no other field carries the rule', () => {
+  for (const key of ['event_id', 'reason', 'entity_uuid']) {
+    assert.strictEqual(compare(workRequest(reqA, undefined, key), workRequest(reqB, undefined, key)).pass, false, key);
+  }
+  // Another prefixed UUID under event_uuid stays literal.
+  assert.strictEqual(compare(workRequest(reqA, 'zone-' + reqA), workRequest(reqB, 'zone-' + reqB)).pass, false);
+});

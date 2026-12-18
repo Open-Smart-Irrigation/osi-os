@@ -119,7 +119,7 @@ func itoaMS(at time.Time) string { return strconv.FormatInt(at.UnixMilli(), 10) 
 func TestHeartbeatDatabaseState(t *testing.T) {
 	hbFiles(t, nil)
 	s := &heartbeatState{gathered: hbSample(), gatheredTime: time.Now()}
-	s.overlayDatabaseState("database_damaged", hbNow)
+	s.overlayDatabaseState("database_damaged", heartbeatErrors{}, hbNow)
 	health := s.heartbeatHealth(hbNow)
 	jwrWant(t, health, `"database_damaged"`, "health_state")
 	jwrWant(t, health, `"0123456789abcdef"`, "schema_sig")
@@ -142,22 +142,22 @@ func TestHeartbeatDatabaseState(t *testing.T) {
 
 	// A sample older than 180 s is dropped; recent rejections degrade.
 	s = &heartbeatState{gathered: hbSample(), gatheredTime: time.Now().Add(-4 * time.Minute)}
-	s.overlayDatabaseState("database_checking", hbNow)
+	s.overlayDatabaseState("database_checking", heartbeatErrors{}, hbNow)
 	jwrWant(t, s.heartbeatHealth(hbNow), "null", "schema_sig")
 	sample := hbSample()
 	sample["sync_rejected_recent"] = jsvalue.Num(3)
 	s = &heartbeatState{gathered: sample, gatheredTime: time.Now()}
-	s.overlayDatabaseState("database_checking", hbNow)
+	s.overlayDatabaseState("database_checking", heartbeatErrors{}, hbNow)
 	jwrWant(t, s.heartbeatHealth(hbNow), `"degraded"`, "health_state")
 	hbFiles(t, map[string]string{payloadStatePath: `{"format":1,"state":"held"}`})
-	s.overlayDatabaseState("database_checking", hbNow)
+	s.overlayDatabaseState("database_checking", heartbeatErrors{}, hbNow)
 	jwrWant(t, s.heartbeatHealth(hbNow), `"held"`, "health_state")
-	s.overlayDatabaseState("", hbNow) // no database state: nothing laid over
+	s.overlayDatabaseState("", heartbeatErrors{}, hbNow) // no database state: nothing laid over
 	jwrWant(t, s.heartbeatHealth(hbNow), `"held"`, "health_state")
 
 	// A timed-out gather (all null) is no sample; the state still overlays.
 	s = &heartbeatState{}
-	s.store(allNullHealth(), "database_damaged", hbNow, hbNow)
+	s.store(allNullHealth(), "database_damaged", heartbeatErrors{}, hbNow, hbNow)
 	if s.gathered != nil {
 		t.Fatal("an all-null gather became a sample")
 	}
@@ -172,7 +172,7 @@ func TestHeartbeatGatherFiles(t *testing.T) {
 		rtcSysfsPath + "/hctosys":        "1\n",
 		edgeHealthDiskPath + "/.present": "",
 	})
-	h := gatherEdgeHealth(t.Context(), nil, hbNow)
+	h := gatherEdgeHealth(t.Context(), nil, hbNow, jsvalue.Nil())
 	for key, want := range map[string]string{"crash_count": "1", "crash_looping": "false", "rtc_present": "true", "clock_source": `"rtc"`, "health_state": `"healthy"`, "schema_sig": "null", "sync_linked": "null"} {
 		if got := jwrJSON(t, h[key]); got != want {
 			t.Errorf("%s = %s, want %s", key, got, want)
@@ -182,7 +182,7 @@ func TestHeartbeatGatherFiles(t *testing.T) {
 		t.Error("disk_free_pct", jwrJSON(t, pct))
 	}
 	hbFiles(t, map[string]string{rtcSysfsPath + "/since_epoch": "1000\n", payloadStatePath: `{"format":1,"state":"unverified"}`})
-	h = gatherEdgeHealth(t.Context(), nil, hbNow)
+	h = gatherEdgeHealth(t.Context(), nil, hbNow, jsvalue.Nil())
 	if jwrJSON(t, h["clock_source"]) != "null" || jwrJSON(t, h["rtc_present"]) != "true" || h["health_state"].MustString() != "unverified" {
 		t.Error("implausible RTC or payload state", jwrJSON(t, h["clock_source"]), h["health_state"].MustString())
 	}

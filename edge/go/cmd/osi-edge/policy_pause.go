@@ -90,12 +90,19 @@ func (b *backend) pausePolicy(ctx context.Context, a policyAccess, expected jsva
 	var cancellations []jsvalue.Value
 	var euis []string
 	status := 200
+	now := time.Now()
 	for _, row := range active {
 		eui := row.Get("device_eui").MustString()
-		if b.recordPolicy == nil {
-			return jsvalue.Value{}, policyRefusal(503, "transport_unavailable", "conditional policy pause requires the live valve transport to cancel pending actuation", jsvalue.Value{}, eui)
+		id := row.Get("expectation_id").MustString()
+		var result jsvalue.Value
+		// The 0.9 route always passes a transport; without a ChirpStack
+		// configuration its calls fail, so only an open never sent is
+		// cancelled and a flush answers uncertain.
+		if b.recordPolicy != nil {
+			result = b.recordPolicy(policyIntent{zoneUUID: a.uuid.jsString(), valveEUIs: []string{eui}, expectationID: id, reason: "conditional_policy_paused", wholeQueue: true})
+		} else if result, err = b.pauseCancellation(ctx, eui, id, now); err != nil {
+			return jsvalue.Value{}, err
 		}
-		result := b.recordPolicy(policyIntent{zoneUUID: a.uuid.jsString(), valveEUIs: []string{eui}, expectationID: row.Get("expectation_id").MustString(), reason: "conditional_policy_paused", wholeQueue: true})
 		if result.Get("pending").Truthy() || result.Get("transport_uncertain").Truthy() || result.Get("error").MustString() == "transport_uncertain" {
 			status = 202
 		}

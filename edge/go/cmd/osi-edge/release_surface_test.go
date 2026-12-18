@@ -64,7 +64,7 @@ func TestReleaseSurfaceWithheldRoutesAnswer404(t *testing.T) {
 			for _, authorization := range []string{"", farmer} {
 				// The router's own miss, not a handler's 404 body.
 				w := historyRequest(b, method, target, authorization)
-				if w.Code != http.StatusNotFound || w.Body.String() != "404 page not found\n" {
+				if !routerMiss(w, method, target) {
 					t.Errorf("%s %s (authorized=%t) = %d %q, want the router's 404",
 						method, target, authorization != "", w.Code, w.Body.String())
 				}
@@ -110,4 +110,19 @@ func TestReleaseSurfaceHistoryRouterCatchEnvelope(t *testing.T) {
 	w := httptest.NewRecorder()
 	historyRouterCatch(w, &jsvalue.JSError{Name: "TypeError", Message: "Cannot read properties of undefined (reading 'x')"})
 	historyCheck(t, w, http.StatusInternalServerError, `{"error":"Cannot read properties of undefined (reading 'x')"}`)
+}
+
+// expressEscape is escape-html, which Express's final handler applies.
+var expressEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#39;")
+
+// routerMiss reports the router's own 404: Express's final handler page
+// "Cannot <method> <path>" (no body for HEAD), not a handler's 404.
+func routerMiss(w *httptest.ResponseRecorder, method, target string) bool {
+	path, _, _ := strings.Cut(target, "?")
+	body := ""
+	if method != http.MethodHead {
+		body = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n</head>\n<body>\n<pre>Cannot " +
+			method + " " + expressEscape.Replace(path) + "</pre>\n</body>\n</html>\n"
+	}
+	return w.Code == http.StatusNotFound && w.Header().Get("Content-Type") == "text/html; charset=utf-8" && w.Body.String() == body
 }

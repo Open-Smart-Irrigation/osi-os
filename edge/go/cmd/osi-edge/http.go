@@ -22,18 +22,23 @@ import (
 )
 
 type backend struct {
-	supportReads     *supportRuntime  // Disposable snapshots only.
-	rawCSVNow        func() time.Time // Disposable raw downloads only.
-	todayLitersNow   func() time.Time // Disposable clock with the gateway process location.
-	chameleonRefresh *chameleonRefreshAdapter
-	watermarkWrites  bool // Opt in only on a disposable backend.
+	// wireStockRoutes sets supportReads, rawCSVNow, todayLitersNow,
+	// watermarkWrites and recoveryNow on the live backend.
+	supportReads   *supportRuntime
+	errorCounts    edgeErrorCounts // global.error_counts
+	rawCSVNow      func() time.Time
+	todayLitersNow func() time.Time // Clock in the gateway process location.
+	// The Field testing tab is disabled in 0.9: only tests open its download.
+	fieldTestCSV     bool
+	chameleonRefresh *chameleonRefreshAdapter // Bound with the shared cloud transport.
+	watermarkWrites  bool
 	// Explicit outbox cycles share one lease per backend.
 	outboxDelivery outboxDelivery
 	accountChanges *accountChanges
 	// cloudJobs runs the eight cloud timers; set by runActive only.
 	cloudJobs   *cloudJobs
-	forceSync   *forceAdapter    // Injected for disposable manual sync only.
-	recoveryNow func() time.Time // Injected only for disposable outbox recovery.
+	forceSync   *forceAdapter // Injected for disposable manual sync only.
+	recoveryNow func() time.Time
 
 	guiDir    string
 	db        *farmDB
@@ -42,7 +47,9 @@ type backend struct {
 	cloud     *cloudmqtt.Client
 	writes    sync.RWMutex
 	valves    valveWriters
-	// Only disposable backends inject a recorder. No live route or transport default.
+	// Only disposable backends inject a recorder. Without one, the valve
+	// settings and conditional policy routes use the ChirpStack queue under
+	// the valve writer.
 	recordValve         func(eui, action string, frames []planPush) error
 	projections         *policyPublisher
 	recordPolicy        func(policyIntent) jsvalue.Value
@@ -140,19 +147,22 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			allow += "," + methods
 		}
 	}
-	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.supportReads.canFile() {
+	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.supportReads != nil {
 		rt, p, allow, malformed = lookupIn(supportFileRoutes, r.Method, requestTargetPath(r))
 	}
-	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.supportReads != nil && b.supportReads.now != nil {
+	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.supportReads != nil {
 		rt, p, allow, malformed = lookupIn(supportReadRoutes, r.Method, requestTargetPath(r))
 	}
 	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.rawCSVNow != nil {
 		rt, p, allow, malformed = lookupIn(rawCSVRoutes, r.Method, requestTargetPath(r))
 	}
+	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.fieldTestCSV && b.rawCSVNow != nil {
+		rt, p, allow, malformed = lookupIn(fieldTestCSVRoutes, r.Method, requestTargetPath(r))
+	}
 	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.todayLitersNow != nil {
 		rt, p, allow, malformed = lookupIn(todayLitersRoutes, r.Method, requestTargetPath(r))
 	}
-	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.chameleonRefresh.enabled() {
+	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.chameleonRefresh != nil {
 		rt, p, allow, malformed = lookupIn(chameleonRefreshRoutes, r.Method, requestTargetPath(r))
 	}
 	// The account adapter is built complete (runActive, and the test rigs);
@@ -166,9 +176,6 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rt == nil && allow == "" && malformed == "" && b.recoveryNow != nil {
 		rt, p, allow, malformed = lookupIn(recoveryRoutes, r.Method, requestTargetPath(r))
 	}
-	if rt == nil && allow == "" && malformed == "" && b.recordValve != nil {
-		rt, p, allow, malformed = lookupIn(recordedValveRoutes, r.Method, requestTargetPath(r))
-	}
 	if malformed != "" {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
@@ -180,7 +187,9 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rt == nil {
-		http.NotFound(w, r)
+		// Express's final handler answers a path no route matched, as
+		// serveGUI does under /gui. A route's own 404 is unchanged.
+		guiHTML(w, r, http.StatusNotFound, "Error", "Cannot "+r.Method+" "+requestTargetPath(r))
 		return
 	}
 	switch b.signInGate(r) {

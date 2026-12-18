@@ -15,16 +15,26 @@ import (
 
 // The raw downloads at 86d3e16c have distinct access checks and share
 // fn_rows_to_csv's byte format. The SELECT aliases are the CSV headers.
-var rawCSVRoutes = []route{rawCSVRoute("sensordata"), rawCSVRoute("fieldtest")}
+var rawCSVRoutes = []route{rawCSVRoute("sensordata")}
+
+// The Field testing tab, and with it this download, is disabled in 0.9.
+var fieldTestCSVRoutes = []route{rawCSVRoute("fieldtest")}
+
+// rawCSVRefusal answers a sensor download 401, 403 or 500 as 0.9 does
+// (fn_build_sensor_sql_params' catch, fn_http500): JSON with only its
+// Content-Type, no CORS headers (as today-liters).
+func rawCSVRefusal(w http.ResponseWriter, status int, text string) {
+	sendJSON(w, status, jsvalue.Obj(jsvalue.Property("message", jsvalue.Str(text))))
+}
 
 func rawCSVRoute(name string) route {
 	field := name == "fieldtest"
 	fail := func(w http.ResponseWriter, _ *jsvalue.JSError) {
-		text := "Unable to export sensor data"
 		if field {
-			text = "Unable to export field test data"
+			message(w, 500, "Unable to export field test data")
+			return
 		}
-		message(w, 500, text)
+		rawCSVRefusal(w, 500, "Unable to export sensor data")
 	}
 	return route{method: "GET", segments: split("/download-" + name), catch: fail,
 		handler: func(b *backend, w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
@@ -38,7 +48,7 @@ func rawCSVRoute(name string) route {
 				if signedNullPayload(failure) || failure.Status >= 500 {
 					fail(w, nil)
 				} else {
-					message(w, failure.Status, failure.Message)
+					rawCSVRefusal(w, failure.Status, failure.Message)
 				}
 				return
 			}
@@ -52,7 +62,7 @@ func rawCSVRoute(name string) route {
 					if problem.status >= 500 {
 						fail(w, nil)
 					} else {
-						message(w, problem.status, problem.message)
+						rawCSVRefusal(w, problem.status, problem.message)
 					}
 					return
 				}

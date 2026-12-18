@@ -1,0 +1,312 @@
+{
+  "name": "item7-valve-settings",
+  "description": "Item 7: valve settings, schedule edit and delete, scheduler status and disable-all on a fresh gateway, without a recorder. Fixed plans flush the queue through the ChirpStack stand-in and stay pending for the valve tick; a conditional valve sends its status at once; a UC512 is refused before any write or radio call. Synthetic devices only.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "create-zone",
+      "http": {
+        "method": "POST",
+        "path": "/api/irrigation-zones",
+        "auth": "token",
+        "body": {
+          "name": "Plan zone",
+          "timezone": "Europe/Zurich"
+        }
+      }
+    },
+    {
+      "id": "seed-devices",
+      "why": "Owned STREGA valves and a UC512 controller without ChirpStack provisioning; UC512 control stays held.",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,created_at,updated_at,claimed_at,current_state,target_state) VALUES ('A840410000000002','Valve east','STREGA_VALVE',1,1,'2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','CLOSED','CLOSED'),('A840410000000008','Valve conditional','STREGA_VALVE',1,1,'2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','CLOSED','CLOSED'),('A840410000000006','Controller','MILESIGHT_UC512',1,1,'2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z',NULL,NULL);"
+    },
+    {
+      "id": "fresh-fixture-clocks",
+      "why": "Mark the valve clocks fresh so no clock sync joins the plan traffic.",
+      "sql": "INSERT INTO valve_settings(device_eui,last_clock_sync_queued_at) SELECT deveui,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM devices WHERE type_id='STREGA_VALVE'"
+    },
+    {
+      "id": "seed-weekly",
+      "why": "A fixed weekly schedule with a stable UUID for the edit routes.",
+      "sql": "INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,weekdays_mask,start_time,duration_minutes,timezone,label) VALUES ('55555555-5555-4555-8555-555555555555','A840410000000002','WEEKLY',1,'06:00',20,'UTC','Sunday')"
+    },
+    {
+      "id": "seed-conditional",
+      "why": "Bind a conditional weekly schedule to the second valve.",
+      "sql": "INSERT INTO irrigation_policies(policy_uuid,zone_uuid,condition_json,timezone) SELECT 'synthetic-item7-policy',zone_uuid,'{}','UTC' FROM irrigation_zones WHERE id=1; INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,weekdays_mask,start_time,duration_minutes,timezone,condition_policy_uuid) VALUES ('66666666-6666-4666-8666-666666666666','A840410000000008','WEEKLY',1,'07:00',10,'UTC','synthetic-item7-policy')"
+    },
+    {
+      "id": "settings-no-token",
+      "http": {
+        "method": "PUT",
+        "path": "/api/valves/A840410000000002/settings",
+        "body": {
+          "flow_rate_lpm": 6
+        }
+      }
+    },
+    {
+      "id": "settings-uc512",
+      "http": {
+        "method": "PUT",
+        "path": "/api/valves/A840410000000006/settings",
+        "auth": "token",
+        "body": {
+          "strega_generation": "GEN2"
+        }
+      }
+    },
+    {
+      "id": "status-uc512",
+      "http": {
+        "method": "POST",
+        "path": "/api/valves/A840410000000006/scheduler-status",
+        "auth": "token",
+        "body": {
+          "status": "DEACTIVATED"
+        }
+      }
+    },
+    {
+      "id": "schedule-put-uc512",
+      "http": {
+        "method": "PUT",
+        "path": "/api/valves/A840410000000006/schedules/55555555-5555-4555-8555-555555555555",
+        "auth": "token",
+        "body": {
+          "label": "x"
+        }
+      }
+    },
+    {
+      "id": "settings-invalid-generation",
+      "http": {
+        "method": "PUT",
+        "path": "/api/valves/A840410000000002/settings",
+        "auth": "token",
+        "body": {
+          "strega_generation": "GEN3"
+        }
+      }
+    },
+    {
+      "id": "settings-flow-rate",
+      "http": {
+        "method": "PUT",
+        "path": "/api/valves/A840410000000002/settings",
+        "auth": "token",
+        "body": {
+          "flow_rate_lpm": 6
+        }
+      }
+    },
+    {
+      "id": "settings-options",
+      "http": {
+        "method": "OPTIONS",
+        "path": "/api/valves/A840410000000002/settings"
+      }
+    },
+    {
+      "id": "schedule-put-weekly",
+      "http": {
+        "method": "PUT",
+        "path": "/api/valves/A840410000000002/schedules/55555555-5555-4555-8555-555555555555",
+        "auth": "token",
+        "body": {
+          "label": "Morning",
+          "duration_minutes": 25
+        }
+      }
+    },
+    {
+      "id": "status-invalid",
+      "http": {
+        "method": "POST",
+        "path": "/api/valves/A840410000000002/scheduler-status",
+        "auth": "token",
+        "body": {
+          "status": "sometimes"
+        }
+      }
+    },
+    {
+      "id": "status-pause",
+      "http": {
+        "method": "POST",
+        "path": "/api/valves/A840410000000002/scheduler-status",
+        "auth": "token",
+        "body": {
+          "status": "deactivated"
+        }
+      }
+    },
+    {
+      "id": "status-skip-flush-unavailable",
+      "http": {
+        "method": "POST",
+        "path": "/api/valves/A840410000000002/scheduler-status",
+        "auth": "token",
+        "body": {
+          "status": "skip_today"
+        }
+      },
+      "radioFault": [
+        {
+          "rpc": "flushQueue",
+          "eui": "A840410000000002",
+          "code": 14,
+          "details": "synthetic queue RPC unavailable"
+        }
+      ]
+    },
+    {
+      "id": "get-after-fixed",
+      "http": {
+        "method": "GET",
+        "path": "/api/valves/A840410000000002/schedules",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "schedule-delete-weekly",
+      "http": {
+        "method": "DELETE",
+        "path": "/api/valves/A840410000000002/schedules/55555555-5555-4555-8555-555555555555",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "schedule-delete-missing",
+      "http": {
+        "method": "DELETE",
+        "path": "/api/valves/A840410000000002/schedules/55555555-5555-4555-8555-555555555555",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "conditional-edit",
+      "http": {
+        "method": "PUT",
+        "path": "/api/valves/A840410000000008/schedules/66666666-6666-4666-8666-666666666666",
+        "auth": "token",
+        "body": {
+          "label": "revised"
+        }
+      }
+    },
+    {
+      "id": "conditional-pause",
+      "http": {
+        "method": "POST",
+        "path": "/api/valves/A840410000000008/scheduler-status",
+        "auth": "token",
+        "body": {
+          "status": "deactivated"
+        }
+      }
+    },
+    {
+      "id": "conditional-resume-pending",
+      "http": {
+        "method": "POST",
+        "path": "/api/valves/A840410000000008/scheduler-status",
+        "auth": "token",
+        "body": {
+          "status": "ACTIVE"
+        }
+      }
+    },
+    {
+      "id": "conditional-skip-enqueue-refused",
+      "http": {
+        "method": "POST",
+        "path": "/api/valves/A840410000000008/scheduler-status",
+        "auth": "token",
+        "body": {
+          "status": "skip_today"
+        }
+      },
+      "radioFault": [
+        {
+          "rpc": "enqueue",
+          "eui": "A840410000000008",
+          "code": 3,
+          "details": "synthetic enqueue refusal"
+        }
+      ]
+    },
+    {
+      "id": "get-conditional",
+      "http": {
+        "method": "GET",
+        "path": "/api/valves/A840410000000008/schedules",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "disable-all-no-token",
+      "http": {
+        "method": "POST",
+        "path": "/api/irrigation-zones/schedules/disable-all"
+      }
+    },
+    {
+      "id": "seed-zone-schedule",
+      "why": "A threshold schedule for disable-all to switch off.",
+      "sql": "INSERT INTO irrigation_schedules(irrigation_zone_id,trigger_metric,threshold_kpa) VALUES (1,'SWT_AVG',40)"
+    },
+    {
+      "id": "disable-all",
+      "http": {
+        "method": "POST",
+        "path": "/api/irrigation-zones/schedules/disable-all",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "disable-all-again",
+      "http": {
+        "method": "POST",
+        "path": "/api/irrigation-zones/schedules/disable-all",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "tick-after-disable",
+      "timer": "valve-clock-tick"
+    },
+    {
+      "id": "get-conditional-after-tick",
+      "http": {
+        "method": "GET",
+        "path": "/api/valves/A840410000000008/schedules",
+        "auth": "token"
+      }
+    }
+  ]
+}

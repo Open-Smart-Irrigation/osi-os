@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/chirpstack/chirpstack/api/go/v4/api"
@@ -34,6 +36,21 @@ func (f planFlushResult) failure() error {
 	}
 	return &scheduleError{status: 503, code: "transport_uncertain",
 		message: "Valve transport did not confirm the write", details: f.failureWire()}
+}
+
+// wire is dispatch.flushValveQueue's result object: failureWire for a flush
+// the transport did not confirm.
+func (f planFlushResult) wire() jsvalue.Value {
+	if !f.ok {
+		return f.failureWire()
+	}
+	p := jsvalue.Property
+	snapshot := f.intent.Get("captured_snapshot")
+	if snapshot.Kind == jsvalue.Undefined {
+		snapshot = jsvalue.Nil()
+	}
+	return jsvalue.Obj(p("ok", jsvalue.Bool(true)), p("phase", jsvalue.Str("UNKNOWN")), p("flush_id", jsvalue.Str(f.id)),
+		p("snapshot", snapshot), p("invalidated_queue_ids", jsvalue.Arr(f.invalidatedIDs...)), p("replayed", jsvalue.Bool(f.replayed)))
 }
 
 func (f planFlushResult) failureWire() jsvalue.Value {
@@ -260,7 +277,7 @@ func (b *backend) capturePlanFlush(ctx context.Context, eui string, radio *valve
 	intent.Set(p("read_started_at", jsvalue.Str(readStarted)))
 	intent.Set(p("read_completed_at", jsvalue.Str(readCompleted)))
 	intent.Set(p("capture_status", jsvalue.Str("COMPLETE")))
-	return b.savePlanFlush(ctx, eui, control, *intent)
+	return b.storePlanFlush(ctx, eui, control, *intent, true)
 }
 
 func (b *backend) finishPlanFlush(ctx context.Context, eui string, control jsvalue.Value, result planFlushResult, now time.Time) (planFlushResult, error) {
@@ -287,6 +304,13 @@ func (b *backend) finishPlanFlush(ctx context.Context, eui string, control jsval
 		return result, err
 	}
 	defer tx.Rollback()
+	// executeFlushIntent's owner updates and setFlushIntentTx re-read the
+	// stored control; the invalidation applies to it, not to the copy read
+	// before the RPC.
+	control, err = loadValveControl(ctx, tx, eui)
+	if err != nil {
+		return result, err
+	}
 	for _, owner := range intent.Get("owners").List {
 		queue := owner.Get("queue_id")
 		if err := invalidatePlanFlushOwner(ctx, tx, eui, result, &control, owner, now); err != nil {
@@ -395,17 +419,102 @@ func setPlanFlush(control *jsvalue.Value, intent jsvalue.Value) {
 	control.Set(jsvalue.Property("flushes", jsvalue.Arr(flushes[max(0, len(flushes)-20):]...)))
 }
 
+// savePlanFlush is dispatch.js setFlushIntentTx (with the opaque identity
+// write of ownerRecords and the opaque capture of captureRemoteQueueOwners):
+// it re-reads the stored control in its transaction and applies only the
+// flush's own changes, so a change made meanwhile is kept. control becomes
+// the stored result.
 func (b *backend) savePlanFlush(ctx context.Context, eui string, control *jsvalue.Value, intent jsvalue.Value) error {
-	setPlanFlush(control, intent)
+	return b.storePlanFlush(ctx, eui, control, intent, false)
+}
+
+// storePlanFlush is savePlanFlush; captured marks the write after a
+// successful queue read, which always stores opaque (captureRemoteQueueOwners,
+// dispatch.js:1716-1720, even as []).
+func (b *backend) storePlanFlush(ctx context.Context, eui string, control *jsvalue.Value, intent jsvalue.Value, captured bool) error {
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := writeValveControl(ctx, tx, eui, *control); err != nil {
+	fresh, err := loadValveControl(ctx, tx, eui)
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	mergePlanFlushOpaque(&fresh, *control, intent, eui, captured)
+	setPlanFlush(&fresh, intent)
+	if err := writeValveControl(ctx, tx, eui, fresh); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	*control = fresh
+	return nil
+}
+
+// mergePlanFlushOpaque applies to the stored opaque list what the flush did
+// to its owners in memory: the identity ownerRecords gives a legacy entry
+// (owner_id only when it has neither id, device_eui when missing) and the
+// remote entries this flush captured, added only when no entry has the id.
+// After a successful queue read (captured) the list is stored even when
+// nothing changed, as [] when the control had none; a failed read leaves it.
+func mergePlanFlushOpaque(fresh *jsvalue.Value, memory, intent jsvalue.Value, eui string, captured bool) {
+	p := jsvalue.Property
+	stored := fresh.Get("opaque").List
+	held := memory.Get("opaque").List
+	flushID := intent.Get("flush_id").MustString()
+	changed := false
+	for _, owner := range intent.Get("owners").List {
+		if owner.Get("type").MustString() != "opaque" {
+			continue
+		}
+		id := owner.Get("id").MustString()
+		matches := func(entry jsvalue.Value) bool {
+			return entry.Get("owner_id").MustString() == id || entry.Get("queue_id").MustString() == id
+		}
+		index := slices.IndexFunc(stored, matches)
+		if index < 0 {
+			if i, ok := planSyntheticOpaqueIndex(id, eui); ok && i < len(stored) &&
+				!stored[i].Get("owner_id").Truthy() && !stored[i].Get("queue_id").Truthy() {
+				index = i
+			}
+		}
+		if index >= 0 {
+			entry := stored[index]
+			if !entry.Get("owner_id").Truthy() && !entry.Get("queue_id").Truthy() {
+				entry.Set(p("owner_id", jsvalue.Str(id)))
+				changed = true
+			}
+			if !entry.Get("device_eui").Truthy() {
+				entry.Set(p("device_eui", jsvalue.Str(eui)))
+				changed = true
+			}
+			stored[index] = entry
+			continue
+		}
+		if i := slices.IndexFunc(held, matches); i >= 0 && held[i].Get("captured_by_flush").MustString() == flushID {
+			stored = append(stored, held[i])
+			changed = true
+		}
+	}
+	if changed || captured {
+		if stored == nil {
+			stored = []jsvalue.Value{}
+		}
+		fresh.Set(p("opaque", jsvalue.Arr(stored...)))
+	}
+}
+
+// planSyntheticOpaqueIndex reads the index of ownerRecords' synthetic id
+// `opaque:${eui}:${index}`.
+func planSyntheticOpaqueIndex(id, eui string) (int, bool) {
+	rest, ok := strings.CutPrefix(id, "opaque:"+eui+":")
+	if !ok {
+		return 0, false
+	}
+	i, err := strconv.Atoi(rest)
+	return i, err == nil && i >= 0 && strconv.Itoa(i) == rest
 }
 
 func (b *backend) planQueueOwners(ctx context.Context, eui string, control *jsvalue.Value) ([]planQueueOwner, error) {
@@ -502,42 +611,60 @@ func (b *backend) savePlanControl(ctx context.Context, eui string, control jsval
 }
 
 func (b *backend) planConversionConflict(ctx context.Context, eui string, now time.Time) (jsvalue.Value, error) {
+	id, _, err := b.planConversionConflictRow(ctx, eui, now)
+	return id, err
+}
+
+// planConversionConflictRow also returns the owner that blocks: the
+// expectation or occurrence row, or {command_id, transport_phase} for an
+// opaque frame, as findConflict returns it.
+func (b *backend) planConversionConflictRow(ctx context.Context, eui string, now time.Time) (jsvalue.Value, jsvalue.Value, error) {
+	return b.planConversionConflictRowSkip(ctx, eui, now, nil)
+}
+
+// planConversionConflictRowSkip is planConversionConflictRow without the
+// expectations skip names; a nil skip passes over none.
+func (b *backend) planConversionConflictRowSkip(ctx context.Context, eui string, now time.Time, skip func(row, state jsvalue.Value) bool) (jsvalue.Value, jsvalue.Value, error) {
+	var none jsvalue.Value
 	rows, err := queryZones(ctx, b.db, `SELECT * FROM valve_actuation_expectations WHERE UPPER(device_eui)=? ORDER BY rowid DESC`, eui)
 	if err != nil {
-		return jsvalue.Value{}, err
+		return none, none, err
 	}
 	for _, row := range rows {
 		state, err := valveStoredJSON(row.Get("transport_json").OrEmpty().MustString())
 		if err != nil {
-			return jsvalue.Value{}, err
+			return none, none, err
+		}
+		if skip != nil && skip(row, state) {
+			continue
 		}
 		reconciliation := row.Get("reconciliation_state").MustString()
 		deadline := valveInstant(zoneFallback(row.Get("reservation_end_at"), row.Get("expected_close_at")).MustString())
 		if planOwnerBlocks("expectation", row, state) || (state.Get("effect_snapshot").Kind == jsvalue.Undefined &&
 			(reconciliation == "PENDING_OBSERVATION" || reconciliation == "OBSERVED_RUNNING" || deadline.After(now))) {
-			return zoneFallback(row.Get("command_id"), zoneFallback(row.Get("expectation_id"), jsvalue.Str("active_open"))), nil
+			return zoneFallback(row.Get("command_id"), zoneFallback(row.Get("expectation_id"), jsvalue.Str("active_open"))), row, nil
 		}
 	}
-	var command sql.NullString
-	err = b.db.QueryRowContext(ctx, `SELECT command_id FROM irrigation_occurrences WHERE UPPER(device_eui)=?
-		AND command_id IS NOT NULL AND state IN ('RESERVED','ATTEMPTED','SENT','UNKNOWN') LIMIT 1`, eui).Scan(&command)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return jsvalue.Value{}, err
+	occurrences, err := queryZones(ctx, b.db, `SELECT * FROM irrigation_occurrences WHERE UPPER(device_eui)=?
+		AND command_id IS NOT NULL AND state IN ('RESERVED','ATTEMPTED','SENT','UNKNOWN') LIMIT 1`, eui)
+	if err != nil {
+		return none, none, err
 	}
-	if command.Valid {
-		return jsvalue.Str(command.String), nil
+	if len(occurrences) > 0 {
+		return occurrences[0].Get("command_id"), occurrences[0], nil
 	}
 	control, err := loadValveControl(ctx, b.db, eui)
 	if err != nil {
-		return jsvalue.Value{}, err
+		return none, none, err
 	}
 	for _, entry := range control.Get("opaque").List {
 		port := zoneFallback(entry.Get("fPort"), entry.Get("fport")).MustNumber()
 		data, _ := base64.StdEncoding.DecodeString(zoneFallback(entry.Get("data"), entry.Get("payload")).MustString())
 		if planOwnerBlocks("opaque", entry, entry) &&
 			(port != port || port == 2 || port == 28 || (port == 27 && (len(data) == 0 || data[0] == 0x31))) {
-			return zoneFallback(entry.Get("queue_id"), jsvalue.Str("active_open")), nil
+			p := jsvalue.Property
+			return zoneFallback(entry.Get("queue_id"), jsvalue.Str("active_open")), jsvalue.Obj(p("command_id", entry.Get("queue_id")), p("transport_phase", entry.Get("phase"))), nil
 		}
 	}
-	return jsvalue.Value{}, nil
+	return none, none, nil
 }

@@ -1,0 +1,239 @@
+{
+  "name": "item7-local-routes",
+  "description": "Item 7: the local routes opened in stock Go on a fresh gateway: raw sensor CSV, today's liters, support list and filing, outbox recovery dry run and refusal, and WATERMARK calibration PUT and DELETE. The disabled Field testing download stays unreachable. Synthetic devices and readings only.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed-devices",
+      "why": "Owned synthetic devices without ChirpStack provisioning.",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at) VALUES ('A840410000000002','Valve east','STREGA_VALVE',1,'2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z'),('A840410000000003','Probe','DRAGINO_LSN50',1,'2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z');"
+    },
+    {
+      "id": "seed-readings",
+      "why": "Two fixed synthetic readings for the raw download.",
+      "sql": "INSERT INTO device_data(deveui,recorded_at,swt_1,bat_v) VALUES ('A840410000000003','2026-01-02T03:04:05.000Z',42.5,3.6),('A840410000000003','2026-01-02T04:04:05.000Z',43,3.6)"
+    },
+    {
+      "id": "sensordata-no-token",
+      "http": {
+        "method": "GET",
+        "path": "/download-sensordata"
+      }
+    },
+    {
+      "id": "sensordata",
+      "http": {
+        "method": "GET",
+        "path": "/download-sensordata",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "fieldtest-disabled",
+      "http": {
+        "method": "GET",
+        "path": "/download-fieldtest",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "today-liters-no-token",
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/devices/A840410000000002/today-liters"
+      }
+    },
+    {
+      "id": "today-liters",
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/devices/A840410000000002/today-liters",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "support-list-empty",
+      "http": {
+        "method": "GET",
+        "path": "/api/improvement-requests",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "support-file-invalid",
+      "http": {
+        "method": "POST",
+        "path": "/api/improvement-requests",
+        "auth": "token",
+        "body": {
+          "type": "BUG",
+          "title": "",
+          "description": ""
+        }
+      }
+    },
+    {
+      "id": "support-file",
+      "http": {
+        "method": "POST",
+        "path": "/api/improvement-requests",
+        "auth": "token",
+        "body": {
+          "type": " BUG ",
+          "severity": "Idea",
+          "area": "SYNC",
+          "title": "Issue",
+          "description": "Synthetic request",
+          "consent_public": true
+        }
+      }
+    },
+    {
+      "id": "support-list",
+      "http": {
+        "method": "GET",
+        "path": "/api/improvement-requests",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "recover-no-token",
+      "http": {
+        "method": "POST",
+        "path": "/api/sync/outbox/recover",
+        "body": {
+          "eventUuids": [
+            "11111111-1111-4111-8111-111111111111"
+          ]
+        }
+      }
+    },
+    {
+      "id": "recover-empty",
+      "http": {
+        "method": "POST",
+        "path": "/api/sync/outbox/recover",
+        "auth": "token",
+        "body": []
+      }
+    },
+    {
+      "id": "recover-dry-run",
+      "http": {
+        "method": "POST",
+        "path": "/api/sync/outbox/recover",
+        "auth": "token",
+        "body": {
+          "eventUuids": [
+            "11111111-1111-4111-8111-111111111111"
+          ]
+        }
+      }
+    },
+    {
+      "id": "calibration-put-no-token",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000003/watermark/calibration",
+        "body": {
+          "pullup_1_ohm": 40000
+        }
+      }
+    },
+    {
+      "id": "calibration-put",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000003/watermark/calibration",
+        "auth": "token",
+        "body": {
+          "pullup_1_ohm": 40000,
+          "pulldown_1_ohm": 40000,
+          "series_fwd_1_ohm": 0,
+          "series_rev_1_ohm": 0,
+          "pullup_2_ohm": 40000,
+          "pulldown_2_ohm": 40000,
+          "series_fwd_2_ohm": 0,
+          "series_rev_2_ohm": 0,
+          "measured_at": "2026-05-01T02:00:00+02:00",
+          "method": "synthetic bench",
+          "expected_sync_version": 0
+        }
+      }
+    },
+    {
+      "id": "calibration-put-stale",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000003/watermark/calibration",
+        "auth": "token",
+        "body": {
+          "pullup_1_ohm": 41000,
+          "pulldown_1_ohm": 40000,
+          "series_fwd_1_ohm": 0,
+          "series_rev_1_ohm": 0,
+          "pullup_2_ohm": 40000,
+          "pulldown_2_ohm": 40000,
+          "series_fwd_2_ohm": 0,
+          "series_rev_2_ohm": 0,
+          "expected_sync_version": 0
+        }
+      }
+    },
+    {
+      "id": "calibration-get",
+      "http": {
+        "method": "GET",
+        "path": "/api/devices/A840410000000003/watermark/calibration",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "calibration-options",
+      "http": {
+        "method": "OPTIONS",
+        "path": "/api/devices/A840410000000003/watermark/calibration"
+      }
+    },
+    {
+      "id": "calibration-delete",
+      "http": {
+        "method": "DELETE",
+        "path": "/api/devices/A840410000000003/watermark/calibration?expected_sync_version=1",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "calibration-delete-again",
+      "http": {
+        "method": "DELETE",
+        "path": "/api/devices/A840410000000003/watermark/calibration?expected_sync_version=1",
+        "auth": "token"
+      }
+    }
+  ]
+}

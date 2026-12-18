@@ -1,6 +1,6 @@
 {
   "schema": "osi-node-inventory-gaps/2",
-  "version": 5,
+  "version": 7,
   "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
   "pins": {
     "node": {
@@ -486,125 +486,8 @@
       ]
     }
   },
-  "findings": [
-    {
-      "id": "dead-code provision.credentialProtectedKeys",
-      "kind": "dead-code",
-      "at": "edge/go/internal/provision/credentials_env.go:46",
-      "reason": "credentialProtectedKeys says it mirrors nodeRedEnvProtected (edge/go/cmd/osi-edge/node_red_env.go:19-28) but lacks DEVICE_MQTT_PASSWORD, which that list and settings.js protectedKeys carry (#766), and no Go code reads it",
-      "action": "sync it with nodeRedEnvProtected or remove it; inventory only, no Go edit in this batch",
-      "present": [
-        {
-          "at": "edge/go/internal/provision/credentials_env.go:46",
-          "text": "var credentialProtectedKeys = map[string]bool{"
-        },
-        {
-          "at": "edge/go/cmd/osi-edge/node_red_env.go:27",
-          "text": "\"DEVICE_MQTT_PASSWORD\": true,"
-        }
-      ],
-      "absent": [
-        {
-          "at": "edge/go/internal/provision/credentials_env.go:46",
-          "text": "\"DEVICE_MQTT_PASSWORD\""
-        }
-      ],
-      "refs": {
-        "credentialProtectedKeys": 1
-      }
-    }
-  ],
+  "findings": [],
   "gaps": [
-    {
-      "id": "http PUT /api/irrigation-zones/:id/irrigation-policy",
-      "family": "http",
-      "category": "test-only",
-      "node": "conditional-policy-put-http",
-      "source": "flows.json#conditional-policy-put-http (Dendrometer Analytics)",
-      "reason": "Go has this route only in the gated table recordedValveRoutes (edge/go/cmd/osi-edge/valve_settings.go:17); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:169, which needs b.recordValve, and no stock Go code assigns it",
-      "plan": "item 7: valve settings, schedules and policy"
-    },
-    {
-      "id": "http GET /api/irrigation-zones/:id/irrigation-policy",
-      "family": "http",
-      "category": "test-only",
-      "node": "conditional-policy-get-http",
-      "source": "flows.json#conditional-policy-get-http (Dendrometer Analytics)",
-      "reason": "Go has this route only in the gated table recordedValveRoutes (edge/go/cmd/osi-edge/valve_settings.go:17); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:169, which needs b.recordValve, and no stock Go code assigns it",
-      "plan": "item 7: valve settings, schedules and policy"
-    },
-    {
-      "id": "http GET /api/irrigation-zones/:id/irrigation-policy/decisions",
-      "family": "http",
-      "category": "test-only",
-      "node": "conditional-policy-decisions-http",
-      "source": "flows.json#conditional-policy-decisions-http (Dendrometer Analytics)",
-      "reason": "Go has this route only in the gated table recordedValveRoutes (edge/go/cmd/osi-edge/valve_settings.go:17); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:169, which needs b.recordValve, and no stock Go code assigns it",
-      "plan": "item 7: valve settings, schedules and policy"
-    },
-    {
-      "id": "http POST /api/irrigation-zones/:id/irrigation-policy/pause",
-      "family": "http",
-      "category": "test-only",
-      "node": "conditional-policy-pause-http",
-      "source": "flows.json#conditional-policy-pause-http (Dendrometer Analytics)",
-      "reason": "Go has this route only in the gated table recordedValveRoutes (edge/go/cmd/osi-edge/valve_settings.go:17); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:169, which needs b.recordValve, and no stock Go code assigns it",
-      "plan": "item 7: valve settings, schedules and policy"
-    },
-    {
-      "id": "http POST /api/irrigation-zones/:id/irrigation-policy/retry-valve",
-      "family": "http",
-      "category": "test-only",
-      "node": "conditional-policy-retry-http",
-      "source": "flows.json#conditional-policy-retry-http (Dendrometer Analytics)",
-      "reason": "Go has this route only in the gated table recordedValveRoutes (edge/go/cmd/osi-edge/valve_settings.go:17); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:169, which needs b.recordValve, and no stock Go code assigns it",
-      "plan": "item 7: valve settings, schedules and policy"
-    },
-    {
-      "id": "http POST /api/irrigation-zones/schedules/disable-all",
-      "family": "http",
-      "category": "test-only",
-      "node": "settings-disable-schedules-http",
-      "source": "flows.json#settings-disable-schedules-http (Device Management)",
-      "reason": "Go has this route only in the gated table recordedValveRoutes (edge/go/cmd/osi-edge/valve_settings.go:17); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:169, which needs b.recordValve, and no stock Go code assigns it",
-      "plan": "item 7: valve settings, schedules and policy"
-    },
-    {
-      "id": "http PUT /api/valves/:deveui/schedules/:uuid",
-      "family": "http",
-      "category": "test-only",
-      "node": "valve-schedule-put-http",
-      "source": "flows.json#valve-schedule-put-http (Valve Control)",
-      "reason": "Go has this route only in the gated table recordedValveRoutes (edge/go/cmd/osi-edge/valve_settings.go:17); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:169, which needs b.recordValve, and no stock Go code assigns it",
-      "plan": "item 7: valve settings, schedules and policy"
-    },
-    {
-      "id": "http DELETE /api/valves/:deveui/schedules/:uuid",
-      "family": "http",
-      "category": "test-only",
-      "node": "valve-schedule-delete-http",
-      "source": "flows.json#valve-schedule-delete-http (Valve Control)",
-      "reason": "Go has this route only in the gated table recordedValveRoutes (edge/go/cmd/osi-edge/valve_settings.go:17); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:169, which needs b.recordValve, and no stock Go code assigns it",
-      "plan": "item 7: valve settings, schedules and policy"
-    },
-    {
-      "id": "http POST /api/valves/:deveui/scheduler-status",
-      "family": "http",
-      "category": "test-only",
-      "node": "valve-scheduler-status-post-http",
-      "source": "flows.json#valve-scheduler-status-post-http (Valve Control)",
-      "reason": "Go has this route only in the gated table recordedValveRoutes (edge/go/cmd/osi-edge/valve_settings.go:17); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:169, which needs b.recordValve, and no stock Go code assigns it",
-      "plan": "item 7: valve settings, schedules and policy"
-    },
-    {
-      "id": "http PUT /api/valves/:deveui/settings",
-      "family": "http",
-      "category": "test-only",
-      "node": "valve-settings-put-http",
-      "source": "flows.json#valve-settings-put-http (Valve Control)",
-      "reason": "Go has this route only in the gated table recordedValveRoutes (edge/go/cmd/osi-edge/valve_settings.go:17); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:169, which needs b.recordValve, and no stock Go code assigns it",
-      "plan": "item 7: valve settings, schedules and policy"
-    },
     {
       "id": "http POST /api/sync/force",
       "family": "http",
@@ -613,87 +496,6 @@
       "source": "flows.json#sync-force-http (OSI-Server Cloud Integration)",
       "reason": "Go has this route only in the gated table forceRoutes (edge/go/cmd/osi-edge/sync_force.go:23); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:163, which needs b.forceEnabled(), that is b.accountChanges and b.forceSync; runActive assigns b.accountChanges (edge/go/cmd/osi-edge/account_production.go, wireCloud), and no stock Go code assigns b.forceSync",
       "plan": "item 7: force sync, recover"
-    },
-    {
-      "id": "http POST /api/sync/outbox/recover",
-      "family": "http",
-      "category": "test-only",
-      "node": "sync-outbox-recover-http",
-      "source": "flows.json#sync-outbox-recover-http (OSI-Server Cloud Integration)",
-      "reason": "Go has this route only in the gated table recoveryRoutes (edge/go/cmd/osi-edge/sync_recovery.go:20); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:166, which needs b.recoveryNow, and no stock Go code assigns it",
-      "plan": "item 7: force sync, recover"
-    },
-    {
-      "id": "http PUT /api/devices/:deveui/watermark/calibration",
-      "family": "http",
-      "category": "test-only",
-      "node": "watermark-cal-put-http",
-      "source": "flows.json#watermark-cal-put-http (Device Management)",
-      "reason": "Go has this route only in the gated table watermarkWriteRoutes (edge/go/cmd/osi-edge/watermark_calibration_write.go:17); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:135, which needs b.watermarkWrites, and no stock Go code assigns it",
-      "plan": "item 7: calibration"
-    },
-    {
-      "id": "http DELETE /api/devices/:deveui/watermark/calibration",
-      "family": "http",
-      "category": "test-only",
-      "node": "watermark-cal-delete-http",
-      "source": "flows.json#watermark-cal-delete-http (Device Management)",
-      "reason": "Go has this route only in the gated table watermarkWriteRoutes (edge/go/cmd/osi-edge/watermark_calibration_write.go:17); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:135, which needs b.watermarkWrites, and no stock Go code assigns it",
-      "plan": "item 7: calibration"
-    },
-    {
-      "id": "http GET /api/improvement-requests",
-      "family": "http",
-      "category": "test-only",
-      "node": "improvement-requests-get-http",
-      "source": "flows.json#improvement-requests-get-http (System Admin)",
-      "reason": "Go has this route only in the gated table supportReadRoutes (edge/go/cmd/osi-edge/support_reads.go:27); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:146, which needs b.supportReads, and no stock Go code assigns it",
-      "plan": "item 7: support"
-    },
-    {
-      "id": "http GET /api/improvement-requests/diagnostics-preview",
-      "family": "http",
-      "category": "test-only",
-      "node": "improvement-requests-preview-http",
-      "source": "flows.json#improvement-requests-preview-http (System Admin)",
-      "reason": "Go has this route only in the gated table supportReadRoutes (edge/go/cmd/osi-edge/support_reads.go:27); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:146, which needs b.supportReads, and no stock Go code assigns it",
-      "plan": "item 7: support"
-    },
-    {
-      "id": "http POST /api/improvement-requests",
-      "family": "http",
-      "category": "test-only",
-      "node": "improvement-requests-post-http",
-      "source": "flows.json#improvement-requests-post-http (System Admin)",
-      "reason": "Go has this route only in the gated table supportFileRoutes (edge/go/cmd/osi-edge/support_file.go:16); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:143, which needs b.supportReads, and no stock Go code assigns it",
-      "plan": "item 7: support"
-    },
-    {
-      "id": "http GET /api/v1/devices/:deveui/today-liters",
-      "family": "http",
-      "category": "test-only",
-      "node": "strega-today-liters-http-in",
-      "source": "flows.json#strega-today-liters-http-in (Device Management)",
-      "reason": "Go has this route only in the gated table todayLitersRoutes (edge/go/cmd/osi-edge/today_liters.go:15); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:152, which needs b.todayLitersNow, and no stock Go code assigns it",
-      "plan": "item 7: today-liters, raw CSV, Chameleon"
-    },
-    {
-      "id": "http GET /download-sensordata",
-      "family": "http",
-      "category": "test-only",
-      "node": "httpin_download_sensordata",
-      "source": "flows.json#httpin_download_sensordata (Download Sensor Data)",
-      "reason": "Go has this route only in the gated table rawCSVRoutes (edge/go/cmd/osi-edge/raw_csv.go:18); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:149, which needs b.rawCSVNow, and no stock Go code assigns it",
-      "plan": "item 7: today-liters, raw CSV, Chameleon"
-    },
-    {
-      "id": "http POST /api/devices/:deveui/chameleon/refresh-calibration",
-      "family": "http",
-      "category": "test-only",
-      "node": "7aa47f3149614bb1",
-      "source": "flows.json#7aa47f3149614bb1 (Device Management)",
-      "reason": "Go has this route only in the gated table chameleonRefreshRoutes (edge/go/cmd/osi-edge/chameleon_refresh.go:28); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:155, which needs b.chameleonRefresh, and no stock Go code assigns it",
-      "plan": "item 7: today-liters, raw CSV, Chameleon"
     },
     {
       "id": "http PUT /api/devices/:deveui/strega/flushing",

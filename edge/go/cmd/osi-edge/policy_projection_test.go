@@ -242,7 +242,8 @@ func TestPolicyProjectionKeys(t *testing.T) {
 	jwrWant(t, d, `"DELETED"`, "decision")
 	jwrWant(t, d, `"source_deleted"`, "evidence", "reason")
 	membershipRead(t, h.b, projectionEvents, "1")
-	h.b.recordValve = nil
+	// Only the bound publisher gates publication, recorder or not.
+	h.b.projections = nil
 	h.b.publishPolicyKeys(ctx, &projectionKeys{zones: []string{policyTestNorth}})
 	membershipRead(t, h.b, projectionEvents, "1")
 }

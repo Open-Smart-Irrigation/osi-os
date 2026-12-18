@@ -85,6 +85,11 @@ func (b *backend) editPolicy(ctx context.Context, a policyAccess, body jsvalue.V
 		if err != nil {
 			return empty, err
 		}
+		if b.recordValve == nil {
+			if err := b.completePolicyEditTransport(ctx, &e); err != nil {
+				return empty, err
+			}
+		}
 		b.notifyPolicy(ctx, a, e.recordEdit(b))
 		return e.result, nil
 	}
@@ -215,19 +220,24 @@ func validateEditList(list jsvalue.Value) error {
 	return nil
 }
 
+// recordEdit lists the valves to notify. On a disposable backend it also
+// hands the committed intents to the recorder. A recorder error cannot turn
+// a committed revision into an attempted or acknowledged push.
 func (e *policyEdit) recordEdit(b *backend) []string {
-	// Deferred transport. Observe committed intents only. A recorder error
-	// cannot turn a committed revision into an attempted or acknowledged push.
 	var keys []string
 	for _, r := range e.result.Get("revisions").List {
 		k := r.Get("device_eui").MustString()
 		keys = append(keys, k)
-		_ = b.recordValve(k, "clear", e.clears[k])
+		if b.recordValve != nil {
+			_ = b.recordValve(k, "clear", e.clears[k])
+		}
 	}
 	for _, v := range e.result.Get("fixed_conversions").List {
 		k := v.MustString()
 		keys = append(keys, k)
-		_ = b.recordValve(k, "fixed_conversion", nil)
+		if b.recordValve != nil {
+			_ = b.recordValve(k, "fixed_conversion", nil)
+		}
 	}
 	for _, r := range e.result.Get("schedules").List {
 		keys = append(keys, r.Get("device_eui").MustString())

@@ -1,0 +1,210 @@
+{
+  "oracle": "de8abaa01c6bae12f8f4c4ce1e9cb9fcb5ba0daf",
+  "node": "v20.18.3",
+  "node_sha256": "1608cc77d2bea1f19ba9185c9fcd32468947e31997182bcc690fcde94b108a91",
+  "generator_sha256": "d78dda0aa4dace63f07d8bfbdbd68b29d38755418de7227af40b9ba09443341c",
+  "seed_db_sha256": "f39018a1cc57b6b63ef59c49c8cf9da2014a6dadadbc2249272784a5b57d1cc0",
+  "sources_sha256": {
+    "osi-valve-control/dispatch.js": "a6f87df1f84c9f9560eabadab57a265e637c4277681cab63f94e4e7592724752",
+    "osi-valve-control/effects.js": "d9b53b591054f32ff55b5b664d93521f31e3310265b4cb55d103958c057d92e0",
+    "osi-valve-control/push.js": "ca114bef5939d24149799c59d3b6c4401dbc783c8985d8605ab56bab668a29ff",
+    "osi-irrigation-policy/worker.js": "beff4cd504a3a06ec171a7bf86fd44213901b2944d0f2cc0f93655fedfb23faa",
+    "osi-irrigation-policy/api.js": "d7a40591a8d038fb611a4fcd35f8fd45deb258f9fe7966570a4715afe88e81df",
+    "osi-db-helper/index.js": "cd3003bf00a0dc97f457af8c723652eb2cec2db585aa6fd94a44d6eda3ee23ff"
+  },
+  "writer": "osi-valve-control/dispatch.js captureEffectSnapshotTx, called from osi-irrigation-policy/worker.js:676 (policy reservation)",
+  "expiry": "osi-irrigation-policy/worker.js runDue, deferred dispatch then command_expired after the captured queue expiry",
+  "checks": {
+    "first_deferred": 1,
+    "second_deferred": 1,
+    "final_skipped": 1,
+    "occurrence_state": "EXPIRED",
+    "queue_id": null,
+    "snapshot_present": true,
+    "snapshot_unchanged_by_expiry": true
+  },
+  "rows": {
+    "irrigation_occurrences": {
+      "schedule_uuid": "schedule-1",
+      "local_date": "2026-10-19",
+      "local_time": "06:00",
+      "policy_uuid": "policy-1",
+      "zone_uuid": "zone-1",
+      "device_eui": "A840410000000001",
+      "due_at": "2026-10-19T06:00:00.000Z",
+      "expires_at": "2026-10-19T06:31:00.000Z",
+      "policy_revision": 1,
+      "schedule_revision": 1,
+      "policy_sync_version": 1,
+      "schedule_sync_version": 1,
+      "decision": "IRRIGATE",
+      "decision_reason": "command_expired",
+      "decision_evidence_json": "{\"due_at\":\"2026-10-19T06:00:00.000Z\",\"timezone\":\"UTC\",\"policy_uuid\":\"policy-1\",\"schedule_uuid\":\"schedule-1\",\"policy_sync_version\":1,\"schedule_sync_version\":1,\"reason\":\"condition_met\",\"condition\":{\"kind\":\"DENDRO\",\"minimum_stress\":\"mild\",\"response_mode\":\"fixed\"},\"evaluation\":{\"status\":\"MET\",\"reason\":\"stress_threshold_met\",\"value\":\"mild\",\"unit\":\"stress\",\"sources\":[{\"analysis\":{\"version\":1,\"computed_at\":\"2026-10-19T05:59:00.000Z\",\"stress\":\"mild\",\"action\":\"increase_10\",\"usable_tree_count\":1}}]},\"observation\":{\"analysis\":{\"version\":1,\"computed_at\":\"2026-10-19T05:59:00.000Z\",\"stress\":\"mild\",\"action\":\"increase_10\",\"usable_tree_count\":1},\"sources\":[{\"kind\":\"DENDRO\",\"version\":1,\"computed_at\":\"2026-10-19T05:59:00.000Z\"}]},\"readiness\":{\"state\":\"READY\",\"ready\":true,\"persisted\":true,\"revision\":\"rev-1\",\"required_push_ids\":[\"push-1\"],\"blocking_predecessor_push_ids\":[],\"reason\":\"all_current_clear_acked\"},\"qualification\":{\"qualified\":true,\"identity\":\"fixture-gen1\",\"margin_seconds\":0},\"qualification_context\":{\"device_eui\":\"A840410000000001\",\"identity\":\"fixture-gen1\"},\"selected_at\":\"2026-10-19T06:05:00.000Z\",\"requested_duration_minutes\":5,\"source_policy\":\"policy-1\",\"bounds\":{\"dueAt\":\"2026-10-19T06:00:00.000Z\",\"next_dueAt\":\"2026-10-26T06:00:00.000Z\",\"next_due_at\":\"2026-10-26T06:00:00.000Z\",\"expiryAt\":\"2026-10-19T06:31:00.000Z\",\"queue_expires_at\":\"2026-10-19T06:31:00.000Z\",\"latest_physical_start_at\":\"2026-10-19T06:31:00.000Z\",\"future_effect_end\":\"2026-10-19T06:36:00.000Z\",\"delivery_allowance_minutes\":31,\"max_duration_minutes\":5,\"minimum_gap_minutes\":60,\"reservation_start_at\":\"2026-10-19T06:05:00.000Z\",\"reservation_end_at\":\"2026-10-19T06:36:00.000Z\",\"local_days\":[\"2026-10-19\"],\"exclusion_end_at\":\"2026-10-19T07:36:00.000Z\"},\"minimum_gap_minutes\":60,\"exclusion_end_at\":\"2026-10-19T07:36:00.000Z\",\"effect_bounds\":{\"anchor_at\":\"2026-10-19T06:00:00.000Z\",\"interval_minutes\":10,\"interval_source\":\"policy\",\"allowance_minutes\":31,\"latest_physical_start_at\":\"2026-10-19T06:31:00.000Z\",\"queue_expires_at\":\"2026-10-19T06:31:00.000Z\",\"future_effect_end\":\"2026-10-19T06:36:00.000Z\",\"exclusion_end_at\":\"2026-10-19T07:36:00.000Z\"},\"accounting\":{\"timezone\":\"UTC\",\"local_days\":[\"2026-10-19\"]},\"effect_snapshot\":{\"version\":1,\"fPort\":2,\"data\":\"QQU=\",\"bytes_hex\":\"4105\",\"confirmed\":false,\"encrypted\":false,\"provenance\":{\"source\":\"local_encoder\",\"encoder\":\"strega-v1\"},\"encoded_duration_seconds\":300,\"effect_class\":\"SELF_CLOSING_OPEN\",\"snapshot_version\":1,\"anchor_at\":\"2026-10-19T06:00:00.000Z\",\"device_eui\":\"A840410000000001\",\"interval_minutes\":10,\"interval_source\":\"policy\",\"allowance_minutes\":31,\"latest_physical_start_at\":\"2026-10-19T06:31:00.000Z\",\"calculated_queue_expires_at\":\"2026-10-19T06:31:00.000Z\",\"explicit_expiry_at\":\"2026-10-19T06:31:00.000Z\",\"queue_expires_at\":\"2026-10-19T06:31:00.000Z\",\"future_effect_end\":\"2026-10-19T06:36:00.000Z\",\"exclusion_end_at\":\"2026-10-19T07:36:00.000Z\",\"minimum_gap_minutes\":60,\"qualification\":{\"qualified\":true,\"identity\":\"fixture-gen1\",\"margin_seconds\":0},\"qualification_context\":{\"device_eui\":\"A840410000000001\",\"identity\":\"fixture-gen1\"},\"reservation_end_at\":\"2026-10-19T06:36:00.000Z\",\"expires_at\":\"2026-10-19T06:31:00.000Z\"}}",
+      "decision_at": "2026-10-19T06:05:00.000Z",
+      "requested_duration_minutes": 5,
+      "effective_duration_minutes": 5,
+      "command_id": "0ded9adc-dccd-41d5-8b5a-9a3b65f3517f",
+      "queue_id": null,
+      "state": "EXPIRED",
+      "reservation_start_at": "2026-10-19T06:05:00.000Z",
+      "reservation_end_at": "2026-10-19T06:36:00.000Z",
+      "reserved_minutes": 5,
+      "claimed_at": "2026-10-19T06:05:00.000Z",
+      "attempted_at": null,
+      "sent_at": null,
+      "observed_open_at": null,
+      "observed_close_at": null,
+      "created_at": "2026-12-18T18:30:55.338Z",
+      "updated_at": "2026-10-19T06:40:00.000Z"
+    },
+    "valve_actuation_expectations": {
+      "expectation_id": "e22d0fbc-2b56-402d-9585-95aa264acdc7",
+      "device_eui": "A840410000000001",
+      "zone_id": 1,
+      "command_id": "0ded9adc-dccd-41d5-8b5a-9a3b65f3517f",
+      "effect_key": null,
+      "commanded_at": "2026-10-19T06:05:00.000Z",
+      "commanded_duration_seconds": 300,
+      "expected_close_at": "2026-10-19T06:10:00.000Z",
+      "flow_rate_lpm": null,
+      "flow_rate_source": null,
+      "estimated_gross_liters": null,
+      "volume_source": "unknown",
+      "observed_open_at": null,
+      "observed_close_at": null,
+      "reconciliation_state": "PENDING_OBSERVATION",
+      "cancel_reason": null,
+      "created_at": "2026-10-19T06:05:00.000Z",
+      "valve_channel": null,
+      "trigger": "conditional",
+      "transport_json": "{\"explicit_expiry_at\":\"2026-10-19T06:31:00.000Z\",\"effect_snapshot\":{\"version\":1,\"fPort\":2,\"data\":\"QQU=\",\"bytes_hex\":\"4105\",\"confirmed\":false,\"encrypted\":false,\"provenance\":{\"source\":\"local_encoder\",\"encoder\":\"strega-v1\"},\"encoded_duration_seconds\":300,\"effect_class\":\"SELF_CLOSING_OPEN\",\"snapshot_version\":1,\"anchor_at\":\"2026-10-19T06:00:00.000Z\",\"device_eui\":\"A840410000000001\",\"interval_minutes\":10,\"interval_source\":\"policy\",\"allowance_minutes\":31,\"latest_physical_start_at\":\"2026-10-19T06:31:00.000Z\",\"calculated_queue_expires_at\":\"2026-10-19T06:31:00.000Z\",\"explicit_expiry_at\":\"2026-10-19T06:31:00.000Z\",\"queue_expires_at\":\"2026-10-19T06:31:00.000Z\",\"future_effect_end\":\"2026-10-19T06:36:00.000Z\",\"exclusion_end_at\":\"2026-10-19T07:36:00.000Z\",\"minimum_gap_minutes\":60,\"qualification\":{\"qualified\":true,\"identity\":\"fixture-gen1\",\"margin_seconds\":0},\"qualification_context\":{\"device_eui\":\"A840410000000001\",\"identity\":\"fixture-gen1\"},\"reservation_end_at\":\"2026-10-19T06:36:00.000Z\",\"expires_at\":\"2026-10-19T06:31:00.000Z\"}}"
+    }
+  },
+  "retry": {
+    "status": 202,
+    "send": {
+      "sent": 7,
+      "flush": {
+        "ok": true,
+        "phase": "SKIPPED_PENDING_OBSERVATION",
+        "skipped": true
+      },
+      "results": [
+        {
+          "push_id": "34a13b01-40ee-44ad-925c-25eb0c94aaa6",
+          "accepted": true,
+          "phase": "ACCEPTED",
+          "queue_id": "00000000-0000-4000-8000-000000000001"
+        },
+        {
+          "push_id": "27f565b2-27e6-4fdb-8fdb-06e911661148",
+          "accepted": true,
+          "phase": "ACCEPTED",
+          "queue_id": "00000000-0000-4000-8000-000000000002"
+        },
+        {
+          "push_id": "c58d5184-0da7-4459-a242-a95e701b7fc3",
+          "accepted": true,
+          "phase": "ACCEPTED",
+          "queue_id": "00000000-0000-4000-8000-000000000003"
+        },
+        {
+          "push_id": "4aa61490-955c-4fba-8ce4-823a38388b43",
+          "accepted": true,
+          "phase": "ACCEPTED",
+          "queue_id": "00000000-0000-4000-8000-000000000004"
+        },
+        {
+          "push_id": "10b48c22-7005-4cc6-b663-d0ac5d52fd44",
+          "accepted": true,
+          "phase": "ACCEPTED",
+          "queue_id": "00000000-0000-4000-8000-000000000005"
+        },
+        {
+          "push_id": "21a95442-3221-4828-8582-af8d718a4876",
+          "accepted": true,
+          "phase": "ACCEPTED",
+          "queue_id": "00000000-0000-4000-8000-000000000006"
+        },
+        {
+          "push_id": "11431d6c-2e0e-4a9e-8cef-4dd153a1ed17",
+          "accepted": true,
+          "phase": "ACCEPTED",
+          "queue_id": "00000000-0000-4000-8000-000000000007"
+        }
+      ],
+      "readiness": {
+        "state": "PENDING",
+        "revision": "d9847e76-053b-4502-9b7b-cfcc79e204d7",
+        "reason": "awaiting_clear_ack"
+      }
+    },
+    "required_push_ids": [
+      "34a13b01-40ee-44ad-925c-25eb0c94aaa6",
+      "27f565b2-27e6-4fdb-8fdb-06e911661148",
+      "c58d5184-0da7-4459-a242-a95e701b7fc3",
+      "4aa61490-955c-4fba-8ce4-823a38388b43",
+      "10b48c22-7005-4cc6-b663-d0ac5d52fd44",
+      "21a95442-3221-4828-8582-af8d718a4876",
+      "11431d6c-2e0e-4a9e-8cef-4dd153a1ed17"
+    ]
+  },
+  "radio": [
+    {
+      "call": "enqueue",
+      "devEui": "A840410000000001",
+      "fPort": 14,
+      "data_hex": "ffffffffffffffffffffffffffffffffffffffffffffffff",
+      "confirmed": false,
+      "expiresAt": "absent"
+    },
+    {
+      "call": "enqueue",
+      "devEui": "A840410000000001",
+      "fPort": 15,
+      "data_hex": "ffffffffffffffffffffffffffffffffffffffffffffffff",
+      "confirmed": false,
+      "expiresAt": "absent"
+    },
+    {
+      "call": "enqueue",
+      "devEui": "A840410000000001",
+      "fPort": 16,
+      "data_hex": "ffffffffffffffffffffffffffffffffffffffffffffffff",
+      "confirmed": false,
+      "expiresAt": "absent"
+    },
+    {
+      "call": "enqueue",
+      "devEui": "A840410000000001",
+      "fPort": 17,
+      "data_hex": "ffffffffffffffffffffffffffffffffffffffffffffffff",
+      "confirmed": false,
+      "expiresAt": "absent"
+    },
+    {
+      "call": "enqueue",
+      "devEui": "A840410000000001",
+      "fPort": 18,
+      "data_hex": "ffffffffffffffffffffffffffffffffffffffffffffffff",
+      "confirmed": false,
+      "expiresAt": "absent"
+    },
+    {
+      "call": "enqueue",
+      "devEui": "A840410000000001",
+      "fPort": 19,
+      "data_hex": "ffffffffffffffffffffffffffffffffffffffffffffffff",
+      "confirmed": false,
+      "expiresAt": "absent"
+    },
+    {
+      "call": "enqueue",
+      "devEui": "A840410000000001",
+      "fPort": 20,
+      "data_hex": "ffffffffffffffffffffffffffffffffffffffffffffffff",
+      "confirmed": false,
+      "expiresAt": "absent"
+    }
+  ]
+}

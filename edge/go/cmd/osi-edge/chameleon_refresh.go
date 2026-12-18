@@ -13,7 +13,11 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-// Only disposable backends provide these dependencies.
+// The manual refresh talks to the current cloud peer (calibrationPeer:
+// the linked account's stored server and token under a stable gateway
+// identity, never the environment) through the gated cloud transport the
+// sync jobs share. wireStockRoutes binds it once wireCloud has run. An
+// adapter without a transport or clock answers 404.
 type chameleonRefreshAdapter struct {
 	transport http.RoundTripper
 	now       func() time.Time
@@ -22,6 +26,10 @@ type chameleonRefreshAdapter struct {
 func (a *chameleonRefreshAdapter) enabled() bool {
 	return a != nil && a.transport != nil && a.now != nil
 }
+
+// chameleonRefreshClock stamps calibrations and misses; the wall clock
+// outside the trace build.
+func chameleonRefreshClock() time.Time { return eventTraceNow() }
 
 const chameleonRefreshSuffix = "/chameleon/refresh-calibration"
 
@@ -79,19 +87,19 @@ ORDER BY cr.recorded_at DESC LIMIT 1`, key, session.UserID).Scan(&array)
 		return
 	}
 	array = jsvalue.Upper(array)
-	server, token, err := b.chameleonServer(ctx)
+	peer, linked, err := calibrationPeer(ctx, b.db)
 	if err != nil {
 		chameleonRefreshError(w, 502, "fetch failed: configuration unavailable")
 		return
 	}
-	if strings.TrimSuffix(server, "/") == "" || token == "" {
+	if !linked {
 		chameleonRefreshError(w, 503, "sync not configured")
 		return
 	}
 
 	// All DB reads have finished before entering the injected transport.
 	encoded := strings.NewReplacer("+", "%20", "%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*").Replace(url.QueryEscape(array))
-	status, body, err := chameleonRequest(ctx, a.transport, http.MethodGet, server, "/api/v1/sync/chameleon/calibrations/"+encoded, token, nil)
+	status, body, err := chameleonRequest(ctx, a.transport, http.MethodGet, peer.url, "/api/v1/sync/chameleon/calibrations/"+encoded, peer.peer.token, nil)
 	if err != nil {
 		chameleonRefreshError(w, 502, "fetch failed: request failed")
 		return
@@ -105,17 +113,28 @@ ORDER BY cr.recorded_at DESC LIMIT 1`, key, session.UserID).Scan(&array)
 			result = jsvalue.Obj(prop("status", jsvalue.Str("unknown")), prop("detail", jsvalue.Str("invalid array_id")))
 			break
 		}
-		// Persist only. The automatic worker owns historical SWT backfill.
-		_, err = b.persistChameleonCalibrations(ctx, jsvalue.Obj(prop("calibrations", jsvalue.Arr(body))), now)
+		// Persist only, while the peer still holds. The automatic worker
+		// owns historical SWT backfill.
+		_, err = b.persistPeerCalibrations(ctx, jsvalue.Obj(prop("calibrations", jsvalue.Arr(body))), now, &peer)
 		result = jsvalue.Obj(prop("status", jsvalue.Str("calibrated")), prop("source", body.Get("source")), prop("sensor_id", body.Get("sensor_id")))
 	case status == 404:
 		// Unlike a batch miss, a manual miss leaves diagnostic statuses alone.
 		b.writes.RLock()
 		defer b.writes.RUnlock()
-		_, err = b.db.ExecContext(ctx, `INSERT OR REPLACE INTO chameleon_calibration_misses(array_id,last_tried,reason) VALUES(?,?,'not_found')`, array, rainISO(now.UnixMilli()))
+		err = b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+			if err := peer.current(ctx, tx); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO chameleon_calibration_misses(array_id,last_tried,reason) VALUES(?,?,'not_found')`, array, rainISO(now.UnixMilli()))
+			return err
+		})
 		result = jsvalue.Obj(prop("status", jsvalue.Str("unknown")))
 	default:
 		result = jsvalue.Obj(prop("status", jsvalue.Str("pending")), prop("detail", jsvalue.Str("upstream unavailable")))
+	}
+	if errors.Is(err, errCalibrationPeerStale) {
+		chameleonRefreshError(w, 502, "fetch failed: request failed")
+		return
 	}
 	if err != nil {
 		chameleonRefreshError(w, 500, zoneDBMessage(err))

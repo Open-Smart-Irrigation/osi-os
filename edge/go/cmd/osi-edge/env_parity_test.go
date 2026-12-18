@@ -59,6 +59,8 @@ func TestEnvParityWithNodeRed(t *testing.T) {
 		"FIRMWARE_COMMIT":                  "optional Journal export metadata; neither init sets it",
 		"ALLOW_INSECURE_SERVER_URL":        "al-link-validate fallback when ALLOW_PRIVATE_SERVER_URLS is absent; neither init sets this alternate name",
 		"IMAGE_VERSION":                    "bootstrap fallback when FIRMWARE_VERSION is absent; neither init sets it",
+		"BUILD_VERSION":                    "0.9 support snapshot buildVersion() fallback after FIRMWARE_VERSION; neither init sets it",
+		"EDGE_BUILD_VERSION":               "0.9 support snapshot buildVersion() fallback after FIRMWARE_VERSION and BUILD_VERSION; neither init sets it",
 		"HISTORY_CSV_RAW_RETENTION_DAYS":   "history CSV retention override; neither init sets it",
 		"OSI_HEALTH_RAW_RETENTION_DAYS":    "gateway health retention override; neither init sets it",
 		"OSI_HEALTH_HOURLY_RETENTION_DAYS": "gateway health retention override; neither init sets it",

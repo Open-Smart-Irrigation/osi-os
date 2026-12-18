@@ -126,7 +126,7 @@ func TestPasswordStepPreservesRouting(t *testing.T) {
 			if tc.method == http.MethodOptions && w.Header().Get("Allow") != "GET,HEAD,POST" {
 				t.Fatalf("Allow = %q, want GET,HEAD,POST", w.Header().Get("Allow"))
 			}
-			if tc.code == 404 && w.Body.String() != "404 page not found\n" {
+			if tc.code == 404 && !routerMiss(w, tc.method, tc.path) {
 				t.Fatalf("unmatched body = %q", w.Body.String())
 			}
 		})

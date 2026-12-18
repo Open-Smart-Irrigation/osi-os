@@ -97,9 +97,9 @@ func (b *backend) reconcileValveGeneration(ctx context.Context, eui, currentProf
 	if conditional {
 		if control.Get("mode").MustString() == "CONDITIONAL" && control.Get("generation").MustString() == "GEN2" &&
 			control.Get("desired_revision").Truthy() && len(control.Get("required_push_ids").List) > 0 {
-			return b.sendConditionalPlanClear(ctx, eui, control, now)
+			return b.sendConditionalPlanClear(ctx, eui, control, now, false)
 		}
-		_, err := b.compileConditionalClear(ctx, eui, "resend", now)
+		_, err := b.compileConditionalClear(ctx, eui, "resend", now, false)
 		return err
 	}
 	_, _, err = b.queueFixedPlan(ctx, eui, "UTC", now)

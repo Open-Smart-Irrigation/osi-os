@@ -106,6 +106,9 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 	// Runs as soon as ctx is cancelled, and on every other return.
 	defer closeOnCancellation(ctx, "fan", b.fan.shutdown)()
 	b.wireCloud(path, noderoots.Pool())
+	// After wireCloud: the Chameleon refresh and the support snapshot bind
+	// the cloud jobs' transport and heartbeat.
+	wireStockRoutes(b)
 	if broker := os.Getenv("OSI_CLOUD_BROKER_URL"); broker != "" {
 		var connect cloudConnect
 		connect, err = resolveCloudConnect(os.Getenv("DEVICE_EUI"), os.Getenv("DEVICE_MQTT_PASSWORD"))

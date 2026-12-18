@@ -92,15 +92,10 @@ func TestChameleonRefreshConfig(t *testing.T) {
 	h := crRig(t)
 	h.b.historyExec(t, "UPDATE users SET server_url=NULL,server_sync_token=NULL")
 	jwrWant(t, crPost(h, 503), `{"error":"sync not configured"}`)
+	// Only the linked calibration peer is a target: no environment fallback.
 	t.Setenv("CLOUD_SERVER_URL", cfServer+"/")
 	t.Setenv("SYNC_TOKEN", "synthetic-fallback")
-	h.b.chameleonRefresh.transport = cfTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() != cfServer+"/api/v1/sync/chameleon/calibrations/"+cfMissing || r.Header.Get("Authorization") != "Bearer synthetic-fallback" {
-			t.Fatal("missing configuration fallback")
-		}
-		return cycleReply(404, ""), nil
-	})
-	jwrWant(t, crPost(h, 200), `{"status":"unknown"}`)
+	jwrWant(t, crPost(h, 503), `{"error":"sync not configured"}`)
 }
 
 func TestChameleonRefreshFailure(t *testing.T) {
@@ -112,10 +107,11 @@ func TestChameleonRefreshFailure(t *testing.T) {
 	jwrWant(t, crPost(h, 502), `{"error":"fetch failed: request failed"}`)
 	h.b.chameleonRefresh.transport = cfTransport(cycleUnexpected)
 	t.Setenv("DEVICE_MQTT_PASSWORD", "")
-	crPost(h, 502)
+	jwrWant(t, crPost(h, 503), `{"error":"sync not configured"}`)
 	t.Setenv("DEVICE_MQTT_PASSWORD", "synthetic")
+	// An account server that is not the linked one is no peer.
 	h.b.historyExec(t, "UPDATE users SET server_url='http://cloud.invalid' WHERE id=1")
-	crPost(h, 502)
+	jwrWant(t, crPost(h, 503), `{"error":"sync not configured"}`)
 	if historyPreferenceChangeCount(t, h.b) != before+1 {
 		t.Fatal("failed request changed local data")
 	}

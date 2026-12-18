@@ -12,27 +12,24 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-// Keep even OPTIONS out of the normal route catalog. Only ServeHTTP on
-// a backend with an explicitly supplied intent recorder consults this list.
-var recordedValveRoutes = []route{
-	{"PUT", split("/api/irrigation-zones/:id/irrigation-policy"), (*backend).policyOperation, valveAPICoercionCatch},
-	{"GET", split("/api/irrigation-zones/:id/irrigation-policy"), (*backend).policyOperation, valveAPICoercionCatch},
-	{"GET", split("/api/irrigation-zones/:id/irrigation-policy/decisions"), (*backend).policyOperation, valveAPICoercionCatch},
-	{"POST", split("/api/irrigation-zones/:id/irrigation-policy/pause"), (*backend).policyOperation, valveAPICoercionCatch},
-	{"POST", split("/api/irrigation-zones/:id/irrigation-policy/retry-valve"), (*backend).policyOperation, valveAPICoercionCatch},
-	{"POST", split("/api/irrigation-zones/schedules/disable-all"), (*backend).disableAll, valveAPICoercionCatch},
-	{"PUT", split("/api/valves/:deveui/schedules/:uuid"), (*backend).editValve, valveAPICoercionCatch},
-	{"DELETE", split("/api/valves/:deveui/schedules/:uuid"), (*backend).editValve, valveAPICoercionCatch},
-	{"POST", split("/api/valves/:deveui/scheduler-status"), (*backend).editValve, valveAPICoercionCatch},
-	{"PUT", split("/api/valves/:deveui/settings"), (*backend).editValve, valveAPICoercionCatch},
+// The valve settings and policy routes queue through ChirpStack under the
+// valve writer; a disposable backend's recorder replaces only the transport.
+func init() {
+	registerWithCatch("POST", "/api/irrigation-zones/schedules/disable-all", (*backend).disableAll, valveAPICoercionCatch)
+	registerWithCatch("PUT", "/api/valves/:deveui/schedules/:uuid", (*backend).editValve, valveAPICoercionCatch)
+	registerWithCatch("DELETE", "/api/valves/:deveui/schedules/:uuid", (*backend).editValve, valveAPICoercionCatch)
+	registerWithCatch("POST", "/api/valves/:deveui/scheduler-status", (*backend).editValve, valveAPICoercionCatch)
+	registerWithCatch("PUT", "/api/valves/:deveui/settings", (*backend).editValve, valveAPICoercionCatch)
+	registerWithCatch("GET", "/api/irrigation-zones/:id/irrigation-policy", (*backend).policyOperation, valveAPICoercionCatch)
+	registerWithCatch("PUT", "/api/irrigation-zones/:id/irrigation-policy", (*backend).policyOperation, valveAPICoercionCatch)
+	registerWithCatch("GET", "/api/irrigation-zones/:id/irrigation-policy/decisions", (*backend).policyOperation, valveAPICoercionCatch)
+	registerWithCatch("POST", "/api/irrigation-zones/:id/irrigation-policy/pause", (*backend).policyOperation, valveAPICoercionCatch)
+	registerWithCatch("POST", "/api/irrigation-zones/:id/irrigation-policy/retry-valve", (*backend).policyOperation, valveAPICoercionCatch)
 }
+
 var valveEditPath = regexp.MustCompile("^/api/valves/([a-fA-F0-9]{16})/(settings|scheduler-status|schedules/([a-fA-F0-9-]{36}))$")
 
 func (b *backend) editValve(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {
-	if b.recordValve == nil {
-		http.NotFound(w, r)
-		return
-	}
 	now := time.Now()
 	session, ok := valveAPISession(w, r, now)
 	if !ok {
