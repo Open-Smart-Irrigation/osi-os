@@ -36,7 +36,8 @@
     "The auth rows of fix round Q3 reference the r5-zsd-*, r7-auth-* and r2-ids-* scenarios; `r7-auth-utf8-scoped`, `r7-auth-owner-scoped` and `r2-ids-scoped-claim-zone` need --scoped (their descriptions say so). The `decoded-text` and `decoded-collision` checks stand for auth r5's nodeTextDriver (sqlite_text.go): every TEXT value any query returns is decoded as node-sqlite3 decodes it, so the inputs of every effect path are the decoded strings, not only the scoped account lookups those checks probe.",
     "Round 4 probes: the reviewer probes of confirm-B2 are committed as `dispatch/cb2-*.json`, and round 4's own as `dispatch/cb2-nourl-cancel.json` and `dispatch/r4-dispatch-*.json`, recorded at fix/dispatch-r4 (the Node-RED payload is the one at 5ae283e4d3). Environment wrappers: `cb2-nokey-cancel` and the client-construction sweep probes `r4-dispatch-nokey-*` (copies of existing scenarios) need CHIRPSTACK_API_KEY empty on both sides (OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-nokey-node.sh; Go `exec env CHIRPSTACK_API_KEY= <osi-edge> \"$@\"`); `cb2-nourl-cancel` needs CHIRPSTACK_API_URL empty (oracle-nourl-node.sh; `exec env CHIRPSTACK_API_URL= <osi-edge> \"$@\"`); `cb2-noapp-calibration-fault` needs the no-app wrappers; `r4-dispatch-uplink-field-tester` needs CHIRPSTACK_APP_FIELD_TESTER=synthetic-field-tester-app (oracle-fieldtester-node.sh; `exec env CHIRPSTACK_APP_FIELD_TESTER=synthetic-field-tester-app <osi-edge> \"$@\"`). `cb2-daily-calibration-fault` replays GREEN legacy and --scoped. `cb2-once-fire-at-shapes` is committed for the record and is referenced by no row: its non-ISO literal stamps carry the recording second, so it replays RED 2/4 by design (confirm-B2 N2).",
     "Fix round Q4 probes are `r4-q4-*.json`, recorded at fix/q4 (the Node-RED payload is the one at 5ae283e4d3). The route probes (`r4-q4-route-blob-tz`, `-route-blob-tz-linked`, `-schedule-gw-shapes`, `-stored-text-sweep`, `-lost-reason-blob`) are recorded legacy and with --scoped; the timer and GEN2 probes (`r4-q4-skip-blob-tz`, `-clock-blob-tz`, `-gen2-blob-tz-empty`, `-gen2-blob-tz-text`) legacy. `r4-q4-skip-blob-tz` is hour-independent: its west phase splits a backend that uses the gateway day while UTC is before 12:00 and its east phase from 10:00. The probes write BLOBs and a TEXT-affinity INTEGER and REAL into the stored timezone and text columns; the typeof census finds none in any source, so every difference they show is tier B.",
-    "Fix round connections probes are `r5-conn-*.json`, recorded at fix/connections (the Node-RED payload is the one at 72eea53bc2), each legacy and with --scoped; none needs an env wrapper. `r5-conn-once-uplinks` anchors the attempt at a fixed instant so the Julian-day text rows replay byte for byte. The Go replays ran with OSI_EDGE_DB_WATCHDOG=10 (the shared-connection deadlock detector)."
+    "Fix round connections probes are `r5-conn-*.json`, recorded at fix/connections (the Node-RED payload is the one at 72eea53bc2), each legacy and with --scoped; none needs an env wrapper. `r5-conn-once-uplinks` anchors the attempt at a fixed instant so the Julian-day text rows replay byte for byte. The Go replays ran with OSI_EDGE_DB_WATCHDOG=10 (the shared-connection deadlock detector).",
+    "Go and shell probes (`go:<package dir>#<Test>[/<subtest>]`, `sh:<script>#<line>`) are not parity probes: they show the Go side only. The verifier checks that the named test is one function (and the subtest one `t.Run` literal) in a test file of the stock run, and that the shell line is in its script. At a seal, `node edge/harness/verify-dispatch-inventory.js --require-pass <go test -v log>,<init test log>` requires an exact top-level `--- PASS: <Test> (` (and the indented subtest line) in a clean block of the probe package, and the exact shell line in a log with no FAIL line."
   ],
   "probeEvidence": [
     "`rd-nonhex-eui`: Node-RED answers 503 `invalid_device_eui` to all five manual commands (open, CLOSE, CLOSE_FOR_DURATION, a 6-character EUI, a 15-hex EUI) with no radio call and no row; the one-time tick writes only its intent row.",
@@ -75,7 +76,8 @@
     "Shared entries (kind shared) cover a sink function many entry points reach, such as the auth secret write. The walk stops at a shared function and the shared entry carries its checks.",
     "Only the stock build is scanned: a file behind a build tag the shipped binary does not set (eventtrace and the like, per node-inventory's tierOf) is listed and not walked.",
     "Package declarations: SQL in a package constant or variable counts where a function uses it; a call in a package variable initializer runs at start and counts for startup main.",
-    "Gated route tables: ServeHTTP's lookupIn tables are split into one http entry per element when node-inventory's gate analysis finds the table stock (accountChangeRoutes at this base). Test-only tables are listed by the verifier and not walked."
+    "Gated route tables: ServeHTTP's lookupIn tables are split into one http entry per element when node-inventory's gate analysis finds the table stock (accountChangeRoutes at this base). Test-only tables are listed by the verifier and not walked.",
+    "UCI configuration writes (file-write, `uci <op>`): `f.uci(\"set\"|\"delete\"|\"commit\")` in the account files (edge/go/cmd/osi-edge/account_production.go) and `run(ctx, …, \"batch\"|\"commit\")` in internal/provision LocalUCI. Reads (`uci -q get`) and `uci -q revert` of uncommitted changes are not writes and are not matched. A pattern that matches nothing fails the scan (canary)."
   ],
   "entries": [
     {
@@ -3488,18 +3490,18 @@
       "boundary": "Process start; cloud broker connect; one-time session secret refresh; boot data statements of sync-init-fn (outbox and history rows through triggers); first-boot ChirpStack provisioning (osi-edge provision fresh).",
       "checks": [
         {
+          "probe": "sh:edge/package/test/osi-edge-init.test.sh#osi-edge init tests: PASS",
+          "status": "ok",
+          "finding": "no-probe",
           "id": "hold-files",
           "row": 42,
-          "what": "The init script refuses to start while .osi-recovery or a legacy FK repair lock or hold exists",
+          "what": "The init script refuses to start while .osi-recovery or a legacy FK repair lock or hold exists. 0.9 differs on one path: only 0.9 can start past .osi-recovery, with OSI_LEGACY_REPAIR_HEALTH=1 and a passing osi-db-integrity --repair-health-check (node-red.init:569-576 in this tree, de8abaa0 554-561; deploy.sh repair_health_start, deploy.sh:1858-1864). Go never does: osi-edge start_service refuses all three holds",
           "js": "feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.init:569",
           "jsExcerpt": "for recovery_suffix in .osi-recovery .legacy-device-fk-repair.lock .legacy-devic",
           "go": "edge/package/files/etc/init.d/osi-edge:113-122",
           "goExcerpt": "# The same recovery holds Node-RED honoured (node-red.init start_service).",
           "order": 1,
-          "probe": null,
-          "status": "open",
-          "finding": "no-probe",
-          "note": "Open: no T1 probe can reach it. Neither binary reads a hold file; both init scripts refuse to start (node-red.init start_service, osi-edge start_service), so a probe has to run the procd init scripts, not the backends. Equal by reading (no Go source names .osi-recovery or .legacy-device-fk-*): the same three suffixes, file or symlink, checked before anything starts; Go writes no hold file (the scan finds none). Proposal (round 2): a harness test that sources each init script with stubbed procd, uci, logger and pgrep, creates each hold under a temporary /data/db, and asserts that start_service returns 1 before procd_open_instance; it cannot be a scenario step, so checkProbe would need an init-test probe form."
+          "note": "Probe (part 2): the init script test edge/package/test/osi-edge-init.test.sh, whose last line is \"osi-edge init tests: PASS\"; no T1 probe can reach it. Both init scripts refuse to start (node-red.init start_service, osi-edge start_service), so a probe has to run the procd init scripts, not the backends. The same three suffixes, file or symlink, are checked before anything starts. Go names the three holds only to refuse them (checkHolds, farmBootHoldSuffixes) and writes none (the scan finds no hold-file write). The 0.9 repair-health start under .osi-recovery (see what) has no Go counterpart. CTO ruling (2026-12-18): a held database is repaired with the 0.9 tools before 1.0 (C3 narrowing). Proposal (round 2): a harness test that sources each init script with stubbed procd, uci, logger and pgrep, creates each hold under a temporary /data/db, and asserts that start_service returns 1 before procd_open_instance; it cannot be a scenario step, so checkProbe would need an init-test probe form."
         },
         {
           "id": "cloud-broker-config",
@@ -3525,6 +3527,9 @@
           "note": "The connect-* scenarios also cover first boot, raw whitespace EUI, missing password, and changed values. The broker records the username and hashes the synthetic password."
         },
         {
+          "probe": "go:edge/go/cmd/osi-edge#TestSessionRefreshStartupParity",
+          "status": "ok",
+          "finding": "no-probe",
           "id": "session-refresh",
           "what": "One-time session secret refresh at start: only when the marker is absent and an affected account exists; never when the secret is configured",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-local-password-reset/index.js:401-440",
@@ -3532,14 +3537,15 @@
           "go": "edge/go/cmd/osi-edge/session_refresh.go:18-29",
           "goExcerpt": "func refreshSessionsOnce(parent context.Context, db *farmDB) {",
           "order": 4,
-          "probe": null,
-          "status": "open",
-          "finding": "no-probe",
-          "note": "Open: runs before HTTP accepts a token, and T1 steps start after the backend is up. Proposal (round 2): a backend restart step in lib/run.js (stop the backend, keep the run directory and database, start it again with the same environment) for both the Node-RED oracle and --backend-cmd, so a scenario can seed an affected first account and a session secret, capture a token, restart, and show the old token refused and the marker written; the Go side needs OSI_EDGE_* paths for the marker and secret inside the run directory. Not implemented this round. The oracle cannot run the JS check either: every oracle.log shows \"session refresh check did not run ... unable to open database /data/db/farming.db\", because the oracle database is not at /data/db, so the restart step also needs the JS path mapped into the run directory. Further: the oracle start (startNodeRed) owns its run directory and port setup, and a restart there is a harness change of its own. scripts/test-session-refresh.js covers the JS side, session_refresh_test.go the Go side."
+          "note": "Probe (part 2): Go unit test TestSessionRefreshStartupParity. No T1 step can observe it: it runs before HTTP accepts a token, and T1 steps start after the backend is up. Proposal (round 2): a backend restart step in lib/run.js (stop the backend, keep the run directory and database, start it again with the same environment) for both the Node-RED oracle and --backend-cmd, so a scenario can seed an affected first account and a session secret, capture a token, restart, and show the old token refused and the marker written; the Go side needs OSI_EDGE_* paths for the marker and secret inside the run directory. Not implemented this round. The oracle cannot run the JS check either: every oracle.log shows \"session refresh check did not run ... unable to open database /data/db/farming.db\", because the oracle database is not at /data/db, so the restart step also needs the JS path mapped into the run directory. Further: the oracle start (startNodeRed) owns its run directory and port setup, and a restart there is a harness change of its own. scripts/test-session-refresh.js covers the JS side, session_refresh_test.go the Go side."
         },
         {
-          "probe": null,
-          "status": "open",
+          "probes": [
+            "go:edge/go/internal/farmboot#TestBootDMLTriggerAndOutboxEffects",
+            "go:edge/go/internal/farmboot#TestBootDMLPinnedSQLParity",
+            "go:edge/go/cmd/osi-edge#TestFarmBootProductionFreshCard"
+          ],
+          "status": "ok",
           "finding": "no-probe",
           "id": "boot-dml",
           "what": "At start the data statements of the frozen boot node run in its order on the staged database, with its triggers: users.user_uuid backfill and the other UPDATEs (outbox rows through trg_dp_users_outbox_uuid_au), and the irrigation_events.event_uuid backfill (history rows through trg_sync_irrigation_events_dirty_au)",
@@ -3548,12 +3554,10 @@
           "go": "edge/go/internal/farmboot/boot_dml.go:75",
           "goExcerpt": "var bootStatements = [...]bootStatement{",
           "order": 5,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25). The statements run before HTTP is up, so a scenario cannot observe them without the restart step proposed for session-refresh. Go-side evidence is unit tests in edge/go/internal/farmboot, which are not a T1 probe. Came in with item 3 (3e9435932); the scan did not see it before the selector fix because main reached runActive only through name-only edges."
+          "note": "Probe (part 2): Go unit tests in edge/go/internal/farmboot and TestFarmBootProductionFreshCard; no T1 scenario step reaches this entry point. The statements run before HTTP is up, so a scenario cannot observe them without the restart step proposed for session-refresh. Came in with item 3 (3e9435932); the scan did not see it before the selector fix because main reached runActive only through name-only edges."
         },
         {
-          "probe": null,
-          "status": "open",
-          "finding": "no-probe",
+          "status": "ok",
           "id": "provision-fresh",
           "what": "First-boot ChirpStack provisioning chooses a tenant, then creates applications, device profiles with codecs and the gateway. The tenant choice differs: 0.9 reuses the named tenant, else the first tenant in the listing, else creates one (chirpstack-bootstrap.js:146-162). Go reuses the named tenant only if it can have gateways, falls back to a default only when the listing holds exactly one tenant and that tenant can have gateways, refuses several unmatched tenants, and reads a tenant it creates back before using it (fresh.go:263-303)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/chirpstack-bootstrap.js:146",
@@ -3561,7 +3565,39 @@
           "go": "edge/go/internal/provision/fresh.go:226",
           "goExcerpt": "func (r *freshRun) tenant(ctx context.Context) (string, error) {",
           "order": 6,
-          "note": "Open: a known behaviour difference, not only a missing probe. With several tenants and none named, 0.9 provisions into the first one and Go refuses; with one tenant that cannot have gateways, 0.9 uses it and Go refuses. The narrowing is planned, per the import PLAN row 1. No T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25). Node runs chirpstack-bootstrap.js from first-boot setup, outside Node-RED; Go runs `osi-edge provision fresh` (init script provision_fresh), a subcommand main dispatches, so the scan attributes it to startup main. A probe needs a scenario form that runs the subcommand against edge/harness/chirpstack-standin.js; checkProbe has no such form. Came in with item 3 (3e9435932)."
+          "note": "Closed as ok by CTO ruling (2026-12-18): Go's stricter tenant choice is accepted, proven by TestFreshReconcileTenantAndListingGuards (tenant selection cases, and a created tenant whose readback differs in name, gateway permission or id is refused after the one create, before any application, profile, gateway or UCI write) and TestProvisionProductionFreshRequest (the production request the init script's `osi-edge provision fresh` builds). The 0.9 difference stays: with several tenants and none named, 0.9 provisions into the first one and Go refuses; with one tenant that cannot have gateways, 0.9 uses it and Go refuses. The narrowing is planned per the import PLAN row 1. C3 (the disposable real-ChirpStack run, build tag c3integration, outside the stock seal) remains open; reopen this check if C3 or the PLAN row 1 narrowing changes the tenant choice or readback, or if C3 shows a real ChirpStack tenant listing or readback the stand-in does not model. No T1 scenario step reaches this entry point: Node runs chirpstack-bootstrap.js from first-boot setup, outside Node-RED; Go runs it as a subcommand main dispatches, so the scan attributes it to startup main. Exec write the scan does not classify: the credential step runs `chirpstack -c /var/etc/chirpstack create-api-key --name osi-nodered` (argv credentials.go:104, run only by provision.LocalChirpStackCLI, bindings.go:58-63, wired at provision_production.go:80 and 109); 0.9 runs the same command (chirpstack-bootstrap.js:290-294), so there is no 0.9 difference. Came in with item 3 (3e9435932).",
+          "effect": "provision",
+          "probes": [
+            "go:edge/go/internal/provision#TestFreshReconcileTenantAndListingGuards",
+            "go:edge/go/internal/provision#TestFreshReconcileTenantAndListingGuards/a_created_tenant_whose_readback_differs_is_refused",
+            "go:edge/go/cmd/osi-edge#TestProvisionProductionFreshRequest"
+          ]
+        },
+        {
+          "id": "provision-uci",
+          "what": "First-boot provisioning writes the ChirpStack ids to osi-server.cloud and commits; Go writes them as one batch only when the stored values differ, commits, then reads them back",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/chirpstack-bootstrap.js:902",
+          "jsExcerpt": "execFileSync('uci', args, { stdio: 'inherit' });",
+          "go": "edge/go/internal/provision/bindings.go:178",
+          "goExcerpt": "_, stderr, code, err := run(ctx, confDir, overrideDir, delta, strings.NewReader(batch.String()), \"batch\")",
+          "order": 7,
+          "effect": "file-write",
+          "probes": [
+            "go:edge/go/internal/provision#TestFreshReconcileUCIAndStopOnFailure",
+            "go:edge/go/internal/provision#TestFreshReconcileEmptyAndConvergedRepeat"
+          ],
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/chirpstack-bootstrap.js:904",
+              "excerpt": "execFileSync('uci', ['commit', 'osi-server'], { stdio: 'inherit' });"
+            },
+            {
+              "at": "edge/go/internal/provision/bindings.go:182",
+              "excerpt": "_, stderr, code, err = run(ctx, confDir, overrideDir, delta, nil, \"commit\", uciPackage)"
+            }
+          ],
+          "note": "UCI write at its exec site (part 2). 0.9 runs uci set per key, then uci commit; Go runs one uci batch of the 13 keys, then uci commit, and reads them back. The stock probes drive the batch through the FreshUCI seam (a fake): 13 keys in one batch, no apply on a converged repeat, stop on failure. The LocalUCI exec itself runs only in c3_bindings_test.go (build tag c3integration), outside the stock seal."
         }
       ]
     },
@@ -5331,8 +5367,8 @@
       "boundary": "users link columns (outbox row through trg_dp_users_outbox_uuid_au); irrigation_events.event_uuid backfill (history row); account-link recovery journal /data/db/osi-account-link-config.json.",
       "checks": [
         {
-          "probe": null,
-          "status": "open",
+          "probe": "go:edge/go/cmd/osi-edge#TestAccountLinkRouteGuard",
+          "status": "ok",
           "finding": "no-probe",
           "id": "admin-guard",
           "what": "With OSI_SCOPED_ACCESS=1 only an admin may link; 403 Forbidden otherwise",
@@ -5341,24 +5377,24 @@
           "go": "edge/go/cmd/osi-edge/account_link.go:78",
           "goExcerpt": "if problem := b.gatewayLocationAdmin(ctx, session); problem != nil {",
           "order": 1,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25)."
+          "note": "Probe (part 2): Go unit test(s); no T1 scenario step reaches this entry point."
         },
         {
-          "probe": null,
-          "status": "open",
+          "probe": "go:edge/go/cmd/osi-edge#TestAccountLinkRouteGuard",
+          "status": "ok",
           "finding": "no-probe",
           "id": "identity-ready",
-          "what": "No gateway EUI answers 503; a provisional EUI answers 503 until ChirpStack detects the gateway",
+          "what": "No gateway EUI answers 503; a provisional EUI answers 503 until ChirpStack detects the gateway. Go also answers 503 for an empty confidence (account_link.go:109), where 0.9 refuses only provisional (osi-installation-helper/index.js:153); the shipped init defaults an unset confidence to provisional (osi-edge:108)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:153",
           "jsExcerpt": "if (gatewayDeviceEuiConfidence === 'provisional') {",
           "go": "edge/go/cmd/osi-edge/account_link.go:109",
           "goExcerpt": "if conf := gateway.Get(\"confidence\").OrEmpty().MustString(); conf == \"\" || conf == \"provisional\" {",
           "order": 2,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25)."
+          "note": "Probe (part 2): Go unit test(s); no T1 scenario step reaches this entry point."
         },
         {
-          "probe": null,
-          "status": "open",
+          "probe": "go:edge/go/cmd/osi-edge#TestAccountLinkRouteInstall",
+          "status": "ok",
           "finding": "no-probe",
           "id": "commit",
           "what": "On a verified peer reply, one transaction writes the users link columns, fills empty gateway_device_eui on devices and zones, and backfills irrigation_events.event_uuid for the gateway",
@@ -5367,11 +5403,15 @@
           "go": "edge/go/cmd/osi-edge/account_link_peer.go:196",
           "goExcerpt": "func (x *accountLinkAttempt) commit(",
           "order": 3,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25). A probe needs a cloud peer stand-in that answers /auth/local-sync; the T1 harness has none."
+          "note": "Probe (part 2): Go unit test(s); no T1 scenario step reaches this entry point. A probe needs a cloud peer stand-in that answers /auth/local-sync; the T1 harness has none."
         },
         {
-          "probe": null,
-          "status": "open",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestAccountLinkRouteRecovery",
+            "go:edge/go/cmd/osi-edge#TestFileAccountJournalShape",
+            "go:edge/go/cmd/osi-edge#TestAccountFilesInterruptedChange"
+          ],
+          "status": "ok",
           "finding": "no-probe",
           "id": "recovery-journal",
           "what": "The MQTT configuration change is journalled first (private temporary file, fsync, rename, directory fsync) and recovered on the next request or start",
@@ -5380,7 +5420,33 @@
           "go": "edge/go/cmd/osi-edge/account_production.go:261",
           "goExcerpt": "func (f *fileAccountIO) saveJournal(j accountJournal) error {",
           "order": 4,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25). The scan reaches saveJournal through the accountIO interface (a name-only edge, reported as such)."
+          "note": "Probe (part 2): Go unit test(s); no T1 scenario step reaches this entry point. The scan reaches saveJournal through the accountIO interface (a name-only edge, reported as such)."
+        },
+        {
+          "id": "uci-config",
+          "what": "The new MQTT settings are written to osi-server.cloud with uci set (or uci delete for an empty value), then committed",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:868",
+          "jsExcerpt": "cp.execFileSync('uci', ['set', 'osi-server.cloud.' + key + '=' + String(value)]);",
+          "go": "edge/go/cmd/osi-edge/account_production.go:104",
+          "goExcerpt": "_, status, err = f.uci(\"set\", key+\"=\"+option.String)",
+          "order": 5,
+          "effect": "file-write",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestFileAccountUCI",
+            "go:edge/go/cmd/osi-edge#TestExecUCI"
+          ],
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:871",
+              "excerpt": "cp.execFileSync('uci', ['commit', 'osi-server']);"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/account_production.go:112",
+              "excerpt": "if _, status, err := f.uci(\"commit\", \"osi-server\"); err != nil || status != 0 {"
+            }
+          ],
+          "note": "UCI write at its exec site (part 2). TestFileAccountUCI asserts the exact revert, set, delete and commit sequence through the account IO; TestExecUCI runs execUCI against a stand-in uci on PATH."
         }
       ]
     },
@@ -5400,8 +5466,8 @@
       "boundary": "users link columns cleared gateway-wide (outbox row through trg_dp_users_outbox_uuid_au); sync_link_state; account-link recovery journal written and removed.",
       "checks": [
         {
-          "probe": null,
-          "status": "open",
+          "probe": "go:edge/go/cmd/osi-edge#TestAccountUnlinkGuard",
+          "status": "ok",
           "finding": "no-probe",
           "id": "admin-guard",
           "what": "With OSI_SCOPED_ACCESS=1 the admin guard decides (403 Forbidden, code forbidden)",
@@ -5410,11 +5476,14 @@
           "go": "edge/go/cmd/osi-edge/account_unlink.go:60",
           "goExcerpt": "if problem := b.gatewayLocationAdmin(ctx, session); problem != nil {",
           "order": 1,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25)."
+          "note": "Probe (part 2): Go unit test(s); no T1 scenario step reaches this entry point."
         },
         {
-          "probe": null,
-          "status": "open",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestAccountUnlinkLegacy",
+            "go:edge/go/cmd/osi-edge#TestAccountUnlinkLocalAdmin"
+          ],
+          "status": "ok",
           "finding": "no-probe",
           "id": "unlink-permitted",
           "what": "With the flag off the caller row and admin count decide; a caller that may not unlink gets 403",
@@ -5423,11 +5492,11 @@
           "go": "edge/go/cmd/osi-edge/account_unlink.go:98",
           "goExcerpt": "if !found || !user.canUnlink(false) {",
           "order": 2,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25)."
+          "note": "Probe (part 2): Go unit test(s); no T1 scenario step reaches this entry point."
         },
         {
-          "probe": null,
-          "status": "open",
+          "probe": "go:edge/go/cmd/osi-edge#TestAccountUnlinkGateway",
+          "status": "ok",
           "finding": "no-probe",
           "id": "disconnect",
           "what": "Every account row gives up its link (one UPDATE users), sync_link_state is cleared and cloud history dirty keys are dropped; local passwords stay",
@@ -5436,11 +5505,14 @@
           "go": "edge/go/cmd/osi-edge/account_unlink.go:122",
           "goExcerpt": "func disconnectGateway(",
           "order": 3,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25)."
+          "note": "Probe (part 2): Go unit test(s); no T1 scenario step reaches this entry point."
         },
         {
-          "probe": null,
-          "status": "open",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestAccountUnlinkRestart",
+            "go:edge/go/cmd/osi-edge#TestFileAccountJournalShape"
+          ],
+          "status": "ok",
           "finding": "no-probe",
           "id": "recovery-journal",
           "what": "The journal is written before the change and removed once the restart request is published",
@@ -5449,7 +5521,33 @@
           "go": "edge/go/cmd/osi-edge/account_production.go:283",
           "goExcerpt": "func (f *fileAccountIO) removeJournal() error {",
           "order": 4,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25). Reached through the accountIO interface (name-only edge)."
+          "note": "Probe (part 2): Go unit test(s); no T1 scenario step reaches this entry point. Reached through the accountIO interface (name-only edge)."
+        },
+        {
+          "id": "uci-config",
+          "what": "Unlink clears the MQTT settings with uci delete, then commits",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:865",
+          "jsExcerpt": "try { cp.execFileSync('uci', ['-q', 'delete', 'osi-server.cloud.' + key]); }",
+          "go": "edge/go/cmd/osi-edge/account_production.go:105",
+          "goExcerpt": "} else if _, status, err = f.uci(\"-q\", \"delete\", key); status == 1 {",
+          "order": 5,
+          "effect": "file-write",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestFileAccountUCI",
+            "go:edge/go/cmd/osi-edge#TestExecUCI"
+          ],
+          "status": "ok",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:871",
+              "excerpt": "cp.execFileSync('uci', ['commit', 'osi-server']);"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/account_production.go:112",
+              "excerpt": "if _, status, err := f.uci(\"commit\", \"osi-server\"); err != nil || status != 0 {"
+            }
+          ],
+          "note": "UCI write at its exec site (part 2). TestFileAccountUCI asserts the exact revert, set, delete and commit sequence through the account IO; TestExecUCI runs execUCI against a stand-in uci on PATH."
         }
       ]
     },
@@ -5468,8 +5566,7 @@
       "boundary": "Cloud MQTT heartbeat publish every 60 s.",
       "checks": [
         {
-          "probe": null,
-          "status": "open",
+          "status": "ok",
           "finding": "no-probe",
           "id": "linked-gate",
           "what": "The heartbeat is published only while the gateway is linked (MQTT password present) and no account operation or restart is pending",
@@ -5478,7 +5575,11 @@
           "go": "edge/go/cmd/osi-edge/cloud_heartbeat.go:588",
           "goExcerpt": "\tif b.cloudLinked() {",
           "order": 1,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25). Go tests the account operation and the diagnostic restart sentinel (cloudLinked); Node tests gatewayWorkBlocked, which also refuses while the account journal exists. Equal only if Go never publishes while the journal exists; not shown here."
+          "note": "Probe (part 2): Go unit tests; no T1 scenario step reaches this entry point. Go tests the account operation and the diagnostic restart sentinel (cloudLinked); Node tests gatewayWorkBlocked, which also refuses while the account journal exists. TestHeartbeatTick (part 2 assertion) shows no publish while the account-link journal file exists and one publish after it is removed; TestCloudDialGate covers the dial gate.",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestHeartbeatTick",
+            "go:edge/go/cmd/osi-edge#TestCloudDialGate"
+          ]
         }
       ]
     },
@@ -5497,8 +5598,12 @@
       "boundary": "sync_cursor.last_full_backfill_at; rotated sync token stored on users (outbox row through trg_dp_users_outbox_uuid_au).",
       "checks": [
         {
-          "probe": null,
-          "status": "open",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestSyncBootstrapCursorAndDelivery",
+            "go:edge/go/cmd/osi-edge#TestSyncBootstrapStrictMark",
+            "go:edge/go/cmd/osi-edge#TestTimerBootstrapRollover"
+          ],
+          "status": "ok",
           "finding": "no-probe",
           "id": "rotation-store",
           "what": "A bootstrap reply with a token stores it and its expiry on the linked account",
@@ -5507,7 +5612,7 @@
           "go": "edge/go/cmd/osi-edge/sync_bootstrap.go:219",
           "goExcerpt": "return storeSyncRotation(ctx, tx, target, token, payload.Get(\"syncTokenExpiresAt\"))",
           "order": 1,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25). Node updates by users.id alone; Go goes through storeSyncRotation, which also matches auth_mode, server_url and the stored token and fails unless exactly one row changes. Not compared here; needs the item 4 owner."
+          "note": "Probe (part 2): Go unit tests; no T1 scenario step reaches this entry point. Node updates by users.id alone; Go goes through storeSyncRotation, which also matches auth_mode, server_url and the stored token and fails unless exactly one row changes. Go is narrower: it writes in fewer cases than Node, never in more. The probes show the Go store and its exactly-one-row refusal."
         }
       ]
     },
@@ -5526,8 +5631,11 @@
       "boundary": "Rotated sync token stored on users (outbox row through trg_dp_users_outbox_uuid_au).",
       "checks": [
         {
-          "probe": null,
-          "status": "open",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestSyncTokenRefreshDelivery",
+            "go:edge/go/cmd/osi-edge#TestSyncTokenRefreshPeerChange"
+          ],
+          "status": "ok",
           "finding": "no-probe",
           "id": "rotation-store",
           "what": "A refreshed token replaces the stored one only where auth_mode, server_url and the prior token still match",
@@ -5536,7 +5644,7 @@
           "go": "edge/go/cmd/osi-edge/sync_refresh.go:188",
           "goExcerpt": "func storeSyncRotation(",
           "order": 1,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25). Go adds id=? and fails unless exactly one row changes; Node does not check the count. Needs the item 4 owner."
+          "note": "Probe (part 2): Go unit tests; no T1 scenario step reaches this entry point. Go adds id=? and fails unless exactly one row changes; Node does not check the count. Go is narrower: it writes in fewer cases than Node, never in more. The probes show the Go store and the peer change refusal."
         }
       ]
     },
@@ -5555,8 +5663,8 @@
       "boundary": "chameleon_calibrations upsert; chameleon_readings.calibration_status (history row through trg_sync_chameleon_readings_dirty_au).",
       "checks": [
         {
-          "probe": null,
-          "status": "open",
+          "probe": "go:edge/go/cmd/osi-edge#TestCloudPendingCalibrationApplied",
+          "status": "ok",
           "finding": "no-probe",
           "id": "calibration-persist",
           "what": "Fetched calibrations are upserted and every reading of that array is marked calibrated; arrays not found are recorded as misses",
@@ -5565,7 +5673,7 @@
           "go": "edge/go/cmd/osi-edge/chameleon_persist.go:95",
           "goExcerpt": "if _, err := tx.ExecContext(ctx, \"UPDATE chameleon_readings SET calibration_status = 'calibrated' WHERE array_id = ?\",",
           "order": 1,
-          "note": "Open: no T1 scenario step reaches this entry point (checked over every step in edge/harness/scenarios at cc9d9c25)."
+          "note": "Probe (part 2): Go unit test(s); no T1 scenario step reaches this entry point."
         }
       ]
     },
@@ -5783,7 +5891,7 @@
       "effects": [
         "outbox",
         "identify-attempt",
-        "local-downlink"
+        "local-mqtt"
       ],
       "boundary": "Identify attempt row and devices status (outbox through trg_sync_devices_outbox_au when linked); the downlink is a local ChirpStack broker publish (local-mqtt sink in ingest (Service).Publish), QoS 0, not retained.",
       "checks": [
@@ -5839,14 +5947,19 @@
           "go": "edge/go/cmd/osi-edge/sdi12_identify.go:152",
           "goExcerpt": "func (b *backend) sdi12SendIdentify(",
           "order": 5,
-          "probe": "edge/harness/scenarios/sdi12-commissioning.json#identify-route",
           "status": "ok",
           "refs": [
             {
               "at": "edge/go/internal/ingest/ingest.go:184",
               "excerpt": "token := client.Publish(topic, 0, false, payload)"
             }
-          ]
+          ],
+          "effect": "local-mqtt",
+          "probes": [
+            "edge/harness/scenarios/sdi12-commissioning.json#identify-route",
+            "go:edge/go/cmd/osi-edge#TestSDI12IdentifyDownlink"
+          ],
+          "note": "Effect label: item 9 listed this downlink as local-downlink, a name the scan does not use; part 2 v2 names it local-mqtt, the sink class of ingest (Service).Publish. The T1 step compares the recorded command/down publish of Node-RED and Go; TestSDI12IdentifyDownlink reads the PUBLISH (topic, payload, QoS 0, not retained) on a loopback broker and that a refused request sends nothing."
         },
         {
           "id": "downlink-disconnected",
@@ -5856,14 +5969,12 @@
           "go": "edge/go/internal/ingest/ingest.go:181",
           "goExcerpt": "if client == nil || !client.IsConnectionOpen() {",
           "order": 6,
-          "probe": "edge/harness/scenarios/sdi12-commissioning.json#identify-route",
           "status": "ok",
-          "note": "The harness keeps the local broker connected; TestSDI12IdentifyDownlink (refs) stops the client.",
-          "refs": [
-            {
-              "at": "edge/go/cmd/osi-edge/sdi12_deploy_test.go:649",
-              "excerpt": "func TestSDI12IdentifyDownlink(t *testing.T) {"
-            }
+          "note": "The harness keeps the local broker connected; TestSDI12IdentifyDownlink stops the client and asserts the attempt is recorded and nothing is sent.",
+          "effect": "local-mqtt",
+          "probes": [
+            "edge/harness/scenarios/sdi12-commissioning.json#identify-route",
+            "go:edge/go/cmd/osi-edge#TestSDI12IdentifyDownlink"
           ]
         }
       ]
@@ -5950,6 +6061,958 @@
           "order": 2,
           "probe": "edge/harness/scenarios/sdi12-commissioning.json#retention-tick-again",
           "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "admin-users",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/users",
+        "go": "edge/go/cmd/osi-edge/admin_accounts.go:54",
+        "goExcerpt": "func adminAccountHandler(action string) handlerFunc {",
+        "aliases": [
+          "POST /api/users/:uuid/password-reset",
+          "PUT /api/users/:uuid/role",
+          "PUT /api/users/:uuid/disabled"
+        ]
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "users rows written by the admin account routes (outbox through the users outbox triggers when linked).",
+      "checks": [
+        {
+          "id": "create",
+          "what": "Create inserts one users row with role, user_uuid, edge_originated 1 and sync_version 1",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14586",
+          "jsExcerpt": "'INSERT INTO users ' +\\n",
+          "go": "edge/go/cmd/osi-edge/admin_accounts.go:214",
+          "goExcerpt": "_, err = tx.ExecContext(ctx, `INSERT INTO users",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestAdminAccountLifecycle",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        },
+        {
+          "id": "role",
+          "what": "Role change updates the role only through the last-admin guard and bumps sync_version",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14586",
+          "jsExcerpt": "roleGuardedSql = scope.buildDeroleUserGuardedSql",
+          "go": "edge/go/cmd/osi-edge/admin_accounts.go:226",
+          "goExcerpt": "result, err = tx.ExecContext(ctx, `UPDATE users SET role=?,updated_at=?,sync_version=sync_version+1 WHERE user_uuid=?",
+          "order": 2,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestAdminAccountLifecycle",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        },
+        {
+          "id": "disabled",
+          "what": "Disable sets disabled_at through the last-admin guard; enable clears it; both bump sync_version",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14586",
+          "jsExcerpt": "disableGuardedSql = scope.buildDisableUserGuardedSql",
+          "go": "edge/go/cmd/osi-edge/admin_accounts.go:231",
+          "goExcerpt": "result, err = tx.ExecContext(ctx, `UPDATE users SET updated_at=?,sync_version=sync_version+1,disabled_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+          "order": 3,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestAdminAccountLifecycle",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        },
+        {
+          "id": "password-reset",
+          "what": "Password reset writes the new hash and bumps sync_version",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-local-password-reset/index.js:74",
+          "jsExcerpt": "\"UPDATE users SET password_hash=?,updated_at=?,sync_version=sync_version+1 WHERE user_uuid=? AND auth_mode='local'\",",
+          "go": "edge/go/cmd/osi-edge/admin_accounts.go:222",
+          "goExcerpt": "result, err = tx.ExecContext(ctx, `UPDATE users SET password_hash=?,updated_at=?,sync_version=sync_version+1",
+          "order": 4,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestAdminAccountPasswordReset",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "dendro-daily",
+      "rows": [],
+      "entry": {
+        "kind": "timer",
+        "name": "dendro-daily-inject",
+        "go": "edge/go/cmd/osi-edge/dendro_schedule.go:23",
+        "goExcerpt": "func (b *backend) dendroDailyTick(ctx context.Context) error {"
+      },
+      "effects": [
+        "outbox",
+        "history"
+      ],
+      "boundary": "zone_daily_recommendations rows of the 08:00 dendrometer analytics (outbox and history dirty keys through their triggers when linked).",
+      "checks": [
+        {
+          "id": "recommendation-outbox",
+          "what": "The daily run upserts one zone_daily_recommendations row per zone day it computes",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:5584",
+          "jsExcerpt": "INSERT INTO zone_daily_recommendations(",
+          "go": "edge/go/cmd/osi-edge/dendro_analytics_compute.go:279",
+          "goExcerpt": "err = b.daExec(ctx, `INSERT INTO zone_daily_recommendations(zone_id,date,zone_stress_summary,rainfall_mm,water_delivered_liters,irrigation_action,action_reasoning,recommendation_json,computed_at,rain_suppression_active,recovery_verification_active,vpd_max_kpa,vpd_source,irrigation_window_json,usable_tree_count,low_confidence_tree_count,outlier_filtered_tree_count,zone_confidence_score)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(zone_id,date) DO UPDATE SET zone_stress_summary=excluded.zone_stress_summary,rainfall_mm=excluded.rainfall_mm,water_delivered_liters=excluded.water_delivered_liters,irrigation_action=excluded.irrigation_action,action_reasoning=excluded.action_reasoning,recommendation_json=excluded.recommendation_json,computed_at=excluded.computed_at,rain_suppression_active=excluded.rain_suppression_active,recovery_verification_active=excluded.recovery_verification_active,vpd_max_kpa=excluded.vpd_max_kpa,vpd_source=excluded.vpd_source,irrigation_window_json=excluded.irrigation_window_json,usable_tree_count=excluded.usable_tree_count,low_confidence_tree_count=excluded.low_confidence_tree_count,outlier_filtered_tree_count=excluded.outlier_filtered_tree_count,zone_confidence_score=excluded.zone_confidence_score,sync_version=zone_daily_recommendations.sync_version+1`+daRecommendationChangedWhere,",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestDendroScheduleDeliversPreviousZoneDay",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2. The test asserts two ZONE_RECOMMENDATION_UPSERTED aggregate keys after the startup run, linked."
+        },
+        {
+          "id": "recommendation-history",
+          "what": "The same upsert marks the zone day dirty for the history correction phase",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:5584",
+          "jsExcerpt": "INSERT INTO zone_daily_recommendations(",
+          "go": "edge/go/cmd/osi-edge/dendro_analytics_compute.go:279",
+          "goExcerpt": "err = b.daExec(ctx, `INSERT INTO zone_daily_recommendations(zone_id,date,zone_stress_summary,rainfall_mm,water_delivered_liters,irrigation_action,action_reasoning,recommendation_json,computed_at,rain_suppression_active,recovery_verification_active,vpd_max_kpa,vpd_source,irrigation_window_json,usable_tree_count,low_confidence_tree_count,outlier_filtered_tree_count,zone_confidence_score)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(zone_id,date) DO UPDATE SET zone_stress_summary=excluded.zone_stress_summary,rainfall_mm=excluded.rainfall_mm,water_delivered_liters=excluded.water_delivered_liters,irrigation_action=excluded.irrigation_action,action_reasoning=excluded.action_reasoning,recommendation_json=excluded.recommendation_json,computed_at=excluded.computed_at,rain_suppression_active=excluded.rain_suppression_active,recovery_verification_active=excluded.recovery_verification_active,vpd_max_kpa=excluded.vpd_max_kpa,vpd_source=excluded.vpd_source,irrigation_window_json=excluded.irrigation_window_json,usable_tree_count=excluded.usable_tree_count,low_confidence_tree_count=excluded.low_confidence_tree_count,outlier_filtered_tree_count=excluded.outlier_filtered_tree_count,zone_confidence_score=excluded.zone_confidence_score,sync_version=zone_daily_recommendations.sync_version+1`+daRecommendationChangedWhere,",
+          "order": 2,
+          "effect": "history",
+          "probe": "go:edge/go/cmd/osi-edge#TestDendroScheduleDeliversPreviousZoneDay",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2. The test asserts two zone_daily_recommendations dirty keys."
+        }
+      ]
+    },
+    {
+      "id": "device-sensor-flags",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/devices/:deveui/temp",
+        "go": "edge/go/cmd/osi-edge/device_sensor.go:114",
+        "goExcerpt": "func (b *backend) putDeviceSensorFlag(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body, flag deviceSensorFlag) {",
+        "aliases": [
+          "PUT /api/devices/:deveui/dendro",
+          "PUT /api/devices/:deveui/rain-gauge",
+          "PUT /api/devices/:deveui/flow-meter"
+        ]
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "devices sensor flag update (outbox through trg_sync_devices_outbox_au when linked; the four flags are in its column list).",
+      "checks": [
+        {
+          "id": "temp",
+          "what": "PUT temp sets temp_enabled",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4580",
+          "jsExcerpt": "UPDATE devices SET temp_enabled",
+          "go": "edge/go/cmd/osi-edge/device_sensor.go:143",
+          "goExcerpt": "return conn.QueryRowContext(ctx, \"UPDATE devices SET \"+flag.column+",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestDeviceSensorFlagWrites",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        },
+        {
+          "id": "dendro",
+          "what": "PUT dendro sets dendro_enabled",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4499",
+          "jsExcerpt": "UPDATE devices SET dendro_enabled = $",
+          "go": "edge/go/cmd/osi-edge/device_sensor.go:143",
+          "goExcerpt": "return conn.QueryRowContext(ctx, \"UPDATE devices SET \"+flag.column+",
+          "order": 2,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestDeviceSensorFlagWrites",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        },
+        {
+          "id": "rain-gauge",
+          "what": "PUT rain-gauge sets rain_gauge_enabled",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:8561",
+          "jsExcerpt": "UPDATE devices SET rain_gauge_enabled",
+          "go": "edge/go/cmd/osi-edge/device_sensor.go:143",
+          "goExcerpt": "return conn.QueryRowContext(ctx, \"UPDATE devices SET \"+flag.column+",
+          "order": 3,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestDeviceSensorFlagWrites",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        },
+        {
+          "id": "flow-meter",
+          "what": "PUT flow-meter sets flow_meter_enabled",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:8623",
+          "jsExcerpt": "UPDATE devices SET flow_meter_enabled",
+          "go": "edge/go/cmd/osi-edge/device_sensor.go:143",
+          "goExcerpt": "return conn.QueryRowContext(ctx, \"UPDATE devices SET \"+flag.column+",
+          "order": 4,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestDeviceSensorFlagWrites",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "device-reference-tree",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/devices/:deveui/reference-tree",
+        "go": "edge/go/cmd/osi-edge/device_sensor.go:168",
+        "goExcerpt": "func (b *backend) putDeviceSensorReferenceTree(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body) {"
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "devices is_reference_tree update with a sync_version bump (outbox through trg_sync_devices_outbox_au when linked).",
+      "checks": [
+        {
+          "id": "reference-tree",
+          "what": "Sets is_reference_tree and bumps sync_version",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:5783",
+          "jsExcerpt": "UPDATE devices SET is_reference_tree",
+          "go": "edge/go/cmd/osi-edge/device_sensor.go:217",
+          "goExcerpt": "\"UPDATE devices SET is_reference_tree = ?, sync_version = COALESCE(sync_version, 0) + 1 WHERE \"+where,",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestDeviceSensorReferenceTree",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "device-dendro-config",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/devices/:deveui/dendro-config",
+        "go": "edge/go/cmd/osi-edge/device_sensor_dendro.go:233",
+        "goExcerpt": "func (b *backend) putDeviceSensorDendroConfig(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body) {"
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "devices dendrometer configuration update. The scan reaches the devices outbox trigger by table; at run time the trigger adds a row only when a column in its WHEN list changes, and the dendrometer configuration and baseline columns are not in that list.",
+      "checks": [
+        {
+          "id": "config-write",
+          "what": "Writes the dendrometer configuration columns (and clears the baseline when the mode changes) without a sync_version bump; no outbox row",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:9166",
+          "jsExcerpt": "UPDATE devices SET ' + effectiveUpdates",
+          "go": "edge/go/cmd/osi-edge/device_sensor_dendro.go:297",
+          "goExcerpt": "if _, err := conn.ExecContext(ctx, \"UPDATE devices SET \"+strings.Join(set, \", \")+\" WHERE id = ?\",",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestDeviceSensorDendroConfigWrite",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2. Linked harness; the test asserts sync_version unchanged and no sync_outbox row (unsynced)."
+        }
+      ]
+    },
+    {
+      "id": "device-dendro-baseline-reset",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/devices/:deveui/dendro-baseline/reset",
+        "go": "edge/go/cmd/osi-edge/device_sensor_dendro.go:310",
+        "goExcerpt": "func (b *backend) postDeviceSensorBaselineReset(w http.ResponseWriter, r *http.Request, p params, _ httpbody.Body) {"
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "devices dendrometer baseline reset. Reaches the devices outbox trigger by table only; the baseline columns are not in its WHEN list.",
+      "checks": [
+        {
+          "id": "baseline-reset",
+          "what": "Clears the stored baseline columns without a sync_version bump; no outbox row",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:9250",
+          "jsExcerpt": "UPDATE devices SET',\\n    '",
+          "go": "edge/go/cmd/osi-edge/device_sensor_dendro.go:332",
+          "goExcerpt": "_, err := conn.ExecContext(ctx, \"UPDATE devices SET \"+strings.Join(set, \", \")+\" WHERE id = ?\",\n\t\t\ttimestamp(), id.arg())",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestDeviceSensorBaselineReset",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2. Linked harness; the test asserts no sync_outbox row."
+        }
+      ]
+    },
+    {
+      "id": "device-soil-depths",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/devices/:deveui/soil-moisture-depths",
+        "go": "edge/go/cmd/osi-edge/device_soil.go:143",
+        "goExcerpt": "func (b *backend) putDeviceSoilDepths(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body) {"
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "devices soil_moisture_probe_depths_json update (outbox through trg_sync_devices_outbox_au when linked).",
+      "checks": [
+        {
+          "id": "depths",
+          "what": "Stores the probe depths JSON and bumps sync_version",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:9069",
+          "jsExcerpt": "UPDATE devices SET soil_moisture_probe_depths_json",
+          "go": "edge/go/cmd/osi-edge/device_soil.go:206",
+          "goExcerpt": "if _, err := conn.ExecContext(ctx, \"UPDATE devices SET soil_moisture_probe_depths_json = ?, \"+",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestDeviceSoilDepthWrite",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "device-chameleon",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/devices/:deveui/chameleon",
+        "go": "edge/go/cmd/osi-edge/device_soil.go:281",
+        "goExcerpt": "func (b *backend) putDeviceChameleonEnabled(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body) {"
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "devices chameleon_enabled update (outbox through trg_sync_devices_outbox_au when linked).",
+      "checks": [
+        {
+          "id": "enabled",
+          "what": "Sets chameleon_enabled",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:9118",
+          "jsExcerpt": "UPDATE devices SET chameleon_enabled",
+          "go": "edge/go/cmd/osi-edge/device_soil.go:314",
+          "goExcerpt": "result, err := b.db.ExecContext(r.Context(), \"UPDATE devices SET chameleon_enabled = ?, \"+",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestDeviceSoilChameleonWrite",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "device-chameleon-depth",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/devices/:deveui/chameleon/depth",
+        "go": "edge/go/cmd/osi-edge/device_soil.go:360",
+        "goExcerpt": "func (b *backend) putDeviceChameleonDepths(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body) {"
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "devices Chameleon depth columns update (outbox through trg_sync_devices_outbox_au when linked).",
+      "checks": [
+        {
+          "id": "depths",
+          "what": "Stores the Chameleon channel depths for the owner",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:10257",
+          "jsExcerpt": "UPDATE devices SET ' + sets.join",
+          "go": "edge/go/cmd/osi-edge/device_soil.go:407",
+          "goExcerpt": "result, err := b.db.ExecContext(r.Context(), \"UPDATE devices SET \"+strings.Join(sets, \", \")+",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestDeviceSoilChameleonDepthWrite",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "fan-manual",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/system/fan",
+        "go": "edge/go/cmd/osi-edge/fan.go:440",
+        "goExcerpt": "func (b *backend) postSystemFan(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {"
+      },
+      "effects": [
+        "file-write"
+      ],
+      "boundary": "sysfs writes of a manual fan speed (thermal zone policy, pwm1_enable, pwm1).",
+      "checks": [
+        {
+          "id": "apply-speed",
+          "what": "A manual speed takes the pwm-fan zone to user_space and writes pwm1_enable and pwm1; auto hands back to the kernel",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-health-helper/index.js:898",
+          "jsExcerpt": "function applyFanSpeed(fs, speed, options) {",
+          "go": "edge/go/cmd/osi-edge/fan.go:244",
+          "goExcerpt": "func (f *fanControl) apply(speed int) (fanReading, *fanProblem) {",
+          "order": 1,
+          "effect": "file-write",
+          "probe": "go:edge/go/cmd/osi-edge#TestSystemFanManualThenAuto",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "fan-thermal-safety",
+      "rows": [],
+      "entry": {
+        "kind": "timer",
+        "name": "fan-thermal-safety",
+        "go": "edge/go/cmd/osi-edge/gateway_health.go:55",
+        "goExcerpt": "func (b *backend) gatewayHealthSampleTick(ctx context.Context) error {"
+      },
+      "effects": [
+        "file-write"
+      ],
+      "boundary": "sysfs hand-back of the fan to the kernel governor when the thermal safety check trips.",
+      "checks": [
+        {
+          "id": "thermal-safety",
+          "what": "The 60 s tick hands the fan back (pwm1 first, then the zone policy) when a manual speed is no longer safe",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-health-helper/index.js:1007",
+          "jsExcerpt": "function enforceThermalSafety(fs, warn) {",
+          "go": "edge/go/cmd/osi-edge/fan.go:373",
+          "goExcerpt": "func (f *fanControl) enforceThermalSafety() error {",
+          "order": 1,
+          "effect": "file-write",
+          "probe": "go:edge/go/cmd/osi-edge#TestSystemFanSafetyTick",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "history-rollups-run",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/history/rollups/run",
+        "go": "edge/go/cmd/osi-edge/history_rollup.go:76",
+        "goExcerpt": "func (b *backend) runHistoryRollups(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {"
+      },
+      "effects": [
+        "file-write"
+      ],
+      "boundary": "per-zone CSV export folders and files of the history rollup job.",
+      "checks": [
+        {
+          "id": "csv-export",
+          "what": "The admin run creates the zone export folders and writes the completed local day's CSV files",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-history-helper/index.js:3985",
+          "jsExcerpt": "fs.mkdirSync(path.join(base, 'raw'), { recursive: true });",
+          "go": "edge/go/cmd/osi-edge/history_rollup.go:506",
+          "goExcerpt": "if err := os.MkdirAll(exportDir, 0o777); err != nil {",
+          "order": 1,
+          "effect": "file-write",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestHistoryRollupEntrypoints",
+            "go:edge/go/cmd/osi-edge#TestHistoryRollupFilesAndRetention"
+          ],
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "history-rollups-schedule",
+      "rows": [],
+      "entry": {
+        "kind": "timer",
+        "name": "history-rollups-schedule",
+        "go": "edge/go/cmd/osi-edge/history_rollup.go:141",
+        "goExcerpt": "func (b *backend) historyRollupTick(ctx context.Context) error {"
+      },
+      "effects": [
+        "file-write"
+      ],
+      "boundary": "the same export, from the 02:00 schedule.",
+      "checks": [
+        {
+          "id": "csv-export",
+          "what": "The scheduled tick runs the same job and writes the CSV files",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-history-helper/index.js:3985",
+          "jsExcerpt": "fs.mkdirSync(path.join(base, 'raw'), { recursive: true });",
+          "go": "edge/go/cmd/osi-edge/history_rollup.go:506",
+          "goExcerpt": "if err := os.MkdirAll(exportDir, 0o777); err != nil {",
+          "order": 1,
+          "effect": "file-write",
+          "probe": "go:edge/go/cmd/osi-edge#TestHistoryRollupEntrypoints",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2. The test asserts at least one regular file under a fresh exportDir after the timer tick."
+        }
+      ]
+    },
+    {
+      "id": "journal-write",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/journal/entries",
+        "go": "edge/go/cmd/osi-edge/journal_write.go:22",
+        "goExcerpt": "func (b *backend) journalWriteHTTP(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body) {",
+        "aliases": [
+          "POST /api/journal/custom-vocab",
+          "POST /api/journal/plots",
+          "POST /api/journal/plot-groups",
+          "PUT /api/journal/entries/:uuid",
+          "PUT /api/journal/custom-vocab/:uuid",
+          "PUT /api/journal/plots/:uuid",
+          "PUT /api/journal/plot-groups/:uuid",
+          "POST /api/journal/entries/:uuid/void"
+        ]
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "Field Journal writes (journal tables and their sync_outbox rows). Held disabled through 1.0 (rul.0003): every route answers 404 before any write.",
+      "checks": [
+        {
+          "id": "release-gate",
+          "what": "The journal module is disabled in this release: every write route answers 404 journal_module_disabled and writes nothing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-journal/api.js:3492",
+          "jsExcerpt": "return respond(404, { error: 'journal_module_disabled', message: 'The field journal is not available in this release' });",
+          "go": "edge/go/cmd/osi-edge/journal_write.go:34",
+          "goExcerpt": "sendJournalJSON(w, 404, jsvalue.Obj(jsvalue.Property(\"error\", jsvalue.Str(\"journal_module_disabled\")), jsvalue.Property(\"message\", jsvalue.Str(\"The field journal is not available in this release\"))))",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestJournalWriteReleaseGate",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2. The test sends all nine write routes, linked, and asserts the 404 body and that sync_outbox, sync_history_dirty_keys and every journal table are unchanged. The scan reaches the outbox insert past the gate; it is not reachable while the gate holds. No negative control: making the routes write needs a production change."
+        }
+      ]
+    },
+    {
+      "id": "s2120-uplink",
+      "rows": [],
+      "entry": {
+        "kind": "uplink",
+        "name": "s2120",
+        "go": "edge/go/cmd/osi-edge/s2120.go:93",
+        "goExcerpt": "func (s *s2120Ingest) handle(b *backend, ctx context.Context, uplink ingest.Uplink) (err error) {"
+      },
+      "effects": [
+        "outbox",
+        "history"
+      ],
+      "boundary": "S2120 device_data row (outbox through trg_dp_device_data_outbox_ai when linked) and the rain zone days (history dirty keys through zone_daily_environment triggers).",
+      "checks": [
+        {
+          "id": "device-data",
+          "what": "One device_data row per accepted frame, keyed by the observation identity",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-rain/index.js:1332",
+          "jsExcerpt": "'INSERT INTO device_data (deveui, recorded_at, ambient_temperature, relative_humidity, light_lux, barometric_pressure_hpa, wind_speed_mps, '",
+          "go": "edge/go/cmd/osi-edge/s2120.go:660",
+          "goExcerpt": "row, err := tx.ExecContext(ctx, `INSERT INTO device_data (deveui, recorded_at, ambient_temperature, relative_humidity, light_lux,",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestS2120DuplicateAndConflictingClaims",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        },
+        {
+          "id": "zone-day",
+          "what": "The frame's rain is projected into the zone day of each zone using the station",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-rain/index.js:1760",
+          "jsExcerpt": "'INSERT INTO zone_daily_environment (zone_id, date, rainfall_mm, flow_liters, rain_source, computed_at, rain_coverage, '",
+          "go": "edge/go/cmd/osi-edge/rain_zone_day.go:869",
+          "goExcerpt": "_, err = tx.ExecContext(ctx, \"INSERT INTO zone_daily_environment (zone_id, date, flow_liters, computed_at, \"+",
+          "order": 2,
+          "effect": "history",
+          "probe": "go:edge/go/cmd/osi-edge#TestS2120LinkedZoneDayHistory",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "lorain-uplink",
+      "rows": [],
+      "entry": {
+        "kind": "uplink",
+        "name": "lorain",
+        "go": "edge/go/cmd/osi-edge/lorain.go:81",
+        "goExcerpt": "func (l *loRainIngest) handle(b *backend, ctx context.Context, uplink ingest.Uplink) (err error) {"
+      },
+      "effects": [
+        "outbox",
+        "history"
+      ],
+      "boundary": "LoRain device_data row (outbox when linked) and the reassessed device_data rows of a closed gap (history dirty keys).",
+      "checks": [
+        {
+          "id": "device-data",
+          "what": "One device_data row per accepted frame",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-rain/index.js:1061",
+          "jsExcerpt": "'INSERT INTO device_data (deveui, recorded_at, ambient_temperature, bat_v, rain_tips_delta, rain_mm_delta, rain_mm_per_hour, '",
+          "go": "edge/go/cmd/osi-edge/lorain.go:207",
+          "goExcerpt": "row, err := tx.ExecContext(ctx, `INSERT INTO device_data (deveui, recorded_at, ambient_temperature, bat_v, rain_tips_delta, rain_mm_delta,",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestLoRainDuplicateAndConflict",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        },
+        {
+          "id": "reassess",
+          "what": "A late frame that closes a gap reassesses and updates the stored row, which marks it dirty as a correction",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-rain/index.js:949",
+          "jsExcerpt": "await t.run('UPDATE device_data SET ' + ddKeys.map((key) => key + ' = ?').join(', ') + ' WHERE id = ?',",
+          "go": "edge/go/cmd/osi-edge/lorain.go:397",
+          "goExcerpt": "if _, err := tx.ExecContext(ctx, \"UPDATE device_data SET \"+strings.Join(set, \", \")+\" WHERE id = ?\", append(args, link.MustNumber())...); err != nil {",
+          "order": 2,
+          "effect": "history",
+          "probe": "go:edge/go/cmd/osi-edge#TestLoRainVerifiedInterval/a_late_frame_closes_the_gap_and_reassesses_the_stored_row",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "lsn50-uplink",
+      "rows": [],
+      "entry": {
+        "kind": "uplink",
+        "name": "lsn50",
+        "go": "edge/go/cmd/osi-edge/lsn50_mod9.go:44",
+        "goExcerpt": "func (b *backend) ingestLSN50Mod9(ctx context.Context, uplink ingest.Uplink) error {"
+      },
+      "effects": [
+        "outbox",
+        "history"
+      ],
+      "boundary": "LSN50 MOD9 device_data row (outbox when linked) and its rain and flow zone days (history dirty keys).",
+      "checks": [
+        {
+          "id": "device-data",
+          "what": "One device_data row per MOD9 counter frame",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:11941",
+          "jsExcerpt": "esult = await writerRes.value.writeDeviceData(t",
+          "go": "edge/go/cmd/osi-edge/lsn50_mod9.go:226",
+          "goExcerpt": "row, err := tx.ExecContext(ctx, `INSERT INTO device_data (deveui, recorded_at, ext_temperature_c, bat_v, rain_count_cumulative,",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestLSN50LinkedOutboxAndHistory",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        },
+        {
+          "id": "zone-day",
+          "what": "The counter delta is projected into the zone day of the device's zone",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-rain/index.js:1760",
+          "jsExcerpt": "'INSERT INTO zone_daily_environment (zone_id, date, rainfall_mm, flow_liters, rain_source, computed_at, rain_coverage, '",
+          "go": "edge/go/cmd/osi-edge/rain_zone_day.go:869",
+          "goExcerpt": "_, err = tx.ExecContext(ctx, \"INSERT INTO zone_daily_environment (zone_id, date, flow_liters, computed_at, \"+",
+          "order": 2,
+          "effect": "history",
+          "probe": "go:edge/go/cmd/osi-edge#TestLSN50LinkedOutboxAndHistory",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "lsn50-dendro-uplink",
+      "rows": [],
+      "entry": {
+        "kind": "uplink",
+        "name": "lsn50 dendrometer",
+        "go": "edge/go/cmd/osi-edge/lsn50_dendro.go:37",
+        "goExcerpt": "func (s *lsn50DendroIngest) handle(b *backend, ctx context.Context, uplink ingest.Uplink) error {"
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "LSN50 dendrometer device_data row (outbox when linked; dendrometer_readings through sync_dendro_to_readings).",
+      "checks": [
+        {
+          "id": "device-data",
+          "what": "One device_data row per dendrometer frame",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:11941",
+          "jsExcerpt": "esult = await writerRes.value.writeDeviceData(t",
+          "go": "edge/go/cmd/osi-edge/lsn50_dendro.go:182",
+          "goExcerpt": "inserted, err := tx.ExecContext(ctx, `INSERT INTO device_data (deveui, recorded_at, ext_temperature_c, bat_v, adc_ch0v,",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestLSN50DendroLinkedOutbox",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "sdi12-uplink",
+      "rows": [],
+      "entry": {
+        "kind": "uplink",
+        "name": "sdi12",
+        "go": "edge/go/cmd/osi-edge/sdi12_ingest.go:69",
+        "goExcerpt": "func (s *sdi12Ingest) handle(b *backend, ctx context.Context, uplink ingest.Uplink) (err error) {"
+      },
+      "effects": [
+        "outbox",
+        "local-mqtt"
+      ],
+      "boundary": "SDI12 device_data row (outbox when linked). An unconfigured Sentek probe's first reading and a one-address discovery reply each send an Identify downlink on the local broker (local-mqtt, QoS 0, not retained). A matching FPort 100 Identify reply writes the profile and bumps sync_version (devices outbox trigger when linked).",
+      "checks": [
+        {
+          "id": "device-data",
+          "what": "One device_data row per decoded reading",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/write-handler.js:139",
+          "jsExcerpt": "writeResult = await writerRes.value.writeDeviceData(",
+          "go": "edge/go/cmd/osi-edge/sdi12_ingest_write.go:89",
+          "goExcerpt": "err := tx.QueryRowContext(ctx, \"INSERT INTO device_data (\"+strings.Join(columns, \", \")+\") VALUES (\"+marks+\")\"+conflict+\" RETURNING id\",",
+          "order": 1,
+          "effect": "outbox",
+          "status": "ok",
+          "note": "TestSDI12IngestTensiomark asserts the linked DEVICE_DATA outbox row; sdi12-telemetry-linked#sdi12-reading (item 9) is the linked T1 parity step. Added with part 2.",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestSDI12IngestTensiomark",
+            "edge/harness/scenarios/sdi12-telemetry-linked.json#sdi12-reading"
+          ]
+        },
+        {
+          "id": "first-join-identify",
+          "what": "The first stored reading of an unconfigured SENTEK_ENVIROSCAN probe with an application id starts discovery: an attempt row, pending_identify, and the ?! downlink on the local broker",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/write-handler.js:175",
+          "jsExcerpt": "if (!writerFailed && !row.sdi12_probe_status && !row.sdi12_channel_layout_json && row.sdi12_probe_profile === 'SENTEK_ENVIROSCAN') {",
+          "go": "edge/go/cmd/osi-edge/sdi12_identify.go:311",
+          "goExcerpt": "func (b *backend) sdi12FirstJoin(",
+          "order": 2,
+          "effect": "local-mqtt",
+          "probes": [
+            "edge/harness/scenarios/sdi12-commissioning.json#first-reading",
+            "go:edge/go/cmd/osi-edge#TestSDI12IngestFirstJoinDiscovery"
+          ],
+          "status": "ok",
+          "note": "The T1 step compares the ?! command/down publish recorded from Node-RED and Go; the Go test asserts the attempt row and pending_identify, and that a configured probe never starts Identify."
+        },
+        {
+          "id": "discovery-identify",
+          "what": "A discovery reply with exactly one address moves the attempt to identifying and sends <address>I! on the local broker; any other reply sends nothing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/identify-handler.js:336",
+          "jsExcerpt": "msg.sdi12Identify = {",
+          "go": "edge/go/cmd/osi-edge/sdi12_identify.go:267",
+          "goExcerpt": "b.sdi12TriggerFromUplink(ctx, eui, app, &sdi12IdentifyPlan{",
+          "order": 3,
+          "effect": "local-mqtt",
+          "probes": [
+            "edge/harness/scenarios/sdi12-commissioning.json#discovery-reply",
+            "go:edge/go/cmd/osi-edge#TestSDI12IdentifyDownlink"
+          ],
+          "status": "ok",
+          "note": "The T1 step compares the 0I! command/down publish recorded from Node-RED and Go; TestSDI12IdentifyDownlink reads that PUBLISH (QoS 0, not retained) after an FPort 100 reply."
+        },
+        {
+          "id": "identify-reply",
+          "what": "A matching Identify reply sets the profile, identified status and identity and bumps sync_version: one DEVICE_FLAGS_UPDATED outbox row when linked; an unmatched reply changes only status and identity: no outbox row",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-sdi12-commissioning/identify-handler.js:349",
+          "jsExcerpt": "'UPDATE devices SET sdi12_probe_profile = ?, sdi12_probe_status = ?, sdi12_identity = ?, ' +",
+          "go": "edge/go/cmd/osi-edge/sdi12_identify.go:286",
+          "goExcerpt": "\"UPDATE devices SET sdi12_probe_profile = ?, sdi12_probe_status = ?, sdi12_identity = ?, \"+",
+          "order": 4,
+          "effect": "outbox",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestSDI12IdentifyReplyLinkedOutbox",
+            "edge/harness/scenarios/sdi12-commissioning.json#identify-reply",
+            "edge/harness/scenarios/sdi12-commissioning.json#unmatched-reply"
+          ],
+          "status": "ok",
+          "note": "TestSDI12IdentifyReplyLinkedOutbox (part 2 v2) asserts the linked outbox row and its absence for an unmatched reply; the T1 steps compare the devices rows, unlinked."
+        }
+      ]
+    },
+    {
+      "id": "gateway-location",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/gateway/location",
+        "go": "edge/go/cmd/osi-edge/network_write_gateway.go:23",
+        "goExcerpt": "func (b *backend) putNetworkGatewayLocation(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {"
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "gateway_locations upsert (outbox through its trigger when linked).",
+      "checks": [
+        {
+          "id": "upsert",
+          "what": "Upserts the gateway location row for the gateway EUI",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-network-api/index.js:118",
+          "jsExcerpt": "\"INSERT INTO gateway_locations (gateway_device_eui,latitude,longitude,altitude_m,accuracy_m,status,source,last_fix_at,last_good_fix_at,sync_version,updated_at) \" +",
+          "go": "edge/go/cmd/osi-edge/network_write_gateway.go:15",
+          "goExcerpt": "const networkWriteGatewayUpsert = \"INSERT INTO gateway_locations (gateway_device_eui,latitude,longitude,altitude_m,accuracy_m,status,source,last_fix_at,last_good_fix_at,sync_version,updated_at) \" +",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestNetworkWriteGatewayLocation",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "zone-device-membership",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/irrigation-zones/:id/devices/:deveui",
+        "go": "edge/go/cmd/osi-edge/zone_membership.go:29",
+        "goExcerpt": "func (b *backend) assignZoneDevice(w http.ResponseWriter, r *http.Request, p params, _ httpbody.Body) {",
+        "aliases": [
+          "DELETE /api/irrigation-zones/:id/devices/:deveui"
+        ]
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "devices zone membership update with a sync_version bump, and an S2120 weather pair detach (outbox when linked).",
+      "checks": [
+        {
+          "id": "assign",
+          "what": "Assign sets irrigation_zone_id (and an empty gateway EUI) and bumps sync_version",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:567",
+          "jsExcerpt": "await tx.run('UPDATE devices SET irrigation_zone_id=?, gateway_device_eui=COALESCE(?,gateway_device_eui), updated_at=?, sync_version=? WHERE UPPER(deveui)=UPPER(?) AND deleted_at IS NULL', [targetState.zone.id, input.gatewayDeviceEui || input.gateway_device_eui || null, at, requestedSyncVersion(input, current), deviceEui]);",
+          "go": "edge/go/cmd/osi-edge/zone_membership_lifecycle.go:275",
+          "goExcerpt": "_, err := tx.ExecContext(ctx, `UPDATE devices SET irrigation_zone_id=?,",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestZoneMembershipMoves",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        },
+        {
+          "id": "unassign",
+          "what": "Unassign clears irrigation_zone_id and bumps sync_version",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:562",
+          "jsExcerpt": "await tx.run(`UPDATE devices SET ${fields}, updated_at=?, sync_version=? WHERE UPPER(deveui)=UPPER(?) AND deleted_at IS NULL`, params);",
+          "go": "edge/go/cmd/osi-edge/zone_membership_lifecycle.go:267",
+          "goExcerpt": "_, err := tx.ExecContext(ctx, `UPDATE devices SET irrigation_zone_id=NULL,updated_at=?,sync_version=?",
+          "order": 2,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestZoneMembershipMoves",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "zone-weather-assignments",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/devices/:deveui/zone-assignments",
+        "go": "edge/go/cmd/osi-edge/zone_membership_weather.go:32",
+        "goExcerpt": "func (b *backend) putDeviceZoneAssignments(w http.ResponseWriter, r *http.Request, p params, request httpbody.Body) {"
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "weather_station_zone_state rows of a weather station (outbox when linked).",
+      "checks": [
+        {
+          "id": "replace",
+          "what": "Replaces the station's zone set and bumps the state sync_version",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-device-commands/weather.js:182",
+          "jsExcerpt": "'UPDATE weather_station_zone_state SET sync_version=?,' +",
+          "go": "edge/go/cmd/osi-edge/zone_membership_weather.go:228",
+          "goExcerpt": "_, err = tx.ExecContext(ctx, \"UPDATE weather_station_zone_state SET sync_version=?,last_applied_at=?,updated_at=? WHERE deveui=?\",",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestZoneMembershipWeather",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "zone-timezone-location",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/irrigation-zones/:zone_id/timezone",
+        "go": "edge/go/cmd/osi-edge/zone_settings.go:217",
+        "goExcerpt": "func (b *backend) putZoneTimezone(w http.ResponseWriter, r *http.Request, path params, request httpbody.Body) {",
+        "aliases": [
+          "PUT /api/irrigation-zones/:zone_id/location"
+        ]
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "irrigation_zones timezone or location update (outbox through trg_sync_zones_outbox_au when linked).",
+      "checks": [
+        {
+          "id": "timezone",
+          "what": "PUT timezone stores the zone timezone",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:5826",
+          "jsExcerpt": "UPDATE irrigation_zones SET timezone",
+          "go": "edge/go/cmd/osi-edge/zone_settings.go:200",
+          "goExcerpt": "_, err = b.db.ExecContext(ctx, \"UPDATE irrigation_zones SET \"+set+",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestZoneSettingsTimezone",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        },
+        {
+          "id": "location",
+          "what": "PUT location stores the zone latitude and longitude",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:6161",
+          "jsExcerpt": "UPDATE irrigation_zones SET latitude=",
+          "go": "edge/go/cmd/osi-edge/zone_settings.go:200",
+          "goExcerpt": "_, err = b.db.ExecContext(ctx, \"UPDATE irrigation_zones SET \"+set+",
+          "order": 2,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestZoneSettingsLocation",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "zone-rain-source",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "PUT /api/irrigation-zones/:zone_id/rain-source",
+        "go": "edge/go/cmd/osi-edge/zone_settings.go:269",
+        "goExcerpt": "func (b *backend) putZoneRainSource(w http.ResponseWriter, r *http.Request, path params, request httpbody.Body) {"
+      },
+      "effects": [
+        "outbox",
+        "history"
+      ],
+      "boundary": "zone rain gauge selection and the reprojected zone days (zone_daily_environment rows: outbox and history dirty keys when linked).",
+      "checks": [
+        {
+          "id": "select",
+          "what": "Selecting a gauge reprojects the zone's days into zone_daily_environment",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-rain/index.js:2036",
+          "jsExcerpt": "async function setZoneRainSource(t, zoneId, deveui, opts = {}) {",
+          "go": "edge/go/cmd/osi-edge/zone_settings.go:329",
+          "goExcerpt": "func (b *backend) setZoneRainSource(ctx context.Context, id float64, eui string, actor storedValue) (jsvalue.Value, error) {",
+          "order": 1,
+          "effect": "outbox",
+          "probe": "go:edge/go/cmd/osi-edge#TestZoneSettingsRainSource",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        },
+        {
+          "id": "reproject-history",
+          "what": "The reprojected zone days are marked dirty for the history correction phase",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-rain/index.js:1760",
+          "jsExcerpt": "'INSERT INTO zone_daily_environment (zone_id, date, rainfall_mm, flow_liters, rain_source, computed_at, rain_coverage, '",
+          "go": "edge/go/cmd/osi-edge/rain_zone_day.go:869",
+          "goExcerpt": "_, err = tx.ExecContext(ctx, \"INSERT INTO zone_daily_environment (zone_id, date, flow_liters, computed_at, \"+",
+          "order": 2,
+          "effect": "history",
+          "probe": "go:edge/go/cmd/osi-edge#TestZoneSettingsRainSource/reprojects_thirty_days",
+          "status": "ok",
+          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
         }
       ]
     }

@@ -367,6 +367,38 @@ func TestCloudPendingCalibrationPeer(t *testing.T) {
 	}
 }
 
+// The calibration branch of the pending-command timer stores a returned
+// calibration: the waiting reading is calibrated and, on this linked gateway,
+// marked for the history correction.
+func TestCloudPendingCalibrationApplied(t *testing.T) {
+	var lookups int
+	h := jobRig(t, cfTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/v1/sync/gateways/"+jwrTestGateway+"/pending-commands" {
+			return cycleReply(200, `[]`), nil
+		}
+		if r.URL.Path != chameleonLookupPath {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			return cycleReply(404, `{}`), nil
+		}
+		lookups++
+		return cycleReply(200, `{"calibrations":[`+cpRow(calibrationArray, 2, "")+`]}`), nil
+	}))
+	historyRun(t, h.b,
+		`UPDATE users SET auth_mode='server',cloud_user_id=42 WHERE id=1`,
+		`INSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,created_at,updated_at) VALUES('A840410000000001','sensor','DRAGINO_LSN50',1,1,'a','a')`,
+		`INSERT INTO chameleon_readings(deveui,recorded_at,array_id) VALUES('A840410000000001','2026-01-01T00:00:00Z','`+calibrationArray+`')`)
+	h.b.historyExec(t, "DELETE FROM sync_history_dirty_keys")
+	if err := h.tick("sync-pending-commands"); err != nil {
+		t.Fatal(err)
+	}
+	if lookups != 1 {
+		t.Fatal("lookups", lookups)
+	}
+	h.check("SELECT count(*) FROM chameleon_calibrations WHERE array_id='"+calibrationArray+"'", "1")
+	h.check("SELECT group_concat(calibration_status) FROM chameleon_readings WHERE array_id='"+calibrationArray+"'", "calibrated")
+	h.check("SELECT count(*) FROM sync_history_dirty_keys WHERE table_name='chameleon_readings'", "1")
+}
+
 // The heartbeat state is readable as stored, for the support snapshot.
 func TestHeartbeatSnapshot(t *testing.T) {
 	var s heartbeatState

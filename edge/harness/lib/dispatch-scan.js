@@ -15,7 +15,10 @@
 // that built it). Otherwise it resolves by name to every method the call may
 // reach; an unexported name only within its own package, as Go allows. Those
 // name-only edges are reported (ambiguous) so a reach through one can be
-// read for what it is.
+// read for what it is. A call on a value of type *T for a T of another
+// package is no edge, as a call to that package's functions is not: T is
+// concrete (Go cannot call a method through a pointer to an interface), so
+// the method is the other package's code.
 
 // Replace comments with spaces, keeping newlines and string contents, so line
 // numbers survive and commented-out code does not count.
@@ -114,6 +117,13 @@ const SINK_EFFECTS = ['enqueue', 'flush', 'device-create', 'device-keys', 'devic
 // SDI-12 Identify downlink (sdi12-identify-mqtt-out, QoS 0, not retained).
 const EXPECTED_ABSENT = ['hold-file'];
 
+// Exec sites that write UCI configuration (/etc/config), per package. Each
+// pattern must match in the stock source, or the scan fails as stale.
+const UCI_WRITE_SITES = [
+  ['main', /\bf\.uci\(\s*(?:"-q",\s*)?"(set|delete|commit)"/g],
+  ['provision', /\brun\(\s*ctx,[^\n]*?"(batch|commit)"/g],
+];
+
 // Tables whose triggers write sync_outbox (effect outbox) or
 // sync_history_dirty_keys (effect history), from the seed schema.
 function triggerTables(schemaSql) {
@@ -163,6 +173,16 @@ function sinksIn(fn, tables, problems) {
     const around = body.slice(Math.max(0, m.index - 200), m.index + 200);
     const hold = /osi-recovery|\.lock\b|repair-hold|writer-hold/.test(around);
     add(hold ? 'hold-file' : 'file-write', 'os.' + m[1], m.index);
+  }
+  // UCI configuration writes, by their exec site only: the account MQTT keys
+  // (fileAccountIO.writeConfig: set, delete, commit) and first-boot
+  // provisioning (provision.LocalUCI: batch of set lines, commit). Reads
+  // (get, show, revert of the private delta) are not sinks, and no other
+  // exec is classified.
+  for (const [pkg, re] of UCI_WRITE_SITES) {
+    if (fn.pkg !== pkg) continue;
+    re.lastIndex = 0;
+    while ((m = re.exec(body))) add('file-write', 'uci ' + m[1], m.index);
   }
   // SQL: whole-body matching, since statements span lines.
   const sqlRe = /\b(INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+["`]?(\w+)\b/gi;
@@ -269,13 +289,24 @@ const GO_KEYWORDS = new Set(['if', 'for', 'switch', 'return', 'func', 'go', 'def
 const exported = (name) => /^[A-Z]/.test(name);
 const fnLabel = (x) => `${x.recv ? '(' + x.recv + ').' : ''}${x.name}`;
 
-function buildGraph(parsed) {
-  // Import path -> scanned package name, by directory suffix.
+// The Go module root: an import path below the module names a directory
+// below it.
+const GO_ROOT = 'edge/go';
+
+function buildGraph(parsed, module) {
+  // Import path -> scanned package name. An import names one of ours only
+  // when the rest of its path (after the module path, from go.mod when known,
+  // else after its first element) is exactly a scanned directory below
+  // edge/go, so an outside package that shares a directory name never
+  // resolves to ours.
   const dirPkg = new Map(parsed.map((f) => [f.file.replace(/\/[^/]*$/, ''), f.pkg]));
   const importPkg = (p) => {
-    const rel = p.replace(/^[^/]+\//, '');
-    for (const [dir, pkg] of dirPkg) if (dir === rel || dir.endsWith('/' + rel)) return pkg;
-    return null;
+    let rel;
+    if (module) {
+      if (!p.startsWith(module + '/')) return null;
+      rel = p.slice(module.length + 1);
+    } else rel = p.replace(/^[^/]+\//, '');
+    return dirPkg.has(GO_ROOT + '/' + rel) ? dirPkg.get(GO_ROOT + '/' + rel) : null;
   };
   const funcs = [];
   const plainByPkg = {}, methods = {}, methodsByType = {}, declsByPkg = {}, types = {}, pkgVars = {};
@@ -304,16 +335,19 @@ function buildGraph(parsed) {
 
   // A type text, read in the package and imports of the file that wrote it.
   const tt = (text, pkg, imports) => (text && text.trim() ? { text: text.trim(), pkg, imports } : null);
-  // A type text as {pkg, name} (a scanned type), {ext: true} or null.
+  // A type text as {pkg, name} (a scanned type), {ext: true, ptr} or null.
+  // ptr marks *ext.T: Go has no method calls through a pointer to an
+  // interface, so ext.T is then a concrete type of the other package.
   function typeRef(text, pkg, imports) {
     if (!text) return null;
+    const ptr = /^\*/.test(text.trim());
     const t = text.trim().replace(/^\*+\s*/, '').replace(/\[[^\]]*\]$/, '');
     let m;
     if ((m = /^(\w+)$/.exec(t))) return BUILTIN_TYPES.has(t) ? null : { pkg, name: t };
     if ((m = /^(\w+)\.(\w+)$/.exec(t))) {
       if (!imports || !imports.has(m[1])) return null;
       const p = importPkg(imports.get(m[1]));
-      return p ? { pkg: p, name: m[2] } : { ext: true, name: t };
+      return p ? { pkg: p, name: m[2] } : { ext: true, ptr, name: t };
     }
     return null;
   }
@@ -532,6 +566,9 @@ function buildGraph(parsed) {
       if (cands.length) ambiguous.push({ at: `${fn.file}:${fn.line + lineOf(fn.body, at) - 1}`, from: fnLabel(fn), name, candidates: cands.map(fnLabel) });
     };
     const resolveOn = (ref, name, at) => {
+      // A method of a concrete type of another package runs that package's
+      // code, as a call to one of its functions does (no edge either).
+      if (ref && ref.ext && ref.ptr) return;
       const r = member(ref, name);
       if (r && r.kind === 'method') r.fns.forEach((t) => add(t, 'typed'));
       else if (!r) nameOnly(name, at);
@@ -746,7 +783,7 @@ function scanEntries(parsed, graph, files) {
 // shared: Go functions ("name" or "(recv).name") that the inventory lists as
 // shared boundaries. A walk from an entry point stops there and reports the
 // shared entry instead; each shared function is scanned as its own entry.
-function scan(files, schemaSql, shared = [], { canary = true } = {}) {
+function scan(files, schemaSql, shared = [], { canary = true, module = null } = {}) {
   const problems = [];
   const { tierOf } = require('./node-inventory');
   const goFiles = files.filter((f) => /\.go$/.test(f.file) && !/_test\.go$/.test(f.file));
@@ -754,7 +791,7 @@ function scan(files, schemaSql, shared = [], { canary = true } = {}) {
   files = goFiles.filter((f) => !unshipped.includes(f.file));
   const parsed = files.map((f) => parseGoFile(f.file, f.text));
   const tables = triggerTables(schemaSql);
-  const graph = buildGraph(parsed);
+  const graph = buildGraph(parsed, module);
   const sinks = new Map();
   const sinkSites = [];
   // A package declaration carries its SQL text, which runs where a function
@@ -831,6 +868,11 @@ function scan(files, schemaSql, shared = [], { canary = true } = {}) {
     const walked = sinkSites.filter((x) => x.file === f.file).length;
     if (whole.length !== walked) problems.push(`${f.file}: ${whole.length} sink site(s) in the file but ${walked} inside function bodies and package declarations; a sink outside them is not walked`);
   }
+  if (canary) {
+    for (const [pkg, re] of UCI_WRITE_SITES) {
+      if (!sinkSites.some((x) => x.sink.startsWith('uci ') && parsed.some((f) => f.file === x.file && f.pkg === pkg))) problems.push(`canary: UCI write pattern ${re} for package ${pkg} matched no Go site; the pattern in edge/harness/lib/dispatch-scan.js is probably stale`);
+    }
+  }
   for (const effect of SINK_EFFECTS) {
     const n = sinkSites.filter((s) => s.effect === effect).length;
     if (EXPECTED_ABSENT.includes(effect)) {
@@ -842,4 +884,4 @@ function scan(files, schemaSql, shared = [], { canary = true } = {}) {
   return { entries, sinkSites, tables, problems, ambiguous: graph.ambiguous, gated, unshipped };
 }
 
-module.exports = { scan, stripGoComments, parseGoFile, parseImports, triggerTables, SINK_EFFECTS, EXPECTED_ABSENT, CHIRPSTACK_EFFECTS };
+module.exports = { scan, stripGoComments, parseGoFile, parseImports, triggerTables, SINK_EFFECTS, EXPECTED_ABSENT, CHIRPSTACK_EFFECTS, UCI_WRITE_SITES };

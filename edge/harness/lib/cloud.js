@@ -76,7 +76,7 @@ async function startCloud(run, options = {}) {
   const mqttPacket = load('mqtt-packet');
   const config = path.join(run, 'cloud-mosquitto.conf');
   fs.writeFileSync(config, 'listener 1883\nallow_anonymous true\nlog_type all\nconnection_messages true\npersistence true\npersistence_location /mosquitto/data/\n');
-  const { stdout } = await podman('run', '-d', '--pull=missing', '-p', '127.0.0.1::1883',
+  const { stdout } = await podman('run', '-d', '--pull=never', '-p', '127.0.0.1::1883',
     '-v', config + ':/mosquitto/config/mosquitto.conf:ro,Z', IMAGE);
   const container = stdout.trim();
   const packets = [], connections = new Set(), errors = [];

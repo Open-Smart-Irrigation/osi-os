@@ -544,3 +544,15 @@ func TestS2120ConcurrentObservationClaims(t *testing.T) {
 		h.rows(`SELECT COUNT(*) AS n FROM device_data WHERE rain_delta_status='cumulative_baseline'`, `[{"n":1}]`)
 	})
 }
+
+// On a linked gateway the S2120 zone day is marked for the history correction.
+func TestS2120LinkedZoneDayHistory(t *testing.T) {
+	h := newS2120Harness(t, "UTC")
+	daStatements(t, h.b, `INSERT INTO sync_link_state(peer_node,linked,gateway_device_eui,updated_at)
+		VALUES ('cloud',1,'0016C001F1000001','2026-01-01T00:00:00.000Z')`)
+	h.send(s2120EUI, s2120At(0), s2120V2(0, 100), "")
+	h.send(s2120EUI, s2120At(10), s2120V2(3, 100.5), "")
+	h.rows(`SELECT zone_id, date FROM zone_daily_environment`, `[{"zone_id":1,"date":"2026-10-08"}]`)
+	h.rows(`SELECT row_key FROM sync_history_dirty_keys WHERE table_name='zone_daily_environment'`,
+		`[{"row_key":"ZONE_ENVIRONMENT|z-1|2026-10-08"}]`)
+}

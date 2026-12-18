@@ -44,15 +44,38 @@ func TestJournalWriteReleaseGate(t *testing.T) {
 	b := newHistoryWorkspacesBackend(t, "1")
 	t.Setenv("DEVICE_EUI", "")
 	token := historySessionToken(t, 1, "farmer")
+	// Linked, so any journal row change would also reach the outbox triggers.
+	b.historyExec(t, `INSERT INTO sync_link_state(peer_node,linked,gateway_device_eui,updated_at)
+		VALUES ('cloud',1,'0016C001F1000001','2026-01-01T00:00:00.000Z')`)
+	tables := strings.Split(jwrDB(t, b, `SELECT group_concat(name, ',') FROM (SELECT name FROM sqlite_master
+		WHERE type='table' AND (name IN ('sync_outbox','sync_history_dirty_keys') OR name LIKE 'journal%') ORDER BY name)`), ",")
+	if len(tables) < 3 {
+		t.Fatal("tables", tables)
+	}
+	counts := func() string {
+		t.Helper()
+		var out []string
+		for _, table := range tables {
+			out = append(out, table+"="+jwrDB(t, b, `SELECT CAST(count(*) AS TEXT) FROM "`+table+`"`))
+		}
+		return strings.Join(out, " ")
+	}
+	before := counts()
 	for _, route := range journalWriteCases {
 		path := route.path + "?userSurface=true"
 		w := historyPreferenceRequest(b, route.method, path, token, "application/json", `{"userSurface":true}`)
 		if w.Code != 404 || w.Body.String() != `{"error":"journal_module_disabled","message":"The field journal is not available in this release"}` {
 			t.Errorf("%s %s: %d %s", route.method, path, w.Code, w.Body)
 		}
+		if after := counts(); after != before {
+			t.Errorf("%s %s wrote rows: %s, was %s", route.method, path, after, before)
+		}
 		w = historyPreferenceRequest(b, route.method, path, "", "application/json", "{}")
 		if w.Code != 401 || !strings.Contains(w.Body.String(), `"error":"unauthorized"`) {
 			t.Errorf("no token %s: %d %s", path, w.Code, w.Body)
+		}
+		if after := counts(); after != before {
+			t.Errorf("no token %s %s wrote rows: %s, was %s", route.method, path, after, before)
 		}
 	}
 }

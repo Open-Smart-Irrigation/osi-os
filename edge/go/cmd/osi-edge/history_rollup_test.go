@@ -373,8 +373,19 @@ func TestHistoryRollupEntrypoints(t *testing.T) {
 	}
 
 	b.historyExec(t, "DELETE FROM history_channel_rollups")
+	// A fresh export directory, so the timer's own CSV write is what is found.
+	b.exportDir = t.TempDir()
 	if err := b.tick(t.Context(), historyRollupCron); err != nil || stored() != 6 {
 		t.Fatalf("timer: %v, rows = %d", err, stored())
+	}
+	var exported []string
+	if err := filepath.WalkDir(b.exportDir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			exported = append(exported, path)
+		}
+		return err
+	}); err != nil || len(exported) == 0 {
+		t.Fatalf("timer CSV files: %v %v", exported, err)
 	}
 
 	i := slices.IndexFunc(nodeRedCrons, func(cron nodeRedCron) bool { return cron.name == historyRollupCron })

@@ -3,7 +3,7 @@
 // the committed inventory, which may fail only on checks marked open.
 const test = require('node:test'), assert = require('node:assert');
 const fs = require('node:fs'), path = require('node:path');
-const { verify, markdown, applyFixes, repoIO, INVENTORY, MARKDOWN } = require('../verify-dispatch-inventory');
+const { verify, markdown, applyFixes, repoIO, requirePass, INVENTORY, MARKDOWN } = require('../verify-dispatch-inventory');
 const { scan, stripGoComments } = require('../lib/dispatch-scan');
 
 const ROOT = path.resolve(__dirname, '../../..');
@@ -77,6 +77,10 @@ function fakeRepo(overrides = {}) {
     read: (p) => { if (!(p in files)) throw new Error('ENOENT ' + p); return files[p]; },
     exists: (p) => p in files,
     goFiles: () => Object.keys(files).filter((f) => f.startsWith('edge/go/') && f.endsWith('.go') && !f.endsWith('_test.go')).sort(),
+    list: (d) => {
+      const names = Object.keys(files).filter((f) => f.startsWith(d + '/') && !f.slice(d.length + 1).includes('/')).map((f) => f.slice(d.length + 1));
+      return names.length ? names.sort() : null;
+    },
   };
 }
 
@@ -339,6 +343,175 @@ test('comment stripping keeps line numbers and string contents', () => {
   assert.match(out, /"\/\/f" `\/\*g\*\/`/);
   assert.doesNotMatch(out, /\bb\b|\bc\b|\bd\b/);
 });
+
+// ---- Go and shell probes (part 2) -------------------------------------------
+
+const GO_TEST = 'package main\n\nimport "testing"\n\nfunc TestLinkedOutbox(t *testing.T) {\n\tt.Run("one row per frame", func(t *testing.T) {})\n}\n\nfunc TestLinkedOutboxTwice(t *testing.T) {\n\tt.Run("a", func(t *testing.T) {})\n\tt.Run("a", func(t *testing.T) {})\n}\n';
+const probeRepo = (extra = {}) => fakeRepo({
+  'edge/go/go.mod': 'module osi-edge\n\ngo 1.27\n',
+  'edge/go/cmd/osi-edge/linked_test.go': GO_TEST,
+  'edge/go/cmd/osi-edge/c3_test.go': '//go:build linux && c3integration\n\npackage main\n\nfunc TestHostOnly(t *testing.T) {\n}\n',
+  'edge/go/cmd/osi-edge/linux_test.go': '//go:build linux\n\npackage main\n\nfunc TestLinuxOnly(t *testing.T) {\n}\n',
+  'edge/package/test/init.test.sh': "#!/bin/sh\necho 'init tests: PASS'\n",
+  ...extra,
+});
+const withProbe = (over) => { const inv = fakeInventory(); Object.assign(inv.entries[0].checks[0], over); return inv; };
+const probeFailures = (inv, repo = probeRepo()) => run(inv, repo).failures.map((f) => f.problem);
+
+test('a go: probe resolves to one stock test function, and a subtest to one t.Run literal', () => {
+  for (const probe of ['go:edge/go/cmd/osi-edge#TestLinkedOutbox', 'go:edge/go/cmd/osi-edge#TestLinkedOutbox/one_row_per_frame', 'go:edge/go/cmd/osi-edge#TestLinuxOnly']) {
+    const r = run(withProbe({ probe }), probeRepo());
+    assert.deepStrictEqual(r.failures, [], probe + '\n' + problems(r));
+    assert.strictEqual(r.counts.probes.go, 1);
+  }
+});
+
+test('a go: probe fails on a missing package, test or subtest, a duplicate, or a test outside the stock run', () => {
+  const cases = [
+    ['go:edge/go/cmd/nope#TestLinkedOutbox', /probe package edge\/go\/cmd\/nope does not exist/],
+    ['go:edge/go/cmd/osi-edge#TestLinked', /Go test TestLinked not found/],
+    ['go:edge/go/cmd/osi-edge#TestLinkedOutbox/one_row', /subtest "one_row" is not a t\.Run literal/],
+    ['go:edge/go/cmd/osi-edge#TestLinkedOutboxTwice/a', /subtest "a" occurs 2 times/],
+    ['go:edge/go/cmd/osi-edge#TestHostOnly', /behind build constraint "linux && c3integration", outside the stock test run/],
+  ];
+  for (const [probe, re] of cases) assert.match(probeFailures(withProbe({ probe })).join('\n'), re, probe);
+  const dup = probeRepo({ 'edge/go/cmd/osi-edge/again_test.go': 'package main\n\nfunc TestLinkedOutbox(t *testing.T) {\n}\n' });
+  assert.match(probeFailures(withProbe({ probe: 'go:edge/go/cmd/osi-edge#TestLinkedOutbox' }), dup).join('\n'), /defined 2 times/);
+});
+
+test('an sh: probe needs its script and the exact line in it; an unknown probe form fails', () => {
+  assert.deepStrictEqual(probeFailures(withProbe({ probe: 'sh:edge/package/test/init.test.sh#init tests: PASS' })), []);
+  assert.match(probeFailures(withProbe({ probe: 'sh:edge/package/test/init.test.sh#init tests: FAIL' })).join('\n'), /probe line "init tests: FAIL" is not in/);
+  assert.match(probeFailures(withProbe({ probe: 'sh:edge/package/test/gone.sh#x' })).join('\n'), /probe script edge\/package\/test\/gone\.sh does not exist/);
+  assert.match(probeFailures(withProbe({ probe: 'TestLinkedOutbox' })).join('\n'), /is not edge\/harness\/scenarios/);
+});
+
+test('a probes list needs every probe; empty, duplicated or combined with probe fails', () => {
+  const ok = 'go:edge/go/cmd/osi-edge#TestLinkedOutbox';
+  const inv = withProbe({ probe: undefined, probes: [ok, 'edge/harness/scenarios/probe.json#open'] });
+  delete inv.entries[0].checks[0].probe;
+  const r = run(inv, probeRepo());
+  assert.deepStrictEqual(r.failures, [], problems(r));
+  assert.deepStrictEqual(r.counts.probes, { scenario: 3, go: 1, sh: 0 });
+  const one = (over) => { const i = withProbe(over); if (!('probe' in over)) delete i.entries[0].checks[0].probe; return probeFailures(i).join('\n'); };
+  assert.match(one({ probes: [ok, 'go:edge/go/cmd/osi-edge#TestGone'] }), /probes: Go test TestGone not found/);
+  assert.match(one({ probes: [] }), /probes is not a nonempty list/);
+  assert.match(one({ probes: [ok, ok] }), /probes lists the same probe twice/);
+  assert.match(one({ probe: ok, probes: [ok] }), /check has both probe and probes/);
+});
+
+test("a check's effect must be one of its entry's effects", () => {
+  assert.deepStrictEqual(probeFailures(withProbe({ effect: 'enqueue' })), []);
+  assert.match(probeFailures(withProbe({ effect: 'outbox' })).join('\n'), /effect "outbox" is not one of the entry's effects/);
+});
+
+// ---- --require-pass on go test -v logs --------------------------------------
+
+const passInventory = (probes) => ({ entries: [{ id: 'e', checks: [{ id: 'c', probes }] }] });
+const passRepo = { exists: (p) => p === 'edge/go/go.mod', read: () => 'module osi-edge\n' };
+const goLog = (pkg, lines, status = 'ok') => [...lines, status === 'ok' ? 'PASS' : 'FAIL', `${status}  \t${pkg}\t0.5s`].join('\n');
+const PKG = 'osi-edge/cmd/osi-edge';
+const rp = (probes, logs) => requirePass(passRepo, passInventory(probes), logs.map((text, i) => ({ name: `log${i}`, text })));
+const why = (r) => r.results.map((x) => x.ok ? 'ok' : x.why);
+
+test('--require-pass accepts an exact top-level PASS in a clean block of the probe package', () => {
+  const log = goLog(PKG, ['=== RUN   TestLinkedOutbox', '=== RUN   TestLinkedOutbox/one_row_per_frame', '--- PASS: TestLinkedOutbox (0.01s)', '    --- PASS: TestLinkedOutbox/one_row_per_frame (0.00s)']);
+  const r = rp(['go:edge/go/cmd/osi-edge#TestLinkedOutbox', 'go:edge/go/cmd/osi-edge#TestLinkedOutbox/one_row_per_frame', 'edge/harness/scenarios/x.json#s'], [log]);
+  assert.deepStrictEqual(why(r), ['ok', 'ok']);
+  assert.strictEqual(r.scenario, 1);
+  assert.strictEqual(r.results[0].at, 'log0:3');
+});
+
+test('--require-pass refuses another package, a FAIL or panic in the package, a prefix name, a missing subtest and a repeated PASS', () => {
+  const P = 'go:edge/go/cmd/osi-edge#TestLinkedOutbox';
+  const pass = '--- PASS: TestLinkedOutbox (0.01s)';
+  assert.match(why(rp([P], [goLog('osi-edge/internal/farmboot', [pass])]))[0], /no block for package osi-edge\/cmd\/osi-edge/);
+  assert.match(why(rp([P], [goLog(PKG, [pass, '--- FAIL: TestOther (0.01s)'], 'FAIL')]))[0], /is not clean/);
+  assert.match(why(rp([P], [goLog(PKG, [pass]), goLog(PKG, ['--- FAIL: TestOther (0.01s)'], 'FAIL')]))[0], /is not clean/);
+  assert.match(why(rp([P], [goLog(PKG, [pass, 'panic: boom'])]))[0], /panic/);
+  assert.match(why(rp([P], [goLog(PKG, ['--- PASS: TestLinkedOutboxTwice (0.01s)'])]))[0], /no "--- PASS: TestLinkedOutbox \(" in package/);
+  assert.match(why(rp([P], [goLog(PKG, ['    --- PASS: TestLinkedOutbox (0.01s)'])]))[0], /no "--- PASS: TestLinkedOutbox \(" in package/);
+  assert.match(why(rp([P + '/one_row'], [goLog(PKG, [pass])]))[0], /no " {4}--- PASS: TestLinkedOutbox\/one_row \("/);
+  assert.match(why(rp([P], [goLog(PKG, [pass]), goLog(PKG, [pass])]))[0], /occurs 2 times/);
+  assert.match(why(rp([P], ['--- PASS: TestLinkedOutbox (0.01s)']))[0], /no block for package/);
+});
+
+test('--require-pass needs the exact shell line in a log with no FAIL line', () => {
+  const S = 'sh:edge/package/test/init.test.sh#init tests: PASS';
+  assert.deepStrictEqual(why(rp([S], ['ok 1 - start\ninit tests: PASS'])), ['ok']);
+  assert.match(why(rp([S], ['FAIL: hold refused\ninit tests: PASS']))[0], /log0:1 is a FAIL line/);
+  assert.match(why(rp([S], ['init tests: PASSED']))[0], /no line "init tests: PASS" in any log/);
+});
+
+// ---- UCI configuration writes (part 2) ----------------------------------------
+
+const MAIN = 'edge/go/cmd/osi-edge/acct.go';
+const PROV = 'edge/go/internal/provision/bindings.go';
+const uciScan = (main, prov, canary = false) => scan([
+  { file: MAIN, text: 'package main\n\ntype fileAccountIO struct{ uci func(...string) (string, int, error) }\n\n' + main + REG('h') },
+  { file: PROV, text: 'package provision\n\n' + prov },
+], '', [], { canary });
+const uciSinks = (s) => s.sinkSites.filter((x) => x.sink.startsWith('uci ')).map((x) => `${x.file.replace(/.*\//, '')}:${x.line} ${x.sink}`);
+
+test('UCI set, delete, commit and batch are file-write sinks at their exec sites; get, show and revert are not', () => {
+  const main = 'func (b *backend) h(f *fileAccountIO) {\n\tf.uci("-q", "get", "osi-server.cloud.a")\n\tf.uci("-q", "revert", "osi-server.cloud.a")\n\tf.uci("set", "osi-server.cloud.a=b")\n\tf.uci("-q", "delete", "osi-server.cloud.a")\n\tf.uci("commit", "osi-server")\n\tf.uci("show", "osi-server")\n}\n';
+  const prov = 'func apply(ctx context.Context) {\n\trun(ctx, confDir, nil, "get", "osi-server.cloud.a")\n\trun(ctx, confDir, delta, batch, "batch")\n\trun(ctx, confDir, delta, nil, "commit", uciPackage)\n}\n';
+  const s = uciScan(main, prov);
+  assert.deepStrictEqual(uciSinks(s), ['acct.go:8 uci set', 'acct.go:9 uci delete', 'acct.go:10 uci commit', 'bindings.go:5 uci batch', 'bindings.go:6 uci commit']);
+  const e = effectsOf(s, 'http GET /x')['file-write'];
+  assert.ok(e && e.sink.startsWith('uci '), JSON.stringify(e));
+});
+
+test('a UCI write pattern of one package does not match in another, and a stale pattern trips the canary', () => {
+  const s = uciScan('func (b *backend) h() {\n\trun(ctx, confDir, delta, nil, "commit", "x")\n}\n', 'func x(f *T) {\n\tf.uci("set", "a=b")\n}\n');
+  assert.deepStrictEqual(uciSinks(s), []);
+  const c = uciScan('func (b *backend) h() {}\n', 'func x() {}\n', true);
+  assert.ok(c.problems.some((p) => /canary: UCI write pattern .* for package main matched no Go site/.test(p)), c.problems.join('\n'));
+  assert.ok(c.problems.some((p) => /canary: UCI write pattern .* for package provision matched no Go site/.test(p)), c.problems.join('\n'));
+});
+
+// ---- Call resolution table (Kimi review, part 2) ------------------------------
+
+const STORE = 'type store struct{}\n\nfunc (s *store) save() {\n\tos.WriteFile("x", nil, 0)\n}\n\nfunc openStore() *store { return &store{} }\n';
+const INTERNAL = { file: 'edge/go/internal/store/store.go', text: 'package store\n\nfunc Flush() {\n\tos.WriteFile("x", nil, 0)\n}\n' };
+const resolution = [
+  // [name, handler body and declarations, extra files, module, expected: 'typed' | 'name-only' | 'none']
+  ['embedded value', 'type base struct{}\n\nfunc (base) persist() {\n\tos.WriteFile("x", nil, 0)\n}\n\ntype wrapper struct {\n\tbase\n}\n\nfunc (b *backend) h() {\n\tvar w wrapper\n\tw.persist()\n}\n', [], null, 'typed'],
+  ['embedded pointer', STORE + '\ntype wrap struct {\n\t*store\n}\n\nfunc (b *backend) h() {\n\tw := wrap{}\n\tw.save()\n}\n', [], null, 'typed'],
+  ['method value passed', STORE + '\nfunc call(f func()) { f() }\n\nfunc (b *backend) h() {\n\ts := &store{}\n\tcall(s.save)\n}\n', [], null, 'typed'],
+  ['method value stored', STORE + '\nfunc (b *backend) h() {\n\ts := &store{}\n\tf := s.save\n\tf()\n}\n', [], null, 'typed'],
+  ['call result in a variable', STORE + '\nfunc (b *backend) h() {\n\ts := openStore()\n\ts.save()\n}\n', [], null, 'typed'],
+  ['chained call result', STORE + '\nfunc (b *backend) h() {\n\topenStore().save()\n}\n', [], null, 'name-only'],
+  ['unknown call result', STORE + '\nfunc (b *backend) h() {\n\tmystery().save()\n}\n', [], null, 'name-only'],
+  ['generic function, explicit', 'func writeAll[T any](v T) {\n\tos.WriteFile("x", nil, 0)\n}\n\nfunc (b *backend) h() {\n\twriteAll[int](1)\n}\n', [], null, 'typed'],
+  ['generic function, inferred', 'func writeAll[T any](v T) {\n\tos.WriteFile("x", nil, 0)\n}\n\nfunc (b *backend) h() {\n\twriteAll(1)\n}\n', [], null, 'typed'],
+  ['generic type method', 'type box[T any] struct{ v T }\n\nfunc (x *box[T]) put() {\n\tos.WriteFile("x", nil, 0)\n}\n\nfunc (b *backend) h() {\n\tvar x box[int]\n\tx.put()\n}\n', [], null, 'typed'],
+  ['internal package-qualified call', 'import (\n\t"osi-edge/internal/store"\n)\n\nfunc (b *backend) h() {\n\tstore.Flush()\n}\n', [INTERNAL], 'osi-edge', 'typed'],
+  ['internal call, module unknown', 'import (\n\t"osi-edge/internal/store"\n)\n\nfunc (b *backend) h() {\n\tstore.Flush()\n}\n', [INTERNAL], null, 'typed'],
+  ['outside package with an internal directory name', 'import (\n\t"example.com/store"\n)\n\nfunc (b *backend) h() {\n\tstore.Flush()\n}\n', [INTERNAL], null, 'none'],
+  ['outside package, module known', 'import (\n\t"example.com/internal/store"\n)\n\nfunc (b *backend) h() {\n\tstore.Flush()\n}\n', [INTERNAL], 'osi-edge', 'none'],
+  // A method of *T for a T of another package is that package's code: T is
+  // concrete, since Go has no method call through a pointer to an interface.
+  ['method of a pointer to an outside type, field', 'import (\n\t"example.com/mgr"\n)\n\n' + STORE + '\ntype client struct {\n\tm *mgr.Manager\n}\n\nfunc (b *backend) h() {\n\tvar c client\n\tc.m.save()\n}\n', [], 'osi-edge', 'none'],
+  ['method of a pointer to an outside type, parameter', 'import (\n\t"example.com/mgr"\n)\n\n' + STORE + '\nfunc run(m *mgr.Manager) {\n\tm.save()\n}\n\nfunc (b *backend) h() {\n\trun(nil)\n}\n', [], 'osi-edge', 'none'],
+  // Without the pointer the outside type may be an interface our type
+  // implements: the name-only edge stays.
+  ['method of an outside type that may be an interface', 'import (\n\t"example.com/mgr"\n)\n\n' + STORE + '\ntype client struct {\n\tm mgr.Manager\n}\n\nfunc (b *backend) h() {\n\tvar c client\n\tc.m.save()\n}\n', [], 'osi-edge', 'name-only'],
+  ['method of a pointer to an own type keeps its edge', 'import (\n\t"osi-edge/internal/store"\n)\n\nfunc (b *backend) h(s *store.Box) {\n\ts.Flush()\n}\n', [{ file: 'edge/go/internal/store/store.go', text: 'package store\n\ntype Box struct{}\n\nfunc (x *Box) Flush() {\n\tos.WriteFile("x", nil, 0)\n}\n' }], 'osi-edge', 'typed'],
+];
+for (const [name, body, extra, module, want] of resolution) {
+  test(`call resolution: ${name} is ${want}`, () => {
+    const s = scan([{ file: A, text: 'package main\n\n' + body + REG('h') }, ...extra], '', [], { canary: false, module });
+    const site = effectsOf(s, 'http GET /x')['file-write'];
+    if (want === 'none') { assert.strictEqual(site, undefined, JSON.stringify(site)); return; }
+    assert.ok(site, 'file-write reached');
+    if (want === 'typed') assert.deepStrictEqual(site.nameOnly, [], JSON.stringify(site));
+    else {
+      assert.ok(site.nameOnly.length > 0, JSON.stringify(site));
+      assert.ok(s.ambiguous.some((a) => a.name === 'save'), JSON.stringify(s.ambiguous));
+    }
+  });
+}
 
 // ---- The committed inventory ----------------------------------------------
 

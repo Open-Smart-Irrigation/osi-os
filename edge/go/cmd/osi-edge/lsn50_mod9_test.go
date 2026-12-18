@@ -835,3 +835,18 @@ func TestLSN50OngoingDay(t *testing.T) {
 		lsn50Check(t, h.resolve(1, "2026-10-08"), "null 1 unknown", "config_change", "!zone_provenance_unknown", "!zone_reassigned")
 	})
 }
+
+// On a linked gateway each stored counter row is one append event, and the
+// projected zone day is marked for the history correction.
+func TestLSN50LinkedOutboxAndHistory(t *testing.T) {
+	h := newLSN50Harness(t, "UTC", true)
+	h.exec(`INSERT INTO sync_link_state(peer_node,linked,gateway_device_eui,updated_at)
+		VALUES ('cloud',1,'0016C001F1000001','2026-01-01T00:00:00.000Z')`)
+	h.count("2026-10-08T09:50:00Z", 10, 100)
+	h.count("2026-10-08T10:00:00Z", 12, 103)
+	h.rows(`SELECT (SELECT COUNT(*) FROM device_data) AS d,
+		(SELECT COUNT(*) FROM sync_outbox WHERE op='DEVICE_DATA_APPENDED') AS o`, `[{"d":2,"o":2}]`)
+	h.rows(lsn50ZoneRows, `[{"n":1}]`)
+	h.rows(`SELECT row_key FROM sync_history_dirty_keys WHERE table_name='zone_daily_environment'`,
+		`[{"row_key":"ZONE_ENVIRONMENT|z-1|2026-10-08"}]`)
+}

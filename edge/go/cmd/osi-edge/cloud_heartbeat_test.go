@@ -262,13 +262,38 @@ func TestHeartbeatTick(t *testing.T) {
 		t.Fatal("schema_sig", jwrJSON(t, sig))
 	}
 
+	// An account-link journal on disk: still linked in the database, the
+	// heartbeat is built and not sent; removing the journal sends again.
+	journal := imagePath(accountJournalPath)
+	if err := os.MkdirAll(filepath.Dir(journal), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journal, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.tick("cloud-heartbeat"); err != nil {
+		t.Fatal(err)
+	}
+	if len(published) != 2 {
+		t.Fatal("published with an account-link journal on disk", len(published))
+	}
+	if err := os.Remove(journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.tick("cloud-heartbeat"); err != nil {
+		t.Fatal(err)
+	}
+	if len(published) != 3 {
+		t.Fatal("no heartbeat after the journal was removed", len(published))
+	}
+
 	// Unlinked: built and gathered, never sent.
 	t.Setenv("DEVICE_MQTT_PASSWORD", "")
 	h.b.historyExec(t, "UPDATE sync_link_state SET linked=0 WHERE peer_node='cloud'")
 	if err := h.tick("cloud-heartbeat"); err != nil {
 		t.Fatal(err)
 	}
-	if len(published) != 2 {
+	if len(published) != 3 {
 		t.Fatal("an unlinked gateway published a heartbeat")
 	}
 }

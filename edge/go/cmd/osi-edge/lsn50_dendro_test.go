@@ -475,3 +475,15 @@ func TestLSN50DendroHistoryAndDailyReadback(t *testing.T) {
 		d_min_time AS at_min FROM dendrometer_daily WHERE deveui='`+lsn50EUI+`'`,
 		`[{"date":"2026-10-08","max":12000,"min":11900,"mds":100,"n":6,"at_max":"05:00","at_min":"13:00"}]`)
 }
+
+// On a linked gateway each stored dendrometer row is one append event.
+func TestLSN50DendroLinkedOutbox(t *testing.T) {
+	h := newLSN50DendroHarness(t)
+	h.exec(`INSERT INTO sync_link_state(peer_node,linked,gateway_device_eui,updated_at)
+		VALUES ('cloud',1,'0016C001F1000001','2026-01-01T00:00:00.000Z')`)
+	h.read("10:00", 1, 1234, 0)
+	h.read("10:10", 1, 1250, 0)
+	h.rows(lsn50DendroCounts, `[{"d":2,"r":2}]`)
+	h.rows(`SELECT (SELECT COUNT(*) FROM device_data) AS d,
+		(SELECT COUNT(*) FROM sync_outbox WHERE op='DEVICE_DATA_APPENDED') AS o`, `[{"d":2,"o":2}]`)
+}
