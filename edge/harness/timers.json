@@ -5,6 +5,7 @@
   "valve-clock-tick": { "node-red": "valve-clock-tick", "cadence": "60 s" },
   "sync-outbox-flush": { "node-red": "sync-outbox-inject", "cadence": "30 s" },
   "cloud-heartbeat": { "node-red": "310dfe7cfe34a448", "cadence": "60 s" },
+  "fan-thermal-safety": { "node-red": "gateway-health-sample-tick", "cadence": "60 s" },
   "valve-observe-tick": { "node-red": "valve-observe-tick", "cadence": "60 s" },
   "strega-reconciliation-tick": { "node-red": "strega-reconciliation-tick", "cadence": "60 s" },
   "conditional-due-tick": { "node-red": "conditional-due-tick", "cadence": "60 s" },
