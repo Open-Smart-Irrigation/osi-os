@@ -1,13 +1,13 @@
+diff --git a/lang/rust/Makefile b/lang/rust/Makefile
+index 25a8bcd..3fd46b2 100644
 --- a/lang/rust/Makefile
 +++ b/lang/rust/Makefile
-@@ -75,7 +75,9 @@
- 	--release-channel=stable \
+@@ -76,6 +76,8 @@ HOST_CONFIGURE_ARGS = \
  	--enable-cargo-native-static \
  	--bootstrap-cache-path=$(DL_DIR)/rustc \
--	--set=llvm.download-ci-llvm=true \
-+	--set=llvm.download-ci-llvm=false \
+ 	--set=llvm.download-ci-llvm=false \
 +	--set=build.jobs=3 \
-+	--set=target.$(RUSTC_HOST_ARCH).llvm-config=/usr/bin/llvm-config-19 \
++	--set=target.$(RUSTC_HOST_ARCH).llvm-config=/usr/bin/llvm-config-20 \
  	$(TARGET_CONFIGURE_ARGS)
  
  define Host/Uninstall

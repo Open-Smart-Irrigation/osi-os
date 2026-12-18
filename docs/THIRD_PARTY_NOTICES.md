@@ -62,8 +62,8 @@ and its byte-identical bcm2709 copy. `chirpstack-bootstrap.js` attaches it to
 the Kiwi and Clover device profiles in ChirpStack.
 
 - Upstream project: `brocaar/lorawan-devices`, commit
-  `277e69a79347ceba2593e1da08117d0e3329ecda` (the revision the ChirpStack feed
-  pins in `feeds/chirpstack-openwrt-feed/chirpstack/lorawan-devices/Makefile`)
+  `277e69a79347ceba2593e1da08117d0e3329ecda` (the revision the ChirpStack feed's
+  `lorawan-devices` package pinned until that package was removed)
 - Source file: `vendor/tektelic/decoder_agriculture_sensor.js`
 - Upstream licence: **Apache License 2.0** (`LICENSE` at the root of the
   upstream repository)

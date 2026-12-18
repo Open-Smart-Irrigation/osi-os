@@ -1,0 +1,354 @@
+diff --git a/lang/rust/Makefile b/lang/rust/Makefile
+index f63c5a5a..25a8bcd7 100644
+--- a/lang/rust/Makefile
++++ b/lang/rust/Makefile
+@@ -5,12 +5,12 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=rust
+-PKG_VERSION:=1.85.0
++PKG_VERSION:=1.94.1
+ PKG_RELEASE:=1
+ 
+-PKG_SOURCE:=rustc-$(PKG_VERSION)-src.tar.gz
++PKG_SOURCE:=rustc-$(PKG_VERSION)-src.tar.xz
+ PKG_SOURCE_URL:=https://static.rust-lang.org/dist/
+-PKG_HASH:=2f4f3142ffb7c8402139cfa0796e24baaac8b9fd3f96b2deec3b94b4045c6a8a
++PKG_HASH:=174fce10ce012317ca995810296d8af199318838180b03d68a853e0f02d4b571
+ HOST_BUILD_DIR:=$(BUILD_DIR)/host/rustc-$(PKG_VERSION)-src
+ 
+ PKG_MAINTAINER:=Luca Barbato <lu_zero@luminem.org>
+@@ -75,7 +75,7 @@ HOST_CONFIGURE_ARGS = \
+ 	--release-channel=stable \
+ 	--enable-cargo-native-static \
+ 	--bootstrap-cache-path=$(DL_DIR)/rustc \
+-	--set=llvm.download-ci-llvm=true \
++	--set=llvm.download-ci-llvm=false \
+ 	$(TARGET_CONFIGURE_ARGS)
+ 
+ define Host/Uninstall
+@@ -88,10 +88,10 @@ define Host/Compile
+ 	$(RUST_SCCACHE_VARS) \
+ 	CARGO_HOME=$(CARGO_HOME) \
+ 	TARGET_CFLAGS="$(TARGET_CFLAGS)" \
++	$(if $(RUSTC_TARGET_RUSTFLAGS),$(RUSTC_TARGET_CARGO_RUSTFLAGS)="$(RUSTC_TARGET_RUSTFLAGS)") \
+ 	$(PYTHON) $(HOST_BUILD_DIR)/x.py \
+ 		--build-dir $(HOST_BUILD_DIR)/build \
+-		--config $(HOST_BUILD_DIR)/config.toml \
+-		dist build-manifest cargo llvm-tools rustc rust-std rust-src
++		dist build-manifest rustc rust-std cargo llvm-tools rust-src
+ endef
+ 
+ define Host/Install
+diff --git a/lang/rust/patches/0001-Update-xz2-and-use-it-static.patch b/lang/rust/patches/0001-Update-xz2-and-use-it-static.patch
+index c9bc0fdd..c90c76cf 100644
+--- a/lang/rust/patches/0001-Update-xz2-and-use-it-static.patch
++++ b/lang/rust/patches/0001-Update-xz2-and-use-it-static.patch
+@@ -9,7 +9,7 @@ Subject: [PATCH] Update xz2 and use it static
+ 
+ --- a/src/bootstrap/Cargo.toml
+ +++ b/src/bootstrap/Cargo.toml
+-@@ -60,7 +60,7 @@ tar = "0.4"
++@@ -54,7 +54,7 @@ tar = { version = "0.4.44", default-feat
+  termcolor = "1.4"
+  toml = "0.5"
+  walkdir = "2.4"
+@@ -17,4 +17,4 @@ Subject: [PATCH] Update xz2 and use it static
+ +xz2 = { version = "0.1", features = ["static"] }
+  
+  # Dependencies needed by the build-metrics feature
+- sysinfo = { version = "0.30", default-features = false, optional = true }
++ sysinfo = { version = "0.37.0", default-features = false, optional = true, features = ["system"] }
+diff --git a/lang/rust/patches/0002-AtomicExpand-keep-the-release-fence-out-of-the-reserv.patch b/lang/rust/patches/0002-AtomicExpand-keep-the-release-fence-out-of-the-reserv.patch
+new file mode 100644
+index 00000000..a59b9041
+--- /dev/null
++++ b/lang/rust/patches/0002-AtomicExpand-keep-the-release-fence-out-of-the-reserv.patch
+@@ -0,0 +1,85 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Josef Schlehofer <pepe.schlehofer@gmail.com>
++Date: Sat, 9 Aug 2026 09:15:00 +0000
++Subject: [PATCH] AtomicExpand: keep the release fence out of the reservation
++
++AtomicExpandPass sinks the leading fence of a cmpxchg between the
++load-linked and the store-conditional. On e500v2, the core in mpc85xx, a
++sync there clears the reservation and the store-conditional fails. The
++strong form recovers, because its retry re-reserves after the fence; the
++weak form has no retry and so can never succeed.
++
++fetch_update in core is a compare_exchange_weak retry loop, so on this
++subtarget it spins forever and anything built on it hangs. A tokio reactor
++livelocks on the first I/O event it receives, burning CPU and issuing no
++syscalls.
++
++Add a TargetLowering hook, defaulting to false, and hoist the fence for a
++weak cmpxchg only where the target says a fence can clear its reservation.
++PowerPC says so. For every other target the condition is unchanged, so
++their fence placement and codegen are preserved.
++
++Verified against LLVM built for PowerPC, ARM, AArch64, RISCV, Mips and
++Sparc: the same 75 pre-existing test failures with the change and without
++it, identical lists.
++
++Only the three source files are carried here. The upstream change also adds
++tests, which OpenWrt does not build.
++
++Upstream-Status: Submitted [https://github.com/llvm/llvm-project/pull/214867]
++
++Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
++---
++--- a/src/llvm-project/llvm/include/llvm/CodeGen/TargetLowering.h
+++++ b/src/llvm-project/llvm/include/llvm/CodeGen/TargetLowering.h
++@@ -2220,6 +2220,13 @@
++     return AtomicOrdering::Monotonic;
++   }
++ 
+++  /// Whether a fence placed between the load-linked and the store-conditional
+++  /// can clear the reservation on this target. When it can, AtomicExpandPass
+++  /// must not sink the leading fence of a weak cmpxchg into the reservation
+++  /// window: the store-conditional would fail, and a weak cmpxchg has no retry
+++  /// to re-reserve and recover with. Defaults to false.
+++  virtual bool fenceClearsLoadLinkedReservation() const { return false; }
+++
++   /// Whether AtomicExpandPass should automatically insert a trailing fence
++   /// without reducing the ordering for this atomic. Defaults to false.
++   virtual bool
++--- a/src/llvm-project/llvm/lib/CodeGen/AtomicExpandPass.cpp
+++++ b/src/llvm-project/llvm/lib/CodeGen/AtomicExpandPass.cpp
++@@ -1370,7 +1370,17 @@ bool AtomicExpandImpl::expandAtomicCmpXc
++ 
++   // There's no overhead for sinking the release barrier in a weak cmpxchg, so
++   // do it even on minsize.
++-  bool UseUnconditionalReleaseBarrier = F->hasMinSize() && !CI->isWeak();
+++  //
+++  // Except where a fence can clear the reservation. Sinking puts the fence
+++  // between the load-linked and the store-conditional, and there the
+++  // store-conditional fails; the strong form recovers because its retry
+++  // re-reserves afterwards, but a weak cmpxchg has no retry and so could never
+++  // succeed. Hoisting is valid because the fence is only needed to provide the
+++  // release ordering of a successful store, and executing it on an attempt
+++  // that fails before the store has no additional ordering effect.
+++  bool UseUnconditionalReleaseBarrier =
+++      (F->hasMinSize() && !CI->isWeak()) ||
+++      (CI->isWeak() && TLI->fenceClearsLoadLinkedReservation());
++ 
++   // Given: cmpxchg some_op iN* %addr, iN %desired, iN %new success_ord fail_ord
++   //
++--- a/src/llvm-project/llvm/lib/Target/PowerPC/PPCISelLowering.h
+++++ b/src/llvm-project/llvm/lib/Target/PowerPC/PPCISelLowering.h
++@@ -338,6 +338,13 @@ namespace llvm {
++       return true;
++     }
++ 
+++    /// The Power ISA lets an implementation clear a reservation for reasons of
+++    /// its own, and e500v2 does so for a sync between the lwarx and the
+++    /// stwcx., which leaves a weak cmpxchg unable to ever succeed. Gating on
+++    /// isE500() would miss generic powerpc builds, where nothing enables it;
+++    /// the cost elsewhere is one fence on the comparison-failed path.
+++    bool fenceClearsLoadLinkedReservation() const override { return true; }
+++
++     Value *emitLoadLinked(IRBuilderBase &Builder, Type *ValueTy, Value *Addr,
++                           AtomicOrdering Ord) const override;
++ 
+diff --git a/lang/rust/patches/0003-bump-libc-deps-to-0.2.146.patch b/lang/rust/patches/0003-bump-libc-deps-to-0.2.146.patch
+deleted file mode 100644
+index 06ffb70a..00000000
+--- a/lang/rust/patches/0003-bump-libc-deps-to-0.2.146.patch
++++ /dev/null
+@@ -1,30 +0,0 @@
+-This patch bumps all libc dependencies and checksums to 0.2.147, which includes the fix for musl 1.2.4.
+-
+---- a/vendor/elasticlunr-rs-3.0.2/Cargo.lock
+-+++ b/vendor/elasticlunr-rs-3.0.2/Cargo.lock
+-@@ -555,9 +555,9 @@ checksum = "e2abad23fbc42b3700f2f279844d
+- 
+- [[package]]
+- name = "libc"
+--version = "0.2.140"
+-+version = "0.2.147"
+- source = "registry+https://github.com/rust-lang/crates.io-index"
+--checksum = "99227334921fae1a979cf0bfdfcc6b3e5ce376ef57e16fb6fb3ea2ed6095f80c"
+-+checksum = "b4668fb0ea861c1df094127ac5f1da3409a82116a4ba74fca2e58ef927159bb3"
+- 
+- [[package]]
+- name = "lindera"
+---- a/vendor/libffi-3.2.0/Cargo.lock
+-+++ b/vendor/libffi-3.2.0/Cargo.lock
+-@@ -10,9 +10,9 @@ checksum = "50d30906286121d95be3d479533b
+- 
+- [[package]]
+- name = "libc"
+--version = "0.2.140"
+-+version = "0.2.147"
+- source = "registry+https://github.com/rust-lang/crates.io-index"
+--checksum = "99227334921fae1a979cf0bfdfcc6b3e5ce376ef57e16fb6fb3ea2ed6095f80c"
+-+checksum = "b4668fb0ea861c1df094127ac5f1da3409a82116a4ba74fca2e58ef927159bb3"
+- 
+- [[package]]
+- name = "libffi"
+diff --git a/lang/rust/rust-host-build.mk b/lang/rust/rust-host-build.mk
+index e5629293..457faf41 100644
+--- a/lang/rust/rust-host-build.mk
++++ b/lang/rust/rust-host-build.mk
+@@ -9,17 +9,33 @@
+ #   Space or comma separated list of features to activate
+ #
+ #   e.g. RUST_HOST_FEATURES:=enable-foo,with-bar
++#
++#
++# RUST_HOST_LOCKED - Assert that `Cargo.lock` will remain unchanged
++#                    (Enabled by default)
++#
++#   Disable it if you want to have up-to-date dependencies
++#
++#   e.g. RUST_HOST_LOCKED:=0
+ 
+ ifeq ($(origin RUST_INCLUDE_DIR),undefined)
+   RUST_INCLUDE_DIR:=$(dir $(lastword $(MAKEFILE_LIST)))
+ endif
+ include $(RUST_INCLUDE_DIR)/rust-values.mk
+ 
++RUST_HOST_LOCKED ?= 1
++
+ CARGO_HOST_VARS= \
+ 	$(CARGO_HOST_CONFIG_VARS) \
+ 	CC=$(HOSTCC_NOCACHE) \
+ 	MAKEFLAGS="$(HOST_JOBS)"
+ 
++CARGO_HOST_ARGS=
++
++ifeq ($(strip $(RUST_HOST_LOCKED)),1)
++  CARGO_HOST_ARGS+= --locked
++endif
++
+ # $(1) path to the package (optional)
+ # $(2) additional arguments to cargo (optional)
+ define Host/Compile/Cargo
+@@ -28,8 +44,9 @@ define Host/Compile/Cargo
+ 		--profile $(CARGO_HOST_PROFILE) \
+ 		$(if $(RUST_HOST_FEATURES),--features "$(RUST_HOST_FEATURES)") \
+ 		--root $(HOST_INSTALL_DIR) \
+-		--path "$(HOST_BUILD_DIR)/$(if $(strip $(1)),$(strip $(1)))" \
++		--path "$(HOST_BUILD_DIR)/$(if $(strip $(1)),$(strip $(1)),$(strip $(HOST_MAKE_PATH)))" \
+ 		$(if $(filter --jobserver%,$(HOST_JOBS)),,-j1) \
++		$(CARGO_HOST_ARGS) \
+ 		$(2)
+ endef
+ 
+diff --git a/lang/rust/rust-package.mk b/lang/rust/rust-package.mk
+index 24341d70..57a8ccf4 100644
+--- a/lang/rust/rust-package.mk
++++ b/lang/rust/rust-package.mk
+@@ -9,17 +9,34 @@
+ #   Space or comma separated list of features to activate
+ #
+ #   e.g. RUST_PKG_FEATURES:=enable-foo,with-bar
++#
++#
++# RUST_PKG_LOCKED - Assert that `Cargo.lock` will remain unchanged
++#                   (Enabled by default)
++#
++#   Disable it if you want to have up-to-date dependencies
++#
++#   e.g. RUST_PKG_LOCKED:=0
++
+ 
+ ifeq ($(origin RUST_INCLUDE_DIR),undefined)
+   RUST_INCLUDE_DIR:=$(dir $(lastword $(MAKEFILE_LIST)))
+ endif
+ include $(RUST_INCLUDE_DIR)/rust-values.mk
+ 
++RUST_PKG_LOCKED ?= 1
++
+ CARGO_PKG_VARS= \
+ 	$(CARGO_PKG_CONFIG_VARS) \
+ 	CC=$(HOSTCC_NOCACHE) \
+ 	MAKEFLAGS="$(PKG_JOBS)"
+ 
++CARGO_PKG_ARGS=
++
++ifeq ($(strip $(RUST_PKG_LOCKED)),1)
++  CARGO_PKG_ARGS+= --locked
++endif
++
+ # $(1) path to the package (optional)
+ # $(2) additional arguments to cargo (optional)
+ define Build/Compile/Cargo
+@@ -28,8 +45,9 @@ define Build/Compile/Cargo
+ 		--profile $(CARGO_PKG_PROFILE) \
+ 		$(if $(strip $(RUST_PKG_FEATURES)),--features "$(strip $(RUST_PKG_FEATURES))") \
+ 		--root $(PKG_INSTALL_DIR) \
+-		--path "$(PKG_BUILD_DIR)/$(if $(strip $(1)),$(strip $(1)))" \
++		--path "$(PKG_BUILD_DIR)/$(if $(strip $(1)),$(strip $(1)),$(strip $(MAKE_PATH)))" \
+ 		$(if $(filter --jobserver%,$(PKG_JOBS)),,-j1) \
++		$(CARGO_PKG_ARGS) \
+ 		$(2)
+ endef
+ 
+diff --git a/lang/rust/rust-values.mk b/lang/rust/rust-values.mk
+index 035a4e07..a1b10287 100644
+--- a/lang/rust/rust-values.mk
++++ b/lang/rust/rust-values.mk
+@@ -32,6 +32,8 @@ CARGO_RUSTFLAGS+=-Ctarget-feature=-crt-static $(RUSTC_LDFLAGS)
+ ifeq ($(HOST_OS),Darwin)
+   ifeq ($(HOST_ARCH),arm64)
+     RUSTC_HOST_ARCH:=aarch64-apple-darwin
++  else ifeq ($(HOST_ARCH),x86_64)
++    RUSTC_HOST_ARCH:=x86_64-apple-darwin
+   endif
+ endif
+ 
+@@ -50,6 +52,24 @@ else ifeq ($(ARCH),riscv64)
+   RUSTC_TARGET_ARCH:=$(subst riscv64,riscv64gc,$(RUSTC_TARGET_ARCH))
+ endif
+ 
++# 32-bit PowerPC has both soft-float and hard-float subtargets: mpc85xx is an
++# e500v2 with no floating-point unit at all, while apm821xx (powerpc_464fp)
++# has one. They share the powerpc-unknown-linux-musl triple, which is the
++# hard-float one, so on the soft-float subtarget rustc emits lfd, stfd and
++# fdiv for a core with no floating-point registers, and passes doubles in
++# registers nothing else in the image uses.
++#
++# CONFIG_SOFT_FLOAT already carries this: it defaults to y when the target has
++# no fpu feature, and it is what puts --with-float=soft into the toolchain and
++# -msoft-float into TARGET_CFLAGS.
++ifeq ($(ARCH),powerpc)
++  ifeq ($(CONFIG_SOFT_FLOAT),y)
++    RUSTC_TARGET_RUSTFLAGS+=-Ctarget-feature=-hard-float
++  endif
++endif
++
++CARGO_RUSTFLAGS+=$(RUSTC_TARGET_RUSTFLAGS)
++
+ # ARM Logic
+ ifeq ($(ARCH),arm)
+   ifeq ($(CONFIG_arm_v6)$(CONFIG_arm_v7),)
+@@ -68,8 +88,18 @@ ifeq ($(ARCH),aarch64)
+     RUSTC_CFLAGS:=-mno-outline-atomics
+ endif
+ 
++# The same flags have to reach the std that rust/host builds for the target,
++# or std and the packages linked against it disagree about how a double is
++# passed. Bootstrap sets RUSTFLAGS itself on the cargo invocations it spawns,
++# so setting that would be overwritten; it does however read
++# CARGO_TARGET_<TRIPLE>_RUSTFLAGS and fold it in, scoped to that triple, which
++# leaves the host artifacts built in the same run untouched.
++# Deferred, because the blocks above still rewrite RUSTC_TARGET_ARCH.
++RUSTC_TARGET_UPPER = $(subst -,_,$(call toupper,$(RUSTC_TARGET_ARCH)))
++RUSTC_TARGET_CARGO_RUSTFLAGS = CARGO_TARGET_$(RUSTC_TARGET_UPPER)_RUSTFLAGS
++
+ # Support only a subset for now.
+-RUST_ARCH_DEPENDS:=@(aarch64||arm||i386||i686||mips||mipsel||mips64||mips64el||mipsel||powerpc64||riscv64||x86_64)
++RUST_ARCH_DEPENDS:=@(aarch64||arm||i386||loongarch64||mips||mips64||mips64el||mipsel||powerpc||powerpc64||riscv64||x86_64)
+ 
+ ifneq ($(CONFIG_RUST_SCCACHE),)
+   RUST_SCCACHE_DIR:=$(if $(call qstrip,$(CONFIG_RUST_SCCACHE_DIR)),$(call qstrip,$(CONFIG_RUST_SCCACHE_DIR)),$(TOPDIR)/.sccache)
+@@ -98,7 +128,7 @@ CARGO_PKG_CONFIG_VARS= \
+ 	CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true \
+ 	CARGO_PROFILE_RELEASE_PANIC=unwind \
+ 	CARGO_PROFILE_RELEASE_RPATH=false \
+-	CARGO_TARGET_$(subst -,_,$(call toupper,$(RUSTC_TARGET_ARCH)))_LINKER=$(TARGET_CC_NOCACHE) \
++	CARGO_TARGET_$(RUSTC_TARGET_UPPER)_LINKER=$(TARGET_CC_NOCACHE) \
+ 	RUSTFLAGS="$(CARGO_RUSTFLAGS)" \
+ 	TARGET_CC=$(TARGET_CC_NOCACHE) \
+ 	TARGET_CFLAGS="$(TARGET_CFLAGS) $(RUSTC_CFLAGS)"

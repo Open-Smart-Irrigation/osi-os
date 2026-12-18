@@ -1,35 +1,55 @@
-# Rust feed LLVM workaround
+# Rust feed patches
 
-`rust-llvm-workaround.patch` changes one file of the OpenWrt packages feed, `lang/rust/Makefile`, in the host configure invocation of the Rust package. One line is replaced and two are added:
+Two patches change `lang/rust` of the OpenWrt packages feed. They apply in this order, with `git apply`, to the feed checkout that `openwrt/feeds.conf.default` pins, at commit `d8cd30f4e281d6853b3de134c4f147a807583e43` (2025-04-09, "lua-eco: update to 3.8.0"):
 
-    -	--set=llvm.download-ci-llvm=true \
-    +	--set=llvm.download-ci-llvm=false \
+1. `rust-1.94.1.patch` takes Rust from 1.85.0 to 1.94.1.
+2. `rust-llvm-workaround.patch` makes the build take LLVM from the build host.
+
+ChirpStack 4.20.2 needs the newer Rust. Its `Cargo.lock` declares `rust-version` 1.91.0 for one crate family and more than 1.85.0 for 65 packages.
+
+No build step applies these patches yet. The 1.0 build recipe gets that step, after the feeds are installed.
+
+## rust-1.94.1.patch
+
+Upstream's own change, carried as it is: the feed's `lang/rust` directory at commit `5a391c2cb7bf84ed6f96363289ab7d8af2343801` (2026-11-05, "rust: update to 1.94.1") against the same directory at the pinned commit. Seven files, 162 lines added and 42 removed:
+
+- `Makefile`: Rust 1.94.1 as an `.xz` source archive with a new hash, `llvm.download-ci-llvm=false`, one more configure line, and another order of targets in the `dist` step.
+- `patches/0001-Update-xz2-and-use-it-static.patch`: changed.
+- `patches/0002-AtomicExpand-keep-the-release-fence-out-of-the-reserv.patch`: added.
+- `patches/0003-bump-libc-deps-to-0.2.146.patch`: removed.
+- `rust-host-build.mk`, `rust-package.mk`, `rust-values.mk`: changed.
+
+The patch was made with `git diff` between the two commits, for that directory only. Applied to the pinned directory, it reproduces upstream's directory at `5a391c2c` file for file. `git apply` reports six lines with trailing whitespace in it. They are in the text of the added `0002` patch.
+
+The patch's sha256 is `7e95661b7650c495cfde04376195bb5349b4fbe2dc6a1bb4d8baa606b396c3ca`.
+
+## rust-llvm-workaround.patch
+
+This patch is ours. It changes one file, `lang/rust/Makefile`, in the host configure invocation, and adds two lines:
+
     +	--set=build.jobs=3 \
-    +	--set=target.$(RUSTC_HOST_ARCH).llvm-config=/usr/bin/llvm-config-19 \
+    +	--set=target.$(RUSTC_HOST_ARCH).llvm-config=/usr/bin/llvm-config-20 \
 
-The build does not download a prebuilt LLVM for Rust. It compiles with three jobs and takes LLVM 19 from the build host.
+The build compiles with three jobs and takes LLVM 20 from the build host. Upstream's file at `5a391c2c` already sets `llvm.download-ci-llvm=false`.
 
-Build-host requirement: the builder guest must provide `/usr/bin/llvm-config-19`.
+Build-host requirement: the builder guest must provide `/usr/bin/llvm-config-20`. The form this patch had for Rust 1.85.0 also set `llvm.download-ci-llvm=false` and asked for `/usr/bin/llvm-config-19`. Rust 1.94.1's bootstrap refuses that version: it accepts an external LLVM of major 20 or later (`src/bootstrap/src/core/build_steps/llvm.rs`, `check_llvm_version`).
 
-No build step applies this patch yet. The 1.0 build recipe gets that step, after the feeds are installed.
+The patch applies only after `rust-1.94.1.patch`. On the pinned directory without that patch it fails.
 
-## Source
+The patch's sha256 is `a27e17017c6bde276fd1db3034685a321553ce9d5372e0220bfd42442f10be7c`.
 
-The change existed only as an edit in the builder guest's warm trees, in the untracked packages feed checkout:
+### Where the change comes from
+
+The change existed only as an edit in the builder guest's warm trees, in the untracked packages feed checkout, written for Rust 1.85.0:
 
 - `/home/builder/builds/pi5-partuuid-20261208/source/openwrt/feeds/packages/lang/rust/Makefile`
 - `/home/builder/builds/pi4-partuuid-20261209/source/openwrt/feeds/packages/lang/rust/Makefile`
 
-The two files are identical: 3418 bytes, 111 lines, sha256 `c45af07d77338ff30488f5421509b7cec914c5da8378ae51b790e03a81828b3b`, git blob `23d6589a50ad6ba007df89adfd2e8772ca4020cf`. Both feed checkouts are at commit `d8cd30f4e281d6853b3de134c4f147a807583e43` (2025-04-09, "lua-eco: update to 3.8.0"), the commit that `openwrt/feeds.conf.default` pins.
-
-Upstream's file at that commit is git blob `f63c5a5a8a75b7e2f2ab2b06114c1a25413d0ae1`: 3324 bytes, 109 lines, sha256 `e6a9895c3e4e36b1699fa472f8943ee7bc838ca7daeae1902c2abfb83379d5cb`. Its git hash was recomputed after the fetch and equals the blob id in the commit's tree.
-
-## How it was read
+The two files are identical: 3418 bytes, 111 lines, sha256 `c45af07d77338ff30488f5421509b7cec914c5da8378ae51b790e03a81828b3b`, git blob `23d6589a50ad6ba007df89adfd2e8772ca4020cf`. Both feed checkouts are at the pinned commit. Upstream's file at that commit is git blob `f63c5a5a8a75b7e2f2ab2b06114c1a25413d0ae1`: 3324 bytes, 109 lines, sha256 `e6a9895c3e4e36b1699fa472f8943ee7bc838ca7daeae1902c2abfb83379d5cb`.
 
 On 2026-12-18 the guest's disk was opened with `guestfish --ro` (libguestfs 1.61.6, direct backend) from `/home/phil/vms/osi-builder/osi-builder.qcow2`. The guest was shut off before and after, and the image's modification time did not change. No heavy slot was used.
 
-The patch applies to upstream's file with `git apply` and reproduces the guest's file byte for byte. The patch's sha256 is `40291dcfd8a75de840e9c764995c9b7ec5299682788531bd9f0eb41a3577cf09`.
-
 ## Not checked
 
-Whether the guest's trees carry other edits to feed files. Every edit found later becomes a patch beside this one, with its source named.
+- Whether rustc 1.94.1 builds against LLVM 20 on the build host. The bootstrap's version check accepts it. The first 1.0 build shows the rest.
+- Whether the guest's trees carry other edits to feed files. Every edit found later becomes a patch beside these, with its source named.
