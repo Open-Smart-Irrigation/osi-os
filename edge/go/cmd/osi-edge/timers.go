@@ -20,6 +20,10 @@ type edgeTimer struct {
 	period, boot time.Duration
 	next         func(time.Time) time.Time
 	running      sync.Mutex
+	// ownLocks: the job takes the write gate's read lock itself, after its
+	// network call. tick must not hold it around such a job: a second
+	// RLock queued behind a waiting writer would never be granted.
+	ownLocks bool
 }
 
 var timers = map[string]*edgeTimer{}
@@ -60,8 +64,10 @@ func (b *backend) tick(ctx context.Context, name string) (err error) {
 			log.Printf("%v\n%s", err, debug.Stack())
 		}
 	}()
-	b.writes.RLock()
-	defer b.writes.RUnlock()
+	if !timer.ownLocks {
+		b.writes.RLock()
+		defer b.writes.RUnlock()
+	}
 	return timer.fn(b, ctx)
 }
 

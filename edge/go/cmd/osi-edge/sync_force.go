@@ -35,9 +35,10 @@ type forceAdapter struct {
 	record    func(jsvalue.Value)
 }
 
+// The account adapter is built complete, so its pointer is the whole
+// account condition; forcePreflight still refuses one without io or now.
 func (b *backend) forceEnabled() bool {
-	a, f := b.accountChanges, b.forceSync
-	return a != nil && a.io != nil && a.now != nil && f != nil && f.transport != nil && f.record != nil
+	return b.accountChanges != nil && b.forceSync != nil && b.forceSync.transport != nil && b.forceSync.record != nil
 }
 
 type forceCycle struct {
@@ -64,7 +65,7 @@ func forceStage(success bool, counts ...string) jsvalue.Value {
 }
 
 func (b *backend) manualSync(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
-	if !b.forceEnabled() {
+	if !b.forceEnabled() || b.accountChanges.io == nil || b.accountChanges.now == nil {
 		http.NotFound(w, r)
 		return
 	}

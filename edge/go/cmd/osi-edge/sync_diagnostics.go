@@ -78,7 +78,11 @@ func diagnosticRead(syncState bool) handlerFunc {
 			identity.Set(jsvalue.Property("restartPending", jsvalue.Bool(true)))
 			state.Set(jsvalue.Property("gatewayIdentity", identity))
 		}
-		b.outboxDelivery.addCommandDiagnostics(&state)
+		if j := b.cloudJobs; j != nil {
+			j.diagnostics(&state) // the cloud timers' sync_state
+		} else {
+			b.outboxDelivery.addCommandDiagnostics(&state)
+		}
 		sendJSON(w, 200, state)
 	}
 }

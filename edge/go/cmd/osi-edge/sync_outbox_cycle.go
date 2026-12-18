@@ -66,7 +66,17 @@ func (p outboxPeer) contextKey() outboxPeer {
 	return p
 }
 
+// Called under the delivery lock after rechecking the request peer.
+func (d *outboxDelivery) observeCapabilities(peer outboxPeer, payload jsvalue.Value) {
+	if !peer.legacyLink {
+		d.observed, d.supported = peer.contextKey(), responseConditional(payload)
+	}
+}
+
 func (d *outboxDelivery) conditional(peer outboxPeer) bool {
+	if peer.legacyLink {
+		return false
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.observed == peer.contextKey() {
@@ -206,7 +216,7 @@ func (b *backend) runOutboxCycle(ctx context.Context, transport http.RoundTrippe
 		result.patch = plan.Complete(syncoutbox.AwaitingMarks, prior, clock(), nil)
 		return result, nil
 	}
-	d.observed, d.supported = peer.contextKey(), responseConditional(response)
+	d.observeCapabilities(peer, response)
 	stamp := clock()
 	if err := markOutbox(ctx, conn, plan, stamp); err != nil {
 		result.patch = plan.Complete(syncoutbox.MarkFailed, prior, clock(), err)

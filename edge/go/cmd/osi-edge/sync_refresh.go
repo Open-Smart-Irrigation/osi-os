@@ -49,22 +49,28 @@ func refreshDue(token string, expiry float64, now time.Time) bool {
 }
 
 type refreshTarget struct {
-	peer                                 outboxPeer
-	id                                   int64
-	url, stored, linkedAt, uuid, cloudID string
-	expiry                               float64
+	peer                                           outboxPeer
+	id                                             int64
+	url, stored, linkedAt, uuid, cloudID, authMode string
+	expiry                                         float64
+	// rollover: bootstrap only, the link row names a previous EUI.
+	rollover bool
 }
 
 // Require the server account to agree with the active outbox peer. Keep
 // the raw URL and token for the compare-and-set, even with a trailing slash.
 func readRefreshTarget(ctx context.Context, db farmReadQueries) (refreshTarget, error) {
+	return readTarget(ctx, db, false, readOutboxPeer)
+}
+
+func readTarget(ctx context.Context, db farmReadQueries, bootstrap bool, readPeer func(context.Context, farmReadQueries) (outboxPeer, error)) (refreshTarget, error) {
 	var r refreshTarget
-	peer, err := readOutboxPeer(ctx, db)
+	peer, err := readPeer(ctx, db)
 	if err != nil || peer.token == "" {
 		return r, err
 	}
-	err = db.QueryRowContext(ctx, `SELECT id,server_url,coalesce(server_sync_token,''),coalesce(server_linked_at,''),coalesce(user_uuid,''),coalesce(cloud_user_id,''),cast(coalesce(server_sync_token_expires_at,0) AS REAL)
- FROM users WHERE auth_mode='server' AND server_url IS NOT NULL AND server_url<>'' ORDER BY server_linked_at DESC,id DESC LIMIT 1`).Scan(&r.id, &r.url, &r.stored, &r.linkedAt, &r.uuid, &r.cloudID, &r.expiry)
+	err = db.QueryRowContext(ctx, `SELECT id,auth_mode,server_url,coalesce(server_sync_token,''),coalesce(server_linked_at,''),coalesce(user_uuid,''),coalesce(cloud_user_id,''),cast(coalesce(server_sync_token_expires_at,0) AS REAL)
+ FROM users WHERE (? OR auth_mode='server') AND server_url IS NOT NULL AND server_url<>'' ORDER BY server_linked_at DESC,id DESC LIMIT 1`, bootstrap).Scan(&r.id, &r.authMode, &r.url, &r.stored, &r.linkedAt, &r.uuid, &r.cloudID, &r.expiry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return refreshTarget{}, nil
 	}
@@ -189,7 +195,7 @@ func storeSyncRotation(ctx context.Context, tx *farmConn, target refreshTarget, 
 		expires = expiry
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE users SET server_sync_token=?,server_sync_token_expires_at=?
- WHERE id=? AND auth_mode='server' AND server_url=? AND server_sync_token=?`, token, expires, target.id, target.url, target.stored)
+ WHERE id=? AND auth_mode=? AND server_url=? AND server_sync_token=?`, token, expires, target.id, target.authMode, target.url, target.stored)
 	if err != nil {
 		return err
 	}

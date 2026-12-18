@@ -157,8 +157,9 @@ func (db *farmDB) syncDiagnosticState(ctx context.Context, now time.Time, user d
 		outbox.Set(jsvalue.Property("lastRejection", rejection))
 	}
 	fields = append(fields, outbox.Fields...)
-	// Delivery, poll and migration fields belong to Node-RED flow context.
-	// With no active workers, use the node's empty-state defaults.
+	// Delivery, poll and migration fields belong to flow sync_state: the
+	// node's empty-state defaults here, the cloud timers' state laid over
+	// them by the handler (cloudJobs.diagnostics).
 	fields = append(fields,
 		jsvalue.Property("lastOutboxDeliverySuccessAt", jsvalue.Nil()),
 		jsvalue.Property("lastOutboxBatchCount", jsvalue.Num(0)),

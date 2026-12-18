@@ -16,9 +16,17 @@ type forcePreparation struct {
 	state, identity jsvalue.Value
 	installation    string
 	migrated        bool
+	trigger         string // runGatewayMigrationPreflight's trigger
 }
 
-func (b *backend) forcePreflight(ctx context.Context, prior jsvalue.Value) (out forcePreparation, err error) {
+func (b *backend) forcePreflight(ctx context.Context, prior jsvalue.Value) (forcePreparation, error) {
+	return b.gatewayPreflight(ctx, prior, "force-sync")
+}
+
+// gatewayPreflight is requireStableGatewayIdentity followed by
+// runGatewayMigrationPreflight for trigger ("force-sync" or "bootstrap").
+func (b *backend) gatewayPreflight(ctx context.Context, prior jsvalue.Value, trigger string) (out forcePreparation, err error) {
+	out.trigger = trigger
 	a := b.accountChanges
 	if a == nil || a.io == nil || a.now == nil {
 		return out, errors.New("offline account adapter required")
@@ -175,7 +183,7 @@ func (m *forcePreparation) discover(ctx context.Context, tx *farmConn, current s
 
 func (m *forcePreparation) recordMigration(old jsvalue.Value, current, at string, err error) {
 	p := jsvalue.Property
-	result := jsvalue.Obj(p("status", jsvalue.Str("migrated")), p("at", jsvalue.Str(at)), p("reason", jsvalue.Str("canonical_gateway_changed")), p("from", old), p("to", jsvalue.Str(current)), p("trigger", jsvalue.Str("force-sync")), p("candidateSources", m.state.Get("gatewayMigrationCandidateSources")), p("rejectedCandidates", m.state.Get("gatewayMigrationRejectedCandidates")))
+	result := jsvalue.Obj(p("status", jsvalue.Str("migrated")), p("at", jsvalue.Str(at)), p("reason", jsvalue.Str("canonical_gateway_changed")), p("from", old), p("to", jsvalue.Str(current)), p("trigger", jsvalue.Str(m.trigger)), p("candidateSources", m.state.Get("gatewayMigrationCandidateSources")), p("rejectedCandidates", m.state.Get("gatewayMigrationRejectedCandidates")))
 	if err != nil {
 		result.Set(p("status", jsvalue.Str("failed")))
 		result.Set(p("error", jsvalue.Str(err.Error())))

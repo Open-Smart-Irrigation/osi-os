@@ -30,8 +30,10 @@ type backend struct {
 	// Explicit outbox cycles share one lease per backend.
 	outboxDelivery outboxDelivery
 	accountChanges *accountChanges
-	forceSync      *forceAdapter    // Injected for disposable manual sync only.
-	recoveryNow    func() time.Time // Injected only for disposable outbox recovery.
+	// cloudJobs runs the eight cloud timers; set by runActive only.
+	cloudJobs   *cloudJobs
+	forceSync   *forceAdapter    // Injected for disposable manual sync only.
+	recoveryNow func() time.Time // Injected only for disposable outbox recovery.
 
 	guiDir    string
 	db        *farmDB
@@ -153,7 +155,9 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.chameleonRefresh.enabled() {
 		rt, p, allow, malformed = lookupIn(chameleonRefreshRoutes, r.Method, requestTargetPath(r))
 	}
-	if rt == nil && allow == "" && malformed == "" && b.accountChanges != nil && b.accountChanges.io != nil {
+	// The account adapter is built complete (runActive, and the test rigs);
+	// each handler still answers 404 to one without its operations.
+	if rt == nil && allow == "" && malformed == "" && b.accountChanges != nil {
 		rt, p, allow, malformed = lookupIn(accountChangeRoutes, r.Method, requestTargetPath(r))
 	}
 	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.forceEnabled() {

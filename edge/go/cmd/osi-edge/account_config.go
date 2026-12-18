@@ -12,8 +12,9 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-// Only disposable backends supply these operations. Journal saves and
-// restart publication represent atomic replacement, including durability.
+// runActive supplies these operations (account_production.go), tests their
+// fakes. Journal saves and restart publication represent atomic
+// replacement, including durability.
 // A missing option must survive compensation as missing, not an empty value.
 type accountMQTT struct{ host, password, broker, gateway sql.NullString }
 type accountJournal struct {
@@ -40,6 +41,9 @@ type accountChanges struct {
 	io          accountConfigIO
 	now         func() time.Time
 	operationID func() string
+	// committed runs once the farm database holds a new cloud peer or none:
+	// runActive retires the cloud MQTT connection and fences sync state.
+	committed func()
 }
 
 func (a *accountChanges) restartPending() bool {
@@ -180,6 +184,9 @@ func (a *accountChanges) change(ctx context.Context, db *farmDB, j accountJourna
 			}
 		}
 		return err
+	}
+	if a.committed != nil {
+		a.committed()
 	}
 	j.restartPending = true
 	if a.io.syncDatabase() != nil || a.io.saveJournal(j) != nil {

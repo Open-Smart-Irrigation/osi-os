@@ -19,7 +19,14 @@ import (
 // persist writes nothing and backfills nothing, and a failed backfill keeps the
 // persisted calibrations, misses and statuses.
 func (b *backend) applyChameleonCalibrations(ctx context.Context, response jsvalue.Value, now time.Time) error {
-	calibrated, err := b.persistChameleonCalibrations(ctx, response, now)
+	return b.applyPeerCalibrations(ctx, response, now, nil)
+}
+
+// applyPeerCalibrations is applyChameleonCalibrations for an answer of peer:
+// with a peer, the persist transaction first requires that peer to be still
+// current (refreshTarget.current) and otherwise writes nothing.
+func (b *backend) applyPeerCalibrations(ctx context.Context, response jsvalue.Value, now time.Time, peer *refreshTarget) error {
+	calibrated, err := b.persistPeerCalibrations(ctx, response, now, peer)
 	if err != nil {
 		return err
 	}
@@ -31,6 +38,10 @@ func (b *backend) applyChameleonCalibrations(ctx context.Context, response jsval
 // their diagnostics, all in one transaction. It returns one id per calibration
 // row, "" where the row's id is not 16 hex digits.
 func (b *backend) persistChameleonCalibrations(ctx context.Context, response jsvalue.Value, now time.Time) ([]string, error) {
+	return b.persistPeerCalibrations(ctx, response, now, nil)
+}
+
+func (b *backend) persistPeerCalibrations(ctx context.Context, response jsvalue.Value, now time.Time, peer *refreshTarget) ([]string, error) {
 	var calibrations, notFound []jsvalue.Value
 	if list := response.Get("calibrations"); list.Kind == jsvalue.Array {
 		calibrations = list.List
@@ -44,6 +55,11 @@ func (b *backend) persistChameleonCalibrations(ctx context.Context, response jsv
 	b.writes.RLock()
 	defer b.writes.RUnlock()
 	if err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+		if peer != nil {
+			if err := peer.current(ctx, tx); err != nil {
+				return err
+			}
+		}
 		for _, row := range calibrations {
 			// The flow reads row.array_id, which throws on null.
 			if row.Kind == jsvalue.Null {

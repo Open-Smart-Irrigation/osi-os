@@ -57,6 +57,7 @@ func TestEnvParityWithNodeRed(t *testing.T) {
 		"AUTH_TOKEN_SECRET":                "neither init sets it; both use the secret file",
 		"JWT_SECRET":                       "neither init sets it; both use the secret file",
 		"FIRMWARE_COMMIT":                  "optional Journal export metadata; neither init sets it",
+		"ALLOW_INSECURE_SERVER_URL":        "al-link-validate fallback when ALLOW_PRIVATE_SERVER_URLS is absent; neither init sets this alternate name",
 		"IMAGE_VERSION":                    "bootstrap fallback when FIRMWARE_VERSION is absent; neither init sets it",
 		"HISTORY_CSV_RAW_RETENTION_DAYS":   "history CSV retention override; neither init sets it",
 		"OSI_HEALTH_RAW_RETENTION_DAYS":    "gateway health retention override; neither init sets it",
