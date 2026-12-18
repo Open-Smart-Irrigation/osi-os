@@ -30,7 +30,10 @@ trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 ln -s "$repo/edge" "$work/edge"
-for tool in install awk; do
+# The recipe also reads the GUI, its nginx file and the migration manifest.
+ln -s "$repo/feeds" "$work/feeds"
+ln -s "$repo/database" "$work/database"
+for tool in install awk chmod cp find; do
     tool_path=$(command -v "$tool")
     case "$tool_path" in /*) ;; *) echo "missing absolute host tool: $tool" >&2; exit 1 ;; esac
     ln -s "$tool_path" "$work/bin/$tool"
@@ -45,6 +48,8 @@ INCLUDE_DIR := $(TOPDIR)/include
 PKG_BUILD_DIR := $(CASE_ROOT)/build
 INSTALL_DIR := install -d -m0755
 INSTALL_BIN := install -m0755
+INSTALL_DATA := install -m0644
+CP := cp -fpR
 SHELL := /bin/sh
 MAKE
 printf '%s\n' 'BuildPackage =' > "$work/openwrt/include/package.mk"
@@ -80,6 +85,13 @@ run_case() {
         cmp "$binary" "$case_root/stage/usr/bin/osi-edge"
         cmp "$canonical/files/etc/init.d/osi-edge" "$case_root/stage/etc/init.d/osi-edge"
         cmp "$canonical/files/usr/sbin/osi-backend" "$case_root/stage/usr/sbin/osi-backend"
+        cmp "$repo/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.nginx" \
+            "$case_root/stage/etc/nginx/conf.d/node-red.locations"
+        cmp "$repo/database/migrations/ordered/CHECKSUMS.json" \
+            "$case_root/stage/usr/share/osi-edge/CHECKSUMS.json"
+        diff -r "$repo/feeds/chirpstack-openwrt-feed/apps/node-red/files/gui" \
+            "$case_root/stage/usr/lib/node-red/gui"
+        test "$(stat -c %a "$case_root/stage/srv/node-red")" = 700
         test -x "$case_root/stage/usr/bin/osi-edge"
         test -x "$case_root/stage/etc/init.d/osi-edge"
         test -x "$case_root/stage/usr/sbin/osi-backend"
