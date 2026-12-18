@@ -82,6 +82,14 @@ configuration() {
 }
 
 start_service() {
+	# The first-boot file that sets the API secret is still there, so it failed
+	# in this boot: the secret is missing, or it changes on the next boot. Do
+	# not start on it. The caller that provisions waits for the API and does
+	# nothing without it, and the next boot runs the file again.
+	if [ -f /etc/uci-defaults/90_set_random_api_key ]; then
+		logger -t chirpstack "not started: the API secret is not in place; /etc/uci-defaults/90_set_random_api_key runs again on the next boot"
+		return 1
+	fi
 	configuration
 	mkdir -p /srv/chirpstack
 

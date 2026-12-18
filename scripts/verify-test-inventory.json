@@ -121,7 +121,7 @@
       },
      {
        "path": "scripts/chirpstack-api-key.test.sh",
-       "reason": "stand-in proof of the first-boot file that gives the ChirpStack API its secret: nothing printed, an empty secret replaced, nothing written on a failed generation. Run by hand: OSI_TEST_SCRATCH=<directory outside /tmp> sh scripts/chirpstack-api-key.test.sh. No workflow on this line runs it; move it under a runner when one does"
+       "reason": "stand-in proof of the first-boot file that gives the ChirpStack API its secret, and of the service's refusal to start while that file is still there: nothing printed, an empty secret replaced, nothing written on a failed generation, no start in that boot and a healed next boot. Run by hand: OSI_TEST_SCRATCH=<directory outside /tmp> sh scripts/chirpstack-api-key.test.sh. No workflow on this line runs it; move it under a runner when one does"
      },
      {
        "path": "analysis/farming-db/test-load-device-data.R",
