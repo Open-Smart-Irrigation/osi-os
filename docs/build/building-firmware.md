@@ -223,17 +223,18 @@ Targets, in this order: `full_raspberrypi_bcm27xx_bcm2712` (Pi 5), then `full_ra
 
 - **The Go side.** `edge/rewrite` is merged forward into `foundation/1.0` first. The image verifier's ninth check fails until it is. When that merge reports a modify/delete conflict under a path that `27632c3d` removed from `conf/full_raspberrypi_bcm27xx_bcm2712/files`, it resolves as the deletion. Any other conflict is a real one: it goes to the CTO and the Go lead, and nothing is built until it is settled.
 - **The `osi-edge` binary.** Cross-compiled in a sealed run from the merged commit, with the Go lane's pinned toolchain: in `edge/go`, `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' ./cmd/osi-edge`. It stays outside the repository. Record its sha256 and its `go version -m` output with the build.
-- **The toolchain, after the 22 December cut.** The 1.0 build needs LLVM 21. The 0.9 build does not run on the builder guest's own system, which has no LLVM. It runs in a container from the image `osi-image-builder`, built from `tools/firmware-image-builder/builder/Dockerfile`, which is on `integration/builder-install-20261110` and not on this branch: Debian stable at one package snapshot, with LLVM 19 and a Rust 1.85.0 of its own. For 1.0 that image is built again, with Rust 1.94.1 and LLVM 21. On Debian 13 the package is `llvm-21-dev`, from `trixie-backports`. It brings `llvm-21`, which installs `/usr/bin/llvm-config-21`. The line, inside that Dockerfile:
+- **The toolchain, after the 22 Dec 0.9 cut. The 0.9 builder image and its tag stay unchanged, and the sealed 0.9 tooling digest is re-checked afterwards.** The 1.0 build needs an LLVM of major 20 or later. Where the build runs: in the builder guest, as for 0.9, and there inside a container from the image `osi-image-builder`. The guest is Debian 13 (trixie), 13.7, and its own system has no LLVM. The 0.9 image is Debian stable at one package snapshot, `20260715T000000Z`, with LLVM 19 and a Rust 1.85.0 of its own. Debian 13 has no LLVM 20 package: its own are 22 in `trixie` main and 21 in `trixie-backports`. For 1.0 the image is built again, with LLVM 21 and Rust 1.94.1, from the recipe on this branch, `tools/firmware-image-builder/builder/Dockerfile`, under a new tag. That recipe is the 0.9 one with the changes for 1.0. `SOURCE.txt` beside it lists them, with the one Debian package snapshot the image is pinned to. The package is `llvm-21-dev`, from `trixie-backports`. It brings `llvm-21`, which installs `/usr/bin/llvm-config-21`. `trixie-backports` is not automatic, so the line names the suite for each package, and nothing else comes from it. The line, inside that Dockerfile:
 
   ```bash
-  apt-get install --yes llvm-21-dev
+  apt-get install --no-install-recommends --no-install-suggests --yes \
+      clang-21/trixie-backports llvm-21-dev/trixie-backports libpolly-21-dev/trixie-backports
   ```
 
-  The Dockerfile also names LLVM 19 in one other package and on three lines with paths. Those change with it. In the guest, `/home/builder/build-image.sh` builds the image from `tools/firmware-image-builder`: `docker buildx build -f builder/Dockerfile -t osi-image-builder:<tag> .` Pin the digest it prints. The 0.9 image stays as it is, with its digest. `feed-patches/packages/SOURCE.txt` says why 21.
+  After the cut, in the guest, build it from a clone of this branch with the command the 0.9 build script uses: in `tools/firmware-image-builder`, `docker buildx build --builder osi-buildkit --platform linux/amd64 --load -f builder/Dockerfile -t osi-image-builder:1.0.0-candidate .` Then pin the digest it prints here. `feed-patches/packages/SOURCE.txt` says why 21.
 
 ### Steps
 
-All paths are from the repository root.
+All paths are from the repository root. Every command below runs inside the 1.0 builder container in the guest, exactly as the 0.9 build commands do: through the same guest-build flow, with the new tag.
 
 1. **Fresh clone** at the build commit. Then:
 
@@ -286,7 +287,7 @@ All paths are from the repository root.
 
    `make defconfig` leaves its result as a regular file `openwrt/.config`; the profile's committed `.config` is not touched. If the two differ, the committed one is not in `defconfig` form: move the result into the profile, read the diff, commit it as the profile's `.config`, and start again from a clean tree. A1 carried the profiles' configuration to 24.10.7 without a `defconfig`, so the first build is where this comparison is first made.
 
-   The whole step runs through the heavy gate, in the background class: `osi-heavy run --priority background -- <command>`.
+   The host job that starts the guest and runs that flow holds the heavy gate, in the background class, as the 0.9 job does.
 
 5. **After each profile.** In the output directory, `sha256sum -c sha256sums`. Then the verifier on the root filesystem, from the repository root:
 
@@ -296,8 +297,7 @@ All paths are from the repository root.
 
 ### Known red on foundation/1.0, and why
 
-On this branch these fail by design, and nobody makes them pass by copying files into place: `node scripts/verify-profile-parity.js` (10 checks), `node scripts/verify-sync-flow.js`, `node --test scripts/test-tailscale-init.js` (2 of 12), the four pre-build checks above that load the Node payload (`verify-chameleon-calibration.js`, `verify-strega-gen1.js`, `verify-communication-contract.js`, `check-mqtt-topics.sh`), and 96 of the lines of `node scripts/verify-test-inventory.js`, which name workflow steps that run removed Node tests. Two things cause all of them. The Pi 5 overlay carries no Node payload. And the parity checks compare the Pi 5 profile with `bcm2709`, the old 32-bit profile, which 1.0 does not build: the Pi 4 image of 1.0 is `bcm2711`, whose `files/` is a link to the Pi 5's. They go green only with the Go-only layout commit on `edge/rewrite`, which removes `bcm2709` with its references renamed, retargets or removes the parity verifier, and updates the wording of `AGENTS.md`.
-
+On this branch these fail by design. Nobody fixes them by copying files into `bcm2709`. Six of the pre-build checks above: `verify-profile-parity.js`, which compares the Pi 5 profile with `bcm2709`, the old 32-bit profile that 1.0 does not build; `verify-chameleon-calibration.js`, which loads `osi-chameleon-helper` from the Pi 5 overlay's Node payload; `verify-strega-gen1.js`, which loads `osi-scope-helper` from it; `verify-communication-contract.js` and `check-mqtt-topics.sh`, which read the Pi 5 `flows.json`; and `verify-sync-flow.js`, which stops at the first file of that payload, `osi-rain/index.js`. Then `node --test scripts/test-tailscale-init.js`, 2 of 12: one test needs the Pi 5 and the `bcm2709` copies of the tailscale init to be identical, and the other asserts the 0.9 caller that `27632c3d` replaced. Then 96 of the lines of `node scripts/verify-test-inventory.js`, for workflow steps that run removed Node tests. The Pi 5 overlay carries no Node payload, and the Pi 4 image of 1.0 is `bcm2711`, whose `files/` is a link to the Pi 5's. All of these go to the Go-only layout commit on `edge/rewrite`: it removes `bcm2709` with its references renamed, retargets or removes the parity verifier, and updates the wording of `AGENTS.md`.
 ## Troubleshooting
 
 ### `quilt: command not found`

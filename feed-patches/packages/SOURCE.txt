@@ -46,11 +46,9 @@ So 21 is the lowest version that the distribution offers and Rust's CI exercises
 
 ### Where LLVM has to be
 
-Not in the builder guest's own system, which has no LLVM. The 0.9 build runs in a container from the image `osi-image-builder`, which is built from `tools/firmware-image-builder/builder/Dockerfile`, as the guest's clone of this repository holds it (branch `integration/builder-install-20261110`, commit `a2c57bc8282d26bbc2bf5ac88492df8a193e3082`).
+Not in the builder guest's own system, which has no LLVM. The 0.9 build runs in a container from the image `osi-image-builder`. That image is Debian stable at a fixed package snapshot, `20260715T000000Z`, with Debian's default `llvm-dev`, which is 19 there, and a Rust 1.85.0 of its own that it builds against that LLVM.
 
-That image is Debian stable at a fixed package snapshot, `20260715T000000Z`. It installs Debian's default `llvm-dev`, which is 19 there. It names version 19 in one more package name and on three lines with paths, and it builds its own Rust 1.85.0 against that LLVM. It declares `LLVM_MAJOR=19` and uses that argument nowhere.
-
-For 1.0 the image is built again, with Rust 1.94.1, LLVM 21 from `trixie-backports`, and those places changed. That happens after the 0.9 build on 22 December. The 0.9 image stays as it is, with its digest.
+For 1.0 the image is built again, from the recipe on this branch: `tools/firmware-image-builder/builder/Dockerfile`, with LLVM 21 from `trixie-backports`, which installs `/usr/bin/llvm-config-21`, and Rust 1.94.1. `SOURCE.txt` beside the recipe lists the changes and the one package snapshot the image is pinned to. The image is built after the 0.9 build on 22 December. The 0.9 image and its tag stay unchanged.
 
 ### Where the change comes from
 
