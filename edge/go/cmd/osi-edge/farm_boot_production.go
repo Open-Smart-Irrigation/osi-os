@@ -23,9 +23,15 @@ import (
 //     of its sidecars nor any hold exists (a fresh card);
 //   - hands an existing database to the ownership check, which opens it only
 //     when its ledger, catalog and stored fingerprints equal the 0.9 reference
-//     and PRAGMA integrity_check answers "ok" (a 0.9 card copy on first start,
-//     the same database on every later start); or
+//     (a 0.9 card copy on first start, the same database on every later
+//     start); or
 //   - refuses with a fixed reason.
+//
+// The start does not run PRAGMA integrity_check. Page damage the identity
+// reads do not see is reported after the start by the asynchronous
+// quick_check (database_damaged in the stats answer), as on 0.9; it does not
+// stop the runtime. The full integrity_check gates an imported copy before it
+// is published (farmboot.PreflightImportedCopy).
 //
 // The source card is never opened: the copy at the database path is the
 // stage, and the retained 0.9 card is the rollback.

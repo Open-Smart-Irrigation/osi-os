@@ -279,7 +279,8 @@ func readSnapshot(ctx context.Context, tx *sql.Tx) (*snapshot, error) {
 }
 
 // integrityOK runs PRAGMA integrity_check in the caller's read transaction and
-// accepts only the single row "ok". A finding is never echoed.
+// accepts only the single row "ok". A finding is never echoed. Only
+// PreflightImportedCopy runs it; the start-up ownership check does not.
 func integrityOK(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, "PRAGMA integrity_check")
 	if err != nil {
@@ -570,6 +571,29 @@ func sameObjects(a, b map[[2]string]bool) bool {
 // every live fingerprint, every stored fingerprint and every view to equal the
 // reference, and changes nothing. A nil reference refuses.
 func Preflight(ctx context.Context, path string, ref *Reference) error {
+	return preflight(ctx, path, ref, false)
+}
+
+// PreflightImportedCopy is the gate for an imported farm database: an offline,
+// consistent copy of another card's database, checked at its
+// staging path before it is published at the runtime path. It is Preflight
+// plus the full PRAGMA integrity_check, in the same read-only transaction, so
+// both verdicts are about one snapshot. A finding refuses as integrity/failed;
+// any Preflight refusal comes first and stands as Preflight reports it. The
+// copy has Preflight's shape: a standalone rollback-journal file with no
+// -wal, -shm or -journal beside it (a WAL-mode copy refuses as
+// snapshot/not_delete_mode), so the caller makes it so before the check.
+//
+// The start-up ownership check does not run integrity_check, so a damaged
+// copy published without this gate would start and only be reported by the
+// runtime's quick_check. The caller must not publish the copy on any error,
+// and must not hand the live runtime database to this check: it is a full
+// read of every page, meant for a file nothing is writing.
+func PreflightImportedCopy(ctx context.Context, path string, ref *Reference) error {
+	return preflight(ctx, path, ref, true)
+}
+
+func preflight(ctx context.Context, path string, ref *Reference, integrity bool) error {
 	if ref == nil {
 		return refuse(CategoryReference, "missing")
 	}
@@ -579,7 +603,13 @@ func Preflight(ctx context.Context, path string, ref *Reference) error {
 		if err != nil {
 			return err
 		}
-		return snap.compare(own)
+		if err := snap.compare(own); err != nil {
+			return err
+		}
+		if !integrity {
+			return nil
+		}
+		return integrityOK(ctx, tx)
 	})
 	return classify(ctx, err)
 }

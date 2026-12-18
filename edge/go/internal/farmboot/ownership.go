@@ -543,20 +543,21 @@ func (o *owner) checkMember(name string, fd int, pinned memberSnap) error {
 	return nil
 }
 
-// inspect runs the strict preflight and PRAGMA integrity_check over the owned
-// stage in one read transaction and checks the read did not touch the main
-// file or the WAL. The caller holds the lock and has pinned and digested the
-// members.
+// inspect runs the strict preflight over the owned stage in one read
+// transaction and checks the read did not touch the main file or the WAL. The
+// caller holds the lock and has pinned and digested the members. It does not
+// run PRAGMA integrity_check: that reads every page and would hold every start
+// for the length of the file. Damage the identity reads do not see is the
+// runtime's asynchronous quick_check to report (database_damaged), as on 0.9;
+// the full integrity_check gates an imported card copy before it is published
+// (PreflightImportedCopy).
 func (o *owner) inspect(ctx context.Context) error {
 	compare := func(ctx context.Context, tx *sql.Tx) error {
 		snap, err := readSnapshot(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if err := snap.compare(o.ref); err != nil {
-			return err
-		}
-		return integrityOK(ctx, tx)
+		return snap.compare(o.ref)
 	}
 	var report store.SidecarReport
 	var err error
@@ -630,12 +631,13 @@ const refusalDigestTimeout = 2 * time.Minute
 
 // confirmRefusal re-digests the main file and any claimed WAL through the
 // pinned descriptors after any refusal once the inspection read has started:
-// an inspection finding (schema, ledger, integrity), a cancellation during or
-// after the read, and every later refusal up to and including the guard. The
-// read returns its finding without comparing the members afterwards, so a
-// write under the read would otherwise be reported as a finding about the
-// claimed stage. The digest runs under context.WithoutCancel with its own
-// bound, so a cancelled start still confirms the stage; a digest that cannot
+// an inspection finding (ledger, legacy catalog, catalog, stamps), a
+// cancellation during or after the read, and every later refusal up to and
+// including the guard. The read returns its finding without comparing the
+// members afterwards, so a write under the read would otherwise be reported
+// as a finding about the claimed stage. The digest runs under
+// context.WithoutCancel with its own bound, so a cancelled start still
+// confirms the stage; a digest that cannot
 // complete refuses as verify/redigest. A digest that no longer matches its
 // claim refuses as verify/digest; otherwise the original refusal stands
 // unchanged. The one documented exception is what SQLite itself may do during

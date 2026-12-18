@@ -291,24 +291,20 @@ func flipLastByte(t *testing.T, p string) {
 // refusal: the refusal stands only while the main file and the claimed WAL
 // still match their claims through the pinned descriptors, and a write to
 // either member before the refusal is reported as a changed digest. The
-// integrity refusal is injected after a real read, because a stage that fails
-// only PRAGMA integrity_check is not built here.
+// inspection runs no PRAGMA integrity_check, so it has no integrity refusal;
+// a refusal after a clean read is the cancellation case in
+// TestFarmOwnershipSanitizedErrorsCancelAndCleanup.
 func TestFarmOwnershipRefusalRedigest(t *testing.T) {
 	ctx := context.Background()
 	refusals := []struct {
 		name, statement, detail string
-		inject                  bool
 	}{
-		{"a ledger refusal", "UPDATE schema_migrations SET checksum='" + strings.Repeat("b", 64) + "' WHERE version=86", "ledger/checksum", false},
-		{"a catalog refusal", "CREATE TABLE zz_extra (a)", "catalog/objects", false},
-		{"an integrity refusal", "INSERT INTO app_settings (key, value) VALUES ('wal_only', 'yes')", "integrity/failed", true},
+		{"a ledger refusal", "UPDATE schema_migrations SET checksum='" + strings.Repeat("b", 64) + "' WHERE version=86", "ledger/checksum"},
+		{"a catalog refusal", "CREATE TABLE zz_extra (a)", "catalog/objects"},
 	}
-	read := func(o *owner, inject bool, write func()) func(context.Context) error {
+	read := func(o *owner, write func()) func(context.Context) error {
 		return func(ctx context.Context) error {
 			err := o.inspect(ctx)
-			if inject && err == nil {
-				err = ownInspectError(ctx, refuse(CategoryIntegrity, "failed"))
-			}
 			if write != nil {
 				write()
 			}
@@ -327,7 +323,7 @@ func TestFarmOwnershipRefusalRedigest(t *testing.T) {
 				}
 				o := pinnedOwner(t, f)
 				entries := dirEntries(t, f.dbPath)
-				wantOwn(t, o.inspectOwned(ctx, unix.Geteuid(), read(o, rc.inject, nil)), "inspect", rc.detail)
+				wantOwn(t, o.inspectOwned(ctx, unix.Geteuid(), read(o, nil)), "inspect", rc.detail)
 				refusedStageIntact(t, f, entries)
 			})
 		}
@@ -336,7 +332,7 @@ func TestFarmOwnershipRefusalRedigest(t *testing.T) {
 				m, w := walStageFiles(t, rc.statement)
 				f := newOwnFixture(t, m, w)
 				o := pinnedOwner(t, f)
-				err := o.inspectOwned(ctx, unix.Geteuid(), read(o, rc.inject, func() { flipLastByte(t, f.dbPath+member) }))
+				err := o.inspectOwned(ctx, unix.Geteuid(), read(o, func() { flipLastByte(t, f.dbPath+member) }))
 				wantOwn(t, err, "verify", "digest")
 			})
 		}

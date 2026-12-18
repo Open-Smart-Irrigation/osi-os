@@ -5,13 +5,16 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -404,21 +407,6 @@ func TestFarmBootProductionRefusals(t *testing.T) {
 		}
 	}
 
-	t.Run("a 0.9 database that fails the integrity check is refused", func(t *testing.T) {
-		_, dbPath := farmProdRoot(t)
-		// One more page in the header count and in the file: no b-tree uses
-		// it, which integrity_check reports and the catalog reads never see.
-		data := farmProdSeed(t)
-		pageSize := int(binary.BigEndian.Uint16(data[16:18]))
-		if pageSize == 1 {
-			pageSize = 65536
-		}
-		binary.BigEndian.PutUint32(data[28:32], binary.BigEndian.Uint32(data[28:32])+1)
-		data = append(data, make([]byte, pageSize)...)
-		writeFixture(t, dbPath, data)
-		ownershipRefusal(t, dbPath, "integrity/failed")
-	})
-
 	// Nothing at the database path, but something that is not a fresh card:
 	// the provider refuses before it writes anything.
 	providerRefusal := func(t *testing.T, root, dbPath string) {
@@ -576,6 +564,139 @@ func TestFarmBootProductionRefusals(t *testing.T) {
 			t.Fatalf("a second open = %v, want lock/busy", err)
 		}
 	})
+}
+
+// farmProdServe runs the real runtime (runActive with the production
+// provider) on a loopback listener until its asynchronous start-up check has
+// answered, then stops it and returns the database object of the stats answer.
+// The probed port is free only until the probe closes; if another process
+// takes it first, the runtime stops with "address already in use" and the
+// start is retried on a new port, three attempts in all. Any other early stop
+// fails at once.
+func farmProdServe(t *testing.T) map[string]any {
+	t.Helper()
+serve:
+	for attempt := 1; ; attempt++ {
+		probe, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		address := probe.Addr().String()
+		if err := probe.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("OSI_EDGE_HTTP_ADDR", address)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		stopped := make(chan error, 1)
+		go func() { stopped <- runActive(ctx, func() error { return nil }) }()
+
+		client := &http.Client{Timeout: 5 * time.Second}
+		var database map[string]any
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			select {
+			case err := <-stopped:
+				if errors.Is(err, syscall.EADDRINUSE) && attempt < 3 {
+					continue serve
+				}
+				t.Fatalf("the runtime stopped before its check answered (attempt %d of 3): %v", attempt, err)
+			default:
+			}
+			if time.Now().After(deadline) {
+				cancel()
+				<-stopped
+				t.Fatalf("no start-up verdict in the stats answer: %v", database)
+			}
+			r, err := http.NewRequest(http.MethodGet, "http://"+address+"/api/system/stats", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Header.Set("Authorization", historySessionToken(t, 7, "synthetic-import"))
+			w, err := client.Do(r)
+			if err != nil {
+				continue // not listening yet
+			}
+			var body map[string]any
+			err = json.NewDecoder(w.Body).Decode(&body)
+			w.Body.Close()
+			if err != nil || w.StatusCode != http.StatusOK {
+				cancel()
+				<-stopped
+				t.Fatalf("stats answered %d: %v %v", w.StatusCode, body, err)
+			}
+			database, _ = body["database"].(map[string]any)
+			if database != nil && database["status"] != "checking" {
+				break
+			}
+		}
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Fatalf("the runtime did not stop cleanly: %v", err)
+		}
+		return database
+	}
+}
+
+// TestFarmBootProductionDamagedRestart starts the real runtime on a fresh
+// card, adds damage the start-up ownership check does not read (one page in
+// the header count and in the file that no b-tree or freelist uses), and
+// restarts it. The restart is not refused: the runtime comes up on its
+// listener and the asynchronous quick_check reports database_damaged in the
+// stats answer, as on 0.9. Nothing moves, repairs or restores the file, and no
+// recovery hold is written.
+func TestFarmBootProductionDamagedRestart(t *testing.T) {
+	root, dbPath := farmProdRoot(t)
+	t.Setenv("AUTH_TOKEN_SECRET", historyTestSecret)
+	t.Setenv("OSI_SCOPED_ACCESS", "")
+	for path, content := range map[string]string{
+		statsZone + "temp": "48234\n",
+		"/proc/loadavg":    "0.125 1.005 2.5 1/234 5678\n",
+		"/proc/meminfo":    "MemTotal:        4194304 kB\nMemFree:             100 kB\nMemAvailable:    1048576 kB\n",
+		"/proc/stat":       "cpu  9 9\ncpu0 1 1\nintr 7\n",
+	} {
+		writeFixture(t, filepath.Join(root, path), []byte(content))
+	}
+
+	db, lease := farmProdOpen(t, dbPath)
+	if _, err := db.ExecContext(context.Background(), farmProdUser); err != nil {
+		farmProdClose(t, db, lease)
+		t.Fatal(err)
+	}
+	farmProdClose(t, db, lease)
+	if got := farmProdServe(t); got["status"] != "healthy" || got["health_state"] != nil {
+		t.Fatalf("the fresh start reported %v, want healthy", got)
+	}
+	// Checked before anything else opens the file: with a -wal left behind,
+	// its page 1 would carry the page count and hide the added page.
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if !farmBootAbsent(dbPath + suffix) {
+			t.Fatalf("the clean stop left %s", suffix)
+		}
+	}
+
+	data := readFixture(t, dbPath)
+	pageSize := int(binary.BigEndian.Uint16(data[16:18]))
+	if pageSize == 1 {
+		pageSize = 65536
+	}
+	binary.BigEndian.PutUint32(data[28:32], binary.BigEndian.Uint32(data[28:32])+1)
+	writeFixture(t, dbPath, append(data, make([]byte, pageSize)...))
+
+	got := farmProdServe(t)
+	if got["status"] != "damaged" || got["health_state"] != "database_damaged" {
+		t.Fatalf("the restart over the damaged file reported %v, want damaged", got)
+	}
+	if detail, _ := got["detail"].(string); detail == "" || strings.Contains(detail, dbPath) {
+		t.Fatalf("the damaged verdict's detail is %q", detail)
+	}
+	if got := farmDMLRead(t, dbPath, "SELECT count(*) FROM schema_migrations"); got != "86" {
+		t.Fatalf("the damaged restart left %s ledger rows, want 86", got)
+	}
+	for _, suffix := range farmBootHoldSuffixes {
+		if !farmBootAbsent(dbPath + suffix) {
+			t.Fatalf("the damaged restart wrote the %s hold", suffix)
+		}
+	}
 }
 
 // TestFarmBootGuardIsTheFinalRefusal drives the production wiring (the
