@@ -1,93 +1,106 @@
 #!/bin/sh /etc/rc.common
-
+# First-boot ChirpStack provisioning for the Go-only image.
+# 95_osi_bootstrap_enable records a blank installation once, at first boot.
+# On every later boot this caller provisions such an installation from fresh
+# until a valid completion exists. A card without that record and without a
+# completion is ambiguous: it is logged and never provisioned from fresh.
+# An imported card gets its keys from `osi-edge provision_import` (item 14).
+# The caller removes no provisioning state and creates no key: an earlier
+# attempt that published credentials without completing is offered again and
+# left to the Go claim and candidate recovery.
+# procd runs the boot links one at a time in name order, so S99osi-bootstrap
+# finishes before S99osi-edge starts. The restart request covers a runtime
+# that is already running, after a start by hand.
+# OSI_BOOTSTRAP_ROOT prefixes every path, for the tests.
 START=99
 
-BOOTSTRAP_ROM="/usr/share/node-red/chirpstack-bootstrap.js"
-BOOTSTRAP_UPDATED="/srv/node-red/chirpstack-bootstrap.js"
-
-updated_bootstrap_verified() {
-	local receipt="${BOOTSTRAP_UPDATED}.atomic-sha256"
-	local expected actual
-	[ -f "$BOOTSTRAP_UPDATED" ] && [ ! -L "$BOOTSTRAP_UPDATED" ] || return 1
-	[ -f "$receipt" ] && [ ! -L "$receipt" ] || return 1
-	expected="$(cat "$receipt")" || return 1
-	actual="$(sha256sum "$BOOTSTRAP_UPDATED")" || return 1
-	[ "$expected" = "${actual%% *}" ]
-}
+root="${OSI_BOOTSTRAP_ROOT:-}"
+STAMP="$root/etc/osi-bootstrap.done"
+FRESH="$root/etc/osi-bootstrap.fresh-install"
+ENV_FILE="$root/srv/node-red/.chirpstack.env"
+IDENTITYD="$root/etc/init.d/osi-identityd"
+EDGE="$root/etc/init.d/osi-edge"
+RESTART_HELPER="$root/usr/libexec/osi-identityd.sh"
+ENDPOINT="${OSI_BOOTSTRAP_ENDPOINT:-http://localhost:8080}"
+TRIES="${OSI_BOOTSTRAP_TRIES:-24}"
+WAIT="${OSI_BOOTSTRAP_WAIT:-5}"
+REASON=chirpstack_bootstrap
+RESTART_DELAY=60
+RESTART_TRIES=3
 
 stamp_valid() {
-	[ -f /etc/osi-bootstrap.done ] || return 1
-	[ -f /srv/node-red/.chirpstack.env ] || return 1
-	grep -q 'CHIRPSTACK_APP_SENSORS=[0-9a-f]\{8\}-' /srv/node-red/.chirpstack.env 2>/dev/null || return 1
+	[ -f "$STAMP" ] || return 1
+	[ -f "$ENV_FILE" ] || return 1
+	grep -q 'CHIRPSTACK_APP_SENSORS=[0-9a-f]\{8\}-' "$ENV_FILE" 2>/dev/null || return 1
 	return 0
 }
 
+chirpstack_ready() {
+	local i
+	for i in $(seq 1 "$TRIES"); do
+		if curl -sf --max-time 3 "$ENDPOINT" 2>/dev/null; then
+			return 0
+		fi
+		sleep "$WAIT"
+	done
+	return 1
+}
+
+restart_requested() {
+	local attempt
+	for attempt in $(seq 1 "$RESTART_TRIES"); do
+		if "$RESTART_HELPER" request-restart "$REASON" "$RESTART_DELAY"; then
+			return 0
+		fi
+		sleep "$WAIT"
+	done
+	return 1
+}
+
 boot() {
-	start
+	start "$@"
 }
 
 start() {
+	local running=0
 	if stamp_valid; then
+		rm -f "$FRESH"
 		return 0
 	fi
-
-	local bootstrap_script=""
-	local provisioned_this_boot=0
-	# Sysupgrade may retain a legacy writer at this path. Only prefer a
-	# copy attested by the atomic deploy installer.
-	if updated_bootstrap_verified; then
-		bootstrap_script="$BOOTSTRAP_UPDATED"
-	elif [ -f "$BOOTSTRAP_ROM" ]; then
-		bootstrap_script="$BOOTSTRAP_ROM"
-	fi
-
-	if [ -z "$bootstrap_script" ]; then
-		logger -t osi-bootstrap "bootstrap script not found, will retry next boot"
+	if [ ! -f "$FRESH" ]; then
+		logger -t osi-bootstrap "no valid completion and no blank-installation record: provisioning state is ambiguous; not provisioning from fresh"
 		return 0
 	fi
-
-	logger -t osi-bootstrap "waiting for ChirpStack gRPC..."
-	local ready=0
-	for i in $(seq 1 24); do
-		if curl -sf --max-time 3 http://localhost:8080 2>/dev/null; then
-			ready=1
-			break
-		fi
-		sleep 5
-	done
-
-	if [ "$ready" = 0 ]; then
-		logger -t osi-bootstrap "ChirpStack not ready after 120s, will retry next boot"
+	if ! "$IDENTITYD" ready; then
+		logger -t osi-bootstrap "identityd is not ready; will retry next boot"
 		return 0
 	fi
-
-	logger -t osi-bootstrap "running $(basename "$bootstrap_script")..."
-	if node "$bootstrap_script"; then
-		if touch /etc/osi-bootstrap.done && sync; then
-			provisioned_this_boot=1
-			logger -t osi-bootstrap "bootstrap completed successfully"
-		else
-			rm -f /etc/osi-bootstrap.done
-			logger -t osi-bootstrap "bootstrap completed but stamp write or sync failed, will retry next boot"
-		fi
-	else
-		logger -t osi-bootstrap "bootstrap failed, will retry next boot"
+	if ! chirpstack_ready; then
+		logger -t osi-bootstrap "ChirpStack not ready after $((TRIES * WAIT)) seconds; will retry next boot"
+		return 0
 	fi
-
-	if [ "$provisioned_this_boot" = 1 ]; then
-		logger -t osi-bootstrap "requesting coordinated Node-RED restart after bootstrap"
-		if ! /etc/init.d/osi-identityd ready; then
-			rm -f /etc/osi-bootstrap.done
-			logger -t osi-bootstrap "identityd is not ready; bootstrap will retry"
-			return 0
-		fi
-		if /usr/libexec/osi-identityd.sh request-restart chirpstack_bootstrap 60; then
-			logger -t osi-bootstrap "Node-RED restart requested after bootstrap"
-		else
-			rm -f /etc/osi-bootstrap.done
-			logger -t osi-bootstrap "Node-RED restart request failed; bootstrap will retry"
-			return 0
-		fi
+	if pgrep -x osi-edge >/dev/null 2>&1; then
+		running=1
 	fi
+	if ! "$EDGE" provision_fresh; then
+		logger -t osi-bootstrap "provision_fresh did not complete; will retry next boot, earlier state left as it is"
+		return 0
+	fi
+	if [ "$running" = 1 ] && ! restart_requested; then
+		logger -t osi-bootstrap "restart request failed; completion not recorded; will retry next boot"
+		return 0
+	fi
+	# The completion is recorded only now, after provisioning and any needed
+	# restart request succeeded. A restart request that fails later leaves the
+	# stamp absent, so the next boot runs again.
+	if ! (rm -f "$STAMP" && touch "$STAMP" && sync); then
+		rm -f "$STAMP"
+		logger -t osi-bootstrap "cannot record the completion; will retry next boot"
+		return 0
+	fi
+	if ! rm -f "$FRESH"; then
+		logger -t osi-bootstrap "completion recorded, but the blank-installation record could not be removed"
+	fi
+	logger -t osi-bootstrap "provisioning complete"
 	return 0
 }

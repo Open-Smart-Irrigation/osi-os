@@ -95,12 +95,8 @@
       "path": "tools/raspi5/test-registers.py",
       "reason": "Local QEMU board-model diagnostic. It needs the built raspi5b machine and kernel and DTB extracted from a Pi 5 factory image."
     },
-    {
-      "pattern": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/node_modules/{node-gyp,pump,retry}/**",
-      "reason": "third-party npm packages (node-gyp, pump, retry) vendored into the firmware payload; their own test files are not OSI tests. The bcm2709 copies fall under the mirror pattern below"
-    },
-    {
-      "pattern": "conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/**",
+     {
+       "pattern": "conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/**",
       "reason": "byte-identical mirror of the bcm2712 node-red tree: scripts/verify-profile-parity.js hashes the whole tree (run by codecs.yml, field-journal.yml and verify-sync-flow.js), and CI runs both profiles on the same Node, so a second run tests the same bytes. Mirror copies run only where a test reads sibling packages of its own profile (osi-module-defaults, migrations.yml) or already ran before this inventory (osi-journal, field-journal.yml)"
     },
     {
@@ -115,12 +111,12 @@
       "pattern": "tests/*/selftest.js",
       "reason": "offline self-test of the live-gateway harness guards (passes locally: 204 assertions); its directory carries a deployment identity that public workflow text must not repeat, so no workflow can name it. Run it by hand before a harness run"
     },
-    {
-      "path": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/test-helpers.js",
-      "reason": "shared fixtures for the osi-valve-control tests (its own tests are test-helpers.test.js), not a test file; named like one"
-    },
-    {
-      "path": "analysis/farming-db/test-load-device-data.R",
+     {
+       "path": "scripts/osi-bootstrap-fresh.test.sh",
+       "reason": "first-boot ChirpStack caller of the Go-only image with its one-shot, on a scratch root. Run by hand: OSI_TEST_SCRATCH=<directory outside /tmp> sh scripts/osi-bootstrap-fresh.test.sh. No workflow on this line runs it; move it under a runner when one does"
+     },
+     {
+       "path": "analysis/farming-db/test-load-device-data.R",
       "reason": "R analysis package; needs R and renv, run by scripts/verify-farming-db-r-workflow.sh by hand"
     },
     {

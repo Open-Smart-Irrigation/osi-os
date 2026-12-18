@@ -1,2 +1,50 @@
 #!/bin/sh
-/etc/init.d/osi-bootstrap enable
+# One-shot at first boot. Enables the first-boot caller and, on a confirmed
+# blank installation, records that the caller may provision ChirpStack from
+# fresh. The record is made here, once, and never inferred by the caller.
+# A card that carries any earlier state is left alone: an imported card is
+# provisioned by `osi-edge provision_import`, not from fresh.
+# OSI_BOOTSTRAP_ROOT prefixes every path, for the tests.
+root="${OSI_BOOTSTRAP_ROOT:-}"
+fresh="$root/etc/osi-bootstrap.fresh-install"
+
+"$root/etc/init.d/osi-bootstrap" enable || exit 1
+[ -f "$fresh" ] && exit 0
+
+blank=1
+for path in \
+	"$root/etc/osi-bootstrap.done" \
+	"$root/srv/node-red/.chirpstack.env" \
+	"$root/data/osi-provision" \
+	"$root/data/db/farming.db" \
+	"$root/data/db/farming.db-wal" \
+	"$root/data/db/farming.db-shm" \
+	"$root/data/db/farming.db-journal" \
+	"$root/data/db/farming.db.osi-recovery" \
+	"$root/data/db/farming.db.legacy-device-fk-repair.lock" \
+	"$root/data/db/farming.db.legacy-device-fk-writer-hold"
+do
+	if [ -e "$path" ] || [ -L "$path" ]; then
+		blank=0
+	fi
+done
+# Any saved ChirpStack application or profile slot means this card was
+# provisioned before.
+if [ "$blank" = 1 ]; then
+	if uci -c "$root/etc/config" -t "$root/tmp/.uci" -q show osi-server.cloud 2>/dev/null |
+		grep -qE '\.chirpstack_[a-z0-9_]+=..*'; then
+		blank=0
+	fi
+fi
+
+if [ "$blank" = 0 ]; then
+	logger -t osi-bootstrap "earlier state found at first boot; this card is not recorded as blank"
+	exit 0
+fi
+if ! (: > "$fresh" && sync); then
+	rm -f "$fresh"
+	logger -t osi-bootstrap "cannot record the blank installation; will retry next boot"
+	exit 1
+fi
+logger -t osi-bootstrap "blank installation recorded"
+exit 0
