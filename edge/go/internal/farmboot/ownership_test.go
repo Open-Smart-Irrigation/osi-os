@@ -114,6 +114,8 @@ type ownFixture struct {
 	beforeGuard, afterGuard                          func()
 	closeErr                                         error
 	openErr                                          error
+	afterGuardErr                                    error // the opener fails after a passing guard
+	skipGuard                                        bool  // the opener never runs the guard
 }
 
 // newOwnFixture lays out <root>/data/db (the stage), <root>/var/lock and
@@ -186,13 +188,15 @@ func (f *ownFixture) acquire(ctx context.Context) (*Lease, error) {
 			if f.openErr != nil {
 				return f.openErr
 			}
-			if err := guard(ctx); err != nil {
-				return err
+			if !f.skipGuard {
+				if err := guard(ctx); err != nil {
+					return err
+				}
 			}
 			if f.afterGuard != nil {
 				f.afterGuard()
 			}
-			return nil
+			return f.afterGuardErr
 		},
 		func() error {
 			f.closed++
@@ -234,6 +238,109 @@ func memberBytes(t *testing.T, f *ownFixture) (mainSum, walSum string) {
 		walSum = ownSHA(t, f.dbPath+"-wal")
 	}
 	return
+}
+
+// refusedStageIntact checks what a refused inspection may leave behind: the
+// main file and the WAL at exactly their claimed digests, no -journal, and the
+// same file set. The one documented exception is SQLite's own: it may create
+// or update the derived -shm and, as root, advance the WAL ctime.
+// A pre-existing -shm must still be there.
+func refusedStageIntact(t *testing.T, f *ownFixture, entries []string) {
+	t.Helper()
+	mainSum, walSum := memberBytes(t, f)
+	if mainSum != f.req.Stage.MainSHA256 || walSum != f.req.Stage.WALSHA256 {
+		t.Fatal("a refused inspection changed the main file or the WAL")
+	}
+	if _, err := os.Lstat(f.dbPath + "-journal"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused inspection left a -journal: %v", err)
+	}
+	shm := filepath.Base(f.dbPath) + "-shm"
+	drop := func(names []string) []string {
+		return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == shm })
+	}
+	after := dirEntries(t, f.dbPath)
+	if !slices.Equal(drop(after), drop(entries)) || (slices.Contains(entries, shm) && !slices.Contains(after, shm)) {
+		t.Fatalf("a refused inspection changed the file set: %v, was %v", after, entries)
+	}
+}
+
+// flipLastByte changes a member's content in place, on the same inode the
+// owner has pinned.
+func flipLastByte(t *testing.T, p string) {
+	t.Helper()
+	h, err := os.OpenFile(p, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	info, err := h.Stat()
+	if err != nil || info.Size() == 0 {
+		t.Fatalf("stat %s: %v", filepath.Base(p), err)
+	}
+	b := make([]byte, 1)
+	if _, err := h.ReadAt(b, info.Size()-1); err != nil {
+		t.Fatal(err)
+	}
+	b[0] ^= 0xff
+	if _, err := h.WriteAt(b, info.Size()-1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestFarmOwnershipRefusalRedigest pins the re-digest after an inspection
+// refusal: the refusal stands only while the main file and the claimed WAL
+// still match their claims through the pinned descriptors, and a write to
+// either member before the refusal is reported as a changed digest. The
+// integrity refusal is injected after a real read, because a stage that fails
+// only PRAGMA integrity_check is not built here.
+func TestFarmOwnershipRefusalRedigest(t *testing.T) {
+	ctx := context.Background()
+	refusals := []struct {
+		name, statement, detail string
+		inject                  bool
+	}{
+		{"a ledger refusal", "UPDATE schema_migrations SET checksum='" + strings.Repeat("b", 64) + "' WHERE version=86", "ledger/checksum", false},
+		{"a catalog refusal", "CREATE TABLE zz_extra (a)", "catalog/objects", false},
+		{"an integrity refusal", "INSERT INTO app_settings (key, value) VALUES ('wal_only', 'yes')", "integrity/failed", true},
+	}
+	read := func(o *owner, inject bool, write func()) func(context.Context) error {
+		return func(ctx context.Context) error {
+			err := o.inspect(ctx)
+			if inject && err == nil {
+				err = ownInspectError(ctx, refuse(CategoryIntegrity, "failed"))
+			}
+			if write != nil {
+				write()
+			}
+			return err
+		}
+	}
+	for _, rc := range refusals {
+		for _, shm := range []string{"absent", "preexisting"} {
+			t.Run(rc.name+" stands with the -shm "+shm, func(t *testing.T) {
+				m, w := walStageFiles(t, rc.statement)
+				f := newOwnFixture(t, m, w)
+				if shm == "preexisting" {
+					if err := os.WriteFile(f.dbPath+"-shm", nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				o := pinnedOwner(t, f)
+				entries := dirEntries(t, f.dbPath)
+				wantOwn(t, o.inspectOwned(ctx, unix.Geteuid(), read(o, rc.inject, nil)), "inspect", rc.detail)
+				refusedStageIntact(t, f, entries)
+			})
+		}
+		for member, label := range map[string]string{"": "main file", "-wal": "WAL"} {
+			t.Run(rc.name+" after a write to the "+label+" is a changed digest", func(t *testing.T) {
+				m, w := walStageFiles(t, rc.statement)
+				f := newOwnFixture(t, m, w)
+				o := pinnedOwner(t, f)
+				err := o.inspectOwned(ctx, unix.Geteuid(), read(o, rc.inject, func() { flipLastByte(t, f.dbPath+member) }))
+				wantOwn(t, err, "verify", "digest")
+			})
+		}
+	}
 }
 
 func TestFarmOwnershipCommittedWAL(t *testing.T) {
@@ -279,20 +386,27 @@ func TestFarmOwnershipCommittedWAL(t *testing.T) {
 		{"a WAL-only changed table", []string{"ALTER TABLE schema_migrations DROP COLUMN backup_path"}, "catalog/fingerprints"},
 	}
 	for _, tc := range stageRefusals {
-		t.Run("refuses "+tc.name, func(t *testing.T) {
-			mainPath, walPath := walStageFiles(t, tc.statements...)
-			f := newOwnFixture(t, mainPath, walPath)
-			before, beforeWAL := memberBytes(t, f)
-			lease, err := f.acquire(ctx)
-			wantOwn(t, err, "inspect", tc.detail)
-			if lease != nil || f.opened != 0 || f.closed != 0 {
-				t.Fatalf("lease %v opened %d closed %d, want none", lease, f.opened, f.closed)
-			}
-			after, afterWAL := memberBytes(t, f)
-			if after != before || afterWAL != beforeWAL || !lockFree(t, f.lockPath) {
-				t.Fatal("a refused inspection changed the stage or kept the lock")
-			}
-		})
+		for _, shm := range []string{"absent", "preexisting"} {
+			t.Run("refuses "+tc.name+" with the -shm "+shm, func(t *testing.T) {
+				mainPath, walPath := walStageFiles(t, tc.statements...)
+				f := newOwnFixture(t, mainPath, walPath)
+				if shm == "preexisting" {
+					if err := os.WriteFile(f.dbPath+"-shm", nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				entries := dirEntries(t, f.dbPath)
+				lease, err := f.acquire(ctx)
+				wantOwn(t, err, "inspect", tc.detail)
+				if lease != nil || f.opened != 0 || f.closed != 0 {
+					t.Fatalf("lease %v opened %d closed %d, want none", lease, f.opened, f.closed)
+				}
+				refusedStageIntact(t, f, entries)
+				if !lockFree(t, f.lockPath) {
+					t.Fatal("a refused inspection kept the lock")
+				}
+			})
+		}
 	}
 	t.Run("the WAL-only row is really read", func(t *testing.T) {
 		mainPath, walPath := walStageFiles(t, "INSERT INTO app_settings (key, value) VALUES ('wal_only', 'yes')")
@@ -551,10 +665,9 @@ func TestFarmOwnershipHandoffReplacement(t *testing.T) {
 		{"a late hold before the guard", func(f *ownFixture) {
 			f.beforeGuard = func() { _ = os.WriteFile(f.dbPath+".osi-recovery", nil, 0o600) }
 		}, "hold", "present"},
-		{"a late hold after the guard", func(f *ownFixture) {
-			f.afterGuard = func() { _ = os.WriteFile(f.journal, []byte("{}"), 0o600) }
-		}, "hold", "present"},
 		{"another generation (inode) before the guard", func(f *ownFixture) { f.beforeGuard = func() { replaceInode(f) } }, "verify", "member_replaced"},
+		// The guard refuses the changed stat (member_changed); the re-digest
+		// after that refusal reports the changed bytes, which take precedence.
 		{"the database changed in place before the guard", func(f *ownFixture) {
 			f.beforeGuard = func() {
 				h, err := os.OpenFile(f.dbPath, os.O_WRONLY|os.O_APPEND, 0)
@@ -564,7 +677,7 @@ func TestFarmOwnershipHandoffReplacement(t *testing.T) {
 				_, _ = h.Write([]byte{0})
 				_ = h.Close()
 			}
-		}, "verify", "member_changed"},
+		}, "verify", "digest"},
 		{"the parent directory replaced", func(f *ownFixture) {
 			f.beforeGuard = func() {
 				_ = os.Rename(f.dbDir, f.dbDir+".old")
@@ -585,15 +698,14 @@ func TestFarmOwnershipHandoffReplacement(t *testing.T) {
 				return nil
 			}
 		}, "verify", "recheck"},
-		{"the database replaced after the open", func(f *ownFixture) { f.afterGuard = func() { replaceInode(f) } }, "verify", "member_replaced"},
-		{"a recheck that fails after the open", func(f *ownFixture) {
-			f.recheckFn = func(n int) error {
-				if n == 4 {
-					return errors.New("RECHECK-CANARY")
-				}
-				return nil
-			}
-		}, "verify", "recheck"},
+		{"an opener that never runs the guard", func(f *ownFixture) { f.skipGuard = true }, "open", "guard"},
+		// The opener's failure after a passing guard is an open failure: the
+		// runtime may have written, so it is neither re-digested nor an
+		// ownership refusal, even though the main file changed here.
+		{"an open failure after the guard", func(f *ownFixture) {
+			f.afterGuard = func() { flipLastByte(f.t, f.dbPath) }
+			f.afterGuardErr = errors.New("AFTER-GUARD-CANARY")
+		}, "open", "after_guard"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -609,6 +721,42 @@ func TestFarmOwnershipHandoffReplacement(t *testing.T) {
 			}
 			if !lockFree(t, f.lockPath) {
 				t.Fatal("a failed handoff kept the lock")
+			}
+		})
+	}
+	// The guard is the final ownership refusal point: what happens after it
+	// passed (a late hold, another inode, a recheck that would fail) refuses
+	// nothing, and Recheck is not called again.
+	after := []struct {
+		name  string
+		setup func(f *ownFixture)
+	}{
+		{"a late hold after the guard", func(f *ownFixture) {
+			f.afterGuard = func() { _ = os.WriteFile(f.journal, []byte("{}"), 0o600) }
+		}},
+		{"the database replaced after the guard", func(f *ownFixture) { f.afterGuard = func() { replaceInode(f) } }},
+		{"a recheck that would fail after the guard", func(f *ownFixture) {
+			f.recheckFn = func(n int) error {
+				if n > 3 {
+					return errors.New("RECHECK-CANARY")
+				}
+				return nil
+			}
+		}},
+	}
+	for _, tc := range after {
+		t.Run(tc.name+" is not a refusal", func(t *testing.T) {
+			f := newOwnFixture(t, "", "")
+			tc.setup(f)
+			lease, err := f.acquire(ctx)
+			if err != nil || lease == nil {
+				t.Fatalf("AcquireAndHandoff: %v, want a lease: the guard is the final refusal point", err)
+			}
+			if f.rechecks != 3 || f.opened != 1 || f.closed != 0 {
+				t.Fatalf("rechecks %d opened %d closed %d, want 3 (before inspection, before open, at guard), 1, 0", f.rechecks, f.opened, f.closed)
+			}
+			if err := lease.Close(); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -819,11 +967,11 @@ func TestFarmOwnershipRootWALCtimeAcrossInspection(t *testing.T) {
 		if o.mainSnap != mainBefore || rest != walBefore || o.walSnap.ctimeNs <= walBefore.ctimeNs {
 			t.Fatal("more than the WAL ctime was taken as the new baseline")
 		}
-		if err := o.verify(ctx, true); err != nil {
+		if err := o.verify(ctx); err != nil {
 			t.Fatalf("exact verify after the read: %v", err)
 		}
 		touchCtime(t, f.dbPath+"-wal")
-		wantOwn(t, o.verify(ctx, true), "verify", "member_changed")
+		wantOwn(t, o.verify(ctx), "verify", "member_changed")
 	})
 	cases := []struct {
 		name           string
@@ -912,7 +1060,7 @@ func TestFarmOwnershipRootWALCtimeAcrossInspection(t *testing.T) {
 			} else if o.walSnap != walBefore {
 				t.Fatal("the WAL baseline moved")
 			}
-			wantOwn(t, o.verify(ctx, true), "verify", "member_changed")
+			wantOwn(t, o.verify(ctx), "verify", "member_changed")
 		})
 	}
 }
@@ -1120,6 +1268,79 @@ func TestFarmOwnershipSanitizedErrorsCancelAndCleanup(t *testing.T) {
 		wantOwn(t, err, "cancel", "context")
 		if f.opened != 1 || f.closed != 1 || !lockFree(t, f.lockPath) {
 			t.Fatalf("cancellation during the open: opened %d closed %d", f.opened, f.closed)
+		}
+	})
+	// Once the read has started, a cancellation is confirmed like any other
+	// refusal: the members are re-digested under a bounded context that
+	// ignores the cancellation, and changed bytes are reported as such. With
+	// the caller's cancelled context the digest could not run at all.
+	t.Run("cancellation during the read re-digests the members", func(t *testing.T) {
+		for _, write := range []string{"", "-main", "-wal"} {
+			t.Run("write"+write, func(t *testing.T) {
+				m, w := walStageFiles(t, "INSERT INTO app_settings (key, value) VALUES ('wal_only', 'yes')")
+				f := newOwnFixture(t, m, w)
+				o := pinnedOwner(t, f)
+				readCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				err := o.inspectOwned(readCtx, unix.Geteuid(), func(ctx context.Context) error {
+					if err := o.inspect(ctx); err != nil {
+						return err
+					}
+					switch write {
+					case "-main":
+						flipLastByte(t, f.dbPath)
+					case "-wal":
+						flipLastByte(t, f.dbPath+"-wal")
+					}
+					cancel()
+					return ownInspectError(ctx, ctx.Err())
+				})
+				if write == "" {
+					wantOwn(t, err, "cancel", "context")
+					mainSum, walSum := memberBytes(t, f)
+					if mainSum != f.req.Stage.MainSHA256 || walSum != f.req.Stage.WALSHA256 {
+						t.Fatal("the cancelled read changed the main file or the WAL")
+					}
+					return
+				}
+				wantOwn(t, err, "verify", "digest")
+			})
+		}
+	})
+	t.Run("cancellation after the read, before the open and at the guard, re-digests the members", func(t *testing.T) {
+		for _, at := range []struct {
+			name            string
+			recheck, opened int
+		}{{"before the open", 2, 0}, {"at the guard", 3, 1}} {
+			for _, write := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, main written %t", at.name, write), func(t *testing.T) {
+					f := newOwnFixture(t, "", "")
+					runCtx, cancel := context.WithCancel(ctx)
+					defer cancel()
+					f.recheckFn = func(n int) error {
+						if n != at.recheck {
+							return nil
+						}
+						if write {
+							flipLastByte(t, f.dbPath)
+						}
+						cancel()
+						return runCtx.Err()
+					}
+					lease, err := f.acquire(runCtx)
+					if write {
+						wantOwn(t, err, "verify", "digest")
+					} else {
+						wantOwn(t, err, "cancel", "context")
+						if ownSHA(t, f.dbPath) != f.req.Stage.MainSHA256 {
+							t.Fatal("the cancelled handoff changed the main file")
+						}
+					}
+					if lease != nil || f.opened != at.opened || f.closed != at.opened || !lockFree(t, f.lockPath) {
+						t.Fatalf("lease %v opened %d closed %d, want none, %d, %d and the lock free", lease, f.opened, f.closed, at.opened, at.opened)
+					}
+				})
+			}
 		}
 	})
 	t.Run("a failing writable open and a failing writable close", func(t *testing.T) {

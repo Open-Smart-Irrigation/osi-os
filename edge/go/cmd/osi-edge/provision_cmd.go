@@ -89,16 +89,15 @@ func runProvisionImport(ctx context.Context, errOut io.Writer, load importLoader
 }
 
 // freshProvider and importProvider supply one run's typed request in process.
-// They read no environment, file or database of their own here. No production
-// provider exists yet, so both production values are nil and both commands
-// fail closed.
+// The production values assemble it from the local bindings and the resolved
+// gateway identity (provision_production.go); a nil provider fails closed.
 type freshProvider func(ctx context.Context) (provision.FreshRequest, error)
 
 type importProvider func(ctx context.Context) (provision.ImportRequest, error)
 
 var (
-	productionFreshProvider  freshProvider
-	productionImportProvider importProvider
+	productionFreshProvider  freshProvider  = productionFreshRequest
+	productionImportProvider importProvider = productionImportRequest
 )
 
 // runProvisionFresh runs the full fresh orchestration for a provided request

@@ -662,16 +662,25 @@ identityd_cache_after_restart() {
     fi
 }
 
+# Three layouts. Selector: the selector restarts the chosen backend.
+# Node-RED only: no selector, no choice and no osi-edge service. Go only: no
+# selector and no choice, only the osi-edge service, restarted directly. A
+# choice or a selector file that cannot run stays a refusal; the caller keeps
+# the sentinel pending and retries.
 identityd_restart_backend() {
-    local root="${OSI_BACKEND_ROOT:-}" selector
+    local root="${OSI_BACKEND_ROOT:-}" selector edge_service
     selector="$root/usr/sbin/osi-backend"
+    edge_service="$root/etc/init.d/osi-edge"
     if [ -x "$selector" ]; then
         "$selector" restart
-    elif [ -e "$root/etc/osi-backend" ] || [ -L "$root/etc/osi-backend" ] ||
-         [ -e "$root/etc/init.d/osi-edge" ] || [ -L "$root/etc/init.d/osi-edge" ]; then
+    elif [ -e "$root/etc/osi-backend" ] || [ -L "$root/etc/osi-backend" ]; then
+        return 1
+    elif [ ! -e "$edge_service" ] && [ ! -L "$edge_service" ]; then
+        "$OSI_NODE_RED_SERVICE" restart
+    elif [ -e "$selector" ] || [ -L "$selector" ]; then
         return 1
     else
-        "$OSI_NODE_RED_SERVICE" restart
+        "$edge_service" restart
     fi
 }
 

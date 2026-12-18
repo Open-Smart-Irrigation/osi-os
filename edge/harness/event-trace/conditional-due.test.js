@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { comparisonEvents, orderControl, orderedEvidence, cutEvidence, driftEvidence, nodeRuntime, goRuntime, stockRed,
-  stockGoUnchanged, observe, prepareGoSelection, prepareDriftFixture, headerVisibility, compareScenario,
+  stockGoUnchanged, observe, prepareDriftFixture, headerVisibility, compareScenario,
   valveA, valveB } = require('./conditional-due');
 const os = require('node:os');
 const { firstTraceDifference } = require('./compare');
@@ -301,16 +301,6 @@ test('both copied databases record the same source fixture hash and due time', t
     }
   }
   assert.equal(sha256File(fixture.file), expectedHash);
-});
-
-test('Go selection uses an empty private process directory and an explicit edge file', t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'due-selection-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const { proc, evidence } = prepareGoSelection(dir);
-  assert.equal(proc, path.join(dir, 'proc'));
-  assert.deepEqual(fs.readdirSync(proc), []);
-  assert.equal(fs.readFileSync(path.join(dir, 'etc/osi-backend'), 'utf8'), 'edge\n');
-  assert.deepEqual(evidence, { file: 'edge\n', procEntries: [] });
 });
 
 test('B evidence rejects acceptance that was not visible at the 202 header boundary', () => {

@@ -19,9 +19,8 @@ import (
 
 const tlsCheckTimeout = 15 * time.Second
 
-// tls-check is the switch precondition for `osi-backend use edge`: a real
-// TLS handshake, with the service's verifier, to the configured cloud broker
-// and to the cloud REST host. It changes nothing.
+// tls-check is a real TLS handshake, with the service's verifier, to the
+// configured cloud broker and to the cloud REST host. It changes nothing.
 func runTLSCheck(out io.Writer, roots *x509.CertPool) int {
 	if err := loadNodeRedEnvFile(imagePath("/srv/node-red/.chirpstack.env")); err != nil {
 		fmt.Fprintf(out, "osi-edge tls-check: %v\n", err)

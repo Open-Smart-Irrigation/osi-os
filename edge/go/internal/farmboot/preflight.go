@@ -44,6 +44,7 @@ const (
 	CategoryStamps    Category = "stamps"
 	CategoryQuery     Category = "query"
 	CategoryCanceled  Category = "canceled"
+	CategoryIntegrity Category = "integrity"
 )
 
 type PreflightError struct {
@@ -275,6 +276,32 @@ func readSnapshot(ctx context.Context, tx *sql.Tx) (*snapshot, error) {
 		return nil, queryFailure(ctx, err)
 	}
 	return s, nil
+}
+
+// integrityOK runs PRAGMA integrity_check in the caller's read transaction and
+// accepts only the single row "ok". A finding is never echoed.
+func integrityOK(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, "PRAGMA integrity_check")
+	if err != nil {
+		return queryFailure(ctx, err)
+	}
+	defer rows.Close()
+	count, ok := 0, false
+	for rows.Next() {
+		var finding string
+		if err := rows.Scan(&finding); err != nil {
+			return queryFailure(ctx, err)
+		}
+		count++
+		ok = finding == "ok"
+	}
+	if err := rows.Err(); err != nil {
+		return queryFailure(ctx, err)
+	}
+	if count != 1 || !ok {
+		return refuse(CategoryIntegrity, "failed")
+	}
+	return nil
 }
 
 func ledgerUnreadable(ctx context.Context, err error) error {

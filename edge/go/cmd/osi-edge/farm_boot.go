@@ -24,11 +24,12 @@ type farmBootInput struct {
 // from.
 type farmBootProvider func(ctx context.Context, path string) (farmBootInput, error)
 
-// productionFarmBoot is nil: no approved release reference and no real
-// provider of stage evidence exist yet, and there is no environment flag,
-// command-line option or default that makes one. With it nil the runtime
-// refuses to open the farm database.
-var productionFarmBoot farmBootProvider
+// productionFarmBoot creates the database from the pinned 0.9 seed on a fresh
+// card, opens a database that matches the 0.9 reference, and refuses anything
+// else (farm_boot_production.go). There is no environment flag or
+// command-line option that replaces it; a nil provider refuses to open the
+// farm database.
+var productionFarmBoot farmBootProvider = productionFarmBootInput
 
 var (
 	errFarmBootUnavailable = errors.New("farm boot: no approved ownership evidence is available")

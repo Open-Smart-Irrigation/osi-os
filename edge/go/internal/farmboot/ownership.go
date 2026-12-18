@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -32,8 +33,7 @@ import (
 // stage claimed to have no WAL is inspected with immutable=1 and must have no
 // -wal, -shm or -journal until the writable guard has run; a claimed WAL is
 // always read as a WAL. The claims are not evidence of where the stage came
-// from: no card, copy or drain is proven here, and the production provider
-// supplying them stays nil.
+// from. The production provider measures the local files on the new card.
 //
 // The flock on the lock file is cooperative serialisation between cooperating
 // processes. Linux has no compare-and-swap for a path against a non-cooperating
@@ -138,6 +138,9 @@ type owner struct {
 	walMode                                   bool
 	report                                    store.SidecarReport
 	closed                                    bool
+	read                                      bool // the inspection read has started: SQLite has opened the stage
+	confirmed                                 bool // confirmRefusal has re-digested the members
+	handedOff                                 bool // the guard passed: the final ownership refusal point is behind
 }
 
 // checkpointed is the one staged shape read with immutable=1: a WAL header and
@@ -475,11 +478,11 @@ func (o *owner) pinMembers(ctx context.Context) error {
 	return nil
 }
 
-// verify re-walks every pinned directory, rechecks the lock, the members, the
-// five holds and the caller's Recheck. With exact set, the members' size and
-// times must also be unchanged (before the writable open); after the writable
-// open only identities can be compared, because the runtime has written.
-func (o *owner) verify(ctx context.Context, exact bool) error {
+// verify re-walks every pinned directory, rechecks the lock, the members (their
+// identity, size and times exactly), the five holds and the caller's Recheck.
+// It runs before the writable open and as the guard inside it, never after the
+// runtime may have written: the guard is the final ownership refusal point.
+func (o *owner) verify(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -496,19 +499,19 @@ func (o *owner) verify(ctx context.Context, exact bool) error {
 	if err := o.checkLock(); err != nil {
 		return err
 	}
-	if err := o.checkMember(o.dbBase, o.mainFD, o.mainSnap, exact); err != nil {
+	if err := o.checkMember(o.dbBase, o.mainFD, o.mainSnap); err != nil {
 		return err
 	}
 	if o.req.Stage.WALPresent {
-		if err := o.checkMember(o.dbBase+"-wal", o.walFD, o.walSnap, exact); err != nil {
+		if err := o.checkMember(o.dbBase+"-wal", o.walFD, o.walSnap); err != nil {
 			return err
 		}
-	} else if _, err := leafStat(o.dbParent.fd, o.dbBase+"-wal"); exact && !errors.Is(err, unix.ENOENT) {
+	} else if _, err := leafStat(o.dbParent.fd, o.dbBase+"-wal"); !errors.Is(err, unix.ENOENT) {
 		// Any WAL absent from the attested set must remain absent until
 		// the writable guard has completed.
 		return ownRefuse("verify", "wal_appeared")
 	}
-	if exact && o.checkpointed() {
+	if o.checkpointed() {
 		if _, err := leafStat(o.dbParent.fd, o.dbBase+"-shm"); !errors.Is(err, unix.ENOENT) {
 			return ownRefuse("verify", "shm_appeared")
 		}
@@ -528,30 +531,32 @@ func (o *owner) verify(ctx context.Context, exact bool) error {
 	return nil
 }
 
-func (o *owner) checkMember(name string, fd int, pinned memberSnap, exact bool) error {
+func (o *owner) checkMember(name string, fd int, pinned memberSnap) error {
 	named, err := leafStat(o.dbParent.fd, name)
 	if err != nil || (fileIdent{Dev: uint64(named.Dev), Ino: uint64(named.Ino)}) != pinned.id {
 		return ownRefuse("verify", "member_replaced")
 	}
-	if exact {
-		var st unix.Stat_t
-		if err := unix.Fstat(fd, &st); err != nil || snapOf(&st) != pinned {
-			return ownRefuse("verify", "member_changed")
-		}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || snapOf(&st) != pinned {
+		return ownRefuse("verify", "member_changed")
 	}
 	return nil
 }
 
-// inspect runs the strict preflight over the owned stage in one read
-// transaction and checks the read did not touch the main file or the WAL. The
-// caller holds the lock and has pinned and digested the members.
+// inspect runs the strict preflight and PRAGMA integrity_check over the owned
+// stage in one read transaction and checks the read did not touch the main
+// file or the WAL. The caller holds the lock and has pinned and digested the
+// members.
 func (o *owner) inspect(ctx context.Context) error {
 	compare := func(ctx context.Context, tx *sql.Tx) error {
 		snap, err := readSnapshot(ctx, tx)
 		if err != nil {
 			return err
 		}
-		return snap.compare(o.ref)
+		if err := snap.compare(o.ref); err != nil {
+			return err
+		}
+		return integrityOK(ctx, tx)
 	}
 	var report store.SidecarReport
 	var err error
@@ -576,7 +581,8 @@ func (o *owner) inspect(ctx context.Context) error {
 // owner and mode must be unchanged after it, and its content is digested again
 // through the pinned descriptor. Only then is the new ctime taken as the
 // baseline, and every later check is exact again, ctime included. The main
-// file and every other stage shape stay fully exact.
+// file and every other stage shape stay fully exact. A refusal from the read is
+// confirmed by confirmRefusal.
 func (o *owner) inspectOwned(ctx context.Context, euid int, read func(context.Context) error) error {
 	settle := euid == 0 && o.req.Stage.WALPresent
 	walNow := func() (memberSnap, error) {
@@ -591,8 +597,9 @@ func (o *owner) inspectOwned(ctx context.Context, euid int, read func(context.Co
 			return ownRefuse("verify", "member_changed")
 		}
 	}
+	o.read = true
 	if err := read(ctx); err != nil {
-		return err
+		return o.confirmRefusal(ctx, err)
 	}
 	if !settle {
 		return nil
@@ -617,6 +624,48 @@ func (o *owner) inspectOwned(ctx context.Context, euid int, read func(context.Co
 	return nil
 }
 
+// refusalDigestTimeout bounds confirmRefusal's re-digest, which runs without
+// the caller's cancellation.
+const refusalDigestTimeout = 2 * time.Minute
+
+// confirmRefusal re-digests the main file and any claimed WAL through the
+// pinned descriptors after any refusal once the inspection read has started:
+// an inspection finding (schema, ledger, integrity), a cancellation during or
+// after the read, and every later refusal up to and including the guard. The
+// read returns its finding without comparing the members afterwards, so a
+// write under the read would otherwise be reported as a finding about the
+// claimed stage. The digest runs under context.WithoutCancel with its own
+// bound, so a cancelled start still confirms the stage; a digest that cannot
+// complete refuses as verify/redigest. A digest that no longer matches its
+// claim refuses as verify/digest; otherwise the original refusal stands
+// unchanged. The one documented exception is what SQLite itself may do during
+// the read: create or update the derived -shm and, as root, advance the WAL
+// ctime. Neither is content, and the refusal keeps the hold either way.
+func (o *owner) confirmRefusal(ctx context.Context, refusal error) error {
+	o.confirmed = true
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalDigestTimeout)
+	defer cancel()
+	unchanged := func(fd int, claim string) error {
+		sum, err := hashDescriptor(dctx, fd)
+		if err != nil {
+			return ownRefuse("verify", "redigest")
+		}
+		if sum != claim {
+			return ownRefuse("verify", "digest")
+		}
+		return nil
+	}
+	if err := unchanged(o.mainFD, o.req.Stage.MainSHA256); err != nil {
+		return err
+	}
+	if o.req.Stage.WALPresent {
+		if err := unchanged(o.walFD, o.req.Stage.WALSHA256); err != nil {
+			return err
+		}
+	}
+	return refusal
+}
+
 func ownInspectError(ctx context.Context, err error) error {
 	var oe *OwnershipError
 	if errors.As(err, &oe) {
@@ -639,13 +688,19 @@ func ownInspectError(ctx context.Context, err error) error {
 // AcquireAndHandoff takes the lock, checks the holds, pins and hashes the
 // staged set, inspects it against the reference, then hands the same path to
 // openWritable, which receives a post-connect guard to run after the writable
-// connection exists and before anything is written (before WAL, health,
-// sessions, timers). The guard repeats the identity, hold and Recheck checks.
-// After openWritable returns the identities and holds are checked once more.
-// Any failure closes the writable resources through closeWritable (even when
-// openWritable also returned an error), closes every descriptor and returns a
-// sanitized error that keeps the hold. On success the returned Lease keeps the
-// flock; close it after the database and workers have stopped.
+// connection exists and before any SQL that can write (before synchronous,
+// WAL, health, sessions, timers). The guard repeats the exact identity,
+// member, hold and Recheck checks and is the final ownership refusal point:
+// once it has passed nothing here refuses ownership again, and a later
+// openWritable error is reported as open/after_guard, because the runtime may
+// already have written. An openWritable that returns without a passing guard
+// is refused as open/guard. Every refusal after the inspection read has
+// started is confirmed by confirmRefusal, which reports changed main or WAL
+// bytes as verify/digest. Any failure closes the writable resources through
+// closeWritable (even when openWritable also returned an error), then
+// re-digests, closes every descriptor and returns a sanitized error that keeps
+// the hold. On success the returned Lease keeps the flock; close it after the
+// database and workers have stopped.
 func AcquireAndHandoff(ctx context.Context, req OwnershipRequest, openWritable func(ctx context.Context, dbPath string, postConnect func(context.Context) error) error, closeWritable func() error) (*Lease, error) {
 	if openWritable == nil || closeWritable == nil {
 		return nil, ownRefuse("request", "callbacks")
@@ -663,6 +718,14 @@ func AcquireAndHandoff(ctx context.Context, req OwnershipRequest, openWritable f
 			if cerr := closeWritable(); cerr != nil {
 				cleanupFailed = true
 			}
+		}
+		switch {
+		case o.handedOff:
+			// Past the final refusal point the runtime may have written:
+			// an open failure, never an ownership refusal or a digest.
+			err = &OwnershipError{Phase: "open", Detail: "after_guard", HoldKept: true}
+		case o.read && !o.confirmed:
+			err = o.confirmRefusal(ctx, err)
 		}
 		if o.closeAll() {
 			cleanupFailed = true
@@ -703,16 +766,22 @@ func AcquireAndHandoff(ctx context.Context, req OwnershipRequest, openWritable f
 	if err := o.inspectOwned(ctx, unix.Geteuid(), o.inspect); err != nil {
 		return fail(err)
 	}
-	if err := o.verify(ctx, true); err != nil {
+	if err := o.verify(ctx); err != nil {
 		return fail(err)
 	}
 	opened = true
-	guard := func(ctx context.Context) error { return o.verify(ctx, true) }
+	guard := func(ctx context.Context) error {
+		if err := o.verify(ctx); err != nil {
+			return err
+		}
+		o.handedOff = true
+		return nil
+	}
 	if err := openWritable(ctx, req.DBPath, guard); err != nil {
 		return fail(err)
 	}
-	if err := o.verify(ctx, false); err != nil {
-		return fail(err)
+	if !o.handedOff {
+		return fail(ownRefuse("open", "guard"))
 	}
 	return &Lease{o: o}, nil
 }

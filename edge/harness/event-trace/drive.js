@@ -61,7 +61,7 @@ async function runSide(side, run, inputs) {
       });
     } else {
       backend = await startCommand({ run, command: [inputs.binary], fixtureDb: inputs.fixtureDb,
-        scoped: true, bootRunner: true, extraEnv: { CHIRPSTACK_API_URL: radio.url, GOMAXPROCS: '2' } });
+        scoped: true, extraEnv: { CHIRPSTACK_API_URL: radio.url, GOMAXPROCS: '2' } });
       trace.evidence.timerMode = 'OSI_EDGE_TEST_HOOKS disables production periodic workers';
     }
     sql = observeSql(backend.db);
@@ -163,7 +163,6 @@ async function main() {
     const inputs = { ...prepare(out, oracleNode), binary, flowsSha256: receipt.flowsSha256 };
     receipt.fixtureDbSha256 = sha256File(inputs.fixtureDb);
     process.env.OSI_ORACLE_NODE = inputs.oracleWrapper;
-    process.env.OSI_ORACLE_NODE_REAL = oracleNode;
     const traces = [];
     for (const side of ['node-red', 'go']) {
       for (const pass of ['first', 'repeat']) {

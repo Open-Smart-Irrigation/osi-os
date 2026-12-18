@@ -174,7 +174,7 @@ async function runSide(side, run, scenario, inputs) {
       if (holdAudit) fs.writeFileSync(path.join(generation, 'hold-audit'), '');
       if (holdReservation) fs.writeFileSync(path.join(generation, 'hold-reservation'), '');
       if (holdTieWorker) fs.writeFileSync(path.join(generation, 'hold-tie-' + holdTieWorker), '');
-      backend = await startCommand({ ...common, command: [inputs.binary], bootRunner: true,
+      backend = await startCommand({ ...common, command: [inputs.binary],
         extraEnv: { CHIRPSTACK_API_URL: radio.url, OSI_EDGE_EVENT_TRACE: diagnostics,
           OSI_TRACE_CLOCK_FILE: clock, GOMAXPROCS: '2' } });
       assert(fs.existsSync(diagnostics), 'Go binary needs the eventtrace build tag');
@@ -479,7 +479,6 @@ async function main() {
       driverSha256: Object.fromEntries(files.map(name => [name, sha256File(path.join(__dirname, name))])),
     });
     process.env.OSI_ORACLE_NODE = inputs.oracleWrapper;
-    process.env.OSI_ORACLE_NODE_REAL = oracleNode;
     const schedulerRuns = [];
     for (const name of names) {
       const dir = path.join(out, name);

@@ -8,13 +8,26 @@ The harness copies the cassette's `fixture.db` (the database the Node-RED
 oracle left after its own boot) to `OUT_DIR/run/data/db/farming.db`, starts
 the fakes (MQTT broker and gRPC DeviceService stand-in, `fakes.js`), then
 starts the backend with the environment below and waits for it to be ready.
+No Node boot runner touches the database first; the Go farm boot does its own.
+
+Under `OSI_EDGE_DATA_ROOT` the harness also stages what the Go farm boot reads
+from the image (`stageGoRoot` in `lib/backend.js`): the 0.9 seed at
+`usr/share/db/farming.db` and its migration manifest at
+`usr/share/osi-edge/CHECKSUMS.json`, both taken from the commit
+`edge/reference.pin` names, plus empty `tmp/lock` and `tmp/run` directories
+(mode 0755) for the boot lock and the identity restart sentinel. It writes
+neither the lock nor a sentinel. There is no backend selection file and no
+process directory. The production ownership policy is root:root with no
+override: the Go backend refuses to open the farm unless the harness runs as
+root and every directory from `/` down to the run directory is root-owned and
+not group- or world-writable (sticky directories such as `/tmp` excepted).
 
 ## Environment the backend receives
 
 | Variable | Meaning |
 |---|---|
 | `OSI_EDGE_DB` | Absolute path of `farming.db`. Open it; never replace it. |
-| `OSI_EDGE_DATA_ROOT` | Scratch root. Map the image paths `/data/...` and `/srv/node-red/...` under it when you touch files. |
+| `OSI_EDGE_DATA_ROOT` | Scratch root, a real path. Map the image paths `/data/...`, `/srv/node-red/...`, `/usr/share/...` and `/tmp/...` under it when you touch files. |
 | `OSI_EDGE_GUI_DIR` | Static root for `/gui`. Defaults to `/usr/lib/node-red/gui` on the gateway. T1 stages the same synthetic files and fixed modification times for both backends. |
 | `OSI_EDGE_HTTP_ADDR` | `host:port` to listen on (the `:1880` equivalent). |
 | `OSI_EDGE_MQTT_URL` | Local broker (ChirpStack MQTT), `tcp://host:port`. MQTT 3.1.1, client id `nodered`, clean session off, QoS 1 subscription to `application/+/device/+/event/up`. |

@@ -51,7 +51,10 @@ func run() error {
 	jsdate.SetProcessZone(resolveProcessZone())
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return runSelected(ctx, runtimeSelection())
+	// Go is the only backend: there is no selection file, no Node-RED process
+	// guard and no fallback. The check before each broker dial only stops a
+	// dial once the process is shutting down.
+	return runActive(ctx, func() error { return ctx.Err() })
 }
 
 func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
@@ -166,6 +169,30 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 		return err
 	}
 	return nil
+}
+
+// closeOnCancellation closes a resource as soon as ctx is cancelled, or when
+// the returned function runs, whichever comes first, and waits for the close.
+func closeOnCancellation(ctx context.Context, name string, closeResource func() error) func() {
+	done := make(chan struct{})
+	closeAndSignal := func() {
+		defer close(done)
+		defer func() {
+			if p := recover(); p != nil {
+				log.Printf("close %s panic: %v", name, p)
+			}
+		}()
+		if err := closeResource(); err != nil {
+			log.Printf("close %s: %v", name, err)
+		}
+	}
+	stop := context.AfterFunc(ctx, closeAndSignal)
+	return func() {
+		if stop() {
+			closeAndSignal()
+		}
+		<-done
+	}
 }
 
 func openDB(path string) (*farmDB, error) {

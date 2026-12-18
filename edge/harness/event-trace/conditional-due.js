@@ -3,14 +3,13 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const net = require('node:net');
 const path = require('node:path');
-const { execFileSync, spawn } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const { createHmac } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { setTimeout: sleep } = require('node:timers/promises');
-const { startNodeRed, startCommand, oracleExecutable, request, runBootRunner, SHARED_ENV } = require('../lib/backend');
+const { startNodeRed, startCommand, oracleExecutable, request, SHARED_ENV } = require('../lib/backend');
 const { sha256File } = require('../lib/fixture');
 const { observeSql } = require('./sql-trace');
 const { startRadio } = require('./radio');
@@ -427,15 +426,6 @@ function nodeSide(wrapper, oracleNode) {
 
 // The eventtrace Go candidate. Timer and synthetic qualification are
 // enabled only through these variables.
-function prepareGoSelection(run) {
-  const proc = path.join(run, 'proc');
-  fs.mkdirSync(proc);
-  fs.mkdirSync(path.join(run, 'etc'), { recursive: true });
-  const selection = path.join(run, 'etc/osi-backend');
-  fs.writeFileSync(selection, 'edge\n');
-  return { proc, evidence: { file: fs.readFileSync(selection, 'utf8'), procEntries: fs.readdirSync(proc) } };
-}
-
 function goSide(binary) {
   let backend;
   return {
@@ -443,15 +433,14 @@ function goSide(binary) {
     runtime: goRuntime,
     async start(generation, radio, hold, env = {}) {
       const diagnostics = path.join(generation, 'runtime.jsonl');
-      const { proc, evidence } = prepareGoSelection(generation);
       if (hold) fs.writeFileSync(path.join(generation, 'hold-conditional-' + hold), '');
       // event_trace.go reads the landed pre-header query beside its trace file.
       fs.copyFileSync(path.join(__dirname, 'audit-visibility.sql'), path.join(generation, 'audit-visibility.sql'));
-      backend = await startCommand({ run: generation, command: [binary], reuseDb: true, scoped: true, bootRunner: true,
-        extraEnv: { CHIRPSTACK_API_URL: radio.url, OSI_EDGE_EVENT_TRACE: diagnostics, OSI_EDGE_PROC_ROOT: proc, GOMAXPROCS: '2',
+      backend = await startCommand({ run: generation, command: [binary], reuseDb: true, scoped: true,
+        extraEnv: { CHIRPSTACK_API_URL: radio.url, OSI_EDGE_EVENT_TRACE: diagnostics, GOMAXPROCS: '2',
           OSI_TRACE_CONDITIONAL_DUE: '1', OSI_TRACE_CONDITIONAL_QUALIFIED: valveA, ...env } });
       assert(fs.existsSync(diagnostics), 'Go candidate needs the eventtrace build tag');
-      return { port: backend.http, binary: sha256File(binary), selection: evidence };
+      return { port: backend.http, binary: sha256File(binary) };
     },
     async kill() {
       if (!backend) return null;
@@ -487,7 +476,6 @@ async function runScenario(run, side, scenario, fixture) {
     const started = await side.start(generation, radio, hold, env);
     port = started.port;
     trace.backendSha256 = started.binary;
-    if (started.selection) (trace.selections ??= []).push(started.selection);
   }
   async function cut(id) {
     const signal = await side.kill();
@@ -776,88 +764,6 @@ function cutEvidence(trace) {
   return { arrivals: arrivals.length, owners: owners.size };
 }
 
-async function freePort() {
-  const listener = net.createServer();
-  listener.listen(0, '127.0.0.1');
-  await once(listener, 'listening');
-  const { port } = listener.address();
-  await new Promise(resolve => listener.close(resolve));
-  return port;
-}
-
-async function runMissingGo(run, fixture, binary, oracleNode) {
-  const metadata = execFileSync('go', ['version', '-m', binary], { encoding: 'utf8' });
-  const setting = name => metadata.split('\n').map(line => line.trim().split(/\s+/))
-    .filter(([kind, value]) => kind === 'build' && value?.startsWith(name + '='))
-    .map(([, value]) => value.slice(name.length + 1));
-  assert.deepEqual(setting('vcs.revision'), [base], 'missing-worker binary needs the exact base revision');
-  assert.deepEqual(setting('vcs.modified'), ['false'], 'missing-worker binary needs a clean source build');
-  // The control runs production timers. The eventtrace build adds
-  // scheduler gates and does not qualify as the production negative.
-  assert(!setting('-tags').some(tags => tags.split(',').includes('eventtrace')), 'missing-worker binary must be a production build');
-  const capture = observe(run, fixture);
-  const { trace, emit } = capture;
-  trace.scenario = 'conditional-due-replay';
-  trace.binary = { path: binary, sha256: sha256File(binary), revision: setting('vcs.revision')[0],
-    modified: setting('vcs.modified')[0], tags: setting('-tags') };
-  const { proc, evidence } = prepareGoSelection(run);
-  trace.selection = evidence;
-  trace.buildSettings = metadata;
-  let radio, child;
-  const start = performance.now();
-  try {
-    process.env.OSI_ORACLE_NODE_REAL = oracleNode;
-    runBootRunner(run, dbFile(run), SHARED_ENV.DEVICE_EUI);
-    radio = await startRadio(run, emit);
-    const port = await freePort();
-    const log = fs.openSync(path.join(run, 'go.log'), 'w');
-    try {
-      child = spawn(binary, [], {
-        cwd: run, stdio: ['ignore', log, log],
-        env: { ...SHARED_ENV, PATH: process.env.PATH, HOME: run, OSI_EDGE_DB: dbFile(run),
-          OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port, OSI_EDGE_DATA_ROOT: run, OSI_EDGE_PROC_ROOT: proc,
-          OSI_SCOPED_ACCESS: '1', CHIRPSTACK_API_URL: radio.url, GOMAXPROCS: '2' },
-      });
-    } finally {
-      fs.closeSync(log);
-    }
-    await until('Go product readiness', async () => {
-      assert.equal(child.exitCode, null);
-      try {
-        return (await request(port, 'GET', '/api/system/features', undefined, { authorization: token }, 250)).status === 200;
-      } catch { return false; }
-    }, 30000);
-    // A deselected or blocked Go process idles instead of serving. That is
-    // incomplete evidence, never a missing-worker result.
-    const idle = () => /edge idle:/.test(fs.readFileSync(path.join(run, 'go.log'), 'utf8'));
-    assert(!idle(), 'Go reported idle before the boot window');
-    await sleep(30000);
-    assert.equal(child.exitCode, null);
-    assert(!idle(), 'Go went idle during the boot window');
-    assert.equal(capture.occurrences().length, 0);
-    assert.deepEqual(radio.queue(valveA), []);
-    emit({ type: 'checkpoint', id: 'due-owner-missing-after-boot-window' });
-    const open = await manual(port, valveA, 'manual-a-missing-worker');
-    assert.equal(open.status, 202, open.raw.toString());
-    assert.equal(radio.queue(valveA).length, 1);
-    assert.equal(capture.occurrences().length, 0);
-    emit({ type: 'http-result', id: 'manual-a-missing-worker', status: open.status });
-    trace.elapsedMs = performance.now() - start;
-    trace.binarySha256 = sha256File(binary);
-  } finally {
-    try { if (child) await stopChild(child, 'SIGKILL'); }
-    finally {
-      try { await radio?.stop(); }
-      finally {
-        capture.close();
-        trace.events = comparisonEvents(trace);
-        write(path.join(run, 'trace.json'), trace);
-      }
-    }
-  }
-  return trace;
-}
-
 function goBuild(binary) {
   const metadata = execFileSync('go', ['version', '-m', binary], { encoding: 'utf8' });
   const setting = name => metadata.split('\n').map(line => line.trim().split(/\s+/))
@@ -940,12 +846,15 @@ async function main() {
   const options = {};
   while (args.length) {
     const flag = args.shift();
-    assert(['--missing-go', '--candidate', '--stock-red'].includes(flag) && args.length, 'unknown or incomplete flag ' + flag);
+    // The exact-base binary ran only under the retired backend selection
+    // file, process directory and Node boot runner. Recorded stock red
+    // receipts still verify through stockRed(), which starts no backend.
+    assert(flag !== '--missing-go', '--missing-go is retired with the backend selection runtime');
+    assert(['--candidate', '--stock-red'].includes(flag) && args.length, 'unknown or incomplete flag ' + flag);
     options[flag] = path.resolve(args.shift());
   }
-  assert(destination && (!options['--candidate'] || options['--stock-red']) && !(options['--candidate'] && options['--missing-go']),
-    'usage: conditional-due.js NEW_OUTPUT_DIR [--missing-go EXACT_BASE_BINARY] | ' +
-    '[--candidate EVENTTRACE_BINARY --stock-red STOCK_RED_RECEIPT]');
+  assert(destination && (!options['--candidate'] || options['--stock-red']),
+    'usage: conditional-due.js NEW_OUTPUT_DIR [--candidate EVENTTRACE_BINARY --stock-red STOCK_RED_RECEIPT]');
   const out = path.resolve(destination);
   fs.mkdirSync(out);
   const receipt = { oracleRef, base, goTree, writerBlob, priorPins, head: git('rev-parse', 'HEAD'), exitCode: 2 };
@@ -1012,23 +921,7 @@ async function main() {
     receipt.oracleTrace = 'node-red/trace.json';
     receipt.wrongOrder = difference;
     receipt.comparison = 'candidate mode not requested';
-    receipt.missingWorkerRun = 'exact-base binary not supplied';
-    if (options['--missing-go']) {
-      const missing = await runMissingGo(path.join(out, 'go-missing'), fixture, options['--missing-go'], oracleNode);
-      assert.equal(missing.fixtureSha256, oracle.fixtureSha256, 'stock red must start from the same fixture');
-      receipt.missingWorker = firstTraceDifference(oracle, missing);
-      // The red is a missing due owner at the first event, before the
-      // later manual enqueue. Any other first difference is not this red.
-      assert.equal(receipt.missingWorker?.index, 0);
-      assert.equal(receipt.missingWorker.actual?.id, 'due-owner-missing-after-boot-window');
-      receipt.missingWorkerBinary = missing.binary;
-      receipt.missingWorkerControl = 'manual-a-202-one-enqueue';
-      receipt.missingWorkerRun = 'go-missing/trace.json';
-      receipt.stockRedTraces = {
-        oracle: { path: 'node-red/trace.json', sha256: sha256File(path.join(out, 'node-red/trace.json')) },
-        missing: { path: 'go-missing/trace.json', sha256: sha256File(path.join(out, 'go-missing/trace.json')) },
-      };
-    }
+    receipt.missingWorkerRun = 'retired with the backend selection runtime';
     // This command captures fail-first evidence. A successful capture is
     // never a positive paired worker verdict.
     receipt.exitCode = 1;
@@ -1042,7 +935,7 @@ async function main() {
 }
 
 module.exports = { comparisonEvents, orderControl, orderedEvidence, cutEvidence, driftEvidence, nodeRuntime, goRuntime, stockRed,
-  stockGoUnchanged, oracleDrift, observe, prepareGoSelection, prepareDriftFixture, headerVisibility, compareScenario,
+  stockGoUnchanged, oracleDrift, observe, prepareDriftFixture, headerVisibility, compareScenario,
   valveA, valveB };
 if (require.main === module) {
   main().catch(error => {

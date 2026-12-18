@@ -1199,20 +1199,38 @@ assert_file_absent "$OSI_IDENTITY_RUN_DIR/osi-identityd.lock" "run-once lock rel
 assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/registration.log")" "Task 2 registration scope"
 
 # Selector-side observations are returned as statuses here. The packaged
-# selector needs its own lifecycle and real process readback tests.
+# selector needs its own lifecycle and real process readback tests. The go-*
+# scenarios are the Go-only layout: the osi-edge service and no selector.
 identityd_routing_case() {
-    local scenario="$1" choice selector expected expected_dispatch
+    local scenario="$1" choice selector edge_service expected expected_dispatch
     new_fixture "backend-$scenario"
     OSI_BACKEND_ROOT="$FIXTURE/backend-root"
     mkdir -p "$OSI_BACKEND_ROOT/etc" "$OSI_BACKEND_ROOT/usr/sbin" \
         "$OSI_BACKEND_ROOT/var/lock" "$OSI_BACKEND_ROOT/var/run" \
         "$OSI_BACKEND_ROOT/data/osi-backend"
     selector="$OSI_BACKEND_ROOT/usr/sbin/osi-backend"
+    edge_service="$OSI_BACKEND_ROOT/etc/init.d/osi-edge"
     choice=edge
     expected=pending
     : > "$IDENTITYD_TEST_STATE_DIR/selector.log"
+    : > "$IDENTITYD_TEST_STATE_DIR/edge-service.log"
+    printf '%s\n' "0" > "$IDENTITYD_TEST_STATE_DIR/edge-service-status"
+    case "$scenario" in
+        go-*)
+            mkdir -p "$OSI_BACKEND_ROOT/etc/init.d"
+            cat > "$edge_service" <<'EDGE'
+#!/bin/sh
+printf '%s\n' "$*" >> "$IDENTITYD_TEST_STATE_DIR/edge-service.log"
+exit "$(cat "$IDENTITYD_TEST_STATE_DIR/edge-service-status")"
+EDGE
+            chmod +x "$edge_service"
+            ;;
+    esac
     case "$scenario" in
         legacy) expected=legacy ;;
+        go-only) expected=go-only ;;
+        go-failed) printf '%s\n' "1" > "$IDENTITYD_TEST_STATE_DIR/edge-service-status" ;;
+        go-unusable-selector) : > "$selector" ;;
         node-red) choice=node-red; expected=node-red ;;
         edge) expected=edge ;;
         boot-failed)
@@ -1221,9 +1239,13 @@ identityd_routing_case() {
         fallback-unpublished) : > "$OSI_BACKEND_ROOT/data/osi-backend/fallback.log.pending" ;;
         refused) : > "$IDENTITYD_TEST_STATE_DIR/$scenario" ;;
     esac
-    if [ "$scenario" != legacy ]; then printf '%s\n' "$choice" > "$OSI_BACKEND_ROOT/etc/osi-backend"; fi
     case "$scenario" in
-        legacy|missing-selector) assert_file_absent "$selector" "$scenario selector" ;;
+        legacy|go-only|go-failed|go-unusable-selector) ;;
+        *) printf '%s\n' "$choice" > "$OSI_BACKEND_ROOT/etc/osi-backend" ;;
+    esac
+    case "$scenario" in
+        legacy|missing-selector|go-only|go-failed|go-choice) assert_file_absent "$selector" "$scenario selector" ;;
+        go-unusable-selector) ;;
         broken-selector)
             printf '%s\n' '#!/missing/selector-interpreter' > "$selector"
             chmod +x "$selector"
@@ -1252,10 +1274,21 @@ SELECTOR
     write_sentinel "restart_pending" '"1970-01-01T00:16:40Z"' "1000" \
         "gateway_identity_change" '"8899AABBCCDDEEFF"' "2026-07-15T00:12:10Z"
     identityd_control_tick
+    case "$scenario" in
+        go-*) ;;
+        *) assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/edge-service.log")" "$scenario osi-edge dispatch" ;;
+    esac
     case "$expected" in
         legacy)
             assert_eq "restart" "$(cat "$IDENTITYD_TEST_STATE_DIR/service.log")" "legacy init dispatch"
             assert_file_absent "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" "legacy completion"
+            ;;
+        go-only)
+            assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/service.log")" "go-only Node-RED dispatch"
+            assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/selector.log")" "go-only selector dispatch"
+            assert_eq "restart" "$(cat "$IDENTITYD_TEST_STATE_DIR/edge-service.log")" "go-only osi-edge dispatch"
+            assert_file_absent "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" "go-only completion"
+            assert_file_absent "$OSI_IDENTITY_RUN_DIR/$COMPLETION_NAME" "go-only completion marker"
             ;;
         edge|node-red)
             assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/service.log")" "$scenario direct dispatch"
@@ -1265,9 +1298,13 @@ SELECTOR
         pending)
             assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/service.log")" "$scenario direct dispatch"
             expected_dispatch="$choice"
-            case "$scenario" in missing-selector|broken-selector) expected_dispatch="" ;; esac
+            case "$scenario" in missing-selector|broken-selector|go-*) expected_dispatch="" ;; esac
             assert_eq "$expected_dispatch" "$(cat "$IDENTITYD_TEST_STATE_DIR/selector.log")" \
                 "$scenario selector dispatch before retry"
+            expected_dispatch=""
+            [ "$scenario" != go-failed ] || expected_dispatch=restart
+            assert_eq "$expected_dispatch" "$(cat "$IDENTITYD_TEST_STATE_DIR/edge-service.log")" \
+                "$scenario osi-edge dispatch before retry"
             assert_file_exists "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" "$scenario retained sentinel"
             assert_eq "1030" "$(json_value "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" restartNotBeforeUptime)" \
                 "$scenario retry deadline"
@@ -1283,6 +1320,23 @@ SELECTOR
             printf '%s\n' node-red > "$OSI_BACKEND_ROOT/etc/osi-backend"
             rm "$OSI_BACKEND_ROOT/data/osi-backend/fallback.log.pending"
             ;;
+        go-failed)
+            # Not yet due: the kept sentinel is not retried before its deadline.
+            set_now 1029
+            identityd_control_tick
+            assert_eq "restart" "$(cat "$IDENTITYD_TEST_STATE_DIR/edge-service.log")" "go-failed retry before deadline"
+            assert_file_exists "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" "go-failed sentinel before deadline"
+            printf '%s\n' "0" > "$IDENTITYD_TEST_STATE_DIR/edge-service-status"
+            set_now 1030
+            identityd_control_tick
+            assert_eq "$(printf '%s\n' restart restart)" "$(cat "$IDENTITYD_TEST_STATE_DIR/edge-service.log")" \
+                "go-failed osi-edge dispatch after retry"
+            assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/service.log")" "go-failed Node-RED dispatch after retry"
+            assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/selector.log")" "go-failed selector dispatch after retry"
+            assert_file_absent "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" "go-failed completion after retry"
+            assert_file_absent "$OSI_IDENTITY_RUN_DIR/$COMPLETION_NAME" "go-failed completion marker after retry"
+            return 0
+            ;;
         *) return 0 ;;
     esac
     set_now 1030
@@ -1295,8 +1349,166 @@ SELECTOR
 
 identityd_routing_status=0
 for scenario in legacy edge node-red refused concurrent-switch boot-failed \
-    fallback-unpublished missing-selector broken-selector; do
+    fallback-unpublished missing-selector broken-selector \
+    go-only go-failed go-choice go-unusable-selector; do
     (identityd_routing_case "$scenario") || identityd_routing_status=1
 done
 [ "$identityd_routing_status" -eq 0 ] || fail "selected backend restart obligations"
+
+# The Go-only layout through OpenWrt's own rc.common and the packaged osi-edge
+# init. The init's absolute paths are pointed into the fixture root and
+# nothing else in it changes; procd, logger and uci are stubs, so no real
+# service, database or system log is touched. rc.common drops start_service's
+# status, so a refused start reaches identityd only through service_started.
+EDGE_INIT="edge/package/files/etc/init.d/osi-edge"
+RC_COMMON="openwrt/package/base-files/files/etc/rc.common"
+OPENWRT_FUNCTIONS="openwrt/package/base-files/files/lib/functions.sh"
+OPENWRT_SERVICE="openwrt/package/base-files/files/lib/functions/service.sh"
+for file in "$EDGE_INIT" "$RC_COMMON" "$OPENWRT_FUNCTIONS" "$OPENWRT_SERVICE"; do
+    [ -f "$file" ] || fail "missing $file"
+done
+
+go_rc_fixture() {
+    local root init token
+    new_fixture "$1"
+    root="$FIXTURE/backend-root"
+    init="$root/etc/init.d/osi-edge"
+    case "$root" in *[!A-Za-z0-9._/-]*) fail "$1: fixture root needs quoting: $root" ;; esac
+    # The kernel reads only the first 128 bytes of a #! line on older releases.
+    [ "${#root}" -lt 100 ] || fail "$1: fixture root too long for a #! line: $root"
+    OSI_BACKEND_ROOT="$root"
+    IPKG_INSTROOT="$root"
+    PATH="$FIXTURE/bin:$PATH"
+    export OSI_BACKEND_ROOT IPKG_INSTROOT PATH
+    mkdir -p "$root/etc/init.d" "$root/lib/functions" "$root/data/db" "$FIXTURE/bin" ||
+        fail "$1: fixture directories"
+    cp "$RC_COMMON" "$root/etc/rc.common" || fail "$1: rc.common copy"
+    cp "$OPENWRT_FUNCTIONS" "$root/lib/functions.sh" || fail "$1: functions.sh copy"
+    cp "$OPENWRT_SERVICE" "$root/lib/functions/service.sh" || fail "$1: service.sh copy"
+    sed -e "1s|^#!/bin/sh /etc/rc.common\$|#!/bin/sh $root/etc/rc.common|" \
+        -e "s|/usr/libexec/osi-gateway-identity\.sh|$root&|g" \
+        -e "s|/srv/node-red/|$root&|g" \
+        -e "s|/data/db/|$root&|g" \
+        -e "s|/usr/bin/osi-edge|$root&|g" \
+        "$EDGE_INIT" > "$init" || fail "$1: osi-edge init copy"
+    chmod 755 "$init" || fail "$1: osi-edge init mode"
+    # Only the path prefixes differ from the packaged init, and none is missed.
+    sed "s|$root||g" "$init" | cmp -s - "$EDGE_INIT" || fail "$1: init copy changed more than its paths"
+    head -n1 "$init" | grep -qx "#!/bin/sh $root/etc/rc.common" || fail "$1: init does not run through rc.common"
+    for token in $(grep -o "[^ \"'=(]*/\(etc/rc\.common\|usr/libexec/osi-gateway-identity\.sh\|srv/node-red/\|data/db/\|usr/bin/osi-edge\)" "$init"); do
+        case "$token" in "$root"/*) ;; *) fail "$1: init path not redirected: $token" ;; esac
+    done
+    cat > "$FIXTURE/bin/logger" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$IDENTITYD_TEST_STATE_DIR/logger.log"
+EOF
+    chmod 755 "$FIXTURE/bin/logger" || fail "$1: logger stub mode"
+    cat > "$root/lib/functions/procd.sh" <<'EOF'
+procd_log() { printf '%s\n' "$*" >> "$IDENTITYD_TEST_STATE_DIR/procd.log"; }
+procd_lock() { procd_log lock; }
+procd_open_service() { procd_log "open_service $1"; }
+procd_close_service() { procd_log "close_service $1"; }
+procd_open_instance() { procd_log "open_instance $1"; }
+procd_set_param() { procd_log "set_param $*"; }
+procd_close_instance() { procd_log close_instance; }
+procd_kill() { procd_log "kill $1"; }
+procd_running() { return 1; }
+_procd_status() { return 3; }
+EOF
+    : > "$IDENTITYD_TEST_STATE_DIR/logger.log"
+    : > "$IDENTITYD_TEST_STATE_DIR/procd.log"
+    set_uci_identity "8899AABBCCDDEEFF" "authoritative"
+    write_sentinel "restart_pending" '"1970-01-01T00:16:40Z"' "1000" \
+        "gateway_identity_change" '"8899AABBCCDDEEFF"' "2026-07-15T00:12:10Z"
+}
+
+go_rc_assert_started() {
+    local procd
+    procd="$(cat "$IDENTITYD_TEST_STATE_DIR/procd.log")"
+    assert_contains "$procd" "open_service osi-edge" "$1 procd service"
+    assert_contains "$procd" "open_instance runtime" "$1 procd instance"
+    assert_contains "$procd" "set_param command $OSI_BACKEND_ROOT/usr/bin/osi-edge" "$1 procd command"
+    assert_contains "$procd" "OSI_EDGE_DB=$OSI_BACKEND_ROOT/data/db/farming.db" "$1 procd database"
+    assert_contains "$procd" "DEVICE_EUI=8899AABBCCDDEEFF" "$1 procd identity"
+    assert_contains "$procd" "close_service set" "$1 procd close"
+}
+
+# No hold: identityd's restart succeeds at once, and plain stop and restart
+# through rc.common exit 0 as before.
+identityd_go_rc_normal_case() {
+    local init status
+    go_rc_fixture go-rc-normal
+    init="$OSI_BACKEND_ROOT/etc/init.d/osi-edge"
+    identityd_control_tick
+    assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/service.log")" "go-rc-normal Node-RED dispatch"
+    assert_file_absent "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" "go-rc-normal completion"
+    assert_file_absent "$OSI_IDENTITY_RUN_DIR/$COMPLETION_NAME" "go-rc-normal completion marker"
+    assert_contains "$(cat "$IDENTITYD_TEST_STATE_DIR/procd.log")" "kill osi-edge" "go-rc-normal restart stops first"
+    go_rc_assert_started go-rc-normal
+
+    : > "$IDENTITYD_TEST_STATE_DIR/procd.log"
+    status=0
+    "$init" stop || status=$?
+    assert_eq "0" "$status" "go-rc-normal stop status"
+    assert_eq "$(printf '%s\n' lock 'kill osi-edge')" "$(cat "$IDENTITYD_TEST_STATE_DIR/procd.log")" \
+        "go-rc-normal stop calls"
+
+    : > "$IDENTITYD_TEST_STATE_DIR/procd.log"
+    status=0
+    "$init" restart || status=$?
+    assert_eq "0" "$status" "go-rc-normal restart status"
+    go_rc_assert_started go-rc-normal-restart
+    case "$(cat "$IDENTITYD_TEST_STATE_DIR/logger.log")" in
+        *HELD:*) fail "go-rc-normal: unexpected recovery hold" ;;
+    esac
+}
+
+# A recovery hold: restart still stops the instance, start_service refuses,
+# restart exits nonzero and identityd keeps the sentinel pending. Stop is
+# unaffected. Once the hold is gone the next due tick restarts and clears it.
+identityd_go_rc_held_case() {
+    local init status
+    go_rc_fixture go-rc-held
+    init="$OSI_BACKEND_ROOT/etc/init.d/osi-edge"
+    : > "$OSI_BACKEND_ROOT/data/db/farming.db.osi-recovery"
+    identityd_control_tick
+    assert_eq "$(printf '%s\n' lock 'kill osi-edge' 'open_service osi-edge' 'close_service set')" \
+        "$(cat "$IDENTITYD_TEST_STATE_DIR/procd.log")" "go-rc-held procd calls"
+    assert_contains "$(cat "$IDENTITYD_TEST_STATE_DIR/logger.log")" \
+        "HELD: database recovery is incomplete (.osi-recovery); not started" "go-rc-held refusal log"
+    assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/service.log")" "go-rc-held Node-RED dispatch"
+    assert_file_exists "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" "go-rc-held retained sentinel"
+    assert_eq "restart_pending" "$(json_value "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" phase)" "go-rc-held phase"
+    assert_eq "1030" "$(json_value "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" restartNotBeforeUptime)" \
+        "go-rc-held retry deadline"
+    assert_file_absent "$OSI_IDENTITY_RUN_DIR/$COMPLETION_NAME" "go-rc-held completion"
+
+    : > "$IDENTITYD_TEST_STATE_DIR/procd.log"
+    status=0
+    "$init" restart || status=$?
+    [ "$status" -ne 0 ] || fail "go-rc-held: direct restart returned 0 while held"
+    status=0
+    "$init" start || status=$?
+    [ "$status" -ne 0 ] || fail "go-rc-held: direct start returned 0 while held"
+    : > "$IDENTITYD_TEST_STATE_DIR/procd.log"
+    status=0
+    "$init" stop || status=$?
+    assert_eq "0" "$status" "go-rc-held stop status"
+    assert_eq "$(printf '%s\n' lock 'kill osi-edge')" "$(cat "$IDENTITYD_TEST_STATE_DIR/procd.log")" \
+        "go-rc-held stop calls"
+
+    rm "$OSI_BACKEND_ROOT/data/db/farming.db.osi-recovery" || fail "go-rc-held: hold removal"
+    : > "$IDENTITYD_TEST_STATE_DIR/procd.log"
+    set_now 1030
+    identityd_control_tick
+    go_rc_assert_started go-rc-held-retry
+    assert_eq "" "$(cat "$IDENTITYD_TEST_STATE_DIR/service.log")" "go-rc-held Node-RED dispatch after retry"
+    assert_file_absent "$OSI_IDENTITY_RUN_DIR/$SENTINEL_NAME" "go-rc-held completion after retry"
+    assert_file_absent "$OSI_IDENTITY_RUN_DIR/$COMPLETION_NAME" "go-rc-held completion marker after retry"
+}
+
+identityd_go_rc_status=0
+(identityd_go_rc_normal_case) || identityd_go_rc_status=1
+(identityd_go_rc_held_case) || identityd_go_rc_status=1
+[ "$identityd_go_rc_status" -eq 0 ] || fail "osi-edge restart status through rc.common"
 printf '%s\n' "PASS: osi-identityd state machine and backend restart obligations"

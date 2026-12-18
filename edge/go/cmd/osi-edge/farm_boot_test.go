@@ -25,8 +25,8 @@ import (
 // only: a correct-seed pass here proves the gate, not full runtime admission.
 
 const (
-	farmBootSeedSHA     = "f39018a1cc57b6b63ef59c49c8cf9da2014a6dadadbc2249272784a5b57d1cc0"
-	farmBootManifestSHA = "5c06e6fa111f9aa6c245a588440e3e439bed1af51edf42632b05df78c8d13c6c"
+	farmBootSeedSHA     = farmReleaseSeedSHA
+	farmBootManifestSHA = farmReleaseManifestSHA
 	farmBootSeedPath    = "../../../../database/farming.db"
 	farmBootManifest    = "../../../../database/migrations/ordered/CHECKSUMS.json"
 )
@@ -62,23 +62,7 @@ func farmBootFixture(t *testing.T, wrongChecksum bool) (root, dbPath string) {
 		t.Fatal(err)
 	}
 	if wrongChecksum {
-		db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=rw")
-		if err != nil {
-			t.Fatal(err)
-		}
-		db.SetMaxOpenConns(1)
-		result, err := db.Exec("UPDATE schema_migrations SET checksum = ? WHERE version = (SELECT max(version) FROM schema_migrations)", strings.Repeat("a", 64))
-		if err != nil {
-			db.Close()
-			t.Fatalf("fixture update: %v", err)
-		}
-		if n, _ := result.RowsAffected(); n != 1 {
-			db.Close()
-			t.Fatalf("fixture changed %d rows, want 1", n)
-		}
-		if err := db.Close(); err != nil {
-			t.Fatal(err)
-		}
+		farmBootMismatch(t, dbPath, "UPDATE schema_migrations SET checksum = '"+strings.Repeat("a", 64)+"' WHERE version = (SELECT max(version) FROM schema_migrations)")
 	}
 	// The ownership evidence names these; they exist before the state is taken
 	// so a refusal that never touches them leaves the tree identical.
@@ -101,6 +85,46 @@ func farmBootFixture(t *testing.T, wrongChecksum bool) (root, dbPath string) {
 	t.Setenv("OSI_CLOUD_BROKER_URL", "")
 	t.Setenv("OSI_EDGE_TEST_HOOKS", "")
 	return root, dbPath
+}
+
+// farmBootMismatch turns the disposable copy at dbPath into a database the 0.9
+// reference refuses, with one statement that must change exactly one row or
+// object, and leaves it in rollback-journal mode with no sidecar.
+func farmBootMismatch(t *testing.T, dbPath, statement string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=rw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	result, err := db.Exec(statement)
+	if err != nil {
+		db.Close()
+		t.Fatalf("fixture %q: %v", statement, err)
+	}
+	if n, _ := result.RowsAffected(); n != 1 && !strings.HasPrefix(statement, "CREATE ") {
+		db.Close()
+		t.Fatalf("fixture %q changed %d rows, want 1", statement, n)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// farmBootStageRelease puts the committed 0.9 seed and manifest where the
+// image has them, under root, for the production provider.
+func farmBootStageRelease(t *testing.T, root string) {
+	t.Helper()
+	for _, file := range []struct{ from, sum, to string }{
+		{farmBootSeedPath, farmBootSeedSHA, farmReleaseSeedPath},
+		{farmBootManifest, farmBootManifestSHA, farmReleaseManifestPath},
+	} {
+		data, err := farmBootRead(file.from, file.sum)
+		if err != nil {
+			t.Fatalf("pinned release input: %v", err)
+		}
+		writeFixture(t, filepath.Join(root, file.to), data)
+	}
 }
 
 type farmBootState struct {
@@ -203,6 +227,20 @@ func farmBootOwnership(ctx context.Context, path string) (farmboot.OwnershipRequ
 	}, nil
 }
 
+// farmBootDirEntries lists the names in the database directory.
+func farmBootDirEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
 // farmBootInject installs that provider as the production provider for one test.
 func farmBootInject(t *testing.T) {
 	t.Helper()
@@ -242,8 +280,8 @@ func TestRunActiveRefusesWrongFarmLedgerBeforeWAL(t *testing.T) {
 }
 
 func TestFarmBootProductionProvider(t *testing.T) {
-	if productionFarmBoot != nil {
-		t.Fatal("a production reference provider exists; it must stay nil until an approved release reference does")
+	if productionFarmBoot == nil {
+		t.Fatal("no production farm-boot provider is wired")
 	}
 	ctx := context.Background()
 	if _, _, err := openOwnedFarmDB(ctx, filepath.Join(t.TempDir(), "absent.db"), nil); !errors.Is(err, errFarmBootUnavailable) {
@@ -263,16 +301,29 @@ func TestFarmBootProductionProvider(t *testing.T) {
 		t.Fatalf("evidence for another database returned %v, want the path error", err)
 	}
 
-	t.Run("runActive with no production reference refuses before WAL", func(t *testing.T) {
+	t.Run("runActive with the production provider refuses a disposable 86-migration mismatch before WAL", func(t *testing.T) {
 		root, dbPath := farmBootFixture(t, false)
-		before := farmBootCapture(t, root, dbPath)
-		err := farmBootRun(t)
-		after := farmBootCapture(t, root, dbPath)
-		if !errors.Is(err, errFarmBootUnavailable) {
-			t.Fatalf("runActive did not fail closed: reached invalid bind %t, WAL header %t, sidecars %v, session marker %t",
-				reachedInvalidBind(err), after.walHeader, after.sidecars, after.marker)
+		farmBootMismatch(t, dbPath, "DELETE FROM schema_migrations WHERE version = (SELECT max(version) FROM schema_migrations)")
+		farmBootStageRelease(t, root)
+		for _, dir := range []string{"tmp/lock", "tmp/run"} {
+			if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if !bytes.Equal(after.bytes, before.bytes) || !slices.Equal(after.entries, before.entries) {
+		previousPolicy, previousProvider := farmBootPolicy, productionFarmBoot
+		farmBootPolicy = farmboot.FSPolicy{UID: uint32(os.Getuid()), GID: uint32(os.Getgid()), AllowNonRoot: true, AncestorUIDs: farmBootAncestors(root)}
+		productionFarmBoot = productionFarmBootInput
+		t.Cleanup(func() { farmBootPolicy, productionFarmBoot = previousPolicy, previousProvider })
+		dbDir := filepath.Dir(dbPath)
+		before, beforeDir := farmBootCapture(t, root, dbPath), farmBootDirEntries(t, dbDir)
+		err := farmBootRun(t)
+		after, afterDir := farmBootCapture(t, root, dbPath), farmBootDirEntries(t, dbDir)
+		var oe *farmboot.OwnershipError
+		if !errors.As(err, &oe) || oe.Phase != "inspect" || oe.Detail != "ledger/length" {
+			t.Fatalf("runActive did not refuse the 85-row ledger: %v; reached invalid bind %t, WAL header %t, sidecars %v, session marker %t",
+				err, reachedInvalidBind(err), after.walHeader, after.sidecars, after.marker)
+		}
+		if !bytes.Equal(after.bytes, before.bytes) || !slices.Equal(afterDir, beforeDir) || after.walHeader || len(after.sidecars) != 0 || after.marker {
 			t.Fatal("the refusal changed the farm")
 		}
 	})
