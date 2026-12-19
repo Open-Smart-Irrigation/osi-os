@@ -415,7 +415,12 @@ db.exec('BEGIN IMMEDIATE',e=>{if(e){console.error(e.message);process.exit(3);}pr
     const changed=await h.http('POST','/auth/login',{username:'smoke',password:legacy,newPassword:chosen},pending);
     check('changed',changed.status===200&&changed.json?.passwordChange==='changed',changed);
     const allowed=await h.http('GET','/api/devices',undefined,changed.json?.token);httpCheck(check,allowed,200,'allowed');
-    const ordinary=await h.http('GET','/api/devices',undefined,token);httpCheck(check,ordinary,200,'ordinary-token');
+    // Setting the new password updates users.updated_at, ending tokens issued before it (#520).
+    const preChange=await h.http('GET','/api/devices',undefined,token);
+    check('pre-change-revoked',preChange.status===401&&preChange.json?.message==='Unauthorized',preChange);
+    const preStep=await h.http('GET','/api/me',undefined,pending);
+    check('pre-step-revoked',preStep.status===401&&preStep.json?.message==='Unauthorized',preStep);
+    token=changed.json?.token;
     // The same middleware refuses a disabled account's token with a generic 401,
     // reading through the real osi-db-helper.
     try {
