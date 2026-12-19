@@ -1,6 +1,6 @@
 {
   "schema": "osi-node-inventory-gaps/2",
-  "version": 8,
+  "version": 9,
   "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
   "pins": {
     "node": {
@@ -283,7 +283,7 @@
               "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
             },
             {
-              "at": "edge/go/cmd/osi-edge/kiwi_telemetry.go:60",
+              "at": "edge/go/cmd/osi-edge/kiwi_telemetry.go:74",
               "text": "return \"DRAGINO_SDI12\""
             }
           ]
@@ -292,13 +292,31 @@
           "key": "telemetry-strega",
           "node": "8809bb5239dfb3d4",
           "effect": "Build Telemetry publishes STREGA_VALVE uplinks (state, battery, environment, alarms) to devices/<eui>/telemetry",
-          "go": []
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:150",
+              "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/kiwi_telemetry_lsn50.go:176",
+              "text": "func stregaTelemetry(event, info jsvalue.Value, now time.Time) (string, jsvalue.Value) {"
+            }
+          ]
         },
         {
           "key": "telemetry-lsn50",
           "node": "8809bb5239dfb3d4",
           "effect": "Build Telemetry publishes LSN50 uplinks with dendrometer and Chameleon fields to devices/<eui>/telemetry, excluding LSN50 fPort 11 and unread Chameleon IM6 V3 frames",
-          "go": []
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:150",
+              "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/kiwi_telemetry_lsn50.go:34",
+              "text": "if event.Get(\"fPort\").MustNumber() == 11 || frame.unreadChameleonV3() {"
+            }
+          ]
         }
       ]
     },
@@ -315,7 +333,7 @@
               "text": "b.ingest.Handle(\"lsn50\", func(ctx context.Context, u ingest.Uplink) error { return lsn50.handle(b, ctx, u) })"
             },
             {
-              "at": "edge/go/cmd/osi-edge/lsn50_uplink.go:141",
+              "at": "edge/go/cmd/osi-edge/lsn50_uplink.go:148",
               "text": "func lsn50DeadLetter(ctx context.Context, tx *farmConn, eui string, mod9 bool) error {"
             }
           ]
@@ -917,26 +935,6 @@
       "source": "flows.json#c6e0b5d8f9237a41 (Radio observations)",
       "reason": "Go captures the radio metadata but sends no field tester reply: edge/go/cmd/osi-edge/radio_ingest.go:5-7 says the fPort 2 downlink and its radio-reply receipt are not ported and the handler sends nothing",
       "plan": "not an item of plan v2"
-    },
-    {
-      "id": "mqtt-in #983d2de5486eeb4d telemetry-strega",
-      "family": "mqtt-in",
-      "category": "missing",
-      "node": "983d2de5486eeb4d",
-      "effectNode": "8809bb5239dfb3d4",
-      "source": "flows.json#983d2de5486eeb4d (OSI-Server Cloud Integration)",
-      "reason": "Build Telemetry returns the STREGA_VALVE message at lines 137–162. The only stock Go publisher for that topic, publishKiwiTelemetry, returns nil for STREGA profiles at edge/go/cmd/osi-edge/kiwi_telemetry.go:61-63.",
-      "plan": "item 8: Build Telemetry STREGA branch"
-    },
-    {
-      "id": "mqtt-in #983d2de5486eeb4d telemetry-lsn50",
-      "family": "mqtt-in",
-      "category": "missing",
-      "node": "983d2de5486eeb4d",
-      "effectNode": "8809bb5239dfb3d4",
-      "source": "flows.json#983d2de5486eeb4d (OSI-Server Cloud Integration)",
-      "reason": "Build Telemetry returns the eligible LSN50 message at lines 164–291 (exclusions at 136). The only stock Go publisher for that topic, publishKiwiTelemetry, returns nil for LSN50 profiles at edge/go/cmd/osi-edge/kiwi_telemetry.go:58-60.",
-      "plan": "item 8: Build Telemetry LSN50 branch"
     },
     {
       "id": "mqtt-in #lorain-mqtt-in config-query",

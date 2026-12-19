@@ -1,0 +1,146 @@
+{
+  "name": "item8b-telemetry-linked",
+  "cloud": true,
+  "description": "Item 8b: Build Telemetry's LSN50 and STREGA messages on devices/<eui>/telemetry with the current broker password. An LSN50 MOD3 dendrometer (A840410000000061) sends two frames (the second carries the delta) with an unread IM6 V3 frame between them (no telemetry); STREGA Gen1 (…62) and Gen2 (…63) valves send one status uplink each. FPort 11 is Stream C's (C1) and is not sent. The unlinked case is proved by TestLSN50StregaTelemetryUnlinked.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed-devices",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id,device_mode,dendro_enabled,temp_enabled,dendro_stroke_mm,dendro_ratio_at_retracted,dendro_ratio_at_extended) VALUES ('A840410000000061','dendro','DRAGINO_LSN50',1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app',3,1,1,10,0.2,0.8);\nINSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id,strega_model) VALUES ('A840410000000062','valve-gen1','STREGA_VALVE',1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-actuators-app','GEN1');\nINSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id,strega_model) VALUES ('A840410000000063','valve-gen2','STREGA_VALVE',1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-actuators-app','GEN2');"
+    },
+    {
+      "id": "lsn50-first",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000061/event/up",
+        "payload": {
+          "deduplicationId": "tel-lsn50-1",
+          "time": "2026-11-20T10:00:00.000Z",
+          "fCnt": 1,
+          "fPort": 2,
+          "deviceInfo": {
+            "applicationId": "synthetic-sensors-app",
+            "devEui": "a840410000000061",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111113",
+            "deviceProfileName": "OSI Dragino LSN50"
+          },
+          "data": "DOQA1wPoCAfQAAA="
+        }
+      }
+    },
+    {
+      "id": "lsn50-unread-v3",
+      "why": "no telemetry",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000061/event/up",
+        "payload": {
+          "deduplicationId": "tel-lsn50-2",
+          "time": "2026-11-20T10:10:00.000Z",
+          "fCnt": 2,
+          "fPort": 2,
+          "deviceInfo": {
+            "applicationId": "synthetic-sensors-app",
+            "devEui": "a840410000000061",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111113",
+            "deviceProfileName": "OSI Dragino LSN50"
+          },
+          "data": "DOQA1wPoCAcDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        }
+      }
+    },
+    {
+      "id": "lsn50-next",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000061/event/up",
+        "payload": {
+          "deduplicationId": "tel-lsn50-3",
+          "time": "2026-11-20T10:20:00.000Z",
+          "fCnt": 3,
+          "fPort": 2,
+          "deviceInfo": {
+            "applicationId": "synthetic-sensors-app",
+            "devEui": "a840410000000061",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111113",
+            "deviceProfileName": "OSI Dragino LSN50"
+          },
+          "data": "DOQA1wRgCAfQAAA="
+        }
+      }
+    },
+    {
+      "id": "strega-gen1",
+      "uplink": {
+        "topic": "application/synthetic-actuators-app/device/a840410000000062/event/up",
+        "payload": {
+          "deduplicationId": "tel-strega-1",
+          "time": "2026-11-20T10:30:00.000Z",
+          "fCnt": 1,
+          "fPort": 2,
+          "deviceInfo": {
+            "applicationId": "synthetic-actuators-app",
+            "devEui": "a840410000000062",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111112",
+            "deviceProfileName": "OSI STREGA Valve"
+          },
+          "object": {
+            "Valve": 1,
+            "Battery": 87,
+            "Temperature": 21.46,
+            "Hygrometry": 55.55,
+            "Tamper": 0,
+            "Cable": 0,
+            "Leakage": 0,
+            "Fraud": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "strega-gen2",
+      "uplink": {
+        "topic": "application/synthetic-actuators-app/device/a840410000000063/event/up",
+        "payload": {
+          "deduplicationId": "tel-strega-2",
+          "time": "2026-11-20T10:40:00.000Z",
+          "fCnt": 1,
+          "fPort": 2,
+          "deviceInfo": {
+            "applicationId": "synthetic-actuators-app",
+            "devEui": "a840410000000063",
+            "deviceProfileId": "11111111-1111-4111-8111-11111111111A",
+            "deviceProfileName": "OSI STREGA Valve Gen2"
+          },
+          "object": {
+            "Valve": 0,
+            "Battery": 3612,
+            "Temperature": 125,
+            "Hygrometry": 100
+          }
+        }
+      }
+    }
+  ]
+}

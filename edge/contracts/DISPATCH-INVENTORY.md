@@ -94,7 +94,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-80 entries, 428 checks: 428 ok, 0 open. Probes: 363 scenario (parity), 165 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+80 entries, 435 checks: 435 ok, 0 open. Probes: 370 scenario (parity), 176 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 ## Entries
 
@@ -135,7 +135,7 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [device-claim](#device-claim) | http | `POST /api/devices` | `GO/devices_claim.go:386` | device-create, device-keys, device-update, device-delete, outbox, device-row | 32 ok / 0 open |
 | [device-rename](#device-rename) | http | `PUT /api/devices/:deveui/name` | `GO/devices_claim.go:1380` | device-update, outbox | 8 ok / 0 open |
 | [kiwi-uplink](#kiwi-uplink) | uplink | `kiwi` | `GO/kiwi.go:41` | outbox, device-data | 4 ok / 0 open |
-| [kiwi-telemetry](#kiwi-telemetry) | uplink | `kiwi telemetry` | `GO/kiwi_telemetry.go:14` | cloud-mqtt | 2 ok / 0 open |
+| [kiwi-telemetry](#kiwi-telemetry) | uplink | `kiwi telemetry` | `GO/kiwi_telemetry.go:14` | cloud-mqtt | 9 ok / 0 open |
 | [account-link](#account-link) | http | `POST /api/account-link` | `GO/account_link.go:65` | file-write, history, outbox | 5 ok / 0 open |
 | [account-unlink](#account-unlink) | http | `DELETE /api/account-link` | `GO/account_unlink.go:45` | file-write, outbox | 5 ok / 0 open |
 | [cloud-heartbeat](#cloud-heartbeat) | timer | `cloud-heartbeat` | `GO/cloud_heartbeat.go:566` | cloud-mqtt | 1 ok / 0 open |
@@ -717,12 +717,19 @@ uplink `kiwi`, Go `GO/kiwi.go:41`. Effects: outbox, device-data. device_data ins
 
 ### kiwi-telemetry
 
-uplink `kiwi telemetry`, Go `GO/kiwi_telemetry.go:14`. Effects: cloud-mqtt. Cloud devices/{eui}/telemetry publish.
+uplink `kiwi telemetry`, Go `GO/kiwi_telemetry.go:14`. Effects: cloud-mqtt. Cloud devices/{eui}/telemetry publish of Build Telemetry: the KIWI, SDI-12, LSN50 and STREGA messages.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | 44 | Telemetry built from sensor uplinks; field-tester application frames skipped | `flows.json:3971` | `GO/kiwi_telemetry.go:14-47` | `080-cloud-mqtt.json#connected-uplink` | ok |
+| 1 | 44 | Telemetry built from sensor uplinks; field-tester application frames skipped | `flows.json:3971` | `GO/kiwi_telemetry.go:14-30` | `080-cloud-mqtt.json#connected-uplink` | ok |
 | 2 | 44 | No cloud publish while account recovery or an identity restart is pending (gatewayWorkBlocked) *Node-RED calls it from the guard node in front of every cloud MQTT out node (account-cloud-guard-*); Go calls it inside Client.Publish.* | `NR/osi-installation-helper/index.js:1121-1143` | `edge/go/internal/cloudmqtt/client.go:161-169` | `080-cloud-mqtt.json#gated-uplink` | ok |
+| 3 | — | getProfileKind: KIWI, Clover, SDI-12, LSN50 (id, LSN50 or DRAGINO in the name), then STREGA; each kind takes its own branch | `flows.json:3971` | `GO/kiwi_telemetry.go:43` | `item8b-telemetry-linked.json#lsn50-first`<br>`item8b-telemetry-linked.json#strega-gen1`<br>`go:GO#TestBuildTelemetryOracleVectors`<br>`go:GO#TestSDI12TelemetryType` | ok |
+| 4 | — | An LSN50 FPort 11 (WATERMARK) uplink and an IM6 V3 frame its codec left undecoded send nothing and leave the delta state alone | `flows.json:3971` | `GO/kiwi_telemetry_lsn50.go:34` | `item8b-telemetry-linked.json#lsn50-unread-v3`<br>`go:GO#TestBuildTelemetryOracleVectors`<br>`go:GO#TestLSN50StregaTelemetryLinked` | ok |
+| 5 | — | Without a Chameleon payload version the raw frame's temperature replaces the codec's when either is null (#840 form of Build Telemetry, not of the storage node) | `flows.json:3971` | `GO/kiwi_telemetry_lsn50.go:44` | `go:GO#TestBuildTelemetryOracleVectors` | ok |
+| 6 | — | loadLsn50Config: the device row read on a separate read-only connection decides dendrometer, temperature, configured mode and the Chameleon fields; with no row, the frame's own values decide | `flows.json:3971` | `GO/kiwi_telemetry_lsn50.go:66` | `go:GO#TestBuildTelemetryOracleVectors` | ok |
+| 7 | — | cloud_dendro_prev_: the delta is measured from the last position of the same mode and calibration, in memory, apart from the storage writer; it moves while the account guard drops the message | `flows.json:3971` | `GO/kiwi_telemetry_lsn50.go:124` | `item8b-telemetry-linked.json#lsn50-first`<br>`item8b-telemetry-linked.json#lsn50-next`<br>`go:GO#TestBuildTelemetryOracleVectors`<br>`go:GO#TestLSN50StregaTelemetryUnlinked` | ok |
+| 3 | — | STREGA_VALVE message: valve bit from Valve or Actuator, Gen2 by profile id or name (battery in volts, else percent), the 125/100 sentinel, alarms as strings | `flows.json:3971` | `GO/kiwi_telemetry_lsn50.go:176` | `item8b-telemetry-linked.json#strega-gen1`<br>`item8b-telemetry-linked.json#strega-gen2`<br>`go:GO#TestBuildTelemetryOracleVectors`<br>`go:GO#TestLSN50StregaTelemetryLinked` | ok |
+| 8 | — | Unlinked: no TCP connection to the cloud broker and nothing published for LSN50 or STREGA uplinks | `NR/osi-installation-helper/index.js:1121-1143` | `GO/kiwi_telemetry.go:26` | `go:GO#TestLSN50StregaTelemetryUnlinked` | ok |
 
 ### account-link
 
@@ -1072,7 +1079,7 @@ uplink `lsn50`, Go `GO/lsn50_dendro.go:39`. Effects: outbox, history. One handle
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | The uplink is an LSN50 one: the CHIRPSTACK_PROFILE_LSN50 id, or a profile name containing LSN50 or DRAGINO (an SDI-12 profile named DRAGINO matches both nodes) | `flows.json:4253` | `GO/lsn50_uplink.go:69-70` | `item8-lsn50-store.json#plain-name-only`<br>`item8-lsn50-store.json#other-profile`<br>`item8-lsn50-store.json#sdi12-dragino-name`<br>`go:GO#TestLSN50DraginoNamedProfile` | ok |
+| 1 | — | The uplink is an LSN50 one: the CHIRPSTACK_PROFILE_LSN50 id, or a profile name containing LSN50 or DRAGINO (an SDI-12 profile named DRAGINO matches both nodes) | `flows.json:4253` | `GO/lsn50_uplink.go:76-77` | `item8-lsn50-store.json#plain-name-only`<br>`item8-lsn50-store.json#other-profile`<br>`item8-lsn50-store.json#sdi12-dragino-name`<br>`go:GO#TestLSN50DraginoNamedProfile` | ok |
 | 2 | — | FPort 11 is WATERMARK: no LSN50 row. Go returns before the duplicate guard, so the WATERMARK handler makes the one guard check for that uplink (Stream C boundary); Decode LSN50 checks the guard first, then routes *Ordering differs by design: the guard records on check, and every uplink is checked once across the Go handlers.* | `flows.json:4253` | `GO/lsn50_uplink.go:48` | `go:GO#TestLSN50GuardOncePerUplink` | ok |
 | 3 | — | One duplicate-guard check per uplink (source lsn50); a repeat inside the window stores nothing | `flows.json:4253` | `GO/lsn50_dendro.go:54` | `item8-lsn50-store.json#plain-repeat`<br>`go:GO#TestLSN50GuardOncePerUplink` | ok |
 | 4 | — | An IM6 V3 Chameleon frame the profile codec cannot read is dropped whole, after the guard | `flows.json:4253` | `GO/lsn50_dendro.go:57` | `item8-lsn50-store.json#v3-unread`<br>`go:GO#TestLSN50GuardOncePerUplink` | ok |
@@ -1080,7 +1087,7 @@ uplink `lsn50`, Go `GO/lsn50_dendro.go:39`. Effects: outbox, history. One handle
 | 6 | — | On a Chameleon frame the temperature comes only from the codec, never from the raw bytes (#840) | `flows.json:4253` | `GO/lsn50_dendro.go:160` | `item8-lsn50-store.json#chameleon-overlap`<br>`go:GO#TestLSN50ChameleonTemperatureFromCodecOnly` | ok |
 | 7 | — | [outbox] One device_data row per frame of a known device in any mode other than MOD9, including a plain row with dendrometer and temperature off; an unknown device fails its foreign key and stores nothing | `flows.json:11941` | `GO/lsn50_dendro.go:213` | `item8-lsn50-store.json#plain-mod1`<br>`item8-lsn50-store.json#dendro-mod3`<br>`item8-lsn50-store.json#unknown-device`<br>`go:GO#TestLSN50DendroLinkedOutbox`<br>`go:GO#TestLSN50PlainStoredRow` | ok |
 | 7 | — | [outbox] One device_data row per MOD9 counter frame | `flows.json:11941` | `GO/lsn50_mod9.go:196` | `item8-lsn50-store.json#counter-first`<br>`go:GO#TestLSN50LinkedOutboxAndHistory` | ok |
-| 8 | — | After the insert, the normalizer's unknown keys go to ingest_quarantine as unknown_channel (15 for a non-MOD9 row, 14 for a MOD9 row), then the table is cut to the newest 1000, in the row's transaction | `NR/osi-device-writer/index.js:128` | `GO/lsn50_uplink.go:141` | `item8-lsn50-store.json#plain-mod1`<br>`item8-lsn50-store.json#counter-first`<br>`go:GO#TestLSN50DeadLetterRollback`<br>`go:GO#TestLSN50Mod9StoredRowAndSnapshot` | ok |
+| 8 | — | After the insert, the normalizer's unknown keys go to ingest_quarantine as unknown_channel (15 for a non-MOD9 row, 14 for a MOD9 row), then the table is cut to the newest 1000, in the row's transaction | `NR/osi-device-writer/index.js:128` | `GO/lsn50_uplink.go:148` | `item8-lsn50-store.json#plain-mod1`<br>`item8-lsn50-store.json#counter-first`<br>`go:GO#TestLSN50DeadLetterRollback`<br>`go:GO#TestLSN50Mod9StoredRowAndSnapshot` | ok |
 | 9 | — | [history] The counter delta is projected into the zone day of the device's zone, after the row's dead letters, in the row's transaction | `NR/osi-rain/index.js:1760` | `GO/rain_zone_day.go:869` | `item8-lsn50-store.json#counter-next`<br>`go:GO#TestLSN50LinkedOutboxAndHistory`<br>`go:GO#TestLSN50AtomicSteps` | ok |
 
 ### sdi12-uplink

@@ -77,6 +77,8 @@ type backend struct {
 	healthError    string
 	// radio owns radio.db, shared by the history lane and the observations GET.
 	radio radioIngest
+	// cloudDendro is Build Telemetry's cloud_dendro_prev_ flow state.
+	cloudDendro lsn50CloudDendro
 	// exportDir receives the nightly history CSV files; empty writes none.
 	exportDir   string
 	exportDaily sync.Mutex

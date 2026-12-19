@@ -396,7 +396,7 @@ func TestSDI12RetentionSharedConnection(t *testing.T) {
 }
 
 // Build Telemetry's getProfileKind: SDI-12 is published with its own
-// deviceType; LSN50 and STREGA stay with item 8.
+// deviceType and wins over DRAGINO; LSN50 wins over STREGA.
 func TestSDI12TelemetryType(t *testing.T) {
 	for key, value := range map[string]string{"CHIRPSTACK_PROFILE_KIWI": "p-kiwi", "CHIRPSTACK_PROFILE_CLOVER": "",
 		"CHIRPSTACK_PROFILE_SDI12": "p-sdi12", "CHIRPSTACK_PROFILE_LSN50": "p-lsn50",
@@ -408,10 +408,12 @@ func TestSDI12TelemetryType(t *testing.T) {
 		{" p-sdi12 ", "", "DRAGINO_SDI12"},
 		{"other", "Dragino SDI-12", "DRAGINO_SDI12"}, // SDI-12 wins over DRAGINO
 		{"other", "sdi12 probe", "DRAGINO_SDI12"},
-		{"p-lsn50", "", ""},
-		{"other", "Dragino LSN50", ""},
-		{"p-strega", "", ""},
-		{"other", "Strega Gen2", ""},
+		{"p-lsn50", "", "DRAGINO_LSN50"},
+		{"other", "Dragino LSN50", "DRAGINO_LSN50"},
+		{"other", "Dragino node", "DRAGINO_LSN50"},
+		{"p-strega", "LSN50", "DRAGINO_LSN50"},
+		{"p-strega", "", "STREGA_VALVE"},
+		{"other", "Strega Gen2", "STREGA_VALVE"},
 		{"", "", "KIWI_SENSOR"},
 	} {
 		if got := kiwiTelemetryType(jsvalue.Str(tc.id), jsvalue.Str(tc.name)); got != tc.want {

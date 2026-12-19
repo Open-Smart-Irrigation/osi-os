@@ -5390,7 +5390,7 @@
       "effects": [
         "cloud-mqtt"
       ],
-      "boundary": "Cloud devices/{eui}/telemetry publish.",
+      "boundary": "Cloud devices/{eui}/telemetry publish of Build Telemetry: the KIWI, SDI-12, LSN50 and STREGA messages.",
       "checks": [
         {
           "id": "build",
@@ -5398,8 +5398,8 @@
           "what": "Telemetry built from sensor uplinks; field-tester application frames skipped",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:3971",
           "jsExcerpt": "ll;\\n}\\n\\nfunction getProfileKind(deviceInfo) {\\n    v",
-          "go": "edge/go/cmd/osi-edge/kiwi_telemetry.go:14-47",
-          "goExcerpt": "func (b *backend) publishKiwiTelemetry(_ context.Context, uplink ingest.Uplink) ",
+          "go": "edge/go/cmd/osi-edge/kiwi_telemetry.go:14-30",
+          "goExcerpt": "func (b *backend) publishKiwiTelemetry(ctx context.Context, uplink ingest.Uplink) error {",
           "order": 1,
           "probe": "edge/harness/scenarios/080-cloud-mqtt.json#connected-uplink",
           "status": "ok"
@@ -5416,6 +5416,102 @@
           "probe": "edge/harness/scenarios/080-cloud-mqtt.json#gated-uplink",
           "status": "ok",
           "note": "Node-RED calls it from the guard node in front of every cloud MQTT out node (account-cloud-guard-*); Go calls it inside Client.Publish."
+        },
+        {
+          "id": "profile-kind",
+          "what": "getProfileKind: KIWI, Clover, SDI-12, LSN50 (id, LSN50 or DRAGINO in the name), then STREGA; each kind takes its own branch",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:3971",
+          "jsExcerpt": "var isLsn50 = profileKind === 'DRAGINO_LSN50';",
+          "go": "edge/go/cmd/osi-edge/kiwi_telemetry.go:43",
+          "goExcerpt": "case \"STREGA_VALVE\":",
+          "order": 3,
+          "status": "ok",
+          "probes": [
+            "edge/harness/scenarios/item8b-telemetry-linked.json#lsn50-first",
+            "edge/harness/scenarios/item8b-telemetry-linked.json#strega-gen1",
+            "go:edge/go/cmd/osi-edge#TestBuildTelemetryOracleVectors",
+            "go:edge/go/cmd/osi-edge#TestSDI12TelemetryType"
+          ]
+        },
+        {
+          "id": "lsn50-exclusions",
+          "what": "An LSN50 FPort 11 (WATERMARK) uplink and an IM6 V3 frame its codec left undecoded send nothing and leave the delta state alone",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:3971",
+          "jsExcerpt": "if (isLsn50 && (Number(data.fPort) === 11 || dendro.isUnreadChameleonV3(data))) return null;",
+          "go": "edge/go/cmd/osi-edge/kiwi_telemetry_lsn50.go:34",
+          "goExcerpt": "if event.Get(\"fPort\").MustNumber() == 11 || frame.unreadChameleonV3() {",
+          "order": 4,
+          "status": "ok",
+          "probes": [
+            "edge/harness/scenarios/item8b-telemetry-linked.json#lsn50-unread-v3",
+            "go:edge/go/cmd/osi-edge#TestBuildTelemetryOracleVectors",
+            "go:edge/go/cmd/osi-edge#TestLSN50StregaTelemetryLinked"
+          ]
+        },
+        {
+          "id": "lsn50-temperature",
+          "what": "Without a Chameleon payload version the raw frame's temperature replaces the codec's when either is null (#840 form of Build Telemetry, not of the storage node)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:3971",
+          "jsExcerpt": "if (obj.Chameleon_Payload_Version == null && (tempC1 === null || rawLsn50.tempC1 === null)) tempC1 = rawLsn50.tempC1;",
+          "go": "edge/go/cmd/osi-edge/kiwi_telemetry_lsn50.go:44",
+          "goExcerpt": "if raw := frame.temperature(); !frame.chameleon() && (zoneEnvNullish(temperature) || zoneEnvNullish(raw)) {",
+          "order": 5,
+          "probe": "go:edge/go/cmd/osi-edge#TestBuildTelemetryOracleVectors",
+          "status": "ok"
+        },
+        {
+          "id": "lsn50-config",
+          "what": "loadLsn50Config: the device row read on a separate read-only connection decides dendrometer, temperature, configured mode and the Chameleon fields; with no row, the frame's own values decide",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:3971",
+          "jsExcerpt": "async function loadLsn50Config(devEui) {",
+          "go": "edge/go/cmd/osi-edge/kiwi_telemetry_lsn50.go:66",
+          "goExcerpt": "err := b.db.withReadSnapshot(ctx, func(q farmReadQueries) error {",
+          "order": 6,
+          "probe": "go:edge/go/cmd/osi-edge#TestBuildTelemetryOracleVectors",
+          "status": "ok"
+        },
+        {
+          "id": "lsn50-delta-state",
+          "what": "cloud_dendro_prev_: the delta is measured from the last position of the same mode and calibration, in memory, apart from the storage writer; it moves while the account guard drops the message",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:3971",
+          "jsExcerpt": "var prevKey = 'cloud_dendro_prev_' + sensorEui;",
+          "go": "edge/go/cmd/osi-edge/kiwi_telemetry_lsn50.go:124",
+          "goExcerpt": "b.cloudDendro.previous[sensor] = lsn50DendroSample{position, reading.mode, reading.signature}",
+          "order": 7,
+          "status": "ok",
+          "probes": [
+            "edge/harness/scenarios/item8b-telemetry-linked.json#lsn50-first",
+            "edge/harness/scenarios/item8b-telemetry-linked.json#lsn50-next",
+            "go:edge/go/cmd/osi-edge#TestBuildTelemetryOracleVectors",
+            "go:edge/go/cmd/osi-edge#TestLSN50StregaTelemetryUnlinked"
+          ]
+        },
+        {
+          "id": "strega",
+          "what": "STREGA_VALVE message: valve bit from Valve or Actuator, Gen2 by profile id or name (battery in volts, else percent), the 125/100 sentinel, alarms as strings",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:3971",
+          "jsExcerpt": "if (profileKind === 'STREGA_VALVE') {",
+          "go": "edge/go/cmd/osi-edge/kiwi_telemetry_lsn50.go:176",
+          "goExcerpt": "func stregaTelemetry(event, info jsvalue.Value, now time.Time) (string, jsvalue.Value) {",
+          "order": 3,
+          "status": "ok",
+          "probes": [
+            "edge/harness/scenarios/item8b-telemetry-linked.json#strega-gen1",
+            "edge/harness/scenarios/item8b-telemetry-linked.json#strega-gen2",
+            "go:edge/go/cmd/osi-edge#TestBuildTelemetryOracleVectors",
+            "go:edge/go/cmd/osi-edge#TestLSN50StregaTelemetryLinked"
+          ]
+        },
+        {
+          "id": "unlinked",
+          "what": "Unlinked: no TCP connection to the cloud broker and nothing published for LSN50 or STREGA uplinks",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:1121-1143",
+          "jsExcerpt": "function gatewayWorkBlocked({fs, warn, accountConfig = true}) {",
+          "go": "edge/go/cmd/osi-edge/kiwi_telemetry.go:26",
+          "goExcerpt": "if !b.cloudLinked() {",
+          "order": 8,
+          "probe": "go:edge/go/cmd/osi-edge#TestLSN50StregaTelemetryUnlinked",
+          "status": "ok"
         }
       ]
     },
@@ -7332,7 +7428,7 @@
           "what": "The uplink is an LSN50 one: the CHIRPSTACK_PROFILE_LSN50 id, or a profile name containing LSN50 or DRAGINO (an SDI-12 profile named DRAGINO matches both nodes)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4253",
           "jsExcerpt": "if (!lsn50Profiles.includes(profileId) && !profileName.includes('LSN50') && !profileName.includes('DRAGINO')) {",
-          "go": "edge/go/cmd/osi-edge/lsn50_uplink.go:69-70",
+          "go": "edge/go/cmd/osi-edge/lsn50_uplink.go:76-77",
           "goExcerpt": "return matchesProfileID(profileID, \"CHIRPSTACK_PROFILE_LSN50\") || strings.Contains(profileName, \"LSN50\") ||",
           "order": 1,
           "probes": [
@@ -7451,7 +7547,7 @@
           "what": "After the insert, the normalizer's unknown keys go to ingest_quarantine as unknown_channel (15 for a non-MOD9 row, 14 for a MOD9 row), then the table is cut to the newest 1000, in the row's transaction",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-device-writer/index.js:128",
           "jsExcerpt": "quarantineWrites.push({ channel: key, reason: 'unknown_channel', rawValue: value });",
-          "go": "edge/go/cmd/osi-edge/lsn50_uplink.go:141",
+          "go": "edge/go/cmd/osi-edge/lsn50_uplink.go:148",
           "goExcerpt": "func lsn50DeadLetter(ctx context.Context, tx *farmConn, eui string, mod9 bool) error {",
           "order": 8,
           "probes": [

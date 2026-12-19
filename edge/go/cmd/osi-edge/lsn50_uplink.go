@@ -50,15 +50,22 @@ func readLSN50Uplink(payload []byte) (*lsn50Uplink, error) {
 	}
 
 	uplink := &lsn50Uplink{event: event, eui: eui}
+	uplink.raw, uplink.mode = lsn50FrameBytes(event)
+	return uplink, nil
+}
+
+// lsn50FrameBytes is the uplink's frame and the mode detectLsn50ModeCode reads
+// from it.
+func lsn50FrameBytes(event jsvalue.Value) (raw []byte, mode int) {
 	if data := event.Get("data"); data.Truthy() {
-		uplink.raw = loRainBase64(data.MustString())
+		raw = loRainBase64(data.MustString())
 	}
-	if len(uplink.raw) >= 7 {
-		if observed := int((uplink.raw[6]>>2)&0x1f) + 1; observed <= 9 {
-			uplink.mode = observed
+	if len(raw) >= 7 {
+		if observed := int((raw[6]>>2)&0x1f) + 1; observed <= 9 {
+			mode = observed
 		}
 	}
-	return uplink, nil
+	return raw, mode
 }
 
 // isLSN50Profile is the profile test of Decode LSN50: the configured LSN50
