@@ -43,7 +43,7 @@ func TestValveAttemptIsDurableBeforeEnqueue(t *testing.T) {
 				CREATE TABLE irrigation_occurrences(device_eui TEXT, command_id TEXT, state TEXT,
 					expires_at TEXT, reservation_end_at TEXT, decision_evidence_json TEXT);
 				CREATE TABLE valve_actuation_expectations(expectation_id TEXT PRIMARY KEY, device_eui TEXT,
-					zone_id INTEGER, command_id TEXT, commanded_at TEXT, commanded_duration_seconds INTEGER,
+					zone_id INTEGER, command_id TEXT, effect_key TEXT, commanded_at TEXT, commanded_duration_seconds INTEGER,
 					expected_close_at TEXT, flow_rate_lpm REAL, flow_rate_source TEXT, estimated_gross_liters REAL,
 					volume_source TEXT, created_at TEXT, transport_json TEXT, observed_open_at TEXT, observed_close_at TEXT,
 					trigger TEXT);

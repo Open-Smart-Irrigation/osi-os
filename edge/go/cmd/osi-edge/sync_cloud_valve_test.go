@@ -113,6 +113,28 @@ func TestSyncPendingDispatchFreshValve(t *testing.T) {
 	h.check("SELECT count(*) FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL", "1")
 }
 
+// R1 at the cloud call site: a SET_STREGA_TIMED_ACTION open of 90 s from a
+// stock poll is authorized as ceil(90/60)×60 = 120 s, so the encoded two
+// minutes match and it is sent, as 0.9 sends it (a1 r1-cloud:80125, b1
+// r1-cloud-actor:70052): one frame on port 2, bytes 41 02, an expectation
+// of 120 s that carries the delivery's effect key, and an APPLIED answer.
+func TestSyncPendingDispatchCloudTimedRounded(t *testing.T) {
+	r := newSettingsRig(t)
+	const id = 580
+	got := r.deliver(settingsItem(id, "SET_STREGA_TIMED_ACTION", `"action":"OPEN","duration_seconds":90,"actor_user_uuid":"`+grantAdmin+`"`))
+	if r.radio.sent() != 1 || !bytes.Equal(r.radio.frames[0], []byte{2, 0x41, 2}) {
+		t.Fatalf("frames %x, published %v", r.radio.frames, got)
+	}
+	r.check("SELECT commanded_duration_seconds||' '||json_extract(transport_json,'$.phase') FROM valve_actuation_expectations WHERE command_id='580'", "120 ACCEPTED")
+	// reserveValveCommandTx stores the delivery's effect key on the reservation.
+	r.check("SELECT effect_key FROM valve_actuation_expectations WHERE command_id='580'", settingsKey("SET_STREGA_TIMED_ACTION", id))
+	r.check("SELECT result||' '||effect_key FROM applied_commands WHERE command_id='580'", "APPLIED "+settingsKey("SET_STREGA_TIMED_ACTION", id))
+	r.check("SELECT json_extract(payload_json,'$.result') FROM command_ack_outbox WHERE command_id='580' AND delivered_at IS NULL", "APPLIED")
+	if len(got) != 3 || !strings.Contains(got[0], `"result":"APPLIED"`) || !strings.Contains(got[1], `"state":"OPEN"`) || got[2] != got[0] {
+		t.Fatal(got)
+	}
+}
+
 // A lost enqueue reply leaves the owner unresolved. The delivery is answered
 // FAILED_RETRYABLE. A repeat while that answer waits for the ACK flush stops
 // with no new answer; once it is delivered, a repeat is answered

@@ -223,17 +223,46 @@ type cloudValveClaim struct {
 	kind, effect string
 	logZone      sql.NullInt64
 	claim        func(context.Context, *farmTx) error
+	// seconds is the open's authorized duration, ceil(duration_seconds/60)*60:
+	// liveWriteExpectation leaves duration_seconds undefined for a cloud open,
+	// so the encoder compares with duration_minutes*60 (live-authorize.js:498-503).
+	seconds int
 }
 
 // stregaTimedOpen is a TIMED_ACTION OPEN as write-strega-expectation hands
 // it to executeValveAttempt: the encoder's own frame (0x21, 0x41 or 0x81 and
-// the amount, FPort 2) and duration_seconds, which the reservation stores as
-// commanded_duration_seconds. The encoder records no acceptance for it: its
+// the amount) and port, and duration_seconds (amount × unit), which the
+// reservation stores as commanded_duration_seconds. The encoder records no acceptance for it: its
 // action starts with neither OPEN nor CLOSE, so target_state stays, and the
 // local command has no ledger row; the route writes its own actuator_log row.
 type stregaTimedOpen struct {
+	port    uint32
 	frame   []byte
 	seconds int
+}
+
+// errValveCommandMutated is the live encoder's refusal of a timed open whose
+// frame no longer matches what was authorized (live-transport.js:297-308).
+var errValveCommandMutated = valveCodedError{"command_mutated", "authorized STREGA command no longer matches the encoded frame"}
+
+// timedOpenMutated is the encoder's command_mutated check and
+// executeValveAttempt's classification (dispatch.js:1236-1243) for the two
+// timed callers, the local TIMED_ACTION route and a cloud open: the frame
+// that would be sent must be SELF_CLOSING_OPEN on FPort 2 and encode exactly
+// the authorized seconds. 0.9 names a misclassified frame unsupported_effect;
+// here every failure is command_mutated. Other callers are not checked.
+func (o valveDispatchOptions) timedOpenMutated(minutes int) bool {
+	port, frame, authorized := uint32(2), []byte{0x41, byte(minutes)}, 0
+	switch {
+	case o.timed != nil:
+		port, frame, authorized = o.timed.port, o.timed.frame, o.timed.seconds
+	case o.cloud != nil:
+		authorized = o.cloud.seconds
+	default:
+		return false
+	}
+	class, encoded := actuatingValveEffect(float64(port), frame)
+	return class != "SELF_CLOSING_OPEN" || port != 2 || encoded != authorized
 }
 
 // scheduleBind is the stored schedule_uuid the one-time intent claim binds
@@ -309,6 +338,9 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 			return "UNKNOWN", "", err
 		}
 	}
+	if action == valveOpen && options.timedOpenMutated(minutes) {
+		return "command_mutated", "", errValveCommandMutated
+	}
 	eui, valid := normalizeValveDispatchEUI(valve.eui)
 	if !valid {
 		return "invalid_device_eui", "", errInvalidValveEUI
@@ -323,18 +355,26 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	case valveTimedClose:
 		frame[0] = 0x40
 	case valveOpen:
+		var busy bool
+		var err error
 		if options.timed != nil {
-			frame = options.timed.frame
+			port, frame = options.timed.port, options.timed.frame
 			// executeValveAttempt reads the device's observation in its
 			// reservation, under the writer this caller holds; the local
 			// timed open passes no state of its own (dispatch.js:1270-1273).
-			err := b.db.QueryRowContext(ctx, "SELECT current_state, updated_at FROM devices WHERE UPPER(deveui)=UPPER(?)",
-				valve.eui).Scan(&valve.state, &valve.updated)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return "write_failed", "", err
-			}
+			// The read and the hold share one BEGIN IMMEDIATE, as there.
+			err = b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+				e := tx.QueryRowContext(ctx, "SELECT current_state, updated_at FROM devices WHERE UPPER(deveui)=UPPER(?)",
+					valve.eui).Scan(&valve.state, &valve.updated)
+				if e != nil && !errors.Is(e, sql.ErrNoRows) {
+					return e
+				}
+				busy, e = conditionalHoldOn(ctx, tx, valve, commandID, eventTraceNow())
+				return e
+			})
+		} else {
+			busy, err = b.conditionalValveHold(ctx, valve, commandID, eventTraceNow())
 		}
-		busy, err := b.conditionalValveHold(ctx, valve, commandID, eventTraceNow())
 		if err != nil {
 			return "write_failed", "", err
 		}
@@ -353,8 +393,10 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	defer radio.conn.Close()
 
 	if action == valveTimedClose {
-		phase, queueID, err = b.dispatchValveOpaque(ctx, radio, valve.eui, commandID, port, frame)
-		if phase == "ACCEPTED" {
+		var replayed bool
+		phase, queueID, replayed, err = b.dispatchValveOpaque(ctx, radio, valve.eui, commandID, float64(port), frame, nil)
+		// The encoder records an acceptance only for a frame it sent.
+		if phase == "ACCEPTED" && !replayed {
 			err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, "", nil))
 		}
 		return phase, queueID, err
@@ -421,12 +463,18 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		if err := eventTraceGate(ctx, "reservation", valve.eui); err != nil {
 			return "write_failed", "", err
 		}
+		// reserveValveCommandTx stores the command's effect key, else NULL:
+		// only a cloud delivery carries one (command-ingress.js).
+		var effectKey any
+		if options.cloud != nil && options.cloud.effect != "" {
+			effectKey = options.cloud.effect
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO valve_actuation_expectations(
-		expectation_id, device_eui, zone_id, command_id, commanded_at,
+		expectation_id, device_eui, zone_id, command_id, effect_key, commanded_at,
 		commanded_duration_seconds, expected_close_at, flow_rate_lpm, flow_rate_source,
 		estimated_gross_liters, volume_source, created_at, transport_json, trigger)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			expectationID, valve.eui, zoneDouble(valve.zone), commandID, commandedAt,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			expectationID, valve.eui, zoneDouble(valve.zone), commandID, effectKey, commandedAt,
 			seconds, valveISO(anchor.Add(duration)), flowRate, flowSource,
 			volume, volumeSource, valveISO(now), valveJSON(transport), trigger)
 		if err != nil {

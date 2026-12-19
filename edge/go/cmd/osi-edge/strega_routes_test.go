@@ -505,10 +505,11 @@ func (h stregaHarness) checkEncoded(v stregaVector, code int, got string, calls 
 		if call.durable != "expectation ATTEMPTED queue=undefined" {
 			t.Fatalf("committed before the enqueue: %q", call.durable)
 		}
-		row := h.text(`SELECT (expectation_id=command_id)||' '||quote(zone_id)||' '||commanded_duration_seconds||' '||
+		// A local route carries no effect key: the reservation stores NULL.
+		row := h.text(`SELECT (expectation_id=command_id)||' '||quote(zone_id)||' '||quote(effect_key)||' '||commanded_duration_seconds||' '||
 			quote(flow_rate_lpm)||' '||flow_rate_source||' '||quote(estimated_gross_liters)||' '||volume_source||' '||
 			quote(trigger)||' '||((julianday(expected_close_at)-julianday(commanded_at))*86400) FROM valve_actuation_expectations`)
-		want := "1 NULL " + strconv.Itoa(c.DurationSeconds) + " NULL " + c.FlowRateSource + " NULL " + c.VolumeSource + " NULL "
+		want := "1 NULL NULL " + strconv.Itoa(c.DurationSeconds) + " NULL " + c.FlowRateSource + " NULL " + c.VolumeSource + " NULL "
 		if !c.SameID || !strings.HasPrefix(row, want) || len(h.opaqueOwners(stregaValveEUI)) != 0 {
 			t.Fatalf("expectation %q, want prefix %q", row, want)
 		}

@@ -166,8 +166,16 @@ func (c *boundDelivery) admit() error {
 // Even a genuine miss returns an error and grants no authority to send.
 // Never publish a speculative ACK. A changed peer or account generation of a
 // dispatched command returns errCommandPeerChanged, which stops the poll.
-func (b *backend) answerBoundDelivery(ctx context.Context, poll boundPoll, now time.Time) (ack jsvalue.Value, err error) {
-	c := boundDelivery{boundPoll: poll, now: now}
+func (b *backend) answerBoundDelivery(ctx context.Context, poll boundPoll, now time.Time) (jsvalue.Value, error) {
+	_, ack, err := b.answerBound(ctx, poll, now)
+	return ack, err
+}
+
+// answerBound is answerBoundDelivery that also returns the admitted delivery,
+// whose effect key and canonical device a settings writer stores after a
+// fresh miss (G4 in edge/contracts/dispatch-inventory.json).
+func (b *backend) answerBound(ctx context.Context, poll boundPoll, now time.Time) (c boundDelivery, ack jsvalue.Value, err error) {
+	c = boundDelivery{boundPoll: poll, now: now}
 	defer func() {
 		if err != nil {
 			ack = jsvalue.Nil()
@@ -186,7 +194,7 @@ func (b *backend) answerBoundDelivery(ctx context.Context, poll boundPoll, now t
 	}()
 	defer jsvalue.CatchConversion(&err)
 	if e := c.admit(); e != nil {
-		return ack, fmt.Errorf("%w: %w", errNotAdmitted, e)
+		return c, ack, fmt.Errorf("%w: %w", errNotAdmitted, e)
 	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
@@ -195,10 +203,10 @@ func (b *backend) answerBoundDelivery(ctx context.Context, poll boundPoll, now t
 	defer d.mu.Unlock()
 	current, e := readRefreshTarget(ctx, b.db)
 	if e != nil {
-		return ack, e
+		return c, ack, e
 	}
 	if dispatchPeerOf(current) != c.peer || d.commandPeer != (dispatchPeer{}) && d.commandPeer != c.peer {
-		return ack, boundStop("poll peer changed")
+		return c, ack, boundStop("poll peer changed")
 	}
 	err = b.db.withImmediateTx(ctx, func(tx *farmConn) error {
 		var fault error
@@ -220,5 +228,5 @@ func (b *backend) answerBoundDelivery(ctx context.Context, poll boundPoll, now t
 	if err == nil {
 		d.commandPeer = c.peer
 	}
-	return ack, err
+	return c, ack, err
 }

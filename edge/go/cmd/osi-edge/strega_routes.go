@@ -23,10 +23,9 @@ package main
 // frame is then logged (actuator_log) and reported (cloud status), as the
 // encoder's second output does.
 //
-// Interface for slice 8e (cloud SET_STREGA_*): encodeStregaCommand is the
-// encoder for the five actions, sendStregaSetting the opaque writer (pass the
-// cloud command id as owner) and logStregaSetting the actuator_log and status
-// step. The cloud path adds its command_ack (encoder output 3 and "Build
+// The cloud SET_STREGA_* settings (sync_settings_dispatch.go) share
+// encodeStregaCommand, sendStregaSetting with the cloud command id as owner,
+// and insertStregaLog. They add the command_ack (encoder output 3 and "Build
 // Status + ACK"), which the local routes never send: they carry no commandId.
 
 import (
@@ -186,20 +185,21 @@ func stregaConfigOwner(now time.Time) string {
 // constructor first (a throw is phase 'UNKNOWN'), then normalizeDevice
 // ('invalid_device_eui'), then the opaque owner's attempt and the one enqueue.
 // The caller holds the valve's writer.
-func (b *backend) sendStregaSetting(ctx context.Context, eui, owner string, port uint32, frame []byte) (phase, queueID string, err error) {
+func (b *backend) sendStregaSetting(ctx context.Context, eui, owner string, port float64, frame []byte,
+	claim func(context.Context, *farmTx) error) (phase, queueID string, replayed bool, err error) {
 	if err := chirpstackClientConfigError(); err != nil {
-		return "UNKNOWN", "", err
+		return "UNKNOWN", "", false, err
 	}
 	eui, valid := normalizeValveDispatchEUI(eui)
 	if !valid {
-		return "invalid_device_eui", "", errInvalidValveEUI
+		return "invalid_device_eui", "", false, errInvalidValveEUI
 	}
 	radio, err := openValveRadioLazy()
 	if err != nil {
-		return "UNKNOWN", "", err
+		return "UNKNOWN", "", false, err
 	}
 	defer radio.conn.Close()
-	return b.dispatchValveOpaque(ctx, radio, eui, owner, port, frame)
+	return b.dispatchValveOpaque(ctx, radio, eui, owner, port, frame, claim)
 }
 
 // logStregaSetting is the encoder's second output for an accepted frame. Its
@@ -209,11 +209,19 @@ func (b *backend) sendStregaSetting(ctx context.Context, eui, owner string, port
 // status. The status says CLOSED: the action is never OPEN or
 // OPEN_FOR_DURATION. A failed lookup or insert stops the path there.
 func (b *backend) logStregaSetting(ctx context.Context, eui string, c stregaCommand, at time.Time) {
+	if b.insertStregaLog(ctx, eui, c, at) {
+		b.publishStregaStatus(eui)
+	}
+}
+
+// insertStregaLog is the zone lookup and the actuator_log insert of
+// logStregaSetting. It reports whether the row was inserted.
+func (b *backend) insertStregaLog(ctx context.Context, eui string, c stregaCommand, at time.Time) bool {
 	var zone storedValue
 	err := b.db.QueryRowContext(ctx, "SELECT irrigation_zone_id FROM devices WHERE deveui = ? LIMIT 1", eui).Scan(&zone)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		log.Printf("STREGA %s zone lookup: %v", eui, err)
-		return
+		return false
 	}
 	var zoneArg any
 	if text, isText := zone.text(); zone.notNull() && !(isText && text == "") {
@@ -229,9 +237,9 @@ func (b *backend) logStregaSetting(ctx context.Context, eui string, c stregaComm
 		VALUES (?, ?, ?, NULL, ?, ?)`, eui, zoneArg, c.logAction(), reason, valveISO(at))
 	if err != nil {
 		log.Printf("STREGA %s actuator_log: %v", eui, err)
-		return
+		return false
 	}
-	b.publishStregaStatus(eui)
+	return true
 }
 
 // publishStregaStatus is "Build Status + ACK" without a command id: the
@@ -416,7 +424,7 @@ func (b *backend) putStregaInterval(w http.ResponseWriter, r *http.Request, p pa
 	}
 	port, frame, _ := encodeStregaCommand(cmd)
 	p2 := jsvalue.Property
-	b.sendStregaRoute(w, r, req, cmd, []jsvalue.Field{
+	b.sendStregaOpaqueRoute(w, r, req, cmd, []jsvalue.Field{
 		p2("status", jsvalue.Str("PENDING")),
 		p2("confirmation", jsvalue.Str("downlink_queued")),
 		p2("minutes", jsvalue.Num(closed)),
@@ -510,11 +518,13 @@ func (b *backend) putStregaTimedAction(w http.ResponseWriter, r *http.Request, p
 		}
 	}
 	cmd := stregaCommand{action: stregaTimedAction, valveAction: action, unit: unit, amount: amount, reason: "local_timed_action"}
-	b.putStregaAdvanced(w, r, req, cmd, []jsvalue.Field{
+	if reply, ok := b.putStregaAdvanced(w, r, req, cmd, []jsvalue.Field{
 		jsvalue.Property("action", jsvalue.Str(action)),
 		jsvalue.Property("unit", jsvalue.Str(unit)),
 		jsvalue.Property("amount", jsvalue.Num(amount)),
-	})
+	}); ok {
+		b.sendStregaTimedRoute(w, r, req, cmd, reply)
+	}
 }
 
 func (b *backend) putStregaMagnet(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body) {
@@ -530,7 +540,9 @@ func (b *backend) putStregaMagnet(w http.ResponseWriter, r *http.Request, p para
 		return
 	}
 	cmd := stregaCommand{action: stregaSetMagnetMode, enabled: stregaFlag(raw), reason: "local_magnet_config"}
-	b.putStregaAdvanced(w, r, req, cmd, []jsvalue.Field{jsvalue.Property("enabled", jsvalue.Bool(cmd.enabled))})
+	if reply, ok := b.putStregaAdvanced(w, r, req, cmd, []jsvalue.Field{jsvalue.Property("enabled", jsvalue.Bool(cmd.enabled))}); ok {
+		b.sendStregaOpaqueRoute(w, r, req, cmd, reply)
+	}
 }
 
 func (b *backend) putStregaPartialOpening(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body) {
@@ -548,10 +560,12 @@ func (b *backend) putStregaPartialOpening(w http.ResponseWriter, r *http.Request
 		return
 	}
 	cmd := stregaCommand{action: stregaPartialOpening, valveAction: action, percentage: percentage, reason: "local_partial_opening"}
-	b.putStregaAdvanced(w, r, req, cmd, []jsvalue.Field{
+	if reply, ok := b.putStregaAdvanced(w, r, req, cmd, []jsvalue.Field{
 		jsvalue.Property("action", jsvalue.Str(action)),
 		jsvalue.Property("percentage", jsvalue.Num(percentage)),
-	})
+	}); ok {
+		b.sendStregaOpaqueRoute(w, r, req, cmd, reply)
+	}
 }
 
 func (b *backend) putStregaFlushing(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body) {
@@ -569,19 +583,23 @@ func (b *backend) putStregaFlushing(w http.ResponseWriter, r *http.Request, p pa
 		return
 	}
 	cmd := stregaCommand{action: stregaSetFlushing, returnPosition: position, percentage: percentage, reason: "local_flushing"}
-	b.putStregaAdvanced(w, r, req, cmd, []jsvalue.Field{
+	if reply, ok := b.putStregaAdvanced(w, r, req, cmd, []jsvalue.Field{
 		jsvalue.Property("return_position", jsvalue.Str(position)),
 		jsvalue.Property("percentage", jsvalue.Num(percentage)),
-	})
+	}); ok {
+		b.sendStregaOpaqueRoute(w, r, req, cmd, reply)
+	}
 }
 
 // putStregaAdvanced is the shared lookup and liveAdvancedAuthorize of the
 // timed-action, magnet, partial-opening and flushing routes. fields are the
-// route's own response fields, between confirmation and payload_hex.
-func (b *backend) putStregaAdvanced(w http.ResponseWriter, r *http.Request, req stregaRequest, cmd stregaCommand, fields []jsvalue.Field) {
+// route's own response fields, between confirmation and payload_hex. It
+// returns the authorize node's 202 body for the route's own sender, or false
+// once it has answered. It sends nothing itself.
+func (b *backend) putStregaAdvanced(w http.ResponseWriter, r *http.Request, req stregaRequest, cmd stregaCommand, fields []jsvalue.Field) ([]jsvalue.Field, bool) {
 	row, found, ok := b.stregaDevice(w, r.Context(), req, stregaAdvancedColumns)
 	if !ok || !stregaValveRow(w, row, found) {
-		return
+		return nil, false
 	}
 	switch cmd.action {
 	case stregaPartialOpening, stregaSetFlushing:
@@ -591,7 +609,7 @@ func (b *backend) putStregaAdvanced(w http.ResponseWriter, r *http.Request, req 
 				text = "Partial opening is only supported for motorized Strega valves"
 			}
 			message(w, 409, text)
-			return
+			return nil, false
 		}
 	}
 	port, frame, _ := encodeStregaCommand(cmd)
@@ -602,13 +620,36 @@ func (b *backend) putStregaAdvanced(w http.ResponseWriter, r *http.Request, req 
 	reply = append(reply,
 		jsvalue.Property("payload_hex", jsvalue.Str(stregaHex(frame))),
 		jsvalue.Property("f_port", jsvalue.Num(float64(port))))
-	b.sendStregaRoute(w, r, req, cmd, reply)
+	return reply, true
 }
 
-// sendStregaRoute is "To Actuator" for a local settings command:
-// write-strega-expectation, then the encoder. reply is the authorize node's
-// 202 body, which the encoder completes or replaces.
-func (b *backend) sendStregaRoute(w http.ResponseWriter, r *http.Request, req stregaRequest, cmd stregaCommand, reply []jsvalue.Field) {
+// sendStregaOpaqueRoute is "To Actuator" for a local interval, magnet,
+// partial-opening or flushing command: write-strega-expectation passes it
+// through unchanged, and the encoder sends it with an opaque owner. It never
+// reaches dispatchValve. reply is the authorize node's 202 body, which the
+// encoder completes or replaces.
+func (b *backend) sendStregaOpaqueRoute(w http.ResponseWriter, r *http.Request, req stregaRequest, cmd stregaCommand, reply []jsvalue.Field) {
+	eui := req.eui
+	// The radio attempt keeps its outcome when the HTTP client goes away.
+	ctx := context.WithoutCancel(r.Context())
+	port, frame, unlock, ok := b.stregaRouteFrame(ctx, w, r, eui, cmd)
+	if !ok {
+		return
+	}
+	// The writer covers the radio attempt only, and is released when the
+	// attempt returns or panics; the answer is written without it.
+	phase, queueID, err := func() (string, string, error) {
+		defer unlock()
+		phase, queueID, _, err := b.sendStregaSetting(ctx, eui, stregaConfigOwner(time.Now()), float64(port), frame, nil)
+		return phase, queueID, err
+	}()
+	b.answerStregaRoute(ctx, w, eui, cmd, reply, phase, queueID, err)
+}
+
+// sendStregaTimedRoute is "To Actuator" for a local TIMED_ACTION: an OPEN
+// takes write-strega-expectation and executeValveAttempt (dispatchValve); a
+// CLOSE passes through to the encoder's opaque owner, as the settings do.
+func (b *backend) sendStregaTimedRoute(w http.ResponseWriter, r *http.Request, req stregaRequest, cmd stregaCommand, reply []jsvalue.Field) {
 	eui := req.eui
 	// The radio attempt keeps its outcome when the HTTP client goes away.
 	ctx := context.WithoutCancel(r.Context())
@@ -625,20 +666,12 @@ func (b *backend) sendStregaRoute(w http.ResponseWriter, r *http.Request, req st
 			return
 		}
 	}
-	if refuseMissingActuators(w) {
-		return
-	}
-	port, frame, refusal := encodeStregaCommand(cmd)
-	if refusal != nil {
-		respond(w, 422, jsvalue.Property("error", jsvalue.Str(refusal.code)), jsvalue.Property("message", jsvalue.Str(refusal.message)))
-		return
-	}
-	unlock, err := b.valves.lock(ctx, eui, r.Header.Get("X-OSI-Trace-Stimulus"))
-	if err != nil {
+	port, frame, unlock, ok := b.stregaRouteFrame(ctx, w, r, eui, cmd)
+	if !ok {
 		return
 	}
 	// The writer covers the radio attempt only, and is released when the
-	// attempt returns or panics; the answer below is written without it.
+	// attempt returns or panics; the answer is written without it.
 	phase, queueID, err := func() (string, string, error) {
 		defer unlock()
 		if cmd.physical() {
@@ -650,10 +683,37 @@ func (b *backend) sendStregaRoute(w http.ResponseWriter, r *http.Request, req st
 			valve := valveDevice{eui: eui}
 			flow := &valveFlow{source: sql.NullString{String: "none", Valid: true}}
 			return b.dispatchValve(ctx, valve, uuid.NewString(), valveOpen, (seconds+59)/60,
-				valveDispatchOptions{flow: flow, timed: &stregaTimedOpen{frame: frame, seconds: seconds}})
+				valveDispatchOptions{flow: flow, timed: &stregaTimedOpen{port: port, frame: frame, seconds: seconds}})
 		}
-		return b.sendStregaSetting(ctx, eui, stregaConfigOwner(time.Now()), port, frame)
+		phase, queueID, _, err := b.sendStregaSetting(ctx, eui, stregaConfigOwner(time.Now()), float64(port), frame, nil)
+		return phase, queueID, err
 	}()
+	b.answerStregaRoute(ctx, w, eui, cmd, reply, phase, queueID, err)
+}
+
+// stregaRouteFrame is the encoder's checks before a send: the actuators
+// application, then the frame; then the valve's writer, which the caller
+// releases after its radio attempt. It answers and returns false on a
+// refusal.
+func (b *backend) stregaRouteFrame(ctx context.Context, w http.ResponseWriter, r *http.Request, eui string, cmd stregaCommand) (uint32, []byte, func(), bool) {
+	if refuseMissingActuators(w) {
+		return 0, nil, nil, false
+	}
+	port, frame, refusal := encodeStregaCommand(cmd)
+	if refusal != nil {
+		respond(w, 422, jsvalue.Property("error", jsvalue.Str(refusal.code)), jsvalue.Property("message", jsvalue.Str(refusal.message)))
+		return 0, nil, nil, false
+	}
+	unlock, err := b.valves.lock(ctx, eui, r.Header.Get("X-OSI-Trace-Stimulus"))
+	if err != nil {
+		return 0, nil, nil, false
+	}
+	return port, frame, unlock, true
+}
+
+// answerStregaRoute is the encoder's answer to a local route's radio attempt:
+// a refusal, or the log, the status and the completed 202 body.
+func (b *backend) answerStregaRoute(ctx context.Context, w http.ResponseWriter, eui string, cmd stregaCommand, reply []jsvalue.Field, phase, queueID string, err error) {
 	if err != nil {
 		log.Printf("STREGA %s %s: %v", eui, cmd.action, err)
 	}

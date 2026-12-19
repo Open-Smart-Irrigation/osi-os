@@ -41,10 +41,10 @@ import (
 // first take the exact command-ID replay of Deduplicate Pending Command
 // (replayStored), so a redelivery never repeats their effect.
 //
-// The commands in deferredCommands of edge/contracts/dispatch-inventory.json
-// get no effect and no answer, not even a stored one. A REBOOT gets none
-// either while no reboot executor is wired. Field Journal commands stay held
-// with the journal.
+// The LSN50, Kiwi and STREGA settings commands take their writers only on a
+// fresh miss of the bound answer (sync_settings_dispatch.go). A REBOOT gets
+// no effect and no answer while no reboot executor is wired. Field Journal
+// commands stay held with the journal.
 
 var errCommandPeerChanged = errors.New("command peer changed")
 
@@ -122,15 +122,25 @@ func (b *backend) answeredFor(peer dispatchPeer) {
 // notifyCommandAck is the cloud guard in front of the MQTT out node. The
 // REST ACK queue stays the durable path; this notice is best effort.
 func (b *backend) notifyCommandAck(ctx context.Context, peer dispatchPeer, message jsvalue.Value) {
+	b.publishCommandAck(ctx, peer, message, false)
+}
+
+// publishCommandAck is notifyCommandAck; held reports that the caller
+// already holds b.writes for reading.
+func (b *backend) publishCommandAck(ctx context.Context, peer dispatchPeer, message jsvalue.Value, held bool) {
 	if message.Kind != jsvalue.Object || !b.cloudLinked() || !b.commandPeerOpen(peer) {
 		return
 	}
 	if _, ok := ctx.Value(commandFenceKey{}).(commandFence); !ok {
 		ctx = withCommandPeer(ctx, peer)
 	}
-	b.writes.RLock()
+	if !held {
+		b.writes.RLock()
+	}
 	err := checkCommandPeer(ctx, b.db)
-	b.writes.RUnlock()
+	if !held {
+		b.writes.RUnlock()
+	}
 	if err != nil {
 		return
 	}
@@ -160,10 +170,16 @@ func commandAckMessage(gateway string, payload jsvalue.Value) jsvalue.Value {
 
 // queueAndNotify is Queue REST Command ACK followed by the cloud guard.
 func (b *backend) queueAndNotify(ctx context.Context, peer dispatchPeer, message jsvalue.Value, clock func() time.Time) error {
+	return b.queueOwnedAndNotify(ctx, peer, message, clock, nil, false)
+}
+
+// queueOwnedAndNotify is queueAndNotify with the adapter's owner and held
+// settings (ackQueueAdapter).
+func (b *backend) queueOwnedAndNotify(ctx context.Context, peer dispatchPeer, message jsvalue.Value, clock func() time.Time, owner *queueOwner, held bool) error {
 	topic := message.Get("topic")
-	return b.queueRecordedAck(ctx, message.Get("payload"), ackQueueAdapter{now: clock, record: func(serialized string) {
+	return b.queueRecordedAck(ctx, message.Get("payload"), ackQueueAdapter{now: clock, owner: owner, held: held, record: func(serialized string) {
 		b.answeredFor(peer)
-		b.notifyCommandAck(ctx, peer, jsvalue.Obj(jsvalue.Property("topic", topic), jsvalue.Property("payload", jsvalue.Str(serialized))))
+		b.publishCommandAck(ctx, peer, jsvalue.Obj(jsvalue.Property("topic", topic), jsvalue.Property("payload", jsvalue.Str(serialized))), held)
 	}})
 }
 
@@ -180,21 +196,6 @@ func (b *backend) pendingAnswer(ctx context.Context, id string) (jsvalue.Value, 
 		return jsvalue.Value{}, false
 	}
 	return jsvalue.Str(body), true
-}
-
-// deferredCommand lists the commands whose writers land with a later batch,
-// as deferredCommands in edge/contracts/dispatch-inventory.json records them:
-// the LSN50, KIWI and STREGA configuration downlinks with item 8. Until then a delivery gets no effect and no answer, not even
-// a stored one, so nothing can report it applied; the command stays pending
-// in the cloud. TestSyncPendingDeferredInventory keeps the two lists equal.
-func deferredCommand(kind string) bool {
-	switch kind {
-	case "SET_LSN50_MODE", "SET_LSN50_INTERVAL", "SET_LSN50_INTERRUPT_MODE", "SET_LSN50_5V_WARMUP",
-		"SET_KIWI_INTERVAL", "ENABLE_KIWI_TEMP_HUMIDITY", "SET_STREGA_INTERVAL", "SET_STREGA_MODEL",
-		"SET_STREGA_MAGNET_MODE", "SET_STREGA_PARTIAL_OPENING", "SET_STREGA_FLUSHING":
-		return true
-	}
-	return false
 }
 
 func boundFamily(kind string) bool {
@@ -285,9 +286,6 @@ func (b *backend) dispatchPolledItem(ctx context.Context, peer dispatchPeer, ite
 		// Field Journal commands stay held with the journal (EB17/CL11).
 		log.Printf("pending command=%s %s held", id, kind)
 		return nil
-	case deferredCommand(kind):
-		log.Printf("pending command=%s %s deferred: left pending", id, kind)
-		return nil
 	case kind == "REBOOT" && b.systemReboot == nil:
 		log.Printf("pending command=%s REBOOT left pending: no reboot executor on this path", id)
 		return nil
@@ -330,6 +328,8 @@ func (b *backend) dispatchPolledItem(ctx context.Context, peer dispatchPeer, ite
 		return b.dispatchValveBridge(ctx, peer, cmd, kind, clock)
 	case valveBridgeCommand(kind):
 		return b.dispatchValveBridge(ctx, peer, cmd, kind, clock)
+	case settingsCommand(kind):
+		return b.dispatchSettings(ctx, peer, cmd, source, kind, clock)
 	case kind == sdi12IdentifyKind:
 		return b.applySdi12Identify(ctx, cmd, deviceFlagsAdapter{gateway: peer.gateway, now: clock, record: notify})
 	case boundFamily(kind):

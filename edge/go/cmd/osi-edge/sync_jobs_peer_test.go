@@ -24,14 +24,16 @@ import (
 
 // mqttStandIn is a plain MQTT 5 broker on IPv4 loopback: CONNACK, PUBACK,
 // PINGRESP. It records CONNECTs, open connections and published topics and
-// payloads.
+// payloads. onPublish, when set before the publishes it should see, is
+// called with each publish on receipt, before the PUBACK.
 type mqttStandIn struct {
-	ln       net.Listener
-	mu       sync.Mutex
-	connects int
-	open     int
-	topics   []string
-	payloads []string
+	ln        net.Listener
+	mu        sync.Mutex
+	connects  int
+	open      int
+	topics    []string
+	payloads  []string
+	onPublish func(topic, payload string)
 }
 
 func newMQTTStandIn(t *testing.T) *mqttStandIn {
@@ -80,7 +82,11 @@ func (m *mqttStandIn) serve(conn net.Conn) {
 			m.mu.Lock()
 			m.topics = append(m.topics, p.Topic)
 			m.payloads = append(m.payloads, string(p.Payload))
+			hook := m.onPublish
 			m.mu.Unlock()
+			if hook != nil {
+				hook(p.Topic, string(p.Payload))
+			}
 			if p.QoS == 1 {
 				reply = packets.NewControlPacket(packets.PUBACK)
 				reply.Content.(*packets.Puback).PacketID = p.PacketID

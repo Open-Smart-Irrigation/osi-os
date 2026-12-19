@@ -8,7 +8,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -17,77 +17,54 @@ import (
 	"time"
 )
 
-// dispatchInventory is the tree's record of the deferred commands.
+// dispatchInventory is the tree's record of the commands a stock poll
+// leaves pending.
 const dispatchInventory = "../../../contracts/dispatch-inventory.json"
 
-type deferredRow struct {
-	CommandType, Source, Owner, Interim string
-}
+// settingsKinds are the eleven commands item 8e moved from that list to
+// sync_settings_dispatch.go.
+var settingsKinds = []string{"SET_LSN50_MODE", "SET_LSN50_INTERVAL", "SET_LSN50_INTERRUPT_MODE", "SET_LSN50_5V_WARMUP", "SET_KIWI_INTERVAL",
+	"ENABLE_KIWI_TEMP_HUMIDITY", "SET_STREGA_INTERVAL", "SET_STREGA_MODEL", "SET_STREGA_MAGNET_MODE", "SET_STREGA_PARTIAL_OPENING", "SET_STREGA_FLUSHING"}
 
-func deferredRows(t *testing.T) []deferredRow {
-	t.Helper()
+// The inventory keeps deferredCommands as an empty list: no recognized
+// command is left pending by design, and the eleven former rows all reach a
+// writer.
+func TestSyncPendingDeferredInventory(t *testing.T) {
 	raw, err := os.ReadFile(dispatchInventory)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var inventory struct {
-		DeferredCommands []deferredRow `json:"deferredCommands"`
+		DeferredCommands *[]json.RawMessage `json:"deferredCommands"`
 	}
 	if err := json.Unmarshal(raw, &inventory); err != nil {
 		t.Fatal(err)
 	}
-	return inventory.DeferredCommands
-}
-
-// deferredCommand and the inventory name the same commands: a deleted row,
-// an added row or a dropped case fails here. Candidates are every
-// recognized command type plus the inventory's own.
-func TestSyncPendingDeferredInventory(t *testing.T) {
-	rows := deferredRows(t)
-	listed := map[string]bool{}
-	for _, r := range rows {
-		if listed[r.CommandType] {
-			t.Fatalf("%s listed twice", r.CommandType)
+	if inventory.DeferredCommands == nil || len(*inventory.DeferredCommands) != 0 {
+		t.Fatalf("deferredCommands %v, want []", inventory.DeferredCommands)
+	}
+	for _, kind := range settingsKinds {
+		if !settingsCommand(kind) {
+			t.Fatalf("%s has no writer", kind)
 		}
-		listed[r.CommandType] = true
-		if !strings.HasPrefix(r.Source, "de8abaa0:") || r.Owner == "" || !strings.Contains(r.Interim, "No fresh effect or success ACK") {
-			t.Fatalf("incomplete row %+v", r)
-		}
-	}
-	candidates := maps.Clone(listed)
-	for kind := range pendingRequiresDuration {
-		candidates[kind] = true
-	}
-	for _, kind := range []string{"REGISTER_DEVICE", "SYNC_LINKED_AUTH", "FORCE_EDGE_SYNC", "REBOOT", "REBOOT_DEVICE", "SET_FAN", "SET_SDI12_IDENTIFY"} {
-		candidates[kind] = true
-	}
-	var deferred []string
-	for kind := range candidates {
-		if deferredCommand(kind) {
-			deferred = append(deferred, kind)
-		}
-	}
-	slices.Sort(deferred)
-	want := slices.Sorted(maps.Keys(listed))
-	if len(want) != 11 || !slices.Equal(deferred, want) {
-		t.Fatalf("deferredCommand %v, inventory %v", deferred, want)
 	}
 }
 
-// Every deferred command from a stock poll gets no effect and no answer:
-// neither a fresh delivery nor one whose ID already holds a terminal
-// APPLIED answer, which Deduplicate Pending Command would replay in 0.9.
-// The stored rows stay as they were.
+// A settings delivery the bound answer does not admit gets no effect and no
+// answer: here no issuance UUID and no effect key, both for a fresh ID and
+// for one whose ID already holds a terminal APPLIED answer, which
+// Deduplicate Pending Command would replay in 0.9. The stored rows stay as
+// they were.
 func TestSyncPendingDeferredStockPoll(t *testing.T) {
 	d := newDispatchJobs(t)
 	var items, stored []string
-	for i, r := range deferredRows(t) {
+	for i, kind := range settingsKinds {
 		fresh, replay := 300+2*i, 301+2*i
 		for _, id := range []int{fresh, replay} {
-			items = append(items, fmt.Sprintf(`{"commandId":%d,"commandType":%q,"eventUuid":"d%d","aggregateType":"DEVICE","aggregateKey":"A840410000000001","payload":{"deviceEui":"A840410000000001","devEui":"A840410000000001","mode":1,"interval":20,"intervalMinutes":20,"enabled":true,"model":"GEN2","percentage":50,"duration_seconds":60}}`, id, r.CommandType, id))
+			items = append(items, fmt.Sprintf(`{"commandId":%d,"commandType":%q,"eventUuid":"d%d","aggregateType":"DEVICE","aggregateKey":"A840410000000001","payload":{"deviceEui":"A840410000000001","devEui":"A840410000000001","mode":1,"interval":20,"intervalMinutes":20,"enabled":true,"model":"GEN2","percentage":50,"duration_seconds":60}}`, id, kind, id))
 		}
-		detail := fmt.Sprintf(`{"commandId":%d,"eventUuid":"d%d","aggregateType":"DEVICE","aggregateKey":"A840410000000001","commandType":%q,"status":"ACKED","result":"APPLIED","appliedAt":"2026-01-01T00:00:00.000Z","requestedSyncVersion":null,"appliedSyncVersion":null,"duplicate":false,"reason":null,"detail":null}`, replay, replay, r.CommandType)
-		stored = append(stored, fmt.Sprintf(`('%d','A840410000000001',%q,'2026-01-01T00:00:00.000Z','APPLIED','%s')`, replay, r.CommandType, detail))
+		detail := fmt.Sprintf(`{"commandId":%d,"eventUuid":"d%d","aggregateType":"DEVICE","aggregateKey":"A840410000000001","commandType":%q,"status":"ACKED","result":"APPLIED","appliedAt":"2026-01-01T00:00:00.000Z","requestedSyncVersion":null,"appliedSyncVersion":null,"duplicate":false,"reason":null,"detail":null}`, replay, replay, kind)
+		stored = append(stored, fmt.Sprintf(`('%d','A840410000000001',%q,'2026-01-01T00:00:00.000Z','APPLIED','%s')`, replay, kind, detail))
 	}
 	historyRun(t, d.b, `INSERT INTO applied_commands(command_id,device_eui,command_type,applied_at,result,result_detail) VALUES `+strings.Join(stored, ","))
 	const ledger = `SELECT group_concat(command_id||result||result_detail,'|') FROM (SELECT * FROM applied_commands ORDER BY command_id)`
@@ -102,6 +79,75 @@ func TestSyncPendingDeferredStockPoll(t *testing.T) {
 		t.Fatal(n)
 	}
 	jwrWant(t, d.b.cloudJobs.prior(), "22", "lastPendingCommandCount")
+	t.Run("legacy rows", deferredLegacyRows)
+}
+
+// Pre-upgrade rows. 0.9 stored no effect key for the six sensor kinds,
+// INTERVAL and MAGNET, and the device UNKNOWN for the sensor kinds. After an
+// upgrade, an admitted same-ID redelivery (genuine issuance, bound key,
+// lease) of such a row stops at checkOwner: no answer, frame, downlink, log
+// or ledger change, on every poll until the cloud lets the command expire.
+// The PARTIAL and FLUSHING rows 0.9 wrote carry the key and device, and are
+// answered from the ledger with nothing sent.
+func deferredLegacyRows(t *testing.T) {
+	d := newDispatchJobs(t)
+	radio := startLoopbackRadio(t)
+	// The rows were written while this link stood (the terminal
+	// chronology check needs a parseable link time).
+	const at = "2026-01-01T12:00:00.000Z"
+	historyRun(t, d.b, "UPDATE users SET server_linked_at='2026-01-01T00:00:00.000Z' WHERE server_linked_at IS NOT NULL")
+	var items, rows, replays []string
+	stops := map[string]string{}
+	for i, kind := range settingsKinds {
+		if kind == stregaModelKind {
+			continue
+		}
+		id := 700 + i
+		device, key := dispatchDevice, "'"+settingsKey(kind, id)+"'"
+		switch kind {
+		case stregaIntervalKind, stregaMagnetKind:
+			key = "NULL"
+			stops[fmt.Sprint(id)] = "owner key mismatch"
+		case stregaPartialKind, stregaFlushingKind:
+		default:
+			device, key = "UNKNOWN", "NULL"
+			stops[fmt.Sprint(id)] = "owner device mismatch"
+		}
+		detail := fmt.Sprintf(`{"commandId":%d,"eventUuid":%q,"aggregateType":"DEVICE","aggregateKey":%q,"commandType":%q,"status":"ACKED","result":"APPLIED","appliedAt":%q,"requestedSyncVersion":7,"appliedSyncVersion":7,"duplicate":false,"reason":null,"detail":null}`,
+			id, settingsEvent(id), dispatchDevice, kind, at)
+		rows = append(rows, fmt.Sprintf(`('%d','%s',%q,%s,'%s','APPLIED','%s','edge')`, id, device, kind, key, at, detail))
+		if key != "NULL" {
+			replays = append(replays, "devices/"+jwrTestGateway+"/command_ack "+detail)
+		}
+		items = append(items, settingsItem(id, kind, settingsFields[kind]))
+	}
+	historyRun(t, d.b, `INSERT INTO applied_commands(command_id,device_eui,command_type,effect_key,applied_at,result,result_detail,originator) VALUES `+strings.Join(rows, ","))
+	const ledger = `SELECT group_concat(command_id||device_eui||ifnull(effect_key,'-')||result||result_detail,'|') FROM (SELECT * FROM applied_commands ORDER BY command_id)`
+	before := jwrDB(t, d.b, ledger)
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	d.serve("[" + strings.Join(items, ",") + "]")
+	for range 3 {
+		d.pollTick()
+	}
+	log.SetOutput(os.Stderr)
+	d.check(ledger, before)
+	d.check("SELECT count(*) FROM valve_actuation_expectations", "0")
+	d.check("SELECT count(*) FROM actuator_log", "0")
+	if radio.sent() != 0 {
+		t.Fatal("a legacy redelivery was sent")
+	}
+	for id, reason := range stops {
+		if n := strings.Count(logged.String(), "ordinary command="+id+" stopped: "+reason+"\n"); n != 3 {
+			t.Fatalf("command %s: %d stops (%s)\n%s", id, n, reason, logged.String())
+		}
+	}
+	// Only the keyed PARTIAL and FLUSHING rows answer, on every poll, with
+	// their stored answer unchanged; the stopped ids answer nothing.
+	if n := d.notices(); !slices.Equal(n, slices.Concat(replays, replays, replays)) {
+		t.Fatal(n)
+	}
 }
 
 // rebootDouble records the scheduled reboot; it never reboots anything.

@@ -14,8 +14,9 @@ package main
 //
 // buildSensorDownlink and sendSensorDownlink are lsn50-mode-downlink-fn. The
 // node also serves the cloud commands that reach it through
-// lsn50-mode-link-out-sync (item 8e); those carry a commandId and get an ACK
-// built from sensorDownlinkResult. A local command has no commandId and no ACK.
+// lsn50-mode-link-out-sync (sync_settings_dispatch.go); those carry a
+// commandId and get an ACK built from sensorDownlinkResult. A local command
+// has no commandId and no ACK.
 
 import (
 	"context"
@@ -530,16 +531,21 @@ func (b *backend) sendSensorDownlink(cmd jsvalue.Value) sensorDownlinkResult {
 		log.Printf("LSN50 downlink not built: %v", err)
 		return sensorDownlinkFailure("", err.Error())
 	}
+	b.publishSensorDownlink(result)
+	return result
+}
+
+// publishSensorDownlink is the node's mqtt out for a built result.
+func (b *backend) publishSensorDownlink(result sensorDownlinkResult) {
 	if result.topic == "" {
 		log.Printf("LSN50 downlink not sent: %s", result.reason)
-		return result
+		return
 	}
 	if b.ingest == nil {
 		log.Printf("LSN50 downlink not sent: no local MQTT client")
-		return result
+		return
 	}
 	if err := b.ingest.Publish(result.topic, result.payload); err != nil {
 		log.Printf("LSN50 downlink not sent: %v", err)
 	}
-	return result
 }

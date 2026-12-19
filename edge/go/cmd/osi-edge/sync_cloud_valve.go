@@ -366,7 +366,8 @@ func (b *backend) sendCloudValve(ctx context.Context, r cloudValveRequest, sourc
 	if r.kind == valveClose {
 		action = valveClose
 	}
-	options := valveDispatchOptions{cloud: &cloudValveClaim{kind: r.kind, effect: r.effect, logZone: logZone, claim: r.claim(source, clock)}}
+	options := valveDispatchOptions{cloud: &cloudValveClaim{kind: r.kind, effect: r.effect, logZone: logZone, claim: r.claim(source, clock),
+		seconds: int(math.Ceil(r.seconds/60)) * 60}}
 	if action == valveOpen {
 		options.actor = r.actor
 	}

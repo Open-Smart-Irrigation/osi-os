@@ -305,3 +305,34 @@ func nonActuatingValveFrame(port float64, frame []byte) bool {
 	}
 	return false
 }
+
+// actuatingValveEffect is osi-valve-control effects.js classifyEffect, lines
+// 77-89 at de8abaa0, for a frame the live encoder built (provenance
+// local_encoder, confirmed and encrypted false): CLOSE_ONLY, MAY_END_OPEN or
+// SELF_CLOSING_OPEN, with the encoded duration in seconds for the FPort 2
+// classes. Every other frame gives "", including a port that is not an
+// integer (line 77) and the settings rules after line 89, so a partial
+// opening on 27 or a flushing on 28 is not actuating here. The cloud STREGA
+// settings sender and dispatchValve's timed-open check share this one port.
+func actuatingValveEffect(port float64, frame []byte) (class string, seconds int) {
+	if len(frame) == 0 || !jsInteger(port) {
+		return "", 0
+	}
+	switch {
+	case port == 1 && len(frame) == 1 && frame[0] == 0x30:
+		return "CLOSE_ONLY", 0
+	case port == 1 && len(frame) == 1 && frame[0] == 0x31:
+		return "MAY_END_OPEN", 0
+	case port == 2 && len(frame) == 2 && frame[1] >= 1:
+		factor := map[byte]int{0x20: 1, 0x21: 1, 0x40: 60, 0x41: 60, 0x80: 3600, 0x81: 3600}[frame[0]]
+		switch {
+		case factor == 0:
+			return "", 0
+		case frame[0]&0x01 == 1:
+			return "SELF_CLOSING_OPEN", int(frame[1]) * factor
+		default:
+			return "MAY_END_OPEN", int(frame[1]) * factor
+		}
+	}
+	return "", 0
+}
