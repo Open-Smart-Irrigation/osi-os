@@ -102,10 +102,11 @@ failing test proves the change. Keeping it as a permanent test is a separate
 decision. A throwaway test or script that fails before the fix for the stated
 reason and passes after it is valid proof. Keep it as a regression test only when
 it guards a realistic failure that the existing checks miss. Always keep behaviour
-tests for a risk class and tests of fail-closed guards. Delete the
-rest once the proof is recorded. The PR records the command, its input, and the
-output before and after the fix, so a reviewer can reproduce the proof.
-`Tests kept: none` is a valid entry.
+tests for a risk class and tests of fail-closed guards. Before deleting a
+throwaway test or script, include its full contents and the command to run it
+in the PR, or give a self-contained command. Record the setup, input and output
+for both revisions so a reviewer can reproduce the proof after cleanup.
+If no test meets the retention rules, record `Tests kept: none`.
 
 **Independent verification, never by the author.** Before any PR: a verifier who did
 not write the code re-runs every gate fresh, diffs the branch hunk-by-hunk against
