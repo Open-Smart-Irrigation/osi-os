@@ -76,11 +76,11 @@ subtle aggregation bug nobody had reported.
 execute verbatim is not a plan. Exact file paths, complete code in every step, exact
 commands with expected output, and the commit sequence. "Add appropriate error
 handling" is a planning failure. Commit the plan to `docs/superpowers/plans/` with
-the work; while the work is active, the plan is its reviewable design record. When
-the work is complete, the plan moves out to the maintainers' archive under the
+the work. While the work is active, the plan is its reviewable design record. When
+the work is complete, the plan moves to the maintainers' archive under the
 retention rules in `docs/superpowers/README.md`, and the definition of done (§8)
-checks that it did. Run output and receipts go in the PR body, not in results or
-evidence JSON committed next to the plan.
+checks that move. Run output and receipts belong in the PR body. Do not commit them
+as results or evidence JSON next to the plan.
 
 **Adversarial review before execution.** A second mind (a fresh agent or colleague,
 never the author) reads the plan with the mandate *hunt for flaws*, verifying every
@@ -97,14 +97,15 @@ reason*, implement, watch it pass. If actual output differs from the plan's
 Expected, STOP and report — do not improvise a different fix mid-execution. (Trivial
 line-number drift is fine; find code by content.)
 
-**Prove every behaviour change; keep only the tests that earn a place.** That
-failing test is proof, and proof is not automatically a permanent test. A throwaway
-test or script that fails before the fix for the stated reason and passes after it
-is valid proof. Keep it as a regression test only when it guards a realistic
-failure that the existing checks miss. Behaviour tests for a risk class always meet
-that bar, and so do fail-closed guards: keep them. Delete the rest once the proof
-is recorded. The PR records how to reproduce the proof: the command, its input,
-and the output before and after the fix. `Tests kept: none` is a valid entry.
+**Prove every behaviour change, and keep only the tests that earn a place.** That
+failing test proves the change. Keeping it as a permanent test is a separate
+decision. A throwaway test or script that fails before the fix for the stated
+reason and passes after it is valid proof. Keep it as a regression test only when
+it guards a realistic failure that the existing checks miss. Always keep behaviour
+tests for a risk class and fail-closed guards, since they meet that bar. Delete the
+rest once the proof is recorded. The PR records the command, its input, and the
+output before and after the fix, so a reviewer can reproduce the proof.
+`Tests kept: none` is a valid entry.
 
 **Independent verification, never by the author.** Before any PR: a verifier who did
 not write the code re-runs every gate fresh, diffs the branch hunk-by-hunk against
@@ -169,15 +170,15 @@ down where the next person will trip.
   changes it casually. When you *intend* the change, update the pin in the same
   commit with a message saying why.
 - **One version per golden fixture, kept small.** When the expected output changes
-  on purpose, update the fixture in place in the same commit and say why; Git keeps
+  on purpose, update the fixture in place in the same commit and say why. Git keeps
   the old version. Do not add a write-once second fixture beside it, or a copy per
   runtime version that holds the same bytes. Prefer a few small cases a reviewer can
   read. When a check needs large expected output, generate it at test time from an
-  independent oracle (the legacy code path, a second implementation, a reference
-  formula) instead of committing recorded output. Commit no results or evidence
-  JSON; that belongs in the PR body. The 0.9 daily-scheduler extraction committed
-  6.5 MB of oracles, including two byte-identical pairs of 1.3 MB and 1.6 MB files,
-  one per Node-RED version.
+  independent oracle such as the legacy code path, a second implementation or a
+  reference formula, and leave the recorded output out of the repository. Results
+  and evidence JSON go in the PR body and stay out of the repository too. The 0.9
+  daily-scheduler extraction committed 6.5 MB of oracles, including two
+  byte-identical pairs of 1.3 MB and 1.6 MB files, one per Node-RED version.
 - **A guard proves only what it scans — its scope silently becomes the fix's scope.**
   A page-shell guard that globbed `src/pages` went green while the reported defect
   was still live in `src/components`, because the page rendered a *second* viewport
@@ -217,10 +218,12 @@ down where the next person will trip.
   `--onto origin/main <old-base-sha>` → retarget the child to `main` → push with
   `--force-with-lease` → merge child → then delete the base branch. Retarget
   before the push. Every `pull_request` workflow in `.github/workflows/` filters
-  on base `main`, so a push while the child still targets the old base runs none of
-  them, and the retarget afterwards sends only an `edited` event, which only
-  `doc-hygiene.yml` listens for. Required checks then never start on that head.
-  After the push, confirm the checks ran on the pushed head.
+  on the base branch, and none of those filters names a feature branch. A push
+  while the child still targets the old base therefore starts none of them. A
+  retarget after the push sends an `edited` event, and of those workflows only
+  `doc-hygiene.yml` runs on `edited`. The retarget alone does not start the full
+  required suite on that head. After the push, confirm the checks ran on the
+  pushed head.
 - **Isolation:** feature work in worktrees; never switch a checkout a human is
   actively using; never branch from a local main that carries someone's unpushed
   commits — branch from `origin/main`.
@@ -301,20 +304,28 @@ down where the next person will trip.
 
 ## 8. Definition of done
 
-A change is done when: the issue's claim was re-verified against reality; the plan
-and its review (required for a risk class) were committed while the work was
-active, and the PR that completes the work moves them to the maintainers' archive
-unless a retention rule in `docs/superpowers/README.md` still keeps them; every
-behaviour change has proof that failed before the change and passed after it,
-recorded in the PR so a reviewer can reproduce it; risk-class behaviour tests,
-fail-closed guards and regression tests for realistic failures the existing checks
-miss are kept, and disposable repro is deleted; no results or evidence JSON is
-committed; every gate is green *as re-run independently of the author* (CI, the
-local CI harness, or a non-author verifier); **a user can actually reach the
-behaviour** — a fully-tested component that nothing mounts is zero delivered
-capability, and its suite is green precisely because nothing exercises it; both
-profiles/seeds are in parity where applicable; the PR body carries root cause,
-tradeoffs, and evidence; stale docs and memory touched by the change are corrected;
-and follow-ups you chose not to do are filed as issues, not left as silences.
+A change is done when every item below holds.
+
+- The issue's claim was re-verified against reality.
+- For a risk class, the plan and its review were committed while the work was
+  active.
+- For a risk class, the PR that completes the work moves the plan and its review
+  to the maintainers' archive, unless another file still refers to them or another
+  retention rule in `docs/superpowers/README.md` keeps them.
+- Every behaviour change has proof that failed before the change and passed after
+  it, recorded in the PR so a reviewer can reproduce it.
+- Risk-class behaviour tests, fail-closed guards and regression tests for realistic
+  failures the existing checks miss are kept.
+- Disposable repro is deleted.
+- No results or evidence JSON is committed.
+- Every gate is green *as re-run independently of the author* by CI, the local CI
+  harness, or a non-author verifier.
+- **A user can actually reach the behaviour.** A fully-tested component that
+  nothing mounts is zero delivered capability, and its suite is green precisely
+  because nothing exercises it.
+- Both profiles and seeds are in parity where applicable.
+- The PR body carries root cause, tradeoffs, and evidence.
+- Stale docs and memory touched by the change are corrected.
+- Follow-ups you chose not to do are filed as issues.
 
 Anything less is work in progress wearing a green checkmark.
