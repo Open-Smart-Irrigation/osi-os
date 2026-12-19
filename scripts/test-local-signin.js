@@ -536,11 +536,13 @@ for (const profile of PROFILES) {
     assert.equal(await gateDecision(g, pending, 'POST', '/api/valve/A840410000000001'), REFUSED);
     assert.equal(await gateDecision(g, pending, 'GET', '/api/me'), 'allowed');
     assert.equal(await gateDecision(g, pending, 'POST', '/auth/login'), 'allowed');
+    await new Promise((resolve) => setTimeout(resolve, 2));
     const changed = await g.login({ username: 'first-owner', password: 'synthetic-old-value-1', newPassword: 'chosen-pass-42' });
     assert.equal(changed.payload.passwordChange, 'changed');
     assert.deepEqual(Object.keys(tokenClaims(changed.payload.token)), ORDINARY_CLAIMS);
     assert.equal(await gateDecision(g, changed.payload.token, 'GET', '/api/devices'), 'allowed');
-    assert.equal(await gateDecision(g, pending, 'GET', '/api/devices'), REFUSED, 'the earlier step token stays restricted');
+    assert.equal(await gateDecision(g, pending, 'GET', '/api/devices'), '401 Unauthorized', 'the earlier step token is revoked by the password change');
+    assert.equal(await gateDecision(g, pending, 'GET', '/api/me'), '401 Unauthorized', 'the earlier step token is also revoked on /api/me');
     const later = await g.login({ username: 'first-owner', password: 'chosen-pass-42' });
     assert.deepEqual(Object.keys(tokenClaims(later.payload.token)), ORDINARY_CLAIMS);
   });

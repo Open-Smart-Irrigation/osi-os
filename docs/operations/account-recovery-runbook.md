@@ -12,11 +12,13 @@ If only the browser session was lost, sign in again as the existing enabled admi
 
 ## Session compromise
 
-Password reset, Node-RED restart and disable/reset/re-enable do not revoke an issued bearer token. While an account is disabled or missing, the gate in `settings.js` answers its token with 401 `Unauthorized` on every route that asks for a token, with scoped access on or off. Sign-in, registration, `GET /api/system/features` and `OPTIONS` requests do not read the account. Re-enabling the account makes the same unexpired token work again. Tokens normally expire seven days after issuance. If the gate cannot read the account or the signing secret, signed requests answer 503 `account_check_unavailable` and Node-RED logs a line starting `[osi-sign-in] ERROR account check failed`.
+Resetting a local password, changing a password at sign-in, changing an account's role, re-enabling an account, applying a cloud scoped-access user update or password reset, or running `scripts/account-recovery.js` (`promote`, `restore`, `undo-backfill`) updates `users.updated_at` and ends bearer tokens issued before that timestamp. On every route that asks for a bearer token, in both scoped-access modes, the gate in `settings.js` answers 401 `Unauthorized` for disabled accounts, missing accounts, signed tokens without a numeric `iat`, and tokens whose `iat` is earlier than `users.updated_at`. Sign-in, registration, `GET /api/system/features` and `OPTIONS` requests do not read the account. Tokens expire seven days after issuance.
 
-With scoped access off, `POST /auth/login` still issues a token to a disabled account. The other routes refuse that token, so the GUI signs in and is signed out again on its first request. Refusing that sign-in is a separate change that the owner has to decide.
+If the gate cannot read the account or the signing secret, signed requests answer 503 `account_check_unavailable` and Node-RED logs a line starting `[osi-sign-in] ERROR account check failed`. If `users.updated_at` is null, unparseable, or later than the gateway's current clock (for example after a power loss before NTP sync), the gate logs one line starting `[osi-sign-in] WARN` and skips only the timestamp check; signature, expiry, `disabled_at` and the sign-in password step still apply.
 
-For suspected compromise keep the affected account disabled, retain network containment, and recover administration with a different verified account. Do not re-enable it as a revocation step. Session revocation is tracked in [#520](https://github.com/Open-Smart-Irrigation/osi-os/issues/520) and requires a separate change across token consumers. This procedure does not prescribe signing-key rotation.
+Some paths do not update `users.updated_at` and therefore do not end earlier sessions: Node-RED restarts, `SYNC_LINKED_AUTH` cloud password/verifier updates, and account link or unlink (`osi-installation-helper`). Those linked-account paths remain deferred under [#520](https://github.com/Open-Smart-Irrigation/osi-os/issues/520). With scoped access off, `POST /auth/login` still issues a token to a disabled account; protected routes refuse it, so the GUI signs in and is signed out on its first request.
+
+For suspected compromise keep the affected account disabled while investigating, retain network containment, and recover administration with a different verified account. Re-enabling a local account or resetting its password now ends tokens issued earlier, and a fresh sign-in is required afterward. This procedure does not prescribe signing-key rotation.
 
 ## Prepare an existing gateway for scoped access
 
@@ -58,7 +60,7 @@ Create a mode-0600 JSON specification in the private maintenance directory. Copy
 }
 ```
 
-`promote` accepts an enabled researcher/viewer with usable, trusted credentials and sessions. It changes only role, timestamp and version. Existing tokens for that identity gain the new role too. Missing UUIDs or nonpositive/unknown versions require separate identity repair; the tool refuses them.
+`promote` accepts an enabled researcher/viewer with usable, trusted credentials. It changes role, timestamp and version. Updating `updated_at` ends earlier bearer tokens for that identity, so the user must sign in again after maintenance. Missing UUIDs or nonpositive/unknown versions require separate identity repair; the tool refuses them.
 
 `restore` uses the same complete expected identity with `role` admin and the exact existing `disabled_at` string. Use it only after resolving the reason that one account was disabled and verifying credential/session safety. It clears that disabled timestamp, updates the mutation timestamp and increments the version. It never restores all disabled accounts.
 
