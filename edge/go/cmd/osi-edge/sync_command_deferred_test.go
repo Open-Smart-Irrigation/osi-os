@@ -58,7 +58,7 @@ func TestSyncPendingDeferredInventory(t *testing.T) {
 	for kind := range pendingRequiresDuration {
 		candidates[kind] = true
 	}
-	for _, kind := range []string{"REGISTER_DEVICE", "SYNC_LINKED_AUTH", "REBOOT", "REBOOT_DEVICE", "SET_FAN", "SET_SDI12_IDENTIFY"} {
+	for _, kind := range []string{"REGISTER_DEVICE", "SYNC_LINKED_AUTH", "FORCE_EDGE_SYNC", "REBOOT", "REBOOT_DEVICE", "SET_FAN", "SET_SDI12_IDENTIFY"} {
 		candidates[kind] = true
 	}
 	var deferred []string
@@ -69,7 +69,7 @@ func TestSyncPendingDeferredInventory(t *testing.T) {
 	}
 	slices.Sort(deferred)
 	want := slices.Sorted(maps.Keys(listed))
-	if len(want) != 12 || !slices.Equal(deferred, want) {
+	if len(want) != 11 || !slices.Equal(deferred, want) {
 		t.Fatalf("deferredCommand %v, inventory %v", deferred, want)
 	}
 }
@@ -101,7 +101,7 @@ func TestSyncPendingDeferredStockPoll(t *testing.T) {
 	if n := d.notices(); len(n) != 0 {
 		t.Fatal(n)
 	}
-	jwrWant(t, d.b.cloudJobs.prior(), "24", "lastPendingCommandCount")
+	jwrWant(t, d.b.cloudJobs.prior(), "22", "lastPendingCommandCount")
 }
 
 // rebootDouble records the scheduled reboot; it never reboots anything.

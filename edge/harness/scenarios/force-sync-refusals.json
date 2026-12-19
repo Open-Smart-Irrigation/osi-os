@@ -1,0 +1,68 @@
+{
+  "name": "force-sync-refusals",
+  "description": "POST /api/sync/force refusals before any cloud request, recorded in legacy and scoped mode: no token, a malformed and an expired bearer, no linked account, a linked account on a gateway whose identity is not ready, and (scoped) a non-admin. Synthetic users only; the linked address is never contacted.",
+  "steps": [
+    {
+      "id": "seed",
+      "sql": "INSERT INTO users(id,username,password_hash,created_at,updated_at,role,user_uuid) VALUES\n(501,'location-owner','synthetic-unused','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','admin','synthetic-location-owner');"
+    },
+    {
+      "id": "no-token",
+      "http": {
+        "method": "POST",
+        "path": "/api/sync/force"
+      }
+    },
+    {
+      "id": "invalid-bearer",
+      "http": {
+        "method": "POST",
+        "path": "/api/sync/force",
+        "auth": "Bearer a.b.c"
+      }
+    },
+    {
+      "id": "expired-bearer",
+      "http": {
+        "method": "POST",
+        "path": "/api/sync/force",
+        "auth": "Bearer eyJ1c2VySWQiOjUwMSwidXNlcm5hbWUiOiJsb2NhdGlvbi1vd25lciIsImV4cCI6MX0.y4aAA7Pd4q8M4_RwHaGrYVTkjDLk2MqRUKOPjUYqy_g"
+      }
+    },
+    {
+      "id": "unlinked",
+      "why": "A local account has no linked OSI Server account.",
+      "http": {
+        "method": "POST",
+        "path": "/api/sync/force",
+        "auth": "Bearer eyJ1c2VySWQiOjUwMSwidXNlcm5hbWUiOiJsb2NhdGlvbi1vd25lciJ9.nQJcZ2gu3VOuhBPjhjsqUpeVH2p81SoCzvTKZgblddE"
+      }
+    },
+    {
+      "id": "link",
+      "sql": "UPDATE users SET auth_mode='server',server_url='https://cloud.invalid',server_sync_token=NULL WHERE id=501;"
+    },
+    {
+      "id": "identity-not-ready",
+      "why": "Linked, but the harness gateway has no stable identity: the identity preflight refuses (503) before any request.",
+      "http": {
+        "method": "POST",
+        "path": "/api/sync/force",
+        "auth": "Bearer eyJ1c2VySWQiOjUwMSwidXNlcm5hbWUiOiJsb2NhdGlvbi1vd25lciJ9.nQJcZ2gu3VOuhBPjhjsqUpeVH2p81SoCzvTKZgblddE"
+      }
+    },
+    {
+      "id": "demote",
+      "sql": "UPDATE users SET role='researcher' WHERE id=501;"
+    },
+    {
+      "id": "non-admin",
+      "why": "Scoped: only an admin may sync (403). Legacy has no role check and reaches the identity refusal.",
+      "http": {
+        "method": "POST",
+        "path": "/api/sync/force",
+        "auth": "Bearer eyJ1c2VySWQiOjUwMSwidXNlcm5hbWUiOiJsb2NhdGlvbi1vd25lciJ9.nQJcZ2gu3VOuhBPjhjsqUpeVH2p81SoCzvTKZgblddE"
+      }
+    }
+  ]
+}

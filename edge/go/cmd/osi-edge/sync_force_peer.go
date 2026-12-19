@@ -19,7 +19,10 @@ func (x *forceCycle) transaction(fn func(*farmConn) error) error {
 	d := &x.outboxDelivery
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if x.generation != d.generation || x.accountChanges.active.Load() {
+	// The lease generation fences a later delivery; the account generation
+	// and the sync_state epoch fence a committed account change, which a
+	// relink to the same peer leaves otherwise invisible here.
+	if x.generation != d.generation || x.accountChanges.active.Load() || !x.fence.accountCurrent() || (x.cloudJobs != nil && !x.cloudJobs.inEpoch(x.epoch)) {
 		return errForceStale
 	}
 	return x.db.withImmediateTx(x.ctx, fn)

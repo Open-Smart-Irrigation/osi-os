@@ -82,12 +82,6 @@
   ],
   "deferredCommands": [
     {
-      "commandType": "FORCE_EDGE_SYNC",
-      "source": "de8abaa0:conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-routing.js:270",
-      "owner": "force sync after item 5",
-      "interim": "No fresh effect or success ACK. Leave the command pending."
-    },
-    {
       "commandType": "SET_LSN50_MODE",
       "source": "de8abaa0:conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-routing.js:5",
       "owner": "item 8",
@@ -5835,10 +5829,10 @@
         },
         {
           "id": "deferred",
-          "what": "The 12 deferred command types (FORCE_EDGE_SYNC; the LSN50, KIWI and STREGA configuration downlinks) get no effect and no answer, not even a stored one, and stay pending in the cloud; deferredCommands lists them",
+          "what": "The 11 deferred command types (the LSN50, KIWI and STREGA configuration downlinks) get no effect and no answer, not even a stored one, and stay pending in the cloud; deferredCommands lists them",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-routing.js:5",
           "jsExcerpt": "if (commandType === 'SET_LSN50_MODE') {",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:191",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:190",
           "goExcerpt": "func deferredCommand(kind string) bool {",
           "order": 4,
           "probes": [
@@ -5937,7 +5931,7 @@
           "what": "A cancel redelivery replays its own stored answer with no second effect; a cancel under another command's ID, or a keyed row whose type, device or key differ, gets no answer",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ledger/index.js:698",
           "jsExcerpt": "async function deduplicatePendingCommandInTransaction(tx, envelope, runtime) {",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:497",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:502",
           "goExcerpt": "func (b *backend) unboundLedgerRow(ctx context.Context, env jsvalue.Value) bool {",
           "order": 5,
           "probes": [
@@ -6066,7 +6060,7 @@
           "what": "A verified REGISTER_DEVICE provisions the device through the existing registration and account guards, then answers; a peer change first answers nothing",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:6099",
           "jsExcerpt": "var cloudUserId = Number(params.cloudUserId || cmd.cloudUserId || cmd.userId || 0);",
-          "go": "edge/go/cmd/osi-edge/sync_cloud_special.go:315",
+          "go": "edge/go/cmd/osi-edge/sync_cloud_special.go:342",
           "goExcerpt": "func (b *backend) cloudRegisterDevice(",
           "order": 1,
           "probes": [
@@ -6078,6 +6072,76 @@
           "status": "ok",
           "finding": "item 5 (cloud pending-command dispatch)",
           "effect": "device-create"
+        }
+      ]
+    },
+    {
+      "id": "sync-pending-force",
+      "rows": [],
+      "entry": {
+        "kind": "timer",
+        "name": "sync-pending-commands",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:217",
+        "goExcerpt": "func (b *backend) syncPendingTick("
+      },
+      "effects": [
+        "cloud-mqtt",
+        "cloud-http"
+      ],
+      "boundary": "FORCE_EDGE_SYNC (cs-reg-cloud-fn and Run Force Sync's internal input): one special answer, then one manual sync for cloudUserId used as a local users.id, in its own goroutine, over the shared gated cloud transport and the stored sync token.",
+      "checks": [
+        {
+          "id": "force-answer",
+          "what": "A FORCE_EDGE_SYNC without a positive cloudUserId answers FAILED (retryable, no ledger row) and runs nothing; otherwise it answers SUCCESS (APPLIED, state QUEUED_LOCAL_SYNC) and a redelivery replays the answer and runs nothing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:6099",
+          "jsExcerpt": "if (commandType === 'FORCE_EDGE_SYNC') {",
+          "go": "edge/go/cmd/osi-edge/sync_cloud_special.go:185",
+          "goExcerpt": "func (b *backend) cloudForceSync(",
+          "order": 1,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestSyncPendingStockForce",
+            "go:edge/go/cmd/osi-edge#TestSyncPendingForceUser"
+          ],
+          "status": "ok",
+          "finding": "force sync batch (FORCE_EDGE_SYNC and POST /api/sync/force)",
+          "effect": "cloud-mqtt"
+        },
+        {
+          "id": "force-run",
+          "what": "The manual sync starts only after the answer and its ledger row are committed, in its own goroutine; it looks up cloudUserId as users.id (a different local id finds no linked account: logged, no request); a run or outbox delivery in progress skips it with a log line; a FORCE_EDGE_SYNC its own poll fetches replays the stored answer and starts no second run; the run carries the account generation of the poll that delivered the command, so an account change between the answer and the run refuses it",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:7132",
+          "jsExcerpt": "const internalForceSync = !!msg._forceSyncInternal;",
+          "go": "edge/go/cmd/osi-edge/sync_force.go:336",
+          "goExcerpt": "func (b *backend) startInternalForce(",
+          "order": 2,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestSyncPendingStockForce",
+            "go:edge/go/cmd/osi-edge#TestSyncPendingForceUser",
+            "go:edge/go/cmd/osi-edge#TestSyncPendingForceBusy",
+            "go:edge/go/cmd/osi-edge#TestCloudSyncProofForce",
+            "go:edge/go/cmd/osi-edge#TestSyncPendingForceAccountGap"
+          ],
+          "status": "ok",
+          "finding": "force sync batch (FORCE_EDGE_SYNC and POST /api/sync/force)",
+          "effect": "cloud-http",
+          "note": "Known difference (0.9 defect kept for 1.0, CTO c41a2ed): the internal run reads cloudUserId as a local users.id (sync-force-build :729), so where the two ids differ the command answers SUCCESS and nothing syncs. Go adds no zone-command coalesce ping (F128 settled: only downstream zone commands ping in 0.9)."
+        },
+        {
+          "id": "force-dispatch-serial",
+          "what": "The timer poll and a manual sync that fetched the same command ID dispatch one at a time (commandDispatch around dispatchPolled only): a bound valve command and a ledgerless REGISTER_DEVICE each take one effect and one answer; no lock is held across the internal run",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:7132",
+          "jsExcerpt": "const queueablePendingCommands = pendingCommands.filter((cmd) => String((cmd || {}).commandType || '').trim().toUpperCase() !== 'FORCE_EDGE_SYNC');",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:216",
+          "goExcerpt": "\tb.commandDispatch.Lock()",
+          "order": 3,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestSyncForceDispatchRaceBound",
+            "go:edge/go/cmd/osi-edge#TestSyncForceDispatchRaceLedgerless"
+          ],
+          "status": "ok",
+          "finding": "force sync batch (FORCE_EDGE_SYNC and POST /api/sync/force)",
+          "effect": "cloud-mqtt",
+          "note": "0.9 runs one Node-RED event loop, so the two paths could not interleave inside a writer. Without the lock, Go ran a ledgerless REGISTER_DEVICE twice and the second run deleted the device the first was provisioning; the lock covers dispatchPolled only."
         }
       ]
     },
@@ -6100,7 +6164,7 @@
           "what": "SET_FAN clamps the speed to 0..255, writes it, and answers raw then durable (Route Command output 3)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-routing.js:245",
           "jsExcerpt": "if (commandType === 'SET_FAN') {",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:426",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:431",
           "goExcerpt": "func (b *backend) cloudFan(ctx context.Context, cmd jsvalue.Value) (jsvalue.Value, error) {",
           "order": 1,
           "probe": "go:edge/go/cmd/osi-edge#TestSyncPendingStockFan",
@@ -6177,7 +6241,7 @@
           "note": "Known difference (legacy order, ruled): 0.9 arms setTimeout, then publishes the raw answer, then Queue REST Command ACK records it. Go commits the APPLIED ledger row and its outbox answer first, then schedules, then publishes raw and durable; a failed commit publishes nothing and schedules nothing.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:460",
+              "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:465",
               "excerpt": "func (b *backend) cloudReboot(ctx context.Context, peer dispatchPeer, cmd jsvalue.Value, clock func() time.Time) error {"
             }
           ],
@@ -7590,6 +7654,118 @@
           "probe": "go:edge/go/cmd/osi-edge#TestZoneSettingsRainSource/reprojects_thirty_days",
           "status": "ok",
           "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "sync-force",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/sync/force",
+        "aliases": [],
+        "go": "edge/go/cmd/osi-edge/sync_force.go:111",
+        "goExcerpt": "func (b *backend) manualSync("
+      },
+      "effects": [
+        "cloud-http",
+        "cloud-mqtt",
+        "outbox",
+        "history",
+        "enqueue",
+        "flush",
+        "device-create",
+        "device-keys",
+        "device-update",
+        "device-delete",
+        "file-write",
+        "local-mqtt",
+        "reboot"
+      ],
+      "boundary": "Run Force Sync for the caller's linked account: token refresh (a rotated token is stored: outbox through the users trigger), bootstrap, outbox delivery and one pending-command poll over the shared gated transport. Refusals send nothing. The queued commands go after the response to the same dispatcher as the timer poll, so every effect of the sync-pending-* entries is reachable here; their checks hold unchanged.",
+      "checks": [
+        {
+          "id": "bearer",
+          "what": "Bearer token present, well formed and unexpired; legacy answers each refusal with Auth Error Response's status and one message, scoped with the admin guard's",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:7132",
+          "jsExcerpt": "  : verifyBearer(msg.req?.headers?.authorization);",
+          "go": "edge/go/cmd/osi-edge/sync_force.go:128",
+          "goExcerpt": "message(w, failure.Status, \"Authentication request failed\")",
+          "order": 1,
+          "probes": [
+            "edge/harness/scenarios/force-sync-refusals.json#no-token",
+            "edge/harness/scenarios/force-sync-refusals.json#invalid-bearer",
+            "edge/harness/scenarios/force-sync-refusals.json#expired-bearer"
+          ],
+          "status": "ok",
+          "finding": "force sync batch (FORCE_EDGE_SYNC and POST /api/sync/force)"
+        },
+        {
+          "id": "admin",
+          "what": "Scoped: only a gateway admin may sync",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:7073",
+          "jsExcerpt": "node.error('force-sync admin guard: helpers unavailable: ' + detail, msg);",
+          "go": "edge/go/cmd/osi-edge/sync_force.go:133",
+          "goExcerpt": "if issue := b.gatewayLocationAdmin(ctx, session); issue != nil {",
+          "order": 2,
+          "probes": [
+            "edge/harness/scenarios/force-sync-refusals.json#non-admin"
+          ],
+          "status": "ok",
+          "finding": "force sync batch (FORCE_EDGE_SYNC and POST /api/sync/force)"
+        },
+        {
+          "id": "linked",
+          "what": "The caller needs a linked server account (400), a stable gateway identity (503) and a stored sync token (400) before any request; every later write of the run (rotated token, bootstrap cursor, outbox marks, poll state) also needs the outbox lease generation, the account generation and the sync_state epoch unchanged, so a relink to the same peer, with or without a current link row, leaves nothing written",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:7132",
+          "jsExcerpt": "    msg.payload = { error: 'No linked OSI Server account found for manual sync' };",
+          "go": "edge/go/cmd/osi-edge/sync_force.go:200",
+          "goExcerpt": "return refuse(400, \"No linked OSI Server account found for manual sync\")",
+          "order": 3,
+          "probes": [
+            "edge/harness/scenarios/force-sync-refusals.json#unlinked",
+            "edge/harness/scenarios/force-sync-refusals.json#identity-not-ready",
+            "go:edge/go/cmd/osi-edge#TestSyncForceRouteGuard",
+            "go:edge/go/cmd/osi-edge#TestSyncForceRouteAccountFence"
+          ],
+          "status": "ok",
+          "finding": "force sync batch (FORCE_EDGE_SYNC and POST /api/sync/force)",
+          "effect": "outbox"
+        },
+        {
+          "id": "busy",
+          "what": "A manual sync or outbox delivery in progress answers 409 Sync already in progress and sends nothing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:7132",
+          "jsExcerpt": "const internalForceSync = !!msg._forceSyncInternal;",
+          "go": "edge/go/cmd/osi-edge/sync_force.go:195",
+          "goExcerpt": "return refuse(409, \"Sync already in progress\")",
+          "order": 4,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestSyncForceRouteLease"
+          ],
+          "status": "ok",
+          "finding": "force sync batch (FORCE_EDGE_SYNC and POST /api/sync/force)",
+          "note": "Known difference (CTO c41a2ed): 0.9 has no run lock and may run beside the outbox timer; Go claims the outbox lease and answers 409."
+        },
+        {
+          "id": "dispatch",
+          "what": "The response ends first (exact Content-Length, flushed), as sync-force-response answers before output 2; then the queued commands go to the dispatcher in cloud order while the caller is still the verified peer with no account change (fence and sync_state epoch); work_request_status is refused as an unregistered type; a client that disconnects during the run cancels it and nothing is dispatched, one that disconnects after the response does not stop the dispatch",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:7132",
+          "jsExcerpt": "const queueablePendingCommands = pendingCommands.filter((cmd) => String((cmd || {}).commandType || '').trim().toUpperCase() !== 'FORCE_EDGE_SYNC');",
+          "go": "edge/go/cmd/osi-edge/sync_force.go:297",
+          "goExcerpt": "func (b *backend) dispatchForced(",
+          "order": 5,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestSyncForceRouteDispatch",
+            "go:edge/go/cmd/osi-edge#TestSyncForceRouteResponseBeforeDispatch",
+            "go:edge/go/cmd/osi-edge#TestSyncForceRouteDispatchStale",
+            "go:edge/go/cmd/osi-edge#TestSyncForceRouteCancel",
+            "go:edge/go/cmd/osi-edge#TestCloudSyncProofForce"
+          ],
+          "status": "ok",
+          "finding": "force sync batch (FORCE_EDGE_SYNC and POST /api/sync/force)",
+          "effect": "cloud-mqtt",
+          "note": "Known difference (CTO c41a2ed): the run follows the request context, so a disconnect cancels it; 0.9 finishes the run."
         }
       ]
     }

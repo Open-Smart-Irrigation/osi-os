@@ -86,7 +86,7 @@ func TestSyncForceRouteGuard(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 	h.b.forceSync = f
-	h.runForce("", 401, cycleUnexpected)
+	jwrWant(t, h.runForce("", 401, cycleUnexpected), `{"message":"Unauthorized"}`)
 	h.runForce("Bearer malformed", 401, cycleUnexpected)
 	jwrWant(t, h.runForce(h.collab, 403, cycleUnexpected), `{"message":"Forbidden"}`)
 	h.b.historyExec(t, "UPDATE users SET auth_mode='local' WHERE id=1")
@@ -96,6 +96,10 @@ func TestSyncForceRouteGuard(t *testing.T) {
 	h.b.accountChanges.io.(*unlinkRecorder).queued = true
 	h.runForce(h.admin, 503, cycleUnexpected)
 	h.check("SELECT peer_capabilities_request_id FROM sync_link_state WHERE peer_node='cloud'", "n")
+	// Legacy: Auth Error Response's one message for every bearer refusal.
+	t.Setenv("OSI_SCOPED_ACCESS", "0")
+	jwrWant(t, h.runForce("", 401, cycleUnexpected), `{"message":"Authentication request failed"}`)
+	jwrWant(t, h.runForce("Bearer malformed", 401, cycleUnexpected), `{"message":"Authentication request failed"}`)
 }
 
 func TestSyncForceRouteCaller(t *testing.T) {

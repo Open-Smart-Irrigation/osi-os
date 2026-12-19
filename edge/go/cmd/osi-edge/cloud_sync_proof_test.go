@@ -30,7 +30,8 @@ const proofToken = "fixture-new" // the sync token linkAccepted issues
 const proofRotated = "fixture-rotated"
 
 // proofCloud records every request it receives and answers the link, the
-// bootstrap, the outbox, the pending-command poll and the ACK flush.
+// token refresh, the bootstrap, the outbox, the pending-command poll and the
+// ACK flush.
 // Anything else is 404.
 type proofCloud struct {
 	t        *testing.T
@@ -108,6 +109,8 @@ func (c *proofCloud) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "POST" && r.URL.Path == bootstrapPath:
 		reply(200, `{"success":true,"token":"`+proofRotated+`"}`)
+	case r.Method == "POST" && r.URL.Path == "/auth/refresh-sync":
+		reply(200, `{"token":"`+proofRotated+`"}`)
 	case r.Method == "POST" && r.URL.Path == cyclePath:
 		var results []string
 		for _, event := range v.Get("events").List {

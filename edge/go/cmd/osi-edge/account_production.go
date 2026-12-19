@@ -436,6 +436,9 @@ func (b *backend) wireCloud(database string, roots *x509.CertPool) {
 		operationID: uuid.NewString,
 	}
 	b.cloudJobs = &cloudJobs{transport: transport, clock: time.Now}
+	// POST /api/sync/force and FORCE_EDGE_SYNC: the same gated transport,
+	// never a request's credentials.
+	b.forceSync = &forceAdapter{transport: transport}
 	// A committed link or unlink names a new peer or none: fence the jobs
 	// that started before it and end the cloud MQTT client, which runActive
 	// starts after this call and never replaces.

@@ -36,8 +36,8 @@ import (
 // answers on the legacy SELECT 1 path and starts the Identify trigger
 // independently (sync_sdi12_identify.go).
 //
-// REGISTER_DEVICE and SYNC_LINKED_AUTH take cs-reg-cloud-fn's writers
-// (sync_cloud_special.go). Commands whose writer keeps no ledger of its own
+// REGISTER_DEVICE, SYNC_LINKED_AUTH and FORCE_EDGE_SYNC take
+// cs-reg-cloud-fn's writers (sync_cloud_special.go). Commands whose writer keeps no ledger of its own
 // first take the exact command-ID replay of Deduplicate Pending Command
 // (replayStored), so a redelivery never repeats their effect.
 //
@@ -184,13 +184,12 @@ func (b *backend) pendingAnswer(ctx context.Context, id string) (jsvalue.Value, 
 
 // deferredCommand lists the commands whose writers land with a later batch,
 // as deferredCommands in edge/contracts/dispatch-inventory.json records them:
-// force sync after item 5, the LSN50, KIWI and STREGA configuration downlinks
-// with item 8. Until then a delivery gets no effect and no answer, not even
+// the LSN50, KIWI and STREGA configuration downlinks with item 8. Until then a delivery gets no effect and no answer, not even
 // a stored one, so nothing can report it applied; the command stays pending
 // in the cloud. TestSyncPendingDeferredInventory keeps the two lists equal.
 func deferredCommand(kind string) bool {
 	switch kind {
-	case "FORCE_EDGE_SYNC", "SET_LSN50_MODE", "SET_LSN50_INTERVAL", "SET_LSN50_INTERRUPT_MODE", "SET_LSN50_5V_WARMUP",
+	case "SET_LSN50_MODE", "SET_LSN50_INTERVAL", "SET_LSN50_INTERRUPT_MODE", "SET_LSN50_5V_WARMUP",
 		"SET_KIWI_INTERVAL", "ENABLE_KIWI_TEMP_HUMIDITY", "SET_STREGA_INTERVAL", "SET_STREGA_MODEL",
 		"SET_STREGA_MAGNET_MODE", "SET_STREGA_PARTIAL_OPENING", "SET_STREGA_FLUSHING":
 		return true
@@ -209,7 +208,13 @@ func boundFamily(kind string) bool {
 
 // dispatchPolled hands each command of one verified poll to its writer, in
 // cloud order. It returns the first fault that stops the poll.
+//
+// One dispatch runs at a time (commandDispatch). The lock covers only this
+// loop: an internal manual sync runs in its own goroutine and dispatches
+// through here after the loop that started it has returned.
 func (b *backend) dispatchPolled(ctx context.Context, poll commandPollResult, clock func() time.Time) error {
+	b.commandDispatch.Lock()
+	defer b.commandDispatch.Unlock()
 	peer := poll.peer
 	if peer.gateway == "" || len(poll.sources) != len(poll.normal) {
 		return nil
@@ -344,7 +349,7 @@ func (b *backend) dispatchPolledItem(ctx context.Context, peer dispatchPeer, ite
 		return b.applyDeviceFlags(ctx, cmd, deviceFlagsAdapter{gateway: peer.gateway, now: clock, record: notify})
 	case kind == upsertCommandType || kind == pauseCommandType || kind == retryCommandType:
 		return b.applyPolicyCommand(ctx, cmd, adapter, kind)
-	case kind == "REGISTER_DEVICE", kind == "SYNC_LINKED_AUTH":
+	case kind == "REGISTER_DEVICE", kind == "SYNC_LINKED_AUTH", kind == "FORCE_EDGE_SYNC":
 		return b.dispatchSpecial(ctx, peer, cmd, kind, clock)
 	case kind == "SET_FAN":
 		ack, err := b.cloudFan(ctx, cmd)
@@ -513,7 +518,7 @@ func (b *backend) unboundLedgerRow(ctx context.Context, env jsvalue.Value) bool 
 // own; the others replay inside their own transaction.
 func ledgerlessCommand(kind string) bool {
 	switch kind {
-	case "SET_FAN", "REBOOT", "REGISTER_DEVICE", "SYNC_LINKED_AUTH", deviceFlagsKind, "UC512_OPEN_FOR_DURATION",
+	case "SET_FAN", "REBOOT", "REGISTER_DEVICE", "SYNC_LINKED_AUTH", "FORCE_EDGE_SYNC", deviceFlagsKind, "UC512_OPEN_FOR_DURATION",
 		sdi12IdentifyKind, "UPSERT_VALVE_SCHEDULE", "DELETE_VALVE_SCHEDULE", "RESEND_VALVE_PLAN",
 		"SET_VALVE_SCHEDULER_STATUS", "UPSERT_VALVE_SETTINGS":
 		return true

@@ -107,6 +107,7 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 	// Runs as soon as ctx is cancelled, and on every other return.
 	defer closeOnCancellation(ctx, "fan", b.fan.shutdown)()
 	b.wireCloud(path, noderoots.Pool())
+	b.forceSync.life = ctx
 	// After wireCloud: the Chameleon refresh and the support snapshot bind
 	// the cloud jobs' transport and heartbeat.
 	wireStockRoutes(b)

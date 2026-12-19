@@ -190,7 +190,11 @@ func (x *forceCycle) poll() {
 		x.fail(&x.pending, source, "Unexpected pending command response", 0)
 		return
 	}
-	var queue []jsvalue.Value
+	// Run Force Sync queues every command but a camel-case FORCE_EDGE_SYNC
+	// (sync-force-build:1458 at de8abaa0), WORK_REQUEST_STATUS included: on
+	// this path Reject Indefinite Open refuses it, as it is not a
+	// registered command type.
+	var queue, sources []jsvalue.Value
 	for _, raw := range data.List {
 		cmd, err := pendingEnvelope(raw)
 		if err != nil {
@@ -206,12 +210,13 @@ func (x *forceCycle) poll() {
 			continue
 		}
 		queue = append(queue, cmd)
+		sources = append(sources, raw)
 	}
 	if !x.current() {
 		x.fail(&x.pending, source, "Pending command context is stale", 409)
 		return
 	}
-	x.queue = queue
+	x.queue, x.sources = queue, sources
 	p := jsvalue.Property
 	n := jsvalue.Num(float64(len(data.List)))
 	x.pending.Set(p("fetchedCount", n))

@@ -17,8 +17,8 @@ import (
 
 // Route Command output 4 (command-routing.js:270-273): CS Register (cloud
 // cmd), cs-reg-cloud-fn, then Build Special Command ACK, cs-reg-cloud-ack-fn,
-// then Queue REST Command ACK. Item 5 carries REGISTER_DEVICE and
-// SYNC_LINKED_AUTH; FORCE_EDGE_SYNC is deferred to the force-sync batch.
+// then Queue REST Command ACK: REGISTER_DEVICE, SYNC_LINKED_AUTH and
+// FORCE_EDGE_SYNC.
 //
 // Each writer checks the poll peer before its effect, inside the
 // transaction that makes it.
@@ -154,9 +154,13 @@ func failedSpecial(s specialCommand, message string, extras ...jsvalue.Field) js
 	return s.ack("FAILED", append([]jsvalue.Field{p("error", jsvalue.Str(message)), p("state", jsvalue.Str("FAILED"))}, extras...)...)
 }
 
-// dispatchSpecial answers REGISTER_DEVICE and SYNC_LINKED_AUTH.
+// dispatchSpecial answers REGISTER_DEVICE, SYNC_LINKED_AUTH and
+// FORCE_EDGE_SYNC.
 func (b *backend) dispatchSpecial(ctx context.Context, peer dispatchPeer, cmd jsvalue.Value, kind string, clock func() time.Time) error {
 	s := newSpecialCommand(cmd, kind)
+	if kind == "FORCE_EDGE_SYNC" {
+		return b.cloudForceSync(ctx, peer, s, clock)
+	}
 	var ack jsvalue.Value
 	var err error
 	if kind == "SYNC_LINKED_AUTH" {
@@ -168,6 +172,29 @@ func (b *backend) dispatchSpecial(ctx context.Context, peer dispatchPeer, cmd js
 		return err
 	}
 	return b.queueAndNotify(ctx, peer, commandAckMessage(peer.gateway, s.payload(ack)), clock)
+}
+
+// cloudForceSync is cs-reg-cloud-fn's FORCE_EDGE_SYNC branch (:54-66 at
+// de8abaa0). Without a positive cloudUserId it answers FAILED and runs
+// nothing. Otherwise it answers SUCCESS, state QUEUED_LOCAL_SYNC, whatever
+// the sync then does, and starts the internal run only after that answer
+// and its ledger row are committed, so a redelivery replays the answer and
+// starts nothing. The run looks up cloudUserId as a local users.id, as 0.9
+// does (sync-force-build:729): where the ids differ it finds no linked
+// account and syncs nothing (0.9 defect, kept for 1.0).
+func (b *backend) cloudForceSync(ctx context.Context, peer dispatchPeer, s specialCommand, clock func() time.Time) error {
+	p := jsvalue.Property
+	if !positiveFinite(s.cloudUserID) {
+		return b.queueAndNotify(ctx, peer, commandAckMessage(peer.gateway, s.payload(failedSpecial(s, "Missing cloud user id for FORCE_EDGE_SYNC"))), clock)
+	}
+	ack := s.ack("SUCCESS", p("state", jsvalue.Str("QUEUED_LOCAL_SYNC")), p("forceSyncQueued", jsvalue.Bool(true)), p("cloudUserId", jsvalue.Num(s.cloudUserID)))
+	if err := b.queueAndNotify(ctx, peer, commandAckMessage(peer.gateway, s.payload(ack)), clock); err != nil {
+		return err
+	}
+	// The run belongs to the account that polled this command.
+	fenced, _ := ctx.Value(commandFenceKey{}).(commandFence)
+	b.startInternalForce(s.cloudUserID, fenced.fence)
+	return nil
 }
 
 type linkedAuthUser struct {

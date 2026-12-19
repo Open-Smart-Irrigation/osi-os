@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,9 +40,13 @@ type backend struct {
 	fences         syncFences
 	accountChanges *accountChanges
 	// cloudJobs runs the eight cloud timers; set by runActive only.
-	cloudJobs   *cloudJobs
-	forceSync   *forceAdapter // Injected for disposable manual sync only.
-	recoveryNow func() time.Time
+	cloudJobs *cloudJobs
+	forceSync *forceAdapter // Manual sync; set by wireCloud.
+	// commandDispatch serializes dispatchPolled: the timer poll and a
+	// manual sync can fetch the same command ID, and a ledgerless writer's
+	// replay check and effect are not one transaction.
+	commandDispatch sync.Mutex
+	recoveryNow     func() time.Time
 
 	guiDir    string
 	db        *farmDB
@@ -345,11 +350,28 @@ func sendJSON(w http.ResponseWriter, status int, value jsvalue.Value) {
 }
 
 func respond(w http.ResponseWriter, status int, fields ...jsvalue.Field) {
+	allowAnyOrigin(w)
+	sendJSON(w, status, jsvalue.Obj(fields...))
+}
+
+func allowAnyOrigin(w http.ResponseWriter) {
 	headers := w.Header()
 	headers.Set("Access-Control-Allow-Origin", "*")
 	headers.Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
 	headers.Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
-	sendJSON(w, status, jsvalue.Obj(fields...))
+}
+
+// respondComplete is respond with the body's exact Content-Length, so a
+// handler that flushes it and goes on working has already ended the
+// response (no chunked body waiting for the handler to return).
+func respondComplete(w http.ResponseWriter, status int, fields ...jsvalue.Field) {
+	body, err := jsvalue.Stringify(jsvalue.Obj(fields...))
+	if err != nil {
+		panic(err)
+	}
+	allowAnyOrigin(w)
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	sendText(w, status, "application/json", string(body))
 }
 
 func message(w http.ResponseWriter, status int, text string) {

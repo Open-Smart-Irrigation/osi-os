@@ -489,15 +489,6 @@
   "findings": [],
   "gaps": [
     {
-      "id": "http POST /api/sync/force",
-      "family": "http",
-      "category": "test-only",
-      "node": "sync-force-http",
-      "source": "flows.json#sync-force-http (OSI-Server Cloud Integration)",
-      "reason": "Go has this route only in the gated table forceRoutes (edge/go/cmd/osi-edge/sync_force.go:23); ServeHTTP consults it behind edge/go/cmd/osi-edge/http.go:163, which needs b.forceEnabled(), that is b.accountChanges and b.forceSync; runActive assigns b.accountChanges (edge/go/cmd/osi-edge/account_production.go, wireCloud), and no stock Go code assigns b.forceSync",
-      "plan": "item 7: force sync, recover"
-    },
-    {
       "id": "http PUT /api/devices/:deveui/strega/flushing",
       "family": "http",
       "category": "missing",
