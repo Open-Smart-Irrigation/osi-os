@@ -9,6 +9,7 @@
 const fs = require('node:fs'), path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { startNodeRed, startCommand, request } = require('./backend');
+const { stubPath } = require('./reboot-guard');
 const { runScenario } = require('./run');
 const { fileSnapshot, fileDiff, effectsOf } = require('./mutate-effects');
 const ROOT = path.resolve(__dirname, '../../..');
@@ -34,10 +35,11 @@ async function startOracleFrom({ run, snapshot, scoped = false, cloud = false })
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
   fs.copyFileSync(snapshot, path.join(run, 'data/db/farming.db'));
   const ready = path.join(run, 'oracle-ready.json');
+  const PATH = stubPath(run);
   const out = fs.openSync(path.join(run, 'oracle.log'), 'w');
   const child = spawn(oracleNode(), ['--max-old-space-size=1536', path.join(__dirname, '../oracle-node-red.js')], {
     cwd: ROOT, stdio: ['ignore', out, out],
-    env: { PATH: process.env.PATH, HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: '4',
+    env: { PATH, HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: '4',
       OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: scoped ? '1' : '0',
       OSI_HARNESS_CLOUD: cloud ? '1' : '0', OSI_HARNESS_PODMAN_HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR },
   });

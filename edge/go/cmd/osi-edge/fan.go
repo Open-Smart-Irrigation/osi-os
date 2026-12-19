@@ -454,7 +454,10 @@ func fanRespond(w http.ResponseWriter, status int, message string) {
 	settingsRespond(w, status, jsvalue.Property("error", jsvalue.Str(message)))
 }
 
-func (b *backend) postSystemFan(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {
+// systemAdminSession is the check sys-fan-fn and sys-reboot-fn run first:
+// their own verifyBearer, then with scoped access the admin role. It answers
+// the request itself when ok is false.
+func (b *backend) systemAdminSession(w http.ResponseWriter, r *http.Request) (session auth.Session, ok bool) {
 	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
 	if failure != nil {
 		status, message := failure.Status, failure.Message
@@ -466,7 +469,7 @@ func (b *backend) postSystemFan(w http.ResponseWriter, r *http.Request, _ params
 			status, message = http.StatusUnauthorized, nullPayloadMessage
 		}
 		fanRespond(w, status, message)
-		return
+		return session, false
 	}
 	if scopedAccess() {
 		if problem := b.assertSettingsAdmin(r.Context(), session); problem != nil {
@@ -475,8 +478,16 @@ func (b *backend) postSystemFan(w http.ResponseWriter, r *http.Request, _ params
 				message = "Forbidden"
 			}
 			fanRespond(w, problem.status, message)
-			return
+			return session, false
 		}
+	}
+	return session, true
+}
+
+func (b *backend) postSystemFan(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {
+	session, ok := b.systemAdminSession(w, r)
+	if !ok {
+		return
 	}
 	requested := body.Value.Get("speed")
 	if requested.Kind != jsvalue.Number || requested.Num < 0 || requested.Num > 255 {

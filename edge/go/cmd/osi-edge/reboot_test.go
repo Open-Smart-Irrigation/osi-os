@@ -105,12 +105,15 @@ func TestRebootExecutorGuards(t *testing.T) {
 // (scheduleReboot: time.AfterFunc(rebootDelay, b.systemReboot), with
 // rebootDelay 3 s) and otherwise only compared with nil. The binary, its
 // runner and the guard stay in reboot.go; no package names a reboot
-// command or the reboot system call.
+// command or the reboot system call. The one exception is the route path
+// "/api/system/reboot", which the command pattern also matches: allowed once,
+// in system_reboot_download.go, as the path of its route registration.
 func rebootSiteProblems(files map[string][]byte) []string {
 	const (
-		reboot = "cmd/osi-edge/reboot.go"
-		main   = "cmd/osi-edge/main.go"
-		field  = "cmd/osi-edge/http.go"
+		reboot    = "cmd/osi-edge/reboot.go"
+		main      = "cmd/osi-edge/main.go"
+		field     = "cmd/osi-edge/http.go"
+		routeFile = "cmd/osi-edge/system_reboot_download.go"
 	)
 	bind := "b . systemReboot = deviceReboot ( b . testHooks )"
 	arm := "time . AfterFunc ( rebootDelay , b . systemReboot )"
@@ -131,7 +134,9 @@ func rebootSiteProblems(files map[string][]byte) []string {
 	}
 	command := regexp.MustCompile(`^\s*(\S*/)?reboot(\s+-\S+)*\s*$|/sbin/reboot|\breboot\s*(-f\b|;|&|\|)`)
 	var problems []string
-	binary := 0 // the one "/sbin/reboot", in rebootBinary's declaration
+	binary := 0    // the one "/sbin/reboot", in rebootBinary's declaration
+	routePath := 0 // the one "/api/system/reboot", in its route registration
+	registration := []string{"register", "(", `"POST"`, ","}
 	texts := map[string]string{}
 	occurrences := map[string]int{}
 	names := slices.Sorted(maps.Keys(files))
@@ -161,6 +166,11 @@ func rebootSiteProblems(files map[string][]byte) []string {
 				if v, err := strconv.Unquote(lit); err == nil && command.MatchString(v) {
 					if name == reboot && lit == `"/sbin/reboot"` && binary == 0 {
 						binary++
+						break
+					}
+					if name == routeFile && lit == `"/api/system/reboot"` && routePath == 0 && len(parts) >= len(registration) &&
+						slices.Equal(parts[len(parts)-len(registration):], registration) {
+						routePath++
 						break
 					}
 					problems = append(problems, fmt.Sprintf("%s:%d: reboot command literal %s", name, line, lit))
@@ -292,6 +302,7 @@ func TestRebootExecutorSingleSite(t *testing.T) {
 		{"bare_command", extra("internal/bypass/bypass.go", "package bypass\n\nimport \"os/exec\"\n\nfunc Run() error { return exec.Command(\"reboot\").Run() }\n"), "reboot command literal"},
 		{"absolute_binary", extra("internal/bypass/bypass.go", "package bypass\n\nimport \"os/exec\"\n\nfunc Run() error { return exec.Command(\"/sbin/reboot\", \"-f\").Run() }\n"), "reboot command literal"},
 		{"second_literal", edit("cmd/osi-edge/reboot.go", "return exec.Command(rebootBinary).Run()", "return exec.Command(\"/sbin/reboot\").Run()"), "reboot command literal"},
+		{"route_path_elsewhere", extra("cmd/osi-edge/bypass.go", "package main\n\nfunc init() {\n\tregister(\"POST\", \"/api/system/reboot\", (*backend).postSystemReboot)\n}\n"), `cmd/osi-edge/bypass.go:4: reboot command literal "/api/system/reboot"`},
 		{"shell", extra("cmd/osi-edge/bypass.go", pkg+"\t_ = exec.Command(\"sh\", \"-c\", \"sync; reboot -f\")\n}\n"), "reboot command literal"},
 		{"system_call", extra("internal/bypass/bypass.go", "package bypass\n\nimport \"syscall\"\n\nfunc Run() error { return syscall.Reboot(syscall.LINUX_REBOOT_CMD_RESTART) }\n"), "reboot system call"},
 	} {

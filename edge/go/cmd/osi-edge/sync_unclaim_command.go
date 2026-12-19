@@ -116,7 +116,9 @@ func (c unclaimCommand) cleanup(mutation jsvalue.Value, refusal string) jsvalue.
 		p("plan_clear_confirmed", jsvalue.Bool(false)), p("final", jsvalue.Bool(final)))
 }
 
-func (c unclaimCommand) commit(ctx context.Context, b *backend, held map[string]struct{}, failure error) (ack, mutation jsvalue.Value, err error) {
+// commit keeps the write gate and the valve writers after a successful
+// commit; the caller calls release (holdLifecycleAckTx).
+func (c unclaimCommand) commit(ctx context.Context, b *backend, held map[string]struct{}, failure error) (ack, mutation jsvalue.Value, release func(), err error) {
 	raw := editCopy(c.ack)
 	p := jsvalue.Property
 	guard := func(tx *farmConn) error { return c.ordinary(ctx, tx) }
@@ -160,7 +162,7 @@ func (c unclaimCommand) commit(ctx context.Context, b *backend, held map[string]
 		}
 		raw.Set(p("valveCleanup", c.cleanup(jsvalue.Value{}, code)))
 	}
-	ack, err = b.guardedLifecycleAckTx(ctx, held, &raw, c.at, "", result, reason, guard, mutate)
+	ack, release, err = b.holdLifecycleAckTx(ctx, held, &raw, c.at, "", result, reason, guard, mutate)
 	return
 }
 
@@ -168,18 +170,28 @@ func (b *backend) applyUnclaimCommand(ctx context.Context, cmd jsvalue.Value, a 
 	if recordMutation == nil {
 		return errors.New("missing unclaim recorder")
 	}
-	return b.runUnclaimCommand(ctx, cmd, a, func(_ map[string]struct{}, mutation, ack jsvalue.Value) jsvalue.Value {
+	return b.runUnclaimCommand(ctx, cmd, a, func(_ map[string]struct{}, mutation, ack jsvalue.Value, release func()) jsvalue.Value {
+		release()
 		recordMutation(mutation)
 		return ack
 	})
 }
 
-func (b *backend) runUnclaimCommand(ctx context.Context, cmd jsvalue.Value, a scheduleCommandAdapter, finish func(map[string]struct{}, jsvalue.Value, jsvalue.Value) jsvalue.Value) (err error) {
+// runUnclaimCommand commits the unclaim and hands finish the committed
+// mutation with the write gate and the valve writers still held, as
+// lifecycle.js applyLifecycleMutation keeps them through the in-flight
+// cancel and the clears. 0.9's cloud route (routes.js:808-866) differs: it
+// takes the writers again for the cancel and sends the clears outside them.
+// Go holds them on both paths on purpose, a stronger cloud hold than 0.9's.
+// finish calls release when its work is done; here at the latest, or on panic.
+func (b *backend) runUnclaimCommand(ctx context.Context, cmd jsvalue.Value, a scheduleCommandAdapter, finish func(held map[string]struct{}, mutation, ack jsvalue.Value, release func()) jsvalue.Value) (err error) {
 	defer jsvalue.CatchConversion(&err)
 	c, err := mapUnclaimCommand(cmd, a)
 	if err != nil {
 		return err
 	}
+	release := func() {}
+	defer func() { release() }()
 	var ack, mutation jsvalue.Value
 	var held map[string]struct{}
 	for attempt := 0; attempt < valvePolicyAttempts; attempt++ {
@@ -190,7 +202,7 @@ func (b *backend) runUnclaimCommand(ctx context.Context, cmd jsvalue.Value, a sc
 		if a.afterDiscovery != nil {
 			a.afterDiscovery()
 		}
-		ack, mutation, err = c.commit(ctx, b, held, nil)
+		ack, mutation, release, err = c.commit(ctx, b, held, nil)
 		var drift *membershipDrift
 		if !errors.As(err, &drift) {
 			break
@@ -200,14 +212,15 @@ func (b *backend) runUnclaimCommand(ctx context.Context, cmd jsvalue.Value, a sc
 		return err
 	}
 	if err != nil {
-		ack, mutation, err = c.commit(ctx, b, held, err)
+		ack, mutation, release, err = c.commit(ctx, b, held, err)
 		if err != nil {
 			return err
 		}
 	}
 	if mutation.Kind == jsvalue.Object {
-		ack = finish(held, mutation, ack)
+		ack = finish(held, mutation, ack, release)
 	}
+	release()
 	p := jsvalue.Property
 	a.record(jsvalue.Obj(p("topic", jsvalue.Str("devices/"+c.gateway+"/command_ack")), p("payload", ack), p("qos", jsvalue.Num(1))))
 	return nil

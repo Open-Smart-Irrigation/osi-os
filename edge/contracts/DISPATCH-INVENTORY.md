@@ -96,7 +96,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-89 entries, 537 checks: 537 ok, 0 open. Probes: 443 scenario (parity), 331 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+92 entries, 549 checks: 549 ok, 0 open. Probes: 456 scenario (parity), 353 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 ## Entries
 
@@ -134,8 +134,8 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [auth-secret](#auth-secret) | shared | `(backend).authSecret` | `GO/secret.go:51` | file-write | 1 ok / 0 open |
 | [auth-register](#auth-register) | http | `POST /auth/register` | `GO/login.go:26` | outbox | 3 ok / 0 open |
 | [auth-login](#auth-login) | http | `POST /auth/login` | `GO/login.go:26` | outbox | 4 ok / 0 open |
-| [zone-create](#zone-create) | http | `POST /api/irrigation-zones` | `GO/zones.go:256` | outbox | 12 ok / 0 open |
-| [zone-rename](#zone-rename) | http | `PUT /api/irrigation-zones/:id/name` | `GO/zones.go:410` | outbox | 10 ok / 0 open |
+| [zone-create](#zone-create) | http | `POST /api/irrigation-zones` | `GO/zones.go:256` | outbox | 13 ok / 0 open |
+| [zone-rename](#zone-rename) | http | `PUT /api/irrigation-zones/:id/name` | `GO/zones.go:416` | outbox | 10 ok / 0 open |
 | [zone-config](#zone-config) | http | `PUT /api/irrigation-zones/:zone_id/config` | `GO/zones_config.go:86` | outbox | 10 ok / 0 open |
 | [zone-calibration](#zone-calibration) | http | `POST /api/irrigation-zones/:id/calibration` | `GO/zone_calibration.go:40` | outbox | 8 ok / 0 open |
 | [zone-schedule](#zone-schedule) | http | `PUT /api/irrigation-zones/:id/schedule` | `GO/daily_schedule_route.go:25` | outbox, schedule-state | 15 ok / 0 open |
@@ -147,18 +147,18 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [account-link](#account-link) | http | `POST /api/account-link` | `GO/account_link.go:65` | file-write, history, outbox | 5 ok / 0 open |
 | [account-unlink](#account-unlink) | http | `DELETE /api/account-link` | `GO/account_unlink.go:45` | file-write, outbox | 5 ok / 0 open |
 | [cloud-heartbeat](#cloud-heartbeat) | timer | `cloud-heartbeat` | `GO/cloud_heartbeat.go:566` | cloud-mqtt | 1 ok / 0 open |
-| [sync-bootstrap](#sync-bootstrap) | timer | `sync-bootstrap` | `GO/sync_jobs.go:192` | outbox | 1 ok / 0 open |
-| [sync-token-refresh](#sync-token-refresh) | timer | `sync-token-refresh` | `GO/sync_jobs.go:256` | outbox | 1 ok / 0 open |
-| [sync-pending-calibrations](#sync-pending-calibrations) | timer | `sync-pending-commands` | `GO/sync_jobs.go:217` | history | 1 ok / 0 open |
-| [sync-pending-ack](#sync-pending-ack) | timer | `sync-pending-commands` | `GO/sync_jobs.go:217` | cloud-mqtt | 4 ok / 0 open |
-| [sync-pending-valve](#sync-pending-valve) | timer | `sync-pending-commands` | `GO/sync_jobs.go:217` | enqueue, flush | 11 ok / 0 open |
-| [sync-pending-device-flags](#sync-pending-device-flags) | timer | `sync-pending-commands` | `GO/sync_jobs.go:217` | outbox | 1 ok / 0 open |
-| [sync-pending-register](#sync-pending-register) | timer | `sync-pending-commands` | `GO/sync_jobs.go:217` | device-create, device-keys, device-update, device-delete | 1 ok / 0 open |
-| [sync-pending-force](#sync-pending-force) | timer | `sync-pending-commands` | `GO/sync_jobs.go:217` | cloud-mqtt, cloud-http | 3 ok / 0 open |
-| [sync-pending-fan](#sync-pending-fan) | timer | `sync-pending-commands` | `GO/sync_jobs.go:217` | file-write | 1 ok / 0 open |
-| [sync-pending-sdi12-identify](#sync-pending-sdi12-identify) | timer | `sync-pending-commands` | `GO/sync_jobs.go:217` | local-mqtt | 1 ok / 0 open |
-| [sync-pending-reboot](#sync-pending-reboot) | timer | `sync-pending-commands` | `GO/sync_jobs.go:217` | reboot | 2 ok / 0 open |
-| [sync-pending-settings](#sync-pending-settings) | timer | `sync-pending-commands` | `GO/sync_jobs.go:217` | enqueue, local-mqtt, outbox, cloud-mqtt, actuator-log | 14 ok / 0 open |
+| [sync-bootstrap](#sync-bootstrap) | timer | `sync-bootstrap` | `GO/sync_jobs.go:195` | outbox | 1 ok / 0 open |
+| [sync-token-refresh](#sync-token-refresh) | timer | `sync-token-refresh` | `GO/sync_jobs.go:259` | outbox | 1 ok / 0 open |
+| [sync-pending-calibrations](#sync-pending-calibrations) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | history | 1 ok / 0 open |
+| [sync-pending-ack](#sync-pending-ack) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | cloud-mqtt | 4 ok / 0 open |
+| [sync-pending-valve](#sync-pending-valve) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | enqueue, flush | 11 ok / 0 open |
+| [sync-pending-device-flags](#sync-pending-device-flags) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | outbox | 1 ok / 0 open |
+| [sync-pending-register](#sync-pending-register) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | device-create, device-keys, device-update, device-delete | 1 ok / 0 open |
+| [sync-pending-force](#sync-pending-force) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | cloud-mqtt, cloud-http | 3 ok / 0 open |
+| [sync-pending-fan](#sync-pending-fan) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | file-write | 1 ok / 0 open |
+| [sync-pending-sdi12-identify](#sync-pending-sdi12-identify) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | local-mqtt | 1 ok / 0 open |
+| [sync-pending-reboot](#sync-pending-reboot) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | reboot | 2 ok / 0 open |
+| [sync-pending-settings](#sync-pending-settings) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | enqueue, local-mqtt, outbox, cloud-mqtt, actuator-log | 14 ok / 0 open |
 | [sdi12-config](#sdi12-config) | http | `PUT /api/devices/:deveui/sdi12/config` | `GO/sdi12_routes.go:179` | outbox, deployment-state | 4 ok / 0 open |
 | [sdi12-recipe-apply](#sdi12-recipe-apply) | http | `POST /api/devices/:deveui/sdi12/recipe/apply` | `GO/sdi12_routes.go:454` | enqueue, deployment-state | 8 ok / 0 open |
 | [sdi12-recipe-rollback](#sdi12-recipe-rollback) | http | `POST /api/devices/:deveui/sdi12/recipe/rollback` | `GO/sdi12_routes.go:458` | enqueue, outbox, deployment-state | 6 ok / 0 open |
@@ -176,10 +176,10 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [device-soil-depths](#device-soil-depths) | http | `PUT /api/devices/:deveui/soil-moisture-depths` | `GO/device_soil.go:143` | outbox | 1 ok / 0 open |
 | [device-chameleon](#device-chameleon) | http | `PUT /api/devices/:deveui/chameleon` | `GO/device_soil.go:281` | outbox | 1 ok / 0 open |
 | [device-chameleon-depth](#device-chameleon-depth) | http | `PUT /api/devices/:deveui/chameleon/depth` | `GO/device_soil.go:360` | outbox | 1 ok / 0 open |
-| [fan-manual](#fan-manual) | http | `POST /api/system/fan` | `GO/fan.go:457` | file-write | 1 ok / 0 open |
+| [fan-manual](#fan-manual) | http | `POST /api/system/fan` | `GO/fan.go:487` | file-write | 1 ok / 0 open |
 | [fan-thermal-safety](#fan-thermal-safety) | timer | `fan-thermal-safety` | `GO/gateway_health.go:55` | file-write | 1 ok / 0 open |
 | [history-rollups-run](#history-rollups-run) | http | `POST /api/history/rollups/run` | `GO/history_rollup.go:76` | file-write | 1 ok / 0 open |
-| [history-rollups-schedule](#history-rollups-schedule) | timer | `history-rollups-schedule` | `GO/history_rollup.go:141` | file-write | 1 ok / 0 open |
+| [history-rollups-schedule](#history-rollups-schedule) | timer | `history-rollups-schedule` | `GO/history_rollup.go:145` | file-write | 1 ok / 0 open |
 | [journal-write](#journal-write) | http | `POST /api/journal/entries`, `POST /api/journal/custom-vocab`, `POST /api/journal/plots`, `POST /api/journal/plot-groups`, `PUT /api/journal/entries/:uuid`, `PUT /api/journal/custom-vocab/:uuid`, `PUT /api/journal/plots/:uuid`, `PUT /api/journal/plot-groups/:uuid`, `POST /api/journal/entries/:uuid/void` | `GO/journal_write.go:22` | outbox | 1 ok / 0 open |
 | [s2120-uplink](#s2120-uplink) | uplink | `s2120` | `GO/s2120.go:93` | outbox, history | 2 ok / 0 open |
 | [lorain-uplink](#lorain-uplink) | uplink | `lorain` | `GO/lorain.go:81` | outbox, history | 2 ok / 0 open |
@@ -192,6 +192,9 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [zone-weather-assignments](#zone-weather-assignments) | http | `PUT /api/devices/:deveui/zone-assignments` | `GO/zone_membership_weather.go:32` | outbox | 1 ok / 0 open |
 | [zone-timezone-location](#zone-timezone-location) | http | `PUT /api/irrigation-zones/:zone_id/timezone`, `PUT /api/irrigation-zones/:zone_id/location` | `GO/zone_settings.go:217` | outbox | 2 ok / 0 open |
 | [zone-rain-source](#zone-rain-source) | http | `PUT /api/irrigation-zones/:zone_id/rain-source` | `GO/zone_settings.go:269` | outbox, history | 2 ok / 0 open |
+| [system-reboot](#system-reboot) | http | `POST /api/system/reboot` | `GO/system_reboot_download.go:21` | reboot | 2 ok / 0 open |
+| [device-delete](#device-delete) | http | `DELETE /api/devices/:deveui` | `GO/device_delete.go:33` | outbox, history, enqueue, flush | 6 ok / 0 open |
+| [zone-delete](#zone-delete) | http | `DELETE /api/irrigation-zones/:id` | `GO/zone_delete.go:29` | outbox | 3 ok / 0 open |
 | [sync-force](#sync-force) | http | `POST /api/sync/force` | `GO/sync_force.go:111` | cloud-http, cloud-mqtt, outbox, history, enqueue, flush, device-create, device-keys, device-update, device-delete, file-write, local-mqtt, reboot | 5 ok / 0 open |
 
 ### valve-manual
@@ -671,35 +674,36 @@ http `POST /api/irrigation-zones`, Go `GO/zones.go:256`. Effects: outbox. irriga
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Bearer token present and valid | `flows.json:1048` | `GO/zones.go:258-268` | `030-zones.json#zone-create-no-token` | ok |
+| 1 | — | Bearer token present and valid | `flows.json:1048` | `GO/zones.go:262-272` | `030-zones.json#zone-create-no-token` | ok |
 | 1 | — | Legacy: a signed null-payload token throws reading payload.userId outside verifyBearer's try: 500 with no write *zsd r4 S1 (zoneLegacyAuthFailure, shared with the schedule save).* | `flows.json:1048` | `GO/zones.go:57` | `r5-zsd-null-payload.json#null-zone-create` | ok |
-| 2 | — | Scoped: actor row with user_uuid, fresh role, canMutate | `flows.json:14035` | `GO/zones.go:272-275` | `dispatch/dc-scoped-zone-create.json#create-as-viewer` | ok |
+| 2 | — | Scoped: actor row with user_uuid, fresh role, canMutate | `flows.json:14035` | `GO/zones.go:276-279` | `dispatch/dc-scoped-zone-create.json#create-as-viewer` | ok |
 | 2 | — | Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back to the scope helper's account lookup; a uuid stored with invalid UTF-8 finds no account, so the zone create is refused before any write *auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.* | `NR/osi-scope-helper/index.js:102` | `GO/devices_claim.go:158` | `r7-auth-utf8-scoped.json#bad-zone-create` | ok |
 | 2 | — | Scoped: an actor whose stored user_uuid decodes to another account's uuid (TEXT 'u-a' + 0xFF against a stored 'u-a' + U+FFFD) acts with that account's grants, as Node-RED does, so the zone create goes ahead *auth r5 (colliding decoding). Probe recorded with --scoped.* | `NR/osi-scope-helper/index.js:102` | `GO/devices_claim.go:158` | `r7-auth-utf8-scoped.json#col-a-zone-create` | ok |
-| 3 | — | Zone name normalisation (empty, too long, control characters, invalid Unicode) answers 400 | `flows.json:1048` | `GO/zones.go:280-282` | `030-zones.json#zone-create-blank-name` | ok |
-| 4 | — | User row lookup; a missing user answers 401 | `flows.json:1092` | `GO/zones.go:288-296` | `dispatch/dc-route-refusals.json#zone-create-user-missing` | ok |
-| 4 | — | Legacy: post-zone-auth splices the token username into the user lookup after the name check; a NUL fails the statement (500) with no row *zsd r4 B1. The scoped router answers before that node with a bound lookup.* | `flows.json:1048` | `GO/zones.go:287-290` | `r5-zsd-nul-username.json#forged-nul-zone-create` | ok |
-| 4 | — | Legacy: the user lookup spells ${auth.userId}; token id 123456789012345696 names user …700, so the create answers 401 User not found with no row *ids r2 N1.* | `flows.json:1048` | `GO/zones.go:293` | `r2-ids-user-gate.json#zone-create` | ok |
-| 5 | — | Legacy: post-zone-insert splices the timezone (the request's, else the stored gateway_timezone, else UTC) into the INSERT; a NUL fails it (500) with no row *zsd r4 B1. The gateway-timezone fallback: step zone-create-nul-gateway-timezone. Scoped mode binds and writes the row (same steps, --scoped).* | `flows.json:1092` | `GO/zones.go:321` | `r3-q3-auth-rows.json#zone-create-nul-timezone` | ok |
-| 5 | — | Without a requested timezone the zone gets (row && row.value) \|\| 'UTC' from the gateway setting, spliced into the INSERT as String(timezone): an empty-BLOB setting is a truthy Buffer and writes '' *Go wrote 'UTC'. Legacy create only (scoped create takes the column default). Base d69c9bbbe1 RED 9/19 legacy.* | `flows.json:1092` | `GO/zones.go:319` | `r4-q4-stored-text-sweep.json#zone-create-blob-gateway` | ok |
-| 5 | — | Insert the zone (outbox through trg_sync_zones_outbox_ai when linked) | `flows.json:1092` | `GO/zones.go:332` | `030-zones.json#zone-create-ok` | ok |
+| 3 | — | Zone name normalisation (empty, too long, control characters, invalid Unicode) answers 400 | `flows.json:1048` | `GO/zones.go:284-286` | `030-zones.json#zone-create-blank-name` | ok |
+| 4 | — | User row lookup; a missing user answers 401 | `flows.json:1092` | `GO/zones.go:292-300` | `dispatch/dc-route-refusals.json#zone-create-user-missing` | ok |
+| 4 | — | Legacy: post-zone-auth splices the token username into the user lookup after the name check; a NUL fails the statement (500) with no row *zsd r4 B1. The scoped router answers before that node with a bound lookup.* | `flows.json:1048` | `GO/zones.go:291-294` | `r5-zsd-nul-username.json#forged-nul-zone-create` | ok |
+| 4 | — | Legacy: the user lookup spells ${auth.userId}; token id 123456789012345696 names user …700, so the create answers 401 User not found with no row *ids r2 N1.* | `flows.json:1048` | `GO/zones.go:297` | `r2-ids-user-gate.json#zone-create` | ok |
+| 5 | — | Legacy: post-zone-insert splices the timezone (the request's, else the stored gateway_timezone, else UTC) into the INSERT; a NUL fails it (500) with no row *zsd r4 B1. The gateway-timezone fallback: step zone-create-nul-gateway-timezone. Scoped mode binds and writes the row (same steps, --scoped).* | `flows.json:1092` | `GO/zones.go:325` | `r3-q3-auth-rows.json#zone-create-nul-timezone` | ok |
+| 5 | — | Without a requested timezone the zone gets (row && row.value) \|\| 'UTC' from the gateway setting, spliced into the INSERT as String(timezone): an empty-BLOB setting is a truthy Buffer and writes '' *Go wrote 'UTC'. Legacy create only (scoped create takes the column default). Base d69c9bbbe1 RED 9/19 legacy.* | `flows.json:1092` | `GO/zones.go:323` | `r4-q4-stored-text-sweep.json#zone-create-blob-gateway` | ok |
+| 5 | — | Insert the zone (outbox through trg_sync_zones_outbox_ai when linked) | `flows.json:1092` | `GO/zones.go:336` | `030-zones.json#zone-create-ok` | ok |
+| 6 | — | Every answer of the scoped router and both answers of the legacy Format Response ping the debounced outbox flush (F128), only while the timers run *Probes are Go unit tests (Go side only).* | `flows.json:1183` | `GO/zones.go:259` | `go:GO#TestZoneCreateFlushesOutbox`<br>`go:GO#TestZoneRoutesWithoutTimersStartNoFlush` | ok |
 
 ### zone-rename
 
-http `PUT /api/irrigation-zones/:id/name`, Go `GO/zones.go:410`. Effects: outbox. irrigation_zones name update (outbox through trg_sync_zones_outbox_au when linked).
+http `PUT /api/irrigation-zones/:id/name`, Go `GO/zones.go:416`. Effects: outbox. irrigation_zones name update (outbox through trg_sync_zones_outbox_au when linked).
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Bearer token present and valid | `flows.json:15058` | `GO/zones.go:414-419` | `030-zones.json#zone-rename-no-token` | ok |
-| 1 | — | Legacy: a signed null-payload token throws reading payload.userId: 500 with no write *zsd r4 S1.* | `flows.json:15058` | `GO/zones.go:414` | `r5-zsd-null-payload.json#null-zone-rename` | ok |
-| 2 | — | Scoped: zone write authorised for the actor, else 403 | `flows.json:15058` | `GO/zones.go:425-429` | `dispatch/dc-scoped-zone-create.json#rename-as-viewer` | ok |
+| 1 | — | Bearer token present and valid | `flows.json:15058` | `GO/zones.go:420-425` | `030-zones.json#zone-rename-no-token` | ok |
+| 1 | — | Legacy: a signed null-payload token throws reading payload.userId: 500 with no write *zsd r4 S1.* | `flows.json:15058` | `GO/zones.go:420` | `r5-zsd-null-payload.json#null-zone-rename` | ok |
+| 2 | — | Scoped: zone write authorised for the actor, else 403 | `flows.json:15058` | `GO/zones.go:431-435` | `dispatch/dc-scoped-zone-create.json#rename-as-viewer` | ok |
 | 2 | — | Scoped: the actor's stored user_uuid is read as the decoded string (node-sqlite3 decodes TEXT as UTF-8 with replacement) and bound back to the scope helper's account lookup; a uuid stored with invalid UTF-8 finds no account, so the rename is refused before any write *auth r5: the backend opens farming.db through the nodeTextDriver wrapper (sqlite_text.go, in refs), which decodes every TEXT value a query returns. Probe recorded with --scoped.* | `NR/osi-scope-helper/index.js:102` | `GO/devices_claim.go:158` | `r7-auth-utf8-scoped.json#bad-zone-rename` | ok |
 | 2 | — | Scoped: the rename guard passes Number(zone.user_id) on; NaN binds NULL, so a TEXT 'abc' owner matches no row (404) *auth r5. Probe recorded with --scoped.* | `flows.json:15026` | `GO/zones.go:134` | `r7-auth-owner-scoped.json#zone-text-abc-rename` | ok |
 | 2 | — | Scoped: an actor whose stored user_uuid decodes to another account's uuid (TEXT 'u-a' + 0xFF against a stored 'u-a' + U+FFFD) acts with that account's grants, as Node-RED does, so the rename goes ahead *auth r5 (colliding decoding). Probe recorded with --scoped.* | `NR/osi-scope-helper/index.js:102` | `GO/devices_claim.go:158` | `r7-auth-utf8-scoped.json#col-a-rename-target-zone` | ok |
-| 3 | — | Zone id must parse; unknown zone answers 404 | `flows.json:15058` | `GO/zones.go:431-434` | `030-zones.json#zone-rename-unknown` | ok |
-| 4 | — | Name normalisation answers 400 | `flows.json:15058` | `GO/zones.go:438-442` | `030-zones.json#zone-rename-blank-name` | ok |
-| 5 | — | Update the name (outbox through trg_sync_zones_outbox_au when linked) | `flows.json:15058` | `GO/zones.go:459` | `030-zones.json#zone-rename-ok` | ok |
-| 4 | — | renameZoneInTransaction skips only when row.name === name: a BLOB name (a Buffer) is always renamed with a sync_version bump, and TEXT compares as its decoded string; the response echoes row.zone_uuid as read *Go compared the BLOB's text and skipped the write (Go did less); an invalid-UTF-8 TEXT name is step rename-zone-2-decoded.* | `NR/osi-entity-name/index.js:117` | `GO/zones.go:455` | `r4-q4-stored-text-sweep.json#rename-zone-1-same` | ok |
+| 3 | — | Zone id must parse; unknown zone answers 404 | `flows.json:15058` | `GO/zones.go:437-440` | `030-zones.json#zone-rename-unknown` | ok |
+| 4 | — | Name normalisation answers 400 | `flows.json:15058` | `GO/zones.go:444-448` | `030-zones.json#zone-rename-blank-name` | ok |
+| 5 | — | Update the name (outbox through trg_sync_zones_outbox_au when linked) | `flows.json:15058` | `GO/zones.go:465` | `030-zones.json#zone-rename-ok` | ok |
+| 4 | — | renameZoneInTransaction skips only when row.name === name: a BLOB name (a Buffer) is always renamed with a sync_version bump, and TEXT compares as its decoded string; the response echoes row.zone_uuid as read *Go compared the BLOB's text and skipped the write (Go did less); an invalid-UTF-8 TEXT name is step rename-zone-2-decoded.* | `NR/osi-entity-name/index.js:117` | `GO/zones.go:461` | `r4-q4-stored-text-sweep.json#rename-zone-1-same` | ok |
 
 ### zone-config
 
@@ -752,8 +756,8 @@ http `PUT /api/irrigation-zones/:id/schedule`, Go `GO/daily_schedule_route.go:25
 | 5 | — | The managed-policy lookup binds the zone_uuid the save read (the decoded string), so a zone_uuid stored with invalid UTF-8 finds no policy and the legacy schedule is written *auth r5. Go joined the policy in SQL on the raw bytes before.* | `NR/osi-irrigation-policy/lifecycle.js:121` | `GO/daily_schedule_route.go:290` | `r7-auth-utf8-legacy.json#zone-daily-save` | ok |
 | 5 | — | lifecycle.js zoneState binds the zone_uuid it read to find the conditional policy: a BLOB zone_uuid (a Buffer) matches only a BLOB policy key, never TEXT with the same characters. The response answers zone.zone_uuid \|\| null and zone.gateway_device_eui \|\| String(DEVICE_EUI \|\| 'UNKNOWN').toUpperCase() as read (Buffer JSON for a BLOB) *Go bound the zone_uuid as TEXT: a BLOB zone found a TEXT policy and was refused or paused as managed, and a BLOB policy key was missed (put-7, put-7-disabled). L1, the Buffer JSON response, is steps put-1 to put-3. Base d69c9bbbe1 RED 5/12 legacy, 9/12 scoped (scoped answers the policy cases alike).* | `NR/osi-irrigation-policy/lifecycle.js:121` | `GO/daily_schedule_route.go:291` | `r4-q4-schedule-gw-shapes.json#put-6` | ok |
 | 6 | — | Upsert the schedule (outbox through trg_sync_schedules_outbox_ai/au when linked) | `flows.json:1971` | `GO/daily_schedule_route.go:316-321` | `090-daily-schedule.json#schedule-1` | ok |
-| 6 | — | The lifecycle binding's retired and live schedule lists are sorted with lifecycleScheduleSort (a stable String.prototype.localeCompare sort): of two schedule_uuid equal but for case the lower-case one comes first *COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). Since the mutation triage the lists are sorted as ICU's localeCompare: ignorable NUL and BOM, punctuation before digits, digits before letters (probe r6-mut-lifecycle-collation). Since the ICU parity task the comparator is internal/jscollate (the gateway's small ICU 75.1, CLDR 45 root: radical-stroke Han, Unicode 15.1 symbols, canonical equivalence; probe r7-icu-lifecycle-collation, RED with golang.org/x/text/collate). Two ids that collate equal keep the SQL order, where Node-RED keeps its query's row order.* | `NR/osi-valve-control/push.js:94` | `GO/valve_plan_lifecycle.go:267` | `r5-conn-lifecycle-case.json#managed-pause` | ok |
-| 7 | — | lifecycleScheduleSort's localeCompare order for schedule_uuid text outside the UUID alphabet (a leading NUL, punctuation, digits against letters) *Found by the inventory mutation pass (nul-char nul-lead on valve_schedules.schedule_uuid, r5-conn-lifecycle-case): Go's NOCASE order put the NUL-led id first, ICU ignores the NUL.* | `NR/osi-valve-control/push.js:94` | `GO/valve_plan_lifecycle.go:444` | `r6-mut-lifecycle-collation.json#managed-pause` | ok |
+| 6 | — | The lifecycle binding's retired and live schedule lists are sorted with lifecycleScheduleSort (a stable String.prototype.localeCompare sort): of two schedule_uuid equal but for case the lower-case one comes first *COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). Since the mutation triage the lists are sorted as ICU's localeCompare: ignorable NUL and BOM, punctuation before digits, digits before letters (probe r6-mut-lifecycle-collation). Since the ICU parity task the comparator is internal/jscollate (the gateway's small ICU 75.1, CLDR 45 root: radical-stroke Han, Unicode 15.1 symbols, canonical equivalence; probe r7-icu-lifecycle-collation, RED with golang.org/x/text/collate). Two ids that collate equal keep the SQL order, where Node-RED keeps its query's row order.* | `NR/osi-valve-control/push.js:94` | `GO/valve_plan_lifecycle.go:276` | `r5-conn-lifecycle-case.json#managed-pause` | ok |
+| 7 | — | lifecycleScheduleSort's localeCompare order for schedule_uuid text outside the UUID alphabet (a leading NUL, punctuation, digits against letters) *Found by the inventory mutation pass (nul-char nul-lead on valve_schedules.schedule_uuid, r5-conn-lifecycle-case): Go's NOCASE order put the NUL-led id first, ICU ignores the NUL.* | `NR/osi-valve-control/push.js:94` | `GO/valve_plan_lifecycle.go:453` | `r6-mut-lifecycle-collation.json#managed-pause` | ok |
 
 ### system-settings
 
@@ -882,7 +886,7 @@ timer `cloud-heartbeat`, Go `GO/cloud_heartbeat.go:566`. Effects: cloud-mqtt. Cl
 
 ### sync-bootstrap
 
-timer `sync-bootstrap`, Go `GO/sync_jobs.go:192`. Effects: outbox. sync_cursor.last_full_backfill_at; rotated sync token stored on users (outbox row through trg_dp_users_outbox_uuid_au).
+timer `sync-bootstrap`, Go `GO/sync_jobs.go:195`. Effects: outbox. sync_cursor.last_full_backfill_at; rotated sync token stored on users (outbox row through trg_dp_users_outbox_uuid_au).
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -890,7 +894,7 @@ timer `sync-bootstrap`, Go `GO/sync_jobs.go:192`. Effects: outbox. sync_cursor.l
 
 ### sync-token-refresh
 
-timer `sync-token-refresh`, Go `GO/sync_jobs.go:256`. Effects: outbox. Rotated sync token stored on users (outbox row through trg_dp_users_outbox_uuid_au).
+timer `sync-token-refresh`, Go `GO/sync_jobs.go:259`. Effects: outbox. Rotated sync token stored on users (outbox row through trg_dp_users_outbox_uuid_au).
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -898,7 +902,7 @@ timer `sync-token-refresh`, Go `GO/sync_jobs.go:256`. Effects: outbox. Rotated s
 
 ### sync-pending-calibrations
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: history. chameleon_calibrations upsert; chameleon_readings.calibration_status (history row through trg_sync_chameleon_readings_dirty_au).
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: history. chameleon_calibrations upsert; chameleon_readings.calibration_status (history row through trg_sync_chameleon_readings_dirty_au).
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -906,7 +910,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: history. chame
 
 ### sync-pending-ack
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: cloud-mqtt. devices/<EUI>/command_ack: the raw answer of the Route Command output, then the durable answer of Queue REST Command ACK (command_ack_outbox), both through the cloud MQTT gate.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: cloud-mqtt. devices/<EUI>/command_ack: the raw answer of the Route Command output, then the durable answer of Queue REST Command ACK (command_ack_outbox), both through the cloud MQTT gate.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -917,7 +921,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: cloud-mqtt. de
 
 ### sync-pending-valve
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: enqueue, flush. STREGA downlinks and queue flushes from cloud commands: VALVE_COMMAND, OPEN_FOR_DURATION, CLOSE, SET_STREGA_TIMED_ACTION; the valve bridge (UPSERT/DELETE_VALVE_SCHEDULE, RESEND_VALVE_PLAN, SET_VALVE_SCHEDULER_STATUS, UPSERT_VALVE_SETTINGS, CANCEL_VALVE_ACTUATION); policy commands and unclaim clears.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: enqueue, flush. STREGA downlinks and queue flushes from cloud commands: VALVE_COMMAND, OPEN_FOR_DURATION, CLOSE, SET_STREGA_TIMED_ACTION; the valve bridge (UPSERT/DELETE_VALVE_SCHEDULE, RESEND_VALVE_PLAN, SET_VALVE_SCHEDULER_STATUS, UPSERT_VALVE_SETTINGS, CANCEL_VALVE_ACTUATION); policy commands and unclaim clears.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -928,14 +932,14 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: enqueue, flush
 | 5 | — | [flush] A cancel redelivery replays its own stored answer with no second effect; a cancel under another command's ID, or a keyed row whose type, device or key differ, gets no answer *Ruled difference (Q2): 0.9 replays any unprotected row under the delivery ID, whatever its type (index.js:704-718), which would send another command's stored answer after an ID reuse; Go replays only a stored cancel and keeps the bound owner fences.* | `NR/osi-command-ledger/index.js:698` | `GO/sync_command_dispatch.go:502` | `go:GO#TestSyncPendingStockBridgeReplayFences`<br>`go:GO#TestSyncPendingStockValveCancel` | ok |
 | 6 | — | [flush] A fresh cancel whose payload EUI is not 16 uppercase hex digits, or that has no effect key, stops at the bound admission on every poll: no answer, no device service call and no write, so the cloud lease expires *Known difference, kept (CTO 6dd8e73, option A). 0.9 dispatches every fresh cancel: a failed effect binding only skips the replay lookup (index.js:729,801) and CANCEL has no expiry (index.js:601). Its bridge then answers not_found or no_active_actuation (retryable), answers ChirpStack's text after reading and flushing the queue with the raw EUI (cancel.js:500, :325-344), or cancels a lowercase or keyless delivery. Go sends no speculative answer. A canonical delivery answers as in 0.9.* | `NR/osi-command-ledger/index.js:729` | `GO/sync_bound_delivery.go:122` | `go:GO#TestSyncPendingStockCancelAdmission`<br>`go:GO#TestSyncPendingStockBridgeLegacyEUI` | ok |
 | 7 | — | [enqueue] A conditional plan send with no ChirpStack client flushes through the lazy radio (answer and readiness as 0.9) and refuses the frames on the strict radio *Known difference (Q3): when the flush is skipped for a pending observation, 0.9's stand-in transport marks every frame UNKNOWN and the raw reason is the first result; Go refuses on the strict radio, leaves the frames QUEUED and answers reason null. Both retryable. The bridge's lazy transport is deferred to item 6; ticks stay strict.* | `NR/osi-valve-control/push.js:1113` | `GO/valve_plan_conditional.go:280` | `go:GO#TestPolicyParityUnavailableTransport` | ok |
-| 8 | — | [flush] Unclaim sends the prepared lifecycle clear only while its revision holds, and reports transport_required or the pending revision when it cannot send | `NR/osi-valve-control/push.js:687` | `GO/valve_plan_lifecycle.go:471` | `go:GO#TestSyncPendingStockUnclaimTransport`<br>`go:GO#TestSyncPendingStockUnclaim` | ok |
+| 8 | — | [flush] Unclaim sends the prepared lifecycle clear only while its revision holds, and reports transport_required or the pending revision when it cannot send | `NR/osi-valve-control/push.js:687` | `GO/valve_plan_lifecycle.go:480` | `go:GO#TestSyncPendingStockUnclaimTransport`<br>`go:GO#TestSyncPendingStockUnclaim` | ok |
 | 9 | — | [enqueue] Policy upsert, pause and retry send their prepared revision after the commit, and a qualification refusal answers FAILED_RETRYABLE qualification_unavailable with no send | `NR/osi-valve-control/push.js:1446` | `GO/sync_policy_command.go:243` | `go:GO#TestSyncPendingStockRetryTransport`<br>`go:GO#TestSyncPendingStockPauseTransport`<br>`go:GO#TestSyncPendingStockQualification` | ok |
 | 10 | — | [enqueue] R1: a cloud timed open (VALVE_COMMAND, OPEN_FOR_DURATION, SET_STREGA_TIMED_ACTION) sends only a SELF_CLOSING_OPEN on port 2 whose encoded seconds equal ceil(s/60) x 60; anything else is command_mutated before any write or radio call *The guard bounds the delivered seconds to 1..255 minutes, so a stock delivery always matches; the check catches a frame or duration changed between the bound answer and the encoder.* | `NR/osi-valve-control/live-transport.js:298` | `GO/valve_transport.go:341` | `go:GO#TestValveTimedOpenMutated`<br>`go:GO#TestValveTimedOpenMutatedDispatch`<br>`go:GO#TestSyncPendingDispatchFreshValve`<br>`go:GO#TestSyncPendingDispatchCloudTimedRounded` | ok |
 | 11 | — | [enqueue] The reservation of a cloud timed open stores the command's effect key, else NULL; a local route or schedule stores NULL *0.9 reads the key in osi-command-ledger provenRejection, which turns a pending reservation into REJECTED_PERMANENT only when its key matches the ledger row. Since item 8f Go reads it in sync_bound_diagnostics.go provenRejection under the same conditions, called from uncertain() for an IN_PROGRESS owner only.* | `NR/osi-valve-control/dispatch.js:620` | `GO/valve_transport.go:469` | `go:GO#TestSyncPendingDispatchCloudTimedRounded`<br>`go:GO#TestStregaOracleVectors`<br>`go:GO#TestSyncBoundProvenRejection`<br>`go:GO#TestSyncPendingDispatchRejectedCrashWindow`<br>`go:GO#TestSyncBoundWriterParity` | ok |
 
 ### sync-pending-device-flags
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: outbox. UPSERT_DEVICE_FLAGS: devices row update (outbox through trg_sync_devices_outbox_au) and its answer.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: outbox. UPSERT_DEVICE_FLAGS: devices row update (outbox through trg_sync_devices_outbox_au) and its answer.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -943,7 +947,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: outbox. UPSERT
 
 ### sync-pending-register
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: device-create, device-keys, device-update, device-delete. REGISTER_DEVICE (cs-reg-cloud-fn): ChirpStack device provisioning and its special answer; SYNC_LINKED_AUTH has no ChirpStack effect.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: device-create, device-keys, device-update, device-delete. REGISTER_DEVICE (cs-reg-cloud-fn): ChirpStack device provisioning and its special answer; SYNC_LINKED_AUTH has no ChirpStack effect.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -951,7 +955,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: device-create,
 
 ### sync-pending-force
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: cloud-mqtt, cloud-http. FORCE_EDGE_SYNC (cs-reg-cloud-fn and Run Force Sync's internal input): one special answer, then one manual sync for cloudUserId used as a local users.id, in its own goroutine, over the shared gated cloud transport and the stored sync token.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: cloud-mqtt, cloud-http. FORCE_EDGE_SYNC (cs-reg-cloud-fn and Run Force Sync's internal input): one special answer, then one manual sync for cloudUserId used as a local users.id, in its own goroutine, over the shared gated cloud transport and the stored sync token.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -961,7 +965,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: cloud-mqtt, cl
 
 ### sync-pending-fan
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: file-write. SET_FAN: the fan PWM sysfs write, then the raw and durable answers.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: file-write. SET_FAN: the fan PWM sysfs write, then the raw and durable answers.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -969,7 +973,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: file-write. SE
 
 ### sync-pending-sdi12-identify
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: local-mqtt. SET_SDI12_IDENTIFY: the answer from Build UPDATE SQL, and on its own the Identify trigger (output 7) that publishes the local downlink.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: local-mqtt. SET_SDI12_IDENTIFY: the answer from Build UPDATE SQL, and on its own the Identify trigger (output 7) that publishes the local downlink.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -977,7 +981,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: local-mqtt. SE
 
 ### sync-pending-reboot
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: reboot. REBOOT: one delayed reboot per committed command ID through the guarded executor (/sbin/reboot, absolute, no shell), never in tests, under the harness, with an alternate data root or off OpenWrt.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: reboot. REBOOT: one delayed reboot per committed command ID through the guarded executor (/sbin/reboot, absolute, no shell), never in tests, under the harness, with an alternate data root or off OpenWrt.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -986,7 +990,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: reboot. REBOOT
 
 ### sync-pending-settings
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: enqueue, local-mqtt, outbox, cloud-mqtt, actuator-log. The 11 settings commands from the pending-command poll: the LSN50 and Kiwi downlink on the local broker (no ChirpStack API call), the STREGA interval, magnet-mode, partial-opening and flushing frames through the opaque enqueue path, the devices.strega_model write, the command_ack_outbox answer (MODEL: cloud MQTT only) and the STREGA CLOSED status.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: enqueue, local-mqtt, outbox, cloud-mqtt, actuator-log. The 11 settings commands from the pending-command poll: the LSN50 and Kiwi downlink on the local broker (no ChirpStack API call), the STREGA interval, magnet-mode, partial-opening and flushing frames through the opaque enqueue path, the devices.strega_model write, the command_ack_outbox answer (MODEL: cloud MQTT only) and the STREGA CLOSED status.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -1193,7 +1197,7 @@ http `PUT /api/devices/:deveui/chameleon/depth`, Go `GO/device_soil.go:360`. Eff
 
 ### fan-manual
 
-http `POST /api/system/fan`, Go `GO/fan.go:457`. Effects: file-write. sysfs writes of a manual fan speed (thermal zone policy, pwm1_enable, pwm1).
+http `POST /api/system/fan`, Go `GO/fan.go:487`. Effects: file-write. sysfs writes of a manual fan speed (thermal zone policy, pwm1_enable, pwm1).
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -1213,15 +1217,15 @@ http `POST /api/history/rollups/run`, Go `GO/history_rollup.go:76`. Effects: fil
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | [file-write] The admin run creates the zone export folders and writes the completed local day's CSV files *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2.* | `NR/osi-history-helper/index.js:3985` | `GO/history_rollup.go:506` | `go:GO#TestHistoryRollupEntrypoints`<br>`go:GO#TestHistoryRollupFilesAndRetention` | ok |
+| 1 | — | [file-write] The admin run creates the zone export folders and writes the completed local day's CSV files *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2.* | `NR/osi-history-helper/index.js:3985` | `GO/history_rollup.go:510` | `go:GO#TestHistoryRollupEntrypoints`<br>`go:GO#TestHistoryRollupFilesAndRetention` | ok |
 
 ### history-rollups-schedule
 
-timer `history-rollups-schedule`, Go `GO/history_rollup.go:141`. Effects: file-write. the same export, from the 02:00 schedule.
+timer `history-rollups-schedule`, Go `GO/history_rollup.go:145`. Effects: file-write. the same export, from the 02:00 schedule.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | [file-write] The scheduled tick runs the same job and writes the CSV files *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2. The test asserts at least one regular file under a fresh exportDir after the timer tick.* | `NR/osi-history-helper/index.js:3985` | `GO/history_rollup.go:506` | `go:GO#TestHistoryRollupEntrypoints` | ok |
+| 1 | — | [file-write] The scheduled tick runs the same job and writes the CSV files *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2. The test asserts at least one regular file under a fresh exportDir after the timer tick.* | `NR/osi-history-helper/index.js:3985` | `GO/history_rollup.go:510` | `go:GO#TestHistoryRollupEntrypoints` | ok |
 
 ### journal-write
 
@@ -1341,6 +1345,38 @@ http `PUT /api/irrigation-zones/:zone_id/rain-source`, Go `GO/zone_settings.go:2
 |---|---|---|---|---|---|---|
 | 1 | — | [outbox] Selecting a gauge reprojects the zone's days into zone_daily_environment *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2.* | `NR/osi-rain/index.js:2036` | `GO/zone_settings.go:329` | `go:GO#TestZoneSettingsRainSource` | ok |
 | 2 | — | [history] The reprojected zone days are marked dirty for the history correction phase *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2.* | `NR/osi-rain/index.js:1760` | `GO/rain_zone_day.go:869` | `go:GO#TestZoneSettingsRainSource/reprojects_thirty_days` | ok |
+
+### system-reboot
+
+http `POST /api/system/reboot`, Go `GO/system_reboot_download.go:21`. Effects: reboot. One delayed reboot per accepted request through the one guarded executor (reboot.go scheduleReboot, shared with the cloud REBOOT): never in tests, under the harness, with an alternate data root or off OpenWrt. The 200 answer does not depend on the executor, as 0.9 answers before its reboot runs.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | Bearer token verified (401 {error}); with scoped access the account must be an admin (403 Forbidden) *Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. The JavaScript line is the close of the admin check (assertAuthenticatedRole(roleDb, auth, 'admin', { scopedMode: true }), whose text the fan node repeats). The same session check as POST /api/system/fan (systemAdminSession).* | `flows.json:4843` | `GO/fan.go:460` | `item10-reboot-refusals.json#reboot-bad-signature`<br>`item10-reboot-scoped-refusals.json#reboot-viewer`<br>`go:GO#TestSystemRebootRoute` | ok |
+| 2 | — | [reboot] An accepted request answers 200 {status: rebooting, message, requested_by} and schedules one reboot rebootDelay (3 s) later through scheduleReboot; without an executor it answers the same and schedules nothing *Probes are Go unit tests (Go side only). The executor in these tests is a double; no test, harness run or host proof runs /sbin/reboot.* | `flows.json:4843` | `GO/system_reboot_download.go:26` | `go:GO#TestSystemRebootRoute`<br>`go:GO#TestSystemRebootWithoutExecutor`<br>`go:GO#TestRebootExecutorDisabledInTests` | ok |
+
+### device-delete
+
+http `DELETE /api/devices/:deveui`, Go `GO/device_delete.go:33`. Effects: outbox, history, enqueue, flush. The device_unclaim lifecycle, shared with the cloud UNCLAIM_DEVICE (applyDeviceUnclaimTx): owner, zone and gateway cleared with a sync_version bump, the valve plan and schedules retired (outbox when linked). Then, for a valve, the in-flight cancel (valve_actuation_expectations, history dirty keys) and the plan clears (ChirpStack enqueue and queue flush) through unclaimValveWork. No row is deleted; device history stays. A local S2120 is a plain unclaim: its weather links stay.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | Legacy: bearer, user lookup and requireOwner; an unknown, foreign or already unclaimed DevEUI answers 404 "Device not found or access denied" with reason device_not_found and no write *Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. Known difference (concurrent deletes): delete-device-auth hands the DevEUI to deviceUnclaim in flow context (flow.set('delete_device_deveui')), which a concurrent legacy delete can overwrite in 0.9 before deviceUnclaim reads it; Go keeps each request's own DevEUI. Scoped mode reads the DevEUI from the request in both.* | `NR/osi-irrigation-policy/routes.js:1304` | `GO/device_delete.go:50` | `item10-delete-device.json#delete-foreign-zoned`<br>`go:GO#TestDeviceDeleteLegacyUnclaim` | ok |
+| 1 | — | Scoped: fresh writing role (403 Forbidden), DevEUI present (400), live device (404 Device not found); a device in a zone needs zone access, a device in no zone is deletable by any writing role (W10); the role and access are checked again under the writers *Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest.* | `NR/osi-irrigation-policy/routes.js:453` | `GO/device_delete.go:179` | `item10-delete-device.json#delete-foreign-unzoned`<br>`go:GO#TestDeviceDeleteScoped` | ok |
+| 2 | — | [outbox] Unclaim clears user_id, irrigation_zone_id and sets the gateway EUI with a sync_version bump; plan and schedules retired; the S2120 all-links cleanup is the cloud path's only *Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest.* | `NR/osi-irrigation-policy/lifecycle.js:555` | `GO/sync_device_unclaim.go:161` | `item10-delete-device.json#delete-kiwi`<br>`item10-delete-device.json#delete-station`<br>`go:GO#TestDeviceDeleteLegacyUnclaim`<br>`go:GO#TestDeviceDeleteLegacyStation`<br>`go:GO#TestDeviceDeleteLegacyValve` | ok |
+| 3 | — | [history] For a valve, the in-flight actuations are cancelled before the clear is sent (an accepted open is flushed with the whole queue and handed off) *Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. The stock probe runs on the synthetic ChirpStack device service on loopback.* | `NR/osi-irrigation-policy/lifecycle.js:1151` | `GO/sync_unclaim_cleanup.go:70` | `item10-delete-device.json#delete-valve`<br>`go:GO#TestDeviceDeleteStockTransport`<br>`go:GO#TestDeviceDeleteLegacyValve` | ok |
+| 4 | — | [enqueue] Then each prepared lifecycle clear is sent (seven 0xFF slots on fPorts 14..20); the answer stays 200 with valve_cleanup and clear_results *Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. Known difference (no ChirpStack client config): 0.9's local routes pass push.lazyTransport (routes.js:370), whose calls reject, so the clear records a failed flush: clear_results flush ok false with error transport_unavailable, readiness FAILED flush_failed, a stored flush intent, and valve_cleanup reason clear_send_pending: flush_failed. Go answers as the cloud lifecycle adapter does without a transport: the clear pending with reason transport_unavailable, readiness PENDING awaiting_clear_ack, no flush intent, valve_cleanup reason null; an in-flight cancel is not_attempted with no call. Production gateways always have the client config. Deferred to item 6: the lazy transport on the local route, and whether 0.9's FAILED and Go's PENDING lead to the same re-send once a client appears.* | `NR/osi-irrigation-policy/lifecycle.js:1153` | `GO/sync_unclaim_cleanup.go:81` | `item10-delete-device.json#delete-valve`<br>`go:GO#TestDeviceDeleteStockTransport`<br>`go:GO#TestDeviceDeleteLegacyValve` | ok |
+| 4 | — | [flush] The clear flushes the device queue first when no cancel flushed it already *Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest.* | `NR/osi-irrigation-policy/lifecycle.js:1153` | `GO/sync_unclaim_cleanup.go:81` | `item10-delete-device.json#delete-valve`<br>`go:GO#TestDeviceDeleteStockTransport` | ok |
+
+### zone-delete
+
+http `DELETE /api/irrigation-zones/:id`, Go `GO/zone_delete.go:29`. Effects: outbox. The zone_delete lifecycle, shared with the cloud DELETE_ZONE (deleteZoneTx): policy and its schedules retired, open occurrences skipped, devices and journal plots detached, grants and irrigation schedules tombstoned, the zone tombstoned with a sync_version bump (outbox when linked). No radio transport is passed, so each valve clear is answered pending (transport_unavailable) and the answer is 202.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | Role (403 when scoped and the role cannot write), integer id (400 Invalid zone ID), live zone (404); legacy: the owner (else 404); scoped: an admin, or fresh zone access and the sole holder (else 409); the same checks again under the writers *Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest.* | `NR/osi-irrigation-policy/routes.js:94` | `GO/zone_delete.go:138` | `item10-delete-zone.json#delete-shared`<br>`item10-delete-zone.json#delete-foreign`<br>`go:GO#TestZoneDeleteLegacy`<br>`go:GO#TestZoneDeleteScoped` | ok |
+| 2 | — | [outbox] Tombstone the zone and retire what it holds, in one transaction *Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest.* | `NR/osi-irrigation-policy/lifecycle.js:430` | `GO/sync_zone_delete.go:90` | `item10-delete-zone.json#delete-main`<br>`item10-delete-zone.json#delete-spare`<br>`go:GO#TestZoneDeleteLegacy`<br>`go:GO#TestZoneDeleteScoped` | ok |
+| 3 | — | Every answer pings the debounced outbox flush (F128: 200 ms debounce, 750 ms minimum gap, one pending flush shared with the outbox follow-ups), only while the timers run *Probes are Go unit tests (Go side only).* | `flows.json:1183` | `GO/zone_delete.go:239` | `go:GO#TestZoneDeleteFlushesOutbox`<br>`go:GO#TestZoneRoutesWithoutTimersStartNoFlush` | ok |
 
 ### sync-force
 

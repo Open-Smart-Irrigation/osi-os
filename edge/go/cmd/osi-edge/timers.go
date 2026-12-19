@@ -81,6 +81,9 @@ func (b *backend) startTimers(parent context.Context) (stop func()) {
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(parent)
+	if b.cloudJobs != nil {
+		b.cloudJobs.timers = ctx
+	}
 	var workers sync.WaitGroup
 	stopCalendar := b.startCalendarTimers(ctx, &workers)
 	for name, timer := range timers {

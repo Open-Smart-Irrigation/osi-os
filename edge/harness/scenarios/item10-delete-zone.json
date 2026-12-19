@@ -1,0 +1,154 @@
+{
+ "name": "item10-delete-zone",
+ "description": "Item 10: DELETE /api/irrigation-zones/:id on a fresh, unlinked gateway: token refusals, id validation, foreign and missing zones, the scoped sole-holder rule and the admin, and the tombstone of a zone with devices, a policy, schedules, a journal plot and grants.",
+ "note": "Recorded on the de8abaa0 oracle twice: without and with --scoped. Synthetic data only.",
+ "steps": [
+  {
+   "id": "register",
+   "http": {
+    "method": "POST",
+    "path": "/auth/register",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   }
+  },
+  {
+   "id": "login",
+   "http": {
+    "method": "POST",
+    "path": "/auth/login",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   },
+   "capture": {
+    "token": "json.token"
+   }
+  },
+  {
+   "id": "seed-people",
+   "why": "The registered farmer becomes a researcher with a fixed UUID; an admin, a viewer and a neighbouring researcher are added. Only the farmer can log in; the others use tokens signed with the harness secret.",
+   "sql": "UPDATE users SET role='researcher', user_uuid='10a00000-0000-4000-8000-000000000001' WHERE id=1; INSERT INTO users (id, username, password_hash, created_at, role, user_uuid) VALUES (997, 'boss', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'admin', '10a00000-0000-4000-8000-000000000997'), (998, 'viewer', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'viewer', '10a00000-0000-4000-8000-000000000998'), (999, 'neighbour', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'researcher', '10a00000-0000-4000-8000-000000000999')"
+  },
+  {
+   "id": "seed-zones",
+   "why": "Main (farmer only) holds a Kiwi, a STREGA valve under a conditional policy, a journal plot and an irrigation schedule; Shared is the farmer's with a viewer grant too; Theirs belongs to the neighbour; Spare is the farmer's and empty.",
+   "sql": "INSERT INTO irrigation_zones (id, name, user_id, timezone, zone_uuid, gateway_device_eui, created_at, updated_at, sync_version) VALUES (1, 'Main', 1, 'UTC', '10a00000-0000-4000-8000-0000000000e1', '0016C001F1000001', '2026-11-18 08:00:00', '2026-11-18 08:00:00', 1); INSERT INTO irrigation_zones (id, name, user_id, timezone, zone_uuid, gateway_device_eui, created_at, updated_at, sync_version) VALUES (2, 'Shared', 1, 'UTC', '10a00000-0000-4000-8000-0000000000e2', '0016C001F1000001', '2026-11-18 08:00:00', '2026-11-18 08:00:00', 1); INSERT INTO irrigation_zones (id, name, user_id, timezone, zone_uuid, gateway_device_eui, created_at, updated_at, sync_version) VALUES (3, 'Theirs', 999, 'UTC', '10a00000-0000-4000-8000-0000000000e3', '0016C001F1000001', '2026-11-18 08:00:00', '2026-11-18 08:00:00', 1); INSERT INTO irrigation_zones (id, name, user_id, timezone, zone_uuid, gateway_device_eui, created_at, updated_at, sync_version) VALUES (4, 'Spare', 1, 'UTC', '10a00000-0000-4000-8000-0000000000e4', '0016C001F1000001', '2026-11-18 08:00:00', '2026-11-18 08:00:00', 1); INSERT INTO user_zone_assignments (assignment_uuid, user_uuid, zone_uuid, gateway_device_eui, created_at) VALUES ('10a00000-0000-4000-8000-0000000000f1', '10a00000-0000-4000-8000-000000000001', '10a00000-0000-4000-8000-0000000000e1', '0016C001F1000001', '2026-11-18 08:00:00'); INSERT INTO user_zone_assignments (assignment_uuid, user_uuid, zone_uuid, gateway_device_eui, created_at) VALUES ('10a00000-0000-4000-8000-0000000000f2', '10a00000-0000-4000-8000-000000000001', '10a00000-0000-4000-8000-0000000000e2', '0016C001F1000001', '2026-11-18 08:00:00'); INSERT INTO user_zone_assignments (assignment_uuid, user_uuid, zone_uuid, gateway_device_eui, created_at) VALUES ('10a00000-0000-4000-8000-0000000000f3', '10a00000-0000-4000-8000-000000000998', '10a00000-0000-4000-8000-0000000000e2', '0016C001F1000001', '2026-11-18 08:00:00'); INSERT INTO user_zone_assignments (assignment_uuid, user_uuid, zone_uuid, gateway_device_eui, created_at) VALUES ('10a00000-0000-4000-8000-0000000000f4', '10a00000-0000-4000-8000-000000000999', '10a00000-0000-4000-8000-0000000000e3', '0016C001F1000001', '2026-11-18 08:00:00'); INSERT INTO user_zone_assignments (assignment_uuid, user_uuid, zone_uuid, gateway_device_eui, created_at) VALUES ('10a00000-0000-4000-8000-0000000000f5', '10a00000-0000-4000-8000-000000000001', '10a00000-0000-4000-8000-0000000000e4', '0016C001F1000001', '2026-11-18 08:00:00'); INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, gateway_device_eui, created_at, updated_at, claimed_at) VALUES ('A840410000000020', 'Kiwi main', 'KIWI_SENSOR', 1, 1, '0016C001F1000001', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z'); INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, gateway_device_eui, created_at, updated_at, claimed_at, current_state, target_state, strega_model) VALUES ('A840410000000021', 'Valve main', 'STREGA_VALVE', 1, 1, '0016C001F1000001', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z', 'CLOSED', 'CLOSED', 'MOTORIZED'); INSERT INTO irrigation_policies (policy_uuid, zone_uuid, condition_json, timezone) VALUES ('10a00000-0000-4000-8000-000000000101', '10a00000-0000-4000-8000-0000000000e1', '{}', 'UTC'); INSERT INTO valve_schedules (schedule_uuid, device_eui, kind, weekdays_mask, start_time, duration_minutes, timezone, condition_policy_uuid) VALUES ('10a00000-0000-4000-8000-000000000102', 'A840410000000021', 'WEEKLY', 1, '07:00', 10, 'UTC', '10a00000-0000-4000-8000-000000000101'); INSERT INTO irrigation_schedules (irrigation_zone_id, trigger_metric, threshold_kpa) VALUES (1, 'SWT_AVG', 40); INSERT INTO journal_plots (plot_uuid, plot_code, name, zone_uuid, gateway_device_eui, owner_user_uuid, sync_version) VALUES ('10a00000-0000-4000-8000-000000000103', 'P1', 'Plot main', '10a00000-0000-4000-8000-0000000000e1', '0016C001F1000001', '10a00000-0000-4000-8000-000000000001', 1)"
+  },
+  {
+   "id": "fresh-valve-clocks",
+   "why": "Mark the valve clocks fresh so no clock sync joins the clear traffic.",
+   "sql": "INSERT INTO valve_settings(device_eui,last_clock_sync_queued_at) SELECT deveui,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM devices WHERE type_id='STREGA_VALVE'"
+  },
+  {
+   "id": "delete-no-token",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/4"
+   }
+  },
+  {
+   "id": "delete-bad-signature",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/4",
+    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Fr-08DkrSFmhFXe41msgopTAVrSeOiGPXn0N8qEsxOM"
+   }
+  },
+  {
+   "id": "delete-expired",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/4",
+    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjoxfQ.ywow-Ugew_qi3iEW8PEegwylhX2oNhQJ8XovBcF1W14"
+   }
+  },
+  {
+   "id": "delete-viewer",
+   "why": "Legacy: not the owner. Scoped: a viewer cannot write.",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/4",
+    "auth": "Bearer eyJ1c2VySWQiOjk5OCwidXNlcm5hbWUiOiJ2aWV3ZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.z-glkq4UlSJ2vWlPUMCTQVFMqj5yogRz7051PvrmNV8"
+   }
+  },
+  {
+   "id": "delete-non-integer",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/abc",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-fraction",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/1.5",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-unknown",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/99",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-foreign",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/3",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-shared",
+   "why": "Legacy: the owner may delete. Scoped: the viewer grant makes it 409.",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/2",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-spare",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/4",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-spare-again",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/4",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-main",
+   "why": "Tombstone with devices, policy, schedules, a journal plot and grants; each valve clear is pending without a radio transport.",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/1",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-shared-admin",
+   "why": "Legacy: the admin is not the owner. Scoped: an admin may delete a zone others hold.",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/irrigation-zones/2",
+    "auth": "Bearer eyJ1c2VySWQiOjk5NywidXNlcm5hbWUiOiJib3NzIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Dwj6c1mQWe7TE4CQR6-TpOyZNGMUKxFkp2xvQ4NjoZo"
+   }
+  }
+ ]
+}

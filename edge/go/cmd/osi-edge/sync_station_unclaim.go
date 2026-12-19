@@ -126,7 +126,7 @@ func (u stationUnclaim) decideTx(ctx context.Context, tx *farmConn, held map[str
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(rowid),0) FROM sync_outbox").Scan(&start); err != nil {
 		return out, err
 	}
-	mutation, err := mutateUnclaimTx(ctx, tx, device, jsvalue.Str(u.gateway), u.target, u.now, held)
+	mutation, err := mutateUnclaimTx(ctx, tx, device, jsvalue.Str(u.gateway), u.target, u.now, held, true)
 	if err != nil {
 		return out, err
 	}

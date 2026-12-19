@@ -255,6 +255,10 @@ func listedZone(row jsvalue.Value) jsvalue.Value {
 
 func (b *backend) createZone(w http.ResponseWriter, r *http.Request, _ params, request httpbody.Body) {
 	scoped := scopedAccess()
+	if scoped {
+		// Every answer of the scoped router reaches the flush link (F128).
+		defer b.pingOutboxFlush()
+	}
 	session, authFailure := b.zoneBearer(r)
 	if authFailure != nil {
 		if scoped {
@@ -342,6 +346,8 @@ func (b *backend) createLegacyZone(ctx context.Context, w http.ResponseWriter, u
 		deviceAPISQLFailure(w, err)
 		return
 	}
+	// Both answers of Format Response reach the flush link (F128).
+	defer b.pingOutboxFlush()
 	if len(rows) == 0 {
 		message(w, 500, "Failed to create zone")
 		return

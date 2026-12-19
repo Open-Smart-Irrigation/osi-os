@@ -1,0 +1,157 @@
+{
+ "name": "item10-delete-device",
+ "description": "Item 10: DELETE /api/devices/:deveui on a fresh, unlinked gateway: token refusals, unknown and foreign devices, W10, and the unclaim of a Kiwi with history, a STREGA valve with a schedule, an S2120 with zone links and a UC512 controller with a stored row.",
+ "note": "Recorded on the de8abaa0 oracle twice: without and with --scoped. Synthetic data only.",
+ "steps": [
+  {
+   "id": "register",
+   "http": {
+    "method": "POST",
+    "path": "/auth/register",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   }
+  },
+  {
+   "id": "login",
+   "http": {
+    "method": "POST",
+    "path": "/auth/login",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   },
+   "capture": {
+    "token": "json.token"
+   }
+  },
+  {
+   "id": "seed-people",
+   "why": "The registered farmer becomes a researcher with a fixed UUID; an admin, a viewer and a neighbouring researcher are added. Only the farmer can log in; the others use tokens signed with the harness secret.",
+   "sql": "UPDATE users SET role='researcher', user_uuid='10a00000-0000-4000-8000-000000000001' WHERE id=1; INSERT INTO users (id, username, password_hash, created_at, role, user_uuid) VALUES (997, 'boss', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'admin', '10a00000-0000-4000-8000-000000000997'), (998, 'viewer', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'viewer', '10a00000-0000-4000-8000-000000000998'), (999, 'neighbour', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'researcher', '10a00000-0000-4000-8000-000000000999')"
+  },
+  {
+   "id": "seed-devices",
+   "why": "Home is the farmer's zone (farmer and viewer grants), Neighbour belongs to the neighbouring researcher. Kiwi with stored history, a STREGA valve with a weekly schedule, an S2120 with zone links and a UC512 controller with a stored row belong to the farmer; one Kiwi of the neighbour is in a zone and one is in none.",
+   "sql": "INSERT INTO irrigation_zones (id, name, user_id, timezone, zone_uuid, gateway_device_eui, created_at, updated_at, sync_version) VALUES (1, 'Home', 1, 'UTC', '10a00000-0000-4000-8000-0000000000a1', '0016C001F1000001', '2026-11-18 08:00:00', '2026-11-18 08:00:00', 1); INSERT INTO irrigation_zones (id, name, user_id, timezone, zone_uuid, gateway_device_eui, created_at, updated_at, sync_version) VALUES (2, 'Neighbour', 999, 'UTC', '10a00000-0000-4000-8000-0000000000b1', '0016C001F1000001', '2026-11-18 08:00:00', '2026-11-18 08:00:00', 1); INSERT INTO user_zone_assignments (assignment_uuid, user_uuid, zone_uuid, gateway_device_eui, created_at) VALUES ('10a00000-0000-4000-8000-0000000000c1', '10a00000-0000-4000-8000-000000000001', '10a00000-0000-4000-8000-0000000000a1', '0016C001F1000001', '2026-11-18 08:00:00'); INSERT INTO user_zone_assignments (assignment_uuid, user_uuid, zone_uuid, gateway_device_eui, created_at) VALUES ('10a00000-0000-4000-8000-0000000000c2', '10a00000-0000-4000-8000-000000000998', '10a00000-0000-4000-8000-0000000000a1', '0016C001F1000001', '2026-11-18 08:00:00'); INSERT INTO user_zone_assignments (assignment_uuid, user_uuid, zone_uuid, gateway_device_eui, created_at) VALUES ('10a00000-0000-4000-8000-0000000000c3', '10a00000-0000-4000-8000-000000000999', '10a00000-0000-4000-8000-0000000000b1', '0016C001F1000001', '2026-11-18 08:00:00'); INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, gateway_device_eui, created_at, updated_at, claimed_at) VALUES ('A840410000000010', 'Kiwi home', 'KIWI_SENSOR', 1, 1, '0016C001F1000001', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z'); INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, gateway_device_eui, created_at, updated_at, claimed_at, current_state, target_state, strega_model) VALUES ('A840410000000011', 'Valve home', 'STREGA_VALVE', 1, 1, '0016C001F1000001', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z', 'CLOSED', 'CLOSED', 'MOTORIZED'); INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, gateway_device_eui, created_at, updated_at, claimed_at) VALUES ('A840410000000012', 'Station home', 'SENSECAP_S2120', 1, NULL, '0016C001F1000001', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z'); INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, gateway_device_eui, created_at, updated_at, claimed_at) VALUES ('A840410000000013', 'Kiwi neighbour zoned', 'KIWI_SENSOR', 999, 2, '0016C001F1000001', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z'); INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, gateway_device_eui, created_at, updated_at, claimed_at) VALUES ('A840410000000014', 'Kiwi neighbour loose', 'KIWI_SENSOR', 999, NULL, '0016C001F1000001', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z'); INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, gateway_device_eui, created_at, updated_at, claimed_at) VALUES ('A840410000000015', 'Controller home', 'MILESIGHT_UC512', 1, 1, '0016C001F1000001', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z'); INSERT INTO weather_station_zones (deveui, zone_id) VALUES ('A840410000000012', 1), ('A840410000000012', 2); INSERT INTO device_data (deveui, recorded_at, swt_1, bat_v) VALUES ('A840410000000010', '2026-11-18T11:00:00.000Z', 31.5, 3.6), ('A840410000000010', '2026-11-18T12:00:00.000Z', 33.0, 3.6), ('A840410000000015', '2026-11-18T12:00:00.000Z', NULL, 3.5); INSERT INTO valve_schedules (schedule_uuid, device_eui, kind, weekdays_mask, start_time, duration_minutes, timezone, label) VALUES ('10a00000-0000-4000-8000-0000000000d1', 'A840410000000011', 'WEEKLY', 1, '06:00', 20, 'UTC', 'Sunday')"
+  },
+  {
+   "id": "fresh-valve-clocks",
+   "why": "Mark the valve clocks fresh so no clock sync joins the clear traffic.",
+   "sql": "INSERT INTO valve_settings(device_eui,last_clock_sync_queued_at) SELECT deveui,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM devices WHERE type_id='STREGA_VALVE'"
+  },
+  {
+   "id": "delete-no-token",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/A840410000000010"
+   }
+  },
+  {
+   "id": "delete-malformed-token",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/A840410000000010",
+    "auth": "Bearer not-a-token"
+   }
+  },
+  {
+   "id": "delete-bad-signature",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/A840410000000010",
+    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Fr-08DkrSFmhFXe41msgopTAVrSeOiGPXn0N8qEsxOM"
+   }
+  },
+  {
+   "id": "delete-expired",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/A840410000000010",
+    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjoxfQ.ywow-Ugew_qi3iEW8PEegwylhX2oNhQJ8XovBcF1W14"
+   }
+  },
+  {
+   "id": "delete-viewer",
+   "why": "Legacy: the viewer owns no device. Scoped: a viewer cannot write.",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/A840410000000010",
+    "auth": "Bearer eyJ1c2VySWQiOjk5OCwidXNlcm5hbWUiOiJ2aWV3ZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.z-glkq4UlSJ2vWlPUMCTQVFMqj5yogRz7051PvrmNV8"
+   }
+  },
+  {
+   "id": "delete-unknown",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/A8404100000000FF",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-foreign-zoned",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/A840410000000013",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-foreign-unzoned",
+   "why": "Legacy: not the owner. Scoped: W10, a device in no zone is deletable by any writing role.",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/A840410000000014",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-kiwi",
+   "why": "Unclaim, not deletion: the device row and its device_data history stay.",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/a840410000000010",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-kiwi-again",
+   "why": "Legacy: no longer owned. Scoped: now in no zone, so W10 unclaims again.",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/A840410000000010",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-valve",
+   "why": "The schedule is retired; the in-flight cancel and the plan clear go to the ChirpStack stand-in.",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/A840410000000011",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-station",
+   "why": "A local S2120 unclaim is a plain unclaim: its zone links stay.",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/A840410000000012",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "delete-controller",
+   "why": "A UC512 unclaim keeps its device_data row; no valve cleanup and no downlink (UC512 control stays unreachable).",
+   "http": {
+    "method": "DELETE",
+    "path": "/api/devices/A840410000000015",
+    "auth": "token"
+   }
+  }
+ ]
+}

@@ -1,0 +1,41 @@
+{
+ "name": "item10-reboot-scoped-refusals",
+ "description": "Item 10: POST /api/system/reboot refused by the scoped admin check for a valid researcher token and a valid viewer token.",
+ "note": "SCOPED ONLY, REFUSALS ONLY. Record with --scoped and never without it: in legacy mode these valid tokens would be accepted and the oracle's cp is the real child_process. Recorded in the isolated sandbox with a stub reboot first on PATH. Synthetic data only.",
+ "steps": [
+  {
+   "id": "register",
+   "http": {
+    "method": "POST",
+    "path": "/auth/register",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   }
+  },
+  {
+   "id": "seed-people",
+   "why": "The registered farmer becomes a researcher with a fixed UUID; an admin, a viewer and a neighbouring researcher are added. Only the farmer can log in; the others use tokens signed with the harness secret.",
+   "sql": "UPDATE users SET role='researcher', user_uuid='10a00000-0000-4000-8000-000000000001' WHERE id=1; INSERT INTO users (id, username, password_hash, created_at, role, user_uuid) VALUES (997, 'boss', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'admin', '10a00000-0000-4000-8000-000000000997'), (998, 'viewer', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'viewer', '10a00000-0000-4000-8000-000000000998'), (999, 'neighbour', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'researcher', '10a00000-0000-4000-8000-000000000999')"
+  },
+  {
+   "id": "reboot-researcher",
+   "why": "Scoped: a valid researcher token; the admin check refuses it.",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/reboot",
+    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.3wdEJ8HeN4aJTdfEctntnDxpQNv5K-mESO3mNvKOqqo"
+   }
+  },
+  {
+   "id": "reboot-viewer",
+   "why": "Scoped: a valid viewer token; the admin check refuses it.",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/reboot",
+    "auth": "Bearer eyJ1c2VySWQiOjk5OCwidXNlcm5hbWUiOiJ2aWV3ZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.z-glkq4UlSJ2vWlPUMCTQVFMqj5yogRz7051PvrmNV8"
+   }
+  }
+ ]
+}

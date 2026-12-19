@@ -4807,7 +4807,7 @@
           "what": "Bearer token present and valid",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1048",
           "jsExcerpt": " 4) value += '=';\\n  return Buffer.from(value, 'base64');\\n}\\nfunction verifyBearer(authHeader) { delete msg._osiAuthFailure;\\n  if (!authHeader || !authHeader.startsWith('Bearer ')) {\\n    const err = new Error('Unauthorized');\\n    err.statusCode = 401;\\n    msg._osiAuthFailure = { format: 1, code: 'MISSING_BEARER', sourceId: 'post-zone-",
-          "go": "edge/go/cmd/osi-edge/zones.go:258-268",
+          "go": "edge/go/cmd/osi-edge/zones.go:262-272",
           "goExcerpt": "session, authFailure := b.zoneBearer(r)\n\tif authFailure != nil {\n\t\tif scoped {",
           "order": 1,
           "probe": "edge/harness/scenarios/030-zones.json#zone-create-no-token",
@@ -4831,7 +4831,7 @@
           "what": "Scoped: actor row with user_uuid, fresh role, canMutate",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14035",
           "jsExcerpt": "node.error('zone lifecycle: scope module unavailable: ' + scopeLoad.error, msg);",
-          "go": "edge/go/cmd/osi-edge/zones.go:272-275",
+          "go": "edge/go/cmd/osi-edge/zones.go:276-279",
           "goExcerpt": "actor, failure = b.zoneWriter(ctx, session)",
           "order": 2,
           "probe": "edge/harness/scenarios/dispatch/dc-scoped-zone-create.json#create-as-viewer",
@@ -4880,7 +4880,7 @@
           "what": "Zone name normalisation (empty, too long, control characters, invalid Unicode) answers 400",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1048",
           "jsExcerpt": " const nameReasonCode = nameError && nameError.code;\\n  if (NAME_REASON_CODES.has(nameReasonCode)) {\\n    msg.statusCode = 400;\\n    msg.payload = {\\n      m",
-          "go": "edge/go/cmd/osi-edge/zones.go:280-282",
+          "go": "edge/go/cmd/osi-edge/zones.go:284-286",
           "goExcerpt": "zoneNameFailure(w, reason, true)",
           "order": 3,
           "probe": "edge/harness/scenarios/030-zones.json#zone-create-blank-name",
@@ -4891,7 +4891,7 @@
           "what": "User row lookup; a missing user answers 401",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1092",
           "jsExcerpt": "sg.statusCode = 401;\\n  msg.payload = { message: 'User not found' };\\n  return [null, msg];\\n}\\n\\nreturn ",
-          "go": "edge/go/cmd/osi-edge/zones.go:288-296",
+          "go": "edge/go/cmd/osi-edge/zones.go:292-300",
           "goExcerpt": "// scoped router answers before that node with a bound lookup.",
           "order": 4,
           "probe": "edge/harness/scenarios/dispatch/dc-route-refusals.json#zone-create-user-missing",
@@ -4902,7 +4902,7 @@
           "what": "Legacy: post-zone-auth splices the token username into the user lookup after the name check; a NUL fails the statement (500) with no row",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1048",
           "jsExcerpt": "l);\\nmsg.topic = `SELECT id FROM users WHERE id = ${auth.userId} AND username = ",
-          "go": "edge/go/cmd/osi-edge/zones.go:287-290",
+          "go": "edge/go/cmd/osi-edge/zones.go:291-294",
           "goExcerpt": "// post-zone-auth splices the username after validating the name; the",
           "order": 4,
           "probe": "edge/harness/scenarios/r5-zsd-nul-username.json#forged-nul-zone-create",
@@ -4915,7 +4915,7 @@
           "what": "Legacy: the user lookup spells ${auth.userId}; token id 123456789012345696 names user …700, so the create answers 401 User not found with no row",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1048",
           "jsExcerpt": "l);\\nmsg.topic = `SELECT id FROM users WHERE id = ${auth.userId} AND username = ",
-          "go": "edge/go/cmd/osi-edge/zones.go:293",
+          "go": "edge/go/cmd/osi-edge/zones.go:297",
           "goExcerpt": "actor, err := b.zoneAccount(ctx, session, legacyUserLookupID(session))\n\tif errors.Is(err, sql.ErrNoRows) {\n\t\tmessage(w, 401, \"User not found\")\n\t\treturn\n\t}\n\tif err != nil {\n\t\tdeviceAPISQLFailure(w, err)\n\t\treturn\n\t}\n\t",
           "order": 4,
           "probe": "edge/harness/scenarios/r2-ids-user-gate.json#zone-create",
@@ -4928,7 +4928,7 @@
           "what": "Legacy: post-zone-insert splices the timezone (the request's, else the stored gateway_timezone, else UTC) into the INSERT; a NUL fails it (500) with no row",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1092",
           "jsExcerpt": "String(timezone).replace(/'/g",
-          "go": "edge/go/cmd/osi-edge/zones.go:321",
+          "go": "edge/go/cmd/osi-edge/zones.go:325",
           "goExcerpt": "if err := splicedLiteralError(timezone); err != nil {",
           "order": 5,
           "probe": "edge/harness/scenarios/r3-q3-auth-rows.json#zone-create-nul-timezone",
@@ -4941,7 +4941,7 @@
           "what": "Without a requested timezone the zone gets (row && row.value) || 'UTC' from the gateway setting, spliced into the INSERT as String(timezone): an empty-BLOB setting is a truthy Buffer and writes ''",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1092",
           "jsExcerpt": "timezone = (row && row.value) || 'UTC';",
-          "go": "edge/go/cmd/osi-edge/zones.go:319",
+          "go": "edge/go/cmd/osi-edge/zones.go:323",
           "goExcerpt": "timezone = timezoneChain(setting).jsString()",
           "order": 5,
           "probe": "edge/harness/scenarios/r4-q4-stored-text-sweep.json#zone-create-blob-gateway",
@@ -4954,11 +4954,33 @@
           "what": "Insert the zone (outbox through trg_sync_zones_outbox_ai when linked)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1092",
           "jsExcerpt": ");\\n\\n    msg.topic = \\\"INSERT INTO irrigation_zones (name, user_id, zone_uuid, gate",
-          "go": "edge/go/cmd/osi-edge/zones.go:332",
+          "go": "edge/go/cmd/osi-edge/zones.go:336",
           "goExcerpt": "_, err = b.db.ExecContext(ctx, `INSERT INTO irrigation_zones",
           "order": 5,
           "probe": "edge/harness/scenarios/030-zones.json#zone-create-ok",
           "status": "ok"
+        },
+        {
+          "id": "flush-link",
+          "what": "Every answer of the scoped router and both answers of the legacy Format Response ping the debounced outbox flush (F128), only while the timers run",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1183",
+          "jsExcerpt": "\"id\": \"sync-outbox-flush-link-out-zone\",",
+          "go": "edge/go/cmd/osi-edge/zones.go:259",
+          "goExcerpt": "// Every answer of the scoped router reaches the flush link (F128).",
+          "order": 6,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestZoneCreateFlushesOutbox",
+            "go:edge/go/cmd/osi-edge#TestZoneRoutesWithoutTimersStartNoFlush"
+          ],
+          "status": "ok",
+          "finding": "item 10 (reboot, database download, device delete, zone delete)",
+          "note": "Probes are Go unit tests (Go side only).",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/zones.go:349",
+              "excerpt": "// Both answers of Format Response reach the flush link (F128)."
+            }
+          ]
         }
       ]
     },
@@ -4968,7 +4990,7 @@
       "entry": {
         "kind": "http",
         "name": "PUT /api/irrigation-zones/:id/name",
-        "go": "edge/go/cmd/osi-edge/zones.go:410",
+        "go": "edge/go/cmd/osi-edge/zones.go:416",
         "goExcerpt": "func (b *backend) renameZone("
       },
       "effects": [
@@ -4981,7 +5003,7 @@
           "what": "Bearer token present and valid",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15058",
           "jsExcerpt": "ode !== 'ENOENT') {\\n          node.warn('zone-rename-fn aut",
-          "go": "edge/go/cmd/osi-edge/zones.go:414-419",
+          "go": "edge/go/cmd/osi-edge/zones.go:420-425",
           "goExcerpt": "if !scoped && signedNullPayload(authFailure) {",
           "order": 1,
           "probe": "edge/harness/scenarios/030-zones.json#zone-rename-no-token",
@@ -4992,7 +5014,7 @@
           "what": "Legacy: a signed null-payload token throws reading payload.userId: 500 with no write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15058",
           "jsExcerpt": "const userId = Number(payload.userId);\\n  const username = String(payload.username || '').trim();\\n  const exp = Number(payload.exp || 0);\\n  if (!Number.isFinite(userId) || !username) { const err = new Error('Invalid token'); err.statusCode = 401; msg._osiAuthFailure = { format: 1, code: 'INVALID_TOKEN', sourceId: 'zone-re",
-          "go": "edge/go/cmd/osi-edge/zones.go:414",
+          "go": "edge/go/cmd/osi-edge/zones.go:420",
           "goExcerpt": "if !scoped && signedNullPayload(authFailure) {",
           "order": 1,
           "probe": "edge/harness/scenarios/r5-zsd-null-payload.json#null-zone-rename",
@@ -5005,7 +5027,7 @@
           "what": "Scoped: zone write authorised for the actor, else 403",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15058",
           "jsExcerpt": "opedZoneWriteAuthorized !== true) {",
-          "go": "edge/go/cmd/osi-edge/zones.go:425-429",
+          "go": "edge/go/cmd/osi-edge/zones.go:431-435",
           "goExcerpt": "owner, failure = b.scopedZoneOwner(ctx, session, path[\"id\"])",
           "order": 2,
           "probe": "edge/harness/scenarios/dispatch/dc-scoped-zone-create.json#rename-as-viewer",
@@ -5067,7 +5089,7 @@
           "what": "Zone id must parse; unknown zone answers 404",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15058",
           "jsExcerpt": "message: 'Zone not found' });\\n   ",
-          "go": "edge/go/cmd/osi-edge/zones.go:431-434",
+          "go": "edge/go/cmd/osi-edge/zones.go:437-440",
           "goExcerpt": "id, valid := zoneIntegerID(path[\"id\"])",
           "order": 3,
           "probe": "edge/harness/scenarios/030-zones.json#zone-rename-unknown",
@@ -5078,7 +5100,7 @@
           "what": "Name normalisation answers 400",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15058",
           "jsExcerpt": "n respond(403, { message: 'Forbidden' });\\n  }\\n  const nameLoad = osiLib.require('entity-name');\\n  if (!nameLoad.ok) {\\n    node.error('Zone rena",
-          "go": "edge/go/cmd/osi-edge/zones.go:438-442",
+          "go": "edge/go/cmd/osi-edge/zones.go:444-448",
           "goExcerpt": "zoneNameFailure(w, reason, false)",
           "order": 4,
           "probe": "edge/harness/scenarios/030-zones.json#zone-rename-blank-name",
@@ -5089,7 +5111,7 @@
           "what": "Update the name (outbox through trg_sync_zones_outbox_au when linked)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15058",
           "jsExcerpt": "renameZone(",
-          "go": "edge/go/cmd/osi-edge/zones.go:459",
+          "go": "edge/go/cmd/osi-edge/zones.go:465",
           "goExcerpt": "_, err := tx.ExecContext(ctx, `UPDATE irrigation_zones SET name=?, updated_at=?,",
           "order": 5,
           "probe": "edge/harness/scenarios/030-zones.json#zone-rename-ok",
@@ -5100,7 +5122,7 @@
           "what": "renameZoneInTransaction skips only when row.name === name: a BLOB name (a Buffer) is always renamed with a sync_version bump, and TEXT compares as its decoded string; the response echoes row.zone_uuid as read",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-entity-name/index.js:117",
           "jsExcerpt": "'SELECT id, zone_uuid, name, sync_version FROM irrigation_zones WHERE id=? AND deleted_at IS NULL LIMIT 1',",
-          "go": "edge/go/cmd/osi-edge/zones.go:455",
+          "go": "edge/go/cmd/osi-edge/zones.go:461",
           "goExcerpt": "changed = !previous.is(name)",
           "order": 4,
           "probe": "edge/harness/scenarios/r4-q4-stored-text-sweep.json#rename-zone-1-same",
@@ -5558,7 +5580,7 @@
           "what": "The lifecycle binding's retired and live schedule lists are sorted with lifecycleScheduleSort (a stable String.prototype.localeCompare sort): of two schedule_uuid equal but for case the lower-case one comes first",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:94",
           "jsExcerpt": "function lifecycleScheduleSort(a, b) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:267",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:276",
           "goExcerpt": "const order = \" ORDER BY schedule_uuid COLLATE NOCASE, schedule_uuid DESC\"",
           "order": 6,
           "probe": "edge/harness/scenarios/r5-conn-lifecycle-case.json#managed-pause",
@@ -5567,7 +5589,7 @@
           "note": "COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). Since the mutation triage the lists are sorted as ICU's localeCompare: ignorable NUL and BOM, punctuation before digits, digits before letters (probe r6-mut-lifecycle-collation). Since the ICU parity task the comparator is internal/jscollate (the gateway's small ICU 75.1, CLDR 45 root: radical-stroke Han, Unicode 15.1 symbols, canonical equivalence; probe r7-icu-lifecycle-collation, RED with golang.org/x/text/collate). Two ids that collate equal keep the SQL order, where Node-RED keeps its query's row order.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:444",
+              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:453",
               "excerpt": "func lifecycleScheduleSort(rows []jsvalue.Value) {"
             }
           ]
@@ -5577,7 +5599,7 @@
           "what": "lifecycleScheduleSort's localeCompare order for schedule_uuid text outside the UUID alphabet (a leading NUL, punctuation, digits against letters)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:94",
           "jsExcerpt": "function lifecycleScheduleSort(a, b) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:444",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:453",
           "goExcerpt": "func lifecycleScheduleSort(rows []jsvalue.Value) {",
           "probe": "edge/harness/scenarios/r6-mut-lifecycle-collation.json#managed-pause",
           "finding": "mutation-triage-lifecycle-collation",
@@ -6728,7 +6750,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-bootstrap",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:192",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:195",
         "goExcerpt": "func (b *backend) syncBootstrapTick("
       },
       "effects": [
@@ -6761,7 +6783,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-token-refresh",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:256",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:259",
         "goExcerpt": "func (b *backend) syncRefreshTick("
       },
       "effects": [
@@ -6793,7 +6815,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:217",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -6822,7 +6844,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:217",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -6921,7 +6943,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:217",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7050,7 +7072,7 @@
           "what": "Unclaim sends the prepared lifecycle clear only while its revision holds, and reports transport_required or the pending revision when it cannot send",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:687",
           "jsExcerpt": "async function sendPreparedLifecycleClearLocked({ db, deviceEui, revision, transport, now, warn } = {}) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:471",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:480",
           "goExcerpt": "func (b *backend) sendPreparedLifecycleClear(",
           "order": 8,
           "probes": [
@@ -7141,7 +7163,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:217",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7170,7 +7192,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:217",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7207,7 +7229,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:217",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7277,7 +7299,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:217",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7306,7 +7328,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:217",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7341,7 +7363,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:217",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7398,7 +7420,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:217",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -8898,7 +8920,7 @@
       "entry": {
         "kind": "http",
         "name": "POST /api/system/fan",
-        "go": "edge/go/cmd/osi-edge/fan.go:457",
+        "go": "edge/go/cmd/osi-edge/fan.go:487",
         "goExcerpt": "func (b *backend) postSystemFan(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {"
       },
       "effects": [
@@ -8969,7 +8991,7 @@
           "what": "The admin run creates the zone export folders and writes the completed local day's CSV files",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-history-helper/index.js:3985",
           "jsExcerpt": "fs.mkdirSync(path.join(base, 'raw'), { recursive: true });",
-          "go": "edge/go/cmd/osi-edge/history_rollup.go:506",
+          "go": "edge/go/cmd/osi-edge/history_rollup.go:510",
           "goExcerpt": "if err := os.MkdirAll(exportDir, 0o777); err != nil {",
           "order": 1,
           "effect": "file-write",
@@ -8988,7 +9010,7 @@
       "entry": {
         "kind": "timer",
         "name": "history-rollups-schedule",
-        "go": "edge/go/cmd/osi-edge/history_rollup.go:141",
+        "go": "edge/go/cmd/osi-edge/history_rollup.go:145",
         "goExcerpt": "func (b *backend) historyRollupTick(ctx context.Context) error {"
       },
       "effects": [
@@ -9001,7 +9023,7 @@
           "what": "The scheduled tick runs the same job and writes the CSV files",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-history-helper/index.js:3985",
           "jsExcerpt": "fs.mkdirSync(path.join(base, 'raw'), { recursive: true });",
-          "go": "edge/go/cmd/osi-edge/history_rollup.go:506",
+          "go": "edge/go/cmd/osi-edge/history_rollup.go:510",
           "goExcerpt": "if err := os.MkdirAll(exportDir, 0o777); err != nil {",
           "order": 1,
           "effect": "file-write",
@@ -9738,6 +9760,298 @@
           "probe": "go:edge/go/cmd/osi-edge#TestZoneSettingsRainSource/reprojects_thirty_days",
           "status": "ok",
           "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+        }
+      ]
+    },
+    {
+      "id": "system-reboot",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/system/reboot",
+        "go": "edge/go/cmd/osi-edge/system_reboot_download.go:21",
+        "goExcerpt": "func (b *backend) postSystemReboot("
+      },
+      "effects": [
+        "reboot"
+      ],
+      "boundary": "One delayed reboot per accepted request through the one guarded executor (reboot.go scheduleReboot, shared with the cloud REBOOT): never in tests, under the harness, with an alternate data root or off OpenWrt. The 200 answer does not depend on the executor, as 0.9 answers before its reboot runs.",
+      "checks": [
+        {
+          "id": "admin",
+          "what": "Bearer token verified (401 {error}); with scoped access the account must be an admin (403 Forbidden)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4843",
+          "jsExcerpt": "node.warn('Reboot: scope",
+          "go": "edge/go/cmd/osi-edge/fan.go:460",
+          "goExcerpt": "func (b *backend) systemAdminSession(",
+          "order": 1,
+          "probes": [
+            "edge/harness/scenarios/item10-reboot-refusals.json#reboot-bad-signature",
+            "edge/harness/scenarios/item10-reboot-scoped-refusals.json#reboot-viewer",
+            "go:edge/go/cmd/osi-edge#TestSystemRebootRoute"
+          ],
+          "status": "ok",
+          "finding": "item 10 (reboot, database download, device delete, zone delete)",
+          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. The JavaScript line is the close of the admin check (assertAuthenticatedRole(roleDb, auth, 'admin', { scopedMode: true }), whose text the fan node repeats). The same session check as POST /api/system/fan (systemAdminSession)."
+        },
+        {
+          "id": "reboot-delay",
+          "what": "An accepted request answers 200 {status: rebooting, message, requested_by} and schedules one reboot rebootDelay (3 s) later through scheduleReboot; without an executor it answers the same and schedules nothing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4843",
+          "jsExcerpt": "setTimeout(function() { cp.exec('reboot'); }, 3000);",
+          "go": "edge/go/cmd/osi-edge/system_reboot_download.go:26",
+          "goExcerpt": "b.scheduleReboot()",
+          "order": 2,
+          "effect": "reboot",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestSystemRebootRoute",
+            "go:edge/go/cmd/osi-edge#TestSystemRebootWithoutExecutor",
+            "go:edge/go/cmd/osi-edge#TestRebootExecutorDisabledInTests"
+          ],
+          "status": "ok",
+          "finding": "item 10 (reboot, database download, device delete, zone delete)",
+          "note": "Probes are Go unit tests (Go side only). The executor in these tests is a double; no test, harness run or host proof runs /sbin/reboot.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/reboot.go:88",
+              "excerpt": "time.AfterFunc(rebootDelay, b.systemReboot)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "device-delete",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "DELETE /api/devices/:deveui",
+        "go": "edge/go/cmd/osi-edge/device_delete.go:33",
+        "goExcerpt": "func (b *backend) deleteDevice("
+      },
+      "effects": [
+        "outbox",
+        "history",
+        "enqueue",
+        "flush"
+      ],
+      "boundary": "The device_unclaim lifecycle, shared with the cloud UNCLAIM_DEVICE (applyDeviceUnclaimTx): owner, zone and gateway cleared with a sync_version bump, the valve plan and schedules retired (outbox when linked). Then, for a valve, the in-flight cancel (valve_actuation_expectations, history dirty keys) and the plan clears (ChirpStack enqueue and queue flush) through unclaimValveWork. No row is deleted; device history stays. A local S2120 is a plain unclaim: its weather links stay.",
+      "checks": [
+        {
+          "id": "legacy-owner",
+          "what": "Legacy: bearer, user lookup and requireOwner; an unknown, foreign or already unclaimed DevEUI answers 404 \"Device not found or access denied\" with reason device_not_found and no write",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/routes.js:1304",
+          "jsExcerpt": "const lifecycleResult = await policyLoad.value.applyLifecycleMutation({ db: lifecycleDb, operation: 'device_unclaim'",
+          "go": "edge/go/cmd/osi-edge/device_delete.go:50",
+          "goExcerpt": "prop(\"requireOwner\", jsvalue.Bool(true))",
+          "order": 1,
+          "probes": [
+            "edge/harness/scenarios/item10-delete-device.json#delete-foreign-zoned",
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyUnclaim"
+          ],
+          "status": "ok",
+          "finding": "item 10 (reboot, database download, device delete, zone delete)",
+          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. Known difference (concurrent deletes): delete-device-auth hands the DevEUI to deviceUnclaim in flow context (flow.set('delete_device_deveui')), which a concurrent legacy delete can overwrite in 0.9 before deviceUnclaim reads it; Go keeps each request's own DevEUI. Scoped mode reads the DevEUI from the request in both.",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:835",
+              "excerpt": "flow.set('delete_device_deveui', deveui_norm);"
+            }
+          ]
+        },
+        {
+          "id": "scoped-access",
+          "what": "Scoped: fresh writing role (403 Forbidden), DevEUI present (400), live device (404 Device not found); a device in a zone needs zone access, a device in no zone is deletable by any writing role (W10); the role and access are checked again under the writers",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/routes.js:453",
+          "jsExcerpt": "if (target.zone_uuid) {",
+          "go": "edge/go/cmd/osi-edge/device_delete.go:179",
+          "goExcerpt": "if zoneUUID.truthy() {",
+          "order": 1,
+          "probes": [
+            "edge/harness/scenarios/item10-delete-device.json#delete-foreign-unzoned",
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteScoped"
+          ],
+          "status": "ok",
+          "finding": "item 10 (reboot, database download, device delete, zone delete)",
+          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest.",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/routes.js:474",
+              "excerpt": "const freshTarget = await freshDb.get('SELECT irrigation_zone_id FROM devices WHERE UPPER(deveui)=UPPER(?) AND deleted_at IS NULL', [deveui]);"
+            }
+          ]
+        },
+        {
+          "id": "unclaim",
+          "what": "Unclaim clears user_id, irrigation_zone_id and sets the gateway EUI with a sync_version bump; plan and schedules retired; the S2120 all-links cleanup is the cloud path's only",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:555",
+          "jsExcerpt": "? 'user_id=NULL, irrigation_zone_id=NULL, gateway_device_eui=?'",
+          "go": "edge/go/cmd/osi-edge/sync_device_unclaim.go:161",
+          "goExcerpt": "UPDATE devices SET user_id=NULL,irrigation_zone_id=NULL,gateway_device_eui=?",
+          "order": 2,
+          "effect": "outbox",
+          "probes": [
+            "edge/harness/scenarios/item10-delete-device.json#delete-kiwi",
+            "edge/harness/scenarios/item10-delete-device.json#delete-station",
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyUnclaim",
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyStation",
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyValve"
+          ],
+          "status": "ok",
+          "finding": "item 10 (reboot, database download, device delete, zone delete)",
+          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/sync_device_unclaim.go:48",
+              "excerpt": "local := input.Get(\"localUnclaim\").Truthy()"
+            }
+          ]
+        },
+        {
+          "id": "valve-cancel",
+          "what": "For a valve, the in-flight actuations are cancelled before the clear is sent (an accepted open is flushed with the whole queue and handed off)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:1151",
+          "jsExcerpt": "? await cancelUnclaimedValveActuations(db, committed.device, options, at)",
+          "go": "edge/go/cmd/osi-edge/sync_unclaim_cleanup.go:70",
+          "goExcerpt": "flight, err = a.cancel(eui)",
+          "order": 3,
+          "effect": "history",
+          "probes": [
+            "edge/harness/scenarios/item10-delete-device.json#delete-valve",
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteStockTransport",
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyValve"
+          ],
+          "status": "ok",
+          "finding": "item 10 (reboot, database download, device delete, zone delete)",
+          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. The stock probe runs on the synthetic ChirpStack device service on loopback."
+        },
+        {
+          "id": "valve-clear-enqueue",
+          "what": "Then each prepared lifecycle clear is sent (seven 0xFF slots on fPorts 14..20); the answer stays 200 with valve_cleanup and clear_results",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:1153",
+          "jsExcerpt": "const clearResults = await sendClears(db, committed.clears, options, at);",
+          "go": "edge/go/cmd/osi-edge/sync_unclaim_cleanup.go:81",
+          "goExcerpt": "result, err = a.clear(eui.MustString(), plan.Get(\"revision\"))",
+          "order": 4,
+          "effect": "enqueue",
+          "probes": [
+            "edge/harness/scenarios/item10-delete-device.json#delete-valve",
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteStockTransport",
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyValve"
+          ],
+          "status": "ok",
+          "finding": "item 10 (reboot, database download, device delete, zone delete)",
+          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. Known difference (no ChirpStack client config): 0.9's local routes pass push.lazyTransport (routes.js:370), whose calls reject, so the clear records a failed flush: clear_results flush ok false with error transport_unavailable, readiness FAILED flush_failed, a stored flush intent, and valve_cleanup reason clear_send_pending: flush_failed. Go answers as the cloud lifecycle adapter does without a transport: the clear pending with reason transport_unavailable, readiness PENDING awaiting_clear_ack, no flush intent, valve_cleanup reason null; an in-flight cancel is not_attempted with no call. Production gateways always have the client config. Deferred to item 6: the lazy transport on the local route, and whether 0.9's FAILED and Go's PENDING lead to the same re-send once a client appears.",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/routes.js:381",
+              "excerpt": "function unclaimMessage(cleanup) {"
+            }
+          ]
+        },
+        {
+          "id": "valve-clear-flush",
+          "what": "The clear flushes the device queue first when no cancel flushed it already",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:1153",
+          "jsExcerpt": "const clearResults = await sendClears(db, committed.clears, options, at);",
+          "go": "edge/go/cmd/osi-edge/sync_unclaim_cleanup.go:81",
+          "goExcerpt": "result, err = a.clear(eui.MustString(), plan.Get(\"revision\"))",
+          "order": 4,
+          "effect": "flush",
+          "probes": [
+            "edge/harness/scenarios/item10-delete-device.json#delete-valve",
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteStockTransport"
+          ],
+          "status": "ok",
+          "finding": "item 10 (reboot, database download, device delete, zone delete)",
+          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest."
+        }
+      ]
+    },
+    {
+      "id": "zone-delete",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "DELETE /api/irrigation-zones/:id",
+        "go": "edge/go/cmd/osi-edge/zone_delete.go:29",
+        "goExcerpt": "func (b *backend) deleteZone("
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "The zone_delete lifecycle, shared with the cloud DELETE_ZONE (deleteZoneTx): policy and its schedules retired, open occurrences skipped, devices and journal plots detached, grants and irrigation schedules tombstoned, the zone tombstoned with a sync_version bump (outbox when linked). No radio transport is passed, so each valve clear is answered pending (transport_unavailable) and the answer is 202.",
+      "checks": [
+        {
+          "id": "holder",
+          "what": "Role (403 when scoped and the role cannot write), integer id (400 Invalid zone ID), live zone (404); legacy: the owner (else 404); scoped: an admin, or fresh zone access and the sole holder (else 409); the same checks again under the writers",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/routes.js:94",
+          "jsExcerpt": "const error = new Error('zone has other scope holders; admin required');",
+          "go": "edge/go/cmd/osi-edge/zone_delete.go:138",
+          "goExcerpt": "func zoneDeleteHolder(",
+          "order": 1,
+          "probes": [
+            "edge/harness/scenarios/item10-delete-zone.json#delete-shared",
+            "edge/harness/scenarios/item10-delete-zone.json#delete-foreign",
+            "go:edge/go/cmd/osi-edge#TestZoneDeleteLegacy",
+            "go:edge/go/cmd/osi-edge#TestZoneDeleteScoped"
+          ],
+          "status": "ok",
+          "finding": "item 10 (reboot, database download, device delete, zone delete)",
+          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest.",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/routes.js:122",
+              "excerpt": "if (!soleGrant && !soleOwner) throw Object.assign(new Error('zone has other scope holders; admin required'), { statusCode: 409 });"
+            }
+          ]
+        },
+        {
+          "id": "tombstone",
+          "what": "Tombstone the zone and retire what it holds, in one transaction",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:430",
+          "jsExcerpt": "await tx.run('UPDATE irrigation_zones SET deleted_at=?, updated_at=?, sync_version=? WHERE id=? AND deleted_at IS NULL'",
+          "go": "edge/go/cmd/osi-edge/sync_zone_delete.go:90",
+          "goExcerpt": "\"UPDATE irrigation_zones SET deleted_at=?,updated_at=?,sync_version=? WHERE id=? AND deleted_at IS NULL\"",
+          "order": 2,
+          "effect": "outbox",
+          "probes": [
+            "edge/harness/scenarios/item10-delete-zone.json#delete-main",
+            "edge/harness/scenarios/item10-delete-zone.json#delete-spare",
+            "go:edge/go/cmd/osi-edge#TestZoneDeleteLegacy",
+            "go:edge/go/cmd/osi-edge#TestZoneDeleteScoped"
+          ],
+          "status": "ok",
+          "finding": "item 10 (reboot, database download, device delete, zone delete)",
+          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest.",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:1160",
+              "excerpt": "return { status: pending ? 202 : 200, operation, ...result };"
+            }
+          ]
+        },
+        {
+          "id": "flush-link",
+          "what": "Every answer pings the debounced outbox flush (F128: 200 ms debounce, 750 ms minimum gap, one pending flush shared with the outbox follow-ups), only while the timers run",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:1183",
+          "jsExcerpt": "\"id\": \"sync-outbox-flush-link-out-zone\",",
+          "go": "edge/go/cmd/osi-edge/zone_delete.go:239",
+          "goExcerpt": "func (b *backend) pingOutboxFlush() {",
+          "order": 3,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestZoneDeleteFlushesOutbox",
+            "go:edge/go/cmd/osi-edge#TestZoneRoutesWithoutTimersStartNoFlush"
+          ],
+          "status": "ok",
+          "finding": "item 10 (reboot, database download, device delete, zone delete)",
+          "note": "Probes are Go unit tests (Go side only).",
+          "refs": [
+            {
+              "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:6563",
+              "excerpt": "const DEBOUNCE_MS = 200;"
+            }
+          ]
         }
       ]
     },

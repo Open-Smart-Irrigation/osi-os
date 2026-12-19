@@ -41,7 +41,15 @@ func newCleanupRig(t *testing.T, plan bool) *cleanupRig {
 		return jwoTestParse(t, `{"state":"cancelled","whole_queue_flushed":true}`), nil
 	}
 	h.post.clear = func(eui string, rev jsvalue.Value) (jsvalue.Value, error) {
-		h.unlocked()
+		// The commit's write gate and valve writers stay held through the
+		// clears (lifecycle.js:1136-1158).
+		if h.b.writes.TryLock() {
+			h.b.writes.Unlock()
+			t.Fatal("write gate released before the clear")
+		}
+		if writerTail(&h.b.valves, eui) == nil {
+			t.Fatal("valve writer released before the clear", eui)
+		}
 		h.calls = append(h.calls, eui)
 		h.check("SELECT json_extract(conditional_control_json,'$.desired_revision') FROM valve_settings WHERE device_eui='"+eui+"'", rev.MustString())
 		return jwoTestParse(t, `{"sent":2,"flush":{"ok":true}}`), nil
@@ -77,8 +85,8 @@ func TestSyncUnclaimCleanupOrder(t *testing.T) {
 	}
 	clear := h.post.clear
 	h.post.clear = func(eui string, r jsvalue.Value) (jsvalue.Value, error) {
-		if writerTail(&h.b.valves, cleanupOther) != nil {
-			t.Fatal("discovery writer retained")
+		if writerTail(&h.b.valves, cleanupOther) == nil {
+			t.Fatal("writer set released before the clear")
 		}
 		h.b.historyExec(t, "UPDATE command_ack_outbox SET retry_count=3,last_error='prior',created_at='before' WHERE command_id='91'")
 		return clear(eui, r)

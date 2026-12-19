@@ -79,6 +79,9 @@ type cloudJobs struct {
 	following bool
 	followed  time.Time
 	heartbeat heartbeatState
+	// timers is the context of the running timers (startTimers), or nil
+	// while none runs; the zone routes' outbox flush ping uses it.
+	timers context.Context
 }
 
 // begin is a copy of sync_state, so a worker never shares its fields, and

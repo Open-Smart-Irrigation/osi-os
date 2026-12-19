@@ -79,8 +79,8 @@ func (b *backend) postCommitEdit(ctx context.Context, e *policyEdit) []string {
 }
 
 // unclaimCleanup is the production cancel and clear of a committed unclaim.
-// applyUnclaimCleanup calls the cancel under the write gate and every
-// affected valve writer; a clear takes the gate and its own valve writer.
+// unclaimValveWork calls both under the write gate and the valve writers
+// the commit held.
 func (b *backend) unclaimCleanup(a scheduleCommandAdapter) unclaimCleanupAdapter {
 	ctx := context.WithoutCancel(context.Background())
 	return unclaimCleanupAdapter{scheduleCommandAdapter: a,
@@ -95,13 +95,6 @@ func (b *backend) unclaimCleanup(a scheduleCommandAdapter) unclaimCleanupAdapter
 				return jsvalue.Obj(p("pending", jsvalue.Bool(true)), p("device_eui", jsvalue.Str(eui)), p("revision", revision),
 					p("reason", jsvalue.Str("transport_unavailable"))), nil
 			}
-			b.writes.RLock()
-			defer b.writes.RUnlock()
-			unlock, err := b.valves.lock(ctx, eui, "")
-			if err != nil {
-				return jsvalue.Value{}, err
-			}
-			defer unlock()
 			result, err := b.sendPreparedLifecycleClear(ctx, eui, revision, a.now())
 			return lifecyclePendingResult(result), err
 		}}

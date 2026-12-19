@@ -69,6 +69,7 @@ const CLOUD_BROKER_ID = 'ec43625ea99685a6';
 const connectEnv = ({ eui, password }) => ({ DEVICE_EUI: eui, DEVICE_MQTT_PASSWORD: password });
 
 const { guiFixture } = require('./gui-fixture');
+const { stubPath } = require('./reboot-guard');
 
 async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb = false, brokers, cloudConnect, threadpoolSize = 4, extraEnv = {}, onSpawn }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
@@ -87,15 +88,19 @@ async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb =
   const { pinned, oracleNode } = oracleExecutable();
   const actual = spawnSync(oracleNode, ['-p', 'process.versions.node'], { encoding: 'utf8' });
   if (actual.status !== 0 || actual.stdout.trim() !== pinned) throw new Error('oracle needs Node ' + pinned + ' at ' + oracleNode + ' (set OSI_ORACLE_NODE); got ' + (actual.stdout || actual.stderr || '').trim());
+  // reboot-guard.js: reboot, poweroff, halt and shutdown resolve to stubs
+  // that exit 1, or the oracle does not start. PATH comes last so that no
+  // extraEnv can replace it.
+  const PATH = stubPath(run);
   const out = fs.openSync(log || path.join(run, 'oracle.log'), 'w');
   const child = spawn(oracleNode, ['--max-old-space-size=1536', path.join(__dirname, '../oracle-node-red.js')], {
     cwd: ROOT, stdio: ['ignore', out, out],
-    env: { PATH: process.env.PATH, HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: String(threadpoolSize),
+    env: { HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: String(threadpoolSize),
       OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_EDGE_GUI_DIR: guiFixture(run), OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: scoped ? '1' : '0',
       OSI_HARNESS_CLOUD: cloud ? '1' : '0', OSI_HARNESS_PODMAN_HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
       ...(brokers && { OSI_HARNESS_LOCAL_PORT: String(brokers.local), OSI_HARNESS_CLOUD_URL: brokers.cloud }),
       ...(cloudConnect && { OSI_HARNESS_CLOUD_CONNECT: JSON.stringify(cloudConnect) }),
-      ...coverageEnv(run), ...extraEnv },
+      ...coverageEnv(run), ...extraEnv, PATH },
     });
   fs.closeSync(out);
   onSpawn?.(child);

@@ -105,6 +105,12 @@ func (b *backend) cancelConditionalValve(w http.ResponseWriter, ctx context.Cont
 }
 
 func pendingConditionalValveFrame(ctx context.Context, eui string, frame jsvalue.Value) bool {
+	// A stored EUI that is not 16 hex digits never goes to ChirpStack, whose
+	// DevEui is an EUI64. 0.9 reads the queue with it here and, when that
+	// read fails, answers handed_off without a flush, as false does.
+	if _, ok := normalizeValveDispatchEUI(eui); !ok {
+		return false
+	}
 	radio, err := openValveRadio()
 	if err != nil {
 		return false

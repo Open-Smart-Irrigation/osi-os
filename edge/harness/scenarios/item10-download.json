@@ -1,0 +1,84 @@
+{
+ "name": "item10-download",
+ "description": "Item 10: GET /download/database is always refused: at once without scoped access, after the admin read check with it. No database bytes are sent.",
+ "note": "Recorded on the de8abaa0 oracle twice: without and with --scoped. Synthetic data only.",
+ "steps": [
+  {
+   "id": "register",
+   "http": {
+    "method": "POST",
+    "path": "/auth/register",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   }
+  },
+  {
+   "id": "login",
+   "http": {
+    "method": "POST",
+    "path": "/auth/login",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   },
+   "capture": {
+    "token": "json.token"
+   }
+  },
+  {
+   "id": "seed-people",
+   "why": "The registered farmer becomes a researcher with a fixed UUID; an admin, a viewer and a neighbouring researcher are added. Only the farmer can log in; the others use tokens signed with the harness secret.",
+   "sql": "UPDATE users SET role='researcher', user_uuid='10a00000-0000-4000-8000-000000000001' WHERE id=1; INSERT INTO users (id, username, password_hash, created_at, role, user_uuid) VALUES (997, 'boss', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'admin', '10a00000-0000-4000-8000-000000000997'), (998, 'viewer', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'viewer', '10a00000-0000-4000-8000-000000000998'), (999, 'neighbour', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'researcher', '10a00000-0000-4000-8000-000000000999')"
+  },
+  {
+   "id": "download-no-token",
+   "http": {
+    "method": "GET",
+    "path": "/download/database"
+   }
+  },
+  {
+   "id": "download-malformed-token",
+   "http": {
+    "method": "GET",
+    "path": "/download/database",
+    "auth": "Bearer not-a-token"
+   }
+  },
+  {
+   "id": "download-bad-signature",
+   "http": {
+    "method": "GET",
+    "path": "/download/database",
+    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Fr-08DkrSFmhFXe41msgopTAVrSeOiGPXn0N8qEsxOM"
+   }
+  },
+  {
+   "id": "download-expired",
+   "http": {
+    "method": "GET",
+    "path": "/download/database",
+    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjoxfQ.ywow-Ugew_qi3iEW8PEegwylhX2oNhQJ8XovBcF1W14"
+   }
+  },
+  {
+   "id": "download-researcher",
+   "http": {
+    "method": "GET",
+    "path": "/download/database",
+    "auth": "token"
+   }
+  },
+  {
+   "id": "download-admin",
+   "http": {
+    "method": "GET",
+    "path": "/download/database",
+    "auth": "Bearer eyJ1c2VySWQiOjk5NywidXNlcm5hbWUiOiJib3NzIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Dwj6c1mQWe7TE4CQR6-TpOyZNGMUKxFkp2xvQ4NjoZo"
+   }
+  }
+ ]
+}

@@ -56,13 +56,34 @@ func rawRead(t *testing.T, g grantFixture, path, token string, status int) *http
 	return w
 }
 
+// rawDatabaseRefused: /download/database is always refused (AGENTS.md
+// Security). The fixture runs with scoped access, so the Admin Read Guard
+// answers first. The CSV opt-ins do not change any of it.
+func rawDatabaseRefused(t *testing.T, g grantFixture) {
+	t.Helper()
+	for _, c := range []struct {
+		token  string
+		status int
+		body   string
+	}{
+		{"", 401, `{"message":"Unauthorized"}`},
+		{g.collab, 403, `{"message":"Forbidden"}`},
+		{g.admin, 403, `{"error":"Database download is disabled"}`},
+	} {
+		if w := rawRead(t, g, "/download/database", c.token, c.status); w.Body.String() != c.body {
+			t.Fatalf("/download/database = %d %s, want %s", w.Code, w.Body.String(), c.body)
+		}
+	}
+}
+
 func TestRawCSVOptIn(t *testing.T) {
 	g := newGrantFixture(t, "zone")
-	for _, path := range []string{sensorDownload, fieldDownload, "/download/database"} {
+	for _, path := range []string{sensorDownload, fieldDownload} {
 		rawRead(t, g, path, g.admin, 404)
 	}
+	rawDatabaseRefused(t, g)
 	g.b.rawCSVNow = cfClock
-	rawRead(t, g, "/download/database", g.admin, 404)
+	rawDatabaseRefused(t, g)
 	// The Field testing tab is disabled in 0.9: the stock clock alone leaves
 	// its download closed.
 	rawRead(t, g, fieldDownload, g.admin, 404)

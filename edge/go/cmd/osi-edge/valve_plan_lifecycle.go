@@ -140,6 +140,14 @@ func (b *backend) sendLifecycleClearResult(ctx context.Context, eui string, cont
 
 	// Preserve stored required-push order across restarts.
 	orderRequiredPlanRows(rows, ids)
+	// The success answer carries the required rows as read before sending
+	// (push.js initial.rows: every column, in required-push order).
+	initial, err := queryZones(ctx, b.db, `SELECT p.* FROM json_each(?) j
+		JOIN valve_schedule_pushes p ON p.push_id=j.value AND UPPER(p.device_eui)=? ORDER BY j.key`,
+		valveJSON(control.Get("required_push_ids")), eui)
+	if err != nil {
+		return none, nil, err
+	}
 	conflict, err := b.planConversionConflict(ctx, eui, now)
 	if err != nil {
 		return none, nil, err
@@ -226,7 +234,8 @@ func (b *backend) sendLifecycleClearResult(ctx context.Context, eui string, cont
 	if err != nil {
 		return none, nil, err
 	}
-	return jsvalue.Obj(p("sent", jsvalue.Num(float64(len(results)))), p("revision", revision), p("flush", flushed),
+	return jsvalue.Obj(p("sent", jsvalue.Num(float64(len(results)))), p("revision", revision),
+		p("rows", jsvalue.Arr(initial...)), p("flush", flushed),
 		p("results", jsvalue.Arr(results...)), p("readiness", zoneFallback(stored.Get("readiness"), jsvalue.Nil())),
 		p("blocked", jsvalue.Bool(conflict.Truthy() || blocked))), failure, nil
 }

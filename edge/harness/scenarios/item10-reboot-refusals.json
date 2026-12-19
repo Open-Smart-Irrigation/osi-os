@@ -1,0 +1,57 @@
+{
+ "name": "item10-reboot-refusals",
+ "description": "Item 10: POST /api/system/reboot refusals that hold in both modes: no token, a malformed token, a bad signature, an expired token and a signed null payload. No step carries a valid token, and the scenario captures none.",
+ "note": "REFUSALS ONLY. Recorded without and with --scoped, in the isolated sandbox with a stub reboot first on PATH. Never add a step with a valid token: the oracle's cp is the real child_process. Synthetic data only.",
+ "steps": [
+  {
+   "id": "register",
+   "http": {
+    "method": "POST",
+    "path": "/auth/register",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   }
+  },
+  {
+   "id": "reboot-no-token",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/reboot"
+   }
+  },
+  {
+   "id": "reboot-malformed-token",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/reboot",
+    "auth": "Bearer not-a-token"
+   }
+  },
+  {
+   "id": "reboot-bad-signature",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/reboot",
+    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Fr-08DkrSFmhFXe41msgopTAVrSeOiGPXn0N8qEsxOM"
+   }
+  },
+  {
+   "id": "reboot-expired",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/reboot",
+    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjoxfQ.ywow-Ugew_qi3iEW8PEegwylhX2oNhQJ8XovBcF1W14"
+   }
+  },
+  {
+   "id": "reboot-signed-null",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/reboot",
+    "auth": "Bearer bnVsbA.Sjgd8dhZe5qhjvqc8L474bTQV2UORpfNCDxX1PLUqbw"
+   }
+  }
+ ]
+}

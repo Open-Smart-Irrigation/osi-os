@@ -16,6 +16,7 @@ const fs = require('node:fs'), path = require('node:path'), http = require('node
 const { spawn, execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const Module = require('node:module');
+const { stubPath } = require('../lib/reboot-guard');
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, arr) => {
   if (v.startsWith('--')) a.push([v.slice(2), arr[i + 1] && !arr[i + 1].startsWith('--') ? arr[i + 1] : '1']);
@@ -68,15 +69,18 @@ const hasRoute = (m, u) => httpRoutes.includes(m + ' ' + u);
 
 const ready = path.join(RUN, 'oracle-ready.json');
 const logFd = fs.openSync(path.join(WORK, 'oracle.log'), 'w');
+// lib/reboot-guard.js: reboot, poweroff, halt and shutdown resolve to stubs
+// that exit 1, or the oracle does not start. PATH comes last in env.
+const PATH = stubPath(RUN);
 const oracle = spawn(ORACLE_NODE, ['--max-old-space-size=1536', path.join(HARNESS, 'edge/harness/oracle-node-red.js')], {
   cwd: HARNESS, stdio: ['ignore', logFd, logFd],
   env: {
-    PATH: process.env.PATH, HOME: RUN, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: RUN, UV_THREADPOOL_SIZE: '4',
+    HOME: RUN, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: RUN, UV_THREADPOOL_SIZE: '4',
     OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: RUN, OSI_SMOKE_SOURCE: TREE, OSI_ORACLE_READY_FILE: ready,
     OSI_ORACLE_SCOPED: '0', OSI_HARNESS_CLOUD: '0', OSI_HARNESS_PODMAN_HOME: process.env.HOME,
     XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
     DEVICE_EUI_CONFIDENCE: 'authoritative', DEVICE_EUI_SOURCE: 'uci', JWT_SECRET: 'synthetic-smoke-secret',
-    FIRMWARE_VERSION: LABEL, FIRMWARE_COMMIT: REF,
+    FIRMWARE_VERSION: LABEL, FIRMWARE_COMMIT: REF, PATH,
   },
 });
 const info = await new Promise((resolve, reject) => {
