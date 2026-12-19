@@ -74,6 +74,7 @@ func TestEnvParityWithNodeRed(t *testing.T) {
 		"OSI_TRACE_CONDITIONAL_DUE":        "conditional due trace opt-in in the eventtrace build",
 		"OSI_TRACE_CONDITIONAL_QUALIFIED":  "conditional due trace synthetic valve in the eventtrace build",
 		"TZ":                               "neither init sets it; the zone comes from /etc/TZ",
+		"LSN50_COMMAND_FPORT":              "lsn50-mode-downlink-fn fPort override; neither init sets it, so LSN50 downlinks use port 2",
 	}
 
 	var gaps, extras, sourceless []string

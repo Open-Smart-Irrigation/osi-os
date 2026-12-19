@@ -1,6 +1,6 @@
 {
   "schema": "osi-node-inventory-gaps/2",
-  "version": 9,
+  "version": 10,
   "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
   "pins": {
     "node": {
@@ -581,60 +581,6 @@
       "source": "flows.json#put-strega-timed-http (Device Management)",
       "reason": "no Go registration for this method and path (STREGA)",
       "plan": "item 8: STREGA downlinks"
-    },
-    {
-      "id": "http PUT /api/devices/:deveui/lsn50/5v-warmup",
-      "family": "http",
-      "category": "missing",
-      "node": "put-lsn50-5v-http",
-      "source": "flows.json#put-lsn50-5v-http (Device Management)",
-      "reason": "no Go registration for this method and path (LSN50)",
-      "plan": "item 8: LSN50 downlinks"
-    },
-    {
-      "id": "http PUT /api/devices/:deveui/lsn50/interrupt-mode",
-      "family": "http",
-      "category": "missing",
-      "node": "put-lsn50-interrupt-http",
-      "source": "flows.json#put-lsn50-interrupt-http (Device Management)",
-      "reason": "no Go registration for this method and path (LSN50)",
-      "plan": "item 8: LSN50 downlinks"
-    },
-    {
-      "id": "http PUT /api/devices/:deveui/lsn50/interval",
-      "family": "http",
-      "category": "missing",
-      "node": "put-lsn50-interval-http",
-      "source": "flows.json#put-lsn50-interval-http (Device Management)",
-      "reason": "no Go registration for this method and path (LSN50)",
-      "plan": "item 8: LSN50 downlinks"
-    },
-    {
-      "id": "http PUT /api/devices/:deveui/lsn50/mode",
-      "family": "http",
-      "category": "missing",
-      "node": "put-lsn50-mode-http",
-      "source": "flows.json#put-lsn50-mode-http (Device Management)",
-      "reason": "no Go registration for this method and path (LSN50)",
-      "plan": "item 8: LSN50 downlinks"
-    },
-    {
-      "id": "http POST /api/devices/:deveui/kiwi/temperature-humidity/enable",
-      "family": "http",
-      "category": "missing",
-      "node": "post-kiwi-enable-http",
-      "source": "flows.json#post-kiwi-enable-http (Device Management)",
-      "reason": "no Go registration for this method and path (Kiwi)",
-      "plan": "item 8: Kiwi downlinks"
-    },
-    {
-      "id": "http PUT /api/devices/:deveui/kiwi/interval",
-      "family": "http",
-      "category": "missing",
-      "node": "put-kiwi-interval-http",
-      "source": "flows.json#put-kiwi-interval-http (Device Management)",
-      "reason": "no Go registration for this method and path (Kiwi)",
-      "plan": "item 8: Kiwi downlinks"
     },
     {
       "id": "http POST /api/system/reboot",

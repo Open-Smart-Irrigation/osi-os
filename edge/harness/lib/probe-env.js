@@ -19,6 +19,7 @@ const PROFILES = {
   'blank-eui': { oracle: 'oracle-blank-eui-node.sh', go: { DEVICE_EUI: '   ' } },
   'empty-eui': { oracle: 'oracle-empty-eui-node.sh', go: { DEVICE_EUI: '' } },
   fieldtester: { oracle: 'oracle-fieldtester-node.sh', go: { CHIRPSTACK_APP_FIELD_TESTER: 'synthetic-field-tester-app' } },
+  nosensors: { oracle: 'oracle-nosensors-node.sh', go: { CHIRPSTACK_APP_SENSORS: '' } },
 };
 
 // Scenario name patterns, first match wins. The names carry the profile.
@@ -29,6 +30,7 @@ const ENV_BY_NAME = [
   [/blank-device-eui/, 'blank-eui'],
   [/empty-device-eui/, 'empty-eui'],
   [/field-tester/, 'fieldtester'],
+  [/nosensors/, 'nosensors'],
 ];
 
 // Modes: a scenario whose name says "scoped" is recorded with --scoped
@@ -41,6 +43,7 @@ const DUAL = new Set([
   'r3-q3-skip-valid-first-clock', 'r4-q4-lost-reason-blob', 'r4-q4-route-blob-tz-linked', 'r4-q4-route-blob-tz',
   'r4-q4-schedule-gw-shapes', 'r4-q4-stored-text-sweep',
   'r5-conn-snapshot-key', 'r5-conn-once-uplinks', 'r5-conn-conflict-order', 'r5-conn-lifecycle-case',
+  'item8c-sensor-downlinks',
 ]);
 
 function probeEnv(name) {

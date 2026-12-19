@@ -38,6 +38,7 @@ test('probe scenarios get their profile and mode; others run as recorded by defa
     'cb2-nokey-cancel': ['nokey', false], 'r4-dispatch-nokey-timer-states': ['nokey', false], 'cb2-nourl-cancel': ['nourl', false],
     'r3-dispatch-blank-device-eui': ['blank-eui', false], 'r3-q3-claim-empty-device-eui': ['empty-eui', false, ['legacy', 'scoped']],
     'r4-dispatch-uplink-field-tester': ['fieldtester', false],
+    'item8c-sensor-downlinks-nosensors': ['nosensors', false, ['legacy']], 'item8c-sensor-downlinks': [null, false, ['legacy', 'scoped']],
     'devices-scoped': [null, true, ['scoped']], 'r7-auth-utf8-scoped': [null, true], 'r5-conn-snapshot-key': [null, false, ['legacy', 'scoped']],
     'timed-open': [null, false, ['legacy']], 'connect-blank-eui-fresh': [null, false],
   };

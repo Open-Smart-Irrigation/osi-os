@@ -1,0 +1,444 @@
+{
+  "name": "item8c-sensor-downlinks",
+  "description": "Item 8c on an unlinked gateway, recorded with and without --scoped: the six LSN50 and Kiwi device-config routes (PUT lsn50/mode, lsn50/interval, lsn50/interrupt-mode, lsn50/5v-warmup, kiwi/interval; POST kiwi/temperature-humidity/enable). Each accepted request answers 202 and publishes one QoS 0 downlink on application/<sensors app>/device/<EUI>/command/down; only the mode route writes devices.device_mode. Refusals without a bearer, with a bad token, for another owner's, unzoned, deleted, unknown or wrong-type device, invalid and throwing bodies; a failed mode update (synthetic trigger) and a linked mode update. Synthetic devices; no cloud broker.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed-sensors",
+      "why": "the farmer's LSN50, Kiwi and Clover in the farmer's zone; a neighbour's LSN50 in that zone and one without a zone; a deleted LSN50",
+      "sql": "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES (2,'neighbour','synthetic-unused','2026-11-20T00:00:00.000Z','admin','5d1e0000-0000-4000-8000-0000000000c2'); INSERT INTO irrigation_zones(id,user_id,name,zone_uuid,gateway_device_eui,timezone,sync_version,updated_at) VALUES (1,1,'Sensor zone','5d1e0000-0000-4000-8000-0000000000c1','0016C001F1000001','UTC',1,'2026-11-20T00:00:00.000Z'); INSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,created_at,updated_at,claimed_at,chirpstack_app_id,deleted_at) VALUES ('A840410000000011','LSN50','DRAGINO_LSN50',1,1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app',NULL), ('A840410000000012','Kiwi','KIWI_SENSOR',1,1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app',NULL), ('A840410000000013','Clover','TEKTELIC_CLOVER',1,1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app',NULL), ('A840410000000014','Neighbour LSN50','DRAGINO_LSN50',2,1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app',NULL), ('A840410000000015','Neighbour LSN50 unzoned','DRAGINO_LSN50',2,NULL,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app',NULL), ('A840410000000016','Deleted LSN50','DRAGINO_LSN50',1,1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app','2026-11-21T00:00:00.000Z')"
+    },
+    {
+      "id": "mode-no-bearer",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/mode",
+        "body": {
+          "mode": "MOD2"
+        }
+      }
+    },
+    {
+      "id": "mode-bad-token",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/mode",
+        "auth": "Bearer x.y",
+        "body": {
+          "mode": "MOD2"
+        }
+      }
+    },
+    {
+      "id": "mode-other-owner-zone",
+      "why": "scoped: the guard admits the zone owner, then the lookup by the token's user finds nothing",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000014/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": "MOD2"
+        }
+      }
+    },
+    {
+      "id": "mode-other-owner-nozone",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000015/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": "MOD2"
+        }
+      }
+    },
+    {
+      "id": "mode-deleted",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000016/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": "MOD2"
+        }
+      }
+    },
+    {
+      "id": "mode-unknown",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A8404100000000FF/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": "MOD2"
+        }
+      }
+    },
+    {
+      "id": "mode-invalid",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": "MOD0"
+        }
+      }
+    },
+    {
+      "id": "mode-on-kiwi",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000012/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": "MOD2"
+        }
+      }
+    },
+    {
+      "id": "mode-route",
+      "why": "device_mode 3 and 0A03 on FPort 2",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": " mod3 "
+        }
+      }
+    },
+    {
+      "id": "mode-array",
+      "why": "String([' mod9 ']) is ' mod9 '; the lower-case path EUI is upper-cased",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/a840410000000011/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": [
+            " mod9 "
+          ]
+        }
+      }
+    },
+    {
+      "id": "mode-coercion",
+      "why": "String() of an object without a callable toString throws; the TypeError reaches device-api-catch",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": {
+            "toString": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "interval-route",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/interval",
+        "auth": "token",
+        "body": {
+          "minutes": "60"
+        }
+      }
+    },
+    {
+      "id": "interval-max",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 279620
+        }
+      }
+    },
+    {
+      "id": "interval-other-owner-nozone",
+      "why": "scoped: the guard refuses a device outside the caller's zones; legacy: the lookup by the token's user finds nothing",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000015/lsn50/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 5
+        }
+      }
+    },
+    {
+      "id": "interval-over",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 279621
+        }
+      }
+    },
+    {
+      "id": "interval-on-kiwi",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000012/lsn50/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 5
+        }
+      }
+    },
+    {
+      "id": "interval-coercion",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/interval",
+        "auth": "token",
+        "body": {
+          "minutes": {
+            "toString": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "interrupt-null",
+      "why": "Number(null) is 0, a valid interrupt mode",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/interrupt-mode",
+        "auth": "token",
+        "body": {
+          "mode": null
+        }
+      }
+    },
+    {
+      "id": "interrupt-route",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/interrupt-mode",
+        "auth": "token",
+        "body": {
+          "mode": 3
+        }
+      }
+    },
+    {
+      "id": "interrupt-invalid",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/interrupt-mode",
+        "auth": "token",
+        "body": {
+          "mode": 4
+        }
+      }
+    },
+    {
+      "id": "interrupt-missing",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/interrupt-mode",
+        "auth": "token",
+        "body": {}
+      }
+    },
+    {
+      "id": "warmup-route",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/5v-warmup",
+        "auth": "token",
+        "body": {
+          "milliseconds": 65535
+        }
+      }
+    },
+    {
+      "id": "warmup-negative-zero",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/5v-warmup",
+        "auth": "token",
+        "body": {
+          "milliseconds": "-0"
+        }
+      }
+    },
+    {
+      "id": "warmup-fraction",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/5v-warmup",
+        "auth": "token",
+        "body": {
+          "milliseconds": 1.5
+        }
+      }
+    },
+    {
+      "id": "warmup-on-clover",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000013/lsn50/5v-warmup",
+        "auth": "token",
+        "body": {
+          "milliseconds": 5
+        }
+      }
+    },
+    {
+      "id": "kiwi-interval-route",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000012/kiwi/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 1440
+        }
+      }
+    },
+    {
+      "id": "kiwi-interval-clover",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000013/kiwi/interval",
+        "auth": "token",
+        "body": {
+          "minutes": [
+            15
+          ]
+        }
+      }
+    },
+    {
+      "id": "kiwi-interval-form",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000012/kiwi/interval",
+        "auth": "token",
+        "rawBody": "minutes=30",
+        "headers": {
+          "content-type": "application/x-www-form-urlencoded"
+        }
+      }
+    },
+    {
+      "id": "kiwi-interval-over",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000012/kiwi/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 1441
+        }
+      }
+    },
+    {
+      "id": "kiwi-interval-on-lsn50",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/kiwi/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 5
+        }
+      }
+    },
+    {
+      "id": "kiwi-enable-route",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000012/kiwi/temperature-humidity/enable",
+        "auth": "token",
+        "body": {
+          "minutes": "0x3C"
+        }
+      }
+    },
+    {
+      "id": "kiwi-enable-no-bearer",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000012/kiwi/temperature-humidity/enable",
+        "body": {
+          "minutes": 5
+        }
+      }
+    },
+    {
+      "id": "kiwi-enable-empty",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000012/kiwi/temperature-humidity/enable",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "mode-fault-arm",
+      "why": "a trigger that aborts every device_mode update",
+      "sql": "CREATE TRIGGER item8c_mode_fault BEFORE UPDATE OF device_mode ON devices BEGIN SELECT RAISE(ABORT, 'synthetic fault'); END"
+    },
+    {
+      "id": "mode-fault",
+      "why": "the failed update answers through device-api-catch; the downlink is still sent",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": "MOD4"
+        }
+      }
+    },
+    {
+      "id": "mode-fault-clear",
+      "sql": "DROP TRIGGER item8c_mode_fault"
+    },
+    {
+      "id": "link",
+      "sql": "INSERT INTO sync_link_state(peer_node, linked, gateway_device_eui, updated_at) VALUES ('cloud', 1, '0016C001F1000001', '2026-11-23T00:00:00.000Z') ON CONFLICT(peer_node) DO UPDATE SET linked=1,gateway_device_eui=excluded.gateway_device_eui"
+    },
+    {
+      "id": "mode-linked",
+      "why": "linked: trg_sync_devices_outbox_au does not watch device_mode, so no outbox row",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": "MOD5"
+        }
+      }
+    }
+  ]
+}
