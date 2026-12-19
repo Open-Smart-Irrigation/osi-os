@@ -82,8 +82,8 @@ try {
 // read from the database. A token that does not verify is left to the route,
 // which refuses it as before. A failed account read answers 503
 // account_check_unavailable. A null, unparseable, or future updated_at logs one
-// warning and skips only the timestamp check. Both scoped-access modes. Nothing
-// is cached.
+// warning per account per process and skips only the timestamp check.
+// The Set suppresses repeat logs only. Both modes recheck every request.
 //
 // Sign-in step. A token issued while its account must set a new password
 // carries the claim mustChangePassword (osi-local-password-reset TOKEN_CLAIM).
@@ -178,6 +178,8 @@ function parseUpdatedAtUtc(value) {
     return epochMs;
 }
 
+const warnedAccountIds = new Set();
+
 async function accountActive(userId, issuedAt) {
     const osiDb = require(ACCOUNT_DB_HELPER);
     const db = new osiDb.Database('/data/db/farming.db');
@@ -201,12 +203,12 @@ async function accountActive(userId, issuedAt) {
         if (!row || row.disabled_at) return false;
         if (!hasUpdatedAt) return true;
         const updatedAtMs = parseUpdatedAtUtc(row.updated_at);
-        if (updatedAtMs === null) {
-            console.warn('[osi-sign-in] WARN account ' + userId + ' has missing or unparseable updated_at; skipping session freshness check');
-            return true;
-        }
-        if (updatedAtMs > Date.now()) {
-            console.warn('[osi-sign-in] WARN account ' + userId + ' has future updated_at; skipping session freshness check');
+        if (updatedAtMs === null || updatedAtMs > Date.now()) {
+            if (!warnedAccountIds.has(userId)) {
+                warnedAccountIds.add(userId);
+                const reason = updatedAtMs === null ? 'missing or unparseable' : 'future';
+                console.warn('[osi-sign-in] WARN account ' + userId + ' has ' + reason + ' updated_at; skipping session freshness check');
+            }
             return true;
         }
         return issuedAt >= updatedAtMs;

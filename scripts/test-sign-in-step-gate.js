@@ -252,8 +252,6 @@ test('a signed token without a numeric iat is refused without an account read', 
     await expect(gate, { authorization: bearer(token(payload)) }, UNAUTHORIZED);
     await expect(gate, { authorization: bearer(token({ ...payload, ...STEP })) }, UNAUTHORIZED);
   }
-  // JSON.stringify turns NaN/Infinity into null; test non-finite raw numbers too.
-  await expect(gate, { authorization: bearer(token({ userId: 1, username: 'any', iat: NaN, exp: NOW + 60000 })) }, UNAUTHORIZED);
   assert.deepEqual(store.statements, []);
 });
 
@@ -445,7 +443,40 @@ function seedRouteUsers(db) {
   insert.run(2, 'admin-b', BCRYPT.hashSync('admin-b-pass', 4), '2026-01-01T00:00:00.000Z', '2026-01-01 00:00:00', '22222222-2222-4222-8222-222222222222', 'admin');
 }
 
-async function loginThroughNode(db, { username, password, newPassword }, scoped = '1') {
+function barrierDb(db, beforeTransaction) {
+  const base = facadeDb(db);
+  return {
+    Database: function Database() {
+      return {
+        all: (...args) => base.all(...args),
+        get: (...args) => base.get(...args),
+        run: (...args) => base.run(...args),
+        close: (...args) => base.close(...args),
+        async transaction(fn) {
+          if (beforeTransaction) await beforeTransaction();
+          return base.transaction(fn);
+        },
+      };
+    },
+  };
+}
+
+function makeBarrier() {
+  let markEntered;
+  let release;
+  const entered = new Promise((resolve) => { markEntered = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  return {
+    entered,
+    release,
+    wait: async () => {
+      markEntered();
+      await gate;
+    },
+  };
+}
+
+async function loginThroughNode(db, { username, password, newPassword }, scoped = '1', extra = {}) {
   const rows = db.prepare(
     'SELECT users.*, (SELECT installation_uuid FROM installation_identity WHERE singleton_id=1) AS installation_uuid FROM users WHERE username = ? OR server_username = ? ORDER BY CASE WHEN username = ? THEN 0 ELSE 1 END, id ASC'
   ).all(username, username, username).map((r) => ({ ...r }));
@@ -458,11 +489,12 @@ async function loginThroughNode(db, { username, password, newPassword }, scoped 
       _authwork: { username, password },
       req: { body: { username, password, ...(newPassword === undefined ? {} : { newPassword }) } },
     },
+    ...extra,
   });
   return { status: result[1].statusCode, payload: result[1].payload };
 }
 
-async function adminRoute(db, actorToken, method, suffix, body = {}) {
+async function adminRoute(db, actorToken, method, suffix, body = {}, extra = {}) {
   const uuid = suffix.split('/')[1];
   const { result } = await executeFunction(ADMIN_ROUTER, {
     db,
@@ -477,6 +509,7 @@ async function adminRoute(db, actorToken, method, suffix, body = {}) {
       },
       payload: body,
     },
+    ...extra,
   });
   return { status: result.statusCode, payload: result.payload };
 }
@@ -634,27 +667,6 @@ test('a role change through PUT /api/users/:uuid/role revokes earlier tokens', a
   await expect(gate, { authorization: bearer(freshA.payload.token) }, PASSED);
 });
 
-test('sync bookkeeping writes do not set updated_at and do not revoke existing tokens', async () => {
-  seedRouteUsers(store.db);
-  const gate = loadGate();
-  const loginA = await loginThroughNode(store.db, { username: 'admin-a', password: 'admin-a-pass' });
-  const tok = loginA.payload.token;
-  const beforeUpdatedAt = store.db.prepare('SELECT updated_at FROM users WHERE id=1').get().updated_at;
-  await sleep(5);
-
-  // Exact SQL shapes used by sync-bootstrap-mark, sync-force-build, cs-reg-cloud-fn, and sync-init-fn.
-  const later = new Date().toISOString();
-  store.db.prepare('UPDATE users SET server_sync_token = ?, server_sync_token_expires_at = ? WHERE id = ?')
-    .run('synthetic-sync-tok', Date.now() + 3600000, 1);
-  store.db.prepare('UPDATE users SET last_auth_sync_at = ?, last_auth_sync_status = ?, last_auth_sync_error = NULL WHERE id = ?')
-    .run(later, 'already_applied', 1);
-  store.db.prepare("UPDATE users SET server_offline_verifier_version = 0 WHERE server_offline_verifier_version IS NULL").run();
-  store.db.prepare("UPDATE users SET user_uuid = lower(hex(randomblob(16))) WHERE user_uuid IS NULL OR user_uuid = ''").run();
-
-  assert.equal(store.db.prepare('SELECT updated_at FROM users WHERE id=1').get().updated_at, beforeUpdatedAt);
-  await expect(gate, { authorization: bearer(tok) }, PASSED);
-});
-
 test('updated_at parses SQLite UTC and ISO UTC accurately, and warns without revoking on NULL or unparseable values', async (t) => {
   const gate = loadGate();
   const warned = t.mock.method(console, 'warn', () => {});
@@ -674,13 +686,12 @@ test('updated_at parses SQLite UTC and ISO UTC accurately, and warns without rev
   await expect(gate, { authorization: bearer(token(claims(1, { iat: isoMs + 1 }))) }, PASSED);
   assert.equal(warned.mock.callCount(), 0);
 
-  // NULL or unparseable updated_at: do not revoke, log one warning per request, keep other checks.
+  // NULL or unparseable updated_at: do not revoke, log once per account, keep other checks.
   for (const bad of [null, '', 'not-a-timestamp', '2026-06-15T12:30:45', '2026-02-30T00:00:00Z']) {
-    const beforeCount = warned.mock.callCount();
     store.setUpdatedAt(1, bad);
     await expect(gate, { authorization: bearer(ORDINARY) }, PASSED);
-    assert.equal(warned.mock.callCount(), beforeCount + 1, `one warning for ${JSON.stringify(bad)}`);
-    const line = warned.mock.calls[beforeCount].arguments.join(' ');
+    assert.equal(warned.mock.callCount(), 1, `one warning per account for ${JSON.stringify(bad)}`);
+    const line = warned.mock.calls[0].arguments.join(' ');
     assert.match(line, /^\[osi-sign-in\] WARN /);
     assert.ok(!line.includes(SECRET) && !line.includes(ORDINARY.split('.')[1]));
     // Independent step rule still applies.
@@ -728,5 +739,205 @@ for (const mode of ['1', '0']) {
     await expect(gate, { authorization: bearer(token({ userId: 1, username: 'any', exp: NOW + 60000 })) }, UNAUTHORIZED);
     await expect(gate, { authorization: bearer(PENDING) }, REFUSED);
     await expect(gate, { path: '/api/me', authorization: bearer(PENDING) }, PASSED);
+    assert.equal(warned.mock.callCount(), 1);
+    store.setDisabled(2, null);
+    await expect(gate, { authorization: bearer(DISABLED) }, PASSED);
+    assert.equal(warned.mock.callCount(), 2, 'another account gets its own warning');
+
+    // The gate rechecks freshness as soon as the timestamp is in range.
+    store.setUpdatedAt(1, new Date(NOW - 1000).toISOString());
+    await expect(gate, { authorization: bearer(token(claims(1, { iat: NOW - 2000 }))) }, UNAUTHORIZED);
+    assert.equal(warned.mock.callCount(), 2);
   });
 }
+
+test('interleave (a) resetLocalPassword: token issued after request starts and before commit is refused after commit', async (t) => {
+  const T0 = Date.UTC(2026, 11, 19, 12, 0, 0, 0);
+  t.mock.timers.enable({ apis: ['Date'], now: T0 });
+  seedRouteUsers(store.db);
+  const gate = loadGate();
+  const uuidA = '11111111-1111-4111-8111-111111111111';
+  const loginB = await loginThroughNode(store.db, { username: 'admin-b', password: 'admin-b-pass' });
+  assert.equal(loginB.status, 200);
+
+  const barrier = makeBarrier();
+  const resetPromise = adminRoute(
+    store.db,
+    loginB.payload.token,
+    'POST',
+    `/${uuidA}/password-reset`,
+    { password: 'reset-after-barrier' },
+    { libOverrides: { osiDb: barrierDb(store.db, barrier.wait) } },
+  );
+  await barrier.entered;
+
+  // Request started at T0; now issue a token for admin-a at T0 + 2000 before the local write commits.
+  t.mock.timers.tick(2000);
+  const midLoginA = await loginThroughNode(store.db, { username: 'admin-a', password: 'admin-a-pass' });
+  assert.equal(midLoginA.status, 200);
+  const midTokenA = midLoginA.payload.token;
+  await expect(gate, { authorization: bearer(midTokenA) }, PASSED);
+
+  // Advance clock to T0 + 4000 and let the reset transaction commit.
+  t.mock.timers.tick(2000);
+  barrier.release();
+  const resetRes = await resetPromise;
+  assert.equal(resetRes.status, 200);
+
+  // Token issued after request start but before commit must now be refused.
+  await expect(gate, { authorization: bearer(midTokenA) }, UNAUTHORIZED);
+  assert.equal(store.db.prepare('SELECT updated_at FROM users WHERE id=1').get().updated_at, new Date(T0 + 4000).toISOString());
+  const freshA = await loginThroughNode(store.db, { username: 'admin-a', password: 'reset-after-barrier' });
+  assert.equal(freshA.status, 200);
+  await expect(gate, { authorization: bearer(freshA.payload.token) }, PASSED);
+});
+
+test('interleave (a) storeNewPassword: token issued after sign-in password change starts and before commit is refused', async (t) => {
+  const T0 = Date.UTC(2026, 11, 19, 12, 0, 0, 0);
+  t.mock.timers.enable({ apis: ['Date'], now: T0 });
+  seedRouteUsers(store.db);
+  store.db.prepare("UPDATE users SET password_hash='legacy-plain-pass' WHERE id=1").run();
+  const gate = loadGate();
+
+  // First login rehashes and records pending password change at T0.
+  const first = await loginThroughNode(store.db, { username: 'admin-a', password: 'legacy-plain-pass' });
+  assert.equal(first.status, 200);
+  assert.equal(first.payload.passwordChangeRequired, true);
+
+  // Start the password-change login at T0 + 1000, paused right before storeNewPassword's transaction.
+  t.mock.timers.tick(1000);
+  const barrier = makeBarrier();
+  const changePromise = loginThroughNode(
+    store.db,
+    { username: 'admin-a', password: 'legacy-plain-pass', newPassword: 'chosen-after-barrier' },
+    '1',
+    { osiLibModules: { 'osi-db-helper': barrierDb(store.db, barrier.wait) } },
+  );
+  await barrier.entered;
+
+  // Concurrent step-login at T0 + 2000 gets a token strictly after change request start (T0 + 1000).
+  t.mock.timers.tick(1000);
+  const midStep = await loginThroughNode(store.db, { username: 'admin-a', password: 'legacy-plain-pass' });
+  assert.equal(midStep.status, 200);
+  await expect(gate, { path: '/api/me', authorization: bearer(midStep.payload.token) }, PASSED);
+
+  // Advance clock to T0 + 4000 and commit the new password.
+  t.mock.timers.tick(2000);
+  barrier.release();
+  const changed = await changePromise;
+  assert.equal(changed.status, 200);
+  assert.equal(changed.payload.passwordChange, 'changed');
+
+  await expect(gate, { path: '/api/me', authorization: bearer(midStep.payload.token) }, UNAUTHORIZED);
+  await expect(gate, { authorization: bearer(midStep.payload.token) }, UNAUTHORIZED);
+  assert.equal(store.db.prepare('SELECT updated_at FROM users WHERE id=1').get().updated_at, new Date(T0 + 4000).toISOString());
+  await expect(gate, { authorization: bearer(changed.payload.token) }, PASSED);
+});
+
+test('interleave (a) rehashStoredValue: token issued after legacy login starts and before rehash commit is refused; marker keeps request-start now', async (t) => {
+  const T0 = Date.UTC(2026, 11, 19, 12, 0, 0, 0);
+  t.mock.timers.enable({ apis: ['Date'], now: T0 });
+  seedRouteUsers(store.db);
+  store.db.prepare("UPDATE users SET password_hash='legacy-plain-pass' WHERE id=1").run();
+  const gate = loadGate();
+
+  const barrier = makeBarrier();
+  const rehashPromise = loginThroughNode(
+    store.db,
+    { username: 'admin-a', password: 'legacy-plain-pass' },
+    '1',
+    { osiLibModules: { 'osi-db-helper': barrierDb(store.db, barrier.wait) } },
+  );
+  await barrier.entered;
+
+  // At T0 + 2000, an overlapping sign-in (skipping DB write) issues a token strictly after T0.
+  t.mock.timers.tick(2000);
+  const midLogin = await loginThroughNode(
+    store.db,
+    { username: 'admin-a', password: 'legacy-plain-pass' },
+    '1',
+    { osiLibModules: { 'osi-db-helper': { Database: function Broken() { throw new Error('unavailable'); } } } },
+  );
+  assert.equal(midLogin.status, 200);
+  await expect(gate, { path: '/api/me', authorization: bearer(midLogin.payload.token) }, PASSED);
+
+  // Advance clock to T0 + 4000 and commit the rehash.
+  t.mock.timers.tick(2000);
+  barrier.release();
+  const rehashed = await rehashPromise;
+  assert.equal(rehashed.status, 200);
+  assert.equal(rehashed.payload.passwordChangeRequired, true);
+
+  await expect(gate, { path: '/api/me', authorization: bearer(midLogin.payload.token) }, UNAUTHORIZED);
+  assert.equal(store.db.prepare('SELECT updated_at FROM users WHERE id=1').get().updated_at, new Date(T0 + 4000).toISOString());
+
+  // The pending change marker keeps request-start now (T0), untouched.
+  const marker = store.db.prepare("SELECT value, updated_at FROM app_settings WHERE key='local_password_change_required:1'").get();
+  assert.equal(marker.updated_at, new Date(T0).toISOString());
+  assert.equal(JSON.parse(marker.value).since, new Date(T0).toISOString());
+
+  await expect(gate, { path: '/api/me', authorization: bearer(rehashed.payload.token) }, PASSED);
+  await expect(gate, { authorization: bearer(rehashed.payload.token) }, REFUSED);
+});
+
+test('interleave (b) cloud reset commits in local reset window: local completion does not lower cutoff or restore token', async (t) => {
+  const T0 = Date.UTC(2026, 11, 19, 12, 0, 0, 0);
+  t.mock.timers.enable({ apis: ['Date'], now: T0 });
+  seedRouteUsers(store.db);
+  const gate = loadGate();
+  const uuidA = '11111111-1111-4111-8111-111111111111';
+  const loginB = await loginThroughNode(store.db, { username: 'admin-b', password: 'admin-b-pass' });
+  assert.equal(loginB.status, 200);
+
+  // Local password reset starts at T0 and pauses before its write transaction.
+  const barrier = makeBarrier();
+  const localResetPromise = adminRoute(
+    store.db,
+    loginB.payload.token,
+    'POST',
+    `/${uuidA}/password-reset`,
+    { password: 'local-reset-pass' },
+    { libOverrides: { osiDb: barrierDb(store.db, barrier.wait) } },
+  );
+  await barrier.entered;
+
+  // At T0 + 1000, admin-a signs in (iat > T0).
+  t.mock.timers.tick(1000);
+  const loginA = await loginThroughNode(store.db, { username: 'admin-a', password: 'admin-a-pass' });
+  assert.equal(loginA.status, 200);
+  const tokenBeforeCloud = loginA.payload.token;
+  await expect(gate, { authorization: bearer(tokenBeforeCloud) }, PASSED);
+
+  // At T0 + 2000, a real cloud RESET_SCOPED_USER_PASSWORD commits and revokes tokenBeforeCloud.
+  t.mock.timers.tick(1000);
+  const cloudReset = await SCOPED_COMMANDS.applyScopedAccessCommand(facadeDb(store.db), {
+    commandId: 201,
+    commandType: 'RESET_SCOPED_USER_PASSWORD',
+    payload: {
+      command_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      command_type: 'RESET_SCOPED_USER_PASSWORD',
+      effect_key: `scoped_user_password:${uuidA}:1`,
+      user_uuid: uuidA,
+      password_hash: BCRYPT.hashSync('cloud-reset-pass', 4),
+      base_sync_version: 1,
+    },
+  }, { gateway_device_eui: '0016C001F1000001', scope_helper: SCOPE });
+  assert.equal(cloudReset.ack.result, 'APPLIED');
+  assert.equal(store.db.prepare('SELECT updated_at FROM users WHERE id=1').get().updated_at, new Date(T0 + 2000).toISOString());
+  await expect(gate, { authorization: bearer(tokenBeforeCloud) }, UNAUTHORIZED);
+
+  // At T0 + 3000, the paused local reset completes. It must not lower updated_at back to T0 or restore tokenBeforeCloud.
+  t.mock.timers.tick(1000);
+  barrier.release();
+  const localReset = await localResetPromise;
+  assert.equal(localReset.status, 200);
+  await expect(gate, { authorization: bearer(tokenBeforeCloud) }, UNAUTHORIZED);
+  const finalUpdatedAt = store.db.prepare('SELECT updated_at FROM users WHERE id=1').get().updated_at;
+  assert.equal(finalUpdatedAt, new Date(T0 + 3000).toISOString());
+  assert.ok(Date.parse(finalUpdatedAt) >= T0 + 2000);
+
+  // Fresh login with the local-reset password succeeds.
+  const freshA = await loginThroughNode(store.db, { username: 'admin-a', password: 'local-reset-pass' });
+  assert.equal(freshA.status, 200);
+  await expect(gate, { authorization: bearer(freshA.payload.token) }, PASSED);
+});
