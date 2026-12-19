@@ -1,0 +1,1455 @@
+[
+ {
+  "route": "interval",
+  "body": {
+   "minutes": 10
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 11,
+    "hex": "000A0002",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "minutes": 10,
+    "open_interval_minutes": 2,
+    "tamper_disabled": false,
+    "payload_hex": "000A0002",
+    "f_port": 11,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_INTERVAL', NULL, 'local_interval_config', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_INTERVAL",
+    "reason": "local_interval_config",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_INTERVAL",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "interval",
+  "body": {
+   "closedMinutes": 255,
+   "openedMinutes": "7",
+   "tamperDisabled": "TRUE"
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 11,
+    "hex": "01FF0007",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "minutes": 255,
+    "open_interval_minutes": 7,
+    "tamper_disabled": true,
+    "payload_hex": "01FF0007",
+    "f_port": 11,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_INTERVAL', NULL, 'local_interval_config', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_INTERVAL",
+    "reason": "local_interval_config",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_INTERVAL",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "interval",
+  "body": {
+   "closedMinutes": null,
+   "minutes": 1,
+   "openedMinutes": null
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 11,
+    "hex": "00010002",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "minutes": 1,
+    "open_interval_minutes": 2,
+    "tamper_disabled": false,
+    "payload_hex": "00010002",
+    "f_port": 11,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_INTERVAL', NULL, 'local_interval_config', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_INTERVAL",
+    "reason": "local_interval_config",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_INTERVAL",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "interval",
+  "body": {
+   "minutes": 0
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "auth-node",
+   "statusCode": 400,
+   "payload": {
+    "message": "Minutes must be a whole number between 1 and 255"
+   }
+  }
+ },
+ {
+  "route": "interval",
+  "body": {
+   "minutes": 5,
+   "openedMinutes": 256
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "auth-node",
+   "statusCode": 400,
+   "payload": {
+    "message": "Opened minutes must be a whole number between 1 and 255"
+   }
+  }
+ },
+ {
+  "route": "interval",
+  "body": {
+   "minutes": [
+    5
+   ]
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 11,
+    "hex": "00050002",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "minutes": 5,
+    "open_interval_minutes": 2,
+    "tamper_disabled": false,
+    "payload_hex": "00050002",
+    "f_port": 11,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_INTERVAL', NULL, 'local_interval_config', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_INTERVAL",
+    "reason": "local_interval_config",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_INTERVAL",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "interval",
+  "body": {
+   "minutes": 5,
+   "tamperDisabled": {}
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 11,
+    "hex": "00050002",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "minutes": 5,
+    "open_interval_minutes": 2,
+    "tamper_disabled": false,
+    "payload_hex": "00050002",
+    "f_port": 11,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_INTERVAL', NULL, 'local_interval_config', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_INTERVAL",
+    "reason": "local_interval_config",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_INTERVAL",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "interval",
+  "body": {
+   "minutes": 5,
+   "tamperDisabled": {
+    "toString": 1
+   }
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "auth-node-throw",
+   "error": "Cannot convert object to primitive value"
+  }
+ },
+ {
+  "route": "interval",
+  "body": "minutes=5",
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "auth-node",
+   "statusCode": 400,
+   "payload": {
+    "message": "Minutes must be a whole number between 1 and 255"
+   }
+  }
+ },
+ {
+  "route": "interval",
+  "body": {
+   "minutes": 5
+  },
+  "row": null,
+  "deviceState": null,
+  "result": {
+   "stage": "authorize",
+   "lookup": "SELECT deveui, type_id FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "statusCode": 404,
+   "payload": {
+    "message": "Strega valve not found"
+   }
+  }
+ },
+ {
+  "route": "interval",
+  "body": {
+   "minutes": 5
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "DRAGINO_LSN50",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "authorize",
+   "lookup": "SELECT deveui, type_id FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "statusCode": 409,
+   "payload": {
+    "message": "Device is not a Strega valve"
+   }
+  }
+ },
+ {
+  "route": "model",
+  "body": {
+   "model": " motorized "
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "model",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "update": "UPDATE devices SET strega_model = 'MOTORIZED' WHERE deveui = 'A840410000000001'",
+   "statusCode": 200,
+   "payload": {
+    "status": "APPLIED",
+    "confirmation": "stored_locally",
+    "strega_model": "MOTORIZED",
+    "motorized": true
+   }
+  }
+ },
+ {
+  "route": "model",
+  "body": {
+   "model": "standard"
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "model",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "update": "UPDATE devices SET strega_model = 'STANDARD' WHERE deveui = 'A840410000000001'",
+   "statusCode": 200,
+   "payload": {
+    "status": "APPLIED",
+    "confirmation": "stored_locally",
+    "strega_model": "STANDARD",
+    "motorized": false
+   }
+  }
+ },
+ {
+  "route": "model",
+  "body": {
+   "model": "other"
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "auth-node",
+   "statusCode": 400,
+   "payload": {
+    "message": "Model must be STANDARD or MOTORIZED"
+   }
+  }
+ },
+ {
+  "route": "timed-action",
+  "body": {
+   "action": "close",
+   "unit": "minutes",
+   "amount": 5
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 2,
+    "hex": "4005",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "action": "CLOSE",
+    "unit": "MINUTES",
+    "amount": 5,
+    "payload_hex": "4005",
+    "f_port": 2,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'TIMED_ACTION', NULL, 'local_timed_action', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "TIMED_ACTION",
+    "reason": "local_timed_action",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_TIMED_ACTION",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "timed-action",
+  "body": {
+   "action": "CLOSE",
+   "unit": "second",
+   "amount": 30
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 2,
+    "hex": "201E",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "action": "CLOSE",
+    "unit": "SECONDS",
+    "amount": 30,
+    "payload_hex": "201E",
+    "f_port": 2,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'TIMED_ACTION', NULL, 'local_timed_action', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "TIMED_ACTION",
+    "reason": "local_timed_action",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_TIMED_ACTION",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "timed-action",
+  "body": {
+   "action": "close",
+   "unit": "Hours",
+   "amount": 2
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 2,
+    "hex": "8002",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "action": "CLOSE",
+    "unit": "HOURS",
+    "amount": 2,
+    "payload_hex": "8002",
+    "f_port": 2,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'TIMED_ACTION', NULL, 'local_timed_action', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "TIMED_ACTION",
+    "reason": "local_timed_action",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_TIMED_ACTION",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "timed-action",
+  "body": {
+   "action": "open",
+   "unit": "seconds",
+   "amount": 90
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "executeValveAttempt",
+   "owner": null,
+   "frame": {
+    "fPort": 2,
+    "hex": "215A",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder",
+     "encoder": "strega-v1"
+    }
+   },
+   "command": {
+    "action": "OPEN_FOR_DURATION",
+    "duration_minutes": 2,
+    "duration_seconds": 90,
+    "zone_id": null,
+    "trigger": null,
+    "flow_rate_lpm": null,
+    "flow_rate_source": "none",
+    "estimated_gross_liters": null,
+    "volume_source": "unknown",
+    "actor_user_uuid": null,
+    "ledger": null,
+    "expectation_id_is_command_id": true
+   },
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "action": "OPEN",
+    "unit": "SECONDS",
+    "amount": 90,
+    "payload_hex": "215A",
+    "f_port": 2,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'TIMED_ACTION', NULL, 'local_timed_action', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "TIMED_ACTION",
+    "reason": "local_timed_action",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_TIMED_ACTION",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "timed-action",
+  "body": {
+   "action": "OPEN",
+   "unit": "hours",
+   "amount": 2
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": {
+   "current_state": "OPEN",
+   "updated_at": "2026-01-02T03:04:05.000Z"
+  },
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "executeValveAttempt",
+   "owner": null,
+   "frame": {
+    "fPort": 2,
+    "hex": "8102",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder",
+     "encoder": "strega-v1"
+    }
+   },
+   "command": {
+    "action": "OPEN_FOR_DURATION",
+    "duration_minutes": 120,
+    "duration_seconds": 7200,
+    "zone_id": null,
+    "trigger": null,
+    "flow_rate_lpm": null,
+    "flow_rate_source": "none",
+    "estimated_gross_liters": null,
+    "volume_source": "unknown",
+    "actor_user_uuid": null,
+    "ledger": null,
+    "expectation_id_is_command_id": true
+   },
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "action": "OPEN",
+    "unit": "HOURS",
+    "amount": 2,
+    "payload_hex": "8102",
+    "f_port": 2,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122",
+    "warning": "valve_last_reported_open",
+    "valve_last_report": {
+     "state": "OPEN",
+     "since": "2026-01-02T03:04:05.000Z"
+    }
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'TIMED_ACTION', NULL, 'local_timed_action', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "TIMED_ACTION",
+    "reason": "local_timed_action",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_TIMED_ACTION",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "timed-action",
+  "body": {
+   "action": "OPEN",
+   "unit": "minute",
+   "amount": 255
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "executeValveAttempt",
+   "owner": null,
+   "frame": {
+    "fPort": 2,
+    "hex": "41FF",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder",
+     "encoder": "strega-v1"
+    }
+   },
+   "command": {
+    "action": "OPEN_FOR_DURATION",
+    "duration_minutes": 255,
+    "duration_seconds": 15300,
+    "zone_id": null,
+    "trigger": null,
+    "flow_rate_lpm": null,
+    "flow_rate_source": "none",
+    "estimated_gross_liters": null,
+    "volume_source": "unknown",
+    "actor_user_uuid": null,
+    "ledger": null,
+    "expectation_id_is_command_id": true
+   },
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "action": "OPEN",
+    "unit": "MINUTES",
+    "amount": 255,
+    "payload_hex": "41FF",
+    "f_port": 2,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'TIMED_ACTION', NULL, 'local_timed_action', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "TIMED_ACTION",
+    "reason": "local_timed_action",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_TIMED_ACTION",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "timed-action",
+  "body": {
+   "action": "OPEN",
+   "unit": "days",
+   "amount": 1
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "auth-node",
+   "statusCode": 400,
+   "payload": {
+    "message": "Timed action requires OPEN or CLOSE, seconds/minutes/hours, and an amount between 1 and 255"
+   }
+  }
+ },
+ {
+  "route": "timed-action",
+  "body": {
+   "action": "OPEN",
+   "unit": "seconds",
+   "amount": 1.5
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "auth-node",
+   "statusCode": 400,
+   "payload": {
+    "message": "Timed action requires OPEN or CLOSE, seconds/minutes/hours, and an amount between 1 and 255"
+   }
+  }
+ },
+ {
+  "route": "magnet",
+  "body": {
+   "enabled": true
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 22,
+    "hex": "31",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "enabled": true,
+    "payload_hex": "31",
+    "f_port": 22,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_MAGNET_MODE', NULL, 'local_magnet_config', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_MAGNET_MODE",
+    "reason": "local_magnet_config",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_MAGNET_MODE",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "magnet",
+  "body": {
+   "enabled": "false"
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 22,
+    "hex": "30",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "enabled": false,
+    "payload_hex": "30",
+    "f_port": 22,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_MAGNET_MODE', NULL, 'local_magnet_config', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_MAGNET_MODE",
+    "reason": "local_magnet_config",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_MAGNET_MODE",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "magnet",
+  "body": {
+   "enabled": "TRUE"
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 22,
+    "hex": "31",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "enabled": true,
+    "payload_hex": "31",
+    "f_port": 22,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_MAGNET_MODE', NULL, 'local_magnet_config', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_MAGNET_MODE",
+    "reason": "local_magnet_config",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_MAGNET_MODE",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "magnet",
+  "body": {
+   "enabled": 0
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 22,
+    "hex": "30",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "enabled": false,
+    "payload_hex": "30",
+    "f_port": 22,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_MAGNET_MODE', NULL, 'local_magnet_config', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_MAGNET_MODE",
+    "reason": "local_magnet_config",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_MAGNET_MODE",
+    "percentage": null,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "magnet",
+  "body": {},
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "auth-node",
+   "statusCode": 400,
+   "payload": {
+    "message": "enabled is required"
+   }
+  }
+ },
+ {
+  "route": "partial-opening",
+  "body": {
+   "action": "open",
+   "percentage": 50
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": "MOTORIZED"
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 27,
+    "hex": "3132",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "action": "OPEN",
+    "percentage": 50,
+    "payload_hex": "3132",
+    "f_port": 27,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_PARTIAL_OPENING 50%', NULL, 'local_partial_opening', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_PARTIAL_OPENING",
+    "reason": "local_partial_opening",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_PARTIAL_OPENING",
+    "percentage": 50,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "partial-opening",
+  "body": {
+   "action": "CLOSE",
+   "percentage": "100"
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Motor valve 3",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 27,
+    "hex": "3064",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "action": "CLOSE",
+    "percentage": 100,
+    "payload_hex": "3064",
+    "f_port": 27,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_PARTIAL_OPENING 100%', NULL, 'local_partial_opening', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_PARTIAL_OPENING",
+    "reason": "local_partial_opening",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_PARTIAL_OPENING",
+    "percentage": 100,
+    "returnPosition": null
+   }
+  }
+ },
+ {
+  "route": "partial-opening",
+  "body": {
+   "action": "open",
+   "percentage": 50
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "authorize",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "statusCode": 409,
+   "payload": {
+    "message": "Partial opening is only supported for motorized Strega valves"
+   }
+  }
+ },
+ {
+  "route": "partial-opening",
+  "body": {
+   "action": "open",
+   "percentage": 50
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Motor",
+   "strega_model": "standard"
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "authorize",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "statusCode": 409,
+   "payload": {
+    "message": "Partial opening is only supported for motorized Strega valves"
+   }
+  }
+ },
+ {
+  "route": "partial-opening",
+  "body": {
+   "action": "open",
+   "percentage": 0
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": "MOTORIZED"
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "auth-node",
+   "statusCode": 400,
+   "payload": {
+    "message": "Partial opening requires OPEN or CLOSE and a percentage between 1 and 100"
+   }
+  }
+ },
+ {
+  "route": "flushing",
+  "body": {
+   "returnPosition": "close",
+   "percentage": 20
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": "MOTORIZED"
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 28,
+    "hex": "3014",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "return_position": "CLOSE",
+    "percentage": 20,
+    "payload_hex": "3014",
+    "f_port": 28,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_FLUSHING 20% -> CLOSE', NULL, 'local_flushing', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_FLUSHING",
+    "reason": "local_flushing",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_FLUSHING",
+    "percentage": 20,
+    "returnPosition": "CLOSE"
+   }
+  }
+ },
+ {
+  "route": "flushing",
+  "body": {
+   "returnPosition": "OPEN",
+   "percentage": 1
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": "MOTORIZED"
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "encoder",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "seam": "enqueueValveCommand",
+   "owner": {
+    "type": "opaque",
+    "idPattern": "strega-config:<ms>:<random>"
+   },
+   "frame": {
+    "fPort": 28,
+    "hex": "3101",
+    "confirmed": false,
+    "encrypted": false,
+    "provenance": {
+     "source": "local_encoder"
+    }
+   },
+   "command": null,
+   "statusCode": 202,
+   "payload": {
+    "status": "queued",
+    "confirmation": "downlink_queued",
+    "return_position": "OPEN",
+    "percentage": 1,
+    "payload_hex": "3101",
+    "f_port": 28,
+    "transportPhase": "ACCEPTED",
+    "queue_id": "d4e9ac79-94b1-4971-9495-96cf10c34122"
+   },
+   "ack": null,
+   "log": "INSERT INTO actuator_log\n    (deveui, irrigation_zone_id, action, duration_minutes, reason, created_at)\n  VALUES\n    ('A840410000000001', 1, 'SET_FLUSHING 1% -> OPEN', NULL, 'local_flushing', '2026-01-01T00:00:00.000Z');",
+   "dbRuns": [],
+   "logCtx": {
+    "action": "SET_FLUSHING",
+    "reason": "local_flushing",
+    "duration_minutes": null,
+    "commandType": "SET_STREGA_FLUSHING",
+    "percentage": 1,
+    "returnPosition": "OPEN"
+   }
+  }
+ },
+ {
+  "route": "flushing",
+  "body": {
+   "returnPosition": "OPEN",
+   "percentage": 1
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Lite",
+   "strega_model": null
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "authorize",
+   "lookup": "SELECT deveui, type_id, name, strega_model FROM devices WHERE deveui = 'A840410000000001' AND user_id = 1 AND deleted_at IS NULL LIMIT 1",
+   "statusCode": 409,
+   "payload": {
+    "message": "Flushing is only supported for motorized Strega valves"
+   }
+  }
+ },
+ {
+  "route": "flushing",
+  "body": {
+   "returnPosition": "up",
+   "percentage": 1
+  },
+  "row": {
+   "deveui": "A840410000000001",
+   "type_id": "STREGA_VALVE",
+   "name": "Valve",
+   "strega_model": "MOTORIZED"
+  },
+  "deviceState": null,
+  "result": {
+   "stage": "auth-node",
+   "statusCode": 400,
+   "payload": {
+    "message": "Flushing requires OPEN or CLOSE and a percentage between 1 and 100"
+   }
+  }
+ }
+]

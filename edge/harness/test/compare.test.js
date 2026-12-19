@@ -347,3 +347,82 @@ test('work request event_uuid: no other field carries the rule', () => {
   // Another prefixed UUID under event_uuid stays literal.
   assert.strictEqual(compare(workRequest(reqA, 'zone-' + reqA), workRequest(reqB, 'zone-' + reqB)).pass, false);
 });
+
+// Proposed addition to edge/harness/test/compare.test.js (shown standalone here).
+// Path-scoped STREGA settings owner: in valve_settings.conditional_control_json
+// (an added row, a changed column's from/to), an opaque[] entry's owner_id that
+// is exactly 'strega-config:' + Date.now() + ':' + Math.random() is numbered; the
+// same text anywhere else stays exact.
+const settingsRow = (control, column = 'conditional_control_json') => ({ __rowid: 1, device_eui: 'A840410000000001', [column]: JSON.stringify(control) });
+const ownerStep = (id, entries, from, extra = {}) => ({
+  id, kind: 'http',
+  response: { status: 202, headers: { 'content-type': 'application/json; charset=utf-8' }, bomUtf8: false, text: null, json: { status: 'queued' } },
+  db: { valve_settings: from === undefined
+    ? { added: [settingsRow({ opaque: entries })], removed: [], changed: [] }
+    : { added: [], removed: [], changed: [{ __rowid: 1, cols: { conditional_control_json: {
+      from: JSON.stringify({ opaque: from }), to: JSON.stringify({ opaque: entries }) } } }] }, ...extra },
+});
+const entry = (owner, fPort = 11) => ({ owner_id: owner, queue_id: null, device_eui: 'A840410000000001', fPort });
+// Two settings frames on one valve: the second step lists the first owner again.
+const owners = (o1, o2, again = o1) => ({ steps: [
+  ownerStep('s1', [entry(o1)]),
+  ownerStep('s2', [entry(again), entry(o2)], [entry(o1)]),
+] });
+const oA1 = 'strega-config:1797637788279:0.8573819119581674', oA2 = 'strega-config:1797637789723:0.23914216015582968';
+const oB1 = 'strega-config:1797639401123:0.010012828499673665', oB2 = 'strega-config:1797639402000:0.5';
+test('strega-config owner: other owners in the same form and references stay green', () => {
+  assert.strictEqual(compare(owners(oA1, oA2), owners(oB1, oB2)).pass, true);
+  // Math.random() can return 0, and spells tiny values with an exponent.
+  assert.strictEqual(compare(owners(oA1, oA2), owners('strega-config:1797639401123:0', 'strega-config:1797639401124:1e-7')).pass, true);
+});
+test('strega-config owner: other prefix, malformed time or random part goes red', () => {
+  const a = owners(oA1, oA2);
+  for (const bad of [
+    'strega-configs:1797639401123:0.5', 'STREGA-CONFIG:1797639401123:0.5', 'close:1797639401123:0.5', // other prefix
+    'strega-config:179763940112:0.5', 'strega-config:17976394011230:0.5', 'strega-config:1000000000000:0.5', // time part
+    'strega-config:1797639401123:0.50', 'strega-config:1797639401123:1.25', 'strega-config:1797639401123:',
+    'strega-config:1797639401123:-0.1', 'strega-config:1797639401123:0.1e-3', // random part
+    'strega-config:1797639401123:0.5:x', ' strega-config:1797639401123:0.5', // whole value only
+  ]) assert.strictEqual(compare(a, owners(bad, oB2)).pass, false, bad);
+});
+test('strega-config owner: references and distinctness are kept', () => {
+  const a = owners(oA1, oA2);
+  assert.strictEqual(compare(a, owners(oB1, oB2, oB2)).pass, false, 'reference moved to the other owner');
+  assert.strictEqual(compare(a, owners(oB1, oB2, 'strega-config:1797639409999:0.75')).pass, false, 'reference to a new owner');
+  assert.strictEqual(compare(a, owners(oB1, oB1)).pass, false, 'two owners collapsed into one');
+});
+test('strega-config owner: a changed frame field still goes red', () => {
+  const b = owners(oB1, oB2);
+  b.steps[0] = ownerStep('s1', [entry(oB1, 12)]);
+  assert.strictEqual(compare(owners(oA1, oA2), b).pass, false);
+});
+test('strega-config owner: the same text outside opaque[].owner_id of valve_settings.conditional_control_json stays exact', () => {
+  // Each case puts this side's own owner text at one other place; both sides are
+  // otherwise equal, so only an out-of-scope numbering could turn them green.
+  const at = (o, place) => {
+    const c = owners(o === oA1 ? oA1 : oB1, o === oA1 ? oA2 : oB2);
+    const s = c.steps[0];
+    const vs = s.db.valve_settings;
+    const control = JSON.parse(vs.added[0].conditional_control_json);
+    const set = (obj) => { vs.added[0].conditional_control_json = JSON.stringify(obj); };
+    switch (place) {
+      case 'opaque[].queue_id': control.opaque[0].queue_id = o; set(control); break;
+      case 'opaque[].nested.owner_id': control.opaque[0].nested = { owner_id: o }; set(control); break;
+      case 'control.owner_id': control.owner_id = o; set(control); break;
+      case 'control.pending[].owner_id': control.pending = [{ owner_id: o }]; set(control); break;
+      case 'other column': vs.added[0].delivery_settings_json = JSON.stringify({ opaque: [{ owner_id: o }] }); break;
+      case 'other table': s.db.valve_schedule_pushes = { added: [settingsRow({ opaque: [{ owner_id: o }] })], removed: [], changed: [] }; break;
+      case 'removed row': vs.removed = [settingsRow({ opaque: [{ owner_id: o }] })]; break;
+      case 'plain column': vs.added[0].owner_id = o; break;
+      case 'body': s.response.json = { status: 'queued', opaque: [{ owner_id: o }] }; break;
+      case 'mqtt': s.mqtt = [{ topic: 't', payload: JSON.stringify({ opaque: [{ owner_id: o }] }) }]; break;
+      case 'non-canonical JSON text': vs.added[0].conditional_control_json = JSON.stringify(control, null, 1); break;
+      default: throw new Error(place);
+    }
+    return c;
+  };
+  for (const place of ['opaque[].queue_id', 'opaque[].nested.owner_id', 'control.owner_id', 'control.pending[].owner_id',
+    'other column', 'other table', 'removed row', 'plain column', 'body', 'mqtt', 'non-canonical JSON text']) {
+    assert.strictEqual(compare(at(oA1, place), at(oB1, place)).pass, false, place);
+  }
+});

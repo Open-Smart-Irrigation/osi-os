@@ -209,6 +209,9 @@ type valveDispatchOptions struct {
 	flow *valveFlow
 	// cloud is set for a verified cloud delivery (sync_cloud_valve.go).
 	cloud *cloudValveClaim
+	// timed is the frame of a TIMED_ACTION OPEN (PUT .../strega/timed-action)
+	// and its duration in seconds; nil for every other caller.
+	timed *stregaTimedOpen
 }
 
 // cloudValveClaim carries what the 0.9 encoder takes from a cloud command:
@@ -220,6 +223,17 @@ type cloudValveClaim struct {
 	kind, effect string
 	logZone      sql.NullInt64
 	claim        func(context.Context, *farmTx) error
+}
+
+// stregaTimedOpen is a TIMED_ACTION OPEN as write-strega-expectation hands
+// it to executeValveAttempt: the encoder's own frame (0x21, 0x41 or 0x81 and
+// the amount, FPort 2) and duration_seconds, which the reservation stores as
+// commanded_duration_seconds. The encoder records no acceptance for it: its
+// action starts with neither OPEN nor CLOSE, so target_state stays, and the
+// local command has no ledger row; the route writes its own actuator_log row.
+type stregaTimedOpen struct {
+	frame   []byte
+	seconds int
 }
 
 // scheduleBind is the stored schedule_uuid the one-time intent claim binds
@@ -309,6 +323,17 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	case valveTimedClose:
 		frame[0] = 0x40
 	case valveOpen:
+		if options.timed != nil {
+			frame = options.timed.frame
+			// executeValveAttempt reads the device's observation in its
+			// reservation, under the writer this caller holds; the local
+			// timed open passes no state of its own (dispatch.js:1270-1273).
+			err := b.db.QueryRowContext(ctx, "SELECT current_state, updated_at FROM devices WHERE UPPER(deveui)=UPPER(?)",
+				valve.eui).Scan(&valve.state, &valve.updated)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "write_failed", "", err
+			}
+		}
 		busy, err := b.conditionalValveHold(ctx, valve, commandID, eventTraceNow())
 		if err != nil {
 			return "write_failed", "", err
@@ -346,10 +371,15 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		expectationID = uuid.NewString()
 	}
 	duration := time.Duration(minutes) * time.Minute
+	if options.timed != nil {
+		duration = time.Duration(options.timed.seconds) * time.Second
+	}
+	seconds := int(duration / time.Second)
 	var volume any
 	volumeSource := "unknown"
 	if flowRate.Valid {
-		volume = flowRate.Float64 * float64(minutes)
+		// write-strega-expectation: (seconds / 60) * flowRateLpm.
+		volume = float64(seconds) / 60 * flowRate.Float64
 		volumeSource = "estimated_duration_flow_rate"
 	}
 	transport := jsvalue.Obj(jsvalue.Property("effect_snapshot", valveEffectSnapshot(valve.eui, port, frame, anchor, duration)))
@@ -397,7 +427,7 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		estimated_gross_liters, volume_source, created_at, transport_json, trigger)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			expectationID, valve.eui, zoneDouble(valve.zone), commandID, commandedAt,
-			minutes*60, valveISO(anchor.Add(duration)), flowRate, flowSource,
+			seconds, valveISO(anchor.Add(duration)), flowRate, flowSource,
 			volume, volumeSource, valveISO(now), valveJSON(transport), trigger)
 		if err != nil {
 			return "write_failed", "", err
@@ -430,7 +460,7 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	if options.actor != "" && action == valveOpen {
 		err = errors.Join(err, b.settleScopedValveIntent(ctx, commandID, phase, enqueueErr))
 	}
-	if phase == "ACCEPTED" && options.scheduleID == "" {
+	if phase == "ACCEPTED" && options.scheduleID == "" && options.timed == nil {
 		if options.schedulerReason != "" {
 			err = errors.Join(err, b.recordDailyValveAcceptance(ctx, valve, minutes, options.schedulerReason))
 		} else {

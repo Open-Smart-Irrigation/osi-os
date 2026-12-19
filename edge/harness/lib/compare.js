@@ -77,6 +77,32 @@ function cloudView() {
   });
 }
 
+// Path-scoped only: valve_settings.conditional_control_json, in an added row
+// and in a changed column's from and to. In each opaque[] entry an owner_id in
+// the local STREGA settings form is numbered (normalize.js stregaOwner) before
+// the usual normalisation. The JSON text is rewritten only when it round-trips
+// byte for byte; otherwise it stays as recorded. A value of the same form
+// anywhere else (another field, array, column, table, a removed row, a body)
+// stays exact.
+function stregaOwners(db, n) {
+  const settings = db?.valve_settings;
+  if (!settings) return db;
+  const owners = (text) => {
+    if (typeof text !== 'string') return text;
+    let control;
+    try { control = JSON.parse(text); } catch { return text; }
+    if (!control || typeof control !== 'object' || Array.isArray(control) || !Array.isArray(control.opaque) || JSON.stringify(control) !== text) return text;
+    const opaque = control.opaque.map((e) => (e && typeof e === 'object' && !Array.isArray(e) && 'owner_id' in e ? { ...e, owner_id: n.stregaOwner(e.owner_id) } : e));
+    return JSON.stringify({ ...control, opaque });
+  };
+  return { ...db, valve_settings: { ...settings,
+    added: (settings.added || []).map((r) => ('conditional_control_json' in r ? { ...r, conditional_control_json: owners(r.conditional_control_json) } : r)),
+    changed: (settings.changed || []).map((r) => {
+      const col = r.cols?.conditional_control_json;
+      return col ? { ...r, cols: { ...r.cols, conditional_control_json: { ...col, from: owners(col.from), to: owners(col.to) } } } : r;
+    }) } };
+}
+
 // clocks holds one side's Gen1 clock push rows from earlier steps. A radio
 // frame re-sent in a later step (a queue flush restores it) is normalised
 // against that backend's own latest earlier CLOCK_SYNC row for the device,
@@ -94,8 +120,8 @@ function view(step, n, cloud = cloudView(), clocks = []) {
   }
   const pushes = step.db?.valve_schedule_pushes;
   const clockPushes = (pushes?.added || []).filter((p) => p.purpose === 'CLOCK_SYNC' && p.fport === 12);
-  const db = clockPushes.length ? { ...step.db, valve_schedule_pushes: { ...pushes,
-    added: pushes.added.map((p) => clockPushes.includes(p) ? { ...p, payload_hex: clockPayload(p.payload_hex, p.transport_json, p.queued_at) } : p) } } : step.db;
+  const db = stregaOwners(clockPushes.length ? { ...step.db, valve_schedule_pushes: { ...pushes,
+    added: pushes.added.map((p) => clockPushes.includes(p) ? { ...p, payload_hex: clockPayload(p.payload_hex, p.transport_json, p.queued_at) } : p) } } : step.db, n);
   v.db = dropVolatileChanges(n.value(db));
   v.radio = n.value((step.radio || []).map(({ id, ...r }) => {
     const same = (p) => p.device_eui === r.eui && p.payload_hex === r.hex;

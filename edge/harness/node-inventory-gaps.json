@@ -1,6 +1,6 @@
 {
   "schema": "osi-node-inventory-gaps/2",
-  "version": 10,
+  "version": 11,
   "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
   "pins": {
     "node": {
@@ -528,60 +528,6 @@
   },
   "findings": [],
   "gaps": [
-    {
-      "id": "http PUT /api/devices/:deveui/strega/flushing",
-      "family": "http",
-      "category": "missing",
-      "node": "put-strega-flush-http",
-      "source": "flows.json#put-strega-flush-http (Device Management)",
-      "reason": "no Go registration for this method and path (STREGA)",
-      "plan": "item 8: STREGA downlinks"
-    },
-    {
-      "id": "http PUT /api/devices/:deveui/strega/interval",
-      "family": "http",
-      "category": "missing",
-      "node": "put-strega-interval-http",
-      "source": "flows.json#put-strega-interval-http (Device Management)",
-      "reason": "no Go registration for this method and path (STREGA)",
-      "plan": "item 8: STREGA downlinks"
-    },
-    {
-      "id": "http PUT /api/devices/:deveui/strega/magnet",
-      "family": "http",
-      "category": "missing",
-      "node": "put-strega-magnet-http",
-      "source": "flows.json#put-strega-magnet-http (Device Management)",
-      "reason": "no Go registration for this method and path (STREGA)",
-      "plan": "item 8: STREGA downlinks"
-    },
-    {
-      "id": "http PUT /api/devices/:deveui/strega/model",
-      "family": "http",
-      "category": "missing",
-      "node": "put-strega-model-http",
-      "source": "flows.json#put-strega-model-http (Device Management)",
-      "reason": "no Go registration for this method and path (STREGA)",
-      "plan": "item 8: STREGA downlinks"
-    },
-    {
-      "id": "http PUT /api/devices/:deveui/strega/partial-opening",
-      "family": "http",
-      "category": "missing",
-      "node": "put-strega-partial-http",
-      "source": "flows.json#put-strega-partial-http (Device Management)",
-      "reason": "no Go registration for this method and path (STREGA)",
-      "plan": "item 8: STREGA downlinks"
-    },
-    {
-      "id": "http PUT /api/devices/:deveui/strega/timed-action",
-      "family": "http",
-      "category": "missing",
-      "node": "put-strega-timed-http",
-      "source": "flows.json#put-strega-timed-http (Device Management)",
-      "reason": "no Go registration for this method and path (STREGA)",
-      "plan": "item 8: STREGA downlinks"
-    },
     {
       "id": "http POST /api/system/reboot",
       "family": "http",

@@ -1,0 +1,138 @@
+{
+  "name": "item8d-strega-timed-hold",
+  "description": "Slice 8d fix: a local STREGA timed open against linked conditional records (Neon B1) decided on the device's stored state, re-read on each open; and, scoped, the dispatch actor check on a padded and a whitespace-only stored user_uuid (Neon B2). Record both modes. Synthetic devices only.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "setup",
+      "why": "Zone 1 of the farmer and a plain STREGA valve for the actor checks.",
+      "sql": "INSERT INTO irrigation_zones(name,user_id,timezone,zone_uuid,created_at,updated_at) VALUES ('Zone A',1,'UTC','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z'); INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,irrigation_zone_id,current_state) VALUES ('A840410000000093','Valve actor','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED');"
+    },
+    {
+      "id": "seed-linked-holds",
+      "why": "Neon B1: two SENT conditional occurrences, each with a linked expectation whose effect snapshot de8abaa0 effects.buildEffectSnapshot built (8d fix packet tools/hold-fixture.js). A840410000000091: SELF_CLOSING_OPEN with observed open and close, device last reported OPEN. A840410000000092: CLOSE_ONLY without observations, device reported CLOSED after the attempt.",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,irrigation_zone_id,current_state) VALUES ('A840410000000091','Hold A','STREGA_VALVE',1,'2026-01-01T00:00:00.000Z','2026-01-01T06:10:00.000Z','2026-01-01T00:00:00.000Z',1,'OPEN');\nINSERT INTO irrigation_occurrences(schedule_uuid,local_date,local_time,device_eui,due_at,command_id,state) VALUES ('a1a00000-0000-4000-8000-000000000091','2026-01-01','06:00','A840410000000091','2026-01-01T06:00:00.000Z','b1a00000-0000-4000-8000-000000000091','SENT');\nINSERT INTO valve_actuation_expectations(expectation_id,device_eui,command_id,commanded_at,commanded_duration_seconds,expected_close_at,observed_open_at,observed_close_at,transport_json,volume_source,created_at) VALUES ('b1a00000-0000-4000-8000-000000000091','A840410000000091','b1a00000-0000-4000-8000-000000000091','2026-01-01T06:00:00.000Z',300,'2026-01-01T06:05:00.000Z','2026-01-01T06:01:00.000Z','2026-01-01T06:06:00.000Z','{\"effect_snapshot\":{\"version\":1,\"fPort\":2,\"data\":\"QQU=\",\"bytes_hex\":\"4105\",\"confirmed\":false,\"encrypted\":false,\"provenance\":{\"source\":\"local_encoder\",\"encoder\":\"strega-v1\"},\"encoded_duration_seconds\":300,\"effect_class\":\"SELF_CLOSING_OPEN\",\"snapshot_version\":1,\"anchor_at\":\"2026-01-01T06:00:00.000Z\",\"device_eui\":\"A840410000000091\",\"interval_minutes\":10,\"interval_source\":\"documented_default\",\"allowance_minutes\":31,\"latest_physical_start_at\":\"2026-01-01T06:31:00.000Z\",\"calculated_queue_expires_at\":\"2026-01-01T06:31:00.000Z\",\"explicit_expiry_at\":null,\"queue_expires_at\":\"2026-01-01T06:31:00.000Z\",\"future_effect_end\":\"2026-01-01T06:36:00.000Z\",\"exclusion_end_at\":\"2026-01-01T06:36:00.000Z\",\"minimum_gap_minutes\":0,\"qualification\":{\"qualified\":false,\"identity\":null,\"margin_seconds\":null,\"reason\":\"qualification_unavailable\"},\"qualification_context\":{\"device_eui\":\"A840410000000091\",\"identity\":null},\"reservation_end_at\":\"2026-01-01T06:36:00.000Z\",\"expires_at\":\"2026-01-01T06:31:00.000Z\"},\"phase\":\"ACCEPTED\",\"intent_at\":\"2026-01-01T06:00:00.000Z\",\"attempted_at\":\"2026-01-01T06:00:00.000Z\",\"accepted_at\":\"2026-01-01T06:00:00.000Z\",\"queue_id\":\"c0ffee00-0000-4000-8000-000000000091\"}','unknown','2026-01-01T06:00:00.000Z');\nINSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,irrigation_zone_id,current_state) VALUES ('A840410000000092','Hold B','STREGA_VALVE',1,'2026-01-01T00:00:00.000Z','2026-01-01T06:05:00.000Z','2026-01-01T00:00:00.000Z',1,'CLOSED');\nINSERT INTO irrigation_occurrences(schedule_uuid,local_date,local_time,device_eui,due_at,command_id,state) VALUES ('a1b00000-0000-4000-8000-000000000092','2026-01-01','06:00','A840410000000092','2026-01-01T06:00:00.000Z','b1b00000-0000-4000-8000-000000000092','SENT');\nINSERT INTO valve_actuation_expectations(expectation_id,device_eui,command_id,commanded_at,commanded_duration_seconds,expected_close_at,observed_open_at,observed_close_at,transport_json,volume_source,created_at) VALUES ('b1b00000-0000-4000-8000-000000000092','A840410000000092','b1b00000-0000-4000-8000-000000000092','2026-01-01T06:00:00.000Z',0,'2026-01-01T06:00:00.000Z',NULL,NULL,'{\"effect_snapshot\":{\"version\":1,\"fPort\":1,\"data\":\"MA==\",\"bytes_hex\":\"30\",\"confirmed\":false,\"encrypted\":false,\"provenance\":{\"source\":\"local_encoder\"},\"encoded_duration_seconds\":null,\"effect_class\":\"CLOSE_ONLY\",\"snapshot_version\":1,\"anchor_at\":\"2026-01-01T06:00:00.000Z\",\"device_eui\":\"A840410000000092\",\"interval_minutes\":10,\"interval_source\":\"documented_default\",\"allowance_minutes\":31,\"latest_physical_start_at\":\"2026-01-01T06:31:00.000Z\",\"calculated_queue_expires_at\":\"2026-01-01T06:31:00.000Z\",\"explicit_expiry_at\":null,\"queue_expires_at\":\"2026-01-01T06:31:00.000Z\",\"future_effect_end\":\"2026-01-01T06:31:00.000Z\",\"exclusion_end_at\":\"2026-01-01T06:31:00.000Z\",\"minimum_gap_minutes\":0,\"qualification\":{\"qualified\":false,\"identity\":null,\"margin_seconds\":null,\"reason\":\"qualification_unavailable\"},\"qualification_context\":{\"device_eui\":\"A840410000000092\",\"identity\":null},\"reservation_end_at\":\"2026-01-01T06:31:00.000Z\",\"expires_at\":\"2026-01-01T06:31:00.000Z\"},\"phase\":\"ACCEPTED\",\"intent_at\":\"2026-01-01T06:00:00.000Z\",\"attempted_at\":\"2026-01-01T06:00:00.000Z\",\"accepted_at\":\"2026-01-01T06:00:00.000Z\",\"queue_id\":\"c0ffee00-0000-4000-8000-000000000092\"}','unknown','2026-01-01T06:00:00.000Z');"
+    },
+    {
+      "id": "hold-open-observed-device-open",
+      "why": "The stored OPEN state holds the valve: 409 valve_busy, no frame.",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000091/strega/timed-action",
+        "auth": "token",
+        "body": {
+          "action": "OPEN",
+          "unit": "minutes",
+          "amount": 2
+        }
+      }
+    },
+    {
+      "id": "release-close-only-fresh-closed",
+      "why": "The fresh CLOSED report releases the CLOSE_ONLY owner: one timed-open frame.",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000092/strega/timed-action",
+        "auth": "token",
+        "body": {
+          "action": "OPEN",
+          "unit": "minutes",
+          "amount": 2
+        }
+      }
+    },
+    {
+      "id": "swap-states",
+      "sql": "UPDATE devices SET current_state='OPEN' WHERE deveui='A840410000000092'; UPDATE devices SET current_state='CLOSED' WHERE deveui='A840410000000091';"
+    },
+    {
+      "id": "hold-after-open-report",
+      "why": "Each open reads the state again: the valve now reported OPEN is held.",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000092/strega/timed-action",
+        "auth": "token",
+        "body": {
+          "action": "OPEN",
+          "unit": "minutes",
+          "amount": 2
+        }
+      }
+    },
+    {
+      "id": "release-after-closed-report",
+      "why": "The completed run with the valve now CLOSED no longer holds.",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000091/strega/timed-action",
+        "auth": "token",
+        "body": {
+          "action": "OPEN",
+          "unit": "minutes",
+          "amount": 2
+        }
+      }
+    },
+    {
+      "id": "pad-actor",
+      "why": "Neon B2: a padded stored user_uuid passes the auth node and the guard, which bind it as stored; trimmed, it names no user. A fixed text, so the comparator sees the same value on both sides (a padded random UUID is not normalised).",
+      "sql": "UPDATE users SET user_uuid=' farmer-actor ' WHERE username='farmer';"
+    },
+    {
+      "id": "timed-open-padded-actor",
+      "why": "Scoped: the trimmed actor names no user, 403 scope_denied 'unknown user'; legacy has no actor check.",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000093/strega/timed-action",
+        "auth": "token",
+        "body": {
+          "action": "OPEN",
+          "unit": "minutes",
+          "amount": 2
+        }
+      }
+    },
+    {
+      "id": "blank-actor",
+      "sql": "UPDATE users SET user_uuid='   ' WHERE username='farmer';"
+    },
+    {
+      "id": "timed-open-blank-actor",
+      "why": "Scoped: the trimmed actor is empty, 403 scope_actor_required; legacy has no actor check.",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000093/strega/timed-action",
+        "auth": "token",
+        "body": {
+          "action": "OPEN",
+          "unit": "minutes",
+          "amount": 2
+        }
+      }
+    }
+  ]
+}

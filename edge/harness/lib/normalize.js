@@ -16,6 +16,17 @@ const HEX64_FIELDS = new Set(['status_secret', 'status_secret_hash', 'payload_ha
 // The UUID shares the numbering of every other UUID, so it must stay the
 // request_id and aggregate_key of the same side.
 const WORK_REQUEST_EVENT = /^work-request-([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/;
+// Path-scoped only (compare.js stregaOwners): a local STREGA settings frame's
+// opaque queue owner, 'strega-config:' + Date.now() + ':' + Math.random()
+// (osi-valve-control live-transport.js). Only that whole form qualifies: an
+// epoch-ms part and Math.random()'s own spelling of a value in [0, 1).
+const STREGA_CONFIG_OWNER = /^strega-config:(\d{13}):(\d(?:\.\d+)?(?:e-\d+)?)$/;
+function stregaConfigOwner(s) {
+  const m = typeof s === 'string' && STREGA_CONFIG_OWNER.exec(s);
+  if (!m) return false;
+  const ms = Number(m[1]), r = Number(m[2]);
+  return ms >= EPOCH_MS[0] && ms <= EPOCH_MS[1] && r >= 0 && r < 1 && String(r) === m[2];
+}
 // Header-scoped only: the raw sensor download's file name carries the
 // request's instant as toISOString() with ':' replaced by '-'.
 const SENSORDATA_DISPOSITION = /^attachment; filename="sensordata_(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})(\.\d+)?Z\.csv"$/;
@@ -165,7 +176,10 @@ function make(anchorDay, { opaqueId } = {}) {
     stampDays = true;
     try { return fn(); } finally { anchor = defaultAnchor; stampDays = false; }
   }
-  return { value, withAnchorDay };
+  // The owner shares the numbering, so every reference to one owner keeps one
+  // number and two owners never share one. Anything else is returned as is.
+  const stregaOwner = (s) => (stregaConfigOwner(s) ? (opaqueId ? opaqueId('strega-config', s) : id('strega-config', s)) : s);
+  return { value, withAnchorDay, stregaOwner };
 }
 
 // A Gen1 FPort 12 frame contains one byte per local clock digit (HHMMSS0wDDMMYY).
