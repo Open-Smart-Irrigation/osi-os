@@ -339,7 +339,20 @@
           "key": "watermark-ingest",
           "node": "watermark-ingest-fn",
           "effect": "WATERMARK Ingest (watermark-helper) and its cloud telemetry through the account guard to Telemetry to Cloud",
-          "go": []
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:137",
+              "text": "b.ingest.Handle(\"watermark\","
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/watermark_ingest.go:227",
+              "text": "INSERT INTO watermark_readings ("
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/watermark_ingest.go:100",
+              "text": "b.cloud.Publish(topic, contact)"
+            }
+          ]
         }
       ]
     },
@@ -388,7 +401,16 @@
           "key": "uc512-store",
           "node": "6b28e0d879808dd9",
           "effect": "UC512 Normalize + Write: stores Milesight UC512 uplinks through device-writer",
-          "go": []
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:139",
+              "text": "b.ingest.Handle(\"uc512\","
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/uc512_ingest.go:118",
+              "text": "\"INSERT INTO device_data (\""
+            }
+          ]
         }
       ]
     },
@@ -917,16 +939,6 @@
       "plan": "item 8: Build Telemetry LSN50 branch"
     },
     {
-      "id": "mqtt-in #lsn50-mqtt-in watermark-ingest",
-      "family": "mqtt-in",
-      "category": "missing",
-      "node": "lsn50-mqtt-in",
-      "effectNode": "watermark-ingest-fn",
-      "source": "flows.json#lsn50-mqtt-in (Sensor_LSN50)",
-      "reason": "no stock Go code writes watermark_readings from an uplink (no INSERT INTO watermark_readings at 2bd255ff6), and publishKiwiTelemetry skips LSN50 profiles (edge/go/cmd/osi-edge/kiwi_telemetry.go:58-60)",
-      "plan": "not an item of plan v2"
-    },
-    {
       "id": "mqtt-in #lorain-mqtt-in config-query",
       "family": "mqtt-in",
       "category": "missing",
@@ -934,16 +946,6 @@
       "effectNode": "lorain-config-query-out",
       "source": "flows.json#lorain-mqtt-in (Sensor_LORAIN)",
       "reason": "Go plans the query (planLoRainConfigQuery) but sends no downlink: a gateway leaves loRainIngest.configQuery nil (edge/go/cmd/osi-edge/lorain.go:55-62)",
-      "plan": "not an item of plan v2"
-    },
-    {
-      "id": "mqtt-in #c571729fb2943059 uc512-store",
-      "family": "mqtt-in",
-      "category": "missing",
-      "node": "c571729fb2943059",
-      "effectNode": "6b28e0d879808dd9",
-      "source": "flows.json#c571729fb2943059 (Sensor_UC512)",
-      "reason": "no Go uplink handler for UC512 (edge/go/cmd/osi-edge/main.go:119-138 registers kiwi, s2120, lorain, lsn50, lsn50 dendrometer, sdi12, radio, kiwi telemetry and strega). rul.0005 holds full UC512 control, not storing its uplinks, so this is not listed as a hold",
       "plan": "not an item of plan v2"
     }
   ]

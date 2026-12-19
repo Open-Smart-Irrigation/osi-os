@@ -3064,7 +3064,7 @@
           "what": "Only null swt values of the device are backfilled from the new calibration",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-watermark-helper/calibration.js:269",
           "jsExcerpt": "'UPDATE device_data SET swt_' + n + ' = ? WHERE id = ? AND deveui = ? AND swt_' + n + ' IS NULL',",
-          "go": "edge/go/cmd/osi-edge/sync_watermark_calibration.go:195",
+          "go": "edge/go/cmd/osi-edge/sync_watermark_calibration.go:215",
           "goExcerpt": "_, err = tx.ExecContext(ctx, \"UPDATE device_data SET swt_\"+n+\"=? WHERE id=? AND deveui=? AND swt_\"+n+\" IS NULL\"",
           "order": 4,
           "probe": "edge/harness/scenarios/item7-local-routes.json#calibration-put",
@@ -7463,6 +7463,170 @@
           ],
           "status": "ok",
           "note": "TestSDI12IdentifyReplyLinkedOutbox (part 2 v2) asserts the linked outbox row and its absence for an unmatched reply; the T1 steps compare the devices rows, unlinked."
+        }
+      ]
+    },
+    {
+      "id": "watermark-uplink",
+      "rows": [],
+      "entry": {
+        "kind": "uplink",
+        "name": "watermark",
+        "go": "edge/go/cmd/osi-edge/watermark_ingest.go:55",
+        "goExcerpt": "func (w *watermarkIngest) handle("
+      },
+      "effects": [
+        "outbox",
+        "cloud-mqtt"
+      ],
+      "boundary": "LSN50 FPort 11 (WATERMARK) uplinks: one device_data row (outbox when linked) and its linked watermark_readings row in one transaction, or the raw frame_rejected row alone; and one contact message to devices/{eui}/telemetry (cloud-mqtt, QoS 1) that does not depend on storage. The LSN50 writers return before their duplicate check on FPort 11, so this handler owns the guard for that port.",
+      "checks": [
+        {
+          "id": "dedup",
+          "what": "The in-memory LSN50 guard drops a repeated FPort 11 uplink before storage and before the contact message",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4253",
+          "jsExcerpt": "source: 'lsn50', event: data,",
+          "go": "edge/go/cmd/osi-edge/watermark_ingest.go:76",
+          "goExcerpt": "if b.dedup.IsDuplicate(\"lsn50\", event, eui, now.UnixMilli()) {",
+          "order": 1,
+          "status": "ok",
+          "probes": [
+            "edge/harness/scenarios/watermark-ingest-linked.json#repeat",
+            "go:edge/go/cmd/osi-edge#TestWatermarkIngestDedup"
+          ],
+          "note": "Decode LSN50 runs the guard before its FPort 11 branch; Go claims the key only after the port check, so the LSN50 writers keep the key of every other port."
+        },
+        {
+          "id": "device-data",
+          "what": "An accepted profile 3 frame writes one device_data row: swt_1, swt_2 and the measured soil temperature",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-watermark-helper/ingest.js:72",
+          "jsExcerpt": "const written = await deps.writeDeviceData(tx, {",
+          "go": "edge/go/cmd/osi-edge/watermark_ingest.go:204",
+          "goExcerpt": "err = tx.QueryRowContext(ctx, \"INSERT INTO device_data (deveui, recorded_at, swt_1, swt_2, ext_temperature_c)",
+          "order": 2,
+          "effect": "outbox",
+          "status": "ok",
+          "probes": [
+            "edge/harness/scenarios/watermark-ingest-linked.json#accepted",
+            "go:edge/go/cmd/osi-edge#TestWatermarkIngestAccepted",
+            "go:edge/go/cmd/osi-edge#TestWatermarkIngestLinkedOutbox"
+          ],
+          "note": "The row carries no uplink_key, as the helper calls the writer without one; the watermark_readings key is the durable identity."
+        },
+        {
+          "id": "reading",
+          "what": "The linked watermark_readings row with every frame and channel column, in the same transaction",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-watermark-helper/ingest.js:85",
+          "jsExcerpt": "await insertRow(tx, Object.assign(readingRow(base, parsed.frame, result)",
+          "go": "edge/go/cmd/osi-edge/watermark_ingest.go:211",
+          "goExcerpt": "return insertWatermarkReading(ctx, tx, row, key != \"\")",
+          "order": 3,
+          "effect": "outbox",
+          "status": "ok",
+          "probes": [
+            "edge/harness/scenarios/watermark-ingest-linked.json#accepted",
+            "go:edge/go/cmd/osi-edge#TestWatermarkIngestColumns"
+          ],
+          "note": "watermark_readings has no outbox trigger; the effect is the device_data row's. TestWatermarkIngestSchedulerInterlock shows the scheduler still excludes the linked row."
+        },
+        {
+          "id": "rejected",
+          "what": "A frame parseProfile3 rejects writes only its raw frame_rejected row with the reason",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-watermark-helper/ingest.js:62",
+          "jsExcerpt": "await insertRow(tx, Object.assign({}, base, {",
+          "go": "edge/go/cmd/osi-edge/watermark_ingest.go:190",
+          "goExcerpt": "return insertWatermarkReading(ctx, tx, append(slices.Clone(base),",
+          "order": 4,
+          "effect": "outbox",
+          "status": "ok",
+          "probes": [
+            "edge/harness/scenarios/watermark-ingest-linked.json#rejected",
+            "go:edge/go/cmd/osi-edge#TestWatermarkIngestRejected"
+          ]
+        },
+        {
+          "id": "contact",
+          "what": "One contact message per uplink the guard lets through, stored, rejected, skipped or failed alike, when the gateway and device EUIs are canonical and the uplink time is an ISO instant",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4287",
+          "jsExcerpt": "topic: 'devices/' + gatewayEui + '/telemetry',",
+          "go": "edge/go/cmd/osi-edge/watermark_ingest.go:100",
+          "goExcerpt": "return errors.Join(storeErr, b.cloud.Publish(topic, contact))",
+          "order": 5,
+          "effect": "cloud-mqtt",
+          "status": "ok",
+          "probes": [
+            "edge/harness/scenarios/watermark-ingest-linked.json#accepted",
+            "edge/harness/scenarios/watermark-ingest-linked.json#unknown-device",
+            "edge/harness/scenarios/watermark-ingest-linked.json#by-profile-name",
+            "go:edge/go/cmd/osi-edge#TestWatermarkCloudContactOnce",
+            "go:edge/go/cmd/osi-edge#TestWatermarkIngestFailure"
+          ],
+          "note": "Gated by cloudLinked as the account guard node gates it. by-profile-name stores a reading and sends no message because its uplink time has no zone."
+        }
+      ]
+    },
+    {
+      "id": "uc512-uplink",
+      "rows": [],
+      "entry": {
+        "kind": "uplink",
+        "name": "uc512",
+        "go": "edge/go/cmd/osi-edge/uc512_ingest.go:42",
+        "goExcerpt": "func (u *uc512Ingest) handle("
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "Stock Milesight UC512 uplinks, by exact profile id only: one device_data row from the fixed map (outbox when linked) and ingest_quarantine rows for every other decoded key. Storage only; valve state, acknowledgement and downlinks stay unreachable (rul.0005).",
+      "checks": [
+        {
+          "id": "dedup",
+          "what": "Strict CHIRPSTACK_PROFILE_UC512 id match, then the in-memory UC512 guard drops a repeated uplink",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:11899",
+          "jsExcerpt": "source: 'uc512', event: data,",
+          "go": "edge/go/cmd/osi-edge/uc512_ingest.go:67",
+          "goExcerpt": "if b.dedup.IsDuplicate(\"uc512\", event, eui, now.UnixMilli()) {",
+          "order": 1,
+          "status": "ok",
+          "probes": [
+            "edge/harness/scenarios/uc512-store.json#repeat",
+            "go:edge/go/cmd/osi-edge#TestUC512IngestSkipped"
+          ]
+        },
+        {
+          "id": "device-data",
+          "what": "One device_data row with the mapped columns and the uplink key; a stored key is a duplicate",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-device-writer/index.js:271",
+          "jsExcerpt": "const insertedRow = await db.get(sql",
+          "go": "edge/go/cmd/osi-edge/uc512_ingest.go:118",
+          "goExcerpt": "err := tx.QueryRowContext(ctx, \"INSERT INTO device_data (\"+strings.Join(names, \", \")+\") VALUES (\"+",
+          "order": 2,
+          "effect": "outbox",
+          "status": "ok",
+          "probes": [
+            "edge/harness/scenarios/uc512-store.json#stock-uplink",
+            "edge/harness/scenarios/uc512-store.json#binding",
+            "go:edge/go/cmd/osi-edge#TestUC512IngestStored",
+            "go:edge/go/cmd/osi-edge#TestUC512IngestLinkedOutbox"
+          ],
+          "note": "binding settles node-sqlite3 binding of a boolean, an object and an array as mapped values."
+        },
+        {
+          "id": "quarantine",
+          "what": "Every unmapped decoded key is quarantined after the row, in for-in order, with String() of its value; the table keeps its newest 1000 rows",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-device-writer/index.js:86",
+          "jsExcerpt": "async function deadLetterAsync(db, deveui, channel, reason, rawValue) {",
+          "go": "edge/go/cmd/osi-edge/uc512_ingest.go:127",
+          "goExcerpt": "if err := sdi12DeadLetter(ctx, tx, eui, q.name, \"unknown_channel\", q.value); err != nil {",
+          "order": 3,
+          "effect": "outbox",
+          "status": "ok",
+          "probes": [
+            "edge/harness/scenarios/uc512-store.json#stock-uplink",
+            "edge/harness/scenarios/uc512-store.json#binding",
+            "go:edge/go/cmd/osi-edge#TestUC512IngestQuarantineCap"
+          ],
+          "note": "ingest_quarantine has no outbox trigger; it is listed under the row's effect because it commits with it."
         }
       ]
     },

@@ -133,6 +133,10 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 	b.ingest.Handle("lsn50", b.ingestLSN50Mod9)
 	lsn50Dendro := &lsn50DendroIngest{}
 	b.ingest.Handle("lsn50 dendrometer", func(ctx context.Context, u ingest.Uplink) error { return lsn50Dendro.handle(b, ctx, u) })
+	watermark := &watermarkIngest{}
+	b.ingest.Handle("watermark", func(ctx context.Context, u ingest.Uplink) error { return watermark.handle(b, ctx, u) })
+	uc512 := &uc512Ingest{}
+	b.ingest.Handle("uc512", func(ctx context.Context, u ingest.Uplink) error { return uc512.handle(b, ctx, u) })
 	sdi12 := &sdi12Ingest{}
 	radio := &b.radio
 	b.ingest.Handle("sdi12", func(ctx context.Context, u ingest.Uplink) error { return sdi12.handle(b, ctx, u) })

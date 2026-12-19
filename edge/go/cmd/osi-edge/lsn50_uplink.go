@@ -35,17 +35,15 @@ func readLSN50Uplink(payload []byte) (*lsn50Uplink, error) {
 	if !event.Truthy() || !info.Truthy() {
 		return nil, nil
 	}
-	profileID := jsvalue.Trim(info.Get("deviceProfileId").OrEmpty().MustString())
-	profileName := jsvalue.Upper(info.Get("deviceProfileName").OrEmpty().MustString())
-	if !matchesProfileID(profileID, "CHIRPSTACK_PROFILE_LSN50") && !strings.Contains(profileName, "LSN50") &&
-		!strings.Contains(profileName, "DRAGINO") {
+	if !isLSN50Profile(info) {
 		return nil, nil
 	}
 	eui := jsvalue.Upper(jsvalue.Trim(info.Get("devEui").OrEmpty().MustString()))
 	if eui == "" {
 		return nil, errors.New("missing devEui")
 	}
-	// FPort 11 is WATERMARK.
+	// FPort 11 is WATERMARK: watermarkIngest owns it, its duplicate check
+	// included.
 	if event.Get("fPort").MustNumber() == 11 {
 		return nil, nil
 	}
@@ -60,6 +58,15 @@ func readLSN50Uplink(payload []byte) (*lsn50Uplink, error) {
 		}
 	}
 	return uplink, nil
+}
+
+// isLSN50Profile is the profile test of Decode LSN50: the configured LSN50
+// profile id, or a profile name naming LSN50 or DRAGINO.
+func isLSN50Profile(info jsvalue.Value) bool {
+	profileID := jsvalue.Trim(info.Get("deviceProfileId").OrEmpty().MustString())
+	profileName := jsvalue.Upper(info.Get("deviceProfileName").OrEmpty().MustString())
+	return matchesProfileID(profileID, "CHIRPSTACK_PROFILE_LSN50") || strings.Contains(profileName, "LSN50") ||
+		strings.Contains(profileName, "DRAGINO")
 }
 
 // chameleon reports a frame the codec decoded as a Chameleon one.

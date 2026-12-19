@@ -1,0 +1,144 @@
+{
+  "name": "uc512-store",
+  "description": "Stream C2: stock UC512 uplink storage. A strict profile id match stores one device_data row from the fixed map (battery, valve_1, valve_2, valve_1_pulse, valve_2_pulse, pressure) and quarantines every other decoded key in for-in order after the row. Storage only: no valve state, acknowledgement, downlink or cloud message (rul.0005). Step 6 binds a boolean and an object as mapped values to settle node-sqlite3 binding and String() of quarantined values. Synthetic EUIs and values only.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed-controller",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id) VALUES ('A840410000000021','UC512 controller','MILESIGHT_UC512',1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-actuators-app')"
+    },
+    {
+      "id": "stock-uplink",
+      "why": "the stock decoder keys: six mapped columns, and gpio_1, valve_1_task_status and a numeric key quarantined (numeric key first)",
+      "uplink": {
+        "topic": "application/synthetic-actuators-app/device/a840410000000021/event/up",
+        "payload": {
+          "deduplicationId": "uc512-1",
+          "time": "2026-11-20T10:00:00.5Z",
+          "fCnt": 1,
+          "fPort": 85,
+          "deviceInfo": {
+            "devEui": "a840410000000021",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111117",
+            "applicationId": "synthetic-actuators-app",
+            "deviceProfileName": "Milesight UC512"
+          },
+          "data": "AQ==",
+          "object": {
+            "7": 3,
+            "battery": 87,
+            "valve_1": "open",
+            "valve_2": "close",
+            "valve_1_pulse": 12,
+            "valve_2_pulse": 0,
+            "pressure": 101.5,
+            "gpio_1": "off",
+            "valve_1_task_status": "success"
+          }
+        }
+      }
+    },
+    {
+      "id": "repeat",
+      "why": "the same uplink again: the in-memory UC512 guard drops it, nothing is quarantined twice",
+      "uplink": {
+        "topic": "application/synthetic-actuators-app/device/a840410000000021/event/up",
+        "payload": {
+          "deduplicationId": "uc512-1",
+          "time": "2026-11-20T10:00:00.5Z",
+          "fCnt": 1,
+          "fPort": 85,
+          "deviceInfo": {
+            "devEui": "a840410000000021",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111117",
+            "applicationId": "synthetic-actuators-app",
+            "deviceProfileName": "Milesight UC512"
+          },
+          "data": "AQ==",
+          "object": {
+            "7": 3,
+            "battery": 87,
+            "valve_1": "open",
+            "valve_2": "close",
+            "valve_1_pulse": 12,
+            "valve_2_pulse": 0,
+            "pressure": 101.5,
+            "gpio_1": "off",
+            "valve_1_task_status": "success"
+          }
+        }
+      }
+    },
+    {
+      "id": "binding",
+      "why": "values the stock decoder never sends: a boolean and an object as mapped values, an array, a large integer, and quarantined object, boolean, null and nested array values",
+      "uplink": {
+        "topic": "application/synthetic-actuators-app/device/a840410000000021/event/up",
+        "payload": {
+          "deduplicationId": "uc512-2",
+          "time": "2026-11-20T10:20:00.000Z",
+          "fCnt": 2,
+          "fPort": 85,
+          "deviceInfo": {
+            "devEui": "a840410000000021",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111117",
+            "applicationId": "synthetic-actuators-app",
+            "deviceProfileName": "Milesight UC512"
+          },
+          "data": "AQ==",
+          "object": {
+            "valve_1": true,
+            "valve_2": {
+              "mode": 1
+            },
+            "battery": [
+              1,
+              2
+            ],
+            "valve_1_pulse": 1.5,
+            "valve_2_pulse": 2147483648,
+            "pressure": null,
+            "gpio_1": {
+              "a": 1
+            },
+            "gpio_2": false,
+            "flag": null,
+            "list": [
+              1,
+              [
+                2,
+                3
+              ],
+              null
+            ],
+            "big": 1e+21
+          }
+        }
+      }
+    }
+  ]
+}

@@ -143,10 +143,30 @@ func (c localDelivery) finishWatermark(ctx context.Context, b *backend, peer dis
 func wmStoredFrame(payload string) []byte {
 	// Buffer.from(hex) keeps the complete bytes preceding a malformed tail.
 	frame, _ := hex.DecodeString(payload)
-	if len(frame) != 27 || frame[0] != 0xa2 || frame[1] != 3 || frame[8]&0xf0 != 0 || frame[8]&3 == 3 || (frame[9]|frame[18])&0xc0 != 0 {
+	if wmFrameReject(frame) != "" {
 		return nil
 	}
 	return frame
+}
+
+// wmFrameReject is the reject reason of parseProfile3, checked in its order,
+// or "" for a profile 3 frame.
+func wmFrameReject(frame []byte) string {
+	switch {
+	case len(frame) != 27:
+		return "length"
+	case frame[0] != 0xa2:
+		return "tag"
+	case frame[1] != 3:
+		return "profile"
+	case frame[8]&0xf0 != 0:
+		return "reserved_status_bits"
+	case frame[8]&3 == 3:
+		return "reserved_source"
+	case (frame[9]|frame[18])&0xc0 != 0:
+		return "reserved_flag_bits"
+	}
+	return ""
 }
 
 var wmChannelColumns = []string{"r_fwd", "r_rev", "r_solved", "offset_mv", "r_upper_bound", "kpa_upper_bound", "status", "kpa"}

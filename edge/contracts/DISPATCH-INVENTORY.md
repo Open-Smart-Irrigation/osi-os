@@ -94,7 +94,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-79 entries, 413 checks: 413 ok, 0 open. Probes: 336 scenario (parity), 143 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+81 entries, 421 checks: 421 ok, 0 open. Probes: 348 scenario (parity), 154 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 ## Entries
 
@@ -175,6 +175,8 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [lsn50-uplink](#lsn50-uplink) | uplink | `lsn50` | `GO/lsn50_mod9.go:44` | outbox, history | 2 ok / 0 open |
 | [lsn50-dendro-uplink](#lsn50-dendro-uplink) | uplink | `lsn50 dendrometer` | `GO/lsn50_dendro.go:37` | outbox | 1 ok / 0 open |
 | [sdi12-uplink](#sdi12-uplink) | uplink | `sdi12` | `GO/sdi12_ingest.go:69` | outbox, local-mqtt | 4 ok / 0 open |
+| [watermark-uplink](#watermark-uplink) | uplink | `watermark` | `GO/watermark_ingest.go:55` | outbox, cloud-mqtt | 5 ok / 0 open |
+| [uc512-uplink](#uc512-uplink) | uplink | `uc512` | `GO/uc512_ingest.go:42` | outbox | 3 ok / 0 open |
 | [gateway-location](#gateway-location) | http | `PUT /api/gateway/location` | `GO/network_write_gateway.go:23` | outbox | 1 ok / 0 open |
 | [zone-device-membership](#zone-device-membership) | http | `PUT /api/irrigation-zones/:id/devices/:deveui`, `DELETE /api/irrigation-zones/:id/devices/:deveui` | `GO/zone_membership.go:29` | outbox | 2 ok / 0 open |
 | [zone-weather-assignments](#zone-weather-assignments) | http | `PUT /api/devices/:deveui/zone-assignments` | `GO/zone_membership_weather.go:32` | outbox | 1 ok / 0 open |
@@ -429,7 +431,7 @@ http `PUT /api/devices/:deveui/watermark/calibration`, `DELETE /api/devices/:dev
 | 1 | — | Bearer token present, valid and not expired | `flows.json:10338` | `GO/watermark_calibration_write.go:70` | `item7-local-routes.json#calibration-put-no-token` | ok |
 | 2 | — | expected_sync_version must equal the stored version (409 stale_sync_version) before any write *TestWatermarkWriteVersions covers PUT and DELETE.* | `NR/osi-watermark-helper/calibration.js:194` | `GO/watermark_calibration_write.go:161` | `item7-local-routes.json#calibration-put-stale` | ok |
 | 3 | — | The calibration write and its sync_version bump commit in one immediate transaction *calibration-delete and calibration-delete-again show the tombstone and the 404 after it; TestWatermarkWriteOutbox checks the outbox rows.* | `flows.json:10338` | `GO/watermark_calibration_write.go:146` | `item7-local-routes.json#calibration-put` | ok |
-| 4 | — | Only null swt values of the device are backfilled from the new calibration *TestWatermarkWriteResume and TestWatermarkWriteStop cover the batched backfill.* | `NR/osi-watermark-helper/calibration.js:269` | `GO/sync_watermark_calibration.go:195` | `item7-local-routes.json#calibration-put` | ok |
+| 4 | — | Only null swt values of the device are backfilled from the new calibration *TestWatermarkWriteResume and TestWatermarkWriteStop cover the batched backfill.* | `NR/osi-watermark-helper/calibration.js:269` | `GO/sync_watermark_calibration.go:215` | `item7-local-routes.json#calibration-put` | ok |
 
 ### support-file
 
@@ -1092,6 +1094,28 @@ uplink `sdi12`, Go `GO/sdi12_ingest.go:69`. Effects: outbox, local-mqtt. SDI12 d
 | 2 | — | [local-mqtt] The first stored reading of an unconfigured SENTEK_ENVIROSCAN probe with an application id starts discovery: an attempt row, pending_identify, and the ?! downlink on the local broker *The T1 step compares the ?! command/down publish recorded from Node-RED and Go; the Go test asserts the attempt row and pending_identify, and that a configured probe never starts Identify.* | `NR/osi-sdi12-commissioning/write-handler.js:175` | `GO/sdi12_identify.go:311` | `sdi12-commissioning.json#first-reading`<br>`go:GO#TestSDI12IngestFirstJoinDiscovery` | ok |
 | 3 | — | [local-mqtt] A discovery reply with exactly one address moves the attempt to identifying and sends <address>I! on the local broker; any other reply sends nothing *The T1 step compares the 0I! command/down publish recorded from Node-RED and Go; TestSDI12IdentifyDownlink reads that PUBLISH (QoS 0, not retained) after an FPort 100 reply.* | `NR/osi-sdi12-commissioning/identify-handler.js:336` | `GO/sdi12_identify.go:267` | `sdi12-commissioning.json#discovery-reply`<br>`go:GO#TestSDI12IdentifyDownlink` | ok |
 | 4 | — | [outbox] A matching Identify reply sets the profile, identified status and identity and bumps sync_version: one DEVICE_FLAGS_UPDATED outbox row when linked; an unmatched reply changes only status and identity: no outbox row *TestSDI12IdentifyReplyLinkedOutbox (part 2 v2) asserts the linked outbox row and its absence for an unmatched reply; the T1 steps compare the devices rows, unlinked.* | `NR/osi-sdi12-commissioning/identify-handler.js:349` | `GO/sdi12_identify.go:286` | `go:GO#TestSDI12IdentifyReplyLinkedOutbox`<br>`sdi12-commissioning.json#identify-reply`<br>`sdi12-commissioning.json#unmatched-reply` | ok |
+
+### watermark-uplink
+
+uplink `watermark`, Go `GO/watermark_ingest.go:55`. Effects: outbox, cloud-mqtt. LSN50 FPort 11 (WATERMARK) uplinks: one device_data row (outbox when linked) and its linked watermark_readings row in one transaction, or the raw frame_rejected row alone; and one contact message to devices/{eui}/telemetry (cloud-mqtt, QoS 1) that does not depend on storage. The LSN50 writers return before their duplicate check on FPort 11, so this handler owns the guard for that port.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | The in-memory LSN50 guard drops a repeated FPort 11 uplink before storage and before the contact message *Decode LSN50 runs the guard before its FPort 11 branch; Go claims the key only after the port check, so the LSN50 writers keep the key of every other port.* | `flows.json:4253` | `GO/watermark_ingest.go:76` | `watermark-ingest-linked.json#repeat`<br>`go:GO#TestWatermarkIngestDedup` | ok |
+| 2 | — | [outbox] An accepted profile 3 frame writes one device_data row: swt_1, swt_2 and the measured soil temperature *The row carries no uplink_key, as the helper calls the writer without one; the watermark_readings key is the durable identity.* | `NR/osi-watermark-helper/ingest.js:72` | `GO/watermark_ingest.go:204` | `watermark-ingest-linked.json#accepted`<br>`go:GO#TestWatermarkIngestAccepted`<br>`go:GO#TestWatermarkIngestLinkedOutbox` | ok |
+| 3 | — | [outbox] The linked watermark_readings row with every frame and channel column, in the same transaction *watermark_readings has no outbox trigger; the effect is the device_data row's. TestWatermarkIngestSchedulerInterlock shows the scheduler still excludes the linked row.* | `NR/osi-watermark-helper/ingest.js:85` | `GO/watermark_ingest.go:211` | `watermark-ingest-linked.json#accepted`<br>`go:GO#TestWatermarkIngestColumns` | ok |
+| 4 | — | [outbox] A frame parseProfile3 rejects writes only its raw frame_rejected row with the reason | `NR/osi-watermark-helper/ingest.js:62` | `GO/watermark_ingest.go:190` | `watermark-ingest-linked.json#rejected`<br>`go:GO#TestWatermarkIngestRejected` | ok |
+| 5 | — | [cloud-mqtt] One contact message per uplink the guard lets through, stored, rejected, skipped or failed alike, when the gateway and device EUIs are canonical and the uplink time is an ISO instant *Gated by cloudLinked as the account guard node gates it. by-profile-name stores a reading and sends no message because its uplink time has no zone.* | `flows.json:4287` | `GO/watermark_ingest.go:100` | `watermark-ingest-linked.json#accepted`<br>`watermark-ingest-linked.json#unknown-device`<br>`watermark-ingest-linked.json#by-profile-name`<br>`go:GO#TestWatermarkCloudContactOnce`<br>`go:GO#TestWatermarkIngestFailure` | ok |
+
+### uc512-uplink
+
+uplink `uc512`, Go `GO/uc512_ingest.go:42`. Effects: outbox. Stock Milesight UC512 uplinks, by exact profile id only: one device_data row from the fixed map (outbox when linked) and ingest_quarantine rows for every other decoded key. Storage only; valve state, acknowledgement and downlinks stay unreachable (rul.0005).
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | Strict CHIRPSTACK_PROFILE_UC512 id match, then the in-memory UC512 guard drops a repeated uplink | `flows.json:11899` | `GO/uc512_ingest.go:67` | `uc512-store.json#repeat`<br>`go:GO#TestUC512IngestSkipped` | ok |
+| 2 | — | [outbox] One device_data row with the mapped columns and the uplink key; a stored key is a duplicate *binding settles node-sqlite3 binding of a boolean, an object and an array as mapped values.* | `NR/osi-device-writer/index.js:271` | `GO/uc512_ingest.go:118` | `uc512-store.json#stock-uplink`<br>`uc512-store.json#binding`<br>`go:GO#TestUC512IngestStored`<br>`go:GO#TestUC512IngestLinkedOutbox` | ok |
+| 3 | — | [outbox] Every unmapped decoded key is quarantined after the row, in for-in order, with String() of its value; the table keeps its newest 1000 rows *ingest_quarantine has no outbox trigger; it is listed under the row's effect because it commits with it.* | `NR/osi-device-writer/index.js:86` | `GO/uc512_ingest.go:127` | `uc512-store.json#stock-uplink`<br>`uc512-store.json#binding`<br>`go:GO#TestUC512IngestQuarantineCap` | ok |
 
 ### gateway-location
 
