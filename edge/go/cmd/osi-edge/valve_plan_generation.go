@@ -265,7 +265,7 @@ func (b *backend) sendFixedValveTransition(ctx context.Context, eui string, tran
 		if _, uncertain := planClearEvidence(row); uncertain {
 			continue
 		}
-		if _, err := enqueuePlanPush(ctx, b.db, radio, eui, row); err != nil {
+		if _, err := enqueuePlanPush(ctx, b, radio, eui, row); err != nil {
 			log.Printf("valve %s GEN2 transition push: %v", eui, err)
 		}
 	}

@@ -34,8 +34,10 @@ import (
 	"net"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -582,6 +584,7 @@ func TestSettingsPairedCollect(t *testing.T) {
 	if err := json.Unmarshal(raw, &input); err != nil {
 		t.Fatal(err)
 	}
+	clock := pairedRuntimeClock(t)
 	result := map[string][]pairedObserved{}
 	for _, profile := range input.Profiles {
 		t.Run(profile.Name, func(t *testing.T) {
@@ -594,6 +597,7 @@ func TestSettingsPairedCollect(t *testing.T) {
 			result[profile.Name] = observed
 		})
 	}
+	clock.checkNoRejection()
 	encoded, err := json.MarshalIndent(result, "", " ")
 	if err != nil {
 		t.Fatal(err)
@@ -601,4 +605,69 @@ func TestSettingsPairedCollect(t *testing.T) {
 	if err := os.WriteFile(out, append(encoded, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// pairedClock is the runtime clock the 0.9 recordings were taken with: a
+// trusted marker for the current boot. The boot id and uptime are the real
+// procfs files, so the uptime advances with the wall clock; the marker and
+// both rejection records are private to the test.
+type pairedClock struct {
+	t     *testing.T
+	dir   string
+	paths valveClockFilePaths
+	reads atomic.Int64
+}
+
+func pairedRuntimeClock(t *testing.T) *pairedClock {
+	t.Helper()
+	dir := t.TempDir()
+	c := &pairedClock{t: t, dir: dir, paths: valveClockFilePaths{
+		boot: "/proc/sys/kernel/random/boot_id", uptime: "/proc/uptime",
+		marker:    filepath.Join(dir, "osi-irrigation-clock.json"),
+		rejection: filepath.Join(dir, "osi-irrigation-clock-rejection.json"),
+	}}
+	c.paths.fallback = c.paths.marker + ".rejected.json"
+	runtime := readValveProc(c.paths)
+	if runtime.bootID == "" || !runtime.uptimeOK {
+		t.Fatal("paired clock: procfs boot id or uptime unreadable")
+	}
+	marker := fmt.Sprintf(`{"boot_id":%q,"epoch_ms":%d,"uptime_ms":%d,"stratum":2}`, runtime.bootID, time.Now().UnixMilli(), runtime.uptimeMS)
+	if err := os.WriteFile(c.paths.marker, []byte(marker+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved := valveClockFiles
+	valveClockFiles = func() valveClockFilePaths {
+		c.reads.Add(1)
+		return c.paths
+	}
+	t.Cleanup(func() {
+		valveClockFiles = saved
+		valveClockState.Lock()
+		delete(valveClockState.sticky, c.paths.rejection+"|"+c.paths.fallback)
+		valveClockState.Unlock()
+	})
+	return c
+}
+
+// checkNoRejection runs before cleanup: the private directory still holds
+// only the marker (no primary or fallback rejection record, no temporary
+// record file) and no sticky failure is held for the private pair.
+func (c *pairedClock) checkNoRejection() {
+	c.t.Helper()
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	names := []string{}
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	valveClockState.Lock()
+	_, sticky := valveClockState.sticky[c.paths.rejection+"|"+c.paths.fallback]
+	valveClockState.Unlock()
+	if len(names) != 1 || names[0] != filepath.Base(c.paths.marker) || sticky {
+		c.t.Errorf("paired clock: private directory holds %v, sticky failure %v; want only the marker", names, sticky)
+		return
+	}
+	c.t.Logf("paired clock: %d clock reads; before cleanup the private directory holds only the marker (no rejection or fallback record) and no sticky failure", c.reads.Load())
 }

@@ -54,8 +54,8 @@ func wireStockRoutes(b *backend) {
 // (flows.json conditional-policy-route-fn notifyProjection, api.js
 // notifyAfterCommit): as_of from the wall clock, no qualification provider,
 // and the runtime clock status as a diagnostic. checkValveObservationClock
-// is that status for the same marker and rejection files; it never writes a
-// rejection record. A failed publication leaves the committed write and its
+// is that status for the same marker and rejection files, and like
+// runtimeClockStatus it writes or clears the records. A failed publication leaves the committed write and its
 // reply alone and is only logged, as node.warn does.
 func stockPolicyPublisher(b *backend) *policyPublisher {
 	return &policyPublisher{

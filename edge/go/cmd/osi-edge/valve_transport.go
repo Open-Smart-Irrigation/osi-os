@@ -15,7 +15,6 @@ import (
 	"os"
 	"regexp"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -166,21 +165,6 @@ func valveRPCDeadlineMS() float64 {
 type valveClockReceipt struct {
 	bootID   string
 	uptimeMS int64
-}
-
-func readValveReceipt() valveClockReceipt {
-	boot, bootErr := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	uptime, uptimeErr := os.ReadFile("/proc/uptime")
-	fields := strings.Fields(string(uptime))
-	bootID := jsvalue.Trim(string(boot))
-	if bootErr != nil || uptimeErr != nil || bootID == "" || len(fields) == 0 {
-		return valveClockReceipt{}
-	}
-	seconds, err := strconv.ParseFloat(fields[0], 64)
-	if err != nil || seconds < 0 {
-		return valveClockReceipt{}
-	}
-	return valveClockReceipt{bootID: bootID, uptimeMS: int64(seconds*1000 + 0.5)}
 }
 
 func (r valveClockReceipt) fields() []jsvalue.Field {
@@ -346,6 +330,12 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		return "invalid_device_eui", "", errInvalidValveEUI
 	}
 	valve.eui = eui
+	// executeValveAttempt's firstContext: the runtime clock read before the
+	// reservation. It decides only the CLOSE variant and its receipt.
+	var first valveObservationClock
+	if action == valveOpen || action == valveClose {
+		first = b.checkValveObservationClock()
+	}
 	expectationID := commandID
 	port, frame := uint32(2), []byte{0x41, byte(minutes)}
 	switch action {
@@ -424,7 +414,12 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		volume = float64(seconds) / 60 * flowRate.Float64
 		volumeSource = "estimated_duration_flow_rate"
 	}
-	transport := jsvalue.Obj(jsvalue.Property("effect_snapshot", valveEffectSnapshot(valve.eui, port, frame, anchor, duration)))
+	snapshot := valveEffectSnapshot(valve.eui, port, frame, anchor, duration)
+	if action == valveClose && first.reason != "trusted" && first.receipt.bootID != "" {
+		// A permanent CLOSE under an untrusted clock carries no wall horizon.
+		snapshot = valveUnboundedCloseSnapshot(valve.eui, first.receipt)
+	}
+	transport := jsvalue.Obj(jsvalue.Property("effect_snapshot", snapshot))
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "write_failed", "", err
@@ -494,6 +489,9 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	if err := tx.Commit(); err != nil {
 		return "write_failed", "", err
 	}
+	// finalContext: 0.9 reads the clock again after the snapshot commit. Only
+	// the rejection records depend on this read.
+	b.checkValveObservationClock()
 
 	if err := b.claimValveAttempt(ctx, expectationID, &transport); err != nil {
 		return "write_failed", "", err
@@ -562,28 +560,28 @@ type valveRPCError struct {
 func (e valveRPCError) Error() string { return e.message }
 func (e valveRPCError) Unwrap() error { return e.cause }
 
-func valveAttemptAt(transport *jsvalue.Value, at time.Time, withReceipt bool) {
+// valveAttemptAt marks an attempt without a receipt or a trusted stamp, as
+// claimOwnerAttemptTx does for an owner without an effect snapshot.
+func valveAttemptAt(transport *jsvalue.Value, at time.Time) {
 	stamp := jsvalue.Str(valveISO(at))
 	transport.Set(jsvalue.Property("phase", jsvalue.Str("ATTEMPTED")))
 	transport.Set(jsvalue.Property("intent_at", stamp))
 	transport.Set(jsvalue.Property("attempted_at", stamp))
 	transport.Set(jsvalue.Property("enqueue_timeout_ms", jsvalue.Num(valveRPCDeadlineMS())))
-	if withReceipt {
-		receipt := readValveReceipt()
-		if receipt.bootID != "" {
-			transport.Set(jsvalue.Property("attempt_receipt", jsvalue.Obj(receipt.fields()...)))
-			transport.Set(jsvalue.Property("attempt_trusted_at", stamp))
-		}
-	}
 }
 
+// claimValveAttempt is claimOwnerAttemptTx for an owner with an effect
+// snapshot. Its clock read (claimContext) comes before the claim transaction:
+// its receipt becomes attempt_receipt, and only a trusted verdict stamps
+// attempt_trusted_at.
 func (b *backend) claimValveAttempt(ctx context.Context, id string, transport *jsvalue.Value) error {
+	clock := b.checkValveObservationClock()
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	now := eventTraceNow()
+	now := clock.now
 	transport.Set(jsvalue.Property("phase", jsvalue.Str("INTENT")))
 	transport.Set(jsvalue.Property("intent_at", jsvalue.Str(valveISO(now))))
 	_, err = tx.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
@@ -591,7 +589,13 @@ func (b *backend) claimValveAttempt(ctx context.Context, id string, transport *j
 	if err != nil {
 		return err
 	}
-	valveAttemptAt(transport, now, true)
+	valveAttemptAt(transport, now)
+	if clock.receipt.bootID != "" {
+		transport.Set(jsvalue.Property("attempt_receipt", jsvalue.Obj(clock.receipt.fields()...)))
+	}
+	if clock.reason == "trusted" {
+		transport.Set(jsvalue.Property("attempt_trusted_at", jsvalue.Str(valveISO(now))))
+	}
 	_, err = tx.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
 		valveJSON(*transport), id)
 	if err != nil {
@@ -750,6 +754,49 @@ func valveEffectSnapshot(eui string, port uint32, frame []byte, anchor time.Time
 		)),
 		jsvalue.Property("reservation_end_at", end),
 		jsvalue.Property("expires_at", cutoff),
+	)
+}
+
+// valveUnboundedCloseSnapshot is effects.js buildUnboundedSafeCloseSnapshot
+// for the encoder's permanent CLOSE, in its key order: transport_json is
+// compared as text.
+func valveUnboundedCloseSnapshot(eui string, receipt valveClockReceipt) jsvalue.Value {
+	p, null := jsvalue.Property, jsvalue.Nil()
+	return jsvalue.Obj(
+		p("version", jsvalue.Num(1)),
+		p("snapshot_version", jsvalue.Num(1)),
+		p("timing_contract", jsvalue.Str("UNBOUNDED_SAFE_CLOSE_V1")),
+		p("effect_class", jsvalue.Str("CLOSE_ONLY")),
+		p("fPort", jsvalue.Num(1)),
+		p("data", jsvalue.Str("MA==")),
+		p("bytes_hex", jsvalue.Str("30")),
+		p("confirmed", jsvalue.Bool(false)),
+		p("encrypted", jsvalue.Bool(false)),
+		p("provenance", jsvalue.Obj(p("source", jsvalue.Str("local_encoder")))),
+		p("encoded_duration_seconds", jsvalue.Num(0)),
+		p("device_eui", jsvalue.Str(eui)),
+		p("finite_release", jsvalue.Bool(false)),
+		p("interval_minutes", null),
+		p("interval_source", jsvalue.Str("not_applicable")),
+		p("allowance_minutes", null),
+		p("anchor_at", null),
+		p("latest_physical_start_at", null),
+		p("calculated_queue_expires_at", null),
+		p("explicit_expiry_at", null),
+		p("queue_expires_at", null),
+		p("future_effect_end", null),
+		p("exclusion_end_at", null),
+		p("reservation_end_at", null),
+		p("expires_at", null),
+		p("minimum_gap_minutes", jsvalue.Num(0)),
+		p("qualification", jsvalue.Obj(
+			p("qualified", jsvalue.Bool(false)),
+			p("identity", null),
+			p("margin_seconds", null),
+			p("reason", jsvalue.Str("clock_untrusted_safe_close")),
+		)),
+		p("qualification_context", jsvalue.Obj(p("device_eui", jsvalue.Str(eui)), p("identity", null))),
+		p("reservation_receipt", jsvalue.Obj(receipt.fields()...)),
 	)
 }
 

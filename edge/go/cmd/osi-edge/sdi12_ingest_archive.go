@@ -77,7 +77,7 @@ func (s *sdi12Ingest) archive(b *backend, ctx context.Context, up *sdi12Uplink, 
 		}
 		return nil
 	}
-	if clock := b.checkValveObservationClock(); clock.reason != "trusted" {
+	if clock := b.checkMarkerClock(); clock.reason != "trusted" {
 		s.warnHourly("clock", now, "SDI12 archive skipped: untrusted clock (%s)", clock.reason)
 		return nil
 	}

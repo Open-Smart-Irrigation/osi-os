@@ -465,6 +465,9 @@ func TestSyncPendingDispatchRejectedCrashWindow(t *testing.T) {
 	for _, variant := range []string{"V1 delivered", "V2 crash", "V3 invalid"} {
 		t.Run(variant, func(t *testing.T) {
 			h, radio, published := freshValveRig(t)
+			// The pinned capture carries attempt_trusted_at: it was taken
+			// with a trusted runtime clock at the claim.
+			newClockRig(t).trusted()
 			var logs bytes.Buffer
 			saved := log.Writer()
 			log.SetOutput(&logs)

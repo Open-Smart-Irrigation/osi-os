@@ -122,10 +122,16 @@ func (b *backend) ingestValveReport(ctx context.Context, eui string, event, deco
 		}
 	}
 
+	// recordValveObservation reads the runtime clock before the telemetry
+	// transaction, so no clock file is written under the SQLite lock.
+	var clock valveObservationClock
+	if state != "" {
+		clock = b.checkValveObservationClock()
+	}
+	valve := false
 	// Keep the connection through a failed COMMIT so SQLite can roll back
 	// before another device uses it. A keyed replay skips both the history
 	// insert and the reported-state update.
-	var clock valveObservationClock
 	err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {
 		var kind string
 		err := tx.QueryRowContext(ctx, "SELECT type_id FROM devices WHERE deveui=? AND deleted_at IS NULL", eui).Scan(&kind)
@@ -145,7 +151,7 @@ func (b *backend) ingestValveReport(ctx context.Context, eui string, event, deco
 		if err != nil || state == "" {
 			return err
 		}
-		clock = b.checkValveObservationClock()
+		valve = true
 		if count > 0 {
 			return recordValveObservation(ctx, tx, eui, state, report, clock)
 		}
@@ -157,7 +163,12 @@ func (b *backend) ingestValveReport(ctx context.Context, eui string, event, deco
 	}
 	// Retain the post-commit CLOSE proof path. A duplicate may complete
 	// evidence work interrupted after the history/state transaction.
-	if state == "CLOSED" && clock.trusted(report.at) {
+	// observeClosedEvidence takes its own fresh clock read; the report's
+	// verdict is never reused.
+	if state != "CLOSED" || !valve {
+		return nil
+	}
+	if clock = b.checkValveObservationClock(); clock.trusted(report.at) {
 		err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {
 			return observeValveCloseEvidence(ctx, tx, eui, report, clock)
 		})

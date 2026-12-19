@@ -407,7 +407,7 @@ func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro
 				return err
 			}
 			for i, row := range rows {
-				phase, sendErr := enqueuePlanPush(ctx, b.db, radio, eui, row)
+				phase, sendErr := enqueuePlanPush(ctx, b, radio, eui, row)
 				if phase != "ACCEPTED" {
 					lostErr := b.markValvePlanLost(ctx, eui, rows[i:])
 					return errors.Join(sendErr, lostErr, errors.New("valve snapshot enqueue ended in "+phase))
@@ -500,15 +500,15 @@ func takeValvePlan(ctx context.Context, db *farmDB, eui, raw string, pendingIDs 
 	return rows, tx.Commit()
 }
 
-func enqueuePlanPush(ctx context.Context, db *farmDB, radio *valveRadio, eui string, row jsvalue.Value) (string, error) {
-	phase, _, err := enqueuePlanPushQueued(ctx, db, radio, eui, row)
+func enqueuePlanPush(ctx context.Context, b *backend, radio *valveRadio, eui string, row jsvalue.Value) (string, error) {
+	phase, _, err := enqueuePlanPushQueued(ctx, b, radio, eui, row)
 	return phase, err
 }
 
 // enqueuePlanPushQueued is enqueuePlanPush with the queue id ChirpStack
 // returned for an accepted frame.
-func enqueuePlanPushQueued(ctx context.Context, db *farmDB, radio *valveRadio, eui string, row jsvalue.Value) (string, string, error) {
-	phase, queueID, problem, claimErr, persistErr := enqueuePlanPushAttempt(ctx, db, radio, eui, row)
+func enqueuePlanPushQueued(ctx context.Context, b *backend, radio *valveRadio, eui string, row jsvalue.Value) (string, string, error) {
+	phase, queueID, problem, claimErr, persistErr := enqueuePlanPushAttempt(ctx, b, radio, eui, row)
 	if claimErr != nil {
 		return "write_failed", "", claimErr
 	}
@@ -521,7 +521,8 @@ func enqueuePlanPushQueued(ctx context.Context, db *farmDB, radio *valveRadio, e
 // enqueuePlanPushAttempt keeps enqueuePlanPushQueued's failures apart:
 // problem is the transport outcome, claimErr a claim that failed before any
 // frame left, persistErr a failed write of the transport outcome.
-func enqueuePlanPushAttempt(ctx context.Context, db *farmDB, radio *valveRadio, eui string, row jsvalue.Value) (phase, queueID string, problem, claimErr, persistErr error) {
+func enqueuePlanPushAttempt(ctx context.Context, b *backend, radio *valveRadio, eui string, row jsvalue.Value) (phase, queueID string, problem, claimErr, persistErr error) {
+	db := b.db
 	device, valid := normalizeValveDispatchEUI(eui)
 	if !valid {
 		return "invalid_device_eui", "", errInvalidValveEUI, nil, nil
@@ -531,12 +532,15 @@ func enqueuePlanPushAttempt(ctx context.Context, db *farmDB, radio *valveRadio, 
 	if err != nil {
 		return "enqueue_failed_before_acceptance", "", err, nil, nil
 	}
+	// enqueueValveCommand's claim read, before the claim. A plan push gets
+	// no receipt or trusted stamp; only the rejection records depend on it.
+	b.checkValveObservationClock()
 	raw := row.Get("transport_json").OrEmpty().MustString()
 	state, err := valveStoredJSON(raw)
 	if err != nil || state.Get("phase").Truthy() {
 		return "", "", nil, errors.Join(err, errors.New("plan push no longer claimable")), nil
 	}
-	valveAttemptAt(&state, eventTraceNow(), false)
+	valveAttemptAt(&state, eventTraceNow())
 	result, err := db.ExecContext(ctx, `UPDATE valve_schedule_pushes SET transport_json=?
 		WHERE push_id=? AND state='QUEUED' AND COALESCE(transport_json,'')=?`, valveJSON(state), id, raw)
 	if err != nil {

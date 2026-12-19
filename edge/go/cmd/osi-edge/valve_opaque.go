@@ -55,7 +55,11 @@ func (b *backend) dispatchValveOpaque(ctx context.Context, radio *valveRadio, eu
 		jsvalue.Property("provenance", jsvalue.Obj(jsvalue.Property("source", jsvalue.Str("local_encoder")))),
 		jsvalue.Property("expiresAt", jsvalue.Nil()),
 	)
-	valveAttemptAt(&entry, time.Now(), false)
+	// claimContext (dispatch.js:1135): read before the owner transaction,
+	// replays and claim refusals included. Only the rejection records depend
+	// on it; an opaque owner stores no receipt or trusted stamp.
+	b.checkValveObservationClock()
+	valveAttemptAt(&entry, time.Now())
 	stored, err := b.claimOpaqueValveOwner(ctx, eui, owner, entry, claim)
 	if err != nil {
 		return "write_failed", "", false, err

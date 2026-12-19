@@ -199,7 +199,7 @@ func (b *backend) sendPlanStatusRows(ctx context.Context, eui string, rows []jsv
 	}
 	defer radio.conn.Close()
 	for _, row := range rows {
-		if phase, problem := enqueuePlanPush(ctx, b.db, radio, eui, row); phase != "ACCEPTED" {
+		if phase, problem := enqueuePlanPush(ctx, b, radio, eui, row); phase != "ACCEPTED" {
 			return planSendFailure(row, phase, problem)
 		}
 	}

@@ -519,7 +519,7 @@
             },
             {
               "at": "edge/go/cmd/osi-edge/valve_plan_generation.go:268",
-              "text": "if _, err := enqueuePlanPush(ctx, b.db, radio, eui, row); err != nil {"
+              "text": "if _, err := enqueuePlanPush(ctx, b, radio, eui, row); err != nil {"
             }
           ]
         }

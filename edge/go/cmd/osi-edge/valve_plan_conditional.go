@@ -316,7 +316,7 @@ func (b *backend) sendConditionalRows(ctx context.Context, eui string, revision 
 			rejected = true
 			continue
 		}
-		phase, queueID, problem, claimErr, persistErr := enqueuePlanPushAttempt(ctx, b.db, radio, eui, row)
+		phase, queueID, problem, claimErr, persistErr := enqueuePlanPushAttempt(ctx, b, radio, eui, row)
 		if claimErr != nil {
 			return none, nil, claimErr
 		}
@@ -451,7 +451,7 @@ func (b *backend) sendPlanClearRowsResult(ctx context.Context, eui string, contr
 			}
 			continue
 		}
-		phase, queueID, problem := enqueuePlanPushQueued(ctx, b.db, radio, eui, row)
+		phase, queueID, problem := enqueuePlanPushQueued(ctx, b, radio, eui, row)
 		if phase == "ACCEPTED" {
 			results = append(results, jsvalue.Obj(p("push_id", row.Get("push_id")), p("accepted", jsvalue.Bool(true)),
 				p("phase", jsvalue.Str(phase)), p("queue_id", jsvalue.Str(queueID))))

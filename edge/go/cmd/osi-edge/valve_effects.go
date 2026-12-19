@@ -135,6 +135,32 @@ func valveWhole(v jsvalue.Value, low, high float64) bool {
 	return v.Kind == jsvalue.Number && math.Trunc(v.Num) == v.Num && v.Num >= low && v.Num <= high
 }
 
+// validUnboundedSafeClose is effects.js validateEffectSnapshot's
+// UNBOUNDED_SAFE_CLOSE_V1 branch. The checks above keep Go's stricter
+// qualification context and hex device: every 0.9-built owner passes them.
+func validUnboundedSafeClose(s jsvalue.Value, class string) bool {
+	seconds, release, gap := s.Get("encoded_duration_seconds"), s.Get("finite_release"), s.Get("minimum_gap_minutes")
+	receipt := s.Get("reservation_receipt")
+	boot, uptime := receipt.Get("boot_id"), receipt.Get("uptime_ms")
+	if class != "CLOSE_ONLY" || valveJSON(s.Get("provenance")) != `{"source":"local_encoder"}` ||
+		seconds.Kind != jsvalue.Number || seconds.Num != 0 || release.Kind != jsvalue.Boolean || release.Bool ||
+		s.Get("interval_source").Kind != jsvalue.String || s.Get("interval_source").MustString() != "not_applicable" ||
+		gap.Kind != jsvalue.Number || gap.Num != 0 ||
+		valveJSON(s.Get("qualification")) != `{"qualified":false,"identity":null,"margin_seconds":null,"reason":"clock_untrusted_safe_close"}` ||
+		receipt.Kind != jsvalue.Object || boot.Kind != jsvalue.String || jsvalue.Trim(boot.MustString()) == "" ||
+		!valveInteger(uptime) || uptime.Num < 0 {
+		return false
+	}
+	for _, field := range []string{"interval_minutes", "allowance_minutes", "anchor_at", "latest_physical_start_at",
+		"calculated_queue_expires_at", "explicit_expiry_at", "queue_expires_at", "future_effect_end",
+		"exclusion_end_at", "reservation_end_at", "expires_at"} {
+		if s.Get(field).Kind != jsvalue.Null {
+			return false
+		}
+	}
+	return true
+}
+
 func validReleasableValveEffect(s jsvalue.Value, class string) bool {
 	if s.Get("version").Num != 1 || s.Get("snapshot_version").Num != 1 ||
 		s.Get("confirmed").Kind != jsvalue.Boolean || s.Get("confirmed").Bool ||
@@ -184,9 +210,8 @@ func validReleasableValveEffect(s jsvalue.Value, class string) bool {
 		qctx.Get("identity").MustString() != q.Get("identity").MustString() {
 		return false
 	}
-	if s.Get("timing_contract").MustString() == "UNBOUNDED_SAFE_CLOSE_V1" {
-		return class == "CLOSE_ONLY" && seconds.Kind == jsvalue.Number && !s.Get("finite_release").Bool &&
-			s.Get("anchor_at").Kind == jsvalue.Null && s.Get("reservation_receipt").Get("boot_id").Truthy()
+	if contract := s.Get("timing_contract"); contract.Kind == jsvalue.String && contract.MustString() == "UNBOUNDED_SAFE_CLOSE_V1" {
+		return validUnboundedSafeClose(s, class)
 	}
 	interval, allowance, gap := s.Get("interval_minutes"), s.Get("allowance_minutes"), s.Get("minimum_gap_minutes")
 	source := s.Get("interval_source")

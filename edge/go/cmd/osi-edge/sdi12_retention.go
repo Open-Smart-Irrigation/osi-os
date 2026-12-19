@@ -111,7 +111,7 @@ func (b *backend) sdi12ArchiveRetention(ctx context.Context) error {
 // before the gate is released; a connection whose state cannot be confirmed
 // is discarded.
 func (b *backend) sdi12Maintain(ctx context.Context) (result sdi12Maintenance, err error) {
-	clock := b.checkValveObservationClock()
+	clock := b.checkMarkerClock()
 	if clock.reason != "trusted" {
 		return sdi12Maintenance{reason: clock.reason}, nil
 	}

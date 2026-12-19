@@ -234,7 +234,7 @@ func (b *backend) sendDecommissionedValve(ctx context.Context, eui string, rows 
 	defer radio.conn.Close()
 	var failures error
 	for _, row := range rows {
-		_, err := enqueuePlanPush(ctx, b.db, radio, eui, row)
+		_, err := enqueuePlanPush(ctx, b, radio, eui, row)
 		failures = errors.Join(failures, err)
 	}
 	return failures
@@ -351,7 +351,10 @@ func (b *backend) syncValveClock(ctx context.Context, eui, generation string, no
 	}
 	defer radio.conn.Close()
 	transport := jsvalue.Obj()
-	valveAttemptAt(&transport, eventTraceNow(), false)
+	// enqueueValveCommand's claim read. An opaque push gets no receipt or
+	// trusted stamp; only the rejection records depend on the read.
+	b.checkValveObservationClock()
+	valveAttemptAt(&transport, eventTraceNow())
 	if err := b.insertClockPush(ctx, id, eui, port, frame, valveJSON(transport)); err != nil {
 		return err
 	}
