@@ -176,10 +176,13 @@ down where the next person will trip.
   runtime version that holds the same bytes. Prefer a few small cases a reviewer can
   read. When a check needs large expected output, generate it at test time from an
   independent oracle such as the legacy code path, a second implementation or a
-  reference formula, and leave the recorded output out of the repository. Results
-  and evidence JSON go in the PR body and stay out of the repository too. The 0.9
-  daily-scheduler extraction committed 6.5 MB of recorded oracle output, including two
-  byte-identical pairs of 1.3 MB and 1.6 MB files, one per Node-RED version.
+  reference formula.
+  No results or evidence JSON from a run (a test, harness or agent session) is
+  committed; maintained reference datasets, such as
+  docs/devices/sdi12-protocol-audit, stay and are corrected in place.
+  The 0.9 daily-scheduler extraction committed 6.5 MB of recorded oracle output,
+  including two byte-identical pairs of 1.3 MB and 1.6 MB files, one per
+  Node-RED version.
 - **A guard proves only what it scans — its scope silently becomes the fix's scope.**
   A page-shell guard that globbed `src/pages` went green while the reported defect
   was still live in `src/components`, because the page rendered a *second* viewport
@@ -318,7 +321,9 @@ A change is done when every item below holds.
 - Risk-class behaviour tests, tests of fail-closed guards and regression tests for realistic
   failures the existing checks miss are kept.
 - Disposable repro is deleted.
-- No results or evidence JSON is committed.
+- No results or evidence JSON from a run (a test, harness or agent session) is
+  committed; maintained reference datasets, such as
+  docs/devices/sdi12-protocol-audit, stay and are corrected in place.
 - Every gate is green *as re-run independently of the author* by CI, the local CI
   harness, or a non-author verifier.
 - **A user can actually reach the behaviour.** A fully-tested component that
