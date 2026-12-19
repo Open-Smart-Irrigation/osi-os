@@ -94,7 +94,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-81 entries, 421 checks: 421 ok, 0 open. Probes: 348 scenario (parity), 154 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+80 entries, 428 checks: 428 ok, 0 open. Probes: 363 scenario (parity), 165 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 ## Entries
 
@@ -172,8 +172,7 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [journal-write](#journal-write) | http | `POST /api/journal/entries`, `POST /api/journal/custom-vocab`, `POST /api/journal/plots`, `POST /api/journal/plot-groups`, `PUT /api/journal/entries/:uuid`, `PUT /api/journal/custom-vocab/:uuid`, `PUT /api/journal/plots/:uuid`, `PUT /api/journal/plot-groups/:uuid`, `POST /api/journal/entries/:uuid/void` | `GO/journal_write.go:22` | outbox | 1 ok / 0 open |
 | [s2120-uplink](#s2120-uplink) | uplink | `s2120` | `GO/s2120.go:93` | outbox, history | 2 ok / 0 open |
 | [lorain-uplink](#lorain-uplink) | uplink | `lorain` | `GO/lorain.go:81` | outbox, history | 2 ok / 0 open |
-| [lsn50-uplink](#lsn50-uplink) | uplink | `lsn50` | `GO/lsn50_mod9.go:44` | outbox, history | 2 ok / 0 open |
-| [lsn50-dendro-uplink](#lsn50-dendro-uplink) | uplink | `lsn50 dendrometer` | `GO/lsn50_dendro.go:37` | outbox | 1 ok / 0 open |
+| [lsn50-uplink](#lsn50-uplink) | uplink | `lsn50` | `GO/lsn50_dendro.go:39` | outbox, history | 10 ok / 0 open |
 | [sdi12-uplink](#sdi12-uplink) | uplink | `sdi12` | `GO/sdi12_ingest.go:69` | outbox, local-mqtt | 4 ok / 0 open |
 | [watermark-uplink](#watermark-uplink) | uplink | `watermark` | `GO/watermark_ingest.go:55` | outbox, cloud-mqtt | 5 ok / 0 open |
 | [uc512-uplink](#uc512-uplink) | uplink | `uc512` | `GO/uc512_ingest.go:42` | outbox | 3 ok / 0 open |
@@ -1069,20 +1068,20 @@ uplink `lorain`, Go `GO/lorain.go:81`. Effects: outbox, history. LoRain device_d
 
 ### lsn50-uplink
 
-uplink `lsn50`, Go `GO/lsn50_mod9.go:44`. Effects: outbox, history. LSN50 MOD9 device_data row (outbox when linked) and its rain and flow zone days (history dirty keys).
+uplink `lsn50`, Go `GO/lsn50_dendro.go:39`. Effects: outbox, history. One handler per LSN50 uplink, as Decode LSN50: a device_data row for every frame of a known device (MOD9 counter rows with their rain and flow zone days; every other mode with the dendrometer fields when enabled), the osi-device-writer dead letters of that row in ingest_quarantine (capped at 1000), outbox when linked. FPort 11 belongs to the WATERMARK handler.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | [outbox] One device_data row per MOD9 counter frame *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2.* | `flows.json:11941` | `GO/lsn50_mod9.go:226` | `go:GO#TestLSN50LinkedOutboxAndHistory` | ok |
-| 2 | — | [history] The counter delta is projected into the zone day of the device's zone *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2.* | `NR/osi-rain/index.js:1760` | `GO/rain_zone_day.go:869` | `go:GO#TestLSN50LinkedOutboxAndHistory` | ok |
-
-### lsn50-dendro-uplink
-
-uplink `lsn50 dendrometer`, Go `GO/lsn50_dendro.go:37`. Effects: outbox. LSN50 dendrometer device_data row (outbox when linked; dendrometer_readings through sync_dendro_to_readings).
-
-| # | Row | Check | JS | Go | Probe | Status |
-|---|---|---|---|---|---|---|
-| 1 | — | [outbox] One device_data row per dendrometer frame *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2.* | `flows.json:11941` | `GO/lsn50_dendro.go:182` | `go:GO#TestLSN50DendroLinkedOutbox` | ok |
+| 1 | — | The uplink is an LSN50 one: the CHIRPSTACK_PROFILE_LSN50 id, or a profile name containing LSN50 or DRAGINO (an SDI-12 profile named DRAGINO matches both nodes) | `flows.json:4253` | `GO/lsn50_uplink.go:69-70` | `item8-lsn50-store.json#plain-name-only`<br>`item8-lsn50-store.json#other-profile`<br>`item8-lsn50-store.json#sdi12-dragino-name`<br>`go:GO#TestLSN50DraginoNamedProfile` | ok |
+| 2 | — | FPort 11 is WATERMARK: no LSN50 row. Go returns before the duplicate guard, so the WATERMARK handler makes the one guard check for that uplink (Stream C boundary); Decode LSN50 checks the guard first, then routes *Ordering differs by design: the guard records on check, and every uplink is checked once across the Go handlers.* | `flows.json:4253` | `GO/lsn50_uplink.go:48` | `go:GO#TestLSN50GuardOncePerUplink` | ok |
+| 3 | — | One duplicate-guard check per uplink (source lsn50); a repeat inside the window stores nothing | `flows.json:4253` | `GO/lsn50_dendro.go:54` | `item8-lsn50-store.json#plain-repeat`<br>`go:GO#TestLSN50GuardOncePerUplink` | ok |
+| 4 | — | An IM6 V3 Chameleon frame the profile codec cannot read is dropped whole, after the guard | `flows.json:4253` | `GO/lsn50_dendro.go:57` | `item8-lsn50-store.json#v3-unread`<br>`go:GO#TestLSN50GuardOncePerUplink` | ok |
+| 5 | — | One devices read routes the frame, as Read Device Config feeds both branches of Apply Config: the frame mode, else the configured one, else 1; MOD9 goes to the counter writer, any other mode to the row writer, in the transaction that writes it | `flows.json:4452` | `GO/lsn50_dendro.go:92` | `item8-lsn50-store.json#counter-configured`<br>`item8-lsn50-store.json#plain-mod1`<br>`go:GO#TestLSN50ModeRouting`<br>`go:GO#TestLSN50ModeFlipStoresEveryUplink` | ok |
+| 6 | — | On a Chameleon frame the temperature comes only from the codec, never from the raw bytes (#840) | `flows.json:4253` | `GO/lsn50_dendro.go:160` | `item8-lsn50-store.json#chameleon-overlap`<br>`go:GO#TestLSN50ChameleonTemperatureFromCodecOnly` | ok |
+| 7 | — | [outbox] One device_data row per frame of a known device in any mode other than MOD9, including a plain row with dendrometer and temperature off; an unknown device fails its foreign key and stores nothing | `flows.json:11941` | `GO/lsn50_dendro.go:213` | `item8-lsn50-store.json#plain-mod1`<br>`item8-lsn50-store.json#dendro-mod3`<br>`item8-lsn50-store.json#unknown-device`<br>`go:GO#TestLSN50DendroLinkedOutbox`<br>`go:GO#TestLSN50PlainStoredRow` | ok |
+| 7 | — | [outbox] One device_data row per MOD9 counter frame | `flows.json:11941` | `GO/lsn50_mod9.go:196` | `item8-lsn50-store.json#counter-first`<br>`go:GO#TestLSN50LinkedOutboxAndHistory` | ok |
+| 8 | — | After the insert, the normalizer's unknown keys go to ingest_quarantine as unknown_channel (15 for a non-MOD9 row, 14 for a MOD9 row), then the table is cut to the newest 1000, in the row's transaction | `NR/osi-device-writer/index.js:128` | `GO/lsn50_uplink.go:141` | `item8-lsn50-store.json#plain-mod1`<br>`item8-lsn50-store.json#counter-first`<br>`go:GO#TestLSN50DeadLetterRollback`<br>`go:GO#TestLSN50Mod9StoredRowAndSnapshot` | ok |
+| 9 | — | [history] The counter delta is projected into the zone day of the device's zone, after the row's dead letters, in the row's transaction | `NR/osi-rain/index.js:1760` | `GO/rain_zone_day.go:869` | `item8-lsn50-store.json#counter-next`<br>`go:GO#TestLSN50LinkedOutboxAndHistory`<br>`go:GO#TestLSN50AtomicSteps` | ok |
 
 ### sdi12-uplink
 

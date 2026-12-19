@@ -1,6 +1,6 @@
 {
   "schema": "osi-node-inventory-gaps/2",
-  "version": 7,
+  "version": 8,
   "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
   "pins": {
     "node": {
@@ -308,15 +308,15 @@
         {
           "key": "lsn50-store",
           "node": "460e0bfd95f89e67",
-          "effect": "Decode LSN50, Read Device Config, Apply Config, LSN50 Normalize + Write: stores LSN50 uplinks",
+          "effect": "Decode LSN50, Read Device Config, Apply Config, LSN50 Normalize + Write: stores LSN50 uplinks and their unknown_channel dead letters",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:122",
-              "text": "b.ingest.Handle(\"lsn50\", b.ingestLSN50Mod9)"
+              "at": "edge/go/cmd/osi-edge/main.go:134",
+              "text": "b.ingest.Handle(\"lsn50\", func(ctx context.Context, u ingest.Uplink) error { return lsn50.handle(b, ctx, u) })"
             },
             {
-              "at": "edge/go/cmd/osi-edge/main.go:124",
-              "text": "b.ingest.Handle(\"lsn50 dendrometer\","
+              "at": "edge/go/cmd/osi-edge/lsn50_uplink.go:141",
+              "text": "func lsn50DeadLetter(ctx context.Context, tx *farmConn, eui string, mod9 bool) error {"
             }
           ]
         },
@@ -326,8 +326,8 @@
           "effect": "Insert Chameleon Reading: the raw Chameleon mirror row",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:124",
-              "text": "b.ingest.Handle(\"lsn50 dendrometer\","
+              "at": "edge/go/cmd/osi-edge/main.go:134",
+              "text": "b.ingest.Handle(\"lsn50\", func(ctx context.Context, u ingest.Uplink) error { return lsn50.handle(b, ctx, u) })"
             },
             {
               "at": "edge/go/cmd/osi-edge/lsn50_chameleon.go:207",
@@ -341,7 +341,7 @@
           "effect": "WATERMARK Ingest (watermark-helper) and its cloud telemetry through the account guard to Telemetry to Cloud",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:137",
+              "at": "edge/go/cmd/osi-edge/main.go:136",
               "text": "b.ingest.Handle(\"watermark\","
             },
             {
@@ -403,7 +403,7 @@
           "effect": "UC512 Normalize + Write: stores Milesight UC512 uplinks through device-writer",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:139",
+              "at": "edge/go/cmd/osi-edge/main.go:138",
               "text": "b.ingest.Handle(\"uc512\","
             },
             {

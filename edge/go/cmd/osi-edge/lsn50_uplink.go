@@ -2,9 +2,10 @@ package main
 
 // What the MOD9, dendrometer and Chameleon writers share of the flows' Decode
 // LSN50 node and of osi-device-writer: which uplinks are an LSN50's, the frame's
-// own mode and leading bytes, and the stored instant.
+// own mode and leading bytes, the stored instant and the dead letters.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -120,4 +121,32 @@ func lsn50RecordedAt(eui, timestamp string, now time.Time) string {
 	clamped := jsdate.ISOString(time.UnixMilli(now.UnixMilli()))
 	log.Printf("ingest lsn50: timestamp_clamped: implausible timestamp for %s clamped to %s", eui, clamped)
 	return clamped
+}
+
+// lsn50Unknown is the unknown map of osi-lsn50-normalize for a stored row, in
+// the key order of buildDecoded: the decoder keys that the frame's map has no
+// column for. MOD9 frames use MODE9_MAP, every other frame DEFAULT_MAP.
+var lsn50Unknown = map[bool][]string{
+	false: {"rainCountCumulative", "rainTipsDelta", "rainMmDelta", "rainMmPerHour", "rainMmPer10Min", "rainMmToday",
+		"rainDeltaStatus", "flowCountCumulative", "flowPulsesDelta", "flowLitersDelta", "flowLitersPerMin",
+		"flowLitersPer10Min", "flowLitersToday", "flowDeltaStatus", "counterIntervalSeconds"},
+	true: {"adcV", "adcCh1V", "swt1Kpa", "swt2Kpa", "swt3Kpa", "dendroRatio", "dendroModeUsed", "positionRawMm",
+		"positionMm", "dendroValid", "deltaMm", "dendroStemChangeUm", "dendroSaturated", "dendroSaturationSide"},
+}
+
+// lsn50DeadLetter is what osi-device-writer does after it inserts an LSN50 row:
+// one unknown_channel quarantine row per unknown key, then the cap. Apply
+// Config's MOD9 branch sets dendroSaturated to 0; every other unknown key is
+// null or unset, so its raw value is null.
+func lsn50DeadLetter(ctx context.Context, tx *farmConn, eui string, mod9 bool) error {
+	for _, key := range lsn50Unknown[mod9] {
+		var raw any
+		if mod9 && key == "dendroSaturated" {
+			raw = "0"
+		}
+		if err := sdi12DeadLetter(ctx, tx, eui, key, "unknown_channel", raw); err != nil {
+			return err
+		}
+	}
+	return sdi12EvictQuarantine(ctx, tx)
 }

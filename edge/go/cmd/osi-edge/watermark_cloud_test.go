@@ -43,10 +43,9 @@ func TestWatermarkCloudContactOnce(t *testing.T) {
 	}
 	t.Cleanup(r.b.cloud.Close)
 	service := ingest.New()
-	dendro := &lsn50DendroIngest{}
+	lsn50 := &lsn50DendroIngest{}
 	uc512 := &uc512Ingest{}
-	service.Handle("lsn50", r.b.ingestLSN50Mod9)
-	service.Handle("lsn50 dendrometer", func(ctx context.Context, u ingest.Uplink) error { return dendro.handle(r.b, ctx, u) })
+	service.Handle("lsn50", func(ctx context.Context, u ingest.Uplink) error { return lsn50.handle(r.b, ctx, u) })
 	service.Handle("watermark", func(ctx context.Context, u ingest.Uplink) error { return r.w.handle(r.b, ctx, u) })
 	service.Handle("uc512", func(ctx context.Context, u ingest.Uplink) error { return uc512.handle(r.b, ctx, u) })
 	service.HandleOnReceipt("kiwi telemetry", r.b.publishKiwiTelemetry)

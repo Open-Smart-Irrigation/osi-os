@@ -7318,69 +7318,165 @@
       "entry": {
         "kind": "uplink",
         "name": "lsn50",
-        "go": "edge/go/cmd/osi-edge/lsn50_mod9.go:44",
-        "goExcerpt": "func (b *backend) ingestLSN50Mod9(ctx context.Context, uplink ingest.Uplink) error {"
+        "go": "edge/go/cmd/osi-edge/lsn50_dendro.go:39",
+        "goExcerpt": "func (s *lsn50DendroIngest) handle(b *backend, ctx context.Context, uplink ingest.Uplink) error {"
       },
       "effects": [
         "outbox",
         "history"
       ],
-      "boundary": "LSN50 MOD9 device_data row (outbox when linked) and its rain and flow zone days (history dirty keys).",
+      "boundary": "One handler per LSN50 uplink, as Decode LSN50: a device_data row for every frame of a known device (MOD9 counter rows with their rain and flow zone days; every other mode with the dendrometer fields when enabled), the osi-device-writer dead letters of that row in ingest_quarantine (capped at 1000), outbox when linked. FPort 11 belongs to the WATERMARK handler.",
       "checks": [
         {
+          "id": "profile",
+          "what": "The uplink is an LSN50 one: the CHIRPSTACK_PROFILE_LSN50 id, or a profile name containing LSN50 or DRAGINO (an SDI-12 profile named DRAGINO matches both nodes)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4253",
+          "jsExcerpt": "if (!lsn50Profiles.includes(profileId) && !profileName.includes('LSN50') && !profileName.includes('DRAGINO')) {",
+          "go": "edge/go/cmd/osi-edge/lsn50_uplink.go:69-70",
+          "goExcerpt": "return matchesProfileID(profileID, \"CHIRPSTACK_PROFILE_LSN50\") || strings.Contains(profileName, \"LSN50\") ||",
+          "order": 1,
+          "probes": [
+            "edge/harness/scenarios/item8-lsn50-store.json#plain-name-only",
+            "edge/harness/scenarios/item8-lsn50-store.json#other-profile",
+            "edge/harness/scenarios/item8-lsn50-store.json#sdi12-dragino-name",
+            "go:edge/go/cmd/osi-edge#TestLSN50DraginoNamedProfile"
+          ],
+          "status": "ok"
+        },
+        {
+          "id": "fport-11",
+          "what": "FPort 11 is WATERMARK: no LSN50 row. Go returns before the duplicate guard, so the WATERMARK handler makes the one guard check for that uplink (Stream C boundary); Decode LSN50 checks the guard first, then routes",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4253",
+          "jsExcerpt": "if (Number(data.fPort) === 11) {",
+          "go": "edge/go/cmd/osi-edge/lsn50_uplink.go:48",
+          "goExcerpt": "if event.Get(\"fPort\").MustNumber() == 11 {",
+          "order": 2,
+          "probe": "go:edge/go/cmd/osi-edge#TestLSN50GuardOncePerUplink",
+          "status": "ok",
+          "note": "Ordering differs by design: the guard records on check, and every uplink is checked once across the Go handlers."
+        },
+        {
+          "id": "guard",
+          "what": "One duplicate-guard check per uplink (source lsn50); a repeat inside the window stores nothing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4253",
+          "jsExcerpt": "source: 'lsn50', event: data,",
+          "go": "edge/go/cmd/osi-edge/lsn50_dendro.go:54",
+          "goExcerpt": "if b.dedup.IsDuplicate(\"lsn50\", frame.event, frame.eui, now.UnixMilli()) {",
+          "order": 3,
+          "probes": [
+            "edge/harness/scenarios/item8-lsn50-store.json#plain-repeat",
+            "go:edge/go/cmd/osi-edge#TestLSN50GuardOncePerUplink"
+          ],
+          "status": "ok"
+        },
+        {
+          "id": "unread-v3",
+          "what": "An IM6 V3 Chameleon frame the profile codec cannot read is dropped whole, after the guard",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4253",
+          "jsExcerpt": "if (Number(data.fPort) === 2 && dendro.isUnreadChameleonV3(data)) {",
+          "go": "edge/go/cmd/osi-edge/lsn50_dendro.go:57",
+          "goExcerpt": "if frame.unreadChameleonV3() {",
+          "order": 4,
+          "probes": [
+            "edge/harness/scenarios/item8-lsn50-store.json#v3-unread",
+            "go:edge/go/cmd/osi-edge#TestLSN50GuardOncePerUplink"
+          ],
+          "status": "ok"
+        },
+        {
+          "id": "routing",
+          "what": "One devices read routes the frame, as Read Device Config feeds both branches of Apply Config: the frame mode, else the configured one, else 1; MOD9 goes to the counter writer, any other mode to the row writer, in the transaction that writes it",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4452",
+          "jsExcerpt": "if (effectiveMode === 9) {",
+          "go": "edge/go/cmd/osi-edge/lsn50_dendro.go:92",
+          "goExcerpt": "if counter = mode == 9; counter {",
+          "order": 5,
+          "probes": [
+            "edge/harness/scenarios/item8-lsn50-store.json#counter-configured",
+            "edge/harness/scenarios/item8-lsn50-store.json#plain-mod1",
+            "go:edge/go/cmd/osi-edge#TestLSN50ModeRouting",
+            "go:edge/go/cmd/osi-edge#TestLSN50ModeFlipStoresEveryUplink"
+          ],
+          "status": "ok"
+        },
+        {
+          "id": "chameleon-temp",
+          "what": "On a Chameleon frame the temperature comes only from the codec, never from the raw bytes (#840)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4253",
+          "jsExcerpt": "if (!msg._chameleonDecoded && tempC1 === null && rawDecoded.tempC1 != null) tempC1 = rawDecoded.tempC1;",
+          "go": "edge/go/cmd/osi-edge/lsn50_dendro.go:160",
+          "goExcerpt": "if zoneEnvNullish(temperature) && !chameleon {",
+          "order": 6,
+          "probes": [
+            "edge/harness/scenarios/item8-lsn50-store.json#chameleon-overlap",
+            "go:edge/go/cmd/osi-edge#TestLSN50ChameleonTemperatureFromCodecOnly"
+          ],
+          "status": "ok"
+        },
+        {
           "id": "device-data",
+          "what": "One device_data row per frame of a known device in any mode other than MOD9, including a plain row with dendrometer and temperature off; an unknown device fails its foreign key and stores nothing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:11941",
+          "jsExcerpt": "esult = await writerRes.value.writeDeviceData(t",
+          "go": "edge/go/cmd/osi-edge/lsn50_dendro.go:213",
+          "goExcerpt": "inserted, err := tx.ExecContext(ctx, `INSERT INTO device_data (deveui, recorded_at, ext_temperature_c, bat_v, adc_ch0v,",
+          "order": 7,
+          "effect": "outbox",
+          "probes": [
+            "edge/harness/scenarios/item8-lsn50-store.json#plain-mod1",
+            "edge/harness/scenarios/item8-lsn50-store.json#dendro-mod3",
+            "edge/harness/scenarios/item8-lsn50-store.json#unknown-device",
+            "go:edge/go/cmd/osi-edge#TestLSN50DendroLinkedOutbox",
+            "go:edge/go/cmd/osi-edge#TestLSN50PlainStoredRow"
+          ],
+          "status": "ok"
+        },
+        {
+          "id": "mod9-data",
           "what": "One device_data row per MOD9 counter frame",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:11941",
           "jsExcerpt": "esult = await writerRes.value.writeDeviceData(t",
-          "go": "edge/go/cmd/osi-edge/lsn50_mod9.go:226",
+          "go": "edge/go/cmd/osi-edge/lsn50_mod9.go:196",
           "goExcerpt": "row, err := tx.ExecContext(ctx, `INSERT INTO device_data (deveui, recorded_at, ext_temperature_c, bat_v, rain_count_cumulative,",
-          "order": 1,
+          "order": 7,
           "effect": "outbox",
-          "probe": "go:edge/go/cmd/osi-edge#TestLSN50LinkedOutboxAndHistory",
-          "status": "ok",
-          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+          "probes": [
+            "edge/harness/scenarios/item8-lsn50-store.json#counter-first",
+            "go:edge/go/cmd/osi-edge#TestLSN50LinkedOutboxAndHistory"
+          ],
+          "status": "ok"
+        },
+        {
+          "id": "dead-letters",
+          "what": "After the insert, the normalizer's unknown keys go to ingest_quarantine as unknown_channel (15 for a non-MOD9 row, 14 for a MOD9 row), then the table is cut to the newest 1000, in the row's transaction",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-device-writer/index.js:128",
+          "jsExcerpt": "quarantineWrites.push({ channel: key, reason: 'unknown_channel', rawValue: value });",
+          "go": "edge/go/cmd/osi-edge/lsn50_uplink.go:141",
+          "goExcerpt": "func lsn50DeadLetter(ctx context.Context, tx *farmConn, eui string, mod9 bool) error {",
+          "order": 8,
+          "probes": [
+            "edge/harness/scenarios/item8-lsn50-store.json#plain-mod1",
+            "edge/harness/scenarios/item8-lsn50-store.json#counter-first",
+            "go:edge/go/cmd/osi-edge#TestLSN50DeadLetterRollback",
+            "go:edge/go/cmd/osi-edge#TestLSN50Mod9StoredRowAndSnapshot"
+          ],
+          "status": "ok"
         },
         {
           "id": "zone-day",
-          "what": "The counter delta is projected into the zone day of the device's zone",
+          "what": "The counter delta is projected into the zone day of the device's zone, after the row's dead letters, in the row's transaction",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-rain/index.js:1760",
           "jsExcerpt": "'INSERT INTO zone_daily_environment (zone_id, date, rainfall_mm, flow_liters, rain_source, computed_at, rain_coverage, '",
           "go": "edge/go/cmd/osi-edge/rain_zone_day.go:869",
           "goExcerpt": "_, err = tx.ExecContext(ctx, \"INSERT INTO zone_daily_environment (zone_id, date, flow_liters, computed_at, \"+",
-          "order": 2,
+          "order": 9,
           "effect": "history",
-          "probe": "go:edge/go/cmd/osi-edge#TestLSN50LinkedOutboxAndHistory",
           "status": "ok",
-          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
-        }
-      ]
-    },
-    {
-      "id": "lsn50-dendro-uplink",
-      "rows": [],
-      "entry": {
-        "kind": "uplink",
-        "name": "lsn50 dendrometer",
-        "go": "edge/go/cmd/osi-edge/lsn50_dendro.go:37",
-        "goExcerpt": "func (s *lsn50DendroIngest) handle(b *backend, ctx context.Context, uplink ingest.Uplink) error {"
-      },
-      "effects": [
-        "outbox"
-      ],
-      "boundary": "LSN50 dendrometer device_data row (outbox when linked; dendrometer_readings through sync_dendro_to_readings).",
-      "checks": [
-        {
-          "id": "device-data",
-          "what": "One device_data row per dendrometer frame",
-          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:11941",
-          "jsExcerpt": "esult = await writerRes.value.writeDeviceData(t",
-          "go": "edge/go/cmd/osi-edge/lsn50_dendro.go:182",
-          "goExcerpt": "inserted, err := tx.ExecContext(ctx, `INSERT INTO device_data (deveui, recorded_at, ext_temperature_c, bat_v, adc_ch0v,",
-          "order": 1,
-          "effect": "outbox",
-          "probe": "go:edge/go/cmd/osi-edge#TestLSN50DendroLinkedOutbox",
-          "status": "ok",
-          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+          "probes": [
+            "edge/harness/scenarios/item8-lsn50-store.json#counter-next",
+            "go:edge/go/cmd/osi-edge#TestLSN50LinkedOutboxAndHistory",
+            "go:edge/go/cmd/osi-edge#TestLSN50AtomicSteps"
+          ]
         }
       ]
     },
