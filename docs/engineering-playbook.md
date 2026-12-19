@@ -102,7 +102,7 @@ failing test proves the change. Keeping it as a permanent test is a separate
 decision. A throwaway test or script that fails before the fix for the stated
 reason and passes after it is valid proof. Keep it as a regression test only when
 it guards a realistic failure that the existing checks miss. Always keep behaviour
-tests for a risk class and fail-closed guards, since they meet that bar. Delete the
+tests for a risk class and tests of fail-closed guards. Delete the
 rest once the proof is recorded. The PR records the command, its input, and the
 output before and after the fix, so a reviewer can reproduce the proof.
 `Tests kept: none` is a valid entry.
@@ -177,7 +177,7 @@ down where the next person will trip.
   independent oracle such as the legacy code path, a second implementation or a
   reference formula, and leave the recorded output out of the repository. Results
   and evidence JSON go in the PR body and stay out of the repository too. The 0.9
-  daily-scheduler extraction committed 6.5 MB of oracles, including two
+  daily-scheduler extraction committed 6.5 MB of recorded oracle output, including two
   byte-identical pairs of 1.3 MB and 1.6 MB files, one per Node-RED version.
 - **A guard proves only what it scans — its scope silently becomes the fix's scope.**
   A page-shell guard that globbed `src/pages` went green while the reported defect
@@ -314,7 +314,7 @@ A change is done when every item below holds.
   retention rule in `docs/superpowers/README.md` keeps them.
 - Every behaviour change has proof that failed before the change and passed after
   it, recorded in the PR so a reviewer can reproduce it.
-- Risk-class behaviour tests, fail-closed guards and regression tests for realistic
+- Risk-class behaviour tests, tests of fail-closed guards and regression tests for realistic
   failures the existing checks miss are kept.
 - Disposable repro is deleted.
 - No results or evidence JSON is committed.
