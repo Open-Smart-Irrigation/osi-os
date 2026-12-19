@@ -3,11 +3,21 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"log"
 	"net"
+	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+	"unicode/utf16"
+
+	"osi-edge/internal/jsdate"
+	"osi-edge/internal/jsvalue"
 
 	"github.com/chirpstack/chirpstack/api/go/v4/api"
 	"google.golang.org/grpc"
@@ -25,6 +35,8 @@ type loopbackRadio struct {
 	mu     sync.Mutex
 	frames [][]byte
 	lost   bool
+	// reject is the gRPC description of an InvalidArgument refusal.
+	reject string
 	// during runs inside the enqueue call, before the reply.
 	during func()
 }
@@ -51,6 +63,9 @@ func startLoopbackRadio(t *testing.T) *loopbackRadio {
 		}
 		if l.lost {
 			return nil, status.Error(codes.DeadlineExceeded, "test response lost")
+		}
+		if l.reject != "" {
+			return nil, status.Error(codes.InvalidArgument, l.reject)
 		}
 		return &api.EnqueueDeviceQueueItemResponse{Id: "6f1d1c2e-4b6a-4f7e-9c3a-2b1d0e9f8a7c"}, nil
 	}}
@@ -329,6 +344,242 @@ func TestSyncPendingDispatchValveRestartUncertain(t *testing.T) {
 	h.check(ackNine, "FAILED_RETRYABLE transport_pending")
 	if len(*published) != 2 || !strings.Contains((*published)[1], "transport_pending") {
 		t.Fatal(*published)
+	}
+}
+
+// crashRejectedGoSHA256 pins testdata/crash-rejected-go.json: one capture
+// of the Go writer's record in the crash state below, which
+// bound-parity.cjs feeds unchanged to the 0.9 ledger.
+const crashRejectedGoSHA256 = "1d11af0a78b9d8d7ade34a9a57a529f2033d8b537ea9319c3b0bc1834c638407"
+
+var crashISO = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
+
+// crashNormalize masks the writer's wall-clock stamps and the attempt
+// receipt's boot_id and uptime_ms. Stored JSON text is compared parsed,
+// with its key order.
+func crashNormalize(v jsvalue.Value, receipt bool) jsvalue.Value {
+	switch v.Kind {
+	case jsvalue.String:
+		s := v.MustString()
+		if crashISO.MatchString(s) {
+			return jsvalue.Str("<iso-ms>")
+		}
+		if p, err := jsvalue.Parse([]byte(s)); err == nil && (p.Kind == jsvalue.Object || p.Kind == jsvalue.Array) {
+			return jsvalue.Obj(jsvalue.Property("<json>", crashNormalize(p, false)))
+		}
+	case jsvalue.Array:
+		out := jsvalue.Arr()
+		for _, item := range v.List {
+			out.List = append(out.List, crashNormalize(item, false))
+		}
+		return out
+	case jsvalue.Object:
+		out := jsvalue.Obj()
+		for _, f := range v.Fields {
+			name := string(utf16.Decode(f.Key))
+			value := crashNormalize(f.Value, name == "attempt_receipt")
+			switch {
+			case receipt && name == "boot_id" && f.Value.Kind == jsvalue.String:
+				value = jsvalue.Str("<boot-id>")
+			case receipt && name == "uptime_ms" && f.Value.Kind == jsvalue.Number:
+				value = jsvalue.Str("<uint>")
+			}
+			out.Fields = append(out.Fields, jsvalue.Field{Key: f.Key, Value: value})
+		}
+		return out
+	}
+	return v
+}
+
+// crashRows reads every column of the rows for command 9 as stored.
+func crashRows(t *testing.T, b *backend, table string) jsvalue.Value {
+	t.Helper()
+	rows, err := b.db.QueryContext(t.Context(), "SELECT * FROM "+table+" WHERE command_id='9' ORDER BY rowid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := jsvalue.Arr()
+	for rows.Next() {
+		values := make([]any, len(cols))
+		args := make([]any, len(cols))
+		for i := range values {
+			args[i] = &values[i]
+		}
+		if err := rows.Scan(args...); err != nil {
+			t.Fatal(err)
+		}
+		row := jsvalue.Obj()
+		for i, col := range cols {
+			var v jsvalue.Value
+			switch x := values[i].(type) {
+			case nil:
+				v = jsvalue.Nil()
+			case int64:
+				v = jsvalue.Num(float64(x))
+			case float64:
+				v = jsvalue.Num(x)
+			case string:
+				v = jsvalue.Str(x)
+			default:
+				t.Fatalf("%s.%s stored as %T", table, col, x)
+			}
+			row.Fields = append(row.Fields, jsvalue.Property(col, v))
+		}
+		out.List = append(out.List, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// payloads returns the published bodies without their topics.
+func payloads(t *testing.T, published []string) []string {
+	t.Helper()
+	var out []string
+	for _, p := range published {
+		topic, body, ok := strings.Cut(p, " ")
+		if !ok || topic != "devices/"+jwrTestGateway+"/command_ack" {
+			t.Fatal("published", p)
+		}
+		out = append(out, body)
+	}
+	return out
+}
+
+// A STREGA enqueue refused before acceptance, with the ledger settle lost
+// (S5.4). The temp trigger fails the REJECTED_PERMANENT settle after the
+// expectation records the refusal, leaving the owner IN_PROGRESS. After a
+// restart, two redeliveries recover the rejection from that evidence, as
+// 0.9's provenRejection does, and nothing is resent. V1 and V3 are the
+// handled failure: the landed first answer (a keyless FAILED_RETRYABLE, or
+// the stored IN_PROGRESS detail when the gRPC text says "invalid") differs
+// from 0.9's FAILED error ACK (live-transport.js:433-459), a named
+// difference on the C3 list (R4). V2 is the crash state: no answer at all.
+func TestSyncPendingDispatchRejectedCrashWindow(t *testing.T) {
+	for _, variant := range []string{"V1 delivered", "V2 crash", "V3 invalid"} {
+		t.Run(variant, func(t *testing.T) {
+			h, radio, published := freshValveRig(t)
+			var logs bytes.Buffer
+			saved := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(saved)
+			radio.reject = "test rejected"
+			if variant == "V3 invalid" {
+				radio.reject = "invalid fPort"
+			}
+			historyRun(t, h.b, "CREATE TEMP TRIGGER crash_window BEFORE UPDATE OF result ON applied_commands WHEN NEW.result='REJECTED_PERMANENT' BEGIN SELECT RAISE(ABORT,'crash window'); END")
+			h.dispatchFresh(actorInput)
+
+			// First answer. "test rejected" holds none of the words
+			// classifyQueueResult reads (sync_ack_queue.go:51-55), so the
+			// landed answer is the keyless FAILED_RETRYABLE with the gRPC
+			// text and no transportPhase. V3's "invalid" makes it the stored
+			// IN_PROGRESS detail.
+			h.check("SELECT count(*) FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL", "1")
+			first := jwoTestParse(t, jwrDB(t, h.b, "SELECT payload_json FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL"))
+			if variant == "V3 invalid" {
+				if rainJSON(first) != jwrDB(t, h.b, "SELECT result_detail FROM applied_commands WHERE command_id='9'") ||
+					!stationString(first.Get("status"), "PENDING") || !stationString(first.Get("result"), "IN_PROGRESS") ||
+					first.Get("commandId").Kind != jsvalue.String || first.Get("eventUuid").Kind != jsvalue.Undefined {
+					t.Fatal("first answer", rainJSON(first))
+				}
+			} else if !stationString(first.Get("result"), "FAILED_RETRYABLE") || !stationString(first.Get("reason"), "test rejected") ||
+				!stationString(first.Get("detail"), "test rejected") || first.Get("transportPhase").Kind != jsvalue.Undefined ||
+				first.Get("effectKey").Kind != jsvalue.Undefined {
+				t.Fatal("first answer", rainJSON(first))
+			}
+			if got := payloads(t, *published); len(got) != 1 || got[0] != rainJSON(first) || radio.sent() != 1 {
+				t.Fatal("first publish", got, radio.sent())
+			}
+
+			// Durable evidence. IN_PROGRESS proves the trigger fired.
+			h.check("SELECT count(*) FROM applied_commands", "1")
+			h.check("SELECT result||' '||command_type||' '||device_eui||' '||effect_key||' '||originator FROM applied_commands WHERE command_id='9'",
+				"IN_PROGRESS VALVE_COMMAND "+dispatchDevice+" "+manualCloudKey+" "+grantAdmin)
+			h.check("SELECT count(*) FROM valve_actuation_expectations WHERE command_id='9'", "1")
+			h.check("SELECT effect_key||' '||reconciliation_state||' '||(observed_open_at IS NULL AND observed_close_at IS NULL) FROM valve_actuation_expectations WHERE command_id='9'",
+				manualCloudKey+" PENDING_OBSERVATION 1")
+			h.check(`SELECT typeof(device_eui) IN ('text','null') AND typeof(effect_key) IN ('text','null') AND typeof(reconciliation_state) IN ('text','null')
+ AND typeof(observed_open_at) IN ('text','null') AND typeof(observed_close_at) IN ('text','null') AND typeof(transport_json) IN ('text','null') FROM valve_actuation_expectations WHERE command_id='9'`, "1")
+			transport := jwoTestParse(t, jwrDB(t, h.b, "SELECT transport_json FROM valve_actuation_expectations WHERE command_id='9'"))
+			failedAt := transport.Get("failed_at")
+			if !stationString(transport.Get("phase"), "enqueue_rejected") || !stationString(transport.Get("failure_code"), "enqueue_rejected") || failedAt.Kind != jsvalue.String {
+				t.Fatal("evidence", rainJSON(transport))
+			}
+			if at, ok := jsdate.Parse(failedAt.MustString(), time.UTC); !ok || jsdate.ISOString(at) != failedAt.MustString() {
+				t.Fatal("failed_at", failedAt.MustString())
+			}
+			for _, name := range []string{"queue_id", "accepted_at", "unknown_at", "accepted"} {
+				if transport.Get(name).Kind != jsvalue.Undefined {
+					t.Fatal("acceptance marker", name, rainJSON(transport))
+				}
+			}
+			evidence := transportTables(t, h.b, true, "valve_actuation_expectations")
+
+			// Shape check against the pinned capture (S5.5).
+			live := jsvalue.Obj(jsvalue.Property("command", jwoTestParse(t, actorInput)), jsvalue.Property("before", jsvalue.Obj(
+				jsvalue.Property("applied_commands", crashRows(t, h.b, "applied_commands")),
+				jsvalue.Property("valve_actuation_expectations", crashRows(t, h.b, "valve_actuation_expectations")),
+				jsvalue.Property("command_ack_outbox", jsvalue.Arr()))))
+			fixture, err := os.ReadFile("testdata/crash-rejected-go.json")
+			if err != nil {
+				t.Fatalf("%v; capture:\n%s", err, rainJSON(live))
+			}
+			if sum := sha256.Sum256(fixture); hex.EncodeToString(sum[:]) != crashRejectedGoSHA256 {
+				t.Fatalf("fixture hash %x; capture:\n%s", sum, rainJSON(live))
+			}
+			if got, want := rainJSON(crashNormalize(live, false)), rainJSON(crashNormalize(jwoTestParse(t, strings.TrimSuffix(string(fixture), "\n")), false)); got != want {
+				t.Fatalf("writer shape changed\nlive    %s\nfixture %s", got, want)
+			}
+
+			// Interim redelivery: the first answer is still undelivered.
+			tables := transportSnapshot(t, h.b, true)
+			logs.Reset()
+			h.dispatchFresh(actorInput)
+			if !reflect.DeepEqual(tables, transportSnapshot(t, h.b, true)) || len(*published) != 1 || radio.sent() != 1 {
+				t.Fatal("interim redelivery changed state", *published, radio.sent())
+			}
+			if !strings.Contains(logs.String(), "foreign pending answer") {
+				t.Fatal("interim stop", logs.String())
+			}
+
+			switch variant {
+			case "V2 crash":
+				historyRun(t, h.b, "DELETE FROM command_ack_outbox WHERE command_id='9'")
+			default:
+				historyRun(t, h.b, "UPDATE command_ack_outbox SET delivered_at='2026-01-01T12:02:30.000Z' WHERE command_id='9'")
+			}
+			published = restartBackend(h.cycleRig)
+			radio.reject = ""
+			for range 2 {
+				h.dispatchFresh(actorInput)
+			}
+			got := payloads(t, *published)
+			if len(got) != 2 || got[0] != got[1] || radio.sent() != 1 {
+				t.Fatal("redeliveries", got, radio.sent())
+			}
+			ack := jwoTestParse(t, got[0])
+			if !stationString(ack.Get("result"), "REJECTED_PERMANENT") || !stationString(ack.Get("status"), "NACKED") ||
+				!stationString(ack.Get("transportPhase"), "enqueue_rejected") || !stationString(ack.Get("detail"), "STREGA enqueue failed before acceptance") ||
+				!stationString(ack.Get("reason"), "transport_pending") {
+				t.Fatal("recovered answer", got[0])
+			}
+			h.check("SELECT count(*) FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL", "1")
+			h.check("SELECT payload_json FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL", got[0])
+			h.check("SELECT result||' '||last_error FROM applied_commands WHERE command_id='9'", "REJECTED_PERMANENT transport_pending")
+			h.check("SELECT result_detail FROM applied_commands WHERE command_id='9'", got[0])
+			if !reflect.DeepEqual(evidence, transportTables(t, h.b, true, "valve_actuation_expectations")) {
+				t.Fatal("evidence changed")
+			}
+			// recordValveAcceptance runs only on ACCEPTED (valve_transport.go:511-517).
+			h.check("SELECT count(*) FROM actuator_log WHERE deveui='"+dispatchDevice+"'", "0")
+		})
 	}
 }
 

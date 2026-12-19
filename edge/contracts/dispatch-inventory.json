@@ -7122,11 +7122,14 @@
           ],
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncPendingDispatchCloudTimedRounded",
-            "go:edge/go/cmd/osi-edge#TestStregaOracleVectors"
+            "go:edge/go/cmd/osi-edge#TestStregaOracleVectors",
+            "go:edge/go/cmd/osi-edge#TestSyncBoundProvenRejection",
+            "go:edge/go/cmd/osi-edge#TestSyncPendingDispatchRejectedCrashWindow",
+            "go:edge/go/cmd/osi-edge#TestSyncBoundWriterParity"
           ],
           "status": "ok",
           "finding": "item 8e (EXP-KEY)",
-          "note": "0.9 reads the key in osi-command-ledger provenRejection, which turns a pending reservation into REJECTED_PERMANENT only when its key matches the ledger row; Go has no reader yet, so the column matters to a gateway downgraded to 0.9.",
+          "note": "0.9 reads the key in osi-command-ledger provenRejection, which turns a pending reservation into REJECTED_PERMANENT only when its key matches the ledger row. Since item 8f Go reads it in sync_bound_diagnostics.go provenRejection under the same conditions, called from uncertain() for an IN_PROGRESS owner only.",
           "order": 11,
           "effect": "enqueue"
         }

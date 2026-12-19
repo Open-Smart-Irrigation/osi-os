@@ -69,7 +69,9 @@ func TestSyncBoundWriterParity(t *testing.T) {
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
-	names := strings.Fields("mismatch open generic conflict missing keyless foreign pending timeout accepted rejected cross")
+	names := strings.Fields("mismatch open generic conflict missing keyless foreign pending timeout accepted rejected cross " +
+		"crash-rejected crash-rejected-unproven crash-rejected-twice crash-rejected-go " +
+		"crash-rejected-go-no-ms crash-rejected-go-snapshot-case crash-rejected-go-no-code crash-rejected-go-queue")
 	if len(cases) < 2 {
 		t.Fatal("missing unscoped captures", len(cases))
 	}
@@ -150,10 +152,12 @@ func (p parityCase) compare(t *testing.T, h *boundRig) {
 		js = "UNKNOWN"
 	case "accepted":
 		js, goResult = "APPLIED", "APPLIED"
-	case "rejected":
+	case "rejected", "crash-rejected", "crash-rejected-go":
 		js, goResult = "REJECTED_PERMANENT", "REJECTED_PERMANENT"
 	}
 	before := p.Before["applied_commands"][0]
+	// Only an unresolved owner is recovered; a settled one is replayed.
+	recovered := before["result"] == "IN_PROGRESS" || before["result"] == "UNKNOWN"
 	if js == "" {
 		if p.Answer != nil || !reflect.DeepEqual(before, p.Ledger) {
 			t.Fatal("JS refusal changed state")
@@ -192,7 +196,7 @@ func (p parityCase) compare(t *testing.T, h *boundRig) {
 	// An unresolved owner is answered with the delivery's correlation; a
 	// complete terminal answer is replayed exactly as stored
 	// (osi-command-ledger/index.js:186-190).
-	if goResult == "FAILED_RETRYABLE" {
+	if recovered {
 		if got["commandId"] != float64(9) {
 			t.Fatal(raw)
 		}
@@ -209,8 +213,18 @@ func (p parityCase) compare(t *testing.T, h *boundRig) {
 	if !reflect.DeepEqual(owners, transportTables(t, h.b, false, "applied_commands", "valve_actuation_expectations", "command_ack_outbox")) {
 		t.Fatal("transport changed")
 	}
-	if goResult == "FAILED_RETRYABLE" {
-		if got["reason"] != "transport_pending" || got["transportPhase"] != "UNKNOWN" {
+	if recovered {
+		// A proven rejection carries the stored phase
+		// (osi-command-ledger/index.js:295-323); anything else is unresolved.
+		phase, status, detail := any("UNKNOWN"), "FAILED_RETRYABLE", "STREGA transport owner is unresolved"
+		if goResult == "REJECTED_PERMANENT" {
+			var stored map[string]any
+			if json.Unmarshal([]byte(p.Before["valve_actuation_expectations"][0]["transport_json"].(string)), &stored) != nil {
+				t.Fatal("stored transport")
+			}
+			phase, status, detail = stored["phase"], "NACKED", "STREGA enqueue failed before acceptance"
+		}
+		if got["reason"] != "transport_pending" || got["transportPhase"] != phase || got["status"] != status || got["detail"] != detail {
 			t.Fatal(raw)
 		}
 		h.check("SELECT result_detail FROM applied_commands WHERE last_error='transport_pending'", raw)

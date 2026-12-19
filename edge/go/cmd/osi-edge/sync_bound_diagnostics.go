@@ -4,13 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"regexp"
 	"time"
 
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
-// Evidence explains an uncertain answer. It can never upgrade it to a
-// rejection. SQL faults still abort, including faults after the first row.
+// Evidence explains an uncertain answer. Only provenRejection, which copies
+// osi-command-ledger provenRejection (index.js:258-293 at de8abaa0), may turn
+// it into a rejection. SQL faults still abort, including faults after the
+// first row.
 func (c boundDelivery) diagnose(ctx context.Context, tx *farmConn, o boundOwner) error {
 	note := func(reason string) { log.Printf("ordinary command=%s uncertain: %s", c.id, reason) }
 	if !c.chronology(o.at) {
@@ -114,4 +118,67 @@ func (c boundDelivery) diagnose(ctx context.Context, tx *farmConn, o boundOwner)
 		note("pre-acceptance rejections only")
 	}
 	return nil
+}
+
+// 0.9's pattern. Through answerBound only the table arm is reachable:
+// diagnose() selects these columns first and aborts on a missing one.
+var missingTableOrColumn = regexp.MustCompile(`(?i)no such (table|column)`)
+
+// provenRejection returns enqueue_rejected or enqueue_failed_before_acceptance
+// only for 0.9's single, matching, unobserved, pre-acceptance record; any
+// other evidence returns "". Non-text keys and states read as NULL, as a
+// Buffer fails 0.9's strict compare.
+func (c boundDelivery) provenRejection(ctx context.Context, tx *farmConn, o boundOwner) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT device_eui,
+ CASE WHEN typeof(effect_key)='text' THEN effect_key END,
+ observed_open_at IS NULL AND observed_close_at IS NULL,
+ CASE WHEN typeof(reconciliation_state)='text' THEN reconciliation_state END,
+ transport_json
+ FROM valve_actuation_expectations WHERE command_id=? LIMIT 2`, o.id)
+	if err != nil {
+		if missingTableOrColumn.MatchString(err.Error()) {
+			return "", nil
+		}
+		return "", err
+	}
+	defer rows.Close()
+	var device, key, state, raw sql.NullString
+	var unobserved bool
+	count := 0
+	for rows.Next() {
+		count++
+		if err := rows.Scan(&device, &key, &unobserved, &state, &raw); err != nil {
+			return "", err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if count != 1 || !device.Valid || jsvalue.Upper(device.String) != jsvalue.Upper(o.device) ||
+		!key.Valid || key.String != o.key.String || state.String != "PENDING_OBSERVATION" || !unobserved || !raw.Valid {
+		return "", nil
+	}
+	v, err := jsvalue.Parse([]byte(raw.String))
+	if err != nil || v.Kind != jsvalue.Object {
+		return "", nil
+	}
+	phase, accepted, failedAt := v.Get("phase"), v.Get("accepted"), v.Get("failed_at")
+	if phase.Kind != jsvalue.String ||
+		nullish(accepted).Kind != jsvalue.Null && (accepted.Kind != jsvalue.Boolean || accepted.Bool) ||
+		nullish(v.Get("queue_id")).Kind != jsvalue.Null || nullish(v.Get("accepted_at")).Kind != jsvalue.Null ||
+		nullish(v.Get("unknown_at")).Kind != jsvalue.Null ||
+		!stationString(v.Get("failure_code"), phase.MustString()) || failedAt.Kind != jsvalue.String {
+		return "", nil
+	}
+	if at, ok := jsdate.Parse(failedAt.MustString(), time.UTC); !ok || jsdate.ISOString(at) != failedAt.MustString() {
+		return "", nil
+	}
+	if s := v.Get("effect_snapshot"); nullish(s).Kind != jsvalue.Null && !stationString(s.Get("device_eui"), o.device) {
+		return "", nil
+	}
+	switch p := phase.MustString(); p {
+	case "enqueue_rejected", "enqueue_failed_before_acceptance":
+		return p, nil
+	}
+	return "", nil
 }

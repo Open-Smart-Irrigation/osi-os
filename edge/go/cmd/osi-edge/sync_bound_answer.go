@@ -270,14 +270,24 @@ func (c boundDelivery) uncertain(ctx context.Context, tx *farmConn, o boundOwner
 	if err := c.diagnose(ctx, tx, o); err != nil {
 		return none, err
 	}
+	result, phase, detail := "FAILED_RETRYABLE", "UNKNOWN", "STREGA transport owner is unresolved"
+	if o.result == "IN_PROGRESS" { // 0.9 replayDelivery recovers IN_PROGRESS only (index.js:328)
+		proven, err := c.provenRejection(ctx, tx, o)
+		if err != nil {
+			return none, err
+		}
+		if proven != "" {
+			result, phase, detail = "REJECTED_PERMANENT", proven, "STREGA enqueue failed before acceptance"
+		}
+	}
 	p, s := jsvalue.Property, jsvalue.Str
 	applied := none
 	if _, err := time.Parse(time.RFC3339Nano, o.at); err == nil {
 		applied = s(o.at)
 	}
-	ack := c.correlate(jsvalue.Obj(p("status", s("FAILED_RETRYABLE")), p("result", s("FAILED_RETRYABLE")), p("appliedAt", applied), p("appliedSyncVersion", none), p("duplicate", jsvalue.Bool(false)), p("reason", s("transport_pending")), p("detail", s("STREGA transport owner is unresolved")), p("transportPhase", s("UNKNOWN"))))
-	r, err := tx.ExecContext(ctx, `UPDATE applied_commands SET result='FAILED_RETRYABLE',result_detail=?,last_error='transport_pending'
- WHERE command_id=? AND result=? AND command_type=? AND device_eui=? AND effect_key=? AND binding_hash IS NULL AND intent_hash IS NULL`, rainJSON(ack), c.id, o.result, c.kind, c.device, c.key)
+	ack := c.correlate(jsvalue.Obj(p("status", s(ledgerReplayStatus(result))), p("result", s(result)), p("appliedAt", applied), p("appliedSyncVersion", none), p("duplicate", jsvalue.Bool(false)), p("reason", s("transport_pending")), p("detail", s(detail)), p("transportPhase", s(phase))))
+	r, err := tx.ExecContext(ctx, `UPDATE applied_commands SET result=?,result_detail=?,last_error='transport_pending'
+ WHERE command_id=? AND result=? AND command_type=? AND device_eui=? AND effect_key=? AND binding_hash IS NULL AND intent_hash IS NULL`, result, rainJSON(ack), c.id, o.result, c.kind, c.device, c.key)
 	if err != nil {
 		return none, err
 	}

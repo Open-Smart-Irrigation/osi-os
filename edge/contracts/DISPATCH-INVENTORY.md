@@ -96,7 +96,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-89 entries, 537 checks: 537 ok, 0 open. Probes: 443 scenario (parity), 328 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+89 entries, 537 checks: 537 ok, 0 open. Probes: 443 scenario (parity), 331 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 ## Entries
 
@@ -931,7 +931,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:217`. Effects: enqueue, flush
 | 8 | — | [flush] Unclaim sends the prepared lifecycle clear only while its revision holds, and reports transport_required or the pending revision when it cannot send | `NR/osi-valve-control/push.js:687` | `GO/valve_plan_lifecycle.go:471` | `go:GO#TestSyncPendingStockUnclaimTransport`<br>`go:GO#TestSyncPendingStockUnclaim` | ok |
 | 9 | — | [enqueue] Policy upsert, pause and retry send their prepared revision after the commit, and a qualification refusal answers FAILED_RETRYABLE qualification_unavailable with no send | `NR/osi-valve-control/push.js:1446` | `GO/sync_policy_command.go:243` | `go:GO#TestSyncPendingStockRetryTransport`<br>`go:GO#TestSyncPendingStockPauseTransport`<br>`go:GO#TestSyncPendingStockQualification` | ok |
 | 10 | — | [enqueue] R1: a cloud timed open (VALVE_COMMAND, OPEN_FOR_DURATION, SET_STREGA_TIMED_ACTION) sends only a SELF_CLOSING_OPEN on port 2 whose encoded seconds equal ceil(s/60) x 60; anything else is command_mutated before any write or radio call *The guard bounds the delivered seconds to 1..255 minutes, so a stock delivery always matches; the check catches a frame or duration changed between the bound answer and the encoder.* | `NR/osi-valve-control/live-transport.js:298` | `GO/valve_transport.go:341` | `go:GO#TestValveTimedOpenMutated`<br>`go:GO#TestValveTimedOpenMutatedDispatch`<br>`go:GO#TestSyncPendingDispatchFreshValve`<br>`go:GO#TestSyncPendingDispatchCloudTimedRounded` | ok |
-| 11 | — | [enqueue] The reservation of a cloud timed open stores the command's effect key, else NULL; a local route or schedule stores NULL *0.9 reads the key in osi-command-ledger provenRejection, which turns a pending reservation into REJECTED_PERMANENT only when its key matches the ledger row; Go has no reader yet, so the column matters to a gateway downgraded to 0.9.* | `NR/osi-valve-control/dispatch.js:620` | `GO/valve_transport.go:469` | `go:GO#TestSyncPendingDispatchCloudTimedRounded`<br>`go:GO#TestStregaOracleVectors` | ok |
+| 11 | — | [enqueue] The reservation of a cloud timed open stores the command's effect key, else NULL; a local route or schedule stores NULL *0.9 reads the key in osi-command-ledger provenRejection, which turns a pending reservation into REJECTED_PERMANENT only when its key matches the ledger row. Since item 8f Go reads it in sync_bound_diagnostics.go provenRejection under the same conditions, called from uncertain() for an IN_PROGRESS owner only.* | `NR/osi-valve-control/dispatch.js:620` | `GO/valve_transport.go:469` | `go:GO#TestSyncPendingDispatchCloudTimedRounded`<br>`go:GO#TestStregaOracleVectors`<br>`go:GO#TestSyncBoundProvenRejection`<br>`go:GO#TestSyncPendingDispatchRejectedCrashWindow`<br>`go:GO#TestSyncBoundWriterParity` | ok |
 
 ### sync-pending-device-flags
 
