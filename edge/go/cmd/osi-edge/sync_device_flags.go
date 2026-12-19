@@ -51,10 +51,16 @@ func (b *backend) applyDeviceFlags(ctx context.Context, cmd jsvalue.Value, a dev
 	}
 	stamp := jsdate.ISOString(a.now())
 	b.writes.RLock()
-	_, err = b.db.ExecContext(ctx, `UPDATE devices SET dendro_enabled=?,temp_enabled=?,rain_gauge_enabled=?,
+	err = b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+		if err := checkCommandPeer(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE devices SET dendro_enabled=?,temp_enabled=?,rain_gauge_enabled=?,
 flow_meter_enabled=?,is_reference_tree=?,gateway_device_eui=?,updated_at=?,sync_version=? WHERE deveui=?`,
-		flag("dendroEnabled"), flag("tempEnabled"), flag("rainGaugeEnabled"), flag("flowMeterEnabled"),
-		flag("isReferenceTree"), jsvalue.Upper(gateway), stamp, stored, device)
+			flag("dendroEnabled"), flag("tempEnabled"), flag("rainGaugeEnabled"), flag("flowMeterEnabled"),
+			flag("isReferenceTree"), jsvalue.Upper(gateway), stamp, stored, device)
+		return err
+	})
 	b.writes.RUnlock()
 	if err != nil {
 		return err

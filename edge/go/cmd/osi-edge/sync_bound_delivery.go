@@ -162,8 +162,10 @@ func (c *boundDelivery) admit() error {
 	return nil
 }
 
-// answerBoundDelivery has no registered caller. Even a genuine miss returns
-// an error and grants no authority to send. Never publish a speculative ACK.
+// answerBoundDelivery is called by dispatchPolledItem for the bound kinds.
+// Even a genuine miss returns an error and grants no authority to send.
+// Never publish a speculative ACK. A changed peer or account generation of a
+// dispatched command returns errCommandPeerChanged, which stops the poll.
 func (b *backend) answerBoundDelivery(ctx context.Context, poll boundPoll, now time.Time) (ack jsvalue.Value, err error) {
 	c := boundDelivery{boundPoll: poll, now: now}
 	defer func() {
@@ -173,6 +175,8 @@ func (b *backend) answerBoundDelivery(ctx context.Context, poll boundPoll, now t
 			switch {
 			case errors.As(err, &stop):
 				log.Printf("ordinary command=%s stopped: %s", c.id, stop)
+			case errors.Is(err, errCommandPeerChanged):
+				log.Printf("ordinary command=%s stopped: %v", c.id, err)
 			case errors.Is(err, errBoundMiss):
 				log.Printf("ordinary command=%s fresh miss", c.id)
 			default:

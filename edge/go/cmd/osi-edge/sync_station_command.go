@@ -163,6 +163,9 @@ func (c stationCommand) attempt(ctx context.Context, b *backend, held map[string
 	var decision stationDecision
 	err = b.db.withImmediateTx(ctx, func(tx *farmConn) (err error) {
 		defer jsvalue.CatchConversion(&err)
+		if err := checkCommandPeer(ctx, tx); err != nil {
+			return err
+		}
 		check, err := c.linkTx(ctx, tx)
 		if err != nil {
 			return err

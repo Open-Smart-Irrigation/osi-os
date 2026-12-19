@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"osi-edge/internal/auth"
@@ -34,6 +35,8 @@ type backend struct {
 	watermarkWrites  bool
 	// Explicit outbox cycles share one lease per backend.
 	outboxDelivery outboxDelivery
+	// fences: per-job and account generations (sync_fences.go).
+	fences         syncFences
 	accountChanges *accountChanges
 	// cloudJobs runs the eight cloud timers; set by runActive only.
 	cloudJobs   *cloudJobs
@@ -55,6 +58,13 @@ type backend struct {
 	recordPolicy        func(policyIntent) jsvalue.Value
 	policyQualification func(jsvalue.Value) jsvalue.Value
 	fan                 fanControl
+	// systemReboot is the guarded reboot action (reboot.go). runActive sets
+	// it from deviceReboot, which leaves it nil under Go tests, test hooks,
+	// an alternate data root and off OpenWrt; tests inject a double.
+	// rebootsScheduled counts the delayed reboots started: one per
+	// committed REBOOT command ID.
+	systemReboot     func()
+	rebootsScheduled atomic.Int64
 	// healthSampling lets the sample tick read procfs and sysfs and store a
 	// gateway health row; the zero value samples nothing. healthError is the
 	// last failed write already logged.

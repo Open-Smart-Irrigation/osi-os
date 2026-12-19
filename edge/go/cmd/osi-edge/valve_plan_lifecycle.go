@@ -90,17 +90,31 @@ func validLifecycleSchedule(row, eui jsvalue.Value) bool {
 }
 
 func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value, now time.Time) error {
+	_, failure, err := b.sendLifecycleClearResult(ctx, eui, control, rows, now)
+	if err != nil {
+		return errors.Join(failure, err)
+	}
+	return failure
+}
+
+// sendLifecycleClearResult is the body of push.js
+// sendPreparedLifecycleClearLocked. It returns the 0.9 result object, the
+// transport failure the timers report as an error, and any storage error.
+func (b *backend) sendLifecycleClearResult(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value, now time.Time) (jsvalue.Value, error, error) {
+	p := jsvalue.Property
+	var none jsvalue.Value
 	if err := validatePlanControl(control); err != nil {
-		return err
+		return none, nil, err
 	}
 	lifecycle := control.Get("lifecycle_clear")
 	revision := control.Get("desired_revision")
+	obsolete := jsvalue.Obj(p("obsolete", jsvalue.Bool(true)), p("sent", jsvalue.Num(0)), p("revision", revision))
 	if control.Get("mode").MustString() != "LIFECYCLE_CLEAR" || lifecycle.Get("state").MustString() == "SUPERSEDED" {
-		return nil
+		return obsolete, nil, nil
 	}
 	bindingOK, err := lifecycleValveBindingMatches(ctx, b.db, eui, lifecycle)
 	if err != nil {
-		return err
+		return none, nil, err
 	}
 	ids := control.Get("required_push_ids").List
 	rowsValid := len(rows) == len(ids)
@@ -114,29 +128,42 @@ func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con
 		reason := "binding_changed"
 		if bindingOK {
 			reason = "required_push_set_changed"
+			obsolete.Set(p("invalidRequiredSet", jsvalue.Bool(true)))
 		}
-		return b.supersedeLifecycleClear(ctx, eui, control, rows, reason, now)
+		return obsolete, nil, b.supersedeLifecycleClear(ctx, eui, control, rows, reason, now)
 	}
 
 	if !slices.ContainsFunc(rows, clearPlanPushClaimable) {
-		return nil
+		return jsvalue.Obj(p("sent", jsvalue.Num(0)), p("revision", revision), p("nothingToSend", jsvalue.Bool(true)),
+			p("readiness", zoneFallback(control.Get("readiness"), jsvalue.Nil()))), nil, nil
 	}
 
 	// Preserve stored required-push order across restarts.
 	orderRequiredPlanRows(rows, ids)
 	conflict, err := b.planConversionConflict(ctx, eui, now)
 	if err != nil {
-		return err
+		return none, nil, err
 	}
 	blocked, err := planBlockingObservation(ctx, b.db, eui)
 	if err != nil {
-		return err
+		return none, nil, err
 	}
 	uncertain := slices.ContainsFunc(rows, func(row jsvalue.Value) bool {
 		_, uncertain := planClearEvidence(row)
 		return uncertain
 	})
-	if !conflict.Truthy() && !blocked && !uncertain {
+	var flushed jsvalue.Value
+	switch {
+	case conflict.Truthy(), blocked, uncertain:
+		phase := "SKIPPED_UNCERTAIN_TRANSPORT"
+		if conflict.Truthy() {
+			phase = "SKIPPED_ACTIVE_OWNER"
+		} else if blocked {
+			phase = "SKIPPED_PENDING_OBSERVATION"
+		}
+		flushed = jsvalue.Obj(p("ok", jsvalue.Bool(true)), p("skipped", jsvalue.Bool(true)), p("phase", jsvalue.Str(phase)),
+			p("conflict", zoneFallback(conflict, jsvalue.Nil())))
+	default:
 		var unfinished jsvalue.Value
 		for _, intent := range slices.Backward(control.Get("flushes").List) {
 			if intent.Get("flush_id").Truthy() && !planFlushComplete(intent) {
@@ -146,47 +173,62 @@ func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con
 		}
 		flush, err := b.executePlanFlush(ctx, eui, "lifecycle_clear", unfinished, now)
 		if err != nil {
-			return err
+			return none, nil, err
 		}
 		tx, err := b.db.BeginTx(ctx, nil)
 		if err != nil {
-			return err
+			return none, nil, err
 		}
 		defer tx.Rollback()
 		if err := supersedePlanClock(ctx, tx, eui, planFlushResult{id: flush.id}); err != nil {
-			return err
+			return none, nil, err
 		}
 		if err := tx.Commit(); err != nil {
-			return err
+			return none, nil, err
 		}
 		control, err = loadValveControl(ctx, b.db, eui)
 		if err != nil {
-			return err
+			return none, nil, err
 		}
+		flushed = flush.wire()
 		if !flush.ok {
-			p := jsvalue.Property
 			detail := ""
 			if flush.problem != nil {
 				detail = flush.problem.Error()
 			}
-			control.Set(p("readiness", planClearReadiness(revision, "FAILED", "flush_failed")))
+			readiness := planClearReadiness(revision, "FAILED", "flush_failed")
+			control.Set(p("readiness", readiness))
 			control.Set(p("flush_failure", jsvalue.Obj(p("flush_id", jsvalue.Str(flush.id)),
 				p("phase", jsvalue.Str("UNKNOWN")), p("error", jsvalue.Str(detail)))))
-			return errors.Join(flush.failure(), b.savePlanControl(ctx, eui, control))
+			return jsvalue.Obj(p("sent", jsvalue.Num(0)), p("revision", revision), p("flush", flushed), p("readiness", readiness)),
+				flush.failure(), b.savePlanControl(ctx, eui, control)
 		}
 	}
 	current, err := loadValveControl(ctx, b.db, eui)
-	if err != nil || current.Get("desired_revision").MustString() != revision.MustString() {
-		return err
+	if err != nil {
+		return none, nil, err
+	}
+	if current.Get("desired_revision").MustString() != revision.MustString() {
+		return obsolete, nil, nil
 	}
 	bindingOK, err = lifecycleValveBindingMatches(ctx, b.db, eui, lifecycle)
 	if err != nil {
-		return err
+		return none, nil, err
 	}
 	if !bindingOK {
-		return b.supersedeLifecycleClear(ctx, eui, current, rows, "binding_changed", now)
+		return obsolete, nil, b.supersedeLifecycleClear(ctx, eui, current, rows, "binding_changed", now)
 	}
-	return b.sendPlanClearRows(ctx, eui, current, rows)
+	results, failure, err := b.sendPlanClearRowsResult(ctx, eui, current, rows)
+	if err != nil {
+		return none, nil, err
+	}
+	stored, err := loadValveControl(ctx, b.db, eui)
+	if err != nil {
+		return none, nil, err
+	}
+	return jsvalue.Obj(p("sent", jsvalue.Num(float64(len(results)))), p("revision", revision), p("flush", flushed),
+		p("results", jsvalue.Arr(results...)), p("readiness", zoneFallback(stored.Get("readiness"), jsvalue.Nil())),
+		p("blocked", jsvalue.Bool(conflict.Truthy() || blocked))), failure, nil
 }
 
 func readPlanBindingRow(ctx context.Context, db scheduleQueryer, query string, key jsvalue.Value) (jsvalue.Value, error) {
@@ -421,4 +463,33 @@ func lifecycleScheduleSort(rows []jsvalue.Value) {
 	for i := range list {
 		rows[i] = list[i].row
 	}
+}
+
+// sendPreparedLifecycleClear is push.js sendPreparedLifecycleClearLocked for
+// a clear the request committed: a revision that is no longer the stored
+// lifecycle clear is obsolete. The caller holds the valve writer.
+func (b *backend) sendPreparedLifecycleClear(ctx context.Context, eui string, revision jsvalue.Value, now time.Time) (jsvalue.Value, error) {
+	p := jsvalue.Property
+	obsolete := jsvalue.Obj(p("obsolete", jsvalue.Bool(true)), p("sent", jsvalue.Num(0)), p("revision", revision))
+	control, err := loadValveControl(ctx, b.db, eui)
+	if err == nil {
+		err = validatePlanControl(control)
+	}
+	if err != nil {
+		return jsvalue.Value{}, err
+	}
+	ids := control.Get("required_push_ids")
+	if control.Get("mode").MustString() != "LIFECYCLE_CLEAR" || !revision.Truthy() ||
+		!planSameRevision(control.Get("desired_revision"), revision) || len(ids.List) == 0 {
+		return obsolete, nil
+	}
+	if chirpstackClientConfigError() != nil {
+		return jsvalue.Value{}, errors.New("transport_required")
+	}
+	rows, err := requiredPlanRows(ctx, b.db, eui, ids)
+	if err != nil {
+		return jsvalue.Value{}, err
+	}
+	result, _, err := b.sendLifecycleClearResult(ctx, eui, control, rows, now)
+	return result, err
 }

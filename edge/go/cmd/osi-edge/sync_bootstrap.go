@@ -23,22 +23,17 @@ func bootstrapFailure(at time.Time, code int, message string) jsvalue.Value {
 		jsvalue.Property("message", jsvalue.Str(message)), jsvalue.Property("statusCode", status))))
 }
 
-// Explicit offline invocation on a preconfigured installation only. As in
-// refresh, a waiting delivery is returned to the caller on lease release.
+// Explicit offline invocation on a preconfigured installation only. It takes
+// no delivery lease and leaves an outbox follow-up to the outbox. It shares
+// the bootstrap generation with the timer: the newer run fences the older.
 func (b *backend) runSyncBootstrap(ctx context.Context, tr http.RoundTripper, clock func() time.Time, prior jsvalue.Value) (result outboxResult, err error) {
 	if tr == nil || prior.Get("gatewayMigrationPaused").Truthy() || prior.Get("gatewayMigrationInProgress").Truthy() || prior.Get("gatewayMigrationPendingBootstrap").Truthy() {
 		return result, nil
 	}
-	d := &b.outboxDelivery
-	gen := d.claim(clock(), false)
-	if gen == 0 {
-		return result, nil
-	}
-	defer d.release(gen, &result)
-	return b.bootstrapCycle(ctx, tr, clock, prior, gen, readRefreshTarget)
+	return b.bootstrapCycle(ctx, tr, clock, prior, b.fences.start("sync-bootstrap"), readRefreshTarget)
 }
 
-// runTimerBootstrap is Build Cloud Bootstrap on its timer. Under the
+// runTimerBootstrap is Build Cloud Bootstrap on its timer, without the
 // delivery lease: a linked target first (an unlinked gateway writes
 // nothing), then the stable identity and the gateway migration preflight,
 // then the snapshot for the current peer. A paused or pending migration is
@@ -47,12 +42,7 @@ func (b *backend) runTimerBootstrap(ctx context.Context, tr http.RoundTripper, c
 	if tr == nil {
 		return result, nil
 	}
-	d := &b.outboxDelivery
-	gen := d.claim(clock(), false)
-	if gen == 0 {
-		return result, nil
-	}
-	defer d.release(gen, &result)
+	fence := b.fences.start("sync-bootstrap")
 	linked, err := bootstrapLinked(ctx, b.db)
 	if err != nil {
 		return result, errors.New("bootstrap target lookup failed")
@@ -71,7 +61,7 @@ func (b *backend) runTimerBootstrap(ctx context.Context, tr http.RoundTripper, c
 		result.patch = overlayPatch(prep.state, bootstrapFailure(clock(), 503, "Gateway migration failed"))
 		return result, errors.New("bootstrap gateway migration failed")
 	}
-	result, err = b.bootstrapCycle(ctx, tr, clock, prep.state, gen, readBootstrapTarget)
+	result, err = b.bootstrapCycle(ctx, tr, clock, prep.state, fence, readBootstrapTarget)
 	result.patch = overlayPatch(prep.state, result.patch)
 	return result, err
 }
@@ -130,7 +120,7 @@ func readBootstrapTarget(ctx context.Context, db farmReadQueries) (refreshTarget
 // bootstrapCycle builds, sends and marks one bootstrap for the peer that
 // read returns, read again before the request and inside the mark
 // transaction.
-func (b *backend) bootstrapCycle(ctx context.Context, tr http.RoundTripper, clock func() time.Time, prior jsvalue.Value, gen uint64, read func(context.Context, farmReadQueries) (refreshTarget, error)) (result outboxResult, err error) {
+func (b *backend) bootstrapCycle(ctx context.Context, tr http.RoundTripper, clock func() time.Time, prior jsvalue.Value, fence jobFence, read func(context.Context, farmReadQueries) (refreshTarget, error)) (result outboxResult, err error) {
 	d := &b.outboxDelivery
 	now := clock()
 	var target refreshTarget
@@ -153,15 +143,13 @@ func (b *backend) bootstrapCycle(ctx context.Context, tr http.RoundTripper, cloc
 	if len(data) == 0 {
 		return result, nil
 	}
-	// Building a large history can outlive the lease or an account change.
+	// Building a large history can outlive a newer bootstrap or an account
+	// change.
 	current, err := read(ctx, b.db)
 	if err != nil {
 		return result, errors.New("bootstrap peer lookup failed")
 	}
-	d.mu.Lock()
-	active := gen == d.generation
-	d.mu.Unlock()
-	if !active || current != target {
+	if !fence.current() || current != target {
 		return result, nil
 	}
 	endpoint := strings.TrimSuffix(jsvalue.Trim(target.url), "/") + "/api/v1/sync/edge/bootstrap"
@@ -175,7 +163,7 @@ func (b *backend) bootstrapCycle(ctx context.Context, tr http.RoundTripper, cloc
 	defer d.mu.Unlock()
 	stamp := clock()
 	stale := func() jsvalue.Value { return bootstrapFailure(stamp, 409, "Bootstrap response context is stale") }
-	if gen != d.generation {
+	if !fence.current() {
 		result.patch = stale()
 		return result, nil
 	}

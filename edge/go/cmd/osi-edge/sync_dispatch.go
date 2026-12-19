@@ -173,6 +173,11 @@ func (b *backend) dispatchWithWriters(ctx context.Context, peer dispatchPeer, c 
 	}
 	var queued, invalidate bool
 	err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+		// A dispatched command also needs the poll's account generation;
+		// a change stops the poll (no-op outside a dispatched command).
+		if e := checkCommandPeer(ctx, tx); e != nil {
+			return e
+		}
 		current, e := readRefreshTarget(ctx, tx)
 		if e != nil || dispatchPeerOf(current) != peer {
 			return e

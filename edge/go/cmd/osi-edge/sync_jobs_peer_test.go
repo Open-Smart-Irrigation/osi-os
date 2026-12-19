@@ -246,15 +246,33 @@ func TestCloudOutboxFollowUp(t *testing.T) {
 		t.Fatalf("posts=%d bodies=%v after %v", len(posts), bodies, time.Since(start))
 	}
 
-	// Another job holding the lease hands the follow-up back on release.
+	// Only the outbox owns its follow-up: another job neither takes nor
+	// drains it, and the next successful outbox mark does.
 	h.seed("third")
-	h.b.outboxDelivery.mu.Lock()
-	h.b.outboxDelivery.follow = true
-	h.b.outboxDelivery.mu.Unlock()
+	d := &h.b.outboxDelivery
+	d.mu.Lock()
+	d.follow = true
+	d.mu.Unlock()
 	if err := h.tick("command-ack-flush"); err != nil {
 		t.Fatal(err)
 	}
+	d.mu.Lock()
+	kept := d.follow
+	d.mu.Unlock()
+	if !kept {
+		t.Fatal("the ACK flush drained the outbox follow-up")
+	}
+	h.check("SELECT count(*) FROM sync_outbox WHERE event_uuid='third' AND delivered_at IS NULL", "1")
+	if err := h.tick("sync-outbox-flush"); err != nil {
+		t.Fatal(err)
+	}
 	h.check("SELECT count(*) FROM sync_outbox WHERE event_uuid='third' AND delivered_at IS NOT NULL", "1")
+	d.mu.Lock()
+	kept = d.follow
+	d.mu.Unlock()
+	if kept {
+		t.Fatal("the outbox kept its drained follow-up")
+	}
 }
 
 // GET sync state reads the cloud timers' sync_state as Build Sync State

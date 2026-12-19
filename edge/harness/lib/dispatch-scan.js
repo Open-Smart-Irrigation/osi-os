@@ -110,7 +110,15 @@ const CHIRPSTACK_READ = /^(Get|List)\w*Request$/;
 // Effects the static scan proves. Other effect names in the inventory
 // (valve-state, actuator-log, ...) are descriptive and not cross-checked.
 const SINK_EFFECTS = ['enqueue', 'flush', 'device-create', 'device-keys', 'device-update', 'device-delete', 'provision',
-  'cloud-mqtt', 'local-mqtt', 'outbox', 'history', 'hold-file', 'file-write'];
+  'cloud-mqtt', 'local-mqtt', 'outbox', 'history', 'hold-file', 'file-write', 'reboot'];
+
+// The one reboot site: scheduleReboot arms the guarded executor with
+// time.AfterFunc (reboot.go). The scan follows neither the timer nor the func
+// field the executor is bound to, so the arming call is the sink, matched
+// exactly and nowhere else. TestRebootExecutorSingleSite pins the rest: only
+// reboot.go names or runs /sbin/reboot, and main.go binds the executor once.
+const REBOOT_SITE = { file: 'edge/go/cmd/osi-edge/reboot.go', func: 'scheduleReboot',
+  re: /\btime\.AfterFunc\s*\(\s*rebootDelay\s*,\s*b\.systemReboot\s*\)/g };
 
 // Effects with no Go sink today. A hit means Go started doing something
 // Node-RED's boundary list has no row for. local-mqtt left the list with the
@@ -183,6 +191,10 @@ function sinksIn(fn, tables, problems) {
     if (fn.pkg !== pkg) continue;
     re.lastIndex = 0;
     while ((m = re.exec(body))) add('file-write', 'uci ' + m[1], m.index);
+  }
+  if (fn.pkg === 'main') {
+    REBOOT_SITE.re.lastIndex = 0;
+    while ((m = REBOOT_SITE.re.exec(body))) add('reboot', 'time.AfterFunc(rebootDelay, b.systemReboot)', m.index);
   }
   // SQL: whole-body matching, since statements span lines.
   const sqlRe = /\b(INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+["`]?(\w+)\b/gi;
@@ -873,6 +885,9 @@ function scan(files, schemaSql, shared = [], { canary = true, module = null } = 
       if (!sinkSites.some((x) => x.sink.startsWith('uci ') && parsed.some((f) => f.file === x.file && f.pkg === pkg))) problems.push(`canary: UCI write pattern ${re} for package ${pkg} matched no Go site; the pattern in edge/harness/lib/dispatch-scan.js is probably stale`);
     }
   }
+  const reboots = sinkSites.filter((s) => s.effect === 'reboot');
+  const strayReboots = reboots.filter((s) => s.file !== REBOOT_SITE.file || s.func !== REBOOT_SITE.func);
+  if (reboots.length > 1 || strayReboots.length) problems.push(`reboot: ${reboots.length} arming site(s) (${reboots.map((s) => s.file + ':' + s.line + ' ' + s.func).join(', ')}); only ${REBOOT_SITE.func} in ${REBOOT_SITE.file} may arm the reboot executor`);
   for (const effect of SINK_EFFECTS) {
     const n = sinkSites.filter((s) => s.effect === effect).length;
     if (EXPECTED_ABSENT.includes(effect)) {

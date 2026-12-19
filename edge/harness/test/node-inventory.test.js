@@ -546,6 +546,20 @@ test('cli: malformed flows, a non-array flows and input evaluate cannot read exi
   }
 });
 
+test('deferred cloud commands block release until the last row closes', () => {
+  const row = { commandType: 'FORCE_EDGE_SYNC', source: 'de8abaa0:command-routing.js:270', owner: 'force sync', interim: 'pending' };
+  const rows = [row, { ...row, commandType: 'SET_KIWI_INTERVAL', owner: 'item 8' }];
+  assert.deepStrictEqual(cli.deferredFailures(rows, false), []);
+  assert.deepStrictEqual(cli.deferredFailures(rows, true), [
+    'release: deferred command FORCE_EDGE_SYNC (force sync)',
+    'release: deferred command SET_KIWI_INTERVAL (item 8)',
+  ]);
+  assert.deepStrictEqual(cli.deferredFailures([], true), []);
+  for (const bad of [undefined, {}, [null], [row, row], [{ ...row, source: 'no line' }], [{ ...row, owner: '' }], [{ ...row, interim: ' ' }]]) {
+    assert.throws(() => cli.deferredFailures(bad, false), /dispatch inventory|duplicate deferred/);
+  }
+});
+
 // ---- The committed list --------------------------------------------------
 
 const LIST = JSON.parse(fs.readFileSync(path.join(__dirname, '../node-inventory-gaps.json'), 'utf8'));

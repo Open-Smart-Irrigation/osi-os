@@ -138,6 +138,9 @@ func (b *backend) guardedLifecycleAckTx(ctx context.Context, held map[string]str
 	}
 	err := b.db.withImmediateTx(ctx, func(tx *farmConn) (err error) {
 		defer jsvalue.CatchConversion(&err)
+		if err := checkCommandPeer(ctx, tx); err != nil {
+			return err
+		}
 		if guard != nil {
 			if err := guard(tx); err != nil {
 				return err
@@ -207,7 +210,7 @@ func (b *backend) applyScheduleCommand(ctx context.Context, cmd jsvalue.Value, a
 			break
 		}
 	}
-	if errors.Is(err, errAckProtected) || errors.Is(err, errScheduleOwner) {
+	if errors.Is(err, errAckProtected) || errors.Is(err, errScheduleOwner) || errors.Is(err, errCommandPeerChanged) {
 		return err
 	}
 	if err != nil {

@@ -49,7 +49,25 @@ func (h *boundRig) answer(result string) jsvalue.Value {
 	if err != nil || !stationString(ack.Get("result"), result) {
 		h.t.Fatalf("want %s, got %s %v", result, rainJSON(ack), err)
 	}
-	for _, key := range []string{"commandId", "eventUuid", "aggregateType", "aggregateKey", "commandType", "effectKey"} {
+	correlated := []string{"commandId", "eventUuid", "aggregateType", "aggregateKey", "commandType", "effectKey"}
+	if ack.Get("duplicate").Bool {
+		// A ledger replay (replayAck) carries the poll's commandId,
+		// commandType and effectKey; the other correlation fields come only
+		// from the stored owner facts.
+		var detail string
+		if err := h.b.db.QueryRow(`SELECT result_detail FROM applied_commands WHERE command_id='9' OR json_quote(effect_key)=?
+ ORDER BY command_id<>'9',applied_at,command_id LIMIT 1`, rainJSON(h.pollItem.raw.Get("effectKey"))).Scan(&detail); err != nil {
+			h.t.Fatal(err)
+		}
+		stored := jwoTestParse(h.t, detail)
+		for _, key := range correlated[1:4] {
+			if got, want := ack.Get(key), stored.Get(key); got.Kind != want.Kind || got.Kind != jsvalue.Undefined && rainJSON(got) != rainJSON(want) {
+				h.t.Fatalf("replay invented %s: %s", key, rainJSON(ack))
+			}
+		}
+		correlated = []string{"commandId", "commandType", "effectKey"}
+	}
+	for _, key := range correlated {
 		if rainJSON(ack.Get(key)) != rainJSON(h.pollItem.raw.Get(key)) {
 			h.t.Fatalf("wrong %s: %s", key, rainJSON(ack))
 		}
@@ -212,6 +230,10 @@ func TestSyncBoundResults(t *testing.T) {
 	for _, result := range []string{"APPLIED", "CONFLICT", "EXPIRED", "REJECTED_PERMANENT", "NACKED"} {
 		h.manual("9", result, "")
 		h.answer(result)
+		// A replayed answer has no issuance unless the owner stored one, so
+		// it stays a foreign pending answer to a changed owner until the ACK
+		// flush delivers it (TestSyncBoundRecoveredDetail).
+		h.b.historyExec(t, "UPDATE command_ack_outbox SET delivered_at='2026-01-01T12:01:00.000Z' WHERE command_id='9' AND delivered_at IS NULL")
 	}
 	for _, result := range []string{"", "ACKED", "FAILED", "applied"} {
 		h.manual("9", result, "")
@@ -225,6 +247,55 @@ func TestSyncBoundResults(t *testing.T) {
 	h.b.historyExec(t, "UPDATE applied_commands SET applied_at='2025-12-01T00:00:00Z'")
 	h.stop("terminal chronology")
 }
+
+// TestSyncBoundReplayProjection pins replayAck (osi-command-ledger/
+// index.js:186-199 at de8abaa0) byte for byte on the ordinary bound path:
+// a complete exact answer verbatim, anything else the stored facts with the
+// poll's numeric commandId in place and the replay fields appended in
+// replayAck's order, and nothing the owner did not store.
+func TestSyncBoundReplayProjection(t *testing.T) {
+	h := newBoundRig(t)
+	k, d := manualCloudKey, dispatchDate
+	for _, tc := range []struct{ id, detail, want string }{
+		// Complete exact: verbatim, stored string commandId and duplicate:false kept.
+		{"9", `{"commandId":"9","status":"ACKED","result":"APPLIED","duplicate":false,"note":1}`,
+			`{"commandId":"9","status":"ACKED","result":"APPLIED","duplicate":false,"note":1}`},
+		// Incomplete exact: string commandId becomes the delivery number in
+		// place; falsy commandType and appliedAt are replaced in place. (An
+		// empty-string commandType is refused earlier by the alias fence.)
+		{"9", `{"commandId":"9","appliedAt":"","result":"APPLIED","commandType":null,"reason":"x"}`,
+			`{"commandId":9,"appliedAt":"` + d + `","result":"APPLIED","commandType":"VALVE_COMMAND","reason":"x","effectKey":"` + k + `","status":"ACKED","duplicate":true}`},
+		{"9", `{"commandId":9,"status":"ACKED","result":"APPLIED"}`,
+			`{"commandId":9,"status":"ACKED","result":"APPLIED","commandType":"VALVE_COMMAND","effectKey":"` + k + `","appliedAt":"` + d + `","duplicate":true}`},
+		// Cross ID: even a complete owner answer gets the overlay; stored
+		// null correlation stays null and is not invented.
+		{"2", `{"commandId":2,"status":"ACKED","result":"APPLIED","duplicate":false,"eventUuid":null}`,
+			`{"commandId":9,"status":"ACKED","result":"APPLIED","duplicate":true,"eventUuid":null,"commandType":"VALVE_COMMAND","effectKey":"` + k + `","appliedAt":"` + d + `"}`},
+		{"2", `{"commandId":"2","result":"NACKED","reason":"r"}`,
+			`{"commandId":9,"result":"NACKED","reason":"r","commandType":"VALVE_COMMAND","effectKey":"` + k + `","appliedAt":"` + d + `","status":"NACKED","duplicate":true}`},
+	} {
+		historyRun(t, h.b, "DELETE FROM applied_commands", "DELETE FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL")
+		result := jwoTestParse(t, tc.detail).Get("result").MustString()
+		if _, err := h.b.db.Exec(`INSERT INTO applied_commands(command_id,device_eui,command_type,effect_key,applied_at,result,result_detail) VALUES(?,?,?,?,?,?,?)`, tc.id, dispatchDevice, "VALVE_COMMAND", k, d, result, tc.detail); err != nil {
+			t.Fatal(err)
+		}
+		ack, err := h.run()
+		if err != nil || rainJSON(ack) != tc.want {
+			t.Fatalf("%s\ngot  %s %v\nwant %s", tc.detail, rainJSON(ack), err, tc.want)
+		}
+		h.check("SELECT payload_json FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL", tc.want)
+		h.check("SELECT count(*) FROM applied_commands", "1")
+		h.check("SELECT result_detail FROM applied_commands", tc.detail)
+	}
+	// 0.9 refuses a delivery ID that is not a positive safe integer
+	// (deliveryCommandId, index.js:43-49); the string form is not admitted.
+	historyRun(t, h.b, "DELETE FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL")
+	saved := h.pollItem.raw
+	h.change(`"commandId":9`, `"commandId":"9"`)
+	h.stop("invalid command number")
+	h.pollItem.raw = saved
+}
+
 func TestSyncBoundDetail(t *testing.T) {
 	h := newBoundRig(t)
 	for _, extra := range []string{`,"eventUuid":"other"`, `,"effectKey":"other"`, `,"deviceEui":"other"`, `,"commandType":"CLOSE"`, `,"command_id":8`} {
@@ -276,17 +347,18 @@ func TestSyncBoundEffects(t *testing.T) {
 		h.stop(tc.why)
 	}
 	h.manual("3", "APPLIED", `,"reason":"other"`)
+	// replayAck(row, 9, false) (osi-command-ledger/index.js:191-199): the
+	// first owner's facts, source aliases included, with the replay fields.
 	ack := h.answer("APPLIED")
-	for _, pair := range [][2]string{{"command_id", "commandId"}, {"aggregate_key", "aggregateKey"}, {"aggregate_type", "aggregateType"}} {
-		if rainJSON(ack.Get(pair[0])) != rainJSON(h.pollItem.raw.Get(pair[1])) {
-			t.Fatal("stale source alias", pair[0], rainJSON(ack))
-		}
-	}
-	if !ack.Get("duplicate").Bool {
-		t.Fatal("missing duplicate")
+	if want := `{"commandId":9,"result":"APPLIED","command_id":2,"aggregateType":"old","aggregateKey":"old","aggregate_type":"old","aggregate_key":"old","commandType":"VALVE_COMMAND","effectKey":"` + manualCloudKey + `","appliedAt":"` + dispatchDate + `","status":"ACKED","duplicate":true}`; rainJSON(ack) != want {
+		t.Fatal(rainJSON(ack))
 	}
 	h.check("SELECT count(*) FROM applied_commands WHERE command_id='9'", "0")
+	// Until the flush delivers it, that issuance-free answer is foreign to a
+	// new owner of the same ID.
 	h.manual("9", "CONFLICT", "")
+	h.stop("foreign pending answer")
+	h.b.historyExec(t, "UPDATE command_ack_outbox SET delivered_at='2026-01-01T12:01:00.000Z' WHERE command_id='9' AND delivered_at IS NULL")
 	h.answer("CONFLICT")
 }
 func (h *boundRig) stopReserved() {
@@ -637,19 +709,27 @@ func TestSyncBoundRecoveredDetail(t *testing.T) {
 	const detail = `{"commandId":9,"eventUuid":null,"aggregateType":null,"aggregateKey":null,"commandType":"VALVE_COMMAND","effectKey":"` + manualCloudKey + `","status":"FAILED_RETRYABLE","result":"FAILED_RETRYABLE","appliedAt":"` + dispatchDate + `","appliedSyncVersion":null,"duplicate":false,"reason":"transport_pending","detail":"STREGA transport owner is unresolved","transportPhase":"UNKNOWN"}`
 	h.b.historyExec(t, "UPDATE applied_commands SET result='FAILED_RETRYABLE',result_detail='"+detail+"' WHERE command_id='9'")
 	h.queueAck("9", detail, 1)
-	ack := h.answer("FAILED_RETRYABLE")
-	want := strings.NewReplacer(`"eventUuid":null`, `"eventUuid":"`+ownerEvent+`"`, `"aggregateType":null`, `"aggregateType":"DEVICE"`, `"aggregateKey":null`, `"aggregateKey":"new"`).Replace(detail)
-	if rainJSON(ack) != want {
-		t.Fatal(rainJSON(ack))
+	// A complete stored answer is replayed exactly, nulls included, as
+	// replayAck does for the exact delivery (index.js:186-190).
+	ack, err := h.run()
+	if err != nil || rainJSON(ack) != detail {
+		t.Fatal(rainJSON(ack), err)
 	}
+	h.check("SELECT payload_json FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL", detail)
 	h.check("SELECT result_detail FROM applied_commands WHERE command_id='9'", detail)
 	h.manual("9", "APPLIED", `,"commandType":null,"effectKey":null,"deviceEui":null,"event_uuid":null,"effect_key":null,"command_type":null,"device_eui":null`)
+	// The queued stored answer carries no issuance, so once the owner's
+	// detail changes it is a foreign pending answer: the delivery stops
+	// until the ACK flush has delivered it.
+	h.stop("foreign pending answer")
+	historyRun(t, h.b, "UPDATE command_ack_outbox SET delivered_at='2026-01-01T12:01:00.000Z' WHERE command_id='9' AND delivered_at IS NULL")
+	// Incomplete facts: replayAck fills only commandType, effectKey and
+	// appliedAt from the row and leaves the other stored nulls as they are.
 	ack = h.answer("APPLIED")
-	for name, value := range map[string]string{"deviceEui": dispatchDevice, "device_eui": dispatchDevice, "event_uuid": ownerEvent, "command_type": "VALVE_COMMAND", "effect_key": manualCloudKey} {
-		if !stationString(ack.Get(name), value) {
-			t.Fatal(name, rainJSON(ack))
-		}
+	if want := `{"commandId":9,"result":"APPLIED","commandType":"VALVE_COMMAND","effectKey":"` + manualCloudKey + `","deviceEui":null,"event_uuid":null,"effect_key":null,"command_type":null,"device_eui":null,"appliedAt":"` + dispatchDate + `","status":"ACKED","duplicate":true}`; rainJSON(ack) != want {
+		t.Fatal(rainJSON(ack))
 	}
+	h.b.historyExec(t, "UPDATE command_ack_outbox SET delivered_at='2026-01-01T12:01:00.000Z' WHERE command_id='9' AND delivered_at IS NULL")
 	h.manual("9", "APPLIED", `,"eventUuid":null,"event_uuid":"foreign"`)
 	h.stop("terminal detail conflict")
 }

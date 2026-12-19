@@ -106,17 +106,11 @@ func (b *backend) runSyncTokenRefresh(ctx context.Context, tr http.RoundTripper,
 		return result, nil
 	}
 	now := clock()
-	d := &b.outboxDelivery
-	gen := d.claim(now, false)
-	if gen == 0 {
-		return result, nil
-	}
-	defer d.release(gen, &result)
-	result.patch, err = b.refreshUnderLease(ctx, tr, clock, prior, now, gen)
+	result.patch, err = b.refreshUnderLease(ctx, tr, clock, prior, now, b.fences.start(refreshSource))
 	return result, err
 }
 
-func (b *backend) refreshUnderLease(ctx context.Context, tr http.RoundTripper, clock func() time.Time, prior jsvalue.Value, now time.Time, gen uint64) (jsvalue.Value, error) {
+func (b *backend) refreshUnderLease(ctx context.Context, tr http.RoundTripper, clock func() time.Time, prior jsvalue.Value, now time.Time, fence jobFence) (jsvalue.Value, error) {
 	var none jsvalue.Value
 	d := &b.outboxDelivery
 	var target refreshTarget
@@ -131,10 +125,7 @@ func (b *backend) refreshUnderLease(ctx context.Context, tr http.RoundTripper, c
 	if target.peer.token == "" || !refreshDue(target.peer.token, target.expiry, now) {
 		return none, nil
 	}
-	d.mu.Lock()
-	active := d.generation == gen
-	d.mu.Unlock()
-	if !active || diagnosticRestartPending() {
+	if !fence.current() || diagnosticRestartPending() {
 		return none, nil
 	}
 	url := strings.TrimSuffix(jsvalue.Trim(target.url), "/") + "/auth/refresh-sync"
@@ -143,7 +134,7 @@ func (b *backend) refreshUnderLease(ctx context.Context, tr http.RoundTripper, c
 	defer b.writes.RUnlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if gen != d.generation {
+	if !fence.current() {
 		return none, nil
 	}
 	var patch jsvalue.Value

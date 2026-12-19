@@ -207,6 +207,19 @@ type valveDispatchOptions struct {
 	// flow carries a calibration read the caller already made (the manual
 	// route reads it before the encoder's checks, as write-strega-expectation).
 	flow *valveFlow
+	// cloud is set for a verified cloud delivery (sync_cloud_valve.go).
+	cloud *cloudValveClaim
+}
+
+// cloudValveClaim carries what the 0.9 encoder takes from a cloud command:
+// the ledger type and effect key of the IN_PROGRESS owner that
+// executeValveAttempt writes for a command with an actor, the actuator_log
+// zone that "Apply zone_id from lookup" reads from devices, and the claim,
+// which runs inside the reservation transaction before the radio.
+type cloudValveClaim struct {
+	kind, effect string
+	logZone      sql.NullInt64
+	claim        func(context.Context, *farmTx) error
 }
 
 // scheduleBind is the stored schedule_uuid the one-time intent claim binds
@@ -317,7 +330,7 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	if action == valveTimedClose {
 		phase, queueID, err = b.dispatchValveOpaque(ctx, radio, valve.eui, commandID, port, frame)
 		if phase == "ACCEPTED" {
-			err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, ""))
+			err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, "", nil))
 		}
 		return phase, queueID, err
 	}
@@ -345,6 +358,11 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		return "write_failed", "", err
 	}
 	defer tx.Rollback()
+	if options.cloud != nil {
+		if err := options.cloud.claim(ctx, tx); err != nil {
+			return "write_failed", "", err
+		}
+	}
 	if options.scheduleID != "" {
 		result, err := tx.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='ATTEMPTED',
 			attempted_at=COALESCE(attempted_at, ?), updated_at=datetime('now') WHERE schedule_uuid=? AND state IN ('PENDING','UNKNOWN')`,
@@ -386,7 +404,11 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		}
 	}
 	if options.actor != "" && action == valveOpen {
-		err = recordScopedValveIntent(ctx, tx, valve.eui, commandID, options.actor, now)
+		if options.cloud != nil {
+			err = recordCloudValveIntent(ctx, tx, valve.eui, commandID, options.cloud, options.actor, now)
+		} else {
+			err = recordScopedValveIntent(ctx, tx, valve.eui, commandID, options.actor, now)
+		}
 		if err != nil {
 			return "write_failed", "", err
 		}
@@ -412,7 +434,7 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		if options.schedulerReason != "" {
 			err = errors.Join(err, b.recordDailyValveAcceptance(ctx, valve, minutes, options.schedulerReason))
 		} else {
-			err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, options.actor))
+			err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, options.actor, options.cloud))
 		}
 	}
 	return phase, queueID, errors.Join(err, enqueueErr)
@@ -653,7 +675,9 @@ func valveEffectSnapshot(eui string, port uint32, frame []byte, anchor time.Time
 	)
 }
 
-func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, commandID, action string, minutes int, actor string) error {
+// A cloud command logs reason osi_server_command under the devices zone, and
+// its ledger row comes from the queued ACK (Queue REST Command ACK), not here.
+func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, commandID, action string, minutes int, actor string, cloud *cloudValveClaim) error {
 	target := "OPEN"
 	var loggedMinutes any = minutes
 	if action == valveClose {
@@ -682,16 +706,20 @@ func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, 
 		jsvalue.Property("reason", jsvalue.Nil()),
 		jsvalue.Property("detail", jsvalue.Nil()),
 	)
+	reason, zone := "manual_gui", valve.zone
+	if cloud != nil {
+		reason, zone = "osi_server_command", cloud.logZone
+	}
 	auditErr := eventTraceGate(ctx, "audit", "manual")
 	if auditErr == nil {
 		_, auditErr = b.db.ExecContext(ctx, `INSERT INTO actuator_log(deveui, action, duration_minutes, reason, created_at, irrigation_zone_id)
-			VALUES (?, ?, ?, 'manual_gui', ?, ?)`, valve.eui, action, loggedMinutes, at, actuatorLogZone(valve.zone))
+			VALUES (?, ?, ?, ?, ?, ?)`, valve.eui, action, loggedMinutes, reason, at, actuatorLogZone(zone))
 		if auditErr == nil {
 			eventTrace("actuator-log-result", "committed")
 		}
 	}
 	var ledgerErr error
-	if actor == "" || action != valveOpen {
+	if cloud == nil && (actor == "" || action != valveOpen) {
 		_, ledgerErr = b.db.ExecContext(ctx, `INSERT INTO applied_commands
 			(command_id, device_eui, command_type, applied_at, result, result_detail, originator)
 			VALUES (?, ?, ?, ?, 'APPLIED', ?, 'edge') ON CONFLICT(command_id) DO NOTHING`,
@@ -733,6 +761,28 @@ func recordScopedValveIntent(ctx context.Context, tx *farmTx, eui, id, actor str
 	_, err := tx.ExecContext(ctx, `INSERT INTO applied_commands(command_id,device_eui,command_type,applied_at,result,result_detail,originator)
 		VALUES (?,?,?,?,'IN_PROGRESS',?,?) ON CONFLICT(command_id) DO UPDATE SET originator=excluded.originator`,
 		id, eui, valveOpen, valveISO(now), valveJSON(detail), actor)
+	return err
+}
+
+// recordCloudValveIntent is executeValveAttempt's ledger owner for a cloud
+// open that carries an actor: the delivery's type and effect key, IN_PROGRESS
+// until the encoder settles it.
+func recordCloudValveIntent(ctx context.Context, tx *farmTx, eui, id string, cloud *cloudValveClaim, actor string, now time.Time) error {
+	detail := jsvalue.Obj(
+		jsvalue.Property("commandId", jsvalue.Str(id)),
+		jsvalue.Property("commandType", jsvalue.Str(cloud.kind)),
+		jsvalue.Property("status", jsvalue.Str("PENDING")),
+		jsvalue.Property("result", jsvalue.Str("IN_PROGRESS")),
+		jsvalue.Property("duplicate", jsvalue.Bool(false)),
+		jsvalue.Property("reason", jsvalue.Str("transport_pending")),
+	)
+	var effect any
+	if cloud.effect != "" {
+		effect = cloud.effect
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO applied_commands(command_id,device_eui,command_type,effect_key,applied_at,result,result_detail,originator)
+		VALUES (?,?,?,?,?,'IN_PROGRESS',?,?) ON CONFLICT(command_id) DO UPDATE SET originator=excluded.originator`,
+		id, eui, cloud.kind, effect, valveISO(now), valveJSON(detail), actor)
 	return err
 }
 

@@ -96,6 +96,7 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 	}
 	b := &backend{guiDir: guiDir, db: db, testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1", ingest: ingest.New()}
 	b.fan.sysfs = runtimeFanRoot(b.testHooks)
+	b.systemReboot = deviceReboot(b.testHooks)
 	b.healthSampling = b.fan.sysfs != "" // the same rule for procfs
 	b.exportDir = runtimeExportDir()
 	// An earlier process may have left a manual speed, and a failed start never

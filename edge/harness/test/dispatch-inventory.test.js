@@ -336,6 +336,29 @@ test('a file behind a build tag the stock binary does not set is not scanned', (
   assert.ok(!s.entries.some((e) => e.name === 'GET /t'));
 });
 
+const REBOOT_GO = 'package main\n\nfunc (b *backend) scheduleReboot() {\n\ttime.AfterFunc(rebootDelay, b.systemReboot)\n}\n\nfunc (b *backend) h() {\n\tb.scheduleReboot()\n}\n\nfunc init() {\n\tregister("POST", "/r", (*backend).h)\n}\n';
+const rebootFile = (text, file = 'edge/go/cmd/osi-edge/reboot.go') => ({ file, text });
+
+test('the reboot executor armed in scheduleReboot is the reboot effect of its callers', () => {
+  const s = scan([rebootFile(REBOOT_GO)], '', [], { canary: false });
+  assert.deepStrictEqual(s.problems, []);
+  assert.ok(effectsOf(s, 'http POST /r').reboot);
+  assert.deepStrictEqual(s.sinkSites.filter((x) => x.effect === 'reboot').map((x) => [x.file, x.func, x.line]), [['edge/go/cmd/osi-edge/reboot.go', 'scheduleReboot', 4]]);
+});
+
+test('a second reboot arming site, or one outside scheduleReboot in reboot.go, fails the scan', () => {
+  const twice = REBOOT_GO.replace('\tb.scheduleReboot()\n', '\tb.scheduleReboot()\n\ttime.AfterFunc(rebootDelay, b.systemReboot)\n');
+  assert.match(scan([rebootFile(twice)], '', [], { canary: false }).problems.join('\n'), /reboot: 2 arming site\(s\).*only scheduleReboot in edge\/go\/cmd\/osi-edge\/reboot\.go may arm/);
+  assert.match(scan([rebootFile(REBOOT_GO, 'edge/go/cmd/osi-edge/other.go')], '', [], { canary: false }).problems.join('\n'), /reboot: 1 arming site\(s\) \(edge\/go\/cmd\/osi-edge\/other\.go:4 scheduleReboot\)/);
+  const renamed = REBOOT_GO.split('scheduleReboot').join('armReboot');
+  assert.match(scan([rebootFile(renamed)], '', [], { canary: false }).problems.join('\n'), /reboot: 1 arming site\(s\) \(edge\/go\/cmd\/osi-edge\/reboot\.go:4 armReboot\)/);
+});
+
+test('the canary fails when nothing arms the reboot executor', () => {
+  const r = verify({ inventory: fakeInventory(), io: fakeRepo(), canary: true });
+  assert.match(problems(r), /canary: sink class reboot matched no Go site/);
+});
+
 test('comment stripping keeps line numbers and string contents', () => {
   const src = 'a // b\n/* c\nd */ e "//f" `/*g*/`\n';
   const out = stripGoComments(src);

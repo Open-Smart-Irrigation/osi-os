@@ -13,7 +13,11 @@ import (
 // Capture the request before any response. The stub has no server verdict.
 func captureBoundWire(t *testing.T, h *boundRig) jsvalue.Value {
 	t.Helper()
-	h.answer("FAILED_RETRYABLE")
+	// Correlation is checked by checkBoundWire, not here: a stored answer
+	// is replayed as stored.
+	if ack, err := h.run(); err != nil || !stationString(ack.Get("result"), "FAILED_RETRYABLE") {
+		t.Fatal(rainJSON(ack), err)
+	}
 	queued := jwrDB(t, h.b, "SELECT payload_json FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL")
 	const companion = `{"commandId":10,"result":"APPLIED"}`
 	h.queueAck("10", companion, 0)
@@ -129,6 +133,14 @@ func TestSyncBoundWireRecovered(t *testing.T) {
 	const detail = `{"commandId":9,"eventUuid":null,"aggregateType":null,"aggregateKey":null,"commandType":"VALVE_COMMAND","effectKey":"` + manualCloudKey + `","status":"FAILED_RETRYABLE","result":"FAILED_RETRYABLE","appliedAt":"` + dispatchDate + `","appliedSyncVersion":null,"duplicate":false,"reason":"transport_pending","detail":"STREGA transport owner is unresolved","transportPhase":"UNKNOWN"}`
 	h.b.historyExec(t, "UPDATE applied_commands SET result='FAILED_RETRYABLE',result_detail='"+detail+"' WHERE command_id='9'")
 	h.queueAck("9", detail, 1)
-	checkBoundWire(t, captureBoundWire(t, h))
+	// The stored answer goes out as stored (index.js:186-190); the null
+	// correlation passes the controller's optional comparisons.
+	entry := captureBoundWire(t, h)
+	if rainJSON(entry) != detail {
+		t.Fatal(rainJSON(entry))
+	}
+	if mismatch := boundWireCorrelation(entry, jwoTestParse(t, boundInput)); mismatch != "" {
+		t.Fatal(mismatch)
+	}
 	h.check("SELECT result_detail FROM applied_commands WHERE command_id='9'", detail)
 }

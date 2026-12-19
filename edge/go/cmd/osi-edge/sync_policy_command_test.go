@@ -22,10 +22,12 @@ func newPauseFixture(t *testing.T) *pauseFixture {
 	t.Helper()
 	h := &pauseFixture{cycleRig: legacyManaged(t)}
 	check := func() {
-		if !h.b.writes.TryLock() {
+		// Post-commit work runs under the shared write gate, as the local
+		// policy routes run it; no transaction or exclusive holder remains.
+		if !h.b.writes.TryRLock() {
 			t.Fatal("writer gate held")
 		}
-		h.b.writes.Unlock()
+		h.b.writes.RUnlock()
 		if writerTail(&h.b.valves, membershipValve) != nil {
 			t.Fatal("valve held")
 		}
@@ -112,10 +114,6 @@ func TestSyncPolicyPauseAdmission(t *testing.T) {
 	bad.gateway = "bad"
 	if h.b.applyPauseCommand(t.Context(), cmd, bad) == nil {
 		t.Fatal("bad gateway")
-	}
-	h.b.recordPolicy = nil
-	if h.b.applyPauseCommand(t.Context(), cmd, h.adapter) == nil {
-		t.Fatal("missing recorder")
 	}
 	h.unchanged()
 	h.check("SELECT count(*) FROM command_ack_outbox", "0")

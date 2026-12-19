@@ -160,6 +160,8 @@ func (b *backend) runOutboxCycle(ctx context.Context, transport http.RoundTrippe
 		return result, nil
 	}
 	defer d.release(generation, nil)
+	// The outbox keeps its lease generation and adds the account one.
+	fence := b.fences.start("sync-outbox-flush")
 	peer, err := readOutboxPeer(ctx, b.db)
 	if err != nil || peer.server == "" {
 		return result, err
@@ -176,7 +178,7 @@ func (b *backend) runOutboxCycle(ctx context.Context, transport http.RoundTrippe
 		return result, err
 	}
 	d.mu.Lock()
-	active := generation == d.generation
+	active := generation == d.generation && fence.accountCurrent()
 	d.mu.Unlock()
 	if !active {
 		return result, nil
@@ -191,8 +193,9 @@ func (b *backend) runOutboxCycle(ctx context.Context, transport http.RoundTrippe
 	defer b.writes.RUnlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	// A lease replacement fences the old response even for the same peer.
-	if generation != d.generation {
+	// A lease replacement or an account change fences the old response even
+	// for the same peer.
+	if generation != d.generation || !fence.accountCurrent() {
 		result.patch = plan.Complete(syncoutbox.PeerStale, prior, clock(), nil)
 		return result, nil
 	}

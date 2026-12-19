@@ -138,7 +138,8 @@ async function replay(name, command, before) {
       assert.equal(pending.length, 1);
       assert.deepEqual(JSON.parse(pending[0].payload_json), answers[0]);
     }
-    return { name, command, before, answer: answers[0] || null, ledger: after.applied_commands[0] };
+    return { name, command, before, answer: answers[0] || null, ledger: after.applied_commands[0],
+      wire: pending.length ? pending[0].payload_json : null, ledgerRows: after.applied_commands.length };
   } finally { db.close(); }
 }
 
@@ -172,6 +173,13 @@ async function corpus() {
     delivered.command_ack_outbox[0].delivered_at = new Date().toISOString();
     await add(name, sample.command, delivered);
   }
+  // A second delivery ID for the accepted issuance: replayAck(row, 10, false)
+  // through the effect-key lookup (osi-command-ledger/index.js:795-802).
+  const cross = structuredClone(generic.command);
+  cross.commandId = 10;
+  const crossed = structuredClone(generic.settled);
+  crossed.command_ack_outbox[0].delivered_at = new Date().toISOString();
+  await add('cross', cross, crossed);
   const plain = await write('OPEN_FOR_DURATION', 'APPLIED', false, true);
   cases.push({ name: 'unscoped-attempt', command: plain.command, before: plain.reserved },
     { name: 'unscoped-success', command: plain.command, before: plain.settled });

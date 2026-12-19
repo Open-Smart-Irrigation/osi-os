@@ -16,7 +16,8 @@ import (
 // completePolicyEditTransport, completePauseTransport and the retry send).
 // They reuse the valve plan writer, flush and cancellation paths. A disposable
 // backend with recordValve or recordPolicy set takes the recorder path
-// instead; the cloud command adapter (sync_policy_command.go) is unchanged.
+// instead. The cloud policy and unclaim commands run the same functions after
+// their ledger commit (sync_command_transport.go).
 
 // sendPreparedPolicyRevision is push.js sendPreparedRevision for a revision
 // the request committed. The caller holds the valve writer. A transport
@@ -158,15 +159,22 @@ func (b *backend) completePolicyEditTransport(ctx context.Context, e *policyEdit
 // pauseCancellation is cancel.js cancelActuation with wholeQueue for one
 // active expectation: the conditional flush path, under the valve writer.
 func (b *backend) pauseCancellation(ctx context.Context, eui, id string, now time.Time) (jsvalue.Value, error) {
-	p := jsvalue.Property
-	refused := func(code string, extra ...jsvalue.Field) jsvalue.Value {
-		return jsvalue.Obj(append([]jsvalue.Field{p("ok", jsvalue.Bool(false)), p("error", jsvalue.Str(code))}, append(extra, p("downlinks", jsvalue.Arr()))...)...)
-	}
 	unlock, err := b.valves.lock(ctx, eui, "")
 	if err != nil {
 		return jsvalue.Value{}, err
 	}
 	defer unlock()
+	return b.wholeQueueCancellation(ctx, eui, id, "conditional_policy_paused", now)
+}
+
+// wholeQueueCancellation is cancelActuation with a transport and wholeQueue
+// for one named expectation. The caller holds the valve writer; the policy
+// pause and the unclaim cleanup (cancelForUnclaim) differ only in reason.
+func (b *backend) wholeQueueCancellation(ctx context.Context, eui, id, reason string, now time.Time) (jsvalue.Value, error) {
+	p := jsvalue.Property
+	refused := func(code string, extra ...jsvalue.Field) jsvalue.Value {
+		return jsvalue.Obj(append([]jsvalue.Field{p("ok", jsvalue.Bool(false)), p("error", jsvalue.Str(code))}, append(extra, p("downlinks", jsvalue.Arr()))...)...)
+	}
 	valve, err := b.findValve(ctx, eui, true)
 	if errors.Is(err, sql.ErrNoRows) {
 		return refused("not_found"), nil
@@ -191,7 +199,6 @@ func (b *backend) pauseCancellation(ctx context.Context, eui, id string, now tim
 	if target.state == "" {
 		return refused("actuation_not_active", p("permanent", jsvalue.Bool(true))), nil
 	}
-	const reason = "conditional_policy_paused"
 	var reply capturedReply
 	if err := b.cancelConditionalValve(&reply, ctx, eui, target, reason, now); err != nil {
 		return jsvalue.Value{}, err

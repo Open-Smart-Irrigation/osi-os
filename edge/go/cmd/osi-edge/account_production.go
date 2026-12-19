@@ -440,6 +440,7 @@ func (b *backend) wireCloud(database string, roots *x509.CertPool) {
 	// that started before it and end the cloud MQTT client, which runActive
 	// starts after this call and never replaces.
 	b.accountChanges.committed = func() {
+		b.fences.accountCommitted()
 		b.cloudJobs.accountCommitted()
 		b.cloud.Retire()
 	}

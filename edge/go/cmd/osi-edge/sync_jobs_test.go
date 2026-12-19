@@ -121,6 +121,9 @@ func TestCloudTimerOverlap(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var requests atomic.Int32
 	h := jobRig(t, cfTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != cyclePath {
+			return cycleReply(200, `[]`), nil
+		}
 		if requests.Add(1) == 1 {
 			close(entered)
 			<-release
@@ -134,11 +137,13 @@ func TestCloudTimerOverlap(t *testing.T) {
 	if err := h.tick("sync-outbox-flush"); err != nil {
 		t.Fatal(err)
 	}
+	// Only outbox requests count: the poll has its own lane
+	// (TestSyncOutboxContention shows it completing during a flush).
 	if err := h.tick("sync-pending-commands"); err != nil {
 		t.Fatal(err)
 	}
 	if n := requests.Load(); n != 1 {
-		t.Fatal("requests during the running flush", n)
+		t.Fatal("outbox requests during the running flush", n)
 	}
 	close(release)
 	if err := <-done; err != nil {

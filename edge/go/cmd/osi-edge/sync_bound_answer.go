@@ -67,6 +67,9 @@ func (c boundDelivery) pending(ctx context.Context, tx *farmConn) (string, error
 
 func (c boundDelivery) decide(ctx context.Context, tx *farmConn) (jsvalue.Value, error) {
 	none := jsvalue.Nil()
+	if err := checkCommandPeer(ctx, tx); err != nil {
+		return none, err
+	}
 	current, err := readRefreshTarget(ctx, tx)
 	if err != nil {
 		return none, err
@@ -215,18 +218,16 @@ func (c boundDelivery) terminal(o boundOwner, cross bool) (jsvalue.Value, error)
 	if ack.Get("commandId").Kind == jsvalue.Undefined || !stationString(ack.Get("result"), o.result) || !source.aliases(ack) {
 		return none, boundStop("terminal detail conflict")
 	}
-	ack = c.correlate(ack)
-	// Rebind any source aliases only after validating the original ID.
-	if cross {
-		for _, pair := range [][2]string{{"command_id", "commandId"}, {"aggregate_key", "aggregateKey"}, {"aggregate_type", "aggregateType"}} {
-			if ack.Get(pair[0]).Kind != jsvalue.Undefined {
-				ack.Set(jsvalue.Property(pair[0], ack.Get(pair[1])))
-			}
-		}
-		ack.Set(jsvalue.Property("duplicate", jsvalue.Bool(true)))
-	}
-	ack.Set(jsvalue.Property("status", jsvalue.Str(ledgerReplayStatus(o.result))))
-	return ack, nil
+	// The answer is osi-command-ledger replayAck (index.js:186-199 at
+	// de8abaa0), built from the stored facts after every check above. The
+	// exact delivery of a complete terminal ACK gets them unchanged. Any
+	// other delivery gets the facts with the poll's commandId, commandType,
+	// effectKey, appliedAt, replay status, result and duplicate:true, and
+	// nothing the ledger row does not hold. A pending verbatim copy stays
+	// acceptable to a later delivery: decide() admits an answer byte-equal
+	// to the stored detail.
+	return ledgerReplayFacts(c.number(), o.detail, sql.NullString{String: o.kind, Valid: true}, o.key,
+		sql.NullString{String: o.at, Valid: true}, sql.NullString{String: o.result, Valid: true}, !cross), nil
 }
 
 func (c boundDelivery) effects(ctx context.Context, tx *farmConn) (jsvalue.Value, error) {

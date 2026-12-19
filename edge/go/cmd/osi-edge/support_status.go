@@ -71,6 +71,10 @@ func (b *backend) applySupportStatus(ctx context.Context, cmd jsvalue.Value, a s
 		b.writes.Lock()
 		defer b.writes.Unlock()
 		defer jsvalue.CatchConversion(&err)
+		// The exclusive gate keeps account changes out until both writes end.
+		if e := checkCommandPeer(ctx, b.db); e != nil {
+			return jsvalue.Value{}, e
+		}
 		if commandID != "" {
 			var applied sql.NullString
 			e := b.db.QueryRowContext(ctx, "SELECT applied_at FROM applied_commands WHERE command_id = ?", commandID).Scan(&applied)
@@ -115,6 +119,9 @@ VALUES (?,?,'WORK_REQUEST_STATUS',?,?,'APPLIED','edge',?) ON CONFLICT(command_id
 		}
 		return ack("APPLIED", supportAppliedReason, now), nil
 	}()
+	if errors.Is(err, errCommandPeerChanged) {
+		return err
+	}
 	if err != nil {
 		message = ack("FAILED_RETRYABLE", zoneDBMessage(err), now)
 	}

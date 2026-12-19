@@ -110,6 +110,13 @@ func newStockEditRig(t *testing.T, sql ...string) (*editRig, *stockRadio) {
 	t.Helper()
 	h := newEditRig(t, "", sql...)
 	h.b.recordValve = nil
+	return h, startStockRadio(t)
+}
+
+// startStockRadio serves a synthetic ChirpStack device service on loopback
+// and points the ChirpStack environment of the test at it.
+func startStockRadio(t *testing.T) *stockRadio {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +129,7 @@ func newStockEditRig(t *testing.T, sql ...string) (*editRig, *stockRadio) {
 	api.RegisterDeviceServiceServer(server, radio)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
-	return h, radio
+	return radio
 }
 
 func TestValveSettingsStockWeekly(t *testing.T) {

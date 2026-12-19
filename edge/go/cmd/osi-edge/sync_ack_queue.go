@@ -17,6 +17,9 @@ import (
 type ackQueueAdapter struct {
 	now    func() time.Time
 	record func(string)
+	// fence, when set, runs in the queue transaction after the peer check;
+	// an error rolls the answer back and nothing is recorded.
+	fence func(context.Context, *farmConn) error
 }
 
 var errAckProtected = errors.New("protected_command_conflict")
@@ -134,7 +137,7 @@ func (b *backend) queueRecordedAck(ctx context.Context, raw jsvalue.Value, a ack
 	if err != nil {
 		return err
 	}
-	serialized, err := b.persistQueueDecision(ctx, q, a.now)
+	serialized, err := b.persistQueueDecision(ctx, q, a.now, a.fence)
 	if err == nil {
 		a.record(serialized)
 	}
@@ -167,10 +170,18 @@ VALUES(?,?,?,COALESCE(NULLIF(?,''),'UNKNOWN'),?,?,?,'edge') ON CONFLICT(command_
 	return e
 }
 
-func (b *backend) persistQueueDecision(ctx context.Context, q queueDecision, now func() time.Time) (serialized string, err error) {
+func (b *backend) persistQueueDecision(ctx context.Context, q queueDecision, now func() time.Time, fence func(context.Context, *farmConn) error) (serialized string, err error) {
 	b.writes.RLock()
 	defer b.writes.RUnlock()
 	err = b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+		if e := checkCommandPeer(ctx, tx); e != nil {
+			return e
+		}
+		if fence != nil {
+			if e := fence(ctx, tx); e != nil {
+				return e
+			}
+		}
 		prior, _, e := q.prior(ctx, tx)
 		if e != nil {
 			return e

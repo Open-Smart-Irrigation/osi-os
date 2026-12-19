@@ -8,8 +8,10 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-// Explicit disposable continuation only. Neither callback opens a radio or
-// changes the delivery state of a prepared revision.
+// The post-commit continuation of an unclaim. Production passes
+// unclaimCleanup (sync_command_transport.go); a test may pass its own
+// callbacks. The cancel runs under the write gate and every affected valve
+// writer; each clear takes its own.
 type unclaimCleanupAdapter struct {
 	scheduleCommandAdapter
 	cancel func(string) (jsvalue.Value, error)
@@ -25,12 +27,16 @@ func (b *backend) applyUnclaimCleanup(ctx context.Context, cmd jsvalue.Value, a 
 		valve := upperTrim(device.Get("type_id").MustString()) == valveType
 		var flight jsvalue.Value
 		if valve {
-			// A cancel may flush the entire queue. Never put a clear ahead of it.
+			// A cancel may flush the entire queue. Never put a clear ahead of
+			// it. The write gate comes before the valve writers, as everywhere.
+			b.writes.RLock()
 			unlock, err := b.valves.lockPolicy(ctx, held)
 			if err != nil {
+				b.writes.RUnlock()
 				return ack
 			}
 			func() {
+				defer b.writes.RUnlock()
 				defer unlock()
 				flight, err = a.cancel(upperTrim(device.Get("deveui").MustString()))
 			}()
@@ -38,13 +44,16 @@ func (b *backend) applyUnclaimCleanup(ctx context.Context, cmd jsvalue.Value, a 
 				flight = jsvalue.Obj(jsvalue.Property("state", jsvalue.Str("uncertain")), jsvalue.Property("error", jsvalue.Str("cancel_failed")))
 			}
 		}
+		// Each clear takes its own valve writer (unclaimCleanup), as push.js
+		// sendPreparedLifecycleClear does.
 		var results []jsvalue.Value
 		for _, plan := range mutation.Get("clears").List {
 			eui := plan.Get("device_eui")
 			result, err := a.clear(eui.MustString(), plan.Get("revision"))
 			if err != nil {
 				p := jsvalue.Property
-				result = jsvalue.Obj(p("device_eui", eui), p("transport_uncertain", jsvalue.Bool(true)), p("reason", jsvalue.Str("transport_failed")))
+				result = jsvalue.Obj(p("pending", jsvalue.Bool(true)), p("transport_uncertain", jsvalue.Bool(true)), p("device_eui", eui),
+					p("revision", plan.Get("revision")), p("reason", jsvalue.Str("transport_failed")), p("error", jsvalue.Str(err.Error())))
 			}
 			results = append(results, result)
 		}
@@ -147,6 +156,9 @@ func (b *backend) amendUnclaimAck(ctx context.Context, prior, next jsvalue.Value
 	b.writes.RLock()
 	defer b.writes.RUnlock()
 	return b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+		if err := checkCommandPeer(ctx, tx); err != nil {
+			return err
+		}
 		row, err := tx.ExecContext(ctx, `UPDATE applied_commands SET result_detail=? WHERE command_id=? AND command_type=? AND result='APPLIED' AND result_detail=? AND binding_hash IS NULL AND intent_hash IS NULL`, body, id, unclaimCommandType, rainJSON(prior))
 		if err != nil {
 			return err

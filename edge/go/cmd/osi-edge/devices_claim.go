@@ -1090,7 +1090,24 @@ func (radio *valveRadio) deleteDeviceBestEffort(ctx context.Context, eui string)
 	}
 }
 
+// claimOptions are the cloud registration's differences from the local
+// claim route (cs-reg-cloud-fn's mutateLegacy and applyStregaClaim with
+// assignZone): a zone assigned after the statement, the owner check only
+// when expected, and a fence run first inside the transaction.
+type claimOptions struct {
+	assignZone *float64
+	ownedAfter bool
+	fence      func(context.Context, *farmTx) error
+	// userUUID is the cloud command's claimant (authorization.userUuid in
+	// cs-reg-cloud-fn); the local claim route passes none.
+	userUUID string
+}
+
 func (b *backend) applyClaim(ctx context.Context, input claimInput, statement string, statementArgs []any, generation, now string) error {
+	return b.applyClaimWith(ctx, input, statement, statementArgs, generation, now, claimOptions{ownedAfter: true})
+}
+
+func (b *backend) applyClaimWith(ctx context.Context, input claimInput, statement string, statementArgs []any, generation, now string, options claimOptions) error {
 	if input.typeID == "STREGA_VALVE" {
 		// applyStregaClaim takes dispatch.withValveWriter(eui), whose
 		// normalizeDevice throws before the transaction opens.
@@ -1108,6 +1125,11 @@ func (b *backend) applyClaim(ctx context.Context, input claimInput, statement st
 		return err
 	}
 	defer tx.Rollback()
+	if options.fence != nil {
+		if err := options.fence(ctx, tx); err != nil {
+			return err
+		}
+	}
 	strega := input.typeID == "STREGA_VALVE"
 	fence := claimFenceFrom(input.existing, input.typeID)
 	before, beforeSettings, err := readClaimState(ctx, tx, input.deveui, strega)
@@ -1115,7 +1137,7 @@ func (b *backend) applyClaim(ctx context.Context, input claimInput, statement st
 		return err
 	}
 	if strega {
-		if problem := assertClaimAuthorization(ctx, tx, input.userID); problem != nil {
+		if problem := assertClaimAuthorization(ctx, tx, input.userID, options.userUUID); problem != nil {
 			return problem
 		}
 	}
@@ -1134,13 +1156,19 @@ func (b *backend) applyClaim(ctx context.Context, input claimInput, statement st
 			return err
 		}
 	}
+	if options.assignZone != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE devices SET irrigation_zone_id = ?, sync_version = COALESCE(sync_version, 0) + 1, "+
+			"updated_at = ? WHERE deveui = ? AND deleted_at IS NULL AND irrigation_zone_id IS NULL", *options.assignZone, now, input.deveui); err != nil {
+			return err
+		}
+	}
 	after, afterSettings, err := readClaimState(ctx, tx, input.deveui, strega)
 	if err != nil {
 		return err
 	}
 	// Number(after.user_id) !== Number(registration.userId)
 	if after == nil || after.typeID != input.typeID || after.deletedAt != nil ||
-		after.userID.number() != float64(input.userID) {
+		(options.ownedAfter && after.userID.number() != float64(input.userID)) {
 		return errors.New("claim_write_not_applied")
 	}
 	if strega && expectedBindingChanged(before, after, beforeSettings, afterSettings) {
@@ -1277,16 +1305,18 @@ func sameClaimValue(stored storedValue, fence *float64) bool {
 // assertClaimAuthorization is claim.js assertAuthorizationTx, which binds
 // Number(authorization.userId): the double node-sqlite3 read back for the
 // row. User 123456789012345700 passes the spelled gate and is refused here.
-func assertClaimAuthorization(ctx context.Context, tx *farmTx, userID int64) error {
-	var disabled sql.NullString
-	err := tx.QueryRowContext(ctx, "SELECT disabled_at FROM users WHERE id=? LIMIT 1", float64(userID)).Scan(&disabled)
+// A cloud registration also binds the claimant's user_uuid when it names one
+// (authorization.userUuid), including a user found by cloud_user_id.
+func assertClaimAuthorization(ctx context.Context, tx *farmTx, userID int64, userUUID string) error {
+	var disabled, stored sql.NullString
+	err := tx.QueryRowContext(ctx, "SELECT disabled_at, user_uuid FROM users WHERE id=? LIMIT 1", float64(userID)).Scan(&disabled, &stored)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return errors.New("claim_authorization_changed")
 		}
 		return err
 	}
-	if disabled.Valid {
+	if disabled.Valid || userUUID != "" && stored.String != userUUID {
 		return errors.New("claim_authorization_changed")
 	}
 	return nil

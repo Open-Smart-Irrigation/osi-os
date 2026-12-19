@@ -201,51 +201,42 @@ func TestSyncTokenRefreshPeerChange(t *testing.T) {
 	}
 }
 
-func TestSyncTokenRefreshLease(t *testing.T) {
+func TestSyncTokenRefreshNoLease(t *testing.T) {
 	h := refreshRig(t)
 	h.seed("a")
 	clock := func() time.Time { return h.now }
-	// Two deliveries during refresh request just one follow-up, even on failure.
+	// In 0.9 only the outbox reads outboxFlushInFlightAt. A delivery during a
+	// refresh runs at once and leaves the refresh no follow-up to hand back.
 	result, err := h.b.runSyncTokenRefresh(t.Context(), cfTransport(func(*http.Request) (*http.Response, error) {
-		for i := 0; i < 2; i++ {
-			if h.run(cfTransport(cycleUnexpected)).followUp {
-				t.Fatal("contender took follow-up")
-			}
+		if h.run(cycleAnswer(200, cycleOne)).followUp {
+			t.Fatal("delivery asked for a follow-up")
 		}
 		return cycleReply(503, ""), nil
 	}), clock, jsvalue.Value{})
-	if err != nil || !result.followUp {
-		t.Fatal("missing coalesced delivery", err)
+	if err != nil || result.followUp {
+		t.Fatal("refresh took a delivery follow-up", err)
 	}
-	// Refresh contention must neither request delivery nor inherit the old flag.
+	jwrWant(t, h.state(), "0", "pendingOutboxCount")
+	// A refresh during a delivery runs too, and the delivery still marks.
+	h.seed("b")
 	if h.run(cfTransport(func(*http.Request) (*http.Response, error) {
-		h.refresh(cfTransport(cycleUnexpected), jsvalue.Value{})
-		return cycleReply(200, cycleOne), nil
+		h.refresh(cycleAnswer(503, ""), jsvalue.Value{})
+		return cycleReply(200, `{"results":[{"eventUuid":"b","status":"APPLIED"}]}`), nil
 	})).followUp {
 		t.Fatal("spurious delivery follow-up")
 	}
 	jwrWant(t, h.state(), "0", "pendingOutboxCount")
-	h.refresh(cfTransport(func(*http.Request) (*http.Response, error) {
-		h.refresh(cfTransport(cycleUnexpected), jsvalue.Value{})
-		return cycleReply(503, ""), nil
-	}), jsvalue.Value{})
-	// The replacement generation alone hands back the pending delivery.
-	h.seed("b")
+	// Without a lease the stale answer is fenced by the peer: a newer
+	// refresh rotates the token, and the older answer is dropped.
 	p := h.refresh(cfTransport(func(*http.Request) (*http.Response, error) {
-		h.run(cfTransport(cycleUnexpected))
-		h.now = h.now.Add(120 * time.Second)
 		newer, err := h.b.runSyncTokenRefresh(t.Context(), cycleAnswer(200, `{"token":"newer"}`), clock, jsvalue.Value{})
-		if err != nil || !newer.followUp || !newer.patch.Get("updatedAt").Truthy() {
-			t.Fatal("replacement lease", err)
+		if err != nil || newer.followUp || !newer.patch.Get("updatedAt").Truthy() {
+			t.Fatal("newer refresh", err)
 		}
 		return cycleReply(200, refreshOK), nil
 	}), jsvalue.Value{})
 	if p.Kind != jsvalue.Undefined {
-		t.Fatal("expired lease")
+		t.Fatal("stale refresh answer applied")
 	}
 	h.check("SELECT count(*) FROM users WHERE server_sync_token='newer'", "1")
-	if h.run(cycleAnswer(200, `{"results":[{"eventUuid":"b","status":"APPLIED"}]}`)).followUp {
-		t.Fatal("duplicate delivery follow-up")
-	}
-	jwrWant(t, h.state(), "0", "pendingOutboxCount")
 }

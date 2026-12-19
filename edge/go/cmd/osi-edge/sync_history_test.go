@@ -183,9 +183,10 @@ func TestSyncHistoryGates(t *testing.T) {
 	for _, manifest := range []bool{false, true} {
 		h.b.historyExec(t, "UPDATE device_data SET swt_1=swt_1+1 WHERE id=1")
 		h.b.outboxDelivery.history.next = 0
+		// History takes no delivery lease (0.9's sync-history-build and
+		// -mark never read outboxFlushInFlightAt); the relink alone fences
+		// the mark.
 		h.historyTurn(manifest, cfTransport(func(r *http.Request) (*http.Response, error) {
-			h.historyTurn(true, cfTransport(cycleUnexpected))
-			h.run(cfTransport(cycleUnexpected))
 			h.b.historyExec(t, "UPDATE sync_link_state SET linked=0")
 			if manifest {
 				return cycleReply(200, historyMismatch), nil

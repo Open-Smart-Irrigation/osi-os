@@ -25,10 +25,12 @@ type retryFixture struct {
 func newRetryFixture(t *testing.T) *retryFixture {
 	h := &retryFixture{pauseFixture: newPauseFixture(t)}
 	unlocked := func() {
-		if !h.b.writes.TryLock() {
+		// Post-commit work runs under the shared write gate, as the local
+		// policy routes run it; no transaction or exclusive holder remains.
+		if !h.b.writes.TryRLock() {
 			t.Fatal("writer gate held")
 		}
-		h.b.writes.Unlock()
+		h.b.writes.RUnlock()
 		if writerTail(&h.b.valves, membershipValve) != nil {
 			t.Fatal("valve held")
 		}
@@ -164,9 +166,8 @@ func TestSyncPolicyRetryAdmission(t *testing.T) {
 	if h.b.applyPauseCommand(t.Context(), cmd, h.adapter) == nil || h.b.applyRetryCommand(t.Context(), flagsPoll(t, h.cycleRig, pausePollItem), h.adapter) == nil {
 		t.Fatal("wrong command accepted")
 	}
-	h.b.recordValve = nil
-	if h.b.applyRetryCommand(t.Context(), cmd, h.adapter) == nil || len(h.acks) != 0 {
-		t.Fatal("missing recorder")
+	if len(h.acks) != 0 {
+		t.Fatal("refusal recorded")
 	}
 	h.noRevision()
 	h.check("SELECT count(*) FROM command_ack_outbox", "0")

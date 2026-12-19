@@ -246,7 +246,7 @@ func TestCloudSyncProofHTTPS(t *testing.T) {
 	p.queueAck("queued-1", `{"commandId":"queued-1","status":"ACKED"}`, 0)
 	applied := jwrDB(t, p.b, "SELECT count(*) FROM applied_commands")
 	cloud.mu.Lock()
-	cloud.pending = `[{"commandId":"cloud-cmd-1","commandType":"SET_NAME","eventUuid":"synthetic-event","payload":{"name":"synthetic"}}]`
+	cloud.pending = `[{"commandId":41,"commandType":"SET_NAME","eventUuid":"synthetic-event","payload":{"name":"synthetic"}}]`
 	cloud.mu.Unlock()
 
 	// The seeded row is delivered and acknowledged over verified TLS.
@@ -254,28 +254,39 @@ func TestCloudSyncProofHTTPS(t *testing.T) {
 	p.check("SELECT count(*) FROM sync_outbox WHERE event_uuid='proof-row' AND delivered_at IS NOT NULL AND rejected_at IS NULL", "1")
 	t.Logf("receipt: seeded outbox row delivered over verified TLS and marked from the APPLIED answer (%d requests so far)", cloud.count())
 
-	// One synthetic command is polled and counted, never applied or answered.
+	// The verified poll dispatches its one command. The registry refuses an
+	// unknown type: one terminal ledger row, one queued answer and one MQTT
+	// notice, and no other effect.
 	p.tick("sync-pending-commands")
 	jwrWant(t, p.b.cloudJobs.prior(), "1", "lastPendingCommandCount")
-	p.check("SELECT count(*) FROM applied_commands", applied)
-	p.check("SELECT count(*) FROM command_ack_outbox WHERE command_id='cloud-cmd-1'", "0")
-	t.Logf("poll: lastPendingCommandCount=%s; applied_commands unchanged at %s; no answer queued for the polled command",
-		jwrJSON(t, p.b.cloudJobs.prior(), "lastPendingCommandCount"), applied)
+	p.check("SELECT count(*) FROM applied_commands WHERE command_id<>'41'", applied)
+	p.check("SELECT result||' '||json_extract(result_detail,'$.reason') FROM applied_commands WHERE command_id='41'", "REJECTED_PERMANENT unknown_command_type")
+	p.check("SELECT count(*) FROM command_ack_outbox WHERE command_id='41' AND delivered_at IS NULL", "1")
+	if len(p.published) != 1 || !strings.HasPrefix(p.published[0], "devices/"+jwrTestGateway+"/command_ack {\"commandId\":41,") {
+		t.Fatal("command ACK notice", p.published)
+	}
+	t.Logf("poll: lastPendingCommandCount=%s; the unknown type was refused once, ledgered and queued",
+		jwrJSON(t, p.b.cloudJobs.prior(), "lastPendingCommandCount"))
 
-	// The ACK flush sends the answer that was already queued, and only it.
+	// The ACK flush sends the answer queued before the run and the refusal.
 	p.tick("command-ack-flush")
 	cloud.mu.Lock()
 	acks := append([]string(nil), cloud.acks...)
 	cloud.mu.Unlock()
-	if len(acks) != 1 || acks[0] != "queued-1" {
+	if len(acks) != 2 || acks[0] != "queued-1" || acks[1] != "41" {
 		t.Fatal("acknowledged", acks)
 	}
-	p.check("SELECT count(*) FROM command_ack_outbox WHERE command_id='queued-1' AND delivered_at IS NOT NULL", "1")
-	p.check("SELECT count(*) FROM command_ack_outbox", "1")
-	t.Logf("ack: %d acknowledgement sent, the one queued before the run, now delivered; no new acknowledgement", len(acks))
+	p.check("SELECT count(*) FROM command_ack_outbox WHERE command_id IN ('queued-1','41') AND delivered_at IS NOT NULL", "2")
+	p.check("SELECT count(*) FROM command_ack_outbox", "2")
+	t.Logf("ack: %d acknowledgements sent and delivered", len(acks))
+
+	// A second poll of the same delivery answers from the ledger only.
+	p.tick("sync-pending-commands")
+	p.check("SELECT count(*) FROM applied_commands WHERE command_id='41'", "1")
 
 	p.tick("cloud-heartbeat")
-	if len(p.published) != 1 || !strings.HasPrefix(p.published[0], "devices/"+jwrTestGateway+"/heartbeat {\"deviceEui\":\""+jwrTestGateway+"\"") {
+	beat := len(p.published) - 1
+	if !strings.HasPrefix(p.published[beat], "devices/"+jwrTestGateway+"/heartbeat {\"deviceEui\":\""+jwrTestGateway+"\"") {
 		t.Fatal("heartbeat", p.published)
 	}
 	if err := p.b.cloudDialGate(t.Context(), func() error { return nil })(); err != nil {
@@ -300,10 +311,10 @@ func TestCloudSyncProofHTTPS(t *testing.T) {
 			t.Fatalf("UCI %s still %q", key, got)
 		}
 	}
-	p.silent("unlink pending", sent, 1)
+	p.silent("unlink pending", sent, beat+1)
 	p.restart("") // the daemon reloads the cleared UCI password
 	p.seed("after-unlink")
-	p.silent("unlinked after restart", sent, 1)
+	p.silent("unlinked after restart", sent, beat+1)
 	p.check("SELECT count(*) FROM sync_outbox WHERE event_uuid='after-unlink' AND delivered_at IS NULL", "1")
 	t.Logf("unlink: all eight timers ran twice afterwards; cloud requests stayed at %d, heartbeats at %d, MQTT dial refused, new row undelivered", cloud.count(), len(p.published))
 }
@@ -622,8 +633,12 @@ func TestCloudSyncProofRollover(t *testing.T) {
 	p.tick("sync-outbox-flush", "sync-pending-commands", "cloud-heartbeat")
 	p.check("SELECT count(*) FROM sync_outbox WHERE event_uuid='held-row' AND delivered_at IS NOT NULL", "1")
 	jwrWant(t, p.b.cloudJobs.prior(), "1", "lastPendingCommandCount")
+	// The new account's poll is dispatched: the registry refuses the unknown
+	// type. A non-numeric delivery ID is ledgered but never queued for REST.
 	p.check("SELECT count(*) FROM command_ack_outbox WHERE command_id='cloud-cmd-2'", "0")
-	if len(p.published) != 3 || !strings.HasPrefix(p.published[2], "devices/"+jwrTestGateway+"/heartbeat ") {
+	p.check("SELECT result FROM applied_commands WHERE command_id='cloud-cmd-2'", "REJECTED_PERMANENT")
+	if len(p.published) != 4 || !strings.HasPrefix(p.published[2], "devices/"+jwrTestGateway+"/command_ack {\"commandId\":\"cloud-cmd-2\"") ||
+		!strings.HasPrefix(p.published[3], "devices/"+jwrTestGateway+"/heartbeat ") {
 		t.Fatal("heartbeat", p.published)
 	}
 	cloud.mu.Lock()
@@ -632,5 +647,5 @@ func TestCloudSyncProofRollover(t *testing.T) {
 	if len(failures) != 0 {
 		t.Fatal(failures)
 	}
-	t.Logf("relink: link path set the current EUI (queued ACK after it: %s); after the restart bootstrap was accepted, the held row delivered, one command polled and counted, one heartbeat published", ack)
+	t.Logf("relink: link path set the current EUI (queued ACK after it: %s); after the restart bootstrap was accepted, the held row delivered, one command polled, refused and notified, one heartbeat published", ack)
 }

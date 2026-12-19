@@ -12,8 +12,9 @@ package main
 //	sync-history-manifest  sync-history-manifest-inject 35 s, then 300 s
 //	sync-token-refresh     sync-refresh-inject          60 s, then 3600 s
 //
-// Each sync job is an existing worker: one shared delivery lease, the peer
-// checks inside it, and its sync_state patch merged here as the flows'
+// Each sync job is an existing worker: its own lease (the outbox keeps the
+// delivery lease), the peer checks inside it, and its sync_state patch
+// merged here as the flows'
 // setSyncState does. The workers take the write gate's read lock after their
 // network call, so these timers run without the tick's lock (ownLocks).
 //
@@ -33,11 +34,16 @@ package main
 // or after its wait; the flush it would start reads its peer afresh anyway.
 //
 // Limits kept from the approved scope:
-//   - The pending-command poll records the poll and its count only. It never
-//     dispatches, applies or acknowledges a polled command and queues no
-//     answer. Its Chameleon calibration branch runs fetchPeerCalibrations.
-//   - The ACK flush sends answers already queued in command_ack_outbox for
-//     the current peer; nothing new writes to that queue from here.
+//   - The pending-command poll records the poll and its count, then a
+//     verified poll goes to dispatchPolled (sync_command_dispatch.go). Its
+//     Chameleon calibration branch runs fetchPeerCalibrations.
+//   - The ACK flush sends answers queued in command_ack_outbox for the
+//     current peer only.
+//   - Only the outbox holds the 120-second delivery lease, as only
+//     sync-outbox-build and sync-outbox-mark read outboxFlushInFlightAt in
+//     0.9. The other jobs take no lease: each timer's own TryLock excludes a
+//     second run, and each rechecks its peer after the request and inside
+//     its mark, so they run while a flush is out.
 //   - Only bootstrap runs the gateway migration preflight (forcePreflight),
 //     as Build Cloud Bootstrap does; the outbox and the poll honour a paused
 //     migration in sync_state.
@@ -105,6 +111,13 @@ func (j *cloudJobs) mergeAt(epoch uint64, patch jsvalue.Value) bool {
 		j.state = next
 	}
 	return true
+}
+
+// inEpoch reports that no account change has committed since epoch.
+func (j *cloudJobs) inEpoch(epoch uint64) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.epoch == epoch
 }
 
 // merge is setSyncState outside a job, in the current epoch.
@@ -197,14 +210,23 @@ func (b *backend) syncOutboxTick(ctx context.Context) error {
 	}
 }
 
-// syncPendingTick polls and counts. The polled commands are dropped here:
-// nothing dispatches, applies or acknowledges them. sync-pending-inject also
-// starts the calibration lookup; its failure is logged, never sync state.
+// syncPendingTick polls, then hands a verified poll to dispatchPolled: only
+// a poll that set its peer, and only while no account change has committed
+// since the tick began. sync-pending-inject also starts the calibration
+// lookup; its failure is logged, never sync state.
 func (b *backend) syncPendingTick(ctx context.Context) error {
-	err := b.syncTick(ctx, func(j *cloudJobs, prior jsvalue.Value) (outboxResult, error) {
-		polled, err := b.runCommandPoll(ctx, j.transport, j.clock, prior)
-		return polled.outboxResult, err
+	var polled commandPollResult
+	follow, epoch, err := b.syncJob(func(j *cloudJobs, prior jsvalue.Value) (outboxResult, error) {
+		var e error
+		polled, e = b.runCommandPoll(ctx, j.transport, j.clock, prior)
+		return polled.outboxResult, e
 	})
+	if err == nil && polled.peer.gateway != "" && b.cloudJobs.inEpoch(epoch) {
+		err = b.dispatchPolled(ctx, polled, b.cloudJobs.clock)
+	}
+	if follow && b.followUpWait(ctx, epoch) {
+		err = errors.Join(err, b.tick(ctx, "sync-outbox-flush"))
+	}
 	if j := b.cloudJobs; j != nil && j.transport != nil && b.db != nil {
 		if lookup := b.fetchPeerCalibrations(ctx, j.transport, j.clock); lookup != nil {
 			log.Print(lookup)

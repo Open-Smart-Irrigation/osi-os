@@ -17,7 +17,7 @@
 //             pins.node.sha256 and pins.node.blob. There is no fallback.
 // --gaps      the known-gaps list (default edge/harness/node-inventory-gaps.json)
 // --timers    logical timer names (default edge/harness/timers.json)
-// --release   permit named holds only
+// --release   permit named holds only and require zero deferred cloud commands
 //
 // Exit 0: the observed gaps are exactly the listed ones (release: and all are
 // holds). Exit 1: ratchet, hold or finding failure. Exit 2: bad input, pin
@@ -110,6 +110,22 @@ function countLines(node, observed, gapsDoc, timersMap, goTimers) {
   return lines;
 }
 
+// Like the gap list, these rows belong to the checker alongside the candidate.
+function deferredFailures(rows, release) {
+  if (!Array.isArray(rows)) throw new Error('dispatch inventory needs deferredCommands');
+  const seen = new Set(), failures = [];
+  for (const row of rows) {
+    if (!row || !['commandType', 'source', 'owner', 'interim'].every((k) => typeof row[k] === 'string' && row[k].trim()) ||
+        !/^[A-Z][A-Z0-9_]*$/.test(row.commandType) || !/^de8abaa0:.+:[1-9]\d*$/.test(row.source)) {
+      throw new Error('invalid deferred command in dispatch inventory');
+    }
+    if (seen.has(row.commandType)) throw new Error('duplicate deferred command ' + row.commandType);
+    seen.add(row.commandType);
+    if (release) failures.push(`release: deferred command ${row.commandType} (${row.owner})`);
+  }
+  return failures;
+}
+
 function main(argv) {
   let args;
   try { args = parseArgs(argv); } catch (e) { console.error(`verify-node-inventory: ${e.message}`); return 2; }
@@ -136,8 +152,10 @@ function main(argv) {
   try { go = args.goRef ? goFilesFromGit(args.goRef) : goFilesFromDir(args.goRoot); } catch (e) { console.error(`verify-node-inventory: Go tree: ${e.message}`); return 2; }
   let goInv, observed, goOnly, gaps, failures;
   try {
+    const dispatch = JSON.parse(fs.readFileSync(path.join(ROOT, 'edge/contracts/dispatch-inventory.json'), 'utf8'));
     goInv = inv.extractGo(go.files);
     ({ observed, goOnly, gaps, failures } = inv.evaluate(node, goInv, gapsDoc, timersMap, { release: args.release }));
+    failures.push(...deferredFailures(dispatch.deferredCommands, args.release));
   } catch (e) { console.error(`verify-node-inventory: cannot evaluate the inputs: ${e.message}`); return 2; }
 
   if (args.json) {
@@ -163,4 +181,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { main, parseArgs, goFilesFromGit, goFilesFromDir, countLines };
+module.exports = { main, deferredFailures, parseArgs, goFilesFromGit, goFilesFromDir, countLines };
