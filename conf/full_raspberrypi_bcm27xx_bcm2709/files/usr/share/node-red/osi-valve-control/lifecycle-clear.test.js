@@ -586,3 +586,57 @@ test('sender waits behind a writer mutation and cannot enqueue after the revisio
   assert.equal(probe.calls.enqueue.length, 0);
   db.close();
 });
+
+// #877 (revision 3 of the plan): the rebuild trigger stays as it was. Any proven pre-acceptance
+// failure rebuilds the whole revision after the backoff, even beside UNKNOWN, in-flight or
+// accepted frames (repeating idempotent clears costs airtime only). UNKNOWN or in-flight
+// evidence alone never triggers a retry.
+async function setPhases(db, prepared, phases) {
+  for (let i = 0; i < phases.length; i += 1) {
+    if (phases[i] == null) continue;
+    await db.run('UPDATE valve_schedule_pushes SET transport_json=? WHERE push_id=?', [JSON.stringify({ lifecycle_clear_revision: prepared.revision, phase: phases[i], attempted_at: NOW }), prepared.required_push_ids[i]]);
+  }
+}
+
+test('#877 a proven rejection rebuilds the whole revision after the backoff beside in-flight, UNKNOWN and accepted frames', async () => {
+  const { db } = await tempDb();
+  const binding = await lifecycleBinding(db);
+  const prepared = await db.transaction((tx) => push.prepareLifecycleClearRevisionTx(tx, {
+    deviceEui: EUI, reason: 'device_unclaim', now: NOW, ...binding, deactivate: true,
+  }));
+  assert.deepEqual(prepared.rows.map((row) => [row.purpose, row.payload_hex]).slice(0, 2), [['SCHEDULER_STATUS', '32'], ['WEEKDAY_PLAN', 'FF'.repeat(24)]]);
+  await setPhases(db, prepared, ['ACCEPTED', 'ATTEMPTED', 'INTENT', 'UNKNOWN', 'enqueue_rejected', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
+  const probe = transportProbe();
+  const early = await push.emitPendingClears({ db, transport: probe.transport, now: new Date(Date.parse(NOW) + 29 * 60000) });
+  assert.equal(early.sent, 0);
+  const tick = await push.emitPendingClears({ db, transport: probe.transport, now: new Date(Date.parse(NOW) + 30 * 60000) });
+  assert.equal(tick.sent, 8);
+  assert.deepEqual(probe.calls.enqueue.map((item) => Number(item.fPort)), [21, 14, 15, 16, 17, 18, 19, 20]);
+  const control = await store.conditionalControl(db, EUI);
+  assert.notEqual(control.desired_revision, prepared.revision);
+  db.close();
+});
+
+test('#877 UNKNOWN or in-flight evidence alone never triggers a retry', async () => {
+  const { db } = await tempDb();
+  const binding = await lifecycleBinding(db);
+  const prepared = await db.transaction((tx) => push.prepareLifecycleClearRevisionTx(tx, {
+    deviceEui: EUI, reason: 'device_unclaim', now: NOW, ...binding,
+  }));
+  await setPhases(db, prepared, ['ACCEPTED', 'ATTEMPTED', 'INTENT', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
+  const probe = transportProbe();
+  const tick = await push.emitPendingClears({ db, transport: probe.transport, now: new Date(Date.parse(NOW) + 240 * 60000) });
+  assert.equal(tick.sent, 0);
+  assert.equal(probe.calls.enqueue.length, 0);
+  assert.equal((await store.conditionalControl(db, EUI)).desired_revision, prepared.revision);
+  db.close();
+});
+
+test('#877 a lifecycle revision needs at least one frame', async () => {
+  const { db } = await tempDb();
+  const binding = await lifecycleBinding(db);
+  await assert.rejects(db.transaction((tx) => push.prepareLifecycleClearRevisionTx(tx, {
+    deviceEui: EUI, reason: 'device_unclaim', now: NOW, ...binding, deactivate: false, clearPlan: false,
+  })), /lifecycle_clear_empty/);
+  db.close();
+});

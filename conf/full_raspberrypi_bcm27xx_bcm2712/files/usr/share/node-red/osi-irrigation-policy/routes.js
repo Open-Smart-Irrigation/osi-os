@@ -767,7 +767,8 @@ async function conditionalLifecycleCommand(context) {
   });
   const unavailableTransport = () => {
     const fail = () => Promise.reject(Object.assign(new Error('chirpstack_transport_unavailable'), { code: 'transport_unavailable' }));
-    return { getDeviceQueue: fail, getQueue: fail, flushDeviceQueue: fail, enqueueDownlink: fail, enqueue: fail };
+    // #877: ensure() tells the lifecycle clear sender there is no client, so it records no attempt.
+    return { ensure: () => false, getDeviceQueue: fail, getQueue: fail, flushDeviceQueue: fail, enqueueDownlink: fail, enqueue: fail };
   };
   let transport;
   try {

@@ -374,11 +374,14 @@ async function invalidateValveTx(tx, deviceEui, at, reason) {
   await push.invalidateLifecycleClearTx(tx, deviceEui, { reason: reason || 'binding_changed', now: at });
 }
 
-async function prepareValveClearTx(tx, deviceEui, at, { retiredSchedules = [], policy = null } = {}) {
+// #877: `removal` is set only for the STREGA valve a device_unclaim detaches. Its clear starts
+// with the scheduler deactivate, and is the deactivate alone when no schedule row exists: the
+// valve may still hold a program this gateway never stored.
+async function prepareValveClearTx(tx, deviceEui, at, { retiredSchedules = [], policy = null, removal = false } = {}) {
   const valve = eui(deviceEui);
   const oldRows = (retiredSchedules || []).filter((row) => String(row.device_eui).toUpperCase() === valve);
   const liveRows = await tx.all('SELECT * FROM valve_schedules WHERE UPPER(device_eui)=UPPER(?) AND deleted_at IS NULL ORDER BY schedule_uuid', [valve]);
-  if (!oldRows.length && !liveRows.length) return null;
+  if (!oldRows.length && !liveRows.length && !removal) return null;
   // A valve may have been moved to another zone while the old conditional
   // schedule was being retired.  A clear prepared for the old authority must
   // never wipe a live fixed or different-policy schedule in its new zone.
@@ -393,6 +396,8 @@ async function prepareValveClearTx(tx, deviceEui, at, { retiredSchedules = [], p
     retiredSchedules: oldRows,
     liveSchedules: liveRows,
     force: true,
+    deactivate: Boolean(removal),
+    clearPlan: oldRows.length > 0 || liveRows.length > 0,
   });
 }
 
@@ -567,11 +572,15 @@ async function applyOperationTx(tx, operation, input = {}) {
     await tx.run('UPDATE devices SET irrigation_zone_id=?, gateway_device_eui=COALESCE(?,gateway_device_eui), updated_at=?, sync_version=? WHERE UPPER(deveui)=UPPER(?) AND deleted_at IS NULL', [targetState.zone.id, input.gatewayDeviceEui || input.gateway_device_eui || null, at, requestedSyncVersion(input, current), deviceEui]);
   }
   const clears = [];
+  // #877: only an unclaim that detaches this valve is a removal; repeating it on a valve that
+  // is already detached adds no second deactivate.
+  const removedValve = operation === 'device_unclaim' && String(current.type_id).toUpperCase() === 'STREGA_VALVE'
+    && (current.user_id != null || current.irrigation_zone_id != null) ? deviceEui : null;
     for (const [valveEui, rows] of retiredByEui) {
     const device = await tx.get('SELECT * FROM devices WHERE UPPER(deveui)=UPPER(?)', [valveEui]);
     if (!device || String(device.type_id).toUpperCase() !== 'STREGA_VALVE') continue;
     const policy = rows.find((row) => row.condition_policy_uuid) ? await tx.get('SELECT * FROM irrigation_policies WHERE policy_uuid=?', [rows.find((row) => row.condition_policy_uuid).condition_policy_uuid]) : null;
-    const prepared = await prepareValveClearTx(tx, valveEui, at, { retiredSchedules: rows, policy });
+    const prepared = await prepareValveClearTx(tx, valveEui, at, { retiredSchedules: rows, policy, removal: valveEui === removedValve });
     if (prepared) clears.push({ device_eui: valveEui, ...prepared });
   }
   return {
@@ -1239,7 +1248,8 @@ function unclaimValveCleanupOutcome({ deviceEui, mutation, refused, error } = {}
   const sent = (mutation.clear_results || []).filter((item) => item && (item.device_eui == null || eui(item.device_eui) === target));
   const flushes = sent.map((item) => item.flush).filter(Boolean);
   const waiting = flushes.find((flush) => flush.skipped) || null;
-  const failed = sent.find((item) => item.transport_uncertain || (item.readiness && item.readiness.state === 'FAILED')) || null;
+  const failed = sent.find((item) => item.transport_uncertain || (item.readiness && item.readiness.state === 'FAILED')
+    || (item.pending && item.reason === 'transport_unavailable')) || null;
   let reason = null;
   if (waiting) reason = 'clear_waits_for: ' + String(waiting.phase || 'owner');
   else if (failed) reason = 'clear_send_pending: ' + String(failed.reason || (failed.readiness && failed.readiness.reason) || 'retry');

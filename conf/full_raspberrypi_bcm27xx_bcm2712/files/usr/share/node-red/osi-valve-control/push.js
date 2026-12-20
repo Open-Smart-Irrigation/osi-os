@@ -237,7 +237,9 @@ function sendableRequiredRow(row) {
   return !evidence.malformed && evidence.phase == null;
 }
 
-async function prepareLifecycleClearRevisionTx(tx, { deviceEui, generation, reason = 'lifecycle_clear', now, zone, policy, retiredSchedules, liveSchedules, force = true } = {}) {
+// #877: `deactivate` puts the scheduler-deactivate status first (removal of the valve only);
+// `clearPlan` adds the empty-plan frames. A removal with no stored schedule is deactivate alone.
+async function prepareLifecycleClearRevisionTx(tx, { deviceEui, generation, reason = 'lifecycle_clear', now, zone, policy, retiredSchedules, liveSchedules, force = true, deactivate = false, clearPlan = true } = {}) {
   const eui = String(deviceEui || '').toUpperCase();
   if (!/^[0-9A-F]{16}$/.test(eui)) throw Object.assign(new Error('invalid_device_eui'), { code: 'invalid_device_eui' });
   const binding = await lifecycleBindingTx(tx, { deviceEui: eui, generation, zone, policy, retiredSchedules, liveSchedules });
@@ -252,7 +254,9 @@ async function prepareLifecycleClearRevisionTx(tx, { deviceEui, generation, reas
   // rows were superseded above; the lifecycle clear owns the plan from here.
   await store.clearSnapshotPending(tx, eui);
   const revision = crypto.randomUUID();
-  const rows = clearPlanPushes(binding.generation).map((p) => toRow(eui, { ...p, transport_json: lifecycleTransportMarker(revision) }));
+  const pushes = (deactivate ? [buildStatusPush('2')] : []).concat(clearPlan ? clearPlanPushes(binding.generation) : []);
+  if (!pushes.length) throw Object.assign(new Error('lifecycle_clear_empty'), { code: 'lifecycle_clear_empty' });
+  const rows = pushes.map((p) => toRow(eui, { ...p, transport_json: lifecycleTransportMarker(revision) }));
   for (const row of rows) await store.insertPushes(tx, [row]);
   const preparedAt = now instanceof Date ? now.toISOString() : (now || new Date().toISOString());
   const lifecycle_clear = { v: 1, revision, state: 'PENDING', reason, prepared_at: preparedAt,
@@ -684,6 +688,19 @@ async function markLifecycleObsolete(db, deviceEui, revision, reason, now) {
   return db.transaction((tx) => supersedeLifecycleAuthorityTx(tx, eui, revision, reason, now));
 }
 
+// #877: `sent` is the number of frames ChirpStack accepted in this call; `attempted` keeps
+// every enqueue tried, as a diagnostic.
+function acceptedCount(results) {
+  return results.filter((result) => result && result.accepted === true && result.replayed !== true).length;
+}
+
+// A required row whose hand-off to ChirpStack has no known outcome (never ACKED or refused).
+function unresolvedLifecycleRow(row) {
+  if (!row || row.state === 'ACKED' || terminalAckFailure(row)) return false;
+  const evidence = transportEvidence(row);
+  return evidence.malformed || ['INTENT', 'ATTEMPTED', 'UNKNOWN'].includes(evidence.phase);
+}
+
 async function sendPreparedLifecycleClearLocked({ db, deviceEui, revision, transport, now, warn } = {}) {
   const eui = String(deviceEui).toUpperCase();
   const initial = await db.transaction((tx) => lifecycleStateTx(tx, eui, revision));
@@ -710,7 +727,14 @@ async function sendPreparedLifecycleClearLocked({ db, deviceEui, revision, trans
   const preacceptance = rows.some((row) => PREACCEPTANCE_PHASES.has(transportEvidence(row).phase));
   // R19 finding 4: never flush the device queue when no required row would be sent.
   if (!rows.some((row) => sendableRequiredRow(row))) {
-    return { sent: 0, revision, nothingToSend: true, readiness: control.readiness || null };
+    // An empty sendable set with unresolved rows is not a success for a resend caller.
+    return { sent: 0, attempted: 0, revision, nothingToSend: true, readiness: control.readiness || null,
+      ...(rows.some(unresolvedLifecycleRow) ? { transport_uncertain: true } : {}) };
+  }
+  // #877: a client that cannot be built records no attempt, also when an owner or an
+  // observation means the flush would be skipped; the rows stay unattempted for the tick.
+  if (typeof transport.ensure === 'function' && !transport.ensure()) {
+    return { sent: 0, attempted: 0, revision, pending: true, reason: 'transport_unavailable', readiness: control.readiness || null };
   }
   const predecessorIds = new Set(Array.isArray(control.predecessor_push_ids) ? control.predecessor_push_ids : []);
   for (const id of ids) predecessorIds.add(id);
@@ -733,16 +757,16 @@ async function sendPreparedLifecycleClearLocked({ db, deviceEui, revision, trans
     const failed = { ...latest, readiness: { state: 'FAILED', revision, reason: 'flush_failed' },
       flush_failure: flush && { flush_id: flush.flush_id || null, phase: flush.phase || 'UNKNOWN', error: String(flush.error && flush.error.message || flush.error || '') } };
     await store.writeConditionalControlIfRevision(db, eui, revision, failed);
-    return { sent: 0, revision, flush, readiness: failed.readiness };
+    return { sent: 0, attempted: 0, revision, flush, readiness: failed.readiness };
   }
   const results = [];
   for (const originalRow of rows) {
     const currentState = await db.transaction((tx) => lifecycleStateTx(tx, eui, revision));
-    if (!currentState.authoritative) return { obsolete: true, sent: results.length, revision, results };
+    if (!currentState.authoritative) return { obsolete: true, sent: acceptedCount(results), attempted: results.length, revision, results };
     if (!currentState.bindingValid || !currentState.rowsValid) {
       await markLifecycleObsolete(db, eui, revision, currentState.bindingValid ? 'required_push_set_changed' : 'binding_changed', now);
       for (const row of currentState.rows) if (lifecycleRowProvablyUnattempted(row)) await db.run("UPDATE valve_schedule_pushes SET state='SUPERSEDED' WHERE push_id=? AND state='QUEUED'", [row.push_id]);
-      return { obsolete: true, sent: results.length, revision, results, invalidRequiredSet: !currentState.rowsValid };
+      return { obsolete: true, sent: acceptedCount(results), attempted: results.length, revision, results, invalidRequiredSet: !currentState.rowsValid };
     }
     const row = currentState.rows.find((candidate) => candidate.push_id === originalRow.push_id) || originalRow;
     const evidence = transportEvidence(row);
@@ -756,8 +780,8 @@ async function sendPreparedLifecycleClearLocked({ db, deviceEui, revision, trans
     || (preacceptance ? { phase: 'enqueue_failed_before_acceptance' } : null);
   latest.readiness = { state: failed ? 'FAILED' : 'PENDING', revision, reason: failed ? 'enqueue_failed' : 'awaiting_clear_ack' };
   const persisted = await store.writeConditionalControlIfRevision(db, eui, revision, latest);
-  if (!persisted) return { obsolete: true, sent: results.length, revision, results };
-  return { sent: results.length, revision, rows, flush, results, readiness: latest.readiness, blocked: Boolean(conflict || pendingObservation) };
+  if (!persisted) return { obsolete: true, sent: acceptedCount(results), attempted: results.length, revision, results };
+  return { sent: acceptedCount(results), attempted: results.length, revision, rows, flush, results, readiness: latest.readiness, blocked: Boolean(conflict || pendingObservation) };
 }
 
 async function sendPreparedLifecycleClear({ db, deviceEui, revision, transport, now, warn } = {}) {
@@ -779,10 +803,14 @@ async function retryLifecycleClear({ db, deviceEui, transport, now, warn, ...opt
     const preacceptance = rows.some((row) => PREACCEPTANCE_PHASES.has(transportEvidence(row).phase));
     if (preacceptance) {
       const binding = control.lifecycle_clear;
+      // #877: the rebuild sends the frame set of the revision it replaces, read from its rows:
+      // deactivate first only when that revision carried it, plan clears only when it had them.
       const prepared = await db.transaction((tx) => prepareLifecycleClearRevisionTx(tx, {
         db, deviceEui: eui, generation: binding.generation, reason: 'retry', now,
         zone: binding.zone, policy: binding.policy, retiredSchedules: binding.retired_schedules,
         liveSchedules: undefined, force: true,
+        deactivate: rows.some((row) => row.purpose === 'SCHEDULER_STATUS'),
+        clearPlan: rows.some((row) => PLAN_PURPOSES.includes(row.purpose)),
       }));
       const send = transport ? await sendPreparedLifecycleClearLocked({ db, deviceEui: eui, revision: prepared.revision, transport, now, warn }) : null;
       return Object.assign(prepared, { send });
@@ -1451,6 +1479,7 @@ function transportFailure(result) {
   if (result.flush && result.flush.ok === false) {
     return { error: 'transport_uncertain', phase: result.flush.phase || 'UNKNOWN', detail: result.flush };
   }
+  if (result.transport_uncertain === true) return { error: 'transport_uncertain', phase: 'UNKNOWN', detail: result };
   const failed = (Array.isArray(result.transportResults) ? result.transportResults : (Array.isArray(result.results) ? result.results : []))
     .find((item) => item && item.phase && item.phase !== 'ACCEPTED');
   if (failed) return {

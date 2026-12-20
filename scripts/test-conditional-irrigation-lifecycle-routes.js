@@ -1328,14 +1328,19 @@ for (const profile of PROFILES) {
       } finally { close(db); }
     });
 
-    test(`${profile} ${mode}: local unclaim of an unprogrammed valve answers 200 with no_plan_to_clear`, async () => {
+    // #877: a valve with no stored schedule may still hold a program, so its removal queues the
+    // scheduler deactivate alone (before #877 this answered no_plan_to_clear and sent nothing).
+    test(`${profile} ${mode}: local unclaim of an unprogrammed valve answers 200 and queues the scheduler deactivate`, async () => {
       const db = seedScopedDb(VALVE);
       try {
         const result = await localUnclaim(profile, db, VALVE, { scoped });
         const response = result.result[1];
         assert.equal(response.statusCode, 200, JSON.stringify(response.payload));
-        assert.equal(response.payload.valve_cleanup.outcome, 'no_plan_to_clear');
-        assert.equal(response.payload.valve_cleanup.may_still_hold_plan, null);
+        assert.equal(response.payload.valve_cleanup.outcome, 'clearing_scheduled');
+        assert.equal(response.payload.valve_cleanup.may_still_hold_plan, true);
+        assert.equal(response.payload.valve_cleanup.clearing_downlinks_sent, 0, 'no ChirpStack client here: nothing was accepted');
+        const rows = db.prepare('SELECT purpose, fport, payload_hex FROM valve_schedule_pushes WHERE UPPER(device_eui)=UPPER(?)').all(VALVE);
+        assert.deepEqual(rows.map((row) => [row.purpose, row.fport, row.payload_hex]), [['SCHEDULER_STATUS', 21, '32']]);
         assertNoClose(db);
       } finally { close(db); }
     });
@@ -1588,6 +1593,148 @@ for (const profile of PROFILES) {
       assert.equal(final.valveCleanup.final, true);
       assert.equal(final.valveCleanup.in_flight_cancel, 'handed_off');
       assert.deepEqual(ack, final);
+    } finally { close(db); }
+  });
+}
+
+// #877: removing a STREGA valve, locally or from the cloud, queues the scheduler deactivate
+// (fPort 21, ASCII '2') first, then the plan clears, to the removed valve only. The response
+// and the ACK count the frames ChirpStack accepted. Without a ChirpStack client nothing is
+// attempted and the valve tick sends the removal later. A repeated removal adds nothing.
+const EMPTY_GEN1_DAY_877 = 'FF'.repeat(24);
+
+function recordingClient(plan = () => 'ok') {
+  const calls = { flush: 0, attempts: 0, enqueued: [] };
+  return {
+    calls,
+    async getDeviceQueue() { return []; },
+    async flushDeviceQueue() { calls.flush += 1; return {}; },
+    async enqueueDownlink(item) {
+      calls.attempts += 1;
+      const outcome = plan(calls.attempts);
+      if (outcome instanceof Error) throw outcome;
+      calls.enqueued.push(item);
+      return { id: 'q-877-' + calls.attempts };
+    },
+  };
+}
+
+function wire877(items) {
+  return items.map((item) => ({ devEui: item.devEui, fPort: Number(item.fPort), hex: Buffer.from(item.data, 'base64').toString('hex').toUpperCase() }));
+}
+
+function removalWire877(generation, { plan = true } = {}) {
+  const frames = [{ devEui: VALVE, fPort: 21, hex: '32' }];
+  if (!plan) return frames;
+  if (generation === 'GEN2') return frames.concat([{ devEui: VALVE, fPort: 25, hex: '80' }]);
+  return frames.concat(Array.from({ length: 7 }, (_, day) => ({ devEui: VALVE, fPort: 14 + day, hex: EMPTY_GEN1_DAY_877 })));
+}
+
+function seedFixedValve877(db, generation) {
+  db.prepare("INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,label,weekdays_mask,start_time,duration_minutes,timezone,enabled,sync_version,created_at,updated_at) VALUES ('fixed-877',?,'WEEKLY','Fixed',127,'06:00',10,'UTC',1,1,?,?)").run(VALVE, AT, AT);
+  db.prepare('INSERT INTO valve_settings(device_eui, strega_generation) VALUES (?, ?)').run(VALVE, generation);
+}
+
+function statusRowCount877(db) {
+  return db.prepare("SELECT COUNT(*) AS n FROM valve_schedule_pushes WHERE UPPER(device_eui)=UPPER(?) AND purpose='SCHEDULER_STATUS'").get(VALVE).n;
+}
+
+function localDelete877(profile, db, client, scoped) {
+  const libOverrides = { chirpstack: { createProvisioningClientFromEnv: () => client } };
+  return scoped
+    ? runNode(profile, 'scoped-device-delete-router', { msg: request(2, 'res1', 'DELETE', '/api/devices/' + VALVE, { deveui: VALVE }), env: ENV, db, libOverrides })
+    : runNode(profile, 'delete-device-unlink', { msg: { payload: [{ id: 2 }] }, env: { ...ENV, OSI_SCOPED_ACCESS: '0' }, flowState: { delete_device_deveui: VALVE }, db, libOverrides });
+}
+
+function cloudUnclaim877(profile, db, envelope, createProvisioningClientFromEnv) {
+  return runNode(profile, 'conditional-lifecycle-command-adapter', {
+    msg: { payload: { _pendingCommandEnvelope: envelope }, _commandTypeRecognized: true },
+    env: ENV, db, libOverrides: { chirpstack: { createProvisioningClientFromEnv } },
+  });
+}
+
+for (const profile of PROFILES) {
+  for (const generation of ['GEN1', 'GEN2']) {
+    const total = generation === 'GEN2' ? 2 : 8;
+    for (const scoped of [false, true]) {
+      const mode = scoped ? 'scoped' : 'flag-off';
+      test(`${profile} ${mode} ${generation}: #877 local delete deactivates the scheduler first, then clears the plan; the answer counts accepted frames`, async () => {
+        const db = seedScopedDb(VALVE);
+        try {
+          seedFixedValve877(db, generation);
+          const client = recordingClient();
+          const response = (await localDelete877(profile, db, client, scoped)).result[1];
+          assert.equal(response.statusCode, 200, JSON.stringify(response.payload));
+          assert.equal(response.payload.message, 'Device removed. Clearing the valve plan is scheduled; the valve may keep its program until it confirms the clear.');
+          assert.deepEqual(wire877(client.calls.enqueued), removalWire877(generation));
+          const cleanup = response.payload.valve_cleanup;
+          assert.equal(cleanup.outcome, 'clearing_scheduled');
+          assert.equal(cleanup.clearing_downlinks_sent, total);
+          assert.equal(cleanup.may_still_hold_plan, true);
+          assert.equal(cleanup.plan_clear_confirmed, false);
+          assertNoClose(db);
+        } finally { close(db); }
+      });
+    }
+
+    test(`${profile} ${generation}: #877 cloud UNCLAIM_DEVICE deactivates the scheduler first, then clears the plan; the ACK counts accepted frames`, async () => {
+      const db = seedScopedDb(VALVE);
+      try {
+        seedFixedValve877(db, generation);
+        const client = recordingClient();
+        const envelope = cloudEnvelope(9700 + PROFILES.indexOf(profile) * 20 + (generation === 'GEN2' ? 1 : 0), 'UNCLAIM_DEVICE', { deviceEui: VALVE, gatewayDeviceEui: GATEWAY, appliedSyncVersion: 2 });
+        const ack = (await cloudUnclaim877(profile, db, envelope, () => client)).result[1].payload;
+        assert.equal(ack.result, 'APPLIED');
+        assert.deepEqual(wire877(client.calls.enqueued), removalWire877(generation));
+        assert.equal(ack.valveCleanup.outcome, 'clearing_scheduled');
+        assert.equal(ack.valveCleanup.clearing_downlinks_sent, total);
+        assert.equal(ack.valveCleanup.plan_clear_confirmed, false);
+        const replay = (await cloudUnclaim877(profile, db, envelope, () => client)).result[1].payload;
+        assert.equal(replay.result, 'APPLIED');
+        assert.equal(client.calls.attempts, total, 'a replayed command sends nothing');
+        assert.equal(statusRowCount877(db), 1);
+        assertNoClose(db);
+      } finally { close(db); }
+    });
+  }
+
+  for (const owner of [null, 'OBSERVED_RUNNING']) {
+  test(`${profile} ${owner || 'idle'}: #877 cloud UNCLAIM_DEVICE without a ChirpStack client records no attempt; the valve tick sends the removal once`, async () => {
+    const db = seedScopedDb(VALVE);
+    try {
+      seedFixedValve877(db, 'GEN1');
+      if (owner) seedOpen(db, 'running-877', owner);
+      const envelope = cloudEnvelope(9750 + PROFILES.indexOf(profile) * 2 + (owner ? 1 : 0), 'UNCLAIM_DEVICE', { deviceEui: VALVE, gatewayDeviceEui: GATEWAY, appliedSyncVersion: 2 });
+      const ack = (await cloudUnclaim877(profile, db, envelope, () => { throw new Error('missing config'); })).result[1].payload;
+      assert.equal(ack.result, 'APPLIED');
+      assert.equal(ack.valveCleanup.outcome, 'clearing_scheduled');
+      assert.equal(ack.valveCleanup.clearing_downlinks_sent, 0);
+      assert.match(ack.valveCleanup.reason, /clear_send_pending: transport_unavailable/);
+      const rows = db.prepare('SELECT transport_json FROM valve_schedule_pushes WHERE UPPER(device_eui)=UPPER(?)').all(VALVE);
+      assert.equal(rows.length, 8);
+      assert.ok(rows.every((row) => JSON.parse(row.transport_json).phase == null), 'no attempt is recorded');
+      const spec = profileSpec(profile);
+      const client = recordingClient();
+      const tick = await spec.push.emitPendingClears({ db: facadeDb(db), transport: client, now: new Date('2026-10-19T11:00:00.000Z') });
+      assert.equal(tick.sent, 8);
+      assert.deepEqual(wire877(client.calls.enqueued), removalWire877('GEN1'));
+      assert.equal((await spec.push.emitPendingClears({ db: facadeDb(db), transport: client, now: new Date('2026-10-19T12:00:00.000Z') })).sent, 0);
+    } finally { close(db); }
+  });
+  }
+
+  test(`${profile}: #877 a repeated scoped delete adds no second deactivate`, async () => {
+    const db = seedScopedDb(VALVE);
+    try {
+      seedFixedValve877(db, 'GEN1');
+      const client = recordingClient();
+      const first = (await localDelete877(profile, db, client, true)).result[1];
+      assert.equal(first.payload.valve_cleanup.clearing_downlinks_sent, 8);
+      const second = (await localDelete877(profile, db, client, true)).result[1];
+      assert.equal(second.statusCode, 200, JSON.stringify(second.payload));
+      assert.equal(second.payload.valve_cleanup.outcome, 'no_plan_to_clear');
+      assert.equal(client.calls.attempts, 8, 'zero extra frames');
+      assert.equal(statusRowCount877(db), 1);
     } finally { close(db); }
   });
 }
