@@ -549,9 +549,20 @@ async function applyOperationTx(tx, operation, input = {}) {
       }
     }
   }
-  if (String(current.type_id).toUpperCase() === 'STREGA_VALVE') await invalidateValveTx(tx, deviceEui, at, 'device_membership_changed');
+  const isValve = String(current.type_id).toUpperCase() === 'STREGA_VALVE';
+  const duplicateRemoval = operation === 'device_unclaim' && isValve
+    && current.user_id == null && current.irrigation_zone_id == null;
+  if (isValve) {
+    // A duplicate removal has no new schedule rows to replace its pending clear.
+    const control = duplicateRemoval && await store.conditionalControl(tx, deviceEui);
+    const clear = control && control.mode === 'LIFECYCLE_CLEAR' && control.lifecycle_clear;
+    const pendingRemoval = clear && clear.state === 'PENDING'
+      && clear.device.user_id == null && clear.device.irrigation_zone_id == null
+      && !['READY', 'INVALID'].includes(control.readiness?.state);
+    if (!pendingRemoval) await invalidateValveTx(tx, deviceEui, at, 'device_membership_changed');
+  }
   if (operation === 'device_unassign' || operation === 'device_unclaim') {
-    if (operation === 'device_unclaim' && String(current.type_id).toUpperCase() === 'STREGA_VALVE') {
+    if (operation === 'device_unclaim' && isValve) {
       const removed = await retireDeviceSchedulesTx(tx, deviceEui, at, { all: true });
       const existing = retiredByEui.get(deviceEui) || [];
       retiredByEui.set(deviceEui, [...existing, ...removed.before.filter((row) => !existing.some((prior) => prior.schedule_uuid === row.schedule_uuid))]);
@@ -574,8 +585,7 @@ async function applyOperationTx(tx, operation, input = {}) {
   const clears = [];
   // #877: only an unclaim that detaches this valve is a removal; repeating it on a valve that
   // is already detached adds no second deactivate.
-  const removedValve = operation === 'device_unclaim' && String(current.type_id).toUpperCase() === 'STREGA_VALVE'
-    && (current.user_id != null || current.irrigation_zone_id != null) ? deviceEui : null;
+  const removedValve = operation === 'device_unclaim' && isValve && !duplicateRemoval ? deviceEui : null;
     for (const [valveEui, rows] of retiredByEui) {
     const device = await tx.get('SELECT * FROM devices WHERE UPPER(deveui)=UPPER(?)', [valveEui]);
     if (!device || String(device.type_id).toUpperCase() !== 'STREGA_VALVE') continue;

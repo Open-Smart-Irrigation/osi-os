@@ -12,6 +12,8 @@ set the scope. Keep 0.9 and its release warning unchanged.
 
 ## Complete removal
 
+Preserve a pending removal on duplicate unclaim. In 0.9 a duplicate could cancel the only scheduled clear.
+
 1. In osi-irrigation-policy/lifecycle.js (377–391, 548–576), pass removal intent
    to prepareValveClearTx only for device_unclaim and only for the target STREGA
    valve. Cover local device deletion and cloud unclaim through that path. Other

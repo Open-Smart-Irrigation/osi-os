@@ -1723,6 +1723,44 @@ for (const profile of PROFILES) {
   });
   }
 
+  for (const repeat of ['local', 'cloud', 'after reclaim']) {
+    test(`${profile}: #877 pending local removal followed by another unclaim (${repeat})`, async () => {
+      const db = seedScopedDb(VALVE);
+      try {
+        seedFixedValve877(db, 'GEN1');
+        const readControl = () => JSON.parse(db.prepare('SELECT conditional_control_json FROM valve_settings WHERE device_eui=?').get(VALVE).conditional_control_json);
+        const first = (await localDelete877(profile, db, null, true)).result[1];
+        assert.equal(first.payload.valve_cleanup.clearing_downlinks_sent, 0);
+        const original = readControl();
+        assert.equal(original.required_push_ids.length, 8);
+        if (repeat === 'cloud') {
+          const envelope = cloudEnvelope(9800 + PROFILES.indexOf(profile), 'UNCLAIM_DEVICE',
+            { deviceEui: VALVE, gatewayDeviceEui: GATEWAY, appliedSyncVersion: 3 });
+          const ack = (await cloudUnclaim877(profile, db, envelope, () => { throw new Error('missing config'); })).result[1].payload;
+          assert.equal(ack.result, 'APPLIED');
+          assert.equal(ack.valveCleanup.clearing_downlinks_sent, 0);
+        } else {
+          if (repeat === 'after reclaim') db.prepare('UPDATE devices SET user_id=2 WHERE deveui=?').run(VALVE);
+          const second = (await localDelete877(profile, db, null, true)).result[1];
+          assert.equal(second.payload.valve_cleanup.clearing_downlinks_sent, 0);
+        }
+        const current = readControl();
+        if (repeat === 'after reclaim') {
+          assert.notEqual(current.desired_revision, original.desired_revision);
+          assert.equal(current.required_push_ids.length, 1);
+        } else {
+          assert.equal(current.desired_revision, original.desired_revision);
+          assert.deepEqual(current.required_push_ids, original.required_push_ids);
+        }
+        const client = recordingClient();
+        const tick = () => profileSpec(profile).push.emitPendingClears({ db: facadeDb(db), transport: client, now: new Date(Date.now() + 3600000) });
+        await tick();
+        assert.equal((await tick()).sent, 0);
+        assert.deepEqual(wire877(client.calls.enqueued), removalWire877('GEN1', { plan: repeat !== 'after reclaim' }));
+      } finally { close(db); }
+    });
+  }
+
   test(`${profile}: #877 a repeated scoped delete adds no second deactivate`, async () => {
     const db = seedScopedDb(VALVE);
     try {
@@ -1733,6 +1771,8 @@ for (const profile of PROFILES) {
       const second = (await localDelete877(profile, db, client, true)).result[1];
       assert.equal(second.statusCode, 200, JSON.stringify(second.payload));
       assert.equal(second.payload.valve_cleanup.outcome, 'no_plan_to_clear');
+      assert.equal(second.payload.valve_cleanup.clearing_downlinks_sent, 0);
+      assert.equal((await profileSpec(profile).push.emitPendingClears({ db: facadeDb(db), transport: client, now: new Date(Date.now() + 3600000) })).sent, 0);
       assert.equal(client.calls.attempts, 8, 'zero extra frames');
       assert.equal(statusRowCount877(db), 1);
     } finally { close(db); }
