@@ -1,6 +1,6 @@
 {
   "schema": "osi-node-inventory-gaps/2",
-  "version": 12,
+  "version": 13,
   "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
   "pins": {
     "node": {
@@ -592,24 +592,6 @@
       "plan": "not an item of plan v2"
     },
     {
-      "id": "timer valve-observe-tick",
-      "family": "timer",
-      "category": "missing",
-      "node": "valve-observe-tick",
-      "source": "flows.json#valve-observe-tick (Valve Control)",
-      "reason": "no production Go timer fires this inject (every 60 s): no registerTimer or registerCalendarTimer of this name in stock Go at 2bd255ff6 and no edge/harness/timers.json entry maps one to it",
-      "plan": "item 6: valve observe and STREGA reconciliation ticks"
-    },
-    {
-      "id": "timer strega-reconciliation-tick",
-      "family": "timer",
-      "category": "missing",
-      "node": "strega-reconciliation-tick",
-      "source": "flows.json#strega-reconciliation-tick (System Admin)",
-      "reason": "no production Go timer fires this inject (every 60 s): no registerTimer or registerCalendarTimer of this name in stock Go at 2bd255ff6 and no edge/harness/timers.json entry maps one to it",
-      "plan": "item 6: valve observe and STREGA reconciliation ticks"
-    },
-    {
       "id": "timer support-delivery-tick",
       "family": "timer",
       "category": "missing",
@@ -626,15 +608,6 @@
       "source": "flows.json#weather-provider-tick (Dendrometer Analytics)",
       "reason": "no production Go timer fires this inject (every 1800 s): no registerTimer or registerCalendarTimer of this name in stock Go at 2bd255ff6 and no edge/harness/timers.json entry maps one to it",
       "plan": "item 11: support delivery timer, weather provider tick"
-    },
-    {
-      "id": "timer conditional-due-tick",
-      "family": "timer",
-      "category": "test-only",
-      "node": "conditional-due-tick",
-      "source": "flows.json#conditional-due-tick (Valve Control)",
-      "reason": "Go registers conditional-due-tick only in edge/go/cmd/osi-edge/conditional_due_eventtrace.go:42, which has //go:build eventtrace (harness build, not the stock image)",
-      "plan": "not an item of plan v2"
     },
     {
       "id": "timer journal-v2-replication-tick",

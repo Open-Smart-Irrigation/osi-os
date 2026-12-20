@@ -10237,6 +10237,403 @@
           "note": "Known difference (CTO c41a2ed): the run follows the request context, so a disconnect cancels it; 0.9 finishes the run."
         }
       ]
+    },
+    {
+      "id": "valve-observe-tick",
+      "entry": {
+        "kind": "timer",
+        "name": "valve-observe-tick",
+        "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:32",
+        "goExcerpt": "func (b *backend) valveObserveTick("
+      },
+      "effects": [
+        "history",
+        "outbox"
+      ],
+      "boundary": "valve_actuation_expectations transport_json, trigger and volume columns; valve_settings.conditional_control_json (outbox through its triggers); VALVE_RUNTIME and VALVE_ACTUATION_ARCHIVED outbox events. No ChirpStack call and no cloud publish.",
+      "checks": [
+        {
+          "id": "valve-list",
+          "what": "Every STREGA valve not deleted, in deveui order; one valve's throw ends the tick before the backfill",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1118",
+          "jsExcerpt": "const valves = await db.all(\"SELECT deveui FROM devices WHERE type_id='STREGA_VALVE' AND deleted_at IS NULL ORDER BY deveui\");",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:41",
+          "goExcerpt": "valves, err := b.valveDeviceKeys(ctx, \"SELECT deveui FROM devices WHERE type_id='STREGA_VALVE' AND deleted_at IS NULL ORDER BY deveui\")",
+          "order": 1,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestValveObserveMalformedControlStopsBackfill",
+            "go:edge/go/cmd/osi-edge#TestValveObserveInvalidValve"
+          ],
+          "status": "ok"
+        },
+        {
+          "id": "watermark-gate",
+          "what": "A control whose observation has a truthy last_reported_at writes nothing",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:497",
+          "jsExcerpt": "    if (!observation.last_reported_at) {\n      const candidates",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:84",
+          "goExcerpt": "if observation.Get(\"last_reported_at\").Truthy() {",
+          "order": 2,
+          "probe": "go:edge/go/cmd/osi-edge#TestValveObserveLegacyRefusals",
+          "status": "ok"
+        },
+        {
+          "id": "legacy-candidates",
+          "what": "Candidates: UPPER(device_eui), command_id NULL, trigger on_valve_schedule, open and not closed, three active states, filtered by isV1ReplicableLegacyCandidate",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:499",
+          "jsExcerpt": "const legacyCandidates = candidates.filter(isV1ReplicableLegacyCandidate);\n      if (legacyCandidates.length > 1) return { uncertain: true, reason: 'ambiguous_legacy_recovery'",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:95",
+          "goExcerpt": "if legacyReplicableValveRow(row) {",
+          "order": 3,
+          "probe": "go:edge/go/cmd/osi-edge#TestValveObserveLegacyRefusals",
+          "status": "ok"
+        },
+        {
+          "id": "single-compatible",
+          "what": "Adopt only when exactly one candidate exists and it is v1 compatible (whole duration, canonical commanded_at and expected_close_at)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:501",
+          "jsExcerpt": "const adopted = legacyCandidates.length === 1 && legacyV1CompatibilityForRow(legacyCandidates[0]) ? legacyCandidates[0] : null;",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:102",
+          "goExcerpt": "if len(legacy) != 1 {",
+          "order": 4,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestValveObserveLegacyRefusals",
+            "go:edge/go/cmd/osi-edge#TestValveObserveAdoptsLegacyRun"
+          ],
+          "status": "ok"
+        },
+        {
+          "id": "adopt-transport",
+          "what": "The adopted row's transport_json gains the explicit_report physical_run marker with its legacy_v1_compatibility",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:506",
+          "jsExcerpt": "await tx.run('UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?', [JSON.stringify(transport), adopted.expectation_id]);",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:116",
+          "goExcerpt": "if _, err := tx.ExecContext(ctx, \"UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?\", valveJSON(transport), id); err != nil {",
+          "order": 5,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestValveObserveAdoptsLegacyRun",
+            "edge/harness/scenarios/item6a-valve-ticks.json#observe-adopts"
+          ],
+          "status": "ok",
+          "effect": "history"
+        },
+        {
+          "id": "adopt-control",
+          "what": "The control keeps its other fields; observation becomes OPEN with the run id, last_reported_at only from a canonical observed_open_at; INSERT OR IGNORE then UPDATE with updated_at",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:509",
+          "jsExcerpt": "await writeObservationControlTx(tx, device, control, adoptedObservation);",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:127",
+          "goExcerpt": "if err := writeObservedValveControl(ctx, tx, eui, next); err != nil {",
+          "order": 6,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestValveObserveAdoptionKeepsControl",
+            "edge/harness/scenarios/item6a-valve-ticks.json#observe-adopts"
+          ],
+          "status": "ok",
+          "effect": "outbox"
+        },
+        {
+          "id": "observe-error",
+          "what": "A throw reaches the adapter's node.error only; the Valve Control tab has no Record Error catch",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:582",
+          "jsExcerpt": "  } catch (e) { node.error('valve-observe: ' + (e && e.message ? e.message : e)); }",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:33",
+          "goExcerpt": "if err := b.valveObserveSteps(ctx); err != nil {",
+          "order": 7,
+          "probe": "go:edge/go/cmd/osi-edge#TestValveObserveMalformedControlStopsBackfill",
+          "status": "ok"
+        },
+        {
+          "id": "backfill-rows",
+          "what": "Up to 200 rows with trigger NULL, newest commanded_at first",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1372",
+          "jsExcerpt": "const rows = await db.all(\"SELECT expectation_id, device_eui, command_id, commanded_at FROM valve_actuation_expectations WHERE trigger IS NULL ORDER BY commanded_at DESC LIMIT 200\");",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:254",
+          "goExcerpt": "rows, err := b.db.QueryContext(ctx, \"SELECT expectation_id, device_eui, command_id, commanded_at FROM valve_actuation_expectations WHERE trigger IS NULL ORDER BY commanded_at DESC LIMIT 200\")",
+          "order": 8,
+          "probe": "go:edge/go/cmd/osi-edge#TestValveTriggerBackfillBatch",
+          "status": "ok"
+        },
+        {
+          "id": "backfill-command",
+          "what": "A command id is one_time when a one_time_open event's payload contains it, else cloud_command when applied_commands has it",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1377",
+          "jsExcerpt": "const once = await db.get(\"SELECT 1 AS x FROM irrigation_events WHERE reason='one_time_open' AND payload_json LIKE ? LIMIT 1\", ['%' + r.command_id + '%']);",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:284",
+          "goExcerpt": "once, err := exists(\"SELECT 1 AS x FROM irrigation_events WHERE reason='one_time_open' AND payload_json LIKE ? LIMIT 1\", \"%\"+r.command.jsString()+\"%\")",
+          "order": 9,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestValveTriggerBackfill",
+            "edge/harness/scenarios/item6a-valve-ticks.json#observe-backfills"
+          ],
+          "status": "ok",
+          "effect": "history"
+        },
+        {
+          "id": "backfill-scheduler",
+          "what": "Otherwise trigger_based when the newest actuator_log row within two minutes has a scheduler_ reason, else manual",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1388",
+          "jsExcerpt": "if (log && /^scheduler_/.test(String(log.reason || ''))) trigger = 'trigger_based';",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:304",
+          "goExcerpt": "if err == nil && strings.HasPrefix(reason.orString(\"\"), \"scheduler_\") {",
+          "order": 10,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestValveTriggerBackfill",
+            "edge/harness/scenarios/item6a-valve-ticks.json#observe-backfills"
+          ],
+          "status": "ok",
+          "effect": "history"
+        },
+        {
+          "id": "backfill-runtime",
+          "what": "One best-effort VALVE_RUNTIME emit per device of the batch",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1396",
+          "jsExcerpt": "for (const eui of new Set(rows.map((r) => r.device_eui))) {",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:322",
+          "goExcerpt": "b.emitValveRuntime(ctx, r.eui.jsString())",
+          "order": 11,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestValveTriggerBackfill",
+            "edge/harness/scenarios/item6a-valve-ticks.json#observe-backfills"
+          ],
+          "status": "ok",
+          "effect": "outbox"
+        },
+        {
+          "id": "backfill-volume",
+          "what": "Unknown volume: the valve rate (source valve_<source or estimated>), else the zone calibration rate; liters Math.round(rate*seconds/60)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1425",
+          "jsExcerpt": "const liters = Math.round(rate * r.commanded_duration_seconds / 60);",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:383",
+          "goExcerpt": "liters := jsnum.Round(rate * r.duration.number() / 60)",
+          "order": 12,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestValveVolumeBackfill",
+            "edge/harness/scenarios/item6a-valve-ticks.json#observe-backfills"
+          ],
+          "status": "ok",
+          "effect": "history"
+        },
+        {
+          "id": "backfill-archive",
+          "what": "Every touched expectation is re-archived in insertion order; a failed emit only warns",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1430",
+          "jsExcerpt": "for (const [expectationId, deviceEui] of touchedExpectationDeviceEuis) {",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:392",
+          "goExcerpt": "if err := emitValveActuationArchive(ctx, b.db, t.eui.jsString(), t.id.jsString()); err != nil {",
+          "order": 13,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestValveTriggerBackfill",
+            "edge/harness/scenarios/item6a-valve-ticks.json#observe-backfills"
+          ],
+          "status": "ok",
+          "effect": "outbox"
+        }
+      ]
+    },
+    {
+      "id": "strega-reconciliation-tick",
+      "entry": {
+        "kind": "timer",
+        "name": "strega-reconciliation-tick",
+        "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:452",
+        "goExcerpt": "func (b *backend) stregaReconciliationTick("
+      },
+      "effects": [
+        "history",
+        "outbox"
+      ],
+      "boundary": "valve_actuation_expectations.reconciliation_state; devices.target_state and sync_version (outbox through its triggers); VALVE_RUNTIME and VALVE_ACTUATION_ARCHIVED outbox events. No ChirpStack call and no cloud publish.",
+      "checks": [
+        {
+          "id": "active-rows",
+          "what": "PENDING_OBSERVATION and OBSERVED_RUNNING rows in rowid order, joined to their device",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1145",
+          "jsExcerpt": "\"SELECT vae.*, d.user_id AS device_user_id, d.irrigation_zone_id AS device_irrigation_zone_id FROM valve_actuation_expectations vae LEFT JOIN devices d ON d.deveui=vae.device_eui WHERE vae.reconciliation_state IN ('PENDING_OBSERVATION','OBSERVED_RUNNING') ORDER BY vae.rowid\"",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:462",
+          "goExcerpt": "active, err := queryZones(ctx, b.db, `SELECT vae.*, d.user_id AS device_user_id, d.irrigation_zone_id AS device_irrigation_zone_id",
+          "order": 1,
+          "probe": "go:edge/go/cmd/osi-edge#TestStregaReconciliationDeadlines",
+          "status": "ok"
+        },
+        {
+          "id": "deadline",
+          "what": "Deadline: none for report-only rows or unparsable transport; the snapshot's future_effect_end; else expected_close_at for a row with no phase and a positive duration",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1129",
+          "jsExcerpt": "function commandObservationDeadline(row) {",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:416",
+          "goExcerpt": "func valveObservationDeadline(row jsvalue.Value) (int64, bool) {",
+          "order": 2,
+          "probe": "go:edge/go/cmd/osi-edge#TestStregaReconciliationDeadlines",
+          "status": "ok"
+        },
+        {
+          "id": "grace",
+          "what": "A row moves only when now is past its deadline plus 1800 s",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1150",
+          "jsExcerpt": "if (!Number.isFinite(deadline) || nowMs <= deadline + RECONCILIATION_GRACE_SEC * 1000) continue;",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:470",
+          "goExcerpt": "if !ok || nowMS <= deadline+reconciliationGrace.Milliseconds() {",
+          "order": 3,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestStregaReconciliationDeadlines",
+            "edge/harness/scenarios/item6a-valve-ticks.json#reconcile-stale"
+          ],
+          "status": "ok"
+        },
+        {
+          "id": "cas",
+          "what": "Each due row in its own transaction: re-read, no change when the state moved, then the UPDATE to STALE_OPEN_OBSERVED or STALE_NO_OBSERVATION",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1154",
+          "jsExcerpt": "if (!current || current.reconciliation_state !== row.reconciliation_state) return;",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:508",
+          "goExcerpt": "err = tx.QueryRowContext(ctx, \"SELECT reconciliation_state FROM valve_actuation_expectations WHERE expectation_id=?\", storedOfJS(id).bindJS()).Scan(&current)",
+          "order": 4,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestStregaReconciliationCAS",
+            "edge/harness/scenarios/item6a-valve-ticks.json#reconcile-stale"
+          ],
+          "status": "ok",
+          "effect": "history"
+        },
+        {
+          "id": "emits",
+          "what": "Runtime and archive emits inside the row's transaction; a failed emit only warns",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1157",
+          "jsExcerpt": "try { await runtime.emitRuntimeChanged(tx, row.device_eui, warn); }",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:518",
+          "goExcerpt": "if err := emitPlanRuntime(ctx, tx, eui, eventTraceNow()); err != nil {",
+          "order": 5,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestStregaReconciliationFailures",
+            "edge/harness/scenarios/item6a-valve-ticks.json#reconcile-stale"
+          ],
+          "status": "ok",
+          "effect": "outbox"
+        },
+        {
+          "id": "targets",
+          "what": "Each STREGA valve with target_state OPEN and no active expectation becomes CLOSED with sync_version+1; one valve's failure warns and the loop goes on",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/store.js:969",
+          "jsExcerpt": "    \" WHERE UPPER(deveui)=UPPER(?) AND target_state='OPEN' AND NOT EXISTS (SELECT 1 FROM valve_actuation_expectations\" +",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:489",
+          "goExcerpt": "if _, err := b.db.ExecContext(ctx, `UPDATE devices SET target_state='CLOSED', sync_version=COALESCE(sync_version, 0) + 1",
+          "order": 6,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestStregaReconciliationTargets",
+            "edge/harness/scenarios/item6a-valve-ticks.json#reconcile-stale"
+          ],
+          "status": "ok",
+          "effect": "outbox"
+        },
+        {
+          "id": "error",
+          "what": "A throw is node.error 'STREGA reconciliation failed: ...' on the System Admin tab, which Record Error counts",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:9826",
+          "jsExcerpt": "node.error('STREGA reconciliation failed: ' + String(error && error.message ? error.message : error), msg);",
+          "go": "edge/go/cmd/osi-edge/valve_observe_tick.go:454",
+          "goExcerpt": "return fmt.Errorf(\"STREGA reconciliation failed: %w\", err)",
+          "order": 7,
+          "probe": "go:edge/go/cmd/osi-edge#TestStregaReconciliationFailures",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "id": "conditional-due-tick",
+      "entry": {
+        "kind": "timer",
+        "name": "conditional-due-tick",
+        "go": "edge/go/cmd/osi-edge/conditional_due_tick.go:30",
+        "goExcerpt": "func (b *backend) policyDueTick("
+      },
+      "effects": [
+        "history",
+        "outbox"
+      ],
+      "boundary": "conditional_irrigation_occurrences decisions, irrigation_runtime_state checkpoint, conditional_irrigation_sync_projections and their outbox events. No ChirpStack call, no reservation and no cloud publish: the stock tick has no qualification provider and no radio.",
+      "checks": [
+        {
+          "id": "initial-clock",
+          "what": "The initial clock sample, then the lower bound from last_decided_due_at, independent of marker trust",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/worker.js:721",
+          "jsExcerpt": "const initialClock = await clockStatus({ ...options, nowMs }, { lastDue: runtime.last_decided_due_at });",
+          "go": "edge/go/cmd/osi-edge/policy_due.go:206",
+          "goExcerpt": "policyDueClockSample(b)\n\tvar tick, last time.Time",
+          "order": 1,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestConditionalDueClockSamples",
+            "go:edge/go/cmd/osi-edge#TestConditionalDueClockRecords"
+          ],
+          "status": "ok"
+        },
+        {
+          "id": "qualification",
+          "what": "A MET result without a qualification provider is SKIPPED qualification_unavailable before any reservation",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/worker.js:603",
+          "jsExcerpt": "const qualification = effects.qualificationResult(options.qualificationProvider, { device_eui: current.schedule.device_eui",
+          "go": "edge/go/cmd/osi-edge/policy_due_store.go:233",
+          "goExcerpt": "stock := stockPolicyQualification()",
+          "order": 2,
+          "probe": "go:edge/go/cmd/osi-edge#TestConditionalDueTickStock",
+          "status": "ok",
+          "effect": "history"
+        },
+        {
+          "id": "owners",
+          "what": "Pre-existing RESERVED and ATTEMPTED owners",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/worker.js:519",
+          "jsExcerpt": "if (existing && existing.state === 'RESERVED') {",
+          "go": "edge/go/cmd/osi-edge/policy_due_store.go:84",
+          "goExcerpt": "// 0.9 resumes the reservation: the per-candidate clock, then",
+          "order": 3,
+          "probe": "go:edge/go/cmd/osi-edge#TestConditionalDueStockKeepsOwnersDeferred",
+          "status": "ok",
+          "note": "Known divergence (CTO ruling, item 6a): 0.9 resumes a RESERVED owner and recovers an ATTEMPTED one through its ChirpStack transport. The stock Go tick has no radio: both stay deferred, unchanged, and the checkpoint is held. RESERVED takes one clock sample, ATTEMPTED none."
+        },
+        {
+          "id": "checkpoint",
+          "what": "last_trusted_tick_at advances only with no deferred, not-due or failed candidate",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/worker.js:753",
+          "jsExcerpt": "if (checkpointSafe) await db.transaction((tx) => policyStore.updateRuntimeStateTx(tx, { last_trusted_tick_at: now, updated_at: now }));",
+          "go": "edge/go/cmd/osi-edge/policy_due.go:252",
+          "goExcerpt": "if len(summary.failures) == 0 && summary.deferred == 0 {",
+          "order": 4,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestConditionalDueTickStock",
+            "go:edge/go/cmd/osi-edge#TestConditionalDueStockKeepsOwnersDeferred",
+            "edge/harness/scenarios/item6a-valve-ticks.json#due-decides"
+          ],
+          "status": "ok",
+          "effect": "history"
+        },
+        {
+          "id": "projections",
+          "what": "After runDue returns, even with a refused clock, the projections are reconciled with a fresh runtime clock status; a projection failure only warns",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15559",
+          "jsExcerpt": "await policyLoad.value.reconcileProjections({ db, clockStatus });",
+          "go": "edge/go/cmd/osi-edge/policy_due.go:195",
+          "goExcerpt": "b.publishPolicyKeys(ctx, nil)",
+          "order": 5,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestConditionalDueProjections",
+            "edge/harness/scenarios/item6a-valve-ticks.json#due-decides"
+          ],
+          "status": "ok",
+          "effect": "outbox"
+        },
+        {
+          "id": "due-error",
+          "what": "A runDue throw is node.error only; the Valve Control tab has no Record Error catch",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:15559",
+          "jsExcerpt": "node.error('Conditional due worker failed: ' + String(error && error.message || error), msg);",
+          "go": "edge/go/cmd/osi-edge/conditional_due_tick.go:37",
+          "goExcerpt": "log.Printf(\"Conditional due worker failed: %v\", err)",
+          "order": 6,
+          "probe": "go:edge/go/cmd/osi-edge#TestConditionalDueProjections",
+          "status": "ok"
+        }
+      ]
     }
   ]
 }

@@ -222,7 +222,9 @@ test('the eventtrace worker registers only on opt-in and reuses the context-awar
   if (!worker) return; // the plan/harness commit precedes the source commit
   const source = worker[1];
   assert.equal(source.split('\n')[0], '//go:build eventtrace');
-  assert.match(source, /if os\.Getenv\("OSI_TRACE_CONDITIONAL_DUE"\) != "1" \{\n\t\treturn\n\t\}\n\tregisterTimer\("conditional-due-tick"/);
+  // Item 6a: stock Go registers conditional-due-tick; the opt-in replaces its worker.
+  assert.match(source, /if os\.Getenv\("OSI_TRACE_CONDITIONAL_DUE"\) != "1" \{\n\t\treturn\n\t\}\n(?:\t\/\/[^\n]*\n)*\tconditionalDueTraceTick = \(\*backend\)\.conditionalDueTick\n\}/);
+  assert.doesNotMatch(source, /registerTimer\(/);
   assert.equal(source.split('b.valves.lock(ctx, c.device, "conditional-due")').length, 2, 'one writer acquisition');
   assert.doesNotMatch(source, /lockPolicy\(|b\.writes\.R?Lock\(|recoverValveAcceptance\(/, 'no second gate or writer reentry');
   assert.match(source, /ExpiresAt: timestamppb\.New\(owner\.expires\)/);

@@ -1,0 +1,66 @@
+{
+  "name": "item6a-valve-ticks",
+  "description": "Item 6a: the three 60 s valve ticks without a radio. The observe tick adopts one 0.8 legacy run and backfills trigger and volume; the reconciliation tick moves rows past their deadline plus 30 minutes to a stale state and closes OPEN targets nothing backs; the conditional due tick decides without a qualification provider and refreshes the projections. Synthetic devices only; no ChirpStack call is expected.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "setup",
+      "why": "One zone and four STREGA valves, all synthetic.",
+      "sql": "INSERT INTO irrigation_zones(name,user_id,timezone,zone_uuid,created_at,updated_at) VALUES ('Zone A',1,'UTC','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');\nINSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,irrigation_zone_id,current_state,target_state) VALUES ('A840410000000001','Valve 1','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),'CLOSED','CLOSED'),('A840410000000002','Valve 2','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),'CLOSED','CLOSED'),('A840410000000003','Valve 3','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),'CLOSED','CLOSED'),('A840410000000004','Valve 4','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),'CLOSED','CLOSED');"
+    },
+    {
+      "id": "seed-legacy-run",
+      "why": "A 0.8 on_valve_schedule run still open on valve 1, with no reported watermark and a control of its own that the adoption keeps.",
+      "sql": "INSERT INTO valve_settings(device_eui,strega_generation,conditional_control_json) VALUES ('A840410000000001','GEN1','{\"mode\":\"FIXED\",\"observation\":{\"note\":7}}');\nINSERT INTO valve_actuation_expectations(expectation_id,device_eui,zone_id,command_id,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,observed_open_at,observed_close_at,reconciliation_state,created_at,trigger,transport_json) VALUES ('legacy-run','A840410000000001',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),NULL,'2026-11-23T03:00:00.000Z',900,'2026-11-23T03:15:00.000Z','unknown','2026-11-23T03:00:05.000Z',NULL,'OBSERVED_RUNNING','2026-11-23T03:00:00.000Z','on_valve_schedule',NULL);"
+    },
+    {
+      "id": "observe-adopts",
+      "timer": "valve-observe-tick"
+    },
+    {
+      "id": "seed-backfill",
+      "why": "Four finished runs on valve 2 with no trigger: a one-time open, a cloud command, a scheduler open and a manual open, with a valve flow rate for the volume estimate.",
+      "sql": "INSERT INTO valve_settings(device_eui,strega_generation,flow_rate_lpm,flow_rate_source) VALUES ('A840410000000002','GEN1',12.5,NULL);\nINSERT INTO valve_actuation_expectations(expectation_id,device_eui,zone_id,command_id,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,observed_open_at,observed_close_at,reconciliation_state,created_at,trigger,transport_json) VALUES ('bf-once','A840410000000002',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),'synthetic-cmd-once','2026-11-23T04:00:00.000Z',600,'2026-11-23T04:10:00.000Z','unknown','2026-11-23T04:00:04.000Z','2026-11-23T04:10:02.000Z','COMPLETED','2026-11-23T04:00:00.000Z',NULL,NULL),('bf-cloud','A840410000000002',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),'synthetic-cmd-cloud','2026-11-23T04:20:00.000Z',300,'2026-11-23T04:25:00.000Z','unknown','2026-11-23T04:20:04.000Z','2026-11-23T04:25:02.000Z','COMPLETED','2026-11-23T04:20:00.000Z',NULL,NULL),('bf-sched','A840410000000002',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),NULL,'2026-11-23T04:40:00.000Z',300,'2026-11-23T04:45:00.000Z','measured','2026-11-23T04:40:04.000Z','2026-11-23T04:45:02.000Z','COMPLETED','2026-11-23T04:40:00.000Z',NULL,NULL),('bf-manual','A840410000000002',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),NULL,'2026-11-23T05:00:00.000Z',120,'2026-11-23T05:02:00.000Z','unknown','2026-11-23T05:00:04.000Z','2026-11-23T05:02:02.000Z','COMPLETED','2026-11-23T05:00:00.000Z',NULL,NULL);\nINSERT INTO irrigation_events(user_id,irrigation_zone_id,action,reason,valve_deveui,payload_json,created_at) VALUES (1,(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),'IRRIGATE','one_time_open','A840410000000002','{\"command_id\":\"synthetic-cmd-once\"}','2026-11-23 04:00:00');\nINSERT INTO applied_commands(command_id,device_eui,command_type,applied_at,result) VALUES ('synthetic-cmd-cloud','A840410000000002','OPEN_VALVE','2026-11-23T04:20:00.000Z','APPLIED');\nINSERT INTO actuator_log(deveui,action,duration_minutes,reason,created_at,irrigation_zone_id) VALUES ('a840410000000002','OPEN',5,'scheduler_threshold','2026-11-23T04:41:30.000Z',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61')),('A840410000000002','OPEN',2,'scheduler_threshold','2026-11-23T05:02:01.000Z',NULL);"
+    },
+    {
+      "id": "observe-backfills",
+      "timer": "valve-observe-tick"
+    },
+    {
+      "id": "seed-reconcile",
+      "why": "Valve 3: an unobserved open and an observed open long past their close plus 30 minutes, a fresh open, and target OPEN; valve 4: target OPEN with nothing behind it.",
+      "sql": "INSERT INTO valve_actuation_expectations(expectation_id,device_eui,zone_id,command_id,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,observed_open_at,observed_close_at,reconciliation_state,created_at,trigger,transport_json) VALUES ('stale-pending','A840410000000003',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),'synthetic-cmd-stale','2026-11-23T02:00:00.000Z',600,'2026-11-23T02:10:00.000Z','unknown',NULL,NULL,'PENDING_OBSERVATION','2026-11-23T02:00:00.000Z','manual','{}'),('stale-running','A840410000000003',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),'synthetic-cmd-run','2026-11-23T02:20:00.000Z',600,'2026-11-23T02:30:00.000Z','unknown','2026-11-23T02:20:04.000Z',NULL,'OBSERVED_RUNNING','2026-11-23T02:20:00.000Z','manual',NULL);\nINSERT INTO valve_actuation_expectations(expectation_id,device_eui,zone_id,command_id,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,observed_open_at,observed_close_at,reconciliation_state,created_at,trigger,transport_json) SELECT 'fresh-pending','A840410000000003',zone_id,'synthetic-cmd-fresh',strftime('%Y-%m-%dT%H:%M:%fZ','now'),600,strftime('%Y-%m-%dT%H:%M:%fZ','now','+10 minutes'),'unknown',NULL,NULL,'PENDING_OBSERVATION',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'manual','{}' FROM valve_actuation_expectations WHERE expectation_id='stale-pending';\nUPDATE devices SET target_state='OPEN' WHERE deveui IN ('A840410000000003','A840410000000004');"
+    },
+    {
+      "id": "reconcile-stale",
+      "timer": "strega-reconciliation-tick"
+    },
+    {
+      "id": "reconcile-again",
+      "timer": "strega-reconciliation-tick"
+    },
+    {
+      "id": "seed-due-policy",
+      "why": "An enabled conditional policy on the zone with a daily schedule on valve 4 that fell due two minutes ago.",
+      "sql": "INSERT INTO irrigation_policies(policy_uuid,zone_uuid,condition_json,timezone,enabled) VALUES ('synthetic-item6a-policy','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61','{\"kind\":\"SWT\",\"sources\":[]}','UTC',1);\nINSERT INTO valve_schedules(schedule_uuid,device_eui,kind,weekdays_mask,start_time,duration_minutes,timezone,condition_policy_uuid) VALUES ('a1100000-0000-4000-8000-0000000006a1','A840410000000004','WEEKLY',127,strftime('%H:%M','now','-2 minutes'),10,'UTC','synthetic-item6a-policy');"
+    },
+    {
+      "id": "due-decides",
+      "timer": "conditional-due-tick"
+    },
+    {
+      "id": "due-again",
+      "timer": "conditional-due-tick"
+    }
+  ]
+}

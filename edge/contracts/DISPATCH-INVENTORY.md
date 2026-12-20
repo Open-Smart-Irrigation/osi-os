@@ -96,7 +96,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-93 entries, 554 checks: 554 ok, 0 open. Probes: 456 scenario (parity), 358 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+96 entries, 580 checks: 580 ok, 0 open. Probes: 469 scenario (parity), 388 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 ## Entries
 
@@ -197,6 +197,9 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [device-delete](#device-delete) | http | `DELETE /api/devices/:deveui` | `GO/device_delete.go:33` | outbox, history, enqueue, flush | 6 ok / 0 open |
 | [zone-delete](#zone-delete) | http | `DELETE /api/irrigation-zones/:id` | `GO/zone_delete.go:29` | outbox | 3 ok / 0 open |
 | [sync-force](#sync-force) | http | `POST /api/sync/force` | `GO/sync_force.go:111` | cloud-http, cloud-mqtt, outbox, history, enqueue, flush, device-create, device-keys, device-update, device-delete, file-write, local-mqtt, reboot | 5 ok / 0 open |
+| [valve-observe-tick](#valve-observe-tick) | timer | `valve-observe-tick` | `GO/valve_observe_tick.go:32` | history, outbox | 13 ok / 0 open |
+| [strega-reconciliation-tick](#strega-reconciliation-tick) | timer | `strega-reconciliation-tick` | `GO/valve_observe_tick.go:452` | history, outbox | 7 ok / 0 open |
+| [conditional-due-tick](#conditional-due-tick) | timer | `conditional-due-tick` | `GO/conditional_due_tick.go:30` | history, outbox | 6 ok / 0 open |
 
 ### valve-manual
 
@@ -1402,3 +1405,50 @@ http `POST /api/sync/force`, Go `GO/sync_force.go:111`. Effects: cloud-http, clo
 | 3 | — | [outbox] The caller needs a linked server account (400), a stable gateway identity (503) and a stored sync token (400) before any request; every later write of the run (rotated token, bootstrap cursor, outbox marks, poll state) also needs the outbox lease generation, the account generation and the sync_state epoch unchanged, so a relink to the same peer, with or without a current link row, leaves nothing written | `flows.json:7132` | `GO/sync_force.go:200` | `force-sync-refusals.json#unlinked`<br>`force-sync-refusals.json#identity-not-ready`<br>`go:GO#TestSyncForceRouteGuard`<br>`go:GO#TestSyncForceRouteAccountFence` | ok |
 | 4 | — | A manual sync or outbox delivery in progress answers 409 Sync already in progress and sends nothing *Known difference (CTO c41a2ed): 0.9 has no run lock and may run beside the outbox timer; Go claims the outbox lease and answers 409.* | `flows.json:7132` | `GO/sync_force.go:195` | `go:GO#TestSyncForceRouteLease` | ok |
 | 5 | — | [cloud-mqtt] The response ends first (exact Content-Length, flushed), as sync-force-response answers before output 2; then the queued commands go to the dispatcher in cloud order while the caller is still the verified peer with no account change (fence and sync_state epoch); work_request_status is refused as an unregistered type; a client that disconnects during the run cancels it and nothing is dispatched, one that disconnects after the response does not stop the dispatch *Known difference (CTO c41a2ed): the run follows the request context, so a disconnect cancels it; 0.9 finishes the run.* | `flows.json:7132` | `GO/sync_force.go:297` | `go:GO#TestSyncForceRouteDispatch`<br>`go:GO#TestSyncForceRouteResponseBeforeDispatch`<br>`go:GO#TestSyncForceRouteDispatchStale`<br>`go:GO#TestSyncForceRouteCancel`<br>`go:GO#TestCloudSyncProofForce` | ok |
+
+### valve-observe-tick
+
+timer `valve-observe-tick`, Go `GO/valve_observe_tick.go:32`. Effects: history, outbox. valve_actuation_expectations transport_json, trigger and volume columns; valve_settings.conditional_control_json (outbox through its triggers); VALVE_RUNTIME and VALVE_ACTUATION_ARCHIVED outbox events. No ChirpStack call and no cloud publish.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | Every STREGA valve not deleted, in deveui order; one valve's throw ends the tick before the backfill | `NR/osi-valve-control/workers.js:1118` | `GO/valve_observe_tick.go:41` | `go:GO#TestValveObserveMalformedControlStopsBackfill`<br>`go:GO#TestValveObserveInvalidValve` | ok |
+| 2 | — | A control whose observation has a truthy last_reported_at writes nothing | `NR/osi-valve-control/workers.js:497` | `GO/valve_observe_tick.go:84` | `go:GO#TestValveObserveLegacyRefusals` | ok |
+| 3 | — | Candidates: UPPER(device_eui), command_id NULL, trigger on_valve_schedule, open and not closed, three active states, filtered by isV1ReplicableLegacyCandidate | `NR/osi-valve-control/workers.js:499` | `GO/valve_observe_tick.go:95` | `go:GO#TestValveObserveLegacyRefusals` | ok |
+| 4 | — | Adopt only when exactly one candidate exists and it is v1 compatible (whole duration, canonical commanded_at and expected_close_at) | `NR/osi-valve-control/workers.js:501` | `GO/valve_observe_tick.go:102` | `go:GO#TestValveObserveLegacyRefusals`<br>`go:GO#TestValveObserveAdoptsLegacyRun` | ok |
+| 5 | — | [history] The adopted row's transport_json gains the explicit_report physical_run marker with its legacy_v1_compatibility | `NR/osi-valve-control/workers.js:506` | `GO/valve_observe_tick.go:116` | `go:GO#TestValveObserveAdoptsLegacyRun`<br>`item6a-valve-ticks.json#observe-adopts` | ok |
+| 6 | — | [outbox] The control keeps its other fields; observation becomes OPEN with the run id, last_reported_at only from a canonical observed_open_at; INSERT OR IGNORE then UPDATE with updated_at | `NR/osi-valve-control/workers.js:509` | `GO/valve_observe_tick.go:127` | `go:GO#TestValveObserveAdoptionKeepsControl`<br>`item6a-valve-ticks.json#observe-adopts` | ok |
+| 7 | — | A throw reaches the adapter's node.error only; the Valve Control tab has no Record Error catch | `NR/osi-valve-control/live-transport.js:582` | `GO/valve_observe_tick.go:33` | `go:GO#TestValveObserveMalformedControlStopsBackfill` | ok |
+| 8 | — | Up to 200 rows with trigger NULL, newest commanded_at first | `NR/osi-valve-control/workers.js:1372` | `GO/valve_observe_tick.go:254` | `go:GO#TestValveTriggerBackfillBatch` | ok |
+| 9 | — | [history] A command id is one_time when a one_time_open event's payload contains it, else cloud_command when applied_commands has it | `NR/osi-valve-control/workers.js:1377` | `GO/valve_observe_tick.go:284` | `go:GO#TestValveTriggerBackfill`<br>`item6a-valve-ticks.json#observe-backfills` | ok |
+| 10 | — | [history] Otherwise trigger_based when the newest actuator_log row within two minutes has a scheduler_ reason, else manual | `NR/osi-valve-control/workers.js:1388` | `GO/valve_observe_tick.go:304` | `go:GO#TestValveTriggerBackfill`<br>`item6a-valve-ticks.json#observe-backfills` | ok |
+| 11 | — | [outbox] One best-effort VALVE_RUNTIME emit per device of the batch | `NR/osi-valve-control/workers.js:1396` | `GO/valve_observe_tick.go:322` | `go:GO#TestValveTriggerBackfill`<br>`item6a-valve-ticks.json#observe-backfills` | ok |
+| 12 | — | [history] Unknown volume: the valve rate (source valve_<source or estimated>), else the zone calibration rate; liters Math.round(rate*seconds/60) | `NR/osi-valve-control/workers.js:1425` | `GO/valve_observe_tick.go:383` | `go:GO#TestValveVolumeBackfill`<br>`item6a-valve-ticks.json#observe-backfills` | ok |
+| 13 | — | [outbox] Every touched expectation is re-archived in insertion order; a failed emit only warns | `NR/osi-valve-control/workers.js:1430` | `GO/valve_observe_tick.go:392` | `go:GO#TestValveTriggerBackfill`<br>`item6a-valve-ticks.json#observe-backfills` | ok |
+
+### strega-reconciliation-tick
+
+timer `strega-reconciliation-tick`, Go `GO/valve_observe_tick.go:452`. Effects: history, outbox. valve_actuation_expectations.reconciliation_state; devices.target_state and sync_version (outbox through its triggers); VALVE_RUNTIME and VALVE_ACTUATION_ARCHIVED outbox events. No ChirpStack call and no cloud publish.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | PENDING_OBSERVATION and OBSERVED_RUNNING rows in rowid order, joined to their device | `NR/osi-valve-control/workers.js:1145` | `GO/valve_observe_tick.go:462` | `go:GO#TestStregaReconciliationDeadlines` | ok |
+| 2 | — | Deadline: none for report-only rows or unparsable transport; the snapshot's future_effect_end; else expected_close_at for a row with no phase and a positive duration | `NR/osi-valve-control/workers.js:1129` | `GO/valve_observe_tick.go:416` | `go:GO#TestStregaReconciliationDeadlines` | ok |
+| 3 | — | A row moves only when now is past its deadline plus 1800 s | `NR/osi-valve-control/workers.js:1150` | `GO/valve_observe_tick.go:470` | `go:GO#TestStregaReconciliationDeadlines`<br>`item6a-valve-ticks.json#reconcile-stale` | ok |
+| 4 | — | [history] Each due row in its own transaction: re-read, no change when the state moved, then the UPDATE to STALE_OPEN_OBSERVED or STALE_NO_OBSERVATION | `NR/osi-valve-control/workers.js:1154` | `GO/valve_observe_tick.go:508` | `go:GO#TestStregaReconciliationCAS`<br>`item6a-valve-ticks.json#reconcile-stale` | ok |
+| 5 | — | [outbox] Runtime and archive emits inside the row's transaction; a failed emit only warns | `NR/osi-valve-control/workers.js:1157` | `GO/valve_observe_tick.go:518` | `go:GO#TestStregaReconciliationFailures`<br>`item6a-valve-ticks.json#reconcile-stale` | ok |
+| 6 | — | [outbox] Each STREGA valve with target_state OPEN and no active expectation becomes CLOSED with sync_version+1; one valve's failure warns and the loop goes on | `NR/osi-valve-control/store.js:969` | `GO/valve_observe_tick.go:489` | `go:GO#TestStregaReconciliationTargets`<br>`item6a-valve-ticks.json#reconcile-stale` | ok |
+| 7 | — | A throw is node.error 'STREGA reconciliation failed: ...' on the System Admin tab, which Record Error counts | `flows.json:9826` | `GO/valve_observe_tick.go:454` | `go:GO#TestStregaReconciliationFailures` | ok |
+
+### conditional-due-tick
+
+timer `conditional-due-tick`, Go `GO/conditional_due_tick.go:30`. Effects: history, outbox. conditional_irrigation_occurrences decisions, irrigation_runtime_state checkpoint, conditional_irrigation_sync_projections and their outbox events. No ChirpStack call, no reservation and no cloud publish: the stock tick has no qualification provider and no radio.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | The initial clock sample, then the lower bound from last_decided_due_at, independent of marker trust | `NR/osi-irrigation-policy/worker.js:721` | `GO/policy_due.go:206` | `go:GO#TestConditionalDueClockSamples`<br>`go:GO#TestConditionalDueClockRecords` | ok |
+| 2 | — | [history] A MET result without a qualification provider is SKIPPED qualification_unavailable before any reservation | `NR/osi-irrigation-policy/worker.js:603` | `GO/policy_due_store.go:233` | `go:GO#TestConditionalDueTickStock` | ok |
+| 3 | — | Pre-existing RESERVED and ATTEMPTED owners *Known divergence (CTO ruling, item 6a): 0.9 resumes a RESERVED owner and recovers an ATTEMPTED one through its ChirpStack transport. The stock Go tick has no radio: both stay deferred, unchanged, and the checkpoint is held. RESERVED takes one clock sample, ATTEMPTED none.* | `NR/osi-irrigation-policy/worker.js:519` | `GO/policy_due_store.go:84` | `go:GO#TestConditionalDueStockKeepsOwnersDeferred` | ok |
+| 4 | — | [history] last_trusted_tick_at advances only with no deferred, not-due or failed candidate | `NR/osi-irrigation-policy/worker.js:753` | `GO/policy_due.go:252` | `go:GO#TestConditionalDueTickStock`<br>`go:GO#TestConditionalDueStockKeepsOwnersDeferred`<br>`item6a-valve-ticks.json#due-decides` | ok |
+| 5 | — | [outbox] After runDue returns, even with a refused clock, the projections are reconciled with a fresh runtime clock status; a projection failure only warns | `flows.json:15559` | `GO/policy_due.go:195` | `go:GO#TestConditionalDueProjections`<br>`item6a-valve-ticks.json#due-decides` | ok |
+| 6 | — | A runDue throw is node.error only; the Valve Control tab has no Record Error catch | `flows.json:15559` | `GO/conditional_due_tick.go:37` | `go:GO#TestConditionalDueProjections` | ok |

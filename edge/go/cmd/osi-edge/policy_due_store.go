@@ -81,6 +81,10 @@ func (b *backend) preparePolicyDue(ctx context.Context, c policyCandidate, now t
 			return result, err
 		case "RESERVED":
 			if c.recorder == nil {
+				// 0.9 resumes the reservation: the per-candidate clock, then
+				// the final clock before its send. The stock tick keeps the
+				// owner for a later recorder and takes the first sample only.
+				policyDueClockSample(b)
 				return "deferred", nil
 			}
 		case "PENDING", "CLAIMED":
@@ -88,7 +92,9 @@ func (b *backend) preparePolicyDue(ctx context.Context, c policyCandidate, now t
 			return "replay", nil
 		}
 	}
-	if err = policyClock(ctx, b.db, int64(c.row.Get("zone_id").Num), policyDueCondition(c.row), now, true); err != nil {
+	// prepareCandidate's clockStatus: sampled after the bounds are read and
+	// before their check, so a malformed bound refuses without a sample.
+	if err = policyClock(ctx, b.db, int64(c.row.Get("zone_id").Num), policyDueCondition(c.row), now, true, func() { policyDueClockSample(b) }); err != nil {
 		return "", err
 	}
 	err = b.db.withImmediateTx(ctx, func(tx *farmConn) (e error) {

@@ -138,8 +138,9 @@ func TestPolicyDueGates(t *testing.T) {
 func TestPolicyDueClock(t *testing.T) {
 	h := policyDueRig(t, false, policySample)
 	ctx := context.Background()
+	// A recorder still needs the valve hook; the stock tick needs neither.
 	h.b.recordValve = nil
-	if _, err := h.b.runPolicyDue(ctx, policyTick); err == nil {
+	if _, err := h.b.runRecordedPolicyDue(ctx, policyTick, qualifiedRecorder(t)); err == nil {
 		t.Fatal("recorder required")
 	}
 	h.b.recordValve = func(string, string, []planPush) error { return nil }
