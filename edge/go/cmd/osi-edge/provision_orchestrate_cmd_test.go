@@ -16,8 +16,8 @@ import (
 // closed with fixed output.
 
 func TestProvisionCommandNilProductionFailClosed(t *testing.T) {
-	if productionFreshProvider != nil || productionImportProvider != nil {
-		t.Fatal("a production provider exists; both must stay nil until a verified one does")
+	if productionFreshProvider == nil || productionImportProvider == nil {
+		t.Fatal("a production provisioning provider is not wired")
 	}
 	cases := []struct {
 		name string
@@ -32,9 +32,9 @@ func TestProvisionCommandNilProductionFailClosed(t *testing.T) {
 			var errOut bytes.Buffer
 			ctx := context.Background()
 			h := calls.handlers(7, 8, 9)
-			// The same wiring main uses.
-			h.provision = func() int { return runProvisionImportKeyOnly(ctx, &errOut, productionImportProvider) }
-			h.fresh = func() int { return runProvisionFresh(ctx, &errOut, productionFreshProvider) }
+			// main's wiring with nil providers: a missing provider still fails closed.
+			h.provision = func() int { return runProvisionImportKeyOnly(ctx, &errOut, nil) }
+			h.fresh = func() int { return runProvisionFresh(ctx, &errOut, nil) }
 			if code := dispatch(tc.args, &errOut, h); code != 1 {
 				t.Fatalf("exit = %d, want 1", code)
 			}

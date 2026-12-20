@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"runtime/debug"
@@ -20,6 +21,10 @@ type edgeTimer struct {
 	period, boot time.Duration
 	next         func(time.Time) time.Time
 	running      sync.Mutex
+	// ownLocks: the job takes the write gate's read lock itself, after its
+	// network call. tick must not hold it around such a job: a second
+	// RLock queued behind a waiting writer would never be granted.
+	ownLocks bool
 }
 
 var timers = map[string]*edgeTimer{}
@@ -54,15 +59,21 @@ func (b *backend) tick(ctx context.Context, name string) (err error) {
 		if p := recover(); p != nil {
 			if exception, ok := p.(*jsvalue.JSError); ok {
 				log.Printf("timer %s: %s: %s", name, exception.Name, exception.Message)
+				b.errorCounts.record(name, errors.New(exception.Message), eventTraceNow())
 				return
 			}
 			err = fmt.Errorf("timer %s panic: %v", name, p)
 			log.Printf("%v\n%s", err, debug.Stack())
+			b.errorCounts.record(name, err, eventTraceNow())
 		}
 	}()
-	b.writes.RLock()
-	defer b.writes.RUnlock()
-	return timer.fn(b, ctx)
+	if !timer.ownLocks {
+		b.writes.RLock()
+		defer b.writes.RUnlock()
+	}
+	err = timer.fn(b, ctx)
+	b.errorCounts.record(name, err, eventTraceNow())
+	return err
 }
 
 func (b *backend) startTimers(parent context.Context) (stop func()) {
@@ -70,6 +81,9 @@ func (b *backend) startTimers(parent context.Context) (stop func()) {
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(parent)
+	if b.cloudJobs != nil {
+		b.cloudJobs.timers = ctx
+	}
 	var workers sync.WaitGroup
 	stopCalendar := b.startCalendarTimers(ctx, &workers)
 	for name, timer := range timers {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -135,12 +136,19 @@ func dirEntries(t *testing.T, path string) []string {
 // that neither the file nor its directory changed.
 func requireRefusal(t *testing.T, path string, ref *Reference, category Category, detail string) {
 	t.Helper()
+	requireCheckRefusal(t, Preflight, path, ref, category, detail)
+}
+
+// requireCheckRefusal is requireRefusal for either gate: Preflight or
+// PreflightImportedCopy.
+func requireCheckRefusal(t *testing.T, check func(context.Context, string, *Reference) error, path string, ref *Reference, category Category, detail string) {
+	t.Helper()
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	entries := dirEntries(t, path)
-	err = Preflight(context.Background(), path, ref)
+	err = check(context.Background(), path, ref)
 	var pe *PreflightError
 	if !errors.As(err, &pe) || pe.Category != category || (detail != "" && pe.Detail != detail) {
 		t.Fatalf("error = %v, want %s/%s", err, category, detail)
@@ -149,6 +157,75 @@ func requireRefusal(t *testing.T, path string, ref *Reference, category Category
 	if rerr != nil || !bytes.Equal(after, before) || !slices.Equal(dirEntries(t, path), entries) {
 		t.Fatal("a refused preflight changed the file or its directory")
 	}
+}
+
+// unreferencedPage adds one page to the file and to the header's page count.
+// No b-tree and no freelist uses it: PRAGMA integrity_check (and quick_check)
+// report it, and the ledger, catalog and fingerprint reads never see it.
+func unreferencedPage(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageSize := int(binary.BigEndian.Uint16(data[16:18]))
+	if pageSize == 1 {
+		pageSize = 65536
+	}
+	binary.BigEndian.PutUint32(data[28:32], binary.BigEndian.Uint32(data[28:32])+1)
+	data = append(data, make([]byte, pageSize)...)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestFarmBootImportedCopyIntegrity pins the import gate: an offline copy
+// with the 0.9 schema passes only when PRAGMA integrity_check also answers
+// "ok". A copy whose schema matches but which carries an unreferenced page
+// passes Preflight (what the start-up ownership check reads) and is refused
+// by PreflightImportedCopy, changing nothing.
+func TestFarmBootImportedCopyIntegrity(t *testing.T) {
+	ref := pinnedReference(t)
+	t.Run("a clean copy passes and is left as it was", func(t *testing.T) {
+		path := seedCopy(t)
+		mutate(t, path, "INSERT INTO app_settings (key, value) VALUES ('synthetic_import', 'yes')")
+		before, entries := ownSHA(t, path), dirEntries(t, path)
+		if err := PreflightImportedCopy(context.Background(), path, ref); err != nil {
+			t.Fatalf("PreflightImportedCopy: %v", err)
+		}
+		if ownSHA(t, path) != before || !slices.Equal(dirEntries(t, path), entries) {
+			t.Fatal("the import check changed the copy or its directory")
+		}
+	})
+	t.Run("an unreferenced page passes Preflight and is refused as integrity/failed", func(t *testing.T) {
+		path := seedCopy(t)
+		unreferencedPage(t, path)
+		if err := Preflight(context.Background(), path, ref); err != nil {
+			t.Fatalf("Preflight saw the unreferenced page: %v", err)
+		}
+		requireCheckRefusal(t, PreflightImportedCopy, path, ref, CategoryIntegrity, "failed")
+	})
+	t.Run("a schema refusal comes before the integrity check", func(t *testing.T) {
+		path := seedCopy(t)
+		mutate(t, path, "UPDATE schema_migrations SET checksum='"+strings.Repeat("b", 64)+"' WHERE version=86")
+		unreferencedPage(t, path)
+		requireCheckRefusal(t, PreflightImportedCopy, path, ref, CategoryLedger, "checksum")
+	})
+	t.Run("a WAL-mode copy is refused before it is read", func(t *testing.T) {
+		path := seedCopy(t)
+		mutate(t, path, "PRAGMA journal_mode=WAL")
+		requireCheckRefusal(t, PreflightImportedCopy, path, ref, CategorySnapshot, store.SnapshotNotDelete)
+	})
+	t.Run("a -journal beside the copy is refused before it is read", func(t *testing.T) {
+		path := seedCopy(t)
+		if err := os.WriteFile(path+"-journal", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		requireCheckRefusal(t, PreflightImportedCopy, path, ref, CategorySnapshot, store.SnapshotSidecar)
+	})
+	t.Run("a nil reference refuses", func(t *testing.T) {
+		requireCheckRefusal(t, PreflightImportedCopy, seedCopy(t), nil, CategoryReference, "missing")
+	})
 }
 
 func TestFarmBootNormalize(t *testing.T) {

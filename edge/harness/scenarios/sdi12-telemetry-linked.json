@@ -1,0 +1,88 @@
+{
+  "name": "sdi12-telemetry-linked",
+  "cloud": true,
+  "description": "Item 9 cloud telemetry with the current broker password (the harness's synthetic DEVICE_MQTT_PASSWORD) and no account or identity work pending, which is the whole MQTT gate; no cloud peer row is needed. Each SDI-12 reading is stored and published to devices/<eui>/telemetry as the Kiwi message with deviceType DRAGINO_SDI12, with null WATERMARK values. The started-unlinked case with stale stored credentials is proved by TestSDI12CloudTelemetryStartedUnlinked.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed-probe",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id,sdi12_probe_profile,sdi12_probe_status) VALUES ('A840410000000001','Probe','DRAGINO_SDI12',1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app','SENTEK_ENVIROSCAN','manual')"
+    },
+    {
+      "id": "sdi12-reading",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000001/event/up",
+        "payload": {
+          "deduplicationId": "sdi12-linked-1",
+          "time": "2026-11-20T10:00:00.000Z",
+          "fCnt": 1,
+          "fPort": 2,
+          "deviceInfo": {
+            "devEui": "a840410000000001",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111118",
+            "applicationId": "synthetic-sensors-app"
+          },
+          "object": {
+            "BatV": 3.408,
+            "EXTI_Trigger": "FALSE",
+            "Payver": 1,
+            "Node_type": "SDI12",
+            "data_sum": "+0.732840+28.27938+37.45271+41.05683+0.969157+46.21098+38.87460+44.38053+1615.877+4237.622"
+          },
+          "data": "DVABKzAuNzMyODQwKzI4LjI3OTM4KzM3LjQ1MjcxKzQxLjA1NjgzKzAuOTY5MTU3KzQ2LjIxMDk4KzM4Ljg3NDYwKzQ0LjM4MDUzKzE2MTUuODc3KzQyMzcuNjIy"
+        }
+      }
+    },
+    {
+      "id": "sdi12-by-profile-name",
+      "why": "an unknown profile id whose name says SDI-12",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000001/event/up",
+        "payload": {
+          "deduplicationId": "sdi12-linked-2",
+          "time": "2026-11-20T10:20:00.000Z",
+          "fCnt": 2,
+          "fPort": 2,
+          "deviceInfo": {
+            "devEui": "a840410000000001",
+            "deviceProfileId": "22222222-2222-4222-8222-222222222222",
+            "applicationId": "synthetic-sensors-app",
+            "deviceProfileName": "OSI SDI-12 Soil Node"
+          },
+          "object": {
+            "BatV": 3.408,
+            "EXTI_Trigger": "FALSE",
+            "Payver": 1,
+            "Node_type": "SDI12",
+            "data_sum": "+0.732840+28.27938+37.45271+41.05683+0.969157+46.21098+38.87460+44.38053+1615.877+4237.622"
+          },
+          "data": "DVABKzAuNzMyODQwKzI4LjI3OTM4KzM3LjQ1MjcxKzQxLjA1NjgzKzAuOTY5MTU3KzQ2LjIxMDk4KzM4Ljg3NDYwKzQ0LjM4MDUzKzE2MTUuODc3KzQyMzcuNjIy"
+        }
+      }
+    }
+  ]
+}

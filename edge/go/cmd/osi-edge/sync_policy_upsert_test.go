@@ -26,10 +26,12 @@ func newUpsertFixture(t *testing.T) *upsertFixture {
 	historyRun(t, h.b, `INSERT INTO irrigation_schedules(irrigation_zone_id,trigger_metric,threshold_kpa,enabled,sync_version) VALUES(1,'SWT_AVG',40,1,3)`,
 		`UPDATE sync_link_state SET peer_capabilities_request_id='test',peer_capabilities_json='["conditional_irrigation_v1"]',peer_capabilities_context_json=json_object('server_url',server_url,'cloud_user_id',cloud_user_id,'gateway_device_eui',gateway_device_eui,'installation_uuid',installation_uuid)`, "DELETE FROM sync_outbox")
 	unlocked := func() {
-		if !h.b.writes.TryLock() {
+		// Post-commit work runs under the shared write gate, as the local
+		// policy routes run it; no transaction or exclusive holder remains.
+		if !h.b.writes.TryRLock() {
 			t.Fatal("write gate held")
 		}
-		h.b.writes.Unlock()
+		h.b.writes.RUnlock()
 		if writerTail(&h.b.valves, membershipValve) != nil {
 			t.Fatal("valve held")
 		}
@@ -189,7 +191,10 @@ func TestSyncPolicyUpsertGuards(t *testing.T) {
 func TestSyncPolicyUpsertQualification(t *testing.T) {
 	h := newUpsertFixture(t)
 	raw := upsertItem(89, editCreate)
-	h.submit(raw, "FAILED_RETRYABLE")
+	// 0.9 queues error.message as reason and detail for the 503 refusal.
+	refused := h.submit(raw, "FAILED_RETRYABLE")
+	jwrWant(t, refused, `"conditional activation is not qualified"`, "reason")
+	jwrWant(t, refused, `"conditional activation is not qualified"`, "detail")
 	h.unchanged()
 	h.b.policyQualification = editQualified
 	h.b.historyExec(t, `INSERT OR REPLACE INTO irrigation_runtime_state(singleton_id,last_decided_due_at) VALUES(1,'2999-01-01 00:00:00')`)
@@ -270,10 +275,6 @@ func TestSyncPolicyUpsertOptIn(t *testing.T) {
 	}
 	if h.b.applyUpsertCommand(t.Context(), flagsPoll(t, h.cycleRig, pausePollItem), h.adapter) == nil {
 		t.Fatal("wrong type")
-	}
-	h.b.recordValve = nil
-	if h.b.applyUpsertCommand(t.Context(), cmd, h.adapter) == nil {
-		t.Fatal("missing recorder")
 	}
 	h.unchanged()
 }

@@ -505,20 +505,52 @@ func TestSDI12IngestTensiomark(t *testing.T) {
 	})
 }
 
-func TestSDI12IngestPassiveOnly(t *testing.T) {
+// Item 9: a reading counts against a drained recipe deployment, and an FPort
+// 100 reply completes the pending Identify.
+func TestSDI12IngestCommissioning(t *testing.T) {
 	r := sdi12NewRig(t)
 	r.exec(`INSERT INTO sdi12_recipe_deployments(deveui,desired_version,desired_layout_hash,desired_recipe_json,status,queue_drained_at,updated_at)
 		VALUES (?,1,?, '{}','queued','2026-10-28T09:00:00.000Z','2026-10-28T09:00:00.000Z')`,
 		sdi12TestEUI, strings.Repeat("a", 64))
 	r.mustSend(sdi12TestFrame(1, sdi12TestRaw))
 	r.counts(1, 1, 0)
-	r.expect("SELECT status||' '||observed_count||' '||failed_observation_count FROM sdi12_recipe_deployments", "queued 0 0")
+	// The desired recipe is not this layout's: one failed observation.
+	r.expect("SELECT status||' '||observed_count||' '||failed_observation_count||' '||last_observed_at FROM sdi12_recipe_deployments",
+		"queued 0 1 2026-10-28T10:00:00.123Z")
 	r.exec("UPDATE devices SET sdi12_probe_profile=NULL, sdi12_channel_layout_json=NULL, sdi12_probe_status='pending_identify'")
 	r.exec(`INSERT INTO sdi12_identify_attempts(deveui,stage,requested_at,updated_at)
 		VALUES (?,'identifying','2026-10-28T09:00:00.000Z','2026-10-28T09:00:00.000Z')`, sdi12TestEUI)
 	const reply = "013SENTEK  XEPI  100"
 	r.mustSend(sdi12TestEnvelope(2, 100, map[string]any{"datas_sum": reply}, []byte(reply)))
-	r.expect("SELECT sdi12_probe_status FROM devices", "pending_identify")
-	r.expect("SELECT stage FROM sdi12_identify_attempts", "identifying")
+	r.expect("SELECT sdi12_probe_status||' '||sdi12_probe_profile||' '||sdi12_identity FROM devices", "identified SENTEK_ENVIROSCAN "+reply)
+	r.expect("SELECT stage||' '||updated_at FROM sdi12_identify_attempts", "identifying 2026-10-28T10:00:00.123Z")
 	r.counts(1, 1, 0)
+}
+
+// A linked FPort 100 Identify reply that matches a profile sets the profile
+// and bumps sync_version, so the devices trigger writes one
+// DEVICE_FLAGS_UPDATED outbox row. An unmatched reply changes only the status
+// and identity, which the trigger does not carry: no outbox row.
+func TestSDI12IdentifyReplyLinkedOutbox(t *testing.T) {
+	r := sdi12NewRig(t)
+	r.exec("UPDATE devices SET sdi12_probe_profile=NULL, sdi12_channel_layout_json=NULL, sdi12_probe_status='pending_identify', sync_version=4")
+	r.exec(`INSERT INTO sdi12_identify_attempts(deveui,stage,discovered_address,requested_at,updated_at)
+		VALUES (?,'identifying','0','2026-10-28T09:00:00.000Z','2026-10-28T09:00:00.000Z')`, sdi12TestEUI)
+	r.exec(`INSERT INTO sync_link_state(peer_node,linked,gateway_device_eui,updated_at)
+		VALUES ('cloud',1,'0016C001F1000001','2026-01-01')`)
+	r.expect("SELECT COUNT(*) FROM sync_outbox", "0")
+	const reply = "013SENTEK  XEPI  100"
+	r.mustSend(sdi12TestEnvelope(1, 100, map[string]any{"datas_sum": reply}, []byte(reply)))
+	r.expect("SELECT sdi12_probe_status||' '||sdi12_probe_profile||' '||sync_version FROM devices", "identified SENTEK_ENVIROSCAN 5")
+	r.expect("SELECT COUNT(*) FROM sync_outbox", "1")
+	r.expect("SELECT aggregate_type||' '||aggregate_key||' '||op||' '||sync_version||' '||json_extract(payload_json,'$.sdi12_probe_profile')||' '||gateway_device_eui FROM sync_outbox",
+		"DEVICE "+sdi12TestEUI+" DEVICE_FLAGS_UPDATED 5 SENTEK_ENVIROSCAN 0016C001F1000001")
+
+	r.exec("DELETE FROM sync_outbox")
+	r.exec("UPDATE devices SET sdi12_probe_status='pending_identify'")
+	r.expect("SELECT COUNT(*) FROM sync_outbox", "0")
+	const other = "013ACME    XEPI  100"
+	r.mustSend(sdi12TestEnvelope(2, 100, map[string]any{"datas_sum": other}, []byte(other)))
+	r.expect("SELECT sdi12_probe_status||' '||sdi12_identity||' '||sync_version FROM devices", "unmatched "+other+" 5")
+	r.expect("SELECT COUNT(*) FROM sync_outbox", "0")
 }

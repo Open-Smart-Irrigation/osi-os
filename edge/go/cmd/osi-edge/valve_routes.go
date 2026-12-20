@@ -356,9 +356,21 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 	if rawExpectation.Kind != jsvalue.Undefined && rawExpectation.Kind != jsvalue.Null {
 		expectation = rawExpectation.TrimmedString().MustString()
 	}
+	b.cancelValveTarget(w, ctx, eui, expectation, reason)
+}
+
+// cancelValveTarget is cancelActuation from target selection on, answered as
+// cancelHttpResponse. The local cancel route and the cloud
+// CANCEL_VALVE_ACTUATION (sync_cloud_valve_bridge.go) share it. The caller
+// holds the write gate and the valve writer and has checked the device.
+func (b *backend) cancelValveTarget(w http.ResponseWriter, ctx context.Context, eui, expectation, reason string) {
+	reply := func(status int, message string, extra ...jsvalue.Field) {
+		sendJSON(w, status, jsvalue.Obj(append([]jsvalue.Field{jsvalue.Property("message", jsvalue.Str(message))}, extra...)...))
+	}
 	active, err := b.cancellableValves(ctx, eui)
 	if err != nil {
 		log.Printf("cancel valve active commands: %v", err)
+		noteCancelFailure(w, err)
 		reply(500, "Valve request failed")
 		return
 	}
@@ -366,6 +378,7 @@ func (b *backend) cancelValve(w http.ResponseWriter, r *http.Request, p params, 
 	target, queue, ambiguity, err := b.selectValveCancel(ctx, eui, active, expectation)
 	if err != nil {
 		log.Printf("select valve cancellation: %v", err)
+		noteCancelFailure(w, err)
 		reply(500, "Unable to cancel STREGA actuation")
 		return
 	}

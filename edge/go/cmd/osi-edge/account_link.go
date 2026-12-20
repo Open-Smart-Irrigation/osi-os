@@ -16,8 +16,8 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-// A disposable backend supplies both adapters. There is no default client,
-// daemon publisher or filesystem fallback.
+// runActive supplies both adapters (wireCloud), tests their fakes. There is
+// no default client, daemon publisher or filesystem fallback.
 type accountLinkIO struct {
 	transport    http.RoundTripper
 	allowPrivate bool

@@ -80,25 +80,8 @@ func (b *backend) runHistoryRollups(w http.ResponseWriter, r *http.Request, _ pa
 	now := eventTraceNow()
 	// The scoped guard answers {message}; the tick node's own check {error}.
 	if scopedAccess() {
-		refuse := func(status int, text string) {
+		if status, text := b.adminReadRefusal(ctx, header, now); status != 0 {
 			respond(w, status, jsvalue.Property("message", jsvalue.Str(text)))
-		}
-		session, failure := auth.VerifyBearer(header, now.UnixMilli(), b.authSecret)
-		if failure != nil {
-			// authorizeAdminRead reads a signed null payload as invalid.
-			if signedNullPayload(failure) {
-				refuse(401, "Invalid token")
-			} else {
-				refuse(failure.Status, failure.Message)
-			}
-			return
-		}
-		if problem := b.assertSettingsAdmin(ctx, session); problem != nil {
-			text := problem.message
-			if problem.status == http.StatusForbidden {
-				text = "Forbidden"
-			}
-			refuse(problem.status, text)
 			return
 		}
 	}
@@ -114,6 +97,27 @@ func (b *backend) runHistoryRollups(w http.ResponseWriter, r *http.Request, _ pa
 		return
 	}
 	respond(w, 200, append([]jsvalue.Field{jsvalue.Property("success", jsvalue.Bool(true))}, fields...)...)
+}
+
+// adminReadRefusal is the Admin Read Guard nodes' check (osi-scope-helper
+// authorizeAdminRead) as their catch reports it: the status and message, or
+// 0 when the token names an enabled admin.
+func (b *backend) adminReadRefusal(ctx context.Context, header string, now time.Time) (int, string) {
+	session, failure := auth.VerifyBearer(header, now.UnixMilli(), b.authSecret)
+	if failure != nil {
+		// authorizeAdminRead reads a signed null payload as invalid.
+		if signedNullPayload(failure) {
+			return 401, "Invalid token"
+		}
+		return failure.Status, failure.Message
+	}
+	if problem := b.assertSettingsAdmin(ctx, session); problem != nil {
+		if problem.status == http.StatusForbidden {
+			return problem.status, "Forbidden"
+		}
+		return problem.status, problem.message
+	}
+	return 0, ""
 }
 
 // historyRollupBearer is the tick node's verifyBearer: the signature and exp

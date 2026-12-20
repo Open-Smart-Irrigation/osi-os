@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"slices"
@@ -183,6 +184,17 @@ func droppedValveOpens(items []*api.DeviceQueueItem, active []cancellableValve, 
 	return jsvalue.Obj(jsvalue.Property("count", jsvalue.Num(float64(count))), jsvalue.Property("expectationIds", jsvalue.Arr(ids...)))
 }
 
+// cancelFailureSink receives the error behind a cancel the writer could not
+// finish. The local route answers it with its 500 text; the cloud bridge
+// reports the thrown message, as liveCloudCommand's catch does.
+type cancelFailureSink interface{ cancelFailed(error) }
+
+func noteCancelFailure(w http.ResponseWriter, err error) {
+	if sink, ok := w.(cancelFailureSink); ok {
+		sink.cancelFailed(err)
+	}
+}
+
 func (b *backend) cancelSelectedValve(w http.ResponseWriter, ctx context.Context, eui string, target cancellableValve, active []cancellableValve, queue valveCancelQueue, reason string) {
 	at := eventTraceNow()
 	reasonUnits := utf16.Encode([]rune(reason))
@@ -191,6 +203,7 @@ func (b *backend) cancelSelectedValve(w http.ResponseWriter, ctx context.Context
 	}
 	fail := func(err error) {
 		log.Printf("cancel valve %s: %v", eui, err)
+		noteCancelFailure(w, err)
 		message := "Unable to cancel STREGA actuation"
 		if errors.Is(err, errInvalidValveEUI) {
 			// cancel-ingress answers a throw with its message: flushValveQueue's
@@ -207,7 +220,9 @@ func (b *backend) cancelSelectedValve(w http.ResponseWriter, ctx context.Context
 	}
 	radio, err := openValveRadio()
 	if err != nil {
-		fail(err)
+		// cancel-ingress's lazy client and the bridge's stand-in both reject
+		// every call with chirpstack_transport_unavailable.
+		fail(fmt.Errorf("%w: %w", errValveTransportUnavailable, err))
 		return
 	}
 	defer radio.conn.Close()

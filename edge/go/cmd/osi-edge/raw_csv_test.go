@@ -19,6 +19,7 @@ func rawCSVFixture(t *testing.T) grantFixture {
 	g := newGrantFixture(t, "zone")
 	historyRun(t, g.b, membershipRows, "UPDATE users SET role='viewer' WHERE id=2")
 	g.b.rawCSVNow = func() time.Time { return time.Date(2026, 3, 2, 0, 30, 1, 123456789, time.FixedZone("test", 3600)) }
+	g.b.fieldTestCSV = true
 	return g
 }
 
@@ -43,16 +44,50 @@ func rawRead(t *testing.T, g grantFixture, path, token string, status int) *http
 	} else if w.Header().Get("Content-Disposition") != "" {
 		t.Fatal("attachment on error")
 	}
+	// fn_build_sensor_sql_params' catch and fn_http500 answer a refusal or
+	// a sensor download failure with its Content-Type alone: no CORS headers.
+	if status == 401 || status == 403 || status == 500 && !strings.HasPrefix(path, fieldDownload) {
+		h := w.Header()
+		if h.Get("Content-Type") != "application/json; charset=utf-8" || h.Get("Access-Control-Allow-Origin") != "" ||
+			h.Get("Access-Control-Allow-Methods") != "" || h.Get("Access-Control-Allow-Headers") != "" {
+			t.Fatal("refusal headers:", h)
+		}
+	}
 	return w
+}
+
+// rawDatabaseRefused: /download/database is always refused (AGENTS.md
+// Security). The fixture runs with scoped access, so the Admin Read Guard
+// answers first. The CSV opt-ins do not change any of it.
+func rawDatabaseRefused(t *testing.T, g grantFixture) {
+	t.Helper()
+	for _, c := range []struct {
+		token  string
+		status int
+		body   string
+	}{
+		{"", 401, `{"message":"Unauthorized"}`},
+		{g.collab, 403, `{"message":"Forbidden"}`},
+		{g.admin, 403, `{"error":"Database download is disabled"}`},
+	} {
+		if w := rawRead(t, g, "/download/database", c.token, c.status); w.Body.String() != c.body {
+			t.Fatalf("/download/database = %d %s, want %s", w.Code, w.Body.String(), c.body)
+		}
+	}
 }
 
 func TestRawCSVOptIn(t *testing.T) {
 	g := newGrantFixture(t, "zone")
-	for _, path := range []string{sensorDownload, fieldDownload, "/download/database"} {
+	for _, path := range []string{sensorDownload, fieldDownload} {
 		rawRead(t, g, path, g.admin, 404)
 	}
+	rawDatabaseRefused(t, g)
 	g.b.rawCSVNow = cfClock
-	rawRead(t, g, "/download/database", g.admin, 404)
+	rawDatabaseRefused(t, g)
+	// The Field testing tab is disabled in 0.9: the stock clock alone leaves
+	// its download closed.
+	rawRead(t, g, fieldDownload, g.admin, 404)
+	g.b.fieldTestCSV = true
 	for _, path := range []string{sensorDownload, fieldDownload} {
 		if w := historyPreferenceRequest(g.b, "POST", path, g.admin, "", ""); w.Code != 404 {
 			t.Fatal(w.Code)
@@ -87,6 +122,8 @@ func TestRawCSVScope(t *testing.T) {
 	rawRead(t, g, sensorDownload, g.collab, 200)
 	jwrWant(t, g.request(t, "GET", fieldDownload, g.collab, "", 403), `{"message":"Forbidden"}`)
 	jwrWant(t, g.request(t, "GET", sensorDownload, wrong, "", 403), `{"message":"forbidden"}`)
+	rawRead(t, g, fieldDownload, g.collab, 403)
+	rawRead(t, g, sensorDownload, wrong, 403)
 	rawRead(t, g, fieldDownload, wrong, 401)
 	g.b.historyExec(t, "UPDATE users SET role='viewer' WHERE id=1")
 	rawRead(t, g, fieldDownload, g.admin, 403)

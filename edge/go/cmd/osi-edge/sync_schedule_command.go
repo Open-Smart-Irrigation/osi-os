@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"time"
 
 	"osi-edge/internal/jsvalue"
@@ -126,18 +127,39 @@ func (b *backend) lifecycleAckTx(ctx context.Context, held map[string]struct{}, 
 // A device identity guard must precede even replay. The mutation may add
 // commit-time cleanup facts to the ACK before normalization and persistence.
 func (b *backend) guardedLifecycleAckTx(ctx context.Context, held map[string]struct{}, raw *jsvalue.Value, at time.Time, policyEffect, outcome, reason string, guard, mutate func(*farmConn) error) (jsvalue.Value, error) {
-	var ack jsvalue.Value
+	ack, release, err := b.holdLifecycleAckTx(ctx, held, raw, at, policyEffect, outcome, reason, guard, mutate)
+	release()
+	return ack, err
+}
+
+// holdLifecycleAckTx is guardedLifecycleAckTx that keeps the write gate and
+// the valve writers after a commit, for work that must follow it under the
+// same writers (UNCLAIM_DEVICE). The caller calls release when that work is
+// done; a second call does nothing. When err is set, release has already run.
+func (b *backend) holdLifecycleAckTx(ctx context.Context, held map[string]struct{}, raw *jsvalue.Value, at time.Time, policyEffect, outcome, reason string, guard, mutate func(*farmConn) error) (ack jsvalue.Value, release func(), err error) {
+	unlock := func() {}
 	b.writes.RLock()
-	defer b.writes.RUnlock()
-	if len(held) > 0 {
-		unlock, err := b.valves.lockPolicy(ctx, held)
-		if err != nil {
-			return ack, err
+	release = sync.OnceFunc(func() {
+		unlock()
+		b.writes.RUnlock()
+	})
+	kept := false
+	defer func() {
+		if !kept {
+			release()
 		}
-		defer unlock()
+	}()
+	if len(held) > 0 {
+		if unlock, err = b.valves.lockPolicy(ctx, held); err != nil {
+			unlock = func() {}
+			return ack, release, err
+		}
 	}
-	err := b.db.withImmediateTx(ctx, func(tx *farmConn) (err error) {
+	err = b.db.withImmediateTx(ctx, func(tx *farmConn) (err error) {
 		defer jsvalue.CatchConversion(&err)
+		if err := checkCommandPeer(ctx, tx); err != nil {
+			return err
+		}
 		if guard != nil {
 			if err := guard(tx); err != nil {
 				return err
@@ -182,7 +204,8 @@ func (b *backend) guardedLifecycleAckTx(ctx context.Context, held map[string]str
 		}
 		return delivery.queue(ctx, tx, ack)
 	})
-	return ack, err
+	kept = err == nil
+	return ack, release, err
 }
 
 func (b *backend) applyScheduleCommand(ctx context.Context, cmd jsvalue.Value, a scheduleCommandAdapter) (err error) {
@@ -207,7 +230,7 @@ func (b *backend) applyScheduleCommand(ctx context.Context, cmd jsvalue.Value, a
 			break
 		}
 	}
-	if errors.Is(err, errAckProtected) || errors.Is(err, errScheduleOwner) {
+	if errors.Is(err, errAckProtected) || errors.Is(err, errScheduleOwner) || errors.Is(err, errCommandPeerChanged) {
 		return err
 	}
 	if err != nil {

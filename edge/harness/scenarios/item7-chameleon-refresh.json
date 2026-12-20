@@ -1,0 +1,59 @@
+{
+  "name": "item7-chameleon-refresh",
+  "description": "Item 7: the manual Chameleon calibration refresh on a fresh, unlinked gateway: no token, a sensor with no array id seen, and a sensor with an array id while sync is not configured. Go serves this route over the cloud jobs' transport with the current calibration peer; an unlinked gateway has no peer and answers 503 sync not configured, as the oracle does without a configured server. No request reaches a cloud. Synthetic devices only.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed-sensors",
+      "why": "Two owned LSN50 Chameleon sensors; only the first has reported an array id.",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at) VALUES ('A840410000000005','Chameleon north','DRAGINO_LSN50',1,'2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z'),('A840410000000007','Chameleon south','DRAGINO_LSN50',1,'2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z'); INSERT INTO chameleon_readings(deveui,recorded_at,array_id,r1_ohm_comp) VALUES ('A840410000000005','2026-11-23T06:00:00.000Z','SYNTHETICARRAY01',1000)"
+    },
+    {
+      "id": "refresh-no-token",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000005/chameleon/refresh-calibration"
+      }
+    },
+    {
+      "id": "refresh-no-array",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000007/chameleon/refresh-calibration",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "refresh-sync-not-configured",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000005/chameleon/refresh-calibration",
+        "auth": "token"
+      }
+    }
+  ]
+}

@@ -81,7 +81,7 @@ func (b *backend) createValveSchedule(ctx context.Context, eui string, fallback 
 	var waitsFor jsvalue.Value
 	if kind == "WEEKLY" {
 		if conditional {
-			count, err = b.compileConditionalClear(ctx, eui, "conversion", now)
+			count, err = b.compileConditionalClear(ctx, eui, "conversion", now, true)
 		} else {
 			count, waitsFor, err = b.queueFixedPlan(ctx, eui, fallback.jsString(), now)
 		}
@@ -114,7 +114,7 @@ func (b *backend) queueValvePlanResend(ctx context.Context, eui, fallback string
 		return 0, waits, err
 	}
 	if control.Get("mode").MustString() == "LIFECYCLE_CLEAR" {
-		count, err := b.resendLifecycleClear(ctx, eui, control, now)
+		count, err := b.resendLifecycleClear(ctx, eui, control, now, true)
 		return count, waits, err
 	}
 	schedules, err := queryZones(ctx, b.db, planRowsSQL, eui)
@@ -126,7 +126,7 @@ func (b *backend) queueValvePlanResend(ctx context.Context, eui, fallback string
 		return 0, waits, err
 	}
 	if conditional {
-		count, err := b.compileConditionalClear(ctx, eui, "resend", now)
+		count, err := b.compileConditionalClear(ctx, eui, "resend", now, true)
 		return count, waits, err
 	}
 	return b.queueFixedPlan(ctx, eui, fallback, now)
@@ -186,76 +186,108 @@ func (b *backend) queueFixedPlan(ctx context.Context, eui, fallback string, now 
 }
 
 func (b *backend) queueFixedSnapshot(ctx context.Context, eui, fallback string, now time.Time, patch jsvalue.Value, flush func(context.Context, string, string, time.Time) (planFlushResult, error), record func(string, string, []planPush) error) (int, jsvalue.Value, error) {
-	var waits jsvalue.Value
+	snap, err := b.queueFixedSnapshotResult(ctx, eui, fallback, now, patch, flush, record)
+	if err != nil {
+		return 0, snap.waits, err
+	}
+	return len(snap.ids), snap.waits, snap.flush.failure()
+}
+
+// fixedSnapshot is what one fixed snapshot write did: push.js queueSnapshot's
+// rows, flush and superseded count, and the plan it compiled.
+type fixedSnapshot struct {
+	ids        []jsvalue.Value
+	waits      jsvalue.Value
+	flush      planFlushResult
+	flushRan   bool
+	superseded int64
+	plan       valvePlan
+	generation jsvalue.Value
+}
+
+// queueFixedSnapshotResult writes the snapshot. A flush the transport did not
+// confirm is in the result, not an error: the snapshot is committed.
+func (b *backend) queueFixedSnapshotResult(ctx context.Context, eui, fallback string, now time.Time, patch jsvalue.Value, flush func(context.Context, string, string, time.Time) (planFlushResult, error), record func(string, string, []planPush) error) (fixedSnapshot, error) {
+	var snap fixedSnapshot
 	control, err := loadValveControl(ctx, b.db, eui)
 	if err != nil {
-		return 0, waits, err
+		return snap, err
 	}
 	leavingConditional := control.Get("mode").MustString() == "CONDITIONAL" || control.Get("desired_revision").Truthy()
 	if err := b.invalidateFixedTransition(ctx, eui, fallback, &control, now); err != nil {
-		return 0, waits, err
+		return snap, err
 	}
 	if leavingConditional {
-		conflict, err := b.planConversionConflict(ctx, eui, now)
+		conflict, _, err := b.planConflictUnion(ctx, eui, "conditional-mode-change", now)
 		if err != nil {
-			return 0, waits, err
+			return snap, err
 		}
 		reason := "fixed_mode"
 		if conflict.Truthy() {
 			reason = "fixed_mode_pending_open"
-			waits = conflict
+			snap.waits = conflict
 		}
 		setFixedPlanMode(&control, reason)
 		if err := b.savePlanControl(ctx, eui, control); err != nil {
-			return 0, waits, err
+			return snap, err
 		}
 	}
 	statusOnlyOnConflict := patch.Get("scheduler_status").Kind != jsvalue.Undefined
 	override := patch.Get("scheduler_status").OrEmpty().MustString()
 	if _, err := fixedStatusFrames(ctx, b.db, eui, leavingConditional, override, statusOnlyOnConflict); err != nil {
-		return 0, waits, err
+		return snap, err
 	}
 	blocked, err := planBlockingObservation(ctx, b.db, eui)
 	if err != nil {
-		return 0, waits, err
+		return snap, err
 	}
-	var flushed planFlushResult
 	if !blocked {
-		flushed, err = flush(ctx, eui, "plan_push", now)
+		snap.flush, err = flush(ctx, eui, "plan_push", now)
 		if err != nil {
-			return 0, waits, err
+			return snap, err
 		}
+		snap.flushRan = true
 	}
+	flushed := snap.flush
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, waits, err
+		return snap, err
 	}
 	defer tx.Rollback()
 	if err := writeValveSettings(ctx, tx, eui, patch); err != nil {
-		return 0, waits, err
+		return snap, err
 	}
 	pushes, err := fixedStatusFrames(ctx, tx, eui, leavingConditional, "", statusOnlyOnConflict)
 	if err != nil {
-		return 0, waits, err
+		return snap, err
 	}
-	if err := supersedePlanPushes(ctx, tx, eui); err != nil {
-		return 0, waits, err
+	if snap.superseded, err = supersedePlanPushesCount(ctx, tx, eui); err != nil {
+		return snap, err
 	}
 	if flushed.ok || flushed.id != "" {
 		if err := supersedePlanClock(ctx, tx, eui, flushed); err != nil {
-			return 0, waits, err
+			return snap, err
 		}
 	}
 	ids, err := insertPlanPushes(ctx, tx, eui, pushes, jsvalue.Value{})
 	if err != nil {
-		return 0, waits, err
+		return snap, err
 	}
+	schedules, err := queryZones(ctx, tx, planRowsSQL, eui)
+	if err != nil {
+		return snap, err
+	}
+	settings, err := planSettings(ctx, tx, eui)
+	if err != nil {
+		return snap, err
+	}
+	snap.plan, snap.generation = compileValvePlan(schedules), settings.Get("strega_generation")
 	stamp := jsvalue.Str(valveISO(now))
 	first := stamp
 	var raw sql.NullString
 	err = tx.QueryRowContext(ctx, "SELECT value FROM app_settings WHERE key=?", pendingValvePlan+eui).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, waits, err
+		return snap, err
 	}
 	if prior, err := valveStoredJSON(raw.String); err == nil {
 		first = zoneFallback(prior.Get("first_edited_at"), zoneFallback(prior.Get("edited_at"), stamp))
@@ -263,20 +295,21 @@ func (b *backend) queueFixedSnapshot(ctx context.Context, eui, fallback string, 
 	p := jsvalue.Property
 	pending := jsvalue.Obj(p("edited_at", stamp), p("first_edited_at", first), p("push_ids", jsvalue.Arr(ids...)))
 	if err := setPlanMarker(ctx, tx, pendingValvePlan+eui, pending); err != nil {
-		return 0, waits, err
+		return snap, err
 	}
 	if err := emitPlanRuntime(ctx, tx, eui, eventTraceNow()); err != nil {
 		log.Printf("valve snapshot runtime: %v", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, waits, err
+		return snap, err
 	}
 	if record != nil {
 		if err := record(eui, "snapshot", pushes); err != nil {
-			return 0, waits, err
+			return snap, err
 		}
 	}
-	return len(ids), waits, flushed.failure()
+	snap.ids = ids
+	return snap, nil
 }
 
 func setPlanMarker(ctx context.Context, tx *farmTx, key string, value jsvalue.Value) error {
@@ -287,8 +320,18 @@ func setPlanMarker(ctx context.Context, tx *farmTx, key string, value jsvalue.Va
 }
 
 func supersedePlanPushes(ctx context.Context, tx planWriter, eui string) error {
-	_, err := tx.ExecContext(ctx, "UPDATE valve_schedule_pushes SET state='SUPERSEDED' WHERE UPPER(device_eui)=? AND state='QUEUED' AND purpose IN "+planPushPurposes, eui)
+	_, err := supersedePlanPushesCount(ctx, tx, eui)
 	return err
+}
+
+// supersedePlanPushesCount is store.supersedeOutstanding: the number of
+// queued snapshot rows it superseded.
+func supersedePlanPushesCount(ctx context.Context, tx planWriter, eui string) (int64, error) {
+	result, err := tx.ExecContext(ctx, "UPDATE valve_schedule_pushes SET state='SUPERSEDED' WHERE UPPER(device_eui)=? AND state='QUEUED' AND purpose IN "+planPushPurposes, eui)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func planBlockingObservation(ctx context.Context, db scheduleQueryer, eui string) (bool, error) {
@@ -364,7 +407,7 @@ func (b *backend) emitPendingValvePlans(ctx context.Context, now time.Time) erro
 				return err
 			}
 			for i, row := range rows {
-				phase, sendErr := enqueuePlanPush(ctx, b.db, radio, eui, row)
+				phase, sendErr := enqueuePlanPush(ctx, b, radio, eui, row)
 				if phase != "ACCEPTED" {
 					lostErr := b.markValvePlanLost(ctx, eui, rows[i:])
 					return errors.Join(sendErr, lostErr, errors.New("valve snapshot enqueue ended in "+phase))
@@ -457,36 +500,61 @@ func takeValvePlan(ctx context.Context, db *farmDB, eui, raw string, pendingIDs 
 	return rows, tx.Commit()
 }
 
-func enqueuePlanPush(ctx context.Context, db *farmDB, radio *valveRadio, eui string, row jsvalue.Value) (string, error) {
+func enqueuePlanPush(ctx context.Context, b *backend, radio *valveRadio, eui string, row jsvalue.Value) (string, error) {
+	phase, _, err := enqueuePlanPushQueued(ctx, b, radio, eui, row)
+	return phase, err
+}
+
+// enqueuePlanPushQueued is enqueuePlanPush with the queue id ChirpStack
+// returned for an accepted frame.
+func enqueuePlanPushQueued(ctx context.Context, b *backend, radio *valveRadio, eui string, row jsvalue.Value) (string, string, error) {
+	phase, queueID, problem, claimErr, persistErr := enqueuePlanPushAttempt(ctx, b, radio, eui, row)
+	if claimErr != nil {
+		return "write_failed", "", claimErr
+	}
+	if persistErr == nil {
+		return phase, queueID, problem
+	}
+	return phase, queueID, errors.Join(problem, persistErr)
+}
+
+// enqueuePlanPushAttempt keeps enqueuePlanPushQueued's failures apart:
+// problem is the transport outcome, claimErr a claim that failed before any
+// frame left, persistErr a failed write of the transport outcome.
+func enqueuePlanPushAttempt(ctx context.Context, b *backend, radio *valveRadio, eui string, row jsvalue.Value) (phase, queueID string, problem, claimErr, persistErr error) {
+	db := b.db
 	device, valid := normalizeValveDispatchEUI(eui)
 	if !valid {
-		return "invalid_device_eui", errInvalidValveEUI
+		return "invalid_device_eui", "", errInvalidValveEUI, nil, nil
 	}
 	id, port := row.Get("push_id").MustString(), uint32(row.Get("fport").Num)
 	frame, err := hex.DecodeString(row.Get("payload_hex").MustString())
 	if err != nil {
-		return "enqueue_failed_before_acceptance", err
+		return "enqueue_failed_before_acceptance", "", err, nil, nil
 	}
+	// enqueueValveCommand's claim read, before the claim. A plan push gets
+	// no receipt or trusted stamp; only the rejection records depend on it.
+	b.checkValveObservationClock()
 	raw := row.Get("transport_json").OrEmpty().MustString()
 	state, err := valveStoredJSON(raw)
 	if err != nil || state.Get("phase").Truthy() {
-		return "write_failed", errors.Join(err, errors.New("plan push no longer claimable"))
+		return "", "", nil, errors.Join(err, errors.New("plan push no longer claimable")), nil
 	}
-	valveAttemptAt(&state, eventTraceNow(), false)
+	valveAttemptAt(&state, eventTraceNow())
 	result, err := db.ExecContext(ctx, `UPDATE valve_schedule_pushes SET transport_json=?
 		WHERE push_id=? AND state='QUEUED' AND COALESCE(transport_json,'')=?`, valveJSON(state), id, raw)
 	if err != nil {
-		return "write_failed", err
+		return "", "", nil, err, nil
 	}
 	if n, err := result.RowsAffected(); n != 1 || err != nil {
-		return "write_failed", errors.Join(err, errors.New("plan push no longer claimable"))
+		return "", "", nil, errors.Join(err, errors.New("plan push no longer claimable")), nil
 	}
-	phase, _, problem := radio.enqueueValveFrame(ctx, device, port, frame, &state)
+	phase, queueID, problem = radio.enqueueValveFrame(ctx, device, port, frame, &state)
 	if st, ok := status.FromError(problem); problem != nil && ok && phase == "UNKNOWN" {
 		state.Set(jsvalue.Property("error", jsvalue.Str(st.Message())))
 	}
-	_, err = db.ExecContext(ctx, "UPDATE valve_schedule_pushes SET transport_json=? WHERE push_id=?", valveJSON(state), id)
-	return phase, errors.Join(problem, err)
+	_, persistErr = db.ExecContext(ctx, "UPDATE valve_schedule_pushes SET transport_json=? WHERE push_id=?", valveJSON(state), id)
+	return phase, queueID, problem, nil, persistErr
 }
 
 func (b *backend) markValvePlanLost(ctx context.Context, eui string, rows []jsvalue.Value) error {

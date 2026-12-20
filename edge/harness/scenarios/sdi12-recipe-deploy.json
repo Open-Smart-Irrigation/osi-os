@@ -1,0 +1,479 @@
+{
+  "name": "sdi12-recipe-deploy",
+  "description": "Item 9 recipe deployment against the loopback ChirpStack stand-in, recorded with and without --scoped: an enqueue failure before any frame, a partial enqueue that leaves the deployment degraded with four queue ids, a busy device queue that keeps it degraded, a full apply, a rollback to the last compatible recipe, refusals while a deployment is in progress, and the recipe poll while frames stay queued. Synthetic probes; the compatible pair is seeded because the stand-in never delivers a queue.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed-probes",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id,sdi12_probe_profile) VALUES ('A840410000000001','Partial probe','DRAGINO_SDI12',1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app','SENTEK_ENVIROSCAN'); INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id,sdi12_probe_profile) VALUES ('A840410000000003','Rollback probe','DRAGINO_SDI12',1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app','SENTEK_ENVIROSCAN'); INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id,sdi12_probe_profile) VALUES ('A840410000000005','Apply probe','DRAGINO_SDI12',1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app','SENTEK_ENVIROSCAN')"
+    },
+    {
+      "id": "apply-before-config",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000005/sdi12/recipe/apply",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "config-d1",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000001/sdi12/config",
+        "auth": "token",
+        "body": {
+          "probe_profile": "SENTEK_ENVIROSCAN",
+          "address": "0",
+          "sensors": [
+            {
+              "channel": 1,
+              "response_position": 1,
+              "depth_cm": 10,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 2,
+              "response_position": 2,
+              "depth_cm": 20,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 3,
+              "response_position": 3,
+              "depth_cm": 30,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 4,
+              "response_position": 4,
+              "depth_cm": 40,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 5,
+              "response_position": 5,
+              "depth_cm": 50,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 6,
+              "response_position": 6,
+              "depth_cm": 60,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 7,
+              "response_position": 7,
+              "depth_cm": 80,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 8,
+              "response_position": 8,
+              "depth_cm": 100,
+              "type": "ENVIROSCAN"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "apply-partial",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000001/sdi12/recipe/apply",
+        "auth": "token"
+      },
+      "radioFault": [
+        {
+          "rpc": "enqueue",
+          "eui": "A840410000000001",
+          "delayMs": 1
+        },
+        {
+          "rpc": "enqueue",
+          "eui": "A840410000000001",
+          "delayMs": 1
+        },
+        {
+          "rpc": "enqueue",
+          "eui": "A840410000000001",
+          "delayMs": 1
+        },
+        {
+          "rpc": "enqueue",
+          "eui": "A840410000000001",
+          "delayMs": 1
+        },
+        {
+          "rpc": "enqueue",
+          "eui": "A840410000000001",
+          "code": 14,
+          "details": "synthetic queue RPC unavailable"
+        }
+      ],
+      "why": "frames one to four are accepted, the fifth fails: degraded with four queue ids"
+    },
+    {
+      "id": "apply-busy-queue",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000001/sdi12/recipe/apply",
+        "auth": "token"
+      },
+      "why": "the four accepted frames are still on the device queue: refused, the degraded deployment is kept"
+    },
+    {
+      "id": "config-d5",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000005/sdi12/config",
+        "auth": "token",
+        "body": {
+          "probe_profile": "SENTEK_ENVIROSCAN",
+          "address": "0",
+          "sensors": [
+            {
+              "channel": 1,
+              "response_position": 1,
+              "depth_cm": 10,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 2,
+              "response_position": 2,
+              "depth_cm": 20,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 3,
+              "response_position": 3,
+              "depth_cm": 30,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 4,
+              "response_position": 4,
+              "depth_cm": 40,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 5,
+              "response_position": 5,
+              "depth_cm": 50,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 6,
+              "response_position": 6,
+              "depth_cm": 60,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 7,
+              "response_position": 7,
+              "depth_cm": 80,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 8,
+              "response_position": 8,
+              "depth_cm": 100,
+              "type": "ENVIROSCAN"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "apply-first-frame-fails",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000005/sdi12/recipe/apply",
+        "auth": "token"
+      },
+      "radioFault": [
+        {
+          "rpc": "enqueue",
+          "eui": "A840410000000005",
+          "code": 14,
+          "details": "synthetic queue RPC unavailable"
+        }
+      ],
+      "why": "nothing was accepted: not_applied with chirpstack_unknown"
+    },
+    {
+      "id": "apply",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000005/sdi12/recipe/apply",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "apply-in-progress",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000005/sdi12/recipe/apply",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "config-while-queued",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000005/sdi12/config",
+        "auth": "token",
+        "body": {
+          "probe_profile": "SENTEK_ENVIROSCAN",
+          "address": "0",
+          "sensors": [
+            {
+              "channel": 1,
+              "response_position": 1,
+              "depth_cm": 10,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 2,
+              "response_position": 2,
+              "depth_cm": 20,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 3,
+              "response_position": 3,
+              "depth_cm": 30,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 4,
+              "response_position": 4,
+              "depth_cm": 40,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 5,
+              "response_position": 5,
+              "depth_cm": 50,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 6,
+              "response_position": 6,
+              "depth_cm": 60,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 7,
+              "response_position": 7,
+              "depth_cm": 80,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 8,
+              "response_position": 8,
+              "depth_cm": 120,
+              "type": "ENVIROSCAN"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "recipe-poll",
+      "why": "the stand-in keeps every queued frame: queued deployments stay undrained, the degraded one is not polled",
+      "timer": "sdi12-recipe-poll-inject"
+    },
+    {
+      "id": "rollback-without-compatible",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000003/sdi12/recipe/rollback",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "config-d3-a",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000003/sdi12/config",
+        "auth": "token",
+        "body": {
+          "probe_profile": "SENTEK_ENVIROSCAN",
+          "address": "0",
+          "sensors": [
+            {
+              "channel": 1,
+              "response_position": 1,
+              "depth_cm": 10,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 2,
+              "response_position": 2,
+              "depth_cm": 20,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 3,
+              "response_position": 3,
+              "depth_cm": 30,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 4,
+              "response_position": 4,
+              "depth_cm": 40,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 5,
+              "response_position": 5,
+              "depth_cm": 50,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 6,
+              "response_position": 6,
+              "depth_cm": 60,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 7,
+              "response_position": 7,
+              "depth_cm": 80,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 8,
+              "response_position": 8,
+              "depth_cm": 100,
+              "type": "ENVIROSCAN"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "seed-compatible",
+      "why": "two matching readings after a drained queue would set this pair; the stand-in never drains a queue",
+      "sql": "UPDATE sdi12_recipe_deployments SET status='observed_compatible', compatible_recipe_json=desired_recipe_json, compatible_layout_json=(SELECT sdi12_channel_layout_json FROM devices WHERE deveui='A840410000000003'), compatible_at='2026-11-20T11:00:00.000Z' WHERE deveui='A840410000000003'"
+    },
+    {
+      "id": "config-d3-b",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000003/sdi12/config",
+        "auth": "token",
+        "body": {
+          "probe_profile": "SENTEK_ENVIROSCAN",
+          "address": "0",
+          "sensors": [
+            {
+              "channel": 1,
+              "response_position": 1,
+              "depth_cm": 10,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 2,
+              "response_position": 2,
+              "depth_cm": 20,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 3,
+              "response_position": 3,
+              "depth_cm": 30,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 4,
+              "response_position": 4,
+              "depth_cm": 40,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 5,
+              "response_position": 5,
+              "depth_cm": 50,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 6,
+              "response_position": 6,
+              "depth_cm": 60,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 7,
+              "response_position": 7,
+              "depth_cm": 80,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 8,
+              "response_position": 8,
+              "depth_cm": 120,
+              "type": "ENVIROSCAN"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rollback",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000003/sdi12/recipe/rollback",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "rollback-in-progress",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000003/sdi12/recipe/rollback",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "rollback-busy-degraded",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000001/sdi12/recipe/rollback",
+        "auth": "token"
+      },
+      "why": "no compatible recipe on the degraded probe"
+    },
+    {
+      "id": "recipe-poll-again",
+      "timer": "sdi12-recipe-poll-inject"
+    }
+  ]
+}

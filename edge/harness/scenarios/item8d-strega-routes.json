@@ -1,0 +1,369 @@
+{
+  "name": "item8d-strega-routes",
+  "description": "Slice 8d: the six STREGA settings routes (interval, model, timed action, magnet, partial opening, flushing) on a fresh gateway without a recorder: bearer, body, owner and type refusals; the frames each route enqueues through the ChirpStack stand-in; a timed open's duration, its last-report note and the conditional hold; an injected enqueue failure; the stored model; and, scoped, the viewer refusal. Record both modes. Synthetic devices only.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "setup",
+      "why": "Synthetic STREGA valves owned by the farmer (one last reported OPEN, one STANDARD, one held, one with a non-hex key), a neighbour's valve and an LSN50, all in zone 1 and without ChirpStack provisioning.",
+      "sql": "INSERT INTO users (id, username, password_hash, created_at, role, user_uuid) VALUES (999, 'neighbour', 'seed-not-a-login-hash', '2026-11-18 07:00:00', 'researcher', 'd10a7c55-0000-4000-8000-000000000099'); INSERT INTO irrigation_zones(name,user_id,timezone,zone_uuid,created_at,updated_at) VALUES ('Zone A',1,'UTC','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z'); INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,irrigation_zone_id,current_state,strega_model) VALUES ('A840410000000081','Valve interval','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED',NULL),('A840410000000082','Valve timed','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED',NULL),('A840410000000083','Valve reported open','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T05:30:00.000Z','2026-11-23T06:00:00.000Z',1,'OPEN',NULL),('A840410000000084','Valve magnet','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED',NULL),('A840410000000085','Valve partial','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED',NULL),('A840410000000086','Valve standard','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED','STANDARD'),('A840410000000087','Neighbour valve','STREGA_VALVE',999,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED',NULL),('A840410000000088','Soil probe','DRAGINO_LSN50',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,NULL,NULL),('A840410000000089','Valve radio fault','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED',NULL),('A84041000000008A','Valve held','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED',NULL),('NOTAHEXEUI00008B','Valve bad key','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED',NULL);"
+    },
+    {
+      "id": "hold",
+      "why": "A stored conditional-irrigation occurrence holds A84041000000008A.",
+      "sql": "INSERT INTO irrigation_occurrences(schedule_uuid,local_date,local_time,device_eui,due_at,state,command_id) VALUES('sv-schedule','2020-01-06','06:00','A84041000000008A','2026-11-23T06:00:00.000Z','RESERVED','sv-held')"
+    },
+    {
+      "id": "interval-no-token",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000081/strega/interval",
+        "body": {
+          "minutes": 10
+        }
+      }
+    },
+    {
+      "id": "interval-bad-minutes",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000081/strega/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 0
+        }
+      }
+    },
+    {
+      "id": "interval-unknown",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A84041000000008F/strega/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 10
+        }
+      }
+    },
+    {
+      "id": "interval-neighbour",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000087/strega/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 10
+        }
+      }
+    },
+    {
+      "id": "interval-other-type",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000088/strega/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 10
+        }
+      }
+    },
+    {
+      "id": "interval-nonhex-key",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/NOTAHEXEUI00008B/strega/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 10
+        }
+      }
+    },
+    {
+      "id": "interval-ok",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000081/strega/interval",
+        "auth": "token",
+        "body": {
+          "closedMinutes": 30,
+          "openedMinutes": 3,
+          "tamperDisabled": true
+        }
+      }
+    },
+    {
+      "id": "model-invalid",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000085/strega/model",
+        "auth": "token",
+        "body": {
+          "model": "other"
+        }
+      }
+    },
+    {
+      "id": "model-motorized",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000085/strega/model",
+        "auth": "token",
+        "body": {
+          "model": " motorized "
+        }
+      }
+    },
+    {
+      "id": "model-unchanged",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000085/strega/model",
+        "auth": "token",
+        "body": {
+          "model": "MOTORIZED"
+        }
+      }
+    },
+    {
+      "id": "timed-bad-unit",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000082/strega/timed-action",
+        "auth": "token",
+        "body": {
+          "action": "OPEN",
+          "unit": "days",
+          "amount": 1
+        }
+      }
+    },
+    {
+      "id": "timed-close",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000082/strega/timed-action",
+        "auth": "token",
+        "body": {
+          "action": "close",
+          "unit": "minutes",
+          "amount": 5
+        }
+      }
+    },
+    {
+      "id": "timed-open-seconds",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000082/strega/timed-action",
+        "auth": "token",
+        "body": {
+          "action": "open",
+          "unit": "seconds",
+          "amount": 90
+        }
+      }
+    },
+    {
+      "id": "timed-open-reported-open",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000083/strega/timed-action",
+        "auth": "token",
+        "body": {
+          "action": "OPEN",
+          "unit": "hours",
+          "amount": 2
+        }
+      }
+    },
+    {
+      "id": "timed-open-held",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A84041000000008A/strega/timed-action",
+        "auth": "token",
+        "body": {
+          "action": "OPEN",
+          "unit": "minutes",
+          "amount": 3
+        }
+      }
+    },
+    {
+      "id": "magnet-held",
+      "why": "Only a timed open is held; a settings frame still goes out.",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A84041000000008A/strega/magnet",
+        "auth": "token",
+        "body": {
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": "magnet-missing",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000084/strega/magnet",
+        "auth": "token",
+        "body": {}
+      }
+    },
+    {
+      "id": "magnet-off",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000084/strega/magnet",
+        "auth": "token",
+        "body": {
+          "enabled": "false"
+        }
+      }
+    },
+    {
+      "id": "magnet-enqueue-unavailable",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000089/strega/magnet",
+        "auth": "token",
+        "body": {
+          "enabled": true
+        }
+      },
+      "radioFault": [
+        {
+          "rpc": "enqueue",
+          "eui": "A840410000000089",
+          "code": 14,
+          "details": "synthetic enqueue unavailable"
+        }
+      ]
+    },
+    {
+      "id": "partial-standard",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000086/strega/partial-opening",
+        "auth": "token",
+        "body": {
+          "action": "open",
+          "percentage": 50
+        }
+      }
+    },
+    {
+      "id": "partial-bad-percentage",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000085/strega/partial-opening",
+        "auth": "token",
+        "body": {
+          "action": "open",
+          "percentage": 0
+        }
+      }
+    },
+    {
+      "id": "partial-ok",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000085/strega/partial-opening",
+        "auth": "token",
+        "body": {
+          "action": "open",
+          "percentage": 50
+        }
+      }
+    },
+    {
+      "id": "partial-unset-model",
+      "why": "Model unset and no motor hint in the name: 409 before any radio call.",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000089/strega/partial-opening",
+        "auth": "token",
+        "body": {
+          "action": "CLOSE",
+          "percentage": "100"
+        }
+      }
+    },
+    {
+      "id": "flushing-standard",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000086/strega/flushing",
+        "auth": "token",
+        "body": {
+          "returnPosition": "OPEN",
+          "percentage": 1
+        }
+      }
+    },
+    {
+      "id": "flushing-bad-position",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000085/strega/flushing",
+        "auth": "token",
+        "body": {
+          "returnPosition": "up",
+          "percentage": 1
+        }
+      }
+    },
+    {
+      "id": "flushing-ok",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000085/strega/flushing",
+        "auth": "token",
+        "body": {
+          "returnPosition": "close",
+          "percentage": 20
+        }
+      }
+    },
+    {
+      "id": "make-viewer",
+      "sql": "UPDATE users SET role='viewer' WHERE username='farmer';"
+    },
+    {
+      "id": "magnet-viewer",
+      "why": "Scoped: the device-config guard refuses a viewer; legacy has no role gate.",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000084/strega/magnet",
+        "auth": "token",
+        "body": {
+          "enabled": true
+        }
+      }
+    }
+  ]
+}

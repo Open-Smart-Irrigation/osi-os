@@ -41,24 +41,25 @@ func (t historyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // One explicit turn. Never retain the database or writer locks across HTTP.
-// A replacement lease, restart, rotation or relink invalidates the entire mark.
+// A restart, rotation, relink or newer run of the same kind (batch or
+// manifest) invalidates the entire mark; the other kind does not.
 func (b *backend) runSyncHistory(ctx context.Context, tr http.RoundTripper, clock func() time.Time, prior jsvalue.Value, manifest bool) (result outboxResult, err error) {
 	if tr == nil || commandPaused(prior) || diagnosticRestartPending() {
 		return
 	}
 	d := &b.outboxDelivery
-	gen := d.claim(clock(), false)
-	if gen == 0 {
-		return
+	job := "sync-history"
+	if manifest {
+		job = "sync-history-manifest"
 	}
-	defer d.release(gen, &result)
+	fence := b.fences.start(job)
 	w := historyWork{clock: clock, now: jsdate.ISOString(clock())}
 	step := func(build bool, fn func(*farmConn) error) error {
 		b.writes.RLock()
 		defer b.writes.RUnlock()
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if gen != d.generation || diagnosticRestartPending() {
+		if !fence.current() || diagnosticRestartPending() {
 			return nil
 		}
 		return w.radioStep(ctx, b, build, manifest, &d.history, fn)
@@ -79,10 +80,7 @@ func (b *backend) runSyncHistory(ctx context.Context, tr http.RoundTripper, cloc
 		return
 	}
 	current, e := readRefreshTarget(ctx, b.db)
-	d.mu.Lock()
-	active := gen == d.generation
-	d.mu.Unlock()
-	if e != nil || !active || current != w.target || diagnosticRestartPending() {
+	if e != nil || current != w.target || !fence.current() || diagnosticRestartPending() {
 		return result, e
 	}
 	if !radioCaptureEnabled() {

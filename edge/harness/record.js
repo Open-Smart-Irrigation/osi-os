@@ -9,12 +9,16 @@
 //       a command-line backend (BACKEND-CONTRACT.md) started on a copy of the
 //       cassette's fixture.db, then compares. --init-env gives the command
 //       backend the osi-edge init's environment (lib/backend.js initEnv).
+// A 2xx answer from /api/system/reboot, in either mode, kills the backend
+// and writes nothing: no cassette, fixture or compare.json
+// (lib/reboot-guard.js).
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const { execSync } = require('node:child_process');
 const { startNodeRed, startCommand } = require('./lib/backend');
 const { runScenario } = require('./lib/run');
 const { compare } = require('./lib/compare');
 const { stagedFixture, discardStaged, commitRecording, checkReplayFixture } = require('./lib/fixture');
+const { refuseRebootStep, RebootAccepted } = require('./lib/reboot-guard');
 const ROOT = path.resolve(__dirname, '../..');
 const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 
@@ -71,6 +75,7 @@ async function main() {
   // The oracle's fixture is staged and only replaces fixture.db when the
   // cassette is written, so a refused recording keeps the old pair.
   const staged = backend.name === 'node-red' ? stagedFixture(o.out).staged : null;
+  let refused = null;
   try {
     if (cloud) await backend.control.cloud('connected');
     if (staged) {
@@ -81,13 +86,29 @@ async function main() {
     let cloudSeen = 0;
     for (const sc of scenarios) {
       const steps = sc.steps.map((s) => ({ ...s, id: sc.name + '/' + s.id }));
-      const onStep = armRadioFaults(run, steps);
+      const onRadio = armRadioFaults(run, steps);
+      const onStep = (record) => {
+        refuseRebootStep(record, () => backend.child.kill('SIGKILL'));
+        onRadio?.(record);
+      };
       const r = await runScenario(backend, { ...sc, steps }, { cloudSeen, onStep, anchorMs });
       cloudSeen = r.cloudSeen;
       out.steps.push(...r.steps); out.finalSchema = r.finalSchema;
     }
     if (backend.control.logs) out.errors = (await backend.control.logs()).filter((l) => l.level === 'error');
-  } finally { await backend.stop(); }
+  } catch (error) {
+    if (!(error instanceof RebootAccepted)) throw error;
+    refused = error.message;
+  } finally {
+    if (refused) await new Promise((r) => backend.child.exitCode !== null || backend.child.signalCode !== null ? r() : backend.child.once('exit', r));
+    await backend.stop();
+  }
+  if (refused) {
+    discardStaged(o.out);
+    console.error('REFUSED', refused + '; backend killed, nothing written');
+    process.exitCode = 2;
+    return;
+  }
   const flows = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json');
   out.meta = { backend: backend.name, recordedAt: new Date().toISOString(), anchorDay, anchorMs, seconds: (Date.now() - started) / 1000, scoped: o.scoped,
     gitHead: execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim(), flowsSha256: sha(flows),

@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"time"
 
+	"modernc.org/sqlite"
+
 	"osi-edge/internal/httpbody"
 	"osi-edge/internal/jsvalue"
 )
@@ -45,11 +47,14 @@ func policyErrorReply(w http.ResponseWriter, err error, outer bool) {
 		failure, affected = problem.scheduleError, problem.affected
 	case errors.As(err, &failure):
 	default:
-		code := "policy_error"
-		if outer {
-			code = "policy_route_error"
+		code, message := policyErrorCode(err)
+		if code == "" {
+			code = "policy_error"
+			if outer {
+				code = "policy_route_error"
+			}
 		}
-		failure = scheduleRefusal(500, code, err.Error())
+		failure = scheduleRefusal(500, code, message)
 	}
 	code := jsvalue.Str(failure.code)
 	body := jsvalue.Obj(p("error", code), p("reason", code))
@@ -65,11 +70,29 @@ func policyErrorReply(w http.ResponseWriter, err error, outer bool) {
 	sendJSON(w, failure.status, body)
 }
 
-func (b *backend) policyOperation(w http.ResponseWriter, r *http.Request, path params, body httpbody.Body) {
-	if b.recordValve == nil {
-		http.NotFound(w, r)
-		return
+// policyErrorCode is `error.code` and `error.message` of what 0.9 throws: a
+// node-sqlite3 error carries its SQLITE_* name and "SQLITE_X: detail", a
+// dispatch errorWithCode its code, parseControl conditional_control_malformed.
+// Any other error has no code.
+func policyErrorCode(err error) (string, string) {
+	var dbError *sqlite.Error
+	var coded valveCodedError
+	switch {
+	case errors.As(err, &dbError):
+		message := zoneDBMessage(err)
+		if code := jsErrorCode(message); code != "write_failed" {
+			return code, message
+		}
+		return "", message
+	case errors.As(err, &coded):
+		return coded.code, coded.message
+	case errors.Is(err, errPlanControlMalformed):
+		return "conditional_control_malformed", "conditional_control_malformed"
 	}
+	return "", err.Error()
+}
+
+func (b *backend) policyOperation(w http.ResponseWriter, r *http.Request, path params, body httpbody.Body) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	ctx := context.WithoutCancel(r.Context())
 	write := r.Method == "POST" || r.Method == "PUT"

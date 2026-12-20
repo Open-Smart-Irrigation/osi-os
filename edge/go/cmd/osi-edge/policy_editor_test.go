@@ -43,9 +43,10 @@ func TestPolicyEditorAccess(t *testing.T) {
 			membershipExpect(t, membershipCall(h.b, "GET", editorPath, token, ""), status, "")
 		}
 		membershipExpect(t, membershipCall(h.b, "GET", strings.Replace(editorPath, "/11/", "/"+policyTestNorth+"/", 1), h.token, ""), 200, "")
+		// The stock route serves the editor without a recorder.
 		h.b.recordValve = nil
 		for _, m := range []string{"GET", "OPTIONS"} {
-			membershipExpect(t, membershipCall(h.b, m, editorPath, h.token, ""), 404, "")
+			membershipExpect(t, membershipCall(h.b, m, editorPath, h.token, ""), 200, "")
 		}
 		if before != membershipUnchanged(t, h.b) || len(h.log) != 0 {
 			t.Fatal("editor side effect")

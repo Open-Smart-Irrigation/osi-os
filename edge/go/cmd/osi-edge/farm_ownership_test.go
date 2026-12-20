@@ -157,8 +157,9 @@ func TestFarmOwnershipRunActive(t *testing.T) {
 		if !reachedInvalidBind(err) {
 			t.Fatalf("runActive did not reach the deliberate bind failure: %v", err)
 		}
-		if run.rechecks < 4 {
-			t.Fatalf("rechecks = %d, want at least 4", run.rechecks)
+		// The post-connect guard is the last ownership check before SQL writes.
+		if run.rechecks != 3 {
+			t.Fatalf("rechecks = %d, want 3 (before inspection, before open, at guard)", run.rechecks)
 		}
 		for i, held := range run.busy {
 			if !held {

@@ -53,10 +53,20 @@ func TestPolicyOpsGuards(t *testing.T) {
 			if route == "decisions" {
 				method = "GET"
 			}
+			// The stock routes are served without a recorder, and the same
+			// guards answer before any transport.
 			recorder := h.b.recordValve
 			h.b.recordValve = nil
-			membershipExpect(t, membershipCall(h.b, method, policyTestPath+route, token, ""), 404, "")
-			membershipExpect(t, membershipCall(h.b, "OPTIONS", policyTestPath+route, token, ""), 404, "")
+			membershipExpect(t, membershipCall(h.b, method, policyTestPath+route, historySessionToken(t, 3, "viewer"), policyTestRetry), status, "")
+			if w := membershipCall(h.b, "OPTIONS", policyTestPath+route, token, ""); w.Code != 200 || !strings.Contains(w.Header().Get("Allow"), method) {
+				t.Fatalf("OPTIONS %s = %d %q", route, w.Code, w.Header().Get("Allow"))
+			}
+			// Express lists the methods in registration order: flows.json
+			// registers GET (node 740) before PUT (741).
+			if w := membershipCall(h.b, "OPTIONS", strings.TrimSuffix(policyTestPath, "/"), token, ""); w.Code != 200 ||
+				w.Header().Get("Allow") != "GET,HEAD,PUT" || w.Body.String() != "GET,HEAD,PUT" {
+				t.Fatalf("OPTIONS policy = %d %q %q", w.Code, w.Header().Get("Allow"), w.Body.String())
+			}
 			h.b.recordValve = recorder
 		}
 		if len(h.log) != 0 || before != membershipUnchanged(t, h.b) {
@@ -166,10 +176,16 @@ func TestPolicyOpsCancellation(t *testing.T) {
 	if len(calls) != 2 || !calls[0].wholeQueue || calls[0].expectationID != "pending" || calls[0].reason != "conditional_policy_paused" || calls[1].zoneUUID != policyTestNorth || len(calls[1].valveEUIs) != 1 || calls[1].valveEUIs[0] != membershipValve || len(v.Get("cancellations").List) != 1 || len(h.log) != 0 {
 		t.Fatal("unexpected cancellation or notification", calls)
 	}
+	// Without a recorder the 0.9 route still passes a transport, one that
+	// fails every call when ChirpStack is not configured: the open that was
+	// never sent is cancelled locally, the ordinary open is left alone.
 	h.b.recordPolicy = nil
-	policyCall(t, h, "pause", "{}", 503)
+	v = policyCall(t, h, "pause", "{}", 200)
+	if c := v.Get("cancellations").List; len(c) != 1 || !c[0].Get("ok").Bool || c[0].Get("expectationId").MustString() != "pending" {
+		t.Fatal(valveJSON(v))
+	}
 	membershipRead(t, h.b, "SELECT sync_version FROM irrigation_policies", "3")
-	membershipRead(t, h.b, "SELECT COUNT(*) FROM valve_actuation_expectations WHERE reconciliation_state='PENDING_OBSERVATION'", "2")
+	membershipRead(t, h.b, "SELECT group_concat(expectation_id||':'||reconciliation_state) FROM (SELECT * FROM valve_actuation_expectations ORDER BY expectation_id)", "manual:PENDING_OBSERVATION,pending:CANCELLED")
 }
 
 func TestPolicyOpsRetry(t *testing.T) {

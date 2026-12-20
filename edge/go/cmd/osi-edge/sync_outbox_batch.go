@@ -17,36 +17,79 @@ import (
 // cycle uses the stored capability nonce and its own lease generation.
 type outboxPeer struct {
 	server, token, user, gateway, installation, nonce, capabilities, captured string
+	legacyLink                                                                bool
 }
 
 func readOutboxPeer(ctx context.Context, db farmReadQueries) (outboxPeer, error) {
+	peer, rollover, err := readCloudPeer(ctx, db)
+	if rollover {
+		return outboxPeer{}, nil
+	}
+	return peer, err
+}
+
+// readCloudPeer checks the same account, link and installation for all jobs.
+// Only bootstrap can send to a known prior link during rollover.
+func readCloudPeer(ctx context.Context, db farmReadQueries) (outboxPeer, bool, error) {
 	var p outboxPeer
 	gateway := diagnosticEUI(os.Getenv("DEVICE_EUI"))
 	confidence := jsvalue.Lower(jsvalue.Trim(os.Getenv("DEVICE_EUI_CONFIDENCE")))
 	if gateway.Kind != jsvalue.String || confidence == "" || confidence == "provisional" || diagnosticRestartPending() || jsvalue.Trim(os.Getenv("DEVICE_MQTT_PASSWORD")) == "" {
-		return p, nil
+		return p, false, nil
 	}
-	var target, token string
-	err := db.QueryRowContext(ctx, `SELECT u.server_url,coalesce(u.server_sync_token,''),s.server_url,s.cloud_user_id,s.gateway_device_eui,s.installation_uuid,
- coalesce(s.peer_capabilities_request_id,''),coalesce(s.peer_capabilities_json,''),coalesce(s.peer_capabilities_context_json,'')
+	var target, token, linked, current, history, cloudID, linkedUUID string
+	err := db.QueryRowContext(ctx, `SELECT u.server_url,coalesce(u.server_sync_token,''),s.server_url,s.cloud_user_id,coalesce(s.gateway_device_eui,''),i.installation_uuid,coalesce(s.installation_uuid,''),
+ coalesce(s.peer_capabilities_request_id,''),coalesce(s.peer_capabilities_json,''),coalesce(s.peer_capabilities_context_json,''),
+ coalesce(i.current_gateway_device_eui,''),coalesce(nullif(i.previous_gateway_device_euis_json,''),'[]'),coalesce(u.cloud_user_id,'')
  FROM users u JOIN sync_link_state s ON s.peer_node='cloud' AND s.linked=1
- JOIN installation_identity i ON i.singleton_id=1 AND i.recovery_state='ACTIVE' AND i.installation_uuid=s.installation_uuid
- AND upper(i.current_gateway_device_eui)=upper(s.gateway_device_eui)
+ JOIN installation_identity i ON i.singleton_id=1 AND i.recovery_state='ACTIVE'
  WHERE u.server_url IS NOT NULL AND u.server_url<>'' AND s.server_url IS NOT NULL AND s.cloud_user_id IS NOT NULL
- ORDER BY u.server_linked_at DESC,u.id DESC LIMIT 1`).Scan(&target, &token, &p.server, &p.user, &p.gateway, &p.installation, &p.nonce, &p.capabilities, &p.captured)
+ ORDER BY u.server_linked_at DESC,u.id DESC LIMIT 1`).Scan(&target, &token, &p.server, &p.user, &linked, &p.installation, &linkedUUID, &p.nonce, &p.capabilities, &p.captured, &current, &history, &cloudID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return outboxPeer{}, nil
+		return outboxPeer{}, false, nil
 	}
 	if err != nil {
-		return outboxPeer{}, err
+		return outboxPeer{}, false, err
 	}
-	p.gateway = jsvalue.Upper(p.gateway)
 	clean := func(s string) string { return strings.TrimSuffix(jsvalue.Trim(s), "/") }
-	if clean(target) == "" || clean(target) != clean(p.server) || p.gateway != gateway.MustString() || jsvalue.Trim(p.user) == "" {
-		return outboxPeer{}, nil
+	eui := gateway.MustString()
+	if clean(target) == "" || clean(target) != clean(p.server) || jsvalue.Upper(current) != eui || jsvalue.Trim(p.user) == "" {
+		return outboxPeer{}, false, nil
 	}
+	// Pre-ledger links can lack a gateway or installation UUID. Use the
+	// active installation for ordinary sync only, never to replace a
+	// conflicting identifier or to infer conditional capabilities.
+	missingUUID := jsvalue.Trim(linkedUUID) == ""
+	if jsvalue.Trim(p.installation) == "" || (!missingUUID && linkedUUID != p.installation) {
+		return outboxPeer{}, false, nil
+	}
+	p.legacyLink = missingUUID || jsvalue.Trim(linked) == ""
+	if p.legacyLink {
+		if (cloudID != "" && cloudID != p.user) || (jsvalue.Trim(linked) != "" && jsvalue.Upper(linked) != eui) {
+			return outboxPeer{}, false, nil
+		}
+		linked = current
+		p.nonce, p.capabilities, p.captured = "", "", ""
+	}
+	previous := jsvalue.Upper(linked)
+	if previous != eui {
+		list, err := jsvalue.Parse([]byte(history))
+		if err != nil || list.Kind != jsvalue.Array {
+			return outboxPeer{}, false, nil
+		}
+		known := false
+		for _, v := range list.List {
+			if e := diagnosticEUI(v.OrEmpty().MustString()); e.Kind == jsvalue.String && e.MustString() == previous {
+				known = true
+			}
+		}
+		if !known {
+			return outboxPeer{}, false, nil
+		}
+	}
+	p.gateway = eui
 	p.token = jsvalue.Trim(cmp.Or(token, os.Getenv("CLOUD_SYNC_TOKEN"), os.Getenv("SYNC_TOKEN")))
-	return p, nil
+	return p, previous != eui, nil
 }
 
 func outboxConditional(v jsvalue.Value) bool {

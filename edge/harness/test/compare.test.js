@@ -246,3 +246,183 @@ test('anchorTimeZone: a stamp is anchored on the zone\'s local day', () => {
   // A real one-day difference in the zone still goes red.
   assert.strictEqual(compare(a, stampCassette(Date.parse('2026-11-25T22:30:00Z'), '2026-11-26 00:00:00 GMT', zone)).pass, false);
 });
+
+// Field-scoped 64-hex values: a support request's random status_secret, its
+// stored SHA-256 and a projection's payload_hash (the SHA-256 of payload_json,
+// which itself is compared as JSON text). Numbered like other identities.
+const hexA = 'a'.repeat(63) + '1', hexB = 'b'.repeat(63) + '2', hexC = 'c'.repeat(63) + '3', hexD = 'd'.repeat(63) + '4';
+const hexCassette = (secret, digest, payloadHash, extra = {}) => ({ steps: [{
+  id: 's', kind: 'http',
+  response: { status: 201, headers: { 'content-type': 'application/json; charset=utf-8' }, bomUtf8: false, text: null,
+    json: { local_status: 'QUEUED', status_secret: secret } },
+  db: {
+    improvement_requests: { added: [{ __rowid: 1, status_secret_hash: digest }], removed: [], changed: [] },
+    conditional_irrigation_sync_projections: { added: [{ __rowid: 1, payload_hash: payloadHash, payload_json: '{"as_of":"2026-12-18T19:24:02.534Z","n":1}' }], removed: [], changed: [] },
+    device_data: { added: [{ __rowid: 1, ...extra }], removed: [], changed: [] },
+  },
+}] });
+test('status_secret, status_secret_hash and payload_hash: the same form with other values stays green', () => {
+  assert.strictEqual(compare(hexCassette(hexA, hexB, hexC), hexCassette(hexB, hexC, hexD)).pass, true);
+});
+test('status_secret, status_secret_hash and payload_hash: numbering and form still count', () => {
+  const a = hexCassette(hexA, hexB, hexC);
+  // One side reuses a value where the other has two distinct ones.
+  assert.strictEqual(compare(a, hexCassette(hexA, hexA, hexC)).pass, false);
+  for (const bad of [hexA.toUpperCase(), hexA.slice(1), hexA + '0', 'g' + hexA.slice(1), null, 7]) {
+    assert.strictEqual(compare(a, hexCassette(bad, hexB, hexC)).pass, false, 'secret ' + bad);
+    assert.strictEqual(compare(a, hexCassette(hexA, bad, hexC)).pass, false, 'digest ' + bad);
+    assert.strictEqual(compare(a, hexCassette(hexA, hexB, bad)).pass, false, 'payload_hash ' + bad);
+  }
+  // payload_json is still compared.
+  const b = hexCassette(hexB, hexC, hexD);
+  b.steps[0].db.conditional_irrigation_sync_projections.added[0].payload_json = '{"as_of":"2026-12-18T19:24:05.711Z","n":2}';
+  assert.strictEqual(compare(a, b).pass, false);
+});
+test('other 64-hex fields, uplink_key among them, stay exact', () => {
+  for (const key of ['uplink_key', 'hash', 'secret', 'payload_sha256']) {
+    assert.strictEqual(compare(hexCassette(hexA, hexB, hexC, { [key]: hexA }), hexCassette(hexA, hexB, hexC, { [key]: hexA })).pass, true, key);
+    assert.strictEqual(compare(hexCassette(hexA, hexB, hexC, { [key]: hexA }), hexCassette(hexA, hexB, hexC, { [key]: hexD })).pass, false, key);
+  }
+});
+test('a changed payload_hash keeps its field scope', () => {
+  const mk = (from, to) => ({ steps: [{ id: 's', kind: 'http', db: { conditional_irrigation_sync_projections: {
+    added: [], removed: [], changed: [{ __rowid: 1, cols: { payload_hash: { from, to } } }] } } }] });
+  assert.strictEqual(compare(mk(hexA, hexB), mk(hexC, hexD)).pass, true);
+  assert.strictEqual(compare(mk(hexA, hexB), mk(hexC, hexC.toUpperCase())).pass, false);
+  const uplink = (from, to) => ({ steps: [{ id: 's', kind: 'http', db: { device_data: {
+    added: [], removed: [], changed: [{ __rowid: 1, cols: { uplink_key: { from, to } } }] } } }] });
+  assert.strictEqual(compare(uplink(hexA, hexB), uplink(hexC, hexD)).pass, false);
+});
+
+// Header-scoped instant: the raw sensor download's file name.
+const disposition = (value, header = 'content-disposition') => ({ steps: [{ id: 's', kind: 'http',
+  response: { status: 200, headers: { 'content-type': 'text/csv; charset=utf-8', [header]: value }, bomUtf8: false, text: '', json: null } }] });
+const sensorName = (stamp) => `attachment; filename="sensordata_${stamp}.csv"`;
+test('the sensordata file name instant: the same form at another time stays green', () => {
+  assert.strictEqual(compare(disposition(sensorName('2026-12-18T19-23-35.594Z')), disposition(sensorName('2027-01-02T04-05-06.007Z'))).pass, true);
+});
+test('the sensordata file name instant: any other form or name goes red', () => {
+  const a = disposition(sensorName('2026-12-18T19-23-35.594Z'));
+  for (const b of [
+    sensorName('2026-12-18T19:23:35.594Z'), sensorName('2026-12-18T19-23-35Z'), sensorName('2026-12-18T19-23-35.59Z'),
+    sensorName('2026-12-18T19-23-35.594+00-00'), sensorName('2026-13-18T19-23-35.594Z'),
+    'attachment; filename="fieldtest_2026-12-18T19-23-41.318Z.csv"', 'attachment; filename=sensordata_2026-12-18T19-23-41.318Z.csv',
+    'inline; filename="sensordata_2026-12-18T19-23-41.318Z.csv"', sensorName('2026-12-18T19-23-41.318Z') + ' ',
+  ]) assert.strictEqual(compare(a, disposition(b)).pass, false, b);
+  // Only the content-disposition header carries the rule.
+  assert.strictEqual(compare(disposition(sensorName('2026-12-18T19-23-35.594Z'), 'location'), disposition(sensorName('2027-01-02T04-05-06.007Z'), 'location')).pass, false);
+});
+
+// Field-scoped work request event: event_uuid is exactly 'work-request-' plus
+// the lowercase request UUID, numbered with the request_id and aggregate_key.
+const workRequest = (requestId, eventUuid = 'work-request-' + requestId, key = 'event_uuid', aggregateKey = requestId) => ({ steps: [{
+  id: 's', kind: 'http',
+  response: { status: 201, headers: { 'content-type': 'application/json; charset=utf-8' }, bomUtf8: false, text: null,
+    json: { request_id: requestId, local_status: 'QUEUED' } },
+  db: {
+    improvement_requests: { added: [{ __rowid: 1, request_uuid: requestId }], removed: [], changed: [] },
+    sync_outbox: { added: [{ __rowid: 1, [key]: eventUuid, aggregate_type: 'WORK_REQUEST', aggregate_key: aggregateKey }], removed: [], changed: [] },
+  },
+}] });
+const reqA = '63c9309f-4a34-44f2-b7f3-93f844d07b6a', reqB = '1a660774-5d8b-4ecb-9442-d266d575198f', reqC = '0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11';
+test('work request event_uuid: the same request with another UUID stays green', () => {
+  assert.strictEqual(compare(workRequest(reqA), workRequest(reqB)).pass, true);
+});
+test('work request event_uuid: other prefix, upper case, wrong UUID or malformed suffix goes red', () => {
+  const a = workRequest(reqA);
+  for (const event of [
+    'work-requests-' + reqB, 'support-request-' + reqB, 'work-request:' + reqB, 'WORK-REQUEST-' + reqB, // other prefix
+    'work-request-' + reqB.toUpperCase(), // upper case
+    'work-request-' + reqC, // a UUID that is not this side's request
+    'work-request-' + reqB.slice(1), 'work-request-' + reqB + '0', 'work-request-' + reqB + '-1', 'work-request-' + reqB.replace(/-/g, ''),
+    'work-request-' + reqB.slice(0, 14) + '9' + reqB.slice(15), 'work-request-', reqB, // malformed suffix
+  ]) assert.strictEqual(compare(a, workRequest(reqB, event)).pass, false, event);
+  // aggregate_key must stay the same request too.
+  assert.strictEqual(compare(a, workRequest(reqB, undefined, undefined, reqC)).pass, false);
+});
+test('work request event_uuid: no other field carries the rule', () => {
+  for (const key of ['event_id', 'reason', 'entity_uuid']) {
+    assert.strictEqual(compare(workRequest(reqA, undefined, key), workRequest(reqB, undefined, key)).pass, false, key);
+  }
+  // Another prefixed UUID under event_uuid stays literal.
+  assert.strictEqual(compare(workRequest(reqA, 'zone-' + reqA), workRequest(reqB, 'zone-' + reqB)).pass, false);
+});
+
+// Proposed addition to edge/harness/test/compare.test.js (shown standalone here).
+// Path-scoped STREGA settings owner: in valve_settings.conditional_control_json
+// (an added row, a changed column's from/to), an opaque[] entry's owner_id that
+// is exactly 'strega-config:' + Date.now() + ':' + Math.random() is numbered; the
+// same text anywhere else stays exact.
+const settingsRow = (control, column = 'conditional_control_json') => ({ __rowid: 1, device_eui: 'A840410000000001', [column]: JSON.stringify(control) });
+const ownerStep = (id, entries, from, extra = {}) => ({
+  id, kind: 'http',
+  response: { status: 202, headers: { 'content-type': 'application/json; charset=utf-8' }, bomUtf8: false, text: null, json: { status: 'queued' } },
+  db: { valve_settings: from === undefined
+    ? { added: [settingsRow({ opaque: entries })], removed: [], changed: [] }
+    : { added: [], removed: [], changed: [{ __rowid: 1, cols: { conditional_control_json: {
+      from: JSON.stringify({ opaque: from }), to: JSON.stringify({ opaque: entries }) } } }] }, ...extra },
+});
+const entry = (owner, fPort = 11) => ({ owner_id: owner, queue_id: null, device_eui: 'A840410000000001', fPort });
+// Two settings frames on one valve: the second step lists the first owner again.
+const owners = (o1, o2, again = o1) => ({ steps: [
+  ownerStep('s1', [entry(o1)]),
+  ownerStep('s2', [entry(again), entry(o2)], [entry(o1)]),
+] });
+const oA1 = 'strega-config:1797637788279:0.8573819119581674', oA2 = 'strega-config:1797637789723:0.23914216015582968';
+const oB1 = 'strega-config:1797639401123:0.010012828499673665', oB2 = 'strega-config:1797639402000:0.5';
+test('strega-config owner: other owners in the same form and references stay green', () => {
+  assert.strictEqual(compare(owners(oA1, oA2), owners(oB1, oB2)).pass, true);
+  // Math.random() can return 0, and spells tiny values with an exponent.
+  assert.strictEqual(compare(owners(oA1, oA2), owners('strega-config:1797639401123:0', 'strega-config:1797639401124:1e-7')).pass, true);
+});
+test('strega-config owner: other prefix, malformed time or random part goes red', () => {
+  const a = owners(oA1, oA2);
+  for (const bad of [
+    'strega-configs:1797639401123:0.5', 'STREGA-CONFIG:1797639401123:0.5', 'close:1797639401123:0.5', // other prefix
+    'strega-config:179763940112:0.5', 'strega-config:17976394011230:0.5', 'strega-config:1000000000000:0.5', // time part
+    'strega-config:1797639401123:0.50', 'strega-config:1797639401123:1.25', 'strega-config:1797639401123:',
+    'strega-config:1797639401123:-0.1', 'strega-config:1797639401123:0.1e-3', // random part
+    'strega-config:1797639401123:0.5:x', ' strega-config:1797639401123:0.5', // whole value only
+  ]) assert.strictEqual(compare(a, owners(bad, oB2)).pass, false, bad);
+});
+test('strega-config owner: references and distinctness are kept', () => {
+  const a = owners(oA1, oA2);
+  assert.strictEqual(compare(a, owners(oB1, oB2, oB2)).pass, false, 'reference moved to the other owner');
+  assert.strictEqual(compare(a, owners(oB1, oB2, 'strega-config:1797639409999:0.75')).pass, false, 'reference to a new owner');
+  assert.strictEqual(compare(a, owners(oB1, oB1)).pass, false, 'two owners collapsed into one');
+});
+test('strega-config owner: a changed frame field still goes red', () => {
+  const b = owners(oB1, oB2);
+  b.steps[0] = ownerStep('s1', [entry(oB1, 12)]);
+  assert.strictEqual(compare(owners(oA1, oA2), b).pass, false);
+});
+test('strega-config owner: the same text outside opaque[].owner_id of valve_settings.conditional_control_json stays exact', () => {
+  // Each case puts this side's own owner text at one other place; both sides are
+  // otherwise equal, so only an out-of-scope numbering could turn them green.
+  const at = (o, place) => {
+    const c = owners(o === oA1 ? oA1 : oB1, o === oA1 ? oA2 : oB2);
+    const s = c.steps[0];
+    const vs = s.db.valve_settings;
+    const control = JSON.parse(vs.added[0].conditional_control_json);
+    const set = (obj) => { vs.added[0].conditional_control_json = JSON.stringify(obj); };
+    switch (place) {
+      case 'opaque[].queue_id': control.opaque[0].queue_id = o; set(control); break;
+      case 'opaque[].nested.owner_id': control.opaque[0].nested = { owner_id: o }; set(control); break;
+      case 'control.owner_id': control.owner_id = o; set(control); break;
+      case 'control.pending[].owner_id': control.pending = [{ owner_id: o }]; set(control); break;
+      case 'other column': vs.added[0].delivery_settings_json = JSON.stringify({ opaque: [{ owner_id: o }] }); break;
+      case 'other table': s.db.valve_schedule_pushes = { added: [settingsRow({ opaque: [{ owner_id: o }] })], removed: [], changed: [] }; break;
+      case 'removed row': vs.removed = [settingsRow({ opaque: [{ owner_id: o }] })]; break;
+      case 'plain column': vs.added[0].owner_id = o; break;
+      case 'body': s.response.json = { status: 'queued', opaque: [{ owner_id: o }] }; break;
+      case 'mqtt': s.mqtt = [{ topic: 't', payload: JSON.stringify({ opaque: [{ owner_id: o }] }) }]; break;
+      case 'non-canonical JSON text': vs.added[0].conditional_control_json = JSON.stringify(control, null, 1); break;
+      default: throw new Error(place);
+    }
+    return c;
+  };
+  for (const place of ['opaque[].queue_id', 'opaque[].nested.owner_id', 'control.owner_id', 'control.pending[].owner_id',
+    'other column', 'other table', 'removed row', 'plain column', 'body', 'mqtt', 'non-canonical JSON text']) {
+    assert.strictEqual(compare(at(oA1, place), at(oB1, place)).pass, false, place);
+  }
+});

@@ -8,8 +8,10 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-// Explicit disposable continuation only. Neither callback opens a radio or
-// changes the delivery state of a prepared revision.
+// The post-commit continuation of an unclaim. Production passes
+// unclaimCleanup (sync_command_transport.go); a test may pass its own
+// callbacks. The cancel and every clear run under the write gate and the
+// valve writers the commit held.
 type unclaimCleanupAdapter struct {
 	scheduleCommandAdapter
 	cancel func(string) (jsvalue.Value, error)
@@ -20,34 +22,8 @@ func (b *backend) applyUnclaimCleanup(ctx context.Context, cmd jsvalue.Value, a 
 	if a.cancel == nil || a.clear == nil {
 		return errors.New("missing unclaim cleanup callbacks")
 	}
-	return b.runUnclaimCommand(ctx, cmd, a.scheduleCommandAdapter, func(held map[string]struct{}, mutation, ack jsvalue.Value) jsvalue.Value {
-		device := mutation.Get("device")
-		valve := upperTrim(device.Get("type_id").MustString()) == valveType
-		var flight jsvalue.Value
-		if valve {
-			// A cancel may flush the entire queue. Never put a clear ahead of it.
-			unlock, err := b.valves.lockPolicy(ctx, held)
-			if err != nil {
-				return ack
-			}
-			func() {
-				defer unlock()
-				flight, err = a.cancel(upperTrim(device.Get("deveui").MustString()))
-			}()
-			if err != nil {
-				flight = jsvalue.Obj(jsvalue.Property("state", jsvalue.Str("uncertain")), jsvalue.Property("error", jsvalue.Str("cancel_failed")))
-			}
-		}
-		var results []jsvalue.Value
-		for _, plan := range mutation.Get("clears").List {
-			eui := plan.Get("device_eui")
-			result, err := a.clear(eui.MustString(), plan.Get("revision"))
-			if err != nil {
-				p := jsvalue.Property
-				result = jsvalue.Obj(p("device_eui", eui), p("transport_uncertain", jsvalue.Bool(true)), p("reason", jsvalue.Str("transport_failed")))
-			}
-			results = append(results, result)
-		}
+	return b.runUnclaimCommand(ctx, cmd, a.scheduleCommandAdapter, func(held map[string]struct{}, mutation, ack jsvalue.Value, release func()) jsvalue.Value {
+		valve, flight, results := b.unclaimValveWork(held, mutation, a, release)
 		if !valve {
 			return ack
 		}
@@ -57,6 +33,65 @@ func (b *backend) applyUnclaimCleanup(ctx context.Context, cmd jsvalue.Value, a 
 		}
 		return next
 	})
+}
+
+// errValveWriterExpansion is dispatch.js valve_writer_expansion: work under
+// a held writer set reached a valve outside it.
+var errValveWriterExpansion = errors.New("cannot expand a held valve writer set")
+
+// holdsValveWriter says whether the committed writer set covers eui.
+func holdsValveWriter(held map[string]struct{}, eui string) bool {
+	key, ok := normalizeValveDispatchEUI(eui)
+	_, in := held[key]
+	return ok && in
+}
+
+// unclaimValveWork is what follows a committed unclaim, on the cloud and the
+// local path, still under the write gate and the valve writers the commit
+// held (lifecycle.js:1136-1158): for a valve the in-flight cancel, then
+// each clear. A cancel may flush the entire queue, so no other writer may
+// put a clear or an open between them. It calls release when done. A clear
+// for a valve outside the held set is refused, as dispatch.js
+// withValveWriter refuses to expand a held set; it never waits.
+//
+// A stored EUI that is not 16 hex digits has no writer: lifecycle.js
+// uniqueEuis leaves it out of the held set, and cancel.js cancelActuation
+// takes the writer only for a 16-hex key. Its cancel still runs, as in 0.9;
+// nothing in it reaches the radio (flushPlanQueue and
+// pendingConditionalValveFrame refuse the EUI first).
+func (b *backend) unclaimValveWork(held map[string]struct{}, mutation jsvalue.Value, a unclaimCleanupAdapter, release func()) (valve bool, flight jsvalue.Value, results []jsvalue.Value) {
+	defer release()
+	device := mutation.Get("device")
+	valve = upperTrim(device.Get("type_id").MustString()) == valveType
+	if valve {
+		eui := upperTrim(device.Get("deveui").MustString())
+		err := errValveWriterExpansion
+		if _, dispatchable := normalizeValveDispatchEUI(eui); !dispatchable || holdsValveWriter(held, eui) {
+			flight, err = a.cancel(eui)
+		}
+		if err != nil {
+			flight = jsvalue.Obj(jsvalue.Property("state", jsvalue.Str("uncertain")), jsvalue.Property("error", jsvalue.Str("cancel_failed")))
+		}
+	}
+	for _, plan := range mutation.Get("clears").List {
+		eui := plan.Get("device_eui")
+		var result jsvalue.Value
+		err := errValveWriterExpansion
+		if holdsValveWriter(held, eui.MustString()) {
+			result, err = a.clear(eui.MustString(), plan.Get("revision"))
+		}
+		if err != nil {
+			reason := "transport_failed"
+			if errors.Is(err, errValveWriterExpansion) {
+				reason = "valve_writer_expansion"
+			}
+			p := jsvalue.Property
+			result = jsvalue.Obj(p("pending", jsvalue.Bool(true)), p("transport_uncertain", jsvalue.Bool(true)), p("device_eui", eui),
+				p("revision", plan.Get("revision")), p("reason", jsvalue.Str(reason)), p("error", jsvalue.Str(err.Error())))
+		}
+		results = append(results, result)
+	}
+	return valve, flight, results
 }
 
 func unclaimFlightNote(flight jsvalue.Value) string {
@@ -147,6 +182,9 @@ func (b *backend) amendUnclaimAck(ctx context.Context, prior, next jsvalue.Value
 	b.writes.RLock()
 	defer b.writes.RUnlock()
 	return b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+		if err := checkCommandPeer(ctx, tx); err != nil {
+			return err
+		}
 		row, err := tx.ExecContext(ctx, `UPDATE applied_commands SET result_detail=? WHERE command_id=? AND command_type=? AND result='APPLIED' AND result_detail=? AND binding_hash IS NULL AND intent_hash IS NULL`, body, id, unclaimCommandType, rainJSON(prior))
 		if err != nil {
 			return err

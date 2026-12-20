@@ -10,8 +10,11 @@ import (
 )
 
 // applyDeviceUnclaimTx is the ordinary device_unclaim branch of lifecycle.js.
-// The disposable caller owns the writers and transaction. S2120 requires a
-// separate identity check and ordered weather-link mutation.
+// The disposable caller owns the writers and transaction. On the cloud path
+// S2120 requires a separate identity check and ordered weather-link
+// mutation; the local DELETE (input localUnclaim) unclaims it as any other
+// device and keeps its weather links, as lifecycle.js does without
+// CLOUD_S2120_UNCLAIM.
 func applyDeviceUnclaimTx(ctx context.Context, tx *farmConn, input jsvalue.Value, now time.Time, held map[string]struct{}) (jsvalue.Value, error) {
 	var zero jsvalue.Value
 	if err := membershipLinkFence(ctx, tx); err != nil {
@@ -42,7 +45,8 @@ func applyDeviceUnclaimTx(ctx context.Context, tx *farmConn, input jsvalue.Value
 		return zero, missing()
 	}
 	kind := jsvalue.Upper(device.Get("type_id").MustString())
-	if kind == membershipWeatherStation {
+	local := input.Get("localUnclaim").Truthy()
+	if kind == membershipWeatherStation && !local {
 		return zero, scheduleRefusal(409, "device_type_changed", "weather station requires its own unclaim transaction")
 	}
 	gateway := commandFirst(input.Get("gatewayDeviceEui"), input.Get("gateway_device_eui"))
@@ -71,15 +75,16 @@ func applyDeviceUnclaimTx(ctx context.Context, tx *farmConn, input jsvalue.Value
 	if input.Get("requireOwner").Truthy() && device.Get("user_id").MustNumber() != input.Get("actor").Get("user_id").MustNumber() {
 		return zero, missing()
 	}
-	return mutateUnclaimTx(ctx, tx, device, gateway, next, now, held)
+	return mutateUnclaimTx(ctx, tx, device, gateway, next, now, held, !local)
 }
 
 func liveUnclaimDevice(ctx context.Context, tx *farmConn, eui string) (jsvalue.Value, error) {
 	return readPlanBindingRow(ctx, tx, "SELECT * FROM devices WHERE UPPER(deveui)=? AND deleted_at IS NULL", jsvalue.Str(eui))
 }
 
-// Both callers check identity and version before entering this shared write phase.
-func mutateUnclaimTx(ctx context.Context, tx *farmConn, device, gateway jsvalue.Value, next float64, now time.Time, held map[string]struct{}) (jsvalue.Value, error) {
+// Both callers check identity and version before entering this shared write
+// phase. stationLinks clears a weather station's links (the cloud unclaim).
+func mutateUnclaimTx(ctx context.Context, tx *farmConn, device, gateway jsvalue.Value, next float64, now time.Time, held map[string]struct{}, stationLinks bool) (jsvalue.Value, error) {
 	var zero jsvalue.Value
 	p := jsvalue.Property
 	kind := jsvalue.Upper(device.Get("type_id").MustString())
@@ -148,7 +153,7 @@ func mutateUnclaimTx(ctx context.Context, tx *farmConn, device, gateway jsvalue.
 			}
 		}
 	}
-	if kind == membershipWeatherStation {
+	if kind == membershipWeatherStation && stationLinks {
 		if err := clearStationLinksTx(ctx, tx, device.Get("deveui").MustString(), gateway.MustString(), at); err != nil {
 			return zero, err
 		}

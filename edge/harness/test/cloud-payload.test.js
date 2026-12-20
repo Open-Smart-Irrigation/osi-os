@@ -81,3 +81,14 @@ test('cloud packets: PUBACK interleaving is ignored, client publish order is not
   assert.strictEqual(compare(waited, swapped).pass, false);
   assert.strictEqual(compare(waited, missingAck).pass, false);
 });
+
+test('the cloud stand-in runs only the local digest-pinned image, on loopback, and never pulls', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../lib/cloud.js'), 'utf8');
+  assert.match(src, /^const IMAGE = 'docker\.io\/library\/eclipse-mosquitto@sha256:[0-9a-f]{64}';/m);
+  const runs = [...src.matchAll(/podman\('run',[^)]*\)/g)].map((m) => m[0]);
+  assert.strictEqual(runs.length, 1, runs.join('\n'));
+  assert.match(runs[0], /'--pull=never'/);
+  assert.match(runs[0], /'-p', '127\.0\.0\.1::1883'/);
+  assert.match(runs[0], /\bIMAGE\b/);
+  assert.doesNotMatch(src, /--pull=(?!never')|podman\('pull'/);
+});

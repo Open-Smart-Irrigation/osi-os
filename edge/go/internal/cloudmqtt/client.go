@@ -24,7 +24,11 @@ type Client struct {
 	manager   *autopaho.ConnectionManager
 	imagePath func(string) string
 	connected atomic.Bool
+	retired   atomic.Bool
+	closed    atomic.Bool
 }
+
+var errRetired = errors.New("cloud MQTT client retired after an account change")
 
 func Start(ctx context.Context, beforeDial func() error, broker, clientID, username, password string, imagePath func(string) string) (*Client, error) {
 	if broker == "" {
@@ -52,6 +56,9 @@ func Start(ctx context.Context, beforeDial func() error, broker, clientID, usern
 			return reconnectPeriod
 		},
 		AttemptConnection: func(ctx context.Context, cfg autopaho.ClientConfig, u *url.URL) (net.Conn, error) {
+			if c.retired.Load() {
+				return nil, errRetired
+			}
 			if err := beforeDial(); err != nil {
 				return nil, err
 			}
@@ -108,7 +115,7 @@ func brokerURL(raw string) (*url.URL, error) {
 }
 
 func (c *Client) Close() {
-	if c == nil {
+	if c == nil || c.closed.Swap(true) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -116,6 +123,18 @@ func (c *Client) Close() {
 	if err := c.manager.Disconnect(ctx); err != nil {
 		log.Printf("cloud MQTT: disconnect: %v", err)
 	}
+}
+
+// Retire ends the client for the rest of the process, as an account change
+// that names a new cloud peer or none requires: from now on nothing is
+// published, the queued and stored messages stay unsent, and the connection
+// and its reconnects stop. The disconnect runs on its own goroutine, so a
+// caller holding locks never waits for the connection's dial check.
+func (c *Client) Retire() {
+	if c == nil || c.retired.Swap(true) {
+		return
+	}
+	go c.Close()
 }
 
 // PublishAwait sends one QoS 1 message while connected and waits for its
@@ -126,6 +145,9 @@ func (c *Client) PublishAwait(ctx context.Context, topic string, payload []byte)
 		return nil
 	}
 	procfence.Admit() // no new publish after a fatal scheduler fault
+	if c.retired.Load() {
+		return nil
+	}
 	blocked, err := recoveryBlocked(c.imagePath)
 	if err != nil || blocked || !c.connected.Load() {
 		return err
@@ -141,6 +163,9 @@ func (c *Client) Publish(topic string, payload []byte) error {
 		return nil
 	}
 	procfence.Admit() // no new publish after a fatal scheduler fault
+	if c.retired.Load() {
+		return nil
+	}
 	blocked, err := recoveryBlocked(c.imagePath)
 	if err != nil || blocked || !c.connected.Load() {
 		return err

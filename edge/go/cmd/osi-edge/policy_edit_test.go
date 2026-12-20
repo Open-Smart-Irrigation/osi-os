@@ -24,11 +24,18 @@ func editQualified(jsvalue.Value) jsvalue.Value {
 func editPolicyRig(t *testing.T, scoped string, sql ...string) *editRig {
 	t.Helper()
 	h := newEditRig(t, scoped, sql...)
-	historyRun(t, h.b,
+	editPolicyLink(t, h.b)
+	return h
+}
+
+// editPolicyLink links the gateway with the conditional irrigation peer
+// capability the policy writes require.
+func editPolicyLink(t *testing.T, b *backend) {
+	t.Helper()
+	historyRun(t, b,
 		`INSERT INTO installation_identity(singleton_id,installation_uuid,current_gateway_device_eui,created_at,updated_at) VALUES(1,'`+grantAdmin+`','`+membershipGateway+`','a','a')`,
 		`UPDATE sync_link_state SET server_url='https://cloud.invalid',cloud_user_id='42',installation_uuid='`+grantAdmin+`',peer_capabilities_request_id='test',peer_capabilities_json='["conditional_irrigation_v1"]'`,
 		`UPDATE sync_link_state SET peer_capabilities_context_json=json_object('server_url',server_url,'cloud_user_id',cloud_user_id,'gateway_device_eui',gateway_device_eui,'installation_uuid',installation_uuid)`)
-	return h
 }
 
 func editPUT(t *testing.T, h *editRig, body string, status int, code string) jsvalue.Value {
@@ -64,9 +71,12 @@ func TestPolicyEditGuards(t *testing.T) {
 		editPUT(t, h, editCreate, 503, "qualification_unavailable")
 		h.b.historyExec(t, "UPDATE sync_link_state SET peer_capabilities_context_json='{}'")
 		editPUT(t, h, editCreate, 503, "conditional_irrigation_unsupported")
+		// Without a recorder the stock route answers the same refusal, and
+		// reads stay served.
 		h.b.recordValve = nil
-		for _, method := range []string{"HEAD", "PUT", "GET", "OPTIONS"} {
-			membershipExpect(t, membershipCall(h.b, method, editorPath, orig, ""), 404, "")
+		editPUT(t, h, editCreate, 503, "conditional_irrigation_unsupported")
+		for method, status := range map[string]int{"HEAD": 405, "GET": 200, "OPTIONS": 200} {
+			membershipExpect(t, membershipCall(h.b, method, editorPath, orig, ""), status, "")
 		}
 		membershipRead(t, h.b, "SELECT count(*) FROM irrigation_policies", "0")
 		h.expect(t, "", 0)

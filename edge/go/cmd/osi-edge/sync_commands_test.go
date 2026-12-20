@@ -238,20 +238,24 @@ func TestSyncCommandPeerChange(t *testing.T) {
 func TestSyncCommandOverlap(t *testing.T) {
 	h := refreshRig(t)
 	h.queueAck("a", cmdAckA, 0)
+	// No lease between the poll and the ACK flush: each timer excludes only
+	// a second run of itself, and neither asks for an outbox follow-up.
 	r := h.poll(cfTransport(func(*http.Request) (*http.Response, error) {
-		h.flushAcks(cfTransport(cycleUnexpected))
-		h.run(cfTransport(cycleUnexpected))
+		if h.flushAcks(cycleAnswer(200, cmdAckOK)).followUp {
+			t.Fatal("ACK flush asked for a follow-up")
+		}
 		return cycleReply(200, "[]"), nil
 	}))
-	if !r.followUp {
-		t.Fatal("lost outbox follow-up")
+	if r.followUp {
+		t.Fatal("poll asked for a follow-up")
 	}
+	h.check("SELECT count(*) FROM command_ack_outbox WHERE delivered_at IS NOT NULL", "1")
+	// A poll during an ACK flush records its count, and the flush marks.
+	h.queueAck("b", `{"commandId":"b","status":"ACKED"}`, 0)
 	h.flushAcks(cfTransport(func(*http.Request) (*http.Response, error) {
-		h.poll(cfTransport(cycleUnexpected))
-		h.now = h.now.Add(121 * time.Second)
 		h.poll(cycleAnswer(200, cmdPending))
-		return cycleReply(200, cmdAckOK), nil
+		return cycleReply(200, `{"results":[{"commandId":"b","status":"ACKED"}]}`), nil
 	}))
-	h.check("SELECT count(*) FROM command_ack_outbox WHERE delivered_at IS NULL", "1")
+	h.check("SELECT count(*) FROM command_ack_outbox WHERE delivered_at IS NULL", "0")
 	jwrWant(t, h.state(), "3", "lastPendingCommandCount")
 }

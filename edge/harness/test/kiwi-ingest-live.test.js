@@ -12,7 +12,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createRequire } = require('node:module');
-const { request, startCommand } = require('../lib/backend');
+const { request, startCommand, stageGoRoot } = require('../lib/backend');
 const { runScenario } = require('../lib/run');
 const cloudScenario = require('../scenarios/080-cloud-mqtt.json');
 
@@ -24,7 +24,8 @@ const fixture = process.env.OSI_KIWI_TEST_FIXTURE;
 const topic = 'application/synthetic-sensors-app/device/a840410000000001/event/up';
 
 function scratch(t) {
-  const root = fs.mkdtempSync(path.join(process.env.TMPDIR, 'kiwi-test-'));
+  // A real path: the Go farm boot opens every component with O_NOFOLLOW.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMPDIR, 'kiwi-test-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
@@ -122,6 +123,7 @@ async function start(root, file, broker, env = {}) {
   const reserve = net.createServer();
   const port = await listen(reserve);
   await new Promise((resolve) => reserve.close(resolve));
+  stageGoRoot(root);
   const logFile = path.join(root, 'backend.log');
   const fd = fs.openSync(logFile, 'a');
   const child = spawn(binary, [], {
@@ -178,58 +180,6 @@ test('cold backend resumes an offline session and handles and ACKs every queued 
       }
     }
     t.diagnostic(`${runs} cold starts, ${runs * 8} rows and PUBACKs, zero missing`);
-  } finally {
-    await broker.close();
-  }
-});
-
-test('edge yields both before reconnect and on its five-second process check', { skip: !binary || !fixture }, async (t) => {
-  const root = scratch(t);
-  const file = seed(root);
-  const choice = path.join(root, 'etc', 'osi-backend');
-  const procRoot = path.join(root, 'proc');
-  const processDir = path.join(procRoot, '42');
-  const cmdline = path.join(processDir, 'cmdline');
-  fs.mkdirSync(path.dirname(choice));
-  fs.mkdirSync(procRoot);
-  fs.writeFileSync(choice, 'edge\n');
-  const broker = await persistentBroker();
-  try {
-    const edge = await start(root, file, broker, { OSI_EDGE_PROC_ROOT: procRoot });
-    try {
-      const dbOpen = () => {
-        const dir = '/proc/' + edge.child.pid + '/fd';
-        return fs.readdirSync(dir).some((fd) => {
-          try { return fs.readlinkSync(path.join(dir, fd)).startsWith(file); } catch { return false; }
-        });
-      };
-      const idle = async () => !dbOpen() && broker.connected() === 0 && !(await edge.ready());
-      assert(dbOpen(), 'edge never opened SQLite');
-      fs.mkdirSync(processDir);
-      fs.writeFileSync(cmdline, 'node\0/usr/lib/node/node-red/red.js\0--userDir\0/srv/node-red\0');
-      broker.disconnect();
-      await until(idle, 'edge reconnected or held SQLite with Node-RED present', 2800);
-      assert.equal(broker.connections(), 1);
-
-      fs.writeFileSync(choice, 'node-red\n');
-      fs.rmSync(processDir, { recursive: true });
-      await delay(5200);
-      assert(await idle(), 'edge resumed while Node-RED was selected');
-      assert.equal(broker.connections(), 1);
-
-      fs.writeFileSync(choice, 'edge\n');
-      await until(edge.ready, 'edge did not resume when selected', 6000);
-      assert(dbOpen(), 'edge did not reopen SQLite');
-      assert.equal(broker.connections(), 2);
-
-      fs.mkdirSync(processDir);
-      fs.writeFileSync(cmdline, 'node-red\0\0');
-      await until(idle, 'edge did not yield during the five-second check', 6000);
-      assert.equal(broker.connections(), 2);
-      assert.equal(edge.log().match(/edge idle: Node-RED is running/g)?.length, 2);
-    } finally {
-      await edge.stop();
-    }
   } finally {
     await broker.close();
   }

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { comparisonEvents, orderControl, orderedEvidence, cutEvidence, driftEvidence, nodeRuntime, goRuntime, stockRed,
-  stockGoUnchanged, observe, prepareGoSelection, prepareDriftFixture, headerVisibility, compareScenario,
+  stockGoUnchanged, observe, prepareDriftFixture, headerVisibility, compareScenario,
   valveA, valveB } = require('./conditional-due');
 const os = require('node:os');
 const { firstTraceDifference } = require('./compare');
@@ -222,7 +222,9 @@ test('the eventtrace worker registers only on opt-in and reuses the context-awar
   if (!worker) return; // the plan/harness commit precedes the source commit
   const source = worker[1];
   assert.equal(source.split('\n')[0], '//go:build eventtrace');
-  assert.match(source, /if os\.Getenv\("OSI_TRACE_CONDITIONAL_DUE"\) != "1" \{\n\t\treturn\n\t\}\n\tregisterTimer\("conditional-due-tick"/);
+  // Item 6a: stock Go registers conditional-due-tick; the opt-in replaces its worker.
+  assert.match(source, /if os\.Getenv\("OSI_TRACE_CONDITIONAL_DUE"\) != "1" \{\n\t\treturn\n\t\}\n(?:\t\/\/[^\n]*\n)*\tconditionalDueTraceTick = \(\*backend\)\.conditionalDueTick\n\}/);
+  assert.doesNotMatch(source, /registerTimer\(/);
   assert.equal(source.split('b.valves.lock(ctx, c.device, "conditional-due")').length, 2, 'one writer acquisition');
   assert.doesNotMatch(source, /lockPolicy\(|b\.writes\.R?Lock\(|recoverValveAcceptance\(/, 'no second gate or writer reentry');
   assert.match(source, /ExpiresAt: timestamppb\.New\(owner\.expires\)/);
@@ -301,16 +303,6 @@ test('both copied databases record the same source fixture hash and due time', t
     }
   }
   assert.equal(sha256File(fixture.file), expectedHash);
-});
-
-test('Go selection uses an empty private process directory and an explicit edge file', t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'due-selection-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const { proc, evidence } = prepareGoSelection(dir);
-  assert.equal(proc, path.join(dir, 'proc'));
-  assert.deepEqual(fs.readdirSync(proc), []);
-  assert.equal(fs.readFileSync(path.join(dir, 'etc/osi-backend'), 'utf8'), 'edge\n');
-  assert.deepEqual(evidence, { file: 'edge\n', procEntries: [] });
 });
 
 test('B evidence rejects acceptance that was not visible at the 202 header boundary', () => {

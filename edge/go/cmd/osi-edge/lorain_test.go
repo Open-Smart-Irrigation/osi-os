@@ -463,13 +463,19 @@ func TestLoRainVerifiedInterval(t *testing.T) {
 
 	t.Run("a late frame closes the gap and reassesses the stored row", func(t *testing.T) {
 		h := newLoRainHarness(t, "UTC")
+		h.link()
 		h.lorain.pinned = pinned
 		h.frames(join, loRainWire(84, "01000009", 2, "2026-10-08T10:15:01.000Z", loRainOneTipHex))
 		h.rows(fmt.Sprintf(observation, 2), unverified)
 		h.rows(fmt.Sprintf(data, 2), noRate)
+		daStatements(t, h.b, "DELETE FROM sync_history_dirty_keys")
 		h.frames(loRainWire(85, "01000009", 1, "2026-10-08T10:00:01.000Z", loRainOneTipHex))
 		h.rows(fmt.Sprintf(observation, 2), fmt.Sprintf(verified, "2026-10-08T10:00:01.000Z", "2026-10-08T10:15:01.000Z"))
 		h.rows(fmt.Sprintf(data, 2), rate)
+		// The reassessment's UPDATE of the stored f_cnt 2 device_data row is a
+		// history correction (lorain.go reassess, trg_sync_device_data_dirty_au).
+		h.rows(`SELECT change_kind FROM sync_history_dirty_keys WHERE table_name='device_data'
+			AND source_row_id=(SELECT device_data_id FROM rain_observations WHERE f_cnt=2)`, `[{"change_kind":"correction"}]`)
 	})
 }
 

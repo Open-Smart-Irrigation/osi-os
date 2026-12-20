@@ -13,6 +13,7 @@ func (b *backend) retryPolicyValve(ctx context.Context, a policyAccess, eui stri
 	if err != nil {
 		return jsvalue.Value{}, err
 	}
+	now := time.Now()
 	var result jsvalue.Value
 	err = func() error {
 		defer unlock()
@@ -25,14 +26,22 @@ func (b *backend) retryPolicyValve(ctx context.Context, a policyAccess, eui stri
 			if e = a.authorize(ctx, tx, true); e != nil {
 				return e
 			}
-			result, frames, e = retryPolicyTx(ctx, tx, a, eui, time.Now())
+			result, frames, e = retryPolicyTx(ctx, tx, a, eui, now)
 			return e
 		})
 		if err != nil {
 			return err
 		}
-		// Deferred transport. Observe the durable frames, never claim delivery.
-		_ = b.recordValve(eui, "clear", frames)
+		if b.recordValve != nil {
+			// Observe the durable frames, never claim delivery.
+			_ = b.recordValve(eui, "clear", frames)
+			return nil
+		}
+		send, err := b.sendPreparedPolicyRevision(ctx, eui, result.Get("revision"), now)
+		if err != nil {
+			return err
+		}
+		result.Set(jsvalue.Property("send", send))
 		return nil
 	}()
 	if err != nil {
@@ -99,8 +108,7 @@ func retryPolicyTx(ctx context.Context, tx *farmConn, a policyAccess, eui string
 		return jsvalue.Value{}, nil, err
 	}
 	ids := control.Get("required_push_ids")
-	rows, err := queryZones(ctx, tx, `SELECT push_id,device_eui,purpose,weekday,fport,payload_hex,plan_hash,transport_json FROM valve_schedule_pushes
- WHERE device_eui=? AND push_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`, eui, valveJSON(ids))
+	rows, err := planPushRows(ctx, tx, eui, ids)
 	if err != nil {
 		return jsvalue.Value{}, nil, err
 	}

@@ -8,11 +8,19 @@
 //   node edge/harness/verify-dispatch-inventory.js --write-markdown
 //   node edge/harness/verify-dispatch-inventory.js --fix-lines rewrite line numbers of anchors that moved
 //   node edge/harness/verify-dispatch-inventory.js --scan      entry points and the effects they reach
+//   node edge/harness/verify-dispatch-inventory.js --require-pass suite.log[,init.log]
+//                                                  also require a sealed PASS for every Go and shell probe
 //
-// A failure is any of: a check with go null, probe null or status "open"; a
-// file, line or excerpt that does not resolve; a probe file or step id that
-// does not exist; a Go entry point that reaches an effect sink with no
-// inventory entry for that effect; an inventory entry the scan cannot match.
+// A failure is any of: a check with go null, no probe or status "open"; a
+// file, line or excerpt that does not resolve; a probe that does not resolve
+// to exactly one scenario step, Go test or shell test line; a Go entry point
+// that reaches an effect sink with no inventory entry for that effect; an
+// inventory entry the scan cannot match.
+//
+// Probe kinds:
+//   edge/harness/scenarios/<file>.json#<step>  scenario step, run on Node-RED and Go (parity)
+//   go:<package dir>#<Test>[/<subtest>]        Go test in that package (Go only)
+//   sh:<script>#<line>                         shell test whose output ends with that line (Go only)
 const fs = require('node:fs'), path = require('node:path');
 const { scan, SINK_EFFECTS } = require('./lib/dispatch-scan');
 
@@ -26,6 +34,11 @@ function repoIO(root = ROOT) {
   return {
     read: (p) => fs.readFileSync(path.join(root, p), 'utf8'),
     exists: (p) => fs.existsSync(path.join(root, p)) && fs.statSync(path.join(root, p)).isFile(),
+    list: (d) => {
+      const dir = path.join(root, d);
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return null;
+      return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name).sort();
+    },
     goFiles: () => {
       const out = [];
       (function walk(d) {
@@ -79,16 +92,70 @@ function checkRef(lines, ref, excerpt, label) {
   return { ok: true };
 }
 
-function checkProbe(io, probe) {
-  if (probe == null) return 'probe is null';
-  const m = /^(edge\/harness\/scenarios\/[^#]+\.json)#(.+)$/.exec(probe);
-  if (!m) return `probe "${probe}" is not edge/harness/scenarios/<file>.json#<step-id>`;
-  if (!io.exists(m[1])) return `probe file ${m[1]} does not exist`;
-  let sc;
-  try { sc = JSON.parse(io.read(m[1])); } catch (e) { return `probe file ${m[1]} is not JSON: ${e.message}`; }
-  if (!Array.isArray(sc.steps) || !sc.steps.some((s) => s && s.id === m[2])) return `probe step "${m[2]}" not in ${m[1]}`;
+// A probe reference: {kind: 'scenario'|'go'|'sh', ...} or null.
+function parseProbe(probe) {
+  if (typeof probe !== 'string') return null;
+  let m;
+  if ((m = /^(edge\/harness\/scenarios\/[^#]+\.json)#(.+)$/.exec(probe))) return { kind: 'scenario', file: m[1], step: m[2] };
+  if ((m = /^go:(edge\/go(?:\/[\w.-]+)*)#(Test\w*)(?:\/([^\s/]+))?$/.exec(probe))) return { kind: 'go', dir: m[1], test: m[2], sub: m[3] || null };
+  if ((m = /^sh:([^#\s]+\.sh)#(\S.*)$/.exec(probe))) return { kind: 'sh', file: m[1], line: m[2] };
   return null;
 }
+
+// The import path of a package directory under edge/go, from edge/go/go.mod.
+function goImportPath(io, dir) {
+  const mod = io.exists('edge/go/go.mod') ? (/^module\s+(\S+)/m.exec(io.read('edge/go/go.mod')) || [])[1] : null;
+  if (!mod) return null;
+  return dir === 'edge/go' ? mod : mod + dir.slice('edge/go'.length);
+}
+
+// Build constraints the stock test run satisfies: none, or linux alone.
+const STOCK_TEST_CONSTRAINT = /^(linux)?$/;
+
+// Resolve a Go probe to one test function (and one t.Run literal for a
+// subtest) in a test file of the stock run. Returns a problem or null.
+function checkGoProbe(io, p) {
+  const files = io.list(p.dir);
+  if (!files) return `probe package ${p.dir} does not exist`;
+  const decl = new RegExp('^func ' + p.test + '\\(t \\*testing\\.T\\) \\{$', 'gm');
+  const hits = [];
+  for (const f of files.filter((n) => n.endsWith('_test.go'))) {
+    const file = `${p.dir}/${f}`, text = io.read(file);
+    for (let m = decl.exec(text); m; m = decl.exec(text)) hits.push({ file, text, at: m.index });
+  }
+  if (!hits.length) return `Go test ${p.test} not found in ${p.dir}`;
+  if (hits.length > 1) return `Go test ${p.test} is defined ${hits.length} times in ${p.dir} (${hits.map((h) => h.file).join(', ')})`;
+  const [{ file, text, at }] = hits;
+  const constraint = (/^\/\/go:build\s+(.*)$/m.exec(text.slice(0, text.indexOf('\npackage ') + 1)) || [])[1];
+  if (constraint != null && !STOCK_TEST_CONSTRAINT.test(constraint.trim())) return `Go test ${p.test} is in ${file}, behind build constraint "${constraint.trim()}", outside the stock test run`;
+  if (!p.sub) return null;
+  const end = text.indexOf('\n}\n', at);
+  const body = text.slice(at, end === -1 ? text.length : end);
+  const runs = [...body.matchAll(/\bt\.Run\(\s*"((?:[^"\\\n]|\\.)*)"/g)].filter((m) => m[1].replace(/ /g, '_') === p.sub);
+  if (!runs.length) return `subtest "${p.sub}" is not a t.Run literal in ${p.test} (${file})`;
+  if (runs.length > 1) return `subtest "${p.sub}" occurs ${runs.length} times in ${p.test} (${file})`;
+  return null;
+}
+
+function checkProbe(io, probe) {
+  if (probe == null) return 'probe is null';
+  const p = parseProbe(probe);
+  if (!p) return `probe "${probe}" is not edge/harness/scenarios/<file>.json#<step-id>, go:<package dir>#<Test>[/<subtest>] or sh:<script>#<line>`;
+  if (p.kind === 'go') return checkGoProbe(io, p);
+  if (p.kind === 'sh') {
+    if (!io.exists(p.file)) return `probe script ${p.file} does not exist`;
+    if (!io.read(p.file).includes(p.line)) return `probe line "${p.line}" is not in ${p.file}`;
+    return null;
+  }
+  if (!io.exists(p.file)) return `probe file ${p.file} does not exist`;
+  let sc;
+  try { sc = JSON.parse(io.read(p.file)); } catch (e) { return `probe file ${p.file} is not JSON: ${e.message}`; }
+  if (!Array.isArray(sc.steps) || !sc.steps.some((s) => s && s.id === p.step)) return `probe step "${p.step}" not in ${p.file}`;
+  return null;
+}
+
+// The probes of a check: probes (a list, every one required) or probe.
+const probesOf = (c) => (Array.isArray(c.probes) ? c.probes : c.probe == null ? [] : [c.probe]);
 
 const entryKey = (kind, name) => `${kind} ${name}`;
 
@@ -104,13 +171,15 @@ function verify({ inventory, io, canary = true }) {
   }
   const shared = inventory.entries.filter((e) => e.entry && e.entry.kind === 'shared').map((e) => e.entry.name);
   const goFiles = io.goFiles();
-  const scanResult = scan(goFiles.map((f) => ({ file: f, text: io.read(f) })), io.read(SCHEMA), shared, { canary });
+  const goModule = io.exists('edge/go/go.mod') ? (/^module\s+(\S+)/m.exec(io.read('edge/go/go.mod')) || [])[1] || null : null;
+  const scanResult = scan(goFiles.map((f) => ({ file: f, text: io.read(f) })), io.read(SCHEMA), shared, { canary, module: goModule });
   for (const p of scanResult.problems) fail('scan', p);
 
   const scanned = new Map(scanResult.entries.map((e) => [entryKey(e.kind, e.name), e]));
   const covered = new Map();
   const ids = new Set(), checkIds = new Set();
   let checks = 0, ok = 0, open = 0;
+  const probeKinds = { scenario: 0, go: 0, sh: 0 };
 
   for (const [i, e] of inventory.entries.entries()) {
     const where = e.id || `entries[${i}]`;
@@ -165,8 +234,18 @@ function verify({ inventory, io, canary = true }) {
         const rr = checkRef(lines, ref.at, ref.excerpt, `refs[${k}]`);
         if (!rr.ok) { cbad(rr.problem); if (rr.movedTo) fixes.push({ obj: ref, field: 'at', to: rr.movedTo }); }
       }
-      const pp = checkProbe(io, c.probe);
-      if (pp) cbad(pp);
+      if (c.effect !== undefined && !(e.effects || []).includes(c.effect)) cbad(`effect ${JSON.stringify(c.effect)} is not one of the entry's effects`);
+      if (c.probes !== undefined && c.probe !== undefined) cbad('check has both probe and probes; use one');
+      if (c.probes !== undefined && (!Array.isArray(c.probes) || !c.probes.length)) cbad('probes is not a nonempty list');
+      const probes = probesOf(c);
+      if (!probes.length) cbad('probe is null');
+      if (new Set(probes).size !== probes.length) cbad('probes lists the same probe twice');
+      for (const probe of probes) {
+        const pp = checkProbe(io, probe);
+        if (pp) cbad(probes.length > 1 ? `probes: ${pp}` : pp);
+        const kind = parseProbe(probe);
+        if (kind) probeKinds[kind.kind]++;
+      }
     }
   }
 
@@ -177,7 +256,8 @@ function verify({ inventory, io, canary = true }) {
     for (const [effect, how] of Object.entries(s.effects)) {
       if (!have.has(effect)) {
         missing.push({ kind: s.kind, name: s.name, effect, how });
-        fail(`${s.kind} ${s.name}`, `reaches ${effect} (${how.sink} at ${how.at}, via ${how.chain.join(' > ')}) but no inventory entry lists it`);
+        const nameOnly = how.nameOnly && how.nameOnly.length ? `; name-only edge(s): ${how.nameOnly.join(', ')}` : '';
+        fail(`${s.kind} ${s.name}`, `reaches ${effect} (${how.sink} at ${how.at}, via ${how.chain.join(' > ')}${nameOnly}) but no inventory entry lists it`);
       }
     }
     // Canary: a claimed sink effect the scan cannot reach means the row or the scan is stale.
@@ -185,7 +265,7 @@ function verify({ inventory, io, canary = true }) {
       if (SINK_EFFECTS.includes(effect) && !s.effects[effect]) fail(`${s.kind} ${s.name}`, `inventory lists effect ${effect}, but the scan finds no path from ${s.handler} to a ${effect} sink`);
     }
   }
-  return { rows, failures, fixes, missing, scanResult, counts: { entries: inventory.entries.length, checks, ok, open } };
+  return { rows, failures, fixes, missing, scanResult, counts: { entries: inventory.entries.length, checks, ok, open, probes: probeKinds } };
 }
 
 // An excerpt sits on the first line of its range, so a moved anchor moves the
@@ -196,6 +276,76 @@ function applyFixes(fixes) {
     const span = r.end - r.start;
     f.obj[f.field] = span ? `${r.file}:${f.to}-${f.to + span}` : `${r.file}:${f.to}`;
   }
+}
+
+// ---- Sealed PASS ----------------------------------------------------------
+
+// `go test -v` output: one block per package, ended by its "ok <pkg>" or
+// "FAIL <pkg>" line. A result line is "--- PASS: <Test> (" at the start of
+// the line, a subtest result the same line indented.
+function parseTestLog(log, text) {
+  const blocks = [];
+  let cur = { results: [], panics: 0 };
+  const lines = text.split('\n');
+  lines.forEach((l, i) => {
+    let m;
+    if ((m = /^(\s*)--- (PASS|FAIL|SKIP): (\S+) \(/.exec(l))) cur.results.push({ name: m[3], status: m[2], top: m[1] === '', line: i + 1 });
+    else if ((m = /^(ok|FAIL)\s+([\w.\-/]+)(?:\s|$)/.exec(l))) { blocks.push({ log, pkg: m[2], status: m[1], end: i + 1, ...cur }); cur = { results: [], panics: 0 }; }
+    else if ((m = /^\?\s+([\w.\-/]+)\s+\[no test files\]/.exec(l))) { blocks.push({ log, pkg: m[1], status: 'none', end: i + 1, ...cur }); cur = { results: [], panics: 0 }; }
+    else if (/^panic: /.test(l)) cur.panics++;
+  });
+  return { log, lines, blocks };
+}
+
+// Every Go and shell probe of the inventory must show PASS in the given
+// logs: a Go probe in a clean block of its own package (status ok, no
+// --- FAIL, no panic, in every block of that package), a shell probe as an
+// exact line of a log with no FAIL line. Scenario probes are parity probes;
+// their evidence is the scenario run, so they are only counted here.
+function requirePass(io, inventory, logs) {
+  const parsed = logs.map((l) => parseTestLog(l.name, l.text));
+  const probes = new Map();
+  for (const e of inventory.entries || []) for (const c of e.checks || []) for (const probe of probesOf(c)) {
+    if (!probes.has(probe)) probes.set(probe, []);
+    probes.get(probe).push(`${e.id}/${c.id}`);
+  }
+  const results = [];
+  let scenario = 0;
+  for (const [probe, users] of probes) {
+    const p = parseProbe(probe);
+    if (!p) { results.push({ probe, users, ok: false, why: 'not a probe reference' }); continue; }
+    if (p.kind === 'scenario') { scenario++; continue; }
+    if (p.kind === 'sh') {
+      const hit = parsed.map((g) => ({ g, i: g.lines.findIndex((l) => l.trim() === p.line) })).find((h) => h.i !== -1);
+      if (!hit) { results.push({ probe, users, ok: false, why: `no line "${p.line}" in any log` }); continue; }
+      const bad = hit.g.lines.findIndex((l) => /\bFAIL\b/.test(l));
+      results.push(bad === -1 ? { probe, users, ok: true, at: `${hit.g.log}:${hit.i + 1}` } : { probe, users, ok: false, why: `${hit.g.log}:${bad + 1} is a FAIL line` });
+      continue;
+    }
+    const pkg = goImportPath(io, p.dir);
+    const blocks = parsed.flatMap((g) => g.blocks.filter((b) => b.pkg === pkg));
+    if (!blocks.length) { results.push({ probe, users, ok: false, why: `no block for package ${pkg} in any log` }); continue; }
+    const dirty = blocks.find((b) => b.status !== 'ok' || b.panics || b.results.some((r) => r.status === 'FAIL'));
+    if (dirty) { results.push({ probe, users, ok: false, why: `package ${pkg} is not clean in ${dirty.log} (block ending at line ${dirty.end}: ${dirty.status}${dirty.panics ? ', panic' : ''})` }); continue; }
+    const find = (name, top) => blocks.flatMap((b) => b.results.filter((r) => r.name === name && r.top === top && r.status === 'PASS').map((r) => `${b.log}:${r.line}`));
+    const at = find(p.test, true);
+    if (at.length !== 1) { results.push({ probe, users, ok: false, why: at.length ? `--- PASS: ${p.test} occurs ${at.length} times for ${pkg} (${at.join(', ')})` : `no "--- PASS: ${p.test} (" in package ${pkg}` }); continue; }
+    if (p.sub) {
+      const sat = find(`${p.test}/${p.sub}`, false);
+      if (sat.length !== 1) { results.push({ probe, users, ok: false, why: sat.length ? `subtest PASS occurs ${sat.length} times` : `no "    --- PASS: ${p.test}/${p.sub} (" in package ${pkg}` }); continue; }
+      results.push({ probe, users, ok: true, at: `${at[0]}, ${sat[0]}` });
+      continue;
+    }
+    results.push({ probe, users, ok: true, at: at[0] });
+  }
+  return { results, scenario, failed: results.filter((r) => !r.ok) };
+}
+
+function requirePassText(rp) {
+  const out = [];
+  for (const r of rp.results) out.push(`${r.ok ? 'PASS' : 'MISS'} ${r.probe}  ${r.ok ? r.at : '! ' + r.why}  [${r.users.join(', ')}]`);
+  out.push('', `${rp.results.length} Go and shell probe(s): ${rp.results.length - rp.failed.length} with a sealed PASS, ${rp.failed.length} without; ${rp.scenario} scenario probe(s) not checked here (parity evidence comes from the scenario run).`);
+  return out.join('\n');
 }
 
 // ---- Output ---------------------------------------------------------------
@@ -215,13 +365,14 @@ function summary(result) {
     out.push('', 'Entry points and scan:');
     for (const f of other) out.push(`  ! ${f.where}: ${f.problem}`);
   }
-  out.push('', `${counts.entries} entries, ${counts.checks} checks: ${counts.ok} ok, ${counts.open} open; ${result.missing ? result.missing.length : 0} reached effect(s) without an entry; ${result.failures.length} failure(s).`);
+  const pk = counts.probes || {};
+  out.push('', `${counts.entries} entries, ${counts.checks} checks: ${counts.ok} ok, ${counts.open} open; probes: ${pk.scenario || 0} scenario, ${pk.go || 0} go, ${pk.sh || 0} sh; ${result.missing ? result.missing.length : 0} reached effect(s) without an entry; ${result.failures.length} failure(s).`);
   return out.join('\n');
 }
 
 const mdCell = (s) => String(s == null ? '—' : s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
 const short = (ref) => (ref ? ref.replace(/^conf\/full_raspberrypi_bcm27xx_bcm2712\/files\/usr\/share\/node-red\//, 'NR/').replace(/^conf\/full_raspberrypi_bcm27xx_bcm2712\/files\/usr\/share\/flows\.json/, 'flows.json').replace(/^edge\/go\/cmd\/osi-edge\//, 'GO/') : null);
-const probeShort = (p) => (p ? p.replace(/^edge\/harness\/scenarios\//, '') : null);
+const probeShort = (p) => (p ? p.replace(/^edge\/harness\/scenarios\//, '').replace(/^go:edge\/go\/cmd\/osi-edge#/, 'go:GO#').replace(/^go:edge\/go\//, 'go:') : null);
 
 function markdown(inventory, result) {
   const L = [];
@@ -230,7 +381,7 @@ function markdown(inventory, result) {
   L.push('');
   L.push('Generated from `edge/contracts/dispatch-inventory.json` by `node edge/harness/verify-dispatch-inventory.js --write-markdown`. Do not edit this file by hand; edit the JSON and regenerate.');
   L.push('');
-  L.push('The Go port must never send, publish or write where the shipped Node-RED backend does not (CHARTER §1.4). Each entry below is one Go entry point and the effects it ends in. Each check is a test Node-RED makes before the effect, with its JavaScript line, the Go line that makes the same test, and a scenario step that exercises it on both backends.');
+  L.push('The Go port must never send, publish or write where the shipped Node-RED backend does not (CHARTER §1.4). Each entry below is one Go entry point and the effects it ends in. Each check is a test Node-RED makes before the effect, with its JavaScript line, the Go line that makes the same test, and one or more probes. A scenario probe runs the same step on both backends (parity). A `go:` probe is a named Go test and an `sh:` probe a shell test line; they exercise the Go side only and need a sealed PASS (`--require-pass`). A check with several probes needs all of them.');
   L.push('');
   L.push('## Rules');
   L.push('');
@@ -261,7 +412,8 @@ function markdown(inventory, result) {
   L.push('');
   L.push('## Status');
   L.push('');
-  L.push(`${counts.entries} entries, ${counts.checks} checks: ${counts.ok} ok, ${counts.open} open. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.`);
+  const pk = counts.probes || {};
+  L.push(`${counts.entries} entries, ${counts.checks} checks: ${counts.ok} ok, ${counts.open} open. Probes: ${pk.scenario || 0} scenario (parity), ${pk.go || 0} go, ${pk.sh || 0} sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.`);
   L.push('');
   const openChecks = [];
   for (const e of inventory.entries) for (const c of e.checks || []) if (c.status === 'open') openChecks.push([e, c]);
@@ -293,7 +445,8 @@ function markdown(inventory, result) {
     L.push('|---|---|---|---|---|---|---|');
     for (const c of e.checks || []) {
       const st = c.status === 'open' ? `**open**${c.finding ? ' (' + c.finding + ')' : ''}` : 'ok';
-      L.push(`| ${c.order} | ${mdCell(c.row)} | ${mdCell(c.what)}${c.note ? ' *' + mdCell(c.note) + '*' : ''} | \`${mdCell(short(c.js))}\` | ${c.go ? '`' + mdCell(short(c.go)) + '`' : '**none**'} | ${c.probe ? '`' + mdCell(probeShort(c.probe)) + '`' : '**none**'} | ${st} |`);
+      const probes = probesOf(c);
+      L.push(`| ${c.order} | ${mdCell(c.row)} | ${c.effect ? '[' + c.effect + '] ' : ''}${mdCell(c.what)}${c.note ? ' *' + mdCell(c.note) + '*' : ''} | \`${mdCell(short(c.js))}\` | ${c.go ? '`' + mdCell(short(c.go)) + '`' : '**none**'} | ${probes.length ? probes.map((p) => '`' + mdCell(probeShort(p)) + '`').join('<br>') : '**none**'} | ${st} |`);
     }
     L.push('');
   }
@@ -304,9 +457,17 @@ function scanText(result) {
   const out = [];
   for (const e of result.scanResult.entries) {
     out.push(`${e.kind} ${e.name}  [${e.recv ? '(' + e.recv + ').' : ''}${e.handler} ${e.go || '?'}]`);
-    for (const v of e.sites || []) out.push(`    ${v.effect}: ${v.sink} at ${v.at} via ${v.chain.join(' > ')}`);
+    for (const v of e.sites || []) out.push(`    ${v.effect}: ${v.sink} at ${v.at} via ${v.chain.join(' > ')}${v.nameOnly && v.nameOnly.length ? ' (name-only: ' + v.nameOnly.join(', ') + ')' : ''}`);
     for (const [k, v] of Object.entries(e.viaShared || {})) out.push(`    shared ${k} via ${v.join(' > ')}`);
   }
+  const { gated = [], ambiguous = [], unshipped = [] } = result.scanResult;
+  if (unshipped.length) out.push('', `Go files outside the stock build (not scanned): ${unshipped.join(', ')}`);
+  const off = gated.filter((t) => t.tier !== 'stock');
+  if (off.length) {
+    out.push('', 'Route tables ServeHTTP consults behind a gate no stock code sets (not walked):');
+    for (const t of off) out.push(`  ${t.table} gated at ${t.gate} by unset b.${t.unset.join(', b.')}`);
+  }
+  out.push('', `${ambiguous.length} selector(s) resolved by name only (receiver type not known to the scan); ${ambiguous.filter((a) => a.candidates.length > 1).length} of them match more than one method. A reach through one is marked "name-only" above.`);
   return out.join('\n');
 }
 
@@ -328,9 +489,17 @@ function main(argv) {
     return 0;
   }
   console.log(summary(result));
+  const at = argv.indexOf('--require-pass');
+  if (at !== -1) {
+    const files = (argv[at + 1] || '').split(',').filter(Boolean);
+    if (!files.length) { console.error('--require-pass needs a comma-separated list of test logs'); return 2; }
+    const rp = requirePass(io, inventory, files.map((f) => ({ name: f, text: fs.readFileSync(f, 'utf8') })));
+    console.log('', 'Sealed PASS:', '', requirePassText(rp));
+    return result.failures.length || rp.failed.length ? 1 : 0;
+  }
   return result.failures.length ? 1 : 0;
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { verify, markdown, summary, parseRef, checkRef, repoIO, applyFixes, INVENTORY, MARKDOWN };
+module.exports = { verify, markdown, summary, parseRef, checkRef, repoIO, applyFixes, parseProbe, checkProbe, probesOf, parseTestLog, requirePass, requirePassText, goImportPath, INVENTORY, MARKDOWN };

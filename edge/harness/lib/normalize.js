@@ -6,6 +6,30 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const ISO = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 const SQLTS = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/;
 const HEX32 = /^[0-9a-f]{32}$/;
+// Field-scoped only: a random status secret, its SHA-256 and a projection's
+// SHA-256 of its payload_json (compared itself, as JSON text). Any other
+// 64-hex value (an uplink_key, say) stays literal.
+const HEX64 = /^[0-9a-f]{64}$/;
+const HEX64_FIELDS = new Set(['status_secret', 'status_secret_hash', 'payload_hash']);
+// Field-scoped only: a support request's outbox event_uuid is exactly
+// 'work-request-' plus its lowercase request UUID (trg_improvement_requests_outbox_ai).
+// The UUID shares the numbering of every other UUID, so it must stay the
+// request_id and aggregate_key of the same side.
+const WORK_REQUEST_EVENT = /^work-request-([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/;
+// Path-scoped only (compare.js stregaOwners): a local STREGA settings frame's
+// opaque queue owner, 'strega-config:' + Date.now() + ':' + Math.random()
+// (osi-valve-control live-transport.js). Only that whole form qualifies: an
+// epoch-ms part and Math.random()'s own spelling of a value in [0, 1).
+const STREGA_CONFIG_OWNER = /^strega-config:(\d{13}):(\d(?:\.\d+)?(?:e-\d+)?)$/;
+function stregaConfigOwner(s) {
+  const m = typeof s === 'string' && STREGA_CONFIG_OWNER.exec(s);
+  if (!m) return false;
+  const ms = Number(m[1]), r = Number(m[2]);
+  return ms >= EPOCH_MS[0] && ms <= EPOCH_MS[1] && r >= 0 && r < 1 && String(r) === m[2];
+}
+// Header-scoped only: the raw sensor download's file name carries the
+// request's instant as toISOString() with ':' replaced by '-'.
+const SENSORDATA_DISPOSITION = /^attachment; filename="sensordata_(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})(\.\d+)?Z\.csv"$/;
 const BCRYPT = /^\$(2[abxy]?)\$(\d{2})\$[./A-Za-z0-9]{53}$/;
 const TOKEN = /^[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{43}$/;
 const EPOCH_MS = [1.5e12, 2.5e12];
@@ -92,6 +116,18 @@ function make(anchorDay, { opaqueId } = {}) {
       const [, schedule, at] = /^one_time_open:([^:]*):(.+)$/.exec(s) || [];
       if (schedule !== undefined && ISO.test(at)) return 'one_time_open:' + str(schedule) + ':' + str(at);
     }
+    if (HEX64_FIELDS.has(key) && HEX64.test(s)) return opaqueId ? opaqueId('hex64', s) : id('hex64', s);
+    if (key === 'event_uuid') {
+      const w = WORK_REQUEST_EVENT.exec(s);
+      if (w) return 'work-request-' + (opaqueId ? opaqueId('uuid', w[1]) : id('uuid', w[1]));
+    }
+    if (key === 'content-disposition') {
+      const c = SENSORDATA_DISPOSITION.exec(s);
+      const iso = c && `${c[1]}T${c[2]}:${c[3]}:${c[4]}${c[5] || ''}Z`;
+      if (iso && ISO.test(iso) && Number.isFinite(Date.parse(iso))) {
+        return 'attachment; filename="sensordata_' + str(iso).replace('<ts:iso', '<ts:iso-dashed') + '.csv"';
+      }
+    }
     if (UUID.test(s)) return opaqueId ? opaqueId('uuid', s) : id('uuid', s.toLowerCase()) + (s === s.toLowerCase() ? '' : ':upper');
     if (HEX32.test(s)) return opaqueId ? opaqueId('hex32', s) : id('hex32', s);
     let m = ISO.exec(s);
@@ -125,7 +161,9 @@ function make(anchorDay, { opaqueId } = {}) {
     if (Array.isArray(v)) return v.map((x) => value(x, key));
     if (typeof v === 'object') {
       const out = {};
-      for (const k of Object.keys(v)) out[k] = value(v[k], k);
+      // A changed column's from/to keep the column's own field scope.
+      const scoped = HEX64_FIELDS.has(key);
+      for (const k of Object.keys(v)) out[k] = value(v[k], scoped && (k === 'from' || k === 'to') ? key : k);
       return out;
     }
     return v;
@@ -138,7 +176,10 @@ function make(anchorDay, { opaqueId } = {}) {
     stampDays = true;
     try { return fn(); } finally { anchor = defaultAnchor; stampDays = false; }
   }
-  return { value, withAnchorDay };
+  // The owner shares the numbering, so every reference to one owner keeps one
+  // number and two owners never share one. Anything else is returned as is.
+  const stregaOwner = (s) => (stregaConfigOwner(s) ? (opaqueId ? opaqueId('strega-config', s) : id('strega-config', s)) : s);
+  return { value, withAnchorDay, stregaOwner };
 }
 
 // A Gen1 FPort 12 frame contains one byte per local clock digit (HHMMSS0wDDMMYY).

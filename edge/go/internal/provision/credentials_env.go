@@ -42,15 +42,6 @@ var credentialOwnedKeys = [...]string{
 	"CHIRPSTACK_PROFILE_SDI12",
 }
 
-// Mirrors nodeRedEnvProtected in cmd/osi-edge: the loader never reads these.
-var credentialProtectedKeys = map[string]bool{
-	"DEVICE_EUI":                  true,
-	"DEVICE_EUI_SOURCE":           true,
-	"DEVICE_EUI_CONFIDENCE":       true,
-	"DEVICE_EUI_LAST_VERIFIED_AT": true,
-	"LINK_GATEWAY_DEVICE_EUI":     true,
-}
-
 // Pure-parser refusal reasons.
 const (
 	reasonNonLosslessUTF8   = "non_lossless_utf8"

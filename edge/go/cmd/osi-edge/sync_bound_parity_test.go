@@ -20,6 +20,9 @@ type parityCase struct {
 	Before  map[string][]map[string]any
 	Answer  map[string]any
 	Ledger  map[string]any
+	// The JS answer exactly as queued, and the ledger row count after it.
+	Wire       *string
+	LedgerRows int
 }
 
 func (p parityCase) load(t *testing.T, h *boundRig) {
@@ -66,7 +69,9 @@ func TestSyncBoundWriterParity(t *testing.T) {
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
-	names := strings.Fields("mismatch open generic conflict missing keyless foreign pending timeout accepted rejected")
+	names := strings.Fields("mismatch open generic conflict missing keyless foreign pending timeout accepted rejected cross " +
+		"crash-rejected crash-rejected-unproven crash-rejected-twice crash-rejected-go " +
+		"crash-rejected-go-no-ms crash-rejected-go-snapshot-case crash-rejected-go-no-code crash-rejected-go-queue")
 	if len(cases) < 2 {
 		t.Fatal("missing unscoped captures", len(cases))
 	}
@@ -127,6 +132,10 @@ func TestSyncBoundWriterParity(t *testing.T) {
 
 func (p parityCase) compare(t *testing.T, h *boundRig) {
 	t.Helper()
+	if p.Name == "cross" {
+		p.compareCross(t, h)
+		return
+	}
 	// Node-RED replayDelivery checks the owner on IN_PROGRESS but replays
 	// settled UNKNOWN verbatim. Go refuses an unbound pending ACK first.
 	stop, js, goResult := "", "FAILED_RETRYABLE", "FAILED_RETRYABLE"
@@ -143,10 +152,12 @@ func (p parityCase) compare(t *testing.T, h *boundRig) {
 		js = "UNKNOWN"
 	case "accepted":
 		js, goResult = "APPLIED", "APPLIED"
-	case "rejected":
+	case "rejected", "crash-rejected", "crash-rejected-go":
 		js, goResult = "REJECTED_PERMANENT", "REJECTED_PERMANENT"
 	}
 	before := p.Before["applied_commands"][0]
+	// Only an unresolved owner is recovered; a settled one is replayed.
+	recovered := before["result"] == "IN_PROGRESS" || before["result"] == "UNKNOWN"
 	if js == "" {
 		if p.Answer != nil || !reflect.DeepEqual(before, p.Ledger) {
 			t.Fatal("JS refusal changed state")
@@ -179,12 +190,20 @@ func (p parityCase) compare(t *testing.T, h *boundRig) {
 	if err := json.Unmarshal([]byte(raw), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["result"] != goResult || got["commandId"] != float64(9) {
+	if got["result"] != goResult {
 		t.Fatal(raw)
 	}
-	for _, field := range []string{"eventUuid", "effectKey", "commandType", "aggregateType", "aggregateKey"} {
-		if got[field] != h.pollItem.raw.Get(field).MustString() {
-			t.Fatal("wrong correlation", field, raw)
+	// An unresolved owner is answered with the delivery's correlation; a
+	// complete terminal answer is replayed exactly as stored
+	// (osi-command-ledger/index.js:186-190).
+	if recovered {
+		if got["commandId"] != float64(9) {
+			t.Fatal(raw)
+		}
+		for _, field := range []string{"eventUuid", "effectKey", "commandType", "aggregateType", "aggregateKey"} {
+			if got[field] != h.pollItem.raw.Get(field).MustString() {
+				t.Fatal("wrong correlation", field, raw)
+			}
 		}
 	}
 	h.check("SELECT count(*) FROM command_ack_outbox WHERE delivered_at IS NULL", "1")
@@ -194,8 +213,18 @@ func (p parityCase) compare(t *testing.T, h *boundRig) {
 	if !reflect.DeepEqual(owners, transportTables(t, h.b, false, "applied_commands", "valve_actuation_expectations", "command_ack_outbox")) {
 		t.Fatal("transport changed")
 	}
-	if goResult == "FAILED_RETRYABLE" {
-		if got["reason"] != "transport_pending" || got["transportPhase"] != "UNKNOWN" {
+	if recovered {
+		// A proven rejection carries the stored phase
+		// (osi-command-ledger/index.js:295-323); anything else is unresolved.
+		phase, status, detail := any("UNKNOWN"), "FAILED_RETRYABLE", "STREGA transport owner is unresolved"
+		if goResult == "REJECTED_PERMANENT" {
+			var stored map[string]any
+			if json.Unmarshal([]byte(p.Before["valve_actuation_expectations"][0]["transport_json"].(string)), &stored) != nil {
+				t.Fatal("stored transport")
+			}
+			phase, status, detail = stored["phase"], "NACKED", "STREGA enqueue failed before acceptance"
+		}
+		if got["reason"] != "transport_pending" || got["transportPhase"] != phase || got["status"] != status || got["detail"] != detail {
 			t.Fatal(raw)
 		}
 		h.check("SELECT result_detail FROM applied_commands WHERE last_error='transport_pending'", raw)
@@ -210,9 +239,42 @@ func (p parityCase) compare(t *testing.T, h *boundRig) {
 		if !reflect.DeepEqual(before, p.Ledger) {
 			t.Fatal("JS rewrote terminal owner")
 		}
-		if got["status"] != p.Answer["status"] || p.Answer["commandId"] != "9" || p.Answer["eventUuid"] != nil {
-			t.Fatal("unexpected terminal identity", p.Answer)
+		if raw != before["result_detail"].(string) || !reflect.DeepEqual(got, p.Answer) || p.Answer["commandId"] != "9" {
+			t.Fatal("different terminal answers", raw, p.Answer)
 		}
 	}
 	t.Logf("JS=%s Go=%s equal bodies=%t", js, goResult, reflect.DeepEqual(got, p.Answer))
+}
+
+// compareCross pins the second delivery ID of an accepted issuance to the
+// bytes 0.9 queued for it: replayAck(row, 10, false) keeps the stored facts,
+// including the stored string commandId's position, and overlays the poll's
+// numeric commandId, commandType, effectKey, appliedAt, status, result and
+// duplicate:true. Neither side adds a ledger row or sends a frame.
+func (p parityCase) compareCross(t *testing.T, h *boundRig) {
+	t.Helper()
+	before := p.Before["applied_commands"][0]
+	if p.Wire == nil || p.LedgerRows != 1 || !reflect.DeepEqual(before, p.Ledger) || p.Answer["commandId"] != float64(10) {
+		t.Fatal("JS cross replay", p.Wire, p.LedgerRows, p.Answer)
+	}
+	var stored map[string]any
+	if json.Unmarshal([]byte(before["result_detail"].(string)), &stored) != nil || stored["commandId"] != "9" {
+		t.Fatal("JS owner detail", before["result_detail"])
+	}
+	owners := transportTables(t, h.b, false, "applied_commands", "valve_actuation_expectations")
+	ack, err := h.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := rainJSON(ack)
+	if raw != *p.Wire {
+		t.Fatalf("cross replay bytes differ\nGo=%s\nJS=%s", raw, *p.Wire)
+	}
+	h.check("SELECT count(*) FROM command_ack_outbox WHERE delivered_at IS NULL", "1")
+	h.check("SELECT payload_json FROM command_ack_outbox WHERE command_id='10' AND delivered_at IS NULL", raw)
+	h.check("SELECT count(*) FROM applied_commands WHERE command_id='10'", "0")
+	if !reflect.DeepEqual(owners, transportTables(t, h.b, false, "applied_commands", "valve_actuation_expectations")) {
+		t.Fatal("transport changed")
+	}
+	t.Logf("JS=APPLIED Go=APPLIED cross bytes equal=%t %s", raw == *p.Wire, raw)
 }

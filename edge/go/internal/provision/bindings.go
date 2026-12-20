@@ -22,7 +22,8 @@ import (
 
 // Local host bindings for the seams of a FreshRequest: the fixed ChirpStack
 // CLI, generated clients on loopback, the shipped codec files and the native
-// uci CLI. No command constructs them yet. The caller still owns identity,
+// uci CLI. The osi-edge provision commands construct them
+// (cmd/osi-edge/provision_production.go). The caller still owns identity,
 // hold and any installer lock.
 
 const (
@@ -185,4 +186,64 @@ func LocalUCI(binary, confDir, overrideDir, scratchDir string) FreshUCI {
 		return nil
 	}
 	return FreshUCI{Read: read, ApplyBatch: apply}
+}
+
+// BindLocalImport is the ImportClientBinder for the same plain-text loopback
+// endpoint: BindLocalFresh's checks and administrator read, returning only the
+// two clients an import uses. Close is returned with a failed read too.
+func BindLocalImport(ctx context.Context, endpoint, token string) (ImportClients, error) {
+	c, err := BindLocalFresh(ctx, endpoint, token)
+	if err != nil {
+		return ImportClients{Close: c.Close}, err
+	}
+	return ImportClients{Apps: c.Applications, Profiles: c.Profiles, Close: c.Close}, nil
+}
+
+// ImportTenantLookup names the ChirpStack tenant that owns one saved
+// application id, read from a read-only snapshot of the 0.9 installation being
+// imported. It must not ask the destination being checked and must not write
+// to the source. No production lookup exists yet (item 14).
+type ImportTenantLookup func(ctx context.Context, applicationID string) (string, error)
+
+var errImportTenant = errors.New("provision: the import tenant is missing or ambiguous")
+
+// ImportIdentityFromUCI reads the thirteen fixed-slot ids through uci in the
+// slot order the fresh path writes them, then asks lookup for the tenant of
+// each of the three saved applications. A missing lookup refuses before the
+// read. A failed lookup, an empty application slot, an empty tenant or two
+// different tenants refuse with errImportTenant; nothing is inferred, so the
+// caller refuses before any key exists. A missing profile key leaves its slot
+// empty, which the import refuses.
+func ImportIdentityFromUCI(ctx context.Context, uci FreshUCI, lookup ImportTenantLookup) (ExpectedImportIdentity, error) {
+	if lookup == nil {
+		return ExpectedImportIdentity{}, errImportTenant
+	}
+	if uci.Read == nil {
+		return ExpectedImportIdentity{}, errLocalUCI
+	}
+	values, err := uci.Read(ctx, append([]string(nil), freshUCIKeys[:]...))
+	if err != nil {
+		return ExpectedImportIdentity{}, err
+	}
+	id := func(i int) string { return values[freshUCIKeys[i]] }
+	apps := ExpectedApplicationSlots{Sensors: id(0), Actuators: id(1), FieldTester: id(2)}
+	tenant := ""
+	for _, app := range []string{apps.Sensors, apps.Actuators, apps.FieldTester} {
+		if app == "" {
+			return ExpectedImportIdentity{}, errImportTenant
+		}
+		got, err := lookup(ctx, app)
+		if err != nil || got == "" || (tenant != "" && got != tenant) {
+			return ExpectedImportIdentity{}, errImportTenant
+		}
+		tenant = got
+	}
+	return ExpectedImportIdentity{
+		TenantID:     tenant,
+		Applications: apps,
+		Profiles: ExpectedProfileSlots{
+			KIWI: id(3), STREGA: id(4), STREGAGen2: id(5), LSN50: id(6), CLOVER: id(7),
+			RAK10701: id(8), S2120: id(9), LORAIN: id(10), UC512: id(11), SDI12: id(12),
+		},
+	}, nil
 }

@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"osi-edge/internal/auth"
@@ -22,16 +24,29 @@ import (
 )
 
 type backend struct {
-	supportReads     *supportRuntime  // Disposable snapshots only.
-	rawCSVNow        func() time.Time // Disposable raw downloads only.
-	todayLitersNow   func() time.Time // Disposable clock with the gateway process location.
-	chameleonRefresh *chameleonRefreshAdapter
-	watermarkWrites  bool // Opt in only on a disposable backend.
+	// wireStockRoutes sets supportReads, rawCSVNow, todayLitersNow,
+	// watermarkWrites and recoveryNow on the live backend.
+	supportReads   *supportRuntime
+	errorCounts    edgeErrorCounts // global.error_counts
+	rawCSVNow      func() time.Time
+	todayLitersNow func() time.Time // Clock in the gateway process location.
+	// The Field testing tab is disabled in 0.9: only tests open its download.
+	fieldTestCSV     bool
+	chameleonRefresh *chameleonRefreshAdapter // Bound with the shared cloud transport.
+	watermarkWrites  bool
 	// Explicit outbox cycles share one lease per backend.
 	outboxDelivery outboxDelivery
+	// fences: per-job and account generations (sync_fences.go).
+	fences         syncFences
 	accountChanges *accountChanges
-	forceSync      *forceAdapter    // Injected for disposable manual sync only.
-	recoveryNow    func() time.Time // Injected only for disposable outbox recovery.
+	// cloudJobs runs the eight cloud timers; set by runActive only.
+	cloudJobs *cloudJobs
+	forceSync *forceAdapter // Manual sync; set by wireCloud.
+	// commandDispatch serializes dispatchPolled: the timer poll and a
+	// manual sync can fetch the same command ID, and a ledgerless writer's
+	// replay check and effect are not one transaction.
+	commandDispatch sync.Mutex
+	recoveryNow     func() time.Time
 
 	guiDir    string
 	db        *farmDB
@@ -40,12 +55,21 @@ type backend struct {
 	cloud     *cloudmqtt.Client
 	writes    sync.RWMutex
 	valves    valveWriters
-	// Only disposable backends inject a recorder. No live route or transport default.
+	// Only disposable backends inject a recorder. Without one, the valve
+	// settings and conditional policy routes use the ChirpStack queue under
+	// the valve writer.
 	recordValve         func(eui, action string, frames []planPush) error
 	projections         *policyPublisher
 	recordPolicy        func(policyIntent) jsvalue.Value
 	policyQualification func(jsvalue.Value) jsvalue.Value
 	fan                 fanControl
+	// systemReboot is the guarded reboot action (reboot.go). runActive sets
+	// it from deviceReboot, which leaves it nil under Go tests, test hooks,
+	// an alternate data root and off OpenWrt; tests inject a double.
+	// rebootsScheduled counts the delayed reboots started: one per
+	// committed REBOOT command ID.
+	systemReboot     func()
+	rebootsScheduled atomic.Int64
 	// healthSampling lets the sample tick read procfs and sysfs and store a
 	// gateway health row; the zero value samples nothing. healthError is the
 	// last failed write already logged.
@@ -53,6 +77,8 @@ type backend struct {
 	healthError    string
 	// radio owns radio.db, shared by the history lane and the observations GET.
 	radio radioIngest
+	// cloudDendro is Build Telemetry's cloud_dendro_prev_ flow state.
+	cloudDendro lsn50CloudDendro
 	// exportDir receives the nightly history CSV files; empty writes none.
 	exportDir   string
 	exportDaily sync.Mutex
@@ -138,22 +164,27 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			allow += "," + methods
 		}
 	}
-	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.supportReads.canFile() {
+	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.supportReads != nil {
 		rt, p, allow, malformed = lookupIn(supportFileRoutes, r.Method, requestTargetPath(r))
 	}
-	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.supportReads != nil && b.supportReads.now != nil {
+	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.supportReads != nil {
 		rt, p, allow, malformed = lookupIn(supportReadRoutes, r.Method, requestTargetPath(r))
 	}
 	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.rawCSVNow != nil {
 		rt, p, allow, malformed = lookupIn(rawCSVRoutes, r.Method, requestTargetPath(r))
 	}
+	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.fieldTestCSV && b.rawCSVNow != nil {
+		rt, p, allow, malformed = lookupIn(fieldTestCSVRoutes, r.Method, requestTargetPath(r))
+	}
 	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.todayLitersNow != nil {
 		rt, p, allow, malformed = lookupIn(todayLitersRoutes, r.Method, requestTargetPath(r))
 	}
-	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.chameleonRefresh.enabled() {
+	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.chameleonRefresh != nil {
 		rt, p, allow, malformed = lookupIn(chameleonRefreshRoutes, r.Method, requestTargetPath(r))
 	}
-	if rt == nil && allow == "" && malformed == "" && b.accountChanges != nil && b.accountChanges.io != nil {
+	// The account adapter is built complete (runActive, and the test rigs);
+	// each handler still answers 404 to one without its operations.
+	if rt == nil && allow == "" && malformed == "" && b.accountChanges != nil {
 		rt, p, allow, malformed = lookupIn(accountChangeRoutes, r.Method, requestTargetPath(r))
 	}
 	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.forceEnabled() {
@@ -161,9 +192,6 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if rt == nil && allow == "" && malformed == "" && b.recoveryNow != nil {
 		rt, p, allow, malformed = lookupIn(recoveryRoutes, r.Method, requestTargetPath(r))
-	}
-	if rt == nil && allow == "" && malformed == "" && b.recordValve != nil {
-		rt, p, allow, malformed = lookupIn(recordedValveRoutes, r.Method, requestTargetPath(r))
 	}
 	if malformed != "" {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
@@ -176,7 +204,9 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rt == nil {
-		http.NotFound(w, r)
+		// Express's final handler answers a path no route matched, as
+		// serveGUI does under /gui. A route's own 404 is unchanged.
+		guiHTML(w, r, http.StatusNotFound, "Error", "Cannot "+r.Method+" "+requestTargetPath(r))
 		return
 	}
 	switch b.signInGate(r) {
@@ -322,11 +352,28 @@ func sendJSON(w http.ResponseWriter, status int, value jsvalue.Value) {
 }
 
 func respond(w http.ResponseWriter, status int, fields ...jsvalue.Field) {
+	allowAnyOrigin(w)
+	sendJSON(w, status, jsvalue.Obj(fields...))
+}
+
+func allowAnyOrigin(w http.ResponseWriter) {
 	headers := w.Header()
 	headers.Set("Access-Control-Allow-Origin", "*")
 	headers.Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
 	headers.Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
-	sendJSON(w, status, jsvalue.Obj(fields...))
+}
+
+// respondComplete is respond with the body's exact Content-Length, so a
+// handler that flushes it and goes on working has already ended the
+// response (no chunked body waiting for the handler to return).
+func respondComplete(w http.ResponseWriter, status int, fields ...jsvalue.Field) {
+	body, err := jsvalue.Stringify(jsvalue.Obj(fields...))
+	if err != nil {
+		panic(err)
+	}
+	allowAnyOrigin(w)
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	sendText(w, status, "application/json", string(body))
 }
 
 func message(w http.ResponseWriter, status int, text string) {

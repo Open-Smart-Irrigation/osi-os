@@ -1,0 +1,293 @@
+{
+  "name": "item8-sdi12-dragino-name",
+  "cloud": true,
+  "description": "Item 8 acceptance target, kept apart from sdi12-telemetry-linked. The steps are that scenario's, except that the second SDI-12 uplink names its device profile \"Dragino SDI-12\" under an unknown profile id. The 0.9 flow (de8abaa0) sends that uplink down the LSN50 path as well, because the profile name contains DRAGINO, and stores one MOD1 device_data row plus 15 unknown_channel ingest_quarantine rows. The Go backend does not store either yet, so this scenario replays red on that step until item 8 ports the LSN50 store. The acceptance block pins those rows; sync_outbox stays unchanged, the cloud telemetry publish is equal on both backends, and there is no radio effect. Stock provisioning names the SDI-12 profile \"OSI SDI-12 Soil Node\", so only a renamed or hand-made profile reaches this path.",
+  "acceptance": {
+    "item": 8,
+    "step": "sdi12-by-profile-name",
+    "oracle": "de8abaa01c6bae12f8f4c4ce1e9cb9fcb5ba0daf",
+    "oracleFlowsSha256": "8867690a1cda7bd116e12eb66920048cdccc96448d40fc723b1d687ce0154d1f",
+    "added": {
+      "device_data": [
+        {
+          "fields": {
+            "deveui": "A840410000000001",
+            "recorded_at": "2026-11-20T10:20:00.000Z",
+            "bat_v": 3.408,
+            "adc_ch0v": 12.334,
+            "lsn50_mode_code": 1,
+            "lsn50_mode_label": "MOD1",
+            "dendro_saturated": 0,
+            "uplink_key": "f42ba5920acea85bd49ea13bfed21d4f87f5c2492bc75c4f60c5deda6cd73e77"
+          },
+          "nullColumns": [
+            "swt_wm1",
+            "swt_wm2",
+            "light_lux",
+            "ambient_temperature",
+            "relative_humidity",
+            "ext_temperature_c",
+            "dendro_position_mm",
+            "dendro_valid",
+            "dendro_delta_mm",
+            "lsn50_mode_observed_at",
+            "rain_mm_per_hour",
+            "rain_delta_status",
+            "flow_liters_per_min",
+            "rain_mm_per_10min",
+            "rain_mm_today",
+            "flow_liters_per_10min",
+            "flow_liters_today",
+            "flow_delta_status",
+            "counter_interval_seconds",
+            "barometric_pressure_hpa",
+            "wind_speed_mps",
+            "wind_direction_deg",
+            "wind_gust_mps",
+            "uv_index",
+            "rain_gauge_cumulative_mm",
+            "bat_pct",
+            "rain_count_cumulative",
+            "rain_tips_delta",
+            "rain_mm_delta",
+            "flow_count_cumulative",
+            "flow_pulses_delta",
+            "flow_liters_delta",
+            "swt_1",
+            "swt_2",
+            "swt_3",
+            "adc_ch1v",
+            "dendro_ratio",
+            "dendro_mode_used",
+            "dendro_stem_change_um",
+            "dendro_position_raw_mm",
+            "dendro_saturation_side",
+            "valve_1_state",
+            "valve_2_state",
+            "valve_1_pulse",
+            "valve_2_pulse",
+            "pipe_pressure_kpa",
+            "vwc_1",
+            "vwc_2",
+            "vwc_3",
+            "vwc_4",
+            "vwc_5",
+            "vwc_6",
+            "vwc_7",
+            "vwc_8",
+            "soil_temp_1",
+            "soil_temp_2",
+            "soil_temp_3",
+            "soil_temp_4",
+            "soil_temp_5",
+            "soil_temp_6",
+            "soil_temp_7",
+            "soil_temp_8",
+            "soil_ec_1",
+            "soil_ec_2",
+            "soil_ec_3",
+            "soil_ec_4",
+            "soil_ec_5",
+            "soil_ec_6",
+            "soil_ec_7",
+            "soil_ec_8",
+            "vwc_9",
+            "vwc_10",
+            "soil_vic_1",
+            "soil_vic_2",
+            "soil_vic_3",
+            "soil_vic_4",
+            "soil_vic_5",
+            "soil_vic_6",
+            "soil_vic_7",
+            "soil_vic_8",
+            "soil_vic_9",
+            "soil_vic_10",
+            "clover_gwc_mass_ratio",
+            "clover_gwc_category"
+          ]
+        }
+      ],
+      "ingest_quarantine": [
+        {
+          "deveui": "A840410000000001",
+          "channel": "rainCountCumulative",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "rainTipsDelta",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "rainMmDelta",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "rainMmPerHour",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "rainMmPer10Min",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "rainMmToday",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "rainDeltaStatus",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "flowCountCumulative",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "flowPulsesDelta",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "flowLitersDelta",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "flowLitersPerMin",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "flowLitersPer10Min",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "flowLitersToday",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "flowDeltaStatus",
+          "reason": "unknown_channel",
+          "raw_value": null
+        },
+        {
+          "deveui": "A840410000000001",
+          "channel": "counterIntervalSeconds",
+          "reason": "unknown_channel",
+          "raw_value": null
+        }
+      ]
+    },
+    "unchanged": [
+      "sync_outbox"
+    ],
+    "cloud": "equal",
+    "radio": []
+  },
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed-probe",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id,sdi12_probe_profile,sdi12_probe_status) VALUES ('A840410000000001','Probe','DRAGINO_SDI12',1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app','SENTEK_ENVIROSCAN','manual')"
+    },
+    {
+      "id": "sdi12-reading",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000001/event/up",
+        "payload": {
+          "deduplicationId": "sdi12-linked-1",
+          "time": "2026-11-20T10:00:00.000Z",
+          "fCnt": 1,
+          "fPort": 2,
+          "deviceInfo": {
+            "devEui": "a840410000000001",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111118",
+            "applicationId": "synthetic-sensors-app"
+          },
+          "object": {
+            "BatV": 3.408,
+            "EXTI_Trigger": "FALSE",
+            "Payver": 1,
+            "Node_type": "SDI12",
+            "data_sum": "+0.732840+28.27938+37.45271+41.05683+0.969157+46.21098+38.87460+44.38053+1615.877+4237.622"
+          },
+          "data": "DVABKzAuNzMyODQwKzI4LjI3OTM4KzM3LjQ1MjcxKzQxLjA1NjgzKzAuOTY5MTU3KzQ2LjIxMDk4KzM4Ljg3NDYwKzQ0LjM4MDUzKzE2MTUuODc3KzQyMzcuNjIy"
+        }
+      }
+    },
+    {
+      "id": "sdi12-by-profile-name",
+      "why": "an unknown profile id whose name says SDI-12",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000001/event/up",
+        "payload": {
+          "deduplicationId": "sdi12-linked-2",
+          "time": "2026-11-20T10:20:00.000Z",
+          "fCnt": 2,
+          "fPort": 2,
+          "deviceInfo": {
+            "devEui": "a840410000000001",
+            "deviceProfileId": "22222222-2222-4222-8222-222222222222",
+            "applicationId": "synthetic-sensors-app",
+            "deviceProfileName": "Dragino SDI-12"
+          },
+          "object": {
+            "BatV": 3.408,
+            "EXTI_Trigger": "FALSE",
+            "Payver": 1,
+            "Node_type": "SDI12",
+            "data_sum": "+0.732840+28.27938+37.45271+41.05683+0.969157+46.21098+38.87460+44.38053+1615.877+4237.622"
+          },
+          "data": "DVABKzAuNzMyODQwKzI4LjI3OTM4KzM3LjQ1MjcxKzQxLjA1NjgzKzAuOTY5MTU3KzQ2LjIxMDk4KzM4Ljg3NDYwKzQ0LjM4MDUzKzE2MTUuODc3KzQyMzcuNjIy"
+        }
+      }
+    }
+  ]
+}

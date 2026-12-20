@@ -848,6 +848,49 @@ func TestFreshReconcileTenantAndListingGuards(t *testing.T) {
 			})
 		}
 	})
+	// A tenant Go creates is used only after its readback matches: the same
+	// id, the configured name and gateways allowed. Otherwise the run is
+	// refused after the one create, before any application, profile,
+	// gateway or UCI write.
+	t.Run("a created tenant whose readback differs is refused", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			tweak func(tenant *api.Tenant)
+		}{
+			{"another name", func(tenant *api.Tenant) { tenant.Name = "Some other name" }},
+			{"gateways not allowed", func(tenant *api.Tenant) { tenant.CanHaveGateways = false }},
+			{"another id", func(tenant *api.Tenant) { tenant.Id = "11111111-1111-4111-8111-111111111111" }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFreshFixture(t)
+				f.world.getTweak = func(method string, resp proto.Message) {
+					if r, ok := resp.(*api.GetTenantResponse); ok {
+						tc.tweak(r.Tenant)
+					}
+				}
+				_, err := f.run(context.Background())
+				if !errors.Is(err, errFreshRefused) || !strings.Contains(err.Error(), "tenant readback differs") {
+					t.Fatalf("error = %v, want the tenant readback refusal", err)
+				}
+				if got := f.world.count(rpcT + "Create"); got != 1 {
+					t.Fatalf("tenant creates = %d, want 1", got)
+				}
+				if got := f.world.count(rpcT + "Get"); got != 1 {
+					t.Fatalf("tenant reads = %d, want 1", got)
+				}
+				for _, m := range []string{rpcA + "Create", rpcP + "Create", rpcP + "Update", rpcG + "Create"} {
+					if got := f.world.count(m); got != 0 {
+						t.Fatalf("%s ran %d times after the refusal", m, got)
+					}
+				}
+				if f.uci.reads != 0 || f.uci.applies != 0 {
+					t.Fatal("UCI ran after the refusal")
+				}
+				f.world.requireAllowed(t)
+			})
+		}
+	})
 	t.Run("resources found on later pages are reused", func(t *testing.T) {
 		f := newFreshFixture(t)
 		f.mustRun()

@@ -1,0 +1,132 @@
+{
+  "name": "watermark-ingest-linked",
+  "cloud": true,
+  "description": "Stream C1: WATERMARK ingest and contact on a linked gateway (the harness broker password, no account or identity work pending). An LSN50 FPort 11 frame writes one device_data row and one linked watermark_readings row in one transaction; a rejected frame writes only its raw row. Each uplink the in-memory guard lets through sends one contact message to devices/<gateway>/telemetry with a canonical uplink time, whether the frame is stored, rejected or skipped as an unknown device; nothing else goes to the cloud for FPort 11. Frames come from census/generate.js wmFrame (3000 and 12000 ohm, 3300 mV, 21.5 C). Synthetic EUIs and values only.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed-node",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id) VALUES ('A840410000000011','WATERMARK node','DRAGINO_LSN50',1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app'); INSERT INTO watermark_calibrations(deveui,pullup_1_ohm,pulldown_1_ohm,series_fwd_1_ohm,series_rev_1_ohm,pullup_2_ohm,pulldown_2_ohm,series_fwd_2_ohm,series_rev_2_ohm,sync_version,updated_at) VALUES ('A840410000000011',47000,47000,0,0,47000,47000,0,0,3,'2026-11-20T00:00:00.000Z')"
+    },
+    {
+      "id": "accepted",
+      "why": "a calibrated profile 3 frame: device_data swt_1, swt_2 and ext_temperature_c, the linked reading, and one contact message",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000011/event/up",
+        "payload": {
+          "deduplicationId": "wm-linked-1",
+          "time": "2026-11-20T10:00:00.123456789Z",
+          "fCnt": 1,
+          "fPort": 11,
+          "deviceInfo": {
+            "devEui": "a840410000000011",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111113",
+            "applicationId": "synthetic-sensors-app"
+          },
+          "data": "ogMM5AhmCZICAADyAPYPDQ8JAADyAPYPDQ8J"
+        }
+      }
+    },
+    {
+      "id": "repeat",
+      "why": "the same uplink again: the in-memory LSN50 guard drops it before storage and before the contact message",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000011/event/up",
+        "payload": {
+          "deduplicationId": "wm-linked-1",
+          "time": "2026-11-20T10:00:00.123456789Z",
+          "fCnt": 1,
+          "fPort": 11,
+          "deviceInfo": {
+            "devEui": "a840410000000011",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111113",
+            "applicationId": "synthetic-sensors-app"
+          },
+          "data": "ogMM5AhmCZICAADyAPYPDQ8JAADyAPYPDQ8J"
+        }
+      }
+    },
+    {
+      "id": "rejected",
+      "why": "status byte 0x03 (reserved_source): only the raw frame_rejected row is stored; the contact message still goes out",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000011/event/up",
+        "payload": {
+          "deduplicationId": "wm-linked-2",
+          "time": "2026-11-20T10:20:00+01:00",
+          "fCnt": 2,
+          "fPort": 11,
+          "deviceInfo": {
+            "devEui": "a840410000000011",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111113",
+            "applicationId": "synthetic-sensors-app"
+          },
+          "data": "ogMM5AhmCZIDAADyAPYPDQ8JAADyAPYPDQ8J"
+        }
+      }
+    },
+    {
+      "id": "unknown-device",
+      "why": "a DevEUI that is not registered: nothing is stored, the contact message still goes out",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000012/event/up",
+        "payload": {
+          "deduplicationId": "wm-linked-3",
+          "time": "2026-11-20T10:40:00.000Z",
+          "fCnt": 3,
+          "fPort": 11,
+          "deviceInfo": {
+            "devEui": "a840410000000012",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111113",
+            "applicationId": "synthetic-sensors-app"
+          },
+          "data": "ogMM5AhmCZICAADyAPYPDQ8JAADyAPYPDQ8J"
+        }
+      }
+    },
+    {
+      "id": "by-profile-name",
+      "why": "an unknown profile id whose name says Dragino, with a zone-less uplink time: the reading is stored at that time read as UTC, and no contact message is sent because the time is not canonical",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000011/event/up",
+        "payload": {
+          "deduplicationId": "wm-linked-4",
+          "time": "2026-11-20 11:00:00",
+          "fCnt": 4,
+          "fPort": 11,
+          "deviceInfo": {
+            "devEui": "a840410000000011",
+            "deviceProfileId": "22222222-2222-4222-8222-222222222222",
+            "applicationId": "synthetic-sensors-app",
+            "deviceProfileName": "Dragino LSN50 WATERMARK"
+          },
+          "data": "ogMM5AhmCZICAAM9A0EMwgy+AAM9A0EMwgy+"
+        }
+      }
+    }
+  ]
+}

@@ -1,12 +1,14 @@
 package main
 
-// Dragino LSN50 dendrometer and Chameleon uplinks: the flows' Decode LSN50,
-// Apply Config (non-MOD9 branch) and LSN50 Normalize + Write nodes at 86d3e16c
-// with osi-dendro-helper. The stem baseline, the device_data row and the
-// dendrometer_readings row of the sync_dendro_to_readings trigger are one
-// transaction. A node with both sensors gets one device_data row. The Chameleon
-// values and diagnostic are lsn50_chameleon.go. MOD9 and WATERMARK frames, and
-// devices with neither sensor in the uplink, are not handled here.
+// Dragino LSN50 uplinks other than MOD9: the flows' Decode LSN50, Apply Config
+// (non-MOD9 branch) and LSN50 Normalize + Write nodes at de8abaa0 with
+// osi-dendro-helper and osi-device-writer. Every such frame of a known device
+// is stored, with or without a dendrometer or a Chameleon probe, and so is a
+// frame of any profile whose name contains LSN50 or DRAGINO. The stem baseline,
+// the device_data row, its dead letters and the dendrometer_readings row of the
+// sync_dendro_to_readings trigger are one transaction. A node with both sensors
+// gets one device_data row. The Chameleon values and diagnostic are
+// lsn50_chameleon.go. MOD9 and WATERMARK frames are not handled here.
 
 import (
 	"context"
@@ -38,42 +40,69 @@ func (s *lsn50DendroIngest) handle(b *backend, ctx context.Context, uplink inges
 	return s.ingestAt(b, ctx, uplink, time.UnixMilli(time.Now().UnixMilli()))
 }
 
-// ingestAt moves the previous sample only after its row has committed; a
-// replay or a failed write leaves it, and the baseline, as they were. A
-// Chameleon diagnostic is stored after that, and its failure undoes neither.
+// ingestAt is the one LSN50 handler, as Decode LSN50 is the one node in front
+// of both branches of Apply Config. It checks the in-memory guard once per
+// uplink and records it there, so a redelivery inside ten minutes is dropped
+// even when the first delivery rolled back, as in the flows. FPort 11 returns
+// before the guard, because WATERMARK checks its own.
 func (s *lsn50DendroIngest) ingestAt(b *backend, ctx context.Context, uplink ingest.Uplink, now time.Time) (err error) {
 	defer jsvalue.CatchConversion(&err)
 	frame, err := readLSN50Uplink(uplink.Payload)
 	if err != nil || frame == nil {
 		return err
 	}
+	if b.dedup.IsDuplicate("lsn50", frame.event, frame.eui, now.UnixMilli()) {
+		return nil
+	}
 	if frame.unreadChameleonV3() {
 		log.Printf("ingest lsn50: IM6 V3 uplink of %s dropped, the profile codec does not decode V3", frame.eui)
 		return nil
 	}
+	return s.store(b, ctx, frame, now)
+}
+
+// store is ingestAt after the guard. Holding the previous samples and the
+// write lock, one transaction reads the device row once, as Read Device Config
+// does, and that row alone routes the frame: MOD9 to the counter writer, any
+// other mode to writeLSN50Dendro. A MOD9 frame drops the previous sample
+// whatever its write does, as Apply Config's MOD9 branch does before the
+// write. Any other frame moves the previous sample only after its row has
+// committed; a replay or a failed write leaves it, and the baseline, as they
+// were. A Chameleon diagnostic is stored after that, and its failure undoes
+// neither.
+func (s *lsn50DendroIngest) store(b *backend, ctx context.Context, frame *lsn50Uplink, now time.Time) (err error) {
+	defer jsvalue.CatchConversion(&err)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if frame.mode == 9 {
-		delete(s.previous, frame.eui)
-		return nil
-	}
 	var previous, next *lsn50DendroSample
 	if sample, ok := s.previous[frame.eui]; ok {
 		previous = &sample
 	}
-	settled := false
+	counter, settled := false, false
 	var diagnostic *lsn50ChameleonDiagnostic
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	if err := b.db.withImmediateTx(ctx, func(tx *farmConn) (err error) {
+	err = b.db.withImmediateTx(ctx, func(tx *farmConn) (err error) {
 		defer jsvalue.CatchConversion(&err)
-		next, settled, diagnostic, err = writeLSN50Dendro(ctx, tx, frame, previous, now)
+		row, err := rainRow(ctx, tx, lsn50DeviceQuery, frame.eui)
+		if err != nil {
+			return err
+		}
+		mode := lsn50Mode(frame, row)
+		if counter = mode == 9; counter {
+			return writeLSN50Counter(ctx, tx, frame, now)
+		}
+		next, settled, diagnostic, err = writeLSN50Dendro(ctx, tx, frame, row, mode, previous, now)
 		return err
-	}); err != nil {
+	})
+	if counter {
+		delete(s.previous, frame.eui)
+	}
+	if err != nil {
 		return fmt.Errorf("rolled back: %w", err)
 	}
 	switch {
-	case !settled:
+	case counter, !settled:
 	case next == nil:
 		delete(s.previous, frame.eui)
 	default:
@@ -88,32 +117,33 @@ func (s *lsn50DendroIngest) ingestAt(b *backend, ctx context.Context, uplink ing
 	return nil
 }
 
-// writeLSN50Dendro stores the row of one uplink of an enabled dendrometer or of
-// a Chameleon probe. settled is false for a replay; otherwise next replaces the
-// previous sample, and nil drops it. diagnostic is set for a new Chameleon row.
-func writeLSN50Dendro(ctx context.Context, tx *farmConn, f *lsn50Uplink, previous *lsn50DendroSample, now time.Time) (next *lsn50DendroSample, settled bool, diagnostic *lsn50ChameleonDiagnostic, err error) {
-	row, err := rainRow(ctx, tx, `SELECT dendro_enabled, temp_enabled, device_mode, dendro_force_legacy, dendro_stroke_mm,
-		dendro_ratio_at_retracted, dendro_ratio_at_extended, dendro_ratio_zero, dendro_ratio_span, dendro_invert_direction,
-		dendro_baseline_position_mm, dendro_baseline_mode_used, dendro_baseline_calibration_signature, chameleon_enabled
-		FROM devices WHERE deveui = ? LIMIT 1`, f.eui)
-	if err != nil {
-		return nil, false, nil, err
+// lsn50DeviceQuery is the one devices read of an LSN50 uplink. An unknown
+// device has no row.
+const lsn50DeviceQuery = `SELECT dendro_enabled, temp_enabled, device_mode, dendro_force_legacy, dendro_stroke_mm,
+	dendro_ratio_at_retracted, dendro_ratio_at_extended, dendro_ratio_zero, dendro_ratio_span, dendro_invert_direction,
+	dendro_baseline_position_mm, dendro_baseline_mode_used, dendro_baseline_calibration_signature, chameleon_enabled
+	FROM devices WHERE deveui = ? LIMIT 1`
+
+// lsn50Mode is Apply Config's effectiveMode: the frame's own mode, else the
+// configured one, else 1.
+func lsn50Mode(f *lsn50Uplink, row jsvalue.Value) float64 {
+	if f.mode != 0 {
+		return float64(f.mode)
 	}
-	// The frame's own mode wins over the configured one.
-	mode := float64(f.mode)
-	if f.mode == 0 {
-		mode = 1
-		if configured := row.Get("device_mode"); configured.Truthy() {
-			mode = configured.MustNumber()
-		}
+	if configured := row.Get("device_mode"); configured.Truthy() {
+		return configured.MustNumber()
 	}
+	return 1
+}
+
+// writeLSN50Dendro stores the row of one non-MOD9 uplink from the device row
+// and mode ingestAt read. settled is false for a replay; otherwise next
+// replaces the previous sample, and nil drops it. diagnostic is set for a new
+// Chameleon row. The foreign key refuses the row of an unknown device, as it
+// does in the flows.
+func writeLSN50Dendro(ctx context.Context, tx *farmConn, f *lsn50Uplink, row jsvalue.Value, mode float64, previous *lsn50DendroSample, now time.Time) (next *lsn50DendroSample, settled bool, diagnostic *lsn50ChameleonDiagnostic, err error) {
 	chameleon := f.chameleon()
 	dendro := row.Truthy() && row.Get("dendro_enabled").MustNumber() == 1
-	// A Chameleon frame is stored with or without a dendrometer; the foreign key
-	// refuses the row of an unknown device.
-	if mode == 9 || !chameleon && !dendro {
-		return nil, true, nil, nil
-	}
 
 	stamp, err := f.stamp(now)
 	if err != nil {
@@ -126,7 +156,8 @@ func writeLSN50Dendro(ctx context.Context, tx *farmConn, f *lsn50Uplink, previou
 	temperature, battery := kiwiFinite(object.Get("TempC1")), kiwiFinite(object.Get("BatV"))
 	signal, reference := kiwiFinite(object.Get("ADC_CH0V")), kiwiFinite(object.Get("ADC_CH1V"))
 	if len(f.raw) >= 7 {
-		if zoneEnvNullish(temperature) {
+		// A Chameleon frame's temperature is the codec's alone (#840).
+		if zoneEnvNullish(temperature) && !chameleon {
 			temperature = f.temperature()
 		}
 		if zoneEnvNullish(battery) {
@@ -194,6 +225,9 @@ func writeLSN50Dendro(ctx context.Context, tx *farmConn, f *lsn50Uplink, previou
 		return nil, false, nil, err
 	}
 	if count, err := inserted.RowsAffected(); err != nil || count == 0 {
+		return nil, false, nil, err
+	}
+	if err := lsn50DeadLetter(ctx, tx, f.eui, false); err != nil {
 		return nil, false, nil, err
 	}
 	if chameleon {

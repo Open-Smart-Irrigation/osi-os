@@ -15,13 +15,23 @@ import (
 const supportPath = "/api/improvement-requests"
 const supportPreviewPath = supportPath + "/diagnostics-preview"
 
-// Only synthetic inputs stand in for the flow, global and build settings of
-// improvement-requests-api-router. No sampling, host configuration or live transport.
+// The flow, global and build settings improvement-requests-api-router reads.
+// wireStockRoutes builds the gateway's own; tests supply synthetic ones.
 type supportRuntime struct {
 	now                func() time.Time
 	requestID          func() string
 	entropy            func() [32]byte
 	env, flow, globals jsvalue.Value
+	// liveGlobals, when set, replaces globals at each read: the Node-RED
+	// global context the snapshot reads (edge_health, error_counts).
+	liveGlobals func() jsvalue.Value
+}
+
+func (rt *supportRuntime) global(key string) jsvalue.Value {
+	if rt.liveGlobals != nil {
+		return rt.liveGlobals().Get(key)
+	}
+	return rt.globals.Get(key)
 }
 
 var supportReadRoutes = []route{

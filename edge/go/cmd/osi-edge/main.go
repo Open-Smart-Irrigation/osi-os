@@ -22,6 +22,7 @@ import (
 	"osi-edge/internal/cloudmqtt"
 	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsdate"
+	"osi-edge/internal/noderoots"
 
 	_ "modernc.org/sqlite"
 )
@@ -51,7 +52,10 @@ func run() error {
 	jsdate.SetProcessZone(resolveProcessZone())
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return runSelected(ctx, runtimeSelection())
+	// Go is the only backend: there is no selection file, no Node-RED process
+	// guard and no fallback. The check before each broker dial only stops a
+	// dial once the process is shutting down.
+	return runActive(ctx, func() error { return ctx.Err() })
 }
 
 func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
@@ -91,7 +95,11 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 		guiDir = "/usr/lib/node-red/gui"
 	}
 	b := &backend{guiDir: guiDir, db: db, testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1", ingest: ingest.New()}
+	// crash-loop-startup-inject: once, 0.5 s from here, after the farm boot and
+	// before the local MQTT wait (crash_loop.go).
+	defer productionCrashLoop.arm(ctx, b.testHooks)()
 	b.fan.sysfs = runtimeFanRoot(b.testHooks)
+	b.systemReboot = deviceReboot(b.testHooks)
 	b.healthSampling = b.fan.sysfs != "" // the same rule for procfs
 	b.exportDir = runtimeExportDir()
 	// An earlier process may have left a manual speed, and a failed start never
@@ -101,11 +109,17 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 	}
 	// Runs as soon as ctx is cancelled, and on every other return.
 	defer closeOnCancellation(ctx, "fan", b.fan.shutdown)()
+	b.wireCloud(path, noderoots.Pool())
+	b.forceSync.life = ctx
+	// After wireCloud: the Chameleon refresh and the support snapshot bind
+	// the cloud jobs' transport and heartbeat.
+	wireStockRoutes(b)
 	if broker := os.Getenv("OSI_CLOUD_BROKER_URL"); broker != "" {
 		var connect cloudConnect
 		connect, err = resolveCloudConnect(os.Getenv("DEVICE_EUI"), os.Getenv("DEVICE_MQTT_PASSWORD"))
 		if err == nil {
-			b.cloud, err = cloudmqtt.Start(ctx, beforeDial, broker, connect.ClientID, connect.User, connect.Password, imagePath)
+			// Every dial needs the current link, reconnects included.
+			b.cloud, err = cloudmqtt.Start(ctx, b.cloudDialGate(ctx, beforeDial), broker, connect.ClientID, connect.User, connect.Password, imagePath)
 		}
 	}
 	if err != nil {
@@ -119,9 +133,12 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 	b.ingest.Handle("kiwi", func(ctx context.Context, u ingest.Uplink) error { return kiwi.handle(b, ctx, u) })
 	b.ingest.Handle("s2120", func(ctx context.Context, u ingest.Uplink) error { return s2120.handle(b, ctx, u) })
 	b.ingest.Handle("lorain", func(ctx context.Context, u ingest.Uplink) error { return loRain.handle(b, ctx, u) })
-	b.ingest.Handle("lsn50", b.ingestLSN50Mod9)
-	lsn50Dendro := &lsn50DendroIngest{}
-	b.ingest.Handle("lsn50 dendrometer", func(ctx context.Context, u ingest.Uplink) error { return lsn50Dendro.handle(b, ctx, u) })
+	lsn50 := &lsn50DendroIngest{}
+	b.ingest.Handle("lsn50", func(ctx context.Context, u ingest.Uplink) error { return lsn50.handle(b, ctx, u) })
+	watermark := &watermarkIngest{}
+	b.ingest.Handle("watermark", func(ctx context.Context, u ingest.Uplink) error { return watermark.handle(b, ctx, u) })
+	uc512 := &uc512Ingest{}
+	b.ingest.Handle("uc512", func(ctx context.Context, u ingest.Uplink) error { return uc512.handle(b, ctx, u) })
 	sdi12 := &sdi12Ingest{}
 	radio := &b.radio
 	b.ingest.Handle("sdi12", func(ctx context.Context, u ingest.Uplink) error { return sdi12.handle(b, ctx, u) })
@@ -166,6 +183,30 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 		return err
 	}
 	return nil
+}
+
+// closeOnCancellation closes a resource as soon as ctx is cancelled, or when
+// the returned function runs, whichever comes first, and waits for the close.
+func closeOnCancellation(ctx context.Context, name string, closeResource func() error) func() {
+	done := make(chan struct{})
+	closeAndSignal := func() {
+		defer close(done)
+		defer func() {
+			if p := recover(); p != nil {
+				log.Printf("close %s panic: %v", name, p)
+			}
+		}()
+		if err := closeResource(); err != nil {
+			log.Printf("close %s: %v", name, err)
+		}
+	}
+	stop := context.AfterFunc(ctx, closeAndSignal)
+	return func() {
+		if stop() {
+			closeAndSignal()
+		}
+		<-done
+	}
 }
 
 func openDB(path string) (*farmDB, error) {

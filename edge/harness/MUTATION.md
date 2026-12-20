@@ -107,14 +107,12 @@ backend heads, so two runs with the same filters cover the same mutants.
    both backends. Each mutant then runs the mutated step from the same
    snapshot. `lib/mutate-backend.js` boots the oracle on the snapshot (the same
    environment as `startNodeRed` in `lib/backend.js`) and the backend through
-   `startCommand`, which first runs the boot runner (`edge/boot/run-sync-init.js`)
-   on the database, as the osi-edge init does on a device. Node-RED's boot node
-   repairs the database on every start (the zone and device gateway EUI
-   backfills among others); without the runner, Go started on a snapshot that
-   only the oracle had repaired and wrote `irrigation_events.event_uuid` NULL
-   where Node-RED wrote `irrig-<gateway>-<n>`. `OSI_HARNESS_NO_BOOT_RUNNER=1`
-   starts Go on the database as it is. The runner needs the release-smoke Node
-   and `npm ci --prefix scripts/fixtures/release-smoke`.
+   `startCommand`. Node-RED's boot node repairs the database on every start
+   (the zone and device gateway EUI backfills among others). Go runs the boot
+   node's data statements in its own farm boot
+   (`edge/go/internal/farmboot/boot_dml.go`), so the harness starts it on the
+   snapshot as it is; the Node boot runner (`edge/boot/run-sync-init.js`)
+   remains an offline parity oracle and never runs before Go.
    The probe's recording environment applies to the prefix pass and both
    sides (`lib/probe-env.js`): the noapp, nokey, nourl, blank-EUI, empty-EUI
    and field-tester probes get the oracle's `OSI_ORACLE_NODE` wrapper
@@ -319,8 +317,8 @@ the mutants that inherit it (marked `[base]`, among them every
 Every flagged effect there is the same `irrigation_events` row with
 `event_uuid` NULL on Go against `irrig-<gateway>-<n>` on the oracle after the
 restart from the snapshot. The continuous cassette replay of `074` is GREEN,
-and the difference is not in a dispatch path. It came from the restart: the
-harness now runs the boot runner before Go (How one mutant runs, step 2).
+and the difference is not in a dispatch path. It came from the restart,
+before Go ran the boot data statements itself (How one mutant runs, step 2).
 
 ```bash
 node edge/harness/mutate.js --scenario edge/harness/scenarios/r1-dispatch-mutation-eui.json --operators malformed-valve-eui,unparseable-timestamp --backend-cmd <bin> --out <dir>
@@ -451,8 +449,9 @@ blank gateway EUI ended up in different `devices` columns. Both came from the
 boot node `sync-init-fn` ("Sync Init Schema + Triggers"), whose backfills
 (`UPDATE irrigation_zones SET gateway_device_eui = … WHERE gateway_device_eui
 IS NULL OR gateway_device_eui = ''` and the same for `devices`) ran on the
-oracle's restart only. Since 25 Nov 2026 the harness runs the boot runner
-before every Go start (How one mutant runs, step 2), as the device does.
+oracle's restart only. From 25 Nov 2026 the harness ran the Node boot runner
+before every Go start; Go now runs those statements in its own farm boot
+(How one mutant runs, step 2).
 
 ## Not covered
 

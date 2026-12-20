@@ -233,37 +233,27 @@ func TestSyncBootstrapPeerChange(t *testing.T) {
 	}
 }
 
-func TestSyncBootstrapLease(t *testing.T) {
+// Bootstrap takes no delivery lease: in 0.9 only sync-outbox-build and
+// sync-outbox-mark read outboxFlushInFlightAt. A delivery during its request
+// marks at once, and bootstrap hands back no follow-up. A second bootstrap
+// is excluded by the timer's own TryLock (TestCloudTimerOverlap).
+func TestSyncBootstrapNoLease(t *testing.T) {
 	h := refreshRig(t)
-	tr := cfTransport(cycleUnexpected)
 	h.seed("a")
 	result := h.bootstrap(cfTransport(func(*http.Request) (*http.Response, error) {
-		h.bootstrap(tr)
-		h.refresh(tr, jsvalue.Value{})
-		h.run(tr)
+		if h.run(cycleAnswer(200, cycleOne)).followUp {
+			t.Fatal("delivery asked for a follow-up")
+		}
 		if !h.b.writes.TryLock() {
 			t.Fatal("writer held during transport")
 		}
 		h.b.writes.Unlock()
 		return cycleReply(200, bootstrapOK), nil
 	}))
-	if !result.followUp {
-		t.Fatal("delivery lost")
+	if result.followUp || !result.patch.Get("lastBootstrapSuccessAt").Truthy() {
+		t.Fatal("bootstrap during a delivery", result.followUp)
 	}
-	if h.run(cycleAnswer(200, cycleOne)).followUp {
-		t.Fatal("duplicate delivery")
-	}
-	stale := h.bootstrap(cfTransport(func(*http.Request) (*http.Response, error) {
-		h.now = h.now.Add(120 * time.Second)
-		newer := h.bootstrap(cycleAnswer(200, bootstrapOK))
-		if !newer.patch.Get("lastBootstrapSuccessAt").Truthy() {
-			t.Fatal("replacement")
-		}
-		h.now = h.now.Add(time.Minute)
-		return cycleReply(200, bootstrapOK), nil
-	}))
-	jwrWant(t, stale.patch, "409", "lastError", "statusCode")
-	jwrWant(t, h.state(), `"2026-01-02T12:02:00.000Z"`, "lastBootstrapSuccessAt")
+	h.check("SELECT count(*) FROM sync_outbox WHERE event_uuid='a' AND delivered_at IS NOT NULL", "1")
 }
 
 func TestSyncBootstrapInvalidProjection(t *testing.T) {

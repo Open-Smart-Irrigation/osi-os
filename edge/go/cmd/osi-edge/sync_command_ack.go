@@ -154,11 +154,7 @@ func (b *backend) runCommandAcks(ctx context.Context, tr http.RoundTripper, cloc
 		return result, nil
 	}
 	d := &b.outboxDelivery
-	gen := d.claim(clock(), false)
-	if gen == 0 {
-		return result, nil
-	}
-	defer d.release(gen, &result)
+	fence := b.fences.start("command-ack-flush")
 	var target refreshTarget
 	var batch []commandAckRow
 	var body []byte
@@ -167,7 +163,7 @@ func (b *backend) runCommandAcks(ctx context.Context, tr http.RoundTripper, cloc
 		defer b.writes.RUnlock()
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if d.generation != gen {
+		if !fence.current() {
 			return nil
 		}
 		now := clock()
@@ -233,10 +229,7 @@ func (b *backend) runCommandAcks(ctx context.Context, tr http.RoundTripper, cloc
 	if err != nil || current != target {
 		return result, err
 	}
-	d.mu.Lock()
-	active := d.generation == gen
-	d.mu.Unlock()
-	if !active || diagnosticRestartPending() {
+	if !fence.current() || diagnosticRestartPending() {
 		return result, nil
 	}
 	code, reply := postSyncJSON(ctx, tr, commandEndpoint(target, "/command-acks"), target.peer.token, body, true)

@@ -11,7 +11,9 @@ import (
 
 // openClockStatus requires no boot marker. Scan selected channels in bounded
 // pages because SQLite timestamp text sorts differently from offset instants.
-func policyClock(ctx context.Context, db scheduleQueryer, zone int64, c jsvalue.Value, now time.Time, inTx bool) error {
+// sample runs after the bounds are read and before they are checked (the
+// due worker's runtimeClockStatus diagnostic).
+func policyClock(ctx context.Context, db scheduleQueryer, zone int64, c jsvalue.Value, now time.Time, inTx bool, sample ...func()) error {
 	p := jsvalue.Property
 	refuse := func(bound string) error {
 		details := jsvalue.Obj(p("reason", jsvalue.Str("clock_untrusted_lower_bound")))
@@ -78,6 +80,9 @@ func policyClock(ctx context.Context, db scheduleQueryer, zone int64, c jsvalue.
 				break
 			}
 		}
+	}
+	for _, f := range sample {
+		f()
 	}
 	if dueBad {
 		return refuse("lastDue")

@@ -84,7 +84,6 @@ run_case() {
         grep -qx 'STRIP=:' "$case_root/make.log"
         cmp "$binary" "$case_root/stage/usr/bin/osi-edge"
         cmp "$canonical/files/etc/init.d/osi-edge" "$case_root/stage/etc/init.d/osi-edge"
-        cmp "$canonical/files/usr/sbin/osi-backend" "$case_root/stage/usr/sbin/osi-backend"
         cmp "$repo/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.nginx" \
             "$case_root/stage/etc/nginx/conf.d/node-red.locations"
         cmp "$repo/database/migrations/ordered/CHECKSUMS.json" \
@@ -94,11 +93,12 @@ run_case() {
         test "$(stat -c %a "$case_root/stage/srv/node-red")" = 700
         test -x "$case_root/stage/usr/bin/osi-edge"
         test -x "$case_root/stage/etc/init.d/osi-edge"
-        test -x "$case_root/stage/usr/sbin/osi-backend"
+        test ! -e "$case_root/stage/usr/sbin/osi-backend"
         test ! -e "$case_root/stage/etc/osi-backend"
     else
         test "$status" -ne 0
         test ! -e "$case_root/stage/etc/init.d/osi-edge"
+        test ! -e "$case_root/stage/usr/share/osi-edge/CHECKSUMS.json"
         test ! -e "$case_root/stage/usr/sbin/osi-backend"
         test ! -e "$case_root/stage/etc/osi-backend"
         if [ "$name" = missing-artifact ]; then

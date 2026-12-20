@@ -17,7 +17,18 @@ import (
 type ackQueueAdapter struct {
 	now    func() time.Time
 	record func(string)
+	// fence, when set, runs in the queue transaction after the peer check;
+	// an error rolls the answer back and nothing is recorded.
+	fence func(context.Context, *farmConn) error
+	// owner, when set, is the delivery's effect key and canonical device,
+	// stored on a new terminal ledger row in place of the ACK's own (G4 in
+	// edge/contracts/dispatch-inventory.json). The queued payload is unchanged.
+	owner *queueOwner
+	// held reports that the caller already holds b.writes for reading.
+	held bool
 }
+
+type queueOwner struct{ effect, device string }
 
 var errAckProtected = errors.New("protected_command_conflict")
 
@@ -134,7 +145,10 @@ func (b *backend) queueRecordedAck(ctx context.Context, raw jsvalue.Value, a ack
 	if err != nil {
 		return err
 	}
-	serialized, err := b.persistQueueDecision(ctx, q, a.now)
+	if a.owner != nil && q.result != "FAILED_RETRYABLE" {
+		q.effect, q.device = a.owner.effect, a.owner.device
+	}
+	serialized, err := b.persistQueueDecision(ctx, q, a)
 	if err == nil {
 		a.record(serialized)
 	}
@@ -167,10 +181,21 @@ VALUES(?,?,?,COALESCE(NULLIF(?,''),'UNKNOWN'),?,?,?,'edge') ON CONFLICT(command_
 	return e
 }
 
-func (b *backend) persistQueueDecision(ctx context.Context, q queueDecision, now func() time.Time) (serialized string, err error) {
-	b.writes.RLock()
-	defer b.writes.RUnlock()
+func (b *backend) persistQueueDecision(ctx context.Context, q queueDecision, a ackQueueAdapter) (serialized string, err error) {
+	now, fence := a.now, a.fence
+	if !a.held {
+		b.writes.RLock()
+		defer b.writes.RUnlock()
+	}
 	err = b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+		if e := checkCommandPeer(ctx, tx); e != nil {
+			return e
+		}
+		if fence != nil {
+			if e := fence(ctx, tx); e != nil {
+				return e
+			}
+		}
 		prior, _, e := q.prior(ctx, tx)
 		if e != nil {
 			return e

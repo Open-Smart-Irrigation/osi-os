@@ -278,8 +278,8 @@ const CASES = [
       assert.deepEqual(guard.wires[26], ['watermark-cal-fn']);
       assert.deepEqual(guard.wires[27], ['device-response']);
       const routes = guardRouteTable();
-      assert.equal(routes.length, 27);
-      assert.deepEqual(routes.slice(25).map((route) => [route.method, route.suffix, route.index]), [
+      assert.equal(routes.length, 29);
+      assert.deepEqual(routes.slice(27).map((route) => [route.method, route.suffix, route.index]), [
         ['PUT', '/watermark/calibration', 25],
         ['DELETE', '/watermark/calibration', 26],
       ]);
@@ -618,7 +618,7 @@ function unassign(native, typeId) {
 
 CASES.push(
   {
-    name: 'unassigned owner exception: only soil-depth, SDI-12 config and WATERMARK calibration routes opt in',
+    name: 'unassigned owner exception: only soil-depth, SDI-12 config and recipes, and WATERMARK calibration routes opt in',
     async run() {
       const optedIn = guardRouteTable()
         .filter((route) => route.allowUnassignedOwner === true)
@@ -626,6 +626,8 @@ CASES.push(
       assert.deepEqual(optedIn, [
         ['PUT', '/soil-moisture-depths'],
         ['PUT', '/sdi12/config'],
+        ['POST', '/sdi12/recipe/apply'],
+        ['POST', '/sdi12/recipe/rollback'],
         ['PUT', '/watermark/calibration'],
         ['DELETE', '/watermark/calibration'],
       ]);

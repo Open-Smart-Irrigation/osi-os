@@ -61,7 +61,8 @@ func TestDisableAllSelection(t *testing.T) {
 func TestDisableAllGuards(t *testing.T) {
 	b := membershipBackend(t, "1", disableSchedules, membershipLinked)
 	token := historySessionToken(t, 3, "viewer")
-	membershipExpect(t, membershipCall(b, "POST", disablePath, token, ""), 404, "")
+	// The stock route needs no recorder; the prepared clears wait for the valve tick.
+	membershipExpect(t, membershipCall(b, "POST", disablePath, token, ""), 403, `{"message":"Forbidden"}`)
 	noDisableClear(t, b)
 	membershipExpect(t, membershipCall(b, "POST", disablePath, "", ""), 401, "")
 	membershipExpect(t, membershipCall(b, "POST", disablePath, token, ""), 403, `{"message":"Forbidden"}`)

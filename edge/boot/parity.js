@@ -16,6 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
+const { stubPath } = require('../harness/lib/reboot-guard');
 
 const ROOT = path.resolve(__dirname, '../..');
 const EUI = '0016C001F1000001'; // example value; the release-smoke runtime sets the same
@@ -54,11 +55,14 @@ async function oracleBoot(node, input, run) {
   place(input, dbFile);
   const ready = path.join(run, 'oracle-ready.json');
   const out = fs.openSync(path.join(run, 'oracle.log'), 'w');
+  // reboot-guard.js: reboot, poweroff, halt and shutdown resolve to stubs
+  // that exit 1, or the oracle does not start.
+  const PATH = stubPath(run);
   const t0 = Date.now();
   const child = spawn(node, ['--max-old-space-size=1536', path.join(ROOT, 'edge/harness/oracle-node-red.js')], {
     cwd: ROOT, stdio: ['ignore', out, out],
-    env: { PATH: process.env.PATH, HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: '4',
-      OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: '0', OSI_HARNESS_CLOUD: '0' },
+    env: { HOME: run, LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: run, UV_THREADPOOL_SIZE: '4',
+      OSI_SMOKE_RUNTIME: 'image', OSI_SMOKE_RUN: run, OSI_ORACLE_READY_FILE: ready, OSI_ORACLE_SCOPED: '0', OSI_HARNESS_CLOUD: '0', PATH },
   });
   // Registered before the first await so the exit is never missed. A spawn
   // failure has no pid and no exit; the readiness wait then times out.

@@ -64,6 +64,9 @@ func (b *backend) publishManualValveOutcome(ctx context.Context, valve valveDevi
 		go func() {
 			defer b.cloudSequences.Done()
 			for _, m := range sequence {
+				if !b.cloudLinked() {
+					return
+				}
 				sendCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				err := b.cloud.PublishAwait(sendCtx, m.topic, m.payload)
 				cancel()

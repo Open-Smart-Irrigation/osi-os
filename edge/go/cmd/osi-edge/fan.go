@@ -75,9 +75,26 @@ func runtimeFanRoot(testHooks bool) string {
 type fanProblem struct {
 	status  int
 	message string
+	// cause is the health helper's own error text where the route answers
+	// the generic message. The cloud SET_FAN ACK carries it, as 0.9 does
+	// (command-routing.js:245-258 sends e.message).
+	cause string
 }
 
-var fanUnavailable = &fanProblem{503, "Fan control not available on this device"}
+var fanUnavailable = &fanProblem{status: 503, message: "Fan control not available on this device"}
+
+// unavailable is the route's generic answer with the helper's text.
+func unavailable(cause string) *fanProblem {
+	return &fanProblem{status: fanUnavailable.status, message: fanUnavailable.message, cause: cause}
+}
+
+// ackText is the text 0.9 puts in a SET_FAN ACK.
+func (p *fanProblem) ackText() string {
+	if p.cause != "" {
+		return p.cause
+	}
+	return p.message
+}
 
 type fanReading struct {
 	value   jsvalue.Value // 0-255, or null when pwm1 cannot be read
@@ -243,7 +260,7 @@ func (f *fanControl) handBack(hwmon string, zone fanZone) (pwmErr, err error) {
 // apply sets speed 0-255; 0 is Auto, the kernel controls the fan.
 func (f *fanControl) apply(speed int) (fanReading, *fanProblem) {
 	if f.sysfs == "" {
-		return fanReading{}, fanUnavailable
+		return fanReading{}, unavailable("fan hardware not found")
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -252,29 +269,29 @@ func (f *fanControl) apply(speed int) (fanReading, *fanProblem) {
 	}
 	hwmon := f.hwmon()
 	if hwmon == "" {
-		return fanReading{}, fanUnavailable
+		return fanReading{}, unavailable("fan hardware not found")
 	}
 	zone, err := f.zone()
 	if err != nil {
 		f.settled = false
 		log.Printf("Fan Control: thermal zone lookup failed: %v", err)
-		return fanReading{}, fanUnavailable
+		return fanReading{}, unavailable("thermal zone lookup failed")
 	}
 	if zone == nil {
 		log.Print("Fan Control: no thermal zone is bound to the fan")
 		return fanReading{}, fanUnavailable
 	}
 	// restore hands zone back; a restore that fails replaces the answer.
-	restore := func(target fanZone) (pwmFailed bool, problem *fanProblem) {
+	restore := func(target fanZone) (pwmFailed error, problem *fanProblem) {
 		pwmErr, err := f.handBack(hwmon, target)
 		if pwmErr != nil {
 			log.Printf("Fan Control: PWM hand-back failed: %v", pwmErr)
 		}
 		if err != nil {
 			log.Printf("Fan Control: %v", err)
-			return pwmErr != nil, &fanProblem{500, err.Error()}
+			return pwmErr, &fanProblem{status: 500, message: err.Error()}
 		}
-		return pwmErr != nil, nil
+		return pwmErr, nil
 	}
 	// refuse keeps a fan the kernel controls untouched.
 	refuse := func(status int, message string) (fanReading, *fanProblem) {
@@ -283,7 +300,7 @@ func (f *fanControl) apply(speed int) (fanReading, *fanProblem) {
 				return fanReading{}, problem
 			}
 		}
-		return fanReading{}, &fanProblem{status, message}
+		return fanReading{}, &fanProblem{status: status, message: message}
 	}
 
 	if speed == 0 {
@@ -292,8 +309,8 @@ func (f *fanControl) apply(speed int) (fanReading, *fanProblem) {
 			if problem != nil {
 				return fanReading{}, problem
 			}
-			if pwmFailed {
-				return fanReading{}, fanUnavailable
+			if pwmFailed != nil {
+				return fanReading{}, unavailable(pwmFailed.Error())
 			}
 		}
 		return f.reading(hwmon), nil
@@ -307,7 +324,7 @@ func (f *fanControl) apply(speed int) (fanReading, *fanProblem) {
 		if _, problem := restore(*zone); problem != nil {
 			return fanReading{}, problem
 		}
-		return fanReading{}, &fanProblem{503, "kernel thermal zone must be enabled before manual fan control; retry after recovery"}
+		return fanReading{}, &fanProblem{status: 503, message: "kernel thermal zone must be enabled before manual fan control; retry after recovery"}
 	}
 	celsius, ok := zone.temperature()
 	if !ok {
@@ -324,7 +341,7 @@ func (f *fanControl) apply(speed int) (fanReading, *fanProblem) {
 		if _, problem := restore(taken); problem != nil {
 			return fanReading{}, problem
 		}
-		return fanReading{}, fanUnavailable
+		return fanReading{}, unavailable(cause.Error())
 	}
 	if zone.policy != "user_space" {
 		path := filepath.Join(zone.path, "policy")
@@ -437,7 +454,10 @@ func fanRespond(w http.ResponseWriter, status int, message string) {
 	settingsRespond(w, status, jsvalue.Property("error", jsvalue.Str(message)))
 }
 
-func (b *backend) postSystemFan(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {
+// systemAdminSession is the check sys-fan-fn and sys-reboot-fn run first:
+// their own verifyBearer, then with scoped access the admin role. It answers
+// the request itself when ok is false.
+func (b *backend) systemAdminSession(w http.ResponseWriter, r *http.Request) (session auth.Session, ok bool) {
 	session, failure := auth.VerifyBearer(r.Header.Get("Authorization"), time.Now().UnixMilli(), b.authSecret)
 	if failure != nil {
 		status, message := failure.Status, failure.Message
@@ -449,7 +469,7 @@ func (b *backend) postSystemFan(w http.ResponseWriter, r *http.Request, _ params
 			status, message = http.StatusUnauthorized, nullPayloadMessage
 		}
 		fanRespond(w, status, message)
-		return
+		return session, false
 	}
 	if scopedAccess() {
 		if problem := b.assertSettingsAdmin(r.Context(), session); problem != nil {
@@ -458,8 +478,16 @@ func (b *backend) postSystemFan(w http.ResponseWriter, r *http.Request, _ params
 				message = "Forbidden"
 			}
 			fanRespond(w, problem.status, message)
-			return
+			return session, false
 		}
+	}
+	return session, true
+}
+
+func (b *backend) postSystemFan(w http.ResponseWriter, r *http.Request, _ params, body httpbody.Body) {
+	session, ok := b.systemAdminSession(w, r)
+	if !ok {
+		return
 	}
 	requested := body.Value.Get("speed")
 	if requested.Kind != jsvalue.Number || requested.Num < 0 || requested.Num > 255 {

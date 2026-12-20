@@ -70,8 +70,6 @@ func TestSessionRefreshStartupParity(t *testing.T) {
 	farmBootInject(t)
 	goRoot, goDB := farmBootFixture(t, false)
 	nodeRoot := t.TempDir()
-	writeFixture(t, filepath.Join(goRoot, "etc/osi-backend"), []byte("edge\n"))
-	procRoot := t.TempDir()
 	fixtureSQL(t, goDB, insert)
 	nodeDB := filepath.Join(nodeRoot, "/data/db/farming.db")
 	writeFixture(t, nodeDB, readFixture(t, goDB))
@@ -81,7 +79,6 @@ func TestSessionRefreshStartupParity(t *testing.T) {
 	}
 	rowsBefore := fixtureSQL(t, goDB, ".dump")
 	t.Setenv("OSI_EDGE_DATA_ROOT", goRoot)
-	t.Setenv("OSI_EDGE_PROC_ROOT", procRoot)
 	t.Setenv("OSI_EDGE_DB", "")
 	t.Setenv("OSI_EDGE_MQTT_URL", "")
 	t.Setenv("AUTH_TOKEN_SECRET", "")

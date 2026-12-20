@@ -77,6 +77,9 @@ func TestDendroScheduleDeliversPreviousZoneDay(t *testing.T) {
 			VALUES (2, 'Ahead Zone', 1, '2026-07-01T00:00:00.000Z', '2026-07-01T00:00:00.000Z', 'Pacific/Kiritimati')`,
 		`INSERT INTO devices(deveui, name, type_id, user_id, created_at, updated_at, irrigation_zone_id, dendro_enabled, is_reference_tree)
 			VALUES ('DENDRO0000000003', 'Ahead Tree', 'DRAGINO_LSN50', 1, '2026-07-01T00:00:00.000Z', '2026-07-01T00:00:00.000Z', 2, 1, 0)`,
+		// Linked, so the delivered recommendations reach the outbox and history.
+		`INSERT INTO sync_link_state(peer_node,linked,gateway_device_eui,updated_at)
+			VALUES ('cloud',1,'0016C001F1000001','2026-01-01T00:00:00.000Z')`,
 	)
 	const daily = "SELECT deveui, date, computed_at FROM dendrometer_daily WHERE date >= '2026-07-10' ORDER BY deveui, date"
 
@@ -93,6 +96,11 @@ func TestDendroScheduleDeliversPreviousZoneDay(t *testing.T) {
 		{"deveui":"DENDRO0000000003","date":"2026-07-11","computed_at":"2026-07-11T14:59:30.000Z"}]`))
 	daEqual(t, "recommendations", daRows(t, b, "SELECT zone_id, date FROM zone_daily_recommendations ORDER BY zone_id"),
 		daJSON(t, `[{"zone_id":1,"date":"2026-07-10"},{"zone_id":2,"date":"2026-07-11"}]`))
+	// One outbox event and one history key per delivered zone day.
+	daEqual(t, "recommendation events", daRows(t, b, `SELECT COUNT(DISTINCT aggregate_key) AS n FROM sync_outbox
+		WHERE aggregate_type='ZONE_RECOMMENDATION' AND op='ZONE_RECOMMENDATION_UPSERTED'`), daJSON(t, `[{"n":2}]`))
+	daEqual(t, "recommendation history keys", daRows(t, b, `SELECT COUNT(*) AS n FROM sync_history_dirty_keys
+		WHERE table_name='zone_daily_recommendations'`), daJSON(t, `[{"n":2}]`))
 
 	clock.advanceTo(time.Minute - time.Millisecond)
 	dendroNoRun(t, runs)

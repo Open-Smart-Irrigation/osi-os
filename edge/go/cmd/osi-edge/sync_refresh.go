@@ -49,22 +49,28 @@ func refreshDue(token string, expiry float64, now time.Time) bool {
 }
 
 type refreshTarget struct {
-	peer                                 outboxPeer
-	id                                   int64
-	url, stored, linkedAt, uuid, cloudID string
-	expiry                               float64
+	peer                                           outboxPeer
+	id                                             int64
+	url, stored, linkedAt, uuid, cloudID, authMode string
+	expiry                                         float64
+	// rollover: bootstrap only, the link row names a previous EUI.
+	rollover bool
 }
 
 // Require the server account to agree with the active outbox peer. Keep
 // the raw URL and token for the compare-and-set, even with a trailing slash.
 func readRefreshTarget(ctx context.Context, db farmReadQueries) (refreshTarget, error) {
+	return readTarget(ctx, db, false, readOutboxPeer)
+}
+
+func readTarget(ctx context.Context, db farmReadQueries, bootstrap bool, readPeer func(context.Context, farmReadQueries) (outboxPeer, error)) (refreshTarget, error) {
 	var r refreshTarget
-	peer, err := readOutboxPeer(ctx, db)
+	peer, err := readPeer(ctx, db)
 	if err != nil || peer.token == "" {
 		return r, err
 	}
-	err = db.QueryRowContext(ctx, `SELECT id,server_url,coalesce(server_sync_token,''),coalesce(server_linked_at,''),coalesce(user_uuid,''),coalesce(cloud_user_id,''),cast(coalesce(server_sync_token_expires_at,0) AS REAL)
- FROM users WHERE auth_mode='server' AND server_url IS NOT NULL AND server_url<>'' ORDER BY server_linked_at DESC,id DESC LIMIT 1`).Scan(&r.id, &r.url, &r.stored, &r.linkedAt, &r.uuid, &r.cloudID, &r.expiry)
+	err = db.QueryRowContext(ctx, `SELECT id,auth_mode,server_url,coalesce(server_sync_token,''),coalesce(server_linked_at,''),coalesce(user_uuid,''),coalesce(cloud_user_id,''),cast(coalesce(server_sync_token_expires_at,0) AS REAL)
+ FROM users WHERE (? OR auth_mode='server') AND server_url IS NOT NULL AND server_url<>'' ORDER BY server_linked_at DESC,id DESC LIMIT 1`, bootstrap).Scan(&r.id, &r.authMode, &r.url, &r.stored, &r.linkedAt, &r.uuid, &r.cloudID, &r.expiry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return refreshTarget{}, nil
 	}
@@ -100,17 +106,11 @@ func (b *backend) runSyncTokenRefresh(ctx context.Context, tr http.RoundTripper,
 		return result, nil
 	}
 	now := clock()
-	d := &b.outboxDelivery
-	gen := d.claim(now, false)
-	if gen == 0 {
-		return result, nil
-	}
-	defer d.release(gen, &result)
-	result.patch, err = b.refreshUnderLease(ctx, tr, clock, prior, now, gen)
+	result.patch, err = b.refreshUnderLease(ctx, tr, clock, prior, now, b.fences.start(refreshSource))
 	return result, err
 }
 
-func (b *backend) refreshUnderLease(ctx context.Context, tr http.RoundTripper, clock func() time.Time, prior jsvalue.Value, now time.Time, gen uint64) (jsvalue.Value, error) {
+func (b *backend) refreshUnderLease(ctx context.Context, tr http.RoundTripper, clock func() time.Time, prior jsvalue.Value, now time.Time, fence jobFence) (jsvalue.Value, error) {
 	var none jsvalue.Value
 	d := &b.outboxDelivery
 	var target refreshTarget
@@ -125,10 +125,7 @@ func (b *backend) refreshUnderLease(ctx context.Context, tr http.RoundTripper, c
 	if target.peer.token == "" || !refreshDue(target.peer.token, target.expiry, now) {
 		return none, nil
 	}
-	d.mu.Lock()
-	active := d.generation == gen
-	d.mu.Unlock()
-	if !active || diagnosticRestartPending() {
+	if !fence.current() || diagnosticRestartPending() {
 		return none, nil
 	}
 	url := strings.TrimSuffix(jsvalue.Trim(target.url), "/") + "/auth/refresh-sync"
@@ -137,7 +134,7 @@ func (b *backend) refreshUnderLease(ctx context.Context, tr http.RoundTripper, c
 	defer b.writes.RUnlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if gen != d.generation {
+	if !fence.current() {
 		return none, nil
 	}
 	var patch jsvalue.Value
@@ -189,7 +186,7 @@ func storeSyncRotation(ctx context.Context, tx *farmConn, target refreshTarget, 
 		expires = expiry
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE users SET server_sync_token=?,server_sync_token_expires_at=?
- WHERE id=? AND auth_mode='server' AND server_url=? AND server_sync_token=?`, token, expires, target.id, target.url, target.stored)
+ WHERE id=? AND auth_mode=? AND server_url=? AND server_sync_token=?`, token, expires, target.id, target.authMode, target.url, target.stored)
 	if err != nil {
 		return err
 	}

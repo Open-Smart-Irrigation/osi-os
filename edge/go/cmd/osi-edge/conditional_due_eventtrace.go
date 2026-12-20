@@ -39,7 +39,9 @@ func init() {
 	if os.Getenv("OSI_TRACE_CONDITIONAL_DUE") != "1" {
 		return
 	}
-	registerTimer("conditional-due-tick", time.Minute, 25*time.Second, (*backend).conditionalDueTick)
+	// The stock conditional-due-tick registration (conditional_due_tick.go)
+	// runs this worker in place of the stock one.
+	conditionalDueTraceTick = (*backend).conditionalDueTick
 }
 
 const (

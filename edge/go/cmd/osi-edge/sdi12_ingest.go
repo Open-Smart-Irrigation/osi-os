@@ -1,9 +1,9 @@
 package main
 
 // SDI-12 inbound ingest: the flows' "SDI12 IN" chain (sdi12-gate-fn,
-// sdi12-config-query-fn and -sqlite, sdi12-write-fn) over
-// osi-sdi12-commissioning. Local observations only: nothing here sends a
-// downlink, applies a recipe or saves a probe configuration.
+// sdi12-config-query-fn and -sqlite, sdi12-write-fn, sdi12-identify-fn) over
+// osi-sdi12-commissioning. A reading also counts as a recipe observation, and
+// an unconfigured Sentek probe starts Identify on its first reading.
 
 import (
 	"context"
@@ -23,6 +23,8 @@ const (
 	sdi12ConfigSQL = `SELECT d.sdi12_identity, d.soil_moisture_probe_depths_configured, d.sdi12_probe_profile, d.sdi12_probe_status, d.soil_moisture_probe_depths_json,
   d.chirpstack_app_id, d.sdi12_value_count, d.sdi12_channel_layout_json,
   r.status AS sdi12_deployment_status,
+  r.queue_drained_at AS sdi12_deployment_queue_drained_at,
+  r.last_observed_at AS sdi12_deployment_last_observed_at,
   r.desired_version AS sdi12_deployment_desired_version,
   r.desired_layout_hash AS sdi12_deployment_desired_layout_hash,
   r.compatible_layout_json AS sdi12_deployment_compatible_layout_json,
@@ -110,7 +112,9 @@ func (s *sdi12Ingest) handle(b *backend, ctx context.Context, uplink ingest.Upli
 		up.recordedAt = jsvalue.Nil()
 	}
 
-	// Only sensor payloads enter this passive path. Ignore identify replies.
+	if up.port == 100 {
+		return s.identifyReply(b, ctx, up, now)
+	}
 	unsupported := up.decoded.Get("unsupported_payload")
 	if up.port == 2 && unsupported.Kind != jsvalue.Undefined {
 		up.quarantine = &sdi12Quarantine{"sdi12_unsupported_payload", unsupported.MustString()}
@@ -186,8 +190,11 @@ func (s *sdi12Ingest) write(b *backend, ctx context.Context, up *sdi12Uplink, no
 	if sdi12Is(row.Get("sdi12_probe_profile"), "TENSIOMARK") {
 		layout, configured = sdi12TensiomarkLayout(row.Get("sdi12_channel_layout_json"))
 	}
+	observation := sdi12Observation{eui: upperTrim(up.eui), key: key, profile: orNil(row.Get("sdi12_probe_profile")),
+		layout: row.Get("sdi12_channel_layout_json")}
 	if up.quarantine != nil && !configured {
-		return sdi12Reject(ctx, b.db, up, key)
+		observation.observedAt, _ = sdi12RecordedAt(up.recordedAt, now)
+		return sdi12Reject(ctx, b.db, up, key, row, observation)
 	}
 
 	var reading sdi12Reading
@@ -209,17 +216,32 @@ func (s *sdi12Ingest) write(b *backend, ctx context.Context, up *sdi12Uplink, no
 		}
 		return err
 	})
+	if writeErr == nil && written.deadLettered > 0 && s.warnDue("dead-letter:"+up.eui, now) {
+		log.Printf("ingest sdi12: dead-lettered %d channels for %s", written.deadLettered, up.eui)
+	}
+	if writeErr == nil && written.duplicate {
+		return nil
+	}
+	if sdi12ShouldObserve(row) {
+		at := reading.recordedAt
+		if !at.Truthy() {
+			at = up.recordedAt
+		}
+		observation.observedAt, _ = sdi12RecordedAt(at, now)
+		observation.reading = &reading
+		observation.clean = writeErr == nil && written.inserted && written.deadLettered == 0
+		b.sdi12ObserveBestEffort(ctx, observation)
+	}
 	if writeErr != nil {
 		return fmt.Errorf("SDI12 write rolled back for %s: %w", up.eui, writeErr)
 	}
-	if written.deadLettered > 0 && s.warnDue("dead-letter:"+up.eui, now) {
-		log.Printf("ingest sdi12: dead-lettered %d channels for %s", written.deadLettered, up.eui)
-	}
+	b.sdi12FirstJoin(ctx, up.eui, row)
 	return nil
 }
 
-// Keep the dead letter and its receipt together without changing recipe state.
-func sdi12Reject(ctx context.Context, db *farmDB, up *sdi12Uplink, key string) error {
+// sdi12Reject is recordRejectedAcquisition: the dead letter, its receipt and a
+// due recipe observation commit together.
+func sdi12Reject(ctx context.Context, db *farmDB, up *sdi12Uplink, key string, row jsvalue.Value, observation sdi12Observation) error {
 	err := db.withImmediateTx(ctx, func(tx *farmConn) (err error) {
 		defer jsvalue.CatchConversion(&err)
 		claimed, err := sdi12Claim(ctx, tx, up.eui, key, "sdi12-rejection")
@@ -230,7 +252,13 @@ func sdi12Reject(ctx context.Context, db *farmDB, up *sdi12Uplink, key string) e
 		if err := sdi12DeadLetter(ctx, tx, eui, up.quarantine.channel, "unknown_channel", up.quarantine.raw); err != nil {
 			return err
 		}
-		return sdi12EvictQuarantine(ctx, tx)
+		if err := sdi12EvictQuarantine(ctx, tx); err != nil {
+			return err
+		}
+		if !sdi12ShouldObserve(row) {
+			return nil
+		}
+		return sdi12ObserveTx(ctx, tx, observation)
 	})
 	if err != nil {
 		return errors.Join(fmt.Errorf("SDI12 quarantine rolled back for %s", up.eui), err)

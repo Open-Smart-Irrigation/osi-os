@@ -47,6 +47,12 @@ type commandPollResult struct {
 	peer dispatchPeer
 	outboxResult
 	normal, workStatus []jsvalue.Value
+	// sources keeps each ordinary command as the cloud sent it, for the
+	// bound validator, which must not read the merged item.
+	sources []jsvalue.Value
+	// fence is this poll's generation; its commands are fenced by an
+	// account change only (jobFence.accountCurrent).
+	fence jobFence
 }
 
 func commandFirst(values ...jsvalue.Value) jsvalue.Value {
@@ -110,11 +116,7 @@ func (b *backend) runCommandPoll(ctx context.Context, tr http.RoundTripper, cloc
 		return result, nil
 	}
 	d := &b.outboxDelivery
-	gen := d.claim(clock(), false)
-	if gen == 0 {
-		return result, nil
-	}
-	defer d.release(gen, &result.outboxResult)
+	fence := b.fences.start("sync-pending-commands")
 	var target refreshTarget
 	err = b.db.withReadSnapshot(ctx, func(db farmReadQueries) error {
 		var e error
@@ -124,10 +126,7 @@ func (b *backend) runCommandPoll(ctx context.Context, tr http.RoundTripper, cloc
 	if err != nil || target.peer.token == "" {
 		return result, err
 	}
-	d.mu.Lock()
-	active := d.generation == gen
-	d.mu.Unlock()
-	if !active || diagnosticRestartPending() {
+	if !fence.current() || diagnosticRestartPending() {
 		return result, nil
 	}
 	code, body := syncJSONRequest(ctx, tr, http.MethodGet, commandEndpoint(target, "/pending-commands"), target.peer.token, nil, true)
@@ -135,7 +134,7 @@ func (b *backend) runCommandPoll(ctx context.Context, tr http.RoundTripper, cloc
 	defer b.writes.RUnlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.generation != gen {
+	if !fence.current() {
 		return result, nil
 	}
 	current, err := readRefreshTarget(ctx, b.db)
@@ -158,7 +157,7 @@ func (b *backend) runCommandPoll(ctx context.Context, tr http.RoundTripper, cloc
 	for _, cmd := range body.List {
 		payload, e := pendingEnvelope(cmd)
 		if e != nil {
-			result.normal, result.workStatus = nil, nil
+			result.normal, result.workStatus, result.sources = nil, nil, nil
 			result.patch = d.commands.failure(at, source, "Unexpected pending command response", -1)
 			return result, nil
 		}
@@ -166,10 +165,11 @@ func (b *backend) runCommandPoll(ctx context.Context, tr http.RoundTripper, cloc
 			result.workStatus = append(result.workStatus, payload)
 		} else {
 			result.normal = append(result.normal, payload)
+			result.sources = append(result.sources, cmd)
 		}
 	}
 	stamp := jsdate.ISOString(at)
-	result.peer = dispatchPeerOf(target)
+	result.peer, result.fence = dispatchPeerOf(target), fence
 	d.commands.at, d.commands.count = stamp, len(body.List)
 	result.patch = jsvalue.Obj(jsvalue.Property("lastPendingCommandPollSuccessAt", jsvalue.Str(stamp)), jsvalue.Property("lastPendingCommandCount", jsvalue.Num(float64(len(body.List)))), jsvalue.Property("updatedAt", jsvalue.Str(stamp)))
 	previous := d.commands.lastError

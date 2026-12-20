@@ -1,0 +1,125 @@
+{
+  "name": "item8c-sensor-downlinks-nosensors",
+  "description": "Item 8c with CHIRPSTACK_APP_SENSORS empty on both sides (record with OSI_ORACLE_NODE=edge/harness/scenarios/dispatch/oracle-nosensors-node.sh; replay Go through a wrapper that runs `env CHIRPSTACK_APP_SENSORS= <osi-edge> \"$@\"`): every route answers 503 after its body check and before the device lookup, and nothing is written or sent.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed-sensors",
+      "why": "the farmer's LSN50, Kiwi and Clover in the farmer's zone; a neighbour's LSN50 in that zone and one without a zone; a deleted LSN50",
+      "sql": "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES (2,'neighbour','synthetic-unused','2026-11-20T00:00:00.000Z','admin','5d1e0000-0000-4000-8000-0000000000c2'); INSERT INTO irrigation_zones(id,user_id,name,zone_uuid,gateway_device_eui,timezone,sync_version,updated_at) VALUES (1,1,'Sensor zone','5d1e0000-0000-4000-8000-0000000000c1','0016C001F1000001','UTC',1,'2026-11-20T00:00:00.000Z'); INSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,created_at,updated_at,claimed_at,chirpstack_app_id,deleted_at) VALUES ('A840410000000011','LSN50','DRAGINO_LSN50',1,1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app',NULL), ('A840410000000012','Kiwi','KIWI_SENSOR',1,1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app',NULL), ('A840410000000013','Clover','TEKTELIC_CLOVER',1,1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app',NULL), ('A840410000000014','Neighbour LSN50','DRAGINO_LSN50',2,1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app',NULL), ('A840410000000015','Neighbour LSN50 unzoned','DRAGINO_LSN50',2,NULL,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app',NULL), ('A840410000000016','Deleted LSN50','DRAGINO_LSN50',1,1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app','2026-11-21T00:00:00.000Z')"
+    },
+    {
+      "id": "nosensors-no-bearer",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/mode",
+        "body": {
+          "mode": "MOD2"
+        }
+      }
+    },
+    {
+      "id": "nosensors-mode-invalid",
+      "why": "the body check comes before the application check",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": "MOD0"
+        }
+      }
+    },
+    {
+      "id": "nosensors-mode",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/mode",
+        "auth": "token",
+        "body": {
+          "mode": "MOD2"
+        }
+      }
+    },
+    {
+      "id": "nosensors-unknown",
+      "why": "the application check comes before the device lookup",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A8404100000000FF/lsn50/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 5
+        }
+      }
+    },
+    {
+      "id": "nosensors-interrupt",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/interrupt-mode",
+        "auth": "token",
+        "body": {
+          "mode": 1
+        }
+      }
+    },
+    {
+      "id": "nosensors-warmup",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000011/lsn50/5v-warmup",
+        "auth": "token",
+        "body": {
+          "milliseconds": 5
+        }
+      }
+    },
+    {
+      "id": "nosensors-kiwi-interval",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000012/kiwi/interval",
+        "auth": "token",
+        "body": {
+          "minutes": 5
+        }
+      }
+    },
+    {
+      "id": "nosensors-kiwi-enable",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000012/kiwi/temperature-humidity/enable",
+        "auth": "token",
+        "body": {
+          "minutes": 5
+        }
+      }
+    }
+  ]
+}

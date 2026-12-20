@@ -66,11 +66,15 @@ func (b *backend) recordValvePlan(ctx context.Context, eui, fallback string, gen
 		return 0, jsvalue.Value{}, err
 	}
 	if !conditional {
-		return b.queueFixedSnapshot(ctx, eui, fallback, now, jsvalue.Value{}, b.recordPlanFlush, b.recordValve)
+		return b.queueFixedSnapshot(ctx, eui, fallback, now, jsvalue.Value{}, b.planFlush(), b.recordValve)
 	}
 	reason := "conversion"
 	if generationChanged {
 		reason = "resend"
+	}
+	if b.recordValve == nil {
+		count, err := b.compileConditionalClear(ctx, eui, reason, now, true)
+		return count, jsvalue.Value{}, err
 	}
 	count, err := b.prepareValveClear(ctx, eui, reason, now, func(control jsvalue.Value, frames []planPush) error {
 		return b.recordPreparedClear(ctx, eui, control, frames, now)
@@ -141,7 +145,7 @@ func (b *backend) recordSchedulerStatus(ctx context.Context, eui, fallback strin
 		}
 	}
 	if !conditional && invalid == nil {
-		_, _, err = b.queueFixedSnapshot(ctx, eui, fallback, now, patch, b.recordPlanFlush, b.recordValve)
+		_, _, err = b.queueFixedSnapshot(ctx, eui, fallback, now, patch, b.planFlush(), b.recordValve)
 		return err
 	}
 	// Pausing an invalid program or a conditional valve must never flush
@@ -156,7 +160,8 @@ func (b *backend) recordSchedulerStatus(ctx context.Context, eui, fallback strin
 	if _, err = tx.ExecContext(ctx, "UPDATE valve_schedule_pushes SET state='SUPERSEDED' WHERE UPPER(device_eui)=? AND state='QUEUED' AND purpose='SCHEDULER_STATUS'", eui); err != nil {
 		return err
 	}
-	if _, err = insertPlanPushes(ctx, tx, eui, frames, jsvalue.Value{}); err != nil {
+	ids, err := insertPlanPushes(ctx, tx, eui, frames, jsvalue.Value{})
+	if err != nil {
 		return err
 	}
 	if err = writeValveSettings(ctx, tx, eui, patch); err != nil {
@@ -165,5 +170,38 @@ func (b *backend) recordSchedulerStatus(ctx context.Context, eui, fallback strin
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return b.recordValve(eui, "status", frames)
+	if b.recordValve != nil {
+		return b.recordValve(eui, "status", frames)
+	}
+	pushes, err := requiredPlanRows(ctx, b.db, eui, jsvalue.Arr(ids...))
+	if err != nil {
+		return err
+	}
+	return b.sendPlanStatusRows(ctx, eui, pushes)
+}
+
+// planFlush is the queue flush of a fixed snapshot: the injected recorder on
+// a disposable backend, otherwise the ChirpStack queue itself.
+func (b *backend) planFlush() func(context.Context, string, string, time.Time) (planFlushResult, error) {
+	if b.recordValve != nil {
+		return b.recordPlanFlush
+	}
+	return b.flushPlanQueue
+}
+
+// sendPlanStatusRows sends a status-only push at once, as push.js sendRows
+// does for a valve in conditional mode or with an invalid program. It never
+// flushes the queue. The caller holds the valve writer.
+func (b *backend) sendPlanStatusRows(ctx context.Context, eui string, rows []jsvalue.Value) error {
+	radio, err := openValveRadioLazy()
+	if err != nil {
+		return scheduleRefusal(503, "transport_uncertain", "Valve transport did not confirm the write")
+	}
+	defer radio.conn.Close()
+	for _, row := range rows {
+		if phase, problem := enqueuePlanPush(ctx, b, radio, eui, row); phase != "ACCEPTED" {
+			return planSendFailure(row, phase, problem)
+		}
+	}
+	return nil
 }

@@ -1,0 +1,769 @@
+{
+  "schema": "osi-node-inventory-gaps/2",
+  "version": 15,
+  "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
+  "pins": {
+    "node": {
+      "repo": "osi-os",
+      "branch": "main",
+      "commit": "de8abaa01c6bae12f8f4c4ce1e9cb9fcb5ba0daf",
+      "path": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json",
+      "blob": "30869103903d84d2b872883557db6fbee2d05495",
+      "sha256": "8867690a1cda7bd116e12eb66920048cdccc96448d40fc723b1d687ce0154d1f",
+      "counts": {
+        "httpNodes": 157,
+        "httpPairs": 157,
+        "httpNonOptions": 147,
+        "httpLive": 156,
+        "httpLiveOptions": 10,
+        "httpLiveNonOptions": 146,
+        "injectNodes": 34,
+        "injectLive": 30,
+        "injectRecurring": 23,
+        "injectOnce": 6,
+        "injectManual": 1,
+        "mqttIn": 10,
+        "mqttInLive": 9,
+        "mqttOut": 14,
+        "mqttOutLive": 12
+      },
+      "referencePin": "edge/reference.pin"
+    },
+    "go": {
+      "commit": "2bd255ff618ef436d8fecf415642c1a10b4f88b9",
+      "root": "edge/go",
+      "note": "measured from git objects (git archive of this commit), not a working tree. Go registration code is unchanged since the draft measurement at 5e94ba49: git diff 5e94ba49 2bd255ff6 -- edge/go has no register, lookupIn, Subscribe or ingest.Handle line. A later Go tree may close gaps, which the ratchet reports as stale entries"
+    }
+  },
+  "plan": {
+    "source": "Go 1.0 engineering plan v2 (2026-12-18)",
+    "httpRoutes": 147,
+    "recurringInjects": 24,
+    "reconcile": "147 = http-in nodes without OPTIONS, the disabled Field testing GET /download-fieldtest included; 146 are enabled; with the 10 enabled OPTIONS nodes 156 are enabled; 157 http-in nodes in all, each a distinct method/path pair. Plan v2 counted 24 recurring injects on main; at the pin the 06:00 Schedule time inject fires once at start-up and arms its own 06:00 run (#821), so 23 recur, 6 fire once and 1 is manual: 30 enabled of 34"
+  },
+  "holds": {
+    "rul.0003": "EB17/CL11 Field Journal and attachments stay hidden/disabled (ENABLED=false) through 1.0",
+    "rul.0005": "#790 deferred 1.1 surfaces (full UC512 control) and the routes removed by #790 stay unreachable in 0.9 (Node-RED) and 1.0 (Go)"
+  },
+  "removed": {
+    "hold": "rul.0005",
+    "commit": "0403eeab9d239a6dd1969477a999efbf96629f7d",
+    "note": "The board counts seven of the 108 planning routes. The full #790 diff (0403eeab) removes nine enabled method/path pairs on six paths. Both counts are correct for their scope, and holding all nine is the correct superset. No enabled HTTP input in the pinned flows or Go route in either build (stock or eventtrace) may match a removed pair. A colon-prefixed segment matches any segment.",
+    "pairs": [
+      {
+        "method": "GET",
+        "path": "/api/history/zones/:zoneId/cards/:cardId/advanced",
+        "node": "history-zone-card-advanced-http"
+      },
+      {
+        "method": "GET",
+        "path": "/api/history/gateways/:gatewayEui/cards/:cardId/advanced",
+        "node": "history-gateway-card-advanced-http"
+      },
+      {
+        "method": "GET",
+        "path": "/api/history/workspaces",
+        "node": "history-workspaces-get-http"
+      },
+      {
+        "method": "POST",
+        "path": "/api/history/workspaces",
+        "node": "history-workspaces-post-http"
+      },
+      {
+        "method": "PUT",
+        "path": "/api/history/workspaces/:id",
+        "node": "history-workspaces-put-http"
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/history/workspaces/:id",
+        "node": "history-workspaces-delete-http"
+      },
+      {
+        "method": "GET",
+        "path": "/api/analysis/views",
+        "node": "analysis-views-get-http"
+      },
+      {
+        "method": "POST",
+        "path": "/api/analysis/views",
+        "node": "analysis-views-post-http"
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/analysis/views/:id",
+        "node": "analysis-views-delete-http"
+      }
+    ]
+  },
+  "traces": {
+    "_comment": "Once and manual injects and the live MQTT consumers, each traced to its effects. node: a Node-RED node wired downstream of the source at the pin. go: anchors in stock Go that perform the same effect (file:line and a text that must occur in that file, comments removed; the line is for the reader). An effect with go [] is a gap and must be listed. A consumer effect also needs the stock subscription to its topic (edge/go/internal/ingest/ingest.go:142).",
+    "4b7b6d3b8d1f0d31": {
+      "family": "inject",
+      "effects": [
+        {
+          "key": "arm-daily-0600",
+          "node": "a0a61f4b7dca1c2e",
+          "effect": "carries the dailyTick marker: osi-daily-scheduler buildZonesQuery (index.js:429-448 at the pin) arms the 06:00 run in the saved gateway time zone and evaluates nothing at start-up",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/daily_schedule.go:21",
+              "text": "registerCalendarTimer(\"daily-schedule-0600\", nextDailySchedule, (*backend).dailyScheduleTick)"
+            }
+          ]
+        }
+      ]
+    },
+    "0bf07186b7b68dad": {
+      "family": "inject",
+      "effects": [
+        {
+          "key": "run-schedule-now",
+          "node": "a0a61f4b7dca1c2e",
+          "effect": "no dailyTick marker, so buildZonesQuery evaluates the enabled schedules at once (Build zones query to Decide + build actuator cmd). Only the Node-RED editor can press it and settings.js closes the editor (httpAdminRoot: false); Go runs the same evaluation in dailyScheduleTick, which only its calendar timer and the test hook fire",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/daily_schedule.go:21",
+              "text": "registerCalendarTimer(\"daily-schedule-0600\", nextDailySchedule, (*backend).dailyScheduleTick)"
+            }
+          ]
+        }
+      ]
+    },
+    "5418993be3e20771": {
+      "family": "inject",
+      "effects": [
+        {
+          "key": "foreign-keys-on",
+          "node": "49d2332890472f7f",
+          "effect": "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000 on the flows sqlite connection (result only to debug node 1cd3552bbb7e9ef7)",
+          "go": [
+            {
+              "at": "edge/go/internal/store/store.go:40",
+              "text": "{\"foreign_keys\", \"ON\"},"
+            },
+            {
+              "at": "edge/go/internal/store/store.go:41",
+              "text": "{\"busy_timeout\", \"5000\"},"
+            }
+          ]
+        }
+      ]
+    },
+    "28b7e747d740b31d": {
+      "family": "inject",
+      "effects": [
+        {
+          "key": "foreign-keys-read",
+          "node": "b8b8a676fdeea7cb",
+          "effect": "reads PRAGMA foreign_keys into debug node 9d301fa28121623e (editor sidebar only, nothing stored); Go opens every writer connection with foreign_keys ON",
+          "go": [
+            {
+              "at": "edge/go/internal/store/store.go:40",
+              "text": "{\"foreign_keys\", \"ON\"},"
+            }
+          ]
+        }
+      ]
+    },
+    "crash-loop-startup-inject": {
+      "family": "inject",
+      "effects": [
+        {
+          "key": "crash-loop-count",
+          "node": "crash-loop-register-fn",
+          "effect": "osiHealth.registerStartup() counts start-ups for crash-loop detection and marks a crash loop",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:100",
+              "text": "defer productionCrashLoop.arm(ctx, b.testHooks)()"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/crash_loop.go:145",
+              "text": "err = os.Rename(tmp, file)"
+            }
+          ]
+        }
+      ]
+    },
+    "sync-init-inject": {
+      "family": "inject",
+      "effects": [
+        {
+          "key": "sync-init-schema",
+          "node": "sync-init-fn",
+          "effect": "Sync Init Schema + Triggers: the frozen boot DDL and triggers run on every start-up (AGENTS.md, Boot-DDL freeze)",
+          "go": []
+        }
+      ]
+    },
+    "cmd-type-registry-trigger": {
+      "family": "inject",
+      "effects": [
+        {
+          "key": "command-type-registry",
+          "node": "cmd-type-registry",
+          "effect": "loads COMMAND_TYPES, the accepted cloud command types and their dispatch targets, for the cloud command router",
+          "go": []
+        }
+      ]
+    },
+    "e73a11a2a36aab22": {
+      "family": "mqtt-in",
+      "effects": [
+        {
+          "key": "kiwi-store",
+          "node": "81c98fb07344a787",
+          "effect": "Process Data to Build SQL INSERT: stores Kiwi and Clover uplinks",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:119",
+              "text": "b.ingest.Handle(\"kiwi\","
+            }
+          ]
+        },
+        {
+          "key": "strega-store",
+          "node": "strega-process-fn",
+          "effect": "Process STREGA to Persist STREGA Uplink: stores STREGA valve uplinks",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_uplink.go:22",
+              "text": "registerUplink(\"strega\", (*backend).ingestSTREGA)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:138",
+              "text": "b.ingest.HandleDeferred(valveUplink.name,"
+            }
+          ]
+        },
+        {
+          "key": "agroscope-forward",
+          "node": "agroscope-forward-fn",
+          "effect": "forwards dendrometer and LSN50 uplinks to the Agroscope IoT broker (agroscope-mqtt-out) when AGROSCOPE_FORWARD_ENABLED is set (UCI osi-server.cloud.agroscope_forward_enabled, off unless set)",
+          "go": []
+        }
+      ]
+    },
+    "c6e0b5d8f9237a41": {
+      "family": "mqtt-in",
+      "effects": [
+        {
+          "key": "radio-capture",
+          "node": "radio-capture-fn",
+          "effect": "Capture Radio Observations: stores the radio metadata of every uplink",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:135",
+              "text": "b.ingest.Handle(\"radio\","
+            }
+          ]
+        },
+        {
+          "key": "field-tester-reply",
+          "node": "radio-capture-fn",
+          "effect": "Capture Radio Observations also answers a RAK10701 field tester: radio.fieldtester.enqueueReplyOnce queues an fPort 2 downlink (cs.enqueueDownlink) and records its radio-reply receipt",
+          "go": []
+        }
+      ]
+    },
+    "983d2de5486eeb4d": {
+      "family": "mqtt-in",
+      "effects": [
+        {
+          "key": "telemetry-kiwi",
+          "node": "8809bb5239dfb3d4",
+          "effect": "Build Telemetry, account guard, Telemetry to Cloud (devices/<eui>/telemetry) for Kiwi-like profiles; Go publishes only once linked (b.cloud, kiwi_telemetry.go:15)",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:136",
+              "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
+            }
+          ]
+        },
+        {
+          "key": "telemetry-sdi12",
+          "node": "8809bb5239dfb3d4",
+          "effect": "Build Telemetry sends DRAGINO_SDI12 readings without WATERMARK values to devices/<eui>/telemetry. Go requires the MQTT password and no pending account or identity work.",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:142",
+              "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/kiwi_telemetry.go:74",
+              "text": "return \"DRAGINO_SDI12\""
+            }
+          ]
+        },
+        {
+          "key": "telemetry-strega",
+          "node": "8809bb5239dfb3d4",
+          "effect": "Build Telemetry publishes STREGA_VALVE uplinks (state, battery, environment, alarms) to devices/<eui>/telemetry",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:150",
+              "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/kiwi_telemetry_lsn50.go:176",
+              "text": "func stregaTelemetry(event, info jsvalue.Value, now time.Time) (string, jsvalue.Value) {"
+            }
+          ]
+        },
+        {
+          "key": "telemetry-lsn50",
+          "node": "8809bb5239dfb3d4",
+          "effect": "Build Telemetry publishes LSN50 uplinks with dendrometer and Chameleon fields to devices/<eui>/telemetry, excluding LSN50 fPort 11 and unread Chameleon IM6 V3 frames",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:150",
+              "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/kiwi_telemetry_lsn50.go:34",
+              "text": "if event.Get(\"fPort\").MustNumber() == 11 || frame.unreadChameleonV3() {"
+            }
+          ]
+        }
+      ]
+    },
+    "lsn50-mqtt-in": {
+      "family": "mqtt-in",
+      "effects": [
+        {
+          "key": "lsn50-store",
+          "node": "460e0bfd95f89e67",
+          "effect": "Decode LSN50, Read Device Config, Apply Config, LSN50 Normalize + Write: stores LSN50 uplinks and their unknown_channel dead letters",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:134",
+              "text": "b.ingest.Handle(\"lsn50\", func(ctx context.Context, u ingest.Uplink) error { return lsn50.handle(b, ctx, u) })"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/lsn50_uplink.go:148",
+              "text": "func lsn50DeadLetter(ctx context.Context, tx *farmConn, eui string, mod9 bool) error {"
+            }
+          ]
+        },
+        {
+          "key": "chameleon-store",
+          "node": "chameleon-readings-insert-fn",
+          "effect": "Insert Chameleon Reading: the raw Chameleon mirror row",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:134",
+              "text": "b.ingest.Handle(\"lsn50\", func(ctx context.Context, u ingest.Uplink) error { return lsn50.handle(b, ctx, u) })"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/lsn50_chameleon.go:207",
+              "text": "INSERT INTO chameleon_readings"
+            }
+          ]
+        },
+        {
+          "key": "watermark-ingest",
+          "node": "watermark-ingest-fn",
+          "effect": "WATERMARK Ingest (watermark-helper) and its cloud telemetry through the account guard to Telemetry to Cloud",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:136",
+              "text": "b.ingest.Handle(\"watermark\","
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/watermark_ingest.go:227",
+              "text": "INSERT INTO watermark_readings ("
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/watermark_ingest.go:100",
+              "text": "b.cloud.Publish(topic, contact)"
+            }
+          ]
+        }
+      ]
+    },
+    "s2120-mqtt-in": {
+      "family": "mqtt-in",
+      "effects": [
+        {
+          "key": "s2120-store",
+          "node": "s2120-ingest-fn",
+          "effect": "Ingest S2120: stores SenseCAP S2120 weather station uplinks",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:120",
+              "text": "b.ingest.Handle(\"s2120\","
+            }
+          ]
+        }
+      ]
+    },
+    "lorain-mqtt-in": {
+      "family": "mqtt-in",
+      "effects": [
+        {
+          "key": "lorain-store",
+          "node": "lorain-ingest-fn",
+          "effect": "Ingest LoRain: stores LoRain rain observations",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:121",
+              "text": "b.ingest.Handle(\"lorain\","
+            }
+          ]
+        },
+        {
+          "key": "config-query",
+          "node": "lorain-config-query-out",
+          "effect": "sends the LoRain configuration query downlink (FPort 2) to ChirpStack",
+          "go": []
+        }
+      ]
+    },
+    "c571729fb2943059": {
+      "family": "mqtt-in",
+      "effects": [
+        {
+          "key": "uc512-store",
+          "node": "6b28e0d879808dd9",
+          "effect": "UC512 Normalize + Write: stores Milesight UC512 uplinks through device-writer",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:138",
+              "text": "b.ingest.Handle(\"uc512\","
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/uc512_ingest.go:118",
+              "text": "\"INSERT INTO device_data (\""
+            }
+          ]
+        }
+      ]
+    },
+    "sdi12-mqtt-in": {
+      "family": "mqtt-in",
+      "effects": [
+        {
+          "key": "sdi12-store",
+          "node": "sdi12-write-fn",
+          "effect": "SDI12 Gate + Decode, Read SDI12 Config, SDI12 Normalize + Write: stores SDI-12 readings",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:127",
+              "text": "b.ingest.Handle(\"sdi12\","
+            }
+          ]
+        },
+        {
+          "key": "identify-reply",
+          "node": "sdi12-identify-fn",
+          "effect": "FPort 100 identify replies (sdi12-commissioning handleIdentifyReply): discovery advances to Identify and sends its downlink to the local ChirpStack broker; an Identify reply sets the probe profile or unmatched",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/sdi12_ingest.go:116",
+              "text": "return s.identifyReply(b, ctx, up, now)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/sdi12_identify.go:162",
+              "text": "b.ingest.Publish(topic, []byte(payload))"
+            }
+          ]
+        },
+        {
+          "key": "first-join-identify",
+          "node": "sdi12-firstjoin-link-out",
+          "effect": "sdi12-write-fn links an unconfigured Sentek probe's first stored reading to the identify trigger (link out sdi12-firstjoin-link-out, where the wired trace ends), which starts discovery",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/sdi12_ingest.go:238",
+              "text": "b.sdi12FirstJoin(ctx, up.eui, row)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/sdi12_identify.go:323",
+              "text": "b.sdi12TriggerFromUplink(ctx, jsvalue.Upper(eui), app, nil)"
+            }
+          ]
+        }
+      ]
+    },
+    "valve-ack-mqtt-in": {
+      "family": "mqtt-in",
+      "effects": [
+        {
+          "key": "ack-ledger",
+          "node": "valve-ack-fn",
+          "effect": "Valve ACK ledger: records STREGA acknowledgements",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_uplink.go:58",
+              "text": "ackErr := b.recordValveACK(ctx, event, uplink.Received)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_uplink.go:22",
+              "text": "registerUplink(\"strega\", (*backend).ingestSTREGA)"
+            }
+          ]
+        },
+        {
+          "key": "plan-push",
+          "node": "valve-push-mqtt-out",
+          "effect": "second output of Valve ACK ledger: plan downlinks (planPushMessages) to ChirpStack after an acknowledgement. Go: after the ACK commits, a GEN2 valve reconciles its generation (reconcileValveACKProfile, reconcileValveGeneration); a pending fixed transition flushes the plan queue and enqueues each plan push (sendFixedValveTransition, flushPlanQueue, enqueuePlanPush)",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_ack.go:197",
+              "text": "b.reconcileValveACKProfile(ctx, eui, event)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_ack.go:367",
+              "text": "if err := b.reconcileValveGeneration(ctx, eui, current); err != nil {"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_plan_generation.go:95",
+              "text": "return b.sendFixedValveTransition(ctx, eui, transition, now)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_plan_generation.go:243",
+              "text": "flush, err := b.flushPlanQueue(ctx, eui, \"fixed_generation_transition\", now)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/valve_plan_generation.go:268",
+              "text": "if _, err := enqueuePlanPush(ctx, b, radio, eui, row); err != nil {"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "findings": [],
+  "gaps": [
+    {
+      "id": "http OPTIONS /api/*",
+      "family": "http",
+      "category": "unresolved",
+      "node": "device-options-http",
+      "source": "flows.json#device-options-http (Device Management)",
+      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
+      "plan": "not an item of plan v2"
+    },
+    {
+      "id": "http OPTIONS /api/dendrometer/*",
+      "family": "http",
+      "category": "unresolved",
+      "node": "dendro-cors-http",
+      "source": "flows.json#dendro-cors-http (Dendrometer Analytics)",
+      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
+      "plan": "not an item of plan v2"
+    },
+    {
+      "id": "http OPTIONS /api/irrigation-zones/:zone_id/config",
+      "family": "http",
+      "category": "unresolved",
+      "node": "zone-config-cors-http",
+      "source": "flows.json#zone-config-cors-http (Dendrometer Analytics)",
+      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
+      "plan": "not an item of plan v2"
+    },
+    {
+      "id": "http OPTIONS /api/irrigation-zones/:zone_id/location",
+      "family": "http",
+      "category": "unresolved",
+      "node": "dendro-location-cors-http",
+      "source": "flows.json#dendro-location-cors-http (Dendrometer Analytics)",
+      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
+      "plan": "not an item of plan v2"
+    },
+    {
+      "id": "http OPTIONS /api/irrigation-zones/:zone_id/recommendations",
+      "family": "http",
+      "category": "unresolved",
+      "node": "dendro-zone-cors-http",
+      "source": "flows.json#dendro-zone-cors-http (Dendrometer Analytics)",
+      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
+      "plan": "not an item of plan v2"
+    },
+    {
+      "id": "http OPTIONS /api/system/*",
+      "family": "http",
+      "category": "unresolved",
+      "node": "sys-cors-in",
+      "source": "flows.json#sys-cors-in (System Admin)",
+      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
+      "plan": "not an item of plan v2"
+    },
+    {
+      "id": "http OPTIONS /auth/*",
+      "family": "http",
+      "category": "unresolved",
+      "node": "auth-options-http",
+      "source": "flows.json#auth-options-http (Authentication)",
+      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
+      "plan": "not an item of plan v2"
+    },
+    {
+      "id": "timer weather-provider-tick",
+      "family": "timer",
+      "category": "missing",
+      "node": "weather-provider-tick",
+      "source": "flows.json#weather-provider-tick (Dendrometer Analytics)",
+      "reason": "no production Go timer fires this inject (every 1800 s): no registerTimer or registerCalendarTimer of this name in stock Go at 2bd255ff6 and no edge/harness/timers.json entry maps one to it",
+      "plan": "item 11: support delivery timer, weather provider tick"
+    },
+    {
+      "id": "timer journal-v2-replication-tick",
+      "family": "timer",
+      "category": "hold",
+      "node": "journal-v2-replication-tick",
+      "source": "flows.json#journal-v2-replication-tick (Journal V2 Replication)",
+      "reason": "no production Go timer; Field Journal V2 replication stays off through 1.0 (the Node-RED worker returns when journalModuleEnabled is false: conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-journal-replication/index.js:1214 at the pinned commit)",
+      "plan": "held (rul.0003), no item",
+      "hold": "rul.0003"
+    },
+    {
+      "id": "mqtt-out #delete-device-valve-mqtt-out",
+      "family": "mqtt",
+      "category": "unresolved",
+      "node": "delete-device-valve-mqtt-out",
+      "source": "flows.json#delete-device-valve-mqtt-out (Device Management)",
+      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"Valve clearing downlinks -> ChirpStack (unclaim)\"); its Go counterpart is not determined by this check. Item 10 evidence: the node is reached only through output 1 of delete-device-unlink (delete-device-unlink -> delete-device-db -> delete-device-response -> delete-device-valve-cleanup-fn output 2), and every return of delete-device-unlink and of routes.js deviceUnclaim (lines 1288, 1296, 1309 and 1315 at de8abaa0) is [null, msg], so 0.9 never runs it; the valve clears of a local unclaim go through the lifecycle transport, as in Go (device_delete.go unclaimAnswer)"
+    },
+    {
+      "id": "mqtt-out #244a39f37fe623c1",
+      "family": "mqtt",
+      "category": "unresolved",
+      "node": "244a39f37fe623c1",
+      "source": "flows.json#244a39f37fe623c1 (Actuator_STREGA)",
+      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"MQTT to ChirpStack\"); its Go counterpart is not determined by this check"
+    },
+    {
+      "id": "mqtt-out #d769e9face3844d5",
+      "family": "mqtt",
+      "category": "unresolved",
+      "node": "d769e9face3844d5",
+      "source": "flows.json#d769e9face3844d5 (OSI-Server Cloud Integration)",
+      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker OSI Cloud Broker ${OSI_CLOUD_BROKER_URL}:443; node \"Heartbeat → Cloud\"); its Go counterpart is not determined by this check"
+    },
+    {
+      "id": "mqtt-out #9b38464d56b05ae0",
+      "family": "mqtt",
+      "category": "unresolved",
+      "node": "9b38464d56b05ae0",
+      "source": "flows.json#9b38464d56b05ae0 (OSI-Server Cloud Integration)",
+      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker OSI Cloud Broker ${OSI_CLOUD_BROKER_URL}:443; node \"Telemetry → Cloud\"); its Go counterpart is not determined by this check"
+    },
+    {
+      "id": "mqtt-out #d83e38164efbb860",
+      "family": "mqtt",
+      "category": "unresolved",
+      "node": "d83e38164efbb860",
+      "source": "flows.json#d83e38164efbb860 (OSI-Server Cloud Integration)",
+      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker OSI Cloud Broker ${OSI_CLOUD_BROKER_URL}:443; node \"Schedule ACK → Cloud\"); its Go counterpart is not determined by this check"
+    },
+    {
+      "id": "mqtt-out #c338bc61bee49337",
+      "family": "mqtt",
+      "category": "unresolved",
+      "node": "c338bc61bee49337",
+      "source": "flows.json#c338bc61bee49337 (OSI-Server Cloud Integration)",
+      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker OSI Cloud Broker ${OSI_CLOUD_BROKER_URL}:443; node \"Status → Cloud\"); its Go counterpart is not determined by this check"
+    },
+    {
+      "id": "mqtt-out #9d5e3035c3d069c4",
+      "family": "mqtt",
+      "category": "unresolved",
+      "node": "9d5e3035c3d069c4",
+      "source": "flows.json#9d5e3035c3d069c4 (OSI-Server Cloud Integration)",
+      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker OSI Cloud Broker ${OSI_CLOUD_BROKER_URL}:443; node \"Command ACK → Cloud\"); its Go counterpart is not determined by this check"
+    },
+    {
+      "id": "mqtt-out #lorain-config-query-out",
+      "family": "mqtt",
+      "category": "unresolved",
+      "node": "lorain-config-query-out",
+      "source": "flows.json#lorain-config-query-out (Sensor_LORAIN)",
+      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"LoRain config query to ChirpStack\"); its Go counterpart is not determined by this check"
+    },
+    {
+      "id": "mqtt-out #agroscope-mqtt-out",
+      "family": "mqtt",
+      "category": "unresolved",
+      "node": "agroscope-mqtt-out",
+      "source": "flows.json#agroscope-mqtt-out (Sensor_KIWI)",
+      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker Agroscope IoT Broker 127.0.0.1:1883; node \"Dendro to Agroscope IoT\"); its Go counterpart is not determined by this check"
+    },
+    {
+      "id": "mqtt-out #sdi12-identify-mqtt-out",
+      "family": "mqtt",
+      "category": "unresolved",
+      "node": "sdi12-identify-mqtt-out",
+      "source": "flows.json#sdi12-identify-mqtt-out (Sensor_SDI12)",
+      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"MQTT to ChirpStack\"); its Go counterpart is not determined by this check"
+    },
+    {
+      "id": "mqtt-out #valve-push-mqtt-out",
+      "family": "mqtt",
+      "category": "unresolved",
+      "node": "valve-push-mqtt-out",
+      "source": "flows.json#valve-push-mqtt-out (Valve Control)",
+      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"Valve plan downlinks → ChirpStack\"); its Go counterpart is not determined by this check"
+    },
+    {
+      "id": "mqtt-out #9fae49d9ba22b793",
+      "family": "mqtt",
+      "category": "unresolved",
+      "node": "9fae49d9ba22b793",
+      "source": "flows.json#9fae49d9ba22b793 (OSI-Server Cloud Integration)",
+      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"Valve plan downlinks -> ChirpStack (cloud cmd)\"); its Go counterpart is not determined by this check"
+    },
+    {
+      "id": "inject #sync-init-inject sync-init-schema",
+      "family": "inject",
+      "category": "missing",
+      "node": "sync-init-inject",
+      "effectNode": "sync-init-fn",
+      "source": "flows.json#sync-init-inject (OSI-Server Cloud Integration)",
+      "reason": "Go applies no boot DDL; the start-up provider that creates or imports the database is nil (edge/go/cmd/osi-edge/farm_boot.go:31, productionFarmBoot)",
+      "plan": "item 2: start-up"
+    },
+    {
+      "id": "inject #cmd-type-registry-trigger command-type-registry",
+      "family": "inject",
+      "category": "missing",
+      "node": "cmd-type-registry-trigger",
+      "effectNode": "cmd-type-registry",
+      "source": "flows.json#cmd-type-registry-trigger (System Admin)",
+      "reason": "no Go cloud command dispatcher yet: no command type registry in stock Go at 2bd255ff6",
+      "plan": "item 5: cloud command dispatcher"
+    },
+    {
+      "id": "mqtt-in #e73a11a2a36aab22 agroscope-forward",
+      "family": "mqtt-in",
+      "category": "missing",
+      "node": "e73a11a2a36aab22",
+      "effectNode": "agroscope-forward-fn",
+      "source": "flows.json#e73a11a2a36aab22 (Sensor_KIWI)",
+      "reason": "no Go code forwards to the Agroscope broker: no agroscope publisher in stock Go at 2bd255ff6",
+      "plan": "not an item of plan v2"
+    },
+    {
+      "id": "mqtt-in #c6e0b5d8f9237a41 field-tester-reply",
+      "family": "mqtt-in",
+      "category": "missing",
+      "node": "c6e0b5d8f9237a41",
+      "effectNode": "radio-capture-fn",
+      "source": "flows.json#c6e0b5d8f9237a41 (Radio observations)",
+      "reason": "Go captures the radio metadata but sends no field tester reply: edge/go/cmd/osi-edge/radio_ingest.go:5-7 says the fPort 2 downlink and its radio-reply receipt are not ported and the handler sends nothing",
+      "plan": "not an item of plan v2"
+    },
+    {
+      "id": "mqtt-in #lorain-mqtt-in config-query",
+      "family": "mqtt-in",
+      "category": "missing",
+      "node": "lorain-mqtt-in",
+      "effectNode": "lorain-config-query-out",
+      "source": "flows.json#lorain-mqtt-in (Sensor_LORAIN)",
+      "reason": "Go plans the query (planLoRainConfigQuery) but sends no downlink: a gateway leaves loRainIngest.configQuery nil (edge/go/cmd/osi-edge/lorain.go:55-62)",
+      "plan": "not an item of plan v2"
+    }
+  ]
+}

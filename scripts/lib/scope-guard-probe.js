@@ -610,6 +610,10 @@ function makeEffectStub(label, recorder, kind = 'effect') {
         what: `${label}(${argsText.slice(1, 61)})`,
         detail: argsText.slice(0, 2000),
       });
+      if (label === 'recipeTransport.createProvisioningClientFromEnv().getDeviceQueue') return [];
+      if (label === 'recipeTransport.createProvisioningClientFromEnv().enqueueDownlink') {
+        return { id: 'probe-' + recorder.events.length };
+      }
       // Account-link UCI is a recording stand-in, like the DB facade. This
       // lets an allowed disconnect reach its SQL without running host tools.
       if (label === 'cp.execFileSync' && args[0] === 'uci') {
@@ -1100,6 +1104,9 @@ async function probeEntry(flows, entry, options = {}) {
         require(name) {
           if (name === 'scope') {
             return { ok: true, value: makeProbeScopeHelper(realScope, recorder, policy) };
+          }
+          if (name === 'chirpstack' && fixture.recipeTransport) {
+            return { ok: true, value: makeEffectStub('recipeTransport', recorder) };
           }
           if (name === 'radio' && fixture.radioStore) {
             // The radio observation store is a second database on the gateway;

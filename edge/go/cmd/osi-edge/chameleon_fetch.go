@@ -1,13 +1,13 @@
 package main
 
 // The calibration-missing-query and calibration-batch-fetch nodes of the flows
-// at 86d3e16c, with the request rules of their osi-cloud-http helper. Nothing
-// calls fetchChameleonCalibrations yet, and there is no default transport: a
+// at 86d3e16c, with the request rules of their osi-cloud-http helper. The
+// sync-pending-commands timer calls fetchPeerCalibrations with the gated
+// cloud transport (account_production.go), which refuses the request while
+// an account or identity change is pending. There is no default transport: a
 // request leaves only through the one the caller passes. Request errors carry
 // a fixed category and at most a status or the context's cause: never a URL, a
 // token or a response body.
-// Keep this path offline until a live caller checks the account and identity
-// restart sentinel at send time and supplies an IPv4-only transport.
 
 import (
 	"bytes"
@@ -52,6 +52,53 @@ var (
 // A failed request writes nothing. No connection or lock is held while the
 // request runs.
 func (b *backend) fetchChameleonCalibrations(ctx context.Context, transport http.RoundTripper, now func() time.Time) (err error) {
+	return b.fetchCalibrations(ctx, transport, now, nil)
+}
+
+var errCalibrationPeerStale = errors.New("status=none reason=peer_changed")
+
+// calibrationPeer is the current cloud peer for a calibration request: the
+// linked account's stored server URL and sync token, exactly as the sync
+// workers read them (readRefreshTarget). Unlike chameleonServer it never
+// falls back on CLOUD_SERVER_URL, CLOUD_SYNC_TOKEN or SYNC_TOKEN. ok is false
+// for an unlinked gateway, a pending account or identity change, or a peer
+// that disagrees with the account row.
+func calibrationPeer(ctx context.Context, db farmReadQueries) (target refreshTarget, ok bool, err error) {
+	target, err = readRefreshTarget(ctx, db)
+	if err != nil || target.peer.server == "" || target.peer.token == "" {
+		return refreshTarget{}, false, err
+	}
+	return target, true, nil
+}
+
+// current reports errCalibrationPeerStale unless t is still the current
+// peer. Called inside the write transaction, it fences a late answer.
+func (t refreshTarget) current(ctx context.Context, db farmReadQueries) error {
+	now, ok, err := calibrationPeer(ctx, db)
+	if err != nil {
+		return err
+	}
+	if !ok || now != t {
+		return errCalibrationPeerStale
+	}
+	return nil
+}
+
+// fetchPeerCalibrations is fetchChameleonCalibrations bound to the current
+// peer: the request goes to its server with its token, and the answer is
+// applied only while that peer is still current.
+func (b *backend) fetchPeerCalibrations(ctx context.Context, transport http.RoundTripper, now func() time.Time) error {
+	target, ok, err := calibrationPeer(ctx, b.db)
+	if err != nil {
+		return fmt.Errorf("chameleon calibration lookup: %w", err)
+	}
+	if !ok {
+		return nil
+	}
+	return b.fetchCalibrations(ctx, transport, now, &target)
+}
+
+func (b *backend) fetchCalibrations(ctx context.Context, transport http.RoundTripper, now func() time.Time, peer *refreshTarget) (err error) {
 	if transport == nil {
 		return nil
 	}
@@ -63,8 +110,10 @@ func (b *backend) fetchChameleonCalibrations(ctx context.Context, transport http
 	if len(missing) == 0 {
 		return nil
 	}
-	server, token, err := b.chameleonServer(ctx)
-	if err != nil {
+	var server, token string
+	if peer != nil {
+		server, token = peer.url, peer.peer.token
+	} else if server, token, err = b.chameleonServer(ctx); err != nil {
 		return fmt.Errorf("chameleon calibration lookup: %w", err)
 	}
 	if server == "" || token == "" {
@@ -78,7 +127,7 @@ func (b *backend) fetchChameleonCalibrations(ctx context.Context, transport http
 	if err != nil {
 		return fmt.Errorf("chameleon calibration lookup: %w", err)
 	}
-	return b.applyChameleonCalibrations(ctx, response, now())
+	return b.applyPeerCalibrations(ctx, response, now(), peer)
 }
 
 func (b *backend) chameleonServer(ctx context.Context) (server, token string, err error) {

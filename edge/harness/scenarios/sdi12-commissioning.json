@@ -1,0 +1,579 @@
+{
+  "name": "sdi12-commissioning",
+  "description": "Item 9 on an unlinked gateway, recorded with and without --scoped: first-join discovery, the FPort 100 replies (matched, repeated, unmatched) and their local QoS 0 downlinks on application/<app>/device/<eui>/command/down, invalid layouts, refusals without a bearer and for another owner's probe, the config and Identify routes, and the archive retention tick. Synthetic probes and readings; no cloud broker, so no telemetry.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed-probes",
+      "why": "claimed probes as radio provisioning leaves them: one unconfigured Sentek probe, one probe waiting for an Identify reply, and one probe of another owner",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id,sdi12_probe_profile) VALUES ('A840410000000001','Probe','DRAGINO_SDI12',1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app','SENTEK_ENVIROSCAN'); INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id,sdi12_probe_profile,sdi12_probe_status) VALUES ('A840410000000002','Waiting probe','DRAGINO_SDI12',1,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app',NULL,'pending_identify'); INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES (2,'neighbour','synthetic-unused','2026-11-20T00:00:00.000Z','admin','5d1e0000-0000-4000-8000-0000000000b2'); INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,chirpstack_app_id,sdi12_probe_profile) VALUES ('A840410000000004','Neighbour probe','DRAGINO_SDI12',2,'2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z','synthetic-sensors-app','SENTEK_ENVIROSCAN'); INSERT INTO sdi12_identify_attempts(deveui,stage,discovered_address,requested_at,updated_at) VALUES ('A840410000000002','identifying','0','2026-11-20T00:00:00.000Z','2026-11-20T00:00:00.000Z')"
+    },
+    {
+      "id": "first-reading",
+      "why": "no status and no layout: the stored reading starts discovery and sends ?! to the local broker",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000001/event/up",
+        "payload": {
+          "deduplicationId": "sdi12-first",
+          "time": "2026-11-20T10:00:00.000Z",
+          "fCnt": 1,
+          "fPort": 2,
+          "deviceInfo": {
+            "devEui": "a840410000000001",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111118",
+            "applicationId": "synthetic-sensors-app"
+          },
+          "object": {
+            "BatV": 3.408,
+            "EXTI_Trigger": "FALSE",
+            "Payver": 1,
+            "Node_type": "SDI12",
+            "data_sum": "+0.732840+28.27938+37.45271+41.05683+0.969157+46.21098+38.87460+44.38053+1615.877+4237.622"
+          },
+          "data": "DVABKzAuNzMyODQwKzI4LjI3OTM4KzM3LjQ1MjcxKzQxLjA1NjgzKzAuOTY5MTU3KzQ2LjIxMDk4KzM4Ljg3NDYwKzQ0LjM4MDUzKzE2MTUuODc3KzQyMzcuNjIy"
+        }
+      }
+    },
+    {
+      "id": "discovery-reply",
+      "why": "one address: the attempt moves to identifying and 0I! goes out",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000001/event/up",
+        "payload": {
+          "deduplicationId": "sdi12-discovery",
+          "time": "2026-11-20T10:01:00.000Z",
+          "fCnt": 2,
+          "fPort": 100,
+          "deviceInfo": {
+            "devEui": "a840410000000001",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111118",
+            "applicationId": "synthetic-sensors-app"
+          },
+          "object": {
+            "datas_sum": "0\r\n"
+          },
+          "data": "MA0K"
+        }
+      }
+    },
+    {
+      "id": "identify-reply",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000001/event/up",
+        "payload": {
+          "deduplicationId": "sdi12-identify",
+          "time": "2026-11-20T10:02:00.000Z",
+          "fCnt": 3,
+          "fPort": 100,
+          "deviceInfo": {
+            "devEui": "a840410000000001",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111118",
+            "applicationId": "synthetic-sensors-app"
+          },
+          "object": {
+            "datas_sum": "013SENTEK  XEPI  100"
+          },
+          "data": "MDEzU0VOVEVLICBYRVBJICAxMDA="
+        }
+      }
+    },
+    {
+      "id": "identify-reply-again",
+      "why": "the same uplink again: its effect receipt refuses a second write",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000001/event/up",
+        "payload": {
+          "deduplicationId": "sdi12-identify",
+          "time": "2026-11-20T10:02:00.000Z",
+          "fCnt": 3,
+          "fPort": 100,
+          "deviceInfo": {
+            "devEui": "a840410000000001",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111118",
+            "applicationId": "synthetic-sensors-app"
+          },
+          "object": {
+            "datas_sum": "013SENTEK  XEPI  100"
+          },
+          "data": "MDEzU0VOVEVLICBYRVBJICAxMDA="
+        }
+      }
+    },
+    {
+      "id": "unmatched-reply",
+      "why": "no profile matches: the probe is stored as unmatched with its identity",
+      "uplink": {
+        "topic": "application/synthetic-sensors-app/device/a840410000000002/event/up",
+        "payload": {
+          "deduplicationId": "sdi12-unmatched",
+          "time": "2026-11-20T10:03:00.000Z",
+          "fCnt": 1,
+          "fPort": 100,
+          "deviceInfo": {
+            "devEui": "a840410000000002",
+            "deviceProfileId": "11111111-1111-4111-8111-111111111118",
+            "applicationId": "synthetic-sensors-app"
+          },
+          "object": {
+            "datas_sum": "013ACME    XEPI  100"
+          },
+          "data": "MDEzQUNNRSAgICBYRVBJICAxMDA="
+        }
+      }
+    },
+    {
+      "id": "config-no-bearer",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000001/sdi12/config",
+        "body": {
+          "probe_profile": "SENTEK_ENVIROSCAN",
+          "address": "0",
+          "sensors": [
+            {
+              "channel": 1,
+              "response_position": 1,
+              "depth_cm": 10,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 2,
+              "response_position": 2,
+              "depth_cm": 20,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 3,
+              "response_position": 3,
+              "depth_cm": 30,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 4,
+              "response_position": 4,
+              "depth_cm": 40,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 5,
+              "response_position": 5,
+              "depth_cm": 50,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 6,
+              "response_position": 6,
+              "depth_cm": 60,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 7,
+              "response_position": 7,
+              "depth_cm": 80,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 8,
+              "response_position": 8,
+              "depth_cm": 100,
+              "type": "ENVIROSCAN"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "identify-no-bearer",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000001/sdi12/identify"
+      }
+    },
+    {
+      "id": "apply-no-bearer",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000001/sdi12/recipe/apply"
+      }
+    },
+    {
+      "id": "rollback-no-bearer",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000001/sdi12/recipe/rollback"
+      }
+    },
+    {
+      "id": "config-other-owner",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000004/sdi12/config",
+        "auth": "token",
+        "body": {
+          "probe_profile": "SENTEK_ENVIROSCAN",
+          "address": "0",
+          "sensors": [
+            {
+              "channel": 1,
+              "response_position": 1,
+              "depth_cm": 10,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 2,
+              "response_position": 2,
+              "depth_cm": 20,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 3,
+              "response_position": 3,
+              "depth_cm": 30,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 4,
+              "response_position": 4,
+              "depth_cm": 40,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 5,
+              "response_position": 5,
+              "depth_cm": 50,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 6,
+              "response_position": 6,
+              "depth_cm": 60,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 7,
+              "response_position": 7,
+              "depth_cm": 80,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 8,
+              "response_position": 8,
+              "depth_cm": 100,
+              "type": "ENVIROSCAN"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "identify-other-owner",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000004/sdi12/identify",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "apply-other-owner",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000004/sdi12/recipe/apply",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "rollback-other-owner",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000004/sdi12/recipe/rollback",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "config-no-body",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000001/sdi12/config",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "config-empty-sensors",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000001/sdi12/config",
+        "auth": "token",
+        "body": {
+          "probe_profile": "SENTEK_ENVIROSCAN",
+          "address": "0",
+          "sensors": []
+        }
+      }
+    },
+    {
+      "id": "config-bad-address",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000001/sdi12/config",
+        "auth": "token",
+        "body": {
+          "probe_profile": "SENTEK_ENVIROSCAN",
+          "address": "00",
+          "sensors": [
+            {
+              "channel": 1,
+              "response_position": 1,
+              "depth_cm": 10,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 2,
+              "response_position": 2,
+              "depth_cm": 20,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 3,
+              "response_position": 3,
+              "depth_cm": 30,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 4,
+              "response_position": 4,
+              "depth_cm": 40,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 5,
+              "response_position": 5,
+              "depth_cm": 50,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 6,
+              "response_position": 6,
+              "depth_cm": 60,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 7,
+              "response_position": 7,
+              "depth_cm": 80,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 8,
+              "response_position": 8,
+              "depth_cm": 100,
+              "type": "ENVIROSCAN"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "config-duplicate-channel",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000001/sdi12/config",
+        "auth": "token",
+        "body": {
+          "probe_profile": "SENTEK_ENVIROSCAN",
+          "address": "0",
+          "sensors": [
+            {
+              "channel": 1,
+              "response_position": 1,
+              "depth_cm": 10,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 1,
+              "response_position": 2,
+              "depth_cm": 20,
+              "type": "ENVIROSCAN"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "config-sensors-without-address",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000001/sdi12/config",
+        "auth": "token",
+        "body": {
+          "probe_profile": "SENTEK_ENVIROSCAN",
+          "sensors": [
+            {
+              "channel": 1,
+              "response_position": 1,
+              "depth_cm": 10,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 2,
+              "response_position": 2,
+              "depth_cm": 20,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 3,
+              "response_position": 3,
+              "depth_cm": 30,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 4,
+              "response_position": 4,
+              "depth_cm": 40,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 5,
+              "response_position": 5,
+              "depth_cm": 50,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 6,
+              "response_position": 6,
+              "depth_cm": 60,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 7,
+              "response_position": 7,
+              "depth_cm": 80,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 8,
+              "response_position": 8,
+              "depth_cm": 100,
+              "type": "ENVIROSCAN"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "config-layout",
+      "http": {
+        "method": "PUT",
+        "path": "/api/devices/A840410000000001/sdi12/config",
+        "auth": "token",
+        "body": {
+          "probe_profile": "SENTEK_ENVIROSCAN",
+          "address": "0",
+          "sensors": [
+            {
+              "channel": 1,
+              "response_position": 1,
+              "depth_cm": 10,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 2,
+              "response_position": 2,
+              "depth_cm": 20,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 3,
+              "response_position": 3,
+              "depth_cm": 30,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 4,
+              "response_position": 4,
+              "depth_cm": 40,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 5,
+              "response_position": 5,
+              "depth_cm": 50,
+              "type": "TRISCAN"
+            },
+            {
+              "channel": 6,
+              "response_position": 6,
+              "depth_cm": 60,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 7,
+              "response_position": 7,
+              "depth_cm": 80,
+              "type": "ENVIROSCAN"
+            },
+            {
+              "channel": 8,
+              "response_position": 8,
+              "depth_cm": 100,
+              "type": "ENVIROSCAN"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "identify-route",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000001/sdi12/identify",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "identify-unknown-device",
+      "http": {
+        "method": "POST",
+        "path": "/api/devices/A840410000000009/sdi12/identify",
+        "auth": "token"
+      }
+    },
+    {
+      "id": "seed-old-archive",
+      "why": "archive rows past the 365-day cutoff and one inside it",
+      "sql": "INSERT INTO sdi12_transmissions(deveui,received_at,raw_ascii,frames_json,context_json) VALUES ('A840410000000001','2024-01-01T00:00:00.000Z','x','[]','{}'),('A840410000000001','2024-01-02T00:00:00.000Z','x','[]','{}'),('A840410000000001','2024-01-03T00:00:00.000Z','x','[]','{}'),('A840410000000001','2024-01-04T00:00:00.000Z','x','[]','{}'),('A840410000000001','2024-01-05T00:00:00.000Z','x','[]','{}'),('A840410000000001','2024-01-06T00:00:00.000Z','x','[]','{}'),('A840410000000001','2024-01-07T00:00:00.000Z','x','[]','{}'),('A840410000000001','2024-01-08T00:00:00.000Z','x','[]','{}'),('A840410000000001','2024-01-09T00:00:00.000Z','x','[]','{}'),('A840410000000001','2099-01-01T00:00:00.000Z','x','[]','{}')"
+    },
+    {
+      "id": "retention-tick",
+      "why": "one batch of eight expired rows",
+      "timer": "sdi12-archive-retention-tick"
+    },
+    {
+      "id": "retention-tick-again",
+      "timer": "sdi12-archive-retention-tick"
+    }
+  ]
+}

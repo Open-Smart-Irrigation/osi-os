@@ -265,73 +265,29 @@ The runner's own `done` line also prints `wall_ms` and `maxrss_kib`; BusyBox
 has no `time -v`. Its `start` line names the sqlite3 addon it loaded, to be
 compared with the one Node-RED loads on the same board.
 
-## Packaging needs
+## Packaging needs and init order
 
-The image needs these files and tools:
+The Go-only image does not run this runner. The `osi-edge` binary runs the
+same data statements itself (`internal/farmboot/boot_dml.go`) after it has
+taken the farm database lock and matched the database against the 0.9
+reference (`cmd/osi-edge/farm_boot_production.go`).
 
-- Node.js (`node` on PATH), BusyBox `timeout` with signal selection, and `flock`.
-- In `/usr/libexec/osi-boot/`, install `run-sync-init.js`, `gen-sync-init.js`,
-  `sync-init.pin`, and `sync-init-fn.generated.json` together.
-- Keep `/srv/node-red/package.json` with its `osi-db-helper` dependency and
-  `/srv/node-red/node_modules/osi-db-helper`.
-- Keep `node-red-node-sqlite` in `/srv/node-red/node_modules` or
-  `/usr/lib/node/node-red/node_modules`, with the native `node_sqlite3.node`
-  addon built for the image's architecture and Node runtime.
+That reference comes from two files on the image, both checked against
+digests pinned in the binary for the commit in `edge/reference.pin`: the seed
+every image already ships at `/usr/share/db/farming.db`, and the migration
+manifest the `osi-edge` package stages at `/usr/share/osi-edge/CHECKSUMS.json`.
+If either is missing or differs, the binary opens nothing. With both in place
+it creates `/data/db/farming.db` from the seed when no database, sidecar or
+hold exists, opens a database that matches the reference and passes
+`PRAGMA integrity_check`, and refuses anything else with a fixed reason.
 
-## Init order and switch-back
-
-`osi-edge` checks the backend choice, the Node-RED process guards, and the
-database recovery holds. It resolves the gateway EUI using the identity helper
-and the existing UCI fallback, then runs the boot runner once before registering
-the Go service with procd. A procd respawn of the Go process skips this step.
-The runner gets `/data/db/farming.db` and `/srv/node-red`. Its timeout defaults
-to 30 seconds. Set `osi-server.cloud.edge_boot_timeout_seconds` to a decimal
-integer from 1 through 99999 seconds, without leading zeros, to override it.
-
-The init sends runner output to syslog under `osi-edge-boot`. Exit 0 or 1
-permits Go startup. A refusal, crash or timeout blocks startup and leaves a
-one-line reason in syslog and `/var/run/osi-edge-boot.failed`. A detached
-worker waits for the init command to exit, then calls
-`osi-backend use node-red --reason boot-runner`. The switch command serializes
-the choice change, stops Go and waits for its process and boot runner lock
-before starting Node-RED. The saved Node-RED choice survives reboot. If
-Node-RED fails to start, the worker logs the failure and exits.
-
-`osi-backend status` shows the UTC failure record from
-`/data/osi-backend/fallback.log`. A successful operator switch to edge moves
-the log to `fallback.log.previous`, replacing the previous archive.
-
-### Runtime crash-loop fallback
-
-Procd retries the Go `runtime` instance twice, five seconds apart. A third
-consecutive exit with each run shorter than 60 seconds exhausts the budget.
-A run of at least 60 seconds resets the count on exit. Service stops and
-restarts through `rc.common`, including a stop/start upgrade, bypass crash
-accounting. The `fallback-monitor` instance polls every five seconds. In the
-[pinned procd](https://github.com/openwrt/procd/blob/42d3937654508b04da64969f9d764ac2ec411904/service/instance.c#L784-L835),
-exhaustion leaves the `runtime` instance in the service list with
-`running: false` and no `respawn` object. Procd retains `respawn` during the
-retry delay and removes an instance after an ordinary stop.
-
-The monitor rechecks under the backend selector and service lifecycle locks.
-It records `reason=runtime-crash-loop` in `fallback.log`. A separate
-`fallback.log.pending` marker lets the remaining Go boot entry resume an
-interrupted handoff. A registered Go instance must exhaust its retries even
-when a fallback record exists.
-
-The monitor tries to start Node-RED even when `/etc` prevents it from saving
-the selection or enabling Node-RED at boot. It checks the executable behind
-the Node-RED process, since init commands can share its process name. The
-monitor retries refused starts and failed publication, and disables Go only
-after Node-RED is running, enabled, and selected.
-
-After the cloud TLS check, `osi-backend use edge` clears any pending fallback
-before switching. It archives the record to `fallback.log.previous` after
-start. If the archive write fails, the retained record is still visible in
-`osi-backend status`. The host test models procd and uses stand-in backend
-processes. Run it with `OSI_TEST_SCRATCH` pointing to an existing scratch
-directory and invoke
-`python3 edge/package/test/osi-runtime-fallback.test.py`.
+The `osi-edge` init no longer selects a backend, runs a boot runner or falls
+back to Node-RED. It checks the three database recovery holds, resolves the
+gateway EUI with the identity helper and registers the Go service with procd.
+Procd retries it twice, five seconds apart; three exits within 60 seconds
+leave the service stopped until the next boot or an operator start. The runner
+and its parity tooling stay in this directory for the offline comparison with
+Node-RED.
 
 ## Not covered
 

@@ -9,19 +9,21 @@ PKG_LICENSE:=MIT
 # it and does not compile Go.
 OSI_EDGE_BINARY?=
 OSI_EDGE_PACKAGE_DIR:=$(TOPDIR)/../edge/package
+# The 0.9 migration manifest the binary checks the image's seed
+# (/usr/share/db/farming.db) against. The binary pins its digest and refuses
+# to open the farm database if the staged copy differs.
+OSI_EDGE_RELEASE_MANIFEST:=$(TOPDIR)/../database/migrations/ordered/CHECKSUMS.json
 OSI_EDGE_GOARCH:=$(if $(filter aarch64,$(ARCH)),arm64,$(if $(filter arm,$(ARCH)),arm,unsupported))
-# The GUI, its nginx locations and the ordered migration manifest are read
-# from files that already exist in the repository. None of them moves.
+# The GUI and its nginx locations are read, as the manifest is, from files
+# that already exist in the repository. None of them moves.
 OSI_FEED_DIR:=$(TOPDIR)/../feeds/chirpstack-openwrt-feed
 OSI_GUI_SOURCE_DIR:=$(OSI_FEED_DIR)/apps/node-red/files/gui
 OSI_NGINX_SOURCE:=$(OSI_FEED_DIR)/apps/node-red/files/node-red.nginx
-OSI_MANIFEST_SOURCE:=$(TOPDIR)/../database/migrations/ordered/CHECKSUMS.json
 
 PKG_FILE_DEPENDS:=$(OSI_EDGE_BINARY) \
 	$(OSI_EDGE_PACKAGE_DIR)/verify-binary.sh \
 	$(OSI_EDGE_PACKAGE_DIR)/files/etc/init.d/osi-edge \
-	$(OSI_EDGE_PACKAGE_DIR)/files/usr/sbin/osi-backend \
-	$(OSI_NGINX_SOURCE) $(OSI_MANIFEST_SOURCE) \
+	$(OSI_NGINX_SOURCE) $(OSI_EDGE_RELEASE_MANIFEST) \
 	$(shell find $(OSI_GUI_SOURCE_DIR) -type f 2>/dev/null)
 
 include $(INCLUDE_DIR)/package.mk
@@ -38,16 +40,17 @@ define Package/osi-edge
 endef
 
 define Package/osi-edge/description
- The OSI edge backend: the prebuilt executable with its init script and backend
- tool, the GUI with its nginx locations, and the ordered migration manifest
- that the farm boot reads.
+ The OSI edge backend: the prebuilt executable with its init script, the GUI
+ with its nginx locations, and the 0.9 migration manifest that the farm boot
+ reads. The Go backend is the only backend; there is no selector. Staging
+ does not qualify an image for activation.
 endef
 
 define Build/Prepare
 	$(INSTALL_DIR) $(PKG_BUILD_DIR)
 	test -n "$(OSI_EDGE_BINARY)" && test -f "$(OSI_EDGE_BINARY)"
 	test -f "$(OSI_GUI_SOURCE_DIR)/index.html"
-	test -f "$(OSI_NGINX_SOURCE)" && test -f "$(OSI_MANIFEST_SOURCE)"
+	test -f "$(OSI_NGINX_SOURCE)" && test -f "$(OSI_EDGE_RELEASE_MANIFEST)"
 	$(INSTALL_BIN) "$(OSI_EDGE_BINARY)" "$(PKG_BUILD_DIR)/osi-edge"
 endef
 
@@ -61,9 +64,8 @@ define Package/osi-edge/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/osi-edge $(1)/usr/bin/osi-edge
 	$(SHELL) "$(OSI_EDGE_PACKAGE_DIR)/verify-binary.sh" "$(1)/usr/bin/osi-edge" "$(OSI_EDGE_GOARCH)"
-	$(INSTALL_DIR) $(1)/etc/init.d $(1)/usr/sbin
+	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) $(OSI_EDGE_PACKAGE_DIR)/files/etc/init.d/osi-edge $(1)/etc/init.d/osi-edge
-	$(INSTALL_BIN) $(OSI_EDGE_PACKAGE_DIR)/files/usr/sbin/osi-backend $(1)/usr/sbin/osi-backend
 	# The service reads its ChirpStack ids from this directory: a real
 	# directory on the writable overlay, private to root.
 	$(INSTALL_DIR) $(1)/srv/node-red
@@ -77,7 +79,7 @@ define Package/osi-edge/install
 	$(INSTALL_DIR) $(1)/etc/nginx/conf.d
 	$(INSTALL_DATA) $(OSI_NGINX_SOURCE) $(1)/etc/nginx/conf.d/node-red.locations
 	$(INSTALL_DIR) $(1)/usr/share/osi-edge
-	$(INSTALL_DATA) $(OSI_MANIFEST_SOURCE) $(1)/usr/share/osi-edge/CHECKSUMS.json
+	$(INSTALL_DATA) $(OSI_EDGE_RELEASE_MANIFEST) $(1)/usr/share/osi-edge/CHECKSUMS.json
 endef
 
 $(eval $(call BuildPackage,osi-edge))

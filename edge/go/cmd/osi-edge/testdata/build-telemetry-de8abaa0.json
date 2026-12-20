@@ -1,0 +1,1306 @@
+{
+ "oracle_flows_sha256": "8867690a1cda7bd116e12eb66920048cdccc96448d40fc723b1d687ce0154d1f",
+ "node_id": "8809bb5239dfb3d4",
+ "func_sha256": "9903753353179ee32e5b5d7c1e385bd27c9c0da12913784110786d2aa9ec5df8",
+ "dendro_helper_sha256": "b831b336ebe0d5347caf5b89c0c22aad48a7fa00189b619a33d6043d7213045b",
+ "seed_db_sha256": "f39018a1cc57b6b63ef59c49c8cf9da2014a6dadadbc2249272784a5b57d1cc0",
+ "node": "v20.18.3",
+ "now": "2026-10-08T12:00:00.000Z",
+ "groups": [
+  {
+   "id": "lsn50",
+   "env": {
+    "DEVICE_EUI": " 0016c001f1000001 ",
+    "CHIRPSTACK_PROFILE_KIWI": "p-kiwi",
+    "CHIRPSTACK_PROFILE_CLOVER": "",
+    "CHIRPSTACK_PROFILE_SDI12": "p-sdi12",
+    "CHIRPSTACK_PROFILE_LSN50": "p-lsn50",
+    "CHIRPSTACK_PROFILE_STREGA": "p-strega",
+    "CHIRPSTACK_PROFILE_STREGA_GEN2": "p-strega2",
+    "CHIRPSTACK_APP_FIELD_TESTER": "app-tester"
+   },
+   "setup": [
+    "INSERT INTO users(id,username,password_hash,created_at,user_uuid) VALUES (1,'owner','synthetic-unused','2026-01-01','u-owner')",
+    "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,device_mode,dendro_enabled,temp_enabled) VALUES ('A840410000000021','TestLSN50 21','DRAGINO_LSN50',1,'2026-01-01','2026-01-01',1,0,1)",
+    "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,device_mode,dendro_enabled,temp_enabled,dendro_stroke_mm,dendro_ratio_at_retracted,dendro_ratio_at_extended) VALUES ('A840410000000022','TestLSN50 22','DRAGINO_LSN50',1,'2026-01-01','2026-01-01',3,1,1,10,0.2,0.8)",
+    "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,device_mode,dendro_enabled,temp_enabled,dendro_force_legacy) VALUES ('A840410000000023','TestLSN50 23','DRAGINO_LSN50',1,'2026-01-01','2026-01-01',NULL,1,0,NULL)",
+    "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,device_mode,dendro_enabled,temp_enabled,chameleon_enabled,chameleon_swt1_depth_cm,chameleon_swt2_depth_cm,chameleon_swt3_depth_cm) VALUES ('A840410000000024','TestLSN50 24','DRAGINO_LSN50',1,'2026-01-01','2026-01-01',3,0,1,1,10,25.5,0)",
+    "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,device_mode,dendro_enabled,temp_enabled,dendro_stroke_mm,dendro_ratio_at_retracted,dendro_ratio_at_extended) VALUES ('A840410000000025','TestLSN50 25','DRAGINO_LSN50',1,'2026-01-01','2026-01-01',9,1,1,10,0.2,0.8)",
+    "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,device_mode,dendro_enabled,temp_enabled,dendro_stroke_mm,dendro_ratio_at_retracted,dendro_ratio_at_extended,dendro_baseline_position_mm,dendro_baseline_mode_used,dendro_baseline_calibration_signature) VALUES ('A840410000000026','TestLSN50 26','DRAGINO_LSN50',1,'2026-01-01','2026-01-01',3,1,1,10,0.2,0.8,5,'ratio_mod3','10|0.2|0.8')",
+    "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,device_mode,dendro_enabled,temp_enabled,dendro_stroke_mm,dendro_ratio_zero,dendro_ratio_span,dendro_invert_direction,dendro_baseline_position_mm,dendro_baseline_mode_used,dendro_baseline_calibration_signature) VALUES ('A840410000000027','TestLSN50 27','DRAGINO_LSN50',1,'2026-01-01','2026-01-01',3,1,1,10,0.2,0.8,1,4,'ratio_mod3','10|0.8|0.2')",
+    "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,device_mode,dendro_enabled,temp_enabled,dendro_force_legacy,dendro_stroke_mm,dendro_ratio_at_retracted,dendro_ratio_at_extended) VALUES ('A840410000000028','TestLSN50 28','DRAGINO_LSN50',1,'2026-01-01','2026-01-01',3,1,1,1,10,0.2,0.8)",
+    "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,device_mode,dendro_enabled,temp_enabled,dendro_baseline_position_mm,dendro_baseline_mode_used,dendro_baseline_calibration_signature) VALUES ('A840410000000030','TestLSN50 30','DRAGINO_LSN50',1,'2026-01-01','2026-01-01',0,1,1,7,'legacy_single_adc','null|null|null')"
+   ],
+   "cases": [
+    {
+     "id": "plain-mod1",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "plain-codec-first",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoAAAAAAA=",
+      "object": {
+       "TempC1": "19.5",
+       "BatV": 3.6,
+       "ADC_CH0V": 0.5,
+       "ADC_CH1V": 0.7
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":19.5,\"bat_v\":3.6,\"adc_ch0v\":0.5,\"adc_ch1v\":0.7,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "plain-raw-temp-null-wins",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOR//wPoAAAAAAA=",
+      "object": {
+       "TempC1": 20
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":null,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "plain-negative-temp",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOT/3QPoAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":-3.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "plain-fport-11",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 11,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoAAAAAAA=",
+      "object": {
+       "TempC1": 20
+      }
+     },
+     "topic": null,
+     "payload": null,
+     "qos": null
+    },
+    {
+     "id": "plain-fport-11-string",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000021"
+      },
+      "fPort": "11",
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoAAAAAAA="
+     },
+     "topic": null,
+     "payload": null,
+     "qos": null
+    },
+    {
+     "id": "name-dragino",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "other",
+       "deviceProfileName": "Field Dragino node",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoBAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":2,\"lsn50_mode_label\":\"MOD2\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "name-sdi12-dragino",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "other",
+       "deviceProfileName": "Dragino SDI-12",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_SDI12\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":null,\"bat_v\":null,\"adc_ch0v\":null,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":null,\"lsn50_mode_label\":null,\"lsn50_mode_observed_at\":null,\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "name-lsn50-strega",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "other",
+       "deviceProfileName": "LSN50 Strega",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "dendro-first",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000022"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoCAfQAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000022\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":2,\"dendro_ratio\":0.5,\"dendro_mode_used\":\"ratio_mod3\",\"dendro_position_raw_mm\":5,\"dendro_position_mm\":5,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "dendro-next",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000022"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wRMCAfQAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000022\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1.1,\"adc_ch1v\":2,\"dendro_ratio\":0.55,\"dendro_mode_used\":\"ratio_mod3\",\"dendro_position_raw_mm\":5.833,\"dendro_position_mm\":5.833,\"dendro_delta_mm\":0.833,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "dendro-mode-change",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000022"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wXcAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000022\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1.5,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":15,\"dendro_position_mm\":15,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "dendro-small-reference",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000022"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wXcCAAoAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000022\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1.5,\"adc_ch1v\":0.04,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":15,\"dendro_position_mm\":15,\"dendro_delta_mm\":0,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "dendro-legacy-again",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000022"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wZACAAyAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000022\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1.6,\"adc_ch1v\":0.05,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":16,\"dendro_position_mm\":16,\"dendro_delta_mm\":1,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "dendro-high",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000022"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wdsCAfQAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000022\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1.9,\"adc_ch1v\":2,\"dendro_ratio\":0.95,\"dendro_mode_used\":\"ratio_mod3\",\"dendro_position_raw_mm\":12.5,\"dendro_position_mm\":10,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":1,\"dendro_saturation_side\":\"high\",\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "dendro-low",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000022"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wBkCAfQAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000022\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":0.1,\"adc_ch1v\":2,\"dendro_ratio\":0.05,\"dendro_mode_used\":\"ratio_mod3\",\"dendro_position_raw_mm\":-2.5,\"dendro_position_mm\":0,\"dendro_delta_mm\":-15,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":1,\"dendro_saturation_side\":\"low\",\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "dendro-codec-reference",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000022"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wOECAfQAAA=",
+      "object": {
+       "ADC_CH1V": 1.8
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000022\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":0.9,\"adc_ch1v\":1.8,\"dendro_ratio\":0.5,\"dendro_mode_used\":\"ratio_mod3\",\"dendro_position_raw_mm\":5,\"dendro_position_mm\":5,\"dendro_delta_mm\":7.5,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "dendro-unknown-mode-byte",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000022"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoQAfQAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000022\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":10,\"dendro_position_mm\":10,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":null,\"lsn50_mode_label\":null,\"lsn50_mode_observed_at\":null,\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "legacy-first",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000023"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wfQAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000023\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":null,\"bat_v\":3.3,\"adc_ch0v\":2,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":20,\"dendro_position_mm\":20,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "legacy-next",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000023"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wg0AAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000023\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":null,\"bat_v\":3.3,\"adc_ch0v\":2.1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":21,\"dendro_position_mm\":21,\"dendro_delta_mm\":1,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "legacy-out-of-range",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000023"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wu4AAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000023\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":null,\"bat_v\":3.3,\"adc_ch0v\":3,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":0,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "legacy-after-reset",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000023"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wfQAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000023\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":null,\"bat_v\":3.3,\"adc_ch0v\":2,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":20,\"dendro_position_mm\":20,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "chameleon-unread-v3",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000024"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoCAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+     },
+     "topic": null,
+     "payload": null,
+     "qos": null
+    },
+    {
+     "id": "chameleon-unread-v3-wrong-version",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000024"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoCAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "object": {
+       "Chameleon_Payload_Version": "3"
+      }
+     },
+     "topic": null,
+     "payload": null,
+     "qos": null
+    },
+    {
+     "id": "chameleon-v3",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000024"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoCAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "object": {
+       "Chameleon_Payload_Version": 3,
+       "TempC1": 18.25,
+       "BatV": 3.5
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000024\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":18.25,\"bat_v\":3.5,\"adc_ch0v\":1,\"adc_ch1v\":0.003,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":1,\"chameleon_swt1_depth_cm\":10,\"chameleon_swt2_depth_cm\":25.5,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "chameleon-v3-no-temp",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000024"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoCAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "object": {
+       "Chameleon_Payload_Version": 3
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000024\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":null,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":0.003,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":1,\"chameleon_swt1_depth_cm\":10,\"chameleon_swt2_depth_cm\":25.5,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "chameleon-v3-fport-3",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000024"
+      },
+      "fPort": 3,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoCAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000024\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":0.003,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":1,\"chameleon_swt1_depth_cm\":10,\"chameleon_swt2_depth_cm\":25.5,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "chameleon-short-tag",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000024"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoCAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000024\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":0.003,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":1,\"chameleon_swt1_depth_cm\":10,\"chameleon_swt2_depth_cm\":25.5,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "mod9-frame",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000025"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoIAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000025\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":9,\"lsn50_mode_label\":\"MOD9\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "mod9-configured",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000025"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPofAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000025\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":null,\"lsn50_mode_label\":null,\"lsn50_mode_observed_at\":null,\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "baseline-equal",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000026"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoCAfQAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000026\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":2,\"dendro_ratio\":0.5,\"dendro_mode_used\":\"ratio_mod3\",\"dendro_position_raw_mm\":5,\"dendro_position_mm\":5,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "baseline-moved",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000026"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wRgCAfQAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000026\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1.12,\"adc_ch1v\":2,\"dendro_ratio\":0.56,\"dendro_mode_used\":\"ratio_mod3\",\"dendro_position_raw_mm\":6,\"dendro_position_mm\":6,\"dendro_delta_mm\":1,\"dendro_stem_change_um\":1000,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "inverted-zero-span",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000027"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoCAfQAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000027\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":2,\"dendro_ratio\":0.5,\"dendro_mode_used\":\"ratio_mod3\",\"dendro_position_raw_mm\":5,\"dendro_position_mm\":5,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":1000,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "inverted-next",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000027"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wUUCAfQAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000027\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1.3,\"adc_ch1v\":2,\"dendro_ratio\":0.65,\"dendro_mode_used\":\"ratio_mod3\",\"dendro_position_raw_mm\":2.5,\"dendro_position_mm\":2.5,\"dendro_delta_mm\":-2.5,\"dendro_stem_change_um\":-1500,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "force-legacy",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000028"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoCAfQAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000028\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":2,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":10,\"dendro_position_mm\":10,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":3,\"lsn50_mode_label\":\"MOD3\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "mode-zero-baseline",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000030"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wOEQAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000030\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":0.9,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":9,\"dendro_position_mm\":9,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":2000,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":null,\"lsn50_mode_label\":null,\"lsn50_mode_observed_at\":null,\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "unknown-device",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000029"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wSwAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000029\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1.2,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":12,\"dendro_position_mm\":12,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "unknown-device-next",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000029"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOR//wTiAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000029\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":null,\"bat_v\":3.3,\"adc_ch0v\":1.25,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":12.5,\"dendro_position_mm\":12.5,\"dendro_delta_mm\":0.5,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "unknown-device-codec-only",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000029"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "TempC1": 22,
+       "ADC_CH0V": 1.3
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000029\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":22,\"bat_v\":null,\"adc_ch0v\":1.3,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":13,\"dendro_position_mm\":13,\"dendro_delta_mm\":0.5,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":null,\"lsn50_mode_label\":null,\"lsn50_mode_observed_at\":null,\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "short-frame",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "AQID",
+      "object": {
+       "BatV": 3.1
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":null,\"bat_v\":3.1,\"adc_ch0v\":null,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":null,\"lsn50_mode_label\":null,\"lsn50_mode_observed_at\":null,\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "six-byte-frame",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQAyAPo"
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":null,\"bat_v\":null,\"adc_ch0v\":null,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":null,\"lsn50_mode_label\":null,\"lsn50_mode_observed_at\":null,\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "lowercase-eui",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": " a840410000000021 "
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQAAAPoAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":0,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "no-dev-eui",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"0016C001F1000001\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":\"legacy_single_adc\",\"dendro_position_raw_mm\":10,\"dendro_position_mm\":10,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":0,\"dendro_valid\":1,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "no-time",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "data": "DOQA1wPoAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T12:00:00.000Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T12:00:00.000Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "numeric-time",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "time": 1760000000000,
+      "data": "DOQA1wPoAAAAAAA="
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":1760000000000,\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":1760000000000,\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "watermark-fields",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoAAAAAAA=",
+      "object": {
+       "watermark1_frequency": 1500,
+       "swt_wm2": "12.5",
+       "light_lux": 0,
+       "ambient_temperature": 20.5,
+       "relative_humidity": null
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000021\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":30.437,\"swt_wm2\":12.5,\"light_lux\":0,\"ambient_temperature\":20.5,\"relative_humidity\":null,\"ext_temperature_c\":21.5,\"bat_v\":3.3,\"adc_ch0v\":1,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":1,\"lsn50_mode_label\":\"MOD1\",\"lsn50_mode_observed_at\":\"2026-10-08T10:00:00Z\",\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "field-tester-app",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": " APP-TESTER ",
+       "deviceProfileId": "p-lsn50",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000021"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "data": "DOQA1wPoAAAAAAA="
+     },
+     "topic": null,
+     "payload": null,
+     "qos": null
+    }
+   ]
+  },
+  {
+   "id": "strega",
+   "env": {
+    "DEVICE_EUI": " 0016c001f1000001 ",
+    "CHIRPSTACK_PROFILE_KIWI": "p-kiwi",
+    "CHIRPSTACK_PROFILE_CLOVER": "",
+    "CHIRPSTACK_PROFILE_SDI12": "p-sdi12",
+    "CHIRPSTACK_PROFILE_LSN50": "p-lsn50",
+    "CHIRPSTACK_PROFILE_STREGA": "p-strega",
+    "CHIRPSTACK_PROFILE_STREGA_GEN2": "p-strega2",
+    "CHIRPSTACK_APP_FIELD_TESTER": "app-tester"
+   },
+   "setup": [],
+   "cases": [
+    {
+     "id": "gen1",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-strega",
+       "deviceProfileName": "Valve",
+       "devEui": "A840410000000031"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Valve": 1,
+       "Battery": 87.5,
+       "Temperature": 21.46,
+       "Hygrometry": 55.55,
+       "Tamper": 0,
+       "Cable": true,
+       "Leakage": "x",
+       "Fraud": null
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000031\",\"gatewayDeviceEui\":\"0016C001F1000001\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":\"OPEN\",\"current_state\":\"OPEN\",\"battery_raw\":87.5,\"bat_pct\":88,\"bat_v\":null,\"ambient_temperature\":21.5,\"relative_humidity\":55.6,\"tamper\":\"0\",\"cable\":\"true\",\"leakage\":\"x\",\"fraud\":null}",
+     "qos": 1
+    },
+    {
+     "id": "gen2-id",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-strega2",
+       "deviceProfileName": "Valve",
+       "devEui": "A840410000000032"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Valve": "0",
+       "Battery": 3612,
+       "Temperature": 125,
+       "Hygrometry": 100
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000032\",\"gatewayDeviceEui\":\"0016C001F1000001\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":\"CLOSED\",\"current_state\":\"CLOSED\",\"battery_raw\":3612,\"bat_pct\":null,\"bat_v\":3.612,\"ambient_temperature\":null,\"relative_humidity\":null,\"tamper\":null,\"cable\":null,\"leakage\":null,\"fraud\":null}",
+     "qos": 1
+    },
+    {
+     "id": "gen2-name",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "other",
+       "deviceProfileName": "OSI STREGA Valve Gen2",
+       "devEui": "a840410000000033"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Valve": null,
+       "Actuator": 1,
+       "Battery": "3600"
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000033\",\"gatewayDeviceEui\":\"0016C001F1000001\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":\"OPEN\",\"current_state\":\"OPEN\",\"battery_raw\":3600,\"bat_pct\":null,\"bat_v\":3.6,\"ambient_temperature\":null,\"relative_humidity\":null,\"tamper\":null,\"cable\":null,\"leakage\":null,\"fraud\":null}",
+     "qos": 1
+    },
+    {
+     "id": "gen1-out-of-range",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "other",
+       "deviceProfileName": "Strega valve",
+       "devEui": "A840410000000031"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Valve": 2,
+       "Battery": -1,
+       "Temperature": -51,
+       "Hygrometry": 120
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000031\",\"gatewayDeviceEui\":\"0016C001F1000001\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":null,\"current_state\":null,\"battery_raw\":-1,\"bat_pct\":null,\"bat_v\":null,\"ambient_temperature\":null,\"relative_humidity\":100,\"tamper\":null,\"cable\":null,\"leakage\":null,\"fraud\":null}",
+     "qos": 1
+    },
+    {
+     "id": "gen1-rounding",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-strega",
+       "deviceProfileName": "Valve",
+       "devEui": "A840410000000031"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Valve": " 1 ",
+       "Battery": 0.5,
+       "Temperature": -0.04,
+       "Hygrometry": -3
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000031\",\"gatewayDeviceEui\":\"0016C001F1000001\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":\"OPEN\",\"current_state\":\"OPEN\",\"battery_raw\":0.5,\"bat_pct\":1,\"bat_v\":null,\"ambient_temperature\":0,\"relative_humidity\":0,\"tamper\":null,\"cable\":null,\"leakage\":null,\"fraud\":null}",
+     "qos": 1
+    },
+    {
+     "id": "gen1-half",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-strega",
+       "deviceProfileName": "Valve",
+       "devEui": "A840410000000031"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Battery": 2.5,
+       "Temperature": 21.45,
+       "Hygrometry": 33.35
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000031\",\"gatewayDeviceEui\":\"0016C001F1000001\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":null,\"current_state\":null,\"battery_raw\":2.5,\"bat_pct\":3,\"bat_v\":null,\"ambient_temperature\":21.5,\"relative_humidity\":33.4,\"tamper\":null,\"cable\":null,\"leakage\":null,\"fraud\":null}",
+     "qos": 1
+    },
+    {
+     "id": "gen1-clamp",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-strega",
+       "deviceProfileName": "Valve",
+       "devEui": "A840410000000031"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Battery": 250,
+       "Temperature": 100,
+       "Hygrometry": 100.04
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000031\",\"gatewayDeviceEui\":\"0016C001F1000001\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":null,\"current_state\":null,\"battery_raw\":250,\"bat_pct\":100,\"bat_v\":null,\"ambient_temperature\":100,\"relative_humidity\":100,\"tamper\":null,\"cable\":null,\"leakage\":null,\"fraud\":null}",
+     "qos": 1
+    },
+    {
+     "id": "no-object",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-strega",
+       "deviceProfileName": "Valve",
+       "devEui": "A840410000000031"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z"
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000031\",\"gatewayDeviceEui\":\"0016C001F1000001\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":null,\"current_state\":null,\"battery_raw\":null,\"bat_pct\":null,\"bat_v\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"tamper\":null,\"cable\":null,\"leakage\":null,\"fraud\":null}",
+     "qos": 1
+    },
+    {
+     "id": "odd-types",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-strega",
+       "deviceProfileName": "Valve",
+       "devEui": "A840410000000031"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Valve": true,
+       "Battery": "",
+       "Temperature": "abc",
+       "Tamper": 1.5,
+       "Cable": {
+        "a": 1
+       },
+       "Fraud": [
+        1,
+        2
+       ]
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000031\",\"gatewayDeviceEui\":\"0016C001F1000001\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":null,\"current_state\":null,\"battery_raw\":null,\"bat_pct\":null,\"bat_v\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"tamper\":\"1.5\",\"cable\":\"[object Object]\",\"leakage\":null,\"fraud\":\"1,2\"}",
+     "qos": 1
+    },
+    {
+     "id": "arrays",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-strega",
+       "deviceProfileName": "Valve",
+       "devEui": "A840410000000031"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Valve": [
+        1
+       ],
+       "Battery": [
+        5
+       ],
+       "Temperature": "125",
+       "Hygrometry": "100"
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000031\",\"gatewayDeviceEui\":\"0016C001F1000001\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":\"OPEN\",\"current_state\":\"OPEN\",\"battery_raw\":5,\"bat_pct\":5,\"bat_v\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"tamper\":null,\"cable\":null,\"leakage\":null,\"fraud\":null}",
+     "qos": 1
+    },
+    {
+     "id": "fport-11",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-strega",
+       "deviceProfileName": "Valve",
+       "devEui": "A840410000000031"
+      },
+      "fPort": 11,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Valve": 0
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000031\",\"gatewayDeviceEui\":\"0016C001F1000001\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":\"CLOSED\",\"current_state\":\"CLOSED\",\"battery_raw\":null,\"bat_pct\":null,\"bat_v\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"tamper\":null,\"cable\":null,\"leakage\":null,\"fraud\":null}",
+     "qos": 1
+    },
+    {
+     "id": "no-time",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-strega",
+       "deviceProfileName": "Valve",
+       "devEui": "A840410000000031"
+      },
+      "fPort": 2,
+      "object": {
+       "Valve": 1
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000031\",\"gatewayDeviceEui\":\"0016C001F1000001\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T12:00:00.000Z\",\"state\":\"OPEN\",\"current_state\":\"OPEN\",\"battery_raw\":null,\"bat_pct\":null,\"bat_v\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"tamper\":null,\"cable\":null,\"leakage\":null,\"fraud\":null}",
+     "qos": 1
+    },
+    {
+     "id": "strega-id-lsn50-name",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-strega",
+       "deviceProfileName": "OSI LSN50",
+       "devEui": "A840410000000031"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Valve": 1,
+       "Battery": 50
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000031\",\"deviceType\":\"DRAGINO_LSN50\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":null,\"swt_wm2\":null,\"light_lux\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":null,\"bat_v\":null,\"adc_ch0v\":null,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":null,\"lsn50_mode_label\":null,\"lsn50_mode_observed_at\":null,\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    },
+    {
+     "id": "kiwi-unchanged",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-kiwi",
+       "deviceProfileName": "Kiwi",
+       "devEui": "A840410000000041"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "watermark1_frequency": 900,
+       "light_intensity": 12
+      }
+     },
+     "topic": "devices/0016C001F1000001/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000041\",\"deviceType\":\"KIWI_SENSOR\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"swt_wm1\":47.3508,\"swt_wm2\":null,\"light_lux\":12,\"ambient_temperature\":null,\"relative_humidity\":null,\"ext_temperature_c\":null,\"bat_v\":null,\"adc_ch0v\":null,\"adc_ch1v\":null,\"dendro_ratio\":null,\"dendro_mode_used\":null,\"dendro_position_raw_mm\":null,\"dendro_position_mm\":null,\"dendro_delta_mm\":null,\"dendro_stem_change_um\":null,\"dendro_valid\":null,\"dendro_saturated\":0,\"dendro_saturation_side\":null,\"lsn50_mode_code\":null,\"lsn50_mode_label\":null,\"lsn50_mode_observed_at\":null,\"chameleon_enabled\":0,\"chameleon_swt1_depth_cm\":null,\"chameleon_swt2_depth_cm\":null,\"chameleon_swt3_depth_cm\":null}",
+     "qos": 1
+    }
+   ]
+  },
+  {
+   "id": "strega-no-gen2-profile",
+   "env": {
+    "DEVICE_EUI": "",
+    "CHIRPSTACK_PROFILE_STREGA": "p-strega",
+    "CHIRPSTACK_PROFILE_STREGA_GEN2": ""
+   },
+   "setup": [],
+   "cases": [
+    {
+     "id": "gen1-by-id",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "p-strega2",
+       "deviceProfileName": "Strega",
+       "devEui": "A840410000000034"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Valve": 1,
+       "Battery": 3600
+      }
+     },
+     "topic": "devices/UNKNOWN/telemetry",
+     "payload": "{\"deviceEui\":\"A840410000000034\",\"gatewayDeviceEui\":\"UNKNOWN\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":\"OPEN\",\"current_state\":\"OPEN\",\"battery_raw\":3600,\"bat_pct\":100,\"bat_v\":null,\"ambient_temperature\":null,\"relative_humidity\":null,\"tamper\":null,\"cable\":null,\"leakage\":null,\"fraud\":null}",
+     "qos": 1
+    },
+    {
+     "id": "gen2-by-name",
+     "uplink": {
+      "deduplicationId": "synthetic",
+      "deviceInfo": {
+       "applicationId": "app-sensors",
+       "deviceProfileId": "",
+       "deviceProfileName": "strega gen2"
+      },
+      "fPort": 2,
+      "time": "2026-10-08T10:00:00Z",
+      "object": {
+       "Valve": 0,
+       "Battery": 3600
+      }
+     },
+     "topic": "devices/UNKNOWN/telemetry",
+     "payload": "{\"deviceEui\":\"UNKNOWN\",\"gatewayDeviceEui\":\"UNKNOWN\",\"deviceType\":\"STREGA_VALVE\",\"timestamp\":\"2026-10-08T10:00:00Z\",\"state\":\"CLOSED\",\"current_state\":\"CLOSED\",\"battery_raw\":3600,\"bat_pct\":null,\"bat_v\":3.6,\"ambient_temperature\":null,\"relative_humidity\":null,\"tamper\":null,\"cable\":null,\"leakage\":null,\"fraud\":null}",
+     "qos": 1
+    }
+   ]
+  }
+ ]
+}

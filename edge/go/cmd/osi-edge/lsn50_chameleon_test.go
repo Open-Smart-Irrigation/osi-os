@@ -78,7 +78,7 @@ func TestLSN50ChameleonStoredRows(t *testing.T) {
 	h.rows(`SELECT recorded_at, swt_1, swt_2, swt_3, ext_temperature_c AS temp, bat_v, adc_ch0v AS ch0, adc_ch1v AS ch1,
 		lsn50_mode_label AS label, lsn50_mode_observed_at AS observed, dendro_mode_used AS mode, dendro_saturated AS sat,
 		dendro_position_mm AS mm, length(uplink_key) AS key FROM device_data`,
-		`[{"recorded_at":"2026-10-08T10:00:00.000Z","swt_1":20,"swt_2":30,"swt_3":40,"temp":21.5,"bat_v":3.3,"ch0":1,"ch1":2,
+		`[{"recorded_at":"2026-10-08T10:00:00.000Z","swt_1":20,"swt_2":30,"swt_3":40,"temp":null,"bat_v":3.3,"ch0":1,"ch1":2,
 		"label":"MOD3","observed":"2026-10-08T10:00:00.000Z","mode":null,"sat":0,"mm":null,"key":64}]`)
 	h.rows(`SELECT deveui, recorded_at, payload_version AS version, status_flags AS status, data_invalid AS bad,
 		comp_pending AS pending, i2c_missing AS i2c, timeout, temp_fault, id_fault, ch1_open, ch2_open, ch3_open, temp_c,
@@ -204,17 +204,24 @@ func TestLSN50ChameleonUnreadV3(t *testing.T) {
 func TestLSN50ChameleonFrameRouting(t *testing.T) {
 	const at = "2026-10-08T10:00:00Z"
 	const object = `,"object":{"Chameleon_Payload_Version":2}`
-	t.Run("MOD9 frame stays the counter writer's", func(t *testing.T) {
-		h := newLSN50ChameleonHarness(t)
-		body := lsn50Body(at, lsn50Payload(1, 1), lsn50ID("mod9")+object)
-		h.mustSend(body)
-		h.rows(lsn50ChameleonCounts, `[{"d":0,"c":0,"l":0}]`)
-		h.mustHear(body)
-		h.rows(lsn50ChameleonCounts, `[{"d":1,"c":0,"l":0}]`)
-	})
+	// A MOD9 frame is the counter writer's, configured or observed, and stores
+	// no Chameleon reading.
 	for _, c := range []struct{ name, setup, body string }{
+		{"observed MOD9", "", lsn50Body(at, lsn50Payload(1, 1), lsn50ID("mod9")+object)},
 		{"configured MOD9 without a frame mode", "UPDATE devices SET device_mode=9",
 			`{"deviceInfo":{"devEui":"` + lsn50EUI + `","deviceProfileName":"Dragino node"},"time":"` + at + `"` + object + `}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newLSN50ChameleonHarness(t)
+			if c.setup != "" {
+				h.exec(c.setup)
+			}
+			h.mustSend(c.body)
+			h.rows(lsn50ChameleonCounts, `[{"d":1,"c":0,"l":0}]`)
+			h.rows(`SELECT lsn50_mode_code AS mode, swt_1 FROM device_data`, `[{"mode":9,"swt_1":null}]`)
+		})
+	}
+	for _, c := range []struct{ name, setup, body string }{
 		{"WATERMARK port", "",
 			strings.Replace(lsn50ChameleonBody(at, "watermark", 1000, nil), `"fPort":2`, `"fPort":11`, 1)},
 	} {
@@ -320,6 +327,10 @@ func TestLSN50ChameleonFailures(t *testing.T) {
 			t.Fatalf("a failed uplink changed the database:\n%s\n%s", before, after)
 		}
 		h.exec("DROP TRIGGER test_reject")
+		// Decode LSN50's guard drops a redelivery for ten minutes.
+		h.mustSend(body)
+		h.rows(lsn50ChameleonCounts, `[{"d":0,"c":0,"l":0}]`)
+		h.now = "2026-10-10T00:10:01.000Z"
 		h.mustSend(body)
 		h.rows(lsn50ChameleonCounts, `[{"d":1,"c":1,"l":1}]`)
 	})

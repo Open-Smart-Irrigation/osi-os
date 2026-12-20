@@ -151,6 +151,8 @@ func (c policyCommand) retry(ctx context.Context, b *backend, a scheduleCommandA
 	}
 	var access policyAccess
 	var frames []planPush
+	var prepared jsvalue.Value
+	mutated := false
 	ack, err := b.lifecycleAckTx(ctx, held, c.ack, c.at, c.boundEffect, "APPLIED", "", func(tx *farmConn) error {
 		id, uuid, err := policyZone(ctx, tx, c.zone)
 		if err != nil {
@@ -163,13 +165,18 @@ func (c policyCommand) retry(ctx context.Context, b *backend, a scheduleCommandA
 		if err = membershipLinkFence(ctx, tx); err != nil {
 			return err
 		}
-		_, frames, err = retryPolicyTx(ctx, tx, access, c.device, c.at)
+		prepared, frames, err = retryPolicyTx(ctx, tx, access, c.device, c.at)
+		mutated = err == nil
 		return err
 	})
-	if err == nil && len(frames) > 0 {
-		// The durable revision survives a failed post-commit recording. A replay has no frames.
-		_ = b.recordValve(c.device, "clear", frames)
-		b.recordPolicy(policyIntent{zoneUUID: access.uuid.jsString(), valveEUIs: []string{c.device}})
+	if err == nil && mutated {
+		// The durable revision survives a failed post-commit send. A replay
+		// has no mutation and sends nothing.
+		post := context.WithoutCancel(ctx)
+		b.writes.RLock()
+		b.postCommitRetry(post, c.device, frames, prepared.Get("revision"), c.at)
+		b.notifyPolicy(post, access, []string{c.device})
+		b.writes.RUnlock()
 	}
 	return ack, err
 }
@@ -212,13 +219,16 @@ func (c policyCommand) pause(ctx context.Context, b *backend, a scheduleCommandA
 		return ack, err
 	}
 	// A replay only refreshes the durable ACK. No real cancellation or flush.
+	post := context.WithoutCancel(ctx)
 	var euis []string
+	b.writes.RLock()
+	defer b.writes.RUnlock()
 	for _, row := range active {
 		eui := row.Get("device_eui").MustString()
-		b.recordPolicy(policyIntent{zoneUUID: uuid.jsString(), valveEUIs: []string{eui}, expectationID: row.Get("expectation_id").MustString(), reason: "conditional_policy_paused", wholeQueue: true})
+		b.postCommitPause(post, policyIntent{zoneUUID: uuid.jsString(), valveEUIs: []string{eui}, expectationID: row.Get("expectation_id").MustString(), reason: "conditional_policy_paused", wholeQueue: true}, c.at)
 		euis = append(euis, eui)
 	}
-	b.notifyPolicy(ctx, access, euis)
+	b.notifyPolicy(post, access, euis)
 	return ack, nil
 }
 
@@ -227,17 +237,11 @@ func (b *backend) applyPauseCommand(ctx context.Context, cmd jsvalue.Value, a sc
 }
 
 func (b *backend) applyRetryCommand(ctx context.Context, cmd jsvalue.Value, a scheduleCommandAdapter) error {
-	if b.recordValve == nil {
-		return errors.New("missing retry recorder")
-	}
 	return b.applyPolicyCommand(ctx, cmd, a, retryCommandType)
 }
 
 func (b *backend) applyPolicyCommand(ctx context.Context, cmd jsvalue.Value, a scheduleCommandAdapter, kind string) (err error) {
 	defer jsvalue.CatchConversion(&err)
-	if b.recordPolicy == nil {
-		return errors.New("missing policy recorder")
-	}
 	c, reason, err := mapPolicyCommand(kind, cmd, a)
 	if err != nil {
 		return err
@@ -263,7 +267,7 @@ func (b *backend) applyPolicyCommand(ctx context.Context, cmd jsvalue.Value, a s
 				break
 			}
 		}
-		if errors.Is(err, errAckProtected) || errors.Is(err, errScheduleOwner) {
+		if errors.Is(err, errAckProtected) || errors.Is(err, errScheduleOwner) || errors.Is(err, errCommandPeerChanged) {
 			return err
 		}
 		if err != nil {
@@ -279,7 +283,12 @@ func (b *backend) applyPolicyCommand(ctx context.Context, cmd jsvalue.Value, a s
 				if refusal.status >= 400 && refusal.status < 500 && refusal.code != "membership_drift" {
 					result = "REJECTED_PERMANENT"
 				}
-				if refusal.status < 500 {
+				// persistAck passes error.message as the ACK error, and the
+				// ledger projects that text as reason and detail
+				// (osi-command-ledger queueCommandAckInTransaction). An enabled
+				// conditional schedule without a qualification provider is
+				// refused this way, FAILED_RETRYABLE.
+				if refusal.message != "" {
 					reason = refusal.message
 				}
 			}
@@ -297,9 +306,6 @@ func (b *backend) applyPolicyCommand(ctx context.Context, cmd jsvalue.Value, a s
 }
 
 func (b *backend) applyUpsertCommand(ctx context.Context, cmd jsvalue.Value, a scheduleCommandAdapter) error {
-	if b.recordValve == nil {
-		return errors.New("missing edit recorder")
-	}
 	return b.applyPolicyCommand(ctx, cmd, a, upsertCommandType)
 }
 
@@ -341,7 +347,11 @@ func (c policyCommand) upsert(ctx context.Context, b *backend, a scheduleCommand
 	// Replay skips the mutation. A failed ACK can leave an in-memory result
 	// even though SQLite rolled back every change.
 	if err == nil && e.result.Kind == jsvalue.Object {
-		b.recordPolicy(policyIntent{zoneUUID: uuid.jsString(), valveEUIs: e.recordEdit(b)})
+		post := context.WithoutCancel(ctx)
+		b.writes.RLock()
+		keys := b.postCommitEdit(post, &e)
+		b.notifyPolicy(post, access, keys)
+		b.writes.RUnlock()
 	}
 	return ack, err
 }

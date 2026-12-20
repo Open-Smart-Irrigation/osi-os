@@ -1,0 +1,54 @@
+{
+ "cases": [
+  {
+   "name": "A-self-closing-open-observed-device-open",
+   "eui": "A840410000000091",
+   "effect_class": "SELF_CLOSING_OPEN",
+   "stored": {
+    "state": "OPEN",
+    "updated_at": "2026-01-01T06:10:00.000Z",
+    "verdict": {
+     "blocks": true,
+     "reason": "open_unresolved"
+    }
+   },
+   "empty": {
+    "state": "",
+    "updated_at": null,
+    "verdict": {
+     "blocks": false,
+     "reason": "closed_observation"
+    }
+   }
+  },
+  {
+   "name": "B-close-only-device-fresh-closed",
+   "eui": "A840410000000092",
+   "effect_class": "CLOSE_ONLY",
+   "stored": {
+    "state": "CLOSED",
+    "updated_at": "2026-01-01T06:05:00.000Z",
+    "verdict": {
+     "blocks": false,
+     "reason": "fresh_closed"
+    }
+   },
+   "empty": {
+    "state": "",
+    "updated_at": null,
+    "verdict": {
+     "blocks": true,
+     "reason": "close_requires_evidence"
+    }
+   }
+  }
+ ],
+ "sql": [
+  "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,irrigation_zone_id,current_state) VALUES ('A840410000000091','Hold A','STREGA_VALVE',1,'2026-01-01T00:00:00.000Z','2026-01-01T06:10:00.000Z','2026-01-01T00:00:00.000Z',1,'OPEN');",
+  "INSERT INTO irrigation_occurrences(schedule_uuid,local_date,local_time,device_eui,due_at,command_id,state) VALUES ('a1a00000-0000-4000-8000-000000000091','2026-01-01','06:00','A840410000000091','2026-01-01T06:00:00.000Z','b1a00000-0000-4000-8000-000000000091','SENT');",
+  "INSERT INTO valve_actuation_expectations(expectation_id,device_eui,command_id,commanded_at,commanded_duration_seconds,expected_close_at,observed_open_at,observed_close_at,transport_json,volume_source,created_at) VALUES ('b1a00000-0000-4000-8000-000000000091','A840410000000091','b1a00000-0000-4000-8000-000000000091','2026-01-01T06:00:00.000Z',300,'2026-01-01T06:05:00.000Z','2026-01-01T06:01:00.000Z','2026-01-01T06:06:00.000Z','{\"effect_snapshot\":{\"version\":1,\"fPort\":2,\"data\":\"QQU=\",\"bytes_hex\":\"4105\",\"confirmed\":false,\"encrypted\":false,\"provenance\":{\"source\":\"local_encoder\",\"encoder\":\"strega-v1\"},\"encoded_duration_seconds\":300,\"effect_class\":\"SELF_CLOSING_OPEN\",\"snapshot_version\":1,\"anchor_at\":\"2026-01-01T06:00:00.000Z\",\"device_eui\":\"A840410000000091\",\"interval_minutes\":10,\"interval_source\":\"documented_default\",\"allowance_minutes\":31,\"latest_physical_start_at\":\"2026-01-01T06:31:00.000Z\",\"calculated_queue_expires_at\":\"2026-01-01T06:31:00.000Z\",\"explicit_expiry_at\":null,\"queue_expires_at\":\"2026-01-01T06:31:00.000Z\",\"future_effect_end\":\"2026-01-01T06:36:00.000Z\",\"exclusion_end_at\":\"2026-01-01T06:36:00.000Z\",\"minimum_gap_minutes\":0,\"qualification\":{\"qualified\":false,\"identity\":null,\"margin_seconds\":null,\"reason\":\"qualification_unavailable\"},\"qualification_context\":{\"device_eui\":\"A840410000000091\",\"identity\":null},\"reservation_end_at\":\"2026-01-01T06:36:00.000Z\",\"expires_at\":\"2026-01-01T06:31:00.000Z\"},\"phase\":\"ACCEPTED\",\"intent_at\":\"2026-01-01T06:00:00.000Z\",\"attempted_at\":\"2026-01-01T06:00:00.000Z\",\"accepted_at\":\"2026-01-01T06:00:00.000Z\",\"queue_id\":\"c0ffee00-0000-4000-8000-000000000091\"}','unknown','2026-01-01T06:00:00.000Z');",
+  "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,irrigation_zone_id,current_state) VALUES ('A840410000000092','Hold B','STREGA_VALVE',1,'2026-01-01T00:00:00.000Z','2026-01-01T06:05:00.000Z','2026-01-01T00:00:00.000Z',1,'CLOSED');",
+  "INSERT INTO irrigation_occurrences(schedule_uuid,local_date,local_time,device_eui,due_at,command_id,state) VALUES ('a1b00000-0000-4000-8000-000000000092','2026-01-01','06:00','A840410000000092','2026-01-01T06:00:00.000Z','b1b00000-0000-4000-8000-000000000092','SENT');",
+  "INSERT INTO valve_actuation_expectations(expectation_id,device_eui,command_id,commanded_at,commanded_duration_seconds,expected_close_at,observed_open_at,observed_close_at,transport_json,volume_source,created_at) VALUES ('b1b00000-0000-4000-8000-000000000092','A840410000000092','b1b00000-0000-4000-8000-000000000092','2026-01-01T06:00:00.000Z',0,'2026-01-01T06:00:00.000Z',NULL,NULL,'{\"effect_snapshot\":{\"version\":1,\"fPort\":1,\"data\":\"MA==\",\"bytes_hex\":\"30\",\"confirmed\":false,\"encrypted\":false,\"provenance\":{\"source\":\"local_encoder\"},\"encoded_duration_seconds\":null,\"effect_class\":\"CLOSE_ONLY\",\"snapshot_version\":1,\"anchor_at\":\"2026-01-01T06:00:00.000Z\",\"device_eui\":\"A840410000000092\",\"interval_minutes\":10,\"interval_source\":\"documented_default\",\"allowance_minutes\":31,\"latest_physical_start_at\":\"2026-01-01T06:31:00.000Z\",\"calculated_queue_expires_at\":\"2026-01-01T06:31:00.000Z\",\"explicit_expiry_at\":null,\"queue_expires_at\":\"2026-01-01T06:31:00.000Z\",\"future_effect_end\":\"2026-01-01T06:31:00.000Z\",\"exclusion_end_at\":\"2026-01-01T06:31:00.000Z\",\"minimum_gap_minutes\":0,\"qualification\":{\"qualified\":false,\"identity\":null,\"margin_seconds\":null,\"reason\":\"qualification_unavailable\"},\"qualification_context\":{\"device_eui\":\"A840410000000092\",\"identity\":null},\"reservation_end_at\":\"2026-01-01T06:31:00.000Z\",\"expires_at\":\"2026-01-01T06:31:00.000Z\"},\"phase\":\"ACCEPTED\",\"intent_at\":\"2026-01-01T06:00:00.000Z\",\"attempted_at\":\"2026-01-01T06:00:00.000Z\",\"accepted_at\":\"2026-01-01T06:00:00.000Z\",\"queue_id\":\"c0ffee00-0000-4000-8000-000000000092\"}','unknown','2026-01-01T06:00:00.000Z');"
+ ]
+}

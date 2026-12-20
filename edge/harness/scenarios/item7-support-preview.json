@@ -1,0 +1,51 @@
+{
+  "name": "item7-support-preview",
+  "description": "Item 7: the support diagnostics preview on a fresh gateway. Go reads global.edge_health and global.error_counts through supportRuntime.liveGlobals, which is bound to the heartbeat health state of item 4 at integration; until then those health fields are null and edge_health_fresh is false, so this scenario is expected to differ from the oracle in the health fields. Synthetic devices only.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "login",
+      "http": {
+        "method": "POST",
+        "path": "/auth/login",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      },
+      "capture": {
+        "token": "json.token"
+      }
+    },
+    {
+      "id": "seed-devices",
+      "why": "Synthetic devices for the per-type counts.",
+      "sql": "INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at) VALUES ('A840410000000002','Valve east','STREGA_VALVE',1,'2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z'),('A840410000000003','Probe','DRAGINO_LSN50',1,'2026-11-23T00:00:00.000Z','2026-11-23T00:00:00.000Z');"
+    },
+    {
+      "id": "preview-no-token",
+      "http": {
+        "method": "GET",
+        "path": "/api/improvement-requests/diagnostics-preview"
+      }
+    },
+    {
+      "id": "preview",
+      "http": {
+        "method": "GET",
+        "path": "/api/improvement-requests/diagnostics-preview?route=%2Fsettings",
+        "auth": "token"
+      }
+    }
+  ]
+}

@@ -97,9 +97,9 @@ func (b *backend) reconcileValveGeneration(ctx context.Context, eui, currentProf
 	if conditional {
 		if control.Get("mode").MustString() == "CONDITIONAL" && control.Get("generation").MustString() == "GEN2" &&
 			control.Get("desired_revision").Truthy() && len(control.Get("required_push_ids").List) > 0 {
-			return b.sendConditionalPlanClear(ctx, eui, control, now)
+			return b.sendConditionalPlanClear(ctx, eui, control, now, false)
 		}
-		_, err := b.compileConditionalClear(ctx, eui, "resend", now)
+		_, err := b.compileConditionalClear(ctx, eui, "resend", now, false)
 		return err
 	}
 	_, _, err = b.queueFixedPlan(ctx, eui, "UTC", now)
@@ -265,7 +265,7 @@ func (b *backend) sendFixedValveTransition(ctx context.Context, eui string, tran
 		if _, uncertain := planClearEvidence(row); uncertain {
 			continue
 		}
-		if _, err := enqueuePlanPush(ctx, b.db, radio, eui, row); err != nil {
+		if _, err := enqueuePlanPush(ctx, b, radio, eui, row); err != nil {
 			log.Printf("valve %s GEN2 transition push: %v", eui, err)
 		}
 	}

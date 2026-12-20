@@ -15,7 +15,6 @@ import (
 	"os"
 	"regexp"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -168,21 +167,6 @@ type valveClockReceipt struct {
 	uptimeMS int64
 }
 
-func readValveReceipt() valveClockReceipt {
-	boot, bootErr := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	uptime, uptimeErr := os.ReadFile("/proc/uptime")
-	fields := strings.Fields(string(uptime))
-	bootID := jsvalue.Trim(string(boot))
-	if bootErr != nil || uptimeErr != nil || bootID == "" || len(fields) == 0 {
-		return valveClockReceipt{}
-	}
-	seconds, err := strconv.ParseFloat(fields[0], 64)
-	if err != nil || seconds < 0 {
-		return valveClockReceipt{}
-	}
-	return valveClockReceipt{bootID: bootID, uptimeMS: int64(seconds*1000 + 0.5)}
-}
-
 func (r valveClockReceipt) fields() []jsvalue.Field {
 	if r.bootID == "" {
 		return []jsvalue.Field{
@@ -207,6 +191,62 @@ type valveDispatchOptions struct {
 	// flow carries a calibration read the caller already made (the manual
 	// route reads it before the encoder's checks, as write-strega-expectation).
 	flow *valveFlow
+	// cloud is set for a verified cloud delivery (sync_cloud_valve.go).
+	cloud *cloudValveClaim
+	// timed is the frame of a TIMED_ACTION OPEN (PUT .../strega/timed-action)
+	// and its duration in seconds; nil for every other caller.
+	timed *stregaTimedOpen
+}
+
+// cloudValveClaim carries what the 0.9 encoder takes from a cloud command:
+// the ledger type and effect key of the IN_PROGRESS owner that
+// executeValveAttempt writes for a command with an actor, the actuator_log
+// zone that "Apply zone_id from lookup" reads from devices, and the claim,
+// which runs inside the reservation transaction before the radio.
+type cloudValveClaim struct {
+	kind, effect string
+	logZone      sql.NullInt64
+	claim        func(context.Context, *farmTx) error
+	// seconds is the open's authorized duration, ceil(duration_seconds/60)*60:
+	// liveWriteExpectation leaves duration_seconds undefined for a cloud open,
+	// so the encoder compares with duration_minutes*60 (live-authorize.js:498-503).
+	seconds int
+}
+
+// stregaTimedOpen is a TIMED_ACTION OPEN as write-strega-expectation hands
+// it to executeValveAttempt: the encoder's own frame (0x21, 0x41 or 0x81 and
+// the amount) and port, and duration_seconds (amount × unit), which the
+// reservation stores as commanded_duration_seconds. The encoder records no acceptance for it: its
+// action starts with neither OPEN nor CLOSE, so target_state stays, and the
+// local command has no ledger row; the route writes its own actuator_log row.
+type stregaTimedOpen struct {
+	port    uint32
+	frame   []byte
+	seconds int
+}
+
+// errValveCommandMutated is the live encoder's refusal of a timed open whose
+// frame no longer matches what was authorized (live-transport.js:297-308).
+var errValveCommandMutated = valveCodedError{"command_mutated", "authorized STREGA command no longer matches the encoded frame"}
+
+// timedOpenMutated is the encoder's command_mutated check and
+// executeValveAttempt's classification (dispatch.js:1236-1243) for the two
+// timed callers, the local TIMED_ACTION route and a cloud open: the frame
+// that would be sent must be SELF_CLOSING_OPEN on FPort 2 and encode exactly
+// the authorized seconds. 0.9 names a misclassified frame unsupported_effect;
+// here every failure is command_mutated. Other callers are not checked.
+func (o valveDispatchOptions) timedOpenMutated(minutes int) bool {
+	port, frame, authorized := uint32(2), []byte{0x41, byte(minutes)}, 0
+	switch {
+	case o.timed != nil:
+		port, frame, authorized = o.timed.port, o.timed.frame, o.timed.seconds
+	case o.cloud != nil:
+		authorized = o.cloud.seconds
+	default:
+		return false
+	}
+	class, encoded := actuatingValveEffect(float64(port), frame)
+	return class != "SELF_CLOSING_OPEN" || port != 2 || encoded != authorized
 }
 
 // scheduleBind is the stored schedule_uuid the one-time intent claim binds
@@ -282,11 +322,20 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 			return "UNKNOWN", "", err
 		}
 	}
+	if action == valveOpen && options.timedOpenMutated(minutes) {
+		return "command_mutated", "", errValveCommandMutated
+	}
 	eui, valid := normalizeValveDispatchEUI(valve.eui)
 	if !valid {
 		return "invalid_device_eui", "", errInvalidValveEUI
 	}
 	valve.eui = eui
+	// executeValveAttempt's firstContext: the runtime clock read before the
+	// reservation. It decides only the CLOSE variant and its receipt.
+	var first valveObservationClock
+	if action == valveOpen || action == valveClose {
+		first = b.checkValveObservationClock()
+	}
 	expectationID := commandID
 	port, frame := uint32(2), []byte{0x41, byte(minutes)}
 	switch action {
@@ -296,7 +345,26 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	case valveTimedClose:
 		frame[0] = 0x40
 	case valveOpen:
-		busy, err := b.conditionalValveHold(ctx, valve, commandID, eventTraceNow())
+		var busy bool
+		var err error
+		if options.timed != nil {
+			port, frame = options.timed.port, options.timed.frame
+			// executeValveAttempt reads the device's observation in its
+			// reservation, under the writer this caller holds; the local
+			// timed open passes no state of its own (dispatch.js:1270-1273).
+			// The read and the hold share one BEGIN IMMEDIATE, as there.
+			err = b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+				e := tx.QueryRowContext(ctx, "SELECT current_state, updated_at FROM devices WHERE UPPER(deveui)=UPPER(?)",
+					valve.eui).Scan(&valve.state, &valve.updated)
+				if e != nil && !errors.Is(e, sql.ErrNoRows) {
+					return e
+				}
+				busy, e = conditionalHoldOn(ctx, tx, valve, commandID, eventTraceNow())
+				return e
+			})
+		} else {
+			busy, err = b.conditionalValveHold(ctx, valve, commandID, eventTraceNow())
+		}
 		if err != nil {
 			return "write_failed", "", err
 		}
@@ -315,9 +383,11 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	defer radio.conn.Close()
 
 	if action == valveTimedClose {
-		phase, queueID, err = b.dispatchValveOpaque(ctx, radio, valve.eui, commandID, port, frame)
-		if phase == "ACCEPTED" {
-			err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, ""))
+		var replayed bool
+		phase, queueID, replayed, err = b.dispatchValveOpaque(ctx, radio, valve.eui, commandID, float64(port), frame, nil)
+		// The encoder records an acceptance only for a frame it sent.
+		if phase == "ACCEPTED" && !replayed {
+			err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, "", nil))
 		}
 		return phase, queueID, err
 	}
@@ -333,18 +403,33 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		expectationID = uuid.NewString()
 	}
 	duration := time.Duration(minutes) * time.Minute
+	if options.timed != nil {
+		duration = time.Duration(options.timed.seconds) * time.Second
+	}
+	seconds := int(duration / time.Second)
 	var volume any
 	volumeSource := "unknown"
 	if flowRate.Valid {
-		volume = flowRate.Float64 * float64(minutes)
+		// write-strega-expectation: (seconds / 60) * flowRateLpm.
+		volume = float64(seconds) / 60 * flowRate.Float64
 		volumeSource = "estimated_duration_flow_rate"
 	}
-	transport := jsvalue.Obj(jsvalue.Property("effect_snapshot", valveEffectSnapshot(valve.eui, port, frame, anchor, duration)))
+	snapshot := valveEffectSnapshot(valve.eui, port, frame, anchor, duration)
+	if action == valveClose && first.reason != "trusted" && first.receipt.bootID != "" {
+		// A permanent CLOSE under an untrusted clock carries no wall horizon.
+		snapshot = valveUnboundedCloseSnapshot(valve.eui, first.receipt)
+	}
+	transport := jsvalue.Obj(jsvalue.Property("effect_snapshot", snapshot))
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "write_failed", "", err
 	}
 	defer tx.Rollback()
+	if options.cloud != nil {
+		if err := options.cloud.claim(ctx, tx); err != nil {
+			return "write_failed", "", err
+		}
+	}
 	if options.scheduleID != "" {
 		result, err := tx.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='ATTEMPTED',
 			attempted_at=COALESCE(attempted_at, ?), updated_at=datetime('now') WHERE schedule_uuid=? AND state IN ('PENDING','UNKNOWN')`,
@@ -373,20 +458,30 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		if err := eventTraceGate(ctx, "reservation", valve.eui); err != nil {
 			return "write_failed", "", err
 		}
+		// reserveValveCommandTx stores the command's effect key, else NULL:
+		// only a cloud delivery carries one (command-ingress.js).
+		var effectKey any
+		if options.cloud != nil && options.cloud.effect != "" {
+			effectKey = options.cloud.effect
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO valve_actuation_expectations(
-		expectation_id, device_eui, zone_id, command_id, commanded_at,
+		expectation_id, device_eui, zone_id, command_id, effect_key, commanded_at,
 		commanded_duration_seconds, expected_close_at, flow_rate_lpm, flow_rate_source,
 		estimated_gross_liters, volume_source, created_at, transport_json, trigger)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			expectationID, valve.eui, zoneDouble(valve.zone), commandID, commandedAt,
-			minutes*60, valveISO(anchor.Add(duration)), flowRate, flowSource,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			expectationID, valve.eui, zoneDouble(valve.zone), commandID, effectKey, commandedAt,
+			seconds, valveISO(anchor.Add(duration)), flowRate, flowSource,
 			volume, volumeSource, valveISO(now), valveJSON(transport), trigger)
 		if err != nil {
 			return "write_failed", "", err
 		}
 	}
 	if options.actor != "" && action == valveOpen {
-		err = recordScopedValveIntent(ctx, tx, valve.eui, commandID, options.actor, now)
+		if options.cloud != nil {
+			err = recordCloudValveIntent(ctx, tx, valve.eui, commandID, options.cloud, options.actor, now)
+		} else {
+			err = recordScopedValveIntent(ctx, tx, valve.eui, commandID, options.actor, now)
+		}
 		if err != nil {
 			return "write_failed", "", err
 		}
@@ -394,6 +489,9 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	if err := tx.Commit(); err != nil {
 		return "write_failed", "", err
 	}
+	// finalContext: 0.9 reads the clock again after the snapshot commit. Only
+	// the rejection records depend on this read.
+	b.checkValveObservationClock()
 
 	if err := b.claimValveAttempt(ctx, expectationID, &transport); err != nil {
 		return "write_failed", "", err
@@ -408,11 +506,11 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	if options.actor != "" && action == valveOpen {
 		err = errors.Join(err, b.settleScopedValveIntent(ctx, commandID, phase, enqueueErr))
 	}
-	if phase == "ACCEPTED" && options.scheduleID == "" {
+	if phase == "ACCEPTED" && options.scheduleID == "" && options.timed == nil {
 		if options.schedulerReason != "" {
 			err = errors.Join(err, b.recordDailyValveAcceptance(ctx, valve, minutes, options.schedulerReason))
 		} else {
-			err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, options.actor))
+			err = errors.Join(err, b.recordValveAcceptance(ctx, valve, commandID, action, minutes, options.actor, options.cloud))
 		}
 	}
 	return phase, queueID, errors.Join(err, enqueueErr)
@@ -462,28 +560,28 @@ type valveRPCError struct {
 func (e valveRPCError) Error() string { return e.message }
 func (e valveRPCError) Unwrap() error { return e.cause }
 
-func valveAttemptAt(transport *jsvalue.Value, at time.Time, withReceipt bool) {
+// valveAttemptAt marks an attempt without a receipt or a trusted stamp, as
+// claimOwnerAttemptTx does for an owner without an effect snapshot.
+func valveAttemptAt(transport *jsvalue.Value, at time.Time) {
 	stamp := jsvalue.Str(valveISO(at))
 	transport.Set(jsvalue.Property("phase", jsvalue.Str("ATTEMPTED")))
 	transport.Set(jsvalue.Property("intent_at", stamp))
 	transport.Set(jsvalue.Property("attempted_at", stamp))
 	transport.Set(jsvalue.Property("enqueue_timeout_ms", jsvalue.Num(valveRPCDeadlineMS())))
-	if withReceipt {
-		receipt := readValveReceipt()
-		if receipt.bootID != "" {
-			transport.Set(jsvalue.Property("attempt_receipt", jsvalue.Obj(receipt.fields()...)))
-			transport.Set(jsvalue.Property("attempt_trusted_at", stamp))
-		}
-	}
 }
 
+// claimValveAttempt is claimOwnerAttemptTx for an owner with an effect
+// snapshot. Its clock read (claimContext) comes before the claim transaction:
+// its receipt becomes attempt_receipt, and only a trusted verdict stamps
+// attempt_trusted_at.
 func (b *backend) claimValveAttempt(ctx context.Context, id string, transport *jsvalue.Value) error {
+	clock := b.checkValveObservationClock()
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	now := eventTraceNow()
+	now := clock.now
 	transport.Set(jsvalue.Property("phase", jsvalue.Str("INTENT")))
 	transport.Set(jsvalue.Property("intent_at", jsvalue.Str(valveISO(now))))
 	_, err = tx.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
@@ -491,7 +589,13 @@ func (b *backend) claimValveAttempt(ctx context.Context, id string, transport *j
 	if err != nil {
 		return err
 	}
-	valveAttemptAt(transport, now, true)
+	valveAttemptAt(transport, now)
+	if clock.receipt.bootID != "" {
+		transport.Set(jsvalue.Property("attempt_receipt", jsvalue.Obj(clock.receipt.fields()...)))
+	}
+	if clock.reason == "trusted" {
+		transport.Set(jsvalue.Property("attempt_trusted_at", jsvalue.Str(valveISO(now))))
+	}
 	_, err = tx.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
 		valveJSON(*transport), id)
 	if err != nil {
@@ -653,7 +757,52 @@ func valveEffectSnapshot(eui string, port uint32, frame []byte, anchor time.Time
 	)
 }
 
-func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, commandID, action string, minutes int, actor string) error {
+// valveUnboundedCloseSnapshot is effects.js buildUnboundedSafeCloseSnapshot
+// for the encoder's permanent CLOSE, in its key order: transport_json is
+// compared as text.
+func valveUnboundedCloseSnapshot(eui string, receipt valveClockReceipt) jsvalue.Value {
+	p, null := jsvalue.Property, jsvalue.Nil()
+	return jsvalue.Obj(
+		p("version", jsvalue.Num(1)),
+		p("snapshot_version", jsvalue.Num(1)),
+		p("timing_contract", jsvalue.Str("UNBOUNDED_SAFE_CLOSE_V1")),
+		p("effect_class", jsvalue.Str("CLOSE_ONLY")),
+		p("fPort", jsvalue.Num(1)),
+		p("data", jsvalue.Str("MA==")),
+		p("bytes_hex", jsvalue.Str("30")),
+		p("confirmed", jsvalue.Bool(false)),
+		p("encrypted", jsvalue.Bool(false)),
+		p("provenance", jsvalue.Obj(p("source", jsvalue.Str("local_encoder")))),
+		p("encoded_duration_seconds", jsvalue.Num(0)),
+		p("device_eui", jsvalue.Str(eui)),
+		p("finite_release", jsvalue.Bool(false)),
+		p("interval_minutes", null),
+		p("interval_source", jsvalue.Str("not_applicable")),
+		p("allowance_minutes", null),
+		p("anchor_at", null),
+		p("latest_physical_start_at", null),
+		p("calculated_queue_expires_at", null),
+		p("explicit_expiry_at", null),
+		p("queue_expires_at", null),
+		p("future_effect_end", null),
+		p("exclusion_end_at", null),
+		p("reservation_end_at", null),
+		p("expires_at", null),
+		p("minimum_gap_minutes", jsvalue.Num(0)),
+		p("qualification", jsvalue.Obj(
+			p("qualified", jsvalue.Bool(false)),
+			p("identity", null),
+			p("margin_seconds", null),
+			p("reason", jsvalue.Str("clock_untrusted_safe_close")),
+		)),
+		p("qualification_context", jsvalue.Obj(p("device_eui", jsvalue.Str(eui)), p("identity", null))),
+		p("reservation_receipt", jsvalue.Obj(receipt.fields()...)),
+	)
+}
+
+// A cloud command logs reason osi_server_command under the devices zone, and
+// its ledger row comes from the queued ACK (Queue REST Command ACK), not here.
+func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, commandID, action string, minutes int, actor string, cloud *cloudValveClaim) error {
 	target := "OPEN"
 	var loggedMinutes any = minutes
 	if action == valveClose {
@@ -682,16 +831,20 @@ func (b *backend) recordValveAcceptance(ctx context.Context, valve valveDevice, 
 		jsvalue.Property("reason", jsvalue.Nil()),
 		jsvalue.Property("detail", jsvalue.Nil()),
 	)
+	reason, zone := "manual_gui", valve.zone
+	if cloud != nil {
+		reason, zone = "osi_server_command", cloud.logZone
+	}
 	auditErr := eventTraceGate(ctx, "audit", "manual")
 	if auditErr == nil {
 		_, auditErr = b.db.ExecContext(ctx, `INSERT INTO actuator_log(deveui, action, duration_minutes, reason, created_at, irrigation_zone_id)
-			VALUES (?, ?, ?, 'manual_gui', ?, ?)`, valve.eui, action, loggedMinutes, at, actuatorLogZone(valve.zone))
+			VALUES (?, ?, ?, ?, ?, ?)`, valve.eui, action, loggedMinutes, reason, at, actuatorLogZone(zone))
 		if auditErr == nil {
 			eventTrace("actuator-log-result", "committed")
 		}
 	}
 	var ledgerErr error
-	if actor == "" || action != valveOpen {
+	if cloud == nil && (actor == "" || action != valveOpen) {
 		_, ledgerErr = b.db.ExecContext(ctx, `INSERT INTO applied_commands
 			(command_id, device_eui, command_type, applied_at, result, result_detail, originator)
 			VALUES (?, ?, ?, ?, 'APPLIED', ?, 'edge') ON CONFLICT(command_id) DO NOTHING`,
@@ -733,6 +886,28 @@ func recordScopedValveIntent(ctx context.Context, tx *farmTx, eui, id, actor str
 	_, err := tx.ExecContext(ctx, `INSERT INTO applied_commands(command_id,device_eui,command_type,applied_at,result,result_detail,originator)
 		VALUES (?,?,?,?,'IN_PROGRESS',?,?) ON CONFLICT(command_id) DO UPDATE SET originator=excluded.originator`,
 		id, eui, valveOpen, valveISO(now), valveJSON(detail), actor)
+	return err
+}
+
+// recordCloudValveIntent is executeValveAttempt's ledger owner for a cloud
+// open that carries an actor: the delivery's type and effect key, IN_PROGRESS
+// until the encoder settles it.
+func recordCloudValveIntent(ctx context.Context, tx *farmTx, eui, id string, cloud *cloudValveClaim, actor string, now time.Time) error {
+	detail := jsvalue.Obj(
+		jsvalue.Property("commandId", jsvalue.Str(id)),
+		jsvalue.Property("commandType", jsvalue.Str(cloud.kind)),
+		jsvalue.Property("status", jsvalue.Str("PENDING")),
+		jsvalue.Property("result", jsvalue.Str("IN_PROGRESS")),
+		jsvalue.Property("duplicate", jsvalue.Bool(false)),
+		jsvalue.Property("reason", jsvalue.Str("transport_pending")),
+	)
+	var effect any
+	if cloud.effect != "" {
+		effect = cloud.effect
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO applied_commands(command_id,device_eui,command_type,effect_key,applied_at,result,result_detail,originator)
+		VALUES (?,?,?,?,?,'IN_PROGRESS',?,?) ON CONFLICT(command_id) DO UPDATE SET originator=excluded.originator`,
+		id, eui, cloud.kind, effect, valveISO(now), valveJSON(detail), actor)
 	return err
 }
 

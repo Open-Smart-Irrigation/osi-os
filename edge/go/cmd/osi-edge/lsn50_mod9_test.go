@@ -55,6 +55,8 @@ type lsn50Harness struct {
 	*s2120Harness
 	// now is the gateway clock of the next delivery.
 	now string
+	// lsn50 is the handler main.go registers; restart replaces it.
+	lsn50 *lsn50DendroIngest
 }
 
 // newLSN50Harness seeds one TestLSN50 counter node in MOD9 in zone 1.
@@ -77,7 +79,7 @@ func newLSN50Harness(t *testing.T, timezone string, gauge bool) *lsn50Harness {
 		`INSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,device_mode,rain_gauge_enabled,created_at,updated_at) VALUES
 			('`+lsn50EUI+`','TestLSN50 counter','DRAGINO_LSN50',1,1,9,`+enabled+`,'2026-01-01','2026-01-01')`,
 	)
-	return &lsn50Harness{s2120Harness: &s2120Harness{t: t, b: b}, now: lsn50Later}
+	return &lsn50Harness{s2120Harness: &s2120Harness{t: t, b: b}, now: lsn50Later, lsn50: &lsn50DendroIngest{}}
 }
 
 func (h *lsn50Harness) instant(text string) time.Time {
@@ -89,8 +91,26 @@ func (h *lsn50Harness) instant(text string) time.Time {
 	return at
 }
 
+// hear delivers one uplink to the LSN50 handler, its in-memory guard included.
 func (h *lsn50Harness) hear(body string) error {
-	return h.b.ingestLSN50Mod9At(context.Background(), ingest.Uplink{Payload: []byte(body)}, h.instant(h.now))
+	return h.lsn50.ingestAt(h.b, context.Background(), ingest.Uplink{Payload: []byte(body)}, h.instant(h.now))
+}
+
+// write is the handler's write path without the guard, for what the writer
+// itself must settle: a replay the guard no longer remembers.
+func (h *lsn50Harness) write(body string) error {
+	h.t.Helper()
+	read, err := readLSN50Uplink([]byte(body))
+	if err != nil || read == nil {
+		h.t.Fatalf("read %v: %v", read, err)
+	}
+	return h.lsn50.store(h.b, context.Background(), read, h.instant(h.now))
+}
+
+// later moves the gateway clock past the guard's ten minutes.
+func (h *lsn50Harness) later() {
+	h.t.Helper()
+	h.now = jsdate.ISOString(h.instant(h.now).Add(10*time.Minute + time.Second))
 }
 
 func (h *lsn50Harness) mustHear(body string) {
@@ -122,6 +142,7 @@ func (h *lsn50Harness) restart() {
 	}
 	h.t.Cleanup(func() { db.Close() })
 	h.b = &backend{db: db}
+	h.lsn50 = &lsn50DendroIngest{}
 }
 
 func (h *lsn50Harness) exec(statements ...string) {
@@ -129,14 +150,18 @@ func (h *lsn50Harness) exec(statements ...string) {
 	daStatements(h.t, h.b, statements...)
 }
 
-// frame writes a counter frame without its zone days: the first half of the
-// writer's transaction, committed alone so a test can change the database before
-// project runs the second half.
+// frame writes a counter frame without its zone days, a writer-only step: the
+// first half of the counter writer's transaction, committed alone so a test can
+// change the database before project runs the second half.
 func (h *lsn50Harness) frame(at string, rain, flow uint32) *lsn50Frame {
 	h.t.Helper()
 	h.seq++
 	body := lsn50Body(at, lsn50Payload(rain, flow), lsn50ID(fmt.Sprintf("lsn50-event-%d", h.seq)))
-	frame, err := h.b.lsn50Mod9Uplink(context.Background(), ingest.Uplink{Payload: []byte(body)}, h.instant(h.now))
+	read, err := readLSN50Uplink([]byte(body))
+	if err != nil || read == nil {
+		h.t.Fatalf("read %v: %v", read, err)
+	}
+	frame, err := lsn50CounterFrame(read, h.instant(h.now))
 	if err != nil || frame == nil {
 		h.t.Fatalf("frame %v: %v", frame, err)
 	}
@@ -222,7 +247,22 @@ const (
 	lsn50Day = `SELECT rainfall_mm AS rainfall, rain_received_mm AS received, rain_coverage AS coverage, flow_liters AS flow,
 		rain_source AS source FROM zone_daily_environment WHERE zone_id=1 AND date='2026-10-08'`
 	lsn50ZoneRows = `SELECT COUNT(*) AS n FROM zone_daily_environment`
-	lsn50Counts   = `SELECT (SELECT COUNT(*) FROM device_data) AS d, (SELECT COUNT(*) FROM rain_observations) AS o,
+	// lsn50Mod9DeadLetters are the dead letters of one MOD9 row.
+	lsn50Mod9DeadLetters = `[{"deveui":"` + lsn50EUI + `","channel":"adcV","reason":"unknown_channel","raw":null},
+		{"deveui":"` + lsn50EUI + `","channel":"adcCh1V","reason":"unknown_channel","raw":null},
+		{"deveui":"` + lsn50EUI + `","channel":"swt1Kpa","reason":"unknown_channel","raw":null},
+		{"deveui":"` + lsn50EUI + `","channel":"swt2Kpa","reason":"unknown_channel","raw":null},
+		{"deveui":"` + lsn50EUI + `","channel":"swt3Kpa","reason":"unknown_channel","raw":null},
+		{"deveui":"` + lsn50EUI + `","channel":"dendroRatio","reason":"unknown_channel","raw":null},
+		{"deveui":"` + lsn50EUI + `","channel":"dendroModeUsed","reason":"unknown_channel","raw":null},
+		{"deveui":"` + lsn50EUI + `","channel":"positionRawMm","reason":"unknown_channel","raw":null},
+		{"deveui":"` + lsn50EUI + `","channel":"positionMm","reason":"unknown_channel","raw":null},
+		{"deveui":"` + lsn50EUI + `","channel":"dendroValid","reason":"unknown_channel","raw":null},
+		{"deveui":"` + lsn50EUI + `","channel":"deltaMm","reason":"unknown_channel","raw":null},
+		{"deveui":"` + lsn50EUI + `","channel":"dendroStemChangeUm","reason":"unknown_channel","raw":null},
+		{"deveui":"` + lsn50EUI + `","channel":"dendroSaturated","reason":"unknown_channel","raw":"0"},
+		{"deveui":"` + lsn50EUI + `","channel":"dendroSaturationSide","reason":"unknown_channel","raw":null}]`
+	lsn50Counts = `SELECT (SELECT COUNT(*) FROM device_data) AS d, (SELECT COUNT(*) FROM rain_observations) AS o,
 		(SELECT COUNT(*) FROM ingest_quarantine) AS q`
 	lsn50Legacy = `SELECT rainfall_mm AS rainfall, rain_received_mm AS received, rain_coverage AS coverage, rain_source AS source,
 		rain_policy_version AS policy, rain_quality_reasons AS reasons, rain_selected_deveui AS selected FROM zone_daily_environment
@@ -242,14 +282,27 @@ func (h *lsn50Harness) snapshot() string {
 func (h *lsn50Harness) state() string {
 	h.t.Helper()
 	out := h.snapshot()
-	for _, table := range []string{"rain_instrument_days", "sync_outbox"} {
+	for _, table := range []string{"rain_instrument_days", "sync_outbox", "sync_history_dirty_keys"} {
 		out += "\n" + fmt.Sprint(daRows(h.t, h.b, "SELECT * FROM "+table+" ORDER BY 1, 2"))
 	}
 	return out
 }
 
-// together delivers one uplink from several goroutines at once.
+// together delivers one uplink from several goroutines at once to the
+// handler; the guard lets one through.
 func (h *lsn50Harness) together(body string) {
+	h.t.Helper()
+	h.concurrently(func() error { return h.hear(body) })
+}
+
+// togetherWrite gives one uplink to the write path from several goroutines at
+// once, as redeliveries the guard no longer remembers.
+func (h *lsn50Harness) togetherWrite(body string) {
+	h.t.Helper()
+	h.concurrently(func() error { return h.write(body) })
+}
+
+func (h *lsn50Harness) concurrently(deliver func() error) {
 	h.t.Helper()
 	errs := make([]error, 8)
 	start := make(chan struct{})
@@ -259,7 +312,7 @@ func (h *lsn50Harness) together(body string) {
 		go func() {
 			defer wait.Done()
 			<-start
-			errs[i] = h.hear(body)
+			errs[i] = deliver()
 		}()
 	}
 	close(start)
@@ -282,8 +335,9 @@ func TestLSN50Mod9StoredRowAndSnapshot(t *testing.T) {
 		length(uplink_key) AS key FROM device_data`,
 		`[{"recorded_at":"2026-10-08T10:00:00.000Z","temp":21.5,"bat_v":3.3,"rain":10,"flow":100,"rs":"first_sample","fs":"first_sample",
 		"today":0,"liters":0,"seconds":null,"mode":9,"label":"MOD9","observed":"2026-10-08T10:00:00.000Z","key":64}]`)
-	// Decoder keys without a MOD9 column are not dead-lettered.
-	h.rows(`SELECT COUNT(*) AS n FROM ingest_quarantine`, `[{"n":0}]`)
+	// The decoder keys without a MOD9 column are dead-lettered, as
+	// osi-lsn50-normalize leaves them in its unknown map.
+	h.rows(`SELECT deveui, channel, reason, raw_value AS raw FROM ingest_quarantine ORDER BY id`, lsn50Mod9DeadLetters)
 	digest := sha256.Sum256([]byte(`{"deveui":"` + lsn50EUI + `","frame":{"counter_interval_seconds":0,"rain_count_cumulative":10,` +
 		`"rain_delta_status":"first_sample","rain_mm_delta":null},"recordedAt":"2026-10-08T10:00:00.000Z"}`))
 	if got := h.text("SELECT payload_digest FROM rain_observations"); got != hex.EncodeToString(digest[:]) {
@@ -302,8 +356,8 @@ func TestLSN50Mod9StoredRowAndSnapshot(t *testing.T) {
 		"measured_start":"2026-10-08T10:00:00.000Z","measured_end":"2026-10-08T10:10:00.000Z","reasons":"[]","zone_id":1,
 		"zone_uuid":"z-1","timezone":"UTC"}]`)
 
-	// Conflict evidence from the gauges' own writer stays as it is however many
-	// counter frames follow it.
+	// Conflict evidence from the gauges' own writer stays until the counter
+	// frames' dead letters push it out of the newest 1000 quarantine rows.
 	conflict := rainUplinkIdentity{eui: "A840410000000002", eventID: "test-gauge-conflict", devAddr: "01000002", fCnt: jsvalue.Num(7),
 		digest: strings.Repeat("a", 64), receivedAt: "2026-10-08T10:15:00.000Z"}
 	if err := h.b.db.withImmediateTx(context.Background(), func(tx *farmConn) error {
@@ -311,14 +365,22 @@ func TestLSN50Mod9StoredRowAndSnapshot(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	const evidence = `SELECT * FROM ingest_quarantine ORDER BY id`
+	const evidence = `SELECT * FROM ingest_quarantine WHERE reason = 'identity_conflict'`
 	seeded := fmt.Sprint(daRows(t, h.b, evidence))
-	h.rows(`SELECT COUNT(*) AS n, MIN(reason) AS reason FROM ingest_quarantine`, `[{"n":1,"reason":"identity_conflict"}]`)
+	h.rows(`SELECT COUNT(*) AS n FROM ingest_quarantine WHERE reason = 'identity_conflict'`, `[{"n":1}]`)
 	start := h.instant("2026-10-08T10:10:00Z")
 	for i := 1; i <= 80; i++ {
 		h.count(start.Add(time.Duration(i)*time.Minute).UTC().Format(time.RFC3339), uint32(12+i), uint32(103+i))
+		// Counter frames leave the evidence as it is until the writer's cap of
+		// the newest 1000 quarantine rows reaches it, as in osi-device-writer.
+		if i == 60 {
+			if got := fmt.Sprint(daRows(t, h.b, evidence)); got != seeded {
+				t.Errorf("quarantine evidence %s, was %s", got, seeded)
+			}
+		}
 	}
 	h.rows(`SELECT COUNT(*) AS n FROM device_data`, `[{"n":82}]`)
+	h.rows(`SELECT COUNT(*) AS n, MIN(reason) AS reason FROM ingest_quarantine`, `[{"n":1000,"reason":"unknown_channel"}]`)
 	// Fail an update to an existing day with conflict evidence already present.
 	h.exec(`CREATE TEMP TRIGGER reject_day_update BEFORE UPDATE ON zone_daily_environment BEGIN SELECT RAISE(ABORT,'day update rejected'); END`)
 	body := lsn50Body("2026-10-08T11:31:00Z", lsn50Payload(93, 184), lsn50ID("update-retry"))
@@ -333,10 +395,7 @@ func TestLSN50Mod9StoredRowAndSnapshot(t *testing.T) {
 	h.mustHear(body)
 	h.mustHear(body)
 	h.rows(`SELECT flow_liters AS flow FROM zone_daily_environment WHERE zone_id=1 AND date='2026-10-08'`, `[{"flow":84}]`)
-	h.rows(lsn50Counts, `[{"d":83,"o":83,"q":1}]`)
-	if got := fmt.Sprint(daRows(t, h.b, evidence)); got != seeded {
-		t.Errorf("quarantine evidence %s, was %s", got, seeded)
-	}
+	h.rows(lsn50Counts, `[{"d":83,"o":83,"q":1000}]`)
 }
 
 func TestLSN50CounterReplayAfterRestart(t *testing.T) {
@@ -349,7 +408,7 @@ func TestLSN50CounterReplayAfterRestart(t *testing.T) {
 			h.count("2026-10-08T09:50:00Z", 90, 0)
 			body := lsn50Body("2026-10-08T10:00:00Z", lsn50Payload(100, 5), c.identity)
 			h.mustHear(body)
-			h.rows(lsn50Counts, `[{"d":2,"o":2,"q":0}]`)
+			h.rows(lsn50Counts, `[{"d":2,"o":2,"q":28}]`)
 			before := h.snapshot()
 			h.mustHear(body)
 			h.restart()
@@ -461,19 +520,25 @@ func TestLSN50ModeRouting(t *testing.T) {
 	h.mustHear(lsn50Body(at, mod1, lsn50ID("other-mode")))
 	h.mustHear(strings.Replace(lsn50Body(at, lsn50Payload(1, 1), lsn50ID("watermark")), `"fPort":2`, `"fPort":11`, 1))
 	h.mustHear(strings.Replace(lsn50Body(at, lsn50Payload(1, 1), lsn50ID("kiwi")), "TestLSN50 profile", "KIWI", 1))
-	h.rows(lsn50Counts, `[{"d":0,"o":0,"q":0}]`)
+	// The frame's MOD1 wins over the configured MOD9: a row of the other modes
+	// with their 15 dead letters, and no counters.
+	h.rows(`SELECT lsn50_mode_code AS mode, rain_count_cumulative AS rain FROM device_data`, `[{"mode":1,"rain":null}]`)
+	h.rows(lsn50Counts, `[{"d":1,"o":0,"q":15}]`)
 
 	// No mode in the frame: the configured MOD9 stores a row without counters.
 	h.mustHear(noData("configured", `{"BatV":3.1,"TempC1":"19.5"}`))
 	h.rows(`SELECT bat_v, ext_temperature_c AS temp, rain_count_cumulative AS rain, rain_delta_status AS rs, flow_delta_status AS fs,
-		rain_mm_today AS today, lsn50_mode_code AS mode FROM device_data`,
+		rain_mm_today AS today, lsn50_mode_code AS mode FROM device_data WHERE lsn50_mode_code = 9`,
 		`[{"bat_v":3.1,"temp":19.5,"rain":null,"rs":"missing_current","fs":"missing_current","today":null,"mode":9}]`)
-	h.rows(lsn50Counts, `[{"d":1,"o":0,"q":0}]`)
+	h.rows(lsn50Counts, `[{"d":2,"o":0,"q":29}]`)
 	h.rows(lsn50ZoneRows, `[{"n":0}]`)
 
+	// Configured MOD1: the same modeless frame is a row of the other modes.
 	h.exec("UPDATE devices SET device_mode=1")
 	h.mustHear(noData("unconfigured", `{"BatV":3.1}`))
-	h.rows(lsn50Counts, `[{"d":1,"o":0,"q":0}]`)
+	h.rows(`SELECT bat_v, lsn50_mode_code AS mode, rain_delta_status AS rs FROM device_data ORDER BY id DESC LIMIT 1`,
+		`[{"bat_v":3.1,"mode":1,"rs":null}]`)
+	h.rows(lsn50Counts, `[{"d":3,"o":0,"q":44}]`)
 	// The frame's own mode wins over the configured one.
 	h.mustHear(lsn50Body("2026-10-08T10:10:00Z", lsn50Payload(1, 1)[:7], lsn50ID("short")))
 	h.rows(`SELECT bat_v, rain_count_cumulative AS rain, rain_delta_status AS rs FROM device_data ORDER BY id DESC LIMIT 1`,
@@ -482,7 +547,7 @@ func TestLSN50ModeRouting(t *testing.T) {
 	t.Setenv("CHIRPSTACK_PROFILE_LSN50", "test-lsn50-profile-id")
 	h.mustHear(strings.Replace(lsn50Body("2026-10-08T10:20:00Z", lsn50Payload(1, 1), lsn50ID("by-id")),
 		`"deviceProfileName":"TestLSN50 profile"`, `"deviceProfileId":"test-lsn50-profile-id"`, 1))
-	h.rows(lsn50Counts, `[{"d":3,"o":1,"q":0}]`)
+	h.rows(lsn50Counts, `[{"d":5,"o":1,"q":72}]`)
 
 	// Without a network identity nothing is suppressed.
 	bare := lsn50Body("2026-10-08T10:30:00Z", lsn50Payload(2, 2), "")
@@ -662,8 +727,9 @@ func TestLSN50AtomicSteps(t *testing.T) {
 	const newest = `SELECT rain_delta_status AS rs, rain_mm_delta AS mm, flow_delta_status AS fs, flow_liters_delta AS l
 		FROM device_data ORDER BY id DESC LIMIT 1`
 	const counted = `[{"rs":"ok","mm":0.6,"fs":"ok","l":7}]`
-	// failOnce hears a counting frame while inserts into table fail, checks that
-	// nothing changed, and hears it again at once on the same backend.
+	// failOnce hears a counting frame while inserts into table fail and checks
+	// that nothing changed. The guard has the uplink, as Decode LSN50's has, so
+	// it drops a redelivery at once and stores one after ten minutes.
 	failOnce := func(h *lsn50Harness, table, step string) string {
 		h.t.Helper()
 		h.count("2026-10-08T09:50:00Z", 5, 5)
@@ -678,8 +744,13 @@ func TestLSN50AtomicSteps(t *testing.T) {
 		}
 		h.exec("DROP TRIGGER test_lsn50_reject")
 		h.mustHear(body)
+		if after := h.state(); after != before {
+			h.t.Errorf("a redelivery inside the guard window changed the database:\n%s\n%s", before, after)
+		}
+		h.later()
+		h.mustHear(body)
 		h.rows(newest, counted)
-		h.rows(lsn50Counts, `[{"d":2,"o":2,"q":0}]`)
+		h.rows(lsn50Counts, `[{"d":2,"o":2,"q":28}]`)
 		return body
 	}
 	t.Run("a failed snapshot rolls back the counter row", func(t *testing.T) {
@@ -709,13 +780,14 @@ func TestLSN50AtomicSteps(t *testing.T) {
 			h.restart()
 			h.mustHear(body)
 			h.together(body)
+			h.togetherWrite(body)
 			if after := h.state(); after != before {
 				t.Errorf("a redelivery changed the database:\n%s\n%s", before, after)
 			}
 
 			// A frame that first arrives several times at once counts once.
 			h.together(lsn50Body("2026-10-08T10:10:00Z", lsn50Payload(10, 20), lsn50ID("together")))
-			h.rows(lsn50Counts, `[{"d":3,"o":3,"q":0}]`)
+			h.rows(lsn50Counts, `[{"d":3,"o":3,"q":42}]`)
 			h.rows(lsn50Day, c.next)
 		})
 	}
@@ -834,4 +906,55 @@ func TestLSN50OngoingDay(t *testing.T) {
 		day(h)
 		lsn50Check(t, h.resolve(1, "2026-10-08"), "null 1 unknown", "config_change", "!zone_provenance_unknown", "!zone_reassigned")
 	})
+}
+
+// On a linked gateway each stored counter row is one append event, and the
+// projected zone day is marked for the history correction. All of it is in the
+// frame's transaction behind the handler's guard: a rolled back frame leaves
+// neither, a redelivery inside ten minutes is dropped, a later one stores both,
+// and a replay after a restart adds nothing.
+func TestLSN50LinkedOutboxAndHistory(t *testing.T) {
+	h := newLSN50Harness(t, "UTC", true)
+	h.exec(`INSERT INTO sync_link_state(peer_node,linked,gateway_device_eui,updated_at)
+		VALUES ('cloud',1,'0016C001F1000001','2026-01-01T00:00:00.000Z')`)
+	const linked = `SELECT (SELECT COUNT(*) FROM device_data) AS d,
+		(SELECT COUNT(*) FROM sync_outbox WHERE op='DEVICE_DATA_APPENDED') AS o`
+	const marks = `SELECT row_key, change_kind AS kind, status FROM sync_history_dirty_keys WHERE table_name='zone_daily_environment'`
+	// The first sample is only the counter baseline: a row, no zone day.
+	h.count("2026-10-08T09:50:00Z", 10, 100)
+	h.rows(linked, `[{"d":1,"o":1}]`)
+	h.rows(marks, `[]`)
+	h.count("2026-10-08T10:00:00Z", 12, 103)
+	h.rows(linked, `[{"d":2,"o":2}]`)
+	h.rows(marks, `[{"row_key":"ZONE_ENVIRONMENT|z-1|2026-10-08","kind":"upsert","status":"pending"}]`)
+	// The history worker has sent the day.
+	h.exec(`DELETE FROM sync_history_dirty_keys`)
+
+	h.exec(`CREATE TEMP TRIGGER test_lsn50_reject BEFORE UPDATE ON zone_daily_environment BEGIN SELECT RAISE(ABORT,'day update rejected'); END`)
+	body := lsn50Body("2026-10-08T10:10:00Z", lsn50Payload(14, 106), lsn50ID("linked-retry"))
+	before := h.state()
+	if err := h.hear(body); err == nil || !strings.Contains(err.Error(), "day update rejected") {
+		t.Fatalf("injected: %v", err)
+	}
+	if after := h.state(); after != before {
+		t.Errorf("a failed uplink changed the database:\n%s\n%s", before, after)
+	}
+	h.exec("DROP TRIGGER test_lsn50_reject")
+	h.mustHear(body)
+	if after := h.state(); after != before {
+		t.Errorf("a redelivery inside the guard window changed the database:\n%s\n%s", before, after)
+	}
+	h.later()
+	h.mustHear(body)
+	h.rows(linked, `[{"d":3,"o":3}]`)
+	h.rows(lsn50ZoneRows, `[{"n":1}]`)
+	// The update of a day already sent marks it for the history correction again.
+	h.rows(marks, `[{"row_key":"ZONE_ENVIRONMENT|z-1|2026-10-08","kind":"upsert","status":"pending"}]`)
+
+	stored := h.state()
+	h.restart()
+	h.mustHear(body)
+	if after := h.state(); after != stored {
+		t.Errorf("a replay after a restart changed the database:\n%s\n%s", stored, after)
+	}
 }

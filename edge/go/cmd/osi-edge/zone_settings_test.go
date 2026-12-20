@@ -386,7 +386,14 @@ func TestZoneSettingsRainSource(t *testing.T) {
 				day(row.ago), row.coverage)
 		}
 		h.exec("DELETE FROM sync_outbox")
+		h.exec("DELETE FROM sync_history_dirty_keys")
 		h.expect(h.put("owner", "1", "rain-source", `{"deveui":"`+zoneSettingsS2120+`"}`), 200, chosen)
+
+		// Both reprojected zone days are marked for the history correction.
+		if got := h.text(`SELECT count(*) FROM sync_history_dirty_keys WHERE table_name='zone_daily_environment'
+			AND (row_key LIKE '%|'||? OR row_key LIKE '%|'||?)`, day(0), day(28)); got != "2" {
+			t.Fatalf("zone day dirty keys = %q", got)
+		}
 
 		// One instrument day per farm day of the window, and no new zone day.
 		if got := h.text(`SELECT count(*)||' '||count(DISTINCT date) FROM rain_instrument_days WHERE deveui=?`, zoneSettingsS2120); got != "30 30" {

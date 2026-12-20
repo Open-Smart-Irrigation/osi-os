@@ -26,14 +26,13 @@ const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 function verifyOracleInputs() {
   // The image smoke runtime loads flows, settings, and usr/share/node-red.
   // It does not start identityd. Check the exact shipped script on each side.
-  const difference = git('diff', '--name-status', PIN, '--', IDENTITY_SCRIPT);
-  if (difference) {
-    assert.equal(difference, 'M\t' + IDENTITY_SCRIPT);
-    assert.equal(git('ls-tree', PIN, '--', IDENTITY_SCRIPT),
-      '100755 blob 11575964a97a507711f65b4e1b723067832f5ee7\t' + IDENTITY_SCRIPT);
-    assert.equal(git('ls-tree', 'HEAD', '--', IDENTITY_SCRIPT),
-      '100755 blob 1236b039eb1e7707f12d68dde55583af49e97fe5\t' + IDENTITY_SCRIPT);
-    git('diff', '--exit-code', 'HEAD', '--', IDENTITY_SCRIPT);
+  for (const script of [IDENTITY_SCRIPT, IDENTITY_SCRIPT.replace('bcm2712', 'bcm2709')]) {
+    assert.equal(git('diff', '--name-status', PIN, '--', script), 'M\t' + script);
+    assert.equal(git('ls-tree', PIN, '--', script),
+      '100755 blob 11575964a97a507711f65b4e1b723067832f5ee7\t' + script);
+    assert.equal(git('ls-tree', 'HEAD', '--', script),
+      '100755 blob d2078c5bf89860a58f2884f93ef9239536b7734c\t' + script);
+    git('diff', '--exit-code', 'HEAD', '--', script);
   }
   git('diff', '--exit-code', PIN, '--', PAYLOAD, 'database', 'scripts/build-seed-db.js',
     'scripts/fixtures/release-smoke', '.github/workflows/release-smoke.yml',

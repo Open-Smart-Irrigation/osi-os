@@ -174,12 +174,22 @@ func (b *backend) runPolicyDue(ctx context.Context, now time.Time) (policyDueSum
 
 func (b *backend) runRecordedPolicyDue(ctx context.Context, now time.Time, rec *policyDueRecorder) (summary policyDueSummary, err error) {
 	defer jsvalue.CatchConversion(&err)
-	if b.recordValve == nil || rec != nil && (rec.record == nil || rec.qualify == nil) {
+	// The stock tick runs without a recorder: no qualification provider and
+	// no radio, so a MET result is SKIPPED qualification_unavailable before
+	// any reservation. A recorder stays a test fence that needs both hooks.
+	if rec != nil && (b.recordValve == nil || rec.record == nil || rec.qualify == nil) {
 		return summary, errors.New("policy evaluation requires a recorder")
 	}
-	now = now.UTC().Truncate(time.Millisecond)
 	b.writes.RLock()
 	defer b.writes.RUnlock()
+	return b.policyDueHeld(ctx, now, rec)
+}
+
+// policyDueHeld is runDue and the projection reconciliation under a read
+// lock of the write gate the caller holds: the conditional-due-tick timer's.
+func (b *backend) policyDueHeld(ctx context.Context, now time.Time, rec *policyDueRecorder) (summary policyDueSummary, err error) {
+	defer jsvalue.CatchConversion(&err)
+	now = now.UTC().Truncate(time.Millisecond)
 	summary, err = b.evaluatePolicyDue(ctx, now, rec)
 	if err == nil {
 		b.publishPolicyKeys(ctx, nil)
@@ -191,6 +201,9 @@ func (b *backend) evaluatePolicyDue(ctx context.Context, now time.Time, rec *pol
 	if err != nil {
 		return summary, err
 	}
+	// runDue's initial clockStatus: openClockStatus takes the
+	// runtimeClockStatus diagnostic before its lower-bound check.
+	policyDueClockSample(b)
 	var tick, last time.Time
 	if len(rows) > 0 {
 		tick, _ = policyTime(rows[0].Get("last_trusted_tick_at"))

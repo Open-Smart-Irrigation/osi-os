@@ -138,7 +138,8 @@ async function replay(name, command, before) {
       assert.equal(pending.length, 1);
       assert.deepEqual(JSON.parse(pending[0].payload_json), answers[0]);
     }
-    return { name, command, before, answer: answers[0] || null, ledger: after.applied_commands[0] };
+    return { name, command, before, answer: answers[0] || null, ledger: after.applied_commands[0],
+      wire: pending.length ? pending[0].payload_json : null, ledgerRows: after.applied_commands.length };
   } finally { db.close(); }
 }
 
@@ -171,6 +172,50 @@ async function corpus() {
     const delivered = structuredClone(sample.settled);
     delivered.command_ack_outbox[0].delivered_at = new Date().toISOString();
     await add(name, sample.command, delivered);
+  }
+  // A second delivery ID for the accepted issuance: replayAck(row, 10, false)
+  // through the effect-key lookup (osi-command-ledger/index.js:795-802).
+  const cross = structuredClone(generic.command);
+  cross.commandId = 10;
+  const crossed = structuredClone(generic.settled);
+  crossed.command_ack_outbox[0].delivered_at = new Date().toISOString();
+  await add('cross', cross, crossed);
+  // A crash between the rejection's expectation write and its ledger settle
+  // (live-transport.js:330-343): the IN_PROGRESS owner, the settled
+  // expectation and no answer. 0.9 recovers it through provenRejection.
+  const crash = { applied_commands: structuredClone(rejected.reserved.applied_commands),
+    valve_actuation_expectations: structuredClone(rejected.settled.valve_actuation_expectations),
+    command_ack_outbox: [] };
+  await add('crash-rejected', rejected.command, crash);
+  const unproven = structuredClone(crash);
+  const record = JSON.parse(unproven.valve_actuation_expectations[0].transport_json);
+  delete record.failed_at;
+  unproven.valve_actuation_expectations[0].transport_json = JSON.stringify(record);
+  await add('crash-rejected-unproven', rejected.command, unproven);
+  const twice = structuredClone(crash);
+  const copy = structuredClone(crash.valve_actuation_expectations[0]);
+  copy.expectation_id += '-2';
+  twice.valve_actuation_expectations.push(copy);
+  await add('crash-rejected-twice', rejected.command, twice);
+  // The Go writer's record in the same state (sync_cloud_valve_test.go
+  // TestSyncPendingDispatchRejectedCrashWindow), fed unchanged, then four
+  // one-field mutants that 0.9's reader must refuse.
+  const go = JSON.parse(fs.readFileSync(path.join(__dirname, 'crash-rejected-go.json'), 'utf8'));
+  await add('crash-rejected-go', go.command, structuredClone(go.before));
+  for (const [name, edit] of [
+    ['crash-rejected-go-no-ms', t => { t.failed_at = t.failed_at.replace(/\.\d{3}Z$/, 'Z'); }],
+    ['crash-rejected-go-snapshot-case', t => { t.effect_snapshot.device_eui = t.effect_snapshot.device_eui.toLowerCase(); }],
+    ['crash-rejected-go-no-code', t => { delete t.failure_code; }],
+    ['crash-rejected-go-queue', t => { t.queue_id = 'q'; }],
+  ]) {
+    const before = structuredClone(go.before);
+    const row = before.valve_actuation_expectations[0];
+    const transport = JSON.parse(row.transport_json);
+    const original = JSON.stringify(transport);
+    edit(transport);
+    assert.notEqual(JSON.stringify(transport), original, name);
+    row.transport_json = JSON.stringify(transport);
+    await add(name, go.command, before);
   }
   const plain = await write('OPEN_FOR_DURATION', 'APPLIED', false, true);
   cases.push({ name: 'unscoped-attempt', command: plain.command, before: plain.reserved },

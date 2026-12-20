@@ -113,8 +113,8 @@ func TestLSN50DendroLegacyStoredRow(t *testing.T) {
 	h.rows(lsn50DendroChange, `[{"delta":0.16,"stem":160}]`)
 	h.rows(lsn50DendroBaseline, `[{"mm":12.34,"mode":"legacy_single_adc","sig":"null|null|null","pending":0}]`)
 	h.rows(lsn50DendroCounts, `[{"d":2,"r":2}]`)
-	// No dead letters and no rain or zone day work.
-	h.rows(lsn50Counts, `[{"d":2,"o":0,"q":0}]`)
+	// Fifteen dead letters per row and no rain or zone day work.
+	h.rows(lsn50Counts, `[{"d":2,"o":0,"q":30}]`)
 	h.rows(lsn50ZoneRows, `[{"n":0}]`)
 }
 
@@ -330,7 +330,11 @@ func TestLSN50DendroRollback(t *testing.T) {
 			h.exec("DROP TRIGGER test_reject", "UPDATE devices SET dendro_stroke_mm=NULL")
 			h.read("10:20", 1, 1100, 0)
 			h.rows(lsn50DendroChange, `[{"delta":1,"stem":1000}]`)
-			// And the failed uplink can be heard again.
+			// Decode LSN50's guard recorded the failed uplink, so a redelivery is
+			// dropped until the guard forgets it ten minutes on.
+			h.mustSend(failed)
+			h.rows(lsn50DendroCounts, `[{"d":2,"r":2}]`)
+			h.now = "2026-10-10T00:10:01.000Z"
 			h.mustSend(failed)
 			h.rows(lsn50DendroCounts, `[{"d":3,"r":3}]`)
 			h.rows(lsn50DendroChange, `[{"delta":4,"stem":5000}]`)
@@ -347,13 +351,9 @@ func TestLSN50DendroOwnership(t *testing.T) {
 	copy(v3, lsn50DendroPayload(3, 1000, 0))
 	v3[8] = 3
 	for _, c := range []struct{ name, setup, body string }{
-		{"MOD9 frame", "", lsn50Body(at, lsn50Payload(1, 1), lsn50ID("mod9"))},
-		{"configured MOD9 without a frame mode", "UPDATE devices SET device_mode=9", modeless},
 		{"WATERMARK port", "", strings.Replace(lsn50Body(at, frame, lsn50ID("wm")), `"fPort":2`, `"fPort":11`, 1)},
 		{"undecoded Chameleon V3", "", lsn50Body(at, v3, lsn50ID("v3"))},
 		{"other profile", "", strings.Replace(lsn50Body(at, frame, lsn50ID("kiwi")), "TestLSN50 profile", "KIWI", 1)},
-		{"dendrometer off", "UPDATE devices SET dendro_enabled=0", lsn50Body(at, frame, lsn50ID("off"))},
-		{"unknown device", "", strings.Replace(lsn50Body(at, frame, lsn50ID("unknown")), lsn50EUI, "A840410000000009", 1)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newLSN50DendroHarness(t)
@@ -367,20 +367,36 @@ func TestLSN50DendroOwnership(t *testing.T) {
 			}
 		})
 	}
+	// The flows' insert fails on the foreign key and nothing is stored.
+	t.Run("unknown device", func(t *testing.T) {
+		h := newLSN50DendroHarness(t)
+		before := h.everything()
+		err := h.send(strings.Replace(lsn50Body(at, frame, lsn50ID("unknown")), lsn50EUI, "A840410000000009", 1))
+		if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY") {
+			t.Fatalf("expected the foreign key to refuse the row, got %v", err)
+		}
+		if after := h.everything(); after != before {
+			t.Errorf("the uplink changed the database:\n%s\n%s", before, after)
+		}
+	})
 	t.Run("a short tagged frame is stock MOD3", func(t *testing.T) {
 		h := newLSN50DendroHarness(t)
 		h.mustSend(lsn50Body(at, v3[:40], lsn50ID("short-v3")))
 		h.rows(lsn50DendroCounts, `[{"d":1,"r":1}]`)
 	})
-	t.Run("each writer stores only its modes", func(t *testing.T) {
+	t.Run("each mode goes to its writer", func(t *testing.T) {
 		h := newLSN50DendroHarness(t)
-		counter := lsn50Body("2026-10-08T10:10:00Z", lsn50Payload(1, 1), lsn50ID("both-mod9"))
-		for _, body := range []string{lsn50Body(at, frame, lsn50ID("both-mod1")), counter} {
-			h.mustHear(body)
+		for _, body := range []string{lsn50Body(at, frame, lsn50ID("both-mod1")),
+			lsn50Body("2026-10-08T10:10:00Z", lsn50Payload(1, 1), lsn50ID("both-mod9")),
+			strings.Replace(modeless, "modeless", "configured-mod1", 1)} {
 			h.mustSend(body)
 		}
-		h.rows(`SELECT lsn50_mode_code AS mode, dendro_position_mm AS mm, rain_count_cumulative AS rain FROM device_data ORDER BY id`,
-			`[{"mode":1,"mm":10,"rain":null},{"mode":9,"mm":null,"rain":1}]`)
+		h.exec("UPDATE devices SET device_mode=9")
+		h.mustSend(modeless)
+		h.rows(`SELECT lsn50_mode_code AS mode, dendro_position_mm AS mm, rain_count_cumulative AS rain, rain_delta_status AS rs
+			FROM device_data ORDER BY id`,
+			`[{"mode":1,"mm":10,"rain":null,"rs":null},{"mode":9,"mm":null,"rain":1,"rs":"first_sample"},
+			{"mode":1,"mm":10,"rain":null,"rs":null},{"mode":9,"mm":null,"rain":null,"rs":"missing_current"}]`)
 	})
 }
 
@@ -393,16 +409,19 @@ func TestLSN50DendroDeltaResets(t *testing.T) {
 	h.read("10:10", 1, 1100, 0)
 	h.rows(lsn50DendroChange, `[{"delta":0.5,"stem":1000}]`)
 
+	// A MOD9 frame is the counter writer's and drops the previous sample.
 	h.mustSend(lsn50Body("2026-10-08T10:20:00Z", lsn50Payload(1, 1), lsn50ID("to-mod9")))
 	h.read("10:30", 1, 1200, 0)
 	h.rows(lsn50DendroChange, `[{"delta":null,"stem":2000}]`)
 
+	// A frame without the dendrometer is stored without its channels.
 	h.exec("UPDATE devices SET dendro_enabled=0")
 	h.read("10:40", 1, 1300, 0)
+	h.rows(lsn50DendroChange, `[{"delta":null,"stem":null}]`)
 	h.exec("UPDATE devices SET dendro_enabled=1")
 	h.read("10:50", 1, 1400, 0)
 	h.rows(lsn50DendroChange, `[{"delta":null,"stem":4000}]`)
-	h.rows(lsn50DendroCounts, `[{"d":5,"r":5}]`)
+	h.rows(lsn50DendroCounts, `[{"d":7,"r":5}]`)
 }
 
 func TestLSN50DendroCodecValuesAndModeFields(t *testing.T) {
@@ -474,4 +493,16 @@ func TestLSN50DendroHistoryAndDailyReadback(t *testing.T) {
 	h.rows(`SELECT date, d_max_um AS max, d_min_um AS min, mds_um AS mds, valid_readings_count AS n, d_max_time AS at_max,
 		d_min_time AS at_min FROM dendrometer_daily WHERE deveui='`+lsn50EUI+`'`,
 		`[{"date":"2026-10-08","max":12000,"min":11900,"mds":100,"n":6,"at_max":"05:00","at_min":"13:00"}]`)
+}
+
+// On a linked gateway each stored dendrometer row is one append event.
+func TestLSN50DendroLinkedOutbox(t *testing.T) {
+	h := newLSN50DendroHarness(t)
+	h.exec(`INSERT INTO sync_link_state(peer_node,linked,gateway_device_eui,updated_at)
+		VALUES ('cloud',1,'0016C001F1000001','2026-01-01T00:00:00.000Z')`)
+	h.read("10:00", 1, 1234, 0)
+	h.read("10:10", 1, 1250, 0)
+	h.rows(lsn50DendroCounts, `[{"d":2,"r":2}]`)
+	h.rows(`SELECT (SELECT COUNT(*) FROM device_data) AS d,
+		(SELECT COUNT(*) FROM sync_outbox WHERE op='DEVICE_DATA_APPENDED') AS o`, `[{"d":2,"o":2}]`)
 }

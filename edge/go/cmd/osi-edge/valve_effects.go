@@ -135,6 +135,32 @@ func valveWhole(v jsvalue.Value, low, high float64) bool {
 	return v.Kind == jsvalue.Number && math.Trunc(v.Num) == v.Num && v.Num >= low && v.Num <= high
 }
 
+// validUnboundedSafeClose is effects.js validateEffectSnapshot's
+// UNBOUNDED_SAFE_CLOSE_V1 branch. The checks above keep Go's stricter
+// qualification context and hex device: every 0.9-built owner passes them.
+func validUnboundedSafeClose(s jsvalue.Value, class string) bool {
+	seconds, release, gap := s.Get("encoded_duration_seconds"), s.Get("finite_release"), s.Get("minimum_gap_minutes")
+	receipt := s.Get("reservation_receipt")
+	boot, uptime := receipt.Get("boot_id"), receipt.Get("uptime_ms")
+	if class != "CLOSE_ONLY" || valveJSON(s.Get("provenance")) != `{"source":"local_encoder"}` ||
+		seconds.Kind != jsvalue.Number || seconds.Num != 0 || release.Kind != jsvalue.Boolean || release.Bool ||
+		s.Get("interval_source").Kind != jsvalue.String || s.Get("interval_source").MustString() != "not_applicable" ||
+		gap.Kind != jsvalue.Number || gap.Num != 0 ||
+		valveJSON(s.Get("qualification")) != `{"qualified":false,"identity":null,"margin_seconds":null,"reason":"clock_untrusted_safe_close"}` ||
+		receipt.Kind != jsvalue.Object || boot.Kind != jsvalue.String || jsvalue.Trim(boot.MustString()) == "" ||
+		!valveInteger(uptime) || uptime.Num < 0 {
+		return false
+	}
+	for _, field := range []string{"interval_minutes", "allowance_minutes", "anchor_at", "latest_physical_start_at",
+		"calculated_queue_expires_at", "explicit_expiry_at", "queue_expires_at", "future_effect_end",
+		"exclusion_end_at", "reservation_end_at", "expires_at"} {
+		if s.Get(field).Kind != jsvalue.Null {
+			return false
+		}
+	}
+	return true
+}
+
 func validReleasableValveEffect(s jsvalue.Value, class string) bool {
 	if s.Get("version").Num != 1 || s.Get("snapshot_version").Num != 1 ||
 		s.Get("confirmed").Kind != jsvalue.Boolean || s.Get("confirmed").Bool ||
@@ -184,9 +210,8 @@ func validReleasableValveEffect(s jsvalue.Value, class string) bool {
 		qctx.Get("identity").MustString() != q.Get("identity").MustString() {
 		return false
 	}
-	if s.Get("timing_contract").MustString() == "UNBOUNDED_SAFE_CLOSE_V1" {
-		return class == "CLOSE_ONLY" && seconds.Kind == jsvalue.Number && !s.Get("finite_release").Bool &&
-			s.Get("anchor_at").Kind == jsvalue.Null && s.Get("reservation_receipt").Get("boot_id").Truthy()
+	if contract := s.Get("timing_contract"); contract.Kind == jsvalue.String && contract.MustString() == "UNBOUNDED_SAFE_CLOSE_V1" {
+		return validUnboundedSafeClose(s, class)
 	}
 	interval, allowance, gap := s.Get("interval_minutes"), s.Get("allowance_minutes"), s.Get("minimum_gap_minutes")
 	source := s.Get("interval_source")
@@ -304,4 +329,35 @@ func nonActuatingValveFrame(port float64, frame []byte) bool {
 		return len(frame) == 1 && (frame[0] == 0x30 || frame[0] == 0x31)
 	}
 	return false
+}
+
+// actuatingValveEffect is osi-valve-control effects.js classifyEffect, lines
+// 77-89 at de8abaa0, for a frame the live encoder built (provenance
+// local_encoder, confirmed and encrypted false): CLOSE_ONLY, MAY_END_OPEN or
+// SELF_CLOSING_OPEN, with the encoded duration in seconds for the FPort 2
+// classes. Every other frame gives "", including a port that is not an
+// integer (line 77) and the settings rules after line 89, so a partial
+// opening on 27 or a flushing on 28 is not actuating here. The cloud STREGA
+// settings sender and dispatchValve's timed-open check share this one port.
+func actuatingValveEffect(port float64, frame []byte) (class string, seconds int) {
+	if len(frame) == 0 || !jsInteger(port) {
+		return "", 0
+	}
+	switch {
+	case port == 1 && len(frame) == 1 && frame[0] == 0x30:
+		return "CLOSE_ONLY", 0
+	case port == 1 && len(frame) == 1 && frame[0] == 0x31:
+		return "MAY_END_OPEN", 0
+	case port == 2 && len(frame) == 2 && frame[1] >= 1:
+		factor := map[byte]int{0x20: 1, 0x21: 1, 0x40: 60, 0x41: 60, 0x80: 3600, 0x81: 3600}[frame[0]]
+		switch {
+		case factor == 0:
+			return "", 0
+		case frame[0]&0x01 == 1:
+			return "SELF_CLOSING_OPEN", int(frame[1]) * factor
+		default:
+			return "MAY_END_OPEN", int(frame[1]) * factor
+		}
+	}
+	return "", 0
 }

@@ -75,8 +75,10 @@ func TestValveSettingsAuthorization(t *testing.T) {
 		membershipRead(t, h.b, "SELECT sync_version FROM valve_schedules", "0")
 		membershipRead(t, h.b, "SELECT count(*) FROM sync_outbox", "0")
 		membershipRead(t, h.b, "SELECT count(*) FROM valve_settings", "0")
+		// Without a recorder the route is still served: a settings write
+		// without a generation change sends nothing.
 		h.b.recordValve = nil
-		membershipExpect(t, membershipCall(h.b, "PUT", editRoot+"settings", h.token, "{}"), 404, "")
+		membershipExpect(t, membershipCall(h.b, "PUT", editRoot+"settings", h.token, "{}"), 200, "")
 	}
 }
 func TestValveSettingsWeekly(t *testing.T) {
@@ -266,13 +268,19 @@ func TestValveSettingsGuards(t *testing.T) {
 	h.call(t, "PUT", editPath, "{}", 404)
 	h.call(t, "DELETE", editPath, "", 404)
 	h.expect(t, "", 0)
+	// The stock catalog serves the routes and their OPTIONS without a recorder.
 	h.b.recordValve = nil
-	for _, tc := range []struct{ method, path string }{{"PUT", editPath}, {"DELETE", editPath}, {"POST", "scheduler-status"}, {"PUT", "settings"}} {
-		for _, m := range []string{tc.method, "OPTIONS"} {
-			membershipExpect(t, membershipCall(h.b, m, editRoot+tc.path, h.token, ""), 404, "")
+	for _, tc := range []struct{ path, methods string }{{editPath, "PUT,DELETE"}, {"scheduler-status", "POST"}, {"settings", "PUT"}} {
+		w := membershipCall(h.b, "OPTIONS", editRoot+tc.path, h.token, "")
+		membershipExpect(t, w, 200, "")
+		for _, m := range strings.Split(tc.methods, ",") {
+			if !strings.Contains(w.Header().Get("Allow"), m) {
+				t.Fatalf("%s Allow %q lacks %s", tc.path, w.Header().Get("Allow"), m)
+			}
 		}
 	}
-	membershipExpect(t, membershipCall(h.b, "POST", "/api/irrigation-zones/schedules/disable-all", h.token, ""), 404, "")
+	h.call(t, "PUT", editPath, "{}", 404)
+	membershipExpect(t, membershipCall(h.b, "POST", "/api/irrigation-zones/schedules/disable-all", h.token, ""), 200, "")
 }
 
 func TestValveSettingsConflictPause(t *testing.T) {

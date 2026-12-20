@@ -2,9 +2,11 @@ package main
 
 // Dragino LSN50 MOD9 rain and flow counters: the flows' Decode LSN50, Apply
 // Config (MOD9 branch), LSN50 Normalize + Write and Aggregate Zone Rain/Flow
-// nodes. Counter read, device_data row, rain observation and zone days are one
-// transaction, so a failed uplink leaves no counter baseline and can be heard
-// again. The dendrometer modes are lsn50_dendro.go.
+// nodes. The device read, counter read, device_data row, its dead letters, rain
+// observation and zone days are one transaction, so a failed uplink leaves no
+// counter baseline. The LSN50 handler's in-memory guard drops a redelivery of
+// it for ten minutes, as Decode LSN50's does; a later one is stored. The other
+// modes are lsn50_dendro.go.
 
 import (
 	"context"
@@ -40,59 +42,27 @@ type lsn50Frame struct {
 	observationID int64
 }
 
-// The history lane calls this handler serially in broker arrival order.
-func (b *backend) ingestLSN50Mod9(ctx context.Context, uplink ingest.Uplink) error {
-	return b.ingestLSN50Mod9At(ctx, uplink, time.UnixMilli(time.Now().UnixMilli()))
-}
-
-func (b *backend) ingestLSN50Mod9At(ctx context.Context, uplink ingest.Uplink, now time.Time) (err error) {
-	defer jsvalue.CatchConversion(&err)
-	frame, err := b.lsn50Mod9Uplink(ctx, uplink, now)
-	if err != nil || frame == nil {
+// writeLSN50Counter stores one frame the device row routed to MOD9, inside the
+// LSN50 handler's transaction (lsn50_dendro.go).
+func writeLSN50Counter(ctx context.Context, tx *farmConn, read *lsn50Uplink, now time.Time) error {
+	frame, err := lsn50CounterFrame(read, now)
+	if err != nil {
 		return err
 	}
-	b.writes.RLock()
-	defer b.writes.RUnlock()
-	if err := b.db.withImmediateTx(ctx, func(tx *farmConn) (err error) {
-		defer jsvalue.CatchConversion(&err)
-		stored, err := writeLSN50Mod9(ctx, tx, frame)
-		if err != nil || !stored {
-			return err
-		}
-		if err := projectLSN50Frame(ctx, tx, frame); err != nil {
-			return fmt.Errorf("zone aggregation: %w", err)
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("rolled back: %w", err)
+	stored, err := writeLSN50Mod9(ctx, tx, frame)
+	if err != nil || !stored {
+		return err
+	}
+	if err := projectLSN50Frame(ctx, tx, frame); err != nil {
+		return fmt.Errorf("zone aggregation: %w", err)
 	}
 	return nil
 }
 
-// lsn50Mod9Uplink reads one uplink; nil is an uplink this writer does not own.
-func (b *backend) lsn50Mod9Uplink(ctx context.Context, uplink ingest.Uplink, now time.Time) (*lsn50Frame, error) {
-	read, err := readLSN50Uplink(uplink.Payload)
-	if err != nil || read == nil {
-		return nil, err
-	}
+// lsn50CounterFrame reads one LSN50 uplink in MOD9 as a counter frame. A replay
+// is settled by the uplink key on device_data.
+func lsn50CounterFrame(read *lsn50Uplink, now time.Time) (*lsn50Frame, error) {
 	event, eui, raw := read.event, read.eui, read.raw
-	// The frame's own mode wins over the configured one.
-	mode := read.mode
-	if mode == 0 {
-		row, err := b.zoneEnvRow(ctx, "SELECT COALESCE(device_mode, 1) AS device_mode FROM devices WHERE deveui = ? LIMIT 1", eui)
-		if err != nil {
-			return nil, fmt.Errorf("device mode: %w", err)
-		}
-		if configured := row.Get("device_mode"); configured.Truthy() && configured.MustNumber() == 9 {
-			mode = 9
-		}
-	}
-	// No in-memory replay hint: the uplink key on device_data settles replays, so
-	// a rolled back uplink is stored when it returns.
-	if mode != 9 {
-		return nil, nil
-	}
-
 	stamp, err := read.stamp(now)
 	if err != nil {
 		return nil, err
@@ -241,6 +211,9 @@ func writeLSN50Mod9(ctx context.Context, tx *farmConn, f *lsn50Frame) (bool, err
 	}
 	deviceDataID, err := row.LastInsertId()
 	if err != nil {
+		return false, err
+	}
+	if err := lsn50DeadLetter(ctx, tx, f.eui, true); err != nil {
 		return false, err
 	}
 	if counted {

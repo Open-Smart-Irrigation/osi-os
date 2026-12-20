@@ -7,49 +7,22 @@ INIT=${OSI_EDGE_TEST_INIT:-$HERE/../files/etc/init.d/osi-edge}
 SCRATCH=${OSI_TEST_SCRATCH:?set OSI_TEST_SCRATCH to a scratch directory}
 root=$(mktemp -d "$SCRATCH/osi-edge-init.XXXXXX")
 trap 'rm -rf "$root"' EXIT
-mkdir -p "$root/etc" "$root/srv/node-red" "$root/var/run" "$root/var/lock" "$root/bin"
-printf '%s\n' edge > "$root/etc/osi-backend"
+mkdir -p "$root/etc" "$root/srv/node-red" "$root/var/run" "$root/var/lock" "$root/data/db"
 printf '%s\n' 'CHIRPSTACK_PROFILE_CLOVER = "legacy-clover"' > "$root/srv/node-red/.chirpstack.env"
-sed -e "s|/etc/osi-backend|$root/etc/osi-backend|g" \
-    -e "s|/var/|$root/var/|g" \
-    -e "s|/usr/libexec/osi-boot/|$root/boot/|g" \
+sed -e "s|/var/|$root/var/|g" \
     -e "s|/srv/|$root/srv/|g" \
     -e "s|/data/db/|$root/data/db/|g" \
     -e "s|/usr/libexec/osi-gateway-identity.sh|$root/missing-identity-helper|g" \
     "$INIT" > "$root/init"
 
-# The detached switch is exercised end to end by osi-init-autofallback.test.sh.
-setsid() { :; }
 logger() {
-    if [ "$*" = '-t osi-edge-boot' ]; then
-        cat >> "$root/boot-log"
-    elif [ "$2" = osi-edge-boot ]; then
-        printf '%s\n' "$3" >> "$root/boot-log"
-    fi
+    if [ "$2" = osi-edge ]; then printf '%s\n' "$3" >> "$root/edge-log"; fi
 }
-cat > "$root/bin/node" <<'NODE'
-#!/bin/sh
-set -eu
-[ "$1" = "$TEST_ROOT/boot/run-sync-init.js" ]
-[ "$OSI_BOOT_DB" = "$TEST_ROOT/data/db/farming.db" ]
-[ "$OSI_BOOT_NODE_RED_DIR" = "$TEST_ROOT/srv/node-red" ]
-printf '%s\n' "$DEVICE_EUI" >> "$TEST_ROOT/runner-eui"
-case "${TEST_RUNNER_MODE:-0}" in
-    1) printf '%s\n' 'sync-init-fn ERROR  synthetic failure' '    detail' >&2; exit 1 ;;
-    crash) kill -TERM "$$" ;;
-    timeout) exec sleep 10 ;;
-    *) exit "${TEST_RUNNER_MODE:-0}" ;;
-esac
-NODE
-chmod +x "$root/bin/node"
-export PATH="$root/bin:$PATH" TEST_ROOT="$root"
-pgrep() { [ "${node_red_running:-}" = "$*" ]; }
 uci() {
     case "$*" in
         *osi-server.cloud.device_eui_confidence) [ -n "${test_device_confidence:-}" ] && printf '%s' "$test_device_confidence" ;;
         *osi-server.cloud.device_eui) printf '%s' "$test_device_eui" ;;
         *osi-server.cloud.link_gateway_device_eui) printf '%s' "$test_link_eui" ;;
-        *osi-server.cloud.edge_boot_timeout_seconds) printf %s "${test_timeout:-30}" ;;
         *osi-server.cloud.server_host) [ -n "$test_host" ] && printf '%s' "$test_host" ;;
         *) return 1 ;;
     esac
@@ -84,15 +57,14 @@ expect 'DEVICE_EUI_LAST_VERIFIED_AT='
 expect 'LINK_GATEWAY_DEVICE_EUI=0016C0FFFE000001'
 expect 'OSI_CLOUD_BROKER_URL=wss://server.opensmartirrigation.org/mqtt'
 expect 'DEVICE_MQTT_PASSWORD='
+expect 'DEVICE_TYPE=GATEWAY'
+expect 'ALLOW_PRIVATE_SERVER_URLS=0'
 expect 'FIRMWARE_VERSION=0.8.3'
 expect 'CHIRPSTACK_PROFILE_CLOVER=legacy-clover'
 expect 'OSI_RADIO_CAPTURE_ENABLED='
 
-[ "$(cat "$root/runner-eui")" = '0016C001F1000001' ]
-[ ! -s "$root/boot-log" ]
 [ -e "$root/procd-open" ]
 
-export TEST_RUNNER_MODE=1
 GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE=authoritative
 GATEWAY_IDENTITY_DEVICE_EUI_SOURCE=concentratord
 GATEWAY_IDENTITY_DEVICE_EUI_LAST_VERIFIED_AT=2026-01-02T00:00:00Z
@@ -104,28 +76,22 @@ expect 'DEVICE_EUI_LAST_VERIFIED_AT=2026-01-02T00:00:00Z'
 unset GATEWAY_IDENTITY_DEVICE_EUI_SOURCE GATEWAY_IDENTITY_DEVICE_EUI_LAST_VERIFIED_AT
 unset GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE
 [ -e "$root/procd-open" ]
-printf '%s\n' 'sync-init-fn ERROR  synthetic failure' '    detail' > "$root/expected-log"
-cmp "$root/expected-log" "$root/boot-log"
 
-for TEST_RUNNER_MODE in 2 crash timeout; do
-    test_timeout=1
-    rm -f "$root/procd-open" "$root/boot-log"
+# Each database recovery hold keeps the service from registering.
+for suffix in .osi-recovery .legacy-device-fk-repair.lock .legacy-device-fk-writer-hold; do
+    rm -f "$root/procd-open"
+    : > "$root/data/db/farming.db$suffix"
     if start_service; then
-        printf 'FAIL: runner %s allowed edge to start\n' "$TEST_RUNNER_MODE" >&2
+        printf 'FAIL: the %s hold allowed edge to start\n' "$suffix" >&2
         exit 1
     fi
     [ ! -e "$root/procd-open" ]
-    case "$TEST_RUNNER_MODE" in
-        2) reason='runner refused (exit 2)' ;;
-        crash) reason='runner failed (exit 143)' ;;
-        timeout) reason='runner timed out or was killed (1s limit)' ;;
-    esac
-    grep -Fq "$reason" "$root/boot-log"
-    grep -Fq "$reason" "$root/var/run/osi-edge-boot.failed"
-    [ "$(cat "$root/etc/osi-backend")" = edge ]
+    grep -Fq "($suffix)" "$root/edge-log"
+    rm "$root/data/db/farming.db$suffix"
 done
-unset TEST_RUNNER_MODE
-unset test_timeout
+ln -s "$root/absent" "$root/data/db/farming.db.osi-recovery"
+if start_service; then echo 'FAIL: a dangling hold link allowed edge to start' >&2; exit 1; fi
+rm "$root/data/db/farming.db.osi-recovery"
 
 test_device_eui=01:01:01:01:01:01:01:01
 unset test_device_confidence
@@ -136,18 +102,7 @@ expect 'DEVICE_EUI='
 expect 'DEVICE_EUI_CONFIDENCE=provisional'
 expect 'LINK_GATEWAY_DEVICE_EUI='
 expect 'OSI_CLOUD_BROKER_URL=wss://example.invalid:443/mqtt'
-[ ! -e "$root/var/run/osi-edge-boot.failed" ]
 
-node_red_running='-f /usr/lib/node/node-red/red.js'
-if start_service; then
-    printf 'FAIL: Node-RED entrypoint allowed edge to start\n' >&2
-    exit 1
-fi
-node_red_running='-x node-red'
-if start_service; then
-    printf 'FAIL: Node-RED process title allowed edge to start\n' >&2
-    exit 1
-fi
 # Both inits on one stub UCI and one .chirpstack.env: every variable both
 # export has the same value, every ChirpStack id Node-RED gets the edge gets,
 # and the edge exports nothing Node-RED does not (TZ above all).
@@ -165,6 +120,8 @@ osi-server.cloud.device_eui_last_verified_at=2026-01-01T00:00:00Z
 osi-server.cloud.mqtt_password=synthetic-pw
 osi-server.cloud.server_host=example.invalid:443
 osi-server.cloud.scoped_access_enabled=1
+osi-server.cloud.device_type=fixture-type
+osi-server.cloud.allow_private_target=1
 osi-server.cloud.firmware_version=fixture-release
 osi-server.cloud.weather_provider_default=bogus
 osi-server.cloud.chirpstack_app_sensors=uci-sensors
@@ -191,7 +148,6 @@ uci() {
 . "$REPO/conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/libexec/osi-gateway-identity.sh"
 gateway_identity_resolve() { return 1; }
 gateway_identity_heal() { return 1; }
-node_red_running=
 start_service
 mv "$root/env" "$root/edge-env"
 (
@@ -205,29 +161,18 @@ mv "$root/env" "$root/edge-env"
     ensure_persistent_syslog_sink() { :; }
     validate_journal_media_settings() { printf '%s' "$3"; }
     node() { cat >/dev/null; }
+    pgrep() { return 1; }
     logger() {
         if [ "$2" = node-red.init ]; then printf '%s\n' "$3" >> "$root/node-red-log"; fi
     }
+    # No selection file exists on a Go-only root, so the 0.9 init starts
+    # as it does on a 0.9 card and serves as the environment oracle.
     unset OSI_BACKEND_NODE_RED_OVERRIDE
+    [ ! -e "$root/etc/osi-backend" ]
     rm -f "$root/procd-open"
-    if start_service; then
-        echo 'FAIL: Node-RED start accepted the edge selection' >&2
-        exit 1
-    fi
-    [ ! -e "$root/procd-open" ]
-    grep -Fq 'not selected' "$root/node-red-log"
-
-    OSI_BACKEND_NODE_RED_OVERRIDE=1 start_service
+    start_service
     [ -e "$root/procd-open" ]
     mv "$root/env" "$root/node-red-env"
-    for selection in node-red missing; do
-        rm "$root/procd-open"
-        if [ "$selection" = missing ]; then rm "$root/etc/osi-backend"
-        else printf '%s\n' "$selection" > "$root/etc/osi-backend"; fi
-        start_service
-        [ -e "$root/procd-open" ]
-    done
-    printf '%s\n' edge > "$root/etc/osi-backend"
 )
 while IFS= read -r line; do
     name=${line%%=*}
@@ -244,11 +189,13 @@ grep -Fxq 'CHIRPSTACK_PROFILE_LSN50=11111111-1111-4111-8111-111111111113' "$root
 grep -Fxq 'CHIRPSTACK_PROFILE_KIWI=uci-kiwi' "$root/edge-env" || { echo 'FAIL: UCI wins over the env file' >&2; exit 1; }
 grep -Fxq 'CHIRPSTACK_PROFILE_CLOVER=legacy-clover' "$root/edge-env" || { echo 'FAIL: env-file fallback' >&2; exit 1; }
 grep -Fxq 'CHIRPSTACK_PROFILE_RAK10701=' "$root/edge-env" || { echo 'FAIL: a commented key must stay unset' >&2; exit 1; }
+grep -Fxq 'DEVICE_TYPE=fixture-type' "$root/edge-env"
+grep -Fxq 'ALLOW_PRIVATE_SERVER_URLS=1' "$root/edge-env"
 grep -Fxq 'FIRMWARE_VERSION=fixture-release' "$root/edge-env"
 grep -Fxq 'OSI_WEATHER_PROVIDER_DEFAULT=open_meteo' "$root/edge-env" || { echo 'FAIL: weather provider normalisation' >&2; exit 1; }
 if grep -q '^TZ=' "$root/edge-env"; then echo 'FAIL: edge exports TZ' >&2; exit 1; fi
-# tls_check (osi-backend's switch precondition) runs the binary's tls-check
-# with the broker URL and database start_service gives the service.
+# tls_check runs the binary's tls-check with the broker URL and database
+# start_service gives the service.
 cat > "$root/fake-edge" <<'FAKE'
 #!/bin/sh
 printf 'args=%s\n' "$*"
@@ -263,29 +210,40 @@ for name in OSI_CLOUD_BROKER_URL OSI_EDGE_DB; do
     [ "$(grep "^$name=" "$root/tls-check")" = "$(grep "^$name=" "$root/edge-env")" ] ||
         { printf 'FAIL: tls_check %s differs from the service\n' "$name" >&2; exit 1; }
 done
-# The scheduler fault still relies on procd for recovery. Only the Go runtime
-# has bounded retries. The monitor and Node-RED retain unlimited retries.
-NODE_RED_INIT=${OSI_NODE_RED_TEST_INIT:-$HERE/../../../feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.init}
+# provision_fresh and provision_import run the binary's provision commands
+# with the identity start_service gives the service, and nothing else of it.
+cat > "$root/fake-edge" <<'FAKE'
+#!/bin/sh
+printf 'args=%s\n' "$*"
+printf 'DEVICE_EUI=%s\n' "$DEVICE_EUI"
+printf 'DEVICE_EUI_CONFIDENCE=%s\n' "$DEVICE_EUI_CONFIDENCE"
+printf 'CHIRPSTACK_APP_SENSORS=%s\n' "${CHIRPSTACK_APP_SENSORS:-}"
+FAKE
+chmod +x "$root/fake-edge"
+for command in fresh import; do
+    (provision_$command) > "$root/provision-$command"
+    case "$command" in fresh) want=fresh ;; import) want=import-key-only ;; esac
+    grep -Fxq "args=provision $want" "$root/provision-$command" ||
+        { printf 'FAIL: provision_%s does not run provision %s\n' "$command" "$want" >&2; exit 1; }
+    for name in DEVICE_EUI DEVICE_EUI_CONFIDENCE; do
+        [ "$(grep "^$name=" "$root/provision-$command")" = "$(grep "^$name=" "$root/edge-env")" ] ||
+            { printf 'FAIL: provision_%s %s differs from the service\n' "$command" "$name" >&2; exit 1; }
+    done
+    grep -Fxq 'CHIRPSTACK_APP_SENSORS=' "$root/provision-$command" ||
+        { printf 'FAIL: provision_%s exports a ChirpStack id\n' "$command" >&2; exit 1; }
+done
+# The Go runtime keeps its bounded retries: two, five seconds apart, and no
+# fallback after them. The init has one instance and reacts to no procd event.
 respawns=$(awk '/^[[:space:]]+procd_open_instance / { instance = $2 }
     /^[[:space:]]+procd_set_param respawn / { print instance, $3, $4, $5 }' "$INIT")
-[ "$respawns" = 'fallback-monitor 3600 5 0
-runtime 60 5 2' ] || { printf 'FAIL: unexpected Go respawn settings:\n%s\n' "$respawns" >&2; exit 1; }
-[ "$(grep -c 'procd_set_param respawn' "$NODE_RED_INIT")" = 1 ] &&
-    grep -Eq '^[[:space:]]*procd_set_param respawn 3600 5 -1$' "$NODE_RED_INIT" ||
-    { printf 'FAIL: Node-RED must keep unlimited respawns\n' >&2; exit 1; }
-uses=$(grep -n 'osi-backend use' "$INIT" | grep -v '^[0-9]*:#' || true)
-[ "$(printf '%s\n' "$uses" | grep -c .)" = 1 ] ||
-    { printf 'FAIL: the init script must invoke osi-backend use exactly once:\n%s\n' "$uses" >&2; exit 1; }
-printf '%s\n' "$uses" | grep -Fq '/usr/sbin/osi-backend use node-red --reason boot-runner' ||
-    { printf 'FAIL: the init must keep its boot-runner fallback:\n%s\n' "$uses" >&2; exit 1; }
-line=${uses%%:*}
-runner=$(awk '/^run_boot_init\(\) \($/ { start = NR } /^\) 8>\/var\/lock\/osi-edge-boot.lock$/ { if (start) { print start ":" NR; exit } }' "$INIT")
-[ -n "$runner" ] && [ "$line" -gt "${runner%%:*}" ] && [ "$line" -lt "${runner##*:}" ] ||
-    { printf 'FAIL: the fallback switch (line %s) is not inside run_boot_init (%s)\n' "$line" "$runner" >&2; exit 1; }
+[ "$respawns" = 'runtime 60 5 2' ] || { printf 'FAIL: unexpected Go respawn settings:\n%s\n' "$respawns" >&2; exit 1; }
 if grep -Eq 'instance\.fail|procd_add_.*trigger|service_triggers' "$INIT"; then
-    echo 'FAIL: the init script reacts to procd events; the fallback pin needs review' >&2
+    echo 'FAIL: the init script reacts to procd events' >&2
     exit 1
 fi
-others=$(grep -rln 'osi-backend use' "$HERE/../files" | grep -v -e '/etc/init.d/osi-edge$' -e '/usr/sbin/osi-backend$' || true)
-[ -z "$others" ] || { printf 'FAIL: other files switch the backend:\n%s\n' "$others" >&2; exit 1; }
+if grep -Eq 'osi-backend|run-sync-init|osi-boot|pgrep|fallback-monitor' "$INIT"; then
+    echo 'FAIL: the init script still carries the backend selector, the Node boot runner or the fallback' >&2
+    exit 1
+fi
+[ ! -e "$HERE/../files/usr/sbin/osi-backend" ] || { echo 'FAIL: the backend selector is still a package file' >&2; exit 1; }
 echo 'osi-edge init tests: PASS'
