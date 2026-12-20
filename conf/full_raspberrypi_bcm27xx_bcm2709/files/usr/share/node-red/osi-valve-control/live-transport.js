@@ -625,7 +625,7 @@ return (async () => {
   let transport = null;
   function unavailableTransport() {
   const fail = function () { const e = new Error('chirpstack_transport_unavailable'); e.code = 'transport_unavailable'; return Promise.reject(e); };
-  return { getDeviceQueue: fail, getQueue: fail, flushDeviceQueue: fail, enqueueDownlink: fail, enqueue: fail };
+  return { ensure: () => false, getDeviceQueue: fail, getQueue: fail, flushDeviceQueue: fail, enqueueDownlink: fail, enqueue: fail };
 }
   try {
     const client = chirpstack.createProvisioningClientFromEnv(env);

@@ -1479,6 +1479,9 @@ function transportFailure(result) {
   if (result.flush && result.flush.ok === false) {
     return { error: 'transport_uncertain', phase: result.flush.phase || 'UNKNOWN', detail: result.flush };
   }
+  if (result.pending && result.reason === 'transport_unavailable') {
+    return { error: 'transport_unavailable', phase: 'transport_unavailable', detail: result };
+  }
   if (result.transport_uncertain === true) return { error: 'transport_uncertain', phase: 'UNKNOWN', detail: result };
   const failed = (Array.isArray(result.transportResults) ? result.transportResults : (Array.isArray(result.results) ? result.results : []))
     .find((item) => item && item.phase && item.phase !== 'ACCEPTED');

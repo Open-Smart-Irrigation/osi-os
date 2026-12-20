@@ -847,7 +847,12 @@ for (const owner of [null, 'OBSERVED_RUNNING', 'PENDING_OBSERVATION']) {
       const { result, cleanup } = await unclaimValve(f.db, missing);
       assert.equal(result.clear_results[0].sent, 0);
       assert.equal(cleanup.clearing_downlinks_sent, 0);
-      const { rows } = await currentClear(f.db);
+      const { rows, control } = await currentClear(f.db);
+      if (owner === 'PENDING_OBSERVATION') {
+        assert.equal(cleanup.in_flight_cancel, 'not_attempted');
+        assert.equal(cleanup.in_flight_cancel_error, 'transport_unavailable');
+        assert.equal((control.flushes || []).length, 0);
+      }
       assert.equal(rows.length, 8);
       assert.deepEqual(rows.map(phaseOf), Array(8).fill(null), 'no attempt is recorded without a client');
       assert.ok(rows.every((row) => row.state === 'QUEUED'));

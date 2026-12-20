@@ -821,7 +821,7 @@ async function conditionalLifecycleCommand(context) {
           // S6: UNCLAIM_DEVICE reports the AUTH-09 cleanup outcome with the APPLIED ACK. It is
           // decided in this transaction from the prepared clear and stored with the ACK.
           // A valve's in-flight cancel runs after this commit, so its outcome here is provisional.
-          const pendingCancel = !mutation.replayed && String(mutation.device && mutation.device.type_id || '').toUpperCase() === 'STREGA_VALVE';
+          const pendingCancel = !mutation.replayed && !mutation.preservedRemoval && String(mutation.device && mutation.device.type_id || '').toUpperCase() === 'STREGA_VALVE';
           const cleanup = operation === 'device_unclaim'
             ? lifecycle.unclaimValveCleanup({ deviceEui: input.deviceEui, mutation, final: !pendingCancel })
             : null;
@@ -830,7 +830,7 @@ async function conditionalLifecycleCommand(context) {
             appliedSyncVersion: requestedSyncVersion,
             requestedSyncVersion,
           }, cleanup ? { valveCleanup: cleanup, reason: lifecycle.unclaimAckReason(cleanup) } : {}));
-          return { handled: true, ack: durable, clears: mutation.clears || [], unclaimMutation: cleanup && !mutation.replayed ? mutation : null };
+          return { handled: true, ack: durable, clears: mutation.clears || [], unclaimMutation: cleanup && pendingCancel ? mutation : null };
         }));
         committed = { result, valveEuis: discovered.valveEuis };
       } catch (error) {

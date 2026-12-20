@@ -68,6 +68,19 @@ Preserve a pending removal on duplicate unclaim. In 0.9 a duplicate could cancel
   until device evidence supports confirmation. Check both API responses and
   operator wording for false claims of delivery.
 
+## Duplicate responses and limits
+
+- If the stored removal is pending, a duplicate or same-version replay
+  reports clearing_scheduled, may_still_hold_plan true and zero new enqueues.
+  It neither dispatches the original frames nor repeats cancellation.
+- Normally the clear sender flushes the queue, removing a queued open.
+  If the first cancellation fails and the clear flush fails or is skipped
+  due to a conflict, pending observation or uncertain delivery, an earlier
+  open can remain queued. A duplicate removal cannot cancel it.
+- Gen1 status acknowledgements remain unverified. Gen2 readiness can remain
+  pending when status is the only or last acknowledgement. This alone causes
+  no retry. Queue acceptance does not confirm the valve is clear.
+
 ## Proof before landing
 
 Start with failing tests on the 0.9.1 base. Use the offline #877 reproduction

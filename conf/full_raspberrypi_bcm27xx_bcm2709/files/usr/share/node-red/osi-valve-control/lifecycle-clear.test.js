@@ -246,6 +246,22 @@ test('local and cloud scheduler ACTIVE recheck lifecycle mode after waiting for 
   cloud.db.close();
 });
 
+test('#877 unavailable local resend reports a transport failure', async () => {
+  const f = await tempDb();
+  try {
+    const binding = await lifecycleBinding(f.db);
+    await f.db.transaction((tx) => push.prepareLifecycleClearRevisionTx(tx, {
+      deviceEui: EUI, reason: 'device_unclaim', now: NOW, ...binding,
+    }));
+    f.db.close();
+    const response = await handleHttpRequest({ msg: apiRequest('POST', '/api/valves/' + EUI + '/plan/resend', {}), Database: TestDatabase,
+      environment: { authTokenSecret: 'test-secret', dbPath: f.path }, warn: () => {}, appId: 'app',
+      transport: push.lazyTransport(() => { throw new Error('missing config'); }) });
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.payload.error, 'transport_unavailable');
+  } finally { f.cleanup(); }
+});
+
 test('explicit local and cloud plan resend dispatch the persisted lifecycle revision after tombstones', async () => {
   const localDb = await tempDb();
   const localBinding = await lifecycleBinding(localDb.db);

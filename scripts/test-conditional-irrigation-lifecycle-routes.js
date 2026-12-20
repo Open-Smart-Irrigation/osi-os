@@ -1635,6 +1635,18 @@ function seedFixedValve877(db, generation) {
   db.prepare('INSERT INTO valve_settings(device_eui, strega_generation) VALUES (?, ?)').run(VALVE, generation);
 }
 
+function assertPendingRemoval877(cleanup) {
+  assert.equal(cleanup.outcome, 'clearing_scheduled');
+  assert.equal(cleanup.may_still_hold_plan, true);
+  assert.equal(cleanup.clearing_downlinks_sent, 0);
+  assert.equal(cleanup.plan_clear_confirmed, false);
+}
+
+function removalPhases877(db) {
+  return db.prepare('SELECT transport_json FROM valve_schedule_pushes WHERE device_eui=? ORDER BY rowid')
+    .all(VALVE).map((row) => JSON.parse(row.transport_json).phase ?? null);
+}
+
 function removalControl877(db) {
   return JSON.parse(db.prepare('SELECT conditional_control_json FROM valve_settings WHERE device_eui=?').get(VALVE).conditional_control_json);
 }
@@ -1727,7 +1739,60 @@ for (const profile of PROFILES) {
   });
   }
 
-  for (const repeat of ['local', 'cloud', 'after reclaim']) {
+  for (const pending of [false, true]) {
+    test(`${profile}: #877 unavailable cloud resend preserves the removal (pending observation ${pending})`, async () => {
+      const db = seedScopedDb(VALVE);
+      try {
+        seedFixedValve877(db, 'GEN1');
+        if (pending) seedOpen(db, 'open-877', 'PENDING_OBSERVATION');
+        await localDelete877(profile, db, null, true);
+        const original = removalControl877(db);
+        const response = await runNode(profile, 'b1bc51c1d156de8b', {
+          msg: { payload: { commandType: 'RESEND_VALVE_PLAN', deviceEui: VALVE } }, env: ENV, db,
+          libOverrides: { chirpstack: { createProvisioningClientFromEnv() { throw new Error('missing config'); } } },
+        });
+        const ack = JSON.parse(response.result[0].payload);
+        assert.equal(ack.result, 'FAILED');
+        assert.equal(removalControl877(db).desired_revision, original.desired_revision);
+        assert.deepEqual(removalPhases877(db), Array(8).fill(null));
+        const client = recordingClient();
+        const tick = () => profileSpec(profile).push.emitPendingClears({ db: facadeDb(db), transport: client });
+        assert.equal((await tick()).sent, 8);
+        assert.equal((await tick()).sent, 0);
+        assert.deepEqual(wire877(client.calls.enqueued), removalWire877('GEN1'));
+        assert.equal(ack.error, 'transport_unavailable');
+      } finally { close(db); }
+    });
+  }
+
+  for (const repeat of ['local', 'cloud']) {
+    test(`${profile}: #877 ${repeat} duplicate cannot flush accepted frames after recovery`, async () => {
+      const db = seedScopedDb(VALVE);
+      try {
+        seedFixedValve877(db, 'GEN1');
+        seedOpen(db, 'open-877', 'PENDING_OBSERVATION');
+        await localDelete877(profile, db, null, true);
+        const client = recordingClient();
+        client.getDeviceQueue = async () => [{ id: 'q-open-877' },
+          ...client.calls.enqueued.map((item, i) => ({ ...item, id: 'q-877-' + (i + 1) }))];
+        const tick = () => profileSpec(profile).push.emitPendingClears({ db: facadeDb(db), transport: client });
+        assert.equal((await tick()).sent, 8);
+        assert.equal(client.calls.flush, 0);
+        assert.deepEqual(removalPhases877(db), Array(8).fill('ACCEPTED'));
+        const cleanup = repeat === 'local'
+          ? (await localDelete877(profile, db, client, true)).result[1].payload.valve_cleanup
+          : (await cloudUnclaim877(profile, db, cloudEnvelope(9900 + PROFILES.indexOf(profile), 'UNCLAIM_DEVICE',
+            { deviceEui: VALVE, gatewayDeviceEui: GATEWAY, appliedSyncVersion: 3 }), () => client)).result[1].payload.valveCleanup;
+        assert.equal(client.calls.flush, 0);
+        assert.deepEqual(removalPhases877(db), Array(8).fill('ACCEPTED'));
+        assert.equal((await tick()).sent, 0);
+        assert.equal(client.calls.attempts, 8);
+        assertPendingRemoval877(cleanup);
+      } finally { close(db); }
+    });
+  }
+
+  for (const repeat of ['local', 'cloud', 'same version', 'after reclaim']) {
     test(`${profile}: #877 pending local removal followed by another unclaim (${repeat})`, async () => {
       const db = seedScopedDb(VALVE);
       try {
@@ -1736,16 +1801,17 @@ for (const profile of PROFILES) {
         assert.equal(first.payload.valve_cleanup.clearing_downlinks_sent, 0);
         const original = removalControl877(db);
         assert.equal(original.required_push_ids.length, 8);
-        if (repeat === 'cloud') {
+        if (repeat === 'cloud' || repeat === 'same version') {
           const envelope = cloudEnvelope(9800 + PROFILES.indexOf(profile), 'UNCLAIM_DEVICE',
-            { deviceEui: VALVE, gatewayDeviceEui: GATEWAY, appliedSyncVersion: 3 });
+            { deviceEui: VALVE, gatewayDeviceEui: GATEWAY, appliedSyncVersion: repeat === 'same version' ? 2 : 3 });
           const ack = (await cloudUnclaim877(profile, db, envelope, () => { throw new Error('missing config'); })).result[1].payload;
           assert.equal(ack.result, 'APPLIED');
-          assert.equal(ack.valveCleanup.clearing_downlinks_sent, 0);
+          assert.equal(ack.valveCleanup.final, true);
+          assertPendingRemoval877(ack.valveCleanup);
         } else {
           if (repeat === 'after reclaim') db.prepare('UPDATE devices SET user_id=2 WHERE deveui=?').run(VALVE);
           const second = (await localDelete877(profile, db, null, true)).result[1];
-          assert.equal(second.payload.valve_cleanup.clearing_downlinks_sent, 0);
+          assertPendingRemoval877(second.payload.valve_cleanup);
         }
         const current = removalControl877(db);
         if (repeat === 'after reclaim') {
@@ -1778,8 +1844,8 @@ for (const profile of PROFILES) {
       const second = (await localDelete877(profile, db, client, true)).result[1];
       assert.equal(removalControl877(db).desired_revision, accepted.desired_revision);
       assert.equal(second.statusCode, 200, JSON.stringify(second.payload));
-      assert.equal(second.payload.valve_cleanup.outcome, 'no_plan_to_clear');
-      assert.equal(second.payload.valve_cleanup.clearing_downlinks_sent, 0);
+      assertPendingRemoval877(second.payload.valve_cleanup);
+      assert.match(second.payload.message, /may keep its program/);
       assert.equal((await profileSpec(profile).push.emitPendingClears({ db: facadeDb(db), transport: client, now: new Date(Date.now() + 3600000) })).sent, 0);
       assert.equal(client.calls.attempts, 8, 'zero extra frames');
       assert.equal(statusRowCount877(db), 1);
