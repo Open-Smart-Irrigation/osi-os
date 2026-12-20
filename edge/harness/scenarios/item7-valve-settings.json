@@ -47,17 +47,17 @@
     {
       "id": "fresh-fixture-clocks",
       "why": "Mark the valve clocks fresh so no clock sync joins the plan traffic.",
-      "sql": "INSERT INTO valve_settings(device_eui,last_clock_sync_queued_at) SELECT deveui,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM devices WHERE type_id='STREGA_VALVE'"
+      "sql": "INSERT INTO valve_settings(device_eui,last_clock_sync_queued_at,updated_at) SELECT deveui,strftime('%Y-%m-%dT%H:%M:%fZ','now'),'2026-01-01 00:00:00' FROM devices WHERE type_id='STREGA_VALVE'"
     },
     {
       "id": "seed-weekly",
       "why": "A fixed weekly schedule with a stable UUID for the edit routes.",
-      "sql": "INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,weekdays_mask,start_time,duration_minutes,timezone,label) VALUES ('55555555-5555-4555-8555-555555555555','A840410000000002','WEEKLY',1,'06:00',20,'UTC','Sunday')"
+      "sql": "INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,weekdays_mask,start_time,duration_minutes,timezone,label,updated_at) VALUES ('55555555-5555-4555-8555-555555555555','A840410000000002','WEEKLY',1,'06:00',20,'UTC','Sunday','2026-01-01 00:00:00')"
     },
     {
       "id": "seed-conditional",
       "why": "Bind a conditional weekly schedule to the second valve.",
-      "sql": "INSERT INTO irrigation_policies(policy_uuid,zone_uuid,condition_json,timezone) SELECT 'synthetic-item7-policy',zone_uuid,'{}','UTC' FROM irrigation_zones WHERE id=1; INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,weekdays_mask,start_time,duration_minutes,timezone,condition_policy_uuid) VALUES ('66666666-6666-4666-8666-666666666666','A840410000000008','WEEKLY',1,'07:00',10,'UTC','synthetic-item7-policy')"
+      "sql": "INSERT INTO irrigation_policies(policy_uuid,zone_uuid,condition_json,timezone) SELECT 'synthetic-item7-policy',zone_uuid,'{}','UTC' FROM irrigation_zones WHERE id=1; INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,weekdays_mask,start_time,duration_minutes,timezone,condition_policy_uuid,updated_at) VALUES ('66666666-6666-4666-8666-666666666666','A840410000000008','WEEKLY',1,'07:00',10,'UTC','synthetic-item7-policy','2026-01-01 00:00:00')"
     },
     {
       "id": "settings-no-token",
@@ -125,6 +125,11 @@
       }
     },
     {
+      "id": "seed-after-settings-flow-rate",
+      "why": "L6 (test only): reset updated_at of the target valve_settings and valve_schedules rows to a fixed past UTC second, so a write in the next steps shows its own updated_at bump.",
+      "sql": "UPDATE valve_settings SET updated_at='2026-01-01 00:00:01' WHERE device_eui IN ('A840410000000002','A840410000000008');\nUPDATE valve_schedules SET updated_at='2026-01-01 00:00:01' WHERE schedule_uuid IN ('55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666')"
+    },
+    {
       "id": "settings-options",
       "http": {
         "method": "OPTIONS",
@@ -142,6 +147,11 @@
           "duration_minutes": 25
         }
       }
+    },
+    {
+      "id": "seed-after-schedule-put-weekly",
+      "why": "L6 (test only): reset updated_at of the target valve_settings and valve_schedules rows to a fixed past UTC second, so a write in the next steps shows its own updated_at bump.",
+      "sql": "UPDATE valve_settings SET updated_at='2026-01-01 00:00:02' WHERE device_eui IN ('A840410000000002','A840410000000008');\nUPDATE valve_schedules SET updated_at='2026-01-01 00:00:02' WHERE schedule_uuid IN ('55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666')"
     },
     {
       "id": "status-invalid",
@@ -166,6 +176,11 @@
       }
     },
     {
+      "id": "seed-after-status-pause",
+      "why": "L6 (test only): reset updated_at of the target valve_settings and valve_schedules rows to a fixed past UTC second, so a write in the next steps shows its own updated_at bump.",
+      "sql": "UPDATE valve_settings SET updated_at='2026-01-01 00:00:03' WHERE device_eui IN ('A840410000000002','A840410000000008');\nUPDATE valve_schedules SET updated_at='2026-01-01 00:00:03' WHERE schedule_uuid IN ('55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666')"
+    },
+    {
       "id": "status-skip-flush-unavailable",
       "http": {
         "method": "POST",
@@ -185,6 +200,11 @@
       ]
     },
     {
+      "id": "seed-after-status-skip-flush-unavailable",
+      "why": "L6 (test only): reset updated_at of the target valve_settings and valve_schedules rows to a fixed past UTC second, so a write in the next steps shows its own updated_at bump.",
+      "sql": "UPDATE valve_settings SET updated_at='2026-01-01 00:00:04' WHERE device_eui IN ('A840410000000002','A840410000000008');\nUPDATE valve_schedules SET updated_at='2026-01-01 00:00:04' WHERE schedule_uuid IN ('55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666')"
+    },
+    {
       "id": "get-after-fixed",
       "http": {
         "method": "GET",
@@ -199,6 +219,11 @@
         "path": "/api/valves/A840410000000002/schedules/55555555-5555-4555-8555-555555555555",
         "auth": "token"
       }
+    },
+    {
+      "id": "seed-after-schedule-delete-weekly",
+      "why": "L6 (test only): reset updated_at of the target valve_settings and valve_schedules rows to a fixed past UTC second, so a write in the next steps shows its own updated_at bump.",
+      "sql": "UPDATE valve_settings SET updated_at='2026-01-01 00:00:05' WHERE device_eui IN ('A840410000000002','A840410000000008');\nUPDATE valve_schedules SET updated_at='2026-01-01 00:00:05' WHERE schedule_uuid IN ('55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666')"
     },
     {
       "id": "schedule-delete-missing",
@@ -220,6 +245,11 @@
       }
     },
     {
+      "id": "seed-after-conditional-edit",
+      "why": "L6 (test only): reset updated_at of the target valve_settings and valve_schedules rows to a fixed past UTC second, so a write in the next steps shows its own updated_at bump.",
+      "sql": "UPDATE valve_settings SET updated_at='2026-01-01 00:00:06' WHERE device_eui IN ('A840410000000002','A840410000000008');\nUPDATE valve_schedules SET updated_at='2026-01-01 00:00:06' WHERE schedule_uuid IN ('55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666')"
+    },
+    {
       "id": "conditional-pause",
       "http": {
         "method": "POST",
@@ -229,6 +259,11 @@
           "status": "deactivated"
         }
       }
+    },
+    {
+      "id": "seed-after-conditional-pause",
+      "why": "L6 (test only): reset updated_at of the target valve_settings and valve_schedules rows to a fixed past UTC second, so a write in the next steps shows its own updated_at bump.",
+      "sql": "UPDATE valve_settings SET updated_at='2026-01-01 00:00:07' WHERE device_eui IN ('A840410000000002','A840410000000008');\nUPDATE valve_schedules SET updated_at='2026-01-01 00:00:07' WHERE schedule_uuid IN ('55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666')"
     },
     {
       "id": "conditional-resume-pending",
@@ -261,6 +296,11 @@
       ]
     },
     {
+      "id": "seed-after-conditional-skip-enqueue-refused",
+      "why": "L6 (test only): reset updated_at of the target valve_settings and valve_schedules rows to a fixed past UTC second, so a write in the next steps shows its own updated_at bump.",
+      "sql": "UPDATE valve_settings SET updated_at='2026-01-01 00:00:08' WHERE device_eui IN ('A840410000000002','A840410000000008');\nUPDATE valve_schedules SET updated_at='2026-01-01 00:00:08' WHERE schedule_uuid IN ('55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666')"
+    },
+    {
       "id": "get-conditional",
       "http": {
         "method": "GET",
@@ -289,6 +329,11 @@
       }
     },
     {
+      "id": "seed-after-disable-all",
+      "why": "L6 (test only): reset updated_at of the target valve_settings and valve_schedules rows to a fixed past UTC second, so a write in the next steps shows its own updated_at bump.",
+      "sql": "UPDATE valve_settings SET updated_at='2026-01-01 00:00:09' WHERE device_eui IN ('A840410000000002','A840410000000008');\nUPDATE valve_schedules SET updated_at='2026-01-01 00:00:09' WHERE schedule_uuid IN ('55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666')"
+    },
+    {
       "id": "disable-all-again",
       "http": {
         "method": "POST",
@@ -297,8 +342,18 @@
       }
     },
     {
+      "id": "seed-after-disable-all-again",
+      "why": "L6 (test only): reset updated_at of the target valve_settings and valve_schedules rows to a fixed past UTC second, so a write in the next steps shows its own updated_at bump.",
+      "sql": "UPDATE valve_settings SET updated_at='2026-01-01 00:00:10' WHERE device_eui IN ('A840410000000002','A840410000000008');\nUPDATE valve_schedules SET updated_at='2026-01-01 00:00:10' WHERE schedule_uuid IN ('55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666')"
+    },
+    {
       "id": "tick-after-disable",
       "timer": "valve-clock-tick"
+    },
+    {
+      "id": "seed-after-tick-after-disable",
+      "why": "L6 (test only): reset updated_at of the target valve_settings and valve_schedules rows to a fixed past UTC second, so a write in the next steps shows its own updated_at bump.",
+      "sql": "UPDATE valve_settings SET updated_at='2026-01-01 00:00:11' WHERE device_eui IN ('A840410000000002','A840410000000008');\nUPDATE valve_schedules SET updated_at='2026-01-01 00:00:11' WHERE schedule_uuid IN ('55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666')"
     },
     {
       "id": "get-conditional-after-tick",
