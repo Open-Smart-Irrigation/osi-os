@@ -115,7 +115,9 @@ function fixture() {
   return { native, log, hooks, warnings, hashes, admin, researcher, linked, user, call, row, users, updates, begins };
 }
 
-test('a local account resets: one hash at cost 10, one conditional UPDATE, only the target changes', async () => {
+test('a local account resets: one hash at cost 10, one conditional UPDATE, only the target changes', async (t) => {
+  const writeTime = Date.parse(NOW) + 1000;
+  t.mock.timers.enable({ apis: ['Date'], now: writeTime });
   const f = fixture();
   const before = f.users();
   assert.deepEqual(await f.call(f.researcher.user_uuid), { statusCode: 200, payload: { success: true } });
@@ -127,7 +129,7 @@ test('a local account resets: one hash at cost 10, one conditional UPDATE, only 
   for (const [i, prior] of before.entries()) {
     if (prior.user_uuid !== f.researcher.user_uuid) { assert.deepEqual(after[i], prior); continue; }
     assert.equal(after[i].password_hash, `hash:${PASSWORD}`);
-    assert.equal(after[i].updated_at, NOW);
+    assert.equal(after[i].updated_at, new Date(writeTime).toISOString());
     assert.equal(after[i].sync_version, prior.sync_version + 1);
     assert.deepEqual({ ...after[i], password_hash: 0, updated_at: 0, sync_version: 0 },
       { ...prior, password_hash: 0, updated_at: 0, sync_version: 0 });
