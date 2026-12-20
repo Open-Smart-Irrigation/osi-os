@@ -11,6 +11,8 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
+var missingExpectationTable = regexp.MustCompile(`(?i)no such table:\s*valve_actuation_expectations\b`)
+
 // Evidence explains an uncertain answer. Only provenRejection, which copies
 // osi-command-ledger provenRejection (index.js:258-293 at de8abaa0), may turn
 // it into a rejection. SQL faults still abort, including faults after the

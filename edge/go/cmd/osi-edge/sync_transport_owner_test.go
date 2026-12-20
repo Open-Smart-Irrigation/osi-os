@@ -589,3 +589,63 @@ func TestSyncTransportOwnerLookupFault(t *testing.T) {
 		t.Logf("valve recovery withheld: %s lookup failed", tc.stage)
 	}
 }
+
+func seedTransportOwner(t *testing.T, b *backend, id, device, command, created string, raw any) {
+	t.Helper()
+	_, err := b.db.Exec(`INSERT INTO valve_actuation_expectations(expectation_id,device_eui,command_id,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,reconciliation_state,created_at,transport_json)
+ VALUES(?,?,?,'then',300,'later','unknown','PENDING_OBSERVATION',?,?)`, id, device, command, created, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Include every column except the three allowed changes on the target row.
+// The pending rows for 9 are checked separately since they are replaced.
+func transportSnapshot(t *testing.T, b *backend, all bool) [][]any {
+	t.Helper()
+	return transportTables(t, b, all, "applied_commands", "valve_actuation_expectations", "command_ack_outbox")
+}
+
+func transportTables(t *testing.T, b *backend, all bool, tables ...string) [][]any {
+	t.Helper()
+	var out [][]any
+	for _, table := range tables {
+		where := ""
+		if !all && table == "command_ack_outbox" {
+			where = " WHERE delivered_at IS NOT NULL OR command_id<>'9'"
+		}
+		rows, err := b.db.QueryContext(t.Context(), "SELECT rowid,* FROM "+table+where+" ORDER BY rowid")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, err := rows.Columns()
+		if err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			row := make([]any, len(cols))
+			args := make([]any, len(cols))
+			for i := range row {
+				args[i] = &row[i]
+			}
+			if err = rows.Scan(args...); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			if !all && table == "applied_commands" && row[1] == "9" {
+				for i, name := range cols {
+					if name == "result" || name == "result_detail" || name == "last_error" {
+						row[i] = nil
+					}
+				}
+			}
+			out = append(out, row)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
