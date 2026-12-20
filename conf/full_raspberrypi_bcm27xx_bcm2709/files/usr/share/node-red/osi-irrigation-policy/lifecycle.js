@@ -557,7 +557,7 @@ async function applyOperationTx(tx, operation, input = {}) {
     const control = duplicateRemoval && await store.conditionalControl(tx, deviceEui);
     const clear = control && control.mode === 'LIFECYCLE_CLEAR' && control.lifecycle_clear;
     const pendingRemoval = clear && clear.state === 'PENDING'
-      && clear.device.user_id == null && clear.device.irrigation_zone_id == null
+      && clear.device && clear.device.user_id == null && clear.device.irrigation_zone_id == null
       && !['READY', 'INVALID'].includes(control.readiness?.state);
     if (!pendingRemoval) await invalidateValveTx(tx, deviceEui, at, 'device_membership_changed');
   }

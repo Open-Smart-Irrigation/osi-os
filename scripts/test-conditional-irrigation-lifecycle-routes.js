@@ -1635,6 +1635,10 @@ function seedFixedValve877(db, generation) {
   db.prepare('INSERT INTO valve_settings(device_eui, strega_generation) VALUES (?, ?)').run(VALVE, generation);
 }
 
+function removalControl877(db) {
+  return JSON.parse(db.prepare('SELECT conditional_control_json FROM valve_settings WHERE device_eui=?').get(VALVE).conditional_control_json);
+}
+
 function statusRowCount877(db) {
   return db.prepare("SELECT COUNT(*) AS n FROM valve_schedule_pushes WHERE UPPER(device_eui)=UPPER(?) AND purpose='SCHEDULER_STATUS'").get(VALVE).n;
 }
@@ -1728,10 +1732,9 @@ for (const profile of PROFILES) {
       const db = seedScopedDb(VALVE);
       try {
         seedFixedValve877(db, 'GEN1');
-        const readControl = () => JSON.parse(db.prepare('SELECT conditional_control_json FROM valve_settings WHERE device_eui=?').get(VALVE).conditional_control_json);
         const first = (await localDelete877(profile, db, null, true)).result[1];
         assert.equal(first.payload.valve_cleanup.clearing_downlinks_sent, 0);
-        const original = readControl();
+        const original = removalControl877(db);
         assert.equal(original.required_push_ids.length, 8);
         if (repeat === 'cloud') {
           const envelope = cloudEnvelope(9800 + PROFILES.indexOf(profile), 'UNCLAIM_DEVICE',
@@ -1744,7 +1747,7 @@ for (const profile of PROFILES) {
           const second = (await localDelete877(profile, db, null, true)).result[1];
           assert.equal(second.payload.valve_cleanup.clearing_downlinks_sent, 0);
         }
-        const current = readControl();
+        const current = removalControl877(db);
         if (repeat === 'after reclaim') {
           assert.notEqual(current.desired_revision, original.desired_revision);
           assert.equal(current.required_push_ids.length, 1);
@@ -1768,7 +1771,12 @@ for (const profile of PROFILES) {
       const client = recordingClient();
       const first = (await localDelete877(profile, db, client, true)).result[1];
       assert.equal(first.payload.valve_cleanup.clearing_downlinks_sent, 8);
+      const accepted = removalControl877(db);
+      assert.ok(accepted.desired_revision);
+      assert.equal(accepted.readiness.state, 'PENDING');
+      assert.equal(accepted.readiness.reason, 'awaiting_clear_ack');
       const second = (await localDelete877(profile, db, client, true)).result[1];
+      assert.equal(removalControl877(db).desired_revision, accepted.desired_revision);
       assert.equal(second.statusCode, 200, JSON.stringify(second.payload));
       assert.equal(second.payload.valve_cleanup.outcome, 'no_plan_to_clear');
       assert.equal(second.payload.valve_cleanup.clearing_downlinks_sent, 0);
