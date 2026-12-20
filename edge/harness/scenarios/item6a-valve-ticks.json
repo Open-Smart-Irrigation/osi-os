@@ -21,7 +21,7 @@
     {
       "id": "seed-legacy-run",
       "why": "A 0.8 on_valve_schedule run still open on valve 1, with no reported watermark and a control of its own that the adoption keeps.",
-      "sql": "INSERT INTO valve_settings(device_eui,strega_generation,conditional_control_json) VALUES ('A840410000000001','GEN1','{\"mode\":\"FIXED\",\"observation\":{\"note\":7}}');\nINSERT INTO valve_actuation_expectations(expectation_id,device_eui,zone_id,command_id,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,observed_open_at,observed_close_at,reconciliation_state,created_at,trigger,transport_json) VALUES ('legacy-run','A840410000000001',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),NULL,'2026-11-23T03:00:00.000Z',900,'2026-11-23T03:15:00.000Z','unknown','2026-11-23T03:00:05.000Z',NULL,'OBSERVED_RUNNING','2026-11-23T03:00:00.000Z','on_valve_schedule',NULL);"
+      "sql": "INSERT INTO valve_settings(device_eui,strega_generation,conditional_control_json,updated_at) VALUES ('A840410000000001','GEN1','{\"mode\":\"FIXED\",\"observation\":{\"note\":7}}','2026-01-01 00:00:00');\nINSERT INTO valve_actuation_expectations(expectation_id,device_eui,zone_id,command_id,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,observed_open_at,observed_close_at,reconciliation_state,created_at,trigger,transport_json) VALUES ('legacy-run','A840410000000001',(SELECT id FROM irrigation_zones WHERE zone_uuid='0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c61'),NULL,'2026-11-23T03:00:00.000Z',900,'2026-11-23T03:15:00.000Z','unknown','2026-11-23T03:00:05.000Z',NULL,'OBSERVED_RUNNING','2026-11-23T03:00:00.000Z','on_valve_schedule',NULL);"
     },
     {
       "id": "observe-adopts",

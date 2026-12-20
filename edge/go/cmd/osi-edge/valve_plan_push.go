@@ -81,7 +81,7 @@ func (b *backend) createValveSchedule(ctx context.Context, eui string, fallback 
 	var waitsFor jsvalue.Value
 	if kind == "WEEKLY" {
 		if conditional {
-			count, err = b.compileConditionalClear(ctx, eui, "conversion", now, false)
+			count, err = b.compileConditionalClear(ctx, eui, "conversion", now, true)
 		} else {
 			count, waitsFor, err = b.queueFixedPlan(ctx, eui, fallback.jsString(), now)
 		}
@@ -114,7 +114,7 @@ func (b *backend) queueValvePlanResend(ctx context.Context, eui, fallback string
 		return 0, waits, err
 	}
 	if control.Get("mode").MustString() == "LIFECYCLE_CLEAR" {
-		count, err := b.resendLifecycleClear(ctx, eui, control, now)
+		count, err := b.resendLifecycleClear(ctx, eui, control, now, true)
 		return count, waits, err
 	}
 	schedules, err := queryZones(ctx, b.db, planRowsSQL, eui)
@@ -126,7 +126,7 @@ func (b *backend) queueValvePlanResend(ctx context.Context, eui, fallback string
 		return 0, waits, err
 	}
 	if conditional {
-		count, err := b.compileConditionalClear(ctx, eui, "resend", now, false)
+		count, err := b.compileConditionalClear(ctx, eui, "resend", now, true)
 		return count, waits, err
 	}
 	return b.queueFixedPlan(ctx, eui, fallback, now)

@@ -1935,7 +1935,7 @@
           "what": "Lifecycle and conversion clears that could not be sent at commit are retried by the tick (flush, then enqueue)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/workers.js:1298-1299",
           "jsExcerpt": "// R19 finding 1: lifecycle and conversion clears that could not be sent at comm",
-          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:527",
+          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:533",
           "goExcerpt": "func (b *backend) emitPendingConditionalPlans(ctx context.Context, now time.Time",
           "order": 2,
           "probe": "edge/harness/scenarios/07I-lifecycle-clear-retry.json#clock-tick-gets-definitive-clear-rejection",
@@ -1956,7 +1956,7 @@
           "what": "emitPendingClears: after the parse pass, with candidates and a client that cannot be built (ensure() false), nothing is sent or written",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1278",
           "jsExcerpt": "    if (!via || (typeof via.ensure === 'function' && !via.ensure())) return out;",
-          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:546-549",
+          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:552-555",
           "goExcerpt": "\tif configErr := chirpstackClientConfigError(); len(candidates) > 0 && configErr != nil {",
           "order": 2,
           "probe": "edge/harness/scenarios/dispatch/r4-dispatch-nokey-clock-lifecycle.json#clock-with-pending-lifecycle",
@@ -5651,7 +5651,7 @@
           "what": "The lifecycle binding's retired and live schedule lists are sorted with lifecycleScheduleSort (a stable String.prototype.localeCompare sort): of two schedule_uuid equal but for case the lower-case one comes first",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:94",
           "jsExcerpt": "function lifecycleScheduleSort(a, b) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:276",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:279",
           "goExcerpt": "const order = \" ORDER BY schedule_uuid COLLATE NOCASE, schedule_uuid DESC\"",
           "order": 6,
           "probe": "edge/harness/scenarios/r5-conn-lifecycle-case.json#managed-pause",
@@ -5660,7 +5660,7 @@
           "note": "COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). Since the mutation triage the lists are sorted as ICU's localeCompare: ignorable NUL and BOM, punctuation before digits, digits before letters (probe r6-mut-lifecycle-collation). Since the ICU parity task the comparator is internal/jscollate (the gateway's small ICU 75.1, CLDR 45 root: radical-stroke Han, Unicode 15.1 symbols, canonical equivalence; probe r7-icu-lifecycle-collation, RED with golang.org/x/text/collate). Two ids that collate equal keep the SQL order, where Node-RED keeps its query's row order.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:453",
+              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:456",
               "excerpt": "func lifecycleScheduleSort(rows []jsvalue.Value) {"
             }
           ]
@@ -5670,7 +5670,7 @@
           "what": "lifecycleScheduleSort's localeCompare order for schedule_uuid text outside the UUID alphabet (a leading NUL, punctuation, digits against letters)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:94",
           "jsExcerpt": "function lifecycleScheduleSort(a, b) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:453",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:456",
           "goExcerpt": "func lifecycleScheduleSort(rows []jsvalue.Value) {",
           "probe": "edge/harness/scenarios/r6-mut-lifecycle-collation.json#managed-pause",
           "finding": "mutation-triage-lifecycle-collation",
@@ -7126,33 +7126,40 @@
         },
         {
           "id": "conditional-no-client",
-          "what": "A conditional plan send with no ChirpStack client flushes through the lazy radio (answer and readiness as 0.9) and refuses the frames on the strict radio",
+          "what": "A conditional plan send with no ChirpStack client flushes through the lazy radio (answer and readiness as 0.9) and sends the frames through the caller's radio: lazy for the policy and valve settings routes, schedule create, plan/resend and the bridge's RESEND_VALVE_PLAN (each frame UNKNOWN with error transport_unavailable after a skipped flush), strict for the valve tick and the ACK path",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:1113",
           "jsExcerpt": "function lazyTransport(transportFactory, warn) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:280",
+          "go": "edge/go/cmd/osi-edge/valve_plan_conditional.go:281",
           "goExcerpt": "func (b *backend) sendConditionalRows(",
           "order": 7,
-          "probe": "go:edge/go/cmd/osi-edge#TestPolicyParityUnavailableTransport",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestPolicyParityUnavailableTransport",
+            "go:edge/go/cmd/osi-edge#TestValve6bConditionalRoutesTransport",
+            "go:edge/go/cmd/osi-edge#TestValve6bResendLifecycleNoClient"
+          ],
           "status": "ok",
           "finding": "item 5 (cloud pending-command dispatch)",
-          "note": "Known difference (Q3): when the flush is skipped for a pending observation, 0.9's stand-in transport marks every frame UNKNOWN and the raw reason is the first result; Go refuses on the strict radio, leaves the frames QUEUED and answers reason null. Both retryable. The bridge's lazy transport is deferred to item 6; ticks stay strict.",
+          "note": "Item 6b passes the lazy radio from schedule create, plan/resend and the bridge's RESEND_VALVE_PLAN, as 0.9's valve API lazyTransport and the bridge stand-in. Their no-client answer is the failed flush (503 transport_uncertain with details.error {code: transport_unavailable}, FAILED flush_failed, stored intent), and the next valve tick with a config flushes again and sends the clears once. A skipped flush on these conditional routes needs an observation that is not an active conflict; no such fixture was found (the conflict check comes first), so the lazy frames are proved on the policy path (TestPolicyParityUnavailableTransport) and, for plan/resend, on a lifecycle clear behind an active owner (TestValve6bResendLifecycleNoClient). The valve tick stays strict.",
           "effect": "enqueue"
         },
         {
           "id": "lifecycle-clear",
-          "what": "Unclaim sends the prepared lifecycle clear only while its revision holds, and reports transport_required or the pending revision when it cannot send",
+          "what": "Unclaim sends the prepared lifecycle clear only while its revision holds; it runs on the lazy radio (the cloud adapter's client or its unavailableTransport stand-in), so without a ChirpStack client config the flush fails: FAILED flush_failed with the stored intent, which the valve tick replays once a config appears",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:687",
           "jsExcerpt": "async function sendPreparedLifecycleClearLocked({ db, deviceEui, revision, transport, now, warn } = {}) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:480",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:488",
           "goExcerpt": "func (b *backend) sendPreparedLifecycleClear(",
           "order": 8,
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncPendingStockUnclaimTransport",
-            "go:edge/go/cmd/osi-edge#TestSyncPendingStockUnclaim"
+            "go:edge/go/cmd/osi-edge#TestSyncPendingStockUnclaim",
+            "go:edge/go/cmd/osi-edge#TestValve6bCloudUnclaimNoClient",
+            "go:edge/go/cmd/osi-edge#TestValve6bHeldClearNoClient"
           ],
           "status": "ok",
           "finding": "item 5 (cloud pending-command dispatch)",
-          "effect": "flush"
+          "effect": "flush",
+          "note": "Item 6b: the same shared 0.9/Go recovery limit as device-delete valve-clear-enqueue (https://github.com/Open-Smart-Irrigation/osi-os/issues/877) applies to a lifecycle clear on the cloud UNCLAIM and on plan/resend (TestValve6bResendLifecycleNoClient): frames left UNKNOWN are not sent again."
         },
         {
           "id": "policy-transport",
@@ -9990,11 +9997,12 @@
           "probes": [
             "edge/harness/scenarios/item10-delete-device.json#delete-valve",
             "go:edge/go/cmd/osi-edge#TestDeviceDeleteStockTransport",
-            "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyValve"
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyValve",
+            "go:edge/go/cmd/osi-edge#TestValve6bUnclaimNoClientActiveOwner"
           ],
           "status": "ok",
           "finding": "item 10 (reboot, database download, device delete, zone delete)",
-          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. The stock probe runs on the synthetic ChirpStack device service on loopback."
+          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. The stock probe runs on the synthetic ChirpStack device service on loopback. Item 6b: without a client config the cancel runs on the lazy radio, as 0.9's cancelForUnclaim with the route's lazy transport: an accepted open's flush fails and the outcome is uncertain (TestValve6bUnclaimNoClientActiveOwner)."
         },
         {
           "id": "valve-clear-enqueue",
@@ -10008,11 +10016,14 @@
           "probes": [
             "edge/harness/scenarios/item10-delete-device.json#delete-valve",
             "go:edge/go/cmd/osi-edge#TestDeviceDeleteStockTransport",
-            "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyValve"
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyValve",
+            "go:edge/go/cmd/osi-edge#TestValve6bUnclaimNoClient",
+            "go:edge/go/cmd/osi-edge#TestValve6bUnclaimLegacyPending",
+            "go:edge/go/cmd/osi-edge#TestValve6bUnclaimNoClientActiveOwner"
           ],
           "status": "ok",
           "finding": "item 10 (reboot, database download, device delete, zone delete)",
-          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. Known difference (no ChirpStack client config): 0.9's local routes pass push.lazyTransport (routes.js:370), whose calls reject, so the clear records a failed flush: clear_results flush ok false with error transport_unavailable, readiness FAILED flush_failed, a stored flush intent, and valve_cleanup reason clear_send_pending: flush_failed. Go answers as the cloud lifecycle adapter does without a transport: the clear pending with reason transport_unavailable, readiness PENDING awaiting_clear_ack, no flush intent, valve_cleanup reason null; an in-flight cancel is not_attempted with no call. Production gateways always have the client config. Deferred to item 6: the lazy transport on the local route, and whether 0.9's FAILED and Go's PENDING lead to the same re-send once a client appears.",
+          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. Item 6b: the cleanup runs on the lazy radio, as 0.9's local routes pass push.lazyTransport (routes.js unclaimTransport). Without a ChirpStack client config the clear records a failed flush: clear_results flush ok false with error {code: transport_unavailable}, readiness FAILED flush_failed, flush_failure with the stored intent's flush_id, valve_cleanup reason clear_send_pending: flush_failed. The valve tick without a config writes nothing; once a config appears its next run replays the stored intent (one queue read, one flush) and sends the seven clears once, and a clear stored before 6b (PENDING awaiting_clear_ack, no intent) is sent the same way after a fresh flush. Shared 0.9/Go recovery limit, not a parity difference (CTO ruling, item 6b O2): a clear frame whose enqueue left no proof of pre-acceptance is stored phase UNKNOWN and is never sent again. That happens behind an active owner without a client config (the flush is skipped and the transport rejects each frame with {code: transport_unavailable}) and, with a configured client, when an enqueue answers gRPC 14 or its reply is lost, also after a successful flush with no owner. 0.9's valve tick takes only provably unattempted rows (push.js:227, push.js:1260) and retries only the pre-acceptance phases after 30 min (push.js:71, push.js:1270); plan/resend sends no row with transport evidence (push.js:749) and still answers 202 with pushes_queued 7 (api.js:343). Go's tick and resend do the same (valve_plan_conditional.go:131, :597, :602). The clear stays PENDING awaiting_clear_ack. Without a client, no clear frame reaches ChirpStack and the stored program remains on the valve. After gRPC 14 or a lost reply, delivery of each affected weekday's clear is unknown. The valve may retain all or part of the program. Go keeps 0.9 parity and adopts the 0.9.1 fix when it lands: https://github.com/Open-Smart-Irrigation/osi-os/issues/877. Pinned by TestValve6bUnclaimNoClientActiveOwner.",
           "refs": [
             {
               "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/routes.js:381",

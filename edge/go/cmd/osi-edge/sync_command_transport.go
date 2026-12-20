@@ -80,7 +80,10 @@ func (b *backend) postCommitEdit(ctx context.Context, e *policyEdit) []string {
 
 // unclaimCleanup is the production cancel and clear of a committed unclaim.
 // unclaimValveWork calls both under the write gate and the valve writers
-// the commit held.
+// the commit held. Both run on the lazy radio: the local routes pass
+// push.lazyTransport (routes.js unclaimTransport) and the cloud adapter its
+// client or the unavailableTransport stand-in, whose calls all reject, so
+// without a client config each call fails instead of being skipped.
 func (b *backend) unclaimCleanup(a scheduleCommandAdapter) unclaimCleanupAdapter {
 	ctx := context.WithoutCancel(context.Background())
 	return unclaimCleanupAdapter{scheduleCommandAdapter: a,
@@ -88,13 +91,6 @@ func (b *backend) unclaimCleanup(a scheduleCommandAdapter) unclaimCleanupAdapter
 			return b.cancelForUnclaim(ctx, eui, a.now())
 		},
 		clear: func(eui string, revision jsvalue.Value) (jsvalue.Value, error) {
-			p := jsvalue.Property
-			// The lifecycle adapter passes no transport when its ChirpStack
-			// client cannot be built (lifecycle.js sendClears).
-			if chirpstackClientConfigError() != nil {
-				return jsvalue.Obj(p("pending", jsvalue.Bool(true)), p("device_eui", jsvalue.Str(eui)), p("revision", revision),
-					p("reason", jsvalue.Str("transport_unavailable"))), nil
-			}
 			result, err := b.sendPreparedLifecycleClear(ctx, eui, revision, a.now())
 			return lifecyclePendingResult(result), err
 		}}
@@ -144,15 +140,6 @@ func (b *backend) cancelForUnclaim(ctx context.Context, eui string, now time.Tim
 	}
 	if len(active) == 0 {
 		return empty("none_active", jsvalue.Nil(), nil), nil
-	}
-	// The lifecycle adapter passes no transport when its ChirpStack client
-	// cannot be built.
-	if chirpstackClientConfigError() != nil {
-		var results []jsvalue.Value
-		for _, row := range active {
-			results = append(results, jsvalue.Obj(p("expectation_id", str(row.id)), p("outcome", str("not_attempted")), p("error", str("transport_unavailable"))))
-		}
-		return empty("not_attempted", str("transport_unavailable"), results), nil
 	}
 	var results, collateral []jsvalue.Value
 	flushed := false

@@ -89,8 +89,8 @@ func validLifecycleSchedule(row, eui jsvalue.Value) bool {
 	return true
 }
 
-func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value, now time.Time) error {
-	_, failure, err := b.sendLifecycleClearResult(ctx, eui, control, rows, now)
+func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value, now time.Time, lazy bool) error {
+	_, failure, err := b.sendLifecycleClearResult(ctx, eui, control, rows, now, lazy)
 	if err != nil {
 		return errors.Join(failure, err)
 	}
@@ -100,7 +100,10 @@ func (b *backend) sendPendingLifecycleClear(ctx context.Context, eui string, con
 // sendLifecycleClearResult is the body of push.js
 // sendPreparedLifecycleClearLocked. It returns the 0.9 result object, the
 // transport failure the timers report as an error, and any storage error.
-func (b *backend) sendLifecycleClearResult(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value, now time.Time) (jsvalue.Value, error, error) {
+// The flush always runs on the lazy radio; lazy picks the frames' radio:
+// the routes, the cloud commands and the unclaim pass their lazy or
+// stand-in transport, the valve tick keeps the strict one.
+func (b *backend) sendLifecycleClearResult(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value, now time.Time, lazy bool) (jsvalue.Value, error, error) {
 	p := jsvalue.Property
 	var none jsvalue.Value
 	if err := validatePlanControl(control); err != nil {
@@ -226,7 +229,7 @@ func (b *backend) sendLifecycleClearResult(ctx context.Context, eui string, cont
 	if !bindingOK {
 		return obsolete, nil, b.supersedeLifecycleClear(ctx, eui, current, rows, "binding_changed", now)
 	}
-	results, failure, err := b.sendPlanClearRowsResult(ctx, eui, current, rows)
+	results, failure, err := b.sendPlanClearRowsResult(ctx, eui, current, rows, lazy)
 	if err != nil {
 		return none, nil, err
 	}
@@ -375,7 +378,7 @@ func prepareLifecyclePlanClear(ctx context.Context, tx planWriter, eui string, b
 	return control, writePlanControl(ctx, tx, eui, control)
 }
 
-func (b *backend) resendLifecycleClear(ctx context.Context, eui string, control jsvalue.Value, now time.Time) (int, error) {
+func (b *backend) resendLifecycleClear(ctx context.Context, eui string, control jsvalue.Value, now time.Time, lazy bool) (int, error) {
 	if err := validatePlanControl(control); err != nil {
 		return 0, err
 	}
@@ -415,7 +418,7 @@ func (b *backend) resendLifecycleClear(ctx context.Context, eui string, control 
 			return 0, err
 		}
 	}
-	return len(rows), b.sendPendingLifecycleClear(ctx, eui, control, rows, now)
+	return len(rows), b.sendPendingLifecycleClear(ctx, eui, control, rows, now, lazy)
 }
 
 func (b *backend) supersedeLifecycleClear(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value, reason string, now time.Time) error {
@@ -476,7 +479,12 @@ func lifecycleScheduleSort(rows []jsvalue.Value) {
 
 // sendPreparedLifecycleClear is push.js sendPreparedLifecycleClearLocked for
 // a clear the request committed: a revision that is no longer the stored
-// lifecycle clear is obsolete. The caller holds the valve writer.
+// lifecycle clear is obsolete. The caller holds the valve writer. Every
+// 0.9 caller (the local and scoped DELETE, the cloud UNCLAIM_DEVICE and the
+// S2120 unclaim) passes a lazy or stand-in transport, never none, so
+// transport_required is not reached: without a client config the flush
+// fails on the lazy radio and the clear is FAILED flush_failed with its
+// flush intent stored, for the valve tick to replay.
 func (b *backend) sendPreparedLifecycleClear(ctx context.Context, eui string, revision jsvalue.Value, now time.Time) (jsvalue.Value, error) {
 	p := jsvalue.Property
 	obsolete := jsvalue.Obj(p("obsolete", jsvalue.Bool(true)), p("sent", jsvalue.Num(0)), p("revision", revision))
@@ -492,13 +500,10 @@ func (b *backend) sendPreparedLifecycleClear(ctx context.Context, eui string, re
 		!planSameRevision(control.Get("desired_revision"), revision) || len(ids.List) == 0 {
 		return obsolete, nil
 	}
-	if chirpstackClientConfigError() != nil {
-		return jsvalue.Value{}, errors.New("transport_required")
-	}
 	rows, err := requiredPlanRows(ctx, b.db, eui, ids)
 	if err != nil {
 		return jsvalue.Value{}, err
 	}
-	result, _, err := b.sendLifecycleClearResult(ctx, eui, control, rows, now)
+	result, _, err := b.sendLifecycleClearResult(ctx, eui, control, rows, now, true)
 	return result, err
 }

@@ -9,14 +9,11 @@ import (
 )
 
 // DELETE /api/devices/:deveui on the membership fixture (zone_membership_test.go):
-// synthetic devices only, no ChirpStack client. Go then answers a valve
-// clear pending with reason transport_unavailable and an in-flight cancel
-// not_attempted, as the cloud lifecycle adapter does without a transport
-// (unclaimCleanup). 0.9's local route answers otherwise: it passes
-// push.lazyTransport (routes.js:370), whose calls reject, so the clear
-// records a failed flush (readiness FAILED, clear_send_pending:
-// flush_failed). The dispatch inventory records the difference
-// (device-delete, valve-clear-enqueue).
+// synthetic devices only, no ChirpStack client. As 0.9's local route, which
+// passes push.lazyTransport (routes.js:370), the cleanup runs on the lazy
+// radio, whose calls reject: the clear records a failed flush (readiness
+// FAILED, clear_send_pending: flush_failed); valve_6b_lazy_transport_test.go
+// pins it.
 
 const deviceDeleteHistory = `INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES
 	('A840410000000004','2026-01-01T00:00:00.000Z',12),('A840410000000001','2026-01-01T00:00:00.000Z',NULL)`

@@ -19,8 +19,9 @@ import (
 // A disabled weekly edit can leave the existing conditional mode in place.
 // Persist its replacement clear before trying the transport. lazy is the
 // valve API's transport (live-transport.js:489), as sendConditionalClear
-// takes it. Only the valve settings route passes it; the valve tick, the
-// ACK path and the schedule create and resend routes keep the strict radio.
+// takes it: the valve settings, schedule create and resend routes and the
+// cloud bridge pass it; the valve tick and the ACK path keep the strict
+// radio.
 func (b *backend) compileConditionalClear(ctx context.Context, eui, reason string, now time.Time, lazy bool) (int, error) {
 	return b.prepareValveClear(ctx, eui, reason, now, func(control jsvalue.Value, _ []planPush) error {
 		return b.sendConditionalPlanClear(ctx, eui, control, now, lazy)
@@ -418,7 +419,7 @@ func (b *backend) writePlanControlIfRevision(ctx context.Context, eui string, re
 }
 
 func (b *backend) sendPlanClearRows(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value) error {
-	_, failure, err := b.sendPlanClearRowsResult(ctx, eui, control, rows)
+	_, failure, err := b.sendPlanClearRowsResult(ctx, eui, control, rows, false)
 	if err != nil {
 		return err
 	}
@@ -428,11 +429,16 @@ func (b *backend) sendPlanClearRows(ctx context.Context, eui string, control jsv
 // sendPlanClearRowsResult sends each claimable required row and returns the
 // 0.9 result entry of every row the send loop reached: {push_id, ...the
 // enqueue result}. In conditional mode a row refused before acceptance is
-// not sent again; it answers as a replay and fails the readiness.
-func (b *backend) sendPlanClearRowsResult(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value) ([]jsvalue.Value, error, error) {
+// not sent again; it answers as a replay and fails the readiness. lazy is
+// the caller's transport, as in sendConditionalRows.
+func (b *backend) sendPlanClearRowsResult(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value, lazy bool) ([]jsvalue.Value, error, error) {
 	p := jsvalue.Property
 	revision := control.Get("desired_revision")
-	radio, err := openValveRadio()
+	open := openValveRadio
+	if lazy {
+		open = openValveRadioLazy
+	}
+	radio, err := open()
 	if err != nil {
 		return nil, nil, scheduleRefusal(503, "transport_uncertain", "Valve transport did not confirm the write")
 	}
@@ -624,12 +630,12 @@ func (b *backend) emitPendingValveClear(ctx context.Context, eui string, now tim
 	}
 	if !work.retry {
 		if work.mode == "LIFECYCLE_CLEAR" {
-			return b.sendPendingLifecycleClear(ctx, eui, work.control, work.required, now)
+			return b.sendPendingLifecycleClear(ctx, eui, work.control, work.required, now, false)
 		}
 		return b.sendConditionalPlanClear(ctx, eui, work.control, now, false)
 	}
 	if work.mode == "LIFECYCLE_CLEAR" {
-		_, err := b.resendLifecycleClear(ctx, eui, work.control, now)
+		_, err := b.resendLifecycleClear(ctx, eui, work.control, now, false)
 		return err
 	}
 	modeRows, err := queryZones(ctx, b.db, planRowsSQL, eui)
