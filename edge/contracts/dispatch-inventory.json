@@ -6790,7 +6790,7 @@
       "entry": {
         "kind": "timer",
         "name": "cloud-heartbeat",
-        "go": "edge/go/cmd/osi-edge/cloud_heartbeat.go:566",
+        "go": "edge/go/cmd/osi-edge/cloud_heartbeat.go:587",
         "goExcerpt": "func (b *backend) cloudHeartbeatTick("
       },
       "effects": [
@@ -6805,7 +6805,7 @@
           "what": "The heartbeat is published only while the gateway is linked (MQTT password present) and no account operation or restart is pending",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:1294",
           "jsExcerpt": "function accountCloudMessage({msg, node, global}) {",
-          "go": "edge/go/cmd/osi-edge/cloud_heartbeat.go:588",
+          "go": "edge/go/cmd/osi-edge/cloud_heartbeat.go:609",
           "goExcerpt": "\tif b.cloudLinked() {",
           "order": 1,
           "note": "Probe (part 2): Go unit tests; no T1 scenario step reaches this entry point. Go tests the account operation and the diagnostic restart sentinel (cloudLinked); Node tests gatewayWorkBlocked, which also refuses while the account journal exists. TestHeartbeatTick (part 2 assertion) shows no publish while the account-link journal file exists and one publish after it is removed; TestCloudDialGate covers the dial gate.",

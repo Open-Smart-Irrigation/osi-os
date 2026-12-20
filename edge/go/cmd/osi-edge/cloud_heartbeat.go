@@ -14,8 +14,6 @@ package main
 //     from the tab-wide catch nodes record-error-catch-*; Go has no such
 //     catch-all and counts only the errors its timer runner and ingest
 //     worker already receive (error_counts.go).
-//   - The crash counter is read, never registered: only Node-RED's start
-//     wrote /data/node-red-crash-count.
 //   - disk_free_pct comes from statfs only; Node falls back to df.
 //   - A committed account change retires the MQTT client until restart.
 
@@ -91,31 +89,54 @@ type heartbeatState struct {
 	gatheredTime time.Time
 }
 
-// crashState is readCrashState on /data/node-red-crash-count. A missing,
-// unreadable or corrupt file is no crash history.
+// crashState is readCrashState on /data/node-red-crash-count. It only reads.
 func crashState(now time.Time) (count float64, looping bool) {
+	count, _, started := readCrashFile(imagePath(crashFilePath))
+	stable := 0.0
+	if !math.IsNaN(started) {
+		stable = float64(now.UnixMilli()) - started
+	}
+	return count, count >= crashLoopThreshold && stable >= 0 && stable < crashWindowMS
+}
+
+// readCrashFile is osi-health-helper's readCrashFile: a missing, unreadable
+// or corrupt file is no crash history. Each field is Number(parsed &&
+// parsed.key). If any of the three conversions throws (a JSON object whose
+// own toString or valueOf is not callable), the helper's catch returns no
+// history at all: count 0 and both times NaN, as here. Otherwise a count that
+// is not a finite number of at least 0 is 0, and lastCrashAt and startedAt
+// are NaN where the helper has null.
+func readCrashFile(file string) (count, lastCrashAt, startedAt float64) {
 	var parsed jsvalue.Value
-	if data, err := os.ReadFile(imagePath(crashFilePath)); err == nil {
+	if data, err := os.ReadFile(file); err == nil {
 		if v, err := jsvalue.Parse([]byte(jsvalue.DecodeUTF8(string(data)))); err == nil {
 			parsed = v
 		}
 	}
-	field := func(key string) jsvalue.Value {
+	field := func(key string) (float64, error) {
 		if !parsed.Truthy() {
-			return parsed // parsed && parsed.key
+			return parsed.CoerceNumber() // Number(parsed && parsed.key)
 		}
-		return parsed.Get(key)
+		return parsed.Get(key).CoerceNumber()
 	}
-	count = jsNumber(field("count"))
-	if math.IsNaN(count) || math.IsInf(count, 0) || count < 0 {
+	var errs [3]error
+	count, errs[0] = field("count")
+	lastCrashAt, errs[1] = field("lastCrashAt")
+	startedAt, errs[2] = field("startedAt")
+	if errs[0] != nil || errs[1] != nil || errs[2] != nil {
+		return 0, math.NaN(), math.NaN()
+	}
+	finite := func(n float64) bool { return !math.IsNaN(n) && !math.IsInf(n, 0) }
+	if !finite(count) || count < 0 {
 		count = 0
 	}
-	started := jsNumber(field("startedAt"))
-	stable := 0.0
-	if !math.IsNaN(started) && !math.IsInf(started, 0) {
-		stable = float64(now.UnixMilli()) - started
+	if !finite(lastCrashAt) {
+		lastCrashAt = math.NaN()
 	}
-	return count, count >= crashLoopThreshold && stable >= 0 && stable < crashWindowMS
+	if !finite(startedAt) {
+		startedAt = math.NaN()
+	}
+	return count, lastCrashAt, startedAt
 }
 
 // jsNumber is Number(v) on parsed JSON, where no conversion can throw.

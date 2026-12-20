@@ -148,7 +148,7 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [kiwi-telemetry](#kiwi-telemetry) | uplink | `kiwi telemetry` | `GO/kiwi_telemetry.go:14` | cloud-mqtt | 9 ok / 0 open |
 | [account-link](#account-link) | http | `POST /api/account-link` | `GO/account_link.go:65` | file-write, history, outbox | 5 ok / 0 open |
 | [account-unlink](#account-unlink) | http | `DELETE /api/account-link` | `GO/account_unlink.go:45` | file-write, outbox | 5 ok / 0 open |
-| [cloud-heartbeat](#cloud-heartbeat) | timer | `cloud-heartbeat` | `GO/cloud_heartbeat.go:566` | cloud-mqtt | 1 ok / 0 open |
+| [cloud-heartbeat](#cloud-heartbeat) | timer | `cloud-heartbeat` | `GO/cloud_heartbeat.go:587` | cloud-mqtt | 1 ok / 0 open |
 | [sync-bootstrap](#sync-bootstrap) | timer | `sync-bootstrap` | `GO/sync_jobs.go:198` | outbox | 1 ok / 0 open |
 | [sync-token-refresh](#sync-token-refresh) | timer | `sync-token-refresh` | `GO/sync_jobs.go:262` | outbox | 1 ok / 0 open |
 | [sync-pending-calibrations](#sync-pending-calibrations) | timer | `sync-pending-commands` | `GO/sync_jobs.go:223` | history | 1 ok / 0 open |
@@ -895,11 +895,11 @@ http `DELETE /api/account-link`, Go `GO/account_unlink.go:45`. Effects: file-wri
 
 ### cloud-heartbeat
 
-timer `cloud-heartbeat`, Go `GO/cloud_heartbeat.go:566`. Effects: cloud-mqtt. Cloud MQTT heartbeat publish every 60 s.
+timer `cloud-heartbeat`, Go `GO/cloud_heartbeat.go:587`. Effects: cloud-mqtt. Cloud MQTT heartbeat publish every 60 s.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | The heartbeat is published only while the gateway is linked (MQTT password present) and no account operation or restart is pending *Probe (part 2): Go unit tests; no T1 scenario step reaches this entry point. Go tests the account operation and the diagnostic restart sentinel (cloudLinked); Node tests gatewayWorkBlocked, which also refuses while the account journal exists. TestHeartbeatTick (part 2 assertion) shows no publish while the account-link journal file exists and one publish after it is removed; TestCloudDialGate covers the dial gate.* | `NR/osi-installation-helper/index.js:1294` | `GO/cloud_heartbeat.go:588` | `go:GO#TestHeartbeatTick`<br>`go:GO#TestCloudDialGate` | ok |
+| 1 | — | The heartbeat is published only while the gateway is linked (MQTT password present) and no account operation or restart is pending *Probe (part 2): Go unit tests; no T1 scenario step reaches this entry point. Go tests the account operation and the diagnostic restart sentinel (cloudLinked); Node tests gatewayWorkBlocked, which also refuses while the account journal exists. TestHeartbeatTick (part 2 assertion) shows no publish while the account-link journal file exists and one publish after it is removed; TestCloudDialGate covers the dial gate.* | `NR/osi-installation-helper/index.js:1294` | `GO/cloud_heartbeat.go:609` | `go:GO#TestHeartbeatTick`<br>`go:GO#TestCloudDialGate` | ok |
 
 ### sync-bootstrap
 

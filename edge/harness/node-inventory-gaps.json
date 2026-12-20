@@ -1,6 +1,6 @@
 {
   "schema": "osi-node-inventory-gaps/2",
-  "version": 14,
+  "version": 15,
   "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
   "pins": {
     "node": {
@@ -174,7 +174,16 @@
           "key": "crash-loop-count",
           "node": "crash-loop-register-fn",
           "effect": "osiHealth.registerStartup() counts start-ups for crash-loop detection and marks a crash loop",
-          "go": []
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:100",
+              "text": "defer productionCrashLoop.arm(ctx, b.testHooks)()"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/crash_loop.go:145",
+              "text": "err = os.Rename(tmp, file)"
+            }
+          ]
         }
       ]
     },
@@ -705,16 +714,6 @@
       "node": "9fae49d9ba22b793",
       "source": "flows.json#9fae49d9ba22b793 (OSI-Server Cloud Integration)",
       "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"Valve plan downlinks -> ChirpStack (cloud cmd)\"); its Go counterpart is not determined by this check"
-    },
-    {
-      "id": "inject #crash-loop-startup-inject crash-loop-count",
-      "family": "inject",
-      "category": "missing",
-      "node": "crash-loop-startup-inject",
-      "effectNode": "crash-loop-register-fn",
-      "source": "flows.json#crash-loop-startup-inject (OSI-Server Cloud Integration)",
-      "reason": "no Go code counts start-ups: no registerStartup, crash_count or crash-loop code in stock Go at 2bd255ff6",
-      "plan": "not an item of plan v2"
     },
     {
       "id": "inject #sync-init-inject sync-init-schema",
