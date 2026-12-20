@@ -39,7 +39,7 @@ Pre-flight) points here. Never fill them by machine translation.
 | `deviceCard.footer.battery` | "Battery" | (spoken label of the battery slot) |
 | `deviceCard.footer.batteryLow` | "Battery low" | (spoken label below 20 %) |
 | `common.batteryEstimated` | "Estimated from battery voltage" | (now also spoken on an estimated percentage) |
-| `deleteConfirmBody` (`valves.json`, #878 follow-up) | "The gateway asks the valve to stop its schedules. The request may not reach the valve. Keep the water supply shut off until you confirm on site that the valve is closed and its schedules are off." | the valve-removal warning; de-CH, es, fr, it and pt are translated, native review pending |
+| `deleteConfirmBody` (`valves.json`, #878 follow-up) | "The gateway asks the valve to stop its schedules. The request may not reach the valve. Keep the water supply shut off until you confirm on site that the valve is closed and its schedules are off." | Valve-removal warning. When the human translation lands, remove this key from `PENDING_HUMAN_LUGANDA` in `web/react-gui/tests/valveControlLocales.test.ts` and `pendingKeys` in `web/react-gui/demo/tests/valve-locale.test.ts`. The footer cleanup below applies only to device card keys. Native review is pending for de-CH, es, fr, it and pt. |
 
 When the pass lands, drop the key from `PENDING_HUMAN_LUGANDA` in
 `web/react-gui/tests/soilTensionCardLocales.test.ts` (or `waterCardLocales.test.ts`
