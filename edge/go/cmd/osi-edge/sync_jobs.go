@@ -82,6 +82,9 @@ type cloudJobs struct {
 	// timers is the context of the running timers (startTimers), or nil
 	// while none runs; the zone routes' outbox flush ping uses it.
 	timers context.Context
+	// supportRetries is the support worker's retry map, under
+	// support-delivery-tick's TryLock (support_delivery_tick.go).
+	supportRetries map[string]supportRetry
 }
 
 // begin is a copy of sync_state, so a worker never shares its fields, and

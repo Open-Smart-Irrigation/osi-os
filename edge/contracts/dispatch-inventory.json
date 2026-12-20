@@ -80,7 +80,8 @@
     "Package declarations: SQL in a package constant or variable counts where a function uses it; a call in a package variable initializer runs at start and counts for startup main.",
     "Gated route tables: ServeHTTP's lookupIn tables are split into one http entry per element when node-inventory's gate analysis finds the table stock (accountChangeRoutes at this base). Test-only tables are listed by the verifier and not walked.",
     "UCI configuration writes (file-write, `uci <op>`): `f.uci(\"set\"|\"delete\"|\"commit\")` in the account files (edge/go/cmd/osi-edge/account_production.go) and `run(ctx, …, \"batch\"|\"commit\")` in internal/provision LocalUCI. Reads (`uci -q get`) and `uci -q revert` of uncommitted changes are not writes and are not matched. A pattern that matches nothing fails the scan (canary).",
-    "Reboot (reboot): exactly `time.AfterFunc(rebootDelay, b.systemReboot)` in scheduleReboot (edge/go/cmd/osi-edge/reboot.go), the one site that arms the guarded executor. The scan follows neither the timer nor the func field, so the arming call is the sink. A second site, or the call anywhere else, fails the scan; no site fails the canary. No other process execution is classified; TestRebootExecutorSingleSite pins the binary and its binding."
+    "Reboot (reboot): exactly `time.AfterFunc(rebootDelay, b.systemReboot)` in scheduleReboot (edge/go/cmd/osi-edge/reboot.go), the one site that arms the guarded executor. The scan follows neither the timer nor the func field, so the arming call is the sink. A second site, or the call anywhere else, fails the scan; no site fails the canary. No other process execution is classified; TestRebootExecutorSingleSite pins the binary and its binding.",
+    "Cloud HTTP (cloud-http) has no scan pattern; entries list it by hand. The support delivery timer (`support-delivery-tick`, edge/go/cmd/osi-edge/support_delivery_tick.go) reaches cloud HTTP and an UPDATE of improvement_requests, which has only an INSERT outbox trigger, so it reaches no scanned sink and has no entry. Known difference from 0.9 (CTO ruling, item 11a): a tick that fires while the previous run is still going is skipped (the timer's TryLock), where Node-RED starts a second run. The skip removes a possible duplicate POST of a request when a run takes longer than 300 s and loses no work: the next tick picks the request up. TestSupportDeliveryTickSkipKeepsRetryState pins that a skipped tick sends nothing and leaves the retry count and backoff state unchanged."
   ],
   "deferredCommands": [],
   "entries": [
@@ -6821,7 +6822,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-bootstrap",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:195",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:198",
         "goExcerpt": "func (b *backend) syncBootstrapTick("
       },
       "effects": [
@@ -6854,7 +6855,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-token-refresh",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:259",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:262",
         "goExcerpt": "func (b *backend) syncRefreshTick("
       },
       "effects": [
@@ -6886,7 +6887,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:223",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -6915,7 +6916,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:223",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7014,7 +7015,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:223",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7241,7 +7242,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:223",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7270,7 +7271,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:223",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7307,7 +7308,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:223",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7377,7 +7378,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:223",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7406,7 +7407,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:223",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7441,7 +7442,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:223",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [
@@ -7498,7 +7499,7 @@
       "entry": {
         "kind": "timer",
         "name": "sync-pending-commands",
-        "go": "edge/go/cmd/osi-edge/sync_jobs.go:220",
+        "go": "edge/go/cmd/osi-edge/sync_jobs.go:223",
         "goExcerpt": "func (b *backend) syncPendingTick("
       },
       "effects": [

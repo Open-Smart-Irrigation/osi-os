@@ -70,6 +70,7 @@ func TestEnvParityWithNodeRed(t *testing.T) {
 		"CLOUD_SYNC_TOKEN":                 "a Node-RED fallback of the Chameleon lookup; neither init sets it",
 		"SYNC_TOKEN":                       "a Node-RED fallback of the Chameleon lookup; neither init sets it",
 		"OSI_CLOUD_REST_TIMEOUT_MS":        "a Node-RED fallback of the Chameleon lookup; neither init sets it",
+		"OSI_CLOUD_SERVER_URL":             "support-delivery-worker URL fallback after users.server_url and sync_state; neither init sets it",
 		"OSI_CHIRPSTACK_GRPC_DEADLINE_MS":  "osi-chirpstack-helper tunable; neither init sets it",
 		"OSI_TRACE_CONDITIONAL_DUE":        "conditional due trace opt-in in the eventtrace build",
 		"OSI_TRACE_CONDITIONAL_QUALIFIED":  "conditional due trace synthetic valve in the eventtrace build",

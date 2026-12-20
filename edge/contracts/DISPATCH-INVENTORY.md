@@ -93,6 +93,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 - Gated route tables: ServeHTTP's lookupIn tables are split into one http entry per element when node-inventory's gate analysis finds the table stock (accountChangeRoutes at this base). Test-only tables are listed by the verifier and not walked.
 - UCI configuration writes (file-write, `uci <op>`): `f.uci("set"|"delete"|"commit")` in the account files (edge/go/cmd/osi-edge/account_production.go) and `run(ctx, …, "batch"|"commit")` in internal/provision LocalUCI. Reads (`uci -q get`) and `uci -q revert` of uncommitted changes are not writes and are not matched. A pattern that matches nothing fails the scan (canary).
 - Reboot (reboot): exactly `time.AfterFunc(rebootDelay, b.systemReboot)` in scheduleReboot (edge/go/cmd/osi-edge/reboot.go), the one site that arms the guarded executor. The scan follows neither the timer nor the func field, so the arming call is the sink. A second site, or the call anywhere else, fails the scan; no site fails the canary. No other process execution is classified; TestRebootExecutorSingleSite pins the binary and its binding.
+- Cloud HTTP (cloud-http) has no scan pattern; entries list it by hand. The support delivery timer (`support-delivery-tick`, edge/go/cmd/osi-edge/support_delivery_tick.go) reaches cloud HTTP and an UPDATE of improvement_requests, which has only an INSERT outbox trigger, so it reaches no scanned sink and has no entry. Known difference from 0.9 (CTO ruling, item 11a): a tick that fires while the previous run is still going is skipped (the timer's TryLock), where Node-RED starts a second run. The skip removes a possible duplicate POST of a request when a run takes longer than 300 s and loses no work: the next tick picks the request up. TestSupportDeliveryTickSkipKeepsRetryState pins that a skipped tick sends nothing and leaves the retry count and backoff state unchanged.
 
 ## Status
 
@@ -148,18 +149,18 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [account-link](#account-link) | http | `POST /api/account-link` | `GO/account_link.go:65` | file-write, history, outbox | 5 ok / 0 open |
 | [account-unlink](#account-unlink) | http | `DELETE /api/account-link` | `GO/account_unlink.go:45` | file-write, outbox | 5 ok / 0 open |
 | [cloud-heartbeat](#cloud-heartbeat) | timer | `cloud-heartbeat` | `GO/cloud_heartbeat.go:566` | cloud-mqtt | 1 ok / 0 open |
-| [sync-bootstrap](#sync-bootstrap) | timer | `sync-bootstrap` | `GO/sync_jobs.go:195` | outbox | 1 ok / 0 open |
-| [sync-token-refresh](#sync-token-refresh) | timer | `sync-token-refresh` | `GO/sync_jobs.go:259` | outbox | 1 ok / 0 open |
-| [sync-pending-calibrations](#sync-pending-calibrations) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | history | 1 ok / 0 open |
-| [sync-pending-ack](#sync-pending-ack) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | cloud-mqtt | 4 ok / 0 open |
-| [sync-pending-valve](#sync-pending-valve) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | enqueue, flush | 11 ok / 0 open |
-| [sync-pending-device-flags](#sync-pending-device-flags) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | outbox | 1 ok / 0 open |
-| [sync-pending-register](#sync-pending-register) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | device-create, device-keys, device-update, device-delete | 1 ok / 0 open |
-| [sync-pending-force](#sync-pending-force) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | cloud-mqtt, cloud-http | 3 ok / 0 open |
-| [sync-pending-fan](#sync-pending-fan) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | file-write | 1 ok / 0 open |
-| [sync-pending-sdi12-identify](#sync-pending-sdi12-identify) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | local-mqtt | 1 ok / 0 open |
-| [sync-pending-reboot](#sync-pending-reboot) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | reboot | 2 ok / 0 open |
-| [sync-pending-settings](#sync-pending-settings) | timer | `sync-pending-commands` | `GO/sync_jobs.go:220` | enqueue, local-mqtt, outbox, cloud-mqtt, actuator-log | 14 ok / 0 open |
+| [sync-bootstrap](#sync-bootstrap) | timer | `sync-bootstrap` | `GO/sync_jobs.go:198` | outbox | 1 ok / 0 open |
+| [sync-token-refresh](#sync-token-refresh) | timer | `sync-token-refresh` | `GO/sync_jobs.go:262` | outbox | 1 ok / 0 open |
+| [sync-pending-calibrations](#sync-pending-calibrations) | timer | `sync-pending-commands` | `GO/sync_jobs.go:223` | history | 1 ok / 0 open |
+| [sync-pending-ack](#sync-pending-ack) | timer | `sync-pending-commands` | `GO/sync_jobs.go:223` | cloud-mqtt | 4 ok / 0 open |
+| [sync-pending-valve](#sync-pending-valve) | timer | `sync-pending-commands` | `GO/sync_jobs.go:223` | enqueue, flush | 11 ok / 0 open |
+| [sync-pending-device-flags](#sync-pending-device-flags) | timer | `sync-pending-commands` | `GO/sync_jobs.go:223` | outbox | 1 ok / 0 open |
+| [sync-pending-register](#sync-pending-register) | timer | `sync-pending-commands` | `GO/sync_jobs.go:223` | device-create, device-keys, device-update, device-delete | 1 ok / 0 open |
+| [sync-pending-force](#sync-pending-force) | timer | `sync-pending-commands` | `GO/sync_jobs.go:223` | cloud-mqtt, cloud-http | 3 ok / 0 open |
+| [sync-pending-fan](#sync-pending-fan) | timer | `sync-pending-commands` | `GO/sync_jobs.go:223` | file-write | 1 ok / 0 open |
+| [sync-pending-sdi12-identify](#sync-pending-sdi12-identify) | timer | `sync-pending-commands` | `GO/sync_jobs.go:223` | local-mqtt | 1 ok / 0 open |
+| [sync-pending-reboot](#sync-pending-reboot) | timer | `sync-pending-commands` | `GO/sync_jobs.go:223` | reboot | 2 ok / 0 open |
+| [sync-pending-settings](#sync-pending-settings) | timer | `sync-pending-commands` | `GO/sync_jobs.go:223` | enqueue, local-mqtt, outbox, cloud-mqtt, actuator-log | 14 ok / 0 open |
 | [sdi12-config](#sdi12-config) | http | `PUT /api/devices/:deveui/sdi12/config` | `GO/sdi12_routes.go:179` | outbox, deployment-state | 4 ok / 0 open |
 | [sdi12-recipe-apply](#sdi12-recipe-apply) | http | `POST /api/devices/:deveui/sdi12/recipe/apply` | `GO/sdi12_routes.go:454` | enqueue, deployment-state | 8 ok / 0 open |
 | [sdi12-recipe-rollback](#sdi12-recipe-rollback) | http | `POST /api/devices/:deveui/sdi12/recipe/rollback` | `GO/sdi12_routes.go:458` | enqueue, outbox, deployment-state | 6 ok / 0 open |
@@ -902,7 +903,7 @@ timer `cloud-heartbeat`, Go `GO/cloud_heartbeat.go:566`. Effects: cloud-mqtt. Cl
 
 ### sync-bootstrap
 
-timer `sync-bootstrap`, Go `GO/sync_jobs.go:195`. Effects: outbox. sync_cursor.last_full_backfill_at; rotated sync token stored on users (outbox row through trg_dp_users_outbox_uuid_au).
+timer `sync-bootstrap`, Go `GO/sync_jobs.go:198`. Effects: outbox. sync_cursor.last_full_backfill_at; rotated sync token stored on users (outbox row through trg_dp_users_outbox_uuid_au).
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -910,7 +911,7 @@ timer `sync-bootstrap`, Go `GO/sync_jobs.go:195`. Effects: outbox. sync_cursor.l
 
 ### sync-token-refresh
 
-timer `sync-token-refresh`, Go `GO/sync_jobs.go:259`. Effects: outbox. Rotated sync token stored on users (outbox row through trg_dp_users_outbox_uuid_au).
+timer `sync-token-refresh`, Go `GO/sync_jobs.go:262`. Effects: outbox. Rotated sync token stored on users (outbox row through trg_dp_users_outbox_uuid_au).
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -918,7 +919,7 @@ timer `sync-token-refresh`, Go `GO/sync_jobs.go:259`. Effects: outbox. Rotated s
 
 ### sync-pending-calibrations
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: history. chameleon_calibrations upsert; chameleon_readings.calibration_status (history row through trg_sync_chameleon_readings_dirty_au).
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:223`. Effects: history. chameleon_calibrations upsert; chameleon_readings.calibration_status (history row through trg_sync_chameleon_readings_dirty_au).
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -926,7 +927,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: history. chame
 
 ### sync-pending-ack
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: cloud-mqtt. devices/<EUI>/command_ack: the raw answer of the Route Command output, then the durable answer of Queue REST Command ACK (command_ack_outbox), both through the cloud MQTT gate.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:223`. Effects: cloud-mqtt. devices/<EUI>/command_ack: the raw answer of the Route Command output, then the durable answer of Queue REST Command ACK (command_ack_outbox), both through the cloud MQTT gate.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -937,7 +938,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: cloud-mqtt. de
 
 ### sync-pending-valve
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: enqueue, flush. STREGA downlinks and queue flushes from cloud commands: VALVE_COMMAND, OPEN_FOR_DURATION, CLOSE, SET_STREGA_TIMED_ACTION; the valve bridge (UPSERT/DELETE_VALVE_SCHEDULE, RESEND_VALVE_PLAN, SET_VALVE_SCHEDULER_STATUS, UPSERT_VALVE_SETTINGS, CANCEL_VALVE_ACTUATION); policy commands and unclaim clears.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:223`. Effects: enqueue, flush. STREGA downlinks and queue flushes from cloud commands: VALVE_COMMAND, OPEN_FOR_DURATION, CLOSE, SET_STREGA_TIMED_ACTION; the valve bridge (UPSERT/DELETE_VALVE_SCHEDULE, RESEND_VALVE_PLAN, SET_VALVE_SCHEDULER_STATUS, UPSERT_VALVE_SETTINGS, CANCEL_VALVE_ACTUATION); policy commands and unclaim clears.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -955,7 +956,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: enqueue, flush
 
 ### sync-pending-device-flags
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: outbox. UPSERT_DEVICE_FLAGS: devices row update (outbox through trg_sync_devices_outbox_au) and its answer.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:223`. Effects: outbox. UPSERT_DEVICE_FLAGS: devices row update (outbox through trg_sync_devices_outbox_au) and its answer.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -963,7 +964,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: outbox. UPSERT
 
 ### sync-pending-register
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: device-create, device-keys, device-update, device-delete. REGISTER_DEVICE (cs-reg-cloud-fn): ChirpStack device provisioning and its special answer; SYNC_LINKED_AUTH has no ChirpStack effect.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:223`. Effects: device-create, device-keys, device-update, device-delete. REGISTER_DEVICE (cs-reg-cloud-fn): ChirpStack device provisioning and its special answer; SYNC_LINKED_AUTH has no ChirpStack effect.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -971,7 +972,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: device-create,
 
 ### sync-pending-force
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: cloud-mqtt, cloud-http. FORCE_EDGE_SYNC (cs-reg-cloud-fn and Run Force Sync's internal input): one special answer, then one manual sync for cloudUserId used as a local users.id, in its own goroutine, over the shared gated cloud transport and the stored sync token.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:223`. Effects: cloud-mqtt, cloud-http. FORCE_EDGE_SYNC (cs-reg-cloud-fn and Run Force Sync's internal input): one special answer, then one manual sync for cloudUserId used as a local users.id, in its own goroutine, over the shared gated cloud transport and the stored sync token.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -981,7 +982,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: cloud-mqtt, cl
 
 ### sync-pending-fan
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: file-write. SET_FAN: the fan PWM sysfs write, then the raw and durable answers.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:223`. Effects: file-write. SET_FAN: the fan PWM sysfs write, then the raw and durable answers.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -989,7 +990,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: file-write. SE
 
 ### sync-pending-sdi12-identify
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: local-mqtt. SET_SDI12_IDENTIFY: the answer from Build UPDATE SQL, and on its own the Identify trigger (output 7) that publishes the local downlink.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:223`. Effects: local-mqtt. SET_SDI12_IDENTIFY: the answer from Build UPDATE SQL, and on its own the Identify trigger (output 7) that publishes the local downlink.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -997,7 +998,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: local-mqtt. SE
 
 ### sync-pending-reboot
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: reboot. REBOOT: one delayed reboot per committed command ID through the guarded executor (/sbin/reboot, absolute, no shell), never in tests, under the harness, with an alternate data root or off OpenWrt.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:223`. Effects: reboot. REBOOT: one delayed reboot per committed command ID through the guarded executor (/sbin/reboot, absolute, no shell), never in tests, under the harness, with an alternate data root or off OpenWrt.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
@@ -1006,7 +1007,7 @@ timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: reboot. REBOOT
 
 ### sync-pending-settings
 
-timer `sync-pending-commands`, Go `GO/sync_jobs.go:220`. Effects: enqueue, local-mqtt, outbox, cloud-mqtt, actuator-log. The 11 settings commands from the pending-command poll: the LSN50 and Kiwi downlink on the local broker (no ChirpStack API call), the STREGA interval, magnet-mode, partial-opening and flushing frames through the opaque enqueue path, the devices.strega_model write, the command_ack_outbox answer (MODEL: cloud MQTT only) and the STREGA CLOSED status.
+timer `sync-pending-commands`, Go `GO/sync_jobs.go:223`. Effects: enqueue, local-mqtt, outbox, cloud-mqtt, actuator-log. The 11 settings commands from the pending-command poll: the LSN50 and Kiwi downlink on the local broker (no ChirpStack API call), the STREGA interval, magnet-mode, partial-opening and flushing frames through the opaque enqueue path, the devices.strega_model write, the command_ack_outbox answer (MODEL: cloud MQTT only) and the STREGA CLOSED status.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|

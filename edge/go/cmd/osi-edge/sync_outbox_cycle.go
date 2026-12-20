@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -110,12 +112,41 @@ func postSyncJSON(ctx context.Context, transport http.RoundTripper, target, toke
 }
 
 func syncJSONRequest(ctx context.Context, transport http.RoundTripper, method, target, token string, body []byte, protocolV2 bool) (int, jsvalue.Value) {
+	code, value, _ := syncJSONExchange(ctx, transport, method, target, token, body, protocolV2)
+	return code, value
+}
+
+var (
+	errCloudURLInvalid   = errors.New("Invalid URL")
+	errCloudURLParts     = errors.New("Cloud REST URL with user, query or fragment refused")
+	errCloudReplyClosed  = errors.New("Cloud REST IPv4 response closed before completion")
+	errCloudReplyTooLong = errors.New("Cloud REST IPv4 response exceeds 1 MiB")
+)
+
+// syncJSONExchange is syncJSONRequest with the reason a request got no HTTP
+// answer (code 0), worded as osi-cloud-http words its rejection where it
+// has one. An HTTP answer, a body that is not JSON included, has no error.
+func syncJSONExchange(ctx context.Context, transport http.RoundTripper, method, target, token string, body []byte, protocolV2 bool) (int, jsvalue.Value, error) {
 	var none jsvalue.Value
-	ctx, cancel := context.WithTimeout(ctx, chameleonLookupTimeout())
+	timeout := chameleonLookupTimeout()
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	failed := func(err error) (int, jsvalue.Value, error) {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			err = errors.New("Cloud REST IPv4 request timed out after " + strconv.FormatFloat(float64(timeout)/float64(time.Millisecond), 'f', -1, 64) + "ms")
+		}
+		return 0, none, err
+	}
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
-	if err != nil || req.URL.User != nil || req.URL.RawQuery != "" || req.URL.Fragment != "" || !zoneEnvCloudEndpoint(req.URL) {
-		return 0, none
+	switch {
+	case err != nil || req.URL.Hostname() == "":
+		return 0, none, errCloudURLInvalid
+	case req.URL.Scheme != "https" && req.URL.Scheme != "http":
+		return 0, none, errors.New("Unsupported cloud REST protocol: " + req.URL.Scheme + ":")
+	case req.URL.User != nil || req.URL.RawQuery != "" || req.URL.Fragment != "":
+		return 0, none, errCloudURLParts
+	case !zoneEnvCloudEndpoint(req.URL):
+		return 0, none, errCloudScheme
 	}
 	if method == http.MethodGet {
 		req.Body = nil
@@ -130,22 +161,28 @@ func syncJSONRequest(ctx context.Context, transport http.RoundTripper, method, t
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	response, err := transport.RoundTrip(req)
-	if err != nil || response == nil {
-		return 0, none
+	if err != nil {
+		return failed(err)
+	}
+	if response == nil {
+		return failed(errCloudReplyClosed)
 	}
 	if response.Body == nil {
-		return response.StatusCode, none
+		return response.StatusCode, none, nil
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
-	if err != nil || len(data) > 1<<20 {
-		return 0, none
+	if err != nil {
+		return failed(errCloudReplyClosed)
+	}
+	if len(data) > 1<<20 {
+		return 0, none, errCloudReplyTooLong
 	}
 	value, err := jsvalue.Parse(data)
 	if err != nil {
-		return response.StatusCode, none
+		return response.StatusCode, none, nil
 	}
-	return response.StatusCode, value
+	return response.StatusCode, value, nil
 }
 
 func (b *backend) runOutboxCycle(ctx context.Context, transport http.RoundTripper, clock func() time.Time, prior jsvalue.Value, migrationPaused bool) (outboxResult, error) {

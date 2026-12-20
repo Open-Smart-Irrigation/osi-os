@@ -1,6 +1,6 @@
 {
   "schema": "osi-node-inventory-gaps/2",
-  "version": 13,
+  "version": 14,
   "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
   "pins": {
     "node": {
@@ -590,15 +590,6 @@
       "source": "flows.json#auth-options-http (Authentication)",
       "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
       "plan": "not an item of plan v2"
-    },
-    {
-      "id": "timer support-delivery-tick",
-      "family": "timer",
-      "category": "missing",
-      "node": "support-delivery-tick",
-      "source": "flows.json#support-delivery-tick (OSI-Server Cloud Integration)",
-      "reason": "no production Go timer fires this inject (every 300 s): no registerTimer or registerCalendarTimer of this name in stock Go at 2bd255ff6 and no edge/harness/timers.json entry maps one to it",
-      "plan": "item 11: support delivery timer, weather provider tick"
     },
     {
       "id": "timer weather-provider-tick",

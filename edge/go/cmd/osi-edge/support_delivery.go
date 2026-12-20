@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -119,9 +120,17 @@ func (w supportDelivery) attempt(ctx context.Context, b *backend, endpoint, id s
 	if err != nil {
 		return err
 	}
-	code, reply := postSyncJSON(ctx, w.transport, endpoint, "", body, false)
-	if err := w.response(ctx, b, id, code, reply); err != nil {
+	code, reply, err := syncJSONExchange(ctx, w.transport, http.MethodPost, endpoint, "", body, false)
+	if err == nil {
+		err = w.response(ctx, b, id, code, reply)
+	}
+	if err != nil {
 		w.retry(id)
+		// 0.9 warns, after storeRetry, when its request or its status write
+		// throws. An HTTP answer that asks for a retry is silent.
+		if !errors.Is(err, errSupportRetry) {
+			log.Printf("Support delivery failed for %s: %s", id, err)
+		}
 		return nil
 	}
 	delete(w.retries, id)
