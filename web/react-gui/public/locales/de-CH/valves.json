@@ -15,7 +15,7 @@
   "service": "Servicebefehle",
   "deleteMenuItem": "Ventil entfernen",
   "deleteConfirmTitle": "Dieses Ventil entfernen?",
-  "deleteConfirmBody": "Es wird vom Dashboard entfernt. Bereits auf dem Ventil vorhandene Zeitpläne laufen weiter, bis es erneut hinzugefügt wird.",
+  "deleteConfirmBody": "Das Gateway fordert das Ventil auf, seine Zeitpläne zu stoppen. Die Anfrage erreicht das Ventil möglicherweise nicht. Lassen Sie die Wasserzufuhr abgesperrt, bis Sie vor Ort bestätigt haben, dass das Ventil geschlossen ist und seine Zeitpläne ausgeschaltet sind.",
   "deleteConfirmButton": "Ja, entfernen",
   "neverSeen": "Nie gesehen",
   "enclosure": "Ventilgehäuse",
