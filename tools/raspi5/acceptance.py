@@ -235,8 +235,8 @@ def gui(vm, password, mode, *args):
 
 
 def first_account(vm, password, revision, *, historical=False):
-    with timed(vm, 'api', 90):
-        checked(vm,"""for i in $(seq 1 100); do [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:1880/api/me)" = 401 ] && exit 0; sleep 2; done; exit 1""")
+    # The first 401 from /api/me, with the board's API budget like every other API wait.
+    wait_for_api(vm)
     if sql(vm, 'SELECT count(*) FROM users;', readonly=True) != '0':
         raise RuntimeError('factory accounts already present')
     observed = gui(vm, password, 'setup')

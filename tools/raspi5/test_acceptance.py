@@ -3997,15 +3997,18 @@ class BootWaitTests(unittest.TestCase):
                 if label == 'First account and login':
                     case()
 
-            with (patch.object(acceptance, 'checked', side_effect=['synthetic', '']) as checked,
+            with (patch.object(acceptance, 'checked', side_effect=['synthetic']),
+                  patch.object(upgrade_suite, 'checked', return_value='Sun Apr 13 16:51:09 2025') as poll,
                   patch.object(acceptance, 'sql', side_effect=['0', 'emulator-admin|admin']),
                   patch.object(acceptance, 'gui', return_value=(
                       '{"mode":"setup","verified":true,"effectiveRole":"admin","scopedAccess":false}'))):
                 acceptance.stock_cases(vm, SimpleNamespace(release_revision='a'*40),
                                        test, log=Mock())
-            self.assertEqual(self.noted(vm), ['api ready after T s (budget 90 s)'])
-            # The poll runs under checked's own timeout.
-            self.assertEqual(len(checked.call_args_list[1].args), 2)
+            self.assertEqual(self.noted(vm), ['api ready after T s (budget 420 s)'])
+            # The account case waits like every other API wait: the board's budget, also as the poll's timeout.
+            poll.assert_called_once()
+            self.assertIn("= 401 ]", poll.call_args.args[1])
+            self.assertEqual(poll.call_args.args[2], 420)
 
     def test_a_slow_api_wait_keeps_the_boot_timing_in_the_case_receipts(self):
         log = BootTimingTests().first_boot()
