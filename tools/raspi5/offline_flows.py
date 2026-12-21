@@ -1,5 +1,6 @@
 """Powered-off staging and the normal-boot control for the later flows cut."""
 from contextlib import contextmanager
+import gzip
 import hashlib
 import json
 import os
@@ -57,10 +58,17 @@ LIVE = Path('srv/node-red/flows.json')
 GROWTH_IDLE = '''test ! -e /etc/osi-rootfs-grow-needs-resize &&
 test ! -L /etc/osi-rootfs-grow-needs-resize'''
 GROWTH_COMPLETE = 'test -f /etc/osi-rootfs-grow.partitioned &&\n' + GROWTH_IDLE
+# What a guest wait raises when the guest ends under it.
+GUEST_LOST = (RuntimeError, TimeoutError, BrokenPipeError)
 
 
 def read_mbr(disk):
     with disk.open('rb') as image:
+        return image.read(512)
+
+
+def read_archive_mbr(archive):
+    with gzip.open(archive, 'rb') as image:
         return image.read(512)
 
 
@@ -97,24 +105,30 @@ def start_factory(vm, *, before_console=None):
 
     try:
         return boot(), before
-    except (RuntimeError, TimeoutError, BrokenPipeError) as error:
-        if vm.process is None or vm.private or not vm.direct_io:
-            raise
-        # Serial EOF or a failed shell command can race the -no-reboot exit.
-        try:
-            status = vm.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            status = None
-        if status != 0:
-            raise
-        vm.stop()
-        vm.require_qemu_exit(0)
-        serial = vm.complete_serial()
-        if (re.search(POWER_DOWN, serial) or re.search(FLOWS_COMMITTED, serial)
-                or not grew_to_disk_end(disk, before, read_mbr(disk))):
-            raise
-        vm.note(f'factory growth: QEMU exit 0, partition 2 extended to disk end; resuming once ({error})')
+    except GUEST_LOST as error:
+        accept_growth_reboot(vm, before, error)
     return boot(), before
+
+
+def accept_growth_reboot(vm, before, error):
+    """Reap a fresh card's one growth reboot. Raises `error` when the guest ended for any other reason."""
+    if vm.process is None or vm.private or not vm.direct_io:
+        raise error
+    # Serial EOF or a failed shell command can race the -no-reboot exit.
+    try:
+        status = vm.process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        status = None
+    if status != 0:
+        raise error
+    vm.stop()
+    vm.require_qemu_exit(0)
+    serial = vm.complete_serial()
+    disk = vm.work/'sd.img'
+    if (re.search(POWER_DOWN, serial) or re.search(FLOWS_COMMITTED, serial)
+            or not grew_to_disk_end(disk, before, read_mbr(disk))):
+        raise error
+    vm.note(f'factory growth: QEMU exit 0, partition 2 extended to disk end; resuming once ({error})')
 
 
 def check_host_tools():

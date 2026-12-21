@@ -730,7 +730,7 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
                         record(str(error))
                         return summarize(aborted=True)
                 stock_cases(vm, args, test, log=record, verify_board=verify_board,
-                            inspect_disk=board == 'pi4', historical=historical)
+                            inspect_disk=board == 'pi4', historical=historical, archive=candidate)
             finally:
                 vm.stop()
             for old in UPGRADE_VERSIONS:
@@ -773,11 +773,20 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
     return summarize()
 
 
-def stock_cases(vm, args, test, *, log=print, verify_board=None, inspect_disk=False, historical=False):
+def stock_cases(vm, args, test, *, log=print, verify_board=None, inspect_disk=False, historical=False,
+                archive=None):
     from radio_suite import Radio, VALVE, radio_diagnostics, run_uplinks, run_valve, valve_diagnostics
 
     def boot():
-        ready(vm)
+        try:
+            ready(vm)
+        except offline_flows.GUEST_LOST as error:
+            # A fresh card restarts once to grow its disk before the farm page is up.
+            if archive is None:
+                raise
+            offline_flows.accept_growth_reboot(vm, offline_flows.read_archive_mbr(archive), error)
+            vm.start()
+            ready(vm)
         if verify_board is not None:
             verify_board(vm)
         versions=checked(vm,'uci get osi-server.cloud.firmware_version; chirpstack --version')

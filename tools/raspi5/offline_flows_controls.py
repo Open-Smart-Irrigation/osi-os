@@ -1,5 +1,6 @@
 """Host-only controls shared by the Pi 4 and Pi 5 later-boot tests."""
 from contextlib import nullcontext
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -8,8 +9,10 @@ import stat
 import struct
 import subprocess
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import acceptance
 import offline_flows
 import suite_vm
 from boot_safety import STALE_BROKER
@@ -117,6 +120,49 @@ class OfflineLaterBootControls:
                 if case in ('growth', 'second-exit'):
                     vm.stop.assert_called_once_with()
                     vm.require_qemu_exit.assert_called_once_with(0)
+
+    def test_cold_boot_follows_only_one_proven_growth_exit(self):
+        work = self.upper.parent
+        disk, serial, archive = work/'sd.img', work/'qemu-1.serial', work/'factory.img.gz'
+        original = bytearray(512)
+        struct.pack_into('<II', original, 454, 1, 1)
+        struct.pack_into('<II', original, 470, 2, 3)
+        original[510:] = b'\x55\xaa'
+        with gzip.open(archive, 'wb') as image:
+            image.write(original)
+        grown = bytearray(original)
+        struct.pack_into('<I', grown, 474, 6)
+        lost = RuntimeError('guest serial closed')
+        outcomes = {'steady': [None], 'growth': [lost, None], 'second-exit': [lost, lost],
+                    'crash': [lost], 'unchanged': [lost], 'no-archive': [lost]}
+        for case, waits in outcomes.items():
+            with self.subTest(case=case):
+                disk.write_bytes((original if case == 'unchanged' else grown) + bytes(7 * 512))
+                serial.write_bytes(b'')
+                vm = Mock(work=work, private=False, direct_io=True)
+                vm.complete_serial.side_effect = serial.read_bytes
+                vm.process.wait.return_value = 1 if case == 'crash' else 0
+                rows = {}
+
+                def run(label, check):
+                    # Only the first case is under test; the others need a real guest.
+                    if label == 'Cold boot':
+                        try:
+                            rows[label] = check()
+                        except RuntimeError as error:
+                            rows[label] = error
+
+                with (patch.object(acceptance, 'ready', side_effect=waits) as ready,
+                      patch.object(acceptance, 'checked', return_value='0.9.0\nchirpstack 4.12.1'),
+                      patch.object(acceptance.tailscale_boot, 'image_receipt', return_value='')):
+                    acceptance.stock_cases(vm, SimpleNamespace(osi_version='0.9.0', chirpstack_version='4.12.1'),
+                                           run, log=Mock(), archive=None if case == 'no-archive' else archive)
+                self.assertEqual(ready.call_count, len(waits))
+                self.assertEqual(vm.start.call_count, 1 if case in ('growth', 'second-exit') else 0)
+                if case in ('steady', 'growth'):
+                    self.assertIn('/gui/ served', rows['Cold boot'])
+                else:
+                    self.assertIs(rows['Cold boot'], lost)
 
     def test_later_cut_checks_offset_support_before_opening_fuse(self):
         help_result = subprocess.CompletedProcess(['fuse2fs', '--help'], 1, b'-o offset=<bytes>\n')
