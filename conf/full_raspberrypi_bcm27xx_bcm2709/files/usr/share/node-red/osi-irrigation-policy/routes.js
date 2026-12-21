@@ -767,7 +767,8 @@ async function conditionalLifecycleCommand(context) {
   });
   const unavailableTransport = () => {
     const fail = () => Promise.reject(Object.assign(new Error('chirpstack_transport_unavailable'), { code: 'transport_unavailable' }));
-    return { getDeviceQueue: fail, getQueue: fail, flushDeviceQueue: fail, enqueueDownlink: fail, enqueue: fail };
+    // #877: ensure() tells the lifecycle clear sender there is no client, so it records no attempt.
+    return { ensure: () => false, getDeviceQueue: fail, getQueue: fail, flushDeviceQueue: fail, enqueueDownlink: fail, enqueue: fail };
   };
   let transport;
   try {
@@ -820,7 +821,7 @@ async function conditionalLifecycleCommand(context) {
           // S6: UNCLAIM_DEVICE reports the AUTH-09 cleanup outcome with the APPLIED ACK. It is
           // decided in this transaction from the prepared clear and stored with the ACK.
           // A valve's in-flight cancel runs after this commit, so its outcome here is provisional.
-          const pendingCancel = !mutation.replayed && String(mutation.device && mutation.device.type_id || '').toUpperCase() === 'STREGA_VALVE';
+          const pendingCancel = !mutation.replayed && !mutation.preservedRemoval && String(mutation.device && mutation.device.type_id || '').toUpperCase() === 'STREGA_VALVE';
           const cleanup = operation === 'device_unclaim'
             ? lifecycle.unclaimValveCleanup({ deviceEui: input.deviceEui, mutation, final: !pendingCancel })
             : null;
@@ -829,7 +830,7 @@ async function conditionalLifecycleCommand(context) {
             appliedSyncVersion: requestedSyncVersion,
             requestedSyncVersion,
           }, cleanup ? { valveCleanup: cleanup, reason: lifecycle.unclaimAckReason(cleanup) } : {}));
-          return { handled: true, ack: durable, clears: mutation.clears || [], unclaimMutation: cleanup && !mutation.replayed ? mutation : null };
+          return { handled: true, ack: durable, clears: mutation.clears || [], unclaimMutation: cleanup && pendingCancel ? mutation : null };
         }));
         committed = { result, valveEuis: discovered.valveEuis };
       } catch (error) {

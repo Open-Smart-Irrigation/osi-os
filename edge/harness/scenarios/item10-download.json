@@ -77,7 +77,7 @@
    "http": {
     "method": "GET",
     "path": "/download/database",
-    "auth": "Bearer eyJ1c2VySWQiOjk5NywidXNlcm5hbWUiOiJib3NzIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Dwj6c1mQWe7TE4CQR6-TpOyZNGMUKxFkp2xvQ4NjoZo"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTk3LCJ1c2VybmFtZSI6ImJvc3MiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.oEV2IRTc9zEeAWS41Qng7nXYBLAvm387grHcx72ln9M"
    }
   }
  ]

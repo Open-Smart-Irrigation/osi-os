@@ -66,7 +66,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -78,7 +78,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -86,7 +86,7 @@
       "http": {
         "method": "HEAD",
         "path": "/API/DENDROMETER/a840410000000001/READINGS/?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -94,7 +94,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:01:00.000Z&to=2000-01-01T00:02:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -102,7 +102,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:03:00.000Z&to=2000-01-01T00:00:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -110,7 +110,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/lab%27stra%C3%9Fe/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -118,7 +118,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/%20a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -126,7 +126,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from=z%27literal&to=zz",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -134,7 +134,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&from=x&to=2000-01-01T00:03:00.000Z&to=y",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -142,7 +142,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/raw-orphan/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -150,7 +150,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/raw-default/readings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -158,7 +158,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/raw-default/readings?from=&to=",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -166,7 +166,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/raw-default/readings?to={{datetime:+2h}}",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -174,7 +174,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/raw-default/readings?from={{datetime:-26h}}",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -182,7 +182,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/raw-other/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoib2JzZXJ2ZXIifQ.qY03O2F4YZfbZ256a9hkK6R1zynG5R_JUJYS7xZeyLE"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MiwidXNlcm5hbWUiOiJvYnNlcnZlciJ9.tPGgnT2XmeW7PLWD7P_LjUt9QNu7AWBfmfaCLtHv6u4"
       }
     },
     {
@@ -190,7 +190,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/raw-other/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -198,7 +198,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibm90LWZhcm1lciJ9.XCc_sDMdNy2-Wll7X_rr0irgWdPMB-AVhYgzJGnixNw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJub3QtZmFybWVyIn0.5YdFeKNmB_xuNaLFavv2Y3fjsfC0BnPOgeBwdz6IEpI"
       }
     },
     {
@@ -206,7 +206,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjk5LCJ1c2VybmFtZSI6InVua25vd24ifQ.EYpZqBm1nIvS5XmLf6k1MYrkI4i8_zs9MYijnL9Mg80"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTksInVzZXJuYW1lIjoidW5rbm93biJ9.vn_wRxnnCfBj-_-BEd_GgAdruD-UfI4jCbAosMlKs5I"
       }
     },
     {
@@ -214,7 +214,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjQsInVzZXJuYW1lIjoiZGlzYWJsZWQifQ.LLK8A_JPb7FxyJ9VgDoYfi-rGTieqzwes1PLkmp1_CM"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NCwidXNlcm5hbWUiOiJkaXNhYmxlZCJ9.slHOLyXJxU7KxvefGAfsFR2pw6_QVaUHvaiQr_MS4OM"
       }
     },
     {
@@ -222,7 +222,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjUsInVzZXJuYW1lIjoidW5ib3VuZCJ9.MKxRq9bg-6LM8XVzofS3fqnRcVzzAvT5YKza1MieKzc"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NSwidXNlcm5hbWUiOiJ1bmJvdW5kIn0.Tmy5s7HresfADNH-qsgPth7pK44lRhb7DhV8Y02UUdo"
       }
     },
     {
@@ -230,7 +230,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from%5BtoString%5D=x",
-        "auth": "Bearer eyJ1c2VySWQiOjk5LCJ1c2VybmFtZSI6InVua25vd24ifQ.EYpZqBm1nIvS5XmLf6k1MYrkI4i8_zs9MYijnL9Mg80"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTksInVzZXJuYW1lIjoidW5rbm93biJ9.vn_wRxnnCfBj-_-BEd_GgAdruD-UfI4jCbAosMlKs5I"
       }
     },
     {
@@ -238,7 +238,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=z%27%00tail",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -246,7 +246,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/lab%27s%00x/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -258,7 +258,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/raw-cap/readings?from=2001-01-01&to=2001-01-02",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -270,7 +270,7 @@
       "http": {
         "method": "GET",
         "path": "/api/dendrometer/a840410000000001/readings?from=2000-01-01T00:00:00.000Z&to=2000-01-01T00:03:00.000Z",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {

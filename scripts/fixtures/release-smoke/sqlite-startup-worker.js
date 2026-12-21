@@ -28,7 +28,7 @@ const addons=()=>[...new Set(fs.readFileSync('/proc/self/maps','utf8').split('\n
   await h.settle();
   const tickOrder=h.state.received.slice(before).filter(id=>['2a4f142e3e9b6d80','062a0f9bf66d9789'].includes(id));
   const edgeHealth=h.RED.nodes.getNode('2a4f142e3e9b6d80').context().global.get('edge_health');
-  const payload=Buffer.from(JSON.stringify({userId:1,username:'overlap',exp:Date.now()+600000})).toString('base64url');
+  const payload=Buffer.from(JSON.stringify({userId:1,username:'overlap',iat:Date.now(),exp:Date.now()+600000})).toString('base64url');
   const token=payload+'.'+crypto.createHmac('sha256','synthetic-smoke-secret').update(payload).digest('base64url');
   const statsWithout=await h.http('GET','/api/system/stats',undefined,undefined,5000);
   const stats=await h.http('GET','/api/system/stats',undefined,token,5000);

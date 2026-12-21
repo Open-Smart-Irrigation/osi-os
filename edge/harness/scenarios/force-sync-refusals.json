@@ -35,7 +35,7 @@
       "http": {
         "method": "POST",
         "path": "/api/sync/force",
-        "auth": "Bearer eyJ1c2VySWQiOjUwMSwidXNlcm5hbWUiOiJsb2NhdGlvbi1vd25lciJ9.nQJcZ2gu3VOuhBPjhjsqUpeVH2p81SoCzvTKZgblddE"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTAxLCJ1c2VybmFtZSI6ImxvY2F0aW9uLW93bmVyIn0.5W9i-Ac1MOqDmYgDY2yhbLjwUoIgRV0ALzTPLzhazKQ"
       }
     },
     {
@@ -48,7 +48,7 @@
       "http": {
         "method": "POST",
         "path": "/api/sync/force",
-        "auth": "Bearer eyJ1c2VySWQiOjUwMSwidXNlcm5hbWUiOiJsb2NhdGlvbi1vd25lciJ9.nQJcZ2gu3VOuhBPjhjsqUpeVH2p81SoCzvTKZgblddE"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTAxLCJ1c2VybmFtZSI6ImxvY2F0aW9uLW93bmVyIn0.5W9i-Ac1MOqDmYgDY2yhbLjwUoIgRV0ALzTPLzhazKQ"
       }
     },
     {
@@ -61,7 +61,7 @@
       "http": {
         "method": "POST",
         "path": "/api/sync/force",
-        "auth": "Bearer eyJ1c2VySWQiOjUwMSwidXNlcm5hbWUiOiJsb2NhdGlvbi1vd25lciJ9.nQJcZ2gu3VOuhBPjhjsqUpeVH2p81SoCzvTKZgblddE"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTAxLCJ1c2VybmFtZSI6ImxvY2F0aW9uLW93bmVyIn0.5W9i-Ac1MOqDmYgDY2yhbLjwUoIgRV0ALzTPLzhazKQ"
       }
     }
   ]

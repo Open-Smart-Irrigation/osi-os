@@ -6,7 +6,7 @@
     "node": {
       "repo": "osi-os",
       "branch": "main",
-      "commit": "de8abaa01c6bae12f8f4c4ce1e9cb9fcb5ba0daf",
+      "commit": "f7466016a152bf9a673db96751146d0083ed000c",
       "path": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json",
       "blob": "30869103903d84d2b872883557db6fbee2d05495",
       "sha256": "8867690a1cda7bd116e12eb66920048cdccc96448d40fc723b1d687ce0154d1f",

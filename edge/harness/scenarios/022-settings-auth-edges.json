@@ -98,7 +98,7 @@
       "http": {
         "method": "GET",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY"
       }
     },
     {
@@ -106,7 +106,7 @@
       "http": {
         "method": "PUT",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw",
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIifQ.mdqWa238xkfwZx2AzbtRbnVqaDr6KgdSsIOqbAEJuGY",
         "body": {
           "gatewayTimezone": "Europe/Zurich"
         }
@@ -117,7 +117,7 @@
       "http": {
         "method": "GET",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjowfQ.cduPHAqsB6FrjUaat9RgQXjcs1lKSU2LRxMCnsKKvbo"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIiLCJleHAiOjB9.TnmVjPvSROL5F0uQ4puMlHGksVxbmVh7fTqPmnJBINc"
       }
     },
     {
@@ -125,7 +125,7 @@
       "http": {
         "method": "PUT",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjowfQ.cduPHAqsB6FrjUaat9RgQXjcs1lKSU2LRxMCnsKKvbo",
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIiLCJleHAiOjB9.TnmVjPvSROL5F0uQ4puMlHGksVxbmVh7fTqPmnJBINc",
         "body": {
           "gatewayTimezone": "UTC"
         }
@@ -136,7 +136,7 @@
       "http": {
         "method": "GET",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjoxZTk5OX0.vmPxCQWudcfFFhrViKJO20YtmX0QZRG94wRpGyQDQa4"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIiLCJleHAiOjFlOTk5fQ.9VYPBoCPodjEkBwmYSCROmDbmKx3lf8WMxEL2zhONsE"
       }
     },
     {
@@ -144,7 +144,7 @@
       "http": {
         "method": "PUT",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjoxZTk5OX0.vmPxCQWudcfFFhrViKJO20YtmX0QZRG94wRpGyQDQa4",
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIiLCJleHAiOjFlOTk5fQ.9VYPBoCPodjEkBwmYSCROmDbmKx3lf8WMxEL2zhONsE",
         "body": {
           "gatewayTimezone": "UTC"
         }
@@ -212,7 +212,7 @@
       "http": {
         "method": "GET",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoi8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.O4yIpxtR7JlC2pvjIdNXM8-6NLsEZD70Q0gSJEOC5lw"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiLwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yxIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.0hF2zMdTO-Y7XFwLcAx7eSykXoa1uTMY8xPDUidME1I"
       }
     },
     {
@@ -220,7 +220,7 @@
       "http": {
         "method": "PUT",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoi8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsSIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.O4yIpxtR7JlC2pvjIdNXM8-6NLsEZD70Q0gSJEOC5lw",
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiLwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yxIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.0hF2zMdTO-Y7XFwLcAx7eSykXoa1uTMY8xPDUidME1I",
         "body": {
           "gatewayTimezone": "UTC"
         }
@@ -231,7 +231,7 @@
       "http": {
         "method": "GET",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoi8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yxIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.bIizw6JMCzHzbk7EAQ1Pr6WTLmEA1wfJk2OWX7IRnCo"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiLwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLEiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.4NswEa_ofooyRkgho84l7CPt2O8rEiRWa_Yx5WXFJdY"
       }
     },
     {
@@ -239,7 +239,7 @@
       "http": {
         "method": "PUT",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoi8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yxIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.bIizw6JMCzHzbk7EAQ1Pr6WTLmEA1wfJk2OWX7IRnCo",
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiLwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLHwn4yx8J-MsfCfjLEiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.4NswEa_ofooyRkgho84l7CPt2O8rEiRWa_Yx5WXFJdY",
         "body": {
           "gatewayTimezone": "UTC"
         }
@@ -250,7 +250,7 @@
       "http": {
         "method": "GET",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOiIxIiwidXNlcm5hbWUiOlsiZmFybWVyIl0sImV4cCI6IjQxMDI0NDQ4MDAwMDAifQ.WT-vm3aOTzEWSWI5ZsxsT2q34uuNmNKpR7oTQX8IjZs"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6IjEiLCJ1c2VybmFtZSI6WyJmYXJtZXIiXSwiZXhwIjoiNDEwMjQ0NDgwMDAwMCJ9.QazdK_CTVWqNeSqtitnsdO9i0bwD_9GN3C0J75PlXbY"
       }
     },
     {
@@ -258,7 +258,7 @@
       "http": {
         "method": "PUT",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOiIxIiwidXNlcm5hbWUiOlsiZmFybWVyIl0sImV4cCI6IjQxMDI0NDQ4MDAwMDAifQ.WT-vm3aOTzEWSWI5ZsxsT2q34uuNmNKpR7oTQX8IjZs",
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6IjEiLCJ1c2VybmFtZSI6WyJmYXJtZXIiXSwiZXhwIjoiNDEwMjQ0NDgwMDAwMCJ9.QazdK_CTVWqNeSqtitnsdO9i0bwD_9GN3C0J75PlXbY",
         "body": {
           "gatewayTimezone": "UTC"
         }

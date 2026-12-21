@@ -308,7 +308,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyXHUwMDAweCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.agqEIM0AbBYkKZlThNblOo7jJzFCYKQ93tHgFn_QeiA"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXJcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.fDItozblqRh4K8o4UGzWks1xfDis2QYlBXV2ey87uPc"
    }
   },
   {
@@ -316,7 +316,7 @@
    "http": {
     "method": "POST",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyXHUwMDAweCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.agqEIM0AbBYkKZlThNblOo7jJzFCYKQ93tHgFn_QeiA",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXJcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.fDItozblqRh4K8o4UGzWks1xfDis2QYlBXV2ey87uPc",
     "body": {
      "name": "Zone forged-nul-x"
     }
@@ -327,7 +327,7 @@
    "http": {
     "method": "POST",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyXHUwMDAweCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.agqEIM0AbBYkKZlThNblOo7jJzFCYKQ93tHgFn_QeiA",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXJcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.fDItozblqRh4K8o4UGzWks1xfDis2QYlBXV2ey87uPc",
     "body": {
      "name": "   "
     }
@@ -338,7 +338,7 @@
    "http": {
     "method": "PUT",
     "path": "/api/irrigation-zones/1/schedule",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyXHUwMDAweCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.agqEIM0AbBYkKZlThNblOo7jJzFCYKQ93tHgFn_QeiA",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXJcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.fDItozblqRh4K8o4UGzWks1xfDis2QYlBXV2ey87uPc",
     "body": {
      "trigger_metric": "SWT_1",
      "threshold_kpa": 40,
@@ -352,7 +352,7 @@
    "http": {
     "method": "PUT",
     "path": "/api/irrigation-zones/abc/schedule",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyXHUwMDAweCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.agqEIM0AbBYkKZlThNblOo7jJzFCYKQ93tHgFn_QeiA",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXJcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.fDItozblqRh4K8o4UGzWks1xfDis2QYlBXV2ey87uPc",
     "body": {
      "trigger_metric": "SWT_1",
      "threshold_kpa": 40,
@@ -366,7 +366,7 @@
    "http": {
     "method": "GET",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyXHUwMDAweCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.agqEIM0AbBYkKZlThNblOo7jJzFCYKQ93tHgFn_QeiA"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXJcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.fDItozblqRh4K8o4UGzWks1xfDis2QYlBXV2ey87uPc"
    }
   },
   {
@@ -374,7 +374,7 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyXHUwMDAweCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.agqEIM0AbBYkKZlThNblOo7jJzFCYKQ93tHgFn_QeiA",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXJcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.fDItozblqRh4K8o4UGzWks1xfDis2QYlBXV2ey87uPc",
     "body": {
      "deveui": "A840410000004000",
      "name": "Device forged-nul-x",
@@ -388,7 +388,7 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyXHUwMDAweCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.agqEIM0AbBYkKZlThNblOo7jJzFCYKQ93tHgFn_QeiA",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXJcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.fDItozblqRh4K8o4UGzWks1xfDis2QYlBXV2ey87uPc",
     "body": {
      "deveui": "A840410000004001",
      "name": "Valve forged-nul-x",
@@ -402,7 +402,7 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyXHUwMDAweCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.agqEIM0AbBYkKZlThNblOo7jJzFCYKQ93tHgFn_QeiA",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXJcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.fDItozblqRh4K8o4UGzWks1xfDis2QYlBXV2ey87uPc",
     "body": {
      "deveui": "A840410000004002",
      "name": "Bad type",
@@ -416,7 +416,7 @@
    "http": {
     "method": "PUT",
     "path": "/api/devices/A840410000004000/name",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyXHUwMDAweCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.agqEIM0AbBYkKZlThNblOo7jJzFCYKQ93tHgFn_QeiA",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXJcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.fDItozblqRh4K8o4UGzWks1xfDis2QYlBXV2ey87uPc",
     "body": {
      "name": "Renamed"
     }
@@ -427,7 +427,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibydudWxcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Z7AKKc6Nq2nIUlU6qyCqWMJj3RcWdcx15JVKEo4CG9Q"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJvJ251bFx1MDAwMHgiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.hhntq5EfsWTTCvFHK_KAoooSWLLH_M0UGSxGSeO-y5k"
    }
   },
   {
@@ -435,7 +435,7 @@
    "http": {
     "method": "POST",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibydudWxcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Z7AKKc6Nq2nIUlU6qyCqWMJj3RcWdcx15JVKEo4CG9Q",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJvJ251bFx1MDAwMHgiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.hhntq5EfsWTTCvFHK_KAoooSWLLH_M0UGSxGSeO-y5k",
     "body": {
      "name": "Zone forged-quote-nul-x"
     }
@@ -446,7 +446,7 @@
    "http": {
     "method": "POST",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibydudWxcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Z7AKKc6Nq2nIUlU6qyCqWMJj3RcWdcx15JVKEo4CG9Q",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJvJ251bFx1MDAwMHgiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.hhntq5EfsWTTCvFHK_KAoooSWLLH_M0UGSxGSeO-y5k",
     "body": {
      "name": "   "
     }
@@ -457,7 +457,7 @@
    "http": {
     "method": "PUT",
     "path": "/api/irrigation-zones/1/schedule",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibydudWxcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Z7AKKc6Nq2nIUlU6qyCqWMJj3RcWdcx15JVKEo4CG9Q",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJvJ251bFx1MDAwMHgiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.hhntq5EfsWTTCvFHK_KAoooSWLLH_M0UGSxGSeO-y5k",
     "body": {
      "trigger_metric": "SWT_1",
      "threshold_kpa": 40,
@@ -471,7 +471,7 @@
    "http": {
     "method": "PUT",
     "path": "/api/irrigation-zones/abc/schedule",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibydudWxcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Z7AKKc6Nq2nIUlU6qyCqWMJj3RcWdcx15JVKEo4CG9Q",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJvJ251bFx1MDAwMHgiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.hhntq5EfsWTTCvFHK_KAoooSWLLH_M0UGSxGSeO-y5k",
     "body": {
      "trigger_metric": "SWT_1",
      "threshold_kpa": 40,
@@ -485,7 +485,7 @@
    "http": {
     "method": "GET",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibydudWxcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Z7AKKc6Nq2nIUlU6qyCqWMJj3RcWdcx15JVKEo4CG9Q"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJvJ251bFx1MDAwMHgiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.hhntq5EfsWTTCvFHK_KAoooSWLLH_M0UGSxGSeO-y5k"
    }
   },
   {
@@ -493,7 +493,7 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibydudWxcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Z7AKKc6Nq2nIUlU6qyCqWMJj3RcWdcx15JVKEo4CG9Q",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJvJ251bFx1MDAwMHgiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.hhntq5EfsWTTCvFHK_KAoooSWLLH_M0UGSxGSeO-y5k",
     "body": {
      "deveui": "A840410000004000",
      "name": "Device forged-quote-nul-x",
@@ -507,7 +507,7 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibydudWxcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Z7AKKc6Nq2nIUlU6qyCqWMJj3RcWdcx15JVKEo4CG9Q",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJvJ251bFx1MDAwMHgiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.hhntq5EfsWTTCvFHK_KAoooSWLLH_M0UGSxGSeO-y5k",
     "body": {
      "deveui": "A840410000004001",
      "name": "Valve forged-quote-nul-x",
@@ -521,7 +521,7 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibydudWxcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Z7AKKc6Nq2nIUlU6qyCqWMJj3RcWdcx15JVKEo4CG9Q",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJvJ251bFx1MDAwMHgiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.hhntq5EfsWTTCvFHK_KAoooSWLLH_M0UGSxGSeO-y5k",
     "body": {
      "deveui": "A840410000004002",
      "name": "Bad type",
@@ -535,7 +535,7 @@
    "http": {
     "method": "PUT",
     "path": "/api/devices/A840410000004000/name",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibydudWxcdTAwMDB4IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Z7AKKc6Nq2nIUlU6qyCqWMJj3RcWdcx15JVKEo4CG9Q",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJvJ251bFx1MDAwMHgiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.hhntq5EfsWTTCvFHK_KAoooSWLLH_M0UGSxGSeO-y5k",
     "body": {
      "name": "Renamed"
     }
@@ -546,7 +546,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiXHUwMDAwbnVsIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.sce1OEMpifTJk-gubJ--xkVDyIsR0V2cSgbXRaQCwls"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJcdTAwMDBudWwiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vSOc3dI5HrWe-6I0ccwk3CCD-PTvVctY0iwEhe-DIA4"
    }
   },
   {
@@ -554,7 +554,7 @@
    "http": {
     "method": "POST",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiXHUwMDAwbnVsIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.sce1OEMpifTJk-gubJ--xkVDyIsR0V2cSgbXRaQCwls",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJcdTAwMDBudWwiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vSOc3dI5HrWe-6I0ccwk3CCD-PTvVctY0iwEhe-DIA4",
     "body": {
      "name": "Zone forged-lead-nul-x"
     }
@@ -565,7 +565,7 @@
    "http": {
     "method": "POST",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiXHUwMDAwbnVsIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.sce1OEMpifTJk-gubJ--xkVDyIsR0V2cSgbXRaQCwls",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJcdTAwMDBudWwiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vSOc3dI5HrWe-6I0ccwk3CCD-PTvVctY0iwEhe-DIA4",
     "body": {
      "name": "   "
     }
@@ -576,7 +576,7 @@
    "http": {
     "method": "PUT",
     "path": "/api/irrigation-zones/1/schedule",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiXHUwMDAwbnVsIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.sce1OEMpifTJk-gubJ--xkVDyIsR0V2cSgbXRaQCwls",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJcdTAwMDBudWwiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vSOc3dI5HrWe-6I0ccwk3CCD-PTvVctY0iwEhe-DIA4",
     "body": {
      "trigger_metric": "SWT_1",
      "threshold_kpa": 40,
@@ -590,7 +590,7 @@
    "http": {
     "method": "PUT",
     "path": "/api/irrigation-zones/abc/schedule",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiXHUwMDAwbnVsIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.sce1OEMpifTJk-gubJ--xkVDyIsR0V2cSgbXRaQCwls",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJcdTAwMDBudWwiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vSOc3dI5HrWe-6I0ccwk3CCD-PTvVctY0iwEhe-DIA4",
     "body": {
      "trigger_metric": "SWT_1",
      "threshold_kpa": 40,
@@ -604,7 +604,7 @@
    "http": {
     "method": "GET",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiXHUwMDAwbnVsIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.sce1OEMpifTJk-gubJ--xkVDyIsR0V2cSgbXRaQCwls"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJcdTAwMDBudWwiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vSOc3dI5HrWe-6I0ccwk3CCD-PTvVctY0iwEhe-DIA4"
    }
   },
   {
@@ -612,7 +612,7 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiXHUwMDAwbnVsIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.sce1OEMpifTJk-gubJ--xkVDyIsR0V2cSgbXRaQCwls",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJcdTAwMDBudWwiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vSOc3dI5HrWe-6I0ccwk3CCD-PTvVctY0iwEhe-DIA4",
     "body": {
      "deveui": "A840410000004000",
      "name": "Device forged-lead-nul-x",
@@ -626,7 +626,7 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiXHUwMDAwbnVsIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.sce1OEMpifTJk-gubJ--xkVDyIsR0V2cSgbXRaQCwls",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJcdTAwMDBudWwiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vSOc3dI5HrWe-6I0ccwk3CCD-PTvVctY0iwEhe-DIA4",
     "body": {
      "deveui": "A840410000004001",
      "name": "Valve forged-lead-nul-x",
@@ -640,7 +640,7 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiXHUwMDAwbnVsIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.sce1OEMpifTJk-gubJ--xkVDyIsR0V2cSgbXRaQCwls",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJcdTAwMDBudWwiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vSOc3dI5HrWe-6I0ccwk3CCD-PTvVctY0iwEhe-DIA4",
     "body": {
      "deveui": "A840410000004002",
      "name": "Bad type",
@@ -654,7 +654,7 @@
    "http": {
     "method": "PUT",
     "path": "/api/devices/A840410000004000/name",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiXHUwMDAwbnVsIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.sce1OEMpifTJk-gubJ--xkVDyIsR0V2cSgbXRaQCwls",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJcdTAwMDBudWwiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.vSOc3dI5HrWe-6I0ccwk3CCD-PTvVctY0iwEhe-DIA4",
     "body": {
      "name": "Renamed"
     }
@@ -665,7 +665,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibnVsXHUwMDAwIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.QoiST-YI3Skfq7yFxCIC5bj78vQ6uJV36ZN4OfDYa40"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJudWxcdTAwMDAiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.sH0QZGEDiYOCCJXBWwn0wDLZqbEuwKZeg6dmL3a5Ppo"
    }
   },
   {
@@ -673,7 +673,7 @@
    "http": {
     "method": "POST",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibnVsXHUwMDAwIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.QoiST-YI3Skfq7yFxCIC5bj78vQ6uJV36ZN4OfDYa40",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJudWxcdTAwMDAiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.sH0QZGEDiYOCCJXBWwn0wDLZqbEuwKZeg6dmL3a5Ppo",
     "body": {
      "name": "Zone forged-match-prefix-x"
     }
@@ -684,7 +684,7 @@
    "http": {
     "method": "POST",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibnVsXHUwMDAwIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.QoiST-YI3Skfq7yFxCIC5bj78vQ6uJV36ZN4OfDYa40",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJudWxcdTAwMDAiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.sH0QZGEDiYOCCJXBWwn0wDLZqbEuwKZeg6dmL3a5Ppo",
     "body": {
      "name": "   "
     }
@@ -695,7 +695,7 @@
    "http": {
     "method": "PUT",
     "path": "/api/irrigation-zones/1/schedule",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibnVsXHUwMDAwIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.QoiST-YI3Skfq7yFxCIC5bj78vQ6uJV36ZN4OfDYa40",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJudWxcdTAwMDAiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.sH0QZGEDiYOCCJXBWwn0wDLZqbEuwKZeg6dmL3a5Ppo",
     "body": {
      "trigger_metric": "SWT_1",
      "threshold_kpa": 40,
@@ -709,7 +709,7 @@
    "http": {
     "method": "PUT",
     "path": "/api/irrigation-zones/abc/schedule",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibnVsXHUwMDAwIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.QoiST-YI3Skfq7yFxCIC5bj78vQ6uJV36ZN4OfDYa40",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJudWxcdTAwMDAiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.sH0QZGEDiYOCCJXBWwn0wDLZqbEuwKZeg6dmL3a5Ppo",
     "body": {
      "trigger_metric": "SWT_1",
      "threshold_kpa": 40,
@@ -723,7 +723,7 @@
    "http": {
     "method": "GET",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibnVsXHUwMDAwIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.QoiST-YI3Skfq7yFxCIC5bj78vQ6uJV36ZN4OfDYa40"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJudWxcdTAwMDAiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.sH0QZGEDiYOCCJXBWwn0wDLZqbEuwKZeg6dmL3a5Ppo"
    }
   },
   {
@@ -731,7 +731,7 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibnVsXHUwMDAwIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.QoiST-YI3Skfq7yFxCIC5bj78vQ6uJV36ZN4OfDYa40",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJudWxcdTAwMDAiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.sH0QZGEDiYOCCJXBWwn0wDLZqbEuwKZeg6dmL3a5Ppo",
     "body": {
      "deveui": "A840410000004000",
      "name": "Device forged-match-prefix-x",
@@ -745,7 +745,7 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibnVsXHUwMDAwIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.QoiST-YI3Skfq7yFxCIC5bj78vQ6uJV36ZN4OfDYa40",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJudWxcdTAwMDAiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.sH0QZGEDiYOCCJXBWwn0wDLZqbEuwKZeg6dmL3a5Ppo",
     "body": {
      "deveui": "A840410000004001",
      "name": "Valve forged-match-prefix-x",
@@ -759,7 +759,7 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibnVsXHUwMDAwIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.QoiST-YI3Skfq7yFxCIC5bj78vQ6uJV36ZN4OfDYa40",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJudWxcdTAwMDAiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.sH0QZGEDiYOCCJXBWwn0wDLZqbEuwKZeg6dmL3a5Ppo",
     "body": {
      "deveui": "A840410000004002",
      "name": "Bad type",
@@ -773,7 +773,7 @@
    "http": {
     "method": "PUT",
     "path": "/api/devices/A840410000004000/name",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoibnVsXHUwMDAwIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.QoiST-YI3Skfq7yFxCIC5bj78vQ6uJV36ZN4OfDYa40",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJudWxcdTAwMDAiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.sH0QZGEDiYOCCJXBWwn0wDLZqbEuwKZeg6dmL3a5Ppo",
     "body": {
      "name": "Renamed"
     }
@@ -784,7 +784,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjIsInVzZXJuYW1lIjoibm9ib2R5IiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.zvQCzlqZTapuIRy7wckoV1q2DGE-dTsBLA_4Pyp8R0w"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MiwidXNlcm5hbWUiOiJub2JvZHkiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.mEEpyXjOlIrUKnkLe2N6nXqCxGSzCHYf4HpJGvNFVVA"
    }
   }
  ]
