@@ -3,6 +3,7 @@ from contextlib import nullcontext
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import stat
 import struct
 import subprocess
@@ -212,10 +213,12 @@ curl() {{
         vm.direct_io, vm.process, vm.bridge = True, None, None
         vm.require_poweroff.side_effect = RuntimeError('expected QEMU exit 0')
         with (patch.object(offline_flows.subprocess, 'Popen') as launch,
+              patch.object(offline_flows, 'replay_overlay_journal') as replay,
               self.assertRaisesRegex(RuntimeError, 'expected QEMU exit 0'),
-              offline_flows.mounted_overlay(vm, self.live, (1, 1, 65536), writable=True)):
+              offline_flows.mounted_overlay(vm, self.live, (1, 1, 65536), writable=True, replay_journal=True)):
             self.fail('bad exit reached writeable mount')
         launch.assert_not_called()
+        replay.assert_not_called()
         guest = suite_vm.Guest.__new__(suite_vm.Guest)
         guest.private = True
         guest.send, guest.expect, guest.wait_for_reboot, guest.stop = Mock(), Mock(), Mock(), Mock()
@@ -313,6 +316,65 @@ curl() {{
             with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, error):
                 offline_flows.ext4_offset(disk, (start, sectors, relative))
 
+    def test_journal_only_replay_restores_committed_data_within_the_overlay(self):
+        if not all(shutil.which(tool) for tool in ('mke2fs', 'debugfs', 'e2fsck')):
+            self.skipTest('e2fsprogs fixture tools absent')
+        work = self.upper.parent
+        disk, volume, receipt = work/'card.img', work/'overlay.ext4', work/'replay.log'
+        start, relative, size = 256, 65536, 16 * 1024**2
+        sectors = (relative + size) // 512
+        offset = start * 512 + relative
+        geometry = (start, sectors, relative)
+        prefix = bytearray(offset)
+        struct.pack_into('<II', prefix, 454, 1, 255)
+        struct.pack_into('<II', prefix, 470, start, sectors)
+        prefix[510:512] = b'\x55\xaa'
+        squash = start * 512
+        prefix[squash:squash + 4] = b'hsqs'
+        struct.pack_into('<H', prefix, squash + 28, 4)
+        struct.pack_into('<Q', prefix, squash + 40, 54000)
+        original, published = work/'original', work/'published'
+        original.write_bytes(b'A' * 4096)
+        published.write_bytes(b'B' * 4096)
+
+        def tool(*args, **kwargs):
+            return subprocess.run(args, capture_output=True, text=True, check=True, timeout=10, **kwargs).stdout
+
+        with volume.open('wb') as stream:
+            stream.truncate(size)
+        tool('mke2fs', '-q', '-F', '-b', '4096', '-O', 'orphan_file', '-t', 'ext4', volume)
+        tool('debugfs', '-w', '-R', 'mkdir /upper', volume)
+        tool('debugfs', '-w', '-R', f'write {original} /upper/observation', volume)
+        block = int(tool('debugfs', '-R', 'blocks /upper/observation', volume).strip())
+        tool('debugfs', '-w', volume, input=(
+            f'journal_open -c -v 3\njournal_write -b {block} {published}\n'
+            'journal_close\nfeature orphan_present\n'))
+        payload = volume.read_bytes()
+        tail = b'outside partition 2'
+        disk.write_bytes(prefix + payload + tail)
+        with self.assertRaisesRegex(RuntimeError, 'requires recovery'):
+            offline_flows.ext4_offset(disk, geometry)
+        run = subprocess.run
+
+        def reject_replay(argv, **kwargs):
+            if argv[0] == 'e2fsck':
+                raise subprocess.CalledProcessError(4, argv)
+            return run(argv, **kwargs)
+
+        with (patch.object(offline_flows.subprocess, 'run', side_effect=reject_replay),
+              self.assertRaises(subprocess.CalledProcessError)):
+            offline_flows.replay_overlay_journal(disk, geometry, receipt)
+        self.assertEqual(disk.read_bytes(), prefix + payload + tail)
+        offline_flows.replay_overlay_journal(disk, geometry, receipt)
+        self.assertEqual(offline_flows.ext4_offset(disk, geometry), offset)
+        after = disk.read_bytes()
+        self.assertEqual((after[:offset], after[offset + size:]), (prefix, tail))
+        at = offset + block * 4096
+        self.assertEqual(after[at:at + 4096], published.read_bytes())
+        self.assertIn('recovering journal', receipt.read_text())
+        offline_flows.replay_overlay_journal(disk, geometry, receipt)
+        self.assertEqual(disk.read_bytes(), after)
+
     def test_geometry_probe_requires_overlay_and_positive_offset(self):
         helper = '''
 FIXTURE_MOUNT=$1
@@ -399,7 +461,7 @@ osi_rootfs_geometry() { PART_START=256; PART_SECTORS=512; }
         vm.launch.assert_called_once_with(control=True)
         vm.poweroff.assert_called_once_with()
         vm.stop.assert_called_once_with()
-        mount.assert_called_once_with(vm, clone, (1, 2, 3))
+        mount.assert_called_once_with(vm, clone, (1, 2, 3), replay_journal=True)
         verify.assert_called_once_with(b'Boot 1\n', b'Boot 1\nBoot 2\n', serving_pid='202', marker='boot-id 202',
                                        stamp_before='stamp', stamp_after='stamp')
         self.assertFalse(clone.exists())

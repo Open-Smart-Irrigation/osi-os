@@ -323,7 +323,7 @@ def cut_on_later_boot(vm):
     good = later_flows_state(vm)
     expected = good['digest'].encode(), b'image'
     vm.poweroff()
-    with offline_flows.mounted_overlay(vm, disk, geometry, writable=True) as upper:
+    with offline_flows.mounted_overlay(vm, disk, geometry, writable=True, replay_journal=True) as upper:
         stale = offline_flows.stage_offline_flows(upper, good)
         stamp = offline_flows.stamp_receipt(upper)
         log_before = offline_flows.upper_file(upper, offline_flows.LOG).read_bytes()
@@ -386,7 +386,8 @@ JS""")
 
 def main(argv=None, *, board='pi5', guest_class=None, memory=(4, 8), verify_board=None):
     ap=argparse.ArgumentParser(epilog='The later-boot flows cut requires fuse2fs with byte offset support, '
-                                       'fusermount3 and access to /dev/fuse inside the test slot.')
+                                       'fusermount3 and access to /dev/fuse inside the test slot. '
+                                       'Journal replay uses e2fsck and GNU dd on a scratch extent.')
     ap.add_argument('--candidate', type=Path)
     ap.add_argument('--candidate-sha256')
     ap.add_argument('--tools-revision', help='pinned Git commit of the emulator tools checkout')
