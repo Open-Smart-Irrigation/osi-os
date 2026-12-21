@@ -60,6 +60,8 @@ test ! -L /etc/osi-rootfs-grow-needs-resize'''
 GROWTH_COMPLETE = 'test -f /etc/osi-rootfs-grow.partitioned &&\n' + GROWTH_IDLE
 # What a guest wait raises when the guest ends under it.
 GUEST_LOST = (RuntimeError, TimeoutError, BrokenPipeError)
+# From the interrupted shell command to the end of QEMU. A Pi 4 guest has taken about 7 s.
+GROWTH_EXIT_SECONDS = 60
 
 
 def read_mbr(disk):
@@ -116,7 +118,7 @@ def accept_growth_reboot(vm, before, error):
         raise error
     # Serial EOF or a failed shell command can race the -no-reboot exit.
     try:
-        status = vm.process.wait(timeout=5)
+        status = vm.process.wait(timeout=GROWTH_EXIT_SECONDS)
     except subprocess.TimeoutExpired:
         status = None
     if status != 0:

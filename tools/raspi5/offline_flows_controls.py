@@ -141,7 +141,14 @@ class OfflineLaterBootControls:
                 serial.write_bytes(b'')
                 vm = Mock(work=work, private=False, direct_io=True)
                 vm.complete_serial.side_effect = serial.read_bytes
-                vm.process.wait.return_value = 1 if case == 'crash' else 0
+
+                def leave(timeout):
+                    # Shutdown goes on for seconds after it ended the readiness command.
+                    if timeout < 10:
+                        raise subprocess.TimeoutExpired('qemu', timeout)
+                    return 1 if case == 'crash' else 0
+
+                vm.process.wait.side_effect = leave
                 rows = {}
 
                 def run(label, check):
