@@ -1,7 +1,7 @@
 name: Doc Hygiene
 on:
   push:
-    branches: [ main ]
+    branches: [ main, foundation/1.0, edge/rewrite ]
   pull_request:
     types: [opened, edited, synchronize, reopened]
     branches: [ main ]
