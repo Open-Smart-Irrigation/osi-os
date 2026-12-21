@@ -2562,7 +2562,7 @@ sleep() { [ "$1" = 2 ] || exit 2; polls=$((polls + 1)); }
                         vm.verify_flows_receipt((DIGEST, b'image'))
 
     def test_upgrade_ending_without_marker_is_red(self):
-        vm = Mock()
+        vm = Mock(NODE_RED_INIT_TIMEOUT=None)
         vm.flows_receipt.return_value = (DIGEST, b'image')
         vm.command.return_value = (0, '')
         with (patch.object(upgrade_suite, 'checked', side_effect=['0.8.1', 'synthetic']),
@@ -2573,7 +2573,7 @@ sleep() { [ "$1" = 2 ] || exit 2; polls=$((polls + 1)); }
                 upgrade_suite.run(vm, '0.8.1', '0.8.3', cut_at=FLOWS_COMMITTED)
 
     def test_upgrade_mismatch_in_clone_prevents_recovery_start(self):
-        vm = Mock()
+        vm = Mock(NODE_RED_INIT_TIMEOUT=None)
         vm.flows_receipt.return_value = (DIGEST, b'image')
         vm.command.return_value = (None, (DIGEST, b'candidate'))
         vm.verify_cut_disk.side_effect = RuntimeError('disk differs before recovery')

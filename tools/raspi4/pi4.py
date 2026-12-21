@@ -92,6 +92,9 @@ class Pi4(Guest):
     # than the Pi 5's 420 s API wait allows, on a quiet host (0.8.4 re-take, Pi 4
     # run 2). This board gets the slow-boot budget #742 gave the 0.8.1 boot.
     API_WAIT_SECONDS = SLOW_BOOT_SECONDS
+    # The 0.9 candidate's Node-RED start took 90 s after deploy.sh's restart in
+    # this guest, against its default wait of 45 s (Upgrade 0.8.0, 21 Dec 2026).
+    NODE_RED_INIT_TIMEOUT = 180
 
     @staticmethod
     def load_boot(volume, work, dtmerge, *, quiet=False):

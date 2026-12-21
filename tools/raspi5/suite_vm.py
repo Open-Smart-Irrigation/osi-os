@@ -143,6 +143,9 @@ class Guest:
     # model ran past 420 s on a quiet host (0.8.4 re-take, Pi 4 run 2): its guest
     # class takes SLOW_BOOT_SECONDS (raspi4/pi4.py).
     API_WAIT_SECONDS = 420
+    # deploy.sh waits NODE_RED_INIT_TIMEOUT seconds (45 by default) for the
+    # boot node's completion line after its restart. None keeps that default.
+    NODE_RED_INIT_TIMEOUT = None
     # Boot waits noted on this guest by timed(), oldest first. The results line of
     # the case that ran them lists each once (acceptance.run_cases).
     waits = ()
