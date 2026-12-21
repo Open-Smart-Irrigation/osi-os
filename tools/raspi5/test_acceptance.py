@@ -2458,20 +2458,42 @@ sleep() { [ "$1" = 2 ] || exit 2; polls=$((polls + 1)); }
             self.assertIn('Case totals: 0 passed / 21 required', result)
 
     def test_first_boot_rejects_deployed_stamp(self):
-        vm = Mock()
+        vm = Mock(work=Path('/scratch'))
         vm.start.return_value = (DIGEST, b'deployed')
-        with self.assertRaisesRegex(RuntimeError, 'unexpected payload stamp'):
+        with (patch.object(acceptance.offline_flows, 'read_mbr'),
+              self.assertRaisesRegex(RuntimeError, 'unexpected payload stamp')):
             acceptance.cut_after_flows_patch(vm, True)
         vm.stop.assert_called_once_with(cut=True)
 
     def test_first_boot_never_restarts_original_after_an_uncommitted_disk(self):
-        vm = Mock()
+        vm = Mock(work=Path('/scratch'))
         vm.start.return_value = (DIGEST, b'image')
         vm.verify_cut_disk.side_effect = RuntimeError('disk differs before recovery')
-        with self.assertRaisesRegex(RuntimeError, 'differs before recovery'):
+        with (patch.object(acceptance.offline_flows, 'read_mbr'),
+              self.assertRaisesRegex(RuntimeError, 'differs before recovery')):
             acceptance.cut_after_flows_patch(vm, True)
         vm.start.assert_called_once_with(before_console=FLOWS_COMMITTED)
-        vm.verify_cut_disk.assert_called_once_with('factory', (DIGEST, b'image'))
+        vm.verify_cut_disk.assert_called_once_with('factory', (DIGEST, b'image'), inspect=unittest.mock.ANY)
+
+    def test_first_boot_requires_the_actual_cut_exit_even_after_growth(self):
+        vm = Mock()
+        vm.require_qemu_exit.side_effect = RuntimeError('QEMU ended before the cut')
+        with (patch.object(acceptance.offline_flows, 'start_factory', return_value=((DIGEST, b'image'), b'factory')),
+              self.assertRaisesRegex(RuntimeError, 'QEMU ended before the cut')):
+            acceptance.cut_after_flows_patch(vm, True)
+        self.assertEqual(vm.method_calls, [call.stop(cut=True), call.require_qemu_exit(-9)])
+
+    def test_first_boot_checks_growth_on_the_cut_clone_before_recovery(self):
+        vm, clone = Mock(work=Path('/scratch')), Mock()
+        vm.start.return_value = (DIGEST, b'image')
+        clone.command.return_value = (1, '')
+        vm.verify_cut_disk.side_effect = lambda _name, _receipt, *, inspect: inspect(clone)
+        with (patch.object(acceptance.offline_flows, 'read_mbr', side_effect=[b'original', b'grown']),
+              patch.object(acceptance.offline_flows, 'grew_to_disk_end', return_value=True),
+              self.assertRaisesRegex(RuntimeError, 'guest command returned 1')):
+            acceptance.cut_after_flows_patch(vm, True)
+        vm.start.assert_called_once_with(before_console=FLOWS_COMMITTED)
+        clone.command.assert_called_once_with(acceptance.offline_flows.GROWTH_COMPLETE, 90)
 
     def test_clone_detects_bytes_that_normal_startup_could_restore(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2893,11 +2915,11 @@ exit 1"""
                 return guests[-1]
             with (redirect_stdout(io.StringIO()), patch.object(acceptance, 'Guest', side_effect=make),
                   patch.object(acceptance, 'build_media'), patch.object(acceptance, 'ready') as ready,
-                  patch.object(acceptance, 'cut_after_flows_patch', return_value='ok'),
+                  patch.object(acceptance, 'cut_after_flows_patch', return_value='ok') as cut,
                   patch.object(acceptance, 'upgrade', side_effect=RuntimeError('stop after ready'))):
                 acceptance.run_cases(args, root, root, root, 'recovery', False)
         later_boot, upgrade_boot = guests[1], guests[2]
-        later_boot.start.assert_called_once_with()
+        self.assertIn(call(later_boot, False), cut.call_args_list)
         self.assertIn(unittest.mock.call(upgrade_boot, budget=SLOW_BOOT_SECONDS), ready.call_args_list)
 
     def test_customer_fixture_old_release_boots_get_the_slow_boot_budget(self):
@@ -2967,6 +2989,10 @@ exit 1"""
                     self.assertEqual(list(vm.receipts.iterdir()), [vm.receipts/'cmdline.txt'])
                 else:
                     self.assertEqual(serial.read_bytes(), b'boot log\nmarker\nafter marker and shutdown')
+                    self.assertEqual(vm.complete_serial(), serial.read_bytes())
+                    serial.write_bytes(b'shortened log')
+                    with self.assertRaisesRegex(RuntimeError, 'incomplete guest serial receipt'):
+                        vm.complete_serial()
 
     def test_failed_receipt_write_keeps_the_chunk_for_the_parser(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2978,10 +3004,14 @@ exit 1"""
             os.write(write, b'marker\n')
             with patch.object(vm, 'capture', side_effect=OSError('disk full')):
                 self.assertEqual(vm.expect(rb'marker\n', 5).group(0), b'marker\n')
+            vm.capture(b'next line\n')
             os.close(write)
+            vm.drain(vm.process)
             vm.process.stdout.close()
             self.assertIn("console receipt write failed: OSError('disk full')",
                           (vm.receipts/'harness-events.log').read_text())
+            with self.assertRaisesRegex(RuntimeError, 'incomplete guest serial receipt'):
+                vm.complete_serial()
 
     def test_serial_receipt_keeps_head_and_tail_with_a_marker(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2995,6 +3025,9 @@ exit 1"""
             self.assertEqual((vm.receipts/'qemu-1.serial').read_bytes(),
                              b'0123456789\n[osi-harness: 14 console bytes omitted after the first 10; '
                              b'last 6 follow]\nopqrst')
+            vm.serial_state()['eof'] = True
+            with self.assertRaisesRegex(RuntimeError, 'incomplete guest serial receipt'):
+                vm.complete_serial()
             vm.boots = 2
             vm.capture(b'next boot')
             self.assertEqual((vm.receipts/'qemu-2.serial').read_bytes(), b'next boot')

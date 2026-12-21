@@ -39,6 +39,84 @@ class OfflineLaterBootControls:
     def stage(self, **changes):
         return offline_flows.stage_offline_flows(self.upper, dict(self.good, **changes))
 
+    def test_factory_flows_boot_retries_only_one_proven_growth_exit(self):
+        work = self.upper.parent
+        disk = work/'sd.img'
+        serial = work/'qemu-1.serial'
+        marker = (b'a'*64, b'image')
+        original = bytearray(512)
+        struct.pack_into('<II', original, 454, 1, 1)
+        struct.pack_into('<II', original, 470, 2, 3)
+        original[440:444] = b'OSID'
+        original[510:] = b'\x55\xaa'
+        for case in ('legacy', 'growth', 'setup-command-interrupted', 'setup-prior-commit', 'live', 'nonzero',
+                     'unchanged', 'rewritten-id', 'short-growth', 'poweroff', 'prior-commit', 'incomplete-serial',
+                     'second-exit'):
+            with self.subTest(case=case):
+                disk.write_bytes(original + bytes(7 * 512))
+                serial.write_bytes(b'')
+                vm = Mock(work=work, receipts=work, private=False, direct_io=True, boots=1, waits=())
+                vm.complete_serial.side_effect = serial.read_bytes
+                if case == 'incomplete-serial':
+                    vm.complete_serial.side_effect = RuntimeError('incomplete guest serial receipt')
+                vm.process.wait.return_value = 1 if case == 'nonzero' else 0
+                if case == 'live':
+                    vm.process.wait.side_effect = subprocess.TimeoutExpired('qemu', 5)
+
+                def grow_disk():
+                    changed = bytearray(original)
+                    if case == 'growth':
+                        changed[467:470] = b'\x03\xff\xff'  # Parted recomputes the ending CHS address.
+                    struct.pack_into('<I', changed, 474, {'unchanged': 3, 'short-growth': 4}.get(case, 6))
+                    if case == 'rewritten-id':
+                        changed[440:444] = b'FAIL'
+                    with disk.open('r+b') as stream:
+                        stream.write(changed)
+
+                def boot(**_kwargs):
+                    if case == 'legacy' or (vm.start.call_count == 2 and case != 'second-exit'):
+                        return marker
+                    grow_disk()
+                    if case == 'poweroff':
+                        serial.write_bytes(b'reboot: Power down\n')
+                    if case == 'prior-commit':
+                        serial.write_bytes(b'node-red.init: committed flows.json digest=' + marker[0] + b' stamp=image\n')
+                    raise RuntimeError('guest serial closed')
+
+                if case in ('setup-command-interrupted', 'setup-prior-commit'):
+                    def command(script, _timeout):
+                        if vm.start.call_count == 1:
+                            grow_disk()
+                            if case == 'setup-prior-commit':
+                                serial.write_bytes(b'node-red.init: committed flows.json digest=' + marker[0]
+                                                   + b' stamp=image\n')
+                            return 1, ''
+                        if script == offline_flows.GEOMETRY:
+                            return 0, '2 6 65536'
+                        self.assertIn(offline_flows.BOOT_ONE_READY, script)
+                        return 0, ''
+
+                    vm.command.side_effect = command
+                    if case == 'setup-prior-commit':
+                        with self.assertRaisesRegex(RuntimeError, 'guest command returned 1'):
+                            offline_flows.start_factory(vm)
+                        vm.start.assert_called_once_with()
+                    else:
+                        self.assertEqual(offline_flows.start_factory(vm)[0], (2, 6, 65536))
+                        self.assertEqual(vm.start.call_count, 2)
+                    vm.require_qemu_exit.assert_called_once_with(0)
+                    continue
+                vm.start.side_effect = boot
+                if case in ('legacy', 'growth'):
+                    self.assertEqual(offline_flows.start_factory(vm, before_console=suite_vm.FLOWS_COMMITTED)[0], marker)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'guest serial closed|incomplete guest serial receipt'):
+                        offline_flows.start_factory(vm, before_console=suite_vm.FLOWS_COMMITTED)
+                self.assertEqual(vm.start.call_count, 2 if case in ('growth', 'second-exit') else 1)
+                if case in ('growth', 'second-exit'):
+                    vm.stop.assert_called_once_with()
+                    vm.require_qemu_exit.assert_called_once_with(0)
+
     def test_later_cut_checks_offset_support_before_opening_fuse(self):
         help_result = subprocess.CompletedProcess(['fuse2fs', '--help'], 1, b'-o offset=<bytes>\n')
         version_result = subprocess.CompletedProcess(['fusermount3', '--version'], 0)

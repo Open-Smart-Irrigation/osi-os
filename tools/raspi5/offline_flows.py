@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from boot_safety import LATER_FLOWS_JS, STALE_BROKER
-from suite_vm import FLOWS_COMMITTED, SLOW_BOOT_SECONDS, timed
+from suite_vm import FLOWS_COMMITTED, POWER_DOWN, SLOW_BOOT_SECONDS, timed
 from upgrade_suite import checked, wait_for_api
 
 
@@ -54,6 +54,67 @@ printf '%s %s %s\n' "$PART_START" "$PART_SECTORS" "$ROOT_OFFSET"
 STAMP = Path('etc/osi-bootstrap.done')
 LOG = Path('data/log/osi-system.log')
 LIVE = Path('srv/node-red/flows.json')
+GROWTH_IDLE = '''test ! -e /etc/osi-rootfs-grow-needs-resize &&
+test ! -L /etc/osi-rootfs-grow-needs-resize'''
+GROWTH_COMPLETE = 'test -f /etc/osi-rootfs-grow.partitioned &&\n' + GROWTH_IDLE
+
+
+def read_mbr(disk):
+    with disk.open('rb') as image:
+        return image.read(512)
+
+
+def grew_to_disk_end(disk, before, after):
+    # Parted changes the ending CHS address (467:470) and the sector count (474:478).
+    if (len(before) != 512 or len(after) != 512 or before[510:] != b'\x55\xaa'
+            or before[:467] != after[:467] or before[470:474] != after[470:474]
+            or before[478:] != after[478:]):
+        return False
+    start, old_sectors = struct.unpack_from('<II', before, 470)
+    sectors, = struct.unpack_from('<I', after, 474)
+    return start > 0 and 0 < old_sectors < sectors and (start + sectors) * 512 == disk.stat().st_size
+
+
+def factory_growth_check(disk, before):
+    after = read_mbr(disk)
+    if after == before:
+        return GROWTH_IDLE
+    if not grew_to_disk_end(disk, before, after):
+        raise RuntimeError('unexpected factory MBR change')
+    return GROWTH_COMPLETE
+
+
+def start_factory(vm, *, before_console=None):
+    """Follow at most one growth reboot before arming either fresh-card flows cut."""
+    disk = vm.work/'sd.img'
+    before = read_mbr(disk)
+
+    def boot():
+        if before_console is not None:
+            return vm.start(before_console=before_console)
+        vm.start()
+        return finish_first_boot(vm)
+
+    try:
+        return boot(), before
+    except (RuntimeError, TimeoutError, BrokenPipeError) as error:
+        if vm.process is None or vm.private or not vm.direct_io:
+            raise
+        # Serial EOF or a failed shell command can race the -no-reboot exit.
+        try:
+            status = vm.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            status = None
+        if status != 0:
+            raise
+        vm.stop()
+        vm.require_qemu_exit(0)
+        serial = vm.complete_serial()
+        if (re.search(POWER_DOWN, serial) or re.search(FLOWS_COMMITTED, serial)
+                or not grew_to_disk_end(disk, before, read_mbr(disk))):
+            raise
+        vm.note(f'factory growth: QEMU exit 0, partition 2 extended to disk end; resuming once ({error})')
+    return boot(), before
 
 
 def check_host_tools():
@@ -83,7 +144,7 @@ exit 1"""
         checked(vm, script, SLOW_BOOT_SECONDS)
     observed = checked(vm, GEOMETRY)
     if not re.fullmatch(r'[1-9][0-9]* [1-9][0-9]* [1-9][0-9]*', observed):
-        raise RuntimeError('missing Boot 1 overlay geometry')
+        raise RuntimeError('missing factory setup overlay geometry')
     return tuple(map(int, observed.split()))
 
 

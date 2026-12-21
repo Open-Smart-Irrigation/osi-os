@@ -284,7 +284,8 @@ logger() {{ :; }}
                         self.assertEqual(before_console, suite_vm.FLOWS_COMMITTED)
                         phase = 'cut'
                         return marker
-                    phase = 'recovery'
+                    if phase == 'cut':
+                        phase = 'recovery'
 
                 def stop(*, cut=False):
                     self.assertTrue(cut)
@@ -305,7 +306,9 @@ logger() {{ :; }}
                 vm.inspect_cut = lambda inspect: inspect(vm)
                 vm.flows_receipt = lambda: (marker[0], b'wrong-stamp') if (
                     phase == 'recovery' and fault == 'recovered-receipt') else marker
-                with (patch.object(offline_flows, 'finish_first_boot', return_value=(1, 2, 3)),
+                with (patch.object(offline_flows, 'read_mbr'),
+                      patch.object(offline_flows, 'finish_first_boot', return_value=(1, 2, 3)),
+                      patch.object(acceptance, 'checked'),
                       patch.object(offline_flows, 'mounted_overlay', side_effect=lambda *_a, **_kw: nullcontext(upper)),
                       patch.object(offline_flows, 'run_no_cut_control', side_effect=control),
                       patch.object(acceptance, 'later_flows_state', side_effect=state),
