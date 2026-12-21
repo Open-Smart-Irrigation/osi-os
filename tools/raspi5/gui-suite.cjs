@@ -72,11 +72,12 @@ async function main() {
     await input.waitFor();
     if (mode === 'open') {
       await input.fill(String(DURATION_MINUTES));
-      const button = input.locator('..').getByRole('button');
-      await button.click();
+      await input.locator('..').getByRole('button').click();
+      // The card only opens the confirmation dialog; its confirm button sends the command.
+      const confirm = page.getByRole('dialog').getByRole('button', { name: `Open for ${DURATION_MINUTES} min`, exact: true });
       const [response] = await Promise.all([
         page.waitForResponse(r => new URL(r.url()).pathname.toUpperCase() === ('/api/valve/'+eui).toUpperCase() && r.request().method() === 'POST'),
-        button.click()
+        confirm.click()
       ]);
       if (!response.ok()) throw Error('valve request failed');
       console.log('GUI submitted one-minute open');
