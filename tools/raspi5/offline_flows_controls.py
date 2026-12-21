@@ -78,7 +78,7 @@ class OfflineLaterBootControls:
                         return marker
                     grow_disk()
                     if case == 'poweroff':
-                        serial.write_bytes(b'reboot: Power down\n')
+                        serial.write_bytes(b'root@chirpstack-test:~# [  403.700635] reboot: Power down\r\n')
                     if case == 'prior-commit':
                         serial.write_bytes(b'node-red.init: committed flows.json digest=' + marker[0] + b' stamp=image\n')
                     raise RuntimeError('guest serial closed')
