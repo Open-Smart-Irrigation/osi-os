@@ -212,7 +212,7 @@ both pass.
 The images of `foundation/1.0` carry the Go runtime and no Node payload. Their tree differs from the 0.9 one in three ways, and each changes a step above:
 
 - `openwrt/` and `feeds/chirpstack-openwrt-feed` are tracked trees, not submodules. `make init` and `make update` cannot run: their submodule steps name the upstream repositories for both paths.
-- The Pi 5 overlay carries no Node payload. Six of the seven checks under Pre-Build Checks read it, or the parity of the two Node-RED profiles, and fail on this branch. See [Known red on foundation/1.0](#known-red-on-foundation10-and-why).
+- The Pi 5 overlay carries no Node payload. Six of the seven checks under Pre-Build Checks read it, or the parity of the two Node-RED profiles, and fail on this branch. See [Known red on foundation/1.0](#known-red-on-foundation10-and-why). Do not run `deploy.sh` or `scripts/deploy-bundle.sh` from this branch: 1.0 reaches a gateway on a fresh card (owner ruling, 6 December 2026), and 213 of the 231 Pi 5 files that `deploy.sh` names were removed.
 - The packages feed gets two Rust patches, and the toolchain needs LLVM 21.
 
 No 1.0 build has run yet. This section is written from the tree. The first build corrects it.
@@ -221,7 +221,7 @@ Targets, in this order: `full_raspberrypi_bcm27xx_bcm2712` (Pi 5), then `full_ra
 
 ### Before the build
 
-- **The Go side.** `edge/rewrite` is merged forward into `foundation/1.0` first. The image verifier's ninth check fails until it is. When that merge reports a modify/delete conflict under a path that `27632c3d` removed from `conf/full_raspberrypi_bcm27xx_bcm2712/files`, it resolves as the deletion. Any other conflict is a real one: it goes to the CTO and the Go lead, and nothing is built until it is settled.
+- **The Go side.** `edge/rewrite` is merged forward into `foundation/1.0` first. The first such merge is `dda592c6`; with it the image verifier passes 9 of 9. A build that takes newer Go code needs the merge again. When it reports a modify/delete conflict under a path that `27632c3d` removed from `conf/full_raspberrypi_bcm27xx_bcm2712/files`, it resolves as the deletion. Any other conflict is a real one: it goes to the CTO and the Go lead, and nothing is built until it is settled.
 - **The `osi-edge` binary.** Cross-compiled in a sealed run from the merged commit, with the Go lane's pinned toolchain: in `edge/go`, `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' ./cmd/osi-edge`. It stays outside the repository. Record its sha256 and its `go version -m` output with the build.
 - **The toolchain, after the 22 Dec 0.9 cut. The 0.9 builder image and its tag stay unchanged, and the sealed 0.9 tooling digest is re-checked afterwards.** The 1.0 build needs an LLVM of major 20 or later. Where the build runs: in the builder guest, as for 0.9, and there inside a container from the image `osi-image-builder`. The guest is Debian 13 (trixie), 13.7, and its own system has no LLVM. The 0.9 image is Debian stable at one package snapshot, `20260715T000000Z`, with LLVM 19 and a Rust 1.85.0 of its own. Debian 13 has no LLVM 20 package: its own are 22 in `trixie` main and 21 in `trixie-backports`.
 
@@ -300,7 +300,32 @@ All paths are from the repository root. Every command below runs inside the 1.0 
 
 ### Known red on foundation/1.0, and why
 
-On this branch these fail by design. Nobody fixes them by copying files into `bcm2709`. Six of the pre-build checks above: `verify-profile-parity.js`, which compares the Pi 5 profile with `bcm2709`, the old 32-bit profile that 1.0 does not build; `verify-chameleon-calibration.js`, which loads `osi-chameleon-helper` from the Pi 5 overlay's Node payload; `verify-strega-gen1.js`, which loads `osi-scope-helper` from it; `verify-communication-contract.js` and `check-mqtt-topics.sh`, which read the Pi 5 `flows.json`; and `verify-sync-flow.js`, which stops at the first file of that payload, `osi-rain/index.js`. Then `node --test scripts/test-tailscale-init.js`, 2 of 12: one test needs the Pi 5 and the `bcm2709` copies of the tailscale init to be identical, and the other asserts the 0.9 caller that `27632c3d` replaced. Then 96 of the lines of `node scripts/verify-test-inventory.js`, for workflow steps that run removed Node tests. The Pi 5 overlay carries no Node payload, and the Pi 4 image of 1.0 is `bcm2711`, whose `files/` is a link to the Pi 5's. All of these go to the Go-only layout commit on `edge/rewrite`: it removes `bcm2709` with its references renamed, retargets or removes the parity verifier, and updates the wording of `AGENTS.md`.
+Up to 2026-12-21 no workflow had run on `foundation/1.0` or `edge/rewrite`. Since then a push to `foundation/1.0` starts the hygiene scan (`doc-hygiene.yml`) and nothing else. The triggers of the other 20 workflows name only `main`, `master` and one old release branch, and a pull request into these branches starts nothing at all. The list below was measured by hand on 2026-12-21, at `dda592c6`, by running each step of the 21 workflows on a workstation. Of 367 steps, 238 fail because of what this branch is, 96 pass, 2 could not run there, and 31 were left out (package installs, pull-request steps, browsers, other shells).
+
+**Red by design, 226 steps.** The Pi 5 overlay carries no Node payload, and the Pi 4 image of 1.0 is `bcm2711`, whose `files/` is a link to the Pi 5's. Nobody fixes these by copying files into `bcm2709`.
+
+| Reason | Steps |
+|---|---|
+| The step reads a removed payload path: `flows.json`, an `osi-*` helper module or `chirpstack-bootstrap.js` | 179 |
+| The step runs a test file that was removed with the payload | 41 |
+| `verify-profile-parity.js` compares the Pi 5 profile with `bcm2709`, the 32-bit profile that 1.0 does not build | 4 |
+| `verify-test-inventory.js` and its test: 96 lines name removed test files. Another 19 lines are not by design, see below | 2 |
+
+Six of the pre-build checks above are among them: `verify-profile-parity.js`, `verify-chameleon-calibration.js`, `verify-strega-gen1.js`, `verify-communication-contract.js`, `check-mqtt-topics.sh` and `verify-sync-flow.js`. They go to the Go-only layout commit on `edge/rewrite`, which removes `bcm2709` with its references renamed, retargets or removes the parity verifier, and updates the wording of `AGENTS.md`.
+
+**Red, and not by design, 12 steps.** What they test is still in 1.0, and the check was not adapted when its surroundings changed:
+
+- `test-chirpstack-log-capture.js`: `chirpstack.init` now reads the API secret from UCI, and the test's stand-in does not know that key.
+- `web/farm-sim`, three steps: it imports `et0`, `crop-kc` and `zone-env` from the removed payload, so it cannot be built here.
+- `tools/raspi5/test_acceptance.py` and `tools/raspi4/test_acceptance.py`: the emulator suites look for `updated_bootstrap_verified()` in `osi-bootstrap`. The 1.0 script has no such function, so the suites cannot accept a 1.0 image yet.
+- `test-image-boot-growth.js`, 40 of 203 cases: they read `etc/init.d/osi-db-integrity`, which was removed.
+- `test-osi-identityd.sh` reads `openwrt/osi-os.config`, removed with the move to 24.10.7.
+- The inventory workflow's step 10, 1 of 28 tests: it reads `98_osi_node_red_seed`, which was removed.
+- `test-deploy-gateway-setup.js`, 5 of 36: they test the 0.9 caller of the bootstrap, which `27632c3d` replaced.
+- `test-deploy-gateway-commands.js`, `test-tailscale-init.js` and `test-deploy-tailscale-init.js`, two steps: `deploy.sh` pins the 0.9 tailscale init by hash, and `27632c3d` changed a comment in that file.
+
+The 19 remaining inventory lines name tests under `edge/harness` and `edge/package/test` that no workflow runs. They are red on `edge/rewrite` too. No workflow runs a Go test either.
+
 ## Troubleshooting
 
 ### `quilt: command not found`
