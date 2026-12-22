@@ -2044,13 +2044,13 @@ run_limited() (
     rl_pid=$!
     (
         # Until the sleep starts, $! is still the command.
-        trap '[ "$!" = "$rl_pid" ] || kill -9 "$!"; exit 0' TERM
+        trap '[ "$!" = "$rl_pid" ] || kill -9 "$!"; wait; exit 0' TERM
         sleep "$rl_secs" &
         wait "$!"
         kill -9 "$rl_pid"
     ) >/dev/null &
     rl_watch=$!
-    trap 'kill -9 "$rl_pid"; kill "$rl_watch"; exit 1' HUP INT TERM
+    trap 'kill -9 "$rl_pid"; kill "$rl_watch"; wait; exit 1' HUP INT TERM
     rl_rc=0
     wait "$rl_pid" || rl_rc=$?
     kill "$rl_watch" || true
