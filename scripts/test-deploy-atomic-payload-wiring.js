@@ -258,7 +258,7 @@ test('schema-init completion is required before the bounded /gui health gate', (
   const checkStart = indexOf('check_node_red_start() {');
   const checkEnd = deploy.indexOf('\n}\n', checkStart);
   const check = deploy.slice(checkStart, checkEnd);
-  assert.ok(check.indexOf('sync-init: schema init complete') < check.indexOf('wait_for_node_red_health'),
+  assert.ok(check.indexOf('nrs_complete=1') < check.indexOf('wait_for_node_red_health'),
     'schema-init completion must be checked before /gui readiness');
   const healthHelper = deploy.slice(indexOf('wait_for_node_red_health() {'), indexOf('# node-red health wait end'));
   assert.ok(healthHelper.indexOf('node_red_state="$(node_red_service_state)"') < healthHelper.indexOf('127.0.0.1:1880/gui'),
