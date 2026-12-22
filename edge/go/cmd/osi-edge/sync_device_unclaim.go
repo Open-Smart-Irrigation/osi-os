@@ -63,7 +63,12 @@ func applyDeviceUnclaimTx(ctx context.Context, tx *farmConn, input jsvalue.Value
 			if key, ok := normalizeValveDispatchEUI(eui); ok {
 				replayKeys = append(replayKeys, key)
 			}
-			return jsvalue.Obj(p("replayed", jsvalue.Bool(true)), p("device", device), p("changed_policies", jsvalue.Arr()), p("clears", jsvalue.Arr()), p("valve_euis", historyStrings(replayKeys))), nil
+			preserved, err := pendingRemovalTx(ctx, tx, device)
+			if err != nil {
+				return zero, err
+			}
+			return jsvalue.Obj(p("replayed", jsvalue.Bool(true)), p("device", device), p("changed_policies", jsvalue.Arr()), p("clears", jsvalue.Arr()), p("valve_euis", historyStrings(replayKeys)),
+				p("preservedRemoval", jsvalue.Bool(preserved))), nil
 		}
 		refusal := scheduleRefusal(409, "version_conflict", "device version conflicts with current state")
 		if next < current {
@@ -76,6 +81,34 @@ func applyDeviceUnclaimTx(ctx context.Context, tx *farmConn, input jsvalue.Value
 		return zero, missing()
 	}
 	return mutateUnclaimTx(ctx, tx, device, gateway, next, now, held, !local)
+}
+
+// pendingRemovalTx is lifecycle.js pendingRemovalTx (#877): the valve is
+// already detached and its removal clear is still pending. A duplicate can
+// replay a version or advance it; either keeps the pending revision out of
+// the send list and out of a second cancellation flush.
+func pendingRemovalTx(ctx context.Context, tx *farmConn, device jsvalue.Value) (bool, error) {
+	if device.Get("type_id").MustString() != valveType || nullish(device.Get("user_id")).Kind != jsvalue.Null ||
+		nullish(device.Get("irrigation_zone_id")).Kind != jsvalue.Null {
+		return false, nil
+	}
+	control, err := loadValveControl(ctx, tx, jsvalue.Upper(device.Get("deveui").MustString()))
+	if err != nil {
+		return false, err
+	}
+	// store.js conditionalControl parses before the check: a malformed
+	// control fails the unclaim, it is never a pending removal to keep.
+	if err := validatePlanControl(control); err != nil {
+		return false, err
+	}
+	clear := control.Get("lifecycle_clear")
+	bound := clear.Get("device")
+	readiness := control.Get("readiness").Get("state")
+	return control.Get("mode").MustString() == "LIFECYCLE_CLEAR" && clear.Kind == jsvalue.Object &&
+		clear.Get("state").Kind == jsvalue.String && clear.Get("state").MustString() == "PENDING" &&
+		bound.Kind == jsvalue.Object && nullish(bound.Get("user_id")).Kind == jsvalue.Null &&
+		nullish(bound.Get("irrigation_zone_id")).Kind == jsvalue.Null &&
+		!(readiness.Kind == jsvalue.String && (readiness.MustString() == "READY" || readiness.MustString() == "INVALID")), nil
 }
 
 func liveUnclaimDevice(ctx context.Context, tx *farmConn, eui string) (jsvalue.Value, error) {
@@ -131,9 +164,21 @@ func mutateUnclaimTx(ctx context.Context, tx *farmConn, device, gateway jsvalue.
 		changed = append(changed, policyID)
 	}
 	cleared := 0
-	if valve {
-		if err := supersedeMembershipClear(ctx, tx, eui, at, "device_membership_changed"); err != nil {
+	// #877: only an unclaim that detaches this valve is a removal; repeating
+	// it on a valve that is already detached adds no second deactivate, and
+	// a pending removal is kept.
+	duplicate := valve && nullish(device.Get("user_id")).Kind == jsvalue.Null && nullish(device.Get("irrigation_zone_id")).Kind == jsvalue.Null
+	pendingRemoval := false
+	if duplicate {
+		if pendingRemoval, err = pendingRemovalTx(ctx, tx, device); err != nil {
 			return zero, err
+		}
+	}
+	if valve {
+		if !pendingRemoval {
+			if err := supersedeMembershipClear(ctx, tx, eui, at, "device_membership_changed"); err != nil {
+				return zero, err
+			}
 		}
 		// The policy rows are already tombstones. Only the remaining live
 		// schedules can be retired here, including fixed and one-time rows.
@@ -165,7 +210,18 @@ func mutateUnclaimTx(ctx context.Context, tx *farmConn, device, gateway jsvalue.
 	// Bind each revision to the first conditional schedule of that valve,
 	// including schedules left on an already zoneless valve.
 	var clears []jsvalue.Value
-	for _, group := range groupMembershipRetirements(rows) {
+	// The unclaimed valve is always listed, as in retiredByEui, so its EUI is
+	// checked even when nothing is left to clear.
+	groups := groupMembershipRetirements(rows)
+	if valve {
+		index := slices.IndexFunc(groups, func(group membershipRetirement) bool { return group.eui == eui })
+		if index < 0 {
+			index = len(groups)
+			groups = append(groups, membershipRetirement{eui: eui})
+		}
+		groups[index].removal = !duplicate
+	}
+	for _, group := range groups {
 		id := jsvalue.Nil()
 		for _, row := range rows {
 			if jsvalue.Upper(row.Get("device_eui").MustString()) == group.eui && row.Get("condition_policy_uuid").Truthy() {
@@ -186,5 +242,9 @@ func mutateUnclaimTx(ctx context.Context, tx *farmConn, device, gateway jsvalue.
 	if err != nil {
 		return zero, err
 	}
-	return jsvalue.Obj(p("device", saved), p("changed_policies", jsvalue.Arr(changed...)), p("clears", jsvalue.Arr(clears...)), p("schedules_cleared", jsvalue.Num(float64(cleared))), p("valve_euis", historyStrings(slices.Sorted(maps.Keys(keys))))), nil
+	preserved := pendingRemoval && !slices.ContainsFunc(clears, func(clear jsvalue.Value) bool {
+		return upperTrim(clear.Get("device_eui").MustString()) == eui
+	})
+	return jsvalue.Obj(p("device", saved), p("changed_policies", jsvalue.Arr(changed...)), p("clears", jsvalue.Arr(clears...)),
+		p("preservedRemoval", jsvalue.Bool(preserved)), p("schedules_cleared", jsvalue.Num(float64(cleared))), p("valve_euis", historyStrings(slices.Sorted(maps.Keys(keys))))), nil
 }

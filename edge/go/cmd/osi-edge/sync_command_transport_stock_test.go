@@ -28,6 +28,17 @@ func stockClearList(flush bool) []string {
 	return calls
 }
 
+// stockRemovalList is the removal of a programmed GEN1 valve (#877): the
+// scheduler deactivate (fPort 21, ASCII '2') first, then the weekday clears.
+func stockRemovalList(flush bool) []string {
+	calls := stockClearList(flush)
+	at := 0
+	if flush {
+		at = 2
+	}
+	return slices.Insert(calls, at, "enqueue 21 32")
+}
+
 func stockCalls(t *testing.T, radio *stockRadio, want []string) {
 	t.Helper()
 	if calls := radio.take(); !slices.Equal(calls, want) {
@@ -79,8 +90,8 @@ func TestSyncPendingStockUnclaimTransport(t *testing.T) {
 		calls       []string
 		reason, exp string
 	}{
-		{false, stockClearList(true), "valve_cleanup_clearing_scheduled", "none"},
-		{true, append([]string{"get " + membershipValve, "flush " + membershipValve}, stockClearList(false)...),
+		{false, stockRemovalList(true), "valve_cleanup_clearing_scheduled", "none"},
+		{true, append([]string{"get " + membershipValve, "flush " + membershipValve}, stockRemovalList(false)...),
 			"valve_cleanup_clearing_scheduled: clear_waits_for: SKIPPED_ACTIVE_OWNER; queued_open_may_have_been_sent", "PENDING_OBSERVATION"},
 	} {
 		h := newUnclaimRig(t, true)
@@ -91,7 +102,7 @@ func TestSyncPendingStockUnclaimTransport(t *testing.T) {
 		published := stockPoll(h.cycleRig, unclaimItem(91, unclaimValve))
 		stockCalls(t, radio, tc.calls)
 		h.check("SELECT result||' '||json_extract(result_detail,'$.reason')||' '||json_extract(result_detail,'$.valveCleanup.clearing_downlinks_sent')||' '||json_extract(result_detail,'$.valveCleanup.whole_queue_flushed') FROM applied_commands WHERE command_id='91'",
-			"APPLIED "+tc.reason+" 7 1")
+			"APPLIED "+tc.reason+" 8 1")
 		h.check(pendingAck("91"), jwrDB(t, h.b, "SELECT result_detail FROM applied_commands WHERE command_id='91'"))
 		h.check("SELECT IFNULL(group_concat(reconciliation_state),'none') FROM valve_actuation_expectations", tc.exp)
 		h.check(stockReadiness, "LIFECYCLE_CLEAR PENDING awaiting_clear_ack")

@@ -82,8 +82,9 @@ func (b *backend) postCommitEdit(ctx context.Context, e *policyEdit) []string {
 // unclaimValveWork calls both under the write gate and the valve writers
 // the commit held. Both run on the lazy radio: the local routes pass
 // push.lazyTransport (routes.js unclaimTransport) and the cloud adapter its
-// client or the unavailableTransport stand-in, whose calls all reject, so
-// without a client config each call fails instead of being skipped.
+// client or the unavailableTransport stand-in. Without a client config
+// (#877, f7466016: ensure() answers false) the clear attempts nothing and
+// the cancel attempts nothing when an open still needs the queue.
 func (b *backend) unclaimCleanup(a scheduleCommandAdapter) unclaimCleanupAdapter {
 	ctx := context.WithoutCancel(context.Background())
 	return unclaimCleanupAdapter{scheduleCommandAdapter: a,
@@ -140,6 +141,17 @@ func (b *backend) cancelForUnclaim(ctx context.Context, eui string, now time.Tim
 	}
 	if len(active) == 0 {
 		return empty("none_active", jsvalue.Nil(), nil), nil
+	}
+	// #877: a client that cannot be built (lazyTransport ensure()) attempts
+	// nothing when an open still needs the queue.
+	if slices.ContainsFunc(active, func(row cancellableValve) bool { return row.state != "OBSERVED_RUNNING" }) &&
+		chirpstackClientConfigError() != nil {
+		results := make([]jsvalue.Value, 0, len(active))
+		for _, row := range active {
+			results = append(results, jsvalue.Obj(p("expectation_id", str(row.id)), p("outcome", str("not_attempted")),
+				p("error", str("transport_unavailable"))))
+		}
+		return empty("not_attempted", str("transport_unavailable"), results), nil
 	}
 	var results, collateral []jsvalue.Value
 	flushed := false

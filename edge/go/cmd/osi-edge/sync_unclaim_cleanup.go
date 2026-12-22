@@ -62,7 +62,8 @@ func holdsValveWriter(held map[string]struct{}, eui string) bool {
 func (b *backend) unclaimValveWork(held map[string]struct{}, mutation jsvalue.Value, a unclaimCleanupAdapter, release func()) (valve bool, flight jsvalue.Value, results []jsvalue.Value) {
 	defer release()
 	device := mutation.Get("device")
-	valve = upperTrim(device.Get("type_id").MustString()) == valveType
+	// #877: a preserved pending removal gets no second cancellation.
+	valve = upperTrim(device.Get("type_id").MustString()) == valveType && !mutation.Get("preservedRemoval").Truthy()
 	if valve {
 		eui := upperTrim(device.Get("deveui").MustString())
 		err := errValveWriterExpansion
@@ -146,7 +147,8 @@ func finalUnclaimAck(prior, flight jsvalue.Value, results []jsvalue.Value) jsval
 			} else if isTrue(flush.Get("ok")) {
 				flushed = true
 			}
-			if failed == "" && (r.Get("transport_uncertain").Truthy() || dispatchText(ready.Get("state")) == "FAILED") {
+			unavailable := r.Get("pending").Truthy() && dispatchText(r.Get("reason")) == "transport_unavailable"
+			if failed == "" && (r.Get("transport_uncertain").Truthy() || dispatchText(ready.Get("state")) == "FAILED" || unavailable) {
 				failed = "clear_send_pending: " + commandFirst(r.Get("reason"), ready.Get("reason"), str("retry")).MustString()
 			}
 		}

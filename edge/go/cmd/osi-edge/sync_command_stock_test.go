@@ -115,17 +115,19 @@ func TestSyncPendingStockFan(t *testing.T) {
 }
 
 // An ordinary valve unclaim commits. Without a ChirpStack client the
-// lifecycle adapter's stand-in transport fails each call: no actuation to
-// cancel, and the clear records a failed flush with nothing sent
-// (routes.js unavailableTransport, push.js sendPreparedLifecycleClearLocked).
+// lifecycle adapter's stand-in transport answers ensure() false: no
+// actuation to cancel, and the clear attempts nothing; its rows stay
+// unattempted for the valve tick (#877: routes.js unavailableTransport,
+// push.js sendPreparedLifecycleClearLocked).
 func TestSyncPendingStockUnclaim(t *testing.T) {
 	h := newUnclaimRig(t, true)
 	published := stockPoll(h.cycleRig, unclaimItem(91, unclaimValve))
-	reason := "valve_cleanup_clearing_scheduled: clear_send_pending: flush_failed"
+	reason := "valve_cleanup_clearing_scheduled: clear_send_pending: transport_unavailable"
 	h.check("SELECT result||' '||json_extract(result_detail,'$.reason')||' '||json_extract(result_detail,'$.valveCleanup.final')||' '||json_extract(result_detail,'$.valveCleanup.clearing_downlinks_sent')||' '||json_extract(result_detail,'$.valveCleanup.in_flight_cancel') FROM applied_commands WHERE command_id='91'", "APPLIED "+reason+" 1 0 none_active")
 	h.check(pendingAck("91"), jwrDB(t, h.b, "SELECT result_detail FROM applied_commands WHERE command_id='91'"))
 	h.check("SELECT user_id IS NULL FROM devices WHERE deveui='"+membershipValve+"'", "1")
-	h.check("SELECT count(*)>0 AND sum(state='QUEUED')=count(*) FROM valve_schedule_pushes", "1")
+	h.check("SELECT count(*)>0 AND sum(state='QUEUED' AND json_extract(transport_json,'$.phase') IS NULL)=count(*) FROM valve_schedule_pushes", "1")
+	h.check(stockReadiness, "LIFECYCLE_CLEAR PENDING awaiting_clear_ack")
 	if len(published) != 1 || !strings.Contains(published[0], reason) {
 		t.Fatal(published)
 	}

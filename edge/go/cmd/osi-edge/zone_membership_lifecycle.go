@@ -61,6 +61,10 @@ type membershipZone struct {
 type membershipRetirement struct {
 	eui string
 	ids []jsvalue.Value
+	// removal marks the STREGA valve a device_unclaim detaches (#877): its
+	// clear starts with the scheduler deactivate, and is the deactivate
+	// alone when no schedule row exists.
+	removal bool
 }
 
 type membershipDrift struct{ required map[string]struct{} }
@@ -462,6 +466,8 @@ func supersedeMembershipClear(ctx context.Context, tx *farmConn, eui, at, reason
 
 // prepareMembershipClears is prepareValveClearTx for each retired valve. A
 // valve that still has a live fixed or other-policy schedule is left alone.
+// The EUI is checked first; a valve with no schedule and no removal then
+// gets no clear.
 func prepareMembershipClears(ctx context.Context, tx *farmConn, retired []membershipRetirement,
 	policyID jsvalue.Value, now time.Time) ([]jsvalue.Value, error) {
 	var clears []jsvalue.Value
@@ -485,6 +491,9 @@ func prepareMembershipClears(ctx context.Context, tx *farmConn, retired []member
 		if err != nil {
 			return nil, err
 		}
+		if len(valve.ids) == 0 && len(live) == 0 && !valve.removal {
+			continue
+		}
 		if slices.ContainsFunc(live, func(row jsvalue.Value) bool {
 			under := row.Get("condition_policy_uuid")
 			return under.Kind != jsvalue.String || under.MustString() != policyID.MustString()
@@ -498,7 +507,8 @@ func prepareMembershipClears(ctx context.Context, tx *farmConn, retired []member
 		if binding.Kind != jsvalue.Object {
 			return nil, scheduleRefusal(500, "lifecycle_binding_missing", "lifecycle_binding_missing")
 		}
-		control, err := prepareLifecyclePlanClear(ctx, tx, valve.eui, binding, "lifecycle_clear", now)
+		control, err := prepareLifecycleClear(ctx, tx, valve.eui, binding, "lifecycle_clear", now,
+			valve.removal, len(valve.ids) > 0 || len(live) > 0)
 		if err != nil {
 			return nil, err
 		}

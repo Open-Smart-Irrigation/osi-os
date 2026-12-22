@@ -94,13 +94,16 @@ func TestSyncUnclaimCommandValve(t *testing.T) {
 	h.check("SELECT decision_reason FROM irrigation_occurrences", "device_unclaimed")
 }
 
+// #877: without a stored schedule the removal is the scheduler deactivate
+// alone, so the outcome is clearing_scheduled.
 func TestSyncUnclaimCommandNoPlan(t *testing.T) {
 	h := newUnclaimRig(t, false)
 	ack := h.deliver(unclaimItem(91, `{"dev_eui":"A840410000000001","sync_version":4}`), "APPLIED")
-	jwrWant(t, ack, `"valve_cleanup_no_plan_to_clear"`, "detail")
+	jwrWant(t, ack, `"valve_cleanup_clearing_scheduled"`, "detail")
 	jwrWant(t, ack, "false", "valveCleanup", "final")
 	jwrWant(t, ack, "0", "valveCleanup", "schedules_cleared")
-	h.check("SELECT count(*) FROM valve_schedule_pushes", "0")
+	jwrWant(t, ack, "true", "valveCleanup", "may_still_hold_plan")
+	h.check("SELECT group_concat(purpose||':'||fport||':'||payload_hex) FROM valve_schedule_pushes", "SCHEDULER_STATUS:21:32")
 }
 
 func TestSyncUnclaimCommandReplay(t *testing.T) {
@@ -112,8 +115,11 @@ func TestSyncUnclaimCommandReplay(t *testing.T) {
 	h.check(unclaimFreeRow, `[1,null,"0016C001F1000001",1]`)
 	second := h.deliver(strings.Replace(raw, ":91,", ":92,", 1), "APPLIED")
 	jwrWant(t, second, "false", "duplicate")
+	// #877: the same-version replay keeps the pending removal.
 	jwrWant(t, second, "true", "valveCleanup", "final")
-	jwrWant(t, second, `"no_plan_to_clear"`, "valveCleanup", "outcome")
+	jwrWant(t, second, `"clearing_scheduled"`, "valveCleanup", "outcome")
+	jwrWant(t, second, "true", "valveCleanup", "may_still_hold_plan")
+	jwrWant(t, second, "0", "valveCleanup", "clearing_downlinks_sent")
 	h.check("SELECT count(*) FROM applied_commands WHERE effect_key='ordinary'", "2")
 	h.check("SELECT count(*) FROM sync_outbox", count)
 	if len(h.mutations) != 1 {

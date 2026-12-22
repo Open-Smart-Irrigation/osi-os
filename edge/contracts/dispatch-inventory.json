@@ -5652,7 +5652,7 @@
           "what": "The lifecycle binding's retired and live schedule lists are sorted with lifecycleScheduleSort (a stable String.prototype.localeCompare sort): of two schedule_uuid equal but for case the lower-case one comes first",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:94",
           "jsExcerpt": "function lifecycleScheduleSort(a, b) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:279",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:305",
           "goExcerpt": "const order = \" ORDER BY schedule_uuid COLLATE NOCASE, schedule_uuid DESC\"",
           "order": 6,
           "probe": "edge/harness/scenarios/r5-conn-lifecycle-case.json#managed-pause",
@@ -5661,7 +5661,7 @@
           "note": "COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). Since the mutation triage the lists are sorted as ICU's localeCompare: ignorable NUL and BOM, punctuation before digits, digits before letters (probe r6-mut-lifecycle-collation). Since the ICU parity task the comparator is internal/jscollate (the gateway's small ICU 75.1, CLDR 45 root: radical-stroke Han, Unicode 15.1 symbols, canonical equivalence; probe r7-icu-lifecycle-collation, RED with golang.org/x/text/collate). Two ids that collate equal keep the SQL order, where Node-RED keeps its query's row order.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:456",
+              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:563",
               "excerpt": "func lifecycleScheduleSort(rows []jsvalue.Value) {"
             }
           ]
@@ -5671,7 +5671,7 @@
           "what": "lifecycleScheduleSort's localeCompare order for schedule_uuid text outside the UUID alphabet (a leading NUL, punctuation, digits against letters)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:94",
           "jsExcerpt": "function lifecycleScheduleSort(a, b) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:456",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:563",
           "goExcerpt": "func lifecycleScheduleSort(rows []jsvalue.Value) {",
           "probe": "edge/harness/scenarios/r6-mut-lifecycle-collation.json#managed-pause",
           "finding": "mutation-triage-lifecycle-collation",
@@ -7140,27 +7140,32 @@
           ],
           "status": "ok",
           "finding": "item 5 (cloud pending-command dispatch)",
-          "note": "Item 6b passes the lazy radio from schedule create, plan/resend and the bridge's RESEND_VALVE_PLAN, as 0.9's valve API lazyTransport and the bridge stand-in. Their no-client answer is the failed flush (503 transport_uncertain with details.error {code: transport_unavailable}, FAILED flush_failed, stored intent), and the next valve tick with a config flushes again and sends the clears once. A skipped flush on these conditional routes needs an observation that is not an active conflict; no such fixture was found (the conflict check comes first), so the lazy frames are proved on the policy path (TestPolicyParityUnavailableTransport) and, for plan/resend, on a lifecycle clear behind an active owner (TestValve6bResendLifecycleNoClient). The valve tick stays strict.",
+          "note": "Item 6b passes the lazy radio from schedule create, plan/resend and the bridge's RESEND_VALVE_PLAN, as 0.9's valve API lazyTransport and the bridge stand-in. Their no-client answer is the failed flush (503 transport_uncertain with details.error {code: transport_unavailable}, FAILED flush_failed, stored intent), and the next valve tick with a config flushes again and sends the clears once. A skipped flush on these conditional routes needs an observation that is not an active conflict; no such fixture was found (the conflict check comes first), so the lazy frames are proved on the policy path (TestPolicyParityUnavailableTransport). A lifecycle clear on plan/resend follows f7466016 (#878): without a client config nothing is attempted, the answer is 503 transport_unavailable with the pending result and the rows wait for the valve tick (TestValve6bResendLifecycleNoClient). The valve tick stays strict.",
           "effect": "enqueue"
         },
         {
           "id": "lifecycle-clear",
-          "what": "Unclaim sends the prepared lifecycle clear only while its revision holds; it runs on the lazy radio (the cloud adapter's client or its unavailableTransport stand-in), so without a ChirpStack client config the flush fails: FAILED flush_failed with the stored intent, which the valve tick replays once a config appears",
+          "what": "Unclaim sends the prepared lifecycle clear only while its revision holds; the removal of a STREGA valve puts the scheduler deactivate (fPort 21, '2') first (#878). Without a ChirpStack client config nothing is attempted (f7466016 sendPreparedLifecycleClearLocked): pending transport_unavailable with attempted 0, rows left unattempted, which the valve tick sends once a config appears",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:704",
           "jsExcerpt": "async function sendPreparedLifecycleClearLocked({ db, deviceEui, revision, transport, now, warn } = {}) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:488",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:595",
           "goExcerpt": "func (b *backend) sendPreparedLifecycleClear(",
           "order": 8,
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncPendingStockUnclaimTransport",
             "go:edge/go/cmd/osi-edge#TestSyncPendingStockUnclaim",
             "go:edge/go/cmd/osi-edge#TestValve6bCloudUnclaimNoClient",
-            "go:edge/go/cmd/osi-edge#TestValve6bHeldClearNoClient"
+            "go:edge/go/cmd/osi-edge#TestValve6bHeldClearNoClient",
+            "go:edge/go/cmd/osi-edge#TestValve878UnknownNotReplayed",
+            "go:edge/go/cmd/osi-edge#TestValve878ProvenRejection",
+            "go:edge/go/cmd/osi-edge#TestValve878RecoveryFrameSet",
+            "go:edge/go/cmd/osi-edge#TestValve878CloudDuplicate",
+            "go:edge/go/cmd/osi-edge#TestValve878MalformedPending"
           ],
           "status": "ok",
           "finding": "item 5 (cloud pending-command dispatch)",
           "effect": "flush",
-          "note": "Item 6b: the same shared 0.9/Go recovery limit as device-delete valve-clear-enqueue (https://github.com/Open-Smart-Irrigation/osi-os/issues/877) applies to a lifecycle clear on the cloud UNCLAIM and on plan/resend (TestValve6bResendLifecycleNoClient): frames left UNKNOWN are not sent again."
+          "note": "The fix for https://github.com/Open-Smart-Irrigation/osi-os/issues/877 shipped as #878 (f7466016). Its recovery limit applies to the cloud UNCLAIM and to plan/resend: a frame left UNKNOWN is never sent again. plan/resend and RESEND_VALVE_PLAN go through retryLifecycleClear (push.js): when nothing is left to send and a frame has no known outcome, the answer is 503 transport_uncertain with attempted 0 (TestValve878UnknownNotReplayed); when every frame was accepted it stays 202. Only a proven pre-acceptance refusal is rebuilt, as one new revision with the same frame set: at once by plan/resend, after 30 min by the valve tick (TestValve878ProvenRejection, TestValve878RecoveryFrameSet). A cloud UNCLAIM that repeats a pending removal with a later version only advances the version: no cancel, flush or frame (TestValve878CloudDuplicate). A malformed stored control makes it FAILED_RETRYABLE with everything rolled back (TestValve878MalformedPending)."
         },
         {
           "id": "policy-transport",
@@ -7177,7 +7182,8 @@
           ],
           "status": "ok",
           "finding": "item 5 (cloud pending-command dispatch)",
-          "effect": "enqueue"
+          "effect": "enqueue",
+          "note": "#878 (f7466016) adds a pending transport_unavailable and an unresolved transport_uncertain case to transportFailure. Only a lifecycle clear returns them; the policy revision goes through sendPreparedRevision, which is unchanged."
         },
         {
           "id": "r1-authorized-frame",
@@ -9702,7 +9708,7 @@
           "what": "Assign sets irrigation_zone_id (and an empty gateway EUI) and bumps sync_version",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:590",
           "jsExcerpt": "await tx.run('UPDATE devices SET irrigation_zone_id=?, gateway_device_eui=COALESCE(?,gateway_device_eui), updated_at=?, sync_version=? WHERE UPPER(deveui)=UPPER(?) AND deleted_at IS NULL', [targetState.zone.id, input.gatewayDeviceEui || input.gateway_device_eui || null, at, requestedSyncVersion(input, current), deviceEui]);",
-          "go": "edge/go/cmd/osi-edge/zone_membership_lifecycle.go:275",
+          "go": "edge/go/cmd/osi-edge/zone_membership_lifecycle.go:279",
           "goExcerpt": "_, err := tx.ExecContext(ctx, `UPDATE devices SET irrigation_zone_id=?,",
           "order": 1,
           "effect": "outbox",
@@ -9715,7 +9721,7 @@
           "what": "Unassign clears irrigation_zone_id and bumps sync_version",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:585",
           "jsExcerpt": "await tx.run(`UPDATE devices SET ${fields}, updated_at=?, sync_version=? WHERE UPPER(deveui)=UPPER(?) AND deleted_at IS NULL`, params);",
-          "go": "edge/go/cmd/osi-edge/zone_membership_lifecycle.go:267",
+          "go": "edge/go/cmd/osi-edge/zone_membership_lifecycle.go:271",
           "goExcerpt": "_, err := tx.ExecContext(ctx, `UPDATE devices SET irrigation_zone_id=NULL,updated_at=?,sync_version=?",
           "order": 2,
           "effect": "outbox",
@@ -9962,10 +9968,10 @@
         },
         {
           "id": "unclaim",
-          "what": "Unclaim clears user_id, irrigation_zone_id and sets the gateway EUI with a sync_version bump; plan and schedules retired; the S2120 all-links cleanup is the cloud path's only",
+          "what": "Unclaim clears user_id, irrigation_zone_id and sets the gateway EUI with a sync_version bump; plan and schedules retired; for a STREGA valve the prepared clear is a removal, so it carries the scheduler deactivate even when no schedule is stored (#878); the S2120 all-links cleanup is the cloud path's only",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:578",
           "jsExcerpt": "? 'user_id=NULL, irrigation_zone_id=NULL, gateway_device_eui=?'",
-          "go": "edge/go/cmd/osi-edge/sync_device_unclaim.go:161",
+          "go": "edge/go/cmd/osi-edge/sync_device_unclaim.go:206",
           "goExcerpt": "UPDATE devices SET user_id=NULL,irrigation_zone_id=NULL,gateway_device_eui=?",
           "order": 2,
           "effect": "outbox",
@@ -9974,11 +9980,14 @@
             "edge/harness/scenarios/item10-delete-device.json#delete-station",
             "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyUnclaim",
             "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyStation",
-            "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyValve"
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyValve",
+            "go:edge/go/cmd/osi-edge#TestValve878DuplicateRemoval",
+            "go:edge/go/cmd/osi-edge#TestValve878DetachedNoRemoval",
+            "go:edge/go/cmd/osi-edge#TestValve878MalformedPending"
           ],
           "status": "ok",
           "finding": "item 10 (reboot, database download, device delete, zone delete)",
-          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest.",
+          "note": "Scenario probes are recorded on the f7466016 oracle without and with --scoped (no cloud link); the Go probes cover the rest. Repeating the removal while the first is still pending keeps its revision and rows (TestValve878DuplicateRemoval); a stored control that store.js parseControl refuses fails the unclaim with 500 conditional_control_malformed and rolls it back (TestValve878MalformedPending). A detached valve without a pending removal gets no deactivate (TestValve878DetachedNoRemoval).",
           "refs": [
             {
               "at": "edge/go/cmd/osi-edge/sync_device_unclaim.go:48",
@@ -9991,7 +10000,7 @@
           "what": "For a valve, the in-flight actuations are cancelled before the clear is sent (an accepted open is flushed with the whole queue and handed off)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:1178",
           "jsExcerpt": "? await cancelUnclaimedValveActuations(db, committed.device, options, at)",
-          "go": "edge/go/cmd/osi-edge/sync_unclaim_cleanup.go:70",
+          "go": "edge/go/cmd/osi-edge/sync_unclaim_cleanup.go:71",
           "goExcerpt": "flight, err = a.cancel(eui)",
           "order": 3,
           "effect": "history",
@@ -9999,18 +10008,19 @@
             "edge/harness/scenarios/item10-delete-device.json#delete-valve",
             "go:edge/go/cmd/osi-edge#TestDeviceDeleteStockTransport",
             "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyValve",
-            "go:edge/go/cmd/osi-edge#TestValve6bUnclaimNoClientActiveOwner"
+            "go:edge/go/cmd/osi-edge#TestValve6bUnclaimNoClientActiveOwner",
+            "go:edge/go/cmd/osi-edge#TestValve878DuplicateRemoval"
           ],
           "status": "ok",
           "finding": "item 10 (reboot, database download, device delete, zone delete)",
-          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. The stock probe runs on the synthetic ChirpStack device service on loopback. Item 6b: without a client config the cancel runs on the lazy radio, as 0.9's cancelForUnclaim with the route's lazy transport: an accepted open's flush fails and the outcome is uncertain (TestValve6bUnclaimNoClientActiveOwner)."
+          "note": "Scenario probes are recorded on the f7466016 oracle without and with --scoped (no cloud link); the Go probes cover the rest. The stock probe runs on the synthetic ChirpStack device service on loopback. Without a client config the cancel attempts nothing when a row needs the queue (f7466016 cancelForUnclaim): in_flight_cancel not_attempted transport_unavailable, every row unchanged (TestValve6bUnclaimNoClientActiveOwner). A repeated removal while the first is pending runs no second cancel (TestValve878DuplicateRemoval)."
         },
         {
           "id": "valve-clear-enqueue",
-          "what": "Then each prepared lifecycle clear is sent (seven 0xFF slots on fPorts 14..20); the answer stays 200 with valve_cleanup and clear_results",
+          "what": "Then each prepared lifecycle clear is sent: for the removed valve the scheduler deactivate (fPort 21, '2') first, then seven 0xFF slots on fPorts 14..20 (GEN1) or fPort 25 '80' (GEN2), or the deactivate alone when no schedule is stored; the answer stays 200 with valve_cleanup and clear_results",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:1180",
           "jsExcerpt": "const clearResults = await sendClears(db, committed.clears, options, at);",
-          "go": "edge/go/cmd/osi-edge/sync_unclaim_cleanup.go:81",
+          "go": "edge/go/cmd/osi-edge/sync_unclaim_cleanup.go:82",
           "goExcerpt": "result, err = a.clear(eui.MustString(), plan.Get(\"revision\"))",
           "order": 4,
           "effect": "enqueue",
@@ -10020,11 +10030,17 @@
             "go:edge/go/cmd/osi-edge#TestDeviceDeleteLegacyValve",
             "go:edge/go/cmd/osi-edge#TestValve6bUnclaimNoClient",
             "go:edge/go/cmd/osi-edge#TestValve6bUnclaimLegacyPending",
-            "go:edge/go/cmd/osi-edge#TestValve6bUnclaimNoClientActiveOwner"
+            "go:edge/go/cmd/osi-edge#TestValve6bUnclaimNoClientActiveOwner",
+            "go:edge/go/cmd/osi-edge#TestValve878RemovalFrames",
+            "go:edge/go/cmd/osi-edge#TestValve878ZoneOnlyControls",
+            "go:edge/go/cmd/osi-edge#TestValve878RepeatAfterAccept",
+            "go:edge/go/cmd/osi-edge#TestUnclaimNonhexValveLocal",
+            "go:edge/go/cmd/osi-edge#TestUnclaimNonhexValveCloud",
+            "go:edge/go/cmd/osi-edge#TestUnclaimNonhexDetached"
           ],
           "status": "ok",
           "finding": "item 10 (reboot, database download, device delete, zone delete)",
-          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. Item 6b: the cleanup runs on the lazy radio, as 0.9's local routes pass push.lazyTransport (routes.js unclaimTransport). Without a ChirpStack client config the clear records a failed flush: clear_results flush ok false with error {code: transport_unavailable}, readiness FAILED flush_failed, flush_failure with the stored intent's flush_id, valve_cleanup reason clear_send_pending: flush_failed. The valve tick without a config writes nothing; once a config appears its next run replays the stored intent (one queue read, one flush) and sends the seven clears once, and a clear stored before 6b (PENDING awaiting_clear_ack, no intent) is sent the same way after a fresh flush. Shared 0.9/Go recovery limit, not a parity difference (CTO ruling, item 6b O2): a clear frame whose enqueue left no proof of pre-acceptance is stored phase UNKNOWN and is never sent again. That happens behind an active owner without a client config (the flush is skipped and the transport rejects each frame with {code: transport_unavailable}) and, with a configured client, when an enqueue answers gRPC 14 or its reply is lost, also after a successful flush with no owner. 0.9's valve tick takes only provably unattempted rows (push.js:227, push.js:1260) and retries only the pre-acceptance phases after 30 min (push.js:71, push.js:1270); plan/resend sends no row with transport evidence (push.js:749) and still answers 202 with pushes_queued 7 (api.js:343). Go's tick and resend do the same (valve_plan_conditional.go:131, :597, :602). The clear stays PENDING awaiting_clear_ack. Without a client, no clear frame reaches ChirpStack and the stored program remains on the valve. After gRPC 14 or a lost reply, delivery of each affected weekday's clear is unknown. The valve may retain all or part of the program. Go follows 0.9 until the 0.9.1 fix lands (https://github.com/Open-Smart-Irrigation/osi-os/issues/877#issuecomment-7883055181). The 0.9.1 rule is to send the FPort 21 scheduler deactivate command ('2') in addition to the program clears when unclaim or device deletion removes a valve from an account. Unassigning a valve from a zone must not send this command. The valve closes at the end of a scheduled window. No special handling for a running window is required. Pinned by TestValve6bUnclaimNoClientActiveOwner.",
+          "note": "Scenario probes are recorded on the f7466016 oracle without and with --scoped (no cloud link); the Go probes cover the rest. The fix for https://github.com/Open-Smart-Irrigation/osi-os/issues/877 shipped as #878 (f7466016): unclaim or device deletion of a STREGA valve sends the scheduler deactivate first; zone unassignment and sensor changes keep plan-only clears (TestValve878RemovalFrames, TestValve878ZoneOnlyControls). clearing_downlinks_sent and clear_results sent count the frames ChirpStack accepted; attempted counts the results. Without a ChirpStack client config nothing is attempted: clear_results pending transport_unavailable, valve_cleanup reason clear_send_pending: transport_unavailable, and the valve tick sends the whole removal once a config appears (TestValve6bUnclaimNoClient, TestValve6bUnclaimLegacyPending). Shipped limits kept as in f7466016: a frame whose enqueue left no proof of pre-acceptance (gRPC 14 or a lost reply) is stored UNKNOWN and never sent again; only a proven pre-acceptance refusal is retried, by the valve tick after 30 min, as one new revision with the same frame set. A repeated removal while the first is pending adds no frame, flush or cancel (TestValve878DuplicateRemoval, TestValve878RepeatAfterAccept). A legacy valve whose stored EUI is not 16 hex digits is refused before any write by lifecycle.js eui(): local 422, cloud REJECTED_PERMANENT invalid_device_eui (TestUnclaimNonhexValveLocal, TestUnclaimNonhexValveCloud). The same holds when that valve is already detached; only a cloud replay of the stored version still answers APPLIED (TestUnclaimNonhexDetached).",
           "refs": [
             {
               "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/routes.js:381",
@@ -10037,17 +10053,19 @@
           "what": "The clear flushes the device queue first when no cancel flushed it already",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/lifecycle.js:1180",
           "jsExcerpt": "const clearResults = await sendClears(db, committed.clears, options, at);",
-          "go": "edge/go/cmd/osi-edge/sync_unclaim_cleanup.go:81",
+          "go": "edge/go/cmd/osi-edge/sync_unclaim_cleanup.go:82",
           "goExcerpt": "result, err = a.clear(eui.MustString(), plan.Get(\"revision\"))",
           "order": 4,
           "effect": "flush",
           "probes": [
             "edge/harness/scenarios/item10-delete-device.json#delete-valve",
-            "go:edge/go/cmd/osi-edge#TestDeviceDeleteStockTransport"
+            "go:edge/go/cmd/osi-edge#TestDeviceDeleteStockTransport",
+            "go:edge/go/cmd/osi-edge#TestValve6bUnclaimNoClient",
+            "go:edge/go/cmd/osi-edge#TestValve878DuplicateRemoval"
           ],
           "status": "ok",
           "finding": "item 10 (reboot, database download, device delete, zone delete)",
-          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest."
+          "note": "Scenario probes are recorded on the f7466016 oracle without and with --scoped (no cloud link); the Go probes cover the rest. Without a ChirpStack client config, and for a repeated removal while the first is pending, nothing is flushed (#878; TestValve6bUnclaimNoClient, TestValve878DuplicateRemoval)."
         }
       ]
     },

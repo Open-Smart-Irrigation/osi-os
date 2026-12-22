@@ -175,19 +175,34 @@ func TestSyncDeviceUnclaimSupersede(t *testing.T) {
 	first := unclaimApply(t, h, unclaimValve, "")
 	jwrWant(t, first, "1", "schedules_cleared")
 	unclaimPending(t, h, first)
+	h.check("SELECT group_concat(purpose||':'||fport||':'||payload_hex) FROM (SELECT * FROM valve_schedule_pushes ORDER BY rowid LIMIT 2)",
+		"SCHEDULER_STATUS:21:32,WEEKDAY_PLAN:14:"+strings.Repeat("FF", 24))
 	count := jwrDB(t, h.b, "SELECT count(*) FROM valve_schedule_pushes")
+	revision := jwrDB(t, h.b, "SELECT json_extract(conditional_control_json,'$.desired_revision') FROM valve_settings")
+	// #877: a second unclaim of the detached valve keeps the pending
+	// removal: no new frames, the same revision, nothing superseded.
 	second := unclaimApply(t, h, unclaimValve, "")
 	jwrWant(t, second, "[]", "clears")
+	jwrWant(t, second, "true", "preservedRemoval")
 	h.check("SELECT count(*) FROM valve_schedule_pushes", count)
+	h.check(`SELECT json_extract(conditional_control_json,'$.mode')||':'||json_extract(conditional_control_json,'$.lifecycle_clear.state')||':'||json_extract(conditional_control_json,'$.desired_revision') FROM valve_settings`,
+		"LIFECYCLE_CLEAR:PENDING:"+revision)
+	// Once the removal is no longer pending, a repeat invalidates as before.
+	h.b.historyExec(t, `UPDATE valve_settings SET conditional_control_json=json_set(conditional_control_json,'$.readiness.state','READY')`)
+	third := unclaimApply(t, h, unclaimValve, "")
+	jwrWant(t, third, "false", "preservedRemoval")
 	h.check(`SELECT json_extract(conditional_control_json,'$.mode')||':'||json_extract(conditional_control_json,'$.lifecycle_clear.state') FROM valve_settings`, "FIXED:SUPERSEDED")
 }
 
+// #877: a valve with no stored schedule may still hold a program; its
+// removal is the scheduler deactivate alone.
 func TestSyncDeviceUnclaimNoPlan(t *testing.T) {
 	h := membershipRig(t, false)
 	v := unclaimApply(t, h, unclaimValve, "")
-	jwrWant(t, v, "[]", "clears")
-	h.check("SELECT count(*) FROM valve_schedule_pushes", "0")
-	h.check("SELECT count(*) FROM valve_settings", "0")
+	unclaimPending(t, h, v)
+	jwrWant(t, v, "0", "schedules_cleared")
+	h.check("SELECT group_concat(purpose||':'||fport||':'||payload_hex||':'||state) FROM valve_schedule_pushes", "SCHEDULER_STATUS:21:32:QUEUED")
+	h.check(`SELECT json_extract(conditional_control_json,'$.mode')||':'||json_array_length(conditional_control_json,'$.required_push_ids') FROM valve_settings`, "LIFECYCLE_CLEAR:1")
 }
 
 func TestSyncDeviceUnclaimDrift(t *testing.T) {

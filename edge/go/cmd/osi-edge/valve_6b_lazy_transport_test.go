@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -14,7 +16,8 @@ import (
 // schedule create, plan/resend from the route and the cloud bridge, and the
 // unclaim cleanup of the local DELETE and the cloud UNCLAIM_DEVICE. Without a
 // ChirpStack client config every call of those transports fails; nothing
-// reaches ChirpStack. The valve clock tick keeps the strict radio and leaves
+// reaches ChirpStack. Since #877 (f7466016) the lifecycle clear and the
+// unclaim cancel ask ensure() first and attempt nothing at all. The valve clock tick keeps the strict radio and leaves
 // the clear alone until a config appears. Synthetic devices only; the radio is
 // the loopback stand-in of startStockRadio.
 
@@ -65,9 +68,35 @@ func sixbPlanCalls(calls []string) []string {
 	return slices.DeleteFunc(calls, func(call string) bool { return strings.HasPrefix(call, "enqueue 12 ") })
 }
 
+// sixbRequiredRows is sixbRows for every required row of the stored clear:
+// seven for a plan clear, eight for a GEN1 removal (#877).
+func sixbRequiredRows(t *testing.T, b *backend, state string) string {
+	t.Helper()
+	n, err := strconv.Atoi(jwrDB(t, b, `SELECT json_array_length(conditional_control_json,'$.required_push_ids') FROM valve_settings WHERE device_eui='`+membershipValve+`'`))
+	if err != nil || n == 0 {
+		t.Fatalf("required rows: %d %v", n, err)
+	}
+	return strings.Repeat(state+",", n-1) + state
+}
+
+// sixbRemovalFrames lists the required frames of the stored clear in order.
+const sixbRemovalFrames = `SELECT group_concat(p.purpose||':'||p.fport||':'||p.payload_hex,',') FROM valve_settings s,
+		json_each(s.conditional_control_json,'$.required_push_ids') r JOIN valve_schedule_pushes p ON p.push_id=r.value
+		WHERE s.device_eui='` + membershipValve + `'`
+
+// sixbRemovalGen1 is a GEN1 removal (#877): the scheduler deactivate, then
+// the seven empty weekday plans.
+func sixbRemovalGen1() string {
+	frames := []string{"SCHEDULER_STATUS:21:32"}
+	for port := 14; port <= 20; port++ {
+		frames = append(frames, fmt.Sprintf("WEEKDAY_PLAN:%d:%s", port, strings.Repeat("FF", 24)))
+	}
+	return strings.Join(frames, ",")
+}
+
 // sixbRecover lets a config appear and runs the valve tick twice: the first
-// replays or runs one flush and sends the seven clears once; the second sends
-// nothing for the clear.
+// replays or runs one flush and sends the clear's frames once; the second
+// sends nothing for the clear.
 func sixbRecover(t *testing.T, b *backend, mode string) []string {
 	t.Helper()
 	radio := startStockRadio(t)
@@ -76,7 +105,7 @@ func sixbRecover(t *testing.T, b *backend, mode string) []string {
 	}
 	first := sixbPlanCalls(radio.take())
 	membershipRead(t, b, stockReadiness, mode+" PENDING awaiting_clear_ack")
-	membershipRead(t, b, sixbRequired, sixbRows("QUEUED:ACCEPTED"))
+	membershipRead(t, b, sixbRequired, sixbRequiredRows(t, b, "QUEUED:ACCEPTED"))
 	if err := b.valveClockTick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -84,143 +113,149 @@ func sixbRecover(t *testing.T, b *backend, mode string) []string {
 		t.Fatalf("second tick sent %q", again)
 	}
 	membershipRead(t, b, stockReadiness, mode+" PENDING awaiting_clear_ack")
-	membershipRead(t, b, sixbRequired, sixbRows("QUEUED:ACCEPTED"))
+	membershipRead(t, b, sixbRequired, sixbRequiredRows(t, b, "QUEUED:ACCEPTED"))
 	return first
 }
 
-// P2 on the local DELETE: the clear runs on the lazy transport and records a
-// failed flush with its intent, as 0.9's routes.js unclaimTransport does.
+// sixbNoFlush: without a config the clear attempts nothing (#877): no flush
+// intent is stored.
+const sixbNoFlush = `SELECT json_type(conditional_control_json,'$.flushes') IS NULL FROM valve_settings WHERE device_eui='` + membershipValve + `'`
+
+// sixbPendingClear is the clear result without a config (#877, f7466016
+// push.js sendPreparedLifecycleClearLocked: ensure() false).
+const sixbPendingClear = `{"sent":0,"attempted":0,"revision":"<id1>","pending":true,"reason":"transport_unavailable","readiness":{"state":"PENDING","revision":"<id1>","reason":"awaiting_clear_ack"}}`
+
+// P2 on the local DELETE: the clear runs on the lazy transport, as 0.9's
+// routes.js unclaimTransport does. Without a client config (#877) nothing is
+// attempted: no flush, no frame phase, readiness unchanged; the valve tick
+// sends the whole removal once a config appears.
 func TestValve6bUnclaimNoClient(t *testing.T) {
 	sixbNoClient(t)
 	b := membershipBackend(t, "", membershipSWTPolicy, membershipSchedule, membershipOccurrence)
 	got := deviceDeleteCall(t, b, membershipValve, historySessionToken(t, 1, "farmer"), 200)
 	jwrWant(t, got, `"Device removed. Clearing the valve plan is scheduled; the valve may keep its program until it confirms the clear."`, "message")
-	jwrWant(t, got, `{"outcome":"clearing_scheduled","reason":"clear_send_pending: flush_failed","attempted":true,"device_eui":"A840410000000001","schedules_cleared":1,"clearing_downlinks_sent":0,"in_flight_cancel":"none_active","in_flight_cancel_error":null,"whole_queue_flushed":false,"may_still_hold_plan":true,"plan_clear_confirmed":false,"final":true}`, "valve_cleanup")
+	jwrWant(t, got, `{"outcome":"clearing_scheduled","reason":"clear_send_pending: transport_unavailable","attempted":true,"device_eui":"A840410000000001","schedules_cleared":1,"clearing_downlinks_sent":0,"in_flight_cancel":"none_active","in_flight_cancel_error":null,"whole_queue_flushed":false,"may_still_hold_plan":true,"plan_clear_confirmed":false,"final":true}`, "valve_cleanup")
 	clears := got.Get("clear_results")
 	if len(clears.List) != 1 {
 		t.Fatalf("clear_results = %s", jwrJSON(t, clears))
 	}
-	stockExact(t, "no-client clear", clears.List[0], `{"sent":0,"revision":"<id1>","flush":{"ok":false,"phase":"UNKNOWN","flush_id":"<id2>","error":{"code":"transport_unavailable"}},"readiness":{"state":"FAILED","revision":"<id1>","reason":"flush_failed"},"pending":true}`)
+	stockExact(t, "no-client clear", clears.List[0], sixbPendingClear)
 	jwrWant(t, clears.List[0], `"`+jwrDB(t, b, `SELECT json_extract(conditional_control_json,'$.desired_revision') FROM valve_settings`)+`"`, "revision")
-	flushID := jwrDB(t, b, sixbIntentID)
-	jwrWant(t, clears.List[0], `"`+flushID+`"`, "flush", "flush_id")
 
-	membershipRead(t, b, stockReadiness, "LIFECYCLE_CLEAR FAILED flush_failed")
-	membershipRead(t, b, `SELECT json_extract(conditional_control_json,'$.flush_failure') FROM valve_settings`,
-		`{"flush_id":"`+flushID+`","phase":"UNKNOWN","error":"chirpstack_transport_unavailable"}`)
-	membershipRead(t, b, sixbIntents, "1")
-	membershipRead(t, b, sixbIntent, "lifecycle_clear UNKNOWN UNKNOWN NOT_STARTED UNKNOWN chirpstack_transport_unavailable")
-	membershipRead(t, b, sixbRequired, sixbRows("QUEUED:-"))
-
-	sixbStrictTick(t, b)
-	calls := sixbRecover(t, b, "LIFECYCLE_CLEAR")
-	if !slices.Equal(calls, stockClearList(true)) {
-		t.Fatalf("recovery calls %q, want %q", calls, stockClearList(true))
-	}
-	// The tick replayed the stored intent: one intent, now complete.
-	membershipRead(t, b, sixbIntents, "1")
-	membershipRead(t, b, sixbIntentID, flushID)
-	membershipRead(t, b, sixbIntent, "lifecycle_clear COMPLETE COMPLETE COMPLETE COMPLETE chirpstack_transport_unavailable")
-}
-
-// A clear Go stored before 6b (the adapter skipped the send: PENDING
-// awaiting_clear_ack, no flush intent) takes the same tick path: one fresh
-// flush, the same seven clears, then nothing.
-func TestValve6bUnclaimLegacyPending(t *testing.T) {
-	sixbNoClient(t)
-	b := membershipBackend(t, "", membershipSWTPolicy, membershipSchedule, membershipOccurrence)
-	deviceDeleteCall(t, b, membershipValve, historySessionToken(t, 1, "farmer"), 200)
-	membershipRead(t, b, sixbIntents, "1")
-	b.historyExec(t, `UPDATE valve_settings SET conditional_control_json=json_remove(json_set(conditional_control_json,
-		'$.readiness',json_object('state','PENDING','revision',json_extract(conditional_control_json,'$.desired_revision'),'reason','awaiting_clear_ack')),
-		'$.flush_failure','$.flushes')`)
 	membershipRead(t, b, stockReadiness, "LIFECYCLE_CLEAR PENDING awaiting_clear_ack")
-	membershipRead(t, b, `SELECT json_type(conditional_control_json,'$.flushes') IS NULL FROM valve_settings`, "1")
+	membershipRead(t, b, sixbNoFlush, "1")
+	membershipRead(t, b, sixbRequired, sixbRequiredRows(t, b, "QUEUED:-"))
+	membershipRead(t, b, sixbRemovalFrames, sixbRemovalGen1())
 
 	sixbStrictTick(t, b)
 	calls := sixbRecover(t, b, "LIFECYCLE_CLEAR")
-	if !slices.Equal(calls, stockClearList(true)) {
-		t.Fatalf("recovery calls %q, want %q", calls, stockClearList(true))
+	if !slices.Equal(calls, stockRemovalList(true)) {
+		t.Fatalf("recovery calls %q, want %q", calls, stockRemovalList(true))
 	}
 	membershipRead(t, b, sixbIntents, "1")
 	membershipRead(t, b, sixbIntent, "lifecycle_clear COMPLETE COMPLETE COMPLETE COMPLETE -")
 }
 
-// An accepted conditional open at unclaim: 0.9 cancels it through the same
-// lazy transport (the flush fails: uncertain) and the clear skips its flush
-// behind the active owner and sends each frame, which the transport rejects
-// (phase UNKNOWN). Nothing reaches ChirpStack; the valve keeps the owner.
+// A clear Go stored before 6b (the adapter skipped the send: PENDING
+// awaiting_clear_ack, no flush intent) takes the same tick path: one fresh
+// flush, the same removal frames, then nothing.
+func TestValve6bUnclaimLegacyPending(t *testing.T) {
+	sixbNoClient(t)
+	b := membershipBackend(t, "", membershipSWTPolicy, membershipSchedule, membershipOccurrence)
+	deviceDeleteCall(t, b, membershipValve, historySessionToken(t, 1, "farmer"), 200)
+	b.historyExec(t, `UPDATE valve_settings SET conditional_control_json=json_remove(json_set(conditional_control_json,
+		'$.readiness',json_object('state','PENDING','revision',json_extract(conditional_control_json,'$.desired_revision'),'reason','awaiting_clear_ack')),
+		'$.flush_failure','$.flushes')`)
+	membershipRead(t, b, stockReadiness, "LIFECYCLE_CLEAR PENDING awaiting_clear_ack")
+	membershipRead(t, b, sixbNoFlush, "1")
+
+	sixbStrictTick(t, b)
+	calls := sixbRecover(t, b, "LIFECYCLE_CLEAR")
+	if !slices.Equal(calls, stockRemovalList(true)) {
+		t.Fatalf("recovery calls %q, want %q", calls, stockRemovalList(true))
+	}
+	membershipRead(t, b, sixbIntents, "1")
+	membershipRead(t, b, sixbIntent, "lifecycle_clear COMPLETE COMPLETE COMPLETE COMPLETE -")
+}
+
+// An accepted conditional open at unclaim, without a config (#877): the
+// cancel needs the queue, so it is not attempted (cancel.js ensure()), and
+// the clear attempts nothing either. Nothing reaches ChirpStack and nothing
+// is recorded as attempted; the valve keeps the owner. Once a config
+// appears the tick sends the whole removal behind the owner, without a
+// flush, exactly once.
 func TestValve6bUnclaimNoClientActiveOwner(t *testing.T) {
 	sixbNoClient(t)
 	b := membershipBackend(t, "", membershipSWTPolicy, membershipSchedule, membershipOccurrence, editPending, stockOpenAccepted)
 	got := deviceDeleteCall(t, b, membershipValve, historySessionToken(t, 1, "farmer"), 200)
 	t.Logf("valve_cleanup %s", jwrJSON(t, got, "valve_cleanup"))
 	jwrWant(t, got, `"clearing_scheduled"`, "valve_cleanup", "outcome")
-	jwrWant(t, got, `"uncertain"`, "valve_cleanup", "in_flight_cancel")
-	jwrWant(t, got, "7", "valve_cleanup", "clearing_downlinks_sent")
+	jwrWant(t, got, `"not_attempted"`, "valve_cleanup", "in_flight_cancel")
+	jwrWant(t, got, `"transport_unavailable"`, "valve_cleanup", "in_flight_cancel_error")
+	jwrWant(t, got, `"clear_send_pending: transport_unavailable; in_flight_cancel_not_attempted: transport_unavailable"`, "valve_cleanup", "reason")
+	jwrWant(t, got, "0", "valve_cleanup", "clearing_downlinks_sent")
 	jwrWant(t, got, "false", "valve_cleanup", "whole_queue_flushed")
-	clear := got.Get("clear_results").List[0]
-	jwrWant(t, clear, `{"ok":true,"skipped":true,"phase":"SKIPPED_ACTIVE_OWNER","conflict":`+jwrJSON(t, clear, "flush", "conflict")+`}`, "flush")
-	for _, result := range clear.Get("results").List {
-		jwrWant(t, result, `{"code":"transport_unavailable"}`, "error")
-		jwrWant(t, result, `"UNKNOWN"`, "phase")
-	}
+	stockExact(t, "no-client clear", got.Get("clear_results").List[0], sixbPendingClear)
 	membershipRead(t, b, stockReadiness, "LIFECYCLE_CLEAR PENDING awaiting_clear_ack")
-	membershipRead(t, b, sixbRequired, sixbRows("QUEUED:UNKNOWN"))
-	membershipRead(t, b, `SELECT count(*) FROM valve_schedule_pushes WHERE json_extract(transport_json,'$.error')='chirpstack_transport_unavailable'`, "7")
+	membershipRead(t, b, sixbNoFlush, "1")
+	membershipRead(t, b, sixbRequired, sixbRequiredRows(t, b, "QUEUED:-"))
+	membershipRead(t, b, `SELECT count(*) FROM valve_schedule_pushes WHERE json_extract(transport_json,'$.error') IS NOT NULL`, "0")
 	membershipRead(t, b, `SELECT reconciliation_state FROM valve_actuation_expectations`, "PENDING_OBSERVATION")
-	// The frames' outcome is unknown, so the tick does not send them again.
 	radio := startStockRadio(t)
-	if err := b.valveClockTick(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	for _, call := range radio.take() {
-		if strings.HasPrefix(call, "enqueue ") && strings.HasSuffix(call, strings.Repeat("ff", 24)) {
-			t.Fatalf("the tick sent a clear again: %s", call)
+	for tick, want := range [][]string{stockRemovalList(false), nil} {
+		if err := b.valveClockTick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if calls := sixbPlanCalls(radio.take()); !slices.Equal(calls, want) {
+			t.Fatalf("tick %d calls %q, want %q", tick, calls, want)
 		}
 	}
+	membershipRead(t, b, sixbRequired, sixbRequiredRows(t, b, "QUEUED:ACCEPTED"))
+	membershipRead(t, b, `SELECT reconciliation_state FROM valve_actuation_expectations`, "PENDING_OBSERVATION")
 }
 
-// P2 on the cloud UNCLAIM_DEVICE: the stand-in transport fails each call; the
-// commit-time ACK says clear_send_pending: flush_failed, and the next tick
-// with a config replays the intent and sends the clears once.
+// P2 on the cloud UNCLAIM_DEVICE: the stand-in transport answers ensure()
+// false (#877); the commit-time ACK says clear_send_pending:
+// transport_unavailable, and the next tick with a config sends the removal
+// once.
 func TestValve6bCloudUnclaimNoClient(t *testing.T) {
 	sixbNoClient(t)
 	h := newUnclaimRig(t, true)
 	published := stockPoll(h.cycleRig, unclaimItem(91, unclaimValve))
-	reason := "valve_cleanup_clearing_scheduled: clear_send_pending: flush_failed"
+	reason := "valve_cleanup_clearing_scheduled: clear_send_pending: transport_unavailable"
 	h.check("SELECT result||' '||json_extract(result_detail,'$.reason')||' '||json_extract(result_detail,'$.valveCleanup.clearing_downlinks_sent')||' '||json_extract(result_detail,'$.valveCleanup.in_flight_cancel') FROM applied_commands WHERE command_id='91'",
 		"APPLIED "+reason+" 0 none_active")
 	if len(published) != 1 || !strings.Contains(published[0], reason) {
 		t.Fatal(published)
 	}
-	h.check(stockReadiness, "LIFECYCLE_CLEAR FAILED flush_failed")
-	h.check(sixbIntent, "lifecycle_clear UNKNOWN UNKNOWN NOT_STARTED UNKNOWN chirpstack_transport_unavailable")
-	h.check(sixbRequired, sixbRows("QUEUED:-"))
+	h.check(stockReadiness, "LIFECYCLE_CLEAR PENDING awaiting_clear_ack")
+	h.check(sixbNoFlush, "1")
+	h.check(sixbRequired, sixbRequiredRows(t, h.b, "QUEUED:-"))
 	sixbStrictTick(t, h.b)
-	if calls := sixbRecover(t, h.b, "LIFECYCLE_CLEAR"); !slices.Equal(calls, stockClearList(true)) {
-		t.Fatalf("recovery calls %q, want %q", calls, stockClearList(true))
+	if calls := sixbRecover(t, h.b, "LIFECYCLE_CLEAR"); !slices.Equal(calls, stockRemovalList(true)) {
+		t.Fatalf("recovery calls %q, want %q", calls, stockRemovalList(true))
 	}
 }
 
-// The S2120 unclaim's clear (heldClear) used to stop at transport_required
-// without a config; it now records the failed flush as the other unclaims do.
+// The S2120 unclaim's clear (heldClear) without a config attempts nothing
+// (#877), as the other unclaims; a sensor removal is a plan-only clear.
 func TestValve6bHeldClearNoClient(t *testing.T) {
 	sixbNoClient(t)
 	b := membershipBackend(t, "", membershipSWTPolicy, membershipSchedule, membershipOccurrence)
 	membershipCleared(t, b, membershipCall(b, "DELETE", "/api/irrigation-zones/11/devices/"+membershipSensor, historySessionToken(t, 1, "farmer"), ""))
 	revision := jwrDB(t, b, `SELECT json_extract(conditional_control_json,'$.desired_revision') FROM valve_settings`)
 	b.heldClear(jsvalue.Obj(jsvalue.Property("device_eui", jsvalue.Str(membershipValve)), jsvalue.Property("revision", jsvalue.Str(revision))), eventTraceNow())
-	membershipRead(t, b, stockReadiness, "LIFECYCLE_CLEAR FAILED flush_failed")
-	membershipRead(t, b, sixbIntent, "lifecycle_clear UNKNOWN UNKNOWN NOT_STARTED UNKNOWN chirpstack_transport_unavailable")
+	membershipRead(t, b, stockReadiness, "LIFECYCLE_CLEAR PENDING awaiting_clear_ack")
+	membershipRead(t, b, sixbNoFlush, "1")
 	membershipRead(t, b, sixbRequired, sixbRows("QUEUED:-"))
+	membershipRead(t, b, `SELECT count(*) FROM valve_schedule_pushes WHERE purpose='SCHEDULER_STATUS'`, "0")
 }
 
 // plan/resend on a lifecycle clear (retryLifecycleClear) runs on the valve
-// API's lazy transport: without a config the flush fails (503, FAILED
-// flush_failed, intent), and behind an active owner the frames are sent and
-// rejected (503 transport_uncertain with the first result), where the strict
-// radio refused before any claim.
+// API's lazy transport: without a config (#877) nothing is attempted, with
+// or without an active owner, and the route answers 503
+// transport_unavailable with the pending result; the rows stay unattempted
+// for the tick.
 func TestValve6bResendLifecycleNoClient(t *testing.T) {
 	for _, owner := range []bool{false, true} {
 		fixtures := []string{membershipSWTPolicy, membershipSchedule, membershipOccurrence}
@@ -237,24 +272,18 @@ func TestValve6bResendLifecycleNoClient(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		jwrWant(t, v, `"transport_uncertain"`, "error")
-		if v.Get("details").Kind != jsvalue.Object {
-			t.Fatalf("owner=%t: no details: %s", owner, w.Body.String())
-		}
-		if !owner {
-			stockExact(t, "resend flush", v.Get("details"), `{"ok":false,"phase":"UNKNOWN","flush_id":"<id1>","error":{"code":"transport_unavailable"}}`)
-			membershipRead(t, b, stockReadiness, "LIFECYCLE_CLEAR FAILED flush_failed")
-			membershipRead(t, b, sixbIntent, "lifecycle_clear UNKNOWN UNKNOWN NOT_STARTED UNKNOWN chirpstack_transport_unavailable")
-			membershipRead(t, b, sixbRequired, sixbRows("QUEUED:-"))
-			sixbStrictTick(t, b)
-			if calls := sixbRecover(t, b, "LIFECYCLE_CLEAR"); !slices.Equal(calls, stockClearList(true)) {
-				t.Fatalf("recovery calls %q", calls)
-			}
+		jwrWant(t, v, `"transport_unavailable"`, "error")
+		stockExact(t, "resend pending", v.Get("details"), sixbPendingClear)
+		membershipRead(t, b, stockReadiness, "LIFECYCLE_CLEAR PENDING awaiting_clear_ack")
+		membershipRead(t, b, sixbNoFlush, "1")
+		membershipRead(t, b, sixbRequired, sixbRows("QUEUED:-"))
+		if owner {
 			continue
 		}
-		stockExact(t, "resend frame", v.Get("details"), `{"push_id":"<id1>","accepted":false,"phase":"UNKNOWN","queue_id":null,"error":{"code":"transport_unavailable"}}`)
-		membershipRead(t, b, stockReadiness, "LIFECYCLE_CLEAR PENDING awaiting_clear_ack")
-		membershipRead(t, b, sixbRequired, sixbRows("QUEUED:UNKNOWN"))
+		sixbStrictTick(t, b)
+		if calls := sixbRecover(t, b, "LIFECYCLE_CLEAR"); !slices.Equal(calls, stockClearList(true)) {
+			t.Fatalf("recovery calls %q", calls)
+		}
 	}
 }
 
