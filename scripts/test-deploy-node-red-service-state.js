@@ -17,7 +17,10 @@ function serviceStateFragment() {
   const start = deploy.indexOf(begin);
   const finish = deploy.indexOf(end);
   assert.ok(start >= 0 && finish > start, 'deploy.sh must expose the service-state helper between stable markers');
-  return deploy.slice(start + begin.length, finish);
+  const limitBegin = deploy.indexOf('# limited call begin');
+  const limitEnd = deploy.indexOf('# limited call end');
+  assert.ok(limitBegin >= 0 && limitEnd > limitBegin, 'deploy.sh must expose the call limit between stable markers');
+  return deploy.slice(limitBegin, limitEnd) + deploy.slice(start + begin.length, finish);
 }
 
 function healthWaitFragment() {
@@ -181,6 +184,24 @@ test('stop wait fails after its bound while the service stays running', () => {
   const result = runStop({ states: ['running'], timeout: 3 });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /rc=1 elapsed=3 state=running/);
+});
+
+test('stop wait fails closed when the service query hangs', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-node-red-hang-'));
+  try {
+    const bin = path.join(temp, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'ubus'), '#!/bin/sh\nexec sleep 600\n', { mode: 0o755 });
+    const script = `set -eu\n${serviceStateFragment()}\n${stopWaitFragment()}\nNODE_RED_STATE_LIMIT=1\nrc=0\nwait_for_node_red_stop 30 || rc=$?\nprintf 'rc=%s state=%s\\n' "$rc" "$node_red_state"\n`;
+    const result = spawnSync('/bin/sh', ['-c', script], {
+      encoding: 'utf8',
+      timeout: 20000,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
+    assert.match(result.stdout, /rc=2 state=unknown/, result.stderr);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 });
 
 test('health wait accepts readiness within five seconds', () => {
