@@ -2114,7 +2114,8 @@ BEGIN {
 END {
     if (bad != "") print "failed: " bad
     else if (done && open_failed && old == 0) print "check-current"
-    else if (done && !gap) print "complete"
+    else if (seen && gap) print "incomplete"
+    else if (done) print "complete"
     else if (seen) print "started"
 }'
 
@@ -2163,7 +2164,7 @@ look_at_node_red_log() {
     # current log exists but could not be read, it could hide a failure.
     if [ "$nrl_found" = check-current ]; then
         if [ -e "$nrl_file" ] || [ -L "$nrl_file" ]; then
-            nrl_found=started
+            nrl_found=incomplete
         else
             nrl_found=complete
             nrl_file="$nrl_file.old"
@@ -2194,6 +2195,16 @@ wait_for_gui() {
     return 1
 }
 
+# Linux uptime is monotonic across wall-clock corrections. Keep counting
+# sleeps and cut calls if procfs is unavailable.
+node_red_uptime() {
+    if read -r nrs_now nrs_idle 2>/dev/null < /proc/uptime; then
+        nrs_now=${nrs_now%%.*}
+    else
+        nrs_now=""
+    fi
+}
+
 # Sets NODE_RED_START_VERDICT (healthy, unverified or failed) and
 # NODE_RED_START_REASON for the start after the last marker.
 # $1: seconds to wait for the completion line; $2: seconds for /gui. A call
@@ -2206,9 +2217,15 @@ check_node_red_start() {
     nrs_complete=0
     nrs_elapsed=0
     nrs_seen=""
+    node_red_uptime
+    nrs_start=$nrs_now
     while [ "$nrs_elapsed" -lt "$nrs_init_timeout" ]; do
         look_at_node_red_log
         nrs_elapsed=$((nrs_elapsed + nrl_cut))
+        node_red_uptime
+        if [ -n "$nrs_start" ] && [ -n "$nrs_now" ] && [ "$((nrs_now - nrs_start))" -gt "$nrs_elapsed" ]; then
+            nrs_elapsed=$((nrs_now - nrs_start))
+        fi
         case "$nrl_found" in
             failed:*)
                 NODE_RED_START_VERDICT=failed
@@ -2221,6 +2238,7 @@ check_node_red_start() {
                 break
                 ;;
         esac
+        [ "$nrs_elapsed" -lt "$nrs_init_timeout" ] || break
         sleep 2
         nrs_elapsed=$((nrs_elapsed + 2))
     done
@@ -2263,7 +2281,9 @@ check_node_red_start() {
     else
         NODE_RED_START_VERDICT=unverified
         if [ "$nrs_complete" != 1 ]; then
-            if [ -n "$nrl_unseen" ]; then
+            if [ "$nrl_found" = incomplete ]; then
+                NODE_RED_START_REASON="could not read $nrl_file to the end, so the start could not be verified"
+            elif [ -n "$nrl_unseen" ]; then
                 NODE_RED_START_REASON="$nrl_unseen, so the completion line could not be seen"
             else
                 NODE_RED_START_REASON="the completion line was not seen within ${nrs_init_timeout}s$nrl_from"

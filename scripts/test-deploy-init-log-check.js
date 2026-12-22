@@ -143,7 +143,7 @@ function processesOf(log) {
 // lines added to it once /gui was asked. delay: the look (1, 2, ...) at which
 // it catches up with the whole log. hangs: uci, or awk on that file.
 const PERSIST = 'cat "$LOG" > "$SYSLOG"';
-function judge({ logread = 'whole', start = {}, state = 'running', gui = 0, before = '', block = 'check', waits = '6 2', limitSeconds, persist = '', late = '', delay = 0, hangs }) {
+function judge({ logread = 'whole', start = {}, state = 'running', gui = 0, before = '', block = 'check', waits = '6 2', limitSeconds, persist = '', late = '', delay = 0, hangs, scanSeconds = 0 }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-start-check-'));
   made.push(dir);
   const log = path.join(dir, 'log');
@@ -161,6 +161,12 @@ ${state.startsWith('hung') ? fragment('node-red service state') : `node_red_serv
 }`}
 ${fragment('node-red health wait')}
 ${fragment('node-red start check')}
+# Sleep is stubbed. Advance a fake monotonic clock on each log scan.
+nrs_fake=0
+node_red_uptime() {
+  nrs_now=$(( $nrs_fake + ${scanSeconds} ))
+  nrs_fake=$nrs_now
+}
 mark_node_red_log
 cat "$START" >> "$LOG"
 ${persist}
@@ -378,10 +384,20 @@ test('between logread renaming the log and opening its replacement, only .old ex
   assert.equal(judge({ logread: 'empty', persist, start: { failure: 'Error loading flows:' } }).verdict, 'failed');
 });
 
+test('successful scans count toward the wait and reported completion time', () => {
+  const opts = { logread: 'empty', persist: PERSIST, scanSeconds: 7, waits: '6 2' };
+  const slow = judge({ ...opts, start: { complete: false } });
+  assert.equal(slow.calls('logread'), 2, 'one long scan and the final look');
+  assert.equal(slow.verdict, 'unverified');
+  assert.match(judge(opts).reason, /after 7s in/);
+});
+
 test('an unreadable current log withdraws a completion, never a failure', () => {
   const unreadable = 'cat "$LOG" > "$SYSLOG.old"; node -e "require(\'fs\').mkdirSync(process.env.SYSLOG)"';
   const r = judge({ logread: 'empty', persist: unreadable });
   assert.equal(r.verdict, 'unverified', r.reason);
+  assert.match(r.reason, /could not read .*osi-system.log to the end/);
+  assert.doesNotMatch(r.reason, /completion line was not seen/);
   assert.equal(judge({ logread: 'empty', persist: unreadable, start: { failure: '[red] Uncaught Exception:' } }).verdict, 'failed');
   assert.equal(judge({ logread: 'empty', persist: ':' }).verdict, 'unverified', 'no such file');
 });
