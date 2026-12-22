@@ -329,7 +329,8 @@ function writeEventStubs(fx) {
     `echo "node-red $1 fw=$fw" >> ${JSON.stringify(fx.events)}`,
     'exit 0',
   ]);
-  writeExecutable(path.join(fx.binDir, 'sleep'), ['#!/bin/sh', 'exit 0']);
+  // The waits' short sleeps return at once; a call's limit keeps its time.
+  writeExecutable(path.join(fx.binDir, 'sleep'), ['#!/bin/sh', '[ "$1" -lt 10 ] || PATH=/usr/bin:/bin exec sleep "$1"']);
   return `swap_call() {
   ${FW_NOW}
   case "$1" in

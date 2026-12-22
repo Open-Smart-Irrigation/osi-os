@@ -2026,6 +2026,51 @@ record_deploy_hold() {
 NODE_RED_START_FAILURE_LINES='devices rebuild ABORTED|Uncaught Exception:|Failed to start server:|Error loading flows:'
 node_red_log_marks=0
 
+# limited call begin
+# logread and ubus can wait for ever for an answer, and the gateways have no
+# timeout(1). The ubus limit is above ubus's own 30 s for a call, so only a
+# call that ubus itself would not end is cut.
+NODE_RED_LOG_LIMIT=10
+NODE_RED_STATE_LIMIT=40
+
+# Runs a command for at most $1 seconds; returns 137 when it was cut. The
+# command's stderr is dropped. Nothing started here outlives the call: the
+# watcher ends its own sleep when it is told to stop. Should the calling
+# shell alone be killed, the watcher still ends the command at the limit.
+run_limited() (
+    rl_secs="$1"
+    shift
+    "$@" &
+    rl_pid=$!
+    (
+        # Until the sleep starts, $! is still the command.
+        trap '
+            trap "" TERM
+            [ -z "$!" ] || [ "$!" = "$rl_pid" ] || kill -9 "$!" || true
+            wait || true
+            exit 0
+        ' TERM
+        sleep "$rl_secs" &
+        wait "$!" || true
+        trap - TERM
+        kill -9 "$rl_pid" || true
+    ) >/dev/null &
+    rl_watch=$!
+    trap '
+        trap "" HUP INT TERM
+        kill -9 "$rl_pid" || true
+        kill "$rl_watch" || true
+        wait || true
+        exit 1
+    ' HUP INT TERM
+    rl_rc=0
+    wait "$rl_pid" || rl_rc=$?
+    kill "$rl_watch" || true
+    wait "$rl_watch" || true
+    exit "$rl_rc"
+) 2>/dev/null
+# limited call end
+
 # Writes a marker unique to the start that follows it.
 mark_node_red_log() {
     node_red_log_marks=$((node_red_log_marks + 1))
@@ -2034,11 +2079,15 @@ mark_node_red_log() {
 }
 
 # Prints the log lines after the last NODE_RED_LOG_MARK; nothing when the
-# marker is not (or no longer) in the log.
+# marker is not (or no longer) in the log. Returns 137 when logread was cut;
+# what it had printed by then still counts.
 node_red_log_since_mark() {
     [ -n "${NODE_RED_LOG_MARK:-}" ] || return 0
     command -v logread >/dev/null 2>&1 || return 0
-    logread 2>/dev/null | awk -v m="$NODE_RED_LOG_MARK" 'index($0, m) { seen = 1; out = ""; next } seen { out = out $0 "\n" } END { printf "%s", out }'
+    nrl_rc=0
+    nrl_log="$(run_limited "$NODE_RED_LOG_LIMIT" logread)" || nrl_rc=$?
+    printf '%s\n' "$nrl_log" | awk -v m="$NODE_RED_LOG_MARK" 'index($0, m) { seen = 1; out = ""; next } seen { out = out $0 "\n" } END { printf "%s", out }'
+    [ "$nrl_rc" != 137 ] || return 137
 }
 
 # Waits for /gui alone (the service state could not be read).
@@ -2056,7 +2105,8 @@ wait_for_gui() {
 
 # Sets NODE_RED_START_VERDICT (healthy, unverified or failed) and
 # NODE_RED_START_REASON for the start after the last marker.
-# $1: seconds to wait for the completion line; $2: seconds for /gui.
+# $1: seconds to wait for the completion line; $2: seconds for /gui. A call
+# that was cut counts with its limit; /gui is asked at least once.
 check_node_red_start() {
     nrs_init_timeout="$1"
     case "$nrs_init_timeout" in ''|*[!0-9]*|0) nrs_init_timeout=45 ;; esac
@@ -2065,14 +2115,18 @@ check_node_red_start() {
     nrs_complete=0
     nrs_failure=""
     nrs_elapsed=0
+    nrs_seen=""
     while [ "$nrs_elapsed" -lt "$nrs_init_timeout" ]; do
-        nrs_lines="$(node_red_log_since_mark)"
+        nrs_log_rc=0
+        nrs_lines="$(node_red_log_since_mark)" || nrs_log_rc=$?
         nrs_failure="$(printf '%s\n' "$nrs_lines" | grep -E "$NODE_RED_START_FAILURE_LINES" | head -n 1)"
         [ -z "$nrs_failure" ] || break
         if printf '%s\n' "$nrs_lines" | grep -q "sync-init: schema init complete"; then
             nrs_complete=1
+            nrs_seen="after ${nrs_elapsed}s"
             break
         fi
+        [ "$nrs_log_rc" != 137 ] || nrs_elapsed=$((nrs_elapsed + NODE_RED_LOG_LIMIT))
         sleep 2
         nrs_elapsed=$((nrs_elapsed + 2))
     done
@@ -2089,13 +2143,23 @@ check_node_red_start() {
         if [ "$nrs_health_rc" = "2" ]; then
             # The service state could not be read: that is not an observed
             # failure. /gui decides.
-            if wait_for_gui "$nrs_health_timeout"; then
+            nrs_gui_timeout=$((nrs_health_timeout - ${probe_elapsed:-0} - ${probe_stalled:-0}))
+            [ "$nrs_gui_timeout" -gt 0 ] || nrs_gui_timeout=1
+            if wait_for_gui "$nrs_gui_timeout"; then
                 nrs_health=unknown-state
             fi
         fi
     fi
-    # A failure line can follow the completion line or /gui's answer.
-    nrs_failure="$(node_red_log_since_mark | grep -E "$NODE_RED_START_FAILURE_LINES" | head -n 1)"
+    # One last look before the verdict: a failure line can follow the
+    # completion line or /gui's answer, and the completion line can come
+    # after its wait ended.
+    nrs_log_rc=0
+    nrs_lines="$(node_red_log_since_mark)" || nrs_log_rc=$?
+    if [ "$nrs_complete" != 1 ] && printf '%s\n' "$nrs_lines" | grep -q "sync-init: schema init complete"; then
+        nrs_complete=1
+        nrs_seen="after its ${nrs_init_timeout}s wait"
+    fi
+    nrs_failure="$(printf '%s\n' "$nrs_lines" | grep -E "$NODE_RED_START_FAILURE_LINES" | head -n 1)"
     if [ -n "$nrs_failure" ]; then
         NODE_RED_START_VERDICT=failed
         NODE_RED_START_REASON="the start logged: $nrs_failure"
@@ -2108,13 +2172,15 @@ check_node_red_start() {
         esac
     elif [ "$nrs_complete" = 1 ] && [ "$nrs_health" = ok ]; then
         NODE_RED_START_VERDICT=healthy
-        NODE_RED_START_REASON="the boot node logged 'sync-init: schema init complete' after ${nrs_elapsed}s; the service is running and /gui answers"
+        NODE_RED_START_REASON="the boot node logged 'sync-init: schema init complete' $nrs_seen; the service is running and /gui answers"
     else
         NODE_RED_START_VERDICT=unverified
         if [ "$nrs_complete" != 1 ]; then
             if ! command -v logread >/dev/null 2>&1; then
                 NODE_RED_START_REASON="logread is unavailable, so the completion line could not be seen"
-            elif [ -z "$(logread 2>/dev/null | grep -F "$NODE_RED_LOG_MARK")" ]; then
+            elif [ "$nrs_log_rc" = 137 ]; then
+                NODE_RED_START_REASON="logread did not finish within ${NODE_RED_LOG_LIMIT}s, so the completion line could not be seen"
+            elif [ -z "$(run_limited "$NODE_RED_LOG_LIMIT" logread | grep -F "$NODE_RED_LOG_MARK")" ]; then
                 NODE_RED_START_REASON="the start's marker is not in the log (evicted or not logged), so the completion line could not be seen"
             else
                 NODE_RED_START_REASON="the completion line was not seen within ${nrs_init_timeout}s"
@@ -2325,15 +2391,19 @@ restart_node_red() {
 }
 
 # node-red service state begin
+# Prints running, stopped or unknown. Unknown returns 2, or 137 when the
+# query was cut.
 node_red_service_state() {
-    local service_json
+    local service_json state_rc=0
 
     if ! command -v ubus >/dev/null 2>&1 || ! command -v node >/dev/null 2>&1; then
         echo "unknown"
         return 2
     fi
-    if ! service_json="$(ubus call service list '{"name":"node-red"}' 2>/dev/null)"; then
+    service_json="$(run_limited "$NODE_RED_STATE_LIMIT" ubus call service list '{"name":"node-red"}')" || state_rc=$?
+    if [ "$state_rc" != 0 ]; then
         echo "unknown"
+        [ "$state_rc" != 137 ] || return 137
         return 2
     fi
 
@@ -2401,12 +2471,16 @@ wait_for_node_red_stop() {
 
 # node-red health wait begin
 wait_for_node_red_health() {
-    local health_timeout="$1"
+    local health_timeout="$1" state_rc=0
     probe_elapsed=0
+    # Seconds spent in a state query that was cut.
+    probe_stalled=0
     node_red_state="unknown"
 
     while [ "$probe_elapsed" -lt "$health_timeout" ]; do
-        if ! node_red_state="$(node_red_service_state)"; then
+        node_red_state="$(node_red_service_state)" || state_rc=$?
+        if [ "$state_rc" != 0 ]; then
+            [ "$state_rc" != 137 ] || probe_stalled="${NODE_RED_STATE_LIMIT:-40}"
             return 2
         fi
         if [ "$node_red_state" = "running" ] && \
