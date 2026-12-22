@@ -15,7 +15,7 @@
   "service": "Comandos de servicio",
   "deleteMenuItem": "Eliminar válvula",
   "deleteConfirmTitle": "¿Eliminar esta válvula?",
-  "deleteConfirmBody": "Se retirará del panel. Las programaciones ya presentes en la válvula seguirán ejecutándose hasta que se vuelva a añadir.",
+  "deleteConfirmBody": "La pasarela pide a la válvula que detenga sus programaciones. La solicitud puede no llegar a la válvula. Mantén cerrado el suministro de agua hasta que confirmes en el lugar que la válvula está cerrada y sus programaciones están desactivadas.",
   "deleteConfirmButton": "Sí, eliminar",
   "neverSeen": "Nunca vista",
   "enclosure": "Caja de la válvula",

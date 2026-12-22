@@ -39,6 +39,7 @@ Pre-flight) points here. Never fill them by machine translation.
 | `deviceCard.footer.battery` | "Battery" | (spoken label of the battery slot) |
 | `deviceCard.footer.batteryLow` | "Battery low" | (spoken label below 20 %) |
 | `common.batteryEstimated` | "Estimated from battery voltage" | (now also spoken on an estimated percentage) |
+| `deleteConfirmBody` (`valves.json`, #878 follow-up) | "The gateway asks the valve to stop its schedules. The request may not reach the valve. Keep the water supply shut off until you confirm on site that the valve is closed and its schedules are off." | Valve-removal warning. When the human translation lands, remove this key from `PENDING_HUMAN_LUGANDA` in `web/react-gui/tests/valveControlLocales.test.ts` and `pendingKeys` in `web/react-gui/demo/tests/valve-locale.test.ts`. The footer cleanup below applies only to device card keys. Native review is pending for de-CH, es, fr, it and pt. |
 
 When the pass lands, drop the key from `PENDING_HUMAN_LUGANDA` in
 `web/react-gui/tests/soilTensionCardLocales.test.ts` (or `waterCardLocales.test.ts`
@@ -237,6 +238,7 @@ same change; the test fails otherwise, so the two cannot drift apart.
 
 | Keys | Reason |
 |---|---|
+| `deleteConfirmBody` (1 key in `valves.json`) | The valve-removal confirmation (#878 follow-up). Removing a valve now asks it to stop its schedules, so the old English ("Schedules already on the valve keep running until it is re-added") and the human Luganda that translated it became wrong. `lg` ships the new English source text and is listed in the release gate above. de-CH, es, fr, it and pt are translated, native review pending. Tracked in `tests/valveControlLocales.test.ts` and `demo/tests/valve-locale.test.ts`. |
 | `scheduleDialog.saveSucceeded` (1 key in `valves.json`) | The visible schedule-save confirmation added during public simulator polish also appears in the shared GUI. `lg` carries the English source text until a human Luganda pass. Strict key parity and the pending-human tests cover the production and demo resources; there is no demo override. |
 | `settingsDialog.title`, `settingsDialog.flowFromZone` (2 keys in `valves.json`) | Issue #166: the valve settings dialog title now names the valve ("Settings for {{name}}"), and a new line under the flow-rate field says when the valve uses its zone's calibrated rate. The `lg` title was already English and untracked; it is tracked now. de-CH, es, fr, it and pt are translated; `lg` ships the English source text until a human Luganda pass, and the demo simulator shows the English too (no demo override). Tracked in `tests/valveControlLocales.test.ts` and `demo/tests/valve-locale.test.ts`. |
 | `scheduleDialog.deleteConfirmTitle`, `scheduleDialog.deleteConfirmBody`, `scheduleDialog.deleteConfirmButton` (3 keys in `valves.json`) | Added for schedule deletion confirmation (#163). No human Luganda pass has reviewed the title, schedule-and-valve summary or confirmation button, so `lg` ships the English source text. Both locale tests track this fallback until that review. |
