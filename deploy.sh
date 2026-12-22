@@ -2044,13 +2044,25 @@ run_limited() (
     rl_pid=$!
     (
         # Until the sleep starts, $! is still the command.
-        trap '[ "$!" = "$rl_pid" ] || kill -9 "$!"; wait; exit 0' TERM
+        trap '
+            trap "" TERM
+            [ -z "$!" ] || [ "$!" = "$rl_pid" ] || kill -9 "$!" || true
+            wait || true
+            exit 0
+        ' TERM
         sleep "$rl_secs" &
-        wait "$!"
-        kill -9 "$rl_pid"
+        wait "$!" || true
+        trap - TERM
+        kill -9 "$rl_pid" || true
     ) >/dev/null &
     rl_watch=$!
-    trap 'kill -9 "$rl_pid"; kill "$rl_watch"; wait; exit 1' HUP INT TERM
+    trap '
+        trap "" HUP INT TERM
+        kill -9 "$rl_pid" || true
+        kill "$rl_watch" || true
+        wait || true
+        exit 1
+    ' HUP INT TERM
     rl_rc=0
     wait "$rl_pid" || rl_rc=$?
     kill "$rl_watch" || true
@@ -2131,7 +2143,7 @@ check_node_red_start() {
         if [ "$nrs_health_rc" = "2" ]; then
             # The service state could not be read: that is not an observed
             # failure. /gui decides.
-            nrs_gui_timeout=$((nrs_health_timeout - probe_stalled))
+            nrs_gui_timeout=$((nrs_health_timeout - ${probe_elapsed:-0} - ${probe_stalled:-0}))
             [ "$nrs_gui_timeout" -gt 0 ] || nrs_gui_timeout=1
             if wait_for_gui "$nrs_gui_timeout"; then
                 nrs_health=unknown-state
@@ -2468,7 +2480,7 @@ wait_for_node_red_health() {
     while [ "$probe_elapsed" -lt "$health_timeout" ]; do
         node_red_state="$(node_red_service_state)" || state_rc=$?
         if [ "$state_rc" != 0 ]; then
-            [ "$state_rc" != 137 ] || probe_stalled="$NODE_RED_STATE_LIMIT"
+            [ "$state_rc" != 137 ] || probe_stalled="${NODE_RED_STATE_LIMIT:-40}"
             return 2
         fi
         if [ "$node_red_state" = "running" ] && \

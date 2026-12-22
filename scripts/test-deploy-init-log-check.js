@@ -64,7 +64,12 @@ function stubs(dir, logreadMode, limitSeconds) {
   const write = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   const hang = `exec ${hostTool('sleep')} 600`;
   write('sleep', `case "$1" in 10|40) exec ${hostTool('sleep')} ${limitSeconds || '"$1"'} ;; esac`);
-  write('ubus', `echo ubus >> "$CALLS"\n${hang}`);
+  write('ubus', `if [ "$NODE_STATE" = hung-second ] && ! grep -q ubus "$CALLS"; then
+  echo ubus >> "$CALLS"
+  echo '{}'
+  exit 0
+fi
+echo ubus >> "$CALLS"\n${hang}`);
   write('logger', 'shift 2; printf "Nov 12 12:00:00 gw osi-deploy: %s\\n" "$*" >> "$LOG"');
   write('wget', 'echo wget >> "$CALLS"; exit "${GUI_RC:-0}"');
   const reads = {
@@ -129,7 +134,7 @@ function judge({ logread = 'whole', start = {}, state = 'running', gui = 0, befo
   const script = `set -eu
 DEPLOY_STAMP=new
 NODE_RED_LOG_MARK=""
-${state === 'hung' ? fragment('node-red service state') : `node_red_service_state() {
+${state.startsWith('hung') ? fragment('node-red service state') : `node_red_service_state() {
   case "$NODE_STATE" in unreadable) return 1 ;; *) printf '%s\\n' "$NODE_STATE" ;; esac
 }`}
 ${fragment('node-red health wait')}
@@ -295,6 +300,13 @@ test('a ubus that hangs is not a failure: /gui decides, and the time counts', ()
   assert.equal(silent.verdict, 'failed', silent.reason);
   assert.equal(silent.calls('wget'), 1, '/gui is always asked once');
   assert.equal(judge({ ...opts, waits: '45 45', gui: 1 }).calls('wget'), 5, 'five of the 45 seconds are left');
+});
+
+test('a later hung service query leaves only the remaining GUI wait', () => {
+  const r = judge({ state: 'hung-second', limitSeconds: 1, waits: '45 45', gui: 1 });
+  assert.equal(r.verdict, 'failed', r.reason);
+  assert.equal(r.calls('ubus'), 2);
+  assert.equal(r.calls('wget'), 4, '45 seconds less one prior poll and the 40 second limit');
 });
 
 test('the deploy maps the verdicts: healthy commits, unverified keeps running, failed rolls back', () => {
