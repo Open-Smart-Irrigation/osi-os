@@ -2079,11 +2079,11 @@ mark_node_red_log() {
 }
 
 # Judges the log lines after the last marker m, on stdin or, given a file, in
-# <file>.0 and then <file>. Prints one line: "failed: " and the first error
+# <file>.old and then <file>. Prints one line: "failed: " and the first error
 # line (at most 500 characters), else "complete" or "started"; nothing without
-# the marker. No log line is kept.
+# the marker. Only a short error excerpt is returned.
 #
-# The log service renames <file> to <file>.0 and starts a new <file>. <file> is
+# The log service renames <file> to <file>.old and starts a new <file>. <file> is
 # opened first, so a rename in between repeats lines and never skips any. After
 # a read error a completion does not count: a failure may be in what is missing.
 #
@@ -2102,7 +2102,8 @@ BEGIN {
         file = ARGV[1]
         ARGV[1] = "/dev/null"
         more = (getline first < file)
-        while ((old = (getline line < (file ".0"))) > 0) look(line)
+        open_failed = (more < 0)
+        while ((old = (getline line < (file ".old"))) > 0) look(line)
         if (old < 0) gap = 1
         if (more > 0) look(first)
         while (more > 0 && (more = (getline line < file)) > 0) look(line)
@@ -2112,6 +2113,7 @@ BEGIN {
 { look($0) }
 END {
     if (bad != "") print "failed: " bad
+    else if (done && open_failed && old == 0) print "check-current"
     else if (done && !gap) print "complete"
     else if (seen) print "started"
 }'
@@ -2157,6 +2159,16 @@ look_at_node_red_log() {
     fi
     [ "$nrl_rc" = 0 ] && [ -n "$nrl_file" ] || return 0
     nrl_found="$(run_limited "$NODE_RED_LOG_LIMIT" awk -v m="$NODE_RED_LOG_MARK" "$NODE_RED_LOG_SUMMARY" "$nrl_file")" || nrl_rc=$?
+    # Between rename and open(O_CREAT), .old is the entire log. If the
+    # current log exists but could not be read, it could hide a failure.
+    if [ "$nrl_found" = check-current ]; then
+        if [ -e "$nrl_file" ] || [ -L "$nrl_file" ]; then
+            nrl_found=started
+        else
+            nrl_found=complete
+            nrl_file="$nrl_file.old"
+        fi
+    fi
     if [ -n "$nrl_found" ]; then
         nrl_from=" in $nrl_file"
         nrl_unseen=""

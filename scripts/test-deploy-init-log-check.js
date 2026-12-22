@@ -25,7 +25,7 @@
 //
 // When logread shows no marker of this start, the check reads the persistent
 // log the gateway keeps (UCI system.@system[0].log_file, and the older half
-// that logread renamed to <file>.0). The uci stub names that file; a run
+// that logread renamed to <file>.old). The uci stub names that file; a run
 // without one behaves as a gateway that keeps no such log.
 //
 // OSI_TEST_SH runs deploy.sh's text under another shell, for example a
@@ -359,19 +359,27 @@ for (const [name, logread] of [
 }
 
 test('the persistent log is read across a rotation, the older half first', () => {
-  const split = (first) => `awk '/osi-deploy/ { exit } { print }' "$LOG" > "$SYSLOG.0"; ${first}`;
-  const markerInOld = split(`awk '/${COMPLETE}/ { exit } { print }' "$LOG" > "$SYSLOG.0"; awk '/${COMPLETE}/ { on = 1 } on' "$LOG" > "$SYSLOG"`);
+  const split = (first) => `awk '/osi-deploy/ { exit } { print }' "$LOG" > "$SYSLOG.old"; ${first}`;
+  const markerInOld = split(`awk '/${COMPLETE}/ { exit } { print }' "$LOG" > "$SYSLOG.old"; awk '/${COMPLETE}/ { on = 1 } on' "$LOG" > "$SYSLOG"`);
   assert.equal(judge({ logread: 'empty', persist: markerInOld }).verdict, 'healthy');
   assert.equal(judge({ logread: 'empty', persist: markerInOld, start: { lateFailure: '[red] Uncaught Exception:' } }).verdict, 'failed');
   assert.equal(judge({ logread: 'empty', persist: markerInOld, start: { failure: '[red] Uncaught Exception:' } }).verdict, 'failed');
-  const allInOld = 'cat "$LOG" > "$SYSLOG.0"; : > "$SYSLOG"';
+  const allInOld = 'cat "$LOG" > "$SYSLOG.old"; : > "$SYSLOG"';
   assert.equal(judge({ logread: 'empty', persist: allInOld }).verdict, 'healthy');
   const allInNew = split('awk \'/osi-deploy/ { on = 1 } on\' "$LOG" > "$SYSLOG"');
   assert.equal(judge({ logread: 'empty', persist: allInNew, before: LINE('devices rebuild ABORTED: old') }).verdict, 'healthy');
 });
 
+test('between logread renaming the log and opening its replacement, only .old exists', () => {
+  // ubox 85f10530 log/logread.c renames to "%s.old" before open(O_CREAT).
+  const persist = 'cat "$LOG" > "$SYSLOG.old"';
+  assert.equal(judge({ logread: 'empty', persist }).verdict, 'healthy');
+  assert.equal(judge({ logread: 'empty', persist, start: { complete: false } }).verdict, 'unverified');
+  assert.equal(judge({ logread: 'empty', persist, start: { failure: 'Error loading flows:' } }).verdict, 'failed');
+});
+
 test('an unreadable current log withdraws a completion, never a failure', () => {
-  const unreadable = 'cat "$LOG" > "$SYSLOG.0"; node -e "require(\'fs\').mkdirSync(process.env.SYSLOG)"';
+  const unreadable = 'cat "$LOG" > "$SYSLOG.old"; node -e "require(\'fs\').mkdirSync(process.env.SYSLOG)"';
   const r = judge({ logread: 'empty', persist: unreadable });
   assert.equal(r.verdict, 'unverified', r.reason);
   assert.equal(judge({ logread: 'empty', persist: unreadable, start: { failure: '[red] Uncaught Exception:' } }).verdict, 'failed');
@@ -380,7 +388,7 @@ test('an unreadable current log withdraws a completion, never a failure', () => 
 
 test('an earlier deploy in the persistent log proves nothing about this start', () => {
   const old = `Nov 12 11:00:00 gw osi-deploy: osi-deploy: Node-RED start old.1.1 follows\n${LINE(COMPLETE)}`;
-  for (const persist of ['cat "$OLD" > "$SYSLOG"', 'cat "$OLD" > "$SYSLOG.0"; cat "$START" > "$SYSLOG"']) {
+  for (const persist of ['cat "$OLD" > "$SYSLOG"', 'cat "$OLD" > "$SYSLOG.old"; cat "$START" > "$SYSLOG"']) {
     const r = judge({ logread: 'empty', persist: persist.replace('cat "$OLD"', `printf '%s' '${old}'`) });
     assert.equal(r.verdict, 'unverified', r.reason);
     assert.match(r.reason, /marker is not in the log \(evicted or not logged\), nor in \/.*osi-system\.log, so the completion line could not be seen/);
@@ -462,7 +470,7 @@ test('a hung uci or a hung read of the persistent log is cut, and its time count
 test('two full halves of the persistent log are read, and the reported line is short', () => {
   // 2 MiB each, the size at which logread rotates.
   const flood = (file) => `awk 'BEGIN { for (i = 0; i < 21000; i++) printf "Nov 12 12:00:01 gw node-red[42]: [info] %060d\\n", i }' ${file}`;
-  const persist = `cat "$LOG" > "$SYSLOG.0"; ${flood('>> "$SYSLOG.0"')}; ${flood('> "$SYSLOG"')}`;
+  const persist = `cat "$LOG" > "$SYSLOG.old"; ${flood('>> "$SYSLOG.old"')}; ${flood('> "$SYSLOG"')}`;
   assert.equal(judge({ logread: 'empty', persist }).verdict, 'healthy');
   const r = judge({ logread: 'empty', persist, start: { failure: `[red] Uncaught Exception: ${'x'.repeat(5000)}` } });
   assert.equal(r.verdict, 'failed');
