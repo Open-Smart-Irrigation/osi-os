@@ -31,14 +31,14 @@ export class PhoneBridge {
   private readonly memo = new Map<string, DemoResponse>();
   private readonly last = new Map<string, DemoResponse>();
 
-  constructor(private readonly sim: Simulator, private readonly tier: Tier,
+  constructor(private readonly sim: Simulator, private readonly tier: () => Tier,
     private readonly dispatcher: PhoneDispatcher, private readonly log?: (event: PhoneTraffic) => void) {
     this.frozenAt = sim.now;
   }
 
   setOpen(open: boolean): void {
     if (this.open && !open) this.frozenAt = this.sim.now;
-    this.open = open && this.tier > 0;
+    this.open = open && this.tier() > 0;
     this.invalidate();
   }
 
@@ -76,7 +76,7 @@ export class PhoneBridge {
     }
     if (!url) return this.refuse(verb, route, 'game_refused');
     if (verb === 'GET') {
-      const refusal = checkRead(this.tier, url, this.sim.now);
+      const refusal = checkRead(this.tier(), url, this.sim.now);
       if (refusal) return this.refuse(verb, route, refusal);
       this.log?.({type: 'api_read', path: route});
       if (this.memoAt !== this.sim.now) this.invalidate();
@@ -94,7 +94,7 @@ export class PhoneBridge {
       }
       return structuredClone(result);
     }
-    const result = checkWrite(this.tier, verb, route, body);
+    const result = checkWrite(this.tier(), verb, route, body);
     if ('code' in result) return this.refuse(verb, route, result.code);
     // Allowed writes have no query parameters. Only validated fields enter the command queue.
     this.traffic.simulatorCalls++;

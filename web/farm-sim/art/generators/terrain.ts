@@ -11,13 +11,13 @@ const wetnessSteps = [-2, -2, -1, 0, 1] as const;
 const laterite = variants(base, terrainSeed, 8, (source, random, index) => {
   const tile = new Pixels(tileSize);
   tile.stamp(0, 0, source.rows);
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 3; i++) {
     const x = 1 + Math.floor(random() * 14);
     const y = 1 + Math.floor(random() * 14);
     if (tile.get(x, y) !== 'B') continue;
     tile.put(x, y, i % 3 ? 'A' : 'C');
     if (i < 3) tile.put(x + 1, y, 'B');
-    if (i < 3) tile.put(x, y + 1, 'C');
+    if (i === 0) tile.put(x + 1, y, 'A');
   }
   return sprite({...source, id: `terrain.laterite.${index}`, rows: tile.rows()});
 });
@@ -47,17 +47,16 @@ function dualGrid(id: string, mask: number, material: (x: number, y: number) => 
 }
 
 const grass = cornerMasks.map(mask => dualGrid(`terrain.grass.${mask}`, mask, (x, y) => {
-  // Fine straw strokes stay subordinate to the taller tuft overlays.
-  const fleck = (x * 13 + y * 23 + (y % 3) * x * 3) % 37;
-  return fleck < 4 ? 'G' : fleck < 10 ? 'I' : 'H';
+  // A pair of straw heads and their bent leaves, separated by unbroken dry grass.
+  if ((x === 4 && (y === 6 || y === 7)) || (x === 3 && y === 5) || (x === 12 && y === 12)) return 'G';
+  if ((x === 5 && y === 8) || (x === 11 && y === 13)) return 'I';
+  return 'H';
 }));
 
 const path = cornerMasks.map(mask => dualGrid(`terrain.path.${mask}`, mask, (x, y) => {
-  const grit = (x * 17 + y * 7 + (x % 5) * y * 3) % 41;
-  return grit < 9 ? 'B' : 'A';
+  const scuff = (y === 5 && x > 9 && x < 13) || (y === 12 && x > 2 && x < 5);
+  return scuff || x === 7 && y === 2 ? 'B' : 'A';
 }));
-
-const furrow = ['B', 'B', 'C', 'D'] as const;
 
 // A fixed hash keeps standing water irregular without tying it to the tile grid phase.
 function speckle(x: number, y: number, salt: number): number {
@@ -70,9 +69,17 @@ function speckle(x: number, y: number, salt: number): number {
 // does not repeat a dot every tile.
 const tilled = wetnessBands.flatMap((band, index) => cornerMasks.map(mask =>
   dualGrid(`terrain.tilled.${band}.${mask}`, mask, (x, y) => {
-    const phase = y % 4;
-    const fleck = (x + 3 * y) % 13;
-    const ridge = phase === 0 && fleck < 9 ? 'A' : furrow[phase];
+    // Broken, shadow-sided clods. Adjacent rows turn at different places and leave
+    // open soil between them, so neither end of a tile draws a continuous stripe.
+    const course = y >> 2;
+    const run = (x + [3, 9, 1, 6][course]) % 16;
+    const phase = (y + Number(run < 5)) % 4;
+    const ridge = phase === 0 && run === 1 ? 'A'
+      : phase === 2 && run < 5 ? 'C' : phase === 3 && run === 1 ? 'D' : 'B';
+    // A dark groove across wet clods remains legible between the tomato stems.
+    if (band === 'moist' && phase === 2 && run < 9) return 'D';
+    if (band === 'moist' && phase === 3 && run < 4) return 'D';
+    if (band === 'wet' && phase === 2 && run < 10) return 'E';
     if (band === 'saturated' && phase === 3 && speckle(x >> 1, y, 3) < 11) return speckle(x, y, 5) < 2 ? 'X' : 'W';
     return rampStep(ridge, ramps.soil, wetnessSteps[index]);
   }),
