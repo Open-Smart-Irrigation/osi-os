@@ -128,6 +128,14 @@ sh install.sh /tmp/upgrade-usb/candidate.tar.gz --wait >/dev/null 2>&1
 """
 
 
+def candidate_install(vm):
+    """The offline install, with the guest's wait for Node-RED's completion line when it names one."""
+    if vm.NODE_RED_INIT_TIMEOUT is None:
+        return CANDIDATE_INSTALL
+    return CANDIDATE_INSTALL.replace(
+        'sh install.sh ', f'export NODE_RED_INIT_TIMEOUT={int(vm.NODE_RED_INIT_TIMEOUT)}\nsh install.sh ', 1)
+
+
 def wait_for_login(vm):
     with timed(vm, 'login', 600):
         checked(vm, """for i in $(seq 1 180); do
@@ -183,7 +191,7 @@ def run(vm, old_version, new_version, *, cut_at=None, transfer=None, release=Non
         shipped_init = hashlib.sha256((release/INIT).read_bytes()).hexdigest().encode()
         writer = candidate_flows.parent/'node-red/osi-atomic-write.js'
         shipped_writer = hashlib.sha256(writer.read_bytes()).hexdigest().encode()
-    code, receipt = vm.command('set -e\n'+CANDIDATE_INSTALL, 2400, until=cut_at)
+    code, receipt = vm.command('set -e\n'+candidate_install(vm), 2400, until=cut_at)
     if cut_at is not None and code is None:
         # This is the candidate init's first publication on the upgraded
         # payload. The installer is still running, so cut without a guest call.

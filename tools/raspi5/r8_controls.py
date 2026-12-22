@@ -184,7 +184,9 @@ exports.chromium = { launch: async () => ({ newPage: async () => page, close: as
                 vm.start = Mock(side_effect=start)
                 vm.require_qemu_exit = Mock(side_effect=RuntimeError('expected QEMU exit -9') if fault == 'wrong exit' else None)
                 vm.verify_cut_disk = Mock(side_effect=lambda _phase, _expected, *, inspect: inspect(vm))
-                with (patch.object(offline_flows, 'finish_first_boot', return_value=(1, 2, 3)) as finish,
+                with (patch.object(offline_flows, 'read_mbr'),
+                      patch.object(offline_flows, 'finish_first_boot', return_value=(1, 2, 3)) as finish,
+                      patch.object(acceptance, 'checked') as checked,
                       patch.object(offline_flows, 'mounted_overlay', side_effect=lambda *_a, **_kw: nullcontext(Path('/upper'))),
                       patch.object(offline_flows, 'stage_offline_flows', return_value=STALE,
                                    side_effect=RuntimeError('no-op') if fault == 'no-op' else None) as stage,
@@ -200,14 +202,15 @@ exports.chromium = { launch: async () => ({ newPage: async () => page, close: as
                     if fault == 'none':
                         acceptance.cut_on_later_boot(vm)
                         vm.verify_cut_disk.assert_called_once()
-                        self.assertEqual(vm.start.call_args_list, [call(before_console=suite_vm.FLOWS_COMMITTED), call()])
+                        self.assertEqual(vm.start.call_args_list, [call(), call(before_console=suite_vm.FLOWS_COMMITTED), call()])
                         api.assert_called_once_with(vm)
                         ready.assert_called_once_with(vm)
                     else:
                         with self.assertRaises(RuntimeError):
                             acceptance.cut_on_later_boot(vm)
-                        self.assertNotIn(call(), vm.start.call_args_list)
+                        self.assertEqual(vm.start.call_args_list.count(call()), 1)
                     finish.assert_called_once_with(vm)
+                    checked.assert_called_once_with(vm, offline_flows.GROWTH_IDLE)
                     vm.poweroff.assert_called_once_with()
                     stage.assert_called_once_with(Path('/upper'), GOOD)
                     if fault != 'no-op':
@@ -220,8 +223,9 @@ exports.chromium = { launch: async () => ({ newPage: async () => page, close: as
 
     def test_undrained_restart_prevents_the_stale_edit(self):
         vm = self.guest()
-        vm.poweroff = Mock()
-        with (patch.object(offline_flows, 'finish_first_boot', side_effect=RuntimeError('undrained restart')),
+        vm.work, vm.process, vm.start, vm.poweroff = Path('/scratch'), None, Mock(), Mock()
+        with (patch.object(offline_flows, 'read_mbr'),
+              patch.object(offline_flows, 'finish_first_boot', side_effect=RuntimeError('undrained restart')),
               patch.object(offline_flows, 'stage_offline_flows') as stage,
               self.assertRaisesRegex(RuntimeError, 'undrained restart')):
             acceptance.cut_on_later_boot(vm)

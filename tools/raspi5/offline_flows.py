@@ -1,5 +1,6 @@
 """Powered-off staging and the normal-boot control for the later flows cut."""
 from contextlib import contextmanager
+import gzip
 import hashlib
 import json
 import os
@@ -12,7 +13,7 @@ import tempfile
 import time
 
 from boot_safety import LATER_FLOWS_JS, STALE_BROKER
-from suite_vm import FLOWS_COMMITTED, SLOW_BOOT_SECONDS, timed
+from suite_vm import FLOWS_COMMITTED, POWER_DOWN, SLOW_BOOT_SECONDS, timed
 from upgrade_suite import checked, wait_for_api
 
 
@@ -54,6 +55,82 @@ printf '%s %s %s\n' "$PART_START" "$PART_SECTORS" "$ROOT_OFFSET"
 STAMP = Path('etc/osi-bootstrap.done')
 LOG = Path('data/log/osi-system.log')
 LIVE = Path('srv/node-red/flows.json')
+GROWTH_IDLE = '''test ! -e /etc/osi-rootfs-grow-needs-resize &&
+test ! -L /etc/osi-rootfs-grow-needs-resize'''
+GROWTH_COMPLETE = 'test -f /etc/osi-rootfs-grow.partitioned &&\n' + GROWTH_IDLE
+# What a guest wait raises when the guest ends under it.
+GUEST_LOST = (RuntimeError, TimeoutError, BrokenPipeError)
+# From the interrupted shell command to the end of QEMU. A Pi 4 guest has taken about 7 s.
+GROWTH_EXIT_SECONDS = 60
+
+
+def read_mbr(disk):
+    with disk.open('rb') as image:
+        return image.read(512)
+
+
+def read_archive_mbr(archive):
+    with gzip.open(archive, 'rb') as image:
+        return image.read(512)
+
+
+def grew_to_disk_end(disk, before, after):
+    # Parted changes the ending CHS address (467:470) and the sector count (474:478).
+    if (len(before) != 512 or len(after) != 512 or before[510:] != b'\x55\xaa'
+            or before[:467] != after[:467] or before[470:474] != after[470:474]
+            or before[478:] != after[478:]):
+        return False
+    start, old_sectors = struct.unpack_from('<II', before, 470)
+    sectors, = struct.unpack_from('<I', after, 474)
+    return start > 0 and 0 < old_sectors < sectors and (start + sectors) * 512 == disk.stat().st_size
+
+
+def factory_growth_check(disk, before):
+    after = read_mbr(disk)
+    if after == before:
+        return GROWTH_IDLE
+    if not grew_to_disk_end(disk, before, after):
+        raise RuntimeError('unexpected factory MBR change')
+    return GROWTH_COMPLETE
+
+
+def start_factory(vm, *, before_console=None):
+    """Follow at most one growth reboot before arming either fresh-card flows cut."""
+    disk = vm.work/'sd.img'
+    before = read_mbr(disk)
+
+    def boot():
+        if before_console is not None:
+            return vm.start(before_console=before_console)
+        vm.start()
+        return finish_first_boot(vm)
+
+    try:
+        return boot(), before
+    except GUEST_LOST as error:
+        accept_growth_reboot(vm, before, error)
+    return boot(), before
+
+
+def accept_growth_reboot(vm, before, error):
+    """Reap a fresh card's one growth reboot. Raises `error` when the guest ended for any other reason."""
+    if vm.process is None or vm.private or not vm.direct_io:
+        raise error
+    # Serial EOF or a failed shell command can race the -no-reboot exit.
+    try:
+        status = vm.process.wait(timeout=GROWTH_EXIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        status = None
+    if status != 0:
+        raise error
+    vm.stop()
+    vm.require_qemu_exit(0)
+    serial = vm.complete_serial()
+    disk = vm.work/'sd.img'
+    if (re.search(POWER_DOWN, serial) or re.search(FLOWS_COMMITTED, serial)
+            or not grew_to_disk_end(disk, before, read_mbr(disk))):
+        raise error
+    vm.note(f'factory growth: QEMU exit 0, partition 2 extended to disk end; resuming once ({error})')
 
 
 def check_host_tools():
@@ -83,12 +160,12 @@ exit 1"""
         checked(vm, script, SLOW_BOOT_SECONDS)
     observed = checked(vm, GEOMETRY)
     if not re.fullmatch(r'[1-9][0-9]* [1-9][0-9]* [1-9][0-9]*', observed):
-        raise RuntimeError('missing Boot 1 overlay geometry')
+        raise RuntimeError('missing factory setup overlay geometry')
     return tuple(map(int, observed.split()))
 
 
-def ext4_offset(disk, geometry):
-    """Corroborate the guest geometry against a clean ext4 volume on disk."""
+def ext4_region(disk, geometry):
+    """Corroborate the guest geometry against the bounded ext4 volume."""
     info = disk.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise RuntimeError('expected a regular disposable disk')
@@ -112,36 +189,95 @@ def ext4_offset(disk, geometry):
                 or not 0 <= relative - squash_size < 65536 or relative + 2048 > sectors * 512):
             raise RuntimeError('scratch overlay offset differs from SquashFS and Boot 1 geometry')
         offset = start * 512 + relative
-        image.seek(offset + 1024)
-        superblock = image.read(1024)
+        return offset, *ext4_volume(image, offset, sectors * 512 - relative)
+
+
+def ext4_volume(image, offset, capacity):
+    image.seek(offset + 1024)
+    superblock = image.read(1024)
     if len(superblock) != 1024 or superblock[56:58] != b'\x53\xef':
         raise RuntimeError('scratch overlay has no ext4 superblock')
     state, = struct.unpack_from('<H', superblock, 58)
-    incompat, = struct.unpack_from('<I', superblock, 96)
-    if state != 1 or incompat & 4:  # EXT4_VALID_FS, EXT4_FEATURE_INCOMPAT_RECOVER
+    compat, incompat, ro_compat = struct.unpack_from('<III', superblock, 92)
+    journal_inode, journal_device, orphan_head = struct.unpack_from('<III', superblock, 224)
+    needs_replay = bool(incompat & 4)  # EXT4_FEATURE_INCOMPAT_RECOVER
+    if state != 1 or (not needs_replay and (orphan_head or ro_compat & 0x10000)):
+        # EXT4_VALID_FS and EXT4_FEATURE_RO_COMPAT_ORPHAN_PRESENT
+        raise RuntimeError('scratch ext4 overlay requires recovery')
+    if needs_replay and (not compat & 4 or not journal_inode or journal_device):
         raise RuntimeError('scratch ext4 overlay requires recovery')
     block_shift, = struct.unpack_from('<I', superblock, 24)
     blocks, = struct.unpack_from('<I', superblock, 4)
     if incompat & 0x80:  # EXT4_FEATURE_INCOMPAT_64BIT
         high, = struct.unpack_from('<I', superblock, 336)
         blocks |= high << 32
-    if block_shift > 6 or not blocks or blocks * (1024 << block_shift) > sectors * 512 - relative:
+    size = blocks * (1024 << block_shift) if block_shift <= 6 else 0
+    if not 2048 <= size <= capacity:
         raise RuntimeError('scratch ext4 extent is outside its MBR partition')
+    return size, needs_replay
+
+
+def ext4_offset(disk, geometry):
+    offset, _, needs_replay = ext4_region(disk, geometry)
+    if needs_replay:
+        raise RuntimeError('scratch ext4 overlay requires recovery')
     return offset
 
 
+def replay_overlay_journal(disk, geometry, log):
+    offset, size, needs_replay = ext4_region(disk, geometry)
+    if not needs_replay:
+        return
+    # e2fsck reopens the volume during replay without its initial I/O offset.
+    # Give it a standalone copy bounded to the validated filesystem instead.
+    with tempfile.TemporaryDirectory(prefix='journal-', dir=disk.parent) as work:
+        volume = Path(work)/'overlay.ext4'
+        with log.open('ab') as trace:
+            trace.write(f'{disk.name}: replaying ext4 journal, offset={offset} size={size}\n'.encode())
+            trace.flush()
+            subprocess.run(['dd', f'if={disk}', f'of={volume}', 'bs=1M', 'iflag=skip_bytes,count_bytes',
+                            f'skip={offset}', f'count={size}', 'conv=sparse', 'status=none'],
+                           stdout=trace, stderr=trace, check=True, timeout=300)
+            if volume.stat().st_size != size:
+                raise RuntimeError('incomplete scratch ext4 journal copy')
+            subprocess.run(['e2fsck', '-p', '-E', 'journal_only,nodiscard', volume],
+                           env={**os.environ, 'LC_ALL': 'C'}, stdout=trace, stderr=trace, check=True, timeout=300)
+        with volume.open('rb') as replayed, disk.open('r+b') as image:
+            if volume.stat().st_size != size or ext4_volume(replayed, 0, size) != (size, False):
+                raise RuntimeError('journal replay did not produce the same clean ext4 extent')
+            replayed.seek(0)
+            image.seek(offset)
+            for remaining in range(size, 0, -1024 * 1024):
+                count = min(remaining, 1024 * 1024)
+                new, old = replayed.read(count), image.read(count)
+                if len(new) != count or len(old) != count:
+                    raise RuntimeError('scratch ext4 extent changed during journal replay')
+                if new != old:
+                    image.seek(-count, os.SEEK_CUR)
+                    image.write(new)
+            image.flush()
+            os.fsync(image.fileno())
+    ext4_offset(disk, geometry)
+    with log.open('a') as trace:
+        print(f'{disk.name}: journal replay verified clean', file=trace)
+
+
 @contextmanager
-def mounted_overlay(vm, disk, geometry, *, writable=False):
+def mounted_overlay(vm, disk, geometry, *, writable=False, replay_journal=False):
     if vm.process is not None or vm.bridge is not None or not vm.direct_io:
         raise RuntimeError('offline mount requires a reaped direct-I/O guest')
     vm.require_poweroff()
+    log_path = vm.receipts/'offline-overlay.log'
+    if replay_journal:
+        replay_overlay_journal(disk, geometry, log_path)
     offset = ext4_offset(disk, geometry)
-    opts = f'offset={offset},fakeroot,use_ino,' + ('rw' if writable else 'ro,norecovery')
+    # fuse2fs supplies backing inode numbers itself. Newer libfuse rejects use_ino as an option.
+    opts = f'offset={offset},fakeroot,' + ('rw' if writable else 'ro,norecovery')
     # The receipt directory is retained on failure. Never recursively remove
     # a mountpoint, even if FUSE could not be cleanly unmounted.
     mount = Path(tempfile.mkdtemp(prefix='mount-', dir=vm.receipts))
     try:
-        with (vm.receipts/'offline-overlay.log').open('ab') as log:
+        with log_path.open('ab') as log:
             fuse = subprocess.Popen(['fuse2fs', '-f', '-o', opts, disk, mount], stdout=log, stderr=log)
             mounted = False
             try:
@@ -271,7 +407,7 @@ def run_no_cut_control(vm, original, geometry, good, stamp_before, log_before):
         expected = good['digest'].encode(), b'image'
         if re.findall(FLOWS_COMMITTED, serial) != [expected]:
             raise RuntimeError('control clone did not publish the expected flows exactly once')
-        with mounted_overlay(vm, clone, geometry) as upper:
+        with mounted_overlay(vm, clone, geometry, replay_journal=True) as upper:
             log_after = upper_file(upper, LOG).read_bytes()
             verify_no_cut_boot(log_before, log_after, serving_pid=marker.split()[1], marker=marker,
                                stamp_before=stamp_before, stamp_after=stamp_receipt(upper))

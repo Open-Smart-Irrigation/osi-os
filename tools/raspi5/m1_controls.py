@@ -139,30 +139,49 @@ logger() {{ :; }}
                 self.assertEqual((self.root/fault/'api-called').exists(), fault != 'queue-before-api')
 
     def test_m1_poweroff_checks_exit_and_retained_receipt(self):
-        for fault in ('success', 'exit-status', 'retained-serial'):
-            with self.subTest(fault=fault):
+        kernel_line = b'[  403.700635] reboot: Power down\r\n'
+        prompt = b'root@chirpstack-test:~# '
+        for marker, fault in (
+            (b'reboot: Power down\n', None),
+            (kernel_line, None),
+            (prompt + kernel_line, None),
+            (prompt + kernel_line, 'expected QEMU exit 0, got -9'),
+            (prompt + kernel_line, 'missing guest power-down'),
+            (prompt + b'reboot: Power down\r\n', 'guest serial closed'),
+            (prompt + kernel_line.replace(b'Power down', b'Restarting system'), 'guest serial closed'),
+            (b'irrelevant text ' + kernel_line, 'guest serial closed'),
+        ):
+            with self.subTest(marker=marker, fault=fault):
                 vm = self.guest()
                 vm.send = Mock()
-                marker = b'[ 123.456] reboot: Power down\r\n'
-                vm.expect = Mock(return_value=re.search(suite_vm.POWER_DOWN, marker))
-                vm.process = Mock()
-                vm.process.wait.return_value = 0
-                # Model the reaper retaining its exit status and capture, after
-                # the live parser has already consumed a valid shutdown line.
-                status = '-9' if fault == 'exit-status' else '0'
+                vm.wait_for_reboot = Mock()
+                reader, writer = os.pipe()
+                try:
+                    os.write(writer, marker)
+                finally:
+                    os.close(writer)
 
                 def stop():
-                    write(vm.receipts/'qemu-1.exit', (status + '\n').encode())
-                    serial = b'only an earlier console line\n' if fault == 'retained-serial' else marker
-                    write(vm.receipts/'qemu-1.serial', serial)
+                    status = b'-9\n' if fault == 'expected QEMU exit 0, got -9' else b'0\n'
+                    write(vm.receipts/'qemu-1.exit', status)
+                    if fault == 'missing guest power-down':
+                        write(vm.receipts/'qemu-1.serial', b'only an earlier console line\n')
 
-                vm.stop = stop
-                if fault == 'success':
-                    vm.poweroff()
-                else:
-                    message = 'expected QEMU exit 0, got -9' if fault == 'exit-status' else 'missing guest power-down'
-                    with self.assertRaisesRegex(RuntimeError, message):
+                vm.stop = Mock(side_effect=stop)
+                (vm.receipts/'qemu-1.serial').unlink(missing_ok=True)
+                with os.fdopen(reader, 'rb') as stdout:
+                    vm.process = SimpleNamespace(stdout=stdout)
+                    if fault is None:
                         vm.poweroff()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, fault):
+                            vm.poweroff()
+                if fault == 'guest serial closed':
+                    vm.wait_for_reboot.assert_not_called()
+                    vm.stop.assert_not_called()
+                else:
+                    vm.wait_for_reboot.assert_called_once_with()
+                    vm.stop.assert_called_once_with()
 
     def test_m1_mount_refuses_live_or_buffered_guest_before_invoking_fuse(self):
         vm = self.guest()
@@ -284,7 +303,8 @@ logger() {{ :; }}
                         self.assertEqual(before_console, suite_vm.FLOWS_COMMITTED)
                         phase = 'cut'
                         return marker
-                    phase = 'recovery'
+                    if phase == 'cut':
+                        phase = 'recovery'
 
                 def stop(*, cut=False):
                     self.assertTrue(cut)
@@ -305,7 +325,9 @@ logger() {{ :; }}
                 vm.inspect_cut = lambda inspect: inspect(vm)
                 vm.flows_receipt = lambda: (marker[0], b'wrong-stamp') if (
                     phase == 'recovery' and fault == 'recovered-receipt') else marker
-                with (patch.object(offline_flows, 'finish_first_boot', return_value=(1, 2, 3)),
+                with (patch.object(offline_flows, 'read_mbr'),
+                      patch.object(offline_flows, 'finish_first_boot', return_value=(1, 2, 3)),
+                      patch.object(acceptance, 'checked'),
                       patch.object(offline_flows, 'mounted_overlay', side_effect=lambda *_a, **_kw: nullcontext(upper)),
                       patch.object(offline_flows, 'run_no_cut_control', side_effect=control),
                       patch.object(acceptance, 'later_flows_state', side_effect=state),

@@ -1,14 +1,18 @@
 """Host-only controls shared by the Pi 4 and Pi 5 later-boot tests."""
 from contextlib import nullcontext
+import gzip
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import stat
 import struct
 import subprocess
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import acceptance
 import offline_flows
 import suite_vm
 from boot_safety import STALE_BROKER
@@ -38,6 +42,134 @@ class OfflineLaterBootControls:
 
     def stage(self, **changes):
         return offline_flows.stage_offline_flows(self.upper, dict(self.good, **changes))
+
+    def test_factory_flows_boot_retries_only_one_proven_growth_exit(self):
+        work = self.upper.parent
+        disk = work/'sd.img'
+        serial = work/'qemu-1.serial'
+        marker = (b'a'*64, b'image')
+        original = bytearray(512)
+        struct.pack_into('<II', original, 454, 1, 1)
+        struct.pack_into('<II', original, 470, 2, 3)
+        original[440:444] = b'OSID'
+        original[510:] = b'\x55\xaa'
+        for case in ('legacy', 'growth', 'setup-command-interrupted', 'setup-prior-commit', 'live', 'nonzero',
+                     'unchanged', 'rewritten-id', 'short-growth', 'poweroff', 'prior-commit', 'incomplete-serial',
+                     'second-exit'):
+            with self.subTest(case=case):
+                disk.write_bytes(original + bytes(7 * 512))
+                serial.write_bytes(b'')
+                vm = Mock(work=work, receipts=work, private=False, direct_io=True, boots=1, waits=())
+                vm.complete_serial.side_effect = serial.read_bytes
+                if case == 'incomplete-serial':
+                    vm.complete_serial.side_effect = RuntimeError('incomplete guest serial receipt')
+                vm.process.wait.return_value = 1 if case == 'nonzero' else 0
+                if case == 'live':
+                    vm.process.wait.side_effect = subprocess.TimeoutExpired('qemu', 5)
+
+                def grow_disk():
+                    changed = bytearray(original)
+                    if case == 'growth':
+                        changed[467:470] = b'\x03\xff\xff'  # Parted recomputes the ending CHS address.
+                    struct.pack_into('<I', changed, 474, {'unchanged': 3, 'short-growth': 4}.get(case, 6))
+                    if case == 'rewritten-id':
+                        changed[440:444] = b'FAIL'
+                    with disk.open('r+b') as stream:
+                        stream.write(changed)
+
+                def boot(**_kwargs):
+                    if case == 'legacy' or (vm.start.call_count == 2 and case != 'second-exit'):
+                        return marker
+                    grow_disk()
+                    if case == 'poweroff':
+                        serial.write_bytes(b'root@chirpstack-test:~# [  403.700635] reboot: Power down\r\n')
+                    if case == 'prior-commit':
+                        serial.write_bytes(b'node-red.init: committed flows.json digest=' + marker[0] + b' stamp=image\n')
+                    raise RuntimeError('guest serial closed')
+
+                if case in ('setup-command-interrupted', 'setup-prior-commit'):
+                    def command(script, _timeout):
+                        if vm.start.call_count == 1:
+                            grow_disk()
+                            if case == 'setup-prior-commit':
+                                serial.write_bytes(b'node-red.init: committed flows.json digest=' + marker[0]
+                                                   + b' stamp=image\n')
+                            return 1, ''
+                        if script == offline_flows.GEOMETRY:
+                            return 0, '2 6 65536'
+                        self.assertIn(offline_flows.BOOT_ONE_READY, script)
+                        return 0, ''
+
+                    vm.command.side_effect = command
+                    if case == 'setup-prior-commit':
+                        with self.assertRaisesRegex(RuntimeError, 'guest command returned 1'):
+                            offline_flows.start_factory(vm)
+                        vm.start.assert_called_once_with()
+                    else:
+                        self.assertEqual(offline_flows.start_factory(vm)[0], (2, 6, 65536))
+                        self.assertEqual(vm.start.call_count, 2)
+                    vm.require_qemu_exit.assert_called_once_with(0)
+                    continue
+                vm.start.side_effect = boot
+                if case in ('legacy', 'growth'):
+                    self.assertEqual(offline_flows.start_factory(vm, before_console=suite_vm.FLOWS_COMMITTED)[0], marker)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'guest serial closed|incomplete guest serial receipt'):
+                        offline_flows.start_factory(vm, before_console=suite_vm.FLOWS_COMMITTED)
+                self.assertEqual(vm.start.call_count, 2 if case in ('growth', 'second-exit') else 1)
+                if case in ('growth', 'second-exit'):
+                    vm.stop.assert_called_once_with()
+                    vm.require_qemu_exit.assert_called_once_with(0)
+
+    def test_cold_boot_follows_only_one_proven_growth_exit(self):
+        work = self.upper.parent
+        disk, serial, archive = work/'sd.img', work/'qemu-1.serial', work/'factory.img.gz'
+        original = bytearray(512)
+        struct.pack_into('<II', original, 454, 1, 1)
+        struct.pack_into('<II', original, 470, 2, 3)
+        original[510:] = b'\x55\xaa'
+        with gzip.open(archive, 'wb') as image:
+            image.write(original)
+        grown = bytearray(original)
+        struct.pack_into('<I', grown, 474, 6)
+        lost = RuntimeError('guest serial closed')
+        outcomes = {'steady': [None], 'growth': [lost, None], 'second-exit': [lost, lost],
+                    'crash': [lost], 'unchanged': [lost], 'no-archive': [lost]}
+        for case, waits in outcomes.items():
+            with self.subTest(case=case):
+                disk.write_bytes((original if case == 'unchanged' else grown) + bytes(7 * 512))
+                serial.write_bytes(b'')
+                vm = Mock(work=work, private=False, direct_io=True)
+                vm.complete_serial.side_effect = serial.read_bytes
+
+                def leave(timeout):
+                    # Shutdown goes on for seconds after it ended the readiness command.
+                    if timeout < 10:
+                        raise subprocess.TimeoutExpired('qemu', timeout)
+                    return 1 if case == 'crash' else 0
+
+                vm.process.wait.side_effect = leave
+                rows = {}
+
+                def run(label, check):
+                    # Only the first case is under test; the others need a real guest.
+                    if label == 'Cold boot':
+                        try:
+                            rows[label] = check()
+                        except RuntimeError as error:
+                            rows[label] = error
+
+                with (patch.object(acceptance, 'ready', side_effect=waits) as ready,
+                      patch.object(acceptance, 'checked', return_value='0.9.0\nchirpstack 4.12.1'),
+                      patch.object(acceptance.tailscale_boot, 'image_receipt', return_value='')):
+                    acceptance.stock_cases(vm, SimpleNamespace(osi_version='0.9.0', chirpstack_version='4.12.1'),
+                                           run, log=Mock(), archive=None if case == 'no-archive' else archive)
+                self.assertEqual(ready.call_count, len(waits))
+                self.assertEqual(vm.start.call_count, 1 if case in ('growth', 'second-exit') else 0)
+                if case in ('steady', 'growth'):
+                    self.assertIn('/gui/ served', rows['Cold boot'])
+                else:
+                    self.assertIs(rows['Cold boot'], lost)
 
     def test_later_cut_checks_offset_support_before_opening_fuse(self):
         help_result = subprocess.CompletedProcess(['fuse2fs', '--help'], 1, b'-o offset=<bytes>\n')
@@ -134,10 +266,12 @@ curl() {{
         vm.direct_io, vm.process, vm.bridge = True, None, None
         vm.require_poweroff.side_effect = RuntimeError('expected QEMU exit 0')
         with (patch.object(offline_flows.subprocess, 'Popen') as launch,
+              patch.object(offline_flows, 'replay_overlay_journal') as replay,
               self.assertRaisesRegex(RuntimeError, 'expected QEMU exit 0'),
-              offline_flows.mounted_overlay(vm, self.live, (1, 1, 65536), writable=True)):
+              offline_flows.mounted_overlay(vm, self.live, (1, 1, 65536), writable=True, replay_journal=True)):
             self.fail('bad exit reached writeable mount')
         launch.assert_not_called()
+        replay.assert_not_called()
         guest = suite_vm.Guest.__new__(suite_vm.Guest)
         guest.private = True
         guest.send, guest.expect, guest.wait_for_reboot, guest.stop = Mock(), Mock(), Mock(), Mock()
@@ -235,6 +369,65 @@ curl() {{
             with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, error):
                 offline_flows.ext4_offset(disk, (start, sectors, relative))
 
+    def test_journal_only_replay_restores_committed_data_within_the_overlay(self):
+        if not all(shutil.which(tool) for tool in ('mke2fs', 'debugfs', 'e2fsck')):
+            self.skipTest('e2fsprogs fixture tools absent')
+        work = self.upper.parent
+        disk, volume, receipt = work/'card.img', work/'overlay.ext4', work/'replay.log'
+        start, relative, size = 256, 65536, 16 * 1024**2
+        sectors = (relative + size) // 512
+        offset = start * 512 + relative
+        geometry = (start, sectors, relative)
+        prefix = bytearray(offset)
+        struct.pack_into('<II', prefix, 454, 1, 255)
+        struct.pack_into('<II', prefix, 470, start, sectors)
+        prefix[510:512] = b'\x55\xaa'
+        squash = start * 512
+        prefix[squash:squash + 4] = b'hsqs'
+        struct.pack_into('<H', prefix, squash + 28, 4)
+        struct.pack_into('<Q', prefix, squash + 40, 54000)
+        original, published = work/'original', work/'published'
+        original.write_bytes(b'A' * 4096)
+        published.write_bytes(b'B' * 4096)
+
+        def tool(*args, **kwargs):
+            return subprocess.run(args, capture_output=True, text=True, check=True, timeout=10, **kwargs).stdout
+
+        with volume.open('wb') as stream:
+            stream.truncate(size)
+        tool('mke2fs', '-q', '-F', '-b', '4096', '-O', 'orphan_file', '-t', 'ext4', volume)
+        tool('debugfs', '-w', '-R', 'mkdir /upper', volume)
+        tool('debugfs', '-w', '-R', f'write {original} /upper/observation', volume)
+        block = int(tool('debugfs', '-R', 'blocks /upper/observation', volume).strip())
+        tool('debugfs', '-w', volume, input=(
+            f'journal_open -c -v 3\njournal_write -b {block} {published}\n'
+            'journal_close\nfeature orphan_present\n'))
+        payload = volume.read_bytes()
+        tail = b'outside partition 2'
+        disk.write_bytes(prefix + payload + tail)
+        with self.assertRaisesRegex(RuntimeError, 'requires recovery'):
+            offline_flows.ext4_offset(disk, geometry)
+        run = subprocess.run
+
+        def reject_replay(argv, **kwargs):
+            if argv[0] == 'e2fsck':
+                raise subprocess.CalledProcessError(4, argv)
+            return run(argv, **kwargs)
+
+        with (patch.object(offline_flows.subprocess, 'run', side_effect=reject_replay),
+              self.assertRaises(subprocess.CalledProcessError)):
+            offline_flows.replay_overlay_journal(disk, geometry, receipt)
+        self.assertEqual(disk.read_bytes(), prefix + payload + tail)
+        offline_flows.replay_overlay_journal(disk, geometry, receipt)
+        self.assertEqual(offline_flows.ext4_offset(disk, geometry), offset)
+        after = disk.read_bytes()
+        self.assertEqual((after[:offset], after[offset + size:]), (prefix, tail))
+        at = offset + block * 4096
+        self.assertEqual(after[at:at + 4096], published.read_bytes())
+        self.assertIn('recovering journal', receipt.read_text())
+        offline_flows.replay_overlay_journal(disk, geometry, receipt)
+        self.assertEqual(disk.read_bytes(), after)
+
     def test_geometry_probe_requires_overlay_and_positive_offset(self):
         helper = '''
 FIXTURE_MOUNT=$1
@@ -321,7 +514,7 @@ osi_rootfs_geometry() { PART_START=256; PART_SECTORS=512; }
         vm.launch.assert_called_once_with(control=True)
         vm.poweroff.assert_called_once_with()
         vm.stop.assert_called_once_with()
-        mount.assert_called_once_with(vm, clone, (1, 2, 3))
+        mount.assert_called_once_with(vm, clone, (1, 2, 3), replay_journal=True)
         verify.assert_called_once_with(b'Boot 1\n', b'Boot 1\nBoot 2\n', serving_pid='202', marker='boot-id 202',
                                        stamp_before='stamp', stamp_after='stamp')
         self.assertFalse(clone.exists())

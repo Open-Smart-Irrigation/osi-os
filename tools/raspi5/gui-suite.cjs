@@ -71,14 +71,24 @@ async function main() {
     const input = page.locator(`input[id="strega-duration-${eui}" i]`);
     await input.waitFor();
     if (mode === 'open') {
+      const isCommand = request => request.method() === 'POST'
+        && new URL(request.url()).pathname.toUpperCase() === ('/api/valve/'+eui).toUpperCase();
+      let commands = 0;
+      page.on('request', request => { if (isCommand(request)) commands += 1; });
       await input.fill(String(DURATION_MINUTES));
-      const button = input.locator('..').getByRole('button');
-      await button.click();
+      await input.locator('..').getByRole('button').click();
+      // The card only opens the confirmation dialog; its confirm button sends the command.
+      const dialog = page.getByRole('dialog');
+      const confirm = dialog.getByRole('button', { name: `Open for ${DURATION_MINUTES} min`, exact: true });
+      await confirm.click({ trial: true });
+      if (commands) throw Error('valve command sent without confirmation');
       const [response] = await Promise.all([
-        page.waitForResponse(r => new URL(r.url()).pathname.toUpperCase() === ('/api/valve/'+eui).toUpperCase() && r.request().method() === 'POST'),
-        button.click()
+        page.waitForResponse(r => isCommand(r.request())),
+        confirm.click()
       ]);
       if (!response.ok()) throw Error('valve request failed');
+      await dialog.waitFor({ state: 'hidden' });
+      if (commands !== 1) throw Error('more than one valve command sent');
       console.log('GUI submitted one-minute open');
     } else {
       const card = input.locator('xpath=ancestor::*[.//p[contains(@class,"tabular-nums")]][1]');

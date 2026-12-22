@@ -52,6 +52,29 @@ class Pi4R8Tests(R8Controls, OfflineLaterBootControls, unittest.TestCase):
 
 
 class Pi4Tests(unittest.TestCase):
+    def test_the_offline_install_names_the_pi4_node_red_start_wait_and_keeps_the_pi5_default(self):
+        # deploy.sh waits NODE_RED_INIT_TIMEOUT seconds (45 by default) for the boot
+        # node's completion line; on 21 Dec 2026 this model needed 90 s for it.
+        for cls in (Pi4, Guest):
+            with self.subTest(board=cls.__name__), tempfile.TemporaryDirectory() as directory:
+                vm = cls.__new__(cls)
+                vm.receipts = Path(directory)
+                vm.process = vm.bridge = vm.radio = None
+                vm.boots, vm.private = 3, False
+                vm.command, vm.reboot = Mock(return_value=(0, '')), Mock()
+                with (patch.object(upgrade_suite, 'checked', side_effect=['0.8.1', 'synthetic', '', '0.8.3', '']),
+                      patch.object(upgrade_suite, 'sql', side_effect=['', 'a\nb\nc\nd', 'a\nb\nc\nd', 'ok']),
+                      patch.object(upgrade_suite, 'wait_for_login'),
+                      patch('radio_suite._api', return_value={'token': 'synthetic'})):
+                    upgrade_suite.run(vm, '0.8.1', '0.8.3')
+                install = [c.args[0] for c in vm.command.call_args_list if 'sh install.sh ' in c.args[0]]
+                self.assertEqual(len(install), 1)
+                if cls is Pi4:
+                    self.assertIn('export NODE_RED_INIT_TIMEOUT=180\nsh install.sh ', install[0])
+                else:
+                    self.assertEqual(install[0], 'set -e\n' + upgrade_suite.CANDIDATE_INSTALL)
+                    self.assertNotIn('NODE_RED_INIT_TIMEOUT', install[0])
+
     def test_release_gate_fails_when_both_capability_probes_miss_a_renamed_helper(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -235,8 +235,8 @@ def gui(vm, password, mode, *args):
 
 
 def first_account(vm, password, revision, *, historical=False):
-    with timed(vm, 'api', 90):
-        checked(vm,"""for i in $(seq 1 100); do [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:1880/api/me)" = 401 ] && exit 0; sleep 2; done; exit 1""")
+    # The first 401 from /api/me, with the board's API budget like every other API wait.
+    wait_for_api(vm)
     if sql(vm, 'SELECT count(*) FROM users;', readonly=True) != '0':
         raise RuntimeError('factory accounts already present')
     observed = gui(vm, password, 'setup')
@@ -316,13 +316,14 @@ for i in $(seq 1 30); do test -f /tmp/transaction-open && exit 0; sleep 1; done;
 
 
 def cut_on_later_boot(vm):
-    geometry = offline_flows.finish_first_boot(vm)
-    boot_one = vm.boots
+    geometry, factory_mbr = offline_flows.start_factory(vm)
+    disk = vm.work/'sd.img'
+    checked(vm, offline_flows.factory_growth_check(disk, factory_mbr))
+    setup_boot = vm.boots
     good = later_flows_state(vm)
     expected = good['digest'].encode(), b'image'
     vm.poweroff()
-    disk = vm.work/'sd.img'
-    with offline_flows.mounted_overlay(vm, disk, geometry, writable=True) as upper:
+    with offline_flows.mounted_overlay(vm, disk, geometry, writable=True, replay_journal=True) as upper:
         stale = offline_flows.stage_offline_flows(upper, good)
         stamp = offline_flows.stamp_receipt(upper)
         log_before = offline_flows.upper_file(upper, offline_flows.LOG).read_bytes()
@@ -331,7 +332,7 @@ def cut_on_later_boot(vm):
     with offline_flows.mounted_overlay(vm, disk, geometry) as upper:
         offline_flows.verify_factory_flows(upper, stale)
         if offline_flows.stamp_receipt(upper) != stamp:
-            raise RuntimeError('staged disk bootstrap stamp differs before Boot 2')
+            raise RuntimeError('staged disk bootstrap stamp differs before the cut boot')
 
     def check_disk(guest, phase, state):
         observed = later_flows_state(guest)
@@ -342,14 +343,14 @@ def cut_on_later_boot(vm):
     vm.note(f'known good: {json.dumps(good, sort_keys=True)}', name='later-boot.log')
     vm.note(f'expected stale: {json.dumps(stale, sort_keys=True)}', name='later-boot.log')
     receipt = vm.start(before_console=FLOWS_COMMITTED)
-    if vm.boots <= boot_one or receipt != expected:
+    if vm.boots <= setup_boot or receipt != expected:
         raise RuntimeError('later boot did not publish the expected corrected flows digest and stamp')
     # The commit marker came from this QEMU boot. Cut before another guest command.
     vm.stop(cut=True)
     vm.require_qemu_exit(-9)
-    vm.note(f'Boot 2 cut: setup_boot={boot_one} digest={expected[0].decode()} stamp=image exit=-9',
+    vm.note(f'later boot cut: setup_boot={setup_boot} digest={expected[0].decode()} stamp=image exit=-9',
             name='later-boot.log')
-    vm.verify_cut_disk('later boot', expected, inspect=lambda guest: check_disk(guest, 'after Boot 2 cut', good))
+    vm.verify_cut_disk('later boot', expected, inspect=lambda guest: check_disk(guest, 'after later boot cut', good))
     vm.start()
     wait_for_api(vm)
     ready(vm)
@@ -361,13 +362,15 @@ def cut_on_later_boot(vm):
 def cut_after_flows_patch(vm, first_boot):
     if not first_boot:
         return cut_on_later_boot(vm)
-    receipt = vm.start(before_console=FLOWS_COMMITTED)
+    receipt, factory_mbr = offline_flows.start_factory(vm, before_console=FLOWS_COMMITTED)
     # The init sends the marker just after publication and before procd
     # starts Node-RED. Kill QEMU immediately, without a guest command.
     vm.stop(cut=True)
+    vm.require_qemu_exit(-9)
     if receipt[1] != b'image':
         raise RuntimeError('boot commit named an unexpected payload stamp')
-    vm.verify_cut_disk('factory', receipt)
+    growth_check = offline_flows.factory_growth_check(vm.work/'sd.img', factory_mbr)
+    vm.verify_cut_disk('factory', receipt, inspect=lambda guest: checked(guest, growth_check))
     vm.start()
     wait_for_api(vm)
     ready(vm)
@@ -383,7 +386,8 @@ JS""")
 
 def main(argv=None, *, board='pi5', guest_class=None, memory=(4, 8), verify_board=None):
     ap=argparse.ArgumentParser(epilog='The later-boot flows cut requires fuse2fs with byte offset support, '
-                                       'fusermount3 and access to /dev/fuse inside the test slot.')
+                                       'fusermount3 and access to /dev/fuse inside the test slot. '
+                                       'Journal replay uses e2fsck and GNU dd on a scratch extent.')
     ap.add_argument('--candidate', type=Path)
     ap.add_argument('--candidate-sha256')
     ap.add_argument('--tools-revision', help='pinned Git commit of the emulator tools checkout')
@@ -726,7 +730,7 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
                         record(str(error))
                         return summarize(aborted=True)
                 stock_cases(vm, args, test, log=record, verify_board=verify_board,
-                            inspect_disk=board == 'pi4', historical=historical)
+                            inspect_disk=board == 'pi4', historical=historical, archive=candidate)
             finally:
                 vm.stop()
             for old in UPGRADE_VERSIONS:
@@ -738,8 +742,6 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
                     vm = open_guest(scratch/case, candidate, args.qemu, args.ram,
                                receipts=run/case, direct_io=True)
                     try:
-                        if not first_boot:
-                            vm.start()
                         return cut_after_flows_patch(vm, first_boot)
                     finally:
                         vm.stop()
@@ -771,11 +773,20 @@ def run_cases(args, run, scratch, release, release_capability, customer_selected
     return summarize()
 
 
-def stock_cases(vm, args, test, *, log=print, verify_board=None, inspect_disk=False, historical=False):
+def stock_cases(vm, args, test, *, log=print, verify_board=None, inspect_disk=False, historical=False,
+                archive=None):
     from radio_suite import Radio, VALVE, radio_diagnostics, run_uplinks, run_valve, valve_diagnostics
 
     def boot():
-        ready(vm)
+        try:
+            ready(vm)
+        except offline_flows.GUEST_LOST as error:
+            # A fresh card restarts once to grow its disk before the farm page is up.
+            if archive is None:
+                raise
+            offline_flows.accept_growth_reboot(vm, offline_flows.read_archive_mbr(archive), error)
+            vm.start()
+            ready(vm)
         if verify_board is not None:
             verify_board(vm)
         versions=checked(vm,'uci get osi-server.cloud.firmware_version; chirpstack --version')

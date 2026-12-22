@@ -16,7 +16,10 @@ from run import prepare
 
 
 FLOWS_COMMITTED = rb'node-red\.init: committed flows\.json digest=(?P<digest>[0-9a-f]{64}) stamp=(?P<stamp>[A-Za-z0-9_-]+)\r?\n'
-POWER_DOWN = rb'(?m)^(?:\[[^\r\n]+\][ \t]*)?reboot: Power down\r?\n'
+POWER_DOWN = (
+    rb'(?m)^(?:\[[^\r\n]+\][ \t]*'
+    rb'|root@[A-Za-z0-9_.-]+:~#[ \t]+\[[ \t]*[0-9]+\.[0-9]+\][ \t]+)?reboot: Power down\r?\n'
+)
 
 
 def external_path(path, *, off_tmp=False):
@@ -140,6 +143,9 @@ class Guest:
     # model ran past 420 s on a quiet host (0.8.4 re-take, Pi 4 run 2): its guest
     # class takes SLOW_BOOT_SECONDS (raspi4/pi4.py).
     API_WAIT_SECONDS = 420
+    # deploy.sh waits NODE_RED_INIT_TIMEOUT seconds (45 by default) for the
+    # boot node's completion line after its restart. None keeps that default.
+    NODE_RED_INIT_TIMEOUT = None
     # Boot waits noted on this guest by timed(), oldest first. The results line of
     # the case that ran them lists each once (acceptance.run_cases).
     waits = ()
@@ -278,7 +284,10 @@ class Guest:
     def serial_state(self):
         state = getattr(self, 'serial', None)
         if state is None or state['boot'] != self.boots:
-            state = self.serial = {'boot': self.boots, 'written': 0, 'omitted': 0, 'tail': bytearray()}
+            state = self.serial = {
+                'boot': self.boots, 'written': 0, 'omitted': 0, 'tail': bytearray(),
+                'eof': False, 'failed': False,
+            }
         return state
 
     def capture(self, chunk):
@@ -314,6 +323,15 @@ class Guest:
             trace.write(state['tail'])
         state['tail'] = bytearray()
 
+    def complete_serial(self):
+        state = self.serial_state()
+        if not state['eof'] or state['failed'] or state['omitted'] or not state['written']:
+            raise RuntimeError(f'boot {self.boots}: incomplete guest serial receipt')
+        serial = (self.receipts/f'qemu-{self.boots}.serial').read_bytes()
+        if len(serial) != state['written']:
+            raise RuntimeError(f'boot {self.boots}: incomplete guest serial receipt')
+        return serial
+
     def note(self, line, name='harness-events.log'):
         """Append a harness note to a receipt file; private guests keep none."""
         if not self.private:
@@ -336,11 +354,13 @@ class Guest:
                 raise TimeoutError('guest serial timed out')
             chunk=os.read(self.process.stdout.fileno(),65536)
             if not chunk:
+                self.serial_state()['eof'] = True
                 raise RuntimeError('guest serial closed')
             self.buf=(self.buf+chunk)[-2_000_000:]
             try:
                 self.capture(chunk)
             except OSError as error:
+                self.serial_state()['failed'] = True
                 # The receipt is diagnostics; the parser keeps every byte.
                 try:
                     self.note(f'console receipt write failed: {error!r}')
@@ -421,9 +441,11 @@ class Guest:
                     continue
                 rest = os.read(process.stdout.fileno(), 65536)
                 if not rest:
+                    self.serial_state()['eof'] = True
                     return
                 self.capture(rest)
         except Exception as error:
+            self.serial_state()['failed'] = True
             try:
                 self.note(f'console drain failed: {error!r}')
             except Exception:
