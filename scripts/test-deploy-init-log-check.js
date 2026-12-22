@@ -23,10 +23,14 @@
 // timeout(1), so deploy.sh limits logread and ubus itself; every run checks
 // that no process outlives it, the limit's own sleep included.
 //
-// When logread shows no marker of this start, the check reads the persistent
-// log the gateway keeps (UCI system.@system[0].log_file, and the older half
-// that logread renamed to <file>.old). The uci stub names that file; a run
-// without one behaves as a gateway that keeps no such log.
+// Every look first reads the persistent log the gateway keeps (UCI
+// system.@system[0].log_file, and the older half that logread renamed to
+// <file>.old). While that shows the marker of this start, logread is not
+// asked, except once before the verdict when the completion line is missing.
+// A readable file without the marker gets 20 s to catch up; after that,
+// logread is asked at most every 30 s, and once before the verdict. The uci
+// stub names the file; a run without one behaves as a gateway that keeps no
+// such log, and there logread is asked at every look.
 //
 // OSI_TEST_SH runs deploy.sh's text under another shell, for example a
 // gateway's own ash: "qemu-arm-static -L <root> <root>/bin/busybox ash".
@@ -77,8 +81,9 @@ function stubs(dir, logreadMode, limitSeconds, hangs) {
 fi
 echo ubus >> "$CALLS"\n${hang}`);
   write('logger', 'shift 2; printf "Nov 12 12:00:00 gw osi-deploy: %s\\n" "$*" >> "$LOG"');
-  // Lines in $LATE reach the persistent log only once /gui was asked.
-  write('wget', 'echo wget >> "$CALLS"; [ ! -s "$LATE" ] || { cat "$LATE" >> "$SYSLOG"; : > "$LATE"; }; exit "${GUI_RC:-0}"');
+  // Lines in $LATE reach the persistent log only once /gui was asked, those in
+  // $LATE_RING the ring.
+  write('wget', 'echo wget >> "$CALLS"; [ ! -s "$LATE_RING" ] || { cat "$LATE_RING" >> "$LOG"; : > "$LATE_RING"; }; [ ! -s "$LATE" ] || { cat "$LATE" >> "$SYSLOG"; : > "$LATE"; }; exit "${GUI_RC:-0}"');
   write('uci', `echo "uci $*" >> "$CALLS"
 [ "$(grep -c '^uci' "$CALLS")" != "$DELAY" ] || cat "$LOG" > "$SYSLOG"
 [ "$*" = "-q get system.@system[0].log_file" ] || exit 1
@@ -136,14 +141,17 @@ function processesOf(log) {
 // Runs the marker, the simulated start and the check. state: running |
 // stopped | unreadable | hung (deploy.sh's own state query, on a ubus that
 // never returns). waits: the check's two arguments. Returns { verdict,
-// reason, probe, calls, stdout, stderr }.
+// reason, probe, calls, ringLooks, stdout, stderr }. ringLooks: the looks (1,
+// 2, ...) that asked logread. A look asks uci once, and without scanSeconds or
+// a cut call look n of the wait comes after 2 * (n - 1) seconds.
 //
 // persist: shell text that writes the persistent log $SYSLOG after the start;
 // PERSIST copies the whole log. Without it no log file is configured. late:
-// lines added to it once /gui was asked. delay: the look (1, 2, ...) at which
+// lines added to it once /gui was asked; '@marker' stands
+// for the marker and the line after it. lateRing: the same for the ring. delay: the look (1, 2, ...) at which
 // it catches up with the whole log. hangs: uci, or awk on that file.
 const PERSIST = 'cat "$LOG" > "$SYSLOG"';
-function judge({ logread = 'whole', start = {}, state = 'running', gui = 0, before = '', block = 'check', waits = '6 2', limitSeconds, persist = '', late = '', delay = 0, hangs, scanSeconds = 0 }) {
+function judge({ logread = 'whole', start = {}, state = 'running', gui = 0, before = '', block = 'check', waits = '6 2', limitSeconds, persist = '', late = '', lateRing = '', delay = 0, hangs, scanSeconds = 0 }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-start-check-'));
   made.push(dir);
   const log = path.join(dir, 'log');
@@ -170,11 +178,14 @@ node_red_uptime() {
 mark_node_red_log
 cat "$START" >> "$LOG"
 ${persist}
+[ "$(cat "$LATE")" != @marker ] || head -n 2 "$LOG" > "$LATE"
 ${run}
 `;
   const syslog = path.join(dir, 'osi-system.log');
   const lateFile = path.join(dir, 'late');
   fs.writeFileSync(lateFile, late);
+  const lateRingFile = path.join(dir, 'late-ring');
+  fs.writeFileSync(lateRingFile, lateRing);
   const callsFile = path.join(dir, 'calls');
   fs.writeFileSync(callsFile, '');
   // Files, not pipes: a process left behind would hold a pipe open, and the
@@ -185,7 +196,7 @@ ${run}
     stdio: ['ignore', ...fds],
     timeout: 15000,
     killSignal: 'SIGKILL',
-    env: { PATH: stubs(dir, logread, limitSeconds, hangs), LOG: log, SYSLOG: syslog, LOG_FILE: persist ? syslog : '', LATE: lateFile, DELAY: String(delay), CALLS: callsFile, START: startFile, BEFORE_LINES: String(before.split('\n').filter(Boolean).length), NODE_STATE: state, GUI_RC: String(gui), NODE_RED_INIT_TIMEOUT: '6', NODE_RED_HEALTH_TIMEOUT: '2' },
+    env: { PATH: stubs(dir, logread, limitSeconds, hangs), LOG: log, SYSLOG: syslog, LOG_FILE: persist ? syslog : '', LATE: lateFile, LATE_RING: lateRingFile, DELAY: String(delay), CALLS: callsFile, START: startFile, BEFORE_LINES: String(before.split('\n').filter(Boolean).length), NODE_STATE: state, GUI_RC: String(gui), NODE_RED_INIT_TIMEOUT: '6', NODE_RED_HEALTH_TIMEOUT: '2' },
   });
   fds.forEach((fd) => fs.closeSync(fd));
   [result.stdout, result.stderr] = out.map((file) => fs.readFileSync(file, 'utf8'));
@@ -203,8 +214,14 @@ ${run}
   assert.equal(result.status, 0, `stdout=${result.stdout}\nstderr=${result.stderr}`);
   assert.deepEqual(leftNames, [], 'the check left processes behind');
   const calls = (name) => fs.readFileSync(callsFile, 'utf8').split('\n').filter((l) => l.split(' ')[0] === name).length;
+  let look = 0;
+  const ringLooks = [];
+  for (const line of fs.readFileSync(callsFile, 'utf8').split('\n')) {
+    if (line.startsWith('uci ')) look += 1;
+    if (line === 'logread') ringLooks.push(look);
+  }
   const get = (key) => ((new RegExp(`^${key}=(.*)$`, 'm').exec(result.stdout) || [])[1] || '').trim();
-  return { verdict: get('VERDICT'), reason: get('REASON'), probe: get('PROBE_OK'), calls, stdout: result.stdout, stderr: result.stderr };
+  return { verdict: get('VERDICT'), reason: get('REASON'), probe: get('PROBE_OK'), calls, ringLooks, stdout: result.stdout, stderr: result.stderr };
 }
 
 test('a healthy start with its completion line after the marker is healthy', () => {
@@ -341,28 +358,116 @@ test('a later hung service query leaves only the remaining GUI wait', () => {
   assert.equal(r.calls('wget'), 4, '45 seconds less one prior poll and the 40 second limit');
 });
 
-// The persistent log. An upgrade whose marker and completion line were both in
-// it was reported unverified, because logread no longer showed the marker.
+// The persistent log is read first. An upgrade whose marker and completion line
+// were both in it was reported unverified, because logread no longer showed the
+// marker.
 const LINE = (text) => `Nov 12 12:00:02 gw node-red[42]: ${text}\n`;
 const COMPLETE = 'sync-init: schema init complete';
+const FAILURE = '[red] Uncaught Exception:';
+const STALE = ': > "$SYSLOG"'; // readable, without this start's marker
+const FROZEN = 'head -n 2 "$LOG" > "$SYSLOG"'; // the marker and one line after it
 for (const [name, logread] of [
+  ['works', 'whole'],
+  ['would hang', 'hang-always'],
   ['prints nothing', 'empty'],
   ['fails', 'failed'],
   ['is absent', 'absent'],
   ['has lost the marker', 'rotated'],
   ['lost the marker when logd restarted before the completion line', 'restarted'],
 ]) {
-  test(`when logread ${name}, the persistent log judges the start`, () => {
+  test(`when logread ${name}, the persistent log judges the start and logread is not asked`, () => {
     const ok = judge({ logread, persist: PERSIST });
     assert.equal(ok.verdict, 'healthy', ok.reason);
     assert.match(ok.reason, /complete' after 0s in \/.*osi-system\.log; the service is running/);
+    assert.equal(ok.calls('logread'), 0);
+    assert.equal(ok.calls('awk-file'), 2, 'one look in the wait and the last look');
     for (const start of [{ failure: '[red] Uncaught Exception:', complete: false }, { failure: '[red] Uncaught Exception:' }, { lateFailure: '[red] Uncaught Exception:' }]) {
       const bad = judge({ logread, start, persist: PERSIST });
       assert.equal(bad.verdict, 'failed', bad.reason);
       assert.match(bad.reason, /the start logged: .*Uncaught Exception:/);
+      assert.equal(bad.calls('logread'), 0);
     }
   });
 }
+
+test('a persistent log frozen after the marker: logread is asked once, before the verdict', () => {
+  const ok = judge({ persist: FROZEN, waits: '45 30' });
+  assert.equal(ok.verdict, 'healthy', ok.reason);
+  assert.match(ok.reason, /complete' after its 45s wait; the service is running/);
+  assert.deepEqual(ok.ringLooks, [24], '23 looks in the wait, then the last look');
+  const bad = judge({ persist: FROZEN, start: { failure: FAILURE } });
+  assert.equal(bad.verdict, 'failed', bad.reason);
+  assert.equal(bad.calls('logread'), 1);
+});
+
+test('a last logread that settles nothing leaves what the persistent log showed', () => {
+  for (const logread of ['whole', 'empty', 'failed', 'rotated', 'absent', 'hang-always']) {
+    const r = judge({ logread, limitSeconds: 0.3, persist: FROZEN, start: { complete: false } });
+    assert.equal(r.verdict, 'unverified', `${logread}: ${r.reason}`);
+    assert.match(r.reason, /^the completion line was not seen within 6s in \/.*osi-system\.log; \/gui answers and no failure was observed$/, logread);
+    assert.equal(r.calls('logread'), logread === 'absent' ? 0 : 1);
+    const gui = judge({ logread, limitSeconds: 0.3, persist: FROZEN, start: { complete: false }, gui: 1 });
+    assert.equal(gui.verdict, 'failed', `${logread}: ${gui.reason}`);
+  }
+});
+
+test('a readable persistent log without the marker: logread after 20s, then every 30s, then once at the end', () => {
+  for (const persist of [STALE, `printf '%s' '${LINE('an older line')}' > "$SYSLOG"`]) {
+    const opts = { persist, start: { complete: false } };
+    assert.deepEqual(judge({ ...opts, waits: '90 2' }).ringLooks, [11, 26, 41, 46], 'after 20, 50 and 80 s, and the last look');
+    assert.deepEqual(judge({ ...opts, waits: '45 30' }).ringLooks, [11, 24], 'the shipped waits');
+    const short = judge(opts);
+    assert.deepEqual(short.ringLooks, [4], 'a wait shorter than 20 s');
+    assert.equal(short.verdict, 'unverified', short.reason);
+    assert.equal(short.calls('awk-file'), 4, 'the file is read at every look');
+  }
+});
+
+test('a persistent log that never shows the marker: logread judges the start', () => {
+  const opts = { persist: STALE, waits: '45 30' };
+  const ok = judge(opts);
+  assert.equal(ok.verdict, 'healthy', ok.reason);
+  assert.match(ok.reason, /complete' after 20s; the service is running/);
+  assert.deepEqual(ok.ringLooks, [11, 12], 'the look that saw it and the last look');
+  const bad = judge({ ...opts, start: { failure: FAILURE } });
+  assert.equal(bad.verdict, 'failed', bad.reason);
+  assert.deepEqual(bad.ringLooks, [11]);
+  const blind = judge({ ...opts, logread: 'empty' });
+  assert.equal(blind.verdict, 'unverified', blind.reason);
+  assert.match(blind.reason, /marker is not in the log \(evicted or not logged\), nor in \/.*osi-system\.log, so/);
+});
+
+test('successful scans count toward the 20s and the 30s', () => {
+  const r = judge({ persist: STALE, waits: '45 30', scanSeconds: 7, start: { complete: false } });
+  assert.deepEqual(r.ringLooks, [4, 8], 'looks start after 0, 7, 14, 21, 28, 35 and 42 s');
+  assert.equal(r.calls('uci'), 8);
+});
+
+test('a hanging logread behind a stale persistent log is cut, counted and not asked again at once', () => {
+  const opts = { logread: 'hang-always', limitSeconds: 0.3, persist: STALE, waits: '45 30' };
+  const r = judge(opts);
+  assert.equal(r.verdict, 'unverified', r.reason);
+  assert.match(r.reason, /logread did not finish within 10s, nor in \/.*osi-system\.log/);
+  assert.deepEqual(r.ringLooks, [11, 19], '20 s, 10 s in the cut call, seven more looks, the last look');
+  const late = judge({ ...opts, delay: 12 });
+  assert.equal(late.verdict, 'healthy', late.reason);
+  assert.match(late.reason, /after 32s in \//);
+  assert.deepEqual(late.ringLooks, [11]);
+});
+
+test('a missing or unreadable persistent log: logread is asked at every look', () => {
+  const unreadable = ['node -e "require(\'fs\').mkdirSync(process.env.SYSLOG)"'];
+  // Permissions do not stop root.
+  if (process.getuid() !== 0) unreadable.push(`${PERSIST}; node -e "require('fs').chmodSync(process.env.SYSLOG, 0)"`);
+  for (const persist of ['', ':', ...unreadable]) {
+    const ok = judge({ persist });
+    assert.equal(ok.verdict, 'healthy', ok.reason);
+    assert.match(ok.reason, /complete' after 0s; the service is running/);
+    assert.deepEqual(ok.ringLooks, [1, 2]);
+    assert.deepEqual(judge({ persist, start: { complete: false } }).ringLooks, [1, 2, 3, 4]);
+    assert.deepEqual(judge({ persist, start: { failure: FAILURE } }).ringLooks, [1]);
+  }
+});
 
 test('the persistent log is read across a rotation, the older half first', () => {
   const split = (first) => `awk '/osi-deploy/ { exit } { print }' "$LOG" > "$SYSLOG.old"; ${first}`;
@@ -372,6 +477,9 @@ test('the persistent log is read across a rotation, the older half first', () =>
   assert.equal(judge({ logread: 'empty', persist: markerInOld, start: { failure: '[red] Uncaught Exception:' } }).verdict, 'failed');
   const allInOld = 'cat "$LOG" > "$SYSLOG.old"; : > "$SYSLOG"';
   assert.equal(judge({ logread: 'empty', persist: allInOld }).verdict, 'healthy');
+  const oldOnly = judge({ persist: markerInOld });
+  assert.match(oldOnly.reason, /after 0s in/);
+  assert.equal(oldOnly.calls('logread'), 0, 'the marker in the older half counts');
   const allInNew = split('awk \'/osi-deploy/ { on = 1 } on\' "$LOG" > "$SYSLOG"');
   assert.equal(judge({ logread: 'empty', persist: allInNew, before: LINE('devices rebuild ABORTED: old') }).verdict, 'healthy');
 });
@@ -379,7 +487,10 @@ test('the persistent log is read across a rotation, the older half first', () =>
 test('between logread renaming the log and opening its replacement, only .old exists', () => {
   // ubox 85f10530 log/logread.c renames to "%s.old" before open(O_CREAT).
   const persist = 'cat "$LOG" > "$SYSLOG.old"';
-  assert.equal(judge({ logread: 'empty', persist }).verdict, 'healthy');
+  const ok = judge({ persist });
+  assert.equal(ok.verdict, 'healthy', ok.reason);
+  assert.match(ok.reason, /in \/.*osi-system\.log\.old;/);
+  assert.equal(ok.calls('logread'), 0);
   assert.equal(judge({ logread: 'empty', persist, start: { complete: false } }).verdict, 'unverified');
   assert.equal(judge({ logread: 'empty', persist, start: { failure: 'Error loading flows:' } }).verdict, 'failed');
 });
@@ -387,7 +498,8 @@ test('between logread renaming the log and opening its replacement, only .old ex
 test('successful scans count toward the wait and reported completion time', () => {
   const opts = { logread: 'empty', persist: PERSIST, scanSeconds: 7, waits: '6 2' };
   const slow = judge({ ...opts, start: { complete: false } });
-  assert.equal(slow.calls('logread'), 2, 'one long scan and the final look');
+  assert.equal(slow.calls('awk-file'), 2, 'one long scan and the final look');
+  assert.deepEqual(slow.ringLooks, [2]);
   assert.equal(slow.verdict, 'unverified');
   assert.match(judge(opts).reason, /after 7s in/);
 });
@@ -400,6 +512,13 @@ test('an unreadable current log withdraws a completion, never a failure', () => 
   assert.doesNotMatch(r.reason, /completion line was not seen/);
   assert.equal(judge({ logread: 'empty', persist: unreadable, start: { failure: '[red] Uncaught Exception:' } }).verdict, 'failed');
   assert.equal(judge({ logread: 'empty', persist: ':' }).verdict, 'unverified', 'no such file');
+  // logread can still show the whole start; short of that, the read error stays
+  // the reason.
+  const ring = judge({ persist: unreadable });
+  assert.equal(ring.verdict, 'healthy', ring.reason);
+  assert.deepEqual(ring.ringLooks, [1, 2]);
+  const open = judge({ persist: unreadable, start: { complete: false } });
+  assert.match(open.reason, /could not read .*osi-system.log to the end/);
 });
 
 test('an earlier deploy in the persistent log proves nothing about this start', () => {
@@ -428,14 +547,36 @@ test('no persistent log configured: the verdict and its reason are those of logr
   }
 });
 
-test('logread stays the source while it shows the marker', () => {
-  const r = judge({ persist: `${PERSIST}; printf '%s' '${LINE('[red] Uncaught Exception:')}' >> "$SYSLOG"` });
-  assert.equal(r.verdict, 'healthy', r.reason);
-  assert.equal(r.calls('uci') + r.calls('awk-file'), 0);
-  // Cut after it printed a failure: that failure stands, nothing else is asked.
-  const cut = judge({ logread: 'hang-after-output', limitSeconds: 0.3, persist: PERSIST, start: { failure: '[red] Uncaught Exception:' } });
-  assert.equal(cut.verdict, 'failed', cut.reason);
-  assert.equal(cut.calls('uci'), 0);
+test('the persistent log stays the source while it shows the marker', () => {
+  const bad = judge({ persist: `${PERSIST}; printf '%s' '${LINE(FAILURE)}' >> "$SYSLOG"` });
+  assert.equal(bad.verdict, 'failed', bad.reason);
+  assert.equal(bad.calls('logread'), 0);
+  // The known limit of that: when the file stops right after the completion
+  // line, a failure that only the ring holds is not seen.
+  const frozen = judge({ persist: `${PERSIST}; printf '%s' '${LINE(FAILURE)}' >> "$LOG"` });
+  assert.equal(frozen.verdict, 'healthy', frozen.reason);
+  assert.equal(frozen.calls('logread'), 0);
+});
+
+test('a failure logread printed before it was cut stands', () => {
+  for (const persist of ['', ':', STALE]) {
+    const cut = judge({ logread: 'hang-after-output', limitSeconds: 0.3, persist, start: { failure: FAILURE } });
+    assert.equal(cut.verdict, 'failed', cut.reason);
+    assert.equal(cut.calls('logread'), 1);
+  }
+});
+
+test('a failure logged after completion, before the verdict, fails the start in either log', () => {
+  const inFile = judge({ persist: PERSIST, late: LINE(FAILURE) });
+  assert.equal(inFile.verdict, 'failed', inFile.reason);
+  assert.equal(inFile.calls('logread'), 0);
+  const inRing = judge({ persist: STALE, waits: '45 30', lateRing: LINE(FAILURE) });
+  assert.equal(inRing.verdict, 'failed', inRing.reason);
+  assert.deepEqual(inRing.ringLooks, [11, 12]);
+  assert.equal(judge({ lateRing: LINE(FAILURE) }).verdict, 'failed', 'no persistent log');
+  // The file catches up to the marker alone after logread showed completion.
+  const half = judge({ persist: STALE, waits: '45 30', late: '@marker', lateRing: LINE(FAILURE) });
+  assert.equal(half.verdict, 'failed', half.reason);
 });
 
 test('the last look reads the persistent log too, and its reason comes from that look', () => {
@@ -444,31 +585,26 @@ test('the last look reads the persistent log too, and its reason comes from that
   const late = judge({ ...opts, late: LINE(COMPLETE) });
   assert.equal(late.verdict, 'healthy', late.reason);
   assert.match(late.reason, /after its 6s wait in \/.*osi-system\.log/);
+  assert.equal(late.calls('logread'), 0);
   assert.equal(judge({ ...opts, start: {}, late: LINE('[red] Uncaught Exception:') }).verdict, 'failed');
   const none = judge(opts);
   assert.equal(none.verdict, 'unverified');
   assert.match(none.reason, /the completion line was not seen within 6s in \/.*osi-system\.log; \/gui answers/);
-  assert.equal(none.calls('logread'), 4, 'three in the wait and the last look; none for the reason');
-  assert.equal(none.calls('awk-file'), 4);
+  assert.equal(none.calls('awk-file'), 4, 'three in the wait and the last look; none for the reason');
+  assert.deepEqual(none.ringLooks, [4]);
 });
 
 // The process that writes the persistent log can lag behind the start.
 test('a persistent log that catches up during the wait is read afresh', () => {
-  for (const persist of [': > "$SYSLOG"', 'head -n 2 "$LOG" > "$SYSLOG"']) {
+  for (const persist of [STALE, FROZEN]) {
     const r = judge({ logread: 'empty', persist, delay: 3 });
     assert.equal(r.verdict, 'healthy', r.reason);
     assert.match(r.reason, /after 4s in/);
+    const slow = judge({ persist, delay: 10, waits: '45 30' });
+    assert.match(slow.reason, /after 18s in/);
+    assert.equal(r.calls('logread') + slow.calls('logread'), 0);
     assert.equal(judge({ logread: 'empty', persist, delay: 3, start: { failure: '[red] Uncaught Exception:' } }).verdict, 'failed');
   }
-});
-
-test('a logread that hangs does not hide the persistent log, and its time counts', () => {
-  const opts = { logread: 'hang-always', waits: '45 30', limitSeconds: 0.3, persist: PERSIST };
-  const r = judge(opts);
-  assert.equal(r.verdict, 'healthy', r.reason);
-  assert.match(r.reason, /after 10s in/);
-  assert.equal(r.calls('logread'), 2, 'once in the wait and the last look');
-  assert.equal(judge({ ...opts, start: { failure: '[red] Uncaught Exception:' } }).verdict, 'failed');
 });
 
 test('a hung uci or a hung read of the persistent log is cut, and its time counts', () => {
@@ -480,6 +616,10 @@ test('a hung uci or a hung read of the persistent log is cut, and its time count
     assert.equal(r.verdict, 'unverified', r.reason);
     assert.match(r.reason, reason);
     assert.equal(r.calls('uci'), 5, `${hangs}: four in the wait (12s each) and the last look`);
+    assert.deepEqual(r.ringLooks, [1, 2, 3, 4, 5], hangs);
+    const ring = judge({ waits: '45 30', limitSeconds: 0.3, persist: PERSIST, hangs });
+    assert.equal(ring.verdict, 'healthy', ring.reason);
+    assert.match(ring.reason, /complete' after 10s; the service is running/);
   }
 });
 

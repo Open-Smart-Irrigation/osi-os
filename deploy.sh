@@ -2119,66 +2119,100 @@ END {
     else if (seen) print "started"
 }'
 
-# One look at the log of the start: logread, and when that does not show the
-# marker (evicted, logd restarted, logread cut or absent), the persistent log
-# UCI names, if any. Its writer can lag, so each look reads it again. Sets
+# One look at the log of the start: first the persistent log UCI names, if any,
+# then logread where that log leaves the start open. Its writer can lag or stop,
+# so each look reads it again. While the persistent log shows the marker it is
+# the only source, except in the last look. $1 says when else logread is asked:
+#   wait  not while the persistent log can be read
+#   due   when the persistent log does not show the marker
+#   last  when the persistent log shows neither completion nor a failure
+# Without a persistent log, or when it cannot be read, every look asks logread.
+# Sets
 #   nrl_found   what NODE_RED_LOG_SUMMARY printed
-#   nrl_from    " in <file>" when the persistent log showed the marker
+#   nrl_from    " in <file>" when that came from the persistent log
 #   nrl_unseen  why the log could not be judged to its end, or nothing
 #   nrl_cut     the seconds spent in calls that were cut
+#   nrl_asked   1 when logread was asked, else 0
 look_at_node_red_log() {
     nrl_found=""
     nrl_from=""
     nrl_unseen="the start's marker is not in the log (evicted or not logged)"
     nrl_cut=0
+    nrl_asked=0
     [ -n "${NODE_RED_LOG_MARK:-}" ] || return 0
-    if command -v logread >/dev/null 2>&1; then
-        # What logread printed before it was cut still counts.
-        nrl_found="$({
-            { run_limited "$NODE_RED_LOG_LIMIT" logread || [ "$?" != 137 ] || printf 'cut ' >&3; } \
-                | awk -v m="$NODE_RED_LOG_MARK" "$NODE_RED_LOG_SUMMARY"
-        } 3>&1)" || true
-        case "$nrl_found" in
-            'cut '*)
-                nrl_found="${nrl_found#cut }"
-                nrl_cut="$NODE_RED_LOG_LIMIT"
-                nrl_unseen="logread did not finish within ${NODE_RED_LOG_LIMIT}s"
-                ;;
-            ?*) nrl_unseen="" ;;
-        esac
-        [ -z "$nrl_found" ] || return 0
-    else
-        nrl_unseen="logread is unavailable"
-    fi
 
+    nrl_not_in_file=""
+    nrl_readable=0
     nrl_rc=0
     nrl_file="$(run_limited "$NODE_RED_LOG_LIMIT" uci -q get 'system.@system[0].log_file')" || nrl_rc=$?
     if [ "$nrl_rc" = 137 ]; then
-        nrl_cut=$((nrl_cut + NODE_RED_LOG_LIMIT))
-        nrl_unseen="$nrl_unseen, nor could the log file setting be read within ${NODE_RED_LOG_LIMIT}s"
-        return 0
-    fi
-    [ "$nrl_rc" = 0 ] && [ -n "$nrl_file" ] || return 0
-    nrl_found="$(run_limited "$NODE_RED_LOG_LIMIT" awk -v m="$NODE_RED_LOG_MARK" "$NODE_RED_LOG_SUMMARY" "$nrl_file")" || nrl_rc=$?
-    # Between rename and open(O_CREAT), .old is the entire log. If the
-    # current log exists but could not be read, it could hide a failure.
-    if [ "$nrl_found" = check-current ]; then
-        if [ -e "$nrl_file" ] || [ -L "$nrl_file" ]; then
-            nrl_found=incomplete
+        nrl_cut="$NODE_RED_LOG_LIMIT"
+        nrl_not_in_file=", nor could the log file setting be read within ${NODE_RED_LOG_LIMIT}s"
+    elif [ "$nrl_rc" = 0 ] && [ -n "$nrl_file" ]; then
+        nrl_found="$(run_limited "$NODE_RED_LOG_LIMIT" awk -v m="$NODE_RED_LOG_MARK" "$NODE_RED_LOG_SUMMARY" "$nrl_file")" || nrl_rc=$?
+        # Between rename and open(O_CREAT), .old is the entire log. If the
+        # current log exists but could not be read, it could hide a failure.
+        if [ "$nrl_found" = check-current ]; then
+            if [ -e "$nrl_file" ] || [ -L "$nrl_file" ]; then
+                nrl_found=incomplete
+            else
+                nrl_found=complete
+                nrl_file="$nrl_file.old"
+            fi
+        fi
+        if [ -n "$nrl_found" ]; then
+            nrl_from=" in $nrl_file"
+            nrl_unseen=""
+        elif [ "$nrl_rc" = 137 ]; then
+            nrl_cut="$NODE_RED_LOG_LIMIT"
+            nrl_not_in_file=", nor could $nrl_file be read within ${NODE_RED_LOG_LIMIT}s"
         else
-            nrl_found=complete
-            nrl_file="$nrl_file.old"
+            nrl_not_in_file=", nor in $nrl_file"
+            if [ -f "$nrl_file" ] && [ -r "$nrl_file" ]; then
+                nrl_readable=1
+            fi
         fi
     fi
-    if [ -n "$nrl_found" ]; then
-        nrl_from=" in $nrl_file"
-        nrl_unseen=""
-    elif [ "$nrl_rc" = 137 ]; then
-        nrl_cut=$((nrl_cut + NODE_RED_LOG_LIMIT))
-        nrl_unseen="$nrl_unseen, nor could $nrl_file be read within ${NODE_RED_LOG_LIMIT}s"
-    else
-        nrl_unseen="$nrl_unseen, nor in $nrl_file"
+    case "$nrl_found" in
+        failed:*|complete) return 0 ;;
+        started) [ "$1" = last ] || return 0 ;;
+        '') [ "$1" != wait ] || [ "$nrl_readable" = 0 ] || return 0 ;;
+    esac
+
+    if ! command -v logread >/dev/null 2>&1; then
+        [ -n "$nrl_found" ] || nrl_unseen="logread is unavailable$nrl_not_in_file"
+        return 0
     fi
+    nrl_asked=1
+    # What logread printed before it was cut still counts.
+    nrl_ring="$({
+        { run_limited "$NODE_RED_LOG_LIMIT" logread || [ "$?" != 137 ] || printf 'cut ' >&3; } \
+            | awk -v m="$NODE_RED_LOG_MARK" "$NODE_RED_LOG_SUMMARY"
+    } 3>&1)" || true
+    nrl_ring_unseen=""
+    case "$nrl_ring" in
+        'cut '*)
+            nrl_ring="${nrl_ring#cut }"
+            nrl_cut=$((nrl_cut + NODE_RED_LOG_LIMIT))
+            nrl_ring_unseen="logread did not finish within ${NODE_RED_LOG_LIMIT}s"
+            ;;
+        '') nrl_ring_unseen="$nrl_unseen" ;;
+    esac
+    case "$nrl_ring" in
+        failed:*|complete)
+            nrl_found="$nrl_ring"
+            nrl_from=""
+            nrl_unseen=""
+            ;;
+        *)
+            # logread settles nothing: what the persistent log showed stands.
+            if [ -z "$nrl_found" ]; then
+                nrl_found="$nrl_ring"
+                nrl_unseen="$nrl_ring_unseen"
+                [ -n "$nrl_ring" ] || nrl_unseen="$nrl_unseen$nrl_not_in_file"
+            fi
+            ;;
+    esac
     return 0
 }
 
@@ -2209,6 +2243,11 @@ node_red_uptime() {
 # NODE_RED_START_REASON for the start after the last marker.
 # $1: seconds to wait for the completion line; $2: seconds for /gui. A call
 # that was cut counts with its limit; /gui is asked at least once.
+#
+# A persistent log that can be read but does not show the marker gets 20 s to
+# catch up. After that logread is asked too, at most once every 30 s during the
+# wait. The last look is outside that count: it is the last chance to see a
+# failure or the completion.
 check_node_red_start() {
     nrs_init_timeout="$1"
     case "$nrs_init_timeout" in ''|*[!0-9]*|0) nrs_init_timeout=45 ;; esac
@@ -2217,15 +2256,21 @@ check_node_red_start() {
     nrs_complete=0
     nrs_elapsed=0
     nrs_seen=""
+    nrs_logread_at=20
     node_red_uptime
     nrs_start=$nrs_now
     while [ "$nrs_elapsed" -lt "$nrs_init_timeout" ]; do
-        look_at_node_red_log
+        if [ "$nrs_elapsed" -ge "$nrs_logread_at" ]; then
+            look_at_node_red_log due
+        else
+            look_at_node_red_log wait
+        fi
         nrs_elapsed=$((nrs_elapsed + nrl_cut))
         node_red_uptime
         if [ -n "$nrs_start" ] && [ -n "$nrs_now" ] && [ "$((nrs_now - nrs_start))" -gt "$nrs_elapsed" ]; then
             nrs_elapsed=$((nrs_now - nrs_start))
         fi
+        [ "$nrl_asked" = 0 ] || nrs_logread_at=$((nrs_elapsed + 30))
         case "$nrl_found" in
             failed:*)
                 NODE_RED_START_VERDICT=failed
@@ -2259,8 +2304,9 @@ check_node_red_start() {
     fi
     # One last look before the verdict: a failure line can follow the
     # completion line or /gui's answer, and the completion line can come
-    # after its wait ended.
-    look_at_node_red_log
+    # after its wait ended. The persistent log may have stopped at the marker,
+    # so this look asks logread unless that log shows completion or a failure.
+    look_at_node_red_log last
     if [ "$nrs_complete" != 1 ] && [ "$nrl_found" = complete ]; then
         nrs_complete=1
         nrs_seen="after its ${nrs_init_timeout}s wait$nrl_from"
