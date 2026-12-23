@@ -15,7 +15,8 @@ for name in ('--image', '--board', '--out', '--note'): p.add_argument(name)
 a = p.parse_args(); out = pathlib.Path(a.out); out.mkdir()
 code, image, extra = {code}, {image!r}, {extra}
 import hashlib
-r = dict(gate='x', board=a.board, image_sha256=image or hashlib.sha256(open(a.image, 'rb').read()).hexdigest(),
+r = dict(gate={gate!r}, board=a.board, exit=code, not_judged=[], deviations=[],
+         status={status!r}, image_sha256=image or hashlib.sha256(open(a.image, 'rb').read()).hexdigest(),
          checks=[dict(name='c', ok={ok}, detail=a.note or '')])
 r.update(extra)
 if {write}: (out/'result.json').write_text(json.dumps(r))
@@ -33,7 +34,9 @@ class Runner(unittest.TestCase):
             self.script(script)
 
     def script(self, name, code=0, ok=True, image='', extra=None, write=True):
-        (self.dir/name).write_text(SCRIPT.format(code=code, ok=ok, image=image, extra=extra or {}, write=write))
+        key = next(k for k, _, script, _ in run_gates.GATES if script == name)
+        (self.dir/name).write_text(SCRIPT.format(gate=f'{key} stand-in', status=gatelib.STATUS.get(code), code=code,
+                                                 ok=ok, image=image, extra=extra or {}, write=write))
 
     def run_all(self, only=None, extra=None):
         self.runs += 1
@@ -77,17 +80,36 @@ class Runner(unittest.TestCase):
         for name, change in {'other image': {'image': '0' * 64}, 'no file': {'write': False}, 'red check': {'ok': False},
                              'crash': {'code': 7}, 'red without a red check': {'code': 1},
                              'no checks': {'extra': {'checks': []}},
-                             'other board': {'extra': {'board': 'pi4'}}}.items():
+                             'other board': {'extra': {'board': 'pi4'}},
+                             'not judged': {'extra': {'not_judged': [{'name': 'link', 'reason': 'no answer'}]}},
+                             'no list of what was not judged': {'extra': {'not_judged': None}},
+                             'other status': {'extra': {'status': 'could not judge'}},
+                             'other exit': {'extra': {'exit': 2}},
+                             'other gate': {'extra': {'gate': '2 stand-in'}},
+                             'a change under a pass': {'extra': {'deviations': ['profiles changed']}},
+                             'changed without a change': {'code': 3}}.items():
             with self.subTest(name):
                 self.script('gate1_zero_node.py', **change)
                 self.assertEqual(self.run_all(), 2)
                 self.assertEqual(self.rows['1']['status'], 'could not judge')
 
     def test_changes_and_findings_are_in_the_table(self):
-        self.script('gate2_fresh_boot.py', extra={'deviations': ['profiles | changed'], 'findings': ['nobody says so']})
-        self.assertEqual(self.run_all(), 0)
-        self.assertIn('pass (guest changed by the harness)', self.table)
+        self.script('gate2_fresh_boot.py', 3, extra={'deviations': ['profiles | changed'],
+                                                     'findings': ['nobody says so']})
+        self.assertEqual(self.run_all(), 3)
+        self.assertEqual((self.rows['2']['status'], self.rows['7']['status']), ('passed with changes', 'pass'))
+        self.assertIn('# Emulator gates: passed with changes', self.table)
         self.assertIn('changed: profiles \\| changed; finding: nobody says so', self.table)
+        # One gate without an answer weighs more than a change, a red one most.
+        self.script('gate5_timers.py', 2)
+        self.assertEqual(self.run_all(), 2)
+        self.script('gate5_timers.py', 1, False)
+        self.assertEqual(self.run_all(), 1)
+
+    def test_an_allowed_change_is_named_and_passes(self):
+        self.script('gate3_outbound_and_link.py', extra={'allowed_changes': [{'kind': 'agreed', 'text': 'certificate'}]})
+        self.assertEqual(self.run_all(), 0)
+        self.assertIn('agreed: certificate', self.table)
 
 
 if __name__ == '__main__':

@@ -99,7 +99,7 @@ def judge(gate, rootfs):
 
 def main(argv=None):
     a = gatelib.arguments(__doc__.splitlines()[0]).parse_args(argv)
-    return Gate('card sheet names', BOARDS[a.board], a.image, a.out).run(body)
+    return Gate('sheet names', BOARDS[a.board], a.image, a.out).run(body)
 
 
 if __name__ == '__main__':
