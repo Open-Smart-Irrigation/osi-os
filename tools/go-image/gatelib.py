@@ -56,8 +56,9 @@ class Board:
 
 # The 64-bit Pi 4 gets its row when tools/go-image/pi4-arm64/ has a launcher.
 BOARDS = {
-    # raspi5/wm1302-spi.h, CALIBRATE_IMAGE: the model accepts 0xe1 0xe9 alone.
-    'pi5': Board('pi5', 'arm64', ('US915',),
+    # The regions raspi5/wm1302-spi.h can calibrate, CALIBRATE_IMAGE. An emulator built before EU868 was added there needs
+    # --qemu with a newer one; check_radio_model.py tells them apart.
+    'pi5': Board('pi5', 'arm64', ('EU868', 'US915'),
                  Path.home()/'.cache/osi-os/raspi5/qemu-system-aarch64'),
 }
 
