@@ -270,6 +270,21 @@ check_rootfs() {
 	n=$(cd "$rootfs" && find . -type f ! -path ./usr/bin/osi-edge -exec grep -lF OSI_EDGE_TEST_HOOKS -- {} + 2>&1)
 	[ -z "$n" ] && ok 'rootfs: no file besides osi-edge names its test switches' ||
 		fail 'rootfs: test switches' "$(printf '%s\n' "$n" | head -5 | tr '\n' ';')"
+	# A link that names a folder of the build machine is dead on the gateway.
+	# One of the gateway's own begins with a top folder of the image.
+	n=$(cd "$rootfs" && find . -type l -exec sh -c 'for link; do
+		to=$(readlink "$link") || { echo "$link is not readable"; continue; }
+		case $to in /*) top=${to#/}; [ -d "./${top%%/*}" ] && [ -n "$top" ] || echo "$link -> $to" ;; esac
+	done' sh {} + 2>&1)
+	[ -z "$n" ] && ok 'rootfs: no link leads to a folder of the build machine' ||
+		fail 'rootfs: foreign link' "$(printf '%s\n' "$n" | head -5 | tr '\n' ';')"
+	# opkg reads the keys it trusts here. The build copies its own public key as
+	# it finds it, a link included.
+	n=$(for path in "$rootfs"/etc/opkg/keys/*; do
+		[ -f "$path" ] && [ ! -L "$path" ] && grep -q '^untrusted comment: ' "$path" || echo "${path##*/}"
+	done)
+	[ -z "$n" ] && ok 'rootfs: the package keys are regular key files' ||
+		fail 'rootfs: package keys' "no regular key file: $(printf '%s' "$n" | tr '\n' ' ')"
 	# The GUI and its nginx file
 	if [ -d "$rootfs/usr/lib/node-red/gui" ]; then
 		n=$(diff -r "$GUI_SOURCE" "$rootfs/usr/lib/node-red/gui" 2>&1 | wc -l)

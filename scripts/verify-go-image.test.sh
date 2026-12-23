@@ -116,6 +116,11 @@ make_rootfs() {
 	: >"$r/usr/bin/pgrep"
 	chmod 755 "$r/usr/bin/sqlite3" "$r/usr/bin/pgrep"
 	printf '%s\n' 'busybox stand-in listing pgrep and nothing of node' >"$r/bin/busybox"
+	mkdir -p "$r/etc/opkg/keys" "$r/tmp" "$r/sbin"
+	printf '%s\n' 'untrusted comment: stand-in key' 'RWQ=' >"$r/etc/opkg/keys/0123456789abcdef"
+	# Links as the image has them: relative, and into folders of the gateway.
+	ln -s /tmp/resolv.conf "$r/etc/resolv.conf"
+	ln -s ../bin/busybox "$r/sbin/reboot"
 	seed=$(sha256sum "$r/usr/share/db/farming.db" | cut -c1-64)
 	manifest=$(sha256sum "$r/usr/share/osi-edge/CHECKSUMS.json" | cut -c1-64)
 	printf '%s\n' 'const (' "	farmReleaseSeedSHA     = \"$seed\"" "	farmReleaseManifestSHA = \"$manifest\"" ')' \
@@ -206,6 +211,14 @@ case_defect test-switch-in-init 1 'rootfs: test switches: ./etc/init.d/osi-edge'
 case_defect test-switch-in-binary 1 'rootfs: test switches: ./usr/sbin/x' 'mkdir -p "$rootfs/usr/sbin"; printf "\0\1OSI_EDGE_TEST_HOOKS\0" >"$rootfs/usr/sbin/x"'
 case_defect test-switch-second-program 1 'rootfs: test switches: ./opt/osi-edge' 'mkdir -p "$rootfs/opt"; cp "$rootfs/usr/bin/osi-edge" "$rootfs/opt/osi-edge"'
 [ "$(id -u)" = 0 ] || case_defect test-switch-unreadable 1 'rootfs: test switches: grep: ./etc/secret' ': >"$rootfs/etc/secret"; chmod 000 "$rootfs/etc/secret"'
+case_defect key-is-a-build-link 1 'rootfs: package keys: no regular key file: 0123' 'ln -sf /work/openwrt/key-build.pub "$rootfs/etc/opkg/keys/0123456789abcdef"'
+case_defect link-to-the-build-machine 1 'rootfs: foreign link: ./usr/share/x y -> /work/' 'ln -s /work/openwrt/x "$rootfs/usr/share/x y"'
+only 'rootfs: foreign link'
+case_defect link-to-the-root 1 'rootfs: foreign link' 'ln -s / "$rootfs/usr/share/x"'
+case_defect key-is-a-link-in-the-image 1 'rootfs: package keys' 'mv "$rootfs/etc/opkg/keys/0123456789abcdef" "$rootfs/etc/key"; ln -s /etc/key "$rootfs/etc/opkg/keys/0123456789abcdef"'
+only 'rootfs: package keys'
+case_defect key-is-no-key 1 'rootfs: package keys' ': >"$rootfs/etc/opkg/keys/0123456789abcdef"'
+case_defect keys-missing 1 'rootfs: package keys' 'rm "$rootfs/etc/opkg/keys/"*'
 case_defect chirpstack-missing 1 'rootfs: chirpstack' 'rm "$rootfs/usr/bin/chirpstack"'
 case_defect wrong-goarch 1 'usage' ':' mips
 
