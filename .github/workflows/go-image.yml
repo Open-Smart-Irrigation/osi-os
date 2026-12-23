@@ -8,7 +8,7 @@ on:
 jobs:
   go-image:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -56,5 +56,22 @@ jobs:
           sh scripts/verify-go-image.test.sh
       - name: Tailscale scripts, in the shell family of the image
         run: OSI_TEST_SHELL='busybox ash' timeout 120 sh scripts/tailscale-off-without-login.test.sh
+      - name: Import start-up tests
+        run: |
+          set -o pipefail
+          node --test scripts/test-import-startup.js 2>&1 | tee "$OSI_TEST_SCRATCH/import.log"
+          grep -E '^(#|ℹ) skipped 0$' "$OSI_TEST_SCRATCH/import.log"
+          grep -E '^(#|ℹ) cancelled 0$' "$OSI_TEST_SCRATCH/import.log"
+      - name: Import start-up tests, in the shell family of the image
+        run: |
+          set -o pipefail
+          OSI_TEST_SH="$PWD/scripts/ash-with-stand-ins.sh" node --test scripts/test-import-startup.js 2>&1 | tee "$OSI_TEST_SCRATCH/import-ash.log"
+          grep -E '^(#|ℹ) skipped 0$' "$OSI_TEST_SCRATCH/import-ash.log"
+          grep -E '^(#|ℹ) cancelled 0$' "$OSI_TEST_SCRATCH/import-ash.log"
+      - name: Card import tool
+        run: |
+          set -o pipefail
+          python3 scripts/card-import/test_card_import.py -v 2>&1 | tee "$OSI_TEST_SCRATCH/card.log"
+          if grep -E '\.\.\. skipped|^Ran 0 tests' "$OSI_TEST_SCRATCH/card.log"; then exit 1; fi
       - name: Source checks of the 1.0 image
         run: sh scripts/verify-go-image.sh --source .
