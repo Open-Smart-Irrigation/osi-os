@@ -17,8 +17,9 @@ test_gate7_power_cut.py lists each one with its reason.
 
 A cut is SIGKILL on the emulator: the guest's memory is lost, what it had
 written to the card stays. After each cut the gateway must boot, both
-databases must be intact, every row and marked log line older than a minute must
-still be there and a new reading must be stored. An opening that is sent twice is
+databases must be intact, every marked log line and every row of the two tables
+gateway_health_samples and device_data older than a minute must still be there (no
+other table is compared) and a new reading must be stored. An opening that is sent twice is
 red under every --open-rule, also on the first image, where it is expected: the
 durable opening comes with Go batch 2. A lost record of an opening is judged by
 that rule, see gate 6. The open sent by hand must end closed, and no event may be
@@ -132,7 +133,7 @@ def recovered(bench, name):
     if not bench.rows:
         raise NotJudged('no row was old enough to look for after the cut')
     gone = bench.rows - rows(vm)
-    gate.check(f'{name}: rows older than a minute are still there', not gone,
+    gate.check(f'{name}: rows of {" and ".join(table for table, _ in ROWS)} older than a minute are still there', not gone,
                f'{len(gone)} of {len(bench.rows)} missing')
     bench.rows -= gone              # the next cut answers for its own losses
     if bench.lines:

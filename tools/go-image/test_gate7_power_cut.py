@@ -81,7 +81,7 @@ class CutCase(GateCase):
         after = self.after_cut
         self.after_cut = lambda: (after(), self.vm.sql(self.LOSE))
         cut()
-        self.assertEqual(self.red(), [f'{name}: rows older than a minute are still there'])
+        self.assertEqual(self.red(), [f'{name}: rows of gateway_health_samples and device_data older than a minute are still there'])
 
     def unjudged(self):
         return [u['name'] for u in self.gate.unjudged]
@@ -101,7 +101,7 @@ class AfterACut(CutCase):
     def test_control_an_id_that_is_given_out_again_is_another_row(self):
         self.vm.sql(self.LOSE + "; UPDATE gateway_health_samples SET sampled_at='2026-01-01T00:02:00.000Z'")
         gate7.recovered(self.bench, 'x')
-        self.assertEqual(self.red(), ['x: rows older than a minute are still there'])
+        self.assertEqual(self.red(), ['x: rows of gateway_health_samples and device_data older than a minute are still there'])
         self.assertIn('2 of 2', next(c['detail'] for c in self.gate.checks if not c['ok']))
 
     def test_without_an_old_row_nothing_is_judged(self):
@@ -277,7 +277,7 @@ class Uplink(CutCase):
         """As many readings as before, but not the same ones."""
         self.after_cut = lambda: self.vm.sql('DELETE FROM device_data WHERE id=(SELECT min(id) FROM device_data)')
         gate7.cut_uplink(self.bench)
-        self.assertEqual(self.red(), ['uplink: rows older than a minute are still there',
+        self.assertEqual(self.red(), ['uplink: rows of gateway_health_samples and device_data older than a minute are still there',
                                       'uplink: earlier readings are still there'])
         self.assertEqual(self.gate.facts['uplink: the reading itself survived'], 'yes')
 
