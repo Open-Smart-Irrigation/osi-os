@@ -584,9 +584,7 @@ SENDS = {
     'sync_cloud_valve.go sendCloudValve dispatchValve': ('cloud open',),       # each command for a timed open, and a close
     'valve_once.go processValveOnce dispatchValve': ('one-time open',),
     'daily_schedule.go evaluateDailyZone dispatchValve': ('daily open',),
-    # Also the reporting interval and the magnet mode. It refuses a bare open on port 1 (actuatingValveEffect). OPEN in a
-    # source before Go batch 2: a cloud command for the magnet mode or the interval can name port 27 or 28, and its
-    # frame, for the magnet mode '31', is sent there. Batch 2 changes this.
+    # Also the reporting interval, on port 11 only, and the magnet mode, on port 22 only (stregaSettingPortAllowed).
     'sync_settings_dispatch.go sendCloudStregaSetting sendStregaSetting': ('partial opening', 'flushing'),
     'strega_routes.go putStregaPartialOpening sendStregaOpaqueRoute': SAME_SENDER,
     'strega_routes.go putStregaFlushing sendStregaOpaqueRoute': SAME_SENDER,
@@ -598,12 +596,9 @@ SENDS = {
     'valve_plan_push.go enqueuePlanPushAttempt enqueueValveFrame': SAME_PLAN,
     'valve_timers.go syncValveClock enqueueValveFrame': 'the time of day on port 12 or 13',
     'valve_cancel.go cancelSelectedValve Enqueue':
-        'puts back what a cancel flushed and ChirpStack had not marked as pending, except timed opens, flushings and '
-        'partial openings (valveIsQueuedOpen, valveIsUnboundedQueueItem). Before Go batch 2 a timed close can be among '
-        'it, and the valve can open at its end; batch 2 changes this. A bare open on port 1 is not filtered either, but nothing in osi-edge can queue one: '
-        'dispatchValve builds every open as "port, frame := uint32(2), []byte{0x41, byte(minutes)}" '
-        '(valve_transport.go:340), and a setting that names port 1 is refused, see the permanent open. A cancel starts '
-        'with a request to the dashboard server and no code repeats it',
+        'puts back what a cancel flushed and ChirpStack had not marked as pending, but no frame that can open the valve: '
+        'no timed open, no opening without an end and no timed close, which can open the valve at its end '
+        '(valveIsQueuedOpen, valveIsUnboundedQueueItem, valveQueuedEffect)',
     'conditional_due_eventtrace.go sendDueOwner Enqueue':
         'the conditional opening. Its file is built only with the tag eventtrace, and edge/package/verify-binary.sh '
         'refuses such a program for an image',
@@ -621,8 +616,8 @@ def listed(found):
 def sends(folder):
     """Every place that names a sending function: "file function called" -> how often. A name without a call counts too.
 
-    A search in the text, also over a line break, so it can be deceived. TestEveryValveEnqueueSiteClassified of batch 2
-    reads the syntax tree instead, but knows no Invoke."""
+    A search in the text, also over a line break, so it can be deceived. TestEveryValveEnqueueSiteClassified
+    reads the syntax tree instead, and test_the_tables_of_the_go_test_name_the_same_sends compares the two."""
     names = {'Enqueue', 'Invoke'} | {site.split()[1] for site, what in SENDS.items() if what == PASSED_ON}
     named, found = re.compile(rf'^func (?:\([^)]*\) )?(\w+)|^(}})$|\.\s*({"|".join(sorted(names))})\b', re.M), collections.Counter()
     for path in folder.rglob('*.go'):
@@ -637,6 +632,18 @@ def sends(folder):
     return found
 
 
+# The other way to a device's queue: a message to the local broker. Go names the check that keeps a valve out of each.
+SENSOR_TOPICS = ('sensor_downlinks.go buildSensorDownlink command/down', 'sdi12_identify.go sdi12SendIdentify command/down',
+                 'lorain.go planLoRainConfigQuery command/down')
+
+
+def go_table(name, text=None):
+    """The rows of one table of the Go test, without the type a method belongs to."""
+    text = text or (SOURCES/'valve_durable_sync_test.go').read_text()
+    body = re.search(rf'^var {name} = map\[string\]string{{\n(.*?)^}}', text, re.M | re.S)[1]
+    return [re.sub(r' \w+\.', ' ', row) for row in re.findall(r'^\t"([^"]+)":', body, re.M)]
+
+
 class Sends(unittest.TestCase):
     """The openings of the gate must follow the source: a new send without a row here is a gap in the gate."""
     SOURCE = SOURCES.parents[1]     # all of edge/go
@@ -646,6 +653,16 @@ class Sends(unittest.TestCase):
         self.assertEqual(found, listed(found))
         cuts = [name for what in SENDS.values() if isinstance(what, tuple) for name in what]
         self.assertEqual(sorted(cuts), sorted(gate7.OPENINGS))
+
+    def test_the_tables_of_the_go_test_name_the_same_sends(self):
+        """TestEveryValveEnqueueSiteClassified reads the syntax tree. A send that only it can see must get a row here."""
+        opening, other, sensor = (go_table(name) for name in ('durableOpeningSites', 'nonOpeningSites', 'sensorDownlinkSites'))
+        self.assertEqual(sorted(opening + other), sorted(s for s in SENDS if s.split()[2] in ('Enqueue', 'enqueueValveFrame')))
+        self.assertEqual(sorted(sensor), sorted(SENSOR_TOPICS))
+        # What Go calls an opening has a cut, through its callers, or one of the two known reasons.
+        self.assertEqual({s: SENDS[s] for s in opening if SENDS[s] != PASSED_ON},
+                         {s: SENDS[s] for s in ('valve_plan_push.go enqueuePlanPushAttempt enqueueValveFrame',
+                                                'conditional_due_eventtrace.go sendDueOwner Enqueue')})
 
     def test_the_conditional_opening_is_in_no_image(self):
         self.assertEqual((SOURCES/'conditional_due_eventtrace.go').read_text().splitlines()[0], '//go:build eventtrace')
@@ -662,6 +679,25 @@ class Sends(unittest.TestCase):
                       (SOURCES/'valve_effects.go').read_text())
         self.assertEqual([p.name for p in SOURCES.glob('*.go') if not p.name.endswith('_test.go')
                           and re.search(r'stregaCommand\{[^}]*fPort', p.read_text())], [])
+
+    def test_the_cloud_cannot_choose_the_port_of_a_setting(self):
+        """The frame of a setting can open the valve on another port. The refusal stands before the only send."""
+        text = (SOURCES/'sync_settings_dispatch.go').read_text()
+        self.assertLess(text.index('if !stregaSettingPortAllowed(kind, port) {'), text.index('b.sendStregaSetting('))
+        self.assertIn('case stregaIntervalKind:\n\t\treturn port == 11\n\tcase stregaMagnetKind:\n\t\treturn port == 22\n', text)
+
+    def test_a_cancel_puts_no_opening_back(self):
+        text = (SOURCES/'valve_cancel.go').read_text()
+        guard = text.index('if class := valveQueuedEffect(item); class == "MAY_END_OPEN" || class == "SELF_CLOSING_OPEN" {\n'
+                           '\t\t\t\tcontinue\n')
+        self.assertLess(guard, text.index('radio.Enqueue('))
+        self.assertEqual(text.count('Enqueue('), 1)
+
+    def test_control_a_new_row_in_the_go_table(self):
+        text = (SOURCES/'valve_durable_sync_test.go').read_text()
+        rows = go_table('nonOpeningSites', text.replace('var nonOpeningSites = map[string]string{\n', 'var nonOpeningSites = '
+                                                        'map[string]string{\n\t"new.go backend.sendNew Enqueue": "x",\n'))
+        self.assertEqual(set(rows) - set(SENDS), {'new.go sendNew Enqueue'})
 
     def test_control_a_new_send(self):
         for call, site in (('radio.Enqueue(ctx, item)', 'new.go sendNew Enqueue'),

@@ -56,9 +56,9 @@ These are the kinds of opening in the source of `osi-edge`:
 | 8 | flushing, port 28 | `sendStregaSetting`, `dispatchValveOpaque` | `flushing`, from the cloud; the dashboard uses the same send function |
 | 9 | permanent open, port 1 | nothing | none: `sendCloudStregaSetting` refuses a setting that would send it (`actuatingValveEffect`), and the other senders have no such frame |
 | 10 | conditional opening | `sendDueOwner` | none: built only with the tag `eventtrace`, never for an image |
-| – | timed close, after which the valve can open again | `sendStregaTimedRoute`, `dispatchValve` | none: only a new request sends it, or before Go batch 2 a cancel that puts it back into the queue, so a lost record cannot repeat it |
+| – | timed close, after which the valve can open again | `sendStregaTimedRoute`, `dispatchValve` | none: only a new request sends it, so a lost record cannot repeat it. A cancel drops it from the queue and says so |
 
-The table `SENDS` in `test_gate7_power_cut.py` names every place that sends to ChirpStack's queue, with its cut or the reason for none. A send that is not in the table fails the test. It is a text search that needs no Go toolchain, and a send can be written so that it does not see it. The fuller search is the Go test `TestEveryValveEnqueueSiteClassified`, which comes with batch 2. It reads the syntax tree of `cmd/osi-edge`, so line breaks and comments cannot mislead it, and looks there for `Enqueue` and `enqueueValveFrame`. As of `f0b8ac545` it does not look for a generic gRPC `Invoke`.
+The table `SENDS` in `test_gate7_power_cut.py` names every place that sends to ChirpStack's queue, with its cut or the reason for none. A send that is not in the table fails the test. It is a text search that needs no Go toolchain, and a send can be written so that it does not see it. The fuller search is the Go test `TestEveryValveEnqueueSiteClassified`, which reads the syntax tree of `cmd/osi-edge`, so line breaks and comments cannot mislead it. It also looks for a generic gRPC call and for a message to the local broker. A second test here compares `SENDS` with the tables of the Go test, so a send that only the Go test finds needs a row here too.
 
 ```bash
 nice python3 tools/go-image/run_gates.py --image IMAGE.img.gz --board pi5 --out NEW_FOLDER \
