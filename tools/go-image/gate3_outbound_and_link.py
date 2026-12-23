@@ -152,7 +152,8 @@ grep -oE '"IPv[46]": *"[0-9a-fA-F.:]+"' | cut -d'"' -f4 | sort -u""", 120)[1].sp
         if not servers:
             raise NotJudged(f'no relay server found in {TAILSCALED}, so its calls cannot be told from others')
         start = len(capture.frames(vm.net_capture()))
-        used = must(vm, 'start tailscaled', f'[ ! -e {TAILSCALED_STATE} ] || echo used; /etc/init.d/tailscale start', 90)
+        used = must(vm, 'start tailscaled',
+                    f'[ ! -e {TAILSCALED_STATE} ] || echo used; /etc/init.d/tailscale start >/dev/null', 90)
         gate.allow('agreed', 'the harness started tailscaled to ask for its state, after the outbound check was judged, '
                              'and stopped it again')
     state = ask(vm, 'tailscale state', f"""n=0

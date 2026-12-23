@@ -942,7 +942,7 @@ class Scripts(Case):
         # The program ends two looks after the stop, as under procd.
         vm.tool('init-tailscale', f"""case "$1" in
 enabled) exit 1 ;;
-start) touch {stored}; echo 9 >{runs} ;;
+start) touch {stored}; echo 9 >{runs}; echo cleaned up ;;
 stop) echo 2 >{runs} ;;
 esac
 """)
