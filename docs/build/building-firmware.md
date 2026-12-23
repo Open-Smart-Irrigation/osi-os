@@ -210,7 +210,7 @@ both pass.
 
 ## The 1.0 cold build
 
-The images of `foundation/1.0` carry the Go runtime and no Node payload. Their tree differs from the 0.9 one in three ways, and each changes a step above:
+The images of `foundation/1.0` carry the Go runtime and no Node payload. Their tree differs from the 0.9 one in four ways, and each changes a step above:
 
 - `openwrt/` and `feeds/chirpstack-openwrt-feed` are tracked trees, not submodules. `make init` and `make update` cannot run: their submodule steps name the upstream repositories for both paths.
 - The Pi 5 overlay carries no Node payload. Six of the seven checks under Pre-Build Checks read it, or the parity of the two Node-RED profiles, and fail on this branch. See [Known red on foundation/1.0](#known-red-on-foundation10-and-why). Do not run `deploy.sh` or `scripts/deploy-bundle.sh` from this branch: 1.0 reaches a gateway on a fresh card (owner ruling, 6 December 2026), and 213 of the 231 Pi 5 files that `deploy.sh` names were removed.
@@ -224,7 +224,7 @@ Targets, in this order: `full_raspberrypi_bcm27xx_bcm2712` (Pi 5), then `full_ra
 ### Before the build
 
 - **The Go side.** `edge/rewrite` is merged forward into `foundation/1.0` first. The first such merge is `dda592c6`; with it the image verifier passes 9 of 9. A build that takes newer Go code needs the merge again. When it reports a modify/delete conflict under a path that `27632c3d` removed from `conf/full_raspberrypi_bcm27xx_bcm2712/files`, it resolves as the deletion. Any other conflict is a real one: it goes to the CTO and the Go lead, and nothing is built until it is settled.
-- **The Node archive.** The Node patch installs the official binary from nodejs.org, checked against a hash. Keep `node-v22.23.4-linux-x64.tar.gz` (sha256 `b8492284c76a54baf58d61668dd0e41ee0fc98adabf9503d30f05d08f55b4406`) with the other build inputs and copy it into `openwrt/dl`, so that a rebuild does not depend on that site.
+- **The Node archives.** The Node patch installs the official binary from nodejs.org, checked against a hash. Keep `node-v22.23.4-linux-x64.tar.gz` (sha256 `b8492284c76a54baf58d61668dd0e41ee0fc98adabf9503d30f05d08f55b4406`) with the other build inputs. The recipe also names the source archive `node-v22.23.4.tar.gz` (sha256 `4dd79de8cdc85d65cb32f48a75aee1067bf00bf94b96ecc8e4c2f82f6f0272c2`), which nothing here compiles: keep it too. Copy both into `openwrt/dl`, so that a rebuild does not depend on that site.
 - **Only tested Go code.** The image takes `edge/go` only from a commit whose Edge Go run on GitHub is green. A forward merge has another commit id, so compare the trees: `git rev-parse <build commit>:edge/go` must equal `git rev-parse <green commit>:edge/go`. Record both commits and the run's address with the build.
 - **The `osi-edge` binary.** Cross-compiled in a sealed run from the merged commit, with the Go lane's pinned toolchain: in `edge/go`, `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' ./cmd/osi-edge`. It stays outside the repository. Record its sha256 and its `go version -m` output with the build. Before the image build uses it, run `edge/package/test/staging-recipe.test.sh` with it: six cases, and the last line is `STAGING_RECIPE_OK (6 cases)`. The package recipe checks the binary with `go version -m`, so the build container needs a `go` command on its path.
 - **The GUI.** The `osi-edge` package installs what lies in `feeds/chirpstack-openwrt-feed/apps/node-red/files/gui`. The files committed there are an older build (0.8.3). Build the GUI from `web/react-gui` at the build commit (`npm ci`, `npm run test:unit`, `npm run build`), replace that folder with `web/react-gui/build`, and record the hash of each file. After the build, compare the files in the image with those hashes.
@@ -259,7 +259,7 @@ All paths are from the repository root. Every command below runs inside the 1.0 
 
    `scripts/feeds` turns the `src-link` line into a link inside `openwrt/feeds`, so its path starts from there: `../../feeds/chirpstack-openwrt-feed`. `feeds.conf` takes precedence over the tracked `openwrt/feeds.conf.default`, git ignores it, and `switch-env` leaves it alone.
 
-   The two patches apply in name order: `rust-1.94.1.patch`, then `rust-llvm-workaround.patch`, which fails without the first. If either fails, the feed checkout is not what this branch pins: stop, and do not build.
+   The three patches apply in name order: `node-22.23.4.patch`, `rust-1.94.1.patch`, then `rust-llvm-workaround.patch`, which fails without the second. If one fails, the feed checkout is not what this branch pins: stop, and do not build.
 
 2. **Signing key.** Open step, for the owner to decide: who creates the release pair, where it is kept, and who can use it. Until then only test images exist. Their pair lies in a private folder outside the repository (folder mode 700, key mode 600), the image files carry `TEST-KEY` in their names, and none of them goes to a gateway. No signing key goes into the repository, an evidence folder, an archive or a prompt.
 

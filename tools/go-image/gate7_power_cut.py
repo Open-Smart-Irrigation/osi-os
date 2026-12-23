@@ -84,7 +84,7 @@ class Bench:
         self.started = []                       # the openings asked for so far
         self.daily_boot = None                  # the boot in which the daily opening was asked for
         self.daily_first = 0                    # the frames before it
-        self.starts, self.checks = {}, {}       # later boots: first start of osi-edge, times that 06:00 passed
+        self.starts, self.checks = {}, {}       # later boots: the day of the first look, times that 06:00 passed
 
     def remember(self):
         """Note the rows that are old enough to be on the card."""
@@ -97,22 +97,22 @@ class Bench:
     def boot(self):
         self.vm.start()
         up = gatelib.wait_api(self.vm)
-        self.look_at_clock()        # before anything kills the first osi-edge of this boot
+        if up:
+            self.look_at_clock()
         tune_in(self.vm, (self.valve, self.sensor))
         return up
 
-    def look_at_clock(self, first=None):
-        """Count the times that 06:00 passed since osi-edge first started in this boot; first is the uptime of that
-        start, if known. The guest starts with an old date after a cut, so the daily check can come again. Nothing sets
-        the clock after the start of osi-edge. A clock that cannot be read explains no opening."""
+    def look_at_clock(self):
+        """Count the times that 06:00 passed in this boot since the first look, which comes when the dashboard server
+        answers: osi-edge starts its timers just before. The guest starts with an old date after a cut, so the daily
+        check can come again. Nothing sets the clock in between. A clock that cannot be read explains no opening."""
         if self.daily_boot is None:
             return
         try:
-            boot, now, up, started = guest_clock(self.vm)
+            boot, now = must(self.vm, 'clock', 'echo $(cat /proc/sys/kernel/random/boot_id) $(date +%s)').split()
             if boot != self.daily_boot:
-                start = self.starts.setdefault(boot, started if first is None else first)
-                # The guest gives whole seconds: count from the latest start that is possible.
-                self.checks[boot] = (now - DAILY_CHECK)//86400 - int(now + 1 - (up - start) - DAILY_CHECK)//86400
+                day = (int(now) - DAILY_CHECK)//86400
+                self.checks[boot] = max(0, day - self.starts.setdefault(boot, day))
         except Exception as error:      # also a guest that is off, or half an answer
             self.gate.fact('guest clock not read', f'{type(error).__name__}: {error}')
 
@@ -124,14 +124,6 @@ class Bench:
             return False
         self.look_at_clock()
         return len(surplus) <= sum(self.checks.values())
-
-
-def guest_clock(vm):
-    """(id of the boot, seconds since 1970, uptime, uptime at the start of the running osi-edge)"""
-    boot, now, up, started = must(vm, 'clock', 'p=$(pidof osi-edge); echo $(cat /proc/sys/kernel/random/boot_id) '
-                                  '$(date +%s) $(cut -d" " -f1 /proc/uptime) '
-                                  '$(awk "{ print \\$22/100 }" "/proc/${p%% *}/stat")').split()
-    return boot, int(now), float(up), float(started)
 
 
 # ---------------------------------------------------------------- after a cut
@@ -700,13 +692,14 @@ echo "$first $(up)$seen\"""", 1500)
             3: 'osi-edge ran before the broker was stopped', 4: 'it never started by itself',
             5: 'it did not stop', 6: 'something else started it', 7: 'it did not start again'}.get(code, f'exit {code}'))
     first, there, *seen = out.split()
-    bench.look_at_clock(float(first))
     gate.fact(f'{name}: seconds from the first start of osi-edge to the broker', round(float(there) - float(first)))
     gate.fact(f'{name}: osi-edge processes seen in that time', seen)
     tune_in(vm, (bench.valve, bench.sensor))
     before = readings(vm)
     try:
-        gate.check(f'{name}: the dashboard server answers by itself', gatelib.wait_api(vm))
+        # Not before: without the broker osi-edge starts no timer, so a 06:00 in that time explains no opening.
+        if gate.check(f'{name}: the dashboard server answers by itself', gatelib.wait_api(vm)):
+            bench.look_at_clock()
         for sent in range(1, BROKER_UPLINKS + 1):
             bench.sensor.send(LSN50)
             if stored := gatelib.poll(lambda: readings(vm) > before, 60, 3):

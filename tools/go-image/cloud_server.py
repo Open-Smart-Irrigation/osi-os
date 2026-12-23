@@ -54,15 +54,17 @@ subjectAltName = IP:{ADDRESS}
 subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid
 """)
-    for name, kind, signer in (('ca', 'authority', ['-selfsign']), ('server', 'server', ['-cert', folder/'ca.pem'])):
-        for command in (['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
-                         '-subj', f'/CN=OSI gate test {kind}', '-keyout', folder/f'{name}.key', '-out', work/'request'],
-                        ['ca', '-batch', '-notext', '-rand_serial', '-config', work/'conf', '-extensions', kind, *signer,
-                         '-keyfile', folder/'ca.key', '-startdate', '20240101000000Z', '-enddate', '20400101000000Z',
-                         '-in', work/'request', '-out', folder/f'{name}.pem']):
-            subprocess.run(['openssl', *command], check=True, capture_output=True)
-    shutil.rmtree(work)
-    (folder/'ca.key').unlink()
+    try:
+        for name, kind, signer in (('ca', 'authority', ['-selfsign']), ('server', 'server', ['-cert', folder/'ca.pem'])):
+            for command in (['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
+                             '-subj', f'/CN=OSI gate test {kind}', '-keyout', folder/f'{name}.key', '-out', work/'request'],
+                            ['ca', '-batch', '-notext', '-rand_serial', '-config', work/'conf', '-extensions', kind, *signer,
+                             '-keyfile', folder/'ca.key', '-startdate', '20240101000000Z', '-enddate', '20400101000000Z',
+                             '-in', work/'request', '-out', folder/f'{name}.pem']):
+                subprocess.run(['openssl', *command], check=True, capture_output=True)
+    finally:            # the folder is evidence: the authority's key must not stay in it, whatever failed
+        shutil.rmtree(work)
+        (folder/'ca.key').unlink(missing_ok=True)
     return (folder/'ca.pem').read_bytes(), folder/'server.pem', folder/'server.key'
 
 

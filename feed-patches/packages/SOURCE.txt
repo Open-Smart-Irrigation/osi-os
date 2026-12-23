@@ -1,6 +1,6 @@
 # Patches of the packages feed
 
-Three patches change the OpenWrt packages feed: one `lang/node`, two `lang/rust`. They apply in this order, with `git apply`, to the feed checkout that `openwrt/feeds.conf.default` pins, at commit `d8cd30f4e281d6853b3de134c4f147a807583e43` (2025-04-09, "lua-eco: update to 3.8.0"):
+Three patches change the OpenWrt packages feed: one `lang/node`, two `lang/rust`. They apply in this order, with `git apply`, to the feed checkout that `feeds.conf.default` in the repository's root pins, at commit `d8cd30f4e281d6853b3de134c4f147a807583e43` (2025-04-09, "lua-eco: update to 3.8.0"):
 
 1. `node-22.23.4.patch` takes the Node build tool from 20.18.3 to 22.23.4.
 2. `rust-1.94.1.patch` takes Rust from 1.85.0 to 1.94.1.
@@ -16,7 +16,7 @@ ChirpStack's web interface is built with pnpm 11.29.0, which needs Node 22.13 or
 
 Upstream's own change, carried as it is: the feed's `lang/node` directory at commit `edfb777ba8f968e7b937bc887ec9016441145f1a` of the branch `openwrt-25.12`, against the same directory at the pinned commit. ChirpStack Gateway OS pins that commit for its own build. Applied to the pinned directory, the patch reproduces it file for file.
 
-On an x86_64 build host the recipe downloads the official `node-v22.23.4-linux-x64.tar.gz` from nodejs.org, checks it against the hash in the Makefile and compiles nothing. The package is a build tool only: no profile can select Node for its image any more. The 0.9 image of `bcm2709` needs Node in the image, so it cannot be built from this branch.
+On an x86_64 build host the recipe downloads the official `node-v22.23.4-linux-x64.tar.gz` from nodejs.org, checks it against the hash in the Makefile and compiles nothing. The recipe also names the source archive `node-v22.23.4.tar.gz`. The package is a build tool only: no profile can select Node for its image any more. The 0.9 image of `bcm2709` needs Node in the image, so it cannot be built from this branch.
 
 The patch's sha256 is `406d1b9e4b50b564ef5bcea0ed60d6581ae60a57d2b48004637f1b196696f0a3`.
 

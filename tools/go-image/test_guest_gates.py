@@ -853,6 +853,21 @@ class Gate3(Case):
                                    lambda p, i, s=subject: cloud_server.bcrypt(s(p, i), '$2b$10$' + 'a' * 21 + 'u')):
                 self.assertEqual((self.link(), self.red), (1, [name]))
 
+    def test_control_a_failed_certificate_leaves_no_authority_key(self):
+        real = subprocess.run
+        for works in range(4):
+            left = iter([True]*works)
+
+            def run(command, **k):
+                return real(command if next(left, False) else ['false'], **k)
+            folder = self.dir/f'certificates{works}'
+            with mock.patch.object(cloud_server.subprocess, 'run', run), self.assertRaises(subprocess.CalledProcessError):
+                cloud_server.make_certificates(folder)
+            self.assertFalse([p.name for p in folder.iterdir() if p.name in ('ca.key', 'work')])
+        folder = self.dir/'with a space'
+        cloud_server.make_certificates(folder)
+        self.assertEqual({p.name for p in folder.iterdir()}, {'ca.pem', 'server.pem', 'server.key'})
+
     def test_verifier_against_the_reference_values(self):
         """The values edge/go/internal/auth is tested with, made by bcryptjs."""
         reference = json.loads((gatelib.REPO/'edge/vectors/bcrypt.vectors.json').read_text())
