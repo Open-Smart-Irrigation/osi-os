@@ -12,7 +12,7 @@
               the one of "timed open", which is sent by hand
 
 Weekly plans (the valve then opens by itself), timed closes (it can open again at
-the end) and the other sends to ChirpStack's queue have no cut. The table SENDS in
+the end) and the other sends to ChirpStack have no cut. The table SENDS in
 test_gate7_power_cut.py lists each one with its reason.
 
 A cut is SIGKILL on the emulator: the guest's memory is lost, what it had
@@ -22,9 +22,11 @@ still be there and a new reading must be stored. An opening that is sent twice i
 red under every --open-rule, also on the first image, where it is expected: the
 durable opening comes with Go batch 2. A lost record of an opening is judged by
 that rule, see gate 6. The open sent by hand must end closed, and no event may be
-missing on the server. The idle cut also measures how much of the system log on
-the card is lost. A cut that misses its moment is not judged, and the run is then
-not a pass.
+missing on the server. At the end of the run the gate listens for another 150 s,
+empties ChirpStack's queue and judges all command frames of the valve again: a
+second opening can arrive after its cut was judged. The idle cut also measures how
+much of the system log on the card is lost. A cut that misses its moment is not
+judged, and the run is then not a pass.
 
 The two faults must heal without help:
   five kills   osi-edge is killed five times within a minute
@@ -46,7 +48,7 @@ import gate5_timers as gate5
 import gate6_interrupted_command as gate6
 from gate6_interrupted_command import (LSN50, SENSOR, STREGA, VALVE, WINDOW, _chirpstack_queue, tune_in)
 from gate2_fresh_boot import USER, login
-from radio_suite import OPENED
+from radio_suite import JOIN_DRAIN_WINDOW, OPENED
 
 MARKER = rb'OSI-CUT (?P<point>\w+) (?P<detail>[0-9. ]+)\r?\n'
 UPLINK_WINDOW = 2.0     # seconds between the last reading without the row and the cut
@@ -77,6 +79,7 @@ class Bench:
         self.gate, self.vm, self.cloud, self.password = gate, vm, cloud, password
         self.valve, self.sensor, self.rule = valve, sensor, rule
         self.rows, self.lines = set(), set()    # what every later cut must leave
+        self.started = []                       # the openings asked for so far
 
     def remember(self):
         """Note the rows that are old enough to be on the card."""
@@ -318,7 +321,7 @@ def open_daily(bench, minutes):
 
 TIMED, PARTIAL, FLUSHING = gate6.OPEN_PORT, 27, 28       # ports of the valve
 # Name: port, frame and start of the opening. The second byte, minutes or per cent, tells the frames apart.
-# The source test lists every send of osi-edge to ChirpStack's queue, and why the others need no cut.
+# The source test lists every send of osi-edge to ChirpStack, and why the others need no cut.
 OPENINGS = {
     'timed open': (TIMED, f'41{OPEN_MINUTES:02X}', open_by_hand),
     'timed action': (TIMED, '4101', open_by_timed_action),
@@ -339,6 +342,7 @@ def cut_opening(bench, name):
         raise NotJudged('no login for the open')
     bench.remember()
     first = len(valve.frames)
+    bench.started.append(name)
     start(bench, int(frame[2:], 16))
     if not gatelib.poll(lambda: _chirpstack_queue(vm, VALVE).items, QUEUE_SECONDS):
         raise NotJudged('no open reached ChirpStack')
@@ -404,8 +408,17 @@ SELF_STARTED = {'cloud open', 'partial opening', 'flushing', 'one-time open', 'd
 EXPECTED = ('expected on an image before the Go change, and still a failure: the record of an opening is not safely on '
             'the card when the frame leaves, so a cut can remove it and the opening is sent again; the durable opening '
             'comes with Go batch 2')
-UNEXPECTED = ('not explained by the durable opening that comes with Go batch 2: osi-edge has no code that sends an '
-              'opening from the dashboard again')
+UNEXPECTED = ('not explained by the durable opening that comes with Go batch 2: at least one of these frames does not '
+              'repeat an opening that osi-edge sends again by itself')
+
+
+def explained(bench, surplus):
+    """What a failure over these frames says on an image before the Go change. One foreign frame among them is enough
+    for a new fault."""
+    if bench.rule != 'before' or not surplus:
+        return ''
+    again = [OPENINGS[name][:2] for name in SELF_STARTED.intersection(bench.started)]
+    return '; ' + (EXPECTED if all(f[1:] in again for f in surplus) else UNEXPECTED)
 
 
 def one_opening(bench, name, first, delivered=True):
@@ -414,13 +427,10 @@ def one_opening(bench, name, first, delivered=True):
     gate, (port, frame, _) = bench.gate, OPENINGS[name]
     frames = [f for f in bench.valve.frames if f[1:] == (port, frame)]
     others = [f for f in bench.valve.frames[first:] if f[1] in gate6.COMMAND_PORTS and f not in frames]
-    ok, detail = len(frames) == 1 and not others, f'{frames} {others}'
-    # The gate starts every opening once, so the frame of an earlier one among the others is a repetition too.
-    again = {n for n, opening in OPENINGS.items() if opening[:2] in [f[1:] for f in frames[1:] + others]}
-    if bench.rule == 'before' and again:
-        detail += '; ' + (EXPECTED if again <= SELF_STARTED else UNEXPECTED)
+    ok = len(frames) == 1 and not others
     if delivered or not ok:
-        gate.check(f'{name}: the valve gets the opening once and no other command', ok, detail)
+        gate.check(f'{name}: the valve gets the opening once and no other command', ok,
+                   f'{frames} {others}{explained(bench, frames[1:] + others)}')
 
 
 def records_of(vm, name):
@@ -456,6 +466,25 @@ def judge_opening(bench, name, first):
                    'an open that was sent, or of its sending, from the farm database (WAL with synchronous=NORMAL, '
                    'edge/go/internal/store/store.go:39)')
     return records
+
+
+def judge_run(bench):
+    """All command frames of the run together: one can arrive after its cut was judged, or between two cuts."""
+    gate, valve, delivered = bench.gate, bench.valve, False
+    try:
+        valve.listen(JOIN_DRAIN_WINDOW)     # the radio can send a frame this late
+        gate6.deliver_queue(bench.vm, valve)
+        delivered = True
+    finally:        # what was seen is red, also when more could not be heard
+        others = [f for f in valve.frames if f[1] in gate6.COMMAND_PORTS]
+        gate.fact('command frames the valve accepted in the whole run', others)
+        for name in bench.started:
+            frames = [f for f in others if f[1:] == OPENINGS[name][:2]]
+            others = [f for f in others if f not in frames]
+            if delivered or frames[1:]:
+                gate.check(f'whole run: no second {name}', not frames[1:], f'{frames}{explained(bench, frames[1:])}')
+        if delivered or others:
+            gate.check('whole run: no command but the openings', not others, f'{others}{explained(bench, others)}')
 
 
 def cut_sync(bench):
@@ -658,8 +687,18 @@ FAULTS = {'five kills': five_kills, 'late broker': late_broker}
 
 
 def judge_guest(bench, steps=STEPS, faults=FAULTS):
-    """Every cut once, then the faults. A point that is not judged does not stop the others; a gateway that stays
-    down after a cut does."""
+    """Every cut once, then the faults, and at the end all openings again, whatever happened before. A point that is
+    not judged does not stop the others; a gateway that stays down after a cut does."""
+    try:
+        make_cuts(bench, steps, faults)
+    finally:
+        try:
+            judge_run(bench)
+        except Exception as error:  # must not replace the reason why the cuts ended
+            bench.gate.cannot_judge('openings of the whole run', f'{type(error).__name__}: {error}')
+
+
+def make_cuts(bench, steps, faults):
     gate6.state_rule(bench.gate, bench.rule)
     gate6.test_input(bench.gate, 'marked log lines, a zone, the openings, for the daily one also a zone with a dry '
                                  'reading and the guest clock at 05:58:30 of the next day')

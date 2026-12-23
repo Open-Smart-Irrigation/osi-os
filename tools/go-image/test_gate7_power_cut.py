@@ -498,23 +498,26 @@ class OtherOpenings(Opening):
         self.bench.rule = 'before'
         for name in self.each():
             earlier, reason = ((2, '4102'), gate7.EXPECTED) if name != 'cloud open' else ((2, '4101'), gate7.UNEXPECTED)
+            self.bench.started = ['timed action', 'cloud open']
             self.after_cut = lambda: self.valve.frames.append((8, *earlier))
             gate7.STEPS[name](self.bench)
             self.assertEqual(self.red(), [f'{name}: the valve gets the opening once and no other command'])
             self.assertIn(reason, next(c['detail'] for c in self.gate.checks if not c['ok']))
             self.after_cut = lambda: None
 
-    def test_another_command_has_no_reason(self):
+    def test_another_command_is_never_expected(self):
         self.bench.rule = 'before'
-        for name in self.each():
+        for name, again in ((name, again) for name in self.each() for again in (0, 1)):
             if name not in ('timed action', 'flushing'):
                 continue
             for other in ((1, '30'), (1, '31'), (2, '4105'), (27, '3164'), (28, '3064')):
                 self.prepare()
-                self.after_cut = lambda: self.valve.frames.append((8, *other))
+                self.after_cut = lambda: self.valve.frames.extend(
+                    [(8, *other)] + again*[(9, *self.frame[1:])])
                 gate7.STEPS[name](self.bench)
                 self.assertEqual(self.red(), [f'{name}: the valve gets the opening once and no other command'])
-                self.assertNotIn('Go batch 2', next(c['detail'] for c in self.gate.checks if not c['ok']))
+                detail = next(c['detail'] for c in self.gate.checks if not c['ok'])
+                self.assertEqual((gate7.EXPECTED in detail, gate7.UNEXPECTED in detail), (False, True))
             self.after_cut = lambda: None
 
     UNSTAGE = ("DELETE FROM valve_schedules; DELETE FROM irrigation_schedules; "
@@ -776,6 +779,91 @@ class Boot(CutCase):
     def test_a_server_that_answers_already_is_a_missed_cut(self):
         self.run_cut(api='printf 401')
         self.assertEqual((self.red(), self.unjudged()), ([], ['cut at boot']))
+
+
+class WholeRun(CutCase):
+    """What arrives after the judgement of its cut, or between two cuts."""
+    SECOND = 'whole run: no second '
+    OTHER = 'whole run: no command but the openings'
+
+    def setUp(self):
+        super().setUp()
+        self.late = []      # frames that the valve gets while the gate listens at the end
+        self.valve.listen.side_effect = lambda seconds: self.valve.frames.extend(self.late)
+
+    def opening(self, name):
+        def step(bench):
+            bench.started.append(name)
+            self.valve.frames.append((len(self.valve.frames), *gate7.OPENINGS[name][:2]))
+        return step
+
+    def judge(self, *steps, rule='before'):
+        self.bench.rule = rule
+        gate7.judge_guest(self.bench, {str(n): step if callable(step) else self.opening(step)
+                                       for n, step in enumerate(steps)}, {})
+        return self.red()
+
+    def detail(self, name):
+        return next(c['detail'] for c in self.gate.checks if c['name'] == name)
+
+    def test_pass(self):
+        self.valve.frames.append((0, 12, '00'))     # the time of the day is no opening
+        self.assertEqual((self.judge(*gate7.OPENINGS), self.unjudged(), self.gate.code()), ([], [], gatelib.PASS))
+        self.valve.listen.assert_called_once_with(150)
+        gate6.deliver_queue.assert_called_once_with(self.vm, self.valve)
+        self.assertEqual([c['name'] for c in self.gate.checks if 'whole run' in c['name']],
+                         [self.SECOND + name for name in gate7.OPENINGS] + [self.OTHER])
+
+    def test_control_the_last_opening_comes_again_late(self):
+        for rule in ('before', CHANGE, None):
+            self.gate.checks, self.bench.started, self.valve.frames[:] = [], [], []
+            self.late = [(9, 2, '4102')]
+            self.assertEqual(self.judge('timed action', 'cloud open', rule=rule), [self.SECOND + 'cloud open'])
+            self.assertEqual((self.gate.code(), gate7.EXPECTED in self.detail(self.SECOND + 'cloud open')),
+                             (gatelib.FAIL, rule == 'before'))
+
+    def test_control_a_repeat_that_only_the_last_report_fetches(self):
+        gate6.deliver_queue.side_effect = lambda vm, valve: valve.frames.append((9, 2, '4102'))
+        self.assertEqual(self.judge('cloud open'), [self.SECOND + 'cloud open'])
+
+    def test_control_a_repeat_between_two_openings(self):
+        between = lambda bench: self.valve.frames.append((9, 2, '4101'))
+        self.assertEqual(self.judge('timed action', between, 'cloud open'), [self.SECOND + 'timed action'])
+        self.assertIn(gate7.UNEXPECTED, self.detail(self.SECOND + 'timed action'))
+
+    def test_control_a_late_foreign_frame(self):
+        for frame in ((1, '31'), (1, '30'), (2, '4105'), (2, '4103'), (27, '3164'), (28, '3064')):
+            self.gate.checks, self.bench.started, self.valve.frames[:] = [], [], []
+            self.late = [(9, *frame)]
+            self.assertEqual(self.judge('cloud open'), [self.OTHER])
+            self.assertIn(gate7.UNEXPECTED, self.detail(self.OTHER))
+
+    def test_what_was_seen_stays_red_when_the_end_cannot_be_judged(self):
+        gate6.deliver_queue.side_effect = NotJudged('still holds commands')
+        for late, red in (([], []), ([(9, 2, '4102')], [self.SECOND + 'cloud open']), ([(9, 1, '31')], [self.OTHER])):
+            self.gate.checks, self.gate.unjudged, self.bench.started, self.valve.frames[:] = [], [], [], []
+            self.late = late
+            self.assertEqual((self.judge('cloud open'), self.unjudged()), (red, ['openings of the whole run']))
+            self.assertEqual(self.gate.code(), gatelib.FAIL if red else gatelib.UNJUDGED)
+            self.assertFalse([c for c in self.gate.checks if 'whole run' in c['name'] and c['ok']])
+
+    def test_a_second_opening_is_red_when_the_radio_is_gone(self):
+        self.valve.listen.side_effect = ConnectionError('radio disconnected')
+        self.valve.frames.append((9, 2, '4102'))
+        self.assertEqual((self.judge('cloud open'), self.unjudged()),
+                         ([self.SECOND + 'cloud open'], ['openings of the whole run']))
+
+    def test_the_end_is_judged_after_the_faults_and_when_the_gateway_is_down(self):
+        self.late = [(9, 2, '4102')]
+        gate7.judge_guest(self.bench, {'cloud open': self.opening('cloud open')},
+                          {'late broker': lambda bench: self.valve.listen.assert_not_called()})
+        self.assertEqual((self.red(), self.unjudged()), ([self.SECOND + 'cloud open'], []))
+        self.gate.checks, self.bench.started, self.valve.frames[:] = [], [], []
+        self.vm.answers['api up'] = (1, '')
+        self.valve.listen.side_effect = lambda seconds: self.valve.frames.extend(self.late) or self.fail('the radio is gone')
+        with self.assertRaisesRegex(NotJudged, 'down after the cut'):
+            self.judge('cloud open')
+        self.assertEqual(self.red(), [self.SECOND + 'cloud open'])
 
 
 class Order(CutCase):
