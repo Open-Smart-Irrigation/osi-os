@@ -476,7 +476,9 @@ def chirpstack_stops(b):
     """After a refusal of stage A that comes once ChirpStack was started, nothing of it is left."""
     b.need_start_up()
     b.gate.deviation('stop: the refusals are made with a changed osi-edge and private copies of osi-bootstrap')
-    limit = private_copy(b, STAGE_A, ('MIGRATION_LIMIT=3600', f'MIGRATION_LIMIT={b.SHORT_LIMIT}'))
+    # Three seconds more before the first look at the clock: the watcher looks once a second and has to see ChirpStack.
+    limit = private_copy(b, STAGE_A, ('MIGRATION_LIMIT=3600', f'MIGRATION_LIMIT={b.SHORT_LIMIT}'),
+                         ('\t\tready=0\n', '\t\tsleep 3; ready=0\n'))
     unresponsive = "    kill -STOP $(pgrep -f '^/usr/bin/chirpstack ')\n" + REFUSED_KEY
     key = refused('key_change_failed')
     for name, change, line in (

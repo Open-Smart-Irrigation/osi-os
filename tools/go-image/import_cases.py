@@ -272,7 +272,9 @@ def table():
 
     # Row 15: the installation UUID.
     no_row = in_farm('DELETE FROM installation_identity')
-    unlinked = in_farm("UPDATE sync_link_state SET linked=0,server_url=NULL; UPDATE users SET auth_mode='local'")
+    # 0.9 removes the MQTT account when it unlinks (MQTT_KEYS in osi-installation-helper); osi-edge judges the link by it.
+    unlinked = both(*(uci('osi-server', 'osi_server', key, None) for key in ('server_host', 'mqtt_password', 'mqtt_broker_url')),
+                    in_farm("UPDATE sync_link_state SET linked=0,server_url=NULL; UPDATE users SET auth_mode='local'"))
     add(Case(15, 'a linked farm without its identity row', (CHECK, HOST), both(no_row, seal_with(installationUuid=None)),
              'uuid_missing', 'identity', False))
     add(Case(15, 'an unlinked farm without its identity row', (CHECK, HOST),

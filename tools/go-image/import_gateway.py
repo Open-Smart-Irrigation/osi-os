@@ -292,7 +292,6 @@ echo 'nameserver 192.0.2.3' >/tmp/resolv.conf
 lua /standin/bridge.lua 18080 /air/cloud </dev/null >/dev/null 2>&1 &
 lua /standin/bridge.lua 18443 /air/cloud-raw </dev/null >/dev/null 2>&1 &
 mkdir -p /var/run /var/lock /srv/redis /srv/chirpstack /srv/node-red /data/db
-rm -f /air/edge /air/clock /air/offset /air/traffic
 at_chirpstack() { [ ! -s /srv/chirpstack/chirpstack.sqlite ] || sqlite3 /srv/chirpstack/chirpstack.sqlite "$1"; }
 if [ -e /air/old ]; then
     broken keep-queue && at_chirpstack 'UPDATE device_profile SET flush_queue_on_activate=0'
@@ -353,7 +352,6 @@ lua /standin/bridge.lua 18080 /air/cloud </dev/null >/dev/null 2>&1 &
 lua /standin/bridge.lua 18443 /air/cloud-raw </dev/null >/dev/null 2>&1 &
 mkdir -p /var/run/ubus /var/lock /tmp/run /tmp/.uci /srv/redis /srv/chirpstack /srv/node-red /data/db
 : >/dev/kmsg
-rm -f /air/edge /air/clock /air/offset /air/traffic
 tailscale=; [ -e /etc/rc.d/S99tailscale ] && tailscale=1     # procd lists the start links before S10 runs
 uci -q get system.@system[0].timezone >/tmp/TZ
 [ -s /etc/config/network ] || printf "config interface 'lan'\n\toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n" >/etc/config/network
@@ -637,7 +635,8 @@ class Gateway(Guest):
             raise RuntimeError('previous guest has not been reaped')
         self.boots += 1
         self.unwire()
-        (self.air/'net').unlink(missing_ok=True)
+        for name in ('net', 'edge', 'clock', 'offset', 'traffic'):      # of the last boot; the shell answers before init runs
+            (self.air/name).unlink(missing_ok=True)
         self.buf, self.started = b'', time.monotonic()
         upper, work = self.card/'upper', self.card/'work'
         if work.exists():
@@ -871,12 +870,18 @@ class Gateway(Guest):
                                      f"WHERE schedule_uuid='{payload['schedule_uuid']}';\n")
                 temporary.rename(temporary.with_suffix('.sql'))
 
-    def query(self, sql):
-        db = sqlite3.connect(f'file:{self.card/"upper"/farm.FARM}?mode=ro', uri=True)
-        try:
-            return db.execute(sql).fetchall()
-        finally:
-            db.close()
+    def query(self, sql, tries=20):
+        """Read the farm database from the host. Locks do not reach through the overlay, so a read can meet a write."""
+        for left in reversed(range(tries)):
+            db = sqlite3.connect(f'file:{self.card/"upper"/farm.FARM}?mode=ro', uri=True)
+            try:
+                return db.execute(sql).fetchall()
+            except sqlite3.Error:
+                if not left:
+                    raise
+                time.sleep(0.1)
+            finally:
+                db.close()
 
     def digest(self):
         return gatelib.hashlib.sha256(repr(self.query('SELECT schedule_uuid,enabled,once_state FROM valve_schedules')).encode()).hexdigest()
