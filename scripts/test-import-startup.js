@@ -386,6 +386,42 @@ configure chirpstack-concentratord`, env);
   assert.equal(run('sx1301', { OSI_IMPORT_STAGE_A: '1' }), true);
 });
 
+test('SX1302 beacon: stage A clears a previous region and normal startup restores it', () => {
+  withCard('none', {}, (card) => {
+    card.install(path.join(FEED, 'chirpstack-concentratord/files/chirpstack-concentratord.sh'), 'functions');
+    card.write('functions', card.read('functions').replace(/^\. .*functions\.sh$/m, ''));
+    const examples = 'etc/chirpstack-concentratord/sx1302/examples';
+    fs.mkdirSync(card.file(examples), { recursive: true });
+    const beacon = '[gateway.beacon]\nfrequencies=[869525000]\n';
+    card.write(examples + '/region_eu868.toml', beacon);
+    card.write(examples + '/channels_eu868.toml', '# channels\n');
+    const generate = (env) => {
+      const out = card.sh(`config_load() { :; }
+config_foreach() { "$1" cfg "$3"; }
+config_get() {
+  case "$3" in
+    chipset) chipset=sx1302 ;;
+    region) region=EU868 ;;
+    channel_plan) channel_plan=eu868 ;;
+    gnss) gnss=1 ;;
+    gnss_dev_path) gnss_dev_path=/dev/ttyS0 ;;
+  esac
+}
+. ./functions
+configure chirpstack-concentratord`, env);
+      assert.equal(out.status, 0, out.stderr);
+      const dir = 'var/etc/chirpstack-concentratord';
+      assert.match(card.read(dir + '/concentratord.toml'), /"GNSS"/);
+      assert.match(card.read(dir + '/concentratord.toml'), /gnss_dev_path="\/dev\/ttyS0"/);
+      assert.equal(card.read(dir + '/channels.toml'), '# channels\n');
+      return fs.readFileSync(card.file(dir + '/region.toml'), 'utf8');
+    };
+    assert.equal(generate({}), beacon);
+    assert.equal(generate({ OSI_IMPORT_STAGE_A: '1' }), '');
+    assert.equal(generate({}), beacon);
+  });
+});
+
 // ------------------------------------------------------- the check at S10
 
 const CHECK = '00_osi_import_check';
