@@ -68,8 +68,9 @@ return baseclass.extend({
             o = s.option(form.ListValue, 'channel_plan', _('Channel-plan'), _('Select the channel-plan to use. This must be supported by the selected shield.'));
             o.forcewrite = true;
 
+            // OSI OS 1.0 sets up its device profiles for EU868 only, so no other region is offered.
             for (const region of options.regions) {
-                if (chipset.id !== "2g4" || region.id === "ISM2400") {
+                if (region.id === (chipset.id === "2g4" ? "ISM2400" : "EU868")) {
                     for (const channelPlan of region.channelPlans) {
                         o.value(channelPlan.id, channelPlan.name);
                     }
