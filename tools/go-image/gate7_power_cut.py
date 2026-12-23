@@ -148,9 +148,9 @@ def cut_idle(bench):
         queue = _chirpstack_queue(vm, VALVE).items
         if lines is not None:
             lines.add(mark_log(vm, 0))
-        code, uptime = ask(vm, 'quiet', f"""a=$(cksum <{gatelib.DB}-wal); sleep 4; b=$(cksum <{gatelib.DB}-wal)
+        code, uptime = ask(vm, 'quiet', f"""a=$(sha256sum <{gatelib.DB}-wal); sleep 4; b=$(sha256sum <{gatelib.DB}-wal)
 cut -d' ' -f1 /proc/uptime
-[ "$a" = "$b" ]""")
+[ -n "$a" ] && [ "$a" = "$b" ]""")
         if code == 0 and busy == '0' and not queue:
             break
     else:

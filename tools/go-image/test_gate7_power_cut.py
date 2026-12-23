@@ -130,6 +130,20 @@ class Idle(CutCase):
         gate7.cut_idle(self.bench)
         self.assertEqual(self.red(), ['idle: rows older than a minute are still there'])
 
+    def test_quiet_means_two_equal_readings_of_the_log(self):
+        del self.vm.answers['quiet']
+        wal = self.vm.root/'farming.db-wal'
+        for before, change, cut in ((None, 'true', False), ('x', f'echo y >>{wal}', False), ('x', 'true', True)):
+            wal.write_text(before) if before else wal.unlink(missing_ok=True)
+            self.vm.tool('sleep', change)
+            self.vm.stop.reset_mock()
+            with mock.patch.object(gate7, 'recovered', return_value=False):
+                if cut:
+                    gate7.cut_idle(self.bench)
+                else:
+                    self.assertRaises(NotJudged, gate7.cut_idle, self.bench)
+            self.assertEqual(self.vm.stop.called, cut)
+
     def test_the_lost_seconds_of_the_log_are_measured(self):
         self.after_cut = lambda: self.lose(31)
         gate7.cut_idle(self.bench)
