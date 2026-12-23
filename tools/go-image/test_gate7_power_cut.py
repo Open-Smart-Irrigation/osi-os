@@ -559,8 +559,8 @@ class OtherOpenings(Opening):
             self.after_cut = lambda: None
 
 
-SAME_SENDER = ('from the dashboard. It has the send function and the record of the one from the cloud, which has the cut; no '
-               'code sends it again')
+SAME_SENDER = ('from the dashboard. It has the send function and the record of the one from the cloud, which has the '
+               'cut; no code sends it again')
 PASSED_ON = 'passes the frame on; its callers are listed'
 SAME_PLAN = ('a weekly plan with weekdays and clock times (valve_plan.go weekdayFrames). Sent twice, it writes the same '
              'plan again; the frame itself opens nothing')
@@ -575,7 +575,7 @@ SENDS = {
     'strega_routes.go sendStregaOpaqueRoute sendStregaSetting': PASSED_ON,
     'valve_commands.go sendValveCommand dispatchValve': ('timed open',),    # also a close and a timed close
     'strega_routes.go sendStregaTimedRoute dispatchValve': ('timed action',),
-    'sync_cloud_valve.go sendCloudValve dispatchValve': ('cloud open',),       # VALVE_COMMAND, OPEN_FOR_DURATION, timed action
+    'sync_cloud_valve.go sendCloudValve dispatchValve': ('cloud open',),       # each command for a timed open, and a close
     'valve_once.go processValveOnce dispatchValve': ('one-time open',),
     'daily_schedule.go evaluateDailyZone dispatchValve': ('daily open',),
     # Also the reporting interval and the magnet mode. It refuses a bare open on port 1 (actuatingValveEffect).
@@ -596,7 +596,14 @@ SENDS = {
         'the conditional opening. Its file is built only with the tag eventtrace, and edge/package/verify-binary.sh '
         'refuses such a program for an image',
     'sdi12_deploy.go sdi12EnqueueRecipe Enqueue': 'commands to an SDI-12 sensor',
+    'radio_fieldtester.go enqueue Enqueue': 'the reply to a field tester',
 }
+FROM_BATCH_1 = 'radio_fieldtester.go enqueue Enqueue'       # missing in a source before Go batch 1
+
+
+def listed(found):
+    """What the source must have: every row once."""
+    return {site: 1 for site in SENDS if site != FROM_BATCH_1 or site in found}
 
 
 def sends(folder):
@@ -622,9 +629,10 @@ class Sends(unittest.TestCase):
     SOURCE = SOURCES.parents[1]     # all of edge/go
 
     def test_every_send_is_an_opening_or_an_exception(self):
-        self.assertEqual(sends(self.SOURCE), dict.fromkeys(SENDS, 1))
-        listed = [name for what in SENDS.values() if isinstance(what, tuple) for name in what]
-        self.assertEqual(sorted(listed), sorted(gate7.OPENINGS))
+        found = sends(self.SOURCE)
+        self.assertEqual(found, listed(found))
+        cuts = [name for what in SENDS.values() if isinstance(what, tuple) for name in what]
+        self.assertEqual(sorted(cuts), sorted(gate7.OPENINGS))
 
     def test_the_conditional_opening_is_in_no_image(self):
         self.assertEqual((SOURCES/'conditional_due_eventtrace.go').read_text().splitlines()[0], '//go:build eventtrace')
@@ -653,7 +661,7 @@ class Sends(unittest.TestCase):
             with self.subTest(call), tempfile.TemporaryDirectory() as folder:
                 shutil.copytree(SOURCES, folder, dirs_exist_ok=True, ignore=lambda d, names: [
                     n for n in names if not n.endswith('.go') or n.endswith('_test.go')])
-                self.assertEqual(sends(Path(folder)), dict.fromkeys(SENDS, 1))
+                self.assertEqual(set(sends(Path(folder))) - set(SENDS), set())
                 (Path(folder)/'new.go').write_text(f'package main\n\nfunc (b *backend) sendNew() {{\n\t{call}\n}}\n')
                 self.assertEqual(set(sends(Path(folder))) - set(SENDS), {site})
 
