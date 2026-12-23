@@ -59,7 +59,7 @@ def mark(card, boot_start):
         run('mcopy', '-o', '-i', volume, '-', '::cmdline.txt', input=f'{line} {WORD}\n'.encode())
 
 
-def write_card(image, root, card, *, size=4*GIB, stop=None, word=True, overlay=True):
+def write_card(image, root, card, *, size=4*GIB, stop=None, word=True, overlay=True, ready='2'):
     """Write a card. stop names the point of POINTS before which the writing ends, as a power cut would."""
     image, root, card = Path(image), Path(root), Path(card)
     expand_image(image, card)
@@ -76,7 +76,7 @@ def write_card(image, root, card, *, size=4*GIB, stop=None, word=True, overlay=T
     if stop == 'overlay':
         return card
     if overlay:
-        write_overlay(root, card, overlay_offset(card, sector0), size)
+        write_overlay(root, card, overlay_offset(card, sector0), size, ready)
     if stop == 'sector 0':
         return card
     with card.open('r+b') as f:
@@ -85,7 +85,7 @@ def write_card(image, root, card, *, size=4*GIB, stop=None, word=True, overlay=T
     return card
 
 
-def write_overlay(root, card, offset, size):
+def write_overlay(root, card, offset, size, ready='2'):
     """Steps 4 to 8 at once: a finished ext4 file system with the holds, the data and the READY mark."""
     with tempfile.TemporaryDirectory(dir=card.parent) as stage:
         stage = Path(stage)
@@ -95,7 +95,7 @@ def write_overlay(root, card, offset, size):
         stage.chmod(0o755)
         (stage/'work').chmod(0o755)
         (stage/'upper/etc/osi-rootfs-grow.partitioned').write_bytes(b'')
-        (stage/'.fs_state').symlink_to('2')
+        (stage/'.fs_state').symlink_to(ready)
         blocks = (size - offset) // 4096
         run(*import_cases.AS_ROOT, 'mke2fs', '-q', '-F', '-t', 'ext4', '-b', 4096, '-L', 'rootfs_data',
             '-E', f'offset={offset},lazy_itable_init=0,lazy_journal_init=0,root_owner=0:0', '-d', stage, card, blocks)
@@ -184,3 +184,91 @@ def remove(path):
         shutil.rmtree(path)
     else:
         Path(path).unlink(missing_ok=True)
+
+
+def wrong_on_card(card, root):
+    """What differs between the copy that was to be written and what the card holds."""
+    with tempfile.TemporaryDirectory(dir=Path(card).parent) as folder:
+        upper, foreign = copy_out(card, Path(folder)/'out')
+        return [n for n in same_content(root, upper) if n != 'etc/osi-rootfs-grow.partitioned'] + foreign
+
+
+LAYOUT = ('Filesystem volume name', 'Filesystem features', 'Block size', 'Inode size', 'Filesystem OS type')
+
+
+def overlay_facts(card):
+    """What fstools and overlayfs look at: the file system's kind, the READY mark and the two folders."""
+    where = volume(card)
+    values = dict(line.split(':', 1) for line in debugfs(where, 'stats -h').splitlines() if ':' in line)
+    facts = {name: ' '.join(sorted(values.get(name, '').split())) for name in LAYOUT}
+    for path in ('/', '/upper', '/work', '/upper/etc', '/upper/etc/config'):
+        facts[path] = inode(where, path)
+    mark = re.search(r'Fast link dest: "([^"]*)"', debugfs(where, 'stat /.fs_state'))
+    facts['.fs_state'] = mark[1] if mark else None
+    return facts
+
+
+def compare_overlays(written, booted):
+    a, b = overlay_facts(written), overlay_facts(booted)
+    return [f'{name}: {a[name]} instead of {b[name]}' for name in a if a[name] != b[name]]
+
+
+# ---------------------------------------------------------------- STAND-IN for two refusals of the host tool
+
+class Refused(Exception):
+    """A refusal of the host tool; the text is its code."""
+
+
+def check_space(root, room):
+    """4.6: the data has to fit the overlay, with 5 % for the file system."""
+    if sum(p.lstat().st_size for p in Path(root).rglob('*')) > room * 0.95:
+        raise Refused('space_insufficient')
+
+
+def check_ready(card):
+    """4.4: the overlay of the old card is there and marked READY."""
+    with Path(card).open('rb') as f:
+        f.seek(overlay_offset(card, sector0(card)) + 1024 + 56)
+        ext4 = f.read(2) == b'\x53\xef'
+    if not ext4 or overlay_facts(card)['.fs_state'] != '2':
+        raise Refused('source_dirty')
+
+
+def host_faults(image, root, scratch):
+    """(name, code, what the check answers) for the host half of row 8."""
+    def answer(check, *arguments):
+        try:
+            check(*arguments)
+        except Refused as error:
+            return str(error)
+        return 'OK'
+    yield 'control: the farm itself', 'OK', answer(check_space, root, 2*GIB)
+    with (root/'data/large').open('wb') as f:
+        f.truncate(3*GIB)
+    yield 'data too large for the card', 'space_insufficient', answer(check_space, root, 2*GIB)
+    (root/'data/large').unlink()
+    card = write_card(image, root, Path(scratch)/'host-faults.img', word=False)
+    yield 'control: a READY overlay', 'OK', answer(check_ready, card)
+    card.unlink()
+    write_card(image, root, card, word=False, ready='1')
+    yield 'an overlay that is not READY', 'source_dirty', answer(check_ready, card)
+    card.unlink()
+    write_card(image, root, card, word=False, overlay=False)
+    yield 'a card without an overlay', 'source_dirty', answer(check_ready, card)
+    card.unlink()
+
+
+def unpack_root(image, folder):
+    """The root file system of an image as a folder."""
+    raw, squash = folder.with_suffix('.img'), folder.with_suffix('.squashfs')
+    expand_image(image, raw)
+    start, sectors = partitions(sector0(raw))[1]
+    run('dd', f'if={raw}', f'of={squash}', 'bs=1M', 'iflag=skip_bytes,count_bytes', f'skip={start*SECTOR}',
+        f'count={sectors*SECTOR}')
+    raw.unlink()
+    # Device nodes need a real root; everything the gate reads is a file. unsquashfs then returns 2.
+    done = subprocess.run(['unsquashfs', '-no-progress', '-no-xattrs', '-d', folder, squash], capture_output=True)
+    squash.unlink()
+    if done.returncode not in (0, 2) or not (folder/'usr/bin').is_dir():
+        raise NotJudged(f'the image cannot be unpacked: {done.stderr[-200:]!r}')
+    return folder

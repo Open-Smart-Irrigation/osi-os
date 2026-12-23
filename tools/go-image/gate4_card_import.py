@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""Gate 4: a 0.9 card moves to a 1.0 card as the import design says, and every named fault is refused.
+
+The rows are in import_rows.py. With --stand-in they run in a sandbox on this host, against the stand-in gateway of
+import_gateway.py; that proves the checks and never the image, and such a run cannot end as passed. Without it each
+row writes its own cards from the image and boots them in the emulator.
+
+  gate4_card_import.py --image 1.0.img.gz --board pi5 --out NEW-FOLDER [--rows 4 12 'cut b']
+"""
+from contextlib import closing, contextmanager
+import dataclasses
+import json
+from pathlib import Path
+import re
+import secrets
+import shutil
+import sqlite3
+import sys
+import tarfile
+import tempfile
+
+import capture
+import cloud_server
+import gate3_outbound_and_link as gate3
+import gate6_interrupted_command as gate6
+import gatelib
+from gatelib import BOARDS, Gate, NotJudged
+import import_card
+import import_cases as cases
+import import_farm as farm
+import import_gateway
+import import_guest as guest
+import import_rows
+from import_rows import ADMIN, ROWS, VIEWER
+from make_source_card import LAST_ROW
+
+ORDER = ('4', '12', '11', '16', '9', 'cut a', 'cut b', 'cut c', 'cut d', 'cut e', 'kmsg',
+         'tailscale', '1', '3', '7', '8', '10', '13', '14', '15', '17', '18', '19', '20', '32', '33', '34', '35')
+MAC_SUFFIX = {'pi5': '123456', 'pi4': '271104'}         # eth0 of the emulator boards
+CHIP = '020000FFFE000001'                               # the EUI the emulator's SX1302 answers with
+NGINX = f"""server {{
+    listen 127.0.0.1:18080;
+    access_log off;
+    client_max_body_size 32m;
+    location / {{ proxy_pass https://{cloud_server.ADDRESS}; proxy_ssl_verify off; proxy_read_timeout 120s; }}
+}}
+"""
+
+
+def slug(name):
+    return re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')[:60]
+
+
+class Source:
+    """A used 0.9 card, read out: what its overlay held when the power went."""
+
+    def __init__(self, upper, original, scratch):
+        self.upper, self.original, self.scratch = upper, original, scratch
+
+    def digest(self):
+        files = [self.original] if self.original.is_file() else sorted(p for p in self.original.rglob('*') if p.is_file())
+        return [(str(p), gatelib.sha256(p)) for p in files]
+
+    def working_copy(self):
+        """A copy that may be opened: SQLite changes a database it reads through its log."""
+        folder = Path(tempfile.mkdtemp(dir=self.scratch))/'copy'
+        shutil.copytree(self.upper, folder, symlinks=True)
+        return folder
+
+
+class Bench:
+    LAST_ROW = LAST_ROW
+
+    def __init__(self, gate, args):
+        self.gate, self.args, self.image, self.chip = gate, args, args.image, CHIP
+        self.scratch = gate.out/'scratch'
+        self.scratch.mkdir()
+        self.mac_suffix = MAC_SUFFIX[gate.board.name]
+        self.people = {ADMIN: (secrets.token_urlsafe(18), 'admin'), VIEWER: (secrets.token_urlsafe(18), 'viewer')}
+        self.names = set()
+
+    def new(self, name):
+        """A folder name for a card that no other card of this run has."""
+        name, number = slug(name), 1
+        while (unique := f'{name}-{number}') in self.names:
+            number += 1
+        self.names.add(unique)
+        return unique
+
+    def root(self, name, change=None, *, sealed=True, people=True, **options):
+        """A finished copy with one change."""
+        root = farm.build(self.scratch/f'root-{self.new(name)}', **{
+            'gateway': self.chip, 'mac_suffix': self.mac_suffix} | options)
+        if people:
+            self.add_people(root, options.get('linked', True))
+            farm.seal(root)
+        if change:
+            change(root)
+            if sealed:
+                farm.seal(root)
+        return root
+
+    def add_people(self, root, linked):
+        """Give the admin a login that works offline, and add a person who is no admin."""
+        def local(password):
+            return cloud_server.bcrypt(password, '$2b$10$' + secrets.token_hex(11))
+        admin, viewer = self.people[ADMIN][0], self.people[VIEWER][0]
+        with closing(sqlite3.connect(root/farm.FARM)) as db, db:
+            if linked:
+                db.execute('UPDATE users SET server_offline_verifier=?,server_offline_verifier_version=2 WHERE username=?',
+                           (cloud_server.offline_verifier(admin, farm.INSTALLATION), ADMIN))
+            else:
+                db.execute('UPDATE users SET password_hash=? WHERE username=?', (local(admin), ADMIN))
+            db.execute("INSERT INTO users(username,password_hash,created_at,updated_at,user_uuid,role,auth_mode) "
+                       "SELECT ?,?,created_at,updated_at,?,'viewer','local' FROM users WHERE username=?",
+                       (VIEWER, local(viewer), farm.uid(103), ADMIN))
+
+    def to_cloud(self, root, cloud):
+        """Let a linked farm know the test server instead of the invalid one it was linked to."""
+        with closing(sqlite3.connect(root/farm.FARM)) as db, db:
+            if db.execute('SELECT count(*) FROM sync_link_state WHERE linked=1').fetchone()[0]:
+                db.execute('UPDATE sync_link_state SET server_url=? WHERE linked=1', (gate6.LOOPBACK_URL,))
+                db.execute("UPDATE users SET server_url=?,server_sync_token=?,server_sync_token_expires_at="
+                           "'2027-12-01T00:00:00.000Z' WHERE auth_mode='server'", (gate6.LOOPBACK_URL, cloud.token))
+        if (root/farm.MANIFEST).is_file():
+            farm.seal(root)
+
+    @contextmanager
+    def cloud(self):
+        with gate6.CutServer(self.scratch/self.new('server')) as server:
+            try:
+                yield server
+            finally:
+                server.release()
+
+    def link(self, vm, cloud):
+        import_rows.signed_in(self, vm)
+        status, answer = gatelib.http(vm, 'link', 'POST', '/api/account-link', {
+            'serverUrl': gate6.LOOPBACK_URL, 'action': 'login', 'username': cloud.username, 'password': cloud.password},
+            auth=True)
+        if status != 200:
+            raise NotJudged(f'the gateway does not link to the test server: HTTP {status} {answer[:200]}')
+
+    def has_file(self, name):
+        """Whether the image has a file."""
+        return any((Path(folder)/name).is_file() for folder in self.image_files if folder)
+
+    def settle_old(self, vm):
+        if not gatelib.poll(lambda: guest.look(vm).values['done'] == '1', guest.BOOT_SECONDS, self.STEP):
+            raise NotJudged('the 0.9 card does not finish its start')
+
+
+class StandIn(Bench):
+    """Every card is a folder and every gateway a sandbox on this host."""
+
+    stand_in, STEP = True, 1
+    QUIET, CROSS, LEAD, AIR_SECONDS, CLOUD_SECONDS, WINDOW, JOIN_WINDOW = 2, 12, '55', 4, 20, 6, 8
+    COMMIT_SECONDS, LOG_SECONDS, TRIES = 0, 0, 5
+
+    def __init__(self, gate, args):
+        super().__init__(gate, args)
+        gate.deviation('STAND-IN: no image was booted; ' + ' '.join(import_gateway.__doc__.split('\n\n')[1].split()))
+        for name in args.breaks:
+            gate.deviation(f'broken on purpose: {name}')
+        self.new_layer = import_gateway.parts(self.scratch/'layer', args.rootfs, args.osi_edge, args.chirpstack, args.files)
+        self.image_files = (args.files,)
+        self.old_layer = import_gateway.parts(self.scratch/'layer-0.9', args.rootfs, args.osi_edge, None)
+
+    @contextmanager
+    def guest(self, name, root, *, old=False, cloud=None, uplink=True, early=False, first=False, overlay=True,
+              word=True, empty=False):
+        if cloud is not None:
+            self.to_cloud(root, cloud)
+        folder = self.scratch/self.new(f'guest {name}')
+        folder.mkdir()
+        card = import_gateway.make_card(folder/'card', root, word=word and not old, overlay=overlay and not empty)
+        vm = import_gateway.Gateway(folder/'work', card, (self.args.rootfs, self.old_layer if old else self.new_layer),
+                                    self.args.breaks, self.chip, '52:54:00:' + ':'.join(re.findall('..', self.mac_suffix)),
+                                    self.people, cloud, old=old, online=uplink)
+        try:
+            vm.start()
+            if not early:
+                guest.sample(vm)
+            yield vm
+        finally:
+            vm.stop(cut=True)
+            import_gateway.discard(folder)
+
+    def connect(self, vm, cloud):
+        vm.online = True
+
+    def run_cases(self, table):
+        good = farm.build(self.scratch/self.new('good'))
+        out = []
+        for program, command, image in ((cases.CHECK, (str(self.args.osi_edge), 'provision'), self.new_layer),
+                                        (cases.HOST, cases.STAND_IN, None)):
+            chosen = [c._replace(programs=(program,)) for c in table if program in c.programs]
+            if chosen:
+                out += cases.run(chosen, good, self.scratch, command, image=image)
+        return out
+
+    def sources(self):
+        root = farm.build(self.scratch/self.new('used'), gateway=self.chip)
+        # A copy taken while the database is open is what a power cut leaves: the last row is in the log only.
+        with closing(sqlite3.connect(root/farm.FARM)) as db:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('INSERT INTO device_data(deveui,recorded_at,bat_v) VALUES(?,?,3.21)', (farm.SENSOR, LAST_ROW))
+            db.commit()
+            upper = self.scratch/self.new('upper')
+            shutil.copytree(root, upper)
+        (upper/(farm.FARM + '-shm')).unlink()
+        yield 'open log', Source(upper, upper, self.scratch)
+
+    def overlays(self):
+        return []
+
+    def rc_links(self):
+        return sorted(p.name for p in (self.args.rootfs/'etc/rc.d').iterdir())
+
+    @staticmethod
+    def give_network(vm):
+        pass
+
+    @staticmethod
+    def traffic(vm):
+        log = vm.air/'traffic'
+        return log.read_text().splitlines() if log.exists() else []
+
+    @staticmethod
+    def use_logger(root):
+        farm.write(root/'etc/osi-gate-logger', b'')
+
+
+class Emulator(Bench):
+    """Every card is written from the image and booted in the emulator."""
+
+    stand_in, STEP = False, 5
+    QUIET, CROSS, LEAD, AIR_SECONDS, CLOUD_SECONDS, WINDOW, JOIN_WINDOW = 20, 90, '30', 30, 420, 45, 40
+    COMMIT_SECONDS, LOG_SECONDS, TRIES = 10, 60, 5      # ext4 commits every 5 s; the kernel writes back within 30 s
+
+    def __init__(self, gate, args):
+        super().__init__(gate, args)
+        gate.deviation('STAND-IN: the cards are written by import_card.py, not by scripts/card-import')
+        self.rootfs = args.rootfs or import_card.unpack_root(args.image, self.scratch/'rootfs')
+        self.image_files = (self.rootfs,)
+        if 'EU868' not in gate.board.radio_regions:
+            gate.fact('radio model', 'runs ' + ', '.join(gate.board.radio_regions) + ' only; rows with an EU868 radio are not judged')
+
+    @contextmanager
+    def guest(self, name, root, *, old=False, cloud=None, uplink=True, early=False, first=False, overlay=True,
+              word=True, empty=False, written=None):
+        image = self.args.old_image if old else self.image
+        if image is None:
+            raise NotJudged('this row needs --old-image, the 0.9 factory image')
+        if cloud is not None:
+            self.to_cloud(root, cloud)
+            farm.write(root/'etc/nginx/conf.d/osi-gate-cloud.conf', NGINX, 0o644)
+            farm.change_uci(root, 'osi-server', 'osi_server', 'allow_private_target', '1')
+            if (root/farm.MANIFEST).is_file():
+                farm.seal(root)
+        card = written or self.scratch/f'{self.new("card " + name)}.img'
+        if written is None:
+            if empty:
+                root = self.scratch/self.new('empty')
+                root.mkdir()
+            import_card.write_card(image, root, card, word=word and not old, overlay=overlay)
+        vm = None
+        try:
+            vm = gatelib.start_guest(_WithImage(self.gate, card),
+                                     self.args, gate6.capturing(self.gate.board.guest()), work=self.new(f'guest {name}'))
+            if cloud is not None and uplink:
+                vm.reach(cloud.port)
+            if first:
+                gatelib.first_boot(vm)
+            else:
+                vm.start()
+            if not early:
+                guest.sample(vm)
+            yield vm
+        finally:
+            if vm is not None:
+                vm.stop(cut=True)
+                gatelib.stop_guest(vm)
+            if written is None:
+                card.unlink(missing_ok=True)
+
+    def connect(self, vm, cloud):
+        vm.send(b'sync && reboot\n')
+        vm.wait_for_reboot()
+        vm.stop()
+        vm.reach(cloud.port)
+        vm.start()
+        guest.sample(vm)
+
+    def run_cases(self, table):
+        good = farm.build(self.scratch/self.new('good'))
+        chosen = [c._replace(programs=(cases.CHECK,)) for c in table if cases.CHECK in c.programs]
+        command = ('qemu-aarch64-static', '-L', str(self.rootfs), str(self.rootfs/'usr/bin/osi-edge'), 'provision')
+        return cases.run(chosen, good, self.scratch, command, image=self.rootfs)
+
+    def sources(self):
+        if not self.args.source:
+            raise NotJudged('no used 0.9 card was given (--source, made by make_source_card.py)')
+        for folder in self.args.source:
+            card = json.loads((folder/'card.json').read_text())
+            if gatelib.sha256(folder/'card.img') != card['card_sha256']:
+                raise NotJudged(f'{folder}: the card is not the one that was made')
+            upper = self.scratch/self.new('upper')
+            with tarfile.open(folder/'upper.tar') as tar:
+                tar.extractall(upper, [m for m in tar if m.isfile() or m.isdir() or m.issym()], filter='tar')
+            yield card['filesystem'], Source(upper, folder/'card.img', self.scratch)
+
+    def overlays(self):
+        """The overlay after the first and second boot: written by us, and made by the gateway on a blank card."""
+        kept = {}
+        for kind, options in (('written', {}), ('own', dict(overlay=False, word=False, first=True))):
+            with self.guest(f'overlay {kind}', self.root('overlay'), **options) as vm:
+                for number in (1, 2):
+                    self.settle_old(vm)
+                    vm.poweroff()
+                    kept[kind, number] = self.scratch/f'overlay-{kind}-{number}.img'
+                    import_card.run('cp', '--sparse=always', vm.work/'sd.img', kept[kind, number])
+                    if number == 1:
+                        vm.start()
+        return [(f'boot {n}', kept['written', n], kept['own', n]) for n in (1, 2)]
+
+    def rc_links(self):
+        return sorted(p.name for p in (self.rootfs/'etc/rc.d').iterdir())
+
+    def give_network(self, vm):
+        gate3.give_network(self.gate, vm)
+
+    def traffic(self, vm):
+        """What the guest tried to send in this boot that belongs to Tailscale: its names and its port mapping."""
+        seen = capture.sent(vm.net_capture(), set())
+        return sorted(text for kind in seen.values() for text in kind if re.search(r'tailscale|\b5351\b|\b1900\b', text))
+
+    def use_logger(self, root):
+        name = 'etc/uci-defaults/00_osi_import_check'
+        script = (self.rootfs/name).read_text() if (self.rootfs/name).is_file() else ''
+        changed = re.sub(r'>>?\s*"?/dev/kmsg"?', '| logger -t osi-import', script)
+        if changed == script:
+            raise NotJudged('the image has no first check that writes to /dev/kmsg')
+        farm.write(root/name, changed, 0o755)
+
+
+class _WithImage:
+    """What gatelib.start_guest() reads from a gate, with a written card in place of the image."""
+
+    def __init__(self, gate, card):
+        self.gate, self.image = gate, card
+
+    def __getattr__(self, name):
+        return getattr(self.gate, name)
+
+
+def run_rows(gate, bench, rows):
+    """Each row by itself: one that cannot be judged does not end the others. {row: result}"""
+    results = {}
+    for name in rows:
+        checks, unjudged = len(gate.checks), len(gate.unjudged)
+        print(f'--- row {name}', flush=True)
+        try:
+            ROWS[name](bench)
+        except NotJudged as error:
+            gate.cannot_judge(f'row {name}', error)
+        except Exception as error:      # a broken harness must not read as a broken image
+            gate.cannot_judge(f'row {name}', f'{type(error).__name__}: {error}')
+        mine = gate.checks[checks:]
+        for item in mine + gate.unjudged[unjudged:]:
+            item['name'] = f'row {name}: ' + item['name'].removeprefix(f'row {name}').removeprefix(': ')
+        results[name] = ('failed' if any(not c['ok'] for c in mine) else
+                         'not judged' if len(gate.unjudged) > unjudged or not mine else 'passed')
+        gate.facts['rows'] = results
+        (gate.out/'rows.json').write_text(json.dumps(results, indent=1) + '\n')
+    return results
+
+
+def main(argv=None):
+    p = gatelib.guest_arguments(gatelib.arguments(__doc__.splitlines()[0]))
+    p.add_argument('--rows', nargs='+', choices=ORDER, default=ORDER, metavar='ROW', help='default: all')
+    p.add_argument('--region', choices=('EU868', 'US915'), help='what the radio model of --qemu can run')
+    p.add_argument('--source', type=Path, nargs='+', help='folders of make_source_card.py, for row 1')
+    p.add_argument('--old-image', type=Path, help='the 0.9 factory image, for rows 33 to 35')
+    p.add_argument('--rootfs', type=Path, help='unpacked root of the image; with --stand-in the root of 0.9')
+    p.add_argument('--stand-in', action='store_true', help='test the checks in a sandbox; boots nothing')
+    p.add_argument('--osi-edge', type=Path, help='with --stand-in: an osi-edge for this host')
+    p.add_argument('--chirpstack', type=Path, help='with --stand-in: ChirpStack 4.20.2 for this host')
+    p.add_argument('--files', type=Path, help='with --stand-in: scripts of the image to run as they are (99_tailscale_init)')
+    p.add_argument('--break', dest='breaks', nargs='+', default=[], help='with --stand-in: behaviours to switch wrong')
+    p.add_argument('--keep', action='store_true', help='keep the scratch folder')
+    a = p.parse_args(argv)
+    if a.stand_in and not (a.rootfs and a.osi_edge and a.chirpstack):
+        p.error('--stand-in needs --rootfs, --osi-edge and --chirpstack')
+    if a.breaks and not a.stand_in:
+        p.error('--break needs --stand-in')
+    board = BOARDS[a.board]
+    if a.region:
+        board = dataclasses.replace(board, radio_regions=(a.region,))
+
+    def body(gate):
+        bench = (StandIn if a.stand_in else Emulator)(gate, a)
+        try:
+            run_rows(gate, bench, a.rows)
+        finally:
+            if not a.keep:
+                import_gateway.discard(bench.scratch)
+    return Gate('4 card import', board, a.image, a.out).run(body)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

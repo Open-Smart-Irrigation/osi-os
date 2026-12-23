@@ -26,7 +26,7 @@ QUIET = 20                  # how long no further import line may come
 SAMPLE = f"""[ -e {SEEN} ] && exit 0
 : >{SEEN}
 ( while :; do ps w | awk 'NR>1 {{l=""; for (i=5; i<=NF && i<=12; i++) l=l" "$i; print l}}' >>{SEEN}
-  sort -u {SEEN} >{SEEN}.new && cat {SEEN}.new >{SEEN}; sleep 1; done ) >/dev/null 2>&1 </dev/null &"""
+  sort -u {SEEN} >{SEEN}.new && mv {SEEN}.new {SEEN}; sleep 1; done ) >/dev/null 2>&1 </dev/null &"""
 
 LOOK = f"""flag() {{ if eval "$2"; then echo "$1=1"; else echo "$1=0"; fi; }}
 sum() {{ if [ -f "$2" ]; then set -- "$1" $(sha256sum <"$2"); echo "sum.$1=$2"; else echo "sum.$1="; fi; }}
@@ -67,7 +67,9 @@ def programs(lines):
     """The program names in lines of `ps`: the file name, or the script's when a shell runs it."""
     names = set()
     for line in lines:
-        words = [w.rsplit('/', 1)[-1] for w in line.split() if w[0] not in '-{']
+        words = [w for w in line.split() if w[0] not in '-{']
+        # An init script has the name of its service, and asking a service to start does not mean that it runs.
+        words = [f'script:{w}' if w.startswith(('/etc/init.d/', '/etc/rc.d/')) else w.rsplit('/', 1)[-1] for w in words]
         while words and words[0] in SHELLS:
             words.pop(0)
         if words[:2] == ['osi-edge', 'provision']:
@@ -268,8 +270,8 @@ def confirmation(vm):
     return status, json_body(body)
 
 
-def confirm(vm, digest, **changes):
-    body = {'old_card_retired': True, 'digest': digest} | changes
+def confirm(vm, shown, **changes):
+    body = {'old_card_retired': True, 'digest': shown} | changes
     status, answer = gatelib.http(vm, 'confirm', 'POST', '/api/system/import/confirm', body, auth=True)
     return status, json_body(answer).get('error')
 

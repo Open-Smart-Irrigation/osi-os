@@ -139,12 +139,15 @@ def varint(n):
 
 def session(address, up, down):
     """ChirpStack's DeviceSession (api/proto/internal/internal.proto) with synthetic keys."""
+    # The five extra channels of the image's EU868 file, as after a join; else ChirpStack sends channel commands first.
+    channels = b''.join(field(19, field(1, i) + field(2, field(1, 867100000 + (i-3)*200000) + field(3, 5)
+                                                      + field(4, bytes(range(6))))) for i in range(3, 8))
     return b''.join((field(2, address), field(5, b'\x11'*16), field(6, b'\x11'*16), field(7, b'\x11'*16),
                      field(8, field(2, b'\x22'*16)), field(9, up), field(10, down), field(14, 1),
-                     field(17, 869525000), field(18, b'\0\1\2'), field(23, 1)))
+                     field(17, 869525000), field(18, bytes(range(8))), channels, field(23, 1), field(40, b'eu868')))
 
 
-def make_chirpstack(path):
+def make_chirpstack(path, gateway=GATEWAY):
     path.parent.mkdir(parents=True, exist_ok=True)
     now = '2026-12-01 08:05:00'
     with closing(sqlite3.connect(path, isolation_level=None)) as db:
@@ -154,6 +157,9 @@ def make_chirpstack(path):
         for key, app in list(IDS.items())[:3]:
             db.execute('INSERT INTO application(id,tenant_id,created_at,updated_at,name,description) VALUES(?,?,?,?,?,?)',
                        (app, TENANT, now, now, key, ''))
+        db.execute('INSERT INTO gateway(gateway_id,tenant_id,created_at,updated_at,name,description,latitude,longitude,'
+                   "altitude,stats_interval_secs,tags,properties) VALUES(?,?,?,?,'Gate gateway','',0,0,0,30,'{}','{}')",
+                   (bytes.fromhex(gateway), TENANT, now, now))
         for key, profile in list(IDS.items())[3:]:
             add_profile(db, profile, key)
         for eui, app, profile, address in ((VALVE, 'actuators', 'strega', 1), (SENSOR, 'sensors', 'lsn50', 2)):
@@ -283,7 +289,7 @@ def build(root, *, gateway=GATEWAY, linked=True, days=5, settings=SETTINGS_TEXT,
     root = Path(root)
     if source is None:
         make_farm(root/FARM, gateway=gateway, days=days, linked=linked)
-        make_chirpstack(root/CHIRPSTACK)
+        make_chirpstack(root/CHIRPSTACK, gateway)
         for package, sections in config_files(gateway, linked).items():
             write(root/'etc/config'/package, uci(sections))
         env = {'CHIRPSTACK_API_URL': 'http://localhost:8080', 'CHIRPSTACK_API_KEY': 'synthetic-old-key'}
