@@ -57,6 +57,8 @@ def login(vm, password, name=USER):
 
 
 def growth(gate, vm, grew):
+    # S08osi-rootfs-resize grows the file system after the restart; the console answers before it has ended.
+    gatelib.wait_until(vm, 'growth ended', '[ ! -e /etc/osi-rootfs-grow-needs-resize ]', 300)
     state = ask(vm, 'growth state', 'ls /etc/osi-rootfs-grow* 2>/dev/null')[1]
     gate.fact('restarts by itself on the first boot (storage growth)', int(grew))
     gate.check('the storage growth restarts the gateway once and finishes',

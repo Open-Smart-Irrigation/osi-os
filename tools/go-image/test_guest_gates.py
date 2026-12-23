@@ -36,7 +36,7 @@ PAGE = '200\n<!doctype html><html>'
 TIME = '0.openwrt.pool.ntp.org 1.openwrt.pool.ntp.org 203.0.113.5'
 
 GOOD2 = {
-    'growth state': '/etc/osi-rootfs-grow.partitioned',
+    'growth ended': '', 'growth state': '/etc/osi-rootfs-grow.partitioned',
     'api up': '', 'seed head': '86', 'database head': '86', 'integrity': 'ok',
     'login page port 1880': PAGE, 'login page nginx': PAGE, 'port 80': '302',
     'me without login': '401', 'storage': f'{16 << 21} {1 << 20} {(16 << 21) - (1 << 20)} {15 << 20}',
@@ -222,6 +222,13 @@ class Gate2(Case):
         self.assertEqual(self.result['exit'], 1)
         self.run2(**{'first account': '500\n{}'})
         self.assertIn('the first account can be created before provisioning', self.red)
+
+    def test_the_growth_is_judged_when_it_has_ended(self):
+        early = {'growth state': '/etc/osi-rootfs-grow-needs-resize'}
+        self.run2(**early, **{'growth ended': lambda _: self.vm.answers.update({'growth state': GOOD2['growth state']}) or ''})
+        self.assertEqual(self.result['exit'], 0, self.result)
+        self.run2(**early, **{'growth ended': (1, '')})     # it never ends
+        self.assertEqual(self.red, ['the storage growth restarts the gateway once and finishes'])
 
     def test_the_ids_have_to_be_the_right_ones(self):
         self.assertEqual(len(gate2.IDS), 13)
@@ -549,7 +556,7 @@ class CardSizes(Case):
             with (work/'sd.img').open('wb') as card:
                 card.truncate(size)
             part = size - self.START
-            answers = {'growth state': '/etc/osi-rootfs-grow.partitioned', 'api up': '',
+            answers = {'growth ended': '', 'growth state': '/etc/osi-rootfs-grow.partitioned', 'api up': '',
                        'storage': f'{size // 512} {self.START // 512} {part // 512} {part * 95 // 102400}',
                        'small storage': 'mmcblk0', 'small messages': 'mmcblk0: p2 size beyond EOD, truncated',
                        'small page': '200'}
