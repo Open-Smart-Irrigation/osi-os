@@ -14,6 +14,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 
@@ -61,7 +63,7 @@ def file_host(card_import, roots, step):
             card_import.require(kind == 'ext4', 'filesystem_unsupported', f'this host cannot mount {kind}')
 
         def mount(self, kind, source, folder, options, code='internal_error'):
-            self.kinds[folder] = kind, source
+            self.kinds[folder] = kind, source, options
             if kind == 'vfat':
                 self.run('mcopy', '-i', source, '::cmdline.txt', folder/'cmdline.txt', code=code)
             elif kind == 'squashfs':
@@ -75,8 +77,10 @@ def file_host(card_import, roots, step):
                 self.run('fuse2fs', '-o', ','.join(filter(None, (options, 'fakeroot', offset))), path, folder, code=code)
 
         def unmount(self, folder):
-            kind, source = self.kinds.pop(folder)
-            if kind == 'vfat':
+            kind, source, options = self.kinds.pop(folder)
+            if kind == 'vfat' and options == 'ro':
+                (folder/'cmdline.txt').unlink()
+            elif kind == 'vfat':
                 self.run('mcopy', '-o', '-i', source, folder/'cmdline.txt', '::cmdline.txt')
                 (folder/'cmdline.txt').unlink()
             else:
@@ -166,7 +170,28 @@ class Tool:
     """The host tool of one folder with one pair of images."""
 
     def __init__(self, folder, old_rootfs, new_rootfs, edge):
-        self.folder, self.roots, self.edge = Path(folder), (Path(old_rootfs), Path(new_rootfs)), Path(edge)
+        self.shipped = self.folder = Path(folder)
+        self.roots, self.edge = (Path(old_rootfs), Path(new_rootfs)), Path(edge)
+
+    def approve(self, image, folder):
+        """Approve this image and this osi-edge in a private copy of the tool, never in the tree. True when the tool asks
+        for an approval at all."""
+        release = json.loads((self.shipped/'accepted-release.json').read_text())
+        if 'targets' not in release:
+            return False
+        source = (self.shipped/'card_import.py').read_text().partition('def verify_target_guards')[2].partition('\ndef ')[0]
+        names = set(re.findall(r"'(/[a-z][^' ]*[^/' ])'", source)) - {'/etc/init.d'}
+        root = self.roots[1]
+        names |= {f'/etc/init.d/{p.name}' for p in (root/'etc/init.d').iterdir() if p.name.startswith('chirpstack-')}
+        release['targets'] = [{'imageSha256': sha256(image), 'hostSha256': sha256(self.edge),
+                               'files': {name: sha256(root/name[1:]) for name in sorted(names)}}]
+        shutil.copytree(self.shipped, folder)
+        (folder/'accepted-release.json').write_text(json.dumps(release, indent=1))
+        self.folder = folder
+        return True
+
+    def as_shipped(self):
+        return Tool(self.shipped, *self.roots, self.edge)
 
     def write(self, source, image, target, work, *arguments, step='-', size=4*GIB):
         """(exit status, standard output, private report) of one whole run onto a new file `target`."""

@@ -268,16 +268,19 @@ def refused_by_tool(b):
             ('an overlay that is not READY', 'not ready', 'source_dirty', '-', {}),
             ('a card without an overlay', 'no overlay', 'filesystem_unsupported', '-', {}),
             ('the old card changes during the import', 'good', 'source_changed', 'check_ext4:change-source', {}),
-            ('the new card loses a file', 'good', 'file_mismatch', 'attach_ro:damage-card', {}))
+            ('the new card loses a file', 'good', 'file_mismatch', 'attach_ro:damage-card', {}),
+            *([('an image nobody approved', 'good', 'source_release_mismatch', 'as shipped', {})] if b.approved else []))
 
     def one(job):
         number, (name, kind, code, step, options) = job
         source = b.scratch/f'old-{number}.img'          # its own copy, because one run changes it
         import_card.run('cp', '--sparse=always', old[kind], source)
         card = b.scratch/f'new-{number}.img'
+        tool = b.host.as_shipped() if step == 'as shipped' else b.host
+        step = '-' if step == 'as shipped' else step
         if 'blind' in b.breaks and code != 'OK' and step == '-':
             step = f'blind:{code}'
-        status, said, report = b.host.write(source, b.raw_image(), card, b.scratch/f'tool-{number}', step=step, **options)
+        status, said, report = tool.write(source, b.raw_image(), card, b.scratch/f'tool-{number}', step=step, **options)
         state = 'starts' if import_card.starts(card) else 'does not start'
         with card.open('rb') as f:
             untouched = f.read(1 << 20).startswith(b'previous content')

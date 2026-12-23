@@ -95,6 +95,9 @@ class Bench:
             self.gate.deviation('STAND-IN: the host tool asks import_standin.py instead of osi-edge provision check-copy')
         self.gate.deviation('the class Host of the host tool is replaced: files instead of devices (import_host.py)')
         self.host = import_host.Tool(self.args.host_tool, old_rootfs, new_rootfs, edge)
+        self.approved = self.host.approve(self.raw_image(), self.scratch/'host-tool')
+        if self.approved:
+            self.gate.deviation('STAND-IN: the image and the checker were approved in a private copy of the host tool')
 
     def raw_image(self):
         raw = self.scratch/'image.raw'
@@ -219,7 +222,7 @@ class StandIn(Bench):
         self.image_files = (args.files,)
         self.old_layer = import_gateway.parts(self.scratch/'layer-0.9', args.rootfs, args.osi_edge, None)
         if args.host_tool:
-            self.host_tool(args.rootfs, args.rootfs)
+            self.host_tool(args.rootfs, args.host_rootfs or args.rootfs)
 
     @contextmanager
     def guest(self, name, root, *, old=False, cloud=None, uplink=True, early=False, first=False, overlay=True,
@@ -488,6 +491,7 @@ def main(argv=None):
     p.add_argument('--osi-edge', type=Path, help='with --stand-in: an osi-edge for this host')
     p.add_argument('--chirpstack', type=Path, help='with --stand-in: ChirpStack 4.20.2 for this host')
     p.add_argument('--host-tool', type=Path, help='folder of the real scripts/card-import, for rows 1, 7, 8 and cut a')
+    p.add_argument('--host-rootfs', type=Path, help='with --stand-in: a root with the start-up guards, for the host tool')
     p.add_argument('--host-edge', type=Path, help='an osi-edge for this host that knows OSI_EDGE_DATA_ROOT; else a stand-in')
     p.add_argument('--files', type=Path, help='with --stand-in: scripts of the image to run as they are (99_tailscale_init)')
     p.add_argument('--break', dest='breaks', nargs='+', default=[], help='with --stand-in: behaviours to switch wrong')
