@@ -243,10 +243,12 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // signInGate is settings.js signInStepGate: the status that refuses the request,
-// or 0 to pass it to the route. A token signed by this gateway must be unexpired
-// and name an enabled account, and one that carries mustChangePassword reaches
-// only GET /api/me and POST /auth/login. The signature is checked before the
-// account is read, nothing is cached and no secret is written.
+// or 0 to pass it to the route. A token signed by this gateway must be unexpired,
+// carry a numeric iat, name an enabled account and have been issued at or after
+// users.updated_at (session_freshness.go), and one that carries
+// mustChangePassword reaches only GET /api/me and POST /auth/login. The
+// signature is checked before the account is read, nothing is cached and no
+// secret is written.
 func (b *backend) signInGate(r *http.Request) int {
 	route := r.Method + " " + strings.TrimRight(r.URL.Path, "/")
 	if r.Method == http.MethodOptions || route == "POST /auth/login" {
@@ -256,14 +258,20 @@ func (b *backend) signInGate(r *http.Request) int {
 	public := route == "POST /auth/register" || (r.Method == http.MethodGet && r.URL.Path == systemFeaturesPath)
 
 	// Some route verifiers ignore segments after the second, so the gate does too.
-	header := r.Header.Get("Authorization")
-	if token, ok := strings.CutPrefix(header, "Bearer "); ok {
-		if parts := strings.SplitN(token, ".", 3); len(parts) == 3 {
-			header = "Bearer " + parts[0] + "." + parts[1]
-		}
+	// Trim the Latin-1 token before splitting and compare the signature part
+	// without another trim, as settings.js signedByThisGateway does.
+	header := jsvalue.Latin1(r.Header.Get("Authorization"))
+	token, hasBearer := strings.CutPrefix(header, "Bearer ")
+	if !hasBearer {
+		return 0
+	}
+	body, rest, hasDot := strings.Cut(jsvalue.Trim(token), ".")
+	signature, _, _ := strings.Cut(rest, ".")
+	if !hasDot || body == "" || signature == "" {
+		return 0
 	}
 	var fault error
-	payload, failure := auth.VerifyBearerPayload(header, func() (string, error) {
+	payload, failure := auth.VerifyTokenParts(body, signature, func() (string, error) {
 		secret := configuredAuthSecret()
 		if secret == "" {
 			_, secret, fault = readAuthSecret(authSecretPaths())
@@ -296,14 +304,17 @@ func (b *backend) signInGate(r *http.Request) int {
 		}
 	}
 	if !public {
-		// Number(claims.userId) and Number(claims.exp || 0), as the reference.
+		// Number(claims.userId) and Number(claims.exp || 0), as the reference;
+		// claims.iat must be a finite number above 0, as it is.
 		userID, idErr := id.CoerceNumber()
 		expiresAt, expErr := exp.OrEmpty().CoerceNumber()
+		iat := payload.Get("iat")
 		if idErr != nil || expErr != nil || (expiresAt != 0 && now > expiresAt) ||
-			!(userID > 0 && userID <= 1<<53-1 && math.Trunc(userID) == userID) {
+			!(userID > 0 && userID <= 1<<53-1 && math.Trunc(userID) == userID) ||
+			iat.Kind != jsvalue.Number || !(iat.Num > 0) || math.IsInf(iat.Num, 0) {
 			return http.StatusUnauthorized
 		}
-		active, err := b.accountActive(r.Context(), int64(userID))
+		active, err := b.accountActive(r.Context(), int64(userID), iat.Num)
 		if err != nil {
 			log.Printf("[osi-sign-in] ERROR account check failed: %v", err)
 			return http.StatusServiceUnavailable
@@ -318,19 +329,26 @@ func (b *backend) signInGate(r *http.Request) int {
 	return 0
 }
 
-// accountActive reports whether the account exists and is not disabled.
-func (b *backend) accountActive(ctx context.Context, id int64) (bool, error) {
+// accountActive reports whether the account exists, is not disabled and,
+// where users.updated_at can be read, issued the token at or after it
+// (settings.js accountActive).
+func (b *backend) accountActive(ctx context.Context, id int64, issuedAt float64) (bool, error) {
 	if b.db == nil {
 		return false, errors.New("account database unavailable")
 	}
-	var disabled any
-	err := b.db.QueryRowContext(ctx, "SELECT disabled_at FROM users WHERE id = ?", id).Scan(&disabled)
+	var disabled, updated any
+	hasUpdatedAt := true
+	err := b.db.QueryRowContext(ctx, "SELECT disabled_at, updated_at FROM users WHERE id = ?", id).Scan(&disabled, &updated)
 	// A users table from before migration 0044 has no disabled_at column, and
 	// so no disabled account.
-	if err != nil && strings.Contains(err.Error(), "no such column: disabled_at") {
-		var present int
-		err = b.db.QueryRowContext(ctx, "SELECT 1 FROM users WHERE id = ?", id).Scan(&present)
+	if err != nil && missingDisabledAt.MatchString(err.Error()) {
 		disabled = nil
+		err = b.db.QueryRowContext(ctx, "SELECT updated_at FROM users WHERE id = ?", id).Scan(&updated)
+		if err != nil && missingUpdatedAt.MatchString(err.Error()) {
+			var present int
+			hasUpdatedAt = false
+			err = b.db.QueryRowContext(ctx, "SELECT 1 FROM users WHERE id = ?", id).Scan(&present)
+		}
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -339,7 +357,13 @@ func (b *backend) accountActive(ctx context.Context, id int64) (bool, error) {
 		return false, err
 	}
 	// !row.disabled_at, JavaScript truthiness.
-	return !storedTruthy(disabled), nil
+	if storedTruthy(disabled) {
+		return false, nil
+	}
+	if !hasUpdatedAt {
+		return true, nil
+	}
+	return sessionFresh(id, issuedAt, updated, time.Now()), nil
 }
 
 func scopedAccess() bool { return os.Getenv("OSI_SCOPED_ACCESS") == "1" }

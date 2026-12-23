@@ -1,0 +1,16 @@
+{
+  "name": "session-freshness-admin-reset",
+  "description": "Record with --scoped. #876: a password reset by an administrator ends the sessions the account opened before it. Every token is captured from POST /auth/login in this run; none is written here. The old token answers 200 before the reset and 401 {\"message\":\"Unauthorized\"} after it, the administrator's own session goes on, and a sign-in with the new password gives a token that works.",
+  "steps": [
+    { "id": "register-admin", "http": { "method": "POST", "path": "/auth/register", "body": { "username": "farmer", "password": "synthetic-pass-1" } } },
+    { "id": "login-admin", "http": { "method": "POST", "path": "/auth/login", "body": { "username": "farmer", "password": "synthetic-pass-1" } }, "capture": { "admin": "json.token" } },
+    { "id": "seed-member", "why": "a second local account with the first account's password hash; updated_at keeps its default", "sql": "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) SELECT 20,'member',password_hash,'2026-01-01T00:00:00.000Z','researcher','u-freshness-member' FROM users WHERE username='farmer'" },
+    { "id": "login-member", "http": { "method": "POST", "path": "/auth/login", "body": { "username": "member", "password": "synthetic-pass-1" } }, "capture": { "memberOld": "json.token" } },
+    { "id": "old-token-before-reset", "http": { "method": "GET", "path": "/api/me", "auth": "memberOld" } },
+    { "id": "admin-reset", "http": { "method": "POST", "path": "/api/users/u-freshness-member/password-reset", "auth": "admin", "body": { "password": "synthetic-pass-2" } } },
+    { "id": "old-token-after-reset", "why": "users.updated_at is now later than this token's iat", "http": { "method": "GET", "path": "/api/me", "auth": "memberOld" } },
+    { "id": "admin-token-after-reset", "why": "control: the reset touches one account", "http": { "method": "GET", "path": "/api/me", "auth": "admin" } },
+    { "id": "login-member-new", "http": { "method": "POST", "path": "/auth/login", "body": { "username": "member", "password": "synthetic-pass-2" } }, "capture": { "memberNew": "json.token" } },
+    { "id": "new-token", "http": { "method": "GET", "path": "/api/me", "auth": "memberNew" } }
+  ]
+}

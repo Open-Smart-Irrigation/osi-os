@@ -184,7 +184,7 @@ func TestSystemStatsAuth(t *testing.T) {
 		{"basic", "Basic abc", 401, unauthorized},
 		{"one part", "Bearer abc", 401, invalid},
 		{"signature", historySessionToken(t, 1, "farmer") + "x", 401, invalid},
-		{"no username", historySignedToken(`{"userId":1}`), 401, invalid},
+		{"no username", historySignedToken(`{"iat":4102444800000,"userId":1}`), 401, invalid},
 		{"signed null", historySignedToken(`null`), 401, unauthorized},
 		{"expired", expired, 401, unauthorized},
 		{"unknown account", historySessionToken(t, 99, "farmer"), 401, unauthorized},

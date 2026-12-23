@@ -166,7 +166,10 @@ func (b *backend) writePassword(ctx context.Context, user account, password jsva
 	if changed {
 		query = "UPDATE users SET password_hash=?,updated_at=?,sync_version=sync_version+1 WHERE id=? AND auth_mode<>'server' AND password_hash=?"
 	}
-	write, err := tx.ExecContext(ctx, query, hash, now, user.id, user.passwordHash)
+	// users.updated_at is the write time inside the transaction, so it ends
+	// tokens issued before this write commits (#876); the pending-change
+	// marker below keeps the request-start now.
+	write, err := tx.ExecContext(ctx, query, hash, timestamp(), user.id, user.passwordHash)
 	if err != nil {
 		return err
 	}

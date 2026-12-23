@@ -68,7 +68,7 @@ func TestJournalEntriesAdmission(t *testing.T) {
 	t.Setenv("AUTH_TOKEN_SECRET", "")
 	t.Setenv("JWT_SECRET", "")
 	t.Setenv("DEVICE_EUI_CONFIDENCE", "provisional")
-	auth := historySignedToken(`{"userId":5101,"username":"snapshot-fixture","exp":4102444800000}`)
+	auth := historySignedToken(`{"iat":4102444800000,"userId":5101,"username":"snapshot-fixture","exp":4102444800000}`)
 	checkJournalHTTP(t, historyRequest(b, "GET", journalEntriesPath, ""), 401, `{"error":"unauthorized","message":"Unauthorized","details":null}`)
 	checkJournalHTTP(t, historyRequest(b, "GET", journalEntriesPath, auth), 503, `{"error":"auth_unavailable","message":"Journal authentication is unavailable","details":null}`)
 	t.Setenv("AUTH_TOKEN_SECRET", historyTestSecret)

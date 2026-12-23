@@ -159,7 +159,7 @@ func TestJournalCSVHTTPAbortReleasesSnapshot(t *testing.T) {
 	t.Setenv("DEVICE_EUI_CONFIDENCE", "authoritative")
 	t.Setenv("OSI_SCOPED_ACCESS", "0")
 	req := httptest.NewRequest("GET", "/api/journal/export.csv", nil)
-	req.Header.Set("Authorization", historySignedToken(`{"userId":5101,"username":"snapshot-fixture","exp":4102444800000}`))
+	req.Header.Set("Authorization", historySignedToken(`{"iat":4102444800000,"userId":5101,"username":"snapshot-fixture","exp":4102444800000}`))
 	socket, peer := net.Pipe()
 	defer socket.Close()
 	peer.Close()

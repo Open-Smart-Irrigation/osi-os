@@ -86,10 +86,10 @@ func TestDeviceZoneAssignmentsRead(t *testing.T) {
 			}
 
 			const notFound = `{"error":"Device not found"}`
-			owner := zoneAssignmentsToken(`{"userId":"2","username":{"toString":0}}`)
-			viewer := zoneAssignmentsToken(`{"userId":1}`)
-			disabled := zoneAssignmentsToken(`{"userId":3}`)
-			unknown := zoneAssignmentsToken(`{"userId":99}`)
+			owner := zoneAssignmentsToken(`{"iat":4102444800000,"userId":"2","username":{"toString":0}}`)
+			viewer := zoneAssignmentsToken(`{"iat":4102444800000,"userId":1}`)
+			disabled := zoneAssignmentsToken(`{"iat":4102444800000,"userId":3}`)
+			unknown := zoneAssignmentsToken(`{"iat":4102444800000,"userId":99}`)
 			const stationRows = `[{"zone_id":2,"zone_name":{"type":"Buffer","data":[90,0]}},{"zone_id":4.5,"zone_name":null},{"zone_id":8,"zone_name":"Archived zone"},{"zone_id":9007199254740992,"zone_name":null},{"zone_id":"old","zone_name":null},{"zone_id":{"type":"Buffer","data":[]},"zone_name":null}]`
 			check("owner and normalized path", "%20legacy-station%20", owner, 200, stationRows)
 			check("extra token parts ignored", "LEGACY-STATION", owner+".unused", 200, stationRows)
@@ -112,7 +112,7 @@ func TestDeviceZoneAssignmentsRead(t *testing.T) {
 			refused("missing account before device lookup", "unknown", unknown)
 			if scoped == "1" {
 				check("viewer can read another owner's assignments", "LEGACY-STATION", viewer, 200, stationRows)
-				check("account without UUID", "LEGACY-STATION", zoneAssignmentsToken(`{"userId":4}`), 500,
+				check("account without UUID", "LEGACY-STATION", zoneAssignmentsToken(`{"iat":4102444800000,"userId":4}`), 500,
 					`{"error":"resolveScope called without user_uuid"}`)
 				exec("UPDATE users SET disabled_at='2026-01-02' WHERE id=1")
 				refused("disabled account while its scope is cached", "LEGACY-STATION", viewer)

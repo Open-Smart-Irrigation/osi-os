@@ -220,7 +220,7 @@ func (c adminAccountChange) apply(ctx context.Context, tx *farmConn) error {
 			return err
 		}
 		result, err = tx.ExecContext(ctx, `UPDATE users SET password_hash=?,updated_at=?,sync_version=sync_version+1
- WHERE user_uuid=? AND auth_mode='local'`, c.hash, c.now, c.target)
+ WHERE user_uuid=? AND auth_mode='local'`, c.hash, timestamp(), c.target) // write time, as the reference (#876)
 	case "role":
 		conflict = "Cannot remove the last enabled admin"
 		result, err = tx.ExecContext(ctx, `UPDATE users SET role=?,updated_at=?,sync_version=sync_version+1 WHERE user_uuid=?

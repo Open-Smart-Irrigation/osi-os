@@ -97,7 +97,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-97 entries, 586 checks: 586 ok, 0 open. Probes: 469 scenario (parity), 424 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+97 entries, 586 checks: 586 ok, 0 open. Probes: 469 scenario (parity), 425 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 ## Entries
 
@@ -1143,7 +1143,7 @@ http `POST /api/users`, `POST /api/users/:uuid/password-reset`, `PUT /api/users/
 | 1 | — | [outbox] Create inserts one users row with role, user_uuid, edge_originated 1 and sync_version 1 *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2.* | `flows.json:14586` | `GO/admin_accounts.go:214` | `go:GO#TestAdminAccountLifecycle` | ok |
 | 2 | — | [outbox] Role change updates the role only through the last-admin guard and bumps sync_version *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2.* | `flows.json:14586` | `GO/admin_accounts.go:226` | `go:GO#TestAdminAccountLifecycle` | ok |
 | 3 | — | [outbox] Disable sets disabled_at through the last-admin guard; enable clears it; both bump sync_version *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2.* | `flows.json:14586` | `GO/admin_accounts.go:231` | `go:GO#TestAdminAccountLifecycle` | ok |
-| 4 | — | [outbox] Password reset writes the new hash and bumps sync_version *Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2.* | `NR/osi-local-password-reset/index.js:74` | `GO/admin_accounts.go:222` | `go:GO#TestAdminAccountPasswordReset` | ok |
+| 4 | — | [outbox] Password reset writes the new hash and bumps sync_version *The scoped scenario checks the old session before and after the reset, the administrator session and a fresh sign-in. The Go tests check the write time and account changes.* | `NR/osi-local-password-reset/index.js:74` | `GO/admin_accounts.go:222` | `go:GO#TestAdminAccountPasswordReset`<br>`go:GO#TestSessionFreshnessAdminResetWriteTime`<br>`session-freshness-admin-reset.json#admin-reset` | ok |
 
 ### dendro-daily
 
@@ -1370,7 +1370,7 @@ http `POST /api/system/reboot`, Go `GO/system_reboot_download.go:21`. Effects: r
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Bearer token verified (401 {error}); with scoped access the account must be an admin (403 Forbidden) *Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. The JavaScript line is the close of the admin check (assertAuthenticatedRole(roleDb, auth, 'admin', { scopedMode: true }), whose text the fan node repeats). The same session check as POST /api/system/fan (systemAdminSession).* | `flows.json:4843` | `GO/fan.go:460` | `item10-reboot-refusals.json#reboot-bad-signature`<br>`item10-reboot-scoped-refusals.json#reboot-viewer`<br>`go:GO#TestSystemRebootRoute` | ok |
+| 1 | — | Bearer token verified (401 {error}); with scoped access the account must be an admin (403 Forbidden) *The legacy scenario covers a bad signature. The scoped scenario uses tokens without iat and stops at the sign-in gate. TestSystemRebootRoute checks that fresh researcher and viewer tokens reach the admin check and get 403. The JavaScript line is the close of the admin check (assertAuthenticatedRole(roleDb, auth, 'admin', { scopedMode: true }), whose text the fan node repeats). The same session check as POST /api/system/fan (systemAdminSession).* | `flows.json:4843` | `GO/fan.go:460` | `item10-reboot-refusals.json#reboot-bad-signature`<br>`go:GO#TestSystemRebootRoute` | ok |
 | 2 | — | [reboot] An accepted request answers 200 {status: rebooting, message, requested_by} and schedules one reboot rebootDelay (3 s) later through scheduleReboot; without an executor it answers the same and schedules nothing *Probes are Go unit tests (Go side only). The executor in these tests is a double; no test, harness run or host proof runs /sbin/reboot.* | `flows.json:4843` | `GO/system_reboot_download.go:26` | `go:GO#TestSystemRebootRoute`<br>`go:GO#TestSystemRebootWithoutExecutor`<br>`go:GO#TestRebootExecutorDisabledInTests` | ok |
 
 ### device-delete

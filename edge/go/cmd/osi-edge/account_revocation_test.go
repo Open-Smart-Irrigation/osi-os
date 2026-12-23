@@ -71,7 +71,8 @@ func TestAccountRevocationDisableEnableDelete(t *testing.T) {
 			b.historyExec(t, disableFarmer)
 			refused()
 			b.historyExec(t, `UPDATE users SET disabled_at=NULL WHERE id=1`)
-			// The same token works again: nothing is cached or revoked.
+			// Clearing disabled_at alone, without advancing updated_at, lets the same
+			// token pass again: nothing is cached (#876 revokes by updated_at).
 			enabled()
 			b.historyExec(t, `UPDATE users SET disabled_at='' WHERE id=1`)
 			enabled()
@@ -90,8 +91,8 @@ func TestAccountRevocationTokenForms(t *testing.T) {
 		"spaced":         "Bearer   " + signed + "  ",
 		"extra segment":  token + ".extra",
 		"missing":        historySessionToken(t, 99, "farmer"),
-		"userId only":    historySignedToken(`{"userId":1}`),
-		"text userId":    historySignedToken(`{"userId":"1"}`),
+		"userId only":    historySignedToken(`{"iat":4102444800000,"userId":1}`),
+		"text userId":    historySignedToken(`{"iat":4102444800000,"userId":"1"}`),
 		"no userId":      historySignedToken(`{"username":"farmer"}`),
 		"zero userId":    historySignedToken(`{"userId":0}`),
 		"real userId":    historySignedToken(`{"userId":1.5}`),
@@ -113,7 +114,7 @@ func TestAccountRevocationTokenForms(t *testing.T) {
 	}
 	// A token without exp does not expire, and is still checked.
 	b.historyExec(t, `UPDATE users SET disabled_at=NULL WHERE id=1`)
-	checkGate(t, b, http.MethodGet, "/api/catalog", historySignedToken(`{"userId":"1"}`), "", 200, "")
+	checkGate(t, b, http.MethodGet, "/api/catalog", historySignedToken(`{"iat":4102444800000,"userId":"1"}`), "", 200, "")
 }
 
 func TestAccountRevocationExemptions(t *testing.T) {

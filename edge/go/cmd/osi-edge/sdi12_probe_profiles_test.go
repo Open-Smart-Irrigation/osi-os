@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/jsvalue"
@@ -137,12 +138,12 @@ func newSDI12ProfileTestDB(t *testing.T) *farmDB {
 	}
 	t.Cleanup(func() { db.Close() })
 	for _, statement := range []string{
-		"CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, user_uuid TEXT, role TEXT, disabled_at TEXT)",
+		"CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, user_uuid TEXT, role TEXT, disabled_at TEXT, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)",
 		"CREATE TABLE irrigation_zones (zone_uuid TEXT, user_id INTEGER, deleted_at TEXT)",
 		"CREATE TABLE user_zone_assignments (zone_uuid TEXT, user_uuid TEXT, deleted_at TEXT)",
 		"CREATE TABLE journal_plots (plot_uuid TEXT, owner_user_uuid TEXT, deleted_at TEXT)",
 		"CREATE TABLE user_plot_assignments (plot_uuid TEXT, user_uuid TEXT, deleted_at TEXT)",
-		`INSERT INTO users VALUES
+		`INSERT INTO users(id,username,user_uuid,role,disabled_at) VALUES
 			(910001, 'sdi12-test-viewer', 'viewer-uuid', 'viewer', NULL),
 			(910002, 'sdi12-test-disabled', 'disabled-uuid', 'viewer', '2026-01-02T00:00:00.000Z'),
 			(910004, 'sdi12-test-no-uuid', NULL, 'viewer', NULL)`,
@@ -158,7 +159,8 @@ func sdi12ProfileTestBearer(t *testing.T, userID float64, username string, expir
 	t.Helper()
 	t.Setenv("AUTH_TOKEN_SECRET", sdi12TestSecret)
 	claims := jsvalue.Obj(jsvalue.Property("exp", jsvalue.Num(expiry)))
-	token, err := auth.Issue(sdi12TestSecret, jsvalue.Num(userID), jsvalue.Str(username), claims, 0)
+	// The gate needs a positive iat (#876); the exp claim still sets the expiry.
+	token, err := auth.Issue(sdi12TestSecret, jsvalue.Num(userID), jsvalue.Str(username), claims, time.Now().UnixMilli())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8703,9 +8703,13 @@
           "goExcerpt": "result, err = tx.ExecContext(ctx, `UPDATE users SET password_hash=?,updated_at=?,sync_version=sync_version+1",
           "order": 4,
           "effect": "outbox",
-          "probe": "go:edge/go/cmd/osi-edge#TestAdminAccountPasswordReset",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestAdminAccountPasswordReset",
+            "go:edge/go/cmd/osi-edge#TestSessionFreshnessAdminResetWriteTime",
+            "edge/harness/scenarios/session-freshness-admin-reset.json#admin-reset"
+          ],
           "status": "ok",
-          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+          "note": "The scoped scenario checks the old session before and after the reset, the administrator session and a fresh sign-in. The Go tests check the write time and account changes."
         }
       ]
     },
@@ -9872,12 +9876,11 @@
           "order": 1,
           "probes": [
             "edge/harness/scenarios/item10-reboot-refusals.json#reboot-bad-signature",
-            "edge/harness/scenarios/item10-reboot-scoped-refusals.json#reboot-viewer",
             "go:edge/go/cmd/osi-edge#TestSystemRebootRoute"
           ],
           "status": "ok",
           "finding": "item 10 (reboot, database download, device delete, zone delete)",
-          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. The JavaScript line is the close of the admin check (assertAuthenticatedRole(roleDb, auth, 'admin', { scopedMode: true }), whose text the fan node repeats). The same session check as POST /api/system/fan (systemAdminSession)."
+          "note": "The legacy scenario covers a bad signature. The scoped scenario uses tokens without iat and stops at the sign-in gate. TestSystemRebootRoute checks that fresh researcher and viewer tokens reach the admin check and get 403. The JavaScript line is the close of the admin check (assertAuthenticatedRole(roleDb, auth, 'admin', { scopedMode: true }), whose text the fan node repeats). The same session check as POST /api/system/fan (systemAdminSession)."
         },
         {
           "id": "reboot-delay",

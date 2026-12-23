@@ -93,18 +93,27 @@ func VerifyBearerPayload(header string, resolveSecret func() (string, error)) (j
 		return jsvalue.Value{}, &AuthError{Status: 401, Message: "Unauthorized"}
 	}
 	parts := strings.Split(jsvalue.Trim(header[7:]), ".")
+	if len(parts) != 2 {
+		return jsvalue.Value{}, &AuthError{Status: 401, Message: "Invalid token"}
+	}
+	return VerifyTokenParts(parts[0], parts[1], resolveSecret)
+}
+
+// VerifyTokenParts verifies an already-split token body and signature without
+// further trimming. Callers supply the Latin-1 decoded strings.
+func VerifyTokenParts(body, signature string, resolveSecret func() (string, error)) (jsvalue.Value, *AuthError) {
 	invalid := &AuthError{Status: 401, Message: "Invalid token"}
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+	if body == "" || signature == "" {
 		return jsvalue.Value{}, invalid
 	}
 	secret, err := resolveSecret()
 	if err != nil {
 		return jsvalue.Value{}, &AuthError{Status: 500, Message: err.Error()}
 	}
-	if !hmac.Equal([]byte(parts[1]), []byte(sign(secret, parts[0]))) {
+	if !hmac.Equal([]byte(signature), []byte(sign(secret, body))) {
 		return jsvalue.Value{}, invalid
 	}
-	data, err := decodeTokenPart(parts[0])
+	data, err := decodeTokenPart(body)
 	if err != nil {
 		return jsvalue.Value{}, invalid
 	}
