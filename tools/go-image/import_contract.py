@@ -97,6 +97,7 @@ def boot(lines, expected):
     every service that is asked to start in an invalid state logs hold_state_invalid itself (5.1), so that one
     refusal may repeat, once per program.
     """
+    expected = list(expected)
     got = [f'{REFUSED} {line.code}' if line.code else line.form for line in lines]
     invalid = f'{REFUSED} hold_state_invalid'
     if expected == [invalid]:

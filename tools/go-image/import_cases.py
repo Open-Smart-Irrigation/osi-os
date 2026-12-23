@@ -11,6 +11,7 @@ from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
+from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
@@ -389,12 +390,26 @@ def water_faults():
 
 # ---------------------------------------------------------------- running a case
 
-def apply(case, good, folder):
+# What the real check-copy reads from the image under the copy: the reference for the farm's schema.
+IMAGE_FILES = ('usr/share/db/farming.db', 'usr/share/osi-edge/CHECKSUMS.json')
+
+
+def lay_under(image, folder):
+    """Put the image's own files under a copy, as the mounted card shows them. They are not in the manifest."""
+    for name in IMAGE_FILES if image else ():
+        if not (Path(image)/name).is_file():
+            raise FileNotFoundError(f'the image has no {name}')
+        (folder/name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(image)/name, folder/name)
+
+
+def apply(case, good, folder, image=None):
     """A copy of the good folder with the case's change."""
     shutil.copytree(good, folder, symlinks=True)
     case.change(folder)
     if case.sealed and (folder/farm.MANIFEST).is_file():
         farm.seal(folder)
+    lay_under(image, folder)
     return folder
 
 
@@ -416,15 +431,16 @@ def judge(case, program, status, output):
 Outcome = namedtuple('Outcome', 'case program good seen folder errors control')
 
 
-def run(cases, good, scratch, command=STAND_IN, controls=False, workers=6):
+def run(cases, good, scratch, command=STAND_IN, controls=False, workers=6, image=None):
     """Every case against its programs, side by side; one Outcome per call.
 
+    image: a folder with the image's own files, which the real program needs under the copy.
     controls: ask the stand-in a second time without the check the case is about. Outcome.control is then what a
     program without that check answers, None when the case has no such check; it must not be the expected code.
     """
     def one(job):
         number, case = job
-        folder = apply(case, good, scratch/f'case-{number}')
+        folder = apply(case, good, scratch/f'case-{number}', image)
         out = []
         try:
             for program in case.programs:

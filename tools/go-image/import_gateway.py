@@ -1,0 +1,549 @@
+"""STAND-IN gateway for the tests of gate 4: the import side of a 1.0 gateway in a sandbox on this host.
+
+It exists because neither the init scripts of the OS lead nor the held osi-edge exist yet, and because a check that has
+never met a gateway is not a check. The sandbox has the user land of the 0.9 image (BusyBox, uci, sqlite3, Redis,
+through qemu-aarch64), the official ChirpStack 4.20.2 and, for `provision ...`, a real osi-edge. STAND-INS are the boot
+order, 00_osi_import_check, the state check of every init script, stage A, the radio programs and the held osi-edge.
+They are written from the text of the design alone.
+
+`breaks` switches one behaviour wrong; a check that stays green then is no check. Nothing here is proof of the image.
+"""
+from http.server import BaseHTTPRequestHandler
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import socketserver
+import sqlite3
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+import gatelib
+import import_card
+import import_farm as farm
+
+sys.path.insert(0, str(gatelib.RASPI5))
+from suite_vm import Guest  # noqa: E402
+
+CHIP, MAC = '020000FFFE000001', '52:54:00:12:34:56'      # as the Pi 5 emulator has them
+IMAGE = gatelib.REPO/'conf/full_raspberrypi_bcm27xx_bcm2712/files'
+
+LIB = r'''# STAND-IN for the shell function every init script asks (5.1), and for the log.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+broken() { grep -qx "$1" /air/breaks 2>/dev/null; }
+say() { # program, text
+    line="$(date '+%a %b %e %H:%M:%S %Y') user.notice $1: $2"
+    [ -e /tmp/logd ] || return 0
+    echo "$line" >>/tmp/log
+    [ -z "$(uci -q get system.@system[0].log_file)" ] || echo "$line" >>/data/log/osi-system.log
+}
+osi_import_state() {
+    h=0; r=0; c=0; n=
+    [ -e /etc/osi-import.hold ] && h=1
+    [ -e /data/db/farming.db.osi-recovery ] && r=1
+    for f in /data/osi-import/manifest*; do [ -e "$f" ] && { n=${f##*/}; c=$((c+1)); }; done
+    if [ "$h$c" = 00 ] && [ ! -d /data/osi-import ]; then
+        if broken fresh || ! grep -qw osi.import=1 /proc/cmdline; then echo none; return; fi
+    fi
+    case "$c$h$r$n" in
+        111manifest) echo ready ;;
+        111manifest.checked) echo checked ;;
+        111manifest.started) echo started ;;
+        110manifest.started) if [ -f /etc/osi-bootstrap.done ] && [ -f /srv/node-red/.chirpstack.env ]; then echo held; else echo invalid; fi ;;
+        100manifest.started) echo confirmed ;;
+        *) echo invalid ;;
+    esac
+}
+may_start() { # program, states in which it starts
+    p=$1; shift
+    s=$(osi_import_state)
+    case " $* " in *" $s "*) return 0 ;; esac
+    [ "$s" = started ] && [ "$OSI_IMPORT_STAGE_A" = 1 ] && return 0
+    broken no-guard && return 0
+    [ "$s" = invalid ] && say "$p" 'OSI_IMPORT REFUSED hold_state_invalid'
+    return 1
+}
+running() { for q in $(pgrep -f "/usr/bin/$1( |\$)"); do echo "$q"; done; }
+halt() { for q in $(running "$1"); do kill -9 "$q" 2>/dev/null; done; }
+'''
+
+SERVICE = r'''#!/bin/sh
+# STAND-IN init script
+. /standin/lib
+name=%(name)s
+case "$1" in
+    enable) ln -sf ../init.d/$name /etc/rc.d/S99$name ;;
+    start|boot) may_start $name %(states)s || exit 0; %(start)s ;;
+    stop) %(stop)s ;;
+    restart|reload) $0 stop; $0 start ;;
+esac
+'''
+
+CHIRPSTACK = r'''[ -n "$(running chirpstack)" ] && exit 0
+mkdir -p /var/etc/chirpstack
+cat >/var/etc/chirpstack/chirpstack.toml <<X
+[logging]
+level="warn"
+[sqlite]
+path="/srv/chirpstack/chirpstack.sqlite"
+pragmas=["busy_timeout = 5000","journal_mode = WAL","foreign_keys = ON"]
+[network]
+net_id="000000"
+enabled_regions=["eu868"]
+[api]
+secret="$(uci -q get chirpstack.@api[0].secret)"
+X
+cp /etc/chirpstack/region_eu868.toml /var/etc/chirpstack/
+/usr/bin/chirpstack -c /var/etc/chirpstack >/tmp/chirpstack.log 2>&1 </dev/null &'''
+
+DAEMON = '''#!/bin/sh
+# STAND-IN: a process with the right name
+while :; do sleep 1; done
+'''
+
+FORWARDER = r'''#!/bin/sh
+# STAND-IN: passes what is published to the gateway's command topic to the radio, when a concentratord runs
+. /standin/lib
+while :; do
+    for f in /tmp/topic/*; do
+        [ -e "$f" ] || continue
+        if [ -n "$(running chirpstack-concentratord-sx1302)" ]; then cp "$f" /air/sent/$$-${f##*/}; fi
+        rm -f "$f"
+    done
+    sleep 1
+done
+'''
+
+EARLY = r'''#!/bin/sh
+# STAND-IN for /etc/uci-defaults/00_osi_import_check
+. /standin/lib
+[ "$(osi_import_state)" = ready ] || exit 0
+if broken no-check; then line='OSI_IMPORT CHECK_COPY OK'
+else line=$(osi-edge-real provision check-copy / 2>/dev/null); fi
+if broken logger; then logger -t osi-import "$line"; else echo "$line" >>/tmp/kmsg; fi
+broken twice && echo "$line" >>/tmp/kmsg
+[ "$line" = 'OSI_IMPORT CHECK_COPY OK' ] || exit 0
+mv /data/osi-import/manifest /data/osi-import/manifest.checked && sync
+'''
+
+SETTINGS = r'''#!/bin/sh
+# STAND-IN for the import branch of 99_config_chirpstack_ap (4.5)
+. /standin/lib
+f=/data/osi-import/settings
+[ -f $f ] || exit 0
+broken settings-lost && exit 0
+fail() { say osi-ap-defaults "$1; leaving the defaults for the next boot"; exit 1; }
+get() { sed -n "s/^$1=//p" $f; }
+for k in ipaddr netmask; do [ -z "$(get lan.$k)" ] || uci -q set network.lan.$k="$(get lan.$k)" || fail "uci set $k failed"; done
+for k in hostname timezone zonename; do [ -z "$(get system.$k)" ] || uci -q set system.@system[0].$k="$(get system.$k)" || fail "uci set $k failed"; done
+uci -q commit network && uci -q commit system || fail 'uci commit failed'
+get system.timezone >/tmp/TZ
+grep -q '^wifi\.' $f || exit 0
+[ -n "$(uci -q get wireless.radio0)" ] || fail 'no wireless.radio0 yet'
+for k in ssid encryption key; do
+    uci -q set wireless.default_radio0.$k="$(get wifi.$k)" || { broken password-log && fail "uci set $k=$(get wifi.$k) failed"; fail "uci set $k failed"; }
+done
+uci -q commit wireless || fail 'uci commit wireless failed'
+'''
+
+STAGE_A = r'''#!/bin/sh
+# STAND-IN for osi-bootstrap with its import branch (5.2)
+. /standin/lib
+out() { say osi-bootstrap "OSI_IMPORT $1"; }
+end() { # refuse with a code
+    halt chirpstack; halt chirpstack-concentratord-sx1302
+    out "REFUSED $1"; exit 0
+}
+case "$1" in enable) ln -sf ../init.d/osi-bootstrap /etc/rc.d/S99osi-bootstrap; exit 0 ;; start|boot) ;; *) exit 0 ;; esac
+state=$(osi_import_state)
+case "$state" in
+    started) if ! broken again; then out 'REFUSED stage_a_interrupted'; exit 0; fi ;;
+    invalid) out 'REFUSED hold_state_invalid'; exit 0 ;;
+    none) [ -f /etc/osi-bootstrap.fresh-install ] && { /etc/init.d/chirpstack start; say osi-bootstrap 'provisioning complete'
+              echo 'CHIRPSTACK_API_KEY=fresh' >/srv/node-red/.chirpstack.env; }
+          exit 0 ;;
+    checked) ;;
+    *) exit 0 ;;
+esac
+export OSI_IMPORT_STAGE_A=1
+m=/data/osi-import/manifest.checked
+[ -e /etc/uci-defaults/99_config_chirpstack_ap ] && end internal_error
+value() { tr -d ' \n' <"$m" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
+mac=$(tr -d ':' </air/mac | tr 'abcdef' 'ABCDEF')
+broken skip-board || [ "$(value macSuffix)" = "${mac#??????}" ] || end board_mismatch
+if [ -e $m ]; then mv $m /data/osi-import/manifest.started; sync; fi
+m=/data/osi-import/manifest.started
+eui=$(value gatewayEui)
+if [ "$(uci -q get chirpstack-concentratord.@global[0].chipset)" = sx1302 ]; then
+    /etc/init.d/chirpstack-concentratord start
+    chip=$(cat /air/chip); broken trust-config && chip=$(uci -q get chirpstack-concentratord.@sx1302[0].gateway_id)
+    /etc/init.d/chirpstack-concentratord stop
+else
+    broken sx1301-starts && { /etc/init.d/chirpstack-concentratord start; sleep 2; /etc/init.d/chirpstack-concentratord stop; }
+    chip=$(uci -q get chirpstack-concentratord.@sx1301[0].gateway_id)
+    [ "$(uci -q get osi-server.cloud.device_eui_confidence)" = provisional ] && end eui_mismatch
+    [ "$(uci -q get osi-server.cloud.device_eui)" = "$eui" ] || end eui_mismatch
+fi
+[ "$chip" = "$eui" ] || end eui_mismatch
+[ -n "$(uci -q get chirpstack.@api[0].secret)" ] || end api_secret_missing
+/etc/init.d/chirpstack start
+i=0; until curl -sf -m 2 -o /dev/null http://localhost:8080; do i=$((i+1)); [ $i -lt 30 ] || end migration_failed; sleep 1; done
+[ -e /air/pause-migrated ] && sleep 3
+if broken no-migration-check; then line=; osi-edge-real provision import-key-only >/dev/null 2>&1 || cp /srv/node-red/.chirpstack.env /tmp/e
+else line=$(osi-edge-real provision import-key-only 2>/dev/null) && [ -z "$line" ] || {
+    case "$line" in 'OSI_IMPORT REFUSED '*) end "${line##* }" ;; *) end internal_error ;; esac; }; fi
+[ -e /air/pause-published ] && sleep 3
+rm -f /data/osi-import/chirpstack-0.9.sqlite /data/osi-import/settings
+touch /etc/osi-bootstrap.done; sync
+rm -f /data/db/farming.db.osi-recovery; sync
+out 'STAGE_A OK'
+'''
+
+EDGE = r'''#!/bin/sh
+# STAND-IN for osi-edge as a service in the held state (6.2, 6.3); the HTTP side is in import_gateway.py
+. /standin/lib
+[ "$1" = provision ] && exec /usr/bin/osi-edge-real "$@"
+held=0; [ -e /etc/osi-import.hold ] && { held=1; say osi-edge 'OSI_IMPORT HELD'; }
+echo $held >/air/edge
+while :; do
+    cat /var/run/osi-irrigation-clock.json >/air/clock 2>/dev/null
+    if [ -f /air/confirm ]; then
+        cat /air/confirm >/data/osi-import/.confirmed.new && mv /data/osi-import/.confirmed.new /data/osi-import/confirmed.json; sync
+        rm -f /air/confirm
+        if rm -f /etc/osi-import.hold 2>/dev/null; then
+            sync; say osi-edge 'OSI_IMPORT CONFIRMED'; echo ok >/air/answer; sleep 2; reboot
+        else echo failed >/air/answer; fi
+    fi
+    [ $held = 1 ] && broken held-writes && sqlite3 /data/db/farming.db "UPDATE valve_schedules SET enabled=1"
+    sleep 1
+done
+'''
+
+INIT = r'''#!/bin/sh
+# STAND-IN for the boot order
+. /standin/lib
+ip link set lo up
+mkdir -p /var/run /var/lock /srv/redis /tmp/topic
+rm -f /air/edge /air/clock
+[ -s /etc/config/network ] || printf "config interface 'lan'\n\toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n" >/etc/config/network
+[ -s /etc/config/system ] || printf "config system\n\toption hostname 'OSI-OS'\n\toption timezone 'UTC'\n" >/etc/config/system
+broken new-secret && uci -q delete chirpstack.@api[0]
+[ -f /data/osi-import/settings ] && [ ! -e /etc/osi-gate-first ] && cp /standin/settings /etc/uci-defaults/99_config_chirpstack_ap
+# S10
+sh /standin/early
+if [ -z "$(uci -q get chirpstack.@api[0].secret)" ]; then
+    uci -q get chirpstack.@api[0] >/dev/null || uci add chirpstack api >/dev/null
+    uci set chirpstack.@api[0].secret="$(head -c 32 /dev/urandom | hexdump -v -e '1/1 "%02x"')"; uci commit chirpstack
+fi
+mkdir -p /data/log; uci -q set system.@system[0].log_file=/data/log/osi-system.log; uci commit system
+state=$(osi_import_state)
+/etc/init.d/osi-bootstrap enable
+[ "$state" = none ] && [ ! -e /data/db/farming.db ] && : >/etc/osi-bootstrap.fresh-install
+if [ "$(uci -q get osi-server.cloud.firmware_version)" != 1.0.0 ] || broken defaults; then
+    [ -e /etc/config/osi-server ] || : >/etc/config/osi-server
+    uci -q get osi-server.cloud >/dev/null || uci set osi-server.cloud=osi_server
+    uci set osi-server.cloud.firmware_version=1.0.0
+    broken defaults && uci set osi-server.cloud.weather_provider_default=reset
+    uci commit osi-server
+fi
+if [ -f /etc/uci-defaults/99_config_chirpstack_ap ]; then
+    : >/etc/osi-gate-first
+    sh /etc/uci-defaults/99_config_chirpstack_ap && rm -f /etc/uci-defaults/99_config_chirpstack_ap
+fi
+# S12: the log service starts here and takes over what is in the kernel's buffer
+: >/tmp/logd
+[ -f /tmp/kmsg ] && while read -r l; do say kernel "[    9.100000] $l"; done </tmp/kmsg
+# S95
+(cd /tmp && redis-server --port 6379 --daemonize yes --dir /tmp --save '' >/dev/null)
+for s in osi-identityd chirpstack chirpstack-concentratord chirpstack-device-profiles chirpstack-gateway-mesh \
+         chirpstack-mqtt-forwarder osi-bootstrap osi-edge chirpstack-udp-forwarder; do /etc/init.d/$s start </dev/null; done
+say procd '- init complete -'
+'''
+
+UBUS = r'''#!/bin/sh
+# STAND-IN: the two calls the gate makes
+case "$2 $3" in
+    'luci setInitAction'|'rc init') n=$(echo "$4" | sed 's/.*"name":"\([^"]*\)".*/\1/'); /etc/init.d/$n start ;;
+    'uci commit') n=$(echo "$4" | sed 's/.*"config":"\([^"]*\)".*/\1/'); [ -x /etc/init.d/$n ] && /etc/init.d/$n reload ;;
+esac
+'''
+
+SMALL = {
+    'sbin/logread': '#!/bin/sh\ncat /tmp/log 2>/dev/null\n',
+    'usr/bin/logger': '#!/bin/sh\n. /standin/lib\n[ "$1" = -t ] && { t=$2; shift 2; }\nsay "${t:-root}" "$*"\n',
+    'sbin/reboot': '#!/bin/sh\nsync; kill -9 -1; kill -9 1\n',
+    'bin/date': '''#!/bin/sh
+o=$(cat /air/offset 2>/dev/null); o=${o:-0}; now=$(($(busybox date +%s) + o))
+if [ "$1" = -s ]; then t=$(busybox date -d "$2" +%s) && echo $((t - now + o)) >/air/offset; exit; fi
+exec busybox date -d "@$now" "$@"
+''',
+    'usr/bin/mosquitto_pub': '''#!/bin/sh
+while [ $# -gt 0 ]; do [ "$1" = -f ] && cp "$2" /tmp/topic/$$; shift; done
+''',
+    'usr/bin/curl': '''#!/bin/sh
+for a; do case "$a" in
+    https://127.0.0.1*|http://127.0.0.1:1880*|https://192.0.2.15*) p=${a#*://}; p=/${p#*/}; set -- "$@" "http://gateway$p" ;;
+    *) set -- "$@" "$a" ;;
+esac; shift; done
+case "$*" in *http://gateway/*) exec /usr/bin/curl-real --unix-socket /air/http "$@" ;; esac
+exec /usr/bin/curl-real "$@"
+''',
+    'bin/ubus': UBUS, 'standin/lib': LIB, 'standin/early': EARLY, 'standin/settings': SETTINGS, 'standin/init': INIT,
+    'etc/init.d/osi-bootstrap': STAGE_A, 'usr/bin/osi-edge': EDGE, 'usr/bin/chirpstack-mqtt-forwarder': FORWARDER,
+    'usr/bin/chirpstack-udp-forwarder': DAEMON, 'usr/bin/chirpstack-gateway-mesh': DAEMON,
+    'usr/bin/chirpstack-concentratord-sx1302': DAEMON, 'usr/bin/osi-identityd': DAEMON,
+}
+
+
+def background(program):
+    return (f'[ -n "$(running {program})" ] || /usr/bin/{program} >/dev/null 2>&1 </dev/null &', f'halt {program}')
+
+
+def parts(folder, root09, osi_edge, chirpstack):
+    """The layer between the 0.9 image and the card: real programs and stand-ins."""
+    def put(name, content):
+        path = folder/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, str):
+            path.write_text(content)
+        else:
+            shutil.copyfile(content, path)
+        path.chmod(0o755)
+    for name, text in SMALL.items():
+        put(name, text)
+    services = {
+        'chirpstack': ('none held confirmed', CHIRPSTACK, 'halt chirpstack'),
+        'chirpstack-concentratord': ('none confirmed', *background('chirpstack-concentratord-sx1302')),
+        'chirpstack-mqtt-forwarder': ('none confirmed', *background('chirpstack-mqtt-forwarder')),
+        'chirpstack-udp-forwarder': ('none confirmed', *background('chirpstack-udp-forwarder')),
+        'chirpstack-gateway-mesh': ('none confirmed', *background('chirpstack-gateway-mesh')),
+        'osi-identityd': ('none confirmed', *background('osi-identityd')),
+        'osi-edge': ('none held confirmed', *background('osi-edge')),
+        'chirpstack-device-profiles': ('none confirmed', ':', ':')}
+    for name, (states, start, stop) in services.items():
+        if name == 'chirpstack-device-profiles':
+            start = 'sleep 0'
+        put(f'etc/init.d/{name}', SERVICE % {'name': name, 'states': states, 'start': start, 'stop': stop})
+    # A gateway starts only what is configured: UDP and mesh are off in the image.
+    put('usr/bin/osi-edge-real', osi_edge)
+    put('usr/bin/chirpstack', chirpstack)
+    put('usr/bin/curl-real', root09/'usr/bin/curl')
+    put('rom/sbin/uci', root09/'sbin/uci')
+    put('usr/share/db/farming.db', farm.SEED)
+    put('usr/share/osi-edge/CHECKSUMS.json', gatelib.REPO/'database/migrations/ordered/CHECKSUMS.json')
+    put('etc/hotplug.d/ntp/70-osi-irrigation-clock', IMAGE/'etc/hotplug.d/ntp/70-osi-irrigation-clock')
+    (folder/'air').mkdir()
+    for path in folder.rglob('*'):
+        if path.is_dir():
+            path.chmod(0o755)
+    return folder
+
+
+class Gateway(Guest):
+    """One stand-in gateway on a card, with the interface of the emulator's guest."""
+
+    API_WAIT_SECONDS, QUIET, STEP = 20, 2, 0.5
+
+    def __init__(self, work, card, layers, breaks=(), chip=CHIP, mac=MAC, users=None, cloud=None):
+        self.work = self.receipts = Path(work)
+        self.air = self.work/'air'
+        (self.air/'sent').mkdir(parents=True)
+        self.card, self.layers = Path(card), layers
+        self.process = self.bridge = self.radio = None
+        self.private, self.boots, self.waits = False, 0, ()
+        self.users = users or {}
+        self.cloud = cloud
+        (self.air/'breaks').write_text('\n'.join(breaks) + '\n')
+        self.breaks = set(breaks)
+        (self.air/'chip').write_text(chip)
+        (self.air/'mac').write_text(mac)
+        self.server = None
+
+    def launch(self, **_):
+        if self.process is not None:
+            raise RuntimeError('previous guest has not been reaped')
+        self.boots += 1
+        self.buf = b''
+        upper, work = self.card/'upper', self.card/'work'
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        cmdline = self.work/'cmdline'
+        cmdline.write_text((self.card/'cmdline').read_text())
+        self.radio, self.host_air = socket.socketpair()
+        self.serve()
+        layers = [x for layer in self.layers for x in ('--overlay-src', str(layer))]
+        self.process = subprocess.Popen(
+            ['bwrap', '--unshare-all', '--uid', '0', '--gid', '0', '--cap-add', 'CAP_NET_ADMIN', *layers,
+             '--overlay', str(upper), str(work), '/', '--proc', '/proc', '--ro-bind', str(cmdline), '/proc/cmdline',
+             '--dev', '/dev', '--tmpfs', '/tmp', '--bind', str(self.air), '/air', '--die-with-parent', '--clearenv',
+             '--setenv', 'PATH', '/usr/sbin:/usr/bin:/sbin:/bin', '--setenv', 'HOME', '/root',
+             '/bin/sh', '-c', 'umask 022; /standin/init >/tmp/init.out 2>&1 </dev/null & exec /bin/sh'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def start(self, **_):
+        self.launch()
+
+    def wait_for_reboot(self):
+        self.process.wait(timeout=60)
+
+    def stop(self, cut=False):
+        if self.server is not None:
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None
+        if self.process is not None:
+            self.host_air.close()
+        super().stop(cut=True)
+
+    # ------------------------------------------------------------ the HTTP side of the stand-in osi-edge
+
+    def forward(self):
+        """What the stand-in forwarder sent, as the packets of the emulator's radio model."""
+        for path in sorted((self.air/'sent').iterdir()):
+            payload = path.read_bytes()[:200]
+            path.unlink()
+            self.host_air.sendall(bytes([len(payload), 0, 7]) + payload)
+
+    def serve(self):
+        gateway, path = self, self.air/'http'
+        path.unlink(missing_ok=True)
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def address_string(self):
+                return ''
+
+            def do(self):
+                raw = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                try:
+                    body = json.loads(raw) if raw else {}
+                except ValueError:
+                    body = {}
+                answer = gateway.answer(self.command, self.path, body, self.headers.get('Authorization') or '')
+                if answer is None:
+                    self.close_connection = True
+                    return
+                data = json.dumps(answer[1]).encode()
+                self.send_response(answer[0])
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = do
+
+        class Server(socketserver.ThreadingUnixStreamServer):
+            daemon_threads = True
+
+            def handle_error(self, *_):
+                pass
+
+            def service_actions(self):
+                try:
+                    gateway.forward()
+                except OSError:
+                    pass
+        # A unix socket name has at most 107 bytes; the folder of a run can be longer.
+        here = os.open(self.air, os.O_PATH)
+        try:
+            self.server = Server(f'/proc/self/fd/{here}/http', Handler)
+        finally:
+            os.close(here)
+        threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
+
+    def query(self, sql):
+        db = sqlite3.connect(f'file:{self.card/"upper"/farm.FARM}?mode=ro', uri=True)
+        try:
+            return db.execute(sql).fetchall()
+        finally:
+            db.close()
+
+    def digest(self):
+        return gatelib.hashlib.sha256(repr(self.query('SELECT schedule_uuid,enabled,once_state FROM valve_schedules')).encode()).hexdigest()
+
+    def answer(self, method, path, body, authorization):
+        flag = self.air/'edge'
+        if not flag.exists():
+            return None
+        held = flag.read_text().strip() == '1'
+        who = authorization.removeprefix('Bearer token-')
+        role = self.users.get(who, (None, None))[1]
+        if (method, path) == ('POST', '/auth/login'):
+            password, _ = self.users.get(body.get('username'), (None, None))
+            return (200, {'token': f'token-{body["username"]}'}) if password and password == body.get('password') else (401, {})
+        if held and method not in ('GET', 'HEAD') and path != '/api/system/import/confirm' and 'edits' not in self.breaks:
+            return 409, {'error': 'import_held'}
+        if role is None:
+            return (401, {}) if path != '/gui/' else (200, {})
+        if path == '/api/system/import':
+            return 200, {'state': 'held' if held else 'confirmed', 'digest': self.digest()}
+        if path == '/api/system/import/confirm':
+            return self.confirm(body, role)
+        if path == '/api/account-link':
+            return self.link(body)
+        return 200, {}
+
+    def trusted(self):
+        """The marker of this boot, made when wall clock and uptime agreed (the real rule: within five seconds)."""
+        try:
+            marker = json.loads((self.air/'clock').read_text())
+            offset = self.air/'offset'
+            now = time.time() + (int(offset.read_text()) if offset.exists() else 0)
+            up = float(Path('/proc/uptime').read_text().split()[0])
+            return (marker['boot_id'] == Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+                    and 1 <= marker['stratum'] <= 15
+                    and abs((now - marker['epoch_ms']/1000) - (up - marker['uptime_ms']/1000)) < 5)
+        except (OSError, ValueError, KeyError):
+            return False
+
+    def confirm(self, body, role):
+        manifest = self.card/'upper/data/osi-import/manifest.started'
+        linked = json.loads(manifest.read_text())['installationUuid'] is not None
+        if 'confirm-any' not in self.breaks:
+            if role != 'admin':
+                return 403, {'error': 'forbidden'}
+            if body.get('old_card_retired') is not True:
+                return 409, {'error': 'old_card_not_retired'}
+            if body.get('digest') != self.digest():
+                return 409, {'error': 'list_changed'}
+        if linked and 'confirm-clock' not in self.breaks and not self.trusted():
+            return 409, {'error': 'clock_untrusted'}
+        record = {'confirmedAt': gatelib.now().replace('Z', '.000Z'), 'clock': 'trusted' if linked else 'never_linked',
+                  'confirmedBy': farm.uid(101), 'manifestSha256': gatelib.sha256(manifest)}
+        (self.air/'answer').unlink(missing_ok=True)
+        temporary = self.air/'confirm.new'
+        temporary.write_text(json.dumps(record))
+        temporary.rename(self.air/'confirm')
+        said = gatelib.poll(lambda: (self.air/'answer').exists() and (self.air/'answer').read_text(), 15, 0.1)
+        return (200, {'success': True}) if said == 'ok\n' else (500, {'error': 'internal_error'})
+
+    def link(self, body):
+        """POST /auth/local-sync as account_link_peer.go sends it, with the UUID of the farm."""
+        rows = self.query('SELECT installation_uuid FROM installation_identity')
+        if not rows or self.cloud is None:
+            return 409, {'error': 'no installation'}
+        uuid = rows[0][0] if 'new-uuid' not in self.breaks else farm.OTHER_INSTALLATION
+        for path, extra in (('/auth/local-sync', {'username': body.get('username'), 'password': body.get('password')}),
+                            ('/api/v1/sync/edge/bootstrap', {})):
+            request = urllib.request.Request(f'https://127.0.0.1:{self.cloud.port}{path}', method='POST', headers={
+                'Content-Type': 'application/json', 'Authorization': f'Bearer {self.cloud.token}'},
+                data=json.dumps({'installationUuid': uuid, **extra}).encode())
+            urllib.request.urlopen(request, context=ssl._create_unverified_context(), timeout=20).close()
+        return 200, {'success': True}
+
+
+def make_card(folder, root, *, word=True, overlay=True):
+    """The stand-in's card: a folder for the overlay and the kernel command line of the boot partition."""
+    folder.mkdir()
+    if overlay:
+        import_card.run('cp', '-a', root, folder/'upper')
+    else:
+        (folder/'upper').mkdir()
+    (folder/'upper').chmod(0o755)
+    (folder/'cmdline').write_text('root=/dev/mmcblk0p2 rootwait' + (f' {import_card.WORD}' if word else '') + '\n')
+    return folder
