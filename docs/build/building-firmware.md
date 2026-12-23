@@ -214,7 +214,8 @@ The images of `foundation/1.0` carry the Go runtime and no Node payload. Their t
 
 - `openwrt/` and `feeds/chirpstack-openwrt-feed` are tracked trees, not submodules. `make init` and `make update` cannot run: their submodule steps name the upstream repositories for both paths.
 - The Pi 5 overlay carries no Node payload. Six of the seven checks under Pre-Build Checks read it, or the parity of the two Node-RED profiles, and fail on this branch. See [Known red on foundation/1.0](#known-red-on-foundation10-and-why). Do not run `deploy.sh` or `scripts/deploy-bundle.sh` from this branch: 1.0 reaches a gateway on a fresh card (owner ruling, 6 December 2026), and 213 of the 231 Pi 5 files that `deploy.sh` names were removed.
-- The packages feed gets two Rust patches, and the toolchain needs LLVM 21.
+- The packages feed gets a Node patch and two Rust patches, and the toolchain needs LLVM 21.
+- Node is only a build tool here, for ChirpStack's web interface, and no profile can select it for an image. The 0.9 images need Node in the image, so they are built from `main`.
 
 No 1.0 build has run yet. This section is written from the tree. The first build corrects it.
 
@@ -223,6 +224,7 @@ Targets, in this order: `full_raspberrypi_bcm27xx_bcm2712` (Pi 5), then `full_ra
 ### Before the build
 
 - **The Go side.** `edge/rewrite` is merged forward into `foundation/1.0` first. The first such merge is `dda592c6`; with it the image verifier passes 9 of 9. A build that takes newer Go code needs the merge again. When it reports a modify/delete conflict under a path that `27632c3d` removed from `conf/full_raspberrypi_bcm27xx_bcm2712/files`, it resolves as the deletion. Any other conflict is a real one: it goes to the CTO and the Go lead, and nothing is built until it is settled.
+- **The Node archive.** The Node patch installs the official binary from nodejs.org, checked against a hash. Keep `node-v22.23.4-linux-x64.tar.gz` (sha256 `b8492284c76a54baf58d61668dd0e41ee0fc98adabf9503d30f05d08f55b4406`) with the other build inputs and copy it into `openwrt/dl`, so that a rebuild does not depend on that site.
 - **Only tested Go code.** The image takes `edge/go` only from a commit whose Edge Go run on GitHub is green. A forward merge has another commit id, so compare the trees: `git rev-parse <build commit>:edge/go` must equal `git rev-parse <green commit>:edge/go`. Record both commits and the run's address with the build.
 - **The `osi-edge` binary.** Cross-compiled in a sealed run from the merged commit, with the Go lane's pinned toolchain: in `edge/go`, `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' ./cmd/osi-edge`. It stays outside the repository. Record its sha256 and its `go version -m` output with the build. Before the image build uses it, run `edge/package/test/staging-recipe.test.sh` with it: six cases, and the last line is `STAGING_RECIPE_OK (6 cases)`. The package recipe checks the binary with `go version -m`, so the build container needs a `go` command on its path.
 - **The GUI.** The `osi-edge` package installs what lies in `feeds/chirpstack-openwrt-feed/apps/node-red/files/gui`. The files committed there are an older build (0.8.3). Build the GUI from `web/react-gui` at the build commit (`npm ci`, `npm run test:unit`, `npm run build`), replace that folder with `web/react-gui/build`, and record the hash of each file. After the build, compare the files in the image with those hashes.
