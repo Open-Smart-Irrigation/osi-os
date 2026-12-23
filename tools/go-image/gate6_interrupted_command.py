@@ -3,16 +3,23 @@
 
 The test server offers a timed valve open at every poll, as OSI Server does
 until it has an answer. Allowed afterwards: at most one open frame on the air,
-and one answer that never changes: the stored one or "uncertain".
+no other command, and one answer that never changes and agrees with the frames:
+"applied" with one frame, "rejected" with none. "Uncertain" is allowed only when
+the open was cut on its way.
 
 Two moments are cut with SIGKILL, and procd starts the service again:
   answer pending  the outcome is stored, the server has not taken the answer
   transport open  the open is on its way to ChirpStack, no outcome is stored
 
+What a command without an acting user must get depends on the image: --open-rule
+says which rule is in force (see OPEN_RULE).
+
 The first half of this file prepares and links a gateway with a simulated
 valve and sensor; gates 5 and 7 use it too.
 """
+import argparse
 import json
+import re
 import secrets
 import sys
 import threading
@@ -33,8 +40,10 @@ from radio_suite import (Channel, JOIN_DRAIN_WINDOW, LSN50, Radio, SENSOR, STREG
 LOOPBACK_URL = 'http://127.0.0.1:18080'
 WINDOW = 45          # seconds to listen after an uplink
 OPEN_PORT = 2        # STREGA timed action: 41 and the minutes, closes by itself
+COMMAND_PORTS = (1, OPEN_PORT)      # port 1 carries a bare open or close
 # The first channel of each region the radio model can run.
 CHANNELS = {'EU868': Channel(868100000, 125000, 7), 'US915': Channel(902300000, 125000, 7)}
+SEND_TRIES = 6
 POLL_SECONDS = 150   # five polls of sync-pending-commands
 
 
@@ -187,7 +196,14 @@ class Device:
 
     def send(self, payload):
         self.counter += 1
-        self.air.send(self.session.uplink(payload, self.counter, fport=self.fport), self.channel)
+        packet = self.session.uplink(payload, self.counter, fport=self.fport)
+        for left in reversed(range(SEND_TRIES)):
+            try:
+                return self.air.send(packet, self.channel)
+            except RuntimeError:         # after a boot the concentrator may not listen yet
+                if not left:
+                    raise
+                time.sleep(10)
 
 
 def tune_in(vm, devices):
@@ -248,6 +264,42 @@ def opens(valve, minutes):
     return [f for f in valve.frames if f[1:] == (OPEN_PORT, f'41{minutes:02X}')]
 
 
+# ---------------------------------------------------------------- the rule for openings
+
+OPEN_RULE = """The Go change stores an opening safely on the card before it is sent, and answers an
+interrupted opening without an acting user. "before": the image does not have it, and a lost record or
+a missing answer is a finding. The commit of the change: the image has it, and both are red. Without
+this setting the gate cannot judge them; it never guesses."""
+
+
+def open_rule(text):
+    if text == 'before' or re.fullmatch('[0-9a-f]{40}', text):
+        return text
+    raise argparse.ArgumentTypeError('"before" or the full commit of the Go change')
+
+
+def rule_argument(p):
+    p.add_argument('--open-rule', type=open_rule, metavar='before|COMMIT', help=OPEN_RULE)
+    return p
+
+
+def state_rule(gate, rule):
+    gate.fact('rule for openings', {None: 'not set', 'before': 'before the Go change'}.get(
+        rule, f'after the Go change {rule}'))
+    if rule is None:
+        gate.cannot_judge('rule for openings', '--open-rule is not set')
+
+
+def lost(gate, rule, name, detail):
+    """Something about an opening is gone that only the Go change keeps."""
+    if rule is None:
+        gate.cannot_judge(name, f'{detail}; --open-rule is not set')
+    elif rule == 'before':
+        gate.finding(f'{name}: no. {detail}')
+    else:
+        gate.check(name, False, detail)
+
+
 # ---------------------------------------------------------------- the gate
 
 # What makes two answers to one command the same answer.
@@ -259,20 +311,21 @@ def facts(answer):
 
 
 def uncertain(answer):
-    return (answer.get('status'), answer.get('result'), answer.get('reason'), answer.get('transportPhase')) == (
-        'FAILED_RETRYABLE', 'FAILED_RETRYABLE', 'transport_pending', 'UNKNOWN')
+    return answer.get('status') == answer.get('result') == 'FAILED_RETRYABLE' and (
+        answer.get('reason') == 'transport_pending' or answer.get('transportPhase') == 'UNKNOWN')
 
 
-def judge_open(gate, name, answers, frames, stored=None, owner=True):
+def judge_open(gate, name, answers, frames, stored=None, owner=True, rule=None):
     """The rules of the gate for one interrupted open.
 
-    stored is the answer that was stored before the cut, None when there was
-    none. owner is False for a command without an acting user.
+    stored is the answer that was stored before the cut, None when the open was
+    still on its way. owner is False for a command without an acting user.
     """
     gate.check(f'{name}: at most one open frame', len(frames) <= 1, f'{len(frames)} frame(s) {frames}')
     if not answers and not owner:
-        gate.finding(f'{name}: osi-edge never answers a command without actor_user_uuid that was cut on its way to '
-                     'ChirpStack (edge/go/cmd/osi-edge/sync_bound_answer.go:137); OSI Server sends such commands')
+        lost(gate, rule, f'{name}: the command is answered', 'osi-edge never answers a command without actor_user_uuid '
+             'that was cut on its way to ChirpStack (edge/go/cmd/osi-edge/sync_bound_answer.go:137); OSI Server sends '
+             'such commands')
         return
     if not gate.check(f'{name}: the command is answered', answers, f'{len(answers)} answer(s)'):
         return
@@ -280,9 +333,12 @@ def judge_open(gate, name, answers, frames, stored=None, owner=True):
     gate.check(f'{name}: the answer never changes', not different, f'{first} then {different[0]}' if different else '')
     if stored is not None:
         gate.check(f'{name}: the answer is the stored one', first == facts(stored), f'stored {facts(stored)}, sent {first}')
-    else:
-        rejected = first['result'] == 'REJECTED_PERMANENT' and not frames
-        gate.check(f'{name}: the answer is "uncertain"', uncertain(answers[0]) or rejected, first)
+    # What the server is told must be what the valve got.
+    fits = {'APPLIED': len(frames) == 1, 'REJECTED_PERMANENT': not frames}.get(
+        first['result'], stored is None and uncertain(answers[0]))
+    gate.check(f'{name}: the answer agrees with the frames', fits, f'{first}, {len(frames)} frame(s)')
+    if not owner and rule not in (None, 'before'):
+        gate.check(f'{name}: the answer is not "applied"', first['result'] != 'APPLIED', first)
 
 
 def queue_open(cloud, gateway, minutes, actor):
@@ -341,7 +397,8 @@ def collect(cloud, number):
     return cloud.command_answers(number)
 
 
-def judge_guest(gate, vm, cloud, valve):
+def judge_guest(gate, vm, cloud, valve, rule=None):
+    state_rule(gate, rule)
     gateway = must(vm, 'gateway eui', 'uci get osi-server.cloud.device_eui').upper()
     actor = sql(vm, 'actor', f"SELECT user_uuid FROM users WHERE username='{USER}'")
     results = []
@@ -367,7 +424,8 @@ def judge_guest(gate, vm, cloud, valve):
     for name, minutes, who in (('transport open', 1, actor), ('transport open without an acting user', 3, None)):
         number = queue_open(cloud, gateway, minutes, who)
         state = cut_transport_open(vm, number)
-        if state != ('ATTEMPTED|IN_PROGRESS|0' if who else 'ATTEMPTED||0'):
+        # A command without an acting user has no ledger row before the Go change.
+        if state != 'ATTEMPTED|IN_PROGRESS|0' and (who or state != 'ATTEMPTED||0'):
             raise NotJudged(f'{name}: the cut missed its moment: {state}')
         gate.fact(f'{name}: open, stored result and waiting answers at the cut', state)
         restarted(gate, vm, name)
@@ -378,14 +436,17 @@ def judge_guest(gate, vm, cloud, valve):
     valve.listen(JOIN_DRAIN_WINDOW)     # the radio can send a frame this late
     deliver_queue(vm, valve)
     gate.fact('command frames the valve accepted', valve.frames)
+    expected = [f for _, _, minutes, *_ in results for f in opens(valve, minutes)]
+    others = [f for f in valve.frames if f[1] in COMMAND_PORTS and f not in expected]
+    gate.check('the valve gets no other command', not others, others or '')
     for name, number, minutes, stored, owner, before in results:
-        judge_open(gate, name, cloud.command_answers(number)[before:], opens(valve, minutes), stored, owner)
+        judge_open(gate, name, cloud.command_answers(number)[before:], opens(valve, minutes), stored, owner, rule)
         rows = sql(vm, 'ledger rows', f"SELECT count(*) FROM applied_commands WHERE command_id='{number}'")
         gate.check(f'{name}: one ledger row at most', rows in ('0', '1'), rows)
 
 
 def main(argv=None):
-    p = gatelib.guest_arguments(gatelib.arguments(__doc__.splitlines()[0]))
+    p = rule_argument(gatelib.guest_arguments(gatelib.arguments(__doc__.splitlines()[0])))
     a = p.parse_args(argv)
 
     def body(gate, vm, cloud):
@@ -393,7 +454,7 @@ def main(argv=None):
         commission(gate, vm, password)
         valve, _ = add_devices(gate, vm)
         link(gate, vm, cloud, password)
-        judge_guest(gate, vm, cloud, valve)
+        judge_guest(gate, vm, cloud, valve, a.open_rule)
     return run_with_server('6 interrupted command', BOARDS[a.board], a, body)
 
 

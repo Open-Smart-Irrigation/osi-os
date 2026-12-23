@@ -1,5 +1,7 @@
 """Host tests of gate 6: recorded answers and small SQLite files, no emulator and no network."""
+import contextlib
 import hashlib
+import io
 import json
 import threading
 import unittest
@@ -7,8 +9,9 @@ from unittest import mock
 
 import gate6_interrupted_command as gate6
 from gate6_interrupted_command import CutServer, Device, SENSOR, VALVE
+import gatelib
 from gatelib import NotJudged
-from test_gate5_timers import GateCase
+from test_gate5_timers import Clock, GateCase
 
 GATEWAY = '0016C001F1000001'
 
@@ -23,19 +26,23 @@ def answer(result='FAILED_RETRYABLE', **changes):
             **changes}
 
 
+CHANGE = 'a'*40         # the commit of the Go change
 ONE, TWO = [(7, 2, '4101')], [(7, 2, '4101'), (8, 2, '4101')]
 
 
 class Rules(GateCase):
-    def judged(self, answers, frames, stored=None, owner=True):
-        self.gate.checks, self.gate.findings = [], []
-        gate6.judge_open(self.gate, 'x', answers, frames, stored, owner)
+    def judged(self, answers, frames, stored=None, owner=True, rule='before'):
+        self.gate.checks, self.gate.findings, self.gate.unjudged = [], [], []
+        gate6.judge_open(self.gate, 'x', answers, frames, stored, owner, rule)
         return self.red()
 
     def test_allowed_outcomes(self):
         self.assertEqual(self.judged([answer()]*3, ONE), [])
         self.assertEqual(self.judged([answer()], []), [])
         self.assertEqual(self.judged([answer('REJECTED_PERMANENT')], []), [])
+        self.assertEqual(self.judged([answer('APPLIED')], ONE), [])
+        self.assertEqual(self.judged([answer(reason=None)], ONE), [])
+        self.assertEqual(self.judged([answer(transportPhase=None)], ONE), [])
         # A repeated answer may say that it is one.
         self.assertEqual(self.judged([answer('APPLIED', duplicate=True)], ONE, answer('APPLIED')), [])
 
@@ -44,23 +51,59 @@ class Rules(GateCase):
 
     def test_control_stored_answer_replaced(self):
         stored = answer('APPLIED')
-        for other in (answer(), answer('APPLIED', appliedAt='2027-01-10T00:05:00.000Z'), answer('REJECTED_PERMANENT')):
-            self.assertEqual(self.judged([other], ONE, stored), ['x: the answer is the stored one'])
+        other = answer('APPLIED', appliedAt='2027-01-10T00:05:00.000Z')
+        self.assertEqual(self.judged([other], ONE, stored), ['x: the answer is the stored one'])
+        for other in (answer(), answer('REJECTED_PERMANENT')):
+            self.assertEqual(self.judged([other], ONE, stored), ['x: the answer is the stored one', self.FRAMES])
+
+    FRAMES = 'x: the answer agrees with the frames'
 
     def test_control_answer_changes_later(self):
         self.assertEqual(self.judged([answer(), answer('APPLIED')], ONE), ['x: the answer never changes'])
 
-    def test_control_claims_success_or_refusal_without_knowing(self):
-        self.assertEqual(self.judged([answer('APPLIED')], ONE), ['x: the answer is "uncertain"'])
-        self.assertEqual(self.judged([answer('REJECTED_PERMANENT')], ONE), ['x: the answer is "uncertain"'])
+    def test_control_the_answer_does_not_agree_with_the_frames(self):
+        """After either cut: applied without a frame, rejected with one."""
+        for result, frames in (('APPLIED', []), ('REJECTED_PERMANENT', ONE)):
+            self.assertEqual(self.judged([answer(result)], frames), [self.FRAMES])
+            self.assertEqual(self.judged([answer(result)], frames, answer(result)), [self.FRAMES])
+
+    def test_control_uncertain_although_the_outcome_was_stored(self):
+        self.assertEqual(self.judged([answer()], ONE, answer()), [self.FRAMES])
+
+    def test_control_another_failure_is_not_uncertain(self):
+        self.assertEqual(self.judged([answer(reason='expired', transportPhase='ATTEMPTED')], []), [self.FRAMES])
 
     def test_control_no_answer(self):
         self.assertEqual(self.judged([], ONE), ['x: the command is answered'])
 
-    def test_no_answer_without_an_acting_user_is_a_finding(self):
+    def test_no_answer_without_an_acting_user_is_a_finding_before_the_go_change(self):
         self.assertEqual(self.judged([], ONE, owner=False), [])
         self.assertEqual(len(self.gate.findings), 1)
         self.assertEqual(self.judged([], TWO, owner=False), ['x: at most one open frame'])
+
+    def test_after_the_go_change(self):
+        def judged(answers, frames):
+            return self.judged(answers, frames, owner=False, rule=CHANGE)
+        self.assertEqual(judged([answer()], ONE), [])
+        self.assertEqual(judged([answer('REJECTED_PERMANENT', reason='transport_pending')], []), [])
+        self.assertEqual(judged([], ONE), ['x: the command is answered'])
+        self.assertEqual(judged([answer('APPLIED')], ONE), ['x: the answer is not "applied"'])
+        self.assertEqual(judged([answer()], TWO), ['x: at most one open frame'])
+        self.assertEqual(judged([answer('REJECTED_PERMANENT', reason='transport_pending')], ONE), [self.FRAMES])
+        self.assertEqual(self.gate.findings, [])
+
+    def test_without_the_setting_a_missing_answer_is_not_judged(self):
+        self.assertEqual(self.judged([], ONE, owner=False, rule=None), [])
+        self.assertEqual((len(self.gate.unjudged), self.gate.findings), (1, []))
+
+    def test_the_setting(self):
+        parser = gate6.rule_argument(gate6.argparse.ArgumentParser())
+        for text in ('before', CHANGE):
+            self.assertEqual(parser.parse_args(['--open-rule', text]).open_rule, text)
+        self.assertIsNone(parser.parse_args([]).open_rule)
+        for text in ('after', 'abc123', ''):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parser.parse_args(['--open-rule', text])
 
 
 class Cuts(GateCase):
@@ -104,7 +147,7 @@ class Cuts(GateCase):
             gate6.cut_transport_open(self.vm, 5)
         self.assertEqual(self.signals(), ['killall -STOP chirpstack', 'killall -CONT chirpstack'])
 
-    def flow(self, edge, frames):
+    def flow(self, edge, frames, rule='before'):
         """judge_guest against a stand-in edge: edge(cloud, number, restarted) puts answers into the server."""
         self.use_clock(gate6)
         cloud = server()
@@ -125,12 +168,13 @@ class Cuts(GateCase):
             state['cuts'] += 1
             return 0, state.get('transport open') or ('ATTEMPTED|IN_PROGRESS|0' if "'1002'" in shell else 'ATTEMPTED||0')
         self.vm.answers.update({'gateway eui': (0, GATEWAY), 'actor': (0, 'u'), 'cut answer pending': cut,
-                                'cut transport open': cut_open, 'settle': (0, ''), 'api up': (0, ''),
-                                'ledger rows': (0, '1')})
+                                'cut transport open': cut_open, 'settle': (0, ''),
+                                'api up': (self.states.get('api', 0), ''),
+                                'ledger rows': (0, self.states.get('rows', '1'))})
         state.update(self.states)
         valve.frames = frames
         with mock.patch.object(gate6.gatelib, 'poll', poll), mock.patch.object(gate6, 'deliver_queue'):
-            gate6.judge_guest(self.gate, self.vm, cloud, valve)
+            gate6.judge_guest(self.gate, self.vm, cloud, valve, rule)
         return self.red()
 
     states = {}
@@ -150,13 +194,48 @@ class Cuts(GateCase):
     def test_control_second_frame_after_the_restart(self):
         self.assertEqual(self.flow(self.good, [*self.FRAMES, (4, 2, '4101')]), ['transport open: at most one open frame'])
 
+    def test_control_another_command_to_the_valve(self):
+        for frame in ((4, 2, '4105'), (4, 1, '30'), (4, 2, '4002')):
+            self.gate.checks = []
+            self.assertEqual(self.flow(self.good, [*self.FRAMES, frame]), ['the valve gets no other command'])
+        self.gate.checks = []       # a setting is not a valve command
+        self.assertEqual(self.flow(self.good, [*self.FRAMES, (4, 11, '00050002')]), [])
+
+    def test_control_two_ledger_rows(self):
+        self.states = {'rows': '2'}
+        self.assertEqual(self.flow(self.good, self.FRAMES), [f'{name}: one ledger row at most' for name in self.CASES])
+
+    CASES = ('answer pending', 'transport open', 'transport open without an acting user')
+
+    def test_control_the_service_is_not_started_again(self):
+        self.states = {'api': 1}
+        self.assertEqual(self.flow(self.good, self.FRAMES),
+                         [f'{name}: the service manager starts osi-edge again' for name in self.CASES])
+
+    def test_without_the_opening_rule_the_run_is_not_judged(self):
+        self.assertEqual(self.flow(self.good, self.FRAMES, None), [])
+        self.assertEqual(self.gate.code(), gatelib.UNJUDGED)
+
+    def test_after_the_go_change_every_command_needs_its_answer(self):
+        self.assertEqual(self.flow(self.good, self.FRAMES, CHANGE),
+                         ['transport open without an acting user: the command is answered'])
+
+        def edge(cloud, command, cuts):
+            put(cloud, answer('APPLIED' if command['commandId'] == 1001 else 'FAILED_RETRYABLE',
+                              commandId=command['commandId']))
+        self.gate.checks = []
+        self.states = {'transport open': 'ATTEMPTED|IN_PROGRESS|0'}     # the change gives it a ledger row
+        self.assertEqual(self.flow(edge, self.FRAMES, CHANGE), [])
+        self.assertEqual(self.gate.unjudged, [])
+
     def test_control_a_new_answer_replaces_the_stored_one(self):
         def edge(cloud, command, cuts):
             if command['commandId'] == 1001 and cuts:
                 put(cloud, answer(commandId=1001))
             else:
                 self.good(cloud, command, cuts)
-        self.assertEqual(self.flow(edge, self.FRAMES), ['answer pending: the answer is the stored one'])
+        self.assertEqual(self.flow(edge, self.FRAMES), ['answer pending: the answer is the stored one',
+                                                         'answer pending: the answer agrees with the frames'])
 
     def test_missed_cuts_are_not_judged(self):
         for name, state in (('answer pending', 'ATTEMPTED|IN_PROGRESS|0'), ('answer pending', 'ACCEPTED|APPLIED|0'),
@@ -262,6 +341,18 @@ class Radio(unittest.TestCase):
         device.listen(5)
         self.assertEqual(len(gate6.opens(device, 1)), 2)
 
+    def test_the_first_send_after_a_boot_is_tried_again(self):
+        clock = Clock()
+        with mock.patch.object(gate6, 'time', clock):
+            device = self.device([])
+            device.air.send = mock.Mock(side_effect=[RuntimeError('no receipt'), RuntimeError('no receipt'), 1])
+            device.send(b'x')
+            self.assertEqual((device.air.send.call_count, device.counter), (3, 1))
+            device.air.send = mock.Mock(side_effect=RuntimeError('no receipt'))
+            with self.assertRaises(RuntimeError):
+                device.send(b'x')
+            self.assertEqual(device.air.send.call_count, gate6.SEND_TRIES)
+
     def test_devices_send_on_the_channel_of_the_region(self):
         for region, frequency in (('EU868', 868100000), ('US915', 902300000)):
             device = Device(SENSOR, bytes(16), 11, gate6.CHANNELS[region])
@@ -271,7 +362,7 @@ class Radio(unittest.TestCase):
 
 
 class Link(GateCase):
-    def run_link(self, accepted):
+    def run_link(self, accepted, polls=True):
         """accepted: the password osi-edge takes after the link."""
         self.use_clock(gate6)
         cloud, linked = server(), []
@@ -280,7 +371,8 @@ class Link(GateCase):
 
         def http(vm, label, *a, **k):
             linked.append(1)
-            cloud.received.append(request('/api/v1/sync/gateways/x/pending-commands', method='GET'))
+            if polls:
+                cloud.received.append(request('/api/v1/sync/gateways/x/pending-commands', method='GET'))
             return 200, ''
         with mock.patch.object(gate6, 'http', http), mock.patch.object(
                 gate6, 'login', lambda vm, password: password == (accepted(cloud) if linked else 'local')):
@@ -291,6 +383,10 @@ class Link(GateCase):
         self.run_link(lambda cloud: cloud.password)
         with self.assertRaisesRegex(NotJudged, 'no login after the link'):
             self.run_link(lambda cloud: 'local')
+
+    def test_control_a_linked_gateway_that_never_asks_for_commands(self):
+        with self.assertRaisesRegex(NotJudged, 'does not ask for commands'):
+            self.run_link(lambda cloud: cloud.password, polls=False)
 
 
 if __name__ == '__main__':
