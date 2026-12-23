@@ -578,7 +578,9 @@ SENDS = {
     'sync_cloud_valve.go sendCloudValve dispatchValve': ('cloud open',),       # each command for a timed open, and a close
     'valve_once.go processValveOnce dispatchValve': ('one-time open',),
     'daily_schedule.go evaluateDailyZone dispatchValve': ('daily open',),
-    # Also the reporting interval and the magnet mode. It refuses a bare open on port 1 (actuatingValveEffect).
+    # Also the reporting interval and the magnet mode. It refuses a bare open on port 1 (actuatingValveEffect). In a
+    # source before Go batch 2 this is OPEN: a cloud command for the magnet mode or the interval can name port 27 or 28,
+    # and its frame, for the magnet mode '31', is sent there. Batch 2 refuses both kinds on both ports.
     'sync_settings_dispatch.go sendCloudStregaSetting sendStregaSetting': ('partial opening', 'flushing'),
     'strega_routes.go putStregaPartialOpening sendStregaOpaqueRoute': SAME_SENDER,
     'strega_routes.go putStregaFlushing sendStregaOpaqueRoute': SAME_SENDER,
@@ -590,8 +592,12 @@ SENDS = {
     'valve_plan_push.go enqueuePlanPushAttempt enqueueValveFrame': SAME_PLAN,
     'valve_timers.go syncValveClock enqueueValveFrame': 'the time of day on port 12 or 13',
     'valve_cancel.go cancelSelectedValve Enqueue':
-        'puts back what a cancel flushed, but no opening (valveIsQueuedOpen, valveIsUnboundedQueueItem). It starts with '
-        'a request to the dashboard server and no code repeats it',
+        'puts back what a cancel flushed and ChirpStack had not marked as pending, except timed opens, flushings and '
+        'partial openings (valveIsQueuedOpen, valveIsUnboundedQueueItem). A timed close can be among it, and the valve '
+        'can open at its end. A bare open on port 1 is not filtered either, but nothing in osi-edge can queue one: '
+        'dispatchValve builds every open as "port, frame := uint32(2), []byte{0x41, byte(minutes)}" '
+        '(valve_transport.go:340), and a setting that names port 1 is refused, see the permanent open. A cancel starts '
+        'with a request to the dashboard server and no code repeats it',
     'conditional_due_eventtrace.go sendDueOwner Enqueue':
         'the conditional opening. Its file is built only with the tag eventtrace, and edge/package/verify-binary.sh '
         'refuses such a program for an image',
@@ -599,6 +605,7 @@ SENDS = {
     'radio_fieldtester.go enqueue Enqueue': 'the reply to a field tester',
 }
 FROM_BATCH_1 = 'radio_fieldtester.go enqueue Enqueue'       # missing in a source before Go batch 1
+FROM_BATCH_2 = 'valve_durable_sync.go'                      # a file that comes with Go batch 2
 
 
 def listed(found):
@@ -607,20 +614,21 @@ def listed(found):
 
 
 def sends(folder):
-    """Every place that names a sending function: "file function called" -> how often. A name without a call counts too."""
-    names = {'Enqueue'} | {site.split()[1] for site, what in SENDS.items() if what == PASSED_ON}
-    named, found = re.compile(rf'\.({"|".join(sorted(names))})\b'), collections.Counter()
+    """Every place that names a sending function: "file function called" -> how often. A name without a call counts too.
+
+    A search in the text, also over a line break, so it can be deceived. TestEveryValveEnqueueSiteClassified of batch 2
+    reads the syntax tree instead, but knows no Invoke."""
+    names = {'Enqueue', 'Invoke'} | {site.split()[1] for site, what in SENDS.items() if what == PASSED_ON}
+    named, found = re.compile(rf'^func (?:\([^)]*\) )?(\w+)|^(}})$|\.\s*({"|".join(sorted(names))})\b', re.M), collections.Counter()
     for path in folder.rglob('*.go'):
         if path.name.endswith('_test.go'):
             continue
         function = 'outside'
-        for line in path.read_text().splitlines():
-            if start := re.match(r'func (?:\([^)]*\) )?(\w+)', line):
-                function = start[1]
-            for name in named.findall(re.sub(r'(^|\s)//.*', '', line)):
+        for start, end, name in named.findall(re.sub(r'(^|[ \t])//.*', '', path.read_text(), flags=re.M)):
+            if name:
                 found[f'{path.name} {function} {name}'] += 1
-            if line == '}':
-                function = 'outside'
+            else:
+                function = start or 'outside'
     return found
 
 
@@ -650,6 +658,14 @@ class Sends(unittest.TestCase):
         self.assertEqual([p.name for p in SOURCES.glob('*.go') if not p.name.endswith('_test.go')
                           and re.search(r'stregaCommand\{[^}]*fPort', p.read_text())], [])
 
+    def test_batch_2_refuses_the_magnet_mode_on_the_ports_that_open(self):
+        if not (SOURCES/FROM_BATCH_2).exists():
+            self.skipTest('open in a source before Go batch 2, see SENDS')
+        text = (SOURCES/'sync_settings_dispatch.go').read_text()
+        guard = text.index('\n\tif (kind == stregaIntervalKind || kind == stregaMagnetKind) && (port == 27 || port == 28) {')
+        self.assertLess(guard, text.index('b.sendStregaSetting('))
+        self.assertIn('\n\t\treturn fail(errValveCommandMutated', text[guard:guard + 300])
+
     def test_control_a_new_send(self):
         for call, site in (('radio.Enqueue(ctx, item)', 'new.go sendNew Enqueue'),
                            ('radio.enqueueValveFrame(ctx, eui, 2, frame, nil)', 'new.go sendNew enqueueValveFrame'),
@@ -657,7 +673,9 @@ class Sends(unittest.TestCase):
                            ('b.dispatchValveOpaque(ctx, radio, eui, id, 27, frame, nil)', 'new.go sendNew dispatchValveOpaque'),
                            ('b.sendStregaSetting(ctx, eui, id, 28, frame, nil)', 'new.go sendNew sendStregaSetting'),
                            ('b.sendStregaOpaqueRoute(w, r, req, cmd, nil)', 'new.go sendNew sendStregaOpaqueRoute'),
-                           ('go later(radio.Enqueue)', 'new.go sendNew Enqueue')):
+                           ('go later(radio.Enqueue)', 'new.go sendNew Enqueue'),
+                           ('radio.\n\t\tEnqueue(ctx, item)', 'new.go sendNew Enqueue'),
+                           ('conn.Invoke(ctx, "/api.DeviceService/Enqueue", item, reply)', 'new.go sendNew Invoke')):
             with self.subTest(call), tempfile.TemporaryDirectory() as folder:
                 shutil.copytree(SOURCES, folder, dirs_exist_ok=True, ignore=lambda d, names: [
                     n for n in names if not n.endswith('.go') or n.endswith('_test.go')])
