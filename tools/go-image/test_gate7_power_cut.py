@@ -436,17 +436,14 @@ class OtherOpenings(Opening):
                                        "once_state='PENDING' AND enabled=1)||'|'||coalesce((SELECT duration_minutes FROM "
                                        "irrigation_schedules),'')") if name == 'one-time open' else \
                 self.vm.sql('SELECT duration_minutes FROM irrigation_schedules')
-        self.assertEqual(self.vm.stop.call_count, 8)
+        self.assertEqual(self.vm.stop.call_count, 6)
         self.assertEqual((staged['one-time open'], staged['daily open']), ('3|', '4'))
-        base = f'/api/devices/{VALVE}/strega/'
-        self.assertEqual(asked, [
-            (base + 'timed-action', {'action': 'OPEN', 'unit': 'minutes', 'amount': 1}),
-            (base + 'model', {'model': 'MOTORIZED'}), (base + 'partial-opening', {'action': 'OPEN', 'percentage': 50}),
-            (base + 'model', {'model': 'MOTORIZED'}), (base + 'flushing', {'returnPosition': 'OPEN', 'percentage': 51})])
+        self.assertEqual(asked, [(f'/api/devices/{VALVE}/strega/timed-action',
+                                  {'action': 'OPEN', 'unit': 'minutes', 'amount': 1})])
         commands = list(self.cloud.commands.values())
         self.assertEqual([(c['commandType'], c['payload'].get('duration_minutes') or c['payload'].get('percentage'))
                           for c in commands],
-                         [('OPEN_FOR_DURATION', 2), ('SET_STREGA_PARTIAL_OPENING', 52), ('SET_STREGA_FLUSHING', 53)])
+                         [('OPEN_FOR_DURATION', 2), ('SET_STREGA_PARTIAL_OPENING', 50), ('SET_STREGA_FLUSHING', 51)])
         self.assertEqual([c['effectKey'].rsplit(':', 1)[0] for c in commands],
                          [f'irrigation:manual:{VALVE}:cloud', f'action:{VALVE}:partial_opening', f'action:{VALVE}:flushing'])
         # osi-edge reads only this name of the valve in a settings command (routedTarget).
@@ -479,7 +476,7 @@ class OtherOpenings(Opening):
                 self.assertEqual((self.red(), self.unjudged(), self.gate.code()), (
                     [f'{name}: the valve gets the opening once and no other command'], [], gatelib.FAIL), (name, rule))
                 detail = next(c['detail'] for c in self.gate.checks if not c['ok'])
-                by_itself = name in ('cloud open', 'cloud partial opening', 'cloud flushing', 'one-time open', 'daily open')
+                by_itself = name != 'timed action'
                 self.assertEqual((gate7.EXPECTED in detail, gate7.UNEXPECTED in detail),
                                  (rule == 'before' and by_itself, rule == 'before' and not by_itself), (name, rule))
                 self.after_cut = lambda: None
@@ -494,12 +491,13 @@ class OtherOpenings(Opening):
                 with self.assertRaisesRegex(NotJudged, 'still holds'):
                     gate7.STEPS[name](self.bench)
                 self.assertEqual(self.red(), red)
+                self.assertNotIn(True, [c['ok'] for c in self.gate.checks if 'gets the opening once' in c['name']])
             self.after_cut = lambda: None
 
     def test_control_an_earlier_opening_comes_again(self):
         self.bench.rule = 'before'
         for name in self.each():
-            earlier, reason = ((2, '4102'), gate7.EXPECTED) if name != 'cloud open' else ((28, '3133'), gate7.UNEXPECTED)
+            earlier, reason = ((2, '4102'), gate7.EXPECTED) if name != 'cloud open' else ((2, '4101'), gate7.UNEXPECTED)
             self.after_cut = lambda: self.valve.frames.append((8, *earlier))
             gate7.STEPS[name](self.bench)
             self.assertEqual(self.red(), [f'{name}: the valve gets the opening once and no other command'])
@@ -509,6 +507,8 @@ class OtherOpenings(Opening):
     def test_another_command_has_no_reason(self):
         self.bench.rule = 'before'
         for name in self.each():
+            if name not in ('timed action', 'flushing'):
+                continue
             for other in ((1, '30'), (1, '31'), (2, '4105'), (27, '3164'), (28, '3064')):
                 self.prepare()
                 self.after_cut = lambda: self.valve.frames.append((8, *other))
@@ -535,19 +535,37 @@ class OtherOpenings(Opening):
             gate7.STEPS['cloud open'](self.bench)
         self.vm.stop.assert_not_called()
 
-    def test_a_refused_setting_is_not_cut(self):
-        self.patch(gate7, 'http', lambda *a, **k: (409, 'motorized'))
-        for name in ('partial opening', 'flushing'):
-            with self.assertRaisesRegex(NotJudged, 'model was not accepted: HTTP 409 motorized'):
-                gate7.STEPS[name](self.bench)
+    def test_a_refused_opening_is_not_cut(self):
+        self.patch(gate7, 'http', lambda *a, **k: (409, 'busy'))
+        with self.assertRaisesRegex(NotJudged, 'timed action was not accepted: HTTP 409 busy'):
+            gate7.STEPS['timed action'](self.bench)
         self.vm.stop.assert_not_called()
 
+    def test_control_the_record_of_another_opening(self):
+        def only(other):
+            self.vm.sql('DELETE FROM valve_actuation_expectations; DELETE FROM valve_settings')
+            mine, self.frame = self.frame, other
+            self.record()
+            self.frame = mine
+        for name in self.each():
+            others = [(7, self.frame[1], '3163' if self.frame[1] != 2 else '4163')]
+            if self.frame[1] != 2:
+                others.append((7, 55 - self.frame[1], self.frame[2]))       # 27 and 28, the same frame
+            for other in others:
+                self.prepare()
+                self.after_cut = lambda: only(other)
+                gate7.STEPS[name](self.bench)
+                self.assertEqual(self.red(), [f'{name}: the record of the open is still there'])
+            self.after_cut = lambda: None
 
+
+SAME_SENDER = ('from the dashboard. It has the send function and the record of the one from the cloud, which has the cut; no '
+               'code sends it again')
 PASSED_ON = 'passes the frame on; its callers are listed'
 SAME_PLAN = ('a weekly plan with weekdays and clock times (valve_plan.go weekdayFrames). Sent twice, it writes the same '
              'plan again; the frame itself opens nothing')
 # Every send to ChirpStack's queue and every caller above it, up to the place that decides what is sent:
-# "file function called" -> an opening of gate 7, or why there is no cut.
+# "file function called" -> the openings of gate 7 that go through it, or why there is no cut.
 SENDS = {
     'valve_transport.go enqueueValveFrame Enqueue': PASSED_ON,
     'valve_transport.go dispatchValve enqueueValveFrame': PASSED_ON,
@@ -555,15 +573,15 @@ SENDS = {
     'valve_opaque.go dispatchValveOpaque enqueueValveFrame': PASSED_ON,
     'strega_routes.go sendStregaSetting dispatchValveOpaque': PASSED_ON,
     'strega_routes.go sendStregaOpaqueRoute sendStregaSetting': PASSED_ON,
-    'valve_commands.go sendValveCommand dispatchValve': 'timed open',       # also a close and a timed close
-    'strega_routes.go sendStregaTimedRoute dispatchValve': 'timed action',
-    'sync_cloud_valve.go sendCloudValve dispatchValve': 'cloud open',       # also a close
-    'valve_once.go processValveOnce dispatchValve': 'one-time open',
-    'daily_schedule.go evaluateDailyZone dispatchValve': 'daily open',
-    'strega_routes.go putStregaPartialOpening sendStregaOpaqueRoute': 'partial opening',
-    'strega_routes.go putStregaFlushing sendStregaOpaqueRoute': 'flushing',
-    # One caller for both; also the reporting interval and the magnet mode.
-    'sync_settings_dispatch.go sendCloudStregaSetting sendStregaSetting': 'cloud partial opening, cloud flushing',
+    'valve_commands.go sendValveCommand dispatchValve': ('timed open',),    # also a close and a timed close
+    'strega_routes.go sendStregaTimedRoute dispatchValve': ('timed action',),
+    'sync_cloud_valve.go sendCloudValve dispatchValve': ('cloud open',),       # VALVE_COMMAND, OPEN_FOR_DURATION, timed action
+    'valve_once.go processValveOnce dispatchValve': ('one-time open',),
+    'daily_schedule.go evaluateDailyZone dispatchValve': ('daily open',),
+    # Also the reporting interval and the magnet mode. It refuses a bare open on port 1 (actuatingValveEffect).
+    'sync_settings_dispatch.go sendCloudStregaSetting sendStregaSetting': ('partial opening', 'flushing'),
+    'strega_routes.go putStregaPartialOpening sendStregaOpaqueRoute': SAME_SENDER,
+    'strega_routes.go putStregaFlushing sendStregaOpaqueRoute': SAME_SENDER,
     'strega_routes.go sendStregaTimedRoute sendStregaSetting':
         'a timed close. The valve can open again at its end (docs/contracts/valve-command/v1.md), but it starts with a '
         'request to the dashboard server and no code sends it again, so a lost record cannot repeat it',
@@ -605,13 +623,24 @@ class Sends(unittest.TestCase):
 
     def test_every_send_is_an_opening_or_an_exception(self):
         self.assertEqual(sends(self.SOURCE), dict.fromkeys(SENDS, 1))
-        listed = [name for what in SENDS.values() for name in what.split(', ') if name in gate7.OPENINGS]
+        listed = [name for what in SENDS.values() if isinstance(what, tuple) for name in what]
         self.assertEqual(sorted(listed), sorted(gate7.OPENINGS))
 
     def test_the_conditional_opening_is_in_no_image(self):
         self.assertEqual((SOURCES/'conditional_due_eventtrace.go').read_text().splitlines()[0], '//go:build eventtrace')
         self.assertIn('refusing an osi-edge binary built with the eventtrace tag',
                       (self.SOURCE.parent/'package/verify-binary.sh').read_text())
+
+    def test_a_settings_command_cannot_send_a_permanent_open(self):
+        """The refusal stands before the only send of the settings from the cloud; the dashboard's have fixed ports."""
+        text = (SOURCES/'sync_settings_dispatch.go').read_text()
+        guard = text.index('if class, _ := actuatingValveEffect(port, frame); class != "" {')
+        self.assertLess(guard, text.index('b.sendStregaSetting('))
+        self.assertIn('return fail(errValveCommandMutated', text[guard:guard + 500])
+        self.assertIn('case port == 1 && len(frame) == 1 && frame[0] == 0x31:\n\t\treturn "MAY_END_OPEN", 0',
+                      (SOURCES/'valve_effects.go').read_text())
+        self.assertEqual([p.name for p in SOURCES.glob('*.go') if not p.name.endswith('_test.go')
+                          and re.search(r'stregaCommand\{[^}]*fPort', p.read_text())], [])
 
     def test_control_a_new_send(self):
         for call, site in (('radio.Enqueue(ctx, item)', 'new.go sendNew Enqueue'),
@@ -740,7 +769,7 @@ class Order(CutCase):
     def test_the_points_and_the_openings(self):
         self.assertEqual(list(gate7.STEPS), ['idle', 'uplink', 'timed open', 'sync', 'boot', 'timed action',
                                              'cloud open', 'one-time open', 'partial opening', 'flushing',
-                                             'cloud partial opening', 'cloud flushing', 'daily open'])
+                                             'daily open'])
         self.assertLessEqual(set(gate7.OPENINGS), set(gate7.STEPS))
 
     def test_control_another_service_than_before_the_test_link(self):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 7: the power goes at 13 moments, once each, on the same card; then two faults without a power cut.
+"""Gate 7: the power goes at eleven moments, once each, on the same card; then two faults without a power cut.
 
   idle        nothing is being written
   uplink      a sensor reading was stored within the last two seconds
@@ -7,7 +7,7 @@
   sync        the server holds a batch of events and has not answered
   boot        osi-edge runs and does not answer yet
   timed action, cloud open, one-time open, daily open, partial opening,
-  flushing, cloud partial opening, cloud flushing
+  flushing
               the valve just received an opening that came another way than
               the one of "timed open", which is sent by hand
 
@@ -263,22 +263,9 @@ def open_by_hand(bench, minutes):
             {'action': 'OPEN_FOR_DURATION', 'duration_minutes': minutes})
 
 
-def strega(bench, setting, **body):
-    ask_for(bench, setting, 'PUT', f'/api/devices/{VALVE}/strega/{setting}', body)
-
-
 def open_by_timed_action(bench, minutes):
-    strega(bench, 'timed-action', action='OPEN', unit='minutes', amount=minutes)
-
-
-def open_in_part(bench, percentage):
-    strega(bench, 'model', model='MOTORIZED')       # osi-edge refuses both settings for any other model
-    strega(bench, 'partial-opening', action='OPEN', percentage=percentage)
-
-
-def flush(bench, percentage):
-    strega(bench, 'model', model='MOTORIZED')
-    strega(bench, 'flushing', returnPosition='OPEN', percentage=percentage)
+    ask_for(bench, 'timed action', 'PUT', f'/api/devices/{VALVE}/strega/timed-action',
+            {'action': 'OPEN', 'unit': 'minutes', 'amount': minutes})
 
 
 def by_cloud(bench, kind, effect, **payload):
@@ -291,12 +278,12 @@ def open_by_cloud(bench, minutes):
     by_cloud(bench, 'OPEN_FOR_DURATION', f'irrigation:manual:{VALVE}:cloud', duration_minutes=minutes)
 
 
-def open_in_part_by_cloud(bench, percentage):
+def open_in_part(bench, percentage):
     by_cloud(bench, 'SET_STREGA_PARTIAL_OPENING', f'action:{VALVE}:partial_opening',
              deviceEui=VALVE, action='OPEN', percentage=percentage)
 
 
-def flush_by_cloud(bench, percentage):
+def flush(bench, percentage):
     by_cloud(bench, 'SET_STREGA_FLUSHING', f'action:{VALVE}:flushing',
              deviceEui=VALVE, returnPosition='OPEN', percentage=percentage)
 
@@ -337,10 +324,10 @@ OPENINGS = {
     'timed action': (TIMED, '4101', open_by_timed_action),
     'cloud open': (TIMED, '4102', open_by_cloud),
     'one-time open': (TIMED, '4103', open_once),
+    # Both from the cloud. The dashboard's go through the same send function and leave the same record, and only the
+    # server offers its command again.
     'partial opening': (PARTIAL, '3132', open_in_part),
     'flushing': (FLUSHING, '3133', flush),
-    'cloud partial opening': (PARTIAL, '3134', open_in_part_by_cloud),
-    'cloud flushing': (FLUSHING, '3135', flush_by_cloud),
     'daily open': (TIMED, '4104', open_daily)}      # last: it moves the clock to the next day
 
 
@@ -413,7 +400,7 @@ def valve_state(vm):
 
 # osi-edge starts these by itself: the server offers a command until its answer, a schedule is looked at again.
 # The others start with a request to the dashboard server, and no code sends that one again.
-SELF_STARTED = {'cloud open', 'cloud partial opening', 'cloud flushing', 'one-time open', 'daily open'}
+SELF_STARTED = {'cloud open', 'partial opening', 'flushing', 'one-time open', 'daily open'}
 EXPECTED = ('expected on an image before the Go change, and still a failure: the record of an opening is not safely on '
             'the card when the frame leaves, so a cut can remove it and the opening is sent again; the durable opening '
             'comes with Go batch 2')
@@ -674,9 +661,8 @@ def judge_guest(bench, steps=STEPS, faults=FAULTS):
     """Every cut once, then the faults. A point that is not judged does not stop the others; a gateway that stays
     down after a cut does."""
     gate6.state_rule(bench.gate, bench.rule)
-    gate6.test_input(bench.gate, 'marked log lines, a zone, the openings, for two of them the valve model MOTORIZED, '
-                                 'for the daily one a zone with a dry reading and the guest clock at 05:58:30 of the '
-                                 'next day')
+    gate6.test_input(bench.gate, 'marked log lines, a zone, the openings, for the daily one also a zone with a dry '
+                                 'reading and the guest clock at 05:58:30 of the next day')
     for name, step in steps.items():
         try:
             step(bench)
