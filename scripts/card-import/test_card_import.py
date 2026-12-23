@@ -313,6 +313,14 @@ class CardImportTest(unittest.TestCase):
 
         self.guards = {}
         for path in ('/usr/libexec/osi-import-state.sh', '/etc/uci-defaults/00_osi_import_check',
+                     '/etc/uci-defaults/94_osi_identityd_enable',
+                     '/etc/uci-defaults/95_osi_bootstrap_enable',
+                     '/etc/uci-defaults/96_osi_server_config',
+                     '/etc/uci-defaults/99_config_chirpstack_ap',
+                     '/etc/uci-defaults/99_set_hostname',
+                     '/etc/uci-defaults/99_set_sx1301_gateway_id',
+                     '/etc/uci-defaults/99_tailscale_init',
+                     '/lib/functions/chirpstack-concentratord.sh',
                      '/etc/init.d/osi-bootstrap', '/etc/init.d/osi-identityd', '/etc/init.d/osi-edge',
                      '/etc/init.d/chirpstack', '/etc/init.d/chirpstack-concentratord',
                      '/etc/init.d/chirpstack-mqtt-forwarder-slot1', '/usr/bin/osi-edge'):
@@ -504,6 +512,13 @@ class CardImportTest(unittest.TestCase):
         self.refused_untouched('source_release_mismatch')
         self.assertFalse(self.log.exists(), 'ran a checker before verifying the release')
 
+    def test_release_without_first_boot_and_radio_helper_pins(self):
+        self.guards = {name: digest for name, digest in self.guards.items()
+                       if not name.startswith(('/etc/uci-defaults/', '/lib/functions/'))
+                       or name.endswith('/00_osi_import_check')}
+        self.pin_target()
+        self.assert_bad_release()
+
     def test_release_no_guards(self):
         for path in self.guards:
             (self.new_rom / path[1:]).unlink()
@@ -650,6 +665,20 @@ class CardImportTest(unittest.TestCase):
         self.host.fail = {}
         self.assertEqual(self.run_tool(), '')
         self.assertNotEqual(self.head(512), bytes(512))
+
+    def test_swap_at_final_readback_with_matching_sector(self):
+        flush = card_import.drop_cache
+        other = self.root / 'another-card'
+
+        def swap(path):
+            flush(path)
+            if path == self.target and self.head(512)[510:] == b'\x55\xaa':
+                other.write_bytes(self.head(512) + b'another farm')
+                other.replace(path)
+
+        with mock.patch.object(card_import, 'drop_cache', swap):
+            self.assertEqual(self.run_tool(), 'internal_error')
+        self.assertEqual(self.target.read_bytes()[512:], b'another farm')
 
     def test_read_back_difference(self):
         real, calls = card_import.write_back, []

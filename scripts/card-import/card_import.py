@@ -166,6 +166,8 @@ def write_back(card, offset, chunks, expected=None):
     drop_cache(card)
     found, left = hashlib.sha256(), size
     with open(card, 'rb', buffering=0) as stream:
+        if expected is not None:
+            require(media_id(stream) == expected, 'internal_error', 'target media changed before read-back')
         stream.seek(offset)
         while left:
             data = stream.read(min(CHUNK, left))
@@ -278,6 +280,14 @@ def accepted_target(image_hash, host_hash):
 def verify_target_guards(image_root, pins):
     tree = Tree(image_root)
     required = {'/usr/libexec/osi-import-state.sh', '/etc/uci-defaults/00_osi_import_check',
+                '/etc/uci-defaults/94_osi_identityd_enable',
+                '/etc/uci-defaults/95_osi_bootstrap_enable',
+                '/etc/uci-defaults/96_osi_server_config',
+                '/etc/uci-defaults/99_config_chirpstack_ap',
+                '/etc/uci-defaults/99_set_hostname',
+                '/etc/uci-defaults/99_set_sx1301_gateway_id',
+                '/etc/uci-defaults/99_tailscale_init',
+                '/lib/functions/chirpstack-concentratord.sh',
                 '/etc/init.d/osi-bootstrap', '/etc/init.d/osi-identityd', '/etc/init.d/osi-edge',
                 '/etc/init.d/chirpstack', '/etc/init.d/chirpstack-concentratord', '/usr/bin/osi-edge'}
     # Include the installed variants, including slot-specific forwarders.
