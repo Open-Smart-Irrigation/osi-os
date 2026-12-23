@@ -164,9 +164,10 @@ check_source() {
 			fi
 			# The gateway's package list gets this address. Packages of another
 			# release, kernel modules above all, do not fit the image.
-			grep -qxF "CONFIG_VERSION_REPO=\"https://downloads.openwrt.org/releases/${release:-unknown}\"" "$config" &&
+			# Of two lines defconfig takes the last, so there may be only one.
+			[ "$(grep '^CONFIG_VERSION_REPO=' "$config")" = "CONFIG_VERSION_REPO=\"https://downloads.openwrt.org/releases/${release:-unknown}\"" ] &&
 				ok "source: $name takes later packages from OpenWrt $release" ||
-				fail "source: $name package address" "$(grep '^CONFIG_VERSION_REPO=' "$config"), but the tree is OpenWrt ${release:-unknown}"
+				fail "source: $name package address" "$(grep '^CONFIG_VERSION_REPO=' "$config" | tr '\n' ' '), but the tree is OpenWrt ${release:-unknown}"
 			grep -qx 'CONFIG_PACKAGE_osi-edge=y' "$config" && ok "source: $name selects osi-edge" ||
 				fail "source: $name osi-edge" "not selected"
 		else

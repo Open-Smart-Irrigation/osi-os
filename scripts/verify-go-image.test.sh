@@ -235,6 +235,7 @@ case_defect source-profile-node 1 'source: bcm2711 node packages' 'printf "CONFI
 case_defect source-old-package-address 1 'source: bcm2712 package address' 'sed -i "s#releases/24.10.7#releases/24.10.4#" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
 only 'source: bcm2712 package address'
 case_defect source-no-package-address 1 'source: bcm2711 package address' 'sed -i "/CONFIG_VERSION_REPO/d" "$repo/conf/full_raspberrypi_bcm27xx_bcm2711/.config"'
+case_defect source-second-package-address 1 'source: bcm2712 package address' 'echo "CONFIG_VERSION_REPO=\"https://downloads.openwrt.org/releases/24.10.4\"" >>"$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
 case_defect source-openwrt-moved 1 'source: bcm2711 package address' 'sed -i "s/24\.10\.7/24.10.8/" "$repo/openwrt/include/version.mk"'
 case_defect source-openwrt-release-unknown 1 'source: bcm2712 package address' 'rm "$repo/openwrt/include/version.mk"'
 case_defect source-profile-no-edge 1 'source: bcm2712 osi-edge' 'sed -i "/CONFIG_PACKAGE_osi-edge=y/d" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'

@@ -62,12 +62,13 @@ authorityKeyIdentifier = keyid
                              '-keyfile', folder/'ca.key', '-startdate', '20240101000000Z', '-enddate', '20400101000000Z',
                              '-in', work/'request', '-out', folder/f'{name}.pem']):
                 subprocess.run(['openssl', *command], check=True, capture_output=True)
+        shutil.rmtree(work)
     except BaseException:       # nobody uses the server's key then, and the caller removes it only after a run
         (folder/'server.key').unlink(missing_ok=True)
         raise
     finally:            # the folder is evidence: the authority's key must not stay in it, whatever failed
-        shutil.rmtree(work)
         (folder/'ca.key').unlink(missing_ok=True)
+        shutil.rmtree(work, ignore_errors=True)
     return (folder/'ca.pem').read_bytes(), folder/'server.pem', folder/'server.key'
 
 

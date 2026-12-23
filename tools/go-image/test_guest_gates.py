@@ -864,6 +864,10 @@ class Gate3(Case):
             with mock.patch.object(cloud_server.subprocess, 'run', run), self.assertRaises(subprocess.CalledProcessError):
                 cloud_server.make_certificates(folder)
             self.assertLessEqual({p.name for p in folder.iterdir()}, {'ca.pem'})
+        folder = self.dir/'folder that stays'
+        with mock.patch.object(cloud_server.shutil, 'rmtree', side_effect=OSError), self.assertRaises(OSError):
+            cloud_server.make_certificates(folder)
+        self.assertFalse([p.name for p in folder.iterdir() if p.suffix == '.key'])
         folder = self.dir/'with a space'
         cloud_server.make_certificates(folder)
         self.assertEqual({p.name for p in folder.iterdir()}, {'ca.pem', 'server.pem', 'server.key'})
@@ -1002,7 +1006,8 @@ if [ $n = 1 ]; then echo '{{"BackendState":"NoState"}}'; else cat {self.dir}/sta
         """The copy differs in one certificate, which verifies the test server; the shipped file is untouched."""
         import test_offline
         roots = (gatelib.REPO/gate3.ROOTS).read_bytes()
-        program = b'\x7fELF' + os.urandom(5000) + roots + os.urandom(5000)
+        filler = bytes(range(1, 251))*20        # fixed: the faults below set one byte to 'X' and one to zero
+        program = b'\x7fELF' + filler + roots + filler
         root = self.dir/'rootfs'
         test_offline.write(root, 'usr/bin/osi-edge', program, 0o755)
         test_offline.make_image(root, self.dir/'image')
