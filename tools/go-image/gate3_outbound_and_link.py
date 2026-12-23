@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Gate 3: an unlinked gateway calls nobody but its time servers; then link and one command.
 
+Between the two it asks a tailscaled without a login for its state, which the
+image's login script waits for.
+
 Every frame of the guest's network card is captured by the emulator. The link
 goes over HTTPS to cloud_server.py on this host, with a certificate made for
 this run.
 """
+import contextlib
 from datetime import datetime, timezone
 import hashlib
+import ipaddress
 from pathlib import Path
 import re
 import secrets
@@ -26,6 +31,10 @@ CONTROL_ADDRESS, CONTROL_NAME = '198.51.100.9', 'gate-control.invalid'
 CONTROL_CALLS = (f'TCP connection to {CONTROL_ADDRESS}:80', f'name lookup {CONTROL_NAME} at {capture.RESOLVER}')
 TEST_BINARY = '/root/osi-edge.GATE-TEST-CERTIFICATE'
 SCOPE = 'a clean unlinked gateway without a weather location and without a pending support request'
+# The line of the image's usr/libexec/osi-tailscale-login.sh.
+TAILSCALE_STATE = "tailscale status --json 2>/dev/null | jsonfilter -e '@.BackendState' 2>/dev/null"
+TAILSCALED = '/usr/sbin/tailscaled'
+TAILSCALED_STATE = '/etc/tailscale/tailscaled.state'     # the default of the image's etc/init.d/tailscale
 
 
 def capturing(base):
@@ -70,7 +79,7 @@ uci commit network
 
 
 def outbound(gate, vm, seconds):
-    """Boot the prepared gateway, watch it, judge every boot's capture."""
+    """Watch the prepared gateway and judge every boot's capture; (time servers, frames judged of this boot)."""
     clean = sql(vm, 'clean state', """SELECT (SELECT count(*) FROM sync_link_state WHERE linked=1)||'/'||
 (SELECT count(*) FROM irrigation_zones WHERE latitude IS NOT NULL OR longitude IS NOT NULL)||'/'||
 (SELECT count(*) FROM improvement_requests WHERE local_status='QUEUED')""")
@@ -87,7 +96,8 @@ def outbound(gate, vm, seconds):
     before = len(capture.frames(vm.net_capture()))
     # The proof that the capture sees what it is there to see.
     ask(vm, 'outbound control', f'curl -s -m 4 http://{CONTROL_ADDRESS}/ ; curl -s -m 8 http://{CONTROL_NAME}/', 60)
-    control = capture.sent(vm.net_capture(), names, first=before)
+    judged = len(capture.frames(vm.net_capture()))
+    control = capture.sent(vm.net_capture(), names, first=before, last=judged)
     # Each call may show up several times: curl's connection and lookup are sent again
     # when nobody answers. Both targets are reserved names that no program uses.
     if not all(control['outbound'].pop(call, 0) for call in CONTROL_CALLS):
@@ -107,6 +117,75 @@ def outbound(gate, vm, seconds):
     gate.fact('time sync attempts', timed)
     gate.check('the unlinked gateway tries to reach nothing but its time servers', not found,
                '; '.join(f'{text} ({n}x)' for text, n in sorted(found.items())[:12]))
+    return names, judged
+
+
+def of_tailscale(text, servers):
+    """Is this one of the calls tailscaled 1.80.3 makes without a login?
+
+    Its log upload looks up one name and, when nobody answers, asks the relay
+    servers compiled into it (logpolicy.go, dnsfallback.go); it also asks the
+    router for a port mapping (portmapper.go). A lookup of its login server is
+    not among them.
+    """
+    relay = re.fullmatch(r'TCP connection to (\S+):443', text)
+    return (text == f'name lookup log.tailscale.com at {capture.RESOLVER}'
+            or re.fullmatch(r'UDP \d+ to 192\.0\.2\.2:5351', text) is not None
+            or relay is not None and relay[1] in servers)
+
+
+def tailscale(gate, vm, names, judged):
+    """The state of a tailscaled without a login; only after outbound(), which judges the image as it is.
+
+    The image keeps Tailscale off on a blank card, so it is started here. An
+    image that runs it from the start gets no allowance for its calls.
+    """
+    runs = ask(vm, 'tailscaled runs', 'pidof tailscaled || /etc/init.d/tailscale enabled')[0] == 0
+    gate.fact('tailscaled runs on a gateway without a login', 'yes' if runs else 'no')
+    servers, start = set(), None
+    if not runs:
+        listed = ask(vm, 'relay servers', f"""tr '\\000' '\\n' <{TAILSCALED} |
+grep -oE '"IPv[46]": *"[0-9a-fA-F.:]+"' | cut -d'"' -f4 | sort -u""", 120)[1].split()
+        for address in listed:
+            with contextlib.suppress(ValueError):
+                servers.add(str(ipaddress.ip_address(address)))
+        if not servers:
+            raise NotJudged(f'no relay server found in {TAILSCALED}, so its calls cannot be told from others')
+        start = len(capture.frames(vm.net_capture()))
+        used = must(vm, 'start tailscaled',
+                    f'[ ! -e {TAILSCALED_STATE} ] || echo used; /etc/init.d/tailscale start >/dev/null', 90)
+        gate.allow('agreed', 'the harness started tailscaled to ask for its state, after the outbound check was judged, '
+                             'and stopped it again')
+    state = ask(vm, 'tailscale state', f"""n=0
+while :; do
+    state=$({TAILSCALE_STATE})
+    case "$state" in '' | NoState) ;; *) break ;; esac
+    n=$((n + 1)); [ "$n" -lt 150 ] || break
+    sleep 2
+done
+printf '<%s>\\n' "$state" """, 1200)[1]
+    gate.check('the state of Tailscale without a login is the bare word NeedsLogin', state == '<NeedsLogin>', state)
+    if not runs:
+        # procd ends the program after the stop script has returned. A state file means a used card to the image.
+        must(vm, 'stop tailscaled', f"""/etc/init.d/tailscale stop || exit 1
+n=0
+while pidof tailscaled >/dev/null; do
+    n=$((n + 1)); [ "$n" -lt 60 ] || exit 1
+    sleep 1
+done
+{'' if used else f'rm -f {TAILSCALED_STATE}'}""", 120)
+
+    # Up to the start every call counts, also one that looks like Tailscale's.
+    other = {text if runs else f'before the start: {text}': n for text, n in
+             capture.sent(vm.net_capture(), names, first=judged, last=start)['outbound'].items()}
+    if not runs:
+        theirs = {}
+        for text, n in capture.sent(vm.net_capture(), names, first=start)['outbound'].items():
+            (theirs if of_tailscale(text, servers) else other)[text] = n
+        gate.fact('calls of the tailscaled the harness started', theirs)
+        gate.fact('relay servers compiled into tailscaled', len(servers))
+    gate.check('nothing else tries to reach anybody during the Tailscale check', not other,
+               '; '.join(f'{text} ({n}x)' for text, n in sorted(other.items())[:12]))
 
 
 def certificate_patch(binary, roots, authority):
@@ -240,7 +319,7 @@ def judge(gate, vm, cloud, seconds, trust_server=None):
     gatelib.reboot(vm)
     if not gatelib.wait_api(vm) or ask(vm, 'provisioned', gatelib.PROVISIONED)[0]:
         raise NotJudged('ChirpStack is not provisioned after one restart; see gate 2')
-    outbound(gate, vm, seconds)
+    tailscale(gate, vm, *outbound(gate, vm, seconds))
     password = secrets.token_urlsafe(18)
     if http(vm, 'account', 'POST', '/auth/register', {'username': USER, 'password': password})[0] != 201 \
             or not login(vm, password):

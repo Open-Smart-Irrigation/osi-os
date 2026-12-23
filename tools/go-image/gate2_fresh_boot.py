@@ -2,10 +2,11 @@
 """Gate 2: a blank card, in the order a farmer meets it.
 
 First boot without a radio and its own storage restart; dashboard and first
-account before ChirpStack is provisioned; radio switched on as the settings
-page does it; one restart, which completes the provisioning; one simulated
-uplink stored.
+account before ChirpStack is provisioned; no LuCI page that flashes or resets
+the gateway; radio switched on as the settings page does it; one restart,
+which completes the provisioning; one simulated uplink stored.
 """
+import json
 import re
 import secrets
 import sys
@@ -20,6 +21,10 @@ EARLY_SENSOR = 'A840410000000003'
 MAX_RESTARTS = 2
 SEED = 'file:/rom/usr/share/db/farming.db?immutable=1'
 ENV_FILE = '/srv/node-red/.chirpstack.env'
+LUCI = 'https://127.0.0.1/cgi-bin/luci'
+LUCI_COOKIES = '/tmp/osi-gate-luci'
+FLASH_PAGE, OTHER_PAGE = 'admin/system/flash', 'admin/system/reboot'
+NO_FLASH = '/usr/share/luci/menu.d/zz-osi-no-flash-page.json'
 # The thirteen ids of edge/go/internal/provision/fresh_catalog.go:
 # UCI option -> (ChirpStack table, name of its row).
 IDS = {
@@ -107,6 +112,74 @@ def dashboard(gate, vm, password):
         return False
     me = http(vm, 'me', 'GET', '/api/me', auth=True, show=False)[0]
     return gate.check('the login is accepted by the API', me == 200, me)
+
+
+def luci_page(vm, label, page):
+    """(HTTP status, the view the page loads or LuCI's line that it has no such page).
+
+    The page itself carries the session's token, so it stays out of the serial log.
+    """
+    out = ask(vm, label, f"""umask 077
+curl -sk --max-time 90 -b {LUCI_COOKIES} -o /tmp/osi-gate-reply -w '%{{http_code}}' {LUCI}/{page}; echo
+grep -oE "instantiateView\\('[^']*'\\)|No page is registered at '[^']*'" /tmp/osi-gate-reply
+rm -f /tmp/osi-gate-reply""", 120)[1]
+    status, _, text = out.partition('\n')
+    return status, text.strip()
+
+
+def luci_entries(menu, above=''):
+    """{address: action} of what LuCI serves with this login.
+
+    LuCI hands out hidden entries too, marked "satisfied": false. It answers no
+    request at or below one (dispatcher.uc, resolve_page), and its own menu
+    leaves them out (ui.js, getChildren).
+    """
+    out = {}
+    for name, node in (menu.get('children') or {}).items():
+        if node.get('satisfied') is not False:
+            out[above + name] = json.dumps(node.get('action'))
+            out |= luci_entries(node, f'{above}{name}/')
+    return out
+
+
+def flash_page(gate, vm):
+    """LuCI's "Backup / Flash Firmware" flashes or resets the gateway; both lose the farm data."""
+    names = 'LuCI does not serve the page that flashes or resets the gateway', 'the LuCI menu does not offer that page'
+    # root has no password in the image; LuCI answers a good login with a redirect and a cookie.
+    login_status, _, cookie = ask(vm, 'luci login', f"""umask 077
+rm -f {LUCI_COOKIES}
+code=$(curl -sk --max-time 90 -c {LUCI_COOKIES} -o /dev/null -w '%{{http_code}}' -d luci_username=root -d luci_password= {LUCI}/)
+echo "$code"
+if [ "$code" = 302 ] && grep -q sysauth {LUCI_COOKIES}; then echo cookie; else rm -f {LUCI_COOKIES}; fi""", 120)[1].partition('\n')
+    if (login_status, cookie.strip()) != ('302', 'cookie'):
+        for name in names:
+            gate.cannot_judge(name, f'the login to LuCI failed: HTTP {login_status}')
+        return
+    there = ask(vm, 'no flash file', f'[ -s {NO_FLASH} ]')[0] == 0
+    why = '' if there else f'; the image has no {NO_FLASH}, the file that hides the page (added with da784e87e)'
+
+    control = luci_page(vm, 'luci reboot page', OTHER_PAGE)
+    status, text = luci_page(vm, 'luci flash page', FLASH_PAGE)
+    if control != ('200', "instantiateView('system/reboot')"):
+        gate.cannot_judge(names[0], f'the same login does not get {OTHER_PAGE} either: {control}')
+    elif status == '200' or (status, text) == ('404', f"No page is registered at '/{FLASH_PAGE}'"):
+        gate.check(names[0], status == '404', f'HTTP {status} {text}{why}')
+    else:
+        gate.cannot_judge(names[0], f'neither the page nor "no such page": HTTP {status} {text}')
+
+    raw = ask(vm, 'luci menu', f'curl -sk --max-time 90 -b {LUCI_COOKIES} {LUCI}/admin/menu; rm -f {LUCI_COOKIES}', 120)[1]
+    try:
+        entries = luci_entries(json.loads(raw))
+    except (ValueError, AttributeError) as error:
+        gate.cannot_judge(names[1], f'the menu is not readable: {error}')
+        return
+    if OTHER_PAGE not in entries:
+        gate.cannot_judge(names[1], f'the menu of the same login does not offer {OTHER_PAGE} either')
+        return
+    # Under its own address or under another one that leads to it, however the path is written. LuCI names the
+    # work "flash" in its view, its old controller and its permissions.
+    leads = [address for address, action in entries.items() if re.search('flash|sysupgrade', address + action, re.I)]
+    gate.check(names[1], not leads, ', '.join(leads) + why if leads else f'{len(entries)} other entries')
 
 
 def radio_and_restarts(gate, vm, password, region):
@@ -238,7 +311,9 @@ def judge(gate, vm, override=False, first_boot=gatelib.first_boot, send=uplink):
     password = secrets.token_urlsafe(18)
     region = gatelib.radio_region(gate.board)
     growth(gate, vm, first_boot(vm))
-    if not dashboard(gate, vm, password) or not radio_and_restarts(gate, vm, password, region):
+    usable = dashboard(gate, vm, password)
+    flash_page(gate, vm)
+    if not usable or not radio_and_restarts(gate, vm, password, region):
         return
     provisioned_content(gate, vm)
     if gate.check('the first account can log in after provisioning', login(vm, password)):

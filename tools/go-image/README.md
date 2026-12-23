@@ -13,9 +13,9 @@ The exit status is 0 only when all seven gates passed on the unchanged image. It
 |---|---|---|
 | 1 Zero-Node | `gate1_zero_node.py` | none, reads the root filesystem |
 | extra: names on the card sheet | `check_card_sheet.py` | none |
-| 2 Fresh boot | `gate2_fresh_boot.py` | blank card up to one stored uplink |
+| 2 Fresh boot | `gate2_fresh_boot.py` | blank card up to one stored uplink; LuCI without its flash and reset page |
 | extra: card sizes | `check_card_sizes.py` | first and second boot on three sizes of card |
-| 3 Outbound connections and link | `gate3_outbound_and_link.py` | blank card, then the test server |
+| 3 Outbound connections and link | `gate3_outbound_and_link.py` | blank card, the state of Tailscale, then the test server |
 | 4 Card import | not written, waits for the import design | |
 | 5 to 7 | `gate5_timers.py`, `gate6_interrupted_command.py`, `gate7_power_cut.py` | |
 
@@ -69,11 +69,21 @@ Both are off by default.
 
 `--rewrite-profile-region` (gate 2) moves the ChirpStack profiles to US915, for an emulator built before the EU868 calibration was added. It is a deviation, so the gate ends with exit 3 at best. It goes away with that emulator.
 
-`--trust-test-server` (gate 3) links with a copy of `osi-edge` in which one compiled-in certificate is exchanged for the test authority. The program trusts no other source of certificates, so without the option gate 3 checks the refusal and cannot judge the link. The copy has its own name and is bound over the program until the guest stops; the shipped file stays unchanged. A byte comparison has to show that both files have the same length and differ only at the place of that certificate, and the result has both hashes. This is the one agreed change.
+`--trust-test-server` (gate 3) links with a copy of `osi-edge` in which one compiled-in certificate is exchanged for the test authority. The program trusts no other source of certificates, so without the option gate 3 checks the refusal and cannot judge the link. The copy has its own name and is bound over the program until the guest stops; the shipped file stays unchanged. A byte comparison has to show that both files have the same length and differ only at the place of that certificate, and the result has both hashes. This is an agreed change.
 
 ## What gate 3 counts as an outbound attempt
 
 Every frame that does not carry one of the emulator's own hardware addresses, unless `capture.py` names it as harmless: ARP inside the closed network, DHCP, neighbour discovery, answers to the harness, a lookup of a configured time server at the resolver of the test network, and NTP to an address the image has configured. That resolver never answers, so a gateway with time server names sends no NTP packet at all. The scope is a clean gateway without a link, a weather location or a pending support request.
+
+## Tailscale in gate 3
+
+`osi-tailscale-login.sh` in the image waits for the bare word `NeedsLogin` from `tailscale status --json | jsonfilter -e '@.BackendState'`. Gate 3 runs the same line and accepts no other answer. Tailscale is off on a blank card, so the gate starts `tailscaled` itself, but only after it has judged the capture of the unlinked gateway, and stops it again. This is an agreed change too.
+
+The result lists the calls of that `tailscaled` as a fact. Only three kinds count as its own, all read in the source of 1.80.3: the lookup of `log.tailscale.com`, port 443 of the relay servers compiled into the program, and the port mapping request to the router. Any other call in that time is red, and so is one of these three before the start. An image that runs Tailscale from the start gets no allowance; the gate then asks for the state without starting anything.
+
+## LuCI's flash page in gate 2
+
+The page "Backup / Flash Firmware" flashes or resets the gateway, and both lose the farm data. The gate logs in to LuCI, asks for the page and reads the menu. The same login has to get the reboot page and its menu entry, otherwise the check is not judged. LuCI's menu data still holds the hidden entry, marked `"satisfied": false`; its own menu leaves such entries out, and so does the gate. An image built before `da784e87e` lacks the file that hides the page and is red here.
 
 ## The emulator
 

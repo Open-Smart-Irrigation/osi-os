@@ -6,6 +6,7 @@ leave it unjudged. The test server is the real one, over HTTPS.
 import contextlib
 import hashlib
 import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
@@ -16,6 +17,7 @@ import ssl
 import struct
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -53,6 +55,20 @@ for _name in gate2.IDS:
     GOOD2[f'uci {_name}'] = GOOD2[f'env {_name}'] = IDS[_name]
 GOOD2['chirpstack ids'] = '\n'.join(f'{table}/{row}={IDS[name].replace("-", "")}'
                                     for name, (table, row) in gate2.IDS.items())
+VIEW = "200\ninstantiateView('%s')"
+NO_PAGE = "404\nNo page is registered at '/admin/system/flash'"
+
+
+def menu_data(**entries):
+    """LuCI's menu with these pages below admin/system: name -> satisfied."""
+    pages = {name: {'satisfied': on, 'title': name, 'action': {'type': 'view', 'path': f'system/{name}'}}
+             for name, on in entries.items()}
+    return json.dumps({'children': {'admin': {'satisfied': True, 'children': {
+        'system': {'satisfied': True, 'action': {'type': 'firstchild'}, 'children': pages}}}}})
+
+
+GOOD2 |= {'luci login': '302\ncookie', 'no flash file': '', 'luci reboot page': VIEW % 'system/reboot',
+          'luci flash page': NO_PAGE, 'luci menu': menu_data(reboot=True, flash=False)}
 
 
 def sent_body(script):
@@ -188,6 +204,8 @@ class Gate2(Case):
             'uci profile_strega_gen2': ('', 'thirteen ChirpStack ids'),
             'env profile_uc512': ('', 'thirteen ChirpStack ids'),
             'env app_sensors': (UUID, 'thirteen ChirpStack ids'),
+            'luci flash page': (VIEW % 'system/flash', 'does not serve the page'),
+            'luci menu': (menu_data(reboot=True, flash=True), 'does not offer that page'),
             'chirpstack ids': (GOOD2['chirpstack ids'].replace('LoRain=', 'LoRain 2='), 'thirteen ChirpStack ids'),
         }
         for label, (answer, name) in wrong.items():
@@ -196,6 +214,9 @@ class Gate2(Case):
                 self.assertEqual(self.result['exit'], 1)
                 self.assertEqual(len(self.red), 1, self.red)
                 self.assertIn(name, self.red[0])
+        checks = len(self.result['checks'])
+        self.run2(**{'luci flash page': VIEW % 'system/flash'})
+        self.assertEqual(len(self.result['checks']), checks)  # the page does not stop the gate
         self.run2(grew=False)
         self.assertEqual(self.result['exit'], 1)
         self.run2(**{'first account': '500\n{}'})
@@ -252,6 +273,60 @@ class Gate2(Case):
         for path in gate.out.rglob('*'):
             if path.is_file():
                 self.assertNotIn(b'SECRET', path.read_bytes())
+
+    # ---- the page that flashes or resets the gateway
+
+    def luci(self, **options):
+        with Luci(self.dir, **options) as luci:
+            self.gate(lambda g: gate2.flash_page(g, luci.shell))
+            self.assertEqual([p.name for p in luci.folder.glob('osi-gate*')], [])
+        self.assertNotIn('SESSION', json.dumps(self.result) + ''.join(luci.shell.outputs))
+        return self.result['exit'], len(self.red), len(self.open)
+
+    def test_the_flash_page_is_gone(self):
+        self.assertEqual(self.luci(), (0, 0, 0), self.result)
+        self.assertEqual(len(self.result['checks']), 2)
+
+    def test_without_the_new_file_the_flash_page_is_red(self):
+        self.assertEqual(self.luci(hidden=False), (1, 2, 0))
+        for check in self.result['checks']:
+            self.assertIn(f'the image has no {gate2.NO_FLASH}', check['detail'])
+        # The file is there, but a later one shows the page again, or another entry leads to it.
+        again = {'admin/system/flash': {'depends': {}}}
+        self.assertEqual(self.luci(extra=again), (1, 2, 0))
+        self.assertNotIn('the image has no', json.dumps(self.result))
+        other = {'admin/system/firmware': {'title': 'F', 'action': {'type': 'view', 'path': 'system/flash'}, 'depends': {}}}
+        self.assertEqual(self.luci(extra=other), (1, 1, 0))
+        self.assertIn('admin/system/firmware', self.result['checks'][1]['detail'])
+
+    def test_a_menu_entry_without_satisfied_is_present(self):
+        menu = json.loads(menu_data(reboot=True, flash=True))
+        pages = menu['children']['admin']['children']['system']['children']
+        del pages['flash']['satisfied']
+        self.run2(**{'luci menu': json.dumps(menu)})
+        self.assertEqual((self.result['exit'], len(self.red)), (1, 1), self.result)
+        self.assertIn('does not offer that page', self.red[0])
+
+    def test_a_failed_login_is_no_hidden_page(self):
+        for hidden in (True, False):
+            # Another password, a login that keeps no session, and one whose session ends at once.
+            for change in ({'password': 'set'}, {'cookie': False}, {'expired': True}):
+                with self.subTest(change, hidden=hidden):
+                    self.assertEqual(self.luci(hidden=hidden, **change), (2, 0, 2), self.result)
+        # A login that may not see the reboot page may not see the flash page either.
+        self.assertEqual(self.luci(groups=['luci-base']), (2, 0, 2))
+
+    def test_unclear_answers_of_luci_are_not_judged(self):
+        for label, answer in (('luci flash page', '403\n'), ('luci flash page', '500\n'), ('luci flash page', '000\n'),
+                              ('luci flash page', '404\n'), ('luci reboot page', '404\n'), ('luci login', '000\n'),
+                              ('luci login', '403\ncookie'), ('luci menu', ''), ('luci menu', '[]'),
+                              ('luci menu', menu_data(flash=False))):
+            with self.subTest(label, answer=answer):
+                self.run2(**{label: answer})
+                self.assertEqual((self.result['exit'], self.red), (2, []))
+        # 200 without a view that is known is a page all the same.
+        self.run2(**{'luci flash page': '200\n'})
+        self.assertEqual(self.result['exit'], 1)
 
     # ---- the uplink
 
@@ -332,6 +407,100 @@ class Gate2(Case):
                 self.assertEqual(len(self.red), 1, self.red)
                 self.assertIn(red, self.red[0])
         self.assertEqual(self.uplink(region='EU868', window='persistent log unreadable'), 2)
+
+
+class Luci:
+    """LuCI on this host, as far as the gate asks it: dispatcher.uc of the image in short.
+
+    The menu comes from files in name order, a later one changes an entry of an
+    earlier one, and the page that hides the flash page is the image's own file.
+    """
+    FILES = {'luci-base.json': {'admin': {'action': {'type': 'firstchild'}},
+                                'admin/system': {'title': 'System', 'action': {'type': 'firstchild'}}},
+             'luci-mod-system.json': {f'admin/system/{name}': {
+                 'title': name, 'action': {'type': 'view', 'path': f'system/{name}'},
+                 'depends': {'acl': [f'luci-mod-system-{name}']}} for name in ('flash', 'reboot')}}
+
+    def __init__(self, folder, hidden=True, extra=None, password='', cookie=True, expired=False,
+                 groups=('luci-mod-system-flash', 'luci-mod-system-reboot')):
+        self.folder = Path(tempfile.mkdtemp(dir=folder))
+        self.password, self.cookie, self.expired, self.groups = password, cookie, expired, groups
+        menu = self.folder/'menu.d'
+        menu.mkdir()
+        for name, text in {**self.FILES, **({'zzz.json': extra} if extra else {})}.items():
+            (menu/name).write_text(json.dumps(text))
+        if hidden:
+            shipped = gatelib.REPO/f'conf/full_raspberrypi_bcm27xx_bcm2712/files{gate2.NO_FLASH}'
+            (menu/shipped.name).write_bytes(shipped.read_bytes())
+        self.menu = menu
+
+    def tree(self, groups=None):
+        """The menu; with groups, what a session with these rights gets of it."""
+        root = {'children': {}}
+        for file in sorted(self.menu.iterdir()):
+            for address, spec in json.loads(file.read_text()).items():
+                node = root
+                for part in address.split('/'):
+                    node = node.setdefault('children', {}).setdefault(part, {'satisfied': True})
+                node.update(spec)
+                absent = [p for p, kind in spec.get('depends', {}).get('fs', {}).items() if kind == 'absent']
+                node['satisfied'] = not any(os.path.exists(p) for p in absent)
+
+        def rights(node):
+            if set(node.get('depends', {}).get('acl', [])) - set(groups):
+                node['satisfied'] = False
+            for child in node.get('children', {}).values():
+                rights(child)
+        if groups is not None:
+            rights(root)
+        return root
+
+    def answer(self, method, path, body, cookie):
+        """(status, headers, text) for one request below /cgi-bin/luci."""
+        session = 'sysauth_https=SESSION' in cookie and not self.expired
+        if path == '/admin/menu':
+            return 200, {}, json.dumps(self.tree(self.groups if session else ()))
+        if not session:
+            if method == 'POST' and body == f'luci_username=root&luci_password={self.password}':
+                return 302, {'Set-Cookie': 'sysauth_https=SESSION; path=/cgi-bin/luci; HttpOnly'} if self.cookie else {}, ''
+            return 403, {'X-LuCI-Login-Required': 'yes'}, '<html>Authorization Required'
+        node = self.tree()
+        for part in path.strip('/').split('/'):
+            node = node.get('children', {}).get(part, {})
+            node = node if node.get('satisfied') else {}
+        if set(node.get('depends', {}).get('acl', [])) - set(self.groups):
+            return 403, {}, ''
+        if node.get('action', {}).get('type') == 'view':
+            return 200, {}, f"<html>token: 'SESSION'\nui.instantiateView('{node['action']['path']}');\n"
+        return 404, {}, f"<html>SESSION<p>No page is registered at '{path}'.\n"
+
+    def __enter__(self):
+        luci = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def reply(self):
+                body = self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode()
+                status, headers, text = luci.answer(self.command, self.path.removeprefix('/cgi-bin/luci'), body,
+                                                    self.headers.get('Cookie', ''))
+                self.send_response(status)
+                for name, value in {**headers, 'Content-Length': str(len(text))}.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(text.encode())
+            do_GET = do_POST = reply
+
+            def log_message(self, *_):
+                pass
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
+        self.shell = HostShell(self.folder, **{
+            'https://127.0.0.1/cgi-bin': f'http://127.0.0.1:{self.server.server_port}/cgi-bin',
+            str(Path(gate2.NO_FLASH).parent): self.menu})
+        return self
+
+    def __exit__(self, *_):
+        self.server.shutdown()
+        self.server.server_close()
 
 
 class CardSizes(Case):
@@ -478,6 +647,7 @@ class Gate3(Case):
         calls = {
             'name': lookup('log.example.com'), 'name elsewhere': lookup('0.openwrt.pool.ntp.org.example', '203.0.113.1'),
             'Tailscale log server': lookup('log.tailscale.com'),
+            'cloud broker by name': lookup('broker.example.com'), 'cloud broker': tcp(ME, '203.0.113.7', 8883, 2),
             'time server name at another resolver': lookup('0.openwrt.pool.ntp.org', '203.0.113.1'),
             'TCP': syn, 'UDP': udp(ME, '203.0.113.7', 3478), 'TCP without a start': tcp(ME, '203.0.113.7', 443, 0x18),
             'NTP to a server nobody named': udp(ME, '203.0.113.7', 123, NTP),
@@ -507,6 +677,70 @@ class Gate3(Case):
         self.assertEqual(self.outbound(control=CONTROL[:1]), 2)
         self.assertEqual(self.outbound(**{'default route': ''}), 2)
         self.assertEqual(self.outbound(**{'clean state': '0/1/0'}), 2)
+
+    RELAY = '104.248.8.210'
+    THEIRS = [lookup('log.tailscale.com'), tcp(ME, RELAY, 443, 2), udp(ME, '192.0.2.2', 5351)]
+
+    def tailscale(self, state='NeedsLogin', runs=False, calls=THEIRS, before=(), **changes):
+        vm = StandInGuest({'clean state': '0/0/0', 'time servers': TIME, 'watch': '', 'default route': 'default',
+                           'tailscaled runs': '7' if runs else (1, ''), 'relay servers': self.RELAY,
+                           'tailscale state': f'<{state}>', 'stop tailscaled': ''} | changes, self.dir)
+        pcap(vm.net_capture(), QUIET)
+
+        def late(frames, answer=''):
+            return lambda _: pcap(vm.net_capture(), frames, 'ab') or answer
+        vm.answers['outbound control'] = late(CONTROL)
+        vm.answers['tailscaled runs'] = lambda _, a=vm.answers['tailscaled runs']: late(before)(_) or a
+        vm.answers.setdefault('start tailscaled', late([*calls, QUIET[1]]))
+        self.gate(lambda g: gate3.tailscale(g, vm, *gate3.outbound(g, vm, 1)))
+        self.steps = [label for label, _ in vm.scripts]
+        return self.result['exit']
+
+    def test_tailscale_without_a_login(self):
+        self.assertEqual(self.tailscale(), 0, self.result)
+        self.assertEqual(self.result['facts']['calls of the tailscaled the harness started'],
+                         {'name lookup log.tailscale.com at 192.0.2.3': 1, 'TCP connection to 104.248.8.210:443': 1,
+                          'UDP 5000 to 192.0.2.2:5351': 1})
+        self.assertEqual([a['kind'] for a in self.result['allowed_changes']], ['agreed'])
+        self.assertLess(self.steps.index('outbound control'), self.steps.index('start tailscaled'))
+
+    def test_any_other_state_is_red(self):
+        for state in ('"NeedsLogin"', "'NeedsLogin'", '', 'NoState', 'Running', 'Stopped', 'needslogin', 'NeedsLogin\nx'):
+            for runs in (False, True):
+                with self.subTest(state, runs=runs):
+                    self.assertEqual(self.tailscale(state=state, runs=runs, calls=()), 1)
+                    self.assertEqual(len(self.red), 1)
+                    self.assertIn('bare word NeedsLogin', self.red[0])
+
+    def test_tailscale_excuses_nobody_else(self):
+        name = 'nothing else tries to reach anybody during the Tailscale check'
+        for text, frame in {
+                'its login server': lookup('controlplane.tailscale.com'), 'a longer name': lookup('log.tailscale.com.example'),
+                'the log server at another resolver': lookup('log.tailscale.com', '203.0.113.1'),
+                'another address': tcp(ME, '203.0.113.7', 443, 2), 'a relay at another port': tcp(ME, self.RELAY, 80, 2),
+                'another port of the router': udp(ME, '192.0.2.2', 1900), 'port mapping elsewhere': udp(ME, '203.0.113.7', 5351),
+                'the farm cloud': lookup('cloud.example.com')}.items():
+            with self.subTest(text):
+                self.assertEqual((self.tailscale(calls=[*self.THEIRS, frame]), self.red), (1, [name]))
+        # Its own calls before it was started by the harness, or in an image that runs it anyway.
+        for frame in self.THEIRS:
+            self.assertEqual((self.tailscale(before=[frame]), self.red), (1, [name]))
+            self.assertIn('before the start: ', self.result['checks'][-1]['detail'])
+            self.assertEqual((self.tailscale(before=[frame], runs=True), self.red), (1, [name]))
+
+    def test_tailscale_not_judged(self):
+        for change in ({'relay servers': ''}, {'relay servers': 'no.address 1.2.3'}, {'start tailscaled': (1, '')},
+                       {'stop tailscaled': (1, '')}):
+            with self.subTest(change):
+                self.assertEqual((self.tailscale(**change), self.red), (2, []), self.result)
+        # A word that only looks like an address is left out.
+        self.assertEqual(self.tailscale(**{'relay servers': f'1.2.3\n{self.RELAY}'}), 0, self.result)
+        self.assertEqual(self.result['facts']['relay servers compiled into tailscaled'], 1)
+
+    def test_tailscale_that_runs_from_the_start(self):
+        self.assertEqual(self.tailscale(runs=True), 0)
+        self.assertNotIn('start tailscaled', self.steps)
+        self.assertEqual(self.result['allowed_changes'], [])
 
     def test_certificate_patch(self):
         roots = (gatelib.REPO/gate3.ROOTS).read_bytes()
@@ -647,7 +881,7 @@ class HostShell:
     API_WAIT_SECONDS = 1
 
     def __init__(self, folder, **moved):
-        self.folder, self.moved = folder, {'/tmp/osi-gate': f'{folder}/osi-gate', **moved}
+        self.folder, self.moved, self.outputs = folder, {'/tmp/osi-gate': f'{folder}/osi-gate', **moved}, []
         (folder/'bin').mkdir()
 
     def tool(self, name, text):
@@ -659,6 +893,7 @@ class HostShell:
             script = script.replace(old, str(new))
         done = subprocess.run(['sh', '-c', script], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                               timeout=timeout, env={**os.environ, 'PATH': f'{self.folder}/bin:{os.environ["PATH"]}'})
+        self.outputs.append(done.stdout)
         return done.returncode, done.stdout.strip()
 
 
@@ -693,6 +928,49 @@ class Scripts(Case):
         self.assertFalse(gatelib.wait_until(vm, 'c', gatelib.IDENTITY_SETTLED, 1, 1))
         vm.tool('uci', 'echo authoritative\n')
         self.assertTrue(gatelib.wait_until(vm, 'd', gatelib.IDENTITY_SETTLED, 1, 1))
+
+    def test_tailscale_state(self):
+        """The gate's own loop, with stand-ins for tailscale and jsonfilter as the image has them."""
+        login = gatelib.REPO/'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/libexec/osi-tailscale-login.sh'
+        self.assertIn(f'$({gate3.TAILSCALE_STATE})', login.read_text())
+        binary = self.dir/'tailscaled'
+        binary.write_bytes(b'\x7fELF\0\0"IPv4": "203.0.113.9",\n\0{\n"IPv4":  "104.248.8.210",\n"IPv6": "2604:A880:0::1"\n}\0'
+                           b'"IPv4": "1.2.3"')
+        stored, runs = self.dir/'tailscaled.state', self.dir/'runs'
+        vm = HostShell(self.dir, **{gate3.TAILSCALED: binary, gate3.TAILSCALED_STATE: stored,
+                                    '/etc/init.d/tailscale': f'{self.dir}/bin/init-tailscale'})
+        # The program ends two looks after the stop, as under procd.
+        vm.tool('init-tailscale', f"""case "$1" in
+enabled) exit 1 ;;
+start) touch {stored}; echo 9 >{runs}; echo cleaned up ;;
+stop) echo 2 >{runs} ;;
+esac
+""")
+        vm.tool('pidof', f"""[ -s {runs} ] || exit 1
+n=$(cat {runs})
+if [ $n = 0 ]; then rm {runs}; exit 1; fi
+[ $n = 9 ] || echo $((n - 1)) >{runs}
+""")
+        vm.boots, vm.net_capture = 1, lambda boot=None: self.dir/'net.pcap'
+        vm.tool('sleep', f'echo "$@" >>{self.dir}/slept\n')
+        vm.tool('tailscale', f"""[ "$*" = 'status --json' ] || exit 9
+n=$(wc -l <{self.dir}/slept)
+if [ $n = 0 ]; then exit 1; fi
+if [ $n = 1 ]; then echo '{{"BackendState":"NoState"}}'; else cat {self.dir}/state; fi
+""")
+        vm.tool('jsonfilter', """[ "$*" = '-e @.BackendState' ] && sed -n 's/.*"BackendState":"\\(.*\\)".*/\\1/p'\n""")
+        calls = [tcp(ME, '203.0.113.9', 443, 2), tcp(ME, '104.248.8.210', 443, 2)]
+        for state, end in (('NeedsLogin', 0), ('\\"NeedsLogin\\"', 1), ('NeedsLogin ', 1), ('Running', 1), ('', 1)):
+            with self.subTest(state):
+                (self.dir/'slept').write_text('')
+                (self.dir/'state').write_text(f'{{"BackendState":"{state}"}}\n')
+                pcap(self.dir/'net.pcap', calls)
+                self.gate(lambda g: gate3.tailscale(g, vm, set(), len(calls)))
+                self.assertEqual((self.result['exit'], self.open), (end, []), self.result)
+                self.assertEqual(self.result['facts']['relay servers compiled into tailscaled'], 3)
+                # Two looks for the state, or all of them, and two more until the program has ended.
+                self.assertEqual(len((self.dir/'slept').read_text().split()), 149 + 2 if state == '' else 2 + 2)
+                self.assertFalse(runs.exists() or stored.exists())
 
     def test_radio_settings(self):
         vm = HostShell(self.dir, **{'/dev/spidev*': '/dev/null'})
