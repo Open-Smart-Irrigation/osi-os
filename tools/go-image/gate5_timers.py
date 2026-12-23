@@ -150,7 +150,8 @@ TIMERS = (
           'UPDATE users SET server_sync_token_expires_at=NULL WHERE server_sync_token IS NOT NULL;', linked=True),
 )
 
-# The zone and devices most stages refer to.
+# The zone and devices most stages refer to. gateway_timezone is the guest's own zone on purpose: osi-edge
+# runs the 06:00 check in a newly saved zone only after one check in the old one (daily_zone.go).
 COMMON_STAGE = f"""
 INSERT OR REPLACE INTO app_settings(key,value) VALUES('gateway_timezone','UTC');
 INSERT INTO irrigation_zones(name,user_id,zone_uuid,timezone,latitude,longitude,weather_source)
