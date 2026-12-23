@@ -13,7 +13,7 @@ The exit status is 0 only when all seven gates passed on the unchanged image. It
 |---|---|---|
 | 1 Zero-Node | `gate1_zero_node.py` | none, reads the root filesystem |
 | extra: names on the card sheet | `check_card_sheet.py` | none |
-| 2 Fresh boot | `gate2_fresh_boot.py` | blank card up to one stored uplink |
+| 2 Fresh boot | `gate2_fresh_boot.py` | blank card up to one stored uplink; LuCI without its flash and reset page |
 | extra: card sizes | `check_card_sizes.py` | first and second boot on three sizes of card |
 | 3 Outbound connections and link | `gate3_outbound_and_link.py` | blank card, then the test server |
 | 4 Card import | not written, waits for the import design | |
@@ -74,6 +74,10 @@ Both are off by default.
 ## What gate 3 counts as an outbound attempt
 
 Every frame that does not carry one of the emulator's own hardware addresses, unless `capture.py` names it as harmless: ARP inside the closed network, DHCP, neighbour discovery, answers to the harness, a lookup of a configured time server at the resolver of the test network, and NTP to an address the image has configured. That resolver never answers, so a gateway with time server names sends no NTP packet at all. The scope is a clean gateway without a link, a weather location or a pending support request.
+
+## LuCI's flash page in gate 2
+
+The page "Backup / Flash Firmware" flashes or resets the gateway, and both lose the farm data. The gate logs in to LuCI, asks for the page and reads the menu. The same login has to get the reboot page and its menu entry, otherwise the check is not judged. LuCI's menu data still holds the hidden entry, marked `"satisfied": false`; its own menu leaves such entries out, and so does the gate. An image built before `da784e87e` lacks the file that hides the page and is red here.
 
 ## The emulator
 
