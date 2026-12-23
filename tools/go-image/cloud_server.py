@@ -7,6 +7,7 @@ loopback only; the guest reaches it as https://192.0.2.100 through relay.py.
 """
 import base64
 import ctypes
+import ctypes.util
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -45,7 +46,7 @@ CRYPT = threading.Lock()
 def bcrypt(text, salt):
     """The host's crypt(), which keeps its answer in one static buffer; '' when it refuses."""
     with CRYPT:
-        crypt = ctypes.CDLL('libcrypt.so.2').crypt
+        crypt = ctypes.CDLL(ctypes.util.find_library('crypt') or 'libcrypt.so.2').crypt
         crypt.restype = ctypes.c_char_p
         out = (crypt(text.encode(), salt.encode()) or b'').decode()
     return out if out.startswith('$2') else ''
