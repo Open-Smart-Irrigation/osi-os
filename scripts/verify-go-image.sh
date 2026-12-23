@@ -142,7 +142,13 @@ check_source() {
 	else
 		fail 'source: Rust recipe' "$RUST_PATCH does not make --locked the default"
 	fi
-	n=$(grep -nE 'RUST_PKG_LOCKED|--locked' "$source"/feeds/chirpstack-openwrt-feed/chirpstack/*/Makefile)
+	# A patch nobody recorded could change any recipe, this one included.
+	n=$(for path in "$source"/feed-patches/packages/*.patch; do
+		grep -qF "sha256 is \`$(sha256sum <"$path" | cut -c1-64)\`" "$source/feed-patches/packages/SOURCE.txt" || echo "${path##*/}"
+	done)
+	[ -z "$n" ] && ok 'source: SOURCE.txt has the sha256 of every feed patch' ||
+		fail 'source: feed patches' "not as recorded in SOURCE.txt: $(printf '%s' "$n" | tr '\n' ' ')"
+	n=$(grep -nE 'RUST_PKG_LOCKED|CARGO_PKG_ARGS|--locked' "$source"/feeds/chirpstack-openwrt-feed/chirpstack/*/Makefile 2>&1)
 	[ -z "$n" ] && ok 'source: no ChirpStack package changes the recipe'\''s --locked' ||
 		fail 'source: ChirpStack --locked' "$(printf '%s' "$n" | head -3 | tr '\n' ';')"
 	for profile in $PROFILES; do
