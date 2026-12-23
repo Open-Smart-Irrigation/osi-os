@@ -67,6 +67,10 @@ class Rules(GateCase):
             self.assertEqual(self.judged([answer(result)], frames), [self.FRAMES])
             self.assertEqual(self.judged([answer(result)], frames, answer(result)), [self.FRAMES])
 
+    def test_control_a_status_that_does_not_belong_to_the_result(self):
+        for status, result, frames in (('NACKED', 'APPLIED', ONE), ('ACKED', 'REJECTED_PERMANENT', [])):
+            self.assertEqual(self.judged([answer(result, status=status)], frames), [self.FRAMES])
+
     def test_control_uncertain_although_the_outcome_was_stored(self):
         self.assertEqual(self.judged([answer()], ONE, answer()), [self.FRAMES])
 
