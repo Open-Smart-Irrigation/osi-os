@@ -79,6 +79,7 @@ NODE_AWK='FNR == 1 && /^#!/ && /(\/|[[:space:]])node([[:space:]]|$)/ { print FNR
 		if (rest ~ /^[[:space:]]*(exec[[:space:]]+)?node([[:space:]]|$)/) { print FNR ":" $0; next }
 	}
 }'
+NO_FLASH=usr/share/luci/menu.d/zz-osi-no-flash-page.json
 checks=0
 failed=0
 
@@ -161,6 +162,10 @@ check_source() {
 	else
 		fail 'source: overlay codecs' "$OVERLAY/usr/share/node-red is missing"
 	fi
+	# LuCI shows a page only when its condition holds, and "/" is never absent.
+	[ "$(tr -d ' \t\n' <"$OVERLAY/$NO_FLASH" 2>/dev/null)" = '{"admin/system/flash":{"depends":{"fs":{"/":"absent"}}}}' ] &&
+		ok 'source: the LuCI flash and reset page has a condition that never holds' ||
+		fail 'source: LuCI flash page' "$NO_FLASH is missing or says something else"
 	n=$(node_lines "$OVERLAY/etc/init.d/osi-bootstrap" "$OVERLAY/etc/uci-defaults/95_osi_bootstrap_enable" | wc -l)
 	[ "$n" = 0 ] && ok 'source: the first-boot caller and its one-shot do not run node' ||
 		fail 'source: first-boot caller' "$(node_lines "$OVERLAY/etc/init.d/osi-bootstrap" "$OVERLAY/etc/uci-defaults/95_osi_bootstrap_enable" | head -3 | tr '\n' ';')"
@@ -297,6 +302,19 @@ check_rootfs() {
 		[ ! -e "$rootfs/$path" ] || fail 'rootfs: file that must not ship' "$path is present"
 	done
 	pass
+	# The LuCI page that flashes or resets the gateway would lose the farm data.
+	# LuCI reads the menu files in name order, and the last one to name a page
+	# decides whether it is shown. Lua controllers come after all of them.
+	cmp -s "$OVERLAY/$NO_FLASH" "$rootfs/$NO_FLASH" &&
+		ok 'rootfs: the file that hides the LuCI flash page is there' ||
+		fail 'rootfs: LuCI flash page' "$NO_FLASH differs or is missing"
+	n=$(cd "$rootfs/${NO_FLASH%/*}" 2>/dev/null && grep -l 'admin/system/flash' -- *.json | tail -1)
+	[ "$n" = "${NO_FLASH##*/}" ] && ok 'rootfs: no later menu file shows the LuCI flash page again' ||
+		fail 'rootfs: LuCI flash page' "${n:-no menu file} decides about it"
+	n=$(grep -rlE 'system/flash"' "$rootfs/usr/share/luci/menu.d" 2>/dev/null | sed 's|.*/||' | grep -vxE 'luci-mod-system\.json|zz-osi-no-flash-page\.json')
+	[ -z "$n" ] && [ -z "$(grep -rl 'flash' "$rootfs/usr/lib/lua/luci/controller" 2>/dev/null)" ] &&
+		ok 'rootfs: no other LuCI menu entry leads to the flash page' ||
+		fail 'rootfs: LuCI flash page' "another entry leads to it: $n"
 	# The version, and ChirpStack itself
 	grep -qx 'set osi-server.cloud.firmware_version=1.0.0' "$rootfs/etc/uci-defaults/96_osi_server_config" 2>/dev/null &&
 		ok 'rootfs: firmware_version is 1.0.0' || fail 'rootfs: firmware_version' 'not 1.0.0 in 96_osi_server_config'

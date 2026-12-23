@@ -35,6 +35,7 @@ chmod 755 "$work/bin/go"
 export PATH="$work/bin:$host_path"
 
 OVERLAY=conf/full_raspberrypi_bcm27xx_bcm2712/files
+MENU=usr/share/luci/menu.d
 GUI=feeds/chirpstack-openwrt-feed/apps/node-red/files/gui
 SQLITE='	$(call Build/Compile/Cargo,chirpstack,--locked --no-default-features --features sqlite)'
 
@@ -64,6 +65,8 @@ make_source() {
 	printf '%s\n' '#!/bin/sh /etc/rc.common' 'provision_fresh() { :; }' >"$1/edge/package/files/etc/init.d/osi-edge"
 	printf '%s\n' 'export const decode = () => 1;' >"$1/$OVERLAY/usr/share/node-red/codecs/a_decoder.js"
 	printf '%s\n' 'export const decode = () => 2;' >"$1/$OVERLAY/usr/share/node-red/codecs/b_decoder.js"
+	mkdir -p "$1/$OVERLAY/$MENU"
+	cp "$REPO/$OVERLAY/$MENU/zz-osi-no-flash-page.json" "$1/$OVERLAY/$MENU/"
 	printf '%s\n' '#!/bin/sh /etc/rc.common' 'START=99' 'start() {' '	"$EDGE" provision_fresh' '}' \
 		>"$1/$OVERLAY/etc/init.d/osi-bootstrap"
 	printf '%s\n' '#!/bin/sh' '"$root/etc/init.d/osi-bootstrap" enable || exit 1' \
@@ -93,6 +96,10 @@ make_rootfs() {
 	chmod 755 "$r/usr/lib/node-red" "$r/usr/lib/node-red/gui" "$r/usr/lib/node-red/gui/assets"
 	chmod 644 "$r/usr/lib/node-red/gui/index.html" "$r/usr/lib/node-red/gui/assets/app.js"
 	chmod 700 "$r/srv/node-red"
+	mkdir -p "$r/$MENU"
+	cp "$s/$OVERLAY/$MENU/zz-osi-no-flash-page.json" "$r/$MENU/"
+	printf '%s\n' '{"admin/system/flash":{"action":{"type":"view","path":"system/flash"},"depends":{"acl":["luci-mod-system-flash"]}}}' \
+		>"$r/$MENU/luci-mod-system.json"
 	: >"$r/etc/rc.d/S99osi-bootstrap"
 	: >"$r/etc/rc.d/S99osi-edge"
 	cp "$s/$OVERLAY/etc/init.d/osi-bootstrap" "$r/etc/init.d/osi-bootstrap"
@@ -191,6 +198,11 @@ case_defect source-line-twice 1 'source: chirpstack sqlite line' 'printf "%s\n%s
 case_defect source-line-unlocked 1 'source: chirpstack sqlite line' 'printf "%s\n" "$(printf "%s" "$SQLITE" | sed "s/--locked //")" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
 case_defect source-profile-node 1 'source: bcm2711 node packages' 'printf "CONFIG_PACKAGE_node=y\n" >>"$repo/conf/full_raspberrypi_bcm27xx_bcm2711/.config"'
 case_defect source-profile-no-edge 1 'source: bcm2712 osi-edge' 'sed -i "/CONFIG_PACKAGE_osi-edge=y/d" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
+case_defect flash-page-shown 1 'rootfs: LuCI flash page' 'rm "$rootfs/$MENU/zz-osi-no-flash-page.json"'
+case_defect flash-page-shown-later 1 'rootfs: LuCI flash page' 'cp "$rootfs/$MENU/luci-mod-system.json" "$rootfs/$MENU/zzz-other.json"'
+case_defect flash-page-by-another-entry 1 'rootfs: LuCI flash page' 'sed "s#admin/system/flash#admin/system/firmware#" "$rootfs/$MENU/luci-mod-system.json" >"$rootfs/$MENU/luci-app-x.json"'
+case_defect flash-page-lua 1 'rootfs: LuCI flash page' 'mkdir -p "$rootfs/usr/lib/lua/luci/controller"; echo flash >"$rootfs/usr/lib/lua/luci/controller/x.lua"'
+case_defect source-flash-page-condition 1 'source: LuCI flash page' 'for f in "$repo/$OVERLAY/$MENU" "$rootfs/$MENU"; do sed -i "s/absent/directory/" "$f/zz-osi-no-flash-page.json"; done'
 case_defect source-overlay-keeps-node 1 'source: overlay' ': >"$repo/$OVERLAY/usr/share/flows.json"'
 case_defect source-overlay-node-red-extra 1 'source: overlay node-red' 'mkdir -p "$repo/$OVERLAY/usr/share/node-red/nodes"; : >"$repo/$OVERLAY/usr/share/node-red/nodes/n.js"'
 case_defect source-caller-runs-node 1 'source: first-boot caller' 'printf "node /a.js\n" >>"$repo/$OVERLAY/etc/uci-defaults/95_osi_bootstrap_enable"'

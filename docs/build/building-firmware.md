@@ -305,9 +305,15 @@ All paths are from the repository root. Every command below runs inside the 1.0 
    sh scripts/verify-go-image.sh --source . --rootfs <root-bcm27xx directory under openwrt/build_dir> --goarch arm64
    ```
 
+### Updating a gateway that runs 1.0
+
+There is no tested way yet to update a 1.0 gateway in place. `sysupgrade` does not keep `/data/db`, so it loses the farm data, and it is not supported on any 1.0 gateway, moved from 0.9 or new. `deploy.sh` does not work from this branch.
+
+The image therefore hides LuCI's page "Backup / Flash Firmware" with `usr/share/luci/menu.d/zz-osi-no-flash-page.json`. LuCI reads the menu files in name order, and the last entry for a page decides. "Perform reset", which would erase the farm data too, was on that page. So were the download and the restore of the settings backup; they are gone from LuCI with it. The commands `sysupgrade` and `firstboot` still work over SSH. `verify-go-image.sh --rootfs` checks the built image for all of this.
+
 ### Known red on foundation/1.0, and why
 
-Up to 2026-12-21 no workflow had run on `foundation/1.0` or `edge/rewrite`. Since then a push to `foundation/1.0` starts the hygiene scan (`doc-hygiene.yml`) and nothing else. The triggers of the other 20 workflows name only `main`, `master` and one old release branch, and a pull request into these branches starts nothing at all. The list below was measured by hand on 2026-12-21, at `dda592c6`, by running each step of the 21 workflows on a workstation. Of 367 steps, 238 fail because of what this branch is, 96 pass, 2 could not run there, and 31 were left out (package installs, pull-request steps, browsers, other shells).
+Up to 2026-12-21 no workflow had run on `foundation/1.0` or `edge/rewrite`. Since then a push to `foundation/1.0` starts the hygiene scan (`doc-hygiene.yml`), the GUI checks (`typecheck.yml`, `ui-core.yml`, `history-uplot-core.yml`) and the tests of the image's gates and first-boot scripts (`go-image.yml`). The triggers of the other workflows name only `main`, `master` and one old release branch, and a pull request into these branches starts nothing at all. The list below was measured by hand on 2026-12-21, at `dda592c6`, by running each step of the 21 workflows on a workstation. Of 367 steps, 238 fail because of what this branch is, 96 pass, 2 could not run there, and 31 were left out (package installs, pull-request steps, browsers, other shells).
 
 **Red by design, 226 steps.** The Pi 5 overlay carries no Node payload, and the Pi 4 image of 1.0 is `bcm2711`, whose `files/` is a link to the Pi 5's. Nobody fixes these by copying files into `bcm2709`.
 
