@@ -21,7 +21,9 @@ function findOnHost(name) {
   throw new Error(`no ${name} on this host`);
 }
 
-for (const profile of ['full_raspberrypi_bcm27xx_bcm2712', 'full_raspberrypi_bcm27xx_bcm2709']) {
+// 1.0 (bcm2712, bcm2711) logs in through osi-tailscale-login instead; its test is
+// scripts/tailscale-off-without-login.test.sh.
+for (const profile of ['full_raspberrypi_bcm27xx_bcm2709']) {
   test(`${profile}: the join key keeps every letter and loses only its whitespace`, () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-tailscale-init-'));
     try {
