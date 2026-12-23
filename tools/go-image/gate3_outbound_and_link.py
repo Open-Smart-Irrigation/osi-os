@@ -8,6 +8,7 @@ Every frame of the guest's network card is captured by the emulator. The link
 goes over HTTPS to cloud_server.py on this host, with a certificate made for
 this run.
 """
+import contextlib
 from datetime import datetime, timezone
 import hashlib
 import ipaddress
@@ -33,6 +34,7 @@ SCOPE = 'a clean unlinked gateway without a weather location and without a pendi
 # The line of the image's usr/libexec/osi-tailscale-login.sh.
 TAILSCALE_STATE = "tailscale status --json 2>/dev/null | jsonfilter -e '@.BackendState' 2>/dev/null"
 TAILSCALED = '/usr/sbin/tailscaled'
+TAILSCALED_STATE = '/etc/tailscale/tailscaled.state'     # the default of the image's etc/init.d/tailscale
 
 
 def capturing(base):
@@ -132,21 +134,25 @@ def of_tailscale(text, servers):
             or relay is not None and relay[1] in servers)
 
 
-def tailscale(gate, vm, names, judged, seconds=60):
+def tailscale(gate, vm, names, judged):
     """The state of a tailscaled without a login; only after outbound(), which judges the image as it is.
 
     The image keeps Tailscale off on a blank card, so it is started here. An
     image that runs it from the start gets no allowance for its calls.
     """
-    runs = ask(vm, 'tailscaled runs', 'pidof tailscaled')[0] == 0
+    runs = ask(vm, 'tailscaled runs', 'pidof tailscaled || /etc/init.d/tailscale enabled')[0] == 0
     gate.fact('tailscaled runs on a gateway without a login', 'yes' if runs else 'no')
     servers, start = set(), None
     if not runs:
         listed = ask(vm, 'relay servers', f"""tr '\\000' '\\n' <{TAILSCALED} |
-grep -oE '"IPv[46]": ?"[0-9a-f.:]+"' | cut -d'"' -f4 | sort -u""", 120)[1].split()
-        servers = {str(ipaddress.ip_address(a)) for a in listed}
+grep -oE '"IPv[46]": *"[0-9a-fA-F.:]+"' | cut -d'"' -f4 | sort -u""", 120)[1].split()
+        for address in listed:
+            with contextlib.suppress(ValueError):
+                servers.add(str(ipaddress.ip_address(address)))
+        if not servers:
+            raise NotJudged(f'no relay server found in {TAILSCALED}, so its calls cannot be told from others')
         start = len(capture.frames(vm.net_capture()))
-        ask(vm, 'start tailscaled', '/etc/init.d/tailscale start', 90)
+        used = must(vm, 'start tailscaled', f'[ ! -e {TAILSCALED_STATE} ] || echo used; /etc/init.d/tailscale start', 90)
         gate.allow('agreed', 'the harness started tailscaled to ask for its state, after the outbound check was judged, '
                              'and stopped it again')
     state = ask(vm, 'tailscale state', f"""n=0
@@ -156,10 +162,17 @@ while :; do
     n=$((n + 1)); [ "$n" -lt 150 ] || break
     sleep 2
 done
-printf '%s\\n' "$state" """, 1200)[1]
-    gate.check('the state of Tailscale without a login is the bare word NeedsLogin', state == 'NeedsLogin', repr(state))
+printf '<%s>\\n' "$state" """, 1200)[1]
+    gate.check('the state of Tailscale without a login is the bare word NeedsLogin', state == '<NeedsLogin>', state)
     if not runs:
-        ask(vm, 'tailscale traffic', f'sleep {seconds}; /etc/init.d/tailscale stop', seconds + 120)
+        # procd ends the program after the stop script has returned. A state file means a used card to the image.
+        must(vm, 'stop tailscaled', f"""/etc/init.d/tailscale stop || exit 1
+n=0
+while pidof tailscaled >/dev/null; do
+    n=$((n + 1)); [ "$n" -lt 60 ] || exit 1
+    sleep 1
+done
+{'' if used else f'rm -f {TAILSCALED_STATE}'}""", 120)
 
     # Up to the start every call counts, also one that looks like Tailscale's.
     other = {text if runs else f'before the start: {text}': n for text, n in

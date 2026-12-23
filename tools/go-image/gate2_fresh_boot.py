@@ -136,7 +136,7 @@ def luci_entries(menu, above=''):
     """
     out = {}
     for name, node in (menu.get('children') or {}).items():
-        if node.get('satisfied') is True:
+        if node.get('satisfied') is not False:
             out[above + name] = json.dumps(node.get('action'))
             out |= luci_entries(node, f'{above}{name}/')
     return out
@@ -148,8 +148,9 @@ def flash_page(gate, vm):
     # root has no password in the image; LuCI answers a good login with a redirect and a cookie.
     login_status, _, cookie = ask(vm, 'luci login', f"""umask 077
 rm -f {LUCI_COOKIES}
-curl -sk --max-time 90 -c {LUCI_COOKIES} -o /dev/null -w '%{{http_code}}' -d luci_username=root -d luci_password= {LUCI}/; echo
-if grep -q sysauth {LUCI_COOKIES}; then echo cookie; else rm -f {LUCI_COOKIES}; fi""", 120)[1].partition('\n')
+code=$(curl -sk --max-time 90 -c {LUCI_COOKIES} -o /dev/null -w '%{{http_code}}' -d luci_username=root -d luci_password= {LUCI}/)
+echo "$code"
+if [ "$code" = 302 ] && grep -q sysauth {LUCI_COOKIES}; then echo cookie; else rm -f {LUCI_COOKIES}; fi""", 120)[1].partition('\n')
     if (login_status, cookie.strip()) != ('302', 'cookie'):
         for name in names:
             gate.cannot_judge(name, f'the login to LuCI failed: HTTP {login_status}')
@@ -175,8 +176,9 @@ if grep -q sysauth {LUCI_COOKIES}; then echo cookie; else rm -f {LUCI_COOKIES}; 
     if OTHER_PAGE not in entries:
         gate.cannot_judge(names[1], f'the menu of the same login does not offer {OTHER_PAGE} either')
         return
-    # Under its own address or under another one that leads to it.
-    leads = [address for address, action in entries.items() if address == FLASH_PAGE or 'system/flash' in action]
+    # Under its own address or under another one that leads to it, however the path is written. LuCI names the
+    # work "flash" in its view, its old controller and its permissions.
+    leads = [address for address, action in entries.items() if re.search('flash|sysupgrade', address + action, re.I)]
     gate.check(names[1], not leads, ', '.join(leads) + why if leads else f'{len(entries)} other entries')
 
 

@@ -299,6 +299,14 @@ class Gate2(Case):
         self.assertEqual(self.luci(extra=other), (1, 1, 0))
         self.assertIn('admin/system/firmware', self.result['checks'][1]['detail'])
 
+    def test_a_menu_entry_without_satisfied_is_present(self):
+        menu = json.loads(menu_data(reboot=True, flash=True))
+        pages = menu['children']['admin']['children']['system']['children']
+        del pages['flash']['satisfied']
+        self.run2(**{'luci menu': json.dumps(menu)})
+        self.assertEqual((self.result['exit'], len(self.red)), (1, 1), self.result)
+        self.assertIn('does not offer that page', self.red[0])
+
     def test_a_failed_login_is_no_hidden_page(self):
         for hidden in (True, False):
             # Another password, a login that keeps no session, and one whose session ends at once.
@@ -639,6 +647,7 @@ class Gate3(Case):
         calls = {
             'name': lookup('log.example.com'), 'name elsewhere': lookup('0.openwrt.pool.ntp.org.example', '203.0.113.1'),
             'Tailscale log server': lookup('log.tailscale.com'),
+            'cloud broker by name': lookup('broker.example.com'), 'cloud broker': tcp(ME, '203.0.113.7', 8883, 2),
             'time server name at another resolver': lookup('0.openwrt.pool.ntp.org', '203.0.113.1'),
             'TCP': syn, 'UDP': udp(ME, '203.0.113.7', 3478), 'TCP without a start': tcp(ME, '203.0.113.7', 443, 0x18),
             'NTP to a server nobody named': udp(ME, '203.0.113.7', 123, NTP),
@@ -675,14 +684,14 @@ class Gate3(Case):
     def tailscale(self, state='NeedsLogin', runs=False, calls=THEIRS, before=(), **changes):
         vm = StandInGuest({'clean state': '0/0/0', 'time servers': TIME, 'watch': '', 'default route': 'default',
                            'tailscaled runs': '7' if runs else (1, ''), 'relay servers': self.RELAY,
-                           'tailscale state': state, 'tailscale traffic': ''} | changes, self.dir)
+                           'tailscale state': f'<{state}>', 'stop tailscaled': ''} | changes, self.dir)
         pcap(vm.net_capture(), QUIET)
 
         def late(frames, answer=''):
             return lambda _: pcap(vm.net_capture(), frames, 'ab') or answer
         vm.answers['outbound control'] = late(CONTROL)
         vm.answers['tailscaled runs'] = lambda _, a=vm.answers['tailscaled runs']: late(before)(_) or a
-        vm.answers['start tailscaled'] = late([*calls, QUIET[1]])
+        vm.answers.setdefault('start tailscaled', late([*calls, QUIET[1]]))
         self.gate(lambda g: gate3.tailscale(g, vm, *gate3.outbound(g, vm, 1)))
         self.steps = [label for label, _ in vm.scripts]
         return self.result['exit']
@@ -718,7 +727,15 @@ class Gate3(Case):
             self.assertEqual((self.tailscale(before=[frame]), self.red), (1, [name]))
             self.assertIn('before the start: ', self.result['checks'][-1]['detail'])
             self.assertEqual((self.tailscale(before=[frame], runs=True), self.red), (1, [name]))
-        self.assertEqual((self.tailscale(**{'relay servers': ''}), self.red), (1, [name]))
+
+    def test_tailscale_not_judged(self):
+        for change in ({'relay servers': ''}, {'relay servers': 'no.address 1.2.3'}, {'start tailscaled': (1, '')},
+                       {'stop tailscaled': (1, '')}):
+            with self.subTest(change):
+                self.assertEqual((self.tailscale(**change), self.red), (2, []), self.result)
+        # A word that only looks like an address is left out.
+        self.assertEqual(self.tailscale(**{'relay servers': f'1.2.3\n{self.RELAY}'}), 0, self.result)
+        self.assertEqual(self.result['facts']['relay servers compiled into tailscaled'], 1)
 
     def test_tailscale_that_runs_from_the_start(self):
         self.assertEqual(self.tailscale(runs=True), 0)
@@ -917,10 +934,24 @@ class Scripts(Case):
         login = gatelib.REPO/'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/libexec/osi-tailscale-login.sh'
         self.assertIn(f'$({gate3.TAILSCALE_STATE})', login.read_text())
         binary = self.dir/'tailscaled'
-        binary.write_bytes(b'\x7fELF\0\0"IPv4": "203.0.113.9",\n\0{\n"IPv4": "104.248.8.210",\n"IPv6": "2604:a880:0::1"\n}\0')
-        vm = HostShell(self.dir, **{gate3.TAILSCALED: binary, '/etc/init.d/tailscale': 'true'})
+        binary.write_bytes(b'\x7fELF\0\0"IPv4": "203.0.113.9",\n\0{\n"IPv4":  "104.248.8.210",\n"IPv6": "2604:A880:0::1"\n}\0'
+                           b'"IPv4": "1.2.3"')
+        stored, runs = self.dir/'tailscaled.state', self.dir/'runs'
+        vm = HostShell(self.dir, **{gate3.TAILSCALED: binary, gate3.TAILSCALED_STATE: stored,
+                                    '/etc/init.d/tailscale': f'{self.dir}/bin/init-tailscale'})
+        # The program ends two looks after the stop, as under procd.
+        vm.tool('init-tailscale', f"""case "$1" in
+enabled) exit 1 ;;
+start) touch {stored}; echo 9 >{runs} ;;
+stop) echo 2 >{runs} ;;
+esac
+""")
+        vm.tool('pidof', f"""[ -s {runs} ] || exit 1
+n=$(cat {runs})
+if [ $n = 0 ]; then rm {runs}; exit 1; fi
+[ $n = 9 ] || echo $((n - 1)) >{runs}
+""")
         vm.boots, vm.net_capture = 1, lambda boot=None: self.dir/'net.pcap'
-        vm.tool('pidof', 'exit 1\n')
         vm.tool('sleep', f'echo "$@" >>{self.dir}/slept\n')
         vm.tool('tailscale', f"""[ "$*" = 'status --json' ] || exit 9
 n=$(wc -l <{self.dir}/slept)
@@ -929,7 +960,7 @@ if [ $n = 1 ]; then echo '{{"BackendState":"NoState"}}'; else cat {self.dir}/sta
 """)
         vm.tool('jsonfilter', """[ "$*" = '-e @.BackendState' ] && sed -n 's/.*"BackendState":"\\(.*\\)".*/\\1/p'\n""")
         calls = [tcp(ME, '203.0.113.9', 443, 2), tcp(ME, '104.248.8.210', 443, 2)]
-        for state, end in (('NeedsLogin', 0), ('\\"NeedsLogin\\"', 1), ('Running', 1), ('', 1)):
+        for state, end in (('NeedsLogin', 0), ('\\"NeedsLogin\\"', 1), ('NeedsLogin ', 1), ('Running', 1), ('', 1)):
             with self.subTest(state):
                 (self.dir/'slept').write_text('')
                 (self.dir/'state').write_text(f'{{"BackendState":"{state}"}}\n')
@@ -937,7 +968,9 @@ if [ $n = 1 ]; then echo '{{"BackendState":"NoState"}}'; else cat {self.dir}/sta
                 self.gate(lambda g: gate3.tailscale(g, vm, set(), len(calls)))
                 self.assertEqual((self.result['exit'], self.open), (end, []), self.result)
                 self.assertEqual(self.result['facts']['relay servers compiled into tailscaled'], 3)
-                self.assertEqual(len((self.dir/'slept').read_text().split()), 150 if state == '' else 3)
+                # Two looks for the state, or all of them, and two more until the program has ended.
+                self.assertEqual(len((self.dir/'slept').read_text().split()), 149 + 2 if state == '' else 2 + 2)
+                self.assertFalse(runs.exists() or stored.exists())
 
     def test_radio_settings(self):
         vm = HostShell(self.dir, **{'/dev/spidev*': '/dev/null'})
