@@ -8,11 +8,19 @@ offline Linux computer with Python 3.11 or later.
 the tool on the card of a real gateway before a trial on spare cards and a host
 approval are recorded.
 
+**This revision accepts no target image.** The release team has yet to verify
+a complete image and its matching computer program. A checksum you supply
+cannot authorize a different build.
+
 ## Before you start
 
 - Clear the valve programs and stop the services on the running 0.9 gateway
   first. The tool refuses a card with watering work left on it.
-- Use a write-blocked reader for the old card, and turn automount off.
+- Use a write-blocked reader for the old card and turn automount off. Leave
+  both cards in place throughout. Use a Linux host with disk sequence numbers
+  and keep the source image in a private folder.
+- Once a replacement has been confirmed, never reuse the old card for another
+  transfer. The valves may now hold programs missing from the old copy.
 - Install `e2fsck` and `mkfs.ext4`. A card with an F2FS overlay also needs
   `fsck.f2fs` and the F2FS kernel module.
 - Decompress the 1.0 image for the board: `bcm2712` for a Pi 5, `bcm2711` for a Pi 4.
@@ -42,7 +50,7 @@ and erase the card first with a separate command. There is no override.
 | `--ack-loracloud ID` | The old card has a LoraCloud integration. ChirpStack in 1.0 deletes it. Repeat for each application |
 | `--valve-exceptions FILE` | A valve could not be cleared and an approved `water_shut` exception exists. JSON list in the form of the import manifest |
 
-Exit code 0 means that the new card was read back and can boot. Exit code 1 prints
+Exit code 0 means the card passed the host checks. It still needs a boot test. Exit code 1 prints
 one line, `OSI_IMPORT REFUSED <code>`; do not use the new card. The reason is in
 `report.txt` in the work folder. That file can name devices and networks, so keep
 it private. After a refusal or a stop, start again with a new work folder. An
@@ -51,17 +59,20 @@ existing image of the old card is used again if it still equals the card.
 ## What it does
 
 1. It proves that both cards are whole, unused disks and sets the old one read-only.
-2. It images the old card and works on copies of that image. The old card is never
+2. It matches the uncompressed image and the computer program to one reviewed
+   entry in `accepted-release.json`. It checks the startup guards and the
+   gateway program in the image against the hashes in that entry.
+3. It images the old card and works on copies of that image. The old card is never
    mounted.
-3. It checks the release, ChirpStack, the saved IDs and the network settings, and
+4. It checks the release, ChirpStack, the saved IDs and the network settings, and
    stages the files for the new card.
-4. `osi-edge provision check-copy` checks the staged files. Up to here the new card
+5. `osi-edge provision check-copy` checks the staged files. Up to here the new card
    is unchanged.
-5. It erases sector 0 of the new card, writes the image, the two hold files, the
+6. It erases sector 0 of the new card, writes the image, the two hold files, the
    data and, last of the data, the manifest.
-6. It reads the card back, runs `check-copy` on it, and compares the old card with
+7. It reads the card back, runs `check-copy` on it, and compares the old card with
    its image again.
-7. It writes sector 0. Before this step the card has no partition table.
+8. It writes sector 0. Before this step the card has no partition table.
 
 `accepted-release.json` names the one 0.9 release that is accepted. Before 0.9 is
 published under another commit, compare the schema and `flows.json` again and

@@ -6,5 +6,6 @@
     "ec43625ea99685a6": { "clientid": "device_${DEVICE_EUI}" },
     "agroscope-mqtt-broker": { "broker": "127.0.0.1", "port": "1883" }
   },
-  "lastMigration": 86
+  "lastMigration": 86,
+  "targets": []
 }

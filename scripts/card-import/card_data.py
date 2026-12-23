@@ -568,6 +568,10 @@ def check_chirpstack(path, ids, acknowledged):
             db, 'SELECT id, supports_class_b, supports_class_c, supports_otaa, flush_queue_on_activate FROM device_profile')}
         require(all(row[1] == 0 for row in rows.values()), 'class_c_present', 'a profile supports Class C')
         require(all(row[0] == 0 for row in rows.values()), 'profile_unsafe', 'a profile supports Class B')
+        require(not _text(db, "SELECT 1 FROM device WHERE enabled_class IS NULL OR enabled_class <> 'A' LIMIT 1"),
+                'profile_unsafe', 'a device is outside Class A')
+        require(not _text(db, 'SELECT 1 FROM multicast_group_queue_item LIMIT 1'),
+                'water_pending', 'a multicast frame is queued')
         marks = ','.join('?' * len(apps))
         tenants = _text(db, f'SELECT tenant_id FROM application WHERE id IN ({marks})', *apps)
         require(len(set(apps)) == 3 and len(tenants) == 3 and len(set(tenants)) == 1 and tenants[0][0],
@@ -669,13 +673,18 @@ class Stage:
 def build_stage(source, old_image, new_image, stage, scratch, options, report):
     """Check the captured card and fill the stage. Every problem is a Refused."""
     release = json.loads(RELEASE_FILE.read_text())
+    db_entries = set(source.names('/data/db'))
+    for marker in ('osi-account-link-config.json', 'farming.db.osi-recovery',
+                   'farming.db.legacy-device-fk-repair.lock', 'farming.db.legacy-device-fk-writer-hold'):
+        require(marker not in db_entries, 'source_dirty', f'unfinished operation: {marker}')
     cloud = named(source.uci('osi-server'), 'cloud')
     require(cloud is not None, 'source_dirty', 'no osi-server.cloud section')
 
     farm, farm_rows = consolidate(source, '/data/db/farming.db', scratch / 'farm')
     check_release(source, cloud, farm, release)
     radio = radio_rows = None
-    if source.file('/data/db/radio.db'):
+    if 'radio.db' in db_entries:
+        source.file('/data/db/radio.db', required=True)
         radio, radio_rows = consolidate(source, '/data/db/radio.db', scratch / 'radio')
     chirpstack, chirpstack_rows = consolidate(source, '/srv/chirpstack/chirpstack.sqlite', scratch / 'chirpstack')
     board = board_fact(source, options.board_mac)
@@ -728,7 +737,12 @@ def _add_files(source, new_image, stage, cloud, report):
     for name in ('osi-server', 'chirpstack-concentratord', 'chirpstack-mqtt-forwarder'):
         stage.add_from(source, f'/etc/config/{name}', required=True)
     sections = source.uci('chirpstack')
-    if any(s.kind == 'api' and s.options.pop('secret', None) for s in sections):
+    removed = False
+    for section in sections:
+        if section.kind == 'api' and 'secret' in section.options:
+            del section.options['secret']
+            removed = True
+    if removed:
         report('ChirpStack: an API secret was left out; 1.0 creates its own')
         stage.add('/etc/config/chirpstack', format_uci(sections).encode())
     else:
@@ -761,6 +775,10 @@ def _add_files(source, new_image, stage, cloud, report):
     report(f'Media files copied: {count}')
     for path in ('/data/osi-sync', '/data/osi-sync-witness'):
         report(f'{path}: ' + ('left on the old card' if source.resolve(path) else 'not on the old card'))
+    for folder in ('/data', '/data/db'):
+        carried = {p[len(folder) + 1:].split('/')[0] for p in stage.paths if p.startswith(folder + '/')}
+        left = sorted(set(source.names(folder)) - carried)
+        report(f'Entries outside the copy list in {folder}: {left!r}')
     left = [n for n in source.names('/etc/config') if f'/etc/config/{n}' not in stage.paths]
     report('Configuration left on the old card: ' + ', '.join(left))
 

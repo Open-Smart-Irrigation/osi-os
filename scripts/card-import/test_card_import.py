@@ -287,7 +287,8 @@ class CardImportTest(unittest.TestCase):
             CREATE TABLE __diesel_schema_migrations(version VARCHAR(50) PRIMARY KEY);
             CREATE TABLE application(id TEXT PRIMARY KEY, tenant_id TEXT);
             CREATE TABLE application_integration(application_id TEXT, kind TEXT, PRIMARY KEY(application_id, kind));
-            CREATE TABLE device(dev_eui BLOB PRIMARY KEY, application_id TEXT, device_profile_id TEXT REFERENCES device_profile(id));
+            CREATE TABLE device(dev_eui BLOB PRIMARY KEY, application_id TEXT, device_profile_id TEXT REFERENCES device_profile(id), enabled_class TEXT DEFAULT 'A');
+            CREATE TABLE multicast_group_queue_item(id TEXT PRIMARY KEY);
             CREATE TABLE device_profile(id TEXT PRIMARY KEY, supports_class_b, supports_class_c, supports_otaa, flush_queue_on_activate);
             ''' + profiles + apps + migrations)
 
@@ -310,8 +311,23 @@ class CardImportTest(unittest.TestCase):
         (self.new_rom / 'etc/dropbear').mkdir(mode=0o700)
         self.image = write(self.root, 'new.img', disk(b'new rom', b'root=PARTUUID=x-02 rootwait\n', b'', 2 * MIB))
 
+        self.guards = {}
+        for path in ('/usr/libexec/osi-import-state.sh', '/etc/uci-defaults/00_osi_import_check',
+                     '/etc/init.d/osi-bootstrap', '/etc/init.d/osi-identityd', '/etc/init.d/osi-edge',
+                     '/etc/init.d/chirpstack', '/etc/init.d/chirpstack-concentratord',
+                     '/etc/init.d/chirpstack-mqtt-forwarder-slot1', '/usr/bin/osi-edge'):
+            file = write(self.new_rom, path, 'guarded synthetic ' + path)
+            self.guards[path] = card_data.file_sha256(file)
+
+    def pin_target(self):
+        release = json.loads(card_data.RELEASE_FILE.read_text())
+        release['targets'] = [{'imageSha256': card_data.file_sha256(self.image),
+                               'hostSha256': card_data.file_sha256(self.binary), 'files': self.guards}]
+        card_data.RELEASE_FILE.write_text(json.dumps(release))
+
     def edge(self, extra=''):
         self.binary = write(self.root, 'osi-edge', EDGE.format(python=sys.executable, log=str(self.log), extra=extra))
+        self.pin_target()
 
     def head(self, size=8 * MIB):
         with open(self.target, 'rb') as stream:
@@ -484,6 +500,69 @@ class CardImportTest(unittest.TestCase):
                 self.edge(extra)
                 self.refused_untouched('internal_error')
 
+    def assert_bad_release(self):
+        self.refused_untouched('source_release_mismatch')
+        self.assertFalse(self.log.exists(), 'ran a checker before verifying the release')
+
+    def test_release_no_guards(self):
+        for path in self.guards:
+            (self.new_rom / path[1:]).unlink()
+        self.assert_bad_release()
+
+    def test_release_partial_or_old(self):
+        for path in self.guards:
+            with self.subTest(path):
+                file = self.new_rom / path[1:]
+                original = file.read_bytes()
+                file.write_bytes(b'older build')
+                self.assert_bad_release()
+                file.unlink()
+                self.assert_bad_release()
+                file.write_bytes(original)
+
+    def test_release_unlisted_radio(self):
+        write(self.new_rom, '/etc/init.d/chirpstack-udp-forwarder-slot2', 'unguarded')
+        self.assert_bad_release()
+
+    def test_release_empty_or_incomplete_record(self):
+        p = card_data.RELEASE_FILE
+        data = json.loads(p.read_text())
+        entry = data['targets'][0]
+        for records in ([], [entry, entry], [{**entry, 'files': {}}]):
+            p.write_text(json.dumps({**data, 'targets': records}))
+            self.assert_bad_release()
+
+    def test_release_mixed_pair_with_matching_command_line_hashes(self):
+        p = card_data.RELEASE_FILE
+        data = json.loads(p.read_text())
+        entry = data['targets'][0]
+        data['targets'] = [{**entry, 'imageSha256': 'a' * 64}, {**entry, 'hostSha256': 'b' * 64}]
+        p.write_text(json.dumps(data))
+        self.assert_bad_release()
+
+    def test_release_complete(self):
+        self.assertEqual(self.run_tool(), '')
+        self.assertEqual(len(self.edge_calls()), 2)
+
+    def test_interrupted_source(self):
+        for name in ('osi-account-link-config.json', 'farming.db.osi-recovery',
+                     'farming.db.legacy-device-fk-repair.lock', 'farming.db.legacy-device-fk-writer-hold'):
+            with self.subTest(name):
+                marker = write(self.card, '/data/db/' + name, '')
+                self.refused_untouched('source_dirty')
+                marker.unlink()
+                marker.symlink_to('missing')
+                self.refused_untouched('source_dirty')
+                marker.unlink()
+
+    def test_radio_pending_or_class(self):
+        for value in ("'B'", "'C'", 'NULL'):
+            self.sql(self.chirpstack, f"INSERT INTO device VALUES (x'01','a','{IDS['PROFILE_KIWI']}',{value})")
+            self.refused_untouched('profile_unsafe')
+            self.sql(self.chirpstack, 'DELETE FROM device')
+        self.sql(self.chirpstack, "INSERT INTO multicast_group_queue_item VALUES ('q')")
+        self.refused_untouched('water_pending')
+
     def test_untrusted_inputs_refuse(self):
         for option in ('--osi-edge-sha256', '--target-image-sha256'):
             with self.subTest(option=option):
@@ -539,6 +618,30 @@ class CardImportTest(unittest.TestCase):
 
     # ---- the card write
 
+    def test_target_swapped_during_final_hash(self):
+        original = card_import.fresh_sha256
+        def swap(path):
+            if path == self.source and 'check_ext4' in self.host.events:
+                self.seed_target(self.source.read_bytes())
+            return original(path)
+        with mock.patch.object(card_import, 'fresh_sha256', swap):
+            self.assertEqual(self.run_tool(), 'internal_error')
+        self.assertEqual(self.head(), self.before)
+
+    def test_blank_target_replaced_at_readback(self):
+        def swap():
+            self.target.unlink()
+            self.seed_target(b'')
+        self.host.fail['check_ext4'] = swap
+        self.refused_unbootable('internal_error')
+
+    def test_retained_image_changed_during_readback(self):
+        def change():
+            with (self.root / 'old.img').open('r+b') as f:
+                f.write(b'x')
+        self.host.fail['check_ext4'] = change
+        self.refused_unbootable('source_changed')
+
     def test_interrupted_write_starts_again(self):
         for step in ('attach', 'make_ext4', 'mount_card', 'attach_ro', 'check_ext4'):
             with self.subTest(step=step):
@@ -551,11 +654,11 @@ class CardImportTest(unittest.TestCase):
     def test_read_back_difference(self):
         real, calls = card_import.write_back, []
 
-        def broken(card, offset, chunks):
+        def broken(card, offset, chunks, expected=None):
             if card != self.target:
-                return real(card, offset, chunks)
+                return real(card, offset, chunks, expected)
             calls.append(offset)
-            real(card, offset, chunks)
+            real(card, offset, chunks, expected)
             if len(calls) == self.bad:
                 raise Refused('write_verify_failed', 'differs')
         for self.bad in (1, 2, 3):  # empty sector 0, image, final sector 0
@@ -646,7 +749,7 @@ class CardImportTest(unittest.TestCase):
             (f"UPDATE device_profile SET flush_queue_on_activate=0 WHERE id='{kiwi}'", "UPDATE device_profile SET flush_queue_on_activate=1", 'profile_unsafe'),
             (f"UPDATE device_profile SET supports_otaa=0 WHERE id='{kiwi}'", "UPDATE device_profile SET supports_otaa=1", 'profile_unsafe'),
             ("INSERT INTO __diesel_schema_migrations VALUES ('20250605110620')", "DELETE FROM __diesel_schema_migrations WHERE version='20250605110620'", 'source_release_mismatch'),
-            ("INSERT INTO device VALUES (x'01','a','no such profile')", 'DELETE FROM device', 'integrity_failed'),
+            ("INSERT INTO device VALUES (x'01','a','no such profile','A')", 'DELETE FROM device', 'integrity_failed'),
         ):
             with self.subTest(change=change):
                 self.sql(self.chirpstack, change)
@@ -689,6 +792,28 @@ class CardImportTest(unittest.TestCase):
         self.extra = ['--board-mac', '00aabb']
         self.assertEqual(self.run_tool(), '')
         self.assertEqual(self.manifest()['boardFact'], {'macSuffix': '00AABB', 'source': 'operator'})
+
+    def test_all_api_secrets_removed(self):
+        write(self.card, '/etc/config/chirpstack', "config api\n option secret first\nconfig api\n option secret second\n")
+        self.assertEqual(self.run_tool(), '')
+        self.assertNotIn('secret', (self.new_card / 'upper/etc/config/chirpstack').read_text())
+
+    def test_duplicate_exception_key(self):
+        self.extra = ['--valve-exceptions', write(self.root, 'exceptions.json', '[{"kind":"one","kind":"two"}]')]
+        self.refused_untouched('internal_error')
+
+    def test_radio_dangling(self):
+        (self.card / 'data/db/radio.db').symlink_to('gone')
+        self.refused_untouched('source_dirty')
+
+    def test_missing_boot_word(self):
+        unmount = self.host.unmount
+        def lose(folder):
+            if folder.name == 'boot':
+                (folder / 'cmdline.txt').write_text('rootwait')
+            unmount(folder)
+        self.host.unmount = lose
+        self.refused_untouched('write_verify_failed')
 
     def test_api_secret_is_left_out(self):
         write(self.card, '/etc/config/chirpstack', "config api\n\toption secret 'it'\\''s old'\n\toption other 'a b'\nconfig network\n\tlist enabled_regions 'eu868'\n")

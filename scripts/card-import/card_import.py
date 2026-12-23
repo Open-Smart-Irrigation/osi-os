@@ -9,6 +9,7 @@ can name devices and networks, go to the private report in the work folder.
 import argparse
 import contextlib
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -139,10 +140,21 @@ def copy_range(source, offset, size, target):
     return digest.hexdigest()
 
 
-def write_back(card, offset, chunks):
+def media_id(stream):
+    info = os.fstat(stream.fileno())
+    if stat.S_ISBLK(info.st_mode):
+        # Linux BLKGETDISKSEQ, _IOR(0x12, 128, __u64). Device paths and
+        # major/minor numbers can be reused after a reader is unplugged.
+        return info.st_rdev, fcntl.ioctl(stream, 0x80081280, bytes(8))
+    return info.st_dev, info.st_ino  # regular scratch files
+
+
+def write_back(card, offset, chunks, expected=None):
     """Write chunks to the card, flush, and read all of them back from it."""
     digest, size = hashlib.sha256(), 0
     with open(card, 'r+b', buffering=0) as stream:
+        if expected is not None:
+            require(media_id(stream) == expected, 'internal_error', 'target media changed')
         stream.seek(offset)
         for chunk in chunks:
             digest.update(chunk)
@@ -253,6 +265,30 @@ class Host:
         return any(line.split()[4].startswith(f'{folder}/') for line in Path('/proc/self/mountinfo').read_text().splitlines())
 
 
+def accepted_target(image_hash, host_hash):
+    # Both input copies were hashed by trusted(). Caller-supplied hashes
+    # alone cannot establish that these builds implement the import holds.
+    targets = json.loads(card_data.RELEASE_FILE.read_text()).get('targets', [])
+    matches = [item for item in targets
+               if item['imageSha256'] == image_hash and item['hostSha256'] == host_hash]
+    require(len(matches) == 1, 'source_release_mismatch', 'no unique accepted image and host checker pair')
+    return matches[0]['files']
+
+
+def verify_target_guards(image_root, pins):
+    tree = Tree(image_root)
+    required = {'/usr/libexec/osi-import-state.sh', '/etc/uci-defaults/00_osi_import_check',
+                '/etc/init.d/osi-bootstrap', '/etc/init.d/osi-identityd', '/etc/init.d/osi-edge',
+                '/etc/init.d/chirpstack', '/etc/init.d/chirpstack-concentratord', '/usr/bin/osi-edge'}
+    # Include the installed variants, including slot-specific forwarders.
+    required.update('/etc/init.d/' + name for name in tree.names('/etc/init.d') if name.startswith('chirpstack-'))
+    require(set(pins) == required, 'source_release_mismatch', 'incomplete or unexpected target guard list')
+    for name in sorted(required):
+        path = tree.resolve(name)
+        require(path is not None and path.is_file() and file_sha256(path) == pins[name],
+                'source_release_mismatch', f'missing or different import guard: {name}')
+
+
 def check_copy(binary, root, image_root):
     """Run `osi-edge provision check-copy`; pass on its one refusal code.
 
@@ -299,29 +335,38 @@ class Import:
     def run(self):
         o = self.options
         self.host.prove_cards(o.source, o.target)
+        with open(o.target, 'rb') as target:
+            self.target_id = media_id(target)
+            self.prepare()
+
+    def prepare(self):
+        o = self.options
         check_target(o.target)
         source_layout = read_layout(o.source, 'source_dirty')
         kind = overlay_kind(o.source, source_layout)
         self.host.prove_filesystem(kind)
         binary = self.trusted(o.osi_edge, o.osi_edge_sha256, 'osi-edge')
         image = self.trusted(o.target_image, o.target_image_sha256, 'target.img')
+        pins = accepted_target(o.target_image_sha256, o.osi_edge_sha256)
         os.chmod(binary, 0o700)
         layout = read_layout(image, 'internal_error')
-        self.capture()
-
-        rom, overlay = self.scratch / 'old-rom.img', self.scratch / 'old-overlay.img'
-        copy_range(o.source_image, source_layout.root, source_layout.squash_size, rom)
-        copy_range(o.source_image, source_layout.overlay,
-                   source_layout.root + source_layout.root_size - source_layout.overlay, overlay)
-        # A mount replays the journal. That happens on this scratch copy only.
-        with self.mounted(kind, overlay, 'replay', 'rw', 'source_dirty'):
-            pass
-        self.host.check_source(kind, overlay)
-        self.mark_import(image, layout)
         new_rom = self.scratch / 'new-rom.img'
         copy_range(image, layout.root, layout.squash_size, new_rom)
 
         with self.mounted('squashfs', new_rom, 'new-rom', 'ro') as image_root:
+            verify_target_guards(image_root, pins)
+            self.capture()
+
+            rom, overlay = self.scratch / 'old-rom.img', self.scratch / 'old-overlay.img'
+            copy_range(o.source_image, source_layout.root, source_layout.squash_size, rom)
+            copy_range(o.source_image, source_layout.overlay,
+                       source_layout.root + source_layout.root_size - source_layout.overlay, overlay)
+            # A mount replays the journal. That happens on this scratch copy only.
+            with self.mounted(kind, overlay, 'replay', 'rw', 'source_dirty'):
+                pass
+            self.host.check_source(kind, overlay)
+            require(fresh_sha256(o.source_image) == o.source_sha256, 'source_changed', 'source image changed')
+            self.mark_import(image, layout)
             stage = self.stage(kind, rom, overlay, image_root)
             check_copy(binary, stage.root, image_root)
             card_size = device_size(o.target)
@@ -358,6 +403,9 @@ class Import:
             require(len(lines) == 1 and lines[0].strip(), 'internal_error', 'cmdline.txt is not one line')
             words = [w for w in lines[0].split() if not w.startswith('osi.import')]
             path.write_text(' '.join(words + ['osi.import=1']) + '\n', 'ascii')
+        with self.mounted('vfat', boot, 'boot', 'ro') as folder:
+            require((folder / 'cmdline.txt').read_text('ascii').split() == words + ['osi.import=1'],
+                    'write_verify_failed', 'import marker did not survive the boot partition read-back')
         write_back(image, layout.boot, file_chunks(boot, 0))
 
     def stage(self, kind, rom, overlay, image_root):
@@ -391,9 +439,11 @@ class Import:
         """Design 4.6. The card has no partition table until the last write."""
         target, sector0 = self.options.target, grown_sector0(image, card_size)
         check_target(target)
-        write_back(target, 0, [bytes(SECTOR)])
-        write_back(target, SECTOR, file_chunks(image, SECTOR))
+        write_back(target, 0, [bytes(SECTOR)], self.target_id)
+        write_back(target, SECTOR, file_chunks(image, SECTOR), self.target_id)
         with self.overlay_volume(layout, card_size) as volume:
+            with open(target, 'rb') as current:
+                require(media_id(current) == self.target_id, 'internal_error', 'target changed before format')
             self.host.make_ext4(volume)
             with self.mounted('ext4', volume, 'card', 'rw') as card:
                 self.fill(stage, card)
@@ -407,10 +457,14 @@ class Import:
                 check_copy(binary, card / 'upper', image_root)
         require(fresh_sha256(self.options.source) == self.options.source_sha256, 'source_changed',
                 'the old card changed during the import')
+        require(fresh_sha256(self.options.source_image) == self.options.source_sha256,
+                'source_changed', 'retained source image changed')
+        require(read_at(target, 0, SECTOR) == bytes(SECTOR), 'internal_error', 'target sector 0 changed')
         try:
-            write_back(target, 0, [sector0])
+            write_back(target, 0, [sector0], self.target_id)
         except BaseException:
-            write_back(target, 0, [bytes(SECTOR)])
+            if read_at(target, 0, SECTOR) == sector0:
+                write_back(target, 0, [bytes(SECTOR)], self.target_id)
             raise
 
     def fill(self, stage, card):
@@ -494,6 +548,19 @@ def parse_args(argv):
     return p.parse_args(argv)
 
 
+def exception_list(path, report):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), 'internal_error', 'duplicate exception field')
+        return obj
+
+    data = path.read_bytes()
+    report(f'Valve exception file SHA-256: {hashlib.sha256(data).hexdigest()}')
+    entries = json.loads(data.decode('utf-8'), object_pairs_hook=unique)
+    require(isinstance(entries, list), 'internal_error', 'expected a list of valve exceptions')
+    return entries
+
+
 def main(argv=None, host=None, out=None):
     out = out or sys.stdout
     options = parse_args(argv)
@@ -513,7 +580,7 @@ def main(argv=None, host=None, out=None):
     with log:
         try:
             path = options.valve_exceptions
-            options.valve_exceptions = json.loads(path.read_text('utf-8')) if path else []
+            options.valve_exceptions = exception_list(path, report) if path else []
             Import(options, host, report).run()
         except Refused as refusal:
             if refusal.detail == OSI_TARGET:
