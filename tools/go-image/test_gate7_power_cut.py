@@ -675,7 +675,8 @@ class Sends(unittest.TestCase):
                     n for n in names if not n.endswith('.go') or n.endswith('_test.go')])
                 self.assertEqual(set(sends(Path(folder))) - set(SENDS), set())
                 (Path(folder)/'new.go').write_text(f'package main\n\nfunc (b *backend) sendNew() {{\n\t{call}\n}}\n')
-                self.assertEqual(set(sends(Path(folder))) - set(SENDS), {site})
+                found = sends(Path(folder))
+                self.assertEqual(set(found) - set(listed(found)), {site})
 
     def test_control_a_second_send_beside_a_listed_one(self):
         with tempfile.TemporaryDirectory() as folder:
