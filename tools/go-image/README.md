@@ -38,6 +38,26 @@ These gates link the gateway to the test server over plain HTTP on its own loopb
 
 Gates 6 and 7 also need `--open-rule`. It says which rule holds for an opening whose record or answer an interruption removed: `before` when the image does not have the Go change that stores an opening safely before it is sent, or the full commit of that change when it has it. Without the option the gates end with exit 2.
 
+A second opening after a cut is red under every value. With `before` the result adds the reason: it is expected on the first image, because the durable opening comes with Go batch 2. Only openings from the cloud and from schedules get that reason, because `osi-edge` can send them again by itself. No code repeats an opening by hand or by the local timed action, so there the result says that batch 2 does not explain it.
+
+These are the kinds of opening in the source of `osi-edge`:
+
+| # | Opening | Sent by | Cut in gate 7 |
+|---|---|---|---|
+| 1 | timed open by hand | `valve_commands.go`, `dispatchValve` | `timed open` |
+| 2 | timed open from the cloud (`VALVE_COMMAND`, `OPEN_FOR_DURATION`, `SET_STREGA_TIMED_ACTION`) | `sync_cloud_valve.go`, `dispatchValve` | `cloud open`, one for all three |
+| 3 | local timed action | `strega_routes.go`, `dispatchValve` | `timed action` |
+| 4 | daily check at 06:00 | `daily_schedule.go`, `dispatchValve` | `daily open` |
+| 5 | one-time schedule | `valve_once.go`, `dispatchValve` | `one-time open` |
+| 6 | weekly plan, the valve then opens by itself | `enqueuePlanPushAttempt` | none: sent twice, it writes the same plan again |
+| 7 | partial opening, port 27 | `sendStregaSetting`, `dispatchValveOpaque` | `partial opening`, from the cloud; the dashboard uses the same send function |
+| 8 | flushing, port 28 | `sendStregaSetting`, `dispatchValveOpaque` | `flushing`, from the cloud; the dashboard uses the same send function |
+| 9 | permanent open, port 1 | nothing | none: `sendCloudStregaSetting` refuses a setting that would send it (`actuatingValveEffect`), and the other senders have no such frame |
+| 10 | conditional opening | `sendDueOwner` | none: built only with the tag `eventtrace`, never for an image |
+| – | timed close, after which the valve can open again | `sendStregaTimedRoute`, `dispatchValve` | none: only a new request sends it, so a lost record cannot repeat it |
+
+The table `SENDS` in `test_gate7_power_cut.py` names every place that sends to ChirpStack's queue, with its cut or the reason for none. A send that is not in the table fails the test.
+
 ```bash
 nice python3 tools/go-image/run_gates.py --image IMAGE.img.gz --board pi5 --out NEW_FOLDER \
     --gate-args '3:--trust-test-server' --gate-args '6:--open-rule before' --gate-args '7:--open-rule before'

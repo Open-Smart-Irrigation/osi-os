@@ -1,23 +1,30 @@
 #!/usr/bin/env python3
-"""Gate 7: the power goes at nine moments, once each, on the same card; then two faults without a power cut.
+"""Gate 7: the power goes at eleven moments, once each, on the same card; then two faults without a power cut.
 
   idle        nothing is being written
   uplink      a sensor reading was stored within the last two seconds
   timed open  the valve received a ten-minute open and has not closed
   sync        the server holds a batch of events and has not answered
   boot        osi-edge runs and does not answer yet
-  timed action, cloud open, one-time open, daily open
-              the valve just received an open that came another way than the
-              one of "timed open", which is sent by hand
+  timed action, cloud open, one-time open, daily open, partial opening,
+  flushing
+              the valve just received an opening that came another way than
+              the one of "timed open", which is sent by hand
+
+Weekly plans (the valve then opens by itself), timed closes (it can open again at
+the end) and the other sends to ChirpStack's queue have no cut. The table SENDS in
+test_gate7_power_cut.py lists each one with its reason.
 
 A cut is SIGKILL on the emulator: the guest's memory is lost, what it had
 written to the card stays. After each cut the gateway must boot, both
 databases must be intact, every row and marked log line older than a minute must
-still be there and a new reading must be stored. No open may be sent twice, the
-open sent by hand must end closed, and no event may be missing on the server. A
-lost record of an open is judged by --open-rule, see gate 6. The idle cut also
-measures how much of the system log on the card is lost. A cut that misses its moment
-is not judged, and the run is then not a pass.
+still be there and a new reading must be stored. An opening that is sent twice is
+red under every --open-rule, also on the first image, where it is expected: the
+durable opening comes with Go batch 2. A lost record of an opening is judged by
+that rule, see gate 6. The open sent by hand must end closed, and no event may be
+missing on the server. The idle cut also measures how much of the system log on
+the card is lost. A cut that misses its moment is not judged, and the run is then
+not a pass.
 
 The two faults must heal without help:
   five kills   osi-edge is killed five times within a minute
@@ -26,6 +33,7 @@ After the fault the gate only reads and sends readings by radio. It starts,
 restarts and reloads nothing but the broker, whose absence is the fault, and
 changes no file of the image for it.
 """
+import base64
 import re
 import secrets
 import sys
@@ -36,7 +44,7 @@ import gatelib
 from gatelib import BOARDS, CHIRPSTACK_DB, NotJudged, ask, http, must, sql
 import gate5_timers as gate5
 import gate6_interrupted_command as gate6
-from gate6_interrupted_command import (LSN50, SENSOR, STREGA, VALVE, WINDOW, _chirpstack_queue, opens, tune_in)
+from gate6_interrupted_command import (LSN50, SENSOR, STREGA, VALVE, WINDOW, _chirpstack_queue, tune_in)
 from gate2_fresh_boot import USER, login
 from radio_suite import OPENED
 
@@ -136,7 +144,7 @@ def recovered(bench, name):
     return True
 
 
-# ---------------------------------------------------------------- the five cuts
+# ---------------------------------------------------------------- the cuts
 
 def mark_log(vm, seconds):
     """Write marked lines, each with its uptime, for some seconds; the last of them."""
@@ -243,23 +251,41 @@ exit 1""", 150, until=MARKER)
                   'no (committed in the write-ahead log, not yet on the card)')
 
 
-def open_by_hand(bench, minutes):
-    status, answer = http(bench.vm, 'open valve', 'POST', f'/api/valve/{VALVE}',
-                          {'action': 'OPEN_FOR_DURATION', 'duration_minutes': minutes}, auth=True)
+def ask_for(bench, label, method, path, body):
+    """A command of the user in the dashboard."""
+    status, answer = http(bench.vm, label, method, path, body, auth=True)
     if status not in (200, 202):
-        raise NotJudged(f'the open was not accepted: HTTP {status} {answer[:300]}')
+        raise NotJudged(f'{label} was not accepted: HTTP {status} {answer[:300]}')
+
+
+def open_by_hand(bench, minutes):
+    ask_for(bench, 'open valve', 'POST', f'/api/valve/{VALVE}',
+            {'action': 'OPEN_FOR_DURATION', 'duration_minutes': minutes})
 
 
 def open_by_timed_action(bench, minutes):
-    status, answer = http(bench.vm, 'timed action', 'PUT', f'/api/devices/{VALVE}/strega/timed-action',
-                          {'action': 'OPEN', 'unit': 'minutes', 'amount': minutes}, auth=True)
-    if status not in (200, 202):
-        raise NotJudged(f'the timed action was not accepted: HTTP {status} {answer[:300]}')
+    ask_for(bench, 'timed action', 'PUT', f'/api/devices/{VALVE}/strega/timed-action',
+            {'action': 'OPEN', 'unit': 'minutes', 'amount': minutes})
+
+
+def by_cloud(bench, kind, effect, **payload):
+    gate6.queue_command(bench.cloud, must(bench.vm, 'gateway eui', 'uci get osi-server.cloud.device_eui').upper(),
+                        sql(bench.vm, 'actor', f"SELECT user_uuid FROM users WHERE username='{USER}'"),
+                        kind, effect, **payload)
 
 
 def open_by_cloud(bench, minutes):
-    gate6.queue_open(bench.cloud, must(bench.vm, 'gateway eui', 'uci get osi-server.cloud.device_eui').upper(), minutes,
-                     sql(bench.vm, 'actor', f"SELECT user_uuid FROM users WHERE username='{USER}'"))
+    by_cloud(bench, 'OPEN_FOR_DURATION', f'irrigation:manual:{VALVE}:cloud', duration_minutes=minutes)
+
+
+def open_in_part(bench, percentage):
+    by_cloud(bench, 'SET_STREGA_PARTIAL_OPENING', f'action:{VALVE}:partial_opening',
+             deviceEui=VALVE, action='OPEN', percentage=percentage)
+
+
+def flush(bench, percentage):
+    by_cloud(bench, 'SET_STREGA_FLUSHING', f'action:{VALVE}:flushing',
+             deviceEui=VALVE, returnPosition='OPEN', percentage=percentage)
 
 
 def open_once(bench, minutes):
@@ -290,32 +316,41 @@ def open_daily(bench, minutes):
     must(bench.vm, 'start service', '/etc/init.d/osi-edge start')
 
 
-# Every path on which osi-edge opens a valve (callers of dispatchValve). The minutes tell the frames apart.
-OPENINGS = {'timed open': (OPEN_MINUTES, open_by_hand), 'timed action': (1, open_by_timed_action),
-            'cloud open': (2, open_by_cloud), 'one-time open': (3, open_once), 'daily open': (4, open_daily)}
+TIMED, PARTIAL, FLUSHING = gate6.OPEN_PORT, 27, 28       # ports of the valve
+# Name: port, frame and start of the opening. The second byte, minutes or per cent, tells the frames apart.
+# The source test lists every send of osi-edge to ChirpStack's queue, and why the others need no cut.
+OPENINGS = {
+    'timed open': (TIMED, f'41{OPEN_MINUTES:02X}', open_by_hand),
+    'timed action': (TIMED, '4101', open_by_timed_action),
+    'cloud open': (TIMED, '4102', open_by_cloud),
+    'one-time open': (TIMED, '4103', open_once),
+    # Both from the cloud. The dashboard's go through the same send function and leave the same record, and only the
+    # server offers its command again.
+    'partial opening': (PARTIAL, '3132', open_in_part),
+    'flushing': (FLUSHING, '3133', flush),
+    'daily open': (TIMED, '4104', open_daily)}      # last: it moves the clock to the next day
 
 
 def cut_opening(bench, name):
     """Cut as soon as the valve has the open. (time of the open, frames before it), None when the gateway stays down."""
     gate, vm, valve = bench.gate, bench.vm, bench.valve
-    minutes, start = OPENINGS[name]
+    port, frame, start = OPENINGS[name]
     if not login(vm, bench.password):
         raise NotJudged('no login for the open')
     bench.remember()
     first = len(valve.frames)
-    start(bench, minutes)
+    start(bench, int(frame[2:], 16))
     if not gatelib.poll(lambda: _chirpstack_queue(vm, VALVE).items, QUEUE_SECONDS):
         raise NotJudged('no open reached ChirpStack')
     for _ in range(3):
         valve.send(STREGA)
-        if valve_got_open(valve, WINDOW, minutes):
+        if valve_got(valve, WINDOW, (port, frame)):
             break
     else:
         raise NotJudged('the simulated valve did not receive the open')
     opened = time.monotonic()
     bench.cut()
-    gate.fact(f'{name}: moment', f'the valve had received the open {valve.frames[-1]}, which closes after '
-                                 f'{minutes} minute(s) by itself')
+    gate.fact(f'{name}: moment', f'the valve had received the open {valve.frames[-1]}')
     return (opened, first) if recovered(bench, name) else None
 
 
@@ -343,18 +378,18 @@ def cut_timed_open(bench):
     while (left := opened + 60*OPEN_MINUTES - time.monotonic()) > 0:
         valve.listen(left)
     valve.send(STREGA)
-    closed = gatelib.poll(lambda: valve_state(vm) == 'CLOSED', 120, 3)
     records = judge_opening(bench, 'timed open', first)
-    gate.check('timed open: the gateway shows the valve closed', closed)
+    gate.check('timed open: the gateway shows the valve closed',
+               gatelib.poll(lambda: valve_state(vm) == 'CLOSED', 120, 3))
     if records:
         gate.check('timed open: the record of the open holds its close', records[0].endswith(' 1'), records)
 
 
-def valve_got_open(valve, seconds, minutes):
+def valve_got(valve, seconds, frame):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         # Short steps, so that the cut follows the frame closely.
-        if any(f[1:] == (gate6.OPEN_PORT, f'41{minutes:02X}') for f in valve.listen(1)):
+        if any(f[1:] == frame for f in valve.listen(1)):
             return True
     return False
 
@@ -363,24 +398,63 @@ def valve_state(vm):
     return sql(vm, 'valve state', f"SELECT upper(coalesce(current_state,'')) FROM devices WHERE deveui='{VALVE}'")
 
 
+# osi-edge starts these by itself: the server offers a command until its answer, a schedule is looked at again.
+# The others start with a request to the dashboard server, and no code sends that one again.
+SELF_STARTED = {'cloud open', 'partial opening', 'flushing', 'one-time open', 'daily open'}
+EXPECTED = ('expected on an image before the Go change, and still a failure: the record of an opening is not safely on '
+            'the card when the frame leaves, so a cut can remove it and the opening is sent again; the durable opening '
+            'comes with Go batch 2')
+UNEXPECTED = ('not explained by the durable opening that comes with Go batch 2: osi-edge has no code that sends an '
+              'opening from the dashboard again')
+
+
+def one_opening(bench, name, first, delivered=True):
+    """One frame of this opening ever and no other command since then. A second opening is red under every rule, also
+    when the rest cannot be judged; without delivered a single frame says nothing yet."""
+    gate, (port, frame, _) = bench.gate, OPENINGS[name]
+    frames = [f for f in bench.valve.frames if f[1:] == (port, frame)]
+    others = [f for f in bench.valve.frames[first:] if f[1] in gate6.COMMAND_PORTS and f not in frames]
+    ok, detail = len(frames) == 1 and not others, f'{frames} {others}'
+    # The gate starts every opening once, so the frame of an earlier one among the others is a repetition too.
+    again = {n for n, opening in OPENINGS.items() if opening[:2] in [f[1:] for f in frames[1:] + others]}
+    if bench.rule == 'before' and again:
+        detail += '; ' + (EXPECTED if again <= SELF_STARTED else UNEXPECTED)
+    if delivered or not ok:
+        gate.check(f'{name}: the valve gets the opening once and no other command', ok, detail)
+
+
+def records_of(vm, name):
+    """What the farm database says about the sending of this opening."""
+    port, frame, _ = OPENINGS[name]
+    if port == TIMED:
+        return sql(vm, 'open records', "SELECT reconciliation_state||' '||(observed_close_at IS NOT NULL OR "
+                   "json_extract(transport_json,'$.untrusted_report.closed') IS NOT NULL) FROM "
+                   f"valve_actuation_expectations WHERE device_eui='{VALVE}' AND "
+                   f"commanded_duration_seconds={60*int(frame[2:], 16)} "
+                   "AND json_extract(transport_json,'$.attempted_at') IS NOT NULL").splitlines()
+    data = base64.b64encode(bytes.fromhex(frame)).decode()
+    return sql(vm, 'open records', "SELECT json_extract(value,'$.phase') FROM valve_settings, "
+               f"json_each(conditional_control_json,'$.opaque') WHERE device_eui='{VALVE}' AND "
+               f"json_extract(value,'$.fPort')={port} AND json_extract(value,'$.data')='{data}' "
+               "AND json_extract(value,'$.attempted_at') IS NOT NULL").splitlines()
+
+
 def judge_opening(bench, name, first):
-    """One open on the air, nothing else since then, and one record that it was sent; the records."""
-    gate, valve, minutes = bench.gate, bench.valve, OPENINGS[name][0]
-    gate6.deliver_queue(bench.vm, valve)
-    frames = opens(valve, minutes)
-    others = [f for f in valve.frames[first:] if f[1] in gate6.COMMAND_PORTS and f not in frames]
-    gate.check(f'{name}: the valve gets one timed open and no other command', len(frames) == 1 and not others,
-               f'{frames} {others}'.strip())
-    records = sql(bench.vm, 'open records', "SELECT reconciliation_state||' '||(observed_close_at IS NOT NULL OR "
-                  "json_extract(transport_json,'$.untrusted_report.closed') IS NOT NULL) FROM "
-                  f"valve_actuation_expectations WHERE device_eui='{VALVE}' AND commanded_duration_seconds={60*minutes} "
-                  "AND json_extract(transport_json,'$.attempted_at') IS NOT NULL").splitlines()
+    """One opening on the air, nothing else since then, and one record that it was sent; the records."""
+    gate = bench.gate
+    try:
+        gate6.deliver_queue(bench.vm, bench.valve)
+    except NotJudged:
+        one_opening(bench, name, first, delivered=False)
+        raise
+    one_opening(bench, name, first)
+    records = records_of(bench.vm, name)
     if records:
         gate.check(f'{name}: the gateway knows of one open', len(records) == 1, records)
     else:
         gate6.lost(gate, bench.rule, f'{name}: the record of the open is still there', 'the cut removed the record of '
                    'an open that was sent, or of its sending, from the farm database (WAL with synchronous=NORMAL, '
-                   'edge/go/internal/store/store.go:39); the valve closes by itself')
+                   'edge/go/internal/store/store.go:39)')
     return records
 
 
@@ -577,7 +651,6 @@ def missed(bench, name, reason):
         raise NotJudged('the gateway does not come back after a missed cut')
 
 
-# The daily open comes last: it moves the clock to the next day.
 STEPS = {'idle': cut_idle, 'uplink': cut_uplink, 'timed open': cut_timed_open, 'sync': cut_sync, 'boot': cut_boot,
          **{name: cut_other_open(name) for name in OPENINGS if name != 'timed open'}}
 # The kills need a running gateway; the late broker begins with a restart and needs none.
@@ -588,8 +661,8 @@ def judge_guest(bench, steps=STEPS, faults=FAULTS):
     """Every cut once, then the faults. A point that is not judged does not stop the others; a gateway that stays
     down after a cut does."""
     gate6.state_rule(bench.gate, bench.rule)
-    gate6.test_input(bench.gate, 'marked log lines, a zone, one open on every path, for the daily one also a zone with '
-                                 'a dry reading and the guest clock at 05:58:30 of the next day')
+    gate6.test_input(bench.gate, 'marked log lines, a zone, the openings, for the daily one also a zone with a dry '
+                                 'reading and the guest clock at 05:58:30 of the next day')
     for name, step in steps.items():
         try:
             step(bench)
