@@ -122,7 +122,7 @@ pin() {
 }
 
 check_source() {
-	local n profile
+	local n profile release
 	if [ -f "$CHIRP" ]; then
 		n=$(grep -cF "$SQLITE_LINE" "$CHIRP")
 		if [ "$n" = 1 ]; then
@@ -151,6 +151,7 @@ check_source() {
 	n=$(grep -nE 'RUST_PKG_LOCKED|CARGO_PKG_ARGS|--locked' "$source"/feeds/chirpstack-openwrt-feed/chirpstack/*/Makefile 2>&1)
 	[ -z "$n" ] && ok 'source: no ChirpStack package changes the recipe'\''s --locked' ||
 		fail 'source: ChirpStack --locked' "$(printf '%s' "$n" | head -3 | tr '\n' ';')"
+	release=$(sed -n 's/^VERSION_NUMBER:=$(if $(VERSION_NUMBER),$(VERSION_NUMBER),\([0-9.]*\))$/\1/p' "$source/openwrt/include/version.mk" 2>/dev/null)
 	for profile in $PROFILES; do
 		local config=$source/conf/$profile/.config name
 		name=${profile##*bcm27xx_}
@@ -161,6 +162,11 @@ check_source() {
 			else
 				fail "source: $name node packages" "$n selected"
 			fi
+			# The gateway's package list gets this address. Packages of another
+			# release, kernel modules above all, do not fit the image.
+			grep -qxF "CONFIG_VERSION_REPO=\"https://downloads.openwrt.org/releases/${release:-unknown}\"" "$config" &&
+				ok "source: $name takes later packages from OpenWrt $release" ||
+				fail "source: $name package address" "$(grep '^CONFIG_VERSION_REPO=' "$config"), but the tree is OpenWrt ${release:-unknown}"
 			grep -qx 'CONFIG_PACKAGE_osi-edge=y' "$config" && ok "source: $name selects osi-edge" ||
 				fail "source: $name osi-edge" "not selected"
 		else
