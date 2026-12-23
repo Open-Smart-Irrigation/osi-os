@@ -12,6 +12,24 @@ approval are recorded.
 a complete image and its matching computer program. A checksum you supply
 cannot authorize a different build.
 
+## Approving an image
+
+Use the tool and its release file from the same reviewed checkout. Anyone
+who can edit that file can change which builds the tool accepts.
+
+Only the OS lead may add an image, with the CTO's agreement after the image
+passes its release checks. Record the source revision and hashes for the
+image, installed guards, gateway program and matching host checker. Verify
+that the same build includes the startup guards, copy check, hold and
+confirmation, command age check, replay protection after a forced sync and
+permanent refusal of commands for unknown devices.
+
+Test the exact host checker against each unsafe watering case on a staged
+farm. Verify on the image that a damaged copy or missing overlay stops
+startup, that the radio stays silent and that a 24-hour hold blocks local
+and cloud watering. Keep the results with the release review. Replace the
+empty-list test in the same commit that adds the first approved pair.
+
 ## Before you start
 
 - Clear the valve programs and stop the services on the running 0.9 gateway

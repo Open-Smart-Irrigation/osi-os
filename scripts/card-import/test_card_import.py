@@ -208,6 +208,12 @@ class FakeHost:
         return bool(self.active)
 
 
+class ReleaseTest(unittest.TestCase):
+    def test_no_approved_images_before_integrated_release_gates(self):
+        release = json.loads(Path(__file__).with_name('accepted-release.json').read_text())
+        self.assertEqual(release['targets'], [])
+
+
 class CardImportTest(unittest.TestCase):
     def setUp(self):
         self.addCleanup(os.umask, os.umask(0o022))  # the folders of a real image are 0755
@@ -555,8 +561,19 @@ class CardImportTest(unittest.TestCase):
         p.write_text(json.dumps(data))
         self.assert_bad_release()
 
+    def test_malformed_target_records(self):
+        p = card_data.RELEASE_FILE
+        data = json.loads(p.read_text())
+        entry = data['targets'][0]
+        for records in (None, [None], [{}], [{**entry, 'files': list(self.guards)}],
+                        [{k: v for k, v in entry.items() if k != 'files'}]):
+            with self.subTest(records=records):
+                p.write_text(json.dumps({**data, 'targets': records}))
+                self.assert_bad_release()
+
     def test_release_complete(self):
         self.assertEqual(self.run_tool(), '')
+        self.assertIn('boot test', self.stderr.getvalue())
         self.assertEqual(len(self.edge_calls()), 2)
 
     def test_interrupted_source(self):
@@ -679,6 +696,21 @@ class CardImportTest(unittest.TestCase):
         with mock.patch.object(card_import, 'drop_cache', swap):
             self.assertEqual(self.run_tool(), 'internal_error')
         self.assertEqual(self.target.read_bytes()[512:], b'another farm')
+
+    def test_damaged_final_sector_is_cleared(self):
+        flush = card_import.drop_cache
+        damaged = []
+
+        def corrupt(path):
+            flush(path)
+            if path == self.target and self.head(512)[510:] == b'\x55\xaa':
+                with path.open('r+b') as card:
+                    card.write(bytes([self.head(1)[0] ^ 1]))
+                damaged.append(path)
+
+        with mock.patch.object(card_import, 'drop_cache', corrupt):
+            self.refused_unbootable('write_verify_failed')
+        self.assertEqual(damaged, [self.target])
 
     def test_read_back_difference(self):
         real, calls = card_import.write_back, []

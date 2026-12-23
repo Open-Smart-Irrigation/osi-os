@@ -270,7 +270,15 @@ class Host:
 def accepted_target(image_hash, host_hash):
     # Both input copies were hashed by trusted(). Caller-supplied hashes
     # alone cannot establish that these builds implement the import holds.
-    targets = json.loads(card_data.RELEASE_FILE.read_text()).get('targets', [])
+    try:
+        release = json.loads(card_data.RELEASE_FILE.read_text())
+    except ValueError as error:
+        raise Refused('source_release_mismatch', 'invalid release file') from error
+    targets = release.get('targets') if isinstance(release, dict) else None
+    require(isinstance(targets, list) and all(
+        isinstance(item, dict) and isinstance(item.get('imageSha256'), str)
+        and isinstance(item.get('hostSha256'), str) and isinstance(item.get('files'), dict)
+        for item in targets), 'source_release_mismatch', 'incomplete target release')
     matches = [item for item in targets
                if item['imageSha256'] == image_hash and item['hostSha256'] == host_hash]
     require(len(matches) == 1, 'source_release_mismatch', 'no unique accepted image and host checker pair')
@@ -473,8 +481,8 @@ class Import:
         try:
             write_back(target, 0, [sector0], self.target_id)
         except BaseException:
-            if read_at(target, 0, SECTOR) == sector0:
-                write_back(target, 0, [bytes(SECTOR)], self.target_id)
+            # A damaged sector can still boot. write_back checks the medium before clearing it.
+            write_back(target, 0, [bytes(SECTOR)], self.target_id)
             raise
 
     def fill(self, stage, card):
@@ -608,7 +616,7 @@ def main(argv=None, host=None, out=None):
             shutil.rmtree(options.work / 'scratch', ignore_errors=True)
     if code:
         print(f'OSI_IMPORT REFUSED {code}', file=out, flush=True)
-    print(f"{'Do not use the new card. ' if code else 'The new card is ready. '}Private report: {options.work}/report.txt",
+    print(f"{'Do not use the new card. ' if code else 'Host checks passed. The card still needs a boot test. '}Private report: {options.work}/report.txt",
           file=sys.stderr)
     return 1 if code else 0
 
