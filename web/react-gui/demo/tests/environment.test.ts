@@ -8,15 +8,15 @@ import {buildForecast, seedCompletedEnvironmentRecords, selectedWeatherProvider}
 import {DAILY_AGRONOMY_SOURCE_KEY} from '../../src/analysis/types';
 
 const require = createRequire(import.meta.url);
-const nativeWeatherProvider = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-weather-provider/index.js') as {
+const nativeWeatherProvider = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-weather-provider/index.js') as {
   resolveProvider: (source: string | null, deploymentDefault: string | null) => string | null;
 };
-const nativeEnvironment = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-zone-env/index.js') as {
+const nativeEnvironment = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-zone-env/index.js') as {
   buildForecastSection: (...args: any[]) => any;
   buildWaterDaily: (input: Record<string, unknown>) => Array<Record<string, unknown>>;
   resolveWaterAction: (...args: any[]) => Record<string, unknown>;
 };
-const nativeAgronomy = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-agronomy-daily/index.js') as {
+const nativeAgronomy = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-agronomy-daily/index.js') as {
   localDayWindow: (date: string, timezone: string, memo: Map<string, unknown>) => {hourStarts: string[]};
   resolveDay: (input: Record<string, unknown>) => Record<string, unknown>;
 };

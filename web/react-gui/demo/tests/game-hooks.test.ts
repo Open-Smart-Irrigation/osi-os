@@ -7,7 +7,7 @@ import type {ReadingSource} from '../model/readings';
 import {buildForecast, getWeatherSource, selectedWeatherProvider, setWeatherSource, type WeatherSource} from '../model/environment';
 
 const require = createRequire(import.meta.url);
-const nativeEnvironment = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-zone-env/index.js') as {
+const nativeEnvironment = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-zone-env/index.js') as {
   sumRain: (hours: Array<{time: string; rainMm: number | null}>, nowMs: number, horizonHours: number,
     sourceBasis: {source: string; basis: 'start' | 'end'}) => {totalMm: number | null; coveredHours: number; expectedHours: number};
 };

@@ -7,7 +7,7 @@ import {localDateKey, localMidnight} from '../model/aggregation';
 import {Simulator} from '../model';
 import {ReadingLedger} from '../model/readings';
 const require = createRequire(import.meta.url);
-const edgeHistory = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-history-helper/index.js') as Record<string, any>;
+const edgeHistory = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-history-helper/index.js') as Record<string, any>;
 
 function install(sim: Simulator): void { api.defaults.adapter = createDemoAdapter(sim); }
 const workspace = {schemaVersion: 1 as const, farmId: null, hubId: null, zoneId: 1, zoneUuid: null, selectedCards: ['soil'],

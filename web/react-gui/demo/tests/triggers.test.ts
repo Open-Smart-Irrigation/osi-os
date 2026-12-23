@@ -290,13 +290,13 @@ test('DENDRO follows fresh recommendation actions and main duration multipliers'
 });
 
 test('DENDRO model dispatch matches the current flow decision node for action boundaries', () => {
-  const flowPath = resolve(process.cwd(), '../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json');
+  const flowPath = resolve(process.cwd(), '../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json');
   const flowNodes = JSON.parse(readFileSync(flowPath, 'utf8')) as Array<{name: string; func?: string}>;
   const flowFunction = flowNodes.find(node => node.name === 'Decide + build actuator cmd + build DB logs')?.func;
   assert.ok(flowFunction, 'current canonical flow decision function exists');
   // The node delegates to helper modules through osiLib.require(name); resolve
   // names with osi-lib's own registry against the canonical profile's modules.
-  const nodeRedDir = resolve(process.cwd(), '../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
+  const nodeRedDir = resolve(process.cwd(), '../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red');
   const requireFromNodeRed = createRequire(resolve(nodeRedDir, 'package.json'));
   const {NAME_TO_PATH} = requireFromNodeRed('./osi-lib') as {NAME_TO_PATH: Record<string, string>};
   const osiLib = {require: (name: string) => {

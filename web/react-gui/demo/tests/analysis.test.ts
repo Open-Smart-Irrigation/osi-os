@@ -8,8 +8,8 @@ import {describeDeviceSource} from '../model/device-sources';
 import {channelAggregationStatistic} from '../model/aggregation';
 import {Simulator} from '../model';
 const require = createRequire(import.meta.url);
-const edgeAnalysis = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-history-helper/analysis.js') as {DEVICE_CHANNEL_AGGREGATION: Record<string, string>};
-const edgeSources = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-history-helper/device-sources.js') as {describeDeviceSource: (device: unknown) => {families: Array<{cardType: string; channelKeys: string[]}>}};
+const edgeAnalysis = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-history-helper/analysis.js') as {DEVICE_CHANNEL_AGGREGATION: Record<string, string>};
+const edgeSources = require('../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-history-helper/device-sources.js') as {describeDeviceSource: (device: unknown) => {families: Array<{cardType: string; channelKeys: string[]}>}};
 
 function install(sim: Simulator): void { api.defaults.adapter = createDemoAdapter(sim); }
 
