@@ -124,6 +124,10 @@ class Offline(unittest.TestCase):
             'sqlite3 module': lambda r: write(r, 'srv/node-red/node_modules/sqlite3/lib/sqlite3.js'),
             'sqlite3 addon': lambda r: write(r, 'usr/lib/x/node_sqlite3.node', b'\x7fELF'),
             'renamed addon': lambda r: write(r, 'usr/lib/x/db.so', b'\x7fELF napi_register_module_v1'),
+            'Node-RED start file in the GUI folder': lambda r: write(r, 'usr/lib/node-red/red.js'),
+            'second folder beside the codecs': lambda r: write(r, 'usr/share/node-red/nodes/core.html'),
+            'settings of Node-RED': lambda r: write(r, 'srv/node-red/settings.js'),
+            'kept folder as a file': lambda r: ((r/'srv/node-red').rmdir(), write(r, 'srv/node-red')),
             'package.json': lambda r: write(r, 'usr/share/x/package.json', '{"name":"sqlite3"}'),
         }
         for name, change in defects.items():
@@ -189,8 +193,8 @@ class Offline(unittest.TestCase):
     # ---- the card sheet's names
 
     def sheet(self):
-        code, result = self.run_gate(check_card_sheet.main)
-        return code, [c['detail'] for c in result['checks']][0]
+        code, self.result = self.run_gate(check_card_sheet.main)
+        return code, [c['detail'] for c in self.result['checks']][0]
 
     def test_sheet_names(self):
         self.assertEqual(self.sheet(), (0, ''))
@@ -226,6 +230,29 @@ class Offline(unittest.TestCase):
                 code, detail = self.sheet()
                 self.assertEqual(code, 1)
                 self.assertIn(name, detail)
+
+    def test_channel_plans(self):
+        """A second region on a radio tab is red, also in code without the original spelling."""
+        form, view = check_card_sheet.RADIO
+        kept = '(chipset.id === "2g4" ? "ISM2400" : "EU868")'
+        text = (self.root/form).read_text()
+        self.assertIn('region.id === ' + kept, text)
+        for change in (text.replace('region.id === ' + kept, 'chipset.id !== "2g4" || region.id === "ISM2400"'),
+                       text.replace('region.id === ' + kept, f'["US915", {kept}].includes(region.id)'),
+                       text.replace(kept, '(chipset.id === "sx1301" ? "US915" : "EU868")')):
+            write(self.root, form, change)
+            code, detail = self.sheet()
+            self.assertEqual((code, detail), (1, ''))
+            self.assertEqual(self.red(self.result), ['the SX1301 and SX1302 tabs offer the channel plan eu868 alone'])
+        # A second plan inside the region, in the other file.
+        write(self.root, form, text)
+        write(self.root, view, (self.root/view).read_text().replace(
+            'channelPlans: [\n                        { id: "eu868"',
+            'channelPlans: [{ id: "eu868_b" },\n                        { id: "eu868"'))
+        self.assertEqual(self.sheet()[0], 1)
+        write(self.root, form, 'no script (')
+        self.assertEqual(self.sheet()[0], 1)  # the names are missing too, and red weighs more
+        self.assertIn('does not run', self.result['not_judged'][0]['reason'])
 
     def test_today(self):
         """The page as it is in the tree: every name but the Gateway ID at the bottom."""

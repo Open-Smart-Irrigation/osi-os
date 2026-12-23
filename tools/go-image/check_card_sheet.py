@@ -9,10 +9,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 
 import gatelib
-from gatelib import BOARDS, Gate
+from gatelib import BOARDS, Gate, NotJudged
 from gate1_zero_node import root_partition, unpack
 from run import expand_image
 
@@ -77,6 +78,15 @@ def differences(rootfs):
     return odd
 
 
+def channel_plans(rootfs):
+    """{tab: [channel plan]}: what the radio page offers, from running its own code."""
+    done = subprocess.run(['node', Path(__file__).with_name('radio_page_plans.cjs'), *(rootfs/name for name in RADIO)],
+                          capture_output=True, text=True, timeout=30)
+    if done.returncode:
+        raise NotJudged(f'the radio page does not run: {done.stderr.strip()[-300:]}')
+    return json.loads(done.stdout)
+
+
 def body(gate):
     work = gate.out/'work'
     work.mkdir()
@@ -95,6 +105,10 @@ def judge(gate, rootfs):
     odd = differences(rootfs)
     gate.check('every name of the card sheet is on the settings pages', not odd,
                '; '.join(f'{name}: {found}' for name, found in odd))
+    # 1.0 sets up its device profiles for EU868 only (owner's ruling, 23 Dec 2026).
+    plans = {tab: channel_plans(rootfs).get(tab) for tab in ('sx1301', 'sx1302')}
+    gate.check('the SX1301 and SX1302 tabs offer the channel plan eu868 alone',
+               all(offered == ['eu868'] for offered in plans.values()), plans)
 
 
 def main(argv=None):
