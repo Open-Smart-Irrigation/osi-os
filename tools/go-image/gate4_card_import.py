@@ -52,6 +52,16 @@ NGINX = f"""server {{
     location / {{ proxy_pass https://{cloud_server.ADDRESS}; proxy_ssl_verify off; proxy_read_timeout 120s; }}
 }}
 """
+# As gate3.give_network(), but before the network starts, so that the first boot is watched from its first frame.
+ROUTE = f"""uci -q batch <<X
+set network.osi_gate=route
+set network.osi_gate.interface=lan
+set network.osi_gate.target=0.0.0.0/0
+set network.osi_gate.gateway=192.0.2.2
+add_list network.lan.dns={capture.RESOLVER}
+commit network
+X
+"""
 
 
 def slug(name):
@@ -177,6 +187,7 @@ class Bench:
         """Let a linked farm know the test server instead of the invalid one it was linked to."""
         if farm.link_to(root, gate6.LOOPBACK_URL, cloud.token):
             farm.change_uci(root, 'osi-server', 'osi_server', 'allow_private_target', '1')
+            farm.change_uci(root, 'osi-server', 'osi_server', 'mqtt_broker_url', f'mqtts://{guest.BROKER}')
         if (root/farm.MANIFEST).is_file():
             farm.seal(root)
 
@@ -221,6 +232,7 @@ class StandIn(Bench):
     QUIET, CROSS, LEAD, AIR_SECONDS, CLOUD_SECONDS, WINDOW, JOIN_WINDOW = 2, 12, '55', 4, 20, 6, 8
     COMMIT_SECONDS, LOG_SECONDS, TRIES = 0, 0, 5
     BLOCK_SECONDS, RESPAWN_SECONDS, SILENT_SECONDS, BEACON_SECONDS, STOPPED_SECONDS = 15, 8, 15, 30, 20
+    GPS_SECONDS = 0
     SHORT_LIMIT, FLAG_SECONDS, STOP_GRACE = 0, 60, 12
 
     def __init__(self, gate, args):
@@ -336,6 +348,7 @@ class Emulator(Bench):
     QUIET, CROSS, LEAD, AIR_SECONDS, CLOUD_SECONDS, WINDOW, JOIN_WINDOW = 20, 90, '30', 30, 420, 45, 40
     COMMIT_SECONDS, LOG_SECONDS, TRIES = 10, 60, 5      # ext4 commits every 5 s; the kernel writes back within 30 s
     BLOCK_SECONDS, RESPAWN_SECONDS, SILENT_SECONDS, BEACON_SECONDS, STOPPED_SECONDS = 300, 15, 600, 420, 60
+    GPS_SECONDS = 60
     SHORT_LIMIT, FLAG_SECONDS, STOP_GRACE = 1, 480, 30  # "near ten minutes" is a question for the CTO
 
     def __init__(self, gate, args):
@@ -360,7 +373,9 @@ class Emulator(Bench):
         if cloud is not None:
             self.to_cloud(root, cloud)
             farm.write(root/'etc/nginx/conf.d/osi-gate-cloud.conf', NGINX, 0o644)
+            farm.write(root/'etc/uci-defaults/99_zz_osi_gate_net', ROUTE, 0o755)
             farm.change_uci(root, 'osi-server', 'osi_server', 'allow_private_target', '1')
+            self.gate.allow('test bench', 'a first-boot script sets a default route and a resolver, which the emulator does not offer')
             if (root/farm.MANIFEST).is_file():
                 farm.seal(root)
         card = written or self.scratch/f'{self.new("card " + name)}.img'

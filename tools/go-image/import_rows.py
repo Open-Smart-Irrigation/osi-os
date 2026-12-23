@@ -56,6 +56,7 @@ def boot(b, vm, name, expected, state, allowed=()):
     guest.judge_boot(b.gate, name, looked, expected, state, allowed)
     if looked is None:
         raise NotJudged(f'{name}: no readable state')
+    guest.sampler_works(b.gate, vm, name)
     return looked
 
 
@@ -99,7 +100,18 @@ def confirm(b, vm, name, clock=True):
     looked = boot(b, vm, f'{name}, confirmed', (), CONFIRMED_STATE)
     said = must(vm, 'confirmed line', f"grep -c 'OSI_IMPORT CONFIRMED' {LOG} || true")
     b.gate.check(f'{name}: the log says CONFIRMED once', said == '1', said)
+    # The refusals before it are judged by the absence of this file.
+    b.gate.check(f'{name}: the record is on the card', looked.values['confirmed'] == '1')
     return looked
+
+
+def radio_seen(b, vm, name):
+    """After a judgement that the radio was silent: on the released gateway the same listener gets a frame."""
+    air = guest.Air(vm)
+    radio_ready(b, vm)
+    guest.publish(vm, b.chip)
+    frames = air.listen(b.AIR_SECONDS)
+    b.gate.check(f'{name}: the listener gets a frame that is sent', guest.PROBE_FRAME in frames, f'{len(frames)} frame(s)')
 
 
 def record(vm):
@@ -294,7 +306,9 @@ def refused_by_tool(b):
             b.gate.check(f'host tool, {name}: {code}', seen == code, f'{seen} {report[-200:] if seen != code else ""}')
             b.gate.check(f'host tool, {name}: the new card ' + ('starts' if code == 'OK' else 'does not start'),
                          state == ('starts' if code == 'OK' else 'does not start'), state)
-            if code != 'OK' and ':' not in step.removeprefix('blind:'):
+            if code == 'OK':
+                b.gate.check(f'host tool, control: {name} does change the new card', not untouched)
+            elif ':' not in step.removeprefix('blind:'):
                 b.gate.check(f'host tool, {name}: the new card was not touched', untouched)
 
 
@@ -506,9 +520,12 @@ def network(b):
                          looked.values['settings'] == looked.values['settings_script'] == '1')
             if change is None:
                 judge_network(b, vm, name, WANTED)
-            found = must(vm, 'password in a log', f"(logread; dmesg; cat {LOG} /tmp/*.log) 2>/dev/null | "
-                         f"grep -c -e {WIFI_KEY} || true")
+            found, marks = must(vm, 'password in a log', f"""logger -t osi-gate gate4-mark-in-the-logs; sleep 2
+for word in {WIFI_KEY} gate4-mark-in-the-logs; do
+    (logread; dmesg; cat {LOG} /tmp/*.log) 2>/dev/null | grep -c -e $word || true; done""").split()
             b.gate.check(f'{name}: no log holds the password', found == '0', f'{found} line(s)')
+            if int(marks) < 2:      # logread and the file on the card
+                b.gate.cannot_judge(f'{name}: the password in a log', f'a line written on purpose is found {marks} times, not twice')
             must(vm, 'remove the cause', repair)
             again(b, vm)
             boot(b, vm, f'{name}, repaired', (STAGE_A_OK, HELD), HELD_STATE, ('chirpstack-concentratord-sx1302',))
@@ -554,6 +571,7 @@ def other_installations(b):
     for name, change, want in (('an unlinked farm that was linked', table['an unlinked farm keeps its UUID'].change,
                                 farm.INSTALLATION), ('a farm that was never linked', None, '')):
         with b.cloud() as cloud, b.guest(name, b.root(name, change, linked=bool(want)), cloud=cloud) as vm:
+            outside = guest.Outside(vm, cloud)
             held(b, vm, name)
             for when in ('held', 'confirmed'):
                 if when == 'confirmed':
@@ -561,7 +579,7 @@ def other_installations(b):
                 time.sleep(b.POLL_SECONDS)
                 found = sql(vm, 'installation', 'SELECT installation_uuid FROM installation_identity')
                 b.gate.check(f'{name}, {when}: ' + ('the UUID is the old one' if want else 'no UUID was made'), found == want, found)
-            b.gate.check(f'{name}: no request to the server', not cloud.received, len(cloud.received))
+                outside.silent(b.gate, f'{name}, {when}')
 
 
 # ---------------------------------------------------------------- 12.3 held state and confirmation
@@ -575,7 +593,7 @@ def silent(b, vm, air, name, state):
             air = guest.Air(vm)
             if guest.settle(vm, ()) is None:
                 raise NotJudged(f'{name}: no readable state after the restart')
-        found = guest.start_everything(vm)
+        found = guest.start_everything(b.gate, f'{name}{when}', vm)
         guest.publish(vm, b.chip)
         frames = air.listen(b.AIR_SECONDS)
         looked = guest.look(vm)
@@ -585,6 +603,7 @@ def silent(b, vm, air, name, state):
         b.gate.check(f'{name}{when}: no service that could send runs, asked in every way', not ran, ', '.join(sorted(ran)))
         b.gate.check(f'{name}{when}: the radio sends no frame', not frames, f'{len(frames)} frame(s)')
         b.gate.check(f'{name}{when}: the state is still {state}', looked.state == state, looked.state)
+        guest.sampler_works(b.gate, vm, f'{name}{when}')
     b.gate.fact('services asked to start', found)
 
 
@@ -667,6 +686,15 @@ def make_due(b, vm, clocks):
 # Everything in the farm database apart from the samples of the fan safety timer.
 WHOLE_FARM = (f"sqlite3 -readonly -cmd '.timeout 20000' {DB} .dump | grep -v -e '^INSERT INTO gateway_health_' "
               """-e "^INSERT INTO sqlite_sequence VALUES('gateway_health_" | sha256sum""")
+
+
+def whole_farm(vm):
+    found = must(vm, 'whole farm', WHOLE_FARM, 300).split()[0]
+    if found == guest.NOTHING:
+        raise NotJudged('the farm database could not be read')
+    return found
+
+
 SAMPLES = 'SELECT count(*) FROM gateway_health_samples'
 
 
@@ -674,20 +702,20 @@ SAMPLES = 'SELECT count(*) FROM gateway_health_samples'
 VALVE_CLOCK_SECONDS = 100
 
 
-def nothing_due(b, vm, cloud, air, name, clocks):
+def nothing_due(b, vm, outside, air, name, clocks):
     """Due times pass in the held state: no timer but the fan's, no poll, no frame (rows 17 and H1)."""
     if b.real_service:
         time.sleep(VALVE_CLOCK_SECONDS)
     cross = make_due(b, vm, clocks)
-    before, whole = guest.farm_counts(vm), must(vm, 'whole farm', WHOLE_FARM, 300)
+    before, whole = guest.farm_counts(vm), whole_farm(vm)
     samples = int(sql(vm, 'fan samples', SAMPLES))
     cross()
     now = guest.farm_counts(vm)
     b.gate.check(f'{name}: due times pass without a row, a schedule change or a queued frame', now == before,
                  sorted(set(now) ^ set(before))[:4])
-    b.gate.check(f'{name}: nothing else in the farm database changed either', must(vm, 'whole farm', WHOLE_FARM, 300) == whole)
+    b.gate.check(f'{name}: nothing else in the farm database changed either', whole_farm(vm) == whole)
     b.gate.check(f'{name}: no frame is sent', not air.listen(1), len(air.frames))
-    b.gate.check(f'{name}: no request to the server', not cloud.received, len(cloud.received))
+    outside.silent(b.gate, name)
     more = int(sql(vm, 'fan samples', SAMPLES)) - samples
     b.gate.check(f'{name}: the fan safety runs', more >= 1, f'{more} new sample(s)')
     return before
@@ -697,10 +725,11 @@ def nothing_due(b, vm, cloud, air, name, clocks):
 def held_day(b):
     """Two boots in the held state with due work, a server that offers more, and a person; then a confirmation (H1)."""
     with b.cloud() as cloud, b.guest('held day', b.root('held day'), cloud=cloud) as vm:
+        outside = guest.Outside(vm, cloud)
         first = held(b, vm, 'import')
         gate6.queue_open(cloud, b.chip, 5, farm.uid(101))
         write_sql(vm, 'due work', DUE)
-        before = nothing_due(b, vm, cloud, guest.Air(vm), 'first boot', HELD_CLOCKS[0])
+        before = nothing_due(b, vm, outside, guest.Air(vm), 'first boot', HELD_CLOCKS[0])
         if not b.clock_steps:
             b.gate.fact('limit of this run', 'the clock was not stepped: weekly and one-time work came due, 06:00 did not pass')
         signed_in(b, vm)
@@ -712,23 +741,25 @@ def held_day(b):
         b.gate.check('the edits changed nothing', guest.farm_counts(vm) == before)
         again(b, vm)
         looked = boot(b, vm, 'second boot', (HELD,), HELD_STATE)
-        nothing_due(b, vm, cloud, guest.Air(vm), 'second boot', HELD_CLOCKS[1])
-        changed = [k for k in ('server', 'concentratord') if looked.values[f'sum.{k}'] != first.values[f'sum.{k}']]
+        nothing_due(b, vm, outside, guest.Air(vm), 'second boot', HELD_CLOCKS[1])
+        changed = [k for k in ('server', 'concentratord') if not first.values[f'sum.{k}']
+                   or looked.values[f'sum.{k}'] != first.values[f'sum.{k}']]
         b.gate.check('osi-server and chirpstack-concentratord are byte for byte the same', not changed, ', '.join(changed))
-        b.gate.check('no request to the server in both boots', not cloud.received, len(cloud.received))
         # The same guest after the confirmation asks the same server, runs the same schedule and sends.
         write_sql(vm, 'nothing may be due at the confirmation', NOT_DUE)
         cloud.commands.clear()
+        outside.silent(b.gate, 'before the confirmation')
         confirm(b, vm, 'control')
         if not gatelib.wait_api(vm):
             raise NotJudged('no dashboard server after the confirmation')
-        b.gate.check('control: after the confirmation it asks the server for commands', gatelib.poll(
-            lambda: [r for r in cloud.received if 'pending-commands' in r['path']], b.CLOUD_SECONDS))
+        guest.contact(b.gate, 'control: after the confirmation', outside, b.CLOUD_SECONDS)
         write_sql(vm, 'work for after the confirmation', ONCE_AGAIN)
-        before = int(sql(vm, 'openings', OPENINGS))
+        before, counts, whole = int(sql(vm, 'openings', OPENINGS)), guest.farm_counts(vm), whole_farm(vm)
         make_due(b, vm, ('2027-01-13 04:29:',))()
         b.gate.check('control: after the confirmation the due time opens the valve once', gatelib.poll(
             lambda: int(sql(vm, 'openings', OPENINGS)) == before + 1, b.CROSS + 60, 3))
+        b.gate.check('control: the counts and the sum of the farm database show it',
+                     guest.farm_counts(vm) != counts and whole_farm(vm) != whole)
         radio_ready(b, vm)
         valve = device(farm.VALVE, 1)
         gate6.tune_in(vm, [valve])
@@ -902,7 +933,7 @@ old=$(count); end=$(( $(date +%s) + 600 )); p=
 while [ -z "$p" ] && [ "$(date +%s)" -lt "$end" ]; do p=$(pgrep -o -f '/usr/bin/chirpstack -c'); done
 [ -n "$p" ] || exit 1
 kill -STOP $p; n=$old
-while [ "$n" = "$old" ] && [ "$(date +%s)" -lt "$end" ]; do kill -CONT $p; kill -STOP $p; n=$(count); n=${{n:-$old}}; done
+while [ "$n" = "$old" ] && [ -d /proc/$p ] && [ "$(date +%s)" -lt "$end" ]; do kill -CONT $p; kill -STOP $p; n=$(count); n=${{n:-$old}}; done
 echo "$old $n" """
 MIGRATIONS = 14
 
@@ -927,10 +958,12 @@ def cut_migration(b):
         held(b, vm, 'the card written again')
 
 
+# Both wait only in the first stage A of a card. One that begins again must be free to go on, or it would look refused.
 PAUSED_EDGE = """#!/bin/sh
-# gate 4: osi-edge as shipped; the key change does not return
+# gate 4: osi-edge as shipped; the first key change does not return
 /rom/usr/bin/osi-edge "$@"; rc=$?
-[ "$1 $2" = "provision import-key-only" ] && { : >/tmp/osi-gate-published; sleep 3600; }
+[ "$1 $2" = "provision import-key-only" ] && [ ! -e /etc/osi-gate-paused ] && {
+    : >/etc/osi-gate-paused; sync; : >/tmp/osi-gate-published; sleep 3600; }
 exit $rc
 """
 
@@ -956,8 +989,9 @@ def cut_published(b):
 
 
 WAITING_EDGE = """#!/bin/sh
-# gate 4: osi-edge as shipped, but stage A waits before the key change
-[ "$1 $2" = "provision import-key-only" ] && { : >/tmp/osi-gate-waiting; sleep 3600; }
+# gate 4: osi-edge as shipped, but the first stage A waits before the key change
+[ "$1 $2" = "provision import-key-only" ] && [ ! -e /etc/osi-gate-paused ] && {
+    : >/etc/osi-gate-paused; sync; : >/tmp/osi-gate-waiting; sleep 3600; }
 exec /rom/usr/bin/osi-edge "$@"
 """
 KILL_STAGE_A = """for p in $(pgrep -f osi-bootstrap); do [ "$p" = "$$" ] || kill -9 "$p" 2>/dev/null; done
@@ -990,7 +1024,8 @@ def stopped_stage_a(b):
 @row('cut d')
 def cut_recorded(b):
     """The record is written, the hold cannot be removed, and the power goes."""
-    with b.guest('cut d', b.root('cut d')) as vm:
+    with b.cloud() as cloud, b.guest('cut d', b.root('cut d'), cloud=cloud) as vm:
+        outside = guest.Outside(vm, cloud)
         held(b, vm, 'import')
         signed_in(b, vm)
         guest.synchronize(vm)
@@ -1001,13 +1036,16 @@ def cut_recorded(b):
                      and guest.look(vm).card.import_hold, f'HTTP {status}')
         must(vm, 'let it reach the card', 'sync')
         first = record(vm)
-        air = None
         again(b, vm, cut=True)
         air = guest.Air(vm)
         looked = boot(b, vm, 'after the cut', (HELD,), HELD_STATE)
-        b.gate.check('after the cut: no poll of a server and no radio', not looked.running & set(contract.RADIO)
-                     and not air.listen(1))
+        time.sleep(b.POLL_SECONDS)          # longer than a released gateway needs to ask its server
+        b.gate.check('after the cut: no radio program runs and nothing is sent', not looked.running & set(contract.RADIO)
+                     and not air.listen(1), len(air.frames))
+        outside.silent(b.gate, 'up to the cut and after it')
         confirm(b, vm, 'confirming again')
+        guest.contact(b.gate, 'control: after the second confirmation', outside, b.CLOUD_SECONDS)
+        radio_seen(b, vm, 'control: after the second confirmation')
         b.gate.check('the record is of the second confirmation', record(vm).get('confirmedAt', '') > first['confirmedAt'])
     for moment in ('temporary', 'rename', 'folder'):
         if b.real_service:
@@ -1046,7 +1084,8 @@ def cut_confirmation(b, moment):
     """The power goes at one named moment of the confirmation, before the hold is removed (H3)."""
     name = f'cut at: {moment}'
     for attempt in range(b.TRIES):
-        with b.guest(f'cut {moment} {attempt + 1}', b.root(f'cut {moment}')) as vm:
+        with b.cloud() as cloud, b.guest(f'cut {moment} {attempt + 1}', b.root(f'cut {moment}'), cloud=cloud) as vm:
+            outside = guest.Outside(vm, cloud)
             held(b, vm, f'{name}, attempt {attempt + 1}')
             signed_in(b, vm)
             guest.synchronize(vm)
@@ -1065,11 +1104,13 @@ def cut_confirmation(b, moment):
             looked = guest.settle(vm, (HELD,))
             b.gate.check(f'{name}: after the cut the card is held or invalid', looked and looked.state in (HELD_STATE, INVALID),
                          looked and looked.state)
-            time.sleep(b.QUIET)
+            time.sleep(b.POLL_SECONDS)
             b.gate.check(f'{name}: after the cut no radio program runs and nothing is sent',
                          looked and not looked.running & set(contract.RADIO) and not air.listen(1), len(air.frames))
+            outside.silent(b.gate, f'{name}: up to the cut and after it')
             if looked and looked.state == HELD_STATE:
                 confirm(b, vm, f'{name}, confirmed again')
+                radio_seen(b, vm, f'control: {name}, confirmed again')
             return
     b.gate.cannot_judge(name, f'the moment was missed in {b.TRIES} attempts')
 
@@ -1312,7 +1353,9 @@ def back_before(b):
             air = guest.Air(vm)
             b.settle_old(vm)
             time.sleep(b.CROSS)
-            b.gate.check('before the review: no request to the server', not cloud.received, len(cloud.received))
+            # A released 0.9 gateway does try; what counts is that nothing leaves it. The arrival below proves the observer.
+            b.gate.check('before the review: nothing reaches the server', not cloud.received and not cloud.tls_failures,
+                         f'{len(cloud.received)} request(s), {cloud.tls_failures} broken TLS')
             b.gate.check('before the review: no schedule is on and nothing is queued',
                          sql(vm, 'enabled', SCHEDULED) == '0' and sql(vm, 'queue', 'SELECT count(*) FROM device_queue_item',
                                                                       CHIRPSTACK_DB) == '0')
@@ -1320,7 +1363,11 @@ def back_before(b):
             b.connect(vm, cloud)
             arrived = gatelib.poll(lambda: sql(vm, 'enabled', SCHEDULED) == '1', b.CLOUD_SECONDS, 3)
             b.gate.check('control: with the uplink the old schedule does arrive and is switched on', arrived)
+            b.gate.check('control: with the uplink the test server sees its requests', cloud.received, len(cloud.received))
             b.gate.check('with the uplink and the radio off: no frame', not air.listen(b.AIR_SECONDS), len(air.frames))
+            must(vm, 'switch the radio on', 'uci set chirpstack-concentratord.@global[0].enabled=1 && uci commit '
+                 'chirpstack-concentratord && /etc/init.d/chirpstack-concentratord start </dev/null >/dev/null 2>&1; true', 120)
+            radio_seen(b, vm, 'control: with the radio on')
 
 
 @row('34')

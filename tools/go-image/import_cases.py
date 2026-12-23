@@ -434,7 +434,7 @@ def judge(case, program, status, output):
 Outcome = namedtuple('Outcome', 'case program good seen folder errors control')
 
 
-def run(cases, good, scratch, command=STAND_IN, controls=False, workers=6, image=None):
+def run(cases, good, scratch, command=STAND_IN, controls=False, workers=4, image=None):
     """Every case against its programs, side by side; one Outcome per call.
 
     image: a folder with the image's own files, which the real program needs under the copy.

@@ -25,14 +25,17 @@ import time
 import urllib.request
 
 import gatelib
+from gatelib import NotJudged
 import import_card
 import import_farm as farm
+from import_guards import CLASSES as GUARDED
 
 sys.path.insert(0, str(gatelib.RASPI5))
 from run import RF_RECEIPT_CHANNEL  # noqa: E402
 from suite_vm import Guest  # noqa: E402
 
 CHIP, MAC = '020000FFFE000001', '52:54:00:12:34:56'      # as the Pi 5 emulator has them
+CLASSES = dict(GUARDED)
 IMAGE = gatelib.REPO/'conf/full_raspberrypi_bcm27xx_bcm2712/files'
 
 LIB = r'''# STAND-IN for the shell function every init script asks (5.1), and for the log.
@@ -67,7 +70,8 @@ may_start() { # program, states in which it starts
     case " $* " in *" $s "*) return 0 ;; esac
     [ "$s" = started ] && [ "$OSI_IMPORT_STAGE_A" = 1 ] && return 0
     broken no-guard && return 0
-    [ "$s" = invalid ] && say "$p" 'OSI_IMPORT REFUSED hold_state_invalid'
+    if [ "$s" = invalid ]; then say osi-import 'OSI_IMPORT REFUSED hold_state_invalid'
+    else say osi-import "$class not started: imported card, state $s"; fi
     return 1
 }
 running() { for q in $(pgrep -f "/usr/bin/$1( |\$)"); do echo "$q"; done; }
@@ -77,9 +81,10 @@ halt() { for q in $(running "$1"); do kill -9 "$q" 2>/dev/null; done; }
 SERVICE = r'''#!/bin/sh
 # STAND-IN init script
 . /standin/lib
-name=%(name)s
+name=%(name)s class=%(wanted)s
 case "$1" in
     enable) ln -sf ../init.d/$name /etc/rc.d/S99$name ;;
+    disable) rm -f /etc/rc.d/S99$name ;;
     start|boot) may_start $name %(states)s || exit 0; %(start)s ;;
     stop) %(stop)s ;;
     restart|reload) $0 stop; $0 start ;;
@@ -109,13 +114,15 @@ while :; do sleep 1; done
 '''
 
 CONCENTRATORD = '''#!/bin/sh
-# STAND-IN: a process with the right name. As the real one it sends the beacon of its region file once it has a GPS time.
+# STAND-IN: a process with the right name. As the real one it sends beacons once it has a GPS time and its region file
+# names a frequency for them.
 . /standin/lib
 n=0
 while :; do
     sleep 1; n=$((n+1)); [ $((n % 5)) = 4 ] || continue
     broken no-beacon && continue
-    broken beacons || grep -q GNSS /var/etc/chirpstack-concentratord/concentratord.toml 2>/dev/null || continue
+    d=/var/etc/chirpstack-concentratord
+    grep -q GNSS $d/concentratord.toml 2>/dev/null && { broken beacons || grep -q '^frequencies' $d/region.toml; } || continue
     echo BEACON >>/air/sent.log
 done
 '''.replace('BEACON', farm.field(5, farm.field(1, bytes.fromhex('0000000002cca27e'))).hex())
@@ -191,11 +198,12 @@ case "$state" in
 esac
 export OSI_IMPORT_STAGE_A=1
 m=/data/osi-import/manifest.checked
+[ -e $m ] || m=/data/osi-import/manifest.started        # only when `again` lets a spent card go on
 [ -e /etc/uci-defaults/99_config_chirpstack_ap ] && end internal_error
 value() { tr -d ' \n' <"$m" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
 mac=$(tr -d ':' </air/mac | tr 'abcdef' 'ABCDEF')
 broken skip-board || [ "$(value macSuffix)" = "${mac#??????}" ] || end board_mismatch
-if [ -e $m ]; then mv $m /data/osi-import/manifest.started; sync; fi
+[ $m = /data/osi-import/manifest.started ] || { mv $m /data/osi-import/manifest.started; sync; }
 m=/data/osi-import/manifest.started
 eui=$(value gatewayEui)
 if [ "$(uci -q get chirpstack-concentratord.@global[0].chipset)" = sx1302 ]; then
@@ -212,7 +220,7 @@ fi
 [ -n "$(uci -q get chirpstack.@api[0].secret)" ] || end api_secret_missing
 broken lost-session && sqlite3 /srv/chirpstack/chirpstack.sqlite 'UPDATE device SET device_session=NULL'
 /etc/init.d/chirpstack start
-i=0; until curl -sf -m 2 -o /dev/null http://localhost:8080; do i=$((i+1)); [ $i -lt 30 ] || end migration_failed; sleep 1; done
+i=0; until curl -sf -m 2 -o /dev/null http://localhost:8080; do i=$((i+1)); [ $i -lt 90 ] || end migration_failed; sleep 1; done
 if broken no-migration-check; then line=; osi-edge provision import-key-only >/dev/null 2>&1 || cp /srv/node-red/.chirpstack.env /tmp/e
 else line=$(osi-edge provision import-key-only 2>/dev/null) && [ -z "$line" ] || {
     case "$line" in 'OSI_IMPORT REFUSED '*) end "${line##* }" ;; *) end internal_error ;; esac; }; fi
@@ -238,7 +246,12 @@ broken identity-write && uci set osi-server.cloud.device_eui_last_verified_at="$
 broken make-uuid && sqlite3 /data/db/farming.db "INSERT OR IGNORE INTO installation_identity(singleton_id,installation_uuid,current_gateway_device_eui,created_at,updated_at) VALUES(1,'88888888-8888-4888-8888-888888888888','gate','x','x')"
 tz=$(uci -q get system.@system[0].timezone); broken utc && tz=UTC
 store() { sqlite3 -cmd '.timeout 5000' /data/db/farming.db "$1"; }
-ran=
+heartbeat() { mosquitto_pub -h 127.0.0.1 -t "devices/$(cat /air/chip)/heartbeat" -m '{}'; }
+reach_broker() { # what a linked gateway does: a connection to its broker, a heartbeat once it has one
+    url=$(uci -q get osi-server.cloud.mqtt_broker_url)
+    case "$url" in *127.0.0.1*) heartbeat ;; ?*) curl -s -m 5 -o /dev/null "http://${url#*://}/" </dev/null & ;; esac
+}
+ran= n=0
 while :; do
     cat /var/run/osi-irrigation-clock.json >/air/clock.new 2>/dev/null; mv /air/clock.new /air/clock
     if [ -f /air/confirm ]; then
@@ -260,6 +273,10 @@ while :; do
         [ -z "$(sqlite3 -readonly /data/db/farming.db "SELECT 1 FROM valve_schedules WHERE enabled=1 AND kind='WEEKLY' AND start_time='$now'")" ] ||
             sqlite3 -cmd '.timeout 5000' /srv/chirpstack/chirpstack.sqlite "INSERT INTO device_queue_item(id,dev_eui,created_at,f_port,confirmed,data,is_pending) SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4111-8111-'||hex(randomblob(6))),dev_eui,datetime('now'),2,0,x'4105',0 FROM device WHERE hex(dev_eui)='A840410000000001'"
     fi
+    n=$((n+1)); [ $((n % 3)) = 1 ] && { [ $held = 0 ] || broken held-mqtt; } && reach_broker
+    [ $n = 3 ] && [ $held = 1 ] && broken held-lookup && curl -s -m 6 -o /dev/null http://cloud.example.invalid/ </dev/null &
+    [ $n = 3 ] && [ $held = 1 ] && broken held-tls && curl -s -m 6 -o /dev/null http://192.0.2.100:443/ </dev/null &
+    [ $n = 3 ] && [ $held = 1 ] && broken held-message && heartbeat
     sleep 1
 done
 '''
@@ -268,6 +285,11 @@ INIT = r'''#!/bin/sh
 # STAND-IN for the boot order
 . /standin/lib
 ip link set lo up
+# STAND-IN for the network card: the host made it and captures it (Gateway.wire); 192.0.2.3 answers nobody
+while [ ! -e /air/net ]; do sleep 1; done
+echo 'nameserver 192.0.2.3' >/tmp/resolv.conf
+lua /standin/bridge.lua 18080 /air/cloud </dev/null >/dev/null 2>&1 &
+lua /standin/bridge.lua 18443 /air/cloud-raw </dev/null >/dev/null 2>&1 &
 mkdir -p /var/run /var/lock /srv/redis /srv/chirpstack /srv/node-red /data/db
 rm -f /air/edge /air/clock /air/offset /air/traffic
 broken no-dump && rm -f /srv/redis/dump.rdb
@@ -323,6 +345,11 @@ REAL_INIT = r'''#!/bin/sh
 # STAND-IN for the boot order alone: the image's own ubusd, procd and rpcd run the real start-up and init scripts
 . /standin/lib
 ip link set lo up
+# STAND-IN for the network card: the host made it and captures it (Gateway.wire); 192.0.2.3 answers nobody
+while [ ! -e /air/net ]; do sleep 1; done
+echo 'nameserver 192.0.2.3' >/tmp/resolv.conf
+lua /standin/bridge.lua 18080 /air/cloud </dev/null >/dev/null 2>&1 &
+lua /standin/bridge.lua 18443 /air/cloud-raw </dev/null >/dev/null 2>&1 &
 mkdir -p /var/run/ubus /var/lock /tmp/run /tmp/.uci /srv/redis /srv/chirpstack /srv/node-red /data/db
 : >/dev/kmsg
 rm -f /air/edge /air/clock /air/offset /air/traffic
@@ -355,9 +382,8 @@ cd /
 for link in /etc/rc.d/S1*osi-gate*; do [ -e "$link" ] && "$link" boot; done
 : >/tmp/logd
 while read -r l; do say kernel "[    9.100000] $l"; done </dev/kmsg
-if [ -e /standin/bridge.lua ]; then
+if [ -e /standin/log.lua ]; then
     lua /standin/log.lua & while [ ! -S /dev/log ]; do sleep 1; done
-    lua /standin/bridge.lua &
 fi
 # S95
 printf 'listener 1883 127.0.0.1\nallow_anonymous true\nuser root\n' >/tmp/mosquitto.conf; mosquitto -d -c /tmp/mosquitto.conf
@@ -374,7 +400,9 @@ say procd '- init complete -'
 '''
 
 UBUS = r'''#!/bin/sh
-# STAND-IN: the two calls the gate makes
+# STAND-IN: the three calls the gate makes
+. /standin/lib
+case "$2 $3" in 'rc init') broken deaf-rc && exit 0 ;; 'uci commit') broken deaf-uci && exit 0 ;; esac
 case "$2 $3" in
     'luci setInitAction'|'rc init') n=$(echo "$4" | sed 's/.*"name":"\([^"]*\)".*/\1/'); /etc/init.d/$n start ;;
     'uci commit') n=$(echo "$4" | sed 's/.*"config":"\([^"]*\)".*/\1/'); [ -x /etc/init.d/$n ] && /etc/init.d/$n reload ;;
@@ -411,7 +439,8 @@ exec busybox date -d "@$now" "$@"
     'usr/bin/curl': '''#!/bin/sh
 for a; do case "$a" in
     https://127.0.0.1*|http://127.0.0.1:1880*|https://192.0.2.15*) p=${a#*://}; p=/${p#*/}
-        g=gateway; [ -e /standin/bridge.lua ] && g=127.0.0.1:1880; set -- "$@" "http://$g$p" ;;
+        g=gateway; [ -e /standin/log.lua ] && g=127.0.0.1:1880; set -- "$@" "http://$g$p" ;;
+    http://192.0.2.100:443/) set -- "$@" http://127.0.0.1:18443/ ;;
     *) set -- "$@" "$a" ;;
 esac; shift; done
 case "$*" in *http://gateway/*) exec /usr/bin/curl-real --unix-socket /air/http "$@" ;; esac
@@ -458,8 +487,8 @@ def background(program):
 
 
 # The stand-ins that give way when the real start-up scripts run under the image's own procd.
-# In the sandbox of the real osi-edge: what it asks of its server at 127.0.0.1:18080 goes to the host, as nginx does it
-# in the emulator's guest. A connection is one process; the host closes it when the gateway has no uplink.
+# What a program in the sandbox asks of the server at 127.0.0.1:18080 goes to the host, as nginx does it in the emulator's
+# guest. A second one carries raw bytes to the TLS port. A connection is one process; the host closes it without an uplink.
 # STAND-IN for logd, which gives its rights up to a group this sandbox does not have: /dev/log into the two log files.
 LOG_SERVICE = r'''local nixio = require "nixio"
 os.remove("/dev/log")
@@ -479,14 +508,14 @@ end
 '''
 BRIDGE = r'''local nixio = require "nixio"
 require "nixio.util"
-local listener = assert(nixio.bind("127.0.0.1", 18080, "inet", "stream"))
+local listener = assert(nixio.bind("127.0.0.1", tonumber(arg[1]), "inet", "stream"))
 assert(listener:listen(32))
 nixio.signal(nixio.const.SIGCHLD, "ign")
 while true do
     local client = listener:accept()
     if client and nixio.fork() == 0 then
         local host = nixio.socket("unix", "stream")
-        if host:connect("/air/cloud") then
+        if host:connect(arg[2]) then
             local function open(a, b)
                 local data = a:recv(16384)
                 if not data or #data == 0 then return false end
@@ -537,6 +566,8 @@ def parts(folder, root09, osi_edge, chirpstack, files=None, mac=None, service=No
         'chirpstack-concentratord': ('none confirmed', '[ "$(uci -q get chirpstack-concentratord.@global[0].enabled)" = 1 ] || exit 0; '
                                      + background('chirpstack-concentratord-sx1302')[0], 'halt chirpstack-concentratord-sx1302'),
         'chirpstack-mqtt-forwarder': ('none confirmed', *background('chirpstack-mqtt-forwarder')),
+        # The image has the mesh forwarder's script; here it is the same service under another name, and off as shipped.
+        'chirpstack-mqtt-forwarder-mesh': ('none confirmed', ':', ':'),
         'chirpstack-udp-forwarder': ('none confirmed', *background('chirpstack-udp-forwarder')),
         'chirpstack-gateway-mesh': ('none confirmed', *background('chirpstack-gateway-mesh')),
         'osi-identityd': ('none confirmed', *background('osi-identityd')),
@@ -545,10 +576,11 @@ def parts(folder, root09, osi_edge, chirpstack, files=None, mac=None, service=No
     for name, (states, start, stop) in ({} if mac else services).items():
         if name == 'chirpstack-device-profiles':
             start = 'sleep 0'
-        put(f'etc/init.d/{name}', SERVICE % {'name': name, 'states': states, 'start': start, 'stop': stop})
+        put(f'etc/init.d/{name}', SERVICE % {'name': name, 'wanted': CLASSES[name], 'states': states, 'start': start, 'stop': stop})
     # A gateway starts only what is configured: UDP and mesh are off in the image.
     put('usr/bin/osi-edge-real', osi_edge)
     put('usr/bin/curl-real', root09/'usr/bin/curl')
+    put('standin/bridge.lua', BRIDGE)
     # What /rom shows on a gateway: the image's own programs, for a test that puts its own in front.
     put('rom/sbin/uci', root09/'sbin/uci')
     if chirpstack:              # without one the layer below shows the 4.12.1 of 0.9
@@ -558,8 +590,7 @@ def parts(folder, root09, osi_edge, chirpstack, files=None, mac=None, service=No
     if service:                 # the real program is the service too, and logs through procd
         put('usr/bin/osi-edge', service)
         put('usr/bin/osi-edge-real', service)
-        put('standin/bridge.lua', BRIDGE)      # its presence also tells curl and the boot order about it
-        put('standin/log.lua', LOG_SERVICE)
+        put('standin/log.lua', LOG_SERVICE)     # its presence also tells curl and the boot order about it
     put('usr/share/db/farming.db', farm.SEED)
     put('usr/share/osi-edge/CHECKSUMS.json', gatelib.REPO/'database/migrations/ordered/CHECKSUMS.json')
     put('etc/hotplug.d/ntp/70-osi-irrigation-clock', IMAGE/'etc/hotplug.d/ntp/70-osi-irrigation-clock')
@@ -585,7 +616,8 @@ class Gateway(Guest):
         self.air = self.work/'air'
         (self.air/'up').mkdir(parents=True)
         self.card, self.layers = Path(card), layers
-        self.process = self.bridge = self.radio = None
+        self.process = self.bridge = self.radio = self.watcher = None
+        self.carried = 0        # connections to the way to the server
         self.private, self.boots, self.waits = False, 0, ()
         self.users = users or {}
         self.cloud, self.old, self.online = cloud, old, online or 'early-uplink' in breaks
@@ -596,13 +628,15 @@ class Gateway(Guest):
         self.breaks = set(breaks)
         (self.air/'chip').write_text(chip)
         (self.air/'mac').write_text(mac)
-        self.server, self.chip, self.events, self.uplink = None, chip, 0, None
+        self.server, self.chip, self.events, self.uplinks = None, chip, 0, []
         self.sent = self.heard = None
 
     def launch(self, **_):
         if self.process is not None:
             raise RuntimeError('previous guest has not been reaped')
         self.boots += 1
+        self.unwire()
+        (self.air/'net').unlink(missing_ok=True)
         self.buf, self.started = b'', time.monotonic()
         upper, work = self.card/'upper', self.card/'work'
         if work.exists():
@@ -626,6 +660,39 @@ class Gateway(Guest):
              '--setenv', 'PATH', '/usr/sbin:/usr/bin:/sbin:/bin', '--setenv', 'HOME', '/root',
              '/bin/sh', '-c', 'umask 022; /standin/init >/tmp/init.out 2>&1 </dev/null & exec /bin/sh'],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.wire()
+
+    def net_capture(self, boot=None):
+        return self.work/f'net-{boot or self.boots}.pcap'
+
+    def wire(self):
+        """Give the sandbox a network card with a route and a resolver, as a farm has, and write down every frame it sends.
+
+        Nobody is at the other end. The sandbox starts its programs only when the capture runs."""
+        inside = gatelib.poll(lambda: Path(f'/proc/{self.process.pid}/task/{self.process.pid}/children').read_text().split(), 20, 0.05)
+        if not inside:
+            raise NotJudged('the sandbox does not start')
+        enter = ['nsenter', '-t', inside[0], '-U', '-n', '--preserve-credentials']
+        def ready():        # bwrap makes the user namespace first
+            return subprocess.run([*enter, 'ip', 'link', 'show', 'lo'], capture_output=True).returncode == 0
+        if not gatelib.poll(ready, 20, 0.05):
+            raise NotJudged('the network of the sandbox is out of reach')
+        ends = ''.join(f'neigh add {address} lladdr {mac} dev eth0 nud permanent\n' for address, mac in (
+            ('192.0.2.2', '52:55:c0:00:02:02'), ('192.0.2.3', '52:55:c0:00:02:03'), ('192.0.2.100', '52:55:c0:00:02:64')))
+        subprocess.run([*enter, 'ip', '-batch', '-'], check=True, capture_output=True, text=True, input=(
+            f'link add eth0 address {MAC} type veth peer name osiwire\nlink set osiwire up\nlink set eth0 up\n'
+            f'addr add 192.0.2.15/24 dev eth0\nroute add default via 192.0.2.2\n{ends}'))
+        self.watcher = subprocess.Popen([*enter, 'tcpdump', '-Z', 'root', '--immediate-mode', '-Q', 'out', '-i', 'eth0', '-U', '-w',
+                                         self.net_capture()], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if not any('listening on' in line for line in self.watcher.stderr):      # stops at the first such line
+            raise NotJudged('the network card of the sandbox is not captured')
+        (self.air/'net').touch()
+
+    def unwire(self):
+        if self.watcher is not None:
+            self.watcher.kill()
+            self.watcher.communicate()
+            self.watcher = None
 
     def start(self, **_):
         self.launch()
@@ -640,10 +707,11 @@ class Gateway(Guest):
             self.server.shutdown()
             self.server.server_close()
             self.server = None
-        if self.uplink is not None:
-            self.uplink.shutdown()
-            self.uplink.server_close()
-            self.uplink = None
+        for uplink in self.uplinks:
+            uplink.shutdown()
+            uplink.server_close()
+        self.uplinks = []
+        self.unwire()
         if self.process is not None:
             self.host_air.close()
         super().stop(cut=True)
@@ -735,15 +803,20 @@ class Gateway(Guest):
         self.poller.start()
 
     def carry(self):
-        """The host's end of the bridge of the real osi-edge: plain on the gateway's side, TLS on the server's."""
-        path, port = self.air/'cloud', self.cloud.port
-        path.unlink(missing_ok=True)
+        """The host's ends of the two bridges: plain on the gateway's side and TLS on the server's, and the bytes as they are."""
+        for name, tls in (('cloud', True), ('cloud-raw', False)):
+            (self.air/name).unlink(missing_ok=True)
+            self.uplinks.append(self.pipe(name, tls))
+
+    def pipe(self, name, tls):
+        gateway, port = self, self.cloud.port
 
         class Pipe(socketserver.BaseRequestHandler):
             def handle(self):
+                gateway.carried += tls
                 try:
                     with socket.create_connection(('127.0.0.1', port), 10) as plain, \
-                            ssl._create_unverified_context().wrap_socket(plain) as server:
+                            (ssl._create_unverified_context().wrap_socket(plain) if tls else plain) as server:
                         server.settimeout(60)
 
                         def back():
@@ -764,10 +837,11 @@ class Gateway(Guest):
             daemon_threads = True
         here = os.open(self.air, os.O_PATH)
         try:
-            self.uplink = Server(f'/proc/self/fd/{here}/cloud', Pipe)
+            uplink = Server(f'/proc/self/fd/{here}/{name}', Pipe)
         finally:
             os.close(here)
-        threading.Thread(target=self.uplink.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
+        threading.Thread(target=uplink.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
+        return uplink
 
     def ask_cloud(self, method, path, body=None):
         request = urllib.request.Request(f'https://127.0.0.1:{self.cloud.port}{path}', method=method, headers={

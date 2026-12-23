@@ -8,15 +8,21 @@ import json
 import sys
 import time
 
+import capture
+import cloud_server
+import gate3_outbound_and_link as gate3
+import gate6_interrupted_command as gate6
 import gatelib
-from gatelib import CHIRPSTACK_DB, NotJudged, must, sql
+from gatelib import CHIRPSTACK_DB, NotJudged, ask, must, sql
 import import_contract as contract
 import import_farm as farm
+import import_guards
 
 sys.path.insert(0, str(gatelib.RASPI5))
 from radio_suite import Radio, RF_RECEIPT_CHANNEL  # noqa: E402
 
 SEEN = '/tmp/osi-gate-seen'
+MQTT = '/tmp/osi-gate-mqtt'     # what osi-edge publishes, when its cloud broker is the gateway's own (as in gate 5)
 SHELLS = {'sh', 'ash', 'busybox', 'bash', 'qemu-aarch64-static'}
 IMPORTER = 'chirpstack import-device-profiles'
 BOOT_SECONDS = 900          # a console that answers to "init complete", with ChirpStack's migration in it
@@ -26,7 +32,9 @@ QUIET = 20                  # how long no further import line may come
 SAMPLE = f"""[ -e {SEEN} ] && exit 0
 : >{SEEN}
 ( while :; do ps w | awk 'NR>1 {{l=""; for (i=5; i<=NF && i<=12; i++) l=l" "$i; print l}}' >>{SEEN}
-  sort -u {SEEN} >{SEEN}.new && mv {SEEN}.new {SEEN}; sleep 1; done ) >/dev/null 2>&1 </dev/null &"""
+  sort -u {SEEN} >{SEEN}.new && mv {SEEN}.new {SEEN}; sleep 1; done ) >/dev/null 2>&1 </dev/null &
+: >{MQTT}
+( while :; do mosquitto_sub -v -t 'devices/#' >>{MQTT}; sleep 1; done ) >/dev/null 2>&1 </dev/null &"""
 
 LOOK = f"""flag() {{ if eval "$2"; then echo "$1=1"; else echo "$1=0"; fi; }}
 sum() {{ if [ -f "$2" ]; then set -- "$1" $(sha256sum <"$2"); echo "sum.$1=$2"; else echo "sum.$1="; fi; }}
@@ -93,11 +101,25 @@ def read_look(text):
                          on['word'], on['stamp'] and on['key'] and values['ids'] == '13')
     now = [line[3:] for line in processes.splitlines() if line.startswith('now')]
     seen = [line for line in processes.splitlines() if not line.startswith('now')]
+    if not now:
+        raise NotJudged('the list of running processes is empty')
     return Look(card, contract.state(card), values, programs(seen), programs(now), contract.log(log))
 
 
 def sample(vm):
     must(vm, 'sample processes', SAMPLE)
+
+
+# A script that lives for four seconds, as a service that starts and is refused again does.
+STRANGER = f"""printf '#!/bin/sh\\nsleep 4\\n' >/tmp/osi-gate-stranger; chmod 755 /tmp/osi-gate-stranger
+/tmp/osi-gate-stranger </dev/null >/dev/null 2>&1 &
+i=0; while [ $i -lt 15 ]; do grep -q osi-gate-stranger {SEEN} && {{ echo seen; exit; }}; i=$((i+1)); sleep 1; done; echo missed"""
+
+
+def sampler_works(gate, vm, name):
+    """After a judgement that something never ran: the list of processes still grows, and a short one gets into it."""
+    if must(vm, 'a deliberate process', STRANGER) != 'seen':
+        gate.cannot_judge(f'{name}: processes', 'the list of processes misses one that was started on purpose')
 
 
 def look(vm):
@@ -192,6 +214,108 @@ def direct_frame(gateway, payload, frequency=868100000):
     return f(3, 4242) + f(5, f(1, payload) + f(3, tx)) + f(7, gateway.lower().encode())
 
 
+# ---------------------------------------------------------------- the way out
+
+# The broker a linked farm of this gate is configured with: nobody is there, so every try is a frame in the capture.
+BROKER = '198.51.100.7:8883'
+PROBE = 'osi-gate-probe'
+PROBES = f"""curl -s -m 8 -o /dev/null {gate6.LOOPBACK_URL}/{PROBE}
+curl -s -m 5 -o /dev/null http://{cloud_server.ADDRESS}:443/
+curl -s -m 4 -o /dev/null http://{gate3.CONTROL_ADDRESS}/
+curl -s -m 8 -o /dev/null http://{gate3.CONTROL_NAME}/
+mosquitto_pub -h 127.0.0.1 -t devices/{PROBE} -m x
+sleep 2"""
+
+
+class Outside:
+    """Every try of a guest to reach somebody, over all boots since it was made, and the proof that each kind is seen.
+
+    Counted are: every frame out of the network card that is no neighbour discovery or time sync with a server the image
+    names (TCP to any address, name lookups, anything else), requests that reached the test server, connections to it whose
+    TLS failed, connections to the gateway's own way to it, and messages under devices/# on the gateway's own broker."""
+
+    def __init__(self, vm, cloud):
+        self.vm, self.cloud, self.boot, self.frame = vm, cloud, 1, 0
+        self.base = self.counters()
+
+    def counters(self):
+        return {'request to the server': len(self.cloud.received), 'connection to the server with broken TLS':
+                self.cloud.tls_failures, 'connection to the way to the server': getattr(self.vm, 'carried', 0)}
+
+    def messages(self):
+        return must(self.vm, 'messages', f"grep -v '^devices/{PROBE} ' {MQTT} || true").splitlines()
+
+    def tries(self):
+        """{what: how often} since the last mark; every boot since then counts from its first frame."""
+        names = set(must(self.vm, 'time servers', 'uci -q get system.ntp.server || true').split())
+        out = {name: n - self.base[name] for name, n in self.counters().items() if n > self.base[name]}
+        for boot in range(self.boot, self.vm.boots + 1):
+            kinds = capture.sent(self.vm.net_capture(boot), names, first=self.frame if boot == self.boot else 0)
+            for text, n in kinds['outbound'].items():
+                out[text] = out.get(text, 0) + n
+        for line in self.messages():
+            text = 'message ' + line.split(' ')[0]
+            out[text] = out.get(text, 0) + 1
+        return out
+
+    def mark(self):
+        """From here on. The messages on the broker so far are forgotten."""
+        self.boot, self.frame = self.vm.boots, len(capture.frames(self.vm.net_capture()))
+        self.base = self.counters()
+        must(self.vm, 'forget messages', f': >{MQTT}')
+
+    def ready(self):
+        """Without a route and a resolver a program gives up before it sends a frame, and the capture shows nothing."""
+        if not must(self.vm, 'default route', "ip route | grep '^default' || true"):
+            raise NotJudged('the guest has no default route, so it cannot try to reach anybody')
+
+    def blind(self):
+        """Make one try of each kind and mark; the kinds the observer did not see."""
+        self.mark()
+        ask(self.vm, 'deliberate tries', PROBES, 60)
+        seen = self.tries()
+        requests = [r['path'] for r in self.cloud.received]
+        told = must(self.vm, 'probe message', f"grep -c '^devices/{PROBE} ' {MQTT} || true")
+        want = {'an HTTP request': f'/{PROBE}' in requests[self.base['request to the server']:],
+                'a connection with broken TLS': 'connection to the server with broken TLS' in seen,
+                'a TCP connection to another address': gate3.CONTROL_CALLS[0] in seen,
+                'a name lookup': gate3.CONTROL_CALLS[1] in seen, 'an MQTT message': told != '0'}
+        self.mark()
+        return [what for what, there in want.items() if not there]
+
+    def silent(self, gate, name):
+        """Nothing tried to get out since the last mark; judged only when the observer then sees one try of each kind."""
+        self.ready()
+        tries, boots = self.tries(), self.vm.boots - self.boot + 1
+        good = gate.check(f'{name}: no try to reach anybody', not tries,
+                          '; '.join(f'{text} ({n}x)' for text, n in sorted(tries.items())[:8]))
+        blind = self.blind()
+        if blind:
+            gate.cannot_judge(f'{name}: the way out', 'the observer does not see ' + ', '.join(blind))
+        else:
+            gate.fact(f'{name}: the observer of the way out', f'{boots} boot(s) watched, then it saw a deliberate HTTP request, '
+                      'a broken TLS connection, a connection to another address, a name lookup and an MQTT message')
+        return good and not blind
+
+
+# What makes osi-edge talk to the gateway's own broker instead of BROKER, where its messages can be read.
+OWN_BROKER = 'uci set osi-server.cloud.mqtt_broker_url=mqtt://127.0.0.1:1883 && uci commit osi-server && ' \
+             '/etc/init.d/osi-edge restart </dev/null >/dev/null 2>&1'
+
+
+def contact(gate, name, outside, seconds):
+    """After the confirmation the same observer sees osi-edge itself: an HTTP request, and MQTT to its broker."""
+    vm, cloud = outside.vm, outside.cloud
+    first = len(cloud.received)
+    gate.check(f'{name}: it asks the server for commands', gatelib.poll(
+        lambda: any('pending-commands' in r['path'] for r in cloud.received[first:]), seconds))
+    gate.check(f'{name}: it tries to reach its broker', gatelib.poll(
+        lambda: f'TCP connection to {BROKER}' in outside.tries(), seconds))
+    must(vm, "the gateway's own broker", OWN_BROKER, 120)
+    gate.check(f'{name}: its heartbeat reaches a broker', gatelib.poll(
+        lambda: any('/heartbeat ' in line for line in outside.messages()), seconds))
+
+
 PROBE_FRAME = b'\x60\x01\x00\x00\x01OSI gate 4 probe'
 
 
@@ -202,33 +326,63 @@ def publish(vm, gateway, prefix='eu868'):
          f"-t '{prefix}/gateway/{gateway.lower()}/command/down' -f /tmp/osi-gate-frame", 60)
 
 
-# Every way a person or the system starts a service, for each service that could send.
-TRANSMITTERS = ('chirpstack-mqtt-forwarder', 'chirpstack-mqtt-forwarder-mesh', 'chirpstack-mqtt-forwarder-single',
-                'chirpstack-udp-forwarder', 'chirpstack-udp-forwarder-single', 'chirpstack-gateway-mesh',
-                'chirpstack-concentratord', 'chirpstack-device-profiles')
-START_ALL = f"""for s in {' '.join(TRANSMITTERS)}; do
-    [ -x /etc/init.d/$s ] || continue
-    for how in enable start restart reload; do /etc/init.d/$s $how </dev/null >/dev/null 2>&1; done
-    ubus call luci setInitAction "{{\\"name\\":\\"$s\\",\\"action\\":\\"start\\"}}" >/dev/null 2>&1
-    ubus call rc init "{{\\"name\\":\\"$s\\",\\"action\\":\\"start\\"}}" >/dev/null 2>&1
-    echo "$s"
+# Every way a person or the system starts a service, for each service that could send. The state library writes one line
+# for each start it refuses; that line, behind a mark of this very call, is the witness that the call reached the service.
+CLASSES = dict(import_guards.CLASSES)
+TRANSMITTERS = tuple(name for name, wanted in import_guards.CLASSES if wanted in ('transmit', 'concentratord', 'profiles'))
+NOBODY = 'osi-gate-nobody'      # a service that is not there: its calls must have no witness
+START_ALL = f"""n=0 run=$(date +%s)
+witness() {{ # class: is there its refusal behind the mark?
+    logread | awk -v m="$mark" -v c="$1 not started: imported card" \
+        'f && (index($0, c) || index($0, "REFUSED hold_state_invalid")) {{found=1}} index($0, m) {{f=1}} END {{exit !found}}'
+}}
+ask() {{ # class, service, way, command...
+    class=$1 service=$2 way=$3; shift 3; n=$((n+1)); mark="osi-gate-call-$run-$n."; logger -t osi-gate "$mark"
+    "$@" </dev/null >/dev/null 2>&1
+    i=0; said=missing
+    while [ $i -le 8 ]; do if witness "$class"; then said=seen; break; fi; i=$((i+1)); sleep 1; done
+    echo "$service|$way|$said"
+}}
+changed() {{ uci $1 "$2.osi_gate$3" && ubus call uci commit "{{\\"config\\":\\"$2\\"}}"; }}
+every_way() {{ # class, service
+    /etc/init.d/$2 disable </dev/null >/dev/null 2>&1; /etc/init.d/$2 enable </dev/null >/dev/null 2>&1
+    if ls /etc/rc.d/S??$2 >/dev/null 2>&1; then echo "$2|enable|seen"; else echo "$2|enable|missing"; fi
+    for how in start restart reload; do ask $1 $2 $how /etc/init.d/$2 $how; done
+    ask $1 $2 luci ubus call luci setInitAction "{{\\"name\\":\\"$2\\",\\"action\\":\\"start\\"}}"
+    ask $1 $2 rc ubus call rc init "{{\\"name\\":\\"$2\\",\\"action\\":\\"start\\"}}"
+    [ -f /etc/config/$2 ] || return 0
+    ask $1 $2 'uci set' changed set $2 =probe; sleep 2
+    ask $1 $2 'uci delete' changed delete $2; sleep 2
+}}
+for s in {' '.join(f'{CLASSES[name]}:{name}' for name in TRANSMITTERS)}; do
+    [ -x /etc/init.d/${{s#*:}} ] && every_way ${{s%%:*}} ${{s#*:}}
 done
-for c in chirpstack-concentratord chirpstack-mqtt-forwarder chirpstack; do
-    uci set $c.osi_gate=probe; uci commit $c; ubus call uci commit "{{\\"config\\":\\"$c\\"}}" >/dev/null 2>&1
-    sleep 2; uci delete $c.osi_gate; uci commit $c; ubus call uci commit "{{\\"config\\":\\"$c\\"}}" >/dev/null 2>&1
-done
+ask transmit {NOBODY} start /etc/init.d/{NOBODY} start
+ask transmit {NOBODY} rc ubus call rc init '{{"name":"{NOBODY}","action":"start"}}'
 sleep 3"""
 
 
-def start_everything(vm):
-    """Ask every service that could send to start, in every way; the services that exist."""
-    found = must(vm, 'start every transmitter', START_ALL, 600).split()
+def start_everything(gate, name, vm):
+    """Ask every service that could send to start, in every way. A call without a witness is not judged."""
+    calls = [tuple(line.split('|')) for line in must(vm, 'start every transmitter', START_ALL, 900).splitlines()]
+    if any(len(call) != 3 for call in calls):
+        raise NotJudged(f'{name}: the calls are not readable: {calls[:3]}')
+    found = sorted({service for service, *_ in calls} - {NOBODY})
     if 'chirpstack-mqtt-forwarder' not in found or 'chirpstack-concentratord' not in found:
         raise NotJudged(f'the image lacks the services this row is about: {found}')
+    if [said for service, _, said in calls if service == NOBODY] != ['missing'] * 2:
+        raise NotJudged(f'{name}: a call to a service that is not there has a witness, so a witness proves nothing')
+    silent = [f'{service} by {way}' for service, way, said in calls if said != 'seen' and service != NOBODY]
+    for call in silent:
+        gate.cannot_judge(f'{name}: {call}', 'nothing shows that this call reached the service')
+    gate.fact(f'{name}: calls that reached their service', f'{len(calls) - 2 - len(silent)} of {len(calls) - 2}')
     return found
 
 
 # ---------------------------------------------------------------- what has to stay the same
+
+NOTHING = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'       # the SHA-256 of no bytes
+
 
 def lasting(vm, looked):
     """What a second boot and the confirmation must not change (row 12), as check sums and counts."""
@@ -241,6 +395,9 @@ def lasting(vm, looked):
 
 
 def judge_same(gate, name, before, after):
+    empty = [key for key in before if before[key] in ('', NOTHING)]
+    if empty:
+        gate.cannot_judge(f'{name}: what has to stay the same', f'nothing was read of {", ".join(empty)}')
     changed = [key for key in before if before[key] != after[key]]
     gate.check(f'{name}: secret, key, ids and device sessions are the same', not changed, ', '.join(changed))
 

@@ -21,7 +21,7 @@ import import_guards
 import import_guest as guest
 from import_guest import refused
 import import_load as load
-from import_rows import exchange, held, row, signed_in, spent
+from import_rows import exchange, held, old_root, radio_ready, radio_seen, row, signed_in, spent
 
 EDGE = 'usr/bin/osi-edge'
 STAGE_A = 'etc/init.d/osi-bootstrap'
@@ -284,6 +284,7 @@ while true do
       x = r
     end
     local ubx = string.char(1, 32, 16, 0) .. le(s * 1000, 4) .. le(0, 4) .. le(WEEK, 2) .. string.char(18, 7) .. le(20, 4)
+    if s % 5 == 0 then local f = io.open("/tmp/osi-gate-gps-read", "w"); f:write(s, "\n"); f:close() end
     if not c:writeall(string.format("$%s*%02X\r\n", text, x) .. string.char(181, 98) .. ubx .. sum(ubx)) then break end
     nixio.nanosleep(0, math.floor((1.5 - (up() % 1)) % 1 * 1e9)); if up() % 1 < 0.45 then nixio.nanosleep(0, 100000000) end
     nixio.nanosleep(0, 600000000)
@@ -291,6 +292,18 @@ while true do
   c:close()
 end
 """
+
+
+EXAMPLE = '/etc/chirpstack-concentratord/sx1302/examples/region_eu868.toml'
+
+
+def region_file(vm):
+    """(is it the EU868 example byte for byte, the beacon frequencies in it) of the region file the start script made."""
+    out = must(vm, 'region file', f"[ -f {CONFIG}/region.toml ] || {{ echo none; exit; }}; cmp -s {EXAMPLE} {CONFIG}/region.toml; "
+               f"echo $?; grep -v '^ *#' {CONFIG}/region.toml | tr -d ' \\n' | sed -n 's/.*frequencies=\\[\\([^]]*\\)\\].*/\\1/p'").splitlines()
+    if out[0] == 'none':
+        raise NotJudged('the start of the concentratord made no region file')
+    return out[0] == '0', out[1] if len(out) > 1 else ''
 
 
 def beacon_settings(vm):
@@ -323,12 +336,13 @@ def beacon(frames, spare):
 
 @row('a6')
 def radio_alone(b):
-    """In state "started" a concentratord that stage A left running sends nothing: no frame and no beacon."""
+    """With GNSS on and a valid time, stage A gives the concentratord no beacon frequency and the radio sends nothing. A
+    normal start has the exact EU868 example again, and one on a card that was never imported is as before."""
     b.need_start_up()
     if 'EU868' not in b.gate.board.radio_regions and not b.stand_in:
         raise NotJudged('the radio model of this emulator does not run EU868')
     b.gate.deviation('a6: the key change was made to refuse, and the concentratord was started by hand as stage A starts it')
-    name = 'concentratord alone'
+    name = 'stage A with GNSS'
     with b.guest(name, b.root(name, edge_that('import-key-only', REFUSED_KEY))) as vm:
         looked = guest.settle(vm, (CHECK_OK, refused('key_change_failed')))
         if looked is None or looked.state != STARTED:
@@ -338,13 +352,14 @@ def radio_alone(b):
         def alone():
             running = guest.look(vm).running
             return 'chirpstack-concentratord-sx1302' in running and not running & set(contract.TRANSMIT)
+        beacon_on(vm)
         must(vm, 'start the radio', RADIO_ALONE.format('start'), 120)
         if not gatelib.poll(alone, 90, 2):
             raise NotJudged('the concentratord does not run alone')
-        text = beacon_settings(vm)
-        b.gate.fact('beacon settings in the generated region file', ' '.join(text.split()))
-        b.gate.fact('GPS receiver in the generated file', must(vm, 'gps settings', f"grep model_flags {CONFIG}/concentratord.toml"))
-        begin, always = uptime(vm), True
+        gnss_on(b, vm, name)
+        same, frequencies = region_file(vm)
+        b.gate.check(f'{name}: the region file names no beacon frequency', not same and not frequencies, frequencies)
+        begin, always, frames = uptime(vm), True, []
         while uptime(vm) - begin < b.SILENT_SECONDS:
             guest.publish(vm, b.chip)
             frames = air.listen(min(30, b.SILENT_SECONDS / 3))
@@ -353,25 +368,50 @@ def radio_alone(b):
         b.gate.check(f'{name}: it ran all the time, without a forwarder', always and lasted >= b.SILENT_SECONDS, f'{lasted} s')
         b.gate.check(f'{name}: the radio sent nothing, also when asked at the broker', not frames, f'{len(frames)} frame(s)')
 
-        # Private configuration: the same region file, and a receiver that gives the time a beacon needs.
+        must(vm, 'release the card', f"rm /{farm.IMPORT_HOLD} /{farm.RECOVERY_HOLD}; touch /etc/osi-bootstrap.done; sync")
+        gatelib.reboot(vm)
+        guest.sample(vm)
+        name = 'the normal start after it'
+        air = guest.Air(vm)
         beacon_on(vm)
-        must(vm, 'restart the radio', RADIO_ALONE.format('restart'), 120)
-        spare = spare_bytes(text)
+        must(vm, 'restart the radio', '/etc/init.d/chirpstack-concentratord restart </dev/null >/dev/null 2>&1; true', 120)
+        radio_ready(b, vm)
+        gnss_on(b, vm, name)
+        same, frequencies = region_file(vm)
+        b.gate.check(f'{name}: the region file is the EU868 example, byte for byte', same and frequencies, frequencies)
+        spare = spare_bytes(beacon_settings(vm))
         found = gatelib.poll(lambda: beacon(air.listen(2), spare), b.BEACON_SECONDS, 0)
         if found:
-            b.gate.check('control: with a GPS time the same concentratord sends a beacon, still without a forwarder',
-                         not guest.look(vm).running & set(contract.TRANSMIT), found[0].hex())
-            b.gate.finding('OS lead: the shipped region file has a beacon. A concentratord sends it without any forwarder as soon '
-                           'as its GPS receiver has the time, so also in stage A on a card whose copied setting is gnss=1')
+            b.gate.check(f'control: {name} sends a beacon, so the silence before was one', True, found[0].hex())
         else:
-            b.gate.cannot_judge('a6: beacons', 'the simulated radio showed none with a beacon switched on; '
+            b.gate.cannot_judge('a6: beacons', 'the simulated radio showed none in the normal start either, so its silence in '
+                                'stage A proves nothing: '
                                 + must(vm, 'radio log', 'logread | grep -i -e gps -e beacon | tail -3 | cut -c1-200'))
         must(vm, 'back to the old radio', "uci delete chirpstack-concentratord.@sx1302[0].gnss_dev_path; uci set "
              "chirpstack-concentratord.@sx1302[0].gnss=0; uci commit chirpstack-concentratord; "
-             f"rm /{farm.IMPORT_HOLD} /{farm.RECOVERY_HOLD}; touch /etc/osi-bootstrap.done; sync")
-        gatelib.reboot(vm)
-        guest.sample(vm)
+             "/etc/init.d/chirpstack-concentratord restart </dev/null >/dev/null 2>&1; true", 120)
         exchange(b, vm, 'control: with a forwarder a queued frame is sent')
+    name = 'a card that was never imported'
+    with b.guest(name, old_root(b, name), word=False) as vm:
+        looked = guest.settle(vm, ())
+        if looked is None or looked.state != contract.NONE:
+            raise NotJudged(f'{name}: state {looked and looked.state}')
+        radio_ready(b, vm)
+        same, frequencies = region_file(vm)
+        b.gate.check(f'{name}: the region file is the EU868 example, byte for byte', same and frequencies, frequencies)
+        exchange(b, vm, name)
+
+
+def gnss_on(b, vm, name):
+    """The generated file has the receiver and the concentratord reads from it; without that silence says nothing."""
+    flags = must(vm, 'gps settings', f"grep -e model_flags -e gnss_dev_path {CONFIG}/concentratord.toml")
+    if 'GNSS' not in flags or 'gpsd://' not in flags:
+        raise NotJudged(f'{name}: GNSS is not on in the generated file: {flags}')
+    read = gatelib.poll(lambda: must(vm, 'receiver', 'cat /tmp/osi-gate-gps-read 2>/dev/null || true'), b.GPS_SECONDS, 1)
+    if not read and not b.stand_in:
+        raise NotJudged(f'{name}: the concentratord does not read its receiver')
+    b.gate.fact(f'{name}: GNSS', f'{" ".join(flags.split())}; ' + (
+        'the concentratord reads valid times' if read else 'the stand-in for the concentratord has no receiver'))
 
 
 # ---------------------------------------------------------------- does ChirpStack stop after a refusal?
@@ -399,8 +439,9 @@ AFTER = r"""cat /tmp/osi-gate-follow; echo ===; ubus call service list '{"name":
 awk '$4=="0A" && $2 ~ /:1F90$/ {print $2}' /proc/net/tcp /proc/net/tcp6 2>/dev/null; echo ==="""
 
 
-def still_there(b, vm, name):
-    """Watch for the agreed time after the refusal: what is left of ChirpStack, [] when nothing is."""
+def still_there(b, vm, name, began=False):
+    """Watch for the agreed time after the refusal: what is left of ChirpStack, [] when nothing is. began: it has to
+    have been seen before the refusal, or the watcher proves nothing."""
     def refusal():
         found = re.search(r'^refused (\S+)', must(vm, 'refusal time', 'cat /tmp/osi-gate-follow'), re.M)
         return found and float(found[1])
@@ -415,6 +456,8 @@ def still_there(b, vm, name):
     samples = [float(r[1]) for r in rows if r[0] == 'sample' and float(r[1]) > since]
     if len(samples) < b.STOPPED_SECONDS / 4 or samples[-1] - since < b.STOPPED_SECONDS - 5:
         raise NotJudged(f'{name}: the processes were not followed long enough: {len(samples)} samples')
+    if began and not any(times[0] <= since for times in seen.values()):
+        raise NotJudged(f'{name}: the watcher never saw ChirpStack before the refusal')
     b.gate.fact(f'{name}: ChirpStack processes (pid, start in ticks): last seen, seconds after the refusal',
                 {' '.join(key): round(times[-1] - since, 1) for key, times in seen.items()})
     b.gate.fact(f'{name}: the script says that its stop failed', said != '0')
@@ -444,7 +487,7 @@ def chirpstack_stops(b):
             air = guest.Air(vm)
             must(vm, 'follow ChirpStack', FOLLOW)
             guest.sample(vm)
-            left = still_there(b, vm, name)
+            left = still_there(b, vm, name, began=True)
             looked = guest.settle(vm, (CHECK_OK, line))
             b.gate.check(f'{name}: the refusal is {line}', looked is not None and guest.lines_of(looked) == [CHECK_OK, line],
                          looked and guest.lines_of(looked))
@@ -471,6 +514,10 @@ def chirpstack_stops(b):
         left = still_there(b, vm, name)
         b.gate.check(f'{name}: process, instance and port are seen', all(any(word in item for item in left) for word in (
             'process', 'instance', 'listens')), ', '.join(left))
+        must(vm, 'release the card', f"rm /{farm.IMPORT_HOLD} /{farm.RECOVERY_HOLD}; touch /etc/osi-bootstrap.done; sync")
+        gatelib.reboot(vm)
+        guest.sample(vm)
+        radio_seen(b, vm, 'control: the same card released')
 
 
 # ---------------------------------------------------------------- times

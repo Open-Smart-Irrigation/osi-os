@@ -1,5 +1,7 @@
 """Host tests of the tools of gate 4: the reader, the invented farm, the fault table, the card writer, the guard check."""
+import contextlib
 from contextlib import closing
+import io
 import os
 from pathlib import Path
 import shutil
@@ -7,14 +9,17 @@ import sqlite3
 import struct
 import subprocess
 import tempfile
+import types
 import unittest
 from unittest import mock
 
+import gatelib
 import import_card
 import import_cases as cases
 import import_contract as contract
 import import_farm as farm
 import import_guards
+import import_guest
 import import_host
 
 
@@ -84,6 +89,112 @@ class Contract(unittest.TestCase):
                         dict(recovery=False, names=('manifest.started',)), dict(imported=False, recovery=False, names=(), folder=False)):
             with self.subTest(changes):
                 self.assertEqual(card(**changes), contract.INVALID)
+
+
+class WayOut(Folder):
+    """The observer of the held window counts every kind of try and is not believed before it saw one of each."""
+
+    def setUp(self):
+        super().setUp()
+        self.cloud = types.SimpleNamespace(received=[], tls_failures=0)
+        self.vm = types.SimpleNamespace(boots=1, net_capture=lambda boot=None: self.folder/'net', command=self.command)
+        self.lines, self.route, self.works = [], 'default via 192.0.2.2', {'http', 'tls', 'tcp', 'dns', 'mqtt'}
+        (self.folder/'net').write_bytes(struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+        self.gate = gatelib.Gate('x', gatelib.BOARDS['pi5'], self.folder/'image', self.folder/'out')
+        self.outside = import_guest.Outside(self.vm, self.cloud)
+
+    def frame(self, protocol, target, segment):
+        ip = bytes([69, 0]) + struct.pack('>H', 20 + len(segment)) + bytes(5) + bytes([protocol]) + bytes(6) + bytes(target) + segment
+        frame = bytes(6) + bytes.fromhex('525400123456') + b'\x08\x00' + ip
+        with (self.folder/'net').open('ab') as f:
+            f.write(struct.pack('<IIII', 0, 0, len(frame), len(frame)) + frame)
+
+    def connect(self, target, port):
+        self.frame(6, target, struct.pack('>HHIIBBHHH', 40000, port, 0, 0, 80, 2, 0, 0, 0))
+
+    def lookup(self, name):
+        self.frame(17, (192, 0, 2, 3), struct.pack('>HHHH', 40000, 53, 0, 0) + bytes(12)
+                   + b''.join(bytes([len(p)]) + p.encode() for p in name.split('.')) + b'\0')
+
+    def command(self, script, timeout=90):
+        label = script.partition('\n')[0].removeprefix('# gate:')
+        if label == 'deliberate tries':
+            if 'http' in self.works:
+                self.cloud.received.append({'path': f'/{import_guest.PROBE}'})
+            self.cloud.tls_failures += 'tls' in self.works
+            if 'tcp' in self.works:
+                self.connect((198, 51, 100, 9), 80)
+            if 'dns' in self.works:
+                self.lookup('gate-control.invalid')
+        if label == 'forget messages':
+            self.lines = []
+        return 0, {'time servers': '', 'default route': self.route, 'messages': '\n'.join(self.lines),
+                   'probe message': str(int('mqtt' in self.works))}.get(label, '')
+
+    def judged(self):
+        checks, unjudged = len(self.gate.checks), len(self.gate.unjudged)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.outside.silent(self.gate, 'window')
+        return [c['ok'] for c in self.gate.checks[checks:]], len(self.gate.unjudged) - unjudged
+
+    def test_silence_is_believed_after_one_try_of_each_kind(self):
+        self.assertEqual(self.judged(), ([True], 0))
+        self.assertEqual(self.judged(), ([True], 0))        # the deliberate tries do not count against the next window
+
+    def test_every_kind_of_try_is_a_failure(self):
+        for name, act in {
+                'a request': lambda: self.cloud.received.append({'path': '/x'}),
+                'broken TLS': lambda: setattr(self.cloud, 'tls_failures', self.cloud.tls_failures + 1),
+                'another address': lambda: self.connect((198, 51, 100, 7), 8883),
+                'the address of the server': lambda: self.connect((192, 0, 2, 100), 443),
+                'a name lookup': lambda: self.lookup('cloud.example.invalid'),
+                'a message on the own broker': lambda: self.lines.append('devices/x/heartbeat {}')}.items():
+            with self.subTest(name):
+                act()
+                self.assertEqual(self.judged(), ([False], 0))
+
+    def test_an_observer_that_misses_one_kind_is_not_believed(self):
+        for kind in sorted(self.works):
+            with self.subTest(kind):
+                self.works.remove(kind)
+                self.assertEqual(self.judged(), ([True], 1))
+                self.works.add(kind)
+
+    def test_without_a_route_nothing_is_judged(self):
+        self.route = ''
+        with self.assertRaises(gatelib.NotJudged):
+            self.judged()
+
+    def test_a_boot_in_between_counts_too(self):
+        (self.folder/'net-1').write_bytes((self.folder/'net').read_bytes())
+        self.vm.net_capture = lambda boot=None: self.folder/('net-1' if boot == 1 else 'net')
+        self.connect((198, 51, 100, 7), 8883)
+        (self.folder/'net').rename(self.folder/'net-1')
+        (self.folder/'net').write_bytes((self.folder/'net-1').read_bytes()[:24])
+        self.vm.boots = 2
+        self.assertEqual(self.judged(), ([False], 0))
+
+
+class Calls(Folder):
+    """Row 16: a call that did not reach its service is not judged."""
+
+    def ask(self, *more):
+        good = [f'{s}|{w}|seen' for s in ('chirpstack-concentratord', 'chirpstack-mqtt-forwarder') for w in ('start', 'rc')]
+        nobody = [f'{import_guest.NOBODY}|{w}|missing' for w in ('start', 'rc')]
+        vm = types.SimpleNamespace(command=lambda *_: (0, '\n'.join(more or (*good, *nobody))))
+        gate = gatelib.Gate('x', gatelib.BOARDS['pi5'], self.folder/'image', self.folder/'out')
+        with contextlib.redirect_stdout(io.StringIO()):
+            import_guest.start_everything(gate, 'held', vm)
+        return [u['name'] for u in gate.unjudged]
+
+    def test_witnesses(self):
+        self.assertEqual(self.ask(), [])
+        lines = ['chirpstack-concentratord|start|seen', 'chirpstack-mqtt-forwarder|start|seen', 'chirpstack-mqtt-forwarder|rc|missing',
+                 f'{import_guest.NOBODY}|start|missing', f'{import_guest.NOBODY}|rc|missing']
+        self.assertEqual(self.ask(*lines), ['held: chirpstack-mqtt-forwarder by rc'])
+        for wrong in (lines[:-1] + [f'{import_guest.NOBODY}|rc|seen'], lines[:-2], lines[1:]):
+            with self.subTest(wrong), self.assertRaises(gatelib.NotJudged):
+                self.ask(*wrong)
 
 
 class Farm(Folder):

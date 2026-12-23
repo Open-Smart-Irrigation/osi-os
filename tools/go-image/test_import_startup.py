@@ -62,16 +62,18 @@ class Survivors(unittest.TestCase):
 class CutConfirmation(unittest.TestCase):
     """A cut in the confirmation counts only when the guest itself showed the moment."""
 
-    def run_cut(self, told, state=rows.HELD_STATE, frames=()):
+    def run_cut(self, told, state=rows.HELD_STATE, frames=(), tries=()):
         gate = types.SimpleNamespace(checks={}, unjudged=[], fact=lambda *_: None)
         gate.check = lambda name, ok, detail='': gate.checks.update({name: bool(ok)})
         gate.cannot_judge = lambda name, _: gate.unjudged.append(name)
         looked = types.SimpleNamespace(card=types.SimpleNamespace(import_hold=True), state=state, running=set())
-        b = types.SimpleNamespace(gate=gate, TRIES=2, QUIET=0, root=lambda *_: None, guest=lambda *_: nullcontext())
+        b = types.SimpleNamespace(gate=gate, TRIES=2, POLL_SECONDS=0, root=lambda *_: None, guest=lambda *_, **__: nullcontext(),
+                                  cloud=nullcontext)
+        outside = types.SimpleNamespace(silent=lambda g, name: g.check(name + ': the way out', not tries))
         guest = types.SimpleNamespace(
             synchronize=lambda _: None, confirmation=lambda _: (200, {'digest': 'x'}), look=lambda _: looked,
-            settle=lambda *_: looked, Air=lambda _: types.SimpleNamespace(frames=frames, listen=lambda _: frames))
-        quiet = {name: mock.DEFAULT for name in ('held', 'signed_in', 'again', 'confirm')}
+            settle=lambda *_: looked, Outside=lambda *_: outside, Air=lambda _: types.SimpleNamespace(frames=frames, listen=lambda _: frames))
+        quiet = {name: mock.DEFAULT for name in ('held', 'signed_in', 'again', 'confirm', 'radio_seen')}
         with mock.patch.multiple(rows, guest=guest, must=lambda *_: told, **quiet) as made:
             rows.cut_confirmation(b, 'folder')
         return gate, made
@@ -85,7 +87,7 @@ class CutConfirmation(unittest.TestCase):
         told = 'folder 12\nState:\tT (stopped)'
         self.assertTrue(all(self.run_cut(told)[0].checks.values()))
         self.assertTrue(all(self.run_cut(told, state=rows.INVALID)[0].checks.values()))
-        for wrong in (dict(state=rows.CONFIRMED_STATE), dict(frames=(b'x',))):
+        for wrong in (dict(state=rows.CONFIRMED_STATE), dict(frames=(b'x',)), dict(tries=('a name lookup',))):
             self.assertEqual(list(self.run_cut(told, **wrong)[0].checks.values()).count(False), 1)
         self.assertIn(False, self.run_cut('folder 12\nState:\tS (sleeping)')[0].checks.values())
 

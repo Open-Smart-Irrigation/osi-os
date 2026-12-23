@@ -60,7 +60,7 @@ The first one needs the image calibration and eight channels of EU868 and of US9
 Each check has a case in which it must fail. The tests boot no guest: stand-ins answer for it, or the guest's scripts run in the host's shell.
 
 ```bash
-cd tools/go-image && nice python3 -m unittest test_offline test_guest_gates test_run_gates test_network
+cd tools/go-image && nice python3 -m unittest test_offline test_guest_gates test_run_gates test_network test_gate4_card_import test_import_startup test_import_tools
 ```
 
-`test_network` needs the Pi 5 emulator binary, which it starts without a machine.
+`test_network` needs the Pi 5 emulator binary, which it starts without a machine. The last three files belong to gate 4. `test_import_tools` tries one fault per row, code and check, four at a time; with `GATE4_ALL_CASES=1` it tries the whole fault table.
