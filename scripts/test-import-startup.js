@@ -1068,6 +1068,19 @@ test('stage A: a restart hidden behind the first good answer is refused', () => 
   });
 });
 
+test('stage A: the first good answer must arrive before the migration deadline', () => {
+  for (const seconds of [3599, 3600, 3601]) {
+    migrate([], 1, (card, waited, copy) => {
+      assert.equal(waited, seconds);
+      if (seconds < 3600) assert.equal(card.state(), 'held');
+      else refusedMigration(card, copy, 'late answer');
+    }, (card) => {
+      card.write('bin/ubus', card.read('bin/ubus').replace('\n', '\nsleep 3598\n'), 0o755);
+      card.bin('curl', `#!/bin/sh\nsleep ${seconds - 3598}\nexit 0\n`);
+    });
+  }
+});
+
 test('stage A: ChirpStack that never answers is refused after 60 minutes, with a line every 5', () => {
   migrate([], 20, (card, waited, copy) => {
     assert.ok(waited >= 3600 && waited <= 3640, `${waited} s`);

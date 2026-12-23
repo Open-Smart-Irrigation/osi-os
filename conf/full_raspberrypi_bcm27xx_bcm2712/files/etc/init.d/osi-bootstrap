@@ -158,7 +158,7 @@ process_born() {
 # for up to MIGRATION_LIMIT. When it exits, procd starts another after five
 # seconds; that one would go on with a migration that failed, so it is refused.
 migration_finished() {
-	local pid born began now elapsed=0 next="$MIGRATION_LOG"
+	local pid born began now ready elapsed=0 next="$MIGRATION_LOG"
 	logger -t osi-bootstrap "waiting for ChirpStack to migrate its database, for up to $((MIGRATION_LIMIT / 60)) minutes"
 	OSI_IMPORT_STAGE_A=1 "$CHIRPSTACK" start
 	began="$(uptime_ticks)" || return 1
@@ -169,14 +169,16 @@ migration_finished() {
 	born="$(process_born "$pid")" || return 1
 	[ "$born" -le "$began" ] || return 1
 	while [ "$(process_born "$pid")" = "$born" ]; do
-		if curl -sf --max-time 3 "$ENDPOINT" >/dev/null 2>&1; then
-			# The answer must come from the same process.
-			[ "$(process_born "$pid")" = "$born" ]
-			return
-		fi
+		ready=0
+		curl -sf --max-time 3 "$ENDPOINT" >/dev/null 2>&1 && ready=1
 		now="$(uptime_ticks)" || return 1
 		elapsed=$(((now - began) / 100))
 		[ "$elapsed" -lt "$MIGRATION_LIMIT" ] || return 1
+		if [ "$ready" = 1 ]; then
+			# The answer must come from the same process before the deadline.
+			[ "$(process_born "$pid")" = "$born" ]
+			return
+		fi
 		if [ "$elapsed" -ge "$next" ]; then
 			logger -t osi-bootstrap "still waiting for ChirpStack after $((elapsed / 60)) minutes"
 			next=$((next + MIGRATION_LOG))
