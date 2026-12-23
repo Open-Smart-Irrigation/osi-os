@@ -1,0 +1,10 @@
+{
+  "commit": "4dc64871b89bf213dc827e747bbc731168ed5262",
+  "version": "0.9.0",
+  "flowsSha256": "8867690a1cda7bd116e12eb66920048cdccc96448d40fc723b1d687ce0154d1f",
+  "flowsStartFields": {
+    "ec43625ea99685a6": { "clientid": "device_${DEVICE_EUI}" },
+    "agroscope-mqtt-broker": { "broker": "127.0.0.1", "port": "1883" }
+  },
+  "lastMigration": 86
+}
