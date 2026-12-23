@@ -1,0 +1,20 @@
+#!/bin/sh
+# One-shot at first boot. Keeps the system log on the card, so that the lines
+# before a power cut can still be read. OpenWrt's log service reads these
+# values at START=12, after this script. At most two files of log_size KiB.
+# log_buffer_size keeps the log in memory at its stock size, which would
+# otherwise follow log_size. A log_file that is already set is left alone.
+# A failure keeps this script for the next boot and stops nothing else.
+# OSI_LOG_ROOT prefixes the folder, for the tests.
+[ -z "$(uci -q get system.@system[0].log_file)" ] || exit 0
+
+mkdir -p "${OSI_LOG_ROOT:-}/data/log" &&
+	uci -q set system.@system[0].log_buffer_size=128 &&
+	uci -q set system.@system[0].log_size=2048 &&
+	uci -q set system.@system[0].log_file=/data/log/osi-system.log &&
+	uci -q commit system || {
+	uci -q revert system
+	logger -t osi-persistent-log "could not set the persistent log; will retry next boot"
+	exit 1
+}
+exit 0
