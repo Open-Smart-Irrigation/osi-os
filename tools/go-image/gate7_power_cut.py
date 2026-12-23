@@ -82,7 +82,9 @@ class Bench:
         self.valve, self.sensor, self.rule = valve, sensor, rule
         self.rows, self.lines = set(), set()    # what every later cut must leave
         self.started = []                       # the openings asked for so far
-        self.daily_boot, self.checks = None, {}  # boot of the daily open; later boots and their checks at 06:00
+        self.daily_boot = None                  # the boot in which the daily opening was asked for
+        self.daily_first = 0                    # the frames before it
+        self.starts, self.checks = {}, {}       # later boots: first start of osi-edge, times that 06:00 passed
 
     def remember(self):
         """Note the rows that are old enough to be on the card."""
@@ -95,34 +97,41 @@ class Bench:
     def boot(self):
         self.vm.start()
         up = gatelib.wait_api(self.vm)
+        self.look_at_clock()        # before anything kills the first osi-edge of this boot
         tune_in(self.vm, (self.valve, self.sensor))
         return up
 
-    def look_at_clock(self):
-        """Count the times that 06:00 passed since the start of this boot. After a cut the guest starts with an old
-        date, so the daily check can come again. Nothing sets the clock between the start and now."""
+    def look_at_clock(self, first=None):
+        """Count the times that 06:00 passed since osi-edge first started in this boot; first is the uptime of that
+        start, if known. The guest starts with an old date after a cut, so the daily check can come again. Nothing sets
+        the clock after the start of osi-edge. A clock that cannot be read explains no opening."""
         if self.daily_boot is None:
             return
-        boot, now, up = guest_clock(self.vm)
-        if boot != self.daily_boot:
-            self.checks[boot] = (now - DAILY_CHECK)//86400 - (now - up - DAILY_CHECK)//86400
+        try:
+            boot, now, up, started = guest_clock(self.vm)
+            if boot != self.daily_boot:
+                start = self.starts.setdefault(boot, started if first is None else first)
+                # The guest gives whole seconds: count from the latest start that is possible.
+                self.checks[boot] = (now - DAILY_CHECK)//86400 - int(now + 1 - (up - start) - DAILY_CHECK)//86400
+        except Exception as error:      # also a guest that is off, or half an answer
+            self.gate.fact('guest clock not read', f'{type(error).__name__}: {error}')
 
     def daily_again(self, name, surplus):
         """True when each of these frames can be a daily opening of its own."""
         if name != 'daily open' or not surplus:
             return False
-        try:
-            self.look_at_clock()
-        except (NotJudged, TimeoutError, RuntimeError, OSError) as error:
-            self.gate.fact('guest clock not read', f'{type(error).__name__}: {error}')
+        if any(f[1:] == OPENINGS[name][:2] for f in self.valve.frames[:self.daily_first]):
+            return False
+        self.look_at_clock()
         return len(surplus) <= sum(self.checks.values())
 
 
 def guest_clock(vm):
-    """(id of the boot, seconds since 1970, seconds since the start)"""
-    boot, *seconds = must(vm, 'clock', 'echo $(cat /proc/sys/kernel/random/boot_id) $(date +%s) '
-                                       '$(cut -d. -f1 /proc/uptime)').split()
-    return boot, *map(int, seconds)
+    """(id of the boot, seconds since 1970, uptime, uptime at the start of the running osi-edge)"""
+    boot, now, up, started = must(vm, 'clock', 'p=$(pidof osi-edge); echo $(cat /proc/sys/kernel/random/boot_id) '
+                                  '$(date +%s) $(cut -d" " -f1 /proc/uptime) '
+                                  '$(awk "{ print \\$22/100 }" "/proc/${p%% *}/stat")').split()
+    return boot, int(now), float(up), float(started)
 
 
 # ---------------------------------------------------------------- after a cut
@@ -344,8 +353,9 @@ COMMIT;"""
 
 def open_daily(bench, minutes):
     """A dry zone just before the check at 06:00 of the next day."""
+    bench.daily_first = len(bench.valve.frames)
+    bench.daily_boot = must(bench.vm, 'boot id', 'cat /proc/sys/kernel/random/boot_id').strip()
     gate5.restart_at(bench.vm, f'{gate5.next_day(bench.vm)} 05:58:30', DAILY_STAGE.format(minutes=minutes))
-    bench.daily_boot = guest_clock(bench.vm)[0]
     must(bench.vm, 'start service', '/etc/init.d/osi-edge start')
 
 
@@ -690,6 +700,7 @@ echo "$first $(up)$seen\"""", 1500)
             3: 'osi-edge ran before the broker was stopped', 4: 'it never started by itself',
             5: 'it did not stop', 6: 'something else started it', 7: 'it did not start again'}.get(code, f'exit {code}'))
     first, there, *seen = out.split()
+    bench.look_at_clock(float(first))
     gate.fact(f'{name}: seconds from the first start of osi-edge to the broker', round(float(there) - float(first)))
     gate.fact(f'{name}: osi-edge processes seen in that time', seen)
     tune_in(vm, (bench.valve, bench.sensor))

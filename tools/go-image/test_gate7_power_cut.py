@@ -48,7 +48,8 @@ class CutCase(GateCase):
         with contextlib.closing(sqlite3.connect(self.vm.root/'cs.sqlite')) as db:
             db.execute('CREATE TABLE t(x)')
         self.vm.answers.update({'api up': (0, ''), 'settle': (0, ''), 'login': (200, 'kept'), 'service state': (0, 'same'),
-                                'clock': (0, 'b1 1782907200 600')})      # 1 July 2026, 12:00 UTC
+                                'clock': (0, 'b1 1782907200 600 40'),   # 1 July 2026, 12:00 UTC
+                                'boot id': (0, 'b0')})
         self.gate.facts[gate6.SERVICE] = ['same']
         self.vm.stop = mock.Mock(side_effect=lambda cut=False: self.after_cut())
         self.vm.start = mock.Mock()
@@ -427,7 +428,7 @@ class OtherOpenings(Opening):
                 yield name
 
     def test_pass(self):
-        asked = []
+        asked, self.bench.daily_first = [], 9
         self.patch(gate7, 'http', lambda vm, label, method, path, body, **k: asked.append((path, body)) or (200, ''))
         staged = {}
         for name in self.each():
@@ -439,6 +440,7 @@ class OtherOpenings(Opening):
                 self.vm.sql('SELECT duration_minutes FROM irrigation_schedules')
         self.assertEqual(self.vm.stop.call_count, 6)
         self.assertEqual((staged['one-time open'], staged['daily open']), ('3|', '4'))
+        self.assertEqual((self.bench.daily_boot, self.bench.daily_first, self.bench.checks), ('b0', 0, {'b1': 0}))
         self.assertEqual(asked, [(f'/api/devices/{VALVE}/strega/timed-action',
                                   {'action': 'OPEN', 'unit': 'minutes', 'amount': 1})])
         commands = list(self.cloud.commands.values())
@@ -834,7 +836,7 @@ class WholeRun(CutCase):
     def daily(self, *clocks, late=1, before=lambda bench: None):
         """A daily opening in boot b0, late more of them, and the guest clock as each later look finds it."""
         self.gate.checks, self.gate.unjudged, self.bench.started, self.valve.frames[:] = [], [], [], []
-        self.bench.daily_boot, self.bench.checks = 'b0', {}
+        self.bench.daily_boot, self.bench.starts, self.bench.checks = 'b0', {}, {}
         self.late = [(9 + n, 2, '4104') for n in range(late)]
         answers = iter(clocks)
         self.vm.answers['clock'] = lambda shell: next(answers)
@@ -843,22 +845,61 @@ class WholeRun(CutCase):
 
     NIGHT = 1782885600      # 1 July 2026, 06:00 UTC
 
-    def guest_clock(self, boot, after, up):
-        return 0, f'{boot} {self.NIGHT + after} {up}'
+    def guest_clock(self, boot, after, since):
+        """Read some seconds after 06:00 and some seconds after the start of osi-edge, which came 40 s after the boot."""
+        return 0, f'{boot} {self.NIGHT + after} {40 + since}.5 40.5'
+
+    def look(self, bench):
+        bench.look_at_clock()
 
     def test_a_second_daily_opening_after_another_0600_is_not_judged(self):
         name = [self.SECOND + 'daily open']
         self.assertEqual(self.daily(self.guest_clock('b1', 5, 600)), ([], name, gatelib.UNJUDGED))
         self.assertIn('passed 06:00 again', self.gate.unjudged[0]['reason'])
-        look = lambda bench: bench.look_at_clock()      # as before the restart for the late broker
-        self.assertEqual(self.daily(self.guest_clock('b1', 5, 600), self.guest_clock('b2', -9, 600), before=look),
-                         ([], name, gatelib.UNJUDGED))
+        # Before the restart for the late broker; and osi-edge killed after 06:00, so that a later one runs.
+        for second in (self.guest_clock('b2', -9, 600), (0, f'b1 {self.NIGHT + 90} 725.5 705.5')):
+            self.assertEqual(self.daily(self.guest_clock('b1', 5, 600), second, before=self.look),
+                             ([], name, gatelib.UNJUDGED))
 
     def test_control_a_second_daily_opening_without_another_0600_is_red(self):
         name = [self.SECOND + 'daily open']
-        for clock in (self.guest_clock('b1', -1, 600), self.guest_clock('b1', 601, 600), self.guest_clock('b0', 5, 600), (1, 'no clock')):
+        for clock in (self.guest_clock('b1', -1, 600), self.guest_clock('b1', 601, 600), self.guest_clock('b0', 5, 600),
+                      # 06:00 passed in this boot, but before osi-edge started or in the second of its start
+                      self.guest_clock('b1', 30, 25), self.guest_clock('b1', 30, 30),
+                      (0, f'b1 {self.NIGHT + 30} 70.9 40.5')):
             self.assertEqual(self.daily(clock), (name, [], gatelib.FAIL), clock)
         self.assertEqual(self.daily(self.guest_clock('b1', 5, 600), late=2), (name, [], gatelib.FAIL))
+        twice = [self.guest_clock('b1', 5, 600)]*2      # one boot read twice is one 06:00
+        self.assertEqual(self.daily(*twice, late=2, before=self.look), (name, [], gatelib.FAIL))
+
+    def test_the_guest_command_reads_this_machine(self):
+        del self.vm.answers['clock']
+        with subprocess.Popen(['/bin/sleep', '9']) as process:
+            self.vm.tool('pidof', f'echo {process.pid} 1')
+            boot, now, up, started = gate7.guest_clock(self.vm)
+            process.kill()
+        self.assertEqual(boot, Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+        self.assertLess(abs(now - time.time()), 5)
+        self.assertLess(abs(up - started), 5)
+        self.vm.tool('pidof', 'exit 1')
+        with self.assertRaises(ValueError):
+            gate7.guest_clock(self.vm)
+
+    def test_control_an_unknown_clock_hides_nothing(self):
+        def off(shell):
+            raise AttributeError("'NoneType' object has no attribute 'stdin'")
+        for answer in ((1, 'no clock'), (0, ''), (0, 'b1 1782885605 600'), (0, 'b1 x 600 40'), off):
+            self.daily()
+            self.gate.checks, self.gate.unjudged, self.bench.started, self.valve.frames[:] = [], [], [], []
+            self.late = [(9, 2, '4104'), (9, 1, '31')]
+            self.vm.answers['clock'] = answer
+            self.assertEqual((self.judge('daily open'), self.unjudged()), ([self.SECOND + 'daily open', self.OTHER], []))
+
+    def test_control_the_frame_of_the_daily_opening_before_it_began_is_red(self):
+        self.bench.daily_boot, self.bench.daily_first = 'b0', 1
+        self.vm.answers['clock'] = self.guest_clock('b1', 5, 600)
+        self.valve.frames.append((1, 2, '4104'))
+        self.assertEqual((self.judge('daily open'), self.unjudged()), ([self.SECOND + 'daily open'], []))
 
     def test_control_another_second_opening_is_red_whatever_the_clock_says(self):
         self.late = [(9, 2, '4102')]
@@ -870,7 +911,7 @@ class WholeRun(CutCase):
         for after, foreign, red, unjudged in ((5, [], [], [text]), (-1, [], [text + ' and no other command'], []),
                                               (5, [(9, 1, '31')], [text + ' and no other command'], [])):
             self.gate.checks, self.gate.unjudged = [], []
-            self.bench.daily_boot, self.bench.checks = 'b0', {}
+            self.bench.daily_boot, self.bench.starts, self.bench.checks = 'b0', {}, {}
             self.vm.answers['clock'] = self.guest_clock('b1', after, 600)
             self.valve.frames[:] = [(7, 2, '4104'), (8, 2, '4104'), *foreign]
             gate7.one_opening(self.bench, 'daily open', 0)
@@ -1101,10 +1142,22 @@ class LateBroker(FaultCase):
 
     def test_the_clock_is_read_before_the_restart(self):
         self.bench.daily_boot = 'b0'
-        self.vm.answers['clock'] = lambda shell: self.vm.send.assert_not_called() or (0, 'b1 1782885605 600')
+        read = []
+
+        def clock(shell):       # the second boot: 06:00 came between the first start of osi-edge and its last one
+            read.append(self.vm.send.called)
+            return 0, ('b2 1782885605 99999999 99999998' if read[-1] else 'b1 1782885605 600 40')
+        self.vm.answers['clock'] = clock
         self.boot()
         gate7.late_broker(self.bench)
-        self.assertEqual(self.bench.checks, {'b1': 1})
+        self.assertEqual(read, [False, True])
+        self.assertEqual((self.bench.checks['b1'], self.bench.checks['b2'] > 0), (1, True))
+
+    def test_control_a_clock_that_cannot_be_read_does_not_stop_the_fault(self):
+        self.bench.daily_boot, self.vm.answers['clock'] = 'b0', (1, 'no clock')
+        self.boot()
+        gate7.late_broker(self.bench)
+        self.assertEqual((self.red(), self.unjudged(), self.vm.send.called), ([], [], True))
 
     def test_control_osi_edge_gives_up_before_the_broker_is_there(self):
         """Runs that end by themselves, and the rule of the image today; the answers follow the process."""
