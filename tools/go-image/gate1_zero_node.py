@@ -21,8 +21,10 @@ from run import expand_image  # noqa: E402
 
 BANNED_PACKAGE = re.compile(r'^(lib)?node(js)?([-_.0-9].*)?$|^(npm|npx|corepack|yarn)$|^node-?red|(^|-)sqlite3?-(node|js)$')
 BANNED_NAME = {'node', 'nodejs', 'npm', 'npx', 'corepack', 'yarn'}
-# 1.0 keeps these directory names for the GUI, the codecs and the ChirpStack ids.
-KEPT_NODE_RED = {'usr/lib/node-red', 'usr/share/node-red', 'srv/node-red'}
+# 1.0 keeps these directory names; the one thing allowed in each. The gateway
+# itself writes the ChirpStack ids to srv/node-red, so the image has it empty.
+# verify-go-image.sh compares the GUI and the codecs with their source.
+KEPT_NODE_RED = {'usr/lib/node-red': 'gui', 'usr/share/node-red': 'codecs', 'srv/node-red': None}
 RUNTIME_MARKS = (b'NODE_OPTIONS', b'NODE_MODULE_VERSION')
 ADDON_MARKS = (b'napi_register_module_v1', b'node_module_register', b'napi_module_register')
 
@@ -103,8 +105,11 @@ def node_paths(rootfs):
             reason = ''
             if low == 'node_modules':
                 reason = 'a Node.js module folder'
-            elif low == 'node-red' and rel not in KEPT_NODE_RED:
+            elif low == 'node-red' and not (rel in KEPT_NODE_RED and directory):
                 reason = 'Node-RED outside the kept folders'
+            elif (str(base.relative_to(rootfs)) in KEPT_NODE_RED
+                  and not (directory and name == KEPT_NODE_RED[str(base.relative_to(rootfs))])):
+                reason = 'not part of what 1.0 keeps in this folder'
             elif directory:
                 continue
             elif low in BANNED_NAME:

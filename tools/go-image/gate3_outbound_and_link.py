@@ -23,6 +23,8 @@ from gate2_fresh_boot import USER, login
 
 ROOTS = 'edge/go/internal/noderoots/node-v20.18.3-roots.pem'
 CONTROL_ADDRESS, CONTROL_NAME = '198.51.100.9', 'gate-control.invalid'
+CONTROL_CALLS = (f'TCP connection to {CONTROL_ADDRESS}:80', f'name lookup {CONTROL_NAME} at {capture.RESOLVER}')
+TEST_BINARY = '/root/osi-edge.GATE-TEST-CERTIFICATE'
 SCOPE = 'a clean unlinked gateway without a weather location and without a pending support request'
 
 
@@ -35,9 +37,9 @@ def capturing(base):
             if args.count(plain) != 1:
                 raise NotJudged('the launcher does not name its network card the way the capture expects')
             args[args.index(plain)] = f'socket,id=osinet,fd={wire_fd}'
-            return [*args, '-object', f'filter-dump,id=osicap,netdev=osinet,file={self.capture()}']
+            return [*args, '-object', f'filter-dump,id=osicap,netdev=osinet,file={self.net_capture()}']
 
-        def capture(self, boot=None):
+        def net_capture(self, boot=None):
             return self.work/f'net-{boot or self.boots}.pcap'
 
         def reach(self, port):
@@ -52,18 +54,19 @@ def capturing(base):
     return CapturingGuest
 
 
-def give_network(vm):
+def give_network(gate, vm):
     """The closed emulator network hands out an address but no gateway and no
     resolver, unlike a farm's router. Without them a program gives up before
     it sends a frame and the capture would be empty for the wrong reason."""
-    must(vm, 'network', """set -e
+    must(vm, 'network', f"""set -e
 uci set network.osi_gate=route
 uci set network.osi_gate.interface=lan
 uci set network.osi_gate.target=0.0.0.0/0
 uci set network.osi_gate.gateway=192.0.2.2
-uci add_list network.lan.dns=192.0.2.3
+uci add_list network.lan.dns={capture.RESOLVER}
 uci commit network
 /etc/init.d/network reload""", 60)
+    gate.allow('test bench', 'the harness set a default route and a resolver in the guest; the emulator offers none')
 
 
 def outbound(gate, vm, seconds):
@@ -81,23 +84,26 @@ def outbound(gate, vm, seconds):
     ask(vm, 'watch', f'sleep {seconds}', seconds + 300)
     gate.fact('seconds watched after the dashboard server answered', seconds)
 
-    last = vm.capture()
-    judged = {boot: None for boot in range(1, vm.boots)}
-    judged[vm.boots] = len(capture.frames(last))
+    before = len(capture.frames(vm.net_capture()))
     # The proof that the capture sees what it is there to see.
     ask(vm, 'outbound control', f'curl -s -m 4 http://{CONTROL_ADDRESS}/ ; curl -s -m 8 http://{CONTROL_NAME}/', 60)
-    control = capture.sent(last, names, first=judged[vm.boots])['outbound']
-    if not (any(CONTROL_ADDRESS in t for t in control) and any(CONTROL_NAME in t for t in control)):
-        raise NotJudged(f'the capture missed the deliberate calls: {sorted(control)}')
+    control = capture.sent(vm.net_capture(), names, first=before)
+    # Each call may show up several times: curl's connection and lookup are sent again
+    # when nobody answers. Both targets are reserved names that no program uses.
+    if not all(control['outbound'].pop(call, 0) for call in CONTROL_CALLS):
+        raise NotJudged(f'the capture missed the deliberate calls: {sorted(control["outbound"])}')
 
+    # Every frame of every boot counts, but for those deliberate calls during the control.
+    seen = [(boot, capture.sent(vm.net_capture(boot), names, last=before if boot == vm.boots else None))
+            for boot in range(1, vm.boots + 1)] + [(f'{vm.boots}, during the control', control)]
     found, timed = {}, {}
-    for boot, count in judged.items():
-        seen = capture.sent(vm.capture(boot), names, last=count)
-        gate.keep(vm.capture(boot))
-        for text, n in seen['outbound'].items():
+    for boot, kinds in seen:
+        for text, n in kinds['outbound'].items():
             found[f'boot {boot}: {text}'] = n
-        for text, n in seen['time'].items():
+        for text, n in kinds['time'].items():
             timed[text] = timed.get(text, 0) + n
+    for boot in range(1, vm.boots + 1):
+        gate.keep(vm.net_capture(boot))
     gate.fact('time sync attempts', timed)
     gate.check('the unlinked gateway tries to reach nothing but its time servers', not found,
                '; '.join(f'{text} ({n}x)' for text, n in sorted(found.items())[:12]))
@@ -117,7 +123,7 @@ def certificate_patch(binary, roots, authority):
 
 
 def trust(gate, vm, cloud, source):
-    """Exchange one certificate in the guest's own copy of osi-edge."""
+    """Run osi-edge from a copy in which one certificate is exchanged."""
     from gate1_zero_node import root_partition
     from run import expand_image
     work = gate.out/'binary'
@@ -130,21 +136,37 @@ def trust(gate, vm, cloud, source):
     finally:
         shutil.rmtree(work)
     offset, patch = certificate_patch(binary, (source/ROOTS).read_bytes(), cloud.ca_pem)
-    want = hashlib.sha256(binary[:offset] + patch + binary[offset + len(patch):]).hexdigest()
+    shipped = hashlib.sha256(binary).hexdigest()
+    changed = hashlib.sha256(binary[:offset] + patch + binary[offset + len(patch):]).hexdigest()
     text = patch.decode().rstrip('\n')
-    must(vm, 'exchange certificate', f"""set -e
+    # A copy under its own name, bound over the program until the guest stops: the
+    # shipped file stays as it is, and the copy is deleted with the guest's card.
+    out = must(vm, 'exchange certificate', f"""set -e
 cat >/tmp/osi-gate-ca <<'PEM'
 {text}
 PEM
 n=$(wc -c </tmp/osi-gate-ca)
 while [ "$n" -lt {len(patch)} ]; do echo; n=$((n + 1)); done >>/tmp/osi-gate-ca
-cp -p /usr/bin/osi-edge /usr/bin/osi-edge.gate
-dd if=/tmp/osi-gate-ca of=/usr/bin/osi-edge.gate bs=1 seek={offset} conv=notrunc
-[ "$(sha256sum /usr/bin/osi-edge.gate | cut -c1-64)" = {want} ]
-mv /usr/bin/osi-edge.gate /usr/bin/osi-edge
-/etc/init.d/osi-edge restart""", 180)
-    gate.deviation('one of the certificates compiled into osi-edge was exchanged for the test authority; '
-                   'the program code is unchanged')
+cp -p /usr/bin/osi-edge {TEST_BINARY}
+dd if=/tmp/osi-gate-ca of={TEST_BINARY} bs=1 seek={offset} conv=notrunc
+sha256sum </usr/bin/osi-edge | cut -c1-64
+sha256sum <{TEST_BINARY} | cut -c1-64
+wc -c </usr/bin/osi-edge
+wc -c <{TEST_BINARY}
+cmp -l /usr/bin/osi-edge {TEST_BINARY} | awk 'NR == 1 {{ a = $1 }} {{ b = $1 }} END {{ print a + 0, b + 0, NR }}'""", 180)
+    values = out.split()
+    if values[:2] != [shipped, changed] or values[2:4] != [str(len(binary))] * 2:
+        raise NotJudged(f'the exchanged program is not the one intended: {values}')
+    first, last, count = map(int, values[4:])  # cmp counts bytes from 1
+    if not offset < first <= last <= offset + len(patch):
+        raise NotJudged(f'bytes {first} to {last} differ, outside the certificate at {offset + 1} to {offset + len(patch)}')
+    gate.fact('osi-edge as shipped, SHA-256', shipped)
+    gate.fact('osi-edge with the test certificate, SHA-256', changed)
+    gate.fact('bytes that differ', f'{count}, all within {offset + 1} to {offset + len(patch)}, '
+                                   f'the place of one certificate; both files have {len(binary)} bytes')
+    must(vm, 'use test binary', f'mount --bind {TEST_BINARY} /usr/bin/osi-edge && /etc/init.d/osi-edge restart', 90)
+    gate.allow('agreed', 'the link ran with a copy of osi-edge in which one compiled-in certificate is exchanged for '
+                         'the test authority; the program code is unchanged, see the two hashes')
     if not gatelib.wait_api(vm):
         raise NotJudged('osi-edge does not start with the exchanged certificate')
 
@@ -168,7 +190,7 @@ def refused(gate, vm, cloud):
                f'HTTP {status} {answer[:200]}; {cloud.tls_failures - before} broken handshakes')
 
 
-def link(gate, vm, cloud, password):
+def link(gate, vm, cloud):
     status, answer = request_link(vm, cloud, 'link')
     if not gate.check('the gateway links over HTTPS', status == 200 and len(cloud.links) == 1,
                       f'HTTP {status}' + ('' if status == 200 else f' {answer[:300]}')):
@@ -180,8 +202,11 @@ def link(gate, vm, cloud, password):
     if not gate.check('the linked gateway asks the server for commands',
                       gatelib.poll(lambda: cloud.seen('GET', path), 420)):
         return
-    if not gatelib.wait_api(vm) or not login(vm, password):
-        raise NotJudged('no login after the link')
+    if not gatelib.wait_api(vm):
+        raise NotJudged('the dashboard server does not answer after the link')
+    # From here on osi-edge checks the server's password against the verifier the server sent.
+    if not gate.check('the account logs in with its server password after the link', login(vm, cloud.password)):
+        return
     status, answer = http(vm, 'zone', 'POST', '/api/irrigation-zones', {'name': 'Gate zone'}, auth=True)
     if status not in (200, 201):
         raise NotJudged(f'no zone for the command: {status} {answer[:200]}')
@@ -209,7 +234,7 @@ def link(gate, vm, cloud, password):
 
 def judge(gate, vm, cloud, seconds, trust_server=None):
     gatelib.first_boot(vm)
-    give_network(vm)
+    give_network(gate, vm)
     if not gatelib.wait_api(vm) or not gatelib.identity_from_radio(vm, gate, gatelib.radio_region(gate.board)):
         raise NotJudged('the gateway could not be prepared; see gate 2')
     gatelib.reboot(vm)
@@ -228,15 +253,15 @@ def judge(gate, vm, cloud, seconds, trust_server=None):
                           '--trust-test-server exchanges one certificate in the guest')
         return
     trust_server(gate, vm, cloud)
-    link(gate, vm, cloud, password)
+    link(gate, vm, cloud)
 
 
 def main(argv=None):
     p = gatelib.guest_arguments(gatelib.arguments(__doc__.splitlines()[0]))
     p.add_argument('--watch', type=int, default=900, help='seconds to watch the unlinked gateway')
     p.add_argument('--trust-test-server', action='store_true',
-                   help='exchange one certificate compiled into osi-edge, in the guest, for the test authority; '
-                        'recorded as a deviation')
+                   help='link with a copy of osi-edge that has the test authority in place of one certificate; '
+                        'agreed change, named in the result')
     p.add_argument('--source', type=Path, default=REPO, help='the tree the image was built from')
     a = p.parse_args(argv)
     board = BOARDS[a.board]

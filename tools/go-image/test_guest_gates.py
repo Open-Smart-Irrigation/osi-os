@@ -4,10 +4,13 @@ The good answers pass; every single wrong answer has to turn the gate red or
 leave it unjudged. The test server is the real one, over HTTPS.
 """
 import contextlib
+import hashlib
 import http.client
 import io
 import json
 import os
+import re
+import shlex
 import socket
 import ssl
 import struct
@@ -18,6 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 import capture
+import check_card_sizes
 import cloud_server
 import gate2_fresh_boot as gate2
 import gate3_outbound_and_link as gate3
@@ -25,27 +29,62 @@ import gatelib
 
 EUI = '0016C001F1000001'
 UUID = '11111111-1111-4111-8111-111111111111'
+ZONE = '22222222-2222-4222-8222-222222222222'
 PAGE = '200\n<!doctype html><html>'
-TIME = '0.openwrt.pool.ntp.org 1.openwrt.pool.ntp.org'
+TIME = '0.openwrt.pool.ntp.org 1.openwrt.pool.ntp.org 203.0.113.5'
 
 GOOD2 = {
-    'growth state': '/etc/osi-rootfs-grow.partitioned\n/dev/loop0 15000000 1 14999999 1% /overlay',
-    'api up': '', 'seed head': '86', 'database head': '86', 'integrity': 'ok', 'accounts': '0',
+    'growth state': '/etc/osi-rootfs-grow.partitioned',
+    'api up': '', 'seed head': '86', 'database head': '86', 'integrity': 'ok',
     'login page port 1880': PAGE, 'login page nginx': PAGE, 'port 80': '302',
-    'me without login': '401', 'first account': '201\n{"success":true}', 'second account': '403\n{}',
-    'account rows': '1/1', 'wrong password': '401\n{}', 'login': '200\nkept', 'me': '200',
+    'me without login': '401', 'storage': f'{16 << 21} {1 << 20} {(16 << 21) - (1 << 20)} {15 << 20}',
     'bootstrap log': 'blank installation recorded\nprovision_fresh did not complete; will retry next boot, '
                      'earlier state left as it is',
     'device before provisioning': '502\n{"message":"ChirpStack provisioning failed"}',
     'spi device': '/dev/spidev0.0', 'configure radio': '', 'identity settled': '',
-    'stats after radio': '200\n{"restartPending":null}', 'wait after radio': '',
+    'wait after radio': '',
     'provisioned': (1, ''), 'provisioned after radio': (1, ''), 'provisioned now': (1, ''),
-    'provisioned at the end': '', 'reboot button': '200', 'settings page words': '', 'dashboard words': '',
+    'provisioned at the end': '', 'reboot button': '200',
     'chirpstack rows': '1 3 10 1 ', 'gateway eui': EUI, 'chirpstack gateway': EUI,
     'profile region': 'EU868',
 }
+IDS = {name: f'{n:08x}-1111-4111-8111-111111111111' for n, name in enumerate(gate2.IDS, 1)}
 for _name in gate2.IDS:
-    GOOD2[f'uci {_name}'] = GOOD2[f'env {_name}'] = UUID
+    GOOD2[f'uci {_name}'] = GOOD2[f'env {_name}'] = IDS[_name]
+GOOD2['chirpstack ids'] = '\n'.join(f'{table}/{row}={IDS[name].replace("-", "")}'
+                                    for name, (table, row) in gate2.IDS.items())
+
+
+def sent_body(script):
+    """The JSON a gate's request carries, as the guest's shell would hand it over."""
+    return json.loads(shlex.split(re.search(r"printf '%s' (.*) >/tmp/osi-gate-body$", script, re.M).group(1))[0])
+
+
+def sent_sql(script):
+    return shlex.split(script.partition('\n')[2])[-1]
+
+
+class Accounts:
+    """Registration and login as osi-edge does them: with the names and passwords the gate sends."""
+
+    def __init__(self):
+        self.passwords, self.token = {}, False
+        self.answers = {'accounts': lambda _: str(len(self.passwords)), 'first account': self.register,
+                        'second account': self.register, 'account rows': lambda _: f'{len(self.passwords)}/1',
+                        'wrong password': self.login, 'login': self.login, 'me': lambda _: '200' if self.token else '401'}
+
+    def register(self, script):
+        body = sent_body(script)
+        if self.passwords:
+            return '403\n{}'
+        self.passwords[body['username']] = body['password']
+        return '201\n{"success":true}'
+
+    def login(self, script):
+        body = sent_body(script)
+        good = self.passwords.get(body['username']) == body['password']
+        self.token |= good
+        return ('200\n' if good else '401\n') + ('kept' if good and '/tmp/osi-gate-token; [' in script else '')
 
 
 class StandInGuest:
@@ -78,7 +117,7 @@ class StandInGuest:
         if self.after:
             self.after(self)
 
-    def capture(self, boot=None):
+    def net_capture(self, boot=None):
         return self.work/f'net-{boot or self.boots}.pcap'
 
 
@@ -88,6 +127,8 @@ class Case(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.dir, self.runs = Path(folder.name), 0
         (self.dir/'image').write_bytes(b'image')
+        with (self.dir/'sd.img').open('wb') as card:
+            card.truncate(16 << 30)
 
     def gate(self, body):
         self.runs += 1
@@ -107,7 +148,7 @@ class Gate2(Case):
                 vm.answers['provisioned now'] = ''
                 vm.answers['bootstrap log'] = 'provisioning complete'
             vm.answers.update({k[6:]: v for k, v in changes.items() if k.startswith('after:')})
-        answers = GOOD2 | {k: v for k, v in changes.items() if not k.startswith('after:')}
+        answers = GOOD2 | Accounts().answers | {k: v for k, v in changes.items() if not k.startswith('after:')}
         self.vm = StandInGuest(answers, self.dir, booted)
         self.vm.boots = 1
         return self.gate(lambda g: gate2.judge(g, self.vm, first_boot=lambda vm: grew,
@@ -119,8 +160,8 @@ class Gate2(Case):
         facts = self.result['facts']
         self.assertEqual(facts['restarts after the radio was switched on'], 1)
         self.assertEqual(len(facts['"will retry next boot" lines']), 1)
-        self.assertEqual(facts['the user interface asks for a restart after switching the radio on'], 'no')
-        self.assertEqual(len(self.result['findings']), 1)
+        self.assertEqual(facts['storage in bytes']['card'], 16 << 30)
+        self.assertEqual(self.result['findings'], [])
 
     def test_every_wrong_answer_is_red(self):
         wrong = {
@@ -133,7 +174,6 @@ class Gate2(Case):
             'login page port 1880': ('404\n', 'opens through port 1880'),
             'login page nginx': ('403\n<html>forbidden', 'opens through nginx'),
             'me without login': ('502', 'login refusal'),
-            'first account': ('500\n{}', 'first account can be created'),
             'second account': ('201\n{}', 'second registration'),
             'account rows': ('2/2', 'exactly one account'),
             'wrong password': ('200\n{}', 'wrong password'),
@@ -141,11 +181,14 @@ class Gate2(Case):
             'me': ('401', 'accepted by the API'),
             'identity settled': ((1, ''), 'its identity'),
             'reboot button': ('403', 'restarts the gateway'),
-            'provisioned at the end': ((1, ''), 'provisioning completes'),
+            'provisioned at the end': ((1, ''), 'exactly one restart'),
             'chirpstack rows': ('1 3 9 1', 'ten profiles'),
             'chirpstack gateway': ('0016C001F1000002', 'this gateway'),
-            'uci profile_kiwi': ('', 'ids are stored'),
-            'env app_sensors': (UUID[::-1], 'ids are stored'),
+            'uci profile_kiwi': ('', 'thirteen ChirpStack ids'),
+            'uci profile_strega_gen2': ('', 'thirteen ChirpStack ids'),
+            'env profile_uc512': ('', 'thirteen ChirpStack ids'),
+            'env app_sensors': (UUID, 'thirteen ChirpStack ids'),
+            'chirpstack ids': (GOOD2['chirpstack ids'].replace('LoRain=', 'LoRain 2='), 'thirteen ChirpStack ids'),
         }
         for label, (answer, name) in wrong.items():
             with self.subTest(label):
@@ -155,23 +198,52 @@ class Gate2(Case):
                 self.assertIn(name, self.red[0])
         self.run2(grew=False)
         self.assertEqual(self.result['exit'], 1)
+        self.run2(**{'first account': '500\n{}'})
+        self.assertIn('the first account can be created before provisioning', self.red)
 
-    def test_restarts_are_counted_and_limited(self):
-        self.run2(restarts_needed=3)
-        self.assertEqual((self.result['exit'], self.result['facts']['restarts after the radio was switched on']), (0, 3))
-        self.assertEqual(len(self.result['facts']['"will retry next boot" lines']), 3)
-        self.run2(restarts_needed=99)
-        self.assertEqual((self.result['exit'], self.vm.boots), (1, 1 + gate2.MAX_RESTARTS))
+    def test_the_ids_have_to_be_the_right_ones(self):
+        self.assertEqual(len(gate2.IDS), 13)
+        # All alike, and two exchanged: every single one looks like an id and equals its copy.
+        alike = {f'{where} {name}': UUID for name in gate2.IDS for where in ('uci', 'env')}
+        swapped = {f'{where} {a}': IDS[b] for a, b in (('profile_kiwi', 'profile_lorain'), ('profile_lorain', 'profile_kiwi'))
+                   for where in ('uci', 'env')}
+        for change in (alike, swapped):
+            self.run2(**change)
+            self.assertEqual((self.result['exit'], len(self.red)), (1, 1))
+            self.assertIn('thirteen ChirpStack ids', self.red[0])
 
-    def test_a_told_restart_is_no_finding(self):
-        for label, answer in (('settings page words', 'Restart the gateway after saving.'),
-                              ('device before provisioning', '502\n{"message":"Reboot the gateway"}')):
-            self.run2(**{label: answer})
-            self.assertEqual((self.result['exit'], self.result['findings']), (0, []))
+    def test_the_ids_are_those_of_the_program(self):
+        source = (gatelib.REPO/'edge/go/internal/provision/fresh_catalog.go').read_text()
+        keys = re.findall(r'freshUCIPrefix \+ "chirpstack_(\w+)"', source)
+        rows = re.findall(r'^\t\{"\w+", "(OSI [^"]+)", ', source, re.M)
+        self.assertEqual([(k, row) for k, (_, row) in gate2.IDS.items()], list(zip(keys, rows, strict=True)))
+
+    def test_storage_has_to_fill_the_card(self):
+        disk, start = 16 << 21, 1 << 20
+        for name, values, wrong in (
+                ('only a marker', (disk, start, disk - start, 16000), 'writable file system'),
+                ('not grown to the end of the partition', (disk, start, disk - start, 12 << 20), 'writable file system'),
+                ('partition not grown', (disk, start, 12 << 21, 11 << 20), 'root partition ends'),
+                ('guest sees a smaller card', (disk // 2, start, disk // 2 - start, 7 << 20), 'root partition ends')):
+            with self.subTest(name):
+                self.run2(storage=' '.join(map(str, values)))
+                self.assertEqual((self.result['exit'], len(self.red)), (1, 1), self.red)
+                self.assertIn(wrong, self.red[0])
+        self.run2(storage='0')
+        self.assertEqual(self.result['exit'], 2)
+
+    def test_one_restart_and_no_other_number(self):
+        name = 'exactly one restart after the radio is switched on completes the provisioning'
+        for needed, restarts in ((2, 2), (99, gate2.MAX_RESTARTS)):
+            self.run2(restarts_needed=needed)
+            self.assertEqual((self.result['exit'], self.red, self.vm.boots), (1, [name], 1 + restarts))
+        # Provisioned without a restart: the card sheet's restart would be wrong.
+        self.run2(**{'provisioned now': '', 'bootstrap log': 'provisioning complete'})
+        self.assertEqual((self.result['exit'], self.red), (1, [name]))
 
     def test_missing_spi_device_is_said(self):
         self.run2(**{'spi device': (1, ''), 'load spidev': '/dev/spidev0.0'})
-        self.assertEqual(len(self.result['deviations']), 1)
+        self.assertEqual((len(self.result['deviations']), self.result['exit']), (1, 3))
 
     def test_secrets_stay_out_of_the_result(self):
         with mock.patch.object(gate2.secrets, 'token_urlsafe', return_value='SECRET-PASSWORD'):
@@ -183,62 +255,184 @@ class Gate2(Case):
 
     # ---- the uplink
 
-    def uplink(self, accept=True, override=True, **changes):
-        case = self
+    def uplink(self, override=True, region='US915', answer='tx', rx=5000000, window='', key=None, **changes):
+        """The radio's far side is a small network server: it has the key the gate gave the dashboard."""
+        import lorawan  # on the path since gatelib gave the board's launcher
+        import radio_suite
+        case, eui = self, bytes.fromhex(gate2.SENSOR)
+        case.stored = []
 
         class Air:
             def __init__(self, _):
-                self.sent = []
+                self.last_stamp, self.reply, self.expected = None, None, None
 
             def begin_case(self):
                 pass
 
             def send(self, frame, channel):
-                self.sent.append(frame)
-                case.channel = channel
+                case.channel, self.last_stamp = channel, 32 * 700000000
+                known = bytes.fromhex(key or case.key)
+                if frame[:1] == b'\0':
+                    server = lorawan.LoRaWAN10(bytes(8), eui, known, devnonce=int.from_bytes(frame[17:19], 'little'))
+                    if frame == server.join_request():
+                        plain = bytes([1, 2, 3, 0, 0, 0, 4, 5, 6, 7, 0, 1])
+                        block = plain + lorawan._cmac(known, b'\x20' + plain)[:4]
+                        self.reply = b'\x20' + subprocess.run(
+                            ['openssl', 'enc', '-d', '-aes-128-ecb', '-nopad', '-K', known.hex()], input=block,
+                            stdout=subprocess.PIPE, check=True).stdout
+                        server.accept_join(self.reply)
+                        self.expected = server.uplink(radio_suite.LSN50, 1, fport=11)
+                elif frame == self.expected:
+                    case.stored.append(frame)
 
             def receive(self, seconds, matches):
-                if not accept:
+                if not self.reply or not matches(self.reply):
                     raise TimeoutError('nothing')
-                return b'\x20' + bytes(16)
-        import lorawan  # on the path since gatelib gave the board's launcher
-        import radio_suite
-        answers = GOOD2 | {'rewrite profiles': '', 'add sensor': '201\n{}', 'stored uplink': '1'} | changes
+                return self.reply
+
+        def add(script):
+            body = sent_body(script)
+            case.key = body['appkey']
+            return '201\n{}' if (body['deveui'], body['type_id']) == (gate2.SENSOR, 'DRAGINO_LSN50') else '400\n{}'
+        downlinks = [radio_suite.Downlink(answer, '7', 700000000 + rx, None)] if answer else []
+        frames = radio_suite.Frames(matched=[('5', 700000000)], downlinks=downlinks, marked=True, error=window)
+        answers = GOOD2 | {'rewrite profiles': '', 'add sensor': add,
+                           'stored uplink': lambda _: str(len(case.stored))} | changes
         vm = StandInGuest(answers, self.dir)
         with mock.patch.object(radio_suite, 'Radio', Air), \
-                mock.patch.object(lorawan.LoRaWAN10, 'join_request', lambda s: b'join'), \
-                mock.patch.object(lorawan.LoRaWAN10, 'accept_join', lambda s, p: {}), \
-                mock.patch.object(lorawan.LoRaWAN10, 'uplink', lambda s, *a, **k: b'up'), \
+                mock.patch.object(radio_suite, '_mark_attempt', lambda vm: 'marker'), \
+                mock.patch.object(radio_suite, '_concentratord_frames', lambda *a: frames), \
                 mock.patch.object(gatelib, 'poll', lambda test, *a: test()):
-            self.gate(lambda g: gate2.uplink(g, vm, 'US915', override))
+            self.gate(lambda g: gate2.uplink(g, vm, region, override))
         return self.result['exit']
 
     def test_uplink(self):
         gatelib.BOARDS['pi5'].guest()
-        self.assertEqual(self.uplink(), 0)
+        self.assertEqual(self.uplink(region='EU868', override=False), 0, self.result)
+        self.assertEqual((self.result['deviations'], self.channel.frequency), ([], 868100000))
+        self.assertIn('join-accept scheduled +5 s', self.result['checks'][2]['detail'])
+        self.assertEqual(self.uplink(region='EU868', rx=6000000), 0)
+        # With changed profiles there is an answer, but no pass.
+        self.assertEqual(self.uplink(), 3)
         self.assertEqual((len(self.result['deviations']), self.channel.frequency), (1, 902300000))
         self.assertEqual(self.uplink(override=False), 2)
         self.assertIn('radio model runs US915 only', self.open[0])
-        self.assertEqual(self.uplink(override=False, **{'profile region': 'US915'}), 0)
-        self.assertEqual(self.result['deviations'], [])
-        self.assertEqual(self.uplink(accept=False), 1)
-        self.assertEqual(self.uplink(**{'add sensor': '502\n{}'}), 1)
-        self.assertEqual(self.uplink(**{'stored uplink': '0'}), 1)
+
+    def test_uplink_faults_are_red(self):
+        gatelib.BOARDS['pi5'].guest()
+        for name, change, red in (
+                ('sensor refused', {'add sensor': '502\n{}'}, 'can be added'),
+                ('other key at the server', {'key': '11' * 16}, 'sensor joins'),
+                ('answer outside the windows', {'rx': 7000000}, 'receive window'),
+                ('answer dropped as too late', {'answer': 'too-late'}, 'receive window'),
+                ('no answer logged', {'answer': None}, 'receive window'),
+                ('not stored', {'stored uplink': '0'}, 'uplink is stored')):
+            with self.subTest(name):
+                self.assertEqual(self.uplink(region='EU868', **change), 1)
+                self.assertEqual(len(self.red), 1, self.red)
+                self.assertIn(red, self.red[0])
+        self.assertEqual(self.uplink(region='EU868', window='persistent log unreadable'), 2)
+
+
+class CardSizes(Case):
+    """Each guest gets a real sparse card file of its size; the guest's own numbers follow from it."""
+    END, START = 12_960_399_360, 1 << 29
+
+    def cards(self, end=END, break_card=None, small=None):
+        self.sizes, self.guests = [], []
+
+        def start(folder, size):
+            work = self.dir/f'{self.runs}-{folder}'
+            work.mkdir()
+            with (work/'sd.img').open('wb') as card:
+                card.truncate(size)
+            part = size - self.START
+            answers = {'growth state': '/etc/osi-rootfs-grow.partitioned', 'api up': '',
+                       'storage': f'{size // 512} {self.START // 512} {part // 512} {part * 95 // 102400}',
+                       'small storage': 'mmcblk0', 'small messages': 'mmcblk0: p2 size beyond EOD, truncated',
+                       'small page': '200'}
+            answers |= (break_card if size == check_card_sizes.SOLD_AS_16 else small if size < end else None) or {}
+            self.sizes.append(size)
+            self.guests.append(StandInGuest(answers, work))
+            return self.guests[-1]
+
+        def first_boot(vm):
+            if 'dies' in vm.answers:
+                raise vm.answers['dies']
+            vm.boots += 1
+            return True
+        self.gate(lambda g: check_card_sizes.judge(g, start, end, first_boot))
+        return self.result['exit']
+
+    def test_good_cards_pass(self):
+        self.assertEqual(self.cards(), 0, self.result)
+        self.assertEqual(self.sizes, [12_960_923_648, 15_499_526_144, 7_999_586_304])
+        self.assertTrue(all(size % check_card_sizes.STEP == 0 for size in self.sizes))
+        self.assertIn('no proof for real cards', self.result['allowed_changes'][0]['text'])
+        self.assertIn('nothing the user sees says', self.result['findings'][0])
+        self.assertEqual([p for p in self.dir.glob('*guest-*/sd.img')], [])
+
+    def test_faults_on_a_good_card_are_red(self):
+        size = check_card_sizes.SOLD_AS_16 // 512
+        for name, change in {
+                'card not used up': {'storage': f'{size} 1048576 {(12 << 21)} {11 << 20}'},
+                'marker missing': {'growth state': '/etc/osi-rootfs-grow-needs-resize'},
+                'no dashboard': {'api up': (1, '')}}.items():
+            with self.subTest(name):
+                self.assertEqual(self.cards(break_card=change), 1)
+                self.assertTrue(all(r.startswith('sold as 16 GB') for r in self.red), self.red)
+
+    def test_a_small_card_is_described_and_not_judged(self):
+        self.assertEqual(self.cards(small={'dies': TimeoutError('guest serial timed out')}), 0)
+        self.assertIn('does not get through the first boot', self.result['findings'][0])
+        self.assertEqual(self.cards(small={'api up': (1, '')}), 0)
+        self.assertIn('the dashboard does not open', self.result['findings'][0])
+        self.assertEqual(len(self.red), 0)
+
+    def test_sizes_that_do_not_fit_the_image(self):
+        for end in (16 << 30, 7 << 30, self.END + 512):
+            self.assertEqual(self.cards(end=end), 2)
+            self.assertEqual(self.sizes, [])
+
+    def test_the_need_is_read_from_the_image(self):
+        import test_offline
+        root = self.dir/'rootfs'
+        test_offline.write(root, 'etc/x')
+        test_offline.make_image(root, self.dir/'image')
+        blocks = (self.dir/'image').stat().st_size
+        self.assertEqual(check_card_sizes.needed(self.dir/'image', self.dir), -(-blocks // 512) * 512)
 
 
 # ---- gate 3
 
-def ip4(source, target, proto, data):
-    return (b'\x02' * 12 + b'\x08\0' + struct.pack('>BBHHHBBH4s4s', 0x45, 0, 20 + len(data), 1, 0, 64, proto, 0,
-                                                   socket.inet_aton(source), socket.inet_aton(target)) + data)
+GUEST_MAC, SLIRP_MAC = b'\x02\0\0\0\0\1', bytes.fromhex('5255c0000202')
+
+
+def ether(kind, data, source=GUEST_MAC, to=None):
+    return (to or (GUEST_MAC if source == SLIRP_MAC else SLIRP_MAC)) + source + struct.pack('>H', kind) + data
+
+
+def ip4(source, target, proto, data, mac=GUEST_MAC):
+    return ether(0x800, struct.pack('>BBHHHBBH4s4s', 0x45, 0, 20 + len(data), 1, 0, 64, proto, 0,
+                                    socket.inet_aton(source), socket.inet_aton(target)) + data, mac)
+
+
+def ip6(target, proto, data, options=b''):
+    return ether(0x86dd, struct.pack('>IHBB', 6 << 28, len(options + data), 0 if options else proto, 1)
+                 + socket.inet_pton(socket.AF_INET6, 'fe80::1') + socket.inet_pton(socket.AF_INET6, target)
+                 + options + data)
 
 
 def udp(source, target, port, data=b'', source_port=5000):
     return ip4(source, target, 17, struct.pack('>HHHH', source_port, port, 8 + len(data), 0) + data)
 
 
-def tcp(source, target, port, flags):
-    return ip4(source, target, 6, struct.pack('>HHIIBBHHH', 5000, port, 1, 0, 0x50, flags, 100, 0, 0))
+def tcp(source, target, port, flags, mac=GUEST_MAC):
+    return ip4(source, target, 6, struct.pack('>HHIIBBHHH', 5000, port, 1, 0, 0x50, flags, 100, 0, 0), mac)
+
+
+def arp(target):
+    return ether(0x806, bytes(24) + socket.inet_aton(target) + bytes(18))
 
 
 def lookup(name, target='192.0.2.3'):
@@ -247,9 +441,11 @@ def lookup(name, target='192.0.2.3'):
 
 
 ME = '192.0.2.15'
-QUIET = [udp('0.0.0.0', '255.255.255.255', 67), lookup('0.openwrt.pool.ntp.org'), udp(ME, '203.0.113.5', 123),
-         b'\xff' * 12 + b'\x08\x06' + bytes(46), udp(ME, '224.0.0.251', 5353), tcp(ME, '192.0.2.2', 50000, 0x12),
-         tcp('192.0.2.2', ME, 1880, 2)]
+NTP = b'\x23' + bytes(47)
+QUIET = [udp('0.0.0.0', '255.255.255.255', 67, source_port=68), lookup('0.openwrt.pool.ntp.org'), arp('192.0.2.2'),
+         tcp(ME, '192.0.2.2', 50000, 0x12), tcp('192.0.2.2', ME, 1880, 2, SLIRP_MAC), ip4(ME, '224.0.0.22', 2, bytes(16)),
+         ip6('ff02::16', 58, b'\x8f' + bytes(27), b'\x3a\0' + bytes(6)), ip6('ff02::2', 58, b'\x85' + bytes(7)),
+         ip6('ff02::1:2', 17, struct.pack('>HHHH', 546, 547, 8, 0)), udp(ME, '203.0.113.5', 123, NTP)]
 CONTROL = [tcp(ME, gate3.CONTROL_ADDRESS, 80, 2), lookup(gate3.CONTROL_NAME)]
 
 
@@ -266,9 +462,9 @@ class Gate3(Case):
         vm = StandInGuest({'clean state': '0/0/0', 'time servers': TIME, 'watch': '',
                            'default route': 'default via 192.0.2.2'} | changes, self.dir)
         vm.boots = 2
-        pcap(vm.capture(1), [*QUIET, *first_boot])
-        pcap(vm.capture(2), [*QUIET, *traffic])
-        vm.answers['outbound control'] = lambda _: pcap(vm.capture(2), control, 'ab') or ''
+        pcap(vm.net_capture(1), [*QUIET, *first_boot])
+        pcap(vm.net_capture(2), [*QUIET, *traffic])
+        vm.answers['outbound control'] = lambda _: pcap(vm.net_capture(2), control, 'ab') or ''
         self.gate(lambda g: gate3.outbound(g, vm, 1))
         return self.result['exit']
 
@@ -278,20 +474,33 @@ class Gate3(Case):
         self.assertIn('without a weather location and without a pending support request', gate3.SCOPE)
 
     def test_every_call_is_red(self):
+        syn = tcp(ME, '203.0.113.7', 443, 2)
         calls = {
             'name': lookup('log.example.com'), 'name elsewhere': lookup('0.openwrt.pool.ntp.org.example', '203.0.113.1'),
-            'TCP': tcp(ME, '203.0.113.7', 443, 2), 'UDP': udp(ME, '203.0.113.7', 3478),
+            'Tailscale log server': lookup('log.tailscale.com'),
+            'time server name at another resolver': lookup('0.openwrt.pool.ntp.org', '203.0.113.1'),
+            'TCP': syn, 'UDP': udp(ME, '203.0.113.7', 3478), 'TCP without a start': tcp(ME, '203.0.113.7', 443, 0x18),
+            'NTP to a server nobody named': udp(ME, '203.0.113.7', 123, NTP),
+            'no NTP to a time server': udp(ME, '203.0.113.5', 123, b'not an NTP packet'),
             'router': udp(ME, '192.0.2.2', 5351), 'ping': ip4(ME, '203.0.113.7', 1, b'\x08' + bytes(7)),
-            'neighbour': tcp(ME, '192.0.2.100', 443, 2),
-            'IPv6': b'\x02' * 12 + b'\x86\xdd' + struct.pack('>IHBB', 6 << 28, 20, 6, 64)
-                    + bytes.fromhex('fe80' + '0' * 27 + '1') + bytes.fromhex('20010db8' + '0' * 23 + '1')
-                    + struct.pack('>HHIIBBHHH', 1, 443, 1, 0, 0x50, 2, 1, 0, 0),
+            'neighbour': tcp(ME, '192.0.2.100', 443, 2), 'announcement': udp(ME, '239.255.255.250', 1900),
+            'ARP': arp('203.0.113.7'), 'VLAN': ether(0x8100, b'\0\1' + syn[12:]), 'half a frame': syn[:30],
+            'address of the emulator': tcp('192.0.2.2', '203.0.113.7', 443, 2),
+            'hardware address of the emulator': SLIRP_MAC + SLIRP_MAC + syn[12:],
+            'IPv6': ip6('2001:db8::1', 6, struct.pack('>HHIIBBHHH', 1, 443, 1, 0, 0x50, 2, 1, 0, 0)),
+            'IPv6 ping': ip6('2001:db8::1', 58, b'\x80' + bytes(7)),
         }
         for name, frame in calls.items():
             with self.subTest(name):
                 self.assertEqual(self.outbound([frame]), 1)
-        self.assertEqual(self.outbound(first_boot=[calls['TCP']]), 1)
+            with self.subTest(name, when='during the control'):
+                self.assertEqual(self.outbound(control=[*CONTROL, frame]), 1)
+                self.assertIn('boot 2, during the control: ', self.result['checks'][0]['detail'])
+        self.assertEqual(self.outbound(first_boot=[syn]), 1)
         self.assertIn('boot 1: TCP connection to 203.0.113.7:443', self.result['checks'][0]['detail'])
+        # The deliberate calls are excused during the control alone, and only exactly as they are.
+        self.assertEqual(self.outbound(CONTROL[:1]), 1)
+        self.assertEqual(self.outbound(control=[*CONTROL, tcp(ME, gate3.CONTROL_ADDRESS, 443, 2)]), 1)
 
     def test_a_blind_capture_is_no_pass(self):
         self.assertEqual(self.outbound(control=[]), 2)
@@ -323,27 +532,51 @@ class Gate3(Case):
                     return reply.status, json.loads(reply.read())
             gateway = f'/api/v1/sync/gateways/{EUI}'
 
-            def request(_):
+            linked = {}
+
+            def request(script):
+                """osi-edge's link: the server name and password come from the gate's own request."""
+                body = sent_body(script)
+                if body['serverUrl'] != cloud_server.URL:
+                    return '400\n{}'
                 try:
                     status, reply = call('POST', '/auth/local-sync', {
-                        'username': cloud.username, 'password': cloud.password, 'gatewayDeviceEui': EUI,
+                        'username': body['username'], 'password': body['password'], 'gatewayDeviceEui': EUI,
                         'installationUuid': UUID})
                 except ssl.SSLError as error:
                     return f'502\n{error.reason}'
+                linked.update(reply)
                 call('GET', gateway + '/pending-commands')
                 return f'{status}\n'
 
+            def server_login(script):
+                """login.go, linkedPasswordMatches: the password against the verifier the server sent."""
+                body, verifier = sent_body(script), linked.get('offlineVerifier', '')
+                good = (body['username'] == gate2.USER and linked.get('offlineVerifierVersion') == 2 and
+                        cloud_server.bcrypt(cloud_server.verifier_subject(body['password'], UUID), verifier) == verifier)
+                return '200\nkept' if good else '401\n'
+
+            zone, done = {}, []
+
+            def add_zone(script):
+                zone['name'] = sent_body(script)['name']
+                return '201\n{}'
+
             def polled(_):
-                """The next poll and answer; what the command did is the zone's new name."""
+                """The next poll and answer: rename the zone the command names."""
                 command = call('GET', gateway + '/pending-commands')[1]['commands'][0]
+                payload = command['payload']
+                if (payload['zone_uuid'], payload['gateway_device_eui']) == (ZONE, EUI):
+                    zone['name'] = payload['values']['name']
+                done.append(command['commandId'])
                 for result in (client or [('ACKED', 'APPLIED')]):
                     call('POST', gateway + '/command-acks', {'acks': [
                         {'commandId': command['commandId'], 'status': result[0], 'result': result[1]}]})
-                return command['payload']['values']['name']
             vm = StandInGuest({'link': request, 'link untrusted': request, 'path to test server': '404',
-                               'gateway eui': EUI, 'api up': '', 'login': '200\nkept', 'zone': '201\n{}',
-                               'zone ids': f'{UUID} {UUID}', 'zone name': 'Renamed by the cloud', 'after answer': '',
-                               'ledger': '1/0'} | changes, self.dir)
+                               'gateway eui': EUI, 'api up': '', 'login': server_login, 'zone': add_zone,
+                               'zone ids': lambda s: f'{ZONE} {UUID}' if sent_sql(s).endswith(f"z.name='{zone['name']}'") else '',
+                               'zone name': lambda s: zone['name'] if ZONE in s else '', 'after answer': '',
+                               'ledger': lambda s: f'{sum(str(n) in s for n in done)}/0'} | changes, self.dir)
 
             real = gatelib.poll
 
@@ -352,7 +585,7 @@ class Gate3(Case):
                     polled(None)
                 return real(test, min(seconds, 1), 0.1)
             with mock.patch.object(gatelib, 'poll', poll):
-                self.gate(lambda g: (gate3.link if trust else gate3.refused)(g, vm, cloud, *(['pw'] if trust else [])))
+                self.gate(lambda g: (gate3.link if trust else gate3.refused)(g, vm, cloud))
             cloud.write_log(self.dir/'log.json')
             log = (self.dir/'log.json').read_text()
             for secret in (cloud.password, cloud.token):
@@ -361,7 +594,7 @@ class Gate3(Case):
 
     def test_link_and_command(self):
         self.assertEqual(self.link(), 0, self.result)
-        self.assertEqual(len(self.result['checks']), 6)
+        self.assertEqual(len(self.result['checks']), 7)
 
     def test_link_failures_are_red(self):
         for name, run in {
@@ -375,6 +608,31 @@ class Gate3(Case):
                 'answer not settled': lambda: self.link(**{'ledger': '1/1'})}.items():
             with self.subTest(name):
                 self.assertEqual(run(), 1, self.result)
+
+    def test_login_after_the_link_needs_a_real_verifier(self):
+        name = 'the account logs in with its server password after the link'
+        with mock.patch.object(cloud_server, 'offline_verifier', lambda *a: '$2b$10$' + 'x' * 53):
+            self.assertEqual((self.link(), self.red), (1, [name]))
+        # The verifier of another installation, and one without the installation.
+        for subject in (lambda p, i: f'{p}::{ZONE}', lambda p, i: p):
+            with mock.patch.object(cloud_server, 'offline_verifier',
+                                   lambda p, i, s=subject: cloud_server.bcrypt(s(p, i), '$2b$10$' + 'a' * 21 + 'u')):
+                self.assertEqual((self.link(), self.red), (1, [name]))
+
+    def test_verifier_against_the_reference_values(self):
+        """The values edge/go/internal/auth is tested with, made by bcryptjs."""
+        reference = json.loads((gatelib.REPO/'edge/vectors/bcrypt.vectors.json').read_text())
+        hashes = [v for v in reference['hash'] if v['expect']['ok'] and isinstance(v['password'], str) and '\0' not in v['password']
+                  and v['salt'].startswith(('$2a$', '$2b$'))]
+        subjects = [v for v in reference['verifierSubject'] if v['version'] == 2 and v['expect']['ok']
+                    and isinstance(v['password'], str)]
+        self.assertGreater(min(len(hashes), len(subjects) + 1), 1)
+        for v in hashes:
+            self.assertEqual(cloud_server.bcrypt(v['password'], v['salt']), v['expect']['hash'])
+        for v in subjects:
+            self.assertEqual(cloud_server.verifier_subject(v['password'], v['installationUuid']), v['expect']['subject'])
+        made = cloud_server.offline_verifier('pw', UUID.upper())
+        self.assertEqual((len(made), cloud_server.bcrypt(f'pw::{UUID}', made)), (60, made))
 
     def test_unknown_certificate(self):
         self.assertEqual(self.link(trust=False), 0, self.result)
@@ -411,7 +669,8 @@ class Scripts(Case):
         with cloud_server.CloudServer(self.dir/'server') as cloud:
             cloud.password = """it's "odd" $HOME \\ é"""
             base = f'https://127.0.0.1:{cloud.port}'
-            body = {'username': cloud.username, 'password': cloud.password, 'gatewayDeviceEui': EUI}
+            body = {'username': cloud.username, 'password': cloud.password, 'gatewayDeviceEui': EUI,
+                    'installationUuid': UUID}
             self.assertEqual(gatelib.http(vm, 'a', 'POST', '/auth/local-sync', body, base=base, keep='token'),
                              (200, 'kept'))
             path = f'/api/v1/sync/gateways/{EUI}/pending-commands'
@@ -447,20 +706,28 @@ class Scripts(Case):
                                       ('chirpstack-concentratord', 'chirpstack-mqtt-forwarder', 'chirpstack')])
 
     def test_certificate_exchange(self):
-        """The exchanged program differs in one certificate, which verifies the test server."""
+        """The copy differs in one certificate, which verifies the test server; the shipped file is untouched."""
         import test_offline
         roots = (gatelib.REPO/gate3.ROOTS).read_bytes()
         program = b'\x7fELF' + os.urandom(5000) + roots + os.urandom(5000)
         root = self.dir/'rootfs'
         test_offline.write(root, 'usr/bin/osi-edge', program, 0o755)
         test_offline.make_image(root, self.dir/'image')
-        vm = HostShell(self.dir, **{'/usr/bin/osi-edge': root/'usr/bin/osi-edge', '/etc/init.d/osi-edge restart': 'true',
-                                    'http://127.0.0.1:1880/api/me': 'x'})
+        copy = self.dir/'osi-edge.GATE-TEST-CERTIFICATE'
+        vm = HostShell(self.dir, **{gate3.TEST_BINARY: copy, '/usr/bin/osi-edge': root/'usr/bin/osi-edge',
+                                    '/etc/init.d/osi-edge restart': 'true', 'http://127.0.0.1:1880/api/me': 'x'})
         vm.tool('curl', 'printf 401\n')
+        vm.tool('mount', f'echo "$@" >>{self.dir}/mounts\n')
         with cloud_server.CloudServer(self.dir/'server') as cloud:
-            self.gate(lambda g: gate3.trust(g, vm, cloud, gatelib.REPO))
-            self.assertEqual((self.open, len(self.result['deviations'])), ([], 1))
-            new = (root/'usr/bin/osi-edge').read_bytes()
+            self.gate(lambda g: (g.check('refusal', True), gate3.trust(g, vm, cloud, gatelib.REPO)))
+            self.assertEqual((self.open, self.result['exit'], self.result['deviations']), ([], 0, []))
+            self.assertEqual([a['kind'] for a in self.result['allowed_changes']], ['agreed'])
+            self.assertEqual((self.dir/'mounts').read_text(), f'--bind {copy} {root}/usr/bin/osi-edge\n')
+            new = copy.read_bytes()
+            self.assertEqual((root/'usr/bin/osi-edge').read_bytes(), program)
+            facts = self.result['facts']
+            self.assertEqual([facts['osi-edge as shipped, SHA-256'], facts['osi-edge with the test certificate, SHA-256']],
+                             [hashlib.sha256(p).hexdigest() for p in (program, new)])
             self.assertEqual(len(new), len(program))
             certificates = new[5004:5004 + len(roots)]
             self.assertEqual(certificates.count(b'-----BEGIN CERT'), roots.count(b'-----BEGIN CERT'))
@@ -468,6 +735,19 @@ class Scripts(Case):
             with socket.create_connection(('127.0.0.1', cloud.port), 5) as plain, \
                     context.wrap_socket(plain, server_hostname=cloud_server.ADDRESS) as tls:
                 self.assertEqual(tls.getpeercert()['subjectAltName'], (('IP Address', cloud_server.ADDRESS),))
+
+            # A byte that changes elsewhere, a program other than the image's, a certificate at another place.
+            vm.tool('dd', f'/usr/bin/dd "$@"; printf X | /usr/bin/dd of={copy} bs=1 seek=9 conv=notrunc\n')
+            self.gate(lambda g: gate3.trust(g, vm, cloud, gatelib.REPO))
+            self.assertIn('not the one intended', self.open[0])
+            (vm.folder/'bin/dd').unlink()
+            (root/'usr/bin/osi-edge').write_bytes(program[:-1] + b'\0')
+            self.gate(lambda g: gate3.trust(g, vm, cloud, gatelib.REPO))
+            self.assertIn('not the one intended', self.open[0])
+            (root/'usr/bin/osi-edge').write_bytes(program)
+            vm.tool('cmp', 'echo 9 1 2; echo 5100 1 2\n')
+            self.gate(lambda g: gate3.trust(g, vm, cloud, gatelib.REPO))
+            self.assertIn('outside the certificate', self.open[0])
 
 
 if __name__ == '__main__':

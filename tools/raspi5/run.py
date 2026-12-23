@@ -43,8 +43,10 @@ def expand_image(source, disk):
 
 
 def prepare(source, work, dtmerge, radio_probe=None, concentratord=False, *,
-            quiet=False, load_boot=boot_config.load):
+            quiet=False, load_boot=boot_config.load, card_bytes=None):
     # QEMU SD cards require power-of-two capacity. Keep zero padding sparse.
+    # card_bytes asks for one exact size, which only an emulator built with the
+    # card size line of build.sh takes. It may cut the root partition short.
     disk = work / 'sd.img'
     size = expand_image(source, disk)
     with disk.open('rb') as f:
@@ -61,7 +63,9 @@ def prepare(source, work, dtmerge, radio_probe=None, concentratord=False, *,
         if count:
             end = max(end, (start + count) * 512)
     with disk.open('r+b') as f:
-        f.truncate(1 << (end - 1).bit_length())
+        if card_bytes is not None and card_bytes < size:
+            raise ValueError('the card is smaller than the factory image file')
+        f.truncate(1 << (end - 1).bit_length() if card_bytes is None else card_bytes)
     load_boot(f'{disk}@@{offset * 512}', work, dtmerge, quiet=quiet)
 
     if concentratord:

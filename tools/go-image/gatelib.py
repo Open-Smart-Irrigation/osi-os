@@ -1,7 +1,8 @@
 """What the emulator gates of the Go-only 1.0 image share.
 
 A gate takes an image, a board and an empty output folder. It exits 0 (pass),
-1 (fail) or 2 (could not judge) and leaves result.json in the folder.
+1 (fail), 2 (could not judge), 3 (passed with changes) or 4 (pass with test
+link, gates 5 to 7) and leaves result.json in the folder.
 """
 import argparse
 from dataclasses import dataclass
@@ -17,8 +18,9 @@ import time
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 RASPI5 = HERE.parent/'raspi5'
-PASS, FAIL, UNJUDGED = 0, 1, 2
-STATUS = {PASS: 'pass', FAIL: 'fail', UNJUDGED: 'could not judge'}
+PASS, FAIL, UNJUDGED, CHANGED, LINKED = 0, 1, 2, 3, 4
+STATUS = {PASS: 'pass', FAIL: 'fail', UNJUDGED: 'could not judge', CHANGED: 'passed with changes',
+          LINKED: 'pass with test link'}
 DB = '/data/db/farming.db'
 CHIRPSTACK_DB = '/srv/chirpstack/chirpstack.sqlite'
 
@@ -69,7 +71,7 @@ class Gate:
         if any(self.out.iterdir()):
             raise SystemExit(f'{self.out} is not empty')
         self.started, self.digest = now(), None
-        self.checks, self.unjudged, self.deviations, self.evidence = [], [], [], []
+        self.checks, self.unjudged, self.deviations, self.allowed, self.evidence = [], [], [], [], []
         self.facts, self.findings = {}, []
 
     def check(self, name, ok, detail=''):
@@ -82,9 +84,16 @@ class Gate:
         print(f'?    {name}: {reason}', flush=True)
 
     def deviation(self, text):
-        """Something the harness changed in the guest that a farmer's card does not have."""
+        """A change to the guest or the image; the run is then no proof for the shipped image."""
         self.deviations.append(text)
         print(f'DEVIATION {text}', flush=True)
+
+    def allow(self, kind, text):
+        """A change that does not stand in the way of a pass: 'test bench' for what the
+        emulator cannot offer, 'agreed' for one the owner agreed to. The result names it.
+        'test link' is agreed for gates 5 to 7 only and never gives a plain pass."""
+        self.allowed.append({'kind': kind, 'text': text})
+        print(f'ALLOWED {kind}: {text}', flush=True)
 
     def fact(self, name, value):
         """A measured value or a limit of the run that is neither good nor bad."""
@@ -103,7 +112,11 @@ class Gate:
     def code(self):
         if any(not c['ok'] for c in self.checks):
             return FAIL
-        return PASS if self.checks and not self.unjudged else UNJUDGED
+        if self.unjudged or not self.checks:
+            return UNJUDGED
+        if self.deviations:
+            return CHANGED
+        return LINKED if any(a['kind'] == 'test link' for a in self.allowed) else PASS
 
     def run(self, body):
         try:
@@ -118,7 +131,7 @@ class Gate:
             'gate': self.name, 'board': self.board.name, 'image': self.image.name,
             'image_sha256': self.digest, 'status': STATUS[code], 'exit': code,
             'started': self.started, 'finished': now(), 'checks': self.checks,
-            'not_judged': self.unjudged, 'deviations': self.deviations,
+            'not_judged': self.unjudged, 'deviations': self.deviations, 'allowed_changes': self.allowed,
             'findings': self.findings, 'facts': self.facts,
             'evidence': self.evidence}, indent=2) + '\n')
         print(f'{self.name}: {STATUS[code]}', flush=True)
@@ -302,12 +315,12 @@ def radio_region(board, profile_region='EU868'):
     return profile_region if profile_region in board.radio_regions else board.radio_regions[0]
 
 
-def start_guest(gate, args, cls=None):
-    work = gate.out/'guest'
+def start_guest(gate, args, cls=None, work='guest', **options):
+    work = gate.out/work
     qemu = args.qemu or gate.board.qemu
     if not qemu.is_file():
         raise NotJudged(f'no emulator at {qemu}')
-    vm = (cls or gate.board.guest())(work, gate.image, qemu, args.ram)
+    vm = (cls or gate.board.guest())(work, gate.image, qemu, args.ram, **options)
     gate.keep(work)
     return vm
 

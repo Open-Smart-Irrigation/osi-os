@@ -85,11 +85,12 @@ static uint8_t sx1250_exchange(WmSpiState *s, uint8_t byte)
             r->mode = 5;
         }
         break;
-    case 0x98: /* CALIBRATE_IMAGE, US915 RF filter */
+    case 0x98: /* CALIBRATE_IMAGE, US915 or EU868 RF filter */
         if (phase == 2) {
             s->image_start = byte;
         } else if (phase == 3) {
-            r->image_error = s->image_start != 0xe1 || byte != 0xe9;
+            r->image_error = !((s->image_start == 0xe1 && byte == 0xe9) ||
+                               (s->image_start == 0xd7 && byte == 0xdb));
         }
         break;
     case 0x17: /* GET_DEVICE_ERRORS */
