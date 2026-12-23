@@ -496,7 +496,7 @@ def main(argv=None):
         gate6.commission(gate, vm, password)
         devices = gate6.add_devices(gate, vm)
         gate6.link(gate, vm, cloud, password)
-        judge_guest(Bench(gate, vm, cloud, password, *devices))
+        judge_guest(Bench(gate, vm, cloud, cloud.password, *devices))
     return gate6.run_with_server('7 power cut', BOARDS[a.board], a, body)
 
 

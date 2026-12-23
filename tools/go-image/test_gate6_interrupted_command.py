@@ -262,6 +262,36 @@ class Radio(unittest.TestCase):
         device.listen(5)
         self.assertEqual(len(gate6.opens(device, 1)), 2)
 
+    def test_devices_send_on_the_channel_of_the_region(self):
+        for region, frequency in (('EU868', 868100000), ('US915', 902300000)):
+            device = Device(SENSOR, bytes(16), 11, gate6.CHANNELS[region])
+            device.air, device.session = mock.Mock(), mock.Mock()
+            device.send(b'x')
+            self.assertEqual(device.air.send.call_args.args[1].frequency, frequency)
+
+
+class Link(GateCase):
+    def run_link(self, accepted):
+        """accepted: the password osi-edge takes after the link."""
+        self.use_clock(gate6)
+        cloud, linked = server(), []
+        cloud.password = 'cloud'
+        self.vm.answers.update({'way to the test server': (0, ''), 'api up': (0, '')})
+
+        def http(vm, label, *a, **k):
+            linked.append(1)
+            cloud.received.append(request('/api/v1/sync/gateways/x/pending-commands', method='GET'))
+            return 200, ''
+        with mock.patch.object(gate6, 'http', http), mock.patch.object(
+                gate6, 'login', lambda vm, password: password == (accepted(cloud) if linked else 'local')):
+            gate6.link(self.gate, self.vm, cloud, 'local')
+
+    def test_the_login_after_the_link_uses_the_password_of_the_server(self):
+        # Seen with osi-edge at 5b0136fb9 on the host: the local password is refused once auth_mode is 'server'.
+        self.run_link(lambda cloud: cloud.password)
+        with self.assertRaisesRegex(NotJudged, 'no login after the link'):
+            self.run_link(lambda cloud: 'local')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -27,12 +27,14 @@ from gate3_outbound_and_link import capturing
 
 sys.path.insert(0, str(gatelib.RASPI5))
 from lorawan import LoRaWAN10  # noqa: E402
-from radio_suite import (JOIN_DRAIN_WINDOW, LSN50, Radio, SENSOR, STREGA, VALVE,  # noqa: E402
+from radio_suite import (Channel, JOIN_DRAIN_WINDOW, LSN50, Radio, SENSOR, STREGA, VALVE,  # noqa: E402
                          _chirpstack_queue, _valve_data)
 
 LOOPBACK_URL = 'http://127.0.0.1:18080'
 WINDOW = 45          # seconds to listen after an uplink
 OPEN_PORT = 2        # STREGA timed action: 41 and the minutes, closes by itself
+# The first channel of each region the radio model can run.
+CHANNELS = {'EU868': Channel(868100000, 125000, 7), 'US915': Channel(902300000, 125000, 7)}
 POLL_SECONDS = 150   # five polls of sync-pending-commands
 
 
@@ -138,7 +140,8 @@ uci commit osi-server
         raise NotJudged(f'the gateway does not link to the test server: HTTP {status} {answer[:300]}')
     if not gatelib.poll(lambda: cloud.sent('/pending-commands'), 420):
         raise NotJudged('the linked gateway does not ask for commands')
-    if not gatelib.wait_api(vm) or not login(vm, password):
+    # From here on osi-edge checks the server's password (auth_mode 'server').
+    if not gatelib.wait_api(vm) or not login(vm, cloud.password):
         raise NotJudged('no login after the link')
 
 
@@ -155,14 +158,14 @@ def commission(gate, vm, password, cloud=None):
 class Device:
     """A simulated LoRaWAN device: session, frame counter and the command frames it accepted."""
 
-    def __init__(self, eui, key, fport):
+    def __init__(self, eui, key, fport, channel=CHANNELS['US915']):
         self.session = LoRaWAN10(bytes(8), bytes.fromhex(eui), key, devnonce=1)
-        self.eui, self.fport, self.counter, self.air = eui, fport, 0, None
+        self.eui, self.fport, self.channel, self.counter, self.air = eui, fport, channel, 0, None
         self.frames = []          # (FCnt, FPort, payload in hex), replays left out as a device does
 
     def join(self):
         for _ in range(3):
-            self.air.send(self.session.join_request())
+            self.air.send(self.session.join_request(), self.channel)
             try:
                 self.session.accept_join(self.air.receive(JOIN_DRAIN_WINDOW, lambda p: p[:1] == b'\x20'))
                 return
@@ -184,7 +187,7 @@ class Device:
 
     def send(self, payload):
         self.counter += 1
-        self.air.send(self.session.uplink(payload, self.counter, fport=self.fport))
+        self.air.send(self.session.uplink(payload, self.counter, fport=self.fport), self.channel)
 
 
 def tune_in(vm, devices):
@@ -215,7 +218,7 @@ for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:808
                               auth=True)
         if status not in (200, 201):
             raise NotJudged(f'{kind} could not be added: HTTP {status} {answer[:300]}')
-        devices.append(Device(eui, key, port))
+        devices.append(Device(eui, key, port, CHANNELS[region]))
     tune_in(vm, devices)
     for device in devices:
         device.join()
