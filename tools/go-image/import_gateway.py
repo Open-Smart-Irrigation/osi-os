@@ -218,12 +218,13 @@ else
 fi
 [ "$chip" = "$eui" ] || end eui_mismatch
 [ -n "$(uci -q get chirpstack.@api[0].secret)" ] || end api_secret_missing
-broken lost-session && sqlite3 /srv/chirpstack/chirpstack.sqlite 'UPDATE device SET device_session=NULL'
 /etc/init.d/chirpstack start
 i=0; until curl -sf -m 2 -o /dev/null http://localhost:8080; do i=$((i+1)); [ $i -lt 90 ] || end migration_failed; sleep 1; done
 if broken no-migration-check; then line=; osi-edge provision import-key-only >/dev/null 2>&1 || cp /srv/node-red/.chirpstack.env /tmp/e
 else line=$(osi-edge provision import-key-only 2>/dev/null) && [ -z "$line" ] || {
     case "$line" in 'OSI_IMPORT REFUSED '*) end "${line##* }" ;; *) end internal_error ;; esac; }; fi
+# After the check of the migration, which would find it.
+broken lost-session && sqlite3 -cmd '.timeout 5000' /srv/chirpstack/chirpstack.sqlite 'UPDATE device SET device_session=NULL'
 rm -f /data/osi-import/chirpstack-0.9.sqlite /data/osi-import/settings
 touch /etc/osi-bootstrap.done
 sync
@@ -292,7 +293,6 @@ lua /standin/bridge.lua 18080 /air/cloud </dev/null >/dev/null 2>&1 &
 lua /standin/bridge.lua 18443 /air/cloud-raw </dev/null >/dev/null 2>&1 &
 mkdir -p /var/run /var/lock /srv/redis /srv/chirpstack /srv/node-red /data/db
 rm -f /air/edge /air/clock /air/offset /air/traffic
-broken no-dump && rm -f /srv/redis/dump.rdb
 at_chirpstack() { [ ! -s /srv/chirpstack/chirpstack.sqlite ] || sqlite3 /srv/chirpstack/chirpstack.sqlite "$1"; }
 if [ -e /air/old ]; then
     broken keep-queue && at_chirpstack 'UPDATE device_profile SET flush_queue_on_activate=0'
@@ -333,6 +333,7 @@ fi
 [ -f /tmp/kmsg ] && while read -r l; do say kernel "[    9.100000] $l"; done </tmp/kmsg
 # S95
 printf 'listener 1883 127.0.0.1\nallow_anonymous true\nuser root\n' >/tmp/mosquitto.conf; mosquitto -d -c /tmp/mosquitto.conf
+broken no-dump && rm -f /srv/redis/dump.rdb         # after the first check, which knows the file
 (cd /srv/redis && redis-server --port 6379 --daemonize yes --dir /srv/redis --save '' --ignore-warnings ARM64-COW-BUG --logfile /tmp/redis.log)
 for s in osi-identityd chirpstack chirpstack-concentratord chirpstack-device-profiles chirpstack-gateway-mesh \
          chirpstack-mqtt-forwarder osi-bootstrap osi-edge chirpstack-udp-forwarder; do /etc/init.d/$s start </dev/null; done

@@ -230,7 +230,7 @@ class StandIn(Bench):
     stand_in, STEP, clock_steps, real_service = True, 1, True, False
     POLL_SECONDS = 4        # the stand-in for osi-edge asks its server every second
     QUIET, CROSS, LEAD, AIR_SECONDS, CLOUD_SECONDS, WINDOW, JOIN_WINDOW = 2, 12, '55', 4, 20, 6, 8
-    COMMIT_SECONDS, LOG_SECONDS, TRIES = 0, 0, 5
+    COMMIT_SECONDS, LOG_SECONDS, TRIES = 0, 0, 15
     BLOCK_SECONDS, RESPAWN_SECONDS, SILENT_SECONDS, BEACON_SECONDS, STOPPED_SECONDS = 15, 8, 15, 30, 20
     GPS_SECONDS = 0
     SHORT_LIMIT, FLAG_SECONDS, STOP_GRACE = 0, 60, 12
