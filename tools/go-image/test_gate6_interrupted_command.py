@@ -1,0 +1,297 @@
+"""Host tests of gate 6: recorded answers and small SQLite files, no emulator and no network."""
+import hashlib
+import json
+import threading
+import unittest
+from unittest import mock
+
+import gate6_interrupted_command as gate6
+from gate6_interrupted_command import CutServer, Device, SENSOR, VALVE
+from gatelib import NotJudged
+from test_gate5_timers import GateCase
+
+GATEWAY = '0016C001F1000001'
+
+
+def answer(result='FAILED_RETRYABLE', **changes):
+    """The answer of osi-edge to a command it lost sight of (sync_bound_answer.go, uncertain)."""
+    status = {'APPLIED': 'ACKED', 'REJECTED_PERMANENT': 'NACKED'}.get(result, result)
+    unsure = result == 'FAILED_RETRYABLE'
+    return {'commandId': 990101, 'eventUuid': 'e', 'effectKey': 'k', 'status': status, 'result': result,
+            'appliedAt': '2027-01-10T00:00:00.000Z', 'duplicate': False,
+            'reason': 'transport_pending' if unsure else None, 'transportPhase': 'UNKNOWN' if unsure else None,
+            **changes}
+
+
+ONE, TWO = [(7, 2, '4101')], [(7, 2, '4101'), (8, 2, '4101')]
+
+
+class Rules(GateCase):
+    def judged(self, answers, frames, stored=None, owner=True):
+        self.gate.checks, self.gate.findings = [], []
+        gate6.judge_open(self.gate, 'x', answers, frames, stored, owner)
+        return self.red()
+
+    def test_allowed_outcomes(self):
+        self.assertEqual(self.judged([answer()]*3, ONE), [])
+        self.assertEqual(self.judged([answer()], []), [])
+        self.assertEqual(self.judged([answer('REJECTED_PERMANENT')], []), [])
+        # A repeated answer may say that it is one.
+        self.assertEqual(self.judged([answer('APPLIED', duplicate=True)], ONE, answer('APPLIED')), [])
+
+    def test_control_second_open_frame(self):
+        self.assertEqual(self.judged([answer()], TWO), ['x: at most one open frame'])
+
+    def test_control_stored_answer_replaced(self):
+        stored = answer('APPLIED')
+        for other in (answer(), answer('APPLIED', appliedAt='2027-01-10T00:05:00.000Z'), answer('REJECTED_PERMANENT')):
+            self.assertEqual(self.judged([other], ONE, stored), ['x: the answer is the stored one'])
+
+    def test_control_answer_changes_later(self):
+        self.assertEqual(self.judged([answer(), answer('APPLIED')], ONE), ['x: the answer never changes'])
+
+    def test_control_claims_success_or_refusal_without_knowing(self):
+        self.assertEqual(self.judged([answer('APPLIED')], ONE), ['x: the answer is "uncertain"'])
+        self.assertEqual(self.judged([answer('REJECTED_PERMANENT')], ONE), ['x: the answer is "uncertain"'])
+
+    def test_control_no_answer(self):
+        self.assertEqual(self.judged([], ONE), ['x: the command is answered'])
+
+    def test_no_answer_without_an_acting_user_is_a_finding(self):
+        self.assertEqual(self.judged([], ONE, owner=False), [])
+        self.assertEqual(len(self.gate.findings), 1)
+        self.assertEqual(self.judged([], TWO, owner=False), ['x: at most one open frame'])
+
+
+class Cuts(GateCase):
+    """The cut scripts on a real database; killing and pausing are tools that only take notes."""
+
+    def setUp(self):
+        super().setUp()
+        for tool in ('killall', 'kill'):
+            self.vm.tool(tool, f'echo {tool} "$@" >>{self.vm.root}/signals')
+        self.vm.tool('pidof', 'echo 4711')
+        # kill is built into the shell, so the scripts call the tool by path.
+        run = self.vm.command
+        self.vm.command = lambda shell, timeout=90, **kw: run(
+            shell.replace('kill -9', f'{self.vm.root}/bin/kill -9'), timeout, **kw)
+        self.vm.sql(f"INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at) "
+                    f"VALUES('{VALVE}','v','STREGA_VALVE',1,'x','x')")
+
+    def command_on_its_way(self, number, phase='ATTEMPTED', ledger='IN_PROGRESS'):
+        self.vm.sql("INSERT INTO valve_actuation_expectations(expectation_id,device_eui,command_id,commanded_at,"
+                    "commanded_duration_seconds,expected_close_at,volume_source,created_at,transport_json) "
+                    f"VALUES('{number}','{VALVE}','{number}','x',60,'x','none','x','{{\"phase\":\"{phase}\"}}')")
+        if ledger:
+            self.vm.sql("INSERT INTO applied_commands(command_id,device_eui,command_type,applied_at,result) "
+                        f"VALUES('{number}','{VALVE}','OPEN_FOR_DURATION','x','{ledger}')")
+
+    def signals(self):
+        return (self.vm.root/'signals').read_text().splitlines()
+
+    def test_the_open_is_cut_on_its_way(self):
+        self.command_on_its_way(5)
+        self.assertEqual(gate6.cut_transport_open(self.vm, 5), 'ATTEMPTED|IN_PROGRESS|0')
+        self.assertEqual(self.signals(), ['killall -STOP chirpstack', 'kill -9 4711', 'killall -CONT chirpstack'])
+
+    def test_control_open_already_accepted_is_a_missed_cut(self):
+        self.command_on_its_way(5, phase='ACCEPTED')
+        # Every look at the uptime is 50 s later, so the script gives up soon.
+        uptime = self.vm.root/'uptime'
+        uptime.write_text('0')
+        self.vm.tool('cut', f'echo $(( $(cat {uptime}) + 50 )) | tee {uptime}.new; mv {uptime}.new {uptime}')
+        with self.assertRaises(NotJudged):
+            gate6.cut_transport_open(self.vm, 5)
+        self.assertEqual(self.signals(), ['killall -STOP chirpstack', 'killall -CONT chirpstack'])
+
+    def flow(self, edge, frames):
+        """judge_guest against a stand-in edge: edge(cloud, number, restarted) puts answers into the server."""
+        self.use_clock(gate6)
+        cloud = server()
+        valve = mock.Mock(frames=[])
+        state = {'pending': '990102|', 'cuts': 0}
+
+        def poll(test, seconds, step=1.0):
+            cloud.received.append(request('/x/pending-commands'))
+            for command in cloud.commands.values():
+                edge(cloud, command, state['cuts'])
+            return test()
+
+        def cut(shell):
+            state['cuts'] += 1
+            return 0, state.get('answer pending', 'ACCEPTED|APPLIED|1')
+
+        def cut_open(shell):
+            state['cuts'] += 1
+            return 0, state.get('transport open') or ('ATTEMPTED|IN_PROGRESS|0' if "'1002'" in shell else 'ATTEMPTED||0')
+        self.vm.answers.update({'gateway eui': (0, GATEWAY), 'actor': (0, 'u'), 'cut answer pending': cut,
+                                'cut transport open': cut_open, 'settle': (0, ''), 'api up': (0, ''),
+                                'ledger rows': (0, '1')})
+        state.update(self.states)
+        valve.frames = frames
+        with mock.patch.object(gate6.gatelib, 'poll', poll), mock.patch.object(gate6, 'deliver_queue'):
+            gate6.judge_guest(self.gate, self.vm, cloud, valve)
+        return self.red()
+
+    states = {}
+    FRAMES = [(1, 2, '4102'), (2, 2, '4101'), (3, 2, '4103')]
+
+    @staticmethod
+    def good(cloud, command, cuts):
+        number = command['commandId']
+        if 'actorUserUuid' in command:
+            put(cloud, answer('APPLIED' if number == 1001 else 'FAILED_RETRYABLE', commandId=number))
+
+    def test_a_good_gateway_passes(self):
+        self.assertEqual(self.flow(self.good, self.FRAMES), [])
+        self.assertEqual(self.gate.unjudged, [])
+        self.assertEqual(len(self.gate.findings), 1)        # the command without an acting user
+
+    def test_control_second_frame_after_the_restart(self):
+        self.assertEqual(self.flow(self.good, [*self.FRAMES, (4, 2, '4101')]), ['transport open: at most one open frame'])
+
+    def test_control_a_new_answer_replaces_the_stored_one(self):
+        def edge(cloud, command, cuts):
+            if command['commandId'] == 1001 and cuts:
+                put(cloud, answer(commandId=1001))
+            else:
+                self.good(cloud, command, cuts)
+        self.assertEqual(self.flow(edge, self.FRAMES), ['answer pending: the answer is the stored one'])
+
+    def test_missed_cuts_are_not_judged(self):
+        for name, state in (('answer pending', 'ATTEMPTED|IN_PROGRESS|0'), ('answer pending', 'ACCEPTED|APPLIED|0'),
+                            ('answer pending', 'UNKNOWN|UNKNOWN|1'),
+                            ('transport open', 'UNKNOWN|IN_PROGRESS|0'), ('transport open', 'ATTEMPTED|IN_PROGRESS|1')):
+            self.states = {name: state}
+            with self.assertRaisesRegex(NotJudged, 'missed its moment'):
+                self.flow(self.good, self.FRAMES)
+
+
+def request(path, body=None, done=True, at=0.0, method='POST'):
+    return {'at': at, 'method': method, 'path': path, 'body': body, 'done': done}
+
+
+def put(cloud, *answers):
+    cloud.received.append(request('/x/command-acks', {'acks': list(answers)}))
+
+
+def server():
+    """CutServer without its socket and certificates."""
+    cloud = CutServer.__new__(CutServer)
+    cloud.received, cloud.commands, cloud.acks, cloud.refuse_acks, cloud.hold = [], {}, [], False, None
+    cloud.released, cloud.token, cloud.lock = threading.Event(), 't', threading.Lock()
+    return cloud
+
+
+class CommandLine(GateCase):
+    def test_every_gate_leaves_a_result_when_it_cannot_run(self):
+        import gate5_timers
+        import gate7_power_cut
+        for gate in (gate5_timers, gate6, gate7_power_cut):
+            out = self.root/gate.__name__
+            code = gate.main(['--image', str(self.vm.db), '--board', 'pi5', '--out', str(out), '--qemu', '/nonexistent'])
+            result = json.loads((out/'result.json').read_text())
+            self.assertEqual((code, result['exit'], result['checks']), (2, 2, []))
+            self.assertEqual(result['image_sha256'], hashlib.sha256(self.vm.db.read_bytes()).hexdigest())
+            self.assertIn('no emulator', result['not_judged'][0]['reason'])
+            self.assertEqual([p for p in out.rglob('*.key')], [])
+
+
+class Server(unittest.TestCase):
+    ACKS, POLL = f'/api/v1/sync/gateways/{GATEWAY}/command-acks', f'/api/v1/sync/gateways/{GATEWAY}/pending-commands'
+
+    def test_a_command_is_offered_again_after_its_answer(self):
+        cloud = server()
+        number = gate6.queue_open(cloud, GATEWAY, 2, 'u')
+        cloud.answer('POST', self.ACKS, {'acks': [{'commandId': number}]}, 'Bearer t')
+        status, reply = cloud.answer('GET', self.POLL, {}, 'Bearer t')
+        self.assertEqual((status, [c['commandId'] for c in reply['commands']]), (200, [number]))
+        self.assertLessEqual({'eventUuid', 'effectKey', 'leasedToGateway', 'actorUserUuid'}, set(reply['commands'][0]))
+        self.assertEqual(cloud.command_answers(number), [{'commandId': number}])
+
+    def test_refused_answers_are_noted(self):
+        cloud = server()
+        cloud.refuse_acks = True
+        self.assertEqual(cloud.answer('POST', self.ACKS, {'acks': [{'commandId': 1}]}, 'Bearer t')[0], 503)
+        self.assertEqual(len(cloud.command_answers(1)), 1)
+
+    def test_a_held_request_waits_for_the_release(self):
+        cloud = server()
+        cloud.hold = '/edge/events'
+        got = []
+        thread = threading.Thread(target=lambda: got.append(
+            cloud.answer('POST', '/api/v1/sync/edge/events', {'events': []}, 'Bearer t')))
+        thread.start()
+        thread.join(0.2)
+        self.assertEqual((got, cloud.received[0]['done']), ([], False))
+        cloud.release()
+        thread.join(5)
+        self.assertEqual((got[0][0], cloud.received[0]['done']), (503, True))
+
+    def test_passwords_and_tokens_are_not_kept(self):
+        cloud = server()
+        with mock.patch.object(gate6.cloud_server.CloudServer, 'answer', return_value=(200, {})):
+            cloud.answer('POST', '/auth/local-sync', {'password': 'geheim'}, 'Bearer t')
+        self.assertNotIn('geheim', repr(cloud.received))
+        self.assertNotIn('Bearer', repr(cloud.received))
+
+
+class Radio(unittest.TestCase):
+    """The simulated valve, with a radio and a session that hand out recorded frames."""
+
+    def device(self, frames):
+        device = Device(SENSOR, bytes(16), 11)
+        queue = list(frames)
+
+        class Air:
+            def receive(self, seconds, matches):
+                if not queue:
+                    raise TimeoutError
+                return queue.pop(0)
+        device.air, device.session = Air(), mock.Mock(devaddr=1)
+        device.session.downlink = lambda packet: dict(zip(('fcnt', 'fport', 'payload'), packet))
+        return device
+
+    def test_a_replayed_frame_counts_once(self):
+        device = self.device([(3, 2, b'\x41\x01'), (3, 2, b'\x41\x01'), (4, 2, b'\x41\x02')])
+        device.listen(5)
+        self.assertEqual((len(gate6.opens(device, 1)), len(gate6.opens(device, 2))), (1, 1))
+
+    def test_a_second_frame_with_a_new_counter_counts(self):
+        device = self.device([(3, 2, b'\x41\x01'), (4, 2, b'\x41\x01')])
+        device.listen(5)
+        self.assertEqual(len(gate6.opens(device, 1)), 2)
+
+    def test_devices_send_on_the_channel_of_the_region(self):
+        for region, frequency in (('EU868', 868100000), ('US915', 902300000)):
+            device = Device(SENSOR, bytes(16), 11, gate6.CHANNELS[region])
+            device.air, device.session = mock.Mock(), mock.Mock()
+            device.send(b'x')
+            self.assertEqual(device.air.send.call_args.args[1].frequency, frequency)
+
+
+class Link(GateCase):
+    def run_link(self, accepted):
+        """accepted: the password osi-edge takes after the link."""
+        self.use_clock(gate6)
+        cloud, linked = server(), []
+        cloud.password = 'cloud'
+        self.vm.answers.update({'way to the test server': (0, ''), 'api up': (0, '')})
+
+        def http(vm, label, *a, **k):
+            linked.append(1)
+            cloud.received.append(request('/api/v1/sync/gateways/x/pending-commands', method='GET'))
+            return 200, ''
+        with mock.patch.object(gate6, 'http', http), mock.patch.object(
+                gate6, 'login', lambda vm, password: password == (accepted(cloud) if linked else 'local')):
+            gate6.link(self.gate, self.vm, cloud, 'local')
+
+    def test_the_login_after_the_link_uses_the_password_of_the_server(self):
+        # Seen with osi-edge at 5b0136fb9 on the host: the local password is refused once auth_mode is 'server'.
+        self.run_link(lambda cloud: cloud.password)
+        with self.assertRaisesRegex(NotJudged, 'no login after the link'):
+            self.run_link(lambda cloud: 'local')
+
+
+if __name__ == '__main__':
+    unittest.main()
