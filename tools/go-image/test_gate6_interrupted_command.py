@@ -214,7 +214,11 @@ class Cuts(GateCase):
                          [f'{name}: the service manager starts osi-edge again' for name in self.CASES])
 
     def test_without_the_opening_rule_the_run_is_not_judged(self):
-        self.assertEqual(self.flow(self.good, self.FRAMES, None), [])
+        def edge(cloud, command, cuts):         # every command is answered, so nothing else is open
+            put(cloud, answer('APPLIED' if command['commandId'] == 1001 else 'FAILED_RETRYABLE',
+                              commandId=command['commandId']))
+        self.assertEqual(self.flow(edge, self.FRAMES, None), [])
+        self.assertEqual([u['name'] for u in self.gate.unjudged], ['rule for openings'])
         self.assertEqual(self.gate.code(), gatelib.UNJUDGED)
 
     def test_after_the_go_change_every_command_needs_its_answer(self):
