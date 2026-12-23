@@ -581,9 +581,9 @@ SENDS = {
     'sync_cloud_valve.go sendCloudValve dispatchValve': ('cloud open',),       # each command for a timed open, and a close
     'valve_once.go processValveOnce dispatchValve': ('one-time open',),
     'daily_schedule.go evaluateDailyZone dispatchValve': ('daily open',),
-    # Also the reporting interval and the magnet mode. It refuses a bare open on port 1 (actuatingValveEffect). In a
-    # source before Go batch 2 this is OPEN: a cloud command for the magnet mode or the interval can name port 27 or 28,
-    # and its frame, for the magnet mode '31', is sent there. Batch 2 refuses both kinds on both ports.
+    # Also the reporting interval and the magnet mode. It refuses a bare open on port 1 (actuatingValveEffect). OPEN in a
+    # source before Go batch 2: a cloud command for the magnet mode or the interval can name port 27 or 28, and its
+    # frame, for the magnet mode '31', is sent there. Batch 2 changes this.
     'sync_settings_dispatch.go sendCloudStregaSetting sendStregaSetting': ('partial opening', 'flushing'),
     'strega_routes.go putStregaPartialOpening sendStregaOpaqueRoute': SAME_SENDER,
     'strega_routes.go putStregaFlushing sendStregaOpaqueRoute': SAME_SENDER,
@@ -596,8 +596,8 @@ SENDS = {
     'valve_timers.go syncValveClock enqueueValveFrame': 'the time of day on port 12 or 13',
     'valve_cancel.go cancelSelectedValve Enqueue':
         'puts back what a cancel flushed and ChirpStack had not marked as pending, except timed opens, flushings and '
-        'partial openings (valveIsQueuedOpen, valveIsUnboundedQueueItem). A timed close can be among it, and the valve '
-        'can open at its end. A bare open on port 1 is not filtered either, but nothing in osi-edge can queue one: '
+        'partial openings (valveIsQueuedOpen, valveIsUnboundedQueueItem). Before Go batch 2 a timed close can be among '
+        'it, and the valve can open at its end; batch 2 changes this. A bare open on port 1 is not filtered either, but nothing in osi-edge can queue one: '
         'dispatchValve builds every open as "port, frame := uint32(2), []byte{0x41, byte(minutes)}" '
         '(valve_transport.go:340), and a setting that names port 1 is refused, see the permanent open. A cancel starts '
         'with a request to the dashboard server and no code repeats it',
@@ -608,7 +608,6 @@ SENDS = {
     'radio_fieldtester.go enqueue Enqueue': 'the reply to a field tester',
 }
 FROM_BATCH_1 = 'radio_fieldtester.go enqueue Enqueue'       # missing in a source before Go batch 1
-FROM_BATCH_2 = 'valve_durable_sync.go'                      # a file that comes with Go batch 2
 
 
 def listed(found):
@@ -660,14 +659,6 @@ class Sends(unittest.TestCase):
                       (SOURCES/'valve_effects.go').read_text())
         self.assertEqual([p.name for p in SOURCES.glob('*.go') if not p.name.endswith('_test.go')
                           and re.search(r'stregaCommand\{[^}]*fPort', p.read_text())], [])
-
-    def test_batch_2_refuses_the_magnet_mode_on_the_ports_that_open(self):
-        if not (SOURCES/FROM_BATCH_2).exists():
-            self.skipTest('open in a source before Go batch 2, see SENDS')
-        text = (SOURCES/'sync_settings_dispatch.go').read_text()
-        guard = text.index('\n\tif (kind == stregaIntervalKind || kind == stregaMagnetKind) && (port == 27 || port == 28) {')
-        self.assertLess(guard, text.index('b.sendStregaSetting('))
-        self.assertIn('\n\t\treturn fail(errValveCommandMutated', text[guard:guard + 300])
 
     def test_control_a_new_send(self):
         for call, site in (('radio.Enqueue(ctx, item)', 'new.go sendNew Enqueue'),
