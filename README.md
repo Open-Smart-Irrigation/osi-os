@@ -152,7 +152,7 @@ ls -l /etc/osi-bootstrap.done || logread | grep -i osi-bootstrap | tail -20
 
 If the stamp is missing, correct the logged error and repeat provisioning with the existing key. Rebooting without the stamp can create a second API key.
 
-OSI Pi images include Tailscale and `/usr/share/nftables.d/chain-pre/input/10-osi-tailscale.nft` so `fw4` allows input on `tailscale0`. On a new card Tailscale is off until the first login. A card imported from 0.9 keeps it on when the old system had run it. Join a tailnet with `ssh root@<pi-ip> '/etc/init.d/tailscale enable; /etc/init.d/tailscale start; tailscale up --accept-dns=false --hostname=<device-name>'`. A key in `/etc/tailscale/authkey` before the first boot logs the gateway in without these commands, and is tried again at each boot until the login succeeds. A key added later also needs `/etc/init.d/tailscale enable` and a restart.
+OSI Pi images include Tailscale and `/usr/share/nftables.d/chain-pre/input/10-osi-tailscale.nft` so `fw4` allows input on `tailscale0`. On a new card Tailscale is off until the first login. It stays on, login or not, on a card where Tailscale has run before, and so also on one imported from 0.9. Join a tailnet with `ssh root@<pi-ip> '/etc/init.d/tailscale enable; /etc/init.d/tailscale start; tailscale up --accept-dns=false --hostname=<device-name>'`. A key in `/etc/tailscale/authkey` before the first boot logs the gateway in without these commands, and is tried again at each boot until the login succeeds. A key added later also needs `/etc/init.d/tailscale enable` and a restart.
 
 ### Default Wi-Fi access point (first boot)
 
