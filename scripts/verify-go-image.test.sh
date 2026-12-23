@@ -37,7 +37,7 @@ export PATH="$work/bin:$host_path"
 OVERLAY=conf/full_raspberrypi_bcm27xx_bcm2712/files
 MENU=usr/share/luci/menu.d
 GUI=feeds/chirpstack-openwrt-feed/apps/node-red/files/gui
-SQLITE='	$(call Build/Compile/Cargo,chirpstack,--locked --no-default-features --features sqlite)'
+SQLITE='	$(call Build/Compile/Cargo,chirpstack,--no-default-features --features sqlite)'
 
 # make_source DIR: the files the verifier reads from a source tree.
 make_source() {
@@ -48,6 +48,8 @@ make_source() {
 		"$1/edge/go/cmd/osi-edge" "$1/$OVERLAY/usr/share/node-red/codecs" \
 		"$1/$OVERLAY/etc/init.d" "$1/$OVERLAY/etc/uci-defaults"
 	printf 'define Build/Compile\n%s\nendef\n' "$SQLITE" >"$1/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"
+	mkdir -p "$1/feed-patches/packages"
+	cp "$REPO/feed-patches/packages/rust-1.94.1.patch" "$1/feed-patches/packages/"
 	for profile in bcm2711 bcm2712; do
 		mkdir -p "$1/conf/full_raspberrypi_bcm27xx_$profile"
 		printf '%s\n' 'CONFIG_TARGET_PROFILE="x"' 'CONFIG_PACKAGE_osi-edge=y' 'CONFIG_PACKAGE_busybox=y' \
@@ -195,7 +197,12 @@ case_defect wrong-goarch 1 'usage' ':' mips
 
 # ---- the source checks
 case_defect source-line-twice 1 'source: chirpstack sqlite line' 'printf "%s\n%s\n" "$SQLITE" "$SQLITE" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
-case_defect source-line-unlocked 1 'source: chirpstack sqlite line' 'printf "%s\n" "$(printf "%s" "$SQLITE" | sed "s/--locked //")" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
+case_defect source-line-no-sqlite 1 'source: chirpstack sqlite line' 'sed -i "s/ --features sqlite//" "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
+case_defect source-locked-twice 1 'source: ChirpStack --locked' 'sed -i "s/chirpstack,--no-default/chirpstack,--locked --no-default/" "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
+case_defect source-lock-off 1 'source: ChirpStack --locked' 'printf "RUST_PKG_LOCKED:=0\n" >>"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
+case_defect source-lock-off-other-package 1 'source: ChirpStack --locked' 'mkdir -p "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord"; printf "RUST_PKG_LOCKED:=0\n" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord/Makefile"'
+case_defect source-recipe-unlocked 1 'source: Rust recipe' 'sed -i "s/^+RUST_PKG_LOCKED ?= 1/+RUST_PKG_LOCKED ?= 0/" "$repo/feed-patches/packages/rust-1.94.1.patch"'
+case_defect source-recipe-patch-missing 1 'source: Rust recipe' 'rm "$repo/feed-patches/packages/rust-1.94.1.patch"'
 case_defect source-profile-node 1 'source: bcm2711 node packages' 'printf "CONFIG_PACKAGE_node=y\n" >>"$repo/conf/full_raspberrypi_bcm27xx_bcm2711/.config"'
 case_defect source-profile-no-edge 1 'source: bcm2712 osi-edge' 'sed -i "/CONFIG_PACKAGE_osi-edge=y/d" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
 case_defect flash-page-shown 1 'rootfs: LuCI flash page' 'rm "$rootfs/$MENU/zz-osi-no-flash-page.json"'

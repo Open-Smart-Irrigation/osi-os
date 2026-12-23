@@ -13,6 +13,7 @@ PKG_LICENSE:=MIT
 PKG_LICENSE_FILES:=LICENSE
 
 PKG_BUILD_DEPENDS:=rust/host protobuf/host node-pnpm/host
+PKG_BUILD_PARALLEL:=1
 
 include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk
@@ -77,7 +78,7 @@ define Build/Compile
 		pnpm add @chirpstack/chirpstack-api-grpc-web@$(PKG_VERSION) && \
 		pnpm build \
 	)
-	$(call Build/Compile/Cargo,chirpstack,--locked --no-default-features --features sqlite)
+	$(call Build/Compile/Cargo,chirpstack,--no-default-features --features sqlite)
 endef
 
 $(eval $(call RustBinPackage,chirpstack))

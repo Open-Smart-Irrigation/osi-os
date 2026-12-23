@@ -51,7 +51,8 @@ GUI_SOURCE=$source/feeds/chirpstack-openwrt-feed/apps/node-red/files/gui
 NGINX_SOURCE=$source/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.nginx
 MANIFEST_SOURCE=$source/database/migrations/ordered/CHECKSUMS.json
 PINS=$source/edge/go/cmd/osi-edge/farm_boot_production.go
-SQLITE_LINE='Build/Compile/Cargo,chirpstack,--locked --no-default-features --features sqlite)'
+SQLITE_LINE='Build/Compile/Cargo,chirpstack,--no-default-features --features sqlite)'
+RUST_PATCH=$source/feed-patches/packages/rust-1.94.1.patch
 # node_lines FILE...: prints "FILE:LINE:TEXT" for every line that starts node
 # as a command, and for a node shebang on the first line. Comment lines are
 # skipped, and leading NAME=value assignments are not part of the command.
@@ -125,7 +126,7 @@ check_source() {
 	if [ -f "$CHIRP" ]; then
 		n=$(grep -cF "$SQLITE_LINE" "$CHIRP")
 		if [ "$n" = 1 ]; then
-			ok 'source: chirpstack compiles with --locked --no-default-features --features sqlite, once'
+			ok 'source: chirpstack compiles with --no-default-features --features sqlite, once'
 		else
 			fail 'source: chirpstack sqlite line' "found $n times in $CHIRP, expected 1"
 		fi
@@ -134,6 +135,16 @@ check_source() {
 	else
 		fail 'source: chirpstack package' "$CHIRP is missing"
 	fi
+	# The Rust recipe passes --locked to cargo unless a package says otherwise,
+	# and cargo refuses the option twice.
+	if grep -qxF '+RUST_PKG_LOCKED ?= 1' "$RUST_PATCH" 2>/dev/null && grep -qxF '+  CARGO_PKG_ARGS+= --locked' "$RUST_PATCH"; then
+		ok 'source: the Rust recipe builds with --locked by default'
+	else
+		fail 'source: Rust recipe' "$RUST_PATCH does not make --locked the default"
+	fi
+	n=$(grep -nE 'RUST_PKG_LOCKED|--locked' "$source"/feeds/chirpstack-openwrt-feed/chirpstack/*/Makefile)
+	[ -z "$n" ] && ok 'source: no ChirpStack package changes the recipe'\''s --locked' ||
+		fail 'source: ChirpStack --locked' "$(printf '%s' "$n" | head -3 | tr '\n' ';')"
 	for profile in $PROFILES; do
 		local config=$source/conf/$profile/.config name
 		name=${profile##*bcm27xx_}

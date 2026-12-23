@@ -30,6 +30,8 @@ Upstream's own change, carried as it is: the feed's `lang/rust` directory at com
 - `patches/0003-bump-libc-deps-to-0.2.146.patch`: removed.
 - `rust-host-build.mk`, `rust-package.mk`, `rust-values.mk`: changed.
 
+The new `rust-package.mk` passes `--locked` to `cargo install` by itself. Our five ChirpStack packages therefore no longer pass it: cargo refuses the option twice. `scripts/verify-go-image.sh` fails if a package turns it off or this patch loses the default.
+
 The patch was made with `git diff` between the two commits, for that directory only. Applied to the pinned directory, it reproduces upstream's directory at `5a391c2c` file for file. `git apply` reports six lines with trailing whitespace in it. They are in the text of the added `0002` patch.
 
 The patch's sha256 is `7e95661b7650c495cfde04376195bb5349b4fbe2dc6a1bb4d8baa606b396c3ca`.
