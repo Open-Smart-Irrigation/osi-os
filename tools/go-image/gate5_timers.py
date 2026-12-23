@@ -6,8 +6,9 @@ tick must change, checks that no trace exists before the start, starts the
 service and waits. The five daily timers need the guest clock: it is set to
 shortly before the time and the service is started then, because the calendar
 loop turns the wall clock into a monotonic delay when it arms
-(edge/go/cmd/osi-edge/calendar_loop.go). For timers with periods of 30 minutes
-and more only the first firing is judged.
+(edge/go/cmd/osi-edge/calendar_loop.go). The heartbeat, the command poll and the
+health sample must come twice, which shows that they repeat. Every other timer
+is judged by one firing, and the result says so for each.
 """
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -38,7 +39,8 @@ class Timer:
     a daily timer, whose time is `daily`. A trace is ('sql', condition),
     ('log', regular expression) or ('request', method, path pattern) or
     ('mqtt', topic suffix); any one of the traces shows a firing. {day} is the
-    staged date as 2027-01-10, {logday} as 2027/01/10.
+    staged date as 2027-01-10, {logday} as 2027/01/10. firings is how many of
+    them the trace needs.
     """
     name: str
     source: str
@@ -48,6 +50,7 @@ class Timer:
     stage: str = ''
     daily: str = ''
     linked: bool = False
+    firings: int = 1
 
 
 SYNC = '/api/v1/sync/'
@@ -55,7 +58,7 @@ TIMERS = (
     Timer('fan-thermal-safety', 'fan.go', 60, 5, (
         # Two rows: the first firing and one tick of the repeating ticker.
         ('sql', f"(SELECT count(*) FROM gateway_health_samples WHERE gateway_device_eui<>'{OLD_SAMPLE}')>=2"),),
-        'DELETE FROM gateway_health_samples;'),
+        'DELETE FROM gateway_health_samples;', firings=2),
     Timer('strega-reconciliation-tick', 'valve_observe_tick.go', 60, 10, (
         ('sql', f"EXISTS(SELECT 1 FROM devices WHERE deveui='{STALE_VALVE}' AND target_state='CLOSED')"),),
         "INSERT INTO devices(deveui,name,type_id,user_id,target_state,created_at,updated_at) "
@@ -123,7 +126,7 @@ TIMERS = (
         # The same timer also runs once 30 s after the start; the time in the line tells them apart.
         ('log', rf'{{logday}} 08:0\d:\d\d dendro analytics: Zone {ZONE_NAME} '),), daily='08:00'),
 
-    Timer('cloud-heartbeat', 'sync_jobs.go', 60, 5, (('mqtt', 'heartbeat'),), linked=True),
+    Timer('cloud-heartbeat', 'sync_jobs.go', 60, 5, (('mqtt', 'heartbeat'),), linked=True, firings=2),
     Timer('sync-bootstrap', 'sync_jobs.go', 21600, 8, (('request', 'POST', SYNC + 'edge/bootstrap'),), linked=True),
     Timer('sync-outbox-flush', 'sync_jobs.go', 30, 15, (('request', 'POST', SYNC + 'edge/events'),),
           "INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,occurred_at,"
@@ -131,7 +134,7 @@ TIMERS = (
           "strftime('%Y-%m-%dT%H:%M:%fZ','now'),gateway_device_eui FROM sync_link_state WHERE peer_node='cloud';",
           linked=True),
     Timer('sync-pending-commands', 'sync_jobs.go', 30, 20,
-          (('request', 'GET', SYNC + r'gateways/[^/]+/pending-commands'),), linked=True),
+          (('request', 'GET', SYNC + r'gateways/[^/]+/pending-commands'),), linked=True, firings=2),
     Timer('sync-history-batch', 'sync_jobs.go', 30, 25, (('request', 'POST', SYNC + 'edge/history/batches'),),
           f"INSERT INTO device_data(deveui,recorded_at,ambient_temperature) "
           f"VALUES('{SENSOR}',strftime('%Y-%m-%dT%H:%M:%fZ','now'),20.5);", linked=True),
@@ -180,6 +183,7 @@ def observe(vm, timers, day, cloud=None, since=0, mqtt=''):
     """One reading: the names among timers whose trace is there now."""
     fill = {'day': day, 'logday': day.replace('-', '/')}
     traces = [(timer.name, *trace) for timer in timers for trace in timer.traces]
+    needed = {timer.name: timer.firings for timer in timers}
     seen = set()
     queries = [f"SELECT '{name}' WHERE {rest[0].format(**fill)};" for name, kind, *rest in traces if kind == 'sql']
     if queries:
@@ -190,13 +194,13 @@ def observe(vm, timers, day, cloud=None, since=0, mqtt=''):
         seen.update(name for name, pattern in lines if re.search(pattern, log))
     if cloud is not None:
         paths = [(r['method'], r['path']) for r in cloud.received[since:]]
-        seen.update(name for name, kind, *rest in traces if kind == 'request' and any(
-            method == rest[0] and re.fullmatch(rest[1] + '(/conditional-irrigation-v1)?', path)
-            for method, path in paths))
+        seen.update(name for name, kind, *rest in traces if kind == 'request' and sum(
+            method == rest[0] and re.fullmatch(rest[1] + '(/conditional-irrigation-v1)?', path) is not None
+            for method, path in paths) >= needed[name])
     if mqtt:
-        topics = ask(vm, 'timer messages', f"cut -d' ' -f1 {mqtt} | sort -u")[1].split()
-        seen.update(name for name, kind, *rest in traces if kind == 'mqtt' and any(
-            re.fullmatch(f'devices/[0-9A-F]{{16}}/{rest[0]}', topic) for topic in topics))
+        topics = ask(vm, 'timer messages', f"cut -d' ' -f1 {mqtt}")[1].split()
+        seen.update(name for name, kind, *rest in traces if kind == 'mqtt' and sum(
+            re.fullmatch(f'devices/[0-9A-F]{{16}}/{rest[0]}', topic) is not None for topic in topics) >= needed[name])
     return seen
 
 
@@ -213,7 +217,8 @@ def judge(gate, timers, first_seen, linked):
         else:
             # Readings are 10 s apart and a loaded emulator is slow; a missed period is still seen.
             late = not timer.daily and after > timer.first + LATE_SECONDS
-            gate.check(name, not late, f'{due}; trace seen {after:.0f} s after the start')
+            gate.check(name, not late, f'{due}; trace seen {after:.0f} s after the start; ' + (
+                'two firings, so it repeats' if timer.firings == 2 else 'one firing, the interval is not proven'))
 
 
 def hooks_off(gate, vm, when):

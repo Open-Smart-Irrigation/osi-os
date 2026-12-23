@@ -129,6 +129,15 @@ class Registry(unittest.TestCase):
                 found[name.strip('"')] = (path.name, bool(calendar), period, first)
         return found
 
+    def test_no_registration_escapes_the_table(self):
+        """registered() needs a registration at the start of its line; count the calls wherever they stand."""
+        calls = 0
+        for path in SOURCES.glob('*.go'):
+            if not path.name.endswith('_test.go') and path.name != 'timers.go':
+                code = re.sub(r'(?m)//.*$', '', path.read_text())
+                calls += len(re.findall(r'(?<!func )\bregister(?:Calendar)?Timer\(', code))
+        self.assertEqual(calls, len(gate5.TIMERS))
+
     def seconds(self, text):
         product = 1
         for part in text.split('*'):
@@ -199,6 +208,29 @@ class Interval(GateCase):
         names = sorted(EFFECTS)
         self.assertCountEqual(self.run_gate(broken=names[1::2]), names[1::2])
 
+    def test_the_result_says_per_timer_what_is_proven(self):
+        self.run_gate()
+        details = {c['name'].split()[1]: c['detail'] for c in self.gate.checks if c['name'].startswith('timer ')}
+        repeats = {name for name, detail in details.items() if 'two firings' in detail}
+        self.assertEqual(repeats, {'fan-thermal-safety'})
+        self.assertTrue(all('one firing, the interval is not proven' in detail
+                            for name, detail in details.items() if name in EFFECTS and name not in repeats))
+
+    def test_a_dashboard_that_does_not_answer_after_the_start_is_not_judged(self):
+        self.vm.answers['api up'] = (1, '')
+        with self.assertRaisesRegex(NotJudged, 'does not answer after the start'):
+            self.run_gate()
+
+    def test_a_guest_clock_outside_utc_is_not_judged(self):
+        del self.vm.answers['set clock']
+        for zone, good in (('+0000', True), ('+0100', False)):
+            self.vm.tool('date', f'[ "$1" = -s ] || echo {zone}')
+            if good:
+                gate5.restart_at(self.vm, '2027-01-10 01:58:30')
+            else:
+                with self.assertRaisesRegex(NotJudged, 'set clock'):
+                    gate5.restart_at(self.vm, '2027-01-10 01:58:30')
+
     def test_control_a_late_timer_is_red(self):
         self.assertEqual(self.run_gate(late=['conditional-due-tick']), ['conditional-due-tick'])
 
@@ -263,10 +295,16 @@ class DailyAndLinked(GateCase):
         paths = [('POST', '/api/v1/sync/edge/bootstrap/conditional-irrigation-v1'), ('POST', '/api/v1/sync/edge/events'),
                  ('GET', f'/api/v1/sync/gateways/{eui}/pending-commands'), ('POST', '/api/v1/sync/edge/history/batches'),
                  ('POST', f'/api/v1/sync/gateways/{eui}/command-acks'), ('POST', '/api/v1/sync/edge/history/manifests'),
-                 ('POST', '/auth/refresh-sync')]
+                 ('POST', '/auth/refresh-sync'), ('GET', f'/api/v1/sync/gateways/{eui}/pending-commands')]
         cloud = types.SimpleNamespace(received=[{'method': m, 'path': p} for m, p in paths])
-        self.vm.answers['timer messages'] = (0, f'devices/{eui}/heartbeat\ndevices/{eui}/telemetry')
+        beat = f'devices/{eui}/heartbeat\n'
+        self.vm.answers['timer messages'] = (0, beat + f'devices/{eui}/telemetry\n' + beat)
         self.assertEqual(gate5.observe(self.vm, linked, self.DAY, cloud=cloud, mqtt='/x'), {t.name for t in linked})
+        # One heartbeat and one command poll do not show that the timer repeats.
+        cloud.received.pop()
+        self.vm.answers['timer messages'] = (0, beat)
+        self.assertEqual({t.name for t in linked} - gate5.observe(self.vm, linked, self.DAY, cloud=cloud, mqtt='/x'),
+                         {'cloud-heartbeat', 'sync-pending-commands'})
         # Requests of before the service start do not count, nor does another message.
         self.vm.answers['timer messages'] = (0, f'devices/{eui}/telemetry')
         self.assertEqual(gate5.observe(self.vm, linked, self.DAY, cloud=cloud, since=len(paths), mqtt='/x'), set())
