@@ -6,6 +6,8 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -216,4 +218,95 @@ func TestDendroScheduleSkipsOverlapAndDrainsOnStop(t *testing.T) {
 		t.Errorf("further runs = %d, weather requests = %d; want 0 and 1", len(runs), requests.Load())
 	}
 	daEqual(t, "recommendations", daRows(t, b, "SELECT COUNT(*) AS n FROM zone_daily_recommendations"), daJSON(t, `[{"n":0}]`))
+}
+
+// Regression: tick used to hold the write gate's read lock across the provider
+// request, so one exclusive caller waiting for it stopped every other writer
+// for the whole request.
+func TestDendroProviderRequestHoldsNoWriteLock(t *testing.T) {
+	timer := timers[dendroDailyCron]
+	if !timer.ownLocks {
+		t.Fatal("dendro-daily-inject runs under the tick's read lock")
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	b, fake := daWeatherTestBackend(t, func(*http.Request) (int, string, error) {
+		entered <- struct{}{}
+		<-release
+		return 200, daWeatherTestArchive, nil
+	})
+	b.testHooks = true
+	daStatements(t, b, daWeatherTestNoStation)
+	clock := newVirtualLoopClock(nil)
+	clock.step(time.Duration(dailyInstant(daFixedNow).UnixNano()))
+	b.calendarClock = clock
+	const count = "SELECT COUNT(*) AS n FROM zone_daily_recommendations WHERE date='2026-07-10'"
+
+	done := make(chan error, 1)
+	go func() { done <- b.tick(context.Background(), dendroDailyCron) }()
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	wait := func(what string, ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case err := <-done:
+			t.Fatalf("%s: the run ended first (error %v)", what, err)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: timed out", what)
+		}
+	}
+	wait("provider request", entered)
+
+	// The request stays in flight until release closes, so each of these
+	// finishing proves that the run holds no lock.
+	settled := make(chan struct{})
+	response := httptest.NewRecorder()
+	go func() {
+		defer close(settled)
+		b.ServeHTTP(response, httptest.NewRequest("POST", "/__test/settle", nil))
+	}()
+	wait("settle during the request", settled)
+	if response.Code != 200 {
+		t.Fatalf("settle: %d %s", response.Code, response.Body)
+	}
+	daEqual(t, "during the request", daRows(t, b, count), daJSON(t, `[{"n":0}]`))
+
+	// Hold the gate exclusively while the request returns: the results must
+	// wait for it, so the writes do take the read lock.
+	b.writes.Lock()
+	held := true
+	defer func() {
+		if held {
+			b.writes.Unlock()
+		}
+	}()
+	unblock()
+	select {
+	case err := <-done:
+		t.Fatalf("the run wrote past an exclusive holder (error %v)", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	daEqual(t, "behind the exclusive holder", daRows(t, b, count), daJSON(t, `[{"n":0}]`))
+	b.writes.Unlock()
+	held = false
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the run did not finish after its request")
+	}
+
+	daEqual(t, "recommendation", daRows(t, b, `SELECT zone_id, date, computed_at, rainfall_mm, vpd_source
+		FROM zone_daily_recommendations WHERE date='2026-07-10'`), daJSON(t, `[{"zone_id":1,"date":"2026-07-10",
+		"computed_at":"2026-07-11T12:00:00.000Z","rainfall_mm":2.5,"vpd_source":"open_meteo"}]`))
+	if len(fake.requests) != 1 {
+		t.Errorf("requests %q", daWeatherTestPaths(fake))
+	}
+	if !b.writes.TryLock() {
+		t.Fatal("the run left the write gate locked")
+	}
+	b.writes.Unlock()
 }

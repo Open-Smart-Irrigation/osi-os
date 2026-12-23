@@ -29,12 +29,6 @@ func init() {
 		func(w http.ResponseWriter, err *jsvalue.JSError) {
 			zoneEnvError(w, http.StatusInternalServerError, err.Message)
 		})
-	register("OPTIONS", "/api/irrigation-zones/:zone_id/environment-summary", (*backend).zoneEnvOptions)
-}
-
-func (b *backend) zoneEnvOptions(w http.ResponseWriter, _ *http.Request, _ params, _ httpbody.Body) {
-	zoneEnvHeaders(w)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func zoneEnvHeaders(w http.ResponseWriter) {

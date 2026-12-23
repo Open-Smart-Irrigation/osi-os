@@ -4,14 +4,11 @@ package main
 // (zone-env-fn and osi-zone-env): OpenAgri first; Open-Meteo supplements the
 // forecast, and answers for current weather only when OpenAgri gives nothing.
 // One upsert per successful refresh. Both run only with a transport in
-// backend.forecastHTTP. Errors carry a fixed category and at most a status:
-// never a URL, a credential or a response body.
+// backend.forecastHTTP (forecast_transport.go).
 
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"log"
 	"maps"
 	"math"
@@ -20,7 +17,6 @@ import (
 	"os"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"osi-edge/internal/jsdate"
@@ -28,68 +24,20 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-// Node's limit is 10 s of socket inactivity and no size limit; both bounds
-// here cover the whole exchange.
-const (
-	zoneForecastTimeout = 10 * time.Second
-	zoneForecastMaxBody = 1 << 20
-)
-
 var (
-	errZoneForecastRequest = errors.New("status=none reason=request_failed")
-	errZoneForecastTimeout = errors.New("status=none reason=timeout")
-	errZoneForecastBody    = errors.New("status=none reason=invalid_response")
-
 	zoneForecastZoned = regexp.MustCompile(`Z$|[+-][0-9]{2}:[0-9]{2}$`)
 	zoneForecastNaive = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?$`)
 	zoneForecastDate  = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 )
 
-// zoneForecastRequest is requestJson: redirects are failures, and an empty
-// success body is the zero Value without an error.
-func (b *backend) zoneForecastRequest(ctx context.Context, method, target string, header http.Header, body string) (jsvalue.Value, error) {
-	none := jsvalue.Value{}
-	ctx, cancel := context.WithTimeout(ctx, zoneForecastTimeout)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, method, target, strings.NewReader(body))
-	if err != nil {
-		return none, errZoneForecastRequest
-	}
-	request.Header = header
-	failed := func() error {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return errZoneForecastTimeout
-		}
-		return errZoneForecastRequest
-	}
-	response, err := b.forecastHTTP.RoundTrip(request)
-	if err != nil {
-		return none, failed()
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return none, fmt.Errorf("status=%d reason=http_error", response.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, zoneForecastMaxBody+1))
-	if err != nil {
-		return none, failed()
-	}
-	if len(data) == 0 {
-		return none, nil
-	}
-	if len(data) > zoneForecastMaxBody {
-		return none, errZoneForecastBody
-	}
-	value, err := jsvalue.Parse(data)
-	if err != nil {
-		return none, errZoneForecastBody
-	}
-	return value, nil
+// zoneForecastClient is the facade's requestJson with its 10 s default limit.
+func (b *backend) zoneForecastClient() forecastClient {
+	return forecastClient{b.forecastHTTP, forecastAgentTimeout, 10 * time.Second, forecastCeiling}
 }
 
-// zoneForecastToken is fetchOpenAgriToken: "" without an error without either
+// openAgriToken is fetchOpenAgriToken: "" without an error without either
 // a bearer token or a full login, or when the login answers no token.
-func (b *backend) zoneForecastToken(ctx context.Context, base string) (string, error) {
+func (c forecastClient) openAgriToken(ctx context.Context, base string) (string, error) {
 	if token := jsvalue.Trim(os.Getenv("OPENAGRI_WEATHER_BEARER_TOKEN")); token != "" {
 		return token, nil
 	}
@@ -99,7 +47,7 @@ func (b *backend) zoneForecastToken(ctx context.Context, base string) (string, e
 	}
 	form := "username=" + url.QueryEscape(user) + "&password=" + url.QueryEscape(password)
 	// Not url.Values, which would reorder the two fields.
-	response, err := b.zoneForecastRequest(ctx, http.MethodPost, base+"/api/v1/auth/token",
+	response, err := c.request(ctx, http.MethodPost, base+"/api/v1/auth/token",
 		http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}, form)
 	if err != nil {
 		return "", err
@@ -115,11 +63,11 @@ func (b *backend) zoneForecastOpenAgri(ctx context.Context, location zoneEnvPlac
 	if base == "" {
 		return jsvalue.Value{}, nil
 	}
-	token, err := b.zoneForecastToken(ctx, base)
+	token, err := b.zoneForecastClient().openAgriToken(ctx, base)
 	if err != nil || token == "" {
 		return jsvalue.Value{}, err
 	}
-	response, err := b.zoneForecastRequest(ctx, http.MethodGet, base+"/api/data/forecast5/?lat="+
+	response, err := b.zoneForecastClient().request(ctx, http.MethodGet, base+"/api/data/forecast5/?lat="+
 		jsnum.String(location.latitude.Num)+"&lon="+jsnum.String(location.longitude.Num),
 		http.Header{"Authorization": {"Bearer " + token}}, "")
 	if err != nil {
@@ -137,7 +85,7 @@ func (b *backend) zoneForecastOpenMeteo(ctx context.Context, location zoneEnvPla
 		"&daily=weather_code,precipitation_sum,precipitation_probability_max,et0_fao_evapotranspiration,temperature_2m_min,temperature_2m_max" +
 		"&forecast_days=6" +
 		"&timezone=" + url.QueryEscape(location.timezone) + "&timeformat=unixtime"
-	response, err := b.zoneForecastRequest(ctx, http.MethodGet, target, http.Header{}, "")
+	response, err := b.zoneForecastClient().request(ctx, http.MethodGet, target, http.Header{}, "")
 	if err != nil {
 		return jsvalue.Value{}, err
 	}
@@ -151,11 +99,11 @@ func (b *backend) zoneCurrentOpenAgri(ctx context.Context, location zoneEnvPlace
 	if base == "" {
 		return jsvalue.Value{}, nil
 	}
-	token, err := b.zoneForecastToken(ctx, base)
+	token, err := b.zoneForecastClient().openAgriToken(ctx, base)
 	if err != nil || token == "" {
 		return jsvalue.Value{}, err
 	}
-	response, err := b.zoneForecastRequest(ctx, http.MethodGet, base+"/api/data/weather/?lat="+
+	response, err := b.zoneForecastClient().request(ctx, http.MethodGet, base+"/api/data/weather/?lat="+
 		jsnum.String(location.latitude.Num)+"&lon="+jsnum.String(location.longitude.Num),
 		http.Header{"Authorization": {"Bearer " + token}}, "")
 	if err != nil {
@@ -170,7 +118,7 @@ func (b *backend) zoneCurrentOpenAgri(ctx context.Context, location zoneEnvPlace
 	if dt := data.Get("dt"); dt.Truthy() {
 		at, ok := jsdate.FromMilliseconds(dt.MustNumber() * 1000)
 		if !ok {
-			return jsvalue.Value{}, errZoneForecastBody
+			return jsvalue.Value{}, errForecastBody
 		}
 		observed = at
 	}
@@ -204,7 +152,7 @@ func (b *backend) zoneCurrentOpenMeteo(ctx context.Context, location zoneEnvPlac
 		"&longitude=" + jsnum.String(location.longitude.Num) +
 		"&current=temperature_2m,relative_humidity_2m,precipitation,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m" +
 		"&timezone=" + url.QueryEscape(location.timezone) + "&timeformat=unixtime"
-	response, err := b.zoneForecastRequest(ctx, http.MethodGet, target, http.Header{}, "")
+	response, err := b.zoneForecastClient().request(ctx, http.MethodGet, target, http.Header{}, "")
 	if err != nil {
 		return jsvalue.Value{}, err
 	}
@@ -445,7 +393,7 @@ func zoneForecastMerge(primary, supplement jsvalue.Value) jsvalue.Value {
 func zoneForecastWarn(provider, kind string, err error) {
 	var conversion *jsvalue.JSError
 	if errors.As(err, &conversion) {
-		err = errZoneForecastRequest
+		err = errForecastRequest
 	}
 	log.Printf("zone-env %s %s failed: %v", provider, kind, err)
 }

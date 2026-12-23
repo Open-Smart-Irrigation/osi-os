@@ -150,6 +150,21 @@ start_service() {
     cs_profile_rak10701=$(resolve_chirpstack_value osi-server.cloud.chirpstack_profile_rak10701 CHIRPSTACK_PROFILE_RAK10701)
     cs_profile_s2120=$(resolve_chirpstack_value osi-server.cloud.chirpstack_profile_s2120 CHIRPSTACK_PROFILE_S2120)
     osi_radio_capture=$(resolve_chirpstack_value osi-server.cloud.radio_capture_enabled OSI_RADIO_CAPTURE_ENABLED)
+    # Copy of dendrometer uplinks to the Agroscope broker: off unless enabled.
+    # The defaults, and loopback while it is off, are node-red.init's.
+    local agroscope_forward_enabled agroscope_mqtt_host agroscope_mqtt_port agroscope_mqtt_username agroscope_mqtt_password
+    agroscope_forward_enabled=$(resolve_chirpstack_value osi-server.cloud.agroscope_forward_enabled AGROSCOPE_FORWARD_ENABLED)
+    agroscope_mqtt_host=$(resolve_chirpstack_value osi-server.cloud.agroscope_mqtt_host AGROSCOPE_MQTT_HOST)
+    agroscope_mqtt_port=$(resolve_chirpstack_value osi-server.cloud.agroscope_mqtt_port AGROSCOPE_MQTT_PORT)
+    agroscope_mqtt_username=$(resolve_chirpstack_value osi-server.cloud.agroscope_mqtt_username AGROSCOPE_MQTT_USERNAME)
+    agroscope_mqtt_password=$(resolve_chirpstack_value osi-server.cloud.agroscope_mqtt_password AGROSCOPE_MQTT_PASSWORD)
+    [ -n "$agroscope_forward_enabled" ] || agroscope_forward_enabled="0"
+    [ -n "$agroscope_mqtt_host" ] || agroscope_mqtt_host="51.107.5.147"
+    [ -n "$agroscope_mqtt_port" ] || agroscope_mqtt_port="1883"
+    case "$(printf '%s' "$agroscope_forward_enabled" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')" in
+        1|true|yes|on) ;;
+        *) agroscope_mqtt_host="127.0.0.1"; agroscope_mqtt_port="1883" ;;
+    esac
     # No TZ: node-red.init exports none, so both backends take the zone from
     # /etc/TZ (OpenWrt's musl reads it when TZ is unset). See
     # cmd/osi-edge/process_zone.go.
@@ -169,7 +184,7 @@ start_service() {
         OSI_SCOPED_ACCESS="$(uci -q get osi-server.cloud.scoped_access_enabled 2>/dev/null || echo 0)" \
         DEVICE_TYPE="$(uci -q get osi-server.cloud.device_type 2>/dev/null || echo GATEWAY)" \
         ALLOW_PRIVATE_SERVER_URLS="$(uci -q get osi-server.cloud.allow_private_target 2>/dev/null || echo 0)" \
-        FIRMWARE_VERSION="$(uci -q get osi-server.cloud.firmware_version 2>/dev/null || echo 0.8.3)" \
+        FIRMWARE_VERSION="$(uci -q get osi-server.cloud.firmware_version 2>/dev/null || echo "")" \
         OSI_WEATHER_PROVIDER_DEFAULT="$weather_provider_default" \
         OPENAGRI_WEATHER_URL="$(uci -q get osi-server.cloud.openagri_weather_url 2>/dev/null || echo "")" \
         OPENAGRI_WEATHER_USERNAME="$(uci -q get osi-server.cloud.openagri_weather_username 2>/dev/null || echo "")" \
@@ -188,10 +203,18 @@ start_service() {
         CHIRPSTACK_PROFILE_CLOVER="$cs_profile_clover" \
         CHIRPSTACK_PROFILE_RAK10701="$cs_profile_rak10701" \
         CHIRPSTACK_PROFILE_S2120="$cs_profile_s2120" \
-        OSI_RADIO_CAPTURE_ENABLED="$osi_radio_capture"
-    # Two retries, five seconds apart. Three consecutive exits before 60 s
-    # exhaust the instance and procd leaves it stopped; nothing takes over.
-    procd_set_param respawn 60 5 2
+        OSI_RADIO_CAPTURE_ENABLED="$osi_radio_capture" \
+        AGROSCOPE_FORWARD_ENABLED="$agroscope_forward_enabled" \
+        AGROSCOPE_MQTT_HOST="$agroscope_mqtt_host" \
+        AGROSCOPE_MQTT_PORT="$agroscope_mqtt_port" \
+        AGROSCOPE_MQTT_USERNAME="$agroscope_mqtt_username" \
+        AGROSCOPE_MQTT_PASSWORD="$agroscope_mqtt_password"
+    # Restart without limit, five seconds apart, as node-red.init did. Nothing
+    # else on a 1.0 gateway takes over, so a service that procd gave up on
+    # would stay down until someone came to restart it: a local broker that is
+    # late by two minutes was enough. osi-edge still counts rapid starts and
+    # the heartbeat reports them (cmd/osi-edge/crash_loop.go).
+    procd_set_param respawn 3600 5 -1
     procd_set_param stdout 1
     procd_set_param stderr 1
     procd_close_instance

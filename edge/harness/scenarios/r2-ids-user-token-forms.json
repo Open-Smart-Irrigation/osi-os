@@ -1,6 +1,6 @@
 {
  "name": "r2-ids-user-token-forms",
- "description": "fix-ids-r2 N1: signed tokens whose userId is a fraction, an exponent spelling, 2^63, a numeric string, negative and past 2^53, against the literal gates (legacy).",
+ "description": "fix-ids-r2 N1: signed tokens whose userId is a fraction, an exponent spelling, 2^63, a numeric string, negative and past 2^53, against the literal gates (legacy). They carry a numeric iat, so the ID is the only reason for a sign-in refusal; the last step is the intentional missing-iat case.",
  "steps": [
   {
    "id": "register-farmer",
@@ -66,7 +66,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEuNSwidXNlcm5hbWUiOiJmYXJtZXIifQ.Fu3od5S4dBneKDe6bcJrs0Q7SXF5CBRJ6cwQPfz5wS4"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MS41LCJ1c2VybmFtZSI6ImZhcm1lciJ9.D4uRw2QYMiQi8OM_p0t3dAXno-DgvrxrHiZEglnQcLg"
    }
   },
   {
@@ -74,7 +74,7 @@
    "http": {
     "method": "GET",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEuNSwidXNlcm5hbWUiOiJmYXJtZXIifQ.Fu3od5S4dBneKDe6bcJrs0Q7SXF5CBRJ6cwQPfz5wS4"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MS41LCJ1c2VybmFtZSI6ImZhcm1lciJ9.D4uRw2QYMiQi8OM_p0t3dAXno-DgvrxrHiZEglnQcLg"
    }
   },
   {
@@ -82,7 +82,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjFlMjEsInVzZXJuYW1lIjoiZmFybWVyIn0.C9tVEo4UZvO22IByXIFaYcckDTYGgBkIl9Ak8u0wTag"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MWUyMSwidXNlcm5hbWUiOiJmYXJtZXIifQ._EWLtQGWrBiYPoctdyDn-A-LeXsBbn8a67PxzjX6qWo"
    }
   },
   {
@@ -90,7 +90,7 @@
    "http": {
     "method": "GET",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjFlMjEsInVzZXJuYW1lIjoiZmFybWVyIn0.C9tVEo4UZvO22IByXIFaYcckDTYGgBkIl9Ak8u0wTag"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MWUyMSwidXNlcm5hbWUiOiJmYXJtZXIifQ._EWLtQGWrBiYPoctdyDn-A-LeXsBbn8a67PxzjX6qWo"
    }
   },
   {
@@ -98,7 +98,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjkyMjMzNzIwMzY4NTQ3NzU4MDcsInVzZXJuYW1lIjoiZmFybWVyIn0.ciAVK4SVPjiSY3Ky29vkuIeF_VYBGBjGMF_OxGZHt2U"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTIyMzM3MjAzNjg1NDc3NTgwNywidXNlcm5hbWUiOiJmYXJtZXIifQ.2b_kfZI3RsYFy7Xu4DXms0dsUqJGMuzOCzmcFCUU9wA"
    }
   },
   {
@@ -106,7 +106,7 @@
    "http": {
     "method": "GET",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjkyMjMzNzIwMzY4NTQ3NzU4MDcsInVzZXJuYW1lIjoiZmFybWVyIn0.ciAVK4SVPjiSY3Ky29vkuIeF_VYBGBjGMF_OxGZHt2U"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTIyMzM3MjAzNjg1NDc3NTgwNywidXNlcm5hbWUiOiJmYXJtZXIifQ.2b_kfZI3RsYFy7Xu4DXms0dsUqJGMuzOCzmcFCUU9wA"
    }
   },
   {
@@ -146,7 +146,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjEuMDAwMDAwMDAwMDAwMDAwMiwidXNlcm5hbWUiOiJmYXJtZXIifQ.rfxvD-kclaGyFmrSw3EmfVPyqG0g6tV-qWXoMGbFoas"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MS4wMDAwMDAwMDAwMDAwMDAyLCJ1c2VybmFtZSI6ImZhcm1lciJ9.mIzSpfCX-j348W_oGTRh2hjg50vyo3DYeYbaFgaeGQg"
    }
   },
   {
@@ -154,7 +154,7 @@
    "http": {
     "method": "GET",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjEuMDAwMDAwMDAwMDAwMDAwMiwidXNlcm5hbWUiOiJmYXJtZXIifQ.rfxvD-kclaGyFmrSw3EmfVPyqG0g6tV-qWXoMGbFoas"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MS4wMDAwMDAwMDAwMDAwMDAyLCJ1c2VybmFtZSI6ImZhcm1lciJ9.mIzSpfCX-j348W_oGTRh2hjg50vyo3DYeYbaFgaeGQg"
    }
   },
   {
@@ -162,7 +162,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOi03LCJ1c2VybmFtZSI6Im5lZyJ9.jrxeDXpsbffNpEcO8nlSuP25jAjI85JTkomoz08z9SI"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6LTcsInVzZXJuYW1lIjoibmVnIn0.FkGn6C40FyPbu1UwvwBohi-_saPhv-odebB0HjNkCGI"
    }
   },
   {
@@ -170,7 +170,7 @@
    "http": {
     "method": "GET",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOi03LCJ1c2VybmFtZSI6Im5lZyJ9.jrxeDXpsbffNpEcO8nlSuP25jAjI85JTkomoz08z9SI"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6LTcsInVzZXJuYW1lIjoibmVnIn0.FkGn6C40FyPbu1UwvwBohi-_saPhv-odebB0HjNkCGI"
    }
   },
   {
@@ -178,7 +178,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOi0xMjM0NTY3ODkwMTIzNDU2OTYsInVzZXJuYW1lIjoibmVnYmlnIn0.5Abdg32qqFSfmLmJr09LcxA_mBsafiIlI_CMkAOe18A"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6LTEyMzQ1Njc4OTAxMjM0NTY5NiwidXNlcm5hbWUiOiJuZWdiaWcifQ.ivmXjPCcyNbfB_HIiSAMqUZdHX17hy1NQeFheo2kN0M"
    }
   },
   {
@@ -186,7 +186,7 @@
    "http": {
     "method": "GET",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOi0xMjM0NTY3ODkwMTIzNDU2OTYsInVzZXJuYW1lIjoibmVnYmlnIn0.5Abdg32qqFSfmLmJr09LcxA_mBsafiIlI_CMkAOe18A"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6LTEyMzQ1Njc4OTAxMjM0NTY5NiwidXNlcm5hbWUiOiJuZWdiaWcifQ.ivmXjPCcyNbfB_HIiSAMqUZdHX17hy1NQeFheo2kN0M"
    }
   },
   {
@@ -194,7 +194,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjkwMDcxOTkyNTQ3NDA5OTMsInVzZXJuYW1lIjoibWlkIn0.GjXMUBIVQ1D0F_ysLVEjnLAxwU7Z6VLdwOzsK1roRAU"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTAwNzE5OTI1NDc0MDk5MywidXNlcm5hbWUiOiJtaWQifQ.UwsSMFuvuBFSO3t0gp2zyssv9KzuMvVJb29PAgHRqDA"
    }
   },
   {
@@ -202,7 +202,7 @@
    "http": {
     "method": "GET",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjkwMDcxOTkyNTQ3NDA5OTMsInVzZXJuYW1lIjoibWlkIn0.GjXMUBIVQ1D0F_ysLVEjnLAxwU7Z6VLdwOzsK1roRAU"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTAwNzE5OTI1NDc0MDk5MywidXNlcm5hbWUiOiJtaWQifQ.UwsSMFuvuBFSO3t0gp2zyssv9KzuMvVJb29PAgHRqDA"
    }
   },
   {
@@ -210,7 +210,7 @@
    "http": {
     "method": "GET",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOjkwMDcxOTkyNTQ3NDA5OTIsInVzZXJuYW1lIjoibWlkMiJ9.Nq5nASTU-XHLvK3Ff9sZuL0QbFdFgHUj3MqNanbBlJ0"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTAwNzE5OTI1NDc0MDk5MiwidXNlcm5hbWUiOiJtaWQyIn0.meGwK_cwPFTOyDHsuNX0aKuDO7LNHLDehlAPYPGABg8"
    }
   },
   {
@@ -218,7 +218,7 @@
    "http": {
     "method": "GET",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOjkwMDcxOTkyNTQ3NDA5OTIsInVzZXJuYW1lIjoibWlkMiJ9.Nq5nASTU-XHLvK3Ff9sZuL0QbFdFgHUj3MqNanbBlJ0"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTAwNzE5OTI1NDc0MDk5MiwidXNlcm5hbWUiOiJtaWQyIn0.meGwK_cwPFTOyDHsuNX0aKuDO7LNHLDehlAPYPGABg8"
    }
   },
   {
@@ -226,7 +226,7 @@
    "http": {
     "method": "POST",
     "path": "/api/irrigation-zones",
-    "auth": "Bearer eyJ1c2VySWQiOi0xMjM0NTY3ODkwMTIzNDU2OTYsInVzZXJuYW1lIjoibmVnYmlnIn0.5Abdg32qqFSfmLmJr09LcxA_mBsafiIlI_CMkAOe18A",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6LTEyMzQ1Njc4OTAxMjM0NTY5NiwidXNlcm5hbWUiOiJuZWdiaWcifQ.ivmXjPCcyNbfB_HIiSAMqUZdHX17hy1NQeFheo2kN0M",
     "body": {
      "name": "ZN"
     }
@@ -237,13 +237,22 @@
    "http": {
     "method": "POST",
     "path": "/api/devices",
-    "auth": "Bearer eyJ1c2VySWQiOi0xMjM0NTY3ODkwMTIzNDU2OTYsInVzZXJuYW1lIjoibmVnYmlnIn0.5Abdg32qqFSfmLmJr09LcxA_mBsafiIlI_CMkAOe18A",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6LTEyMzQ1Njc4OTAxMjM0NTY5NiwidXNlcm5hbWUiOiJuZWdiaWcifQ.ivmXjPCcyNbfB_HIiSAMqUZdHX17hy1NQeFheo2kN0M",
     "body": {
      "deveui": "A840410000000031",
      "name": "Dev 31",
      "type_id": "KIWI_SENSOR",
      "appkey": "00112233445566778899AABBCCDDEEFF"
     }
+   }
+  },
+  {
+   "id": "zones-no-iat",
+   "why": "The intentional missing-iat case in legacy mode: user 1 exists and is enabled and the signature is valid, so the absent iat is the only reason for the sign-in gate's 401.",
+   "http": {
+    "method": "GET",
+    "path": "/api/irrigation-zones",
+    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIn0.oSRJvfH3X2ZdrOrAp2nfP335yM0OiJ2w47ChcQGYUTw"
    }
   }
  ]

@@ -172,7 +172,7 @@ func (rt *supportRuntime) diagnostics(ctx context.Context, db farmReadQueries, n
 	if route.Truthy() {
 		route = supportText(route, 160, false)
 	}
-	fallback := str("0.9.0")
+	fallback := str(defaultFirmwareVersion)
 	version := commandFirst(env("FIRMWARE_VERSION"), env("BUILD_VERSION"), env("EDGE_BUILD_VERSION"), fallback).TrimmedString()
 	meta := func(key string) jsvalue.Value { return commandFirst(env(key).OrEmpty().TrimmedString()) }
 	eui := rt.gatewayEUI()

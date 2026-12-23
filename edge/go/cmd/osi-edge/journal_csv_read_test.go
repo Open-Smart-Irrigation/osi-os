@@ -171,7 +171,7 @@ func TestJournalCSVHTTPAbortReleasesSnapshot(t *testing.T) {
 				t.Errorf("disconnect recovered as %v", got)
 			}
 		}()
-		b.ServeHTTP(w, req)
+		serveJournalRead(b, w, req)
 	}()
 	if rec.Code != 200 || rec.Body.Len() != 0 || len(w.writes) > 1 {
 		t.Fatalf("published error response: status=%d body=%q writes=%v", rec.Code, rec.Body, w.writes)

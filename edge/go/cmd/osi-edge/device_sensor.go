@@ -24,8 +24,6 @@ func init() {
 			})
 	}
 	register("PUT", "/api/devices/:deveui/reference-tree", (*backend).putDeviceSensorReferenceTree)
-	// dendro-cors-fn answers 204 with the headers zoneEnvOptions sends.
-	register("OPTIONS", "/api/devices/:deveui/reference-tree", (*backend).zoneEnvOptions)
 }
 
 // deviceSensorFlag is one of the four routes that set a devices flag from

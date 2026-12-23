@@ -90,8 +90,9 @@ type backend struct {
 	valveClockLastTick time.Time
 	// Pre-write duplicate hints for ordered sensor ingest.
 	dedup ingest.DedupGuard
-	// forecastHTTP serves current weather, forecasts and the OSI Server
-	// bundle. Production leaves it nil so the summary uses only the caches.
+	// forecastHTTP serves current weather, forecasts, the shared OSI Server
+	// bundle and dendrometer provider weather; runActive sets it once
+	// alongside weatherHTTP (forecast_transport.go).
 	forecastHTTP http.RoundTripper
 	// weatherHTTP is weather-provider-tick's transport and weatherGuard its
 	// dial guard (nil on a device); runActive sets both (weather_transport.go).
@@ -171,11 +172,19 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			allow += "," + methods
 		}
 	}
-	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.supportReads != nil {
-		rt, p, allow, malformed = lookupIn(supportFileRoutes, r.Method, requestTargetPath(r))
-	}
-	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.supportReads != nil {
+	// OPTIONS consults the gated tables too, for the methods in Allow.
+	options := r.Method == "OPTIONS"
+	if rt == nil && allow == "" && malformed == "" && (r.Method == "GET" || options) && b.supportReads != nil {
 		rt, p, allow, malformed = lookupIn(supportReadRoutes, r.Method, requestTargetPath(r))
+	}
+	// The read table may already have contributed GET,HEAD for this path.
+	if rt == nil && malformed == "" && (r.Method == "POST" && allow == "" || options) && b.supportReads != nil {
+		var methods string
+		rt, p, methods, malformed = lookupIn(supportFileRoutes, r.Method, requestTargetPath(r))
+		if allow != "" && methods != "" {
+			allow += ","
+		}
+		allow += methods
 	}
 	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.rawCSVNow != nil {
 		rt, p, allow, malformed = lookupIn(rawCSVRoutes, r.Method, requestTargetPath(r))
@@ -183,10 +192,10 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.fieldTestCSV && b.rawCSVNow != nil {
 		rt, p, allow, malformed = lookupIn(fieldTestCSVRoutes, r.Method, requestTargetPath(r))
 	}
-	if rt == nil && allow == "" && malformed == "" && r.Method == "GET" && b.todayLitersNow != nil {
+	if rt == nil && allow == "" && malformed == "" && (r.Method == "GET" || options) && b.todayLitersNow != nil {
 		rt, p, allow, malformed = lookupIn(todayLitersRoutes, r.Method, requestTargetPath(r))
 	}
-	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.chameleonRefresh != nil {
+	if rt == nil && allow == "" && malformed == "" && (r.Method == "POST" || options) && b.chameleonRefresh != nil {
 		rt, p, allow, malformed = lookupIn(chameleonRefreshRoutes, r.Method, requestTargetPath(r))
 	}
 	// The account adapter is built complete (runActive, and the test rigs);
@@ -194,7 +203,7 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rt == nil && allow == "" && malformed == "" && b.accountChanges != nil {
 		rt, p, allow, malformed = lookupIn(accountChangeRoutes, r.Method, requestTargetPath(r))
 	}
-	if rt == nil && allow == "" && malformed == "" && r.Method == "POST" && b.forceEnabled() {
+	if rt == nil && allow == "" && malformed == "" && (r.Method == "POST" || options) && b.forceEnabled() {
 		rt, p, allow, malformed = lookupIn(forceRoutes, r.Method, requestTargetPath(r))
 	}
 	if rt == nil && allow == "" && malformed == "" && b.recoveryNow != nil {

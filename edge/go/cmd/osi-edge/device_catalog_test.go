@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/jsvalue"
@@ -118,7 +117,7 @@ func TestDeviceCatalogScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	expired := "Bearer " + token
-	token, err = auth.Issue(secret, jsvalue.Num(1), jsvalue.Str("catalog-farmer"), jsvalue.Obj(), time.Now().UnixMilli())
+	token, err = auth.Issue(secret, jsvalue.Num(1), jsvalue.Str("catalog-farmer"), jsvalue.Obj(), testSessionIssuedAt())
 	if err != nil {
 		t.Fatal(err)
 	}

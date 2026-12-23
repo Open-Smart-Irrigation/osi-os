@@ -126,11 +126,11 @@ func TestJournalCatalogControls(t *testing.T) {
 					historyRun(t, b, step.SQL)
 					continue
 				}
-				responses[step.ID] = historyRequest(b, step.HTTP.Method, step.HTTP.Path, step.HTTP.Auth)
+				responses[step.ID] = journalReadRequest(b, step.HTTP.Method, step.HTTP.Path, step.HTTP.Auth)
 				// The gate answers this step over HTTP; the route's own
 				// farm-wide hint must still be fresh behind it.
 				if step.ID == "fresh-farm-wide-hint-for-disabled-cached-account" {
-					responses["route-farm-wide-hint"] = routeBehindGate(b, (*backend).getJournalCatalog, step.HTTP.Path, step.HTTP.Auth, nil)
+					responses["route-farm-wide-hint"] = routeBehindGate(b, openJournal((*backend).serveJournalCatalog), step.HTTP.Path, step.HTTP.Auth, nil)
 				}
 			}
 			for _, name := range []string{"missing-bearer", "wrong-signature", "missing-expiry", "wrong-username"} {
@@ -281,7 +281,7 @@ func TestJournalCatalogRejectsUnreadyIdentityAndMissingSecret(t *testing.T) {
 		passwordGate.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatalf("password-change gate: %d %s", passwordGate.Code, passwordGate.Body)
 	}
-	checkJournalHTTP(t, historyRequest(b, "GET", path, historySessionToken(t, 1, "owner")), 503, `{"error":"gateway_identity_unavailable","message":"Gateway identity is not ready","details":null}`)
+	checkJournalHTTP(t, journalReadRequest(b, "GET", path, historySessionToken(t, 1, "owner")), 503, `{"error":"gateway_identity_unavailable","message":"Gateway identity is not ready","details":null}`)
 }
 
 func checkJournalHTTP(t *testing.T, w *httptest.ResponseRecorder, status int, body string) {

@@ -562,6 +562,49 @@ test('deferred cloud commands block release until the last row closes', () => {
 
 // ---- The committed list --------------------------------------------------
 
+// Items without a name to match: covered only through anchors that hold.
+const COUNTERPARTS = {
+  'http OPTIONS /api/*': { node: 'h-opt', effect: 'fixture: the automatic OPTIONS answer', go: [A(`${ROUTES}:52`, 'openStore("foreign_keys=ON")')] },
+  'mqtt-out #q-out': { node: 'q-out', effect: 'fixture: publishes Kiwi messages', go: [A(`${INGEST}:11`, 's.Handle("kiwi", kiwi)')] },
+};
+const withCounterparts = (counterparts, over = {}) => gapsDoc(FLOWS, GAPS.filter((g) => !COUNTERPARTS[g.id]), { counterparts, ...over });
+
+test('counterpart: anchors cover an OPTIONS http-in and a dynamic publisher, and only those', () => {
+  const r = run({ doc: withCounterparts(COUNTERPARTS) });
+  assert.deepStrictEqual(r.failures, []);
+  const status = (id) => r.observed.find((o) => o.id === id).status;
+  assert.strictEqual(status('http OPTIONS /api/*'), 'covered');
+  assert.strictEqual(status('mqtt-out #q-out'), 'covered');
+  for (const [id, node] of [['http POST /api/m', 'h-missing'], ['http GET /api/journal/z', 'h-held'], ['timer t-test', 't-test'], ['mqtt-out devices/+/heartbeat', 'q-out2'], ['inject #t-manual run-now', 't-manual']]) {
+    const x = run({ doc: withCounterparts({ ...COUNTERPARTS, [id]: { ...COUNTERPARTS['mqtt-out #q-out'], node } }) });
+    assert.ok(x.failures.some((f) => f.startsWith(`counterpart ${id}: `)), `${id}\n${x.failures.join('\n')}`);
+    assert.deepStrictEqual(x.observed.map((o) => o.status), r.observed.map((o) => o.status));
+  }
+});
+
+test('counterpart: an anchor that is gone, commented out or test-only is a new gap', () => {
+  const doc = withCounterparts(COUNTERPARTS);
+  only(run({ doc, go: edit(GO, INGEST, 's.Handle("kiwi", kiwi)', '') }), 'mqtt-out #q-out');
+  only(run({ doc, go: edit(GO, INGEST, 's.Handle("kiwi", kiwi)', '// s.Handle("kiwi", kiwi)') }), 'mqtt-out #q-out');
+  only(run({ doc, go: edit(GO, INGEST, 'package ingest', '//go:build eventtrace\n\npackage ingest') }), 'mqtt-out #q-out');
+});
+
+test('counterpart: no anchor, wrong node, no effect or an unknown item is refused', () => {
+  const q = COUNTERPARTS['mqtt-out #q-out'];
+  const bad = (c) => run({ doc: withCounterparts({ ...COUNTERPARTS, 'mqtt-out #q-out': c }) });
+  only(bad({ ...q, go: [] }), 'needs at least one anchor');
+  only(bad({ ...q, node: 'q-in' }), 'counterpart mqtt-out #q-out: node "q-in"');
+  only(bad({ ...q, effect: 'short' }), 'no effect description');
+  only(bad({ ...q, go: [{ at: 'routes.go', text: q.go[0].text }] }), 'needs at "edge/go/');
+  only(run({ doc: withCounterparts({ ...COUNTERPARTS, 'mqtt-out #gone': q }) }), 'not a live item');
+});
+
+test('counterpart: a gap or a hold listed for the same item still fails', () => {
+  only(run({ doc: gapsDoc(FLOWS, GAPS, { counterparts: COUNTERPARTS }) }), 'mqtt-out #q-out');
+  const held = GAPS.map((g) => (g.id === 'mqtt-out #q-out' ? gap(g.id, 'q-out', 'hold', { hold: 'rul.0003' }) : g));
+  only(run({ doc: gapsDoc(FLOWS, held, { counterparts: COUNTERPARTS }) }), 'mqtt-out #q-out');
+});
+
 const LIST = JSON.parse(fs.readFileSync(path.join(__dirname, '../node-inventory-gaps.json'), 'utf8'));
 
 test('committed list: well formed, pinned to edge/reference.pin, every gap located', () => {
@@ -577,10 +620,10 @@ test('committed list: well formed, pinned to edge/reference.pin, every gap locat
 // The pinned flows (this tree's bcm2712 copy, checked by hash) against this
 // tree's edge/go. Plain files only: it runs, and must pass, in a sealed
 // archive without git metadata.
-test('committed list: the pinned flows against this tree\'s Go pass; release refuses', () => {
+test('committed list: the pinned flows against this tree\'s Go pass in default and release mode', () => {
   const flows = path.join(ROOT, LIST.pins.node.path);
   assert.ok(fs.existsSync(flows), `${LIST.pins.node.path} is missing`);
   assert.ok(fs.existsSync(path.join(ROOT, 'edge/go')), 'edge/go is missing');
   assert.strictEqual(cli.main(['--flows', flows, '--go-root', ROOT]), 0);
-  assert.strictEqual(cli.main(['--flows', flows, '--go-root', ROOT, '--release']), 1);
+  assert.strictEqual(cli.main(['--flows', flows, '--go-root', ROOT, '--release']), 0);
 });

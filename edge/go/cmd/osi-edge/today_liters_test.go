@@ -51,6 +51,7 @@ func TestValveTodayLitersOptIn(t *testing.T) {
 	}
 	g.b.todayLitersNow = cfClock
 	jwrWant(t, litersRead(t, g, litersPath, g.admin, 200), litersEmpty)
+	wantAllow(t, historyPreferenceRequest(g.b, "OPTIONS", litersPath, "", "", ""), "GET,HEAD")
 	if w := historyPreferenceRequest(g.b, "POST", litersPath, g.admin, "", ""); w.Code != 404 {
 		t.Fatal(w.Code)
 	}

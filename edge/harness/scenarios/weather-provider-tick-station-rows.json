@@ -1,0 +1,66 @@
+{
+  "name": "weather-provider-tick-station-rows",
+  "description": "weather-provider-tick with station rows: weather_station_hours, zone_daily_agronomy and the ZONE_AGRONOMY outbox events, unlinked and linked. Synthetic stations and zones; no provider request. Record and replay on the same UTC day: ET0 depends on the day of the year and the outbox key contains the date.",
+  "steps": [
+    {
+      "id": "register",
+      "http": {
+        "method": "POST",
+        "path": "/auth/register",
+        "body": {
+          "username": "farmer",
+          "password": "synthetic-pass-1"
+        }
+      }
+    },
+    {
+      "id": "seed-zones",
+      "why": "Every zone uses its local weather source, so the provider stage selects no location and opens no connection. Zone A has its own coordinates and the gateway altitude; zone B has no UUID and no gateway, so its altitude comes from the pressure; zone C takes the gateway coordinates and has a station that reports temperature only; zone D has no location.",
+      "sql": "INSERT INTO gateway_locations(gateway_device_eui,latitude,longitude,altitude_m,status,source,updated_at) VALUES ('0016C001F1000001',0.52,15.25,640,'fix','manual','2026-11-23T06:00:00.000Z');\nINSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,gateway_device_eui,crop_type,phenological_stage,stage_started_on,soil_type,irrigation_method,area_m2,irrigation_efficiency_pct,created_at,updated_at) VALUES\n(1,'Zone A',1,'UTC',0.5,15,'local','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c01','0016C001F1000001','tomato','development','{{date:-30}}','loam','drip',1200,90,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z'),\n(2,'Zone B',1,'Africa/Abidjan',0.5,15,'local','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c02',NULL,NULL,'default',NULL,'clay','sprinkler',800,75,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z'),\n(3,'Zone C',1,'UTC',NULL,NULL,'local','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c03','0016C001F1000001','maize','mid_season',NULL,'sandy_loam','drip',500,90,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z'),\n(4,'Zone D',1,'UTC',NULL,NULL,'local','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c04',NULL,'tomato','development',NULL,'loam','drip',300,90,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');\nUPDATE irrigation_zones SET zone_uuid=NULL WHERE id=2;\nINSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at) VALUES ('A840410000000001','Station 1','SENSECAP_S2120',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z'),('A840410000000002','Station 2','SENSECAP_S2120',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');\nINSERT INTO weather_station_zones(deveui,zone_id,created_at) VALUES ('A840410000000001',1,'2026-11-23T06:00:00.000Z'),('A840410000000002',1,'2026-11-23T06:00:00.000Z'),('A840410000000001',2,'2026-11-23T06:00:00.000Z'),('A840410000000002',3,'2026-11-23T06:00:00.000Z');"
+    },
+    {
+      "id": "seed-samples",
+      "why": "Station 1 reports from 12:00 UTC four days ago to the end of yesterday, station 2 temperature for the last three full days. Both reach back past the 48 h window, so the first tick reopens it. One sample three hours ahead must stay out.",
+      "sql": "WITH RECURSIVE hours(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM hours WHERE i<83), samples(s) AS (VALUES (0),(1),(2)),\nt AS (SELECT i,s,(12+i)%24 AS h,(12+i)/24 AS d FROM hours,samples)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux,rain_mm_delta)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','{{date:-4}}','+'||(12+i)||' hours','+'||(5+20*s)||' minutes'),\n16+0.9*(CASE WHEN h BETWEEN 5 AND 14 THEN h-4 WHEN h>14 THEN 24-h ELSE 0 END)+0.3*s+0.5*d,\n91-3.1*(CASE WHEN h BETWEEN 5 AND 14 THEN h-4 WHEN h>14 THEN 24-h ELSE 0 END)-0.7*s,\n1.1+0.1*((h+s)%7),941.3+0.1*(h%5),\nCASE WHEN h BETWEEN 4 AND 17 THEN (50+80*min(h-4,17-h)+s)*(CASE d WHEN 0 THEN 50 WHEN 1 THEN 100 WHEN 2 THEN 60 ELSE 80 END) ELSE 0 END,\nCASE WHEN h=16 THEN 0.2 ELSE 0 END FROM t ORDER BY i,s;\nWITH RECURSIVE hours(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM hours WHERE i<71), samples(s) AS (VALUES (0),(1))\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature)\nSELECT 'A840410000000002',strftime('%Y-%m-%dT%H:%M:%fZ','{{date:-3}}','+'||i||' hours','+'||(10+30*s)||' minutes'),17.5+0.7*min(i%24,24-i%24)+0.4*s+0.25*(i/24) FROM hours,samples ORDER BY i,s;\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,light_lux) VALUES ('A840410000000001','{{datetime:+3h}}',99,1,40,1);"
+    },
+    {
+      "id": "tick-unlinked",
+      "why": "Writes the station hours, then seven days per zone: hourly FAO-56 for A and B, temperature for C, no_location for D, and partial_day or no_source before the samples start. The gateway is not linked, so the outbox stays empty.",
+      "timer": "weather-provider-tick"
+    },
+    {
+      "id": "tick-unchanged",
+      "why": "The same input writes nothing.",
+      "timer": "weather-provider-tick"
+    },
+    {
+      "id": "seed-linked",
+      "why": "Links the gateway, adds zone E, changes zone A's crop, corrects one of yesterday's hours, and gives A and B a day that lies in the future.",
+      "sql": "INSERT INTO zone_daily_agronomy(zone_id,date,et0_mm,et0_source,et0_tier,et0_station_id,hours_present,expected_hours,kc,kc_source,etc_mm,computed_at,sync_version) VALUES (1,'{{date:+2}}',4.2,'fao56_hourly','station_fao56','A840410000000001',24,24,1,'default',4.2,'2026-11-23T06:00:00.000Z',3),(2,'{{date:+2}}',4.2,'fao56_hourly','station_fao56','A840410000000001',24,24,1,'default',4.2,'2026-11-23T06:00:00.000Z',3);\nINSERT INTO sync_link_state(peer_node,linked,gateway_device_eui,updated_at) VALUES ('cloud',1,'0016C001F1000001','2026-11-23T06:00:00.000Z') ON CONFLICT(peer_node) DO UPDATE SET linked=1,gateway_device_eui=excluded.gateway_device_eui;\nINSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,gateway_device_eui,crop_type,phenological_stage,stage_started_on,soil_type,irrigation_method,created_at,updated_at) VALUES (5,'Zone E',1,'UTC',0.5,15,'local','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c05','0016C001F1000001','tomato','initial','{{date:-10}}','loam','drip','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');\nINSERT INTO weather_station_zones(deveui,zone_id,created_at) VALUES ('A840410000000001',5,'2026-11-23T06:00:00.000Z');\nUPDATE irrigation_zones SET crop_type='maize',phenological_stage='mid_season' WHERE id=1;\nUPDATE device_data SET ambient_temperature=ambient_temperature+9,relative_humidity=relative_humidity-15 WHERE deveui='A840410000000001' AND recorded_at LIKE '{{date:-1}}T12:%';"
+    },
+    {
+      "id": "tick-linked",
+      "why": "Updates the corrected hour and yesterday for A and B (A keeps its first crop snapshot), inserts seven days for E and retracts the future days. A and E enqueue ZONE_AGRONOMY_UPSERTED; B has no UUID and must enqueue nothing.",
+      "timer": "weather-provider-tick"
+    },
+    {
+      "id": "seed-clock-ahead",
+      "why": "A stored hour more than 24 h ahead, and another correction that is due.",
+      "sql": "INSERT INTO weather_station_hours(deveui,hour_start,air_temperature_c,sample_count,computed_at) VALUES ('A840410000000002','{{date:+3}}T00:00:00Z',20,3,'2026-11-23T06:00:00.000Z');\nUPDATE device_data SET wind_speed_mps=wind_speed_mps+4 WHERE deveui='A840410000000001' AND recorded_at LIKE '{{date:-1}}T1%';"
+    },
+    {
+      "id": "tick-clock-ahead",
+      "why": "Both writers stop on the clock guard: nothing is written.",
+      "timer": "weather-provider-tick"
+    },
+    {
+      "id": "clear-clock-ahead",
+      "sql": "DELETE FROM weather_station_hours WHERE hour_start='{{date:+3}}T00:00:00Z'"
+    },
+    {
+      "id": "tick-recovered",
+      "why": "The correction is written now, again without an event for zone B.",
+      "timer": "weather-provider-tick"
+    }
+  ]
+}

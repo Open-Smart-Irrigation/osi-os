@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/jsvalue"
@@ -55,7 +54,7 @@ func TestZoneCalibration(t *testing.T) {
 
 			token := func(id float64, username string) string {
 				t.Helper()
-				issued, err := auth.Issue(secret, jsvalue.Num(id), jsvalue.Str(username), jsvalue.Obj(), time.Now().UnixMilli())
+				issued, err := auth.Issue(secret, jsvalue.Num(id), jsvalue.Str(username), jsvalue.Obj(), testSessionIssuedAt())
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -31,7 +31,7 @@ func TestAdminUsersList(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
+	now := time.Now().Add(time.Hour)
 	issue := func(id float64, username string, at time.Time, claims jsvalue.Value) string {
 		t.Helper()
 		token, err := auth.Issue(key, jsvalue.Num(id), jsvalue.Str(username), claims, at.UnixMilli())

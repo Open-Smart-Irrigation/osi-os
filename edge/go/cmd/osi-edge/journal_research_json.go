@@ -22,15 +22,18 @@ func init() {
 }
 
 func (b *backend) getJournalResearchJSON(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
-	b.serveJournalResearch(w, r, journalResearchJSONPath, "application/json; charset=utf-8", ".json", (*journalResearch).writeJSON)
+	b.serveJournalResearchJSON(w, r, false)
 }
 
-func (b *backend) serveJournalResearch(w http.ResponseWriter, r *http.Request, path, mediaType, extension string,
+func (b *backend) serveJournalResearchJSON(w http.ResponseWriter, r *http.Request, userSurface bool) {
+	b.serveJournalResearch(w, r, userSurface, journalResearchJSONPath, "application/json; charset=utf-8", ".json", (*journalResearch).writeJSON)
+}
+
+func (b *backend) serveJournalResearch(w http.ResponseWriter, r *http.Request, userSurface bool, path, mediaType, extension string,
 	render func(*journalResearch, context.Context, journalResearchStamp, func(string) error) error) {
 	ctx := r.Context()
-	principal, failure := b.journalPrincipal(ctx, r.Header.Get("Authorization"))
-	if failure != nil {
-		sendJournalProblem(w, *failure)
+	principal, ok := b.admitJournal(w, r, userSurface)
+	if !ok {
 		return
 	}
 	if r.Method != http.MethodGet || requestTargetPath(r) != path {
@@ -65,7 +68,7 @@ func (b *backend) serveJournalResearch(w http.ResponseWriter, r *http.Request, p
 		}
 		stamp := journalResearchStamp{
 			DatasetID: dataset.String(), ExportID: export.String(), GeneratedAt: jsdate.ISOString(time.Now()),
-			Build: os.Getenv("FIRMWARE_VERSION"), Commit: os.Getenv("FIRMWARE_COMMIT"),
+			Build: runtimeFirmwareVersion(), Commit: os.Getenv("FIRMWARE_COMMIT"),
 		}
 		return render(reader, ctx, stamp, func(chunk string) error {
 			if err := ctx.Err(); err != nil {

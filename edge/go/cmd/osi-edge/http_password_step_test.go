@@ -18,7 +18,7 @@ const passwordStepResponse = `{"code":"password_change_required","message":"Set 
 func issuePasswordStep(t *testing.T, secret string, now time.Time) string {
 	t.Helper()
 	claims := jsvalue.Obj(jsvalue.Property("mustChangePassword", jsvalue.Bool(true)))
-	token, err := auth.Issue(secret, jsvalue.Num(1), jsvalue.Str("farmer"), claims, now.UnixMilli())
+	token, err := auth.Issue(secret, jsvalue.Num(1), jsvalue.Str("farmer"), claims, now.Add(time.Hour).UnixMilli())
 	if err != nil {
 		t.Fatal(err)
 	}

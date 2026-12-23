@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -103,6 +102,5 @@ func accountSyncCapabilities() (jsvalue.Value, string) {
 	for _, name := range []string{"linked_auth_sync_v1", "force_edge_sync_v1", "installation_recovery_v1", "installation_locations_v1", "entity_name_commands_v1", "zone_config_weather_source_v1", "zone_config_stage_started_on_v1", "watermark_v1", "chameleon_config_commands_v1", "device_soil_depth_commands_v1", "conditional_irrigation_v1", "zone_apply_versioned_v1"} {
 		caps.List = append(caps.List, jsvalue.Str(name))
 	}
-	version := jsvalue.Trim(cmp.Or(os.Getenv("FIRMWARE_VERSION"), os.Getenv("IMAGE_VERSION")))
-	return caps, version
+	return caps, runtimeFirmwareVersion(os.Getenv("IMAGE_VERSION"))
 }

@@ -121,7 +121,7 @@ func zoneEnvTestWant(t *testing.T, summary jsvalue.Value, want map[string]string
 
 func TestZoneEnvironmentSummaryAuthorization(t *testing.T) {
 	token := func(t *testing.T, id float64, name string) string {
-		value, err := auth.Issue(zoneEnvTestSecret, jsvalue.Num(id), jsvalue.Str(name), jsvalue.Obj(), time.Now().UnixMilli())
+		value, err := auth.Issue(zoneEnvTestSecret, jsvalue.Num(id), jsvalue.Str(name), jsvalue.Obj(), testSessionIssuedAt())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +161,9 @@ func TestZoneEnvironmentSummaryAuthorization(t *testing.T) {
 		call(t, b, "GET", "1abc", farmer, 200, "*")
 		call(t, b, "GET", "2", farmer, 404, `{"error":"Zone not found"}`)
 		call(t, b, "GET", "99", farmer, 404, `{"error":"Zone not found"}`)
-		call(t, b, "OPTIONS", "1", "", 204, "")
+		w := httptest.NewRecorder()
+		b.ServeHTTP(w, httptest.NewRequest("OPTIONS", "/api/irrigation-zones/1/environment-summary", nil))
+		wantAllow(t, w, "GET,HEAD")
 	})
 	t.Run("scoped", func(t *testing.T) {
 		b := zoneEnvTestBackend(t, "1")

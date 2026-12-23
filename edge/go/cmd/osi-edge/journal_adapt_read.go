@@ -12,8 +12,11 @@ func init() {
 }
 
 func (b *backend) getJournalADAPT(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
-	if _, failure := b.journalPrincipal(r.Context(), r.Header.Get("Authorization")); failure != nil {
-		sendJournalProblem(w, *failure)
+	b.serveJournalADAPT(w, r, false)
+}
+
+func (b *backend) serveJournalADAPT(w http.ResponseWriter, r *http.Request, userSurface bool) {
+	if _, ok := b.admitJournal(w, r, userSurface); !ok {
 		return
 	}
 	if r.Method != http.MethodGet || requestTargetPath(r) != "/api/journal/export.adapt.json" {

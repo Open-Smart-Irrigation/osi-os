@@ -25,8 +25,8 @@ import (
 )
 
 func init() {
+	register("POST", "/api/irrigation-zones", (*backend).createZone) // Before the GET, as in the flows: the order of Allow.
 	register("GET", "/api/irrigation-zones", (*backend).listZones)
-	register("POST", "/api/irrigation-zones", (*backend).createZone)
 	register("PUT", "/api/irrigation-zones/:id/name", (*backend).renameZone)
 	registerWithCatch("PUT", "/api/irrigation-zones/:zone_id/config", (*backend).configureZone, configCoercionCatch)
 }

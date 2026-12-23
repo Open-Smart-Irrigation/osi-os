@@ -43,12 +43,20 @@ func TestSupportReadOptIn(t *testing.T) {
 				t.Fatal(w.Code)
 			}
 		}
+		if rt == nil {
+			if w := historyPreferenceRequest(g.b, "OPTIONS", supportPath, "", "", ""); w.Code != 404 {
+				t.Fatal(w.Code)
+			}
+		}
 	}
 	g.b.supportReads = &supportRuntime{now: cfClock}
-	for _, method := range []string{"POST", "PUT", "DELETE", "HEAD", "OPTIONS"} {
+	for _, method := range []string{"POST", "PUT", "DELETE", "HEAD"} {
 		if w := historyPreferenceRequest(g.b, method, supportPath, g.admin, "", ""); w.Code != 404 {
 			t.Fatal(w.Code)
 		}
+	}
+	for path, allow := range map[string]string{supportPath: "GET,HEAD,POST", supportPreviewPath: "GET,HEAD"} {
+		wantAllow(t, historyPreferenceRequest(g.b, "OPTIONS", path, "", "", ""), allow)
 	}
 	jwrWant(t, supportGET(t, g, supportPath, g.admin, 200), "[]")
 }
@@ -128,7 +136,7 @@ func TestSupportReadPreview(t *testing.T) {
 	result := supportGET(t, g, supportPreviewPath+"?route=token%3Dprivate&current_route=unused", g.admin, 200)
 	data := result.Get("diagnostics")
 	jwrWant(t, result, `"2026-01-02T03:04:05.123Z"`, "generated_at")
-	jwrWant(t, data, `{"firmware_version":"build","fallback_version":"0.9.0"}`, "build")
+	jwrWant(t, data, `{"firmware_version":"build","fallback_version":"1.0.0"}`, "build")
 	jwrWant(t, data, `{"version":"v2","current_route":"[REDACTED]"}`, "gui")
 	jwrWant(t, data, `{"gateway_device_eui":"[REDACTED]","source":"injected","confidence":"HIGH","last_verified_at":"then"}`, "gateway_identity")
 	jwrWant(t, data, `{"DRAGINO_LSN50":1,"KIWI_SENSOR":1,"SENSECAP_S2120":1}`, "devices", "counts_by_type_id")
@@ -147,7 +155,7 @@ func TestSupportReadHealth(t *testing.T) {
 		return supportGET(t, g, supportPreviewPath+"?currentRoute="+strings.Repeat("g", 165), g.admin, 200).Get("diagnostics")
 	}
 	data := get()
-	jwrWant(t, data, `"0.9.0"`, "build", "firmware_version")
+	jwrWant(t, data, `"1.0.0"`, "build", "firmware_version")
 	jwrWant(t, data, "null", "gateway_identity", "gateway_device_eui")
 	if len(data.Get("gui").Get("current_route").Text) != 160 {
 		t.Fatal("route bound")

@@ -46,23 +46,14 @@ var (
 	errChameleonLookupBody     = errors.New("status=none reason=invalid_response")
 )
 
-// fetchChameleonCalibrations asks the cloud for the arrays of stored
-// diagnostics that have no local calibration and applies the answer. It does
-// nothing without a transport, such an array, or a server URL and sync token.
-// A failed request writes nothing. No connection or lock is held while the
-// request runs.
-func (b *backend) fetchChameleonCalibrations(ctx context.Context, transport http.RoundTripper, now func() time.Time) (err error) {
-	return b.fetchCalibrations(ctx, transport, now, nil)
-}
-
 var errCalibrationPeerStale = errors.New("status=none reason=peer_changed")
 
 // calibrationPeer is the current cloud peer for a calibration request: the
 // linked account's stored server URL and sync token, exactly as the sync
-// workers read them (readRefreshTarget). Unlike chameleonServer it never
-// falls back on CLOUD_SERVER_URL, CLOUD_SYNC_TOKEN or SYNC_TOKEN. ok is false
-// for an unlinked gateway, a pending account or identity change, or a peer
-// that disagrees with the account row.
+// workers read them (readRefreshTarget). It never falls back on
+// CLOUD_SERVER_URL, CLOUD_SYNC_TOKEN or SYNC_TOKEN. ok is false for an
+// unlinked gateway, a pending account or identity change, or a peer that
+// disagrees with the account row.
 func calibrationPeer(ctx context.Context, db farmReadQueries) (target refreshTarget, ok bool, err error) {
 	target, err = readRefreshTarget(ctx, db)
 	if err != nil || target.peer.server == "" || target.peer.token == "" {
@@ -84,9 +75,12 @@ func (t refreshTarget) current(ctx context.Context, db farmReadQueries) error {
 	return nil
 }
 
-// fetchPeerCalibrations is fetchChameleonCalibrations bound to the current
-// peer: the request goes to its server with its token, and the answer is
-// applied only while that peer is still current.
+// fetchPeerCalibrations asks the current peer for the arrays of stored
+// diagnostics that have no local calibration and applies the answer. The
+// request goes to that peer's server with its token, and the answer is applied
+// only while that peer is still current. It does nothing without a transport,
+// such an array, or a peer. A failed request writes nothing. No connection or
+// lock is held while the request runs.
 func (b *backend) fetchPeerCalibrations(ctx context.Context, transport http.RoundTripper, now func() time.Time) error {
 	target, ok, err := calibrationPeer(ctx, b.db)
 	if err != nil {
@@ -110,46 +104,15 @@ func (b *backend) fetchCalibrations(ctx context.Context, transport http.RoundTri
 	if len(missing) == 0 {
 		return nil
 	}
-	var server, token string
-	if peer != nil {
-		server, token = peer.url, peer.peer.token
-	} else if server, token, err = b.chameleonServer(ctx); err != nil {
-		return fmt.Errorf("chameleon calibration lookup: %w", err)
-	}
-	if server == "" || token == "" {
-		return nil
-	}
 	arrayIDs := make([]jsvalue.Value, len(missing))
 	for i, row := range missing {
 		arrayIDs[i] = row.Get("array_id")
 	}
-	response, err := chameleonLookup(ctx, transport, server, token, arrayIDs)
+	response, err := chameleonLookup(ctx, transport, peer.url, peer.peer.token, arrayIDs)
 	if err != nil {
 		return fmt.Errorf("chameleon calibration lookup: %w", err)
 	}
 	return b.applyPeerCalibrations(ctx, response, now(), peer)
-}
-
-func (b *backend) chameleonServer(ctx context.Context) (server, token string, err error) {
-	users, err := queryZones(ctx, b.db,
-		"SELECT server_url, server_sync_token FROM users WHERE auth_mode = ? AND server_sync_token IS NOT NULL LIMIT 1", "server")
-	if err != nil {
-		return "", "", err
-	}
-	var user jsvalue.Value
-	if len(users) > 0 {
-		user = users[0]
-	}
-	// The URL and the token each fall back on their own.
-	stored := func(column string) string {
-		if value := user.Get(column); value.Truthy() {
-			return value.MustString()
-		}
-		return ""
-	}
-	server = cmp.Or(stored("server_url"), os.Getenv("CLOUD_SERVER_URL"))
-	token = cmp.Or(stored("server_sync_token"), os.Getenv("CLOUD_SYNC_TOKEN"), os.Getenv("SYNC_TOKEN"))
-	return server, token, nil
 }
 
 // chameleonLookupTimeout is OSI_CLOUD_REST_TIMEOUT_MS, 30 s when it is not a

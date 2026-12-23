@@ -105,17 +105,34 @@ func (c scheduleCommand) transaction(ctx context.Context, b *backend, held map[s
 			return err
 		}
 	} else {
-		outcome, reason = "FAILED_RETRYABLE", "lifecycle_retryable"
+		outcome, reason = "FAILED_RETRYABLE", lifecycleRetryReason(failure)
 		var refusal *scheduleError
-		if errors.As(failure, &refusal) {
-			if refusal.code == "membership_drift" {
-				reason = refusal.message
-			} else if refusal.status >= 400 && refusal.status < 500 {
-				outcome, reason = "REJECTED_PERMANENT", refusal.code
-			}
+		if errors.As(failure, &refusal) && refusal.status >= 400 && refusal.status < 500 && refusal.code != "membership_drift" {
+			outcome, reason = "REJECTED_PERMANENT", refusal.code
 		}
 	}
 	return b.lifecycleAckTx(ctx, held, c.ack, c.at, "", outcome, reason, mutate)
+}
+
+// lifecycleRetryReason is the reason and detail of a FAILED_RETRYABLE
+// lifecycle ACK: the error's message, as routes.js answers it. 0.9 sends a
+// driver or SQL message too; that text can name tables, columns and stored
+// values, so any error this code did not word itself stays
+// lifecycle_retryable. That redaction is a deliberate difference from f7466016.
+func lifecycleRetryReason(failure error) string {
+	var drift *membershipDrift
+	var refusal *scheduleError
+	switch {
+	case errors.As(failure, &drift):
+		return "affected valve membership changed; retry lifecycle operation"
+	case errors.As(failure, &refusal):
+		return refusal.message
+	case errors.Is(failure, errPlanIncidentMalformed):
+		return errPlanIncidentMalformed.Error()
+	case errors.Is(failure, errPlanControlMalformed):
+		return errPlanControlMalformed.Error()
+	}
+	return "lifecycle_retryable"
 }
 
 // Run the mutation only for a new owner. A nil mutation persists a refusal

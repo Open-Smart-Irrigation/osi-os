@@ -106,12 +106,7 @@ func TestAccountUnlinkGuard(t *testing.T) {
 		}
 	}
 	h.b.accountChanges = seam
-	w := historyPreferenceRequest(h.b, "OPTIONS", accountLinkPath, "", "", "")
-	if w.Code != 204 || w.Header().Get("Access-Control-Allow-Origin") != "*" ||
-		w.Header().Get("Access-Control-Allow-Methods") != "GET,POST,DELETE,OPTIONS" ||
-		w.Header().Get("Access-Control-Allow-Headers") != "Content-Type,Authorization" {
-		t.Fatal(w.Code, w.Header())
-	}
+	wantAllow(t, historyPreferenceRequest(h.b, "OPTIONS", accountLinkPath, "", "", ""), "POST,DELETE")
 	if w := historyPreferenceRequest(h.b, "POST", accountLinkPath, h.admin, "", ""); w.Code != 404 {
 		t.Fatal(w.Code)
 	}

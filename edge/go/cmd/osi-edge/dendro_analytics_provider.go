@@ -3,8 +3,8 @@ package main
 // The provider requests of osi-dendro-analytics/weather-inputs.js at 86d3e16c
 // for one completed day: OpenAgri history first; the Open-Meteo archive answers
 // when OpenAgri gives nothing and supplies rain when OpenAgri has none. They go
-// through zoneForecastRequest, so a warning carries no URL, credential or body,
-// and they run only with a transport in backend.forecastHTTP.
+// through forecastClient, so a warning carries no URL, credential or body, and
+// they run only with a transport in backend.forecastHTTP.
 
 import (
 	"cmp"
@@ -14,9 +14,16 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"osi-edge/internal/jsvalue"
 )
+
+// daWeatherClient is the analytics module's requestJson: 10 s without progress
+// and 15 s for the whole exchange.
+func (b *backend) daWeatherClient() forecastClient {
+	return forecastClient{b.forecastHTTP, forecastAgentTimeout, 10 * time.Second, 15 * time.Second}
+}
 
 // daFetched is one provider's day. rain and vpd are null when unknown.
 type daFetched struct {
@@ -55,7 +62,7 @@ func daFoldWeather(source string, hours [][3]jsvalue.Value) *daFetched {
 // daOpenAgriWeather is fetchOpenAgriWeather: nil without a token or a row.
 func (b *backend) daOpenAgriWeather(ctx context.Context, base string, lat, lon jsvalue.Value, day string) (weather *daFetched, err error) {
 	defer jsvalue.CatchConversion(&err)
-	token, err := b.zoneForecastToken(ctx, base)
+	token, err := b.daWeatherClient().openAgriToken(ctx, base)
 	if err != nil || token == "" {
 		return nil, err
 	}
@@ -75,7 +82,7 @@ func (b *backend) daOpenAgriWeather(ctx context.Context, base string, lat, lon j
 	if err != nil {
 		return nil, err
 	}
-	response, err := b.zoneForecastRequest(ctx, http.MethodPost, base+"/api/v1/history/hourly/",
+	response, err := b.daWeatherClient().request(ctx, http.MethodPost, base+"/api/v1/history/hourly/",
 		http.Header{"Authorization": {"Bearer " + token}, "Content-Type": {"application/json"}}, string(body))
 	data := response.Get("data")
 	if err != nil || data.Kind != jsvalue.Array {
@@ -97,7 +104,7 @@ func (b *backend) daOpenMeteoWeather(ctx context.Context, lat, lon jsvalue.Value
 		"&hourly=temperature_2m,relative_humidity_2m,precipitation" +
 		"&timezone=" + url.QueryEscape(timezone) +
 		"&start_date=" + url.QueryEscape(day) + "&end_date=" + url.QueryEscape(day)
-	response, err := b.zoneForecastRequest(ctx, http.MethodGet, target, http.Header{}, "")
+	response, err := b.daWeatherClient().request(ctx, http.MethodGet, target, http.Header{}, "")
 	hourly := response.Get("hourly")
 	if err != nil || !hourly.Truthy() {
 		return nil, err

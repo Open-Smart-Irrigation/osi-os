@@ -15,6 +15,8 @@ import (
 
 func init() {
 	register("GET", "/api/devices/:deveui/radio-configuration", (*backend).readRadioConfiguration)
+	// After the GET, as in the flows: OPTIONS lists methods in this order.
+	registerWithCatch("PUT", "/api/devices/:deveui/radio-configuration", (*backend).putNetworkRadioConfiguration, networkWriteCatch)
 	register("GET", "/api/devices/:deveui/radio-configuration/revisions", (*backend).readRadioConfiguration)
 }
 

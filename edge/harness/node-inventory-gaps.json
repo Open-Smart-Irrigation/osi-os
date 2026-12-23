@@ -1,6 +1,6 @@
 {
   "schema": "osi-node-inventory-gaps/2",
-  "version": 17,
+  "version": 18,
   "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
   "pins": {
     "node": {
@@ -193,8 +193,29 @@
         {
           "key": "sync-init-schema",
           "node": "sync-init-fn",
-          "effect": "Sync Init Schema + Triggers: the frozen boot DDL and triggers run on every start-up (AGENTS.md, Boot-DDL freeze)",
-          "go": []
+          "effect": "Sync Init Schema + Triggers on every start-up. Go opens only a database whose ledger, catalog and stored fingerprints equal the 0.9 reference (or creates it from the pinned 0.9 seed), so the DDL, trigger refresh, devices rebuild and devices_old repair have nothing to do; it runs the same twenty data statements. The linked_users INSERT has no table in the reference",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:67",
+              "text": "openOwnedFarmDB(ctx, path, productionFarmBoot)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/farm_boot.go:32",
+              "text": "var productionFarmBoot farmBootProvider = productionFarmBootInput"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/farm_boot_production.go:92",
+              "text": "seed, ref, err := farmReleaseReference(ctx)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/farm_boot.go:83",
+              "text": "if err := applyFarmBootDML(ctx, db, in.GatewayEUI); err != nil {"
+            },
+            {
+              "at": "edge/go/internal/farmboot/boot_dml.go:234",
+              "text": "for i, statement := range bootStatements {"
+            }
+          ]
         }
       ]
     },
@@ -204,8 +225,29 @@
         {
           "key": "command-type-registry",
           "node": "cmd-type-registry",
-          "effect": "loads COMMAND_TYPES, the accepted cloud command types and their dispatch targets, for the cloud command router",
-          "go": []
+          "effect": "loads COMMAND_TYPES, the accepted cloud command types. Its only readers are Reject Indefinite Open and its fallback; they use recognition and requires_duration, which Go keeps for the same 62 types. The six journal types are recognised and then held (rul.0003)",
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/sync_pending_guard.go:93",
+              "text": "duration, known = pendingRequiresDuration[kind]"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:259",
+              "text": "guard := pendingGuard{loaded: true, gateway: peer.gateway, now: clock,"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:331",
+              "text": "case settingsCommand(kind):"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:366",
+              "text": "if _, ok := parseLocalDelivery(env, peer.gateway, \"\"); ok {"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:285",
+              "text": "case journalCommand.MatchString(kind):"
+            }
+          ]
         }
       ]
     },
@@ -242,7 +284,16 @@
           "key": "agroscope-forward",
           "node": "agroscope-forward-fn",
           "effect": "forwards dendrometer and LSN50 uplinks to the Agroscope IoT broker (agroscope-mqtt-out) when AGROSCOPE_FORWARD_ENABLED is set (UCI osi-server.cloud.agroscope_forward_enabled, off unless set)",
-          "go": []
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:171",
+              "text": "b.ingest.HandleOnReceipt(\"agroscope forward\", agroscope.handle)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/agroscope_forward.go:102",
+              "text": "return f.publisher.Publish(topic, payload)"
+            }
+          ]
         }
       ]
     },
@@ -264,7 +315,16 @@
           "key": "field-tester-reply",
           "node": "radio-capture-fn",
           "effect": "Capture Radio Observations also answers a RAK10701 field tester: radio.fieldtester.enqueueReplyOnce queues an fPort 2 downlink (cs.enqueueDownlink) and records its radio-reply receipt",
-          "go": []
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/radio_ingest.go:70",
+              "text": "func (r *radioIngest) handle("
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/radio_fieldtester.go:63",
+              "text": "reply, err := f.radio.Enqueue(callCtx, &api.EnqueueDeviceQueueItemRequest{"
+            }
+          ]
         }
       ]
     },
@@ -417,7 +477,16 @@
           "key": "config-query",
           "node": "lorain-config-query-out",
           "effect": "sends the LoRain configuration query downlink (FPort 2) to ChirpStack",
-          "go": []
+          "go": [
+            {
+              "at": "edge/go/cmd/osi-edge/main.go:140",
+              "text": "loRain := newProductionLoRainIngest(b)"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/lorain.go:507",
+              "text": "b.ingest.Publish(d.topic, d.payload)"
+            }
+          ]
         }
       ]
     },
@@ -535,71 +604,379 @@
       ]
     }
   },
+  "counterparts": {
+    "_comment": "Items without a name to match: OPTIONS http-in nodes and publishers whose topic is set at run time, each traced to the stock Go code with the same effect (file:line and a text that must occur in that file, comments removed; the line is for the reader). An item whose anchors stop holding is a gap again. An item without a Go counterpart does not belong here.",
+    "http OPTIONS /api/dendrometer/*": {
+      "node": "dendro-cors-http",
+      "effect": "Node-RED 3.1.15 registers no OPTIONS route, so this node never runs; Express answers 200 with the path's methods in Allow and in the body, as Go does (cors_options_parity_test.go)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:217",
+          "text": "if allow != \"\" && r.Method == \"OPTIONS\" && rt == nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:218",
+          "text": "w.Header().Set(\"Allow\", allow)"
+        }
+      ]
+    },
+    "http OPTIONS /api/irrigation-zones/:zone_id/config": {
+      "node": "zone-config-cors-http",
+      "effect": "Node-RED 3.1.15 registers no OPTIONS route, so this node never runs; Express answers 200 with the path's methods in Allow and in the body, as Go does (cors_options_parity_test.go)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:217",
+          "text": "if allow != \"\" && r.Method == \"OPTIONS\" && rt == nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:218",
+          "text": "w.Header().Set(\"Allow\", allow)"
+        }
+      ]
+    },
+    "http OPTIONS /api/irrigation-zones/:zone_id/location": {
+      "node": "dendro-location-cors-http",
+      "effect": "Node-RED 3.1.15 registers no OPTIONS route, so this node never runs; Express answers 200 with the path's methods in Allow and in the body, as Go does (cors_options_parity_test.go)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:217",
+          "text": "if allow != \"\" && r.Method == \"OPTIONS\" && rt == nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:218",
+          "text": "w.Header().Set(\"Allow\", allow)"
+        }
+      ]
+    },
+    "http OPTIONS /api/irrigation-zones/:zone_id/recommendations": {
+      "node": "dendro-zone-cors-http",
+      "effect": "Node-RED 3.1.15 registers no OPTIONS route, so this node never runs; Express answers 200 with the path's methods in Allow and in the body, as Go does (cors_options_parity_test.go)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:217",
+          "text": "if allow != \"\" && r.Method == \"OPTIONS\" && rt == nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:218",
+          "text": "w.Header().Set(\"Allow\", allow)"
+        }
+      ]
+    },
+    "http OPTIONS /api/system/*": {
+      "node": "sys-cors-in",
+      "effect": "Node-RED 3.1.15 registers no OPTIONS route, so this node never runs; Express answers 200 with the path's methods in Allow and in the body, as Go does (cors_options_parity_test.go)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:217",
+          "text": "if allow != \"\" && r.Method == \"OPTIONS\" && rt == nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:218",
+          "text": "w.Header().Set(\"Allow\", allow)"
+        }
+      ]
+    },
+    "http OPTIONS /auth/*": {
+      "node": "auth-options-http",
+      "effect": "Node-RED 3.1.15 registers no OPTIONS route, so this node never runs; Express answers 200 with the path's methods in Allow and in the body, as Go does (cors_options_parity_test.go)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:217",
+          "text": "if allow != \"\" && r.Method == \"OPTIONS\" && rt == nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:218",
+          "text": "w.Header().Set(\"Allow\", allow)"
+        }
+      ]
+    },
+    "mqtt-out #delete-device-valve-mqtt-out": {
+      "node": "delete-device-valve-mqtt-out",
+      "effect": "Never reached at the pin: every return of delete-device-unlink is [null, msg]. A local unclaim clears the valve plan through the lifecycle transport, as Go does",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/device_delete.go:264",
+          "text": "valve, flight, results := b.unclaimValveWork(held, mutation, adapter, release)"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/valve_transport.go:524",
+          "text": "reply, err := radio.Enqueue(callCtx, &api.EnqueueDeviceQueueItemRequest{"
+        }
+      ]
+    },
+    "mqtt-out #244a39f37fe623c1": {
+      "node": "244a39f37fe623c1",
+      "effect": "LSN50 and Kiwi setting downlinks (application/<app>/device/<eui>/command/down, QoS 0). Its other source, the STREGA encoder, always returns null on this output and enqueues over gRPC",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/sensor_downlinks.go:515",
+          "text": "topic:       \"application/\" + app + \"/device/\" + devEUI + \"/command/down\","
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sensor_downlinks.go:548",
+          "text": "if err := b.ingest.Publish(result.topic, result.payload); err != nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sensor_downlinks.go:204",
+          "text": "b.sendSensorDownlink(cmd.downlink(deveui))"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:204",
+          "text": "b.publishSensorDownlink(result)"
+        }
+      ]
+    },
+    "mqtt-out #d769e9face3844d5": {
+      "node": "d769e9face3844d5",
+      "effect": "devices/<eui>/heartbeat every 60 s at QoS 1, behind the account-recovery gate",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/cloud_heartbeat.go:582",
+          "text": "return \"devices/\" + eui + \"/heartbeat\", payload, err"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/cloud_heartbeat.go:610",
+          "text": "if err := publish(topic, payload); err != nil {"
+        }
+      ]
+    },
+    "mqtt-out #9b38464d56b05ae0": {
+      "node": "9b38464d56b05ae0",
+      "effect": "devices/<eui>/telemetry at QoS 1 from Build Telemetry and WATERMARK Ingest, behind the account-recovery gate",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/main.go:160",
+          "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/kiwi_telemetry.go:29",
+          "text": "return b.cloud.Publish(topic, payload)"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/main.go:146",
+          "text": "b.ingest.Handle(\"watermark\","
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/watermark_ingest.go:100",
+          "text": "return errors.Join(storeErr, b.cloud.Publish(topic, contact))"
+        }
+      ]
+    },
+    "mqtt-out #d83e38164efbb860": {
+      "node": "d83e38164efbb860",
+      "effect": "Build Schedule ACK: the MQTT-only devices/<eui>/command_ack of the commands Build UPDATE SQL applies and no postcondition verifies: SET_STREGA_MODEL, UPSERT_DEVICE_FLAGS and SET_SDI12_IDENTIFY. The lifecycle adapter answers schedule, assignment and unclaim commands and the zone applier the zone ones, both before this node",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:416",
+          "text": "b.notifyCommandAck(ctx, peer, jsvalue.Obj(p(\"topic\", str(\"devices/\"+gateway+\"/command_ack\"))"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sync_device_flags.go:75",
+          "text": "a.record(jsvalue.Obj(p(\"topic\", str(\"devices/\"+gateway+\"/command_ack\"))"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sync_sdi12_identify.go:55",
+          "text": "a.record(jsvalue.Obj(p(\"topic\", str(\"devices/\"+gateway+\"/command_ack\"))"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:349",
+          "text": "return b.applyDeviceFlags(ctx, cmd, deviceFlagsAdapter{"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:161",
+          "text": "if err := publish(topic.MustString(), []byte(body)); err != nil {"
+        }
+      ]
+    },
+    "mqtt-out #c338bc61bee49337": {
+      "node": "c338bc61bee49337",
+      "effect": "Build Status + ACK: devices/<eui>/status after each accepted STREGA command (manual, setting, daily schedule, cloud)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/valve_cloud.go:105",
+          "text": "publish(\"devices/\"+gateway+\"/status\", statusMessage)"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/strega_routes.go:261",
+          "text": "b.cloud.PublishAwait(sendCtx, \"devices/\"+gateway+\"/status\", payload)"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/daily_schedule.go:373",
+          "text": "b.cloud.Publish(\"devices/\"+gateway+\"/status\", []byte(valveJSON(payload)))"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sync_cloud_valve.go:335",
+          "text": "notify(jsvalue.Obj(p(\"topic\", str(\"devices/\"+peer.gateway+\"/status\"))"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:360",
+          "text": "b.publishCommandAck(ctx, peer, jsvalue.Obj(p(\"topic\", str(\"devices/\"+topic+\"/status\")),"
+        }
+      ]
+    },
+    "mqtt-out #9d5e3035c3d069c4": {
+      "node": "9d5e3035c3d069c4",
+      "effect": "devices/<eui>/command_ack for every answered cloud or manual command, behind the account-recovery gate",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:168",
+          "text": "return jsvalue.Obj(p(\"topic\", jsvalue.Str(\"devices/\"+gateway+\"/command_ack\"))"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:161",
+          "text": "if err := publish(topic.MustString(), []byte(body)); err != nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/valve_cloud.go:47",
+          "text": "ackTopic := \"devices/\" + gateway + \"/command_ack\""
+        }
+      ]
+    },
+    "mqtt-out #sdi12-identify-mqtt-out": {
+      "node": "sdi12-identify-mqtt-out",
+      "effect": "the SDI-12 identify downlink (application/<app>/device/<eui>/command/down, FPort 2, QoS 0) from the route, the cloud command and the reply",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/sdi12_identify.go:157",
+          "text": "topic := \"application/\" + appID + \"/device/\" + lower + \"/command/down\""
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sdi12_identify.go:162",
+          "text": "if err := b.ingest.Publish(topic, []byte(payload)); err != nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sdi12_identify.go:146",
+          "text": "b.sdi12SendIdentify(appID, eui, frame)"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:334",
+          "text": "return b.applySdi12Identify(ctx, cmd, deviceFlagsAdapter{"
+        }
+      ]
+    },
+    "mqtt-out #valve-push-mqtt-out": {
+      "node": "valve-push-mqtt-out",
+      "effect": "Every caller at the pin passes a ChirpStack transport, so osi-valve-control returns messages [] and this node gets no message; the frames leave through EnqueueDeviceQueueItem, as in Go. Sources: the valve API, the valve ACK reconciliation and the 60 s valve tick",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/valve_plan_push.go:552",
+          "text": "phase, queueID, problem = radio.enqueueValveFrame(ctx, device, port, frame, &state)"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/valve_timers.go:361",
+          "text": "phase, _, rpcErr := radio.enqueueValveFrame(ctx, device, port, frame, &transport)"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/valve_transport.go:524",
+          "text": "reply, err := radio.Enqueue(callCtx, &api.EnqueueDeviceQueueItemRequest{"
+        }
+      ]
+    },
+    "mqtt-out #9fae49d9ba22b793": {
+      "node": "9fae49d9ba22b793",
+      "effect": "Every caller at the pin passes a ChirpStack transport, so osi-valve-control returns messages [] and this node gets no message; the frames leave through EnqueueDeviceQueueItem, as in Go. Source: the cloud valve command bridge",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:328",
+          "text": "return b.dispatchValveBridge(ctx, peer, cmd, kind, clock)"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/valve_plan_push.go:552",
+          "text": "phase, queueID, problem = radio.enqueueValveFrame(ctx, device, port, frame, &state)"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/valve_transport.go:524",
+          "text": "reply, err := radio.Enqueue(callCtx, &api.EnqueueDeviceQueueItemRequest{"
+        }
+      ]
+    },
+    "http OPTIONS /api/*": {
+      "node": "device-options-http",
+      "effect": "Node-RED 3.1.15 registers no OPTIONS route, so this node never runs; Express answers 200 with the path's methods in Allow and in the body, as Go does on all 124 recorded paths (cors_options_parity_test.go)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:217",
+          "text": "if allow != \"\" && r.Method == \"OPTIONS\" && rt == nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:218",
+          "text": "w.Header().Set(\"Allow\", allow)"
+        }
+      ]
+    },
+    "http OPTIONS /api/account-link": {
+      "node": "al-options-in",
+      "effect": "Node-RED 3.1.15 registers no OPTIONS route, so this node never runs; Express answers 200 with the path's methods in Allow and in the body, as Go does on all 124 recorded paths (cors_options_parity_test.go)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:217",
+          "text": "if allow != \"\" && r.Method == \"OPTIONS\" && rt == nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:218",
+          "text": "w.Header().Set(\"Allow\", allow)"
+        }
+      ]
+    },
+    "http OPTIONS /api/devices/:deveui/reference-tree": {
+      "node": "dendro-zone-ref-cors-http",
+      "effect": "Node-RED 3.1.15 registers no OPTIONS route, so this node never runs; Express answers 200 with the path's methods in Allow and in the body, as Go does on all 124 recorded paths (cors_options_parity_test.go)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:217",
+          "text": "if allow != \"\" && r.Method == \"OPTIONS\" && rt == nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:218",
+          "text": "w.Header().Set(\"Allow\", allow)"
+        }
+      ]
+    },
+    "http OPTIONS /api/irrigation-zones/:zone_id/environment-summary": {
+      "node": "zone-env-cors-http",
+      "effect": "Node-RED 3.1.15 registers no OPTIONS route, so this node never runs; Express answers 200 with the path's methods in Allow and in the body, as Go does on all 124 recorded paths (cors_options_parity_test.go)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:217",
+          "text": "if allow != \"\" && r.Method == \"OPTIONS\" && rt == nil {"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/http.go:218",
+          "text": "w.Header().Set(\"Allow\", allow)"
+        }
+      ]
+    },
+    "mqtt-out #lorain-config-query-out": {
+      "node": "lorain-config-query-out",
+      "effect": "Publishes the FPort 2 LoRain configuration query downlink to ChirpStack when OSI_LORAIN_CONFIG_QUERY=1 (same opt-in default-off switch as f7466016; TestLoRainConfigQueryPublish)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/main.go:140",
+          "text": "loRain := newProductionLoRainIngest(b)"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/lorain.go:507",
+          "text": "b.ingest.Publish(d.topic, d.payload)"
+        }
+      ]
+    },
+    "mqtt-out #agroscope-mqtt-out": {
+      "node": "agroscope-mqtt-out",
+      "effect": "Forwards dendrometer and LSN50 uplinks to the Agroscope MQTT broker when AGROSCOPE_FORWARD_ENABLED is set (same opt-in default-off switch as f7466016; TestAgroscopeForwardMatchesNode)",
+      "go": [
+        {
+          "at": "edge/go/cmd/osi-edge/main.go:171",
+          "text": "b.ingest.HandleOnReceipt(\"agroscope forward\", agroscope.handle)"
+        },
+        {
+          "at": "edge/go/cmd/osi-edge/agroscope_forward.go:102",
+          "text": "return f.publisher.Publish(topic, payload)"
+        }
+      ]
+    }
+  },
   "findings": [],
   "gaps": [
-    {
-      "id": "http OPTIONS /api/*",
-      "family": "http",
-      "category": "unresolved",
-      "node": "device-options-http",
-      "source": "flows.json#device-options-http (Device Management)",
-      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
-      "plan": "not an item of plan v2"
-    },
-    {
-      "id": "http OPTIONS /api/dendrometer/*",
-      "family": "http",
-      "category": "unresolved",
-      "node": "dendro-cors-http",
-      "source": "flows.json#dendro-cors-http (Dendrometer Analytics)",
-      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
-      "plan": "not an item of plan v2"
-    },
-    {
-      "id": "http OPTIONS /api/irrigation-zones/:zone_id/config",
-      "family": "http",
-      "category": "unresolved",
-      "node": "zone-config-cors-http",
-      "source": "flows.json#zone-config-cors-http (Dendrometer Analytics)",
-      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
-      "plan": "not an item of plan v2"
-    },
-    {
-      "id": "http OPTIONS /api/irrigation-zones/:zone_id/location",
-      "family": "http",
-      "category": "unresolved",
-      "node": "dendro-location-cors-http",
-      "source": "flows.json#dendro-location-cors-http (Dendrometer Analytics)",
-      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
-      "plan": "not an item of plan v2"
-    },
-    {
-      "id": "http OPTIONS /api/irrigation-zones/:zone_id/recommendations",
-      "family": "http",
-      "category": "unresolved",
-      "node": "dendro-zone-cors-http",
-      "source": "flows.json#dendro-zone-cors-http (Dendrometer Analytics)",
-      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
-      "plan": "not an item of plan v2"
-    },
-    {
-      "id": "http OPTIONS /api/system/*",
-      "family": "http",
-      "category": "unresolved",
-      "node": "sys-cors-in",
-      "source": "flows.json#sys-cors-in (System Admin)",
-      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
-      "plan": "not an item of plan v2"
-    },
-    {
-      "id": "http OPTIONS /auth/*",
-      "family": "http",
-      "category": "unresolved",
-      "node": "auth-options-http",
-      "source": "flows.json#auth-options-http (Authentication)",
-      "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
-      "plan": "not an item of plan v2"
-    },
     {
       "id": "timer journal-v2-replication-tick",
       "family": "timer",
@@ -609,152 +986,6 @@
       "reason": "no production Go timer; Field Journal V2 replication stays off through 1.0 (the Node-RED worker returns when journalModuleEnabled is false: conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-journal-replication/index.js:1214 at the pinned commit)",
       "plan": "held (rul.0003), no item",
       "hold": "rul.0003"
-    },
-    {
-      "id": "mqtt-out #delete-device-valve-mqtt-out",
-      "family": "mqtt",
-      "category": "unresolved",
-      "node": "delete-device-valve-mqtt-out",
-      "source": "flows.json#delete-device-valve-mqtt-out (Device Management)",
-      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"Valve clearing downlinks -> ChirpStack (unclaim)\"); its Go counterpart is not determined by this check. Item 10 evidence: the node is reached only through output 1 of delete-device-unlink (delete-device-unlink -> delete-device-db -> delete-device-response -> delete-device-valve-cleanup-fn output 2), and every return of delete-device-unlink and of routes.js deviceUnclaim (lines 1288, 1296, 1309 and 1315 at de8abaa0) is [null, msg], so 0.9 never runs it; the valve clears of a local unclaim go through the lifecycle transport, as in Go (device_delete.go unclaimAnswer)"
-    },
-    {
-      "id": "mqtt-out #244a39f37fe623c1",
-      "family": "mqtt",
-      "category": "unresolved",
-      "node": "244a39f37fe623c1",
-      "source": "flows.json#244a39f37fe623c1 (Actuator_STREGA)",
-      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"MQTT to ChirpStack\"); its Go counterpart is not determined by this check"
-    },
-    {
-      "id": "mqtt-out #d769e9face3844d5",
-      "family": "mqtt",
-      "category": "unresolved",
-      "node": "d769e9face3844d5",
-      "source": "flows.json#d769e9face3844d5 (OSI-Server Cloud Integration)",
-      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker OSI Cloud Broker ${OSI_CLOUD_BROKER_URL}:443; node \"Heartbeat → Cloud\"); its Go counterpart is not determined by this check"
-    },
-    {
-      "id": "mqtt-out #9b38464d56b05ae0",
-      "family": "mqtt",
-      "category": "unresolved",
-      "node": "9b38464d56b05ae0",
-      "source": "flows.json#9b38464d56b05ae0 (OSI-Server Cloud Integration)",
-      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker OSI Cloud Broker ${OSI_CLOUD_BROKER_URL}:443; node \"Telemetry → Cloud\"); its Go counterpart is not determined by this check"
-    },
-    {
-      "id": "mqtt-out #d83e38164efbb860",
-      "family": "mqtt",
-      "category": "unresolved",
-      "node": "d83e38164efbb860",
-      "source": "flows.json#d83e38164efbb860 (OSI-Server Cloud Integration)",
-      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker OSI Cloud Broker ${OSI_CLOUD_BROKER_URL}:443; node \"Schedule ACK → Cloud\"); its Go counterpart is not determined by this check"
-    },
-    {
-      "id": "mqtt-out #c338bc61bee49337",
-      "family": "mqtt",
-      "category": "unresolved",
-      "node": "c338bc61bee49337",
-      "source": "flows.json#c338bc61bee49337 (OSI-Server Cloud Integration)",
-      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker OSI Cloud Broker ${OSI_CLOUD_BROKER_URL}:443; node \"Status → Cloud\"); its Go counterpart is not determined by this check"
-    },
-    {
-      "id": "mqtt-out #9d5e3035c3d069c4",
-      "family": "mqtt",
-      "category": "unresolved",
-      "node": "9d5e3035c3d069c4",
-      "source": "flows.json#9d5e3035c3d069c4 (OSI-Server Cloud Integration)",
-      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker OSI Cloud Broker ${OSI_CLOUD_BROKER_URL}:443; node \"Command ACK → Cloud\"); its Go counterpart is not determined by this check"
-    },
-    {
-      "id": "mqtt-out #lorain-config-query-out",
-      "family": "mqtt",
-      "category": "unresolved",
-      "node": "lorain-config-query-out",
-      "source": "flows.json#lorain-config-query-out (Sensor_LORAIN)",
-      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"LoRain config query to ChirpStack\"); its Go counterpart is not determined by this check"
-    },
-    {
-      "id": "mqtt-out #agroscope-mqtt-out",
-      "family": "mqtt",
-      "category": "unresolved",
-      "node": "agroscope-mqtt-out",
-      "source": "flows.json#agroscope-mqtt-out (Sensor_KIWI)",
-      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker Agroscope IoT Broker 127.0.0.1:1883; node \"Dendro to Agroscope IoT\"); its Go counterpart is not determined by this check"
-    },
-    {
-      "id": "mqtt-out #sdi12-identify-mqtt-out",
-      "family": "mqtt",
-      "category": "unresolved",
-      "node": "sdi12-identify-mqtt-out",
-      "source": "flows.json#sdi12-identify-mqtt-out (Sensor_SDI12)",
-      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"MQTT to ChirpStack\"); its Go counterpart is not determined by this check"
-    },
-    {
-      "id": "mqtt-out #valve-push-mqtt-out",
-      "family": "mqtt",
-      "category": "unresolved",
-      "node": "valve-push-mqtt-out",
-      "source": "flows.json#valve-push-mqtt-out (Valve Control)",
-      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"Valve plan downlinks → ChirpStack\"); its Go counterpart is not determined by this check"
-    },
-    {
-      "id": "mqtt-out #9fae49d9ba22b793",
-      "family": "mqtt",
-      "category": "unresolved",
-      "node": "9fae49d9ba22b793",
-      "source": "flows.json#9fae49d9ba22b793 (OSI-Server Cloud Integration)",
-      "reason": "dynamic publisher: the node has no topic, msg.topic is set upstream at run time (broker unnamed broker localhost:1883; node \"Valve plan downlinks -> ChirpStack (cloud cmd)\"); its Go counterpart is not determined by this check"
-    },
-    {
-      "id": "inject #sync-init-inject sync-init-schema",
-      "family": "inject",
-      "category": "missing",
-      "node": "sync-init-inject",
-      "effectNode": "sync-init-fn",
-      "source": "flows.json#sync-init-inject (OSI-Server Cloud Integration)",
-      "reason": "Go applies no boot DDL; the start-up provider that creates or imports the database is nil (edge/go/cmd/osi-edge/farm_boot.go:31, productionFarmBoot)",
-      "plan": "item 2: start-up"
-    },
-    {
-      "id": "inject #cmd-type-registry-trigger command-type-registry",
-      "family": "inject",
-      "category": "missing",
-      "node": "cmd-type-registry-trigger",
-      "effectNode": "cmd-type-registry",
-      "source": "flows.json#cmd-type-registry-trigger (System Admin)",
-      "reason": "no Go cloud command dispatcher yet: no command type registry in stock Go at 2bd255ff6",
-      "plan": "item 5: cloud command dispatcher"
-    },
-    {
-      "id": "mqtt-in #e73a11a2a36aab22 agroscope-forward",
-      "family": "mqtt-in",
-      "category": "missing",
-      "node": "e73a11a2a36aab22",
-      "effectNode": "agroscope-forward-fn",
-      "source": "flows.json#e73a11a2a36aab22 (Sensor_KIWI)",
-      "reason": "no Go code forwards to the Agroscope broker: no agroscope publisher in stock Go at 2bd255ff6",
-      "plan": "not an item of plan v2"
-    },
-    {
-      "id": "mqtt-in #c6e0b5d8f9237a41 field-tester-reply",
-      "family": "mqtt-in",
-      "category": "missing",
-      "node": "c6e0b5d8f9237a41",
-      "effectNode": "radio-capture-fn",
-      "source": "flows.json#c6e0b5d8f9237a41 (Radio observations)",
-      "reason": "Go captures the radio metadata but sends no field tester reply: edge/go/cmd/osi-edge/radio_ingest.go:5-7 says the fPort 2 downlink and its radio-reply receipt are not ported and the handler sends nothing",
-      "plan": "not an item of plan v2"
-    },
-    {
-      "id": "mqtt-in #lorain-mqtt-in config-query",
-      "family": "mqtt-in",
-      "category": "missing",
-      "node": "lorain-mqtt-in",
-      "effectNode": "lorain-config-query-out",
-      "source": "flows.json#lorain-mqtt-in (Sensor_LORAIN)",
-      "reason": "Go plans the query (planLoRainConfigQuery) but sends no downlink: a gateway leaves loRainIngest.configQuery nil (edge/go/cmd/osi-edge/lorain.go:55-62)",
-      "plan": "not an item of plan v2"
     }
   ]
 }

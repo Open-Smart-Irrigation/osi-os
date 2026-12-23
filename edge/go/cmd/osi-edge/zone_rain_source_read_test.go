@@ -6,7 +6,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/jsvalue"
@@ -97,7 +96,7 @@ func testZoneRainScenario(t *testing.T, scoped, file string, expected map[string
 		VALUES(1,'farmer','synthetic-unused','2026-01-01','admin','rain-farmer')`); err != nil {
 		t.Fatal(err)
 	}
-	token, err := auth.Issue(fixtureSecret, jsvalue.Num(1), jsvalue.Str("farmer"), jsvalue.Obj(), time.Now().UnixMilli())
+	token, err := auth.Issue(fixtureSecret, jsvalue.Num(1), jsvalue.Str("farmer"), jsvalue.Obj(), testSessionIssuedAt())
 	if err != nil {
 		t.Fatal(err)
 	}

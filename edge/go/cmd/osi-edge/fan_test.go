@@ -129,7 +129,7 @@ func (rig *fanRig) wrote(want ...string) {
 
 func (rig *fanRig) token(id float64, username string) string {
 	rig.t.Helper()
-	issued, err := auth.Issue(fanSecret, jsvalue.Num(id), jsvalue.Str(username), jsvalue.Obj(), time.Now().UnixMilli())
+	issued, err := auth.Issue(fanSecret, jsvalue.Num(id), jsvalue.Str(username), jsvalue.Obj(), testSessionIssuedAt())
 	if err != nil {
 		rig.t.Fatal(err)
 	}

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"math"
+	"strings"
 	"testing"
 
 	"osi-edge/internal/ingest"
@@ -134,15 +136,45 @@ func TestKiwiSubnormalReadingStoresCorrectDouble(t *testing.T) {
 	if light != 1e-309 || temperature != -1e-310 || humidity != 21.5 {
 		t.Errorf("stored %v, %v, %v", light, temperature, humidity)
 	}
-	// Review confirm-kiwi-subnormal: the oracle's long-double conversion at
-	// and below the normal boundary (paired steps exact-0 and exact-3).
+	// Review confirm-kiwi-subnormal: the x86 oracle's 64-bit long-double
+	// conversion at and below the normal boundary (paired steps exact-0 and
+	// exact-3). Verified directly via sqlite344RealPrec(..., 64) on every
+	// arch, and through kiwiSQLNumber on x86 builds (sqliteLongDoubleBits==64).
 	for input, want := range map[string]float64{
 		"2.2262937736711384e-308": 2.2262937736711384e-308,
 		"4.74981731392289e-309":   4.749817313922888e-309,
 		"-4.74981731392289e-309":  -4.749817313922888e-309,
 	} {
-		if got := kiwiSQLNumber(jsvalue.Num(jsvalue.Str(input).MustNumber())); got != want {
-			t.Errorf("%s bound as %v, want %v", input, got, want)
+		if body, neg := strings.CutPrefix(input, "-"); neg {
+			if got := -sqlite344RealPrec(body, 64); got != want {
+				t.Errorf("%s at 64-bit prec = %v, want %v", input, got, want)
+			}
+		} else if got := sqlite344RealPrec(input, 64); got != want {
+			t.Errorf("%s at 64-bit prec = %v, want %v", input, got, want)
+		}
+		if sqliteLongDoubleBits == 64 {
+			if got := kiwiSQLNumber(jsvalue.Num(jsvalue.Str(input).MustNumber())); got != want {
+				t.Errorf("%s bound as %v, want %v", input, got, want)
+			}
+		}
+	}
+	// Real Pi 5 aarch64 + x86 SQLite 3.44.2 subnormal and arch-differing
+	// vectors from edge/vectors/atof-arch.vectors.json (exact IEEE bit patterns).
+	for _, tc := range []struct {
+		input      string
+		x86, arm64 uint64
+	}{
+		{"1.449235067661404e-309", 0x00010ac7d9a9d651, 0x00010ac7d9a9d651},
+		{"2.2250738585071174e-308", 0x000fffffffffff56, 0x000fffffffffff56},
+		{"5.919227230165477e-300", 0x01cfb6675bc496ee, 0x01cfb6675bc496ed},
+	} {
+		wantBits := tc.x86
+		if sqliteLongDoubleBits == 113 {
+			wantBits = tc.arm64
+		}
+		got := kiwiSQLNumber(jsvalue.Num(jsvalue.Str(tc.input).MustNumber())).(float64)
+		if math.Float64bits(got) != wantBits {
+			t.Errorf("%s bound as %016x, want %016x (prec=%d)", tc.input, math.Float64bits(got), wantBits, sqliteLongDoubleBits)
 		}
 	}
 }

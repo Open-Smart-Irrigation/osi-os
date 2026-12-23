@@ -449,7 +449,7 @@ func TestWeatherGuardChosenOnceBeforeTimers(t *testing.T) {
 	want := map[string]map[string]int{
 		"newWeatherHTTP":      {"main.go": 1},
 		"installWeatherGuard": {"weather_transport.go": 1},
-		"newWeatherTransport": {"weather_transport.go": 2},
+		"newWeatherTransport": {"weather_transport.go": 2, "forecast_transport.go": 1},
 	}
 	for callee, files := range want {
 		if len(calls[callee]) != len(files) {
@@ -690,8 +690,9 @@ func TestWeatherGuardConcurrentAttempts(t *testing.T) {
 	}
 }
 
-// weatherTestCA is a synthetic CA and a leaf for both provider names.
-func weatherTestCA(t *testing.T) (*x509.CertPool, tls.Certificate) {
+// weatherTestCA is a synthetic CA and a leaf for both provider names and any
+// others given.
+func weatherTestCA(t *testing.T, names ...string) (*x509.CertPool, tls.Certificate) {
 	t.Helper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -710,7 +711,7 @@ func weatherTestCA(t *testing.T) (*x509.CertPool, tls.Certificate) {
 		t.Fatal(err)
 	}
 	leafTemplate := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "api.open-meteo.com"},
-		DNSNames: []string{"api.open-meteo.com", "data.geo.admin.ch"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		DNSNames: append([]string{"api.open-meteo.com", "data.geo.admin.ch"}, names...), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, ca, &leafKey.PublicKey, caKey)
 	if err != nil {

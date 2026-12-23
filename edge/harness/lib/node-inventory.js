@@ -581,6 +581,11 @@ function anchorHolds(go, a, { tiers = ['stock'] } = {}) {
   return Boolean(src && tiers.includes(src.tier) && a.text && src.code.includes(a.text));
 }
 
+// Items the check cannot match by name: an OPTIONS http-in without a Go
+// registration, and a publisher whose topic is set at run time. Only these may
+// be covered through the list's counterparts.
+const anchorable = (it) => (it.family === 'http' && it.key.startsWith('OPTIONS ')) || (it.family === 'mqtt' && !it.key);
+
 // One element of a []route literal: a struct literal, or a call to a package
 // function that returns one.
 function routeOf(el, routeFields, ctx, env = {}) {
@@ -615,7 +620,8 @@ function routeOf(el, routeFields, ctx, env = {}) {
 // timersMap: edge/harness/timers.json; a Go timer named there fires the
 // inject it maps to, any other Go timer the inject of the same id. traces:
 // the list's traces (once and manual injects, MQTT consumers).
-function compare(node, go, timersMap = {}, traces = {}) {
+// counterparts: the list's anchors for the anchorable items, by item id.
+function compare(node, go, timersMap = {}, traces = {}, counterparts = {}) {
   const target = (name) => (timersMap[name] && timersMap[name]['node-red']) || name;
   const byKey = (list, keyOf) => { const m = new Map(); for (const x of list) { const k = keyOf(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; };
   const http = { stock: byKey(go.http.filter((x) => x.tier === 'stock'), (x) => x.key), test: byKey(go.http.filter((x) => x.tier === 'test'), (x) => x.key) };
@@ -630,6 +636,11 @@ function compare(node, go, timersMap = {}, traces = {}) {
       else status = 'absent';
     } else if (!it.key) status = 'dynamic';
     else status = topics.has(it.key) ? 'covered' : 'absent';
+    const c = counterparts[it.id];
+    if (c && anchorable(it) && ['absent', 'dynamic'].includes(status) && Array.isArray(c.go) && c.go.length && c.go.every((a) => anchorHolds(go, a))) {
+      status = 'covered';
+      goAt = c.go;
+    }
     return { ...it, status, go: goAt.map((g) => (g.via ? `${g.at} (${g.via})` : g.at)) };
   });
   // Traced sources: one item per effect; an untraced source is one item. A
@@ -713,6 +724,25 @@ function checkTraces(node, doc) {
   return failures;
 }
 
+// A counterpart must name a live anchorable item of the pinned flows, its node,
+// the effect and at least one anchor. An anchor that stops holding turns the
+// item back into a gap, which the ratchet then reports as new.
+function checkCounterparts(node, doc) {
+  const failures = [];
+  const items = new Map(node.items.map((i) => [i.id, i]));
+  for (const [id, c] of Object.entries((doc && doc.counterparts) || {})) {
+    if (id.startsWith('_')) continue;
+    const where = `counterpart ${id}`, it = items.get(id);
+    if (!it) { failures.push(`${where}: not a live item of the pinned flows; remove or fix it`); continue; }
+    if (!anchorable(it)) { failures.push(`${where}: only an OPTIONS http-in or a publisher without a static topic may have one`); continue; }
+    if (!c || !it.nodes.includes(c.node)) failures.push(`${where}: node ${JSON.stringify(c && c.node)}, but the pinned flows have it on ${it.nodes.join(', ')}`);
+    if (!c || !c.effect || String(c.effect).trim().length < 10) failures.push(`${where}: no effect description`);
+    if (!c || !Array.isArray(c.go) || !c.go.length) failures.push(`${where}: needs at least one anchor; an item without one is a gap`);
+    else for (const a of c.go) if (!a || !/^edge\/go\/\S+\.go:\d+$/.test(String(a.at || '')) || !a.text) failures.push(`${where}: anchor ${JSON.stringify(a)} needs at "edge/go/<file>.go:<line>" and a text`);
+  }
+  return failures;
+}
+
 // #790: the removed method/path pairs stay unreachable. No live http-in of
 // the pinned flows and no Go route of any build (stock or harness) may serve
 // one; a violation names the hold.
@@ -783,9 +813,9 @@ function ratchet(observed, doc, { release = false } = {}) {
 
 // Everything the CLI and the tests check, in one call.
 function evaluate(node, go, doc, timersMap = {}, { release = false } = {}) {
-  const { observed, goOnly } = compare(node, go, timersMap, (doc && doc.traces) || {});
+  const { observed, goOnly } = compare(node, go, timersMap, (doc && doc.traces) || {}, (doc && doc.counterparts) || {});
   const r = ratchet(observed, doc, { release });
-  const failures = [...checkCounts(doc, node.counts), ...checkTraces(node, doc), ...r.failures, ...checkRemoved(node, go, doc), ...checkFindings(go, doc, { release })];
+  const failures = [...checkCounts(doc, node.counts), ...checkTraces(node, doc), ...checkCounterparts(node, doc), ...r.failures, ...checkRemoved(node, go, doc), ...checkFindings(go, doc, { release })];
   return { observed, goOnly, gaps: r.gaps, failures };
 }
 
@@ -813,7 +843,7 @@ function checkCounts(doc, counts) {
 
 module.exports = {
   sha256, gitBlobId, normPath, httpKey, pathMatches, extractNode, extractGo, anchorHolds, compare, ratchet, evaluate,
-  checkGapsDoc, checkTraces, checkRemoved, checkFindings, checkPins, checkCounts,
+  checkGapsDoc, checkTraces, checkCounterparts, checkRemoved, checkFindings, checkPins, checkCounts,
   evalConstraint, tierOf, splitTop, gateReads, assignedValue, SCHEMA, CATEGORIES, ALLOWED,
   // Shared with edge/harness/lib/dispatch-scan.js (registration arguments).
   closeOf, packageIndex, evalStr, callEnvs, callArgs,

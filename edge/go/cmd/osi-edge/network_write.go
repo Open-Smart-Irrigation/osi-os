@@ -19,7 +19,7 @@ import (
 
 func init() {
 	registerWithCatch("PUT", "/api/devices/:deveui/installation-location", (*backend).putNetworkInstallationLocation, networkWriteCatch)
-	registerWithCatch("PUT", "/api/devices/:deveui/radio-configuration", (*backend).putNetworkRadioConfiguration, networkWriteCatch)
+	// radio_configuration_read.go registers the radio-configuration PUT.
 	registerWithCatch("PUT", "/api/gateway/location", (*backend).putNetworkGatewayLocation, networkWriteCatch)
 }
 

@@ -12,13 +12,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/eclipse/paho.mqtt.golang/packets"
 
 	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsdate"
@@ -869,7 +873,7 @@ func TestLoRainConcurrentClaims(t *testing.T) {
 	})
 }
 
-// The query is planned only when a sink takes it; a gateway has none.
+// The query is planned only when a sink takes it.
 func TestLoRainConfigQueryIntent(t *testing.T) {
 	const recorded = `SELECT COUNT(*) AS n FROM rain_observations WHERE json_extract(config_json,'$.query') IS NOT NULL`
 	capture := func(h *loRainHarness) *[]loRainDownlink {
@@ -934,5 +938,201 @@ func TestLoRainConfigQueryIntent(t *testing.T) {
 				t.Fatalf("%s: %d intents, want %d", step.frame.DeduplicationID, len(*intents), step.total)
 			}
 		}
+	})
+}
+
+const loRainQueryRecords = `SELECT COUNT(*) AS n FROM rain_observations WHERE json_extract(config_json,'$.query.requestedAt') IS NOT NULL`
+
+// newLoRainGateway is the harness with the production ingest and an unstarted
+// local MQTT client. setting is OSI_LORAIN_CONFIG_QUERY.
+func newLoRainGateway(t *testing.T, setting string) *loRainHarness {
+	t.Helper()
+	t.Setenv("OSI_LORAIN_CONFIG_QUERY", setting)
+	h := newLoRainHarness(t, "UTC")
+	h.b.ingest = ingest.New()
+	t.Cleanup(h.b.ingest.Stop)
+	h.lorain = newProductionLoRainIngest(h.b)
+	return h
+}
+
+// loRainSent returns every message the gateway put on the broker connection
+// before this call. A marker published behind them ends the read.
+func loRainSent(t *testing.T, h *loRainHarness, conn net.Conn) []*packets.PublishPacket {
+	t.Helper()
+	const marker = "test/marker"
+	if err := h.b.ingest.Publish(marker, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var sent []*packets.PublishPacket
+	for {
+		packet, err := packets.ReadPacket(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		publish, ok := packet.(*packets.PublishPacket)
+		if !ok {
+			t.Fatalf("unexpected packet %v", packet)
+		}
+		if publish.TopicName == marker {
+			return sent
+		}
+		sent = append(sent, publish)
+	}
+}
+
+func loRainLogged(t *testing.T) *strings.Builder {
+	t.Helper()
+	var logged strings.Builder
+	prior := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(prior) })
+	return &logged
+}
+
+// The topic and payload are the output of buildLoRainConfigQueryDownlink in
+// osi-rain at f7466016 for this gauge.
+func TestLoRainConfigQueryPublish(t *testing.T) {
+	const (
+		topic   = "application/app-sensors/device/a840410000000001/command/down"
+		payload = `{"devEui":"a840410000000001","confirmed":false,"fPort":2,"data":"AAAAAAAAAAAAAAQCBAQEAwoA"}`
+	)
+	expectOne := func(t *testing.T, sent []*packets.PublishPacket) {
+		t.Helper()
+		if len(sent) != 1 {
+			t.Fatalf("%d downlinks, want 1", len(sent))
+		}
+		p := sent[0]
+		if p.TopicName != topic || string(p.Payload) != payload || p.Qos != 0 || p.Retain || p.Dup {
+			t.Fatalf("downlink %v %s", p, p.Payload)
+		}
+	}
+	expectNone := func(t *testing.T, sent []*packets.PublishPacket) {
+		t.Helper()
+		if len(sent) != 0 {
+			t.Fatalf("unexpected downlinks %v", sent)
+		}
+	}
+	wet := loRainFixtures(t)["wet-ordinary"].Frames
+
+	for _, setting := range []string{"", "0", "true", "11"} {
+		t.Run(fmt.Sprintf("off with the setting %q", setting), func(t *testing.T) {
+			h := newLoRainGateway(t, setting)
+			conn := sdi12StartLocal(t, h.b.ingest)
+			h.frames(wet...)
+			expectNone(t, loRainSent(t, h, conn))
+			h.rows(loRainCounts, `[{"o":2,"d":2,"z":1,"q":0}]`)
+			h.rows(loRainQueryRecords, `[{"n":0}]`)
+		})
+	}
+
+	for _, setting := range []string{"1", " 1 "} {
+		t.Run(fmt.Sprintf("sent once with the setting %q", setting), func(t *testing.T) {
+			h := newLoRainGateway(t, setting)
+			conn := sdi12StartLocal(t, h.b.ingest)
+			logged := loRainLogged(t)
+			h.frames(wet[0])
+			expectOne(t, loRainSent(t, h, conn))
+			if !strings.Contains(logged.String(), "configuration query sent once on "+topic) {
+				t.Errorf("logged %q", logged)
+			}
+			h.rows(loRainQueryRecords, `[{"n":1}]`)
+			// The same delivery again, then the gauge's next frame.
+			h.frames(wet[0], wet[1])
+			expectNone(t, loRainSent(t, h, conn))
+			h.rows(loRainCounts, `[{"o":2,"d":2,"z":1,"q":0}]`)
+			h.rows(loRainQueryRecords, `[{"n":1}]`)
+		})
+	}
+
+	t.Run("published after the commit", func(t *testing.T) {
+		h := newLoRainGateway(t, "1")
+		conn := sdi12StartLocal(t, h.b.ingest)
+		publish, calls := h.lorain.configQuery, 0
+		h.lorain.configQuery = func(d loRainDownlink) {
+			calls++
+			// A second connection sees committed rows only.
+			other, err := openDB(h.b.db.path)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer other.Close()
+			var n int
+			if err := other.QueryRowContext(context.Background(), loRainQueryRecords).Scan(&n); err != nil || n != 1 {
+				t.Errorf("%d committed query records before the publish, want 1 (%v)", n, err)
+			}
+			publish(d)
+		}
+		h.frames(wet[0])
+		if calls != 1 {
+			t.Errorf("%d publishes", calls)
+		}
+		expectOne(t, loRainSent(t, h, conn))
+	})
+
+	t.Run("a rolled back uplink sends nothing", func(t *testing.T) {
+		h := newLoRainGateway(t, "1")
+		conn := sdi12StartLocal(t, h.b.ingest)
+		// The zone day is written after the query is planned.
+		daStatements(t, h.b, `CREATE TEMP TRIGGER lorain_injected BEFORE INSERT ON zone_daily_environment
+			BEGIN SELECT RAISE(ABORT,'injected failure'); END`)
+		if err := h.hear(loRainMarshal(t, wet[0].message(t, loRainEUI))); err == nil || !strings.Contains(err.Error(), "injected failure") {
+			t.Fatalf("handle: %v", err)
+		}
+		expectNone(t, loRainSent(t, h, conn))
+		h.rows(loRainCounts, `[{"o":0,"d":0,"z":0,"q":0}]`)
+		daStatements(t, h.b, `DROP TRIGGER lorain_injected`)
+		h.frames(wet[0])
+		expectOne(t, loRainSent(t, h, conn))
+	})
+
+	t.Run("a failed publish keeps the record and is not repeated", func(t *testing.T) {
+		h := newLoRainGateway(t, "1")
+		logged := loRainLogged(t)
+		h.frames(wet[0])
+		if text := logged.String(); !strings.Contains(text, "configuration query not sent on "+topic+": "+ingest.ErrNotConnected.Error()) ||
+			strings.Contains(text, "sent once") {
+			t.Errorf("logged %q", text)
+		}
+		h.rows(loRainCounts, `[{"o":1,"d":1,"z":1,"q":0}]`)
+		h.rows(loRainQueryRecords, `[{"n":1}]`)
+		conn := sdi12StartLocal(t, h.b.ingest)
+		h.frames(wet[0], wet[1])
+		expectNone(t, loRainSent(t, h, conn))
+		h.rows(loRainQueryRecords, `[{"n":1}]`)
+	})
+
+	t.Run("another profile or device type", func(t *testing.T) {
+		t.Setenv("CHIRPSTACK_PROFILE_LORAIN", "")
+		h := newLoRainGateway(t, "1")
+		conn := sdi12StartLocal(t, h.b.ingest)
+		message := wet[0].message(t, loRainEUI)
+		message["deviceInfo"].(map[string]any)["deviceProfileName"] = "Dragino LSN50"
+		h.mustHear(loRainMarshal(t, message))
+		daStatements(t, h.b, `UPDATE devices SET type_id='SENSECAP_S2120' WHERE deveui='`+loRainEUI+`'`)
+		h.frames(wet[0])
+		expectNone(t, loRainSent(t, h, conn))
+		h.rows(loRainCounts, `[{"o":0,"d":0,"z":0,"q":0}]`)
+	})
+
+	t.Run("no documented form on FPort 10", func(t *testing.T) {
+		h := newLoRainGateway(t, "1")
+		conn := sdi12StartLocal(t, h.b.ingest)
+		h.frames(loRainFixtures(t)["fport10-unpinned"].Frames[0])
+		expectNone(t, loRainSent(t, h, conn))
+		h.rows(loRainQueryRecords, `[{"n":0}]`)
+	})
+
+	t.Run("without an application id the query is recorded but not sent", func(t *testing.T) {
+		h := newLoRainGateway(t, "1")
+		conn := sdi12StartLocal(t, h.b.ingest)
+		message := wet[0].message(t, loRainEUI)
+		delete(message["deviceInfo"].(map[string]any), "applicationId")
+		h.mustHear(loRainMarshal(t, message))
+		expectNone(t, loRainSent(t, h, conn))
+		h.rows(loRainQueryRecords, `[{"n":1}]`)
 	})
 }

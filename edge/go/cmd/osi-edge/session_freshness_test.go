@@ -257,7 +257,7 @@ func TestSessionFreshnessAdminResetWriteTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(5 * time.Millisecond)
-	mid := historySessionToken(t, 2, "collab")
+	mid := historySessionTokenAt(t, 2, "collab", time.Now().UnixMilli())
 	g.request(t, "GET", "/api/me", mid, "", 200)
 	time.Sleep(5 * time.Millisecond)
 	// A cloud change lands before the local write; the cloud writes its own stamp.
@@ -265,7 +265,7 @@ func TestSessionFreshnessAdminResetWriteTime(t *testing.T) {
 	g.b.historyExec(t, "UPDATE users SET updated_at='"+cloud+"' WHERE id=2")
 	g.request(t, "GET", "/api/me", mid, "", 401)
 	time.Sleep(5 * time.Millisecond)
-	afterCloud := historySessionToken(t, 2, "collab")
+	afterCloud := historySessionTokenAt(t, 2, "collab", time.Now().UnixMilli())
 	g.request(t, "GET", "/api/me", afterCloud, "", 200)
 	time.Sleep(5 * time.Millisecond)
 	if err := g.b.db.withImmediateTx(ctx, func(tx *farmConn) error { return change.apply(ctx, tx) }); err != nil {
@@ -290,7 +290,7 @@ func TestSessionFreshnessCloudWriteTime(t *testing.T) {
 	} {
 		start := time.Now()
 		time.Sleep(5 * time.Millisecond)
-		mid := historySessionToken(t, 2, "collab")
+		mid := historySessionTokenAt(t, 2, "collab", time.Now().UnixMilli())
 		h.request(t, "GET", "/api/me", mid, "", 200)
 		time.Sleep(5 * time.Millisecond)
 		poll := h.poll(cycleAnswer(200, "["+msg+"]"))
@@ -302,7 +302,7 @@ func TestSessionFreshnessCloudWriteTime(t *testing.T) {
 		if stored := jwrDB(t, h.b, "SELECT updated_at FROM users WHERE id=2"); !(stored > jsdate.ISOString(start)) {
 			t.Fatalf("command %d updated_at %s, delivery start %s", i+1, stored, jsdate.ISOString(start))
 		}
-		h.request(t, "GET", "/api/me", historySessionToken(t, 2, "collab"), "", 200)
+		h.request(t, "GET", "/api/me", historySessionTokenAt(t, 2, "collab", time.Now().UnixMilli()), "", 200)
 	}
 }
 
@@ -314,7 +314,7 @@ func TestSessionFreshnessPasswordWriteTime(t *testing.T) {
 	ctx := context.Background()
 	start := timestamp()
 	time.Sleep(5 * time.Millisecond)
-	mid := historySessionToken(t, 1, "farmer")
+	mid := historySessionTokenAt(t, 1, "farmer", time.Now().UnixMilli())
 	checkGate(t, b, http.MethodGet, "/api/me", mid, "", 200, "")
 	time.Sleep(5 * time.Millisecond)
 	user := account{id: 1, username: "farmer", passwordHash: "legacy-plain-pass"}
@@ -331,7 +331,7 @@ func TestSessionFreshnessPasswordWriteTime(t *testing.T) {
 	}
 
 	time.Sleep(5 * time.Millisecond)
-	step := historySessionToken(t, 1, "farmer")
+	step := historySessionTokenAt(t, 1, "farmer", time.Now().UnixMilli())
 	checkGate(t, b, http.MethodGet, "/api/me", step, "", 200, "")
 	time.Sleep(5 * time.Millisecond)
 	user.passwordHash = jwrDB(t, b, "SELECT password_hash FROM users WHERE id=1")
@@ -342,7 +342,7 @@ func TestSessionFreshnessPasswordWriteTime(t *testing.T) {
 	if got := jwrDB(t, b, "SELECT count(*) FROM app_settings WHERE key=?", changeKey(1)); got != "0" {
 		t.Fatal("marker kept after the change")
 	}
-	checkGate(t, b, http.MethodGet, "/api/me", historySessionToken(t, 1, "farmer"), "", 200, "")
+	checkGate(t, b, http.MethodGet, "/api/me", historySessionTokenAt(t, 1, "farmer", time.Now().UnixMilli()), "", 200, "")
 }
 
 // signInGate trims the Latin-1 token before splitting and compares the
@@ -401,8 +401,9 @@ func TestSessionFreshnessThirdSegmentWhitespace(t *testing.T) {
 			}
 			for _, rt := range routes {
 				t.Run(rt.name, func(t *testing.T) {
-					// Gate refuses stale 2-part, trailing-whitespace 2-part, and exact 3-part tokens.
-					for _, auth := range []string{stale, stale + " ", stale + "\t", stale + "\xa0", stale + ".x"} {
+					rawStale := strings.TrimPrefix(stale, "Bearer ")
+					// Gate refuses stale 2-part, trailing-whitespace 2-part, leading-whitespace 3-part, and exact 3-part tokens.
+					for _, auth := range []string{stale, stale + " ", stale + "\t", stale + "\xa0", stale + ".x", "Bearer  " + rawStale + ".x", "Bearer \t" + rawStale + ".x", "Bearer \xa0" + rawStale + ".x"} {
 						w := membershipCall(b, rt.method, rt.path, auth, rt.body)
 						membershipExpect(t, w, 401, unauthorizedResponse)
 					}

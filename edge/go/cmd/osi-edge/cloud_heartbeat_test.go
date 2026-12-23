@@ -77,7 +77,7 @@ func TestHeartbeatPayloadParity(t *testing.T) {
 	if topic != "devices/"+jwrTestGateway+"/heartbeat" {
 		t.Fatal(topic)
 	}
-	want := `{"deviceEui":"` + jwrTestGateway + `","deviceType":"GATEWAY","firmwareVersion":"0.9.0","timestamp":"2026-01-02T12:00:00.000Z","ip":null,` +
+	want := `{"deviceEui":"` + jwrTestGateway + `","deviceType":"GATEWAY","firmwareVersion":"1.0.0","timestamp":"2026-01-02T12:00:00.000Z","ip":null,` +
 		`"cpu_temp_c":52.3,"mem_percent":75,"load_1":0.13,"load_5":0.5,"load_15":1,"fan_available":false,"fan_value":null,` +
 		`"health":{"schema_sig":"0123456789abcdef","sync_linked":true,"sync_pending":2,"sync_oldest_age_s":30,"sync_rejected":0,"sync_rejected_recent":0,` +
 		`"sync_dirty_pending":1,"sync_dirty_rejected":0,"disk_free_pct":null,"errors_total":null,"errors_last_at":null,"crash_count":0,"crash_looping":false,` +

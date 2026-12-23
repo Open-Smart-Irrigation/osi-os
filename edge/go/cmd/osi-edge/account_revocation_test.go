@@ -128,7 +128,7 @@ func TestAccountRevocationExemptions(t *testing.T) {
 			checkGate(t, public, http.MethodPost, "/auth/login", token, "{}", 400, "")
 			checkGate(t, public, http.MethodPost, "/auth/login/", token, "{}", 400, "")
 			checkGate(t, public, http.MethodPost, "/auth/register", token, "{}", 400, "")
-			checkGate(t, public, http.MethodOptions, environmentOptionsTarget, token, "", 204, "")
+			checkGate(t, public, http.MethodOptions, environmentOptionsTarget, token, "", 200, "")
 			checkGate(t, public, http.MethodOptions, "/api/users", token, "", 200, "")
 			// Only the exact public method and path are exempt.
 			checkGate(t, b, http.MethodHead, systemFeaturesPath, token, "", 401, "")

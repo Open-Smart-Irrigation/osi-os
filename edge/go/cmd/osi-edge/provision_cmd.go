@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/chirpstack/chirpstack/api/go/v4/api"
-
 	"osi-edge/internal/provision"
 )
 
@@ -47,45 +45,6 @@ func dispatch(args []string, errOut io.Writer, h dispatchHandlers) int {
 	}
 	fmt.Fprintln(errOut, usageText)
 	return exitUsage
-}
-
-// importLoader is the in-process source of one import's verified evidence: the
-// request and the generated clients for the destination. No production loader
-// exists yet, so the production value below is nil.
-type importLoader func(ctx context.Context) (provision.ImportPreflightRequest, api.ApplicationServiceClient, api.DeviceProfileServiceClient, error)
-
-var productionImportLoader importLoader
-
-var errCoordinatorUnavailable = errors.New("provision: no in-process import coordinator is available")
-
-// importKeyOnly loads the evidence and runs the read-only preflight. It
-// returns the loader's or the preflight's own error, wrapped, for in-process
-// callers; runProvisionImport decides what a terminal may see.
-func importKeyOnly(ctx context.Context, load importLoader) error {
-	if load == nil {
-		return errCoordinatorUnavailable
-	}
-	req, apps, profiles, err := load(ctx)
-	if err != nil {
-		return fmt.Errorf("provision: load import evidence: %w", err)
-	}
-	return provision.RunImportPreflight(ctx, apps, profiles, req)
-}
-
-// runProvisionImport is the terminal face of importKeyOnly: it prints one
-// fixed line, never an error's text or any value, and returns the exit code.
-func runProvisionImport(ctx context.Context, errOut io.Writer, load importLoader) int {
-	err := importKeyOnly(ctx, load)
-	switch {
-	case err == nil:
-		fmt.Fprintln(errOut, "osi-edge provision import-key-only: bindings verified; nothing was imported")
-		return 0
-	case errors.Is(err, errCoordinatorUnavailable):
-		fmt.Fprintln(errOut, "osi-edge provision import-key-only: coordinator unavailable")
-	default:
-		fmt.Fprintln(errOut, "osi-edge provision import-key-only: refused")
-	}
-	return 1
 }
 
 // freshProvider and importProvider supply one run's typed request in process.

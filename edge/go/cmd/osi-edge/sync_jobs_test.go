@@ -51,9 +51,9 @@ func TestCloudTimerCadence(t *testing.T) {
 		}
 	}
 	for name, timer := range timers {
-		// The support worker and the weather provider tick also take the
-		// read lock around their database steps, not their requests.
-		if timer.ownLocks && !strings.Contains(strings.Join(cloudTimers, " "), name) && name != "support-delivery-tick" && name != "weather-provider-tick" {
+		// The support worker, weather provider tick and dendrometer daily run
+		// also take the read lock around their database steps, not their requests.
+		if timer.ownLocks && !strings.Contains(strings.Join(cloudTimers, " "), name) && name != "support-delivery-tick" && name != "weather-provider-tick" && name != dendroDailyCron {
 			t.Errorf("%s takes its own locks but is not a cloud timer", name)
 		}
 	}

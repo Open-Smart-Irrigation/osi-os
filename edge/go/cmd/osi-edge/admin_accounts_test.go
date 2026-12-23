@@ -152,8 +152,11 @@ func TestAdminAccountLastAdmin(t *testing.T) {
 	for _, action := range []string{"role", "disabled"} {
 		t.Run(action, func(t *testing.T) {
 			g := aaFixture(t)
-			// Account writes end sessions issued before them (#876); the pause
-			// keeps the writes in a later millisecond than the fixture tokens.
+			// Account writes end sessions issued before them (#876); issue
+			// real-time tokens after the fixture accounts exist, and pause so
+			// the writes land in a later millisecond.
+			g.admin = historySessionTokenAt(t, 1, "farmer", time.Now().UnixMilli())
+			g.collab = historySessionTokenAt(t, 2, "collab", time.Now().UnixMilli())
 			time.Sleep(5 * time.Millisecond)
 			body, reason := aaRole, "Cannot remove the last enabled admin"
 			if action == "disabled" {

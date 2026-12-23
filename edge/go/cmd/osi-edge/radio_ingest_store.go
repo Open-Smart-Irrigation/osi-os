@@ -84,13 +84,13 @@ func (r *radioIngest) sharedStore(b *backend, installation, gateway string) (*ra
 	return r.store, nil
 }
 
-// close releases radio.db for good, after any use in progress. Call it after
-// the ingest service has stopped.
+// close releases radio.db and the reply client for good, after any use in
+// progress. Call it after the ingest service has stopped.
 func (r *radioIngest) close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.closed = true
-	return r.release()
+	return errors.Join(r.release(), r.closeDownlink())
 }
 
 func (r *radioIngest) release() error {

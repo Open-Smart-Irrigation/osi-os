@@ -11,7 +11,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -55,9 +57,7 @@ type loRainDownlink struct {
 type loRainIngest struct {
 	// pinned is empty on a gateway, so every interval stays unknown.
 	pinned []loRainPinnedBuild
-	// configQuery receives the configuration query after its commit. A gateway
-	// leaves it nil: this backend sends no such downlink, so it records no
-	// query as requested.
+	// configQuery gets the query after its commit; nil plans and records none.
 	configQuery func(loRainDownlink)
 }
 
@@ -491,4 +491,24 @@ func planLoRainConfigQuery(ctx context.Context, tx *farmConn, observation jsvalu
 		return nil, err
 	}
 	return &loRainDownlink{topic: "application/" + application + "/device/" + device + "/command/down", payload: payload}, nil
+}
+
+// newProductionLoRainIngest is a gateway's LoRain ingest. The query bytes are
+// not bench-verified, so it sends the query only with OSI_LORAIN_CONFIG_QUERY=1.
+// Never enable that on a customer gateway before a bench test. Like the flow's
+// mqtt out node, a failed publish neither undoes the recorded query nor fails
+// the uplink, and the query is not sent again.
+func newProductionLoRainIngest(b *backend) *loRainIngest {
+	l := &loRainIngest{}
+	if jsvalue.Trim(os.Getenv("OSI_LORAIN_CONFIG_QUERY")) != "1" {
+		return l
+	}
+	l.configQuery = func(d loRainDownlink) {
+		if err := b.ingest.Publish(d.topic, d.payload); err != nil {
+			log.Printf("lorain-ingest: configuration query not sent on %s: %v", d.topic, err)
+			return
+		}
+		log.Printf("lorain-ingest: configuration query sent once on %s", d.topic)
+	}
+	return l
 }

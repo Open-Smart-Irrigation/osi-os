@@ -73,7 +73,7 @@ func TestJournalResearchStreamReleasesSnapshot(t *testing.T) {
 							t.Errorf("stream abort = %v", got)
 						}
 					}()
-					b.ServeHTTP(w, req)
+					serveJournalRead(b, w, req)
 				}()
 				if rec.Code != http.StatusOK || len(w.writes) != 1 {
 					t.Fatalf("stream status=%d writes=%v", rec.Code, w.writes)
