@@ -1,0 +1,171 @@
+"""An isolated stand-in for OSI Server over HTTPS, for one gateway and one run.
+
+It speaks the REST calls edge/go/cmd/osi-edge makes: account link, bootstrap,
+events, pending commands and command answers. Key, certificate, token and
+passwords are made at run time and are never logged. It listens on the host's
+loopback only; the guest reaches it as https://192.0.2.100 through relay.py.
+"""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import secrets
+import ssl
+import subprocess
+import threading
+import time
+
+ADDRESS = '192.0.2.100'
+URL = f'https://{ADDRESS}'
+MAX_BODY = 32 << 20
+
+
+def make_certificates(folder):
+    """A test authority and a certificate for ADDRESS; (authority PEM, chain file, key file)."""
+    folder = Path(folder)
+    folder.mkdir(mode=0o700)
+    # The guest has no clock chip and no time server, so its date can be old.
+    dates = ['-not_before', '20240101000000Z', '-not_after', '20400101000000Z']
+    new = ['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', *dates]
+    subprocess.run([*new, '-subj', '/CN=OSI gate test authority', '-keyout', folder/'ca.key', '-out', folder/'ca.pem',
+                    '-addext', 'keyUsage=critical,keyCertSign'], check=True, capture_output=True)
+    subprocess.run([*new, '-subj', '/CN=OSI gate test server', '-keyout', folder/'server.key',
+                    '-out', folder/'server.pem', '-CA', folder/'ca.pem', '-CAkey', folder/'ca.key',
+                    '-addext', f'subjectAltName=IP:{ADDRESS}', '-addext', 'basicConstraints=critical,CA:FALSE',
+                    '-addext', 'extendedKeyUsage=serverAuth'], check=True, capture_output=True)
+    (folder/'ca.key').unlink()
+    return (folder/'ca.pem').read_bytes(), folder/'server.pem', folder/'server.key'
+
+
+class CloudServer:
+    username = 'gate-cloud'
+
+    def __init__(self, folder):
+        self.password, self.token = secrets.token_urlsafe(18), secrets.token_urlsafe(32)
+        self.ca_pem, chain, key = make_certificates(folder)
+        self.lock = threading.Lock()
+        self.requests = []       # {'at', 'method', 'path', 'status'}; no bodies, no headers
+        self.links = []          # the link requests without their password
+        self.commands = {}       # id -> command, delivered at every poll until answered
+        self.acks = []           # every answer received, in order
+        self.tls_failures = 0
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(chain, key)
+        cloud = self
+
+        class Server(ThreadingHTTPServer):
+            daemon_threads = True
+
+            def finish_request(self, request, client_address):
+                # In the connection's own thread: a client that never speaks holds up nobody.
+                request.settimeout(60)
+                try:
+                    request = context.wrap_socket(request, server_side=True)
+                except OSError:
+                    with cloud.lock:
+                        cloud.tls_failures += 1
+                    return
+                with request:
+                    self.RequestHandlerClass(request, client_address, self)
+
+            def handle_error(self, request, client_address):
+                pass
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def log_message(self, *args):
+                pass
+
+            def do(self):
+                length = int(self.headers.get('Content-Length') or 0)
+                raw = self.rfile.read(length) if 0 < length <= MAX_BODY else b''
+                try:
+                    body = json.loads(raw) if raw else {}
+                except ValueError:
+                    body = {}
+                path = self.path.partition('?')[0]
+                status, reply = cloud.answer(self.command, path, body, self.headers.get('Authorization'))
+                with cloud.lock:
+                    cloud.requests.append({'at': time.time(), 'method': self.command, 'path': path, 'status': status})
+                data = json.dumps(reply).encode()
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do
+
+        self.httpd = Server(('127.0.0.1', 0), Handler)
+        self.port = self.httpd.server_port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def queue(self, kind, payload):
+        """Leave one command for the gateway; its id."""
+        with self.lock:
+            number = 1000 + len(self.commands) + len(self.acks) + 1
+            self.commands[number] = {'commandId': number, 'commandType': kind, 'payload': payload}
+        return number
+
+    def answers(self, number):
+        with self.lock:
+            return [a for a in self.acks if str(a.get('commandId')) == str(number)]
+
+    def write_log(self, path):
+        with self.lock:
+            Path(path).write_text(json.dumps({'tls_failures': self.tls_failures, 'requests': self.requests},
+                                             indent=1) + '\n')
+
+    def seen(self, method, path):
+        with self.lock:
+            return sum(r['method'] == method and r['path'].endswith(path) and r['status'] == 200 for r in self.requests)
+
+    def answer(self, method, path, body, authorization):
+        if (method, path) == ('POST', '/auth/local-sync'):
+            return self.link(body)
+        if authorization != f'Bearer {self.token}':
+            return 401, {'message': 'not linked'}
+        if method == 'GET' and path.startswith('/api/v1/sync/gateways/') and path.endswith('/pending-commands'):
+            with self.lock:
+                return 200, {'commands': list(self.commands.values())}
+        if method == 'POST' and path.startswith('/api/v1/sync/gateways/') and path.endswith('/command-acks'):
+            return self.acknowledge(body)
+        if (method, path) == ('POST', '/api/v1/sync/edge/bootstrap'):
+            return 200, {'success': True}
+        if (method, path) == ('POST', '/api/v1/sync/edge/events'):
+            return 200, {'results': [{'eventUuid': e.get('eventUuid') or e.get('event_uuid'), 'status': 'APPLIED'}
+                                     for e in body.get('events', []) if isinstance(e, dict)]}
+        return 404, {'message': 'the test server has no such route'}
+
+    def link(self, body):
+        if body.get('username') != self.username or body.get('password') != self.password:
+            return 401, {'message': 'wrong account'}
+        with self.lock:
+            self.links.append({k: v for k, v in body.items() if k != 'password'})
+        return 200, {
+            'username': self.username, 'userId': 7, 'token': self.token,
+            'syncTokenExpiresAt': int((time.time() + 90 * 86400) * 1000),
+            # Shaped like a bcrypt hash; no login in the gates uses it.
+            'offlineVerifier': '$2b$10$' + 'x' * 53, 'offlineVerifierVersion': 2,
+            'installationUuid': body.get('installationUuid'),
+            'mqttPassword': secrets.token_urlsafe(18), 'mqttBrokerUrl': f'wss://{ADDRESS}/mqtt',
+            'claimedDevices': [], 'skippedDevices': [], 'supportedSyncCapabilities': []}
+
+    def acknowledge(self, body):
+        results = []
+        with self.lock:
+            for ack in body.get('acks', []):
+                number = ack.get('commandId')
+                self.acks.append(ack)
+                known = self.commands.pop(int(number), None) if str(number).isdigit() else None
+                again = known is None and sum(str(a.get('commandId')) == str(number) for a in self.acks) > 1
+                results.append({'commandId': number, 'status': 'ACKED' if known or again else 'UNKNOWN'})
+        return 200, {'results': results}

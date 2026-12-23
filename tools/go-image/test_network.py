@@ -1,0 +1,157 @@
+"""The closed emulator network, with the launcher's own bridge command and no guest.
+
+A small program takes the place of the emulator: it gets the network socket
+Guest.launch() would hand to QEMU and speaks Ethernet on it.
+"""
+import json
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+import gatelib
+from gate3_outbound_and_link import capturing
+
+Guest = gatelib.BOARDS['pi5'].guest()
+MAC = bytes.fromhex('020000000001')
+
+
+def checksum(data):
+    data += b'\0' * (len(data) % 2)
+    total = sum(struct.unpack(f'>{len(data) // 2}H', data))
+    while total >> 16:
+        total = (total & 0xffff) + (total >> 16)
+    return ~total & 0xffff
+
+
+class Wire:
+    """QEMU's socket netdev: a length and an Ethernet frame."""
+
+    def __init__(self, fd):
+        self.sock, self.buffer = socket.socket(fileno=fd), b''
+
+    def send(self, target, ether, data):
+        frame = (target + MAC + struct.pack('>H', ether) + data).ljust(60, b'\0')
+        self.sock.sendall(struct.pack('>I', len(frame)) + frame)
+
+    def receive(self, test, seconds=5):
+        self.sock.settimeout(seconds)
+        try:
+            while True:
+                while len(self.buffer) < 4 or len(self.buffer) < 4 + struct.unpack('>I', self.buffer[:4])[0]:
+                    part = self.sock.recv(65536)
+                    if not part:
+                        return None
+                    self.buffer += part
+                size = struct.unpack('>I', self.buffer[:4])[0]
+                frame, self.buffer = self.buffer[4:4 + size], self.buffer[4 + size:]
+                if test(frame):
+                    return frame
+        except TimeoutError:
+            return None
+
+    def ip(self, mac, source, target, proto, data):
+        head = struct.pack('>BBHHHBBH4s4s', 0x45, 0, 20 + len(data), 1, 0, 64, proto, 0,
+                           socket.inet_aton(source), socket.inet_aton(target))
+        self.send(mac, 0x800, head[:10] + struct.pack('>H', checksum(head)) + head[12:] + data)
+
+
+def stand_in(fd):
+    """DHCP offer, then one TCP exchange with the test server's address."""
+    wire, out = Wire(fd), {}
+    boot = struct.pack('>BBBBIHH16s16s192s', 1, 1, 6, 0, 7, 0, 0x8000, b'', MAC, b'')
+    ask = boot + bytes.fromhex('63825363 350101 37020306 ff'.replace(' ', ''))
+    udp = struct.pack('>HHHH', 68, 67, 8 + len(ask), 0) + ask
+    wire.ip(b'\xff' * 6, '0.0.0.0', '255.255.255.255', 17, udp)
+    offer = wire.receive(lambda f: f[12:14] == b'\x08\0' and f[23] == 17 and f[34:38] == b'\0\x43\0\x44')
+    options, at = {}, 14 + 20 + 8 + 240
+    while offer and offer[at] != 255:
+        if offer[at] == 0:
+            at += 1
+            continue
+        options[offer[at]] = offer[at + 2:at + 2 + offer[at + 1]].hex()
+        at += 2 + offer[at + 1]
+    out['offered'] = sorted(options)
+
+    me, server = '192.0.2.15', '192.0.2.100'
+    wire.send(b'\xff' * 6, 0x806, struct.pack('>HHBBH6s4s6s4s', 1, 0x800, 6, 4, 1, MAC, socket.inet_aton(me),
+                                              b'', socket.inet_aton(server)))
+    reply = wire.receive(lambda f: f[12:14] == b'\x08\x06' and f[20:22] == b'\0\x02')
+    out['server_on_wire'] = bool(reply)
+    mac = reply[22:28] if reply else b'\xff' * 6
+
+    def tcp(target, port, flags, seq, ack, data=b''):
+        body = struct.pack('>HHIIBBHHH', 40000 + port, port, seq, ack, 0x50, flags, 64000, 0, 0) + data
+        pseudo = socket.inet_aton(me) + socket.inet_aton(target) + struct.pack('>BBH', 0, 6, len(body))
+        body = body[:16] + struct.pack('>H', checksum(pseudo + body)) + body[18:]
+        wire.ip(mac, me, target, 6, body)
+
+    def answer(flags):
+        return wire.receive(lambda f: f[12:14] == b'\x08\0' and f[23] == 6 and f[47] & flags == flags, 8)
+
+    tcp(server, 443, 2, 100, 0)
+    syn = answer(0x12)
+    out['connected'] = bool(syn)
+    if syn:
+        ack = struct.unpack_from('>I', syn, 38)[0] + 1
+        tcp(server, 443, 0x10, 101, ack)
+        tcp(server, 443, 0x18, 101, ack, b'hello\n')
+        data = answer(0x18)
+        size = struct.unpack_from('>H', data, 16)[0] - 40 if data else 0
+        out['answer'] = data[54:54 + size].decode() if data else None
+    # Beyond the closed network the emulator itself refuses: a reset, never an opened connection.
+    tcp('198.51.100.9', 80, 2, 100, 0)
+    reply = wire.receive(lambda f: f[12:14] == b'\x08\0' and f[23] == 6
+                         and f[26:30] == socket.inet_aton('198.51.100.9'), 3)
+    out['outside'] = 'reset' if reply and reply[47] & 0x16 == 0x14 else reply and reply[47]
+    print('RESULT ' + json.dumps(out), flush=True)
+
+
+class StandIn(Guest):
+    def __init__(self, work):
+        self.work = self.receipts = Path(work)
+        self.qemu, self.ram, self.upgrade, self.private, self.direct_io = 'none', 1, None, False, False
+        self.process = self.bridge = self.radio = None
+        self.boots, self.port = 0, gatelib.free_port()
+        (self.work/'cmdline.txt').write_text('')
+
+    def qemu_args(self, wire_fd, disk, cmdline, inspection):
+        return [sys.executable, __file__, 'stand-in', '-nic', f'socket,fd={wire_fd}']
+
+
+@unittest.skipUnless(shutil.which('qemu-system-x86_64'), 'no QEMU for the bridge')
+class ClosedNetwork(unittest.TestCase):
+    def test_network(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder, socket.create_server(('127.0.0.1', 0)) as server:
+            def echo():
+                peer, _ = server.accept()
+                with peer:
+                    peer.sendall(b'got ' + peer.recv(100))
+                    peer.recv(100)
+            threading.Thread(target=echo, daemon=True).start()
+            vm = capturing(StandIn)(folder)
+            vm.reach(server.getsockname()[1])
+            vm.launch()
+            try:
+                out = json.loads(vm.expect(rb'RESULT (.*?)\r?\n', 40).group(1))
+            finally:
+                errors = (vm.work/'bridge.stderr').read_text()
+                vm.stop()
+        self.assertEqual([e for e in errors.splitlines() if 'hub 0 with no nics' not in e], [])
+        # The reason for give_network(): no router (3) and no resolver (6) in the offer.
+        self.assertNotIn(3, out['offered'])
+        self.assertNotIn(6, out['offered'])
+        self.assertIn(1, out['offered'])
+        self.assertEqual((out['connected'], out['answer'], out['outside']), (True, 'got hello\n', 'reset'))
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['stand-in']:
+        stand_in(int(next(a for a in sys.argv if a.startswith('socket,')).rpartition('=')[2]))
+    else:
+        unittest.main()
