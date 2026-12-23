@@ -637,6 +637,13 @@ INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,fire_at,duration_minut
 NOT_DUE = "UPDATE valve_schedules SET enabled=0 WHERE kind='WEEKLY'; DELETE FROM valve_schedules WHERE kind='ONCE';"
 # 05:30 weekly, 05:45 once and 06:00 daily in Zurich, then the same after the second boot.
 HELD_CLOCKS = (('2027-01-11 04:29:', '2027-01-11 04:44:', '2027-01-11 04:59:'), ('2027-01-12 04:29:', '2027-01-12 04:59:'))
+# After the confirmation the gateway itself opens the valve once: port 2, 0x41 and the minutes. Weekly times do not show
+# that, because the real program stores them in the valve and only sets the valve's clock (port 12).
+ONCE_AGAIN = f"""UPDATE valve_schedules SET enabled=1 WHERE kind='WEEKLY';
+INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,fire_at,duration_minutes,timezone,once_state,enabled)
+ VALUES('{farm.uid(509)}','{farm.VALVE}','ONCE','2027-01-13T04:30:00.000Z',10,'Europe/Zurich','PENDING',1);"""
+OPENINGS = 'SELECT count(*) FROM valve_actuation_expectations'
+ONCE_TICK_SECONDS = 75      # valve-once-tick runs every minute
 SOON = """t=$(( ($(date +%s) + 95) / 60 * 60 )); echo "$(TZ=CET-1CEST,M3.5.0,M10.5.0/3 date -d "@$t" +%H:%M)"
 date -u -d "@$t" +%Y-%m-%dT%H:%M:00.000Z; echo $(( t - $(date +%s) ))"""
 
@@ -654,7 +661,7 @@ def make_due(b, vm, clocks):
     write_sql(vm, 'due soon', f"UPDATE valve_schedules SET start_time='{local}' WHERE kind='WEEKLY'; "
               f"UPDATE valve_schedules SET fire_at='{instant}' WHERE kind='ONCE'")
     guest.synchronize(vm)
-    return lambda: time.sleep(int(wait) + b.CROSS + 30)
+    return lambda: time.sleep(int(wait) + ONCE_TICK_SECONDS)
 
 
 # Everything in the farm database apart from the samples of the fan safety timer.
@@ -717,22 +724,21 @@ def held_day(b):
             raise NotJudged('no dashboard server after the confirmation')
         b.gate.check('control: after the confirmation it asks the server for commands', gatelib.poll(
             lambda: [r for r in cloud.received if 'pending-commands' in r['path']], b.CLOUD_SECONDS))
-        write_sql(vm, 'the weekly time again', "UPDATE valve_schedules SET enabled=1 WHERE kind='WEEKLY'")
-        if b.real_service:
-            time.sleep(VALVE_CLOCK_SECONDS)
-        before = guest.farm_counts(vm)
+        write_sql(vm, 'work for after the confirmation', ONCE_AGAIN)
+        before = int(sql(vm, 'openings', OPENINGS))
         make_due(b, vm, ('2027-01-13 04:29:',))()
-        traces = lambda: [c for a, c in zip(guest.farm_counts(vm), before)       # noqa: E731
-                          if a != c and a.startswith(('valve_act', 'queue', 'command'))]
-        b.gate.check('control: after the confirmation the weekly time leaves a trace', gatelib.poll(traces, b.CROSS + 60, 3))
+        b.gate.check('control: after the confirmation the due time opens the valve once', gatelib.poll(
+            lambda: int(sql(vm, 'openings', OPENINGS)) == before + 1, b.CROSS + 60, 3))
         radio_ready(b, vm)
         valve = device(farm.VALVE, 1)
         gate6.tune_in(vm, [valve])
-        for _ in range(3):
+        opened = lambda: [f for f in valve.frames if f[1] == 2 and f[2].startswith('41')]        # noqa: E731
+        for _ in range(6):                  # one frame per uplink, and the valve's clock is set first
             valve.send(gate6.STREGA)
-            if valve.listen(b.WINDOW):
+            valve.listen(b.WINDOW)
+            if opened():
                 break
-        b.gate.check('control: after the confirmation the valve gets a frame', valve.frames, valve.frames)
+        b.gate.check('control: after the confirmation the valve gets the opening', opened(), valve.frames)
 
 
 @row('18')
