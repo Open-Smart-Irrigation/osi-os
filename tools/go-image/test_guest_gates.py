@@ -335,17 +335,34 @@ class Gate2(Case):
 
 # ---- gate 3
 
-def ip4(source, target, proto, data):
-    return (b'\x02' * 12 + b'\x08\0' + struct.pack('>BBHHHBBH4s4s', 0x45, 0, 20 + len(data), 1, 0, 64, proto, 0,
-                                                   socket.inet_aton(source), socket.inet_aton(target)) + data)
+GUEST_MAC, SLIRP_MAC = b'\x02\0\0\0\0\1', bytes.fromhex('5255c0000202')
+
+
+def ether(kind, data, source=GUEST_MAC):
+    return SLIRP_MAC + source + struct.pack('>H', kind) + data
+
+
+def ip4(source, target, proto, data, mac=GUEST_MAC):
+    return ether(0x800, struct.pack('>BBHHHBBH4s4s', 0x45, 0, 20 + len(data), 1, 0, 64, proto, 0,
+                                    socket.inet_aton(source), socket.inet_aton(target)) + data, mac)
+
+
+def ip6(target, proto, data, options=b''):
+    return ether(0x86dd, struct.pack('>IHBB', 6 << 28, len(options + data), 0 if options else proto, 1)
+                 + socket.inet_pton(socket.AF_INET6, 'fe80::1') + socket.inet_pton(socket.AF_INET6, target)
+                 + options + data)
 
 
 def udp(source, target, port, data=b'', source_port=5000):
     return ip4(source, target, 17, struct.pack('>HHHH', source_port, port, 8 + len(data), 0) + data)
 
 
-def tcp(source, target, port, flags):
-    return ip4(source, target, 6, struct.pack('>HHIIBBHHH', 5000, port, 1, 0, 0x50, flags, 100, 0, 0))
+def tcp(source, target, port, flags, mac=GUEST_MAC):
+    return ip4(source, target, 6, struct.pack('>HHIIBBHHH', 5000, port, 1, 0, 0x50, flags, 100, 0, 0), mac)
+
+
+def arp(target):
+    return ether(0x806, bytes(24) + socket.inet_aton(target) + bytes(18))
 
 
 def lookup(name, target='192.0.2.3'):
@@ -354,9 +371,11 @@ def lookup(name, target='192.0.2.3'):
 
 
 ME = '192.0.2.15'
-QUIET = [udp('0.0.0.0', '255.255.255.255', 67), lookup('0.openwrt.pool.ntp.org'), udp(ME, '203.0.113.5', 123),
-         b'\xff' * 12 + b'\x08\x06' + bytes(46), udp(ME, '224.0.0.251', 5353), tcp(ME, '192.0.2.2', 50000, 0x12),
-         tcp('192.0.2.2', ME, 1880, 2)]
+NTP = b'\x23' + bytes(47)
+QUIET = [udp('0.0.0.0', '255.255.255.255', 67, source_port=68), lookup('0.openwrt.pool.ntp.org'), arp('192.0.2.2'),
+         tcp(ME, '192.0.2.2', 50000, 0x12), tcp('192.0.2.2', ME, 1880, 2, SLIRP_MAC), ip4(ME, '224.0.0.22', 2, bytes(16)),
+         ip6('ff02::16', 58, b'\x8f' + bytes(27), b'\x3a\0' + bytes(6)), ip6('ff02::2', 58, b'\x85' + bytes(7)),
+         ip6('ff02::1:2', 17, struct.pack('>HHHH', 546, 547, 8, 0)), udp(ME, '203.0.113.5', 123, NTP)]
 CONTROL = [tcp(ME, gate3.CONTROL_ADDRESS, 80, 2), lookup(gate3.CONTROL_NAME)]
 
 
@@ -385,20 +404,32 @@ class Gate3(Case):
         self.assertIn('without a weather location and without a pending support request', gate3.SCOPE)
 
     def test_every_call_is_red(self):
+        syn = tcp(ME, '203.0.113.7', 443, 2)
         calls = {
             'name': lookup('log.example.com'), 'name elsewhere': lookup('0.openwrt.pool.ntp.org.example', '203.0.113.1'),
-            'TCP': tcp(ME, '203.0.113.7', 443, 2), 'UDP': udp(ME, '203.0.113.7', 3478),
+            'Tailscale log server': lookup('log.tailscale.com'),
+            'time server name at another resolver': lookup('0.openwrt.pool.ntp.org', '203.0.113.1'),
+            'TCP': syn, 'UDP': udp(ME, '203.0.113.7', 3478), 'TCP without a start': tcp(ME, '203.0.113.7', 443, 0x18),
+            'NTP to a server nobody named': udp(ME, '203.0.113.7', 123, NTP),
+            'no NTP to a time server': udp(ME, '203.0.113.5', 123, b'not an NTP packet'),
             'router': udp(ME, '192.0.2.2', 5351), 'ping': ip4(ME, '203.0.113.7', 1, b'\x08' + bytes(7)),
-            'neighbour': tcp(ME, '192.0.2.100', 443, 2),
-            'IPv6': b'\x02' * 12 + b'\x86\xdd' + struct.pack('>IHBB', 6 << 28, 20, 6, 64)
-                    + bytes.fromhex('fe80' + '0' * 27 + '1') + bytes.fromhex('20010db8' + '0' * 23 + '1')
-                    + struct.pack('>HHIIBBHHH', 1, 443, 1, 0, 0x50, 2, 1, 0, 0),
+            'neighbour': tcp(ME, '192.0.2.100', 443, 2), 'announcement': udp(ME, '239.255.255.250', 1900),
+            'ARP': arp('203.0.113.7'), 'VLAN': ether(0x8100, b'\0\1' + syn[12:]), 'half a frame': syn[:30],
+            'address of the emulator': tcp('192.0.2.2', '203.0.113.7', 443, 2),
+            'IPv6': ip6('2001:db8::1', 6, struct.pack('>HHIIBBHHH', 1, 443, 1, 0, 0x50, 2, 1, 0, 0)),
+            'IPv6 ping': ip6('2001:db8::1', 58, b'\x80' + bytes(7)),
         }
         for name, frame in calls.items():
             with self.subTest(name):
                 self.assertEqual(self.outbound([frame]), 1)
-        self.assertEqual(self.outbound(first_boot=[calls['TCP']]), 1)
+            with self.subTest(name, when='during the control'):
+                self.assertEqual(self.outbound(control=[*CONTROL, frame]), 1)
+                self.assertIn('boot 2, during the control: ', self.result['checks'][0]['detail'])
+        self.assertEqual(self.outbound(first_boot=[syn]), 1)
         self.assertIn('boot 1: TCP connection to 203.0.113.7:443', self.result['checks'][0]['detail'])
+        # The deliberate calls are excused during the control alone, and only exactly as they are.
+        self.assertEqual(self.outbound(CONTROL[:1]), 1)
+        self.assertEqual(self.outbound(control=[*CONTROL, tcp(ME, gate3.CONTROL_ADDRESS, 443, 2)]), 1)
 
     def test_a_blind_capture_is_no_pass(self):
         self.assertEqual(self.outbound(control=[]), 2)
@@ -430,27 +461,51 @@ class Gate3(Case):
                     return reply.status, json.loads(reply.read())
             gateway = f'/api/v1/sync/gateways/{EUI}'
 
-            def request(_):
+            linked = {}
+
+            def request(script):
+                """osi-edge's link: the server name and password come from the gate's own request."""
+                body = sent_body(script)
+                if body['serverUrl'] != cloud_server.URL:
+                    return '400\n{}'
                 try:
                     status, reply = call('POST', '/auth/local-sync', {
-                        'username': cloud.username, 'password': cloud.password, 'gatewayDeviceEui': EUI,
+                        'username': body['username'], 'password': body['password'], 'gatewayDeviceEui': EUI,
                         'installationUuid': UUID})
                 except ssl.SSLError as error:
                     return f'502\n{error.reason}'
+                linked.update(reply)
                 call('GET', gateway + '/pending-commands')
                 return f'{status}\n'
 
+            def server_login(script):
+                """login.go, linkedPasswordMatches: the password against the verifier the server sent."""
+                body, verifier = sent_body(script), linked.get('offlineVerifier', '')
+                good = (body['username'] == gate2.USER and linked.get('offlineVerifierVersion') == 2 and
+                        cloud_server.bcrypt(cloud_server.verifier_subject(body['password'], UUID), verifier) == verifier)
+                return '200\nkept' if good else '401\n'
+
+            zone, done = {}, []
+
+            def add_zone(script):
+                zone['name'] = sent_body(script)['name']
+                return '201\n{}'
+
             def polled(_):
-                """The next poll and answer; what the command did is the zone's new name."""
+                """The next poll and answer: rename the zone the command names."""
                 command = call('GET', gateway + '/pending-commands')[1]['commands'][0]
+                payload = command['payload']
+                if (payload['zone_uuid'], payload['gateway_device_eui']) == (ZONE, EUI):
+                    zone['name'] = payload['values']['name']
+                done.append(command['commandId'])
                 for result in (client or [('ACKED', 'APPLIED')]):
                     call('POST', gateway + '/command-acks', {'acks': [
                         {'commandId': command['commandId'], 'status': result[0], 'result': result[1]}]})
-                return command['payload']['values']['name']
             vm = StandInGuest({'link': request, 'link untrusted': request, 'path to test server': '404',
-                               'gateway eui': EUI, 'api up': '', 'login': '200\nkept', 'zone': '201\n{}',
-                               'zone ids': f'{UUID} {UUID}', 'zone name': 'Renamed by the cloud', 'after answer': '',
-                               'ledger': '1/0'} | changes, self.dir)
+                               'gateway eui': EUI, 'api up': '', 'login': server_login, 'zone': add_zone,
+                               'zone ids': lambda s: f'{ZONE} {UUID}' if sent_sql(s).endswith(f"z.name='{zone['name']}'") else '',
+                               'zone name': lambda s: zone['name'] if ZONE in s else '', 'after answer': '',
+                               'ledger': lambda s: f'{sum(str(n) in s for n in done)}/0'} | changes, self.dir)
 
             real = gatelib.poll
 
@@ -459,7 +514,7 @@ class Gate3(Case):
                     polled(None)
                 return real(test, min(seconds, 1), 0.1)
             with mock.patch.object(gatelib, 'poll', poll):
-                self.gate(lambda g: (gate3.link if trust else gate3.refused)(g, vm, cloud, *(['pw'] if trust else [])))
+                self.gate(lambda g: (gate3.link if trust else gate3.refused)(g, vm, cloud))
             cloud.write_log(self.dir/'log.json')
             log = (self.dir/'log.json').read_text()
             for secret in (cloud.password, cloud.token):
@@ -468,7 +523,7 @@ class Gate3(Case):
 
     def test_link_and_command(self):
         self.assertEqual(self.link(), 0, self.result)
-        self.assertEqual(len(self.result['checks']), 6)
+        self.assertEqual(len(self.result['checks']), 7)
 
     def test_link_failures_are_red(self):
         for name, run in {
@@ -482,6 +537,31 @@ class Gate3(Case):
                 'answer not settled': lambda: self.link(**{'ledger': '1/1'})}.items():
             with self.subTest(name):
                 self.assertEqual(run(), 1, self.result)
+
+    def test_login_after_the_link_needs_a_real_verifier(self):
+        name = 'the account logs in with its server password after the link'
+        with mock.patch.object(cloud_server, 'offline_verifier', lambda *a: '$2b$10$' + 'x' * 53):
+            self.assertEqual((self.link(), self.red), (1, [name]))
+        # The verifier of another installation, and one without the installation.
+        for subject in (lambda p, i: f'{p}::{ZONE}', lambda p, i: p):
+            with mock.patch.object(cloud_server, 'offline_verifier',
+                                   lambda p, i, s=subject: cloud_server.bcrypt(s(p, i), '$2b$10$' + 'a' * 21 + 'u')):
+                self.assertEqual((self.link(), self.red), (1, [name]))
+
+    def test_verifier_against_the_reference_values(self):
+        """The values edge/go/internal/auth is tested with, made by bcryptjs."""
+        reference = json.loads((gatelib.REPO/'edge/vectors/bcrypt.vectors.json').read_text())
+        hashes = [v for v in reference['hash'] if v['expect']['ok'] and isinstance(v['password'], str) and '\0' not in v['password']
+                  and v['salt'].startswith(('$2a$', '$2b$'))]
+        subjects = [v for v in reference['verifierSubject'] if v['version'] == 2 and v['expect']['ok']
+                    and isinstance(v['password'], str)]
+        self.assertGreater(min(len(hashes), len(subjects) + 1), 1)
+        for v in hashes:
+            self.assertEqual(cloud_server.bcrypt(v['password'], v['salt']), v['expect']['hash'])
+        for v in subjects:
+            self.assertEqual(cloud_server.verifier_subject(v['password'], v['installationUuid']), v['expect']['subject'])
+        made = cloud_server.offline_verifier('pw', UUID.upper())
+        self.assertEqual((len(made), cloud_server.bcrypt(f'pw::{UUID}', made)), (60, made))
 
     def test_unknown_certificate(self):
         self.assertEqual(self.link(trust=False), 0, self.result)
@@ -518,7 +598,8 @@ class Scripts(Case):
         with cloud_server.CloudServer(self.dir/'server') as cloud:
             cloud.password = """it's "odd" $HOME \\ é"""
             base = f'https://127.0.0.1:{cloud.port}'
-            body = {'username': cloud.username, 'password': cloud.password, 'gatewayDeviceEui': EUI}
+            body = {'username': cloud.username, 'password': cloud.password, 'gatewayDeviceEui': EUI,
+                    'installationUuid': UUID}
             self.assertEqual(gatelib.http(vm, 'a', 'POST', '/auth/local-sync', body, base=base, keep='token'),
                              (200, 'kept'))
             path = f'/api/v1/sync/gateways/{EUI}/pending-commands'
@@ -554,20 +635,28 @@ class Scripts(Case):
                                       ('chirpstack-concentratord', 'chirpstack-mqtt-forwarder', 'chirpstack')])
 
     def test_certificate_exchange(self):
-        """The exchanged program differs in one certificate, which verifies the test server."""
+        """The copy differs in one certificate, which verifies the test server; the shipped file is untouched."""
         import test_offline
         roots = (gatelib.REPO/gate3.ROOTS).read_bytes()
         program = b'\x7fELF' + os.urandom(5000) + roots + os.urandom(5000)
         root = self.dir/'rootfs'
         test_offline.write(root, 'usr/bin/osi-edge', program, 0o755)
         test_offline.make_image(root, self.dir/'image')
-        vm = HostShell(self.dir, **{'/usr/bin/osi-edge': root/'usr/bin/osi-edge', '/etc/init.d/osi-edge restart': 'true',
-                                    'http://127.0.0.1:1880/api/me': 'x'})
+        copy = self.dir/'osi-edge.GATE-TEST-CERTIFICATE'
+        vm = HostShell(self.dir, **{gate3.TEST_BINARY: copy, '/usr/bin/osi-edge': root/'usr/bin/osi-edge',
+                                    '/etc/init.d/osi-edge restart': 'true', 'http://127.0.0.1:1880/api/me': 'x'})
         vm.tool('curl', 'printf 401\n')
+        vm.tool('mount', f'echo "$@" >>{self.dir}/mounts\n')
         with cloud_server.CloudServer(self.dir/'server') as cloud:
-            self.gate(lambda g: gate3.trust(g, vm, cloud, gatelib.REPO))
-            self.assertEqual((self.open, len(self.result['deviations'])), ([], 1))
-            new = (root/'usr/bin/osi-edge').read_bytes()
+            self.gate(lambda g: (g.check('refusal', True), gate3.trust(g, vm, cloud, gatelib.REPO)))
+            self.assertEqual((self.open, self.result['exit'], self.result['deviations']), ([], 0, []))
+            self.assertEqual([a['kind'] for a in self.result['allowed_changes']], ['agreed'])
+            self.assertEqual((self.dir/'mounts').read_text(), f'--bind {copy} {root}/usr/bin/osi-edge\n')
+            new = copy.read_bytes()
+            self.assertEqual((root/'usr/bin/osi-edge').read_bytes(), program)
+            facts = self.result['facts']
+            self.assertEqual([facts['osi-edge as shipped, SHA-256'], facts['osi-edge with the test certificate, SHA-256']],
+                             [hashlib.sha256(p).hexdigest() for p in (program, new)])
             self.assertEqual(len(new), len(program))
             certificates = new[5004:5004 + len(roots)]
             self.assertEqual(certificates.count(b'-----BEGIN CERT'), roots.count(b'-----BEGIN CERT'))
@@ -575,6 +664,19 @@ class Scripts(Case):
             with socket.create_connection(('127.0.0.1', cloud.port), 5) as plain, \
                     context.wrap_socket(plain, server_hostname=cloud_server.ADDRESS) as tls:
                 self.assertEqual(tls.getpeercert()['subjectAltName'], (('IP Address', cloud_server.ADDRESS),))
+
+            # A byte that changes elsewhere, a program other than the image's, a certificate at another place.
+            vm.tool('dd', f'/usr/bin/dd "$@"; printf X | /usr/bin/dd of={copy} bs=1 seek=9 conv=notrunc\n')
+            self.gate(lambda g: gate3.trust(g, vm, cloud, gatelib.REPO))
+            self.assertIn('not the one intended', self.open[0])
+            (vm.folder/'bin/dd').unlink()
+            (root/'usr/bin/osi-edge').write_bytes(program[:-1] + b'\0')
+            self.gate(lambda g: gate3.trust(g, vm, cloud, gatelib.REPO))
+            self.assertIn('not the one intended', self.open[0])
+            (root/'usr/bin/osi-edge').write_bytes(program)
+            vm.tool('cmp', 'echo 9 1 2; echo 5100 1 2\n')
+            self.gate(lambda g: gate3.trust(g, vm, cloud, gatelib.REPO))
+            self.assertIn('outside the certificate', self.open[0])
 
 
 if __name__ == '__main__':
