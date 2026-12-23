@@ -420,7 +420,8 @@ class FaultCase(CutCase):
         self.vm.answers['keep log'] = (0, 'a line')
         real = self.vm.command
         self.vm.command = lambda shell, *a, **k: real(shell.replace('/etc/init.d/', f'{root}/bin/init-'), *a, **k)
-        for name, value in (('RETURN_SECONDS', 1), ('WATCH_SECONDS', 2), ('BROKER_DELAY', 2)):
+        # The guest counts whole seconds, so a bound can be up to one second shorter.
+        for name, value in (('RETURN_SECONDS', 4), ('WATCH_SECONDS', 4), ('BROKER_DELAY', 3)):
             self.patch(gate7, name, value)
 
     def procd(self, **rules):
@@ -431,7 +432,7 @@ class FaultCase(CutCase):
 
 class FiveKills(FaultCase):
     BACK = 'five kills: osi-edge comes back after every kill'
-    STAYS = 'five kills: the last process stays up and answers for 2 s'
+    STAYS = 'five kills: the last process stays up and answers for 4 s'
 
     def test_pass(self):
         keeper = self.procd()

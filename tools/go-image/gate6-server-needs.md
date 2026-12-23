@@ -21,7 +21,7 @@ Gate 5 uses the same class to see the requests of the eight cloud timers.
 
 | Request | Answer |
 |---|---|
-| `POST /auth/local-sync` | the link reply of `CloudServer`, with `mqttBrokerUrl` set to `mqtt://127.0.0.1:1883`, so that heartbeats reach the guest's own broker and gate 5 can read them |
+| `POST /auth/local-sync` | the link reply of `CloudServer`, with `mqttBrokerUrl` set to `mqtt://127.0.0.1:1883`, so that heartbeats reach the guest's own broker and gate 5 can read them. `offlineVerifier` must fit the server's password: osi-edge checks every later login against it |
 | `GET /api/v1/sync/gateways/<EUI>/pending-commands` | `{"commands": [...]}`: every queued command at every poll, also after its answer: `CutServer` answers `command-acks` itself, because `acknowledge()` takes the command away |
 | `POST /api/v1/sync/gateways/<EUI>/command-acks` | `{"results": [{"commandId", "status": "ACKED"}]}`, or 503 while answers are refused |
 | `POST /api/v1/sync/edge/events` | `{"results": [{"eventUuid", "status": "APPLIED"}]}`, or no reply while the path is held |
