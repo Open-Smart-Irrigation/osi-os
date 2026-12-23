@@ -37,9 +37,9 @@ def capturing(base):
             if args.count(plain) != 1:
                 raise NotJudged('the launcher does not name its network card the way the capture expects')
             args[args.index(plain)] = f'socket,id=osinet,fd={wire_fd}'
-            return [*args, '-object', f'filter-dump,id=osicap,netdev=osinet,file={self.capture()}']
+            return [*args, '-object', f'filter-dump,id=osicap,netdev=osinet,file={self.net_capture()}']
 
-        def capture(self, boot=None):
+        def net_capture(self, boot=None):
             return self.work/f'net-{boot or self.boots}.pcap'
 
         def reach(self, port):
@@ -84,15 +84,15 @@ def outbound(gate, vm, seconds):
     ask(vm, 'watch', f'sleep {seconds}', seconds + 300)
     gate.fact('seconds watched after the dashboard server answered', seconds)
 
-    before = len(capture.frames(vm.capture()))
+    before = len(capture.frames(vm.net_capture()))
     # The proof that the capture sees what it is there to see.
     ask(vm, 'outbound control', f'curl -s -m 4 http://{CONTROL_ADDRESS}/ ; curl -s -m 8 http://{CONTROL_NAME}/', 60)
-    control = capture.sent(vm.capture(), names, first=before)
+    control = capture.sent(vm.net_capture(), names, first=before)
     if not all(control['outbound'].pop(call, 0) for call in CONTROL_CALLS):
         raise NotJudged(f'the capture missed the deliberate calls: {sorted(control["outbound"])}')
 
     # Every frame of every boot counts, but for those deliberate calls during the control.
-    seen = [(boot, capture.sent(vm.capture(boot), names, last=before if boot == vm.boots else None))
+    seen = [(boot, capture.sent(vm.net_capture(boot), names, last=before if boot == vm.boots else None))
             for boot in range(1, vm.boots + 1)] + [(f'{vm.boots}, during the control', control)]
     found, timed = {}, {}
     for boot, kinds in seen:
@@ -101,7 +101,7 @@ def outbound(gate, vm, seconds):
         for text, n in kinds['time'].items():
             timed[text] = timed.get(text, 0) + n
     for boot in range(1, vm.boots + 1):
-        gate.keep(vm.capture(boot))
+        gate.keep(vm.net_capture(boot))
     gate.fact('time sync attempts', timed)
     gate.check('the unlinked gateway tries to reach nothing but its time servers', not found,
                '; '.join(f'{text} ({n}x)' for text, n in sorted(found.items())[:12]))

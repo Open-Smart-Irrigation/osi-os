@@ -311,12 +311,12 @@ def radio_region(board, profile_region='EU868'):
     return profile_region if profile_region in board.radio_regions else board.radio_regions[0]
 
 
-def start_guest(gate, args, cls=None):
-    work = gate.out/'guest'
+def start_guest(gate, args, cls=None, work='guest', **options):
+    work = gate.out/work
     qemu = args.qemu or gate.board.qemu
     if not qemu.is_file():
         raise NotJudged(f'no emulator at {qemu}')
-    vm = (cls or gate.board.guest())(work, gate.image, qemu, args.ram)
+    vm = (cls or gate.board.guest())(work, gate.image, qemu, args.ram, **options)
     gate.keep(work)
     return vm
 

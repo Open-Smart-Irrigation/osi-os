@@ -19,6 +19,7 @@ GATES = (
     ('1', 'zero-Node', 'gate1_zero_node.py', True),
     ('sheet', 'card sheet names (extra)', 'check_card_sheet.py', False),
     ('2', 'fresh boot', 'gate2_fresh_boot.py', True),
+    ('cards', 'card sizes (extra)', 'check_card_sizes.py', False),
     ('3', 'outbound and link', 'gate3_outbound_and_link.py', True),
     ('4', 'card import', 'gate4_card_import.py', True),
     ('5', 'real timers', 'gate5_timers.py', True),

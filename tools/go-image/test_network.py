@@ -150,7 +150,10 @@ class ClosedNetwork(unittest.TestCase):
             finally:
                 errors = (vm.work/'bridge.stderr').read_text()
                 vm.stop()
+                console = (vm.work/'qemu-1.serial').read_text()
         self.assertEqual([e for e in errors.splitlines() if 'hub 0 with no nics' not in e], [])
+        # The capture must not take the place of the launcher's console log.
+        self.assertIn('RESULT', console)
         # The reason for give_network(): no router (3) and no resolver (6) in the offer.
         self.assertNotIn(3, out['offered'])
         self.assertNotIn(6, out['offered'])

@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 import capture
+import check_card_sizes
 import cloud_server
 import gate2_fresh_boot as gate2
 import gate3_outbound_and_link as gate3
@@ -116,7 +117,7 @@ class StandInGuest:
         if self.after:
             self.after(self)
 
-    def capture(self, boot=None):
+    def net_capture(self, boot=None):
         return self.work/f'net-{boot or self.boots}.pcap'
 
 
@@ -333,6 +334,75 @@ class Gate2(Case):
         self.assertEqual(self.uplink(region='EU868', window='persistent log unreadable'), 2)
 
 
+class CardSizes(Case):
+    """Each guest gets a real sparse card file of its size; the guest's own numbers follow from it."""
+    END, START = 12_960_399_360, 1 << 29
+
+    def cards(self, end=END, break_card=None, small=None):
+        self.sizes, self.guests = [], []
+
+        def start(folder, size):
+            work = self.dir/f'{self.runs}-{folder}'
+            work.mkdir()
+            with (work/'sd.img').open('wb') as card:
+                card.truncate(size)
+            part = size - self.START
+            answers = {'growth state': '/etc/osi-rootfs-grow.partitioned', 'api up': '',
+                       'storage': f'{size // 512} {self.START // 512} {part // 512} {part * 95 // 102400}',
+                       'small storage': 'mmcblk0', 'small messages': 'mmcblk0: p2 size beyond EOD, truncated',
+                       'small page': '200'}
+            answers |= (break_card if size == check_card_sizes.SOLD_AS_16 else small if size < end else None) or {}
+            self.sizes.append(size)
+            self.guests.append(StandInGuest(answers, work))
+            return self.guests[-1]
+
+        def first_boot(vm):
+            if 'dies' in vm.answers:
+                raise vm.answers['dies']
+            vm.boots += 1
+            return True
+        self.gate(lambda g: check_card_sizes.judge(g, start, end, first_boot))
+        return self.result['exit']
+
+    def test_good_cards_pass(self):
+        self.assertEqual(self.cards(), 0, self.result)
+        self.assertEqual(self.sizes, [12_960_923_648, 15_499_526_144, 7_999_586_304])
+        self.assertTrue(all(size % check_card_sizes.STEP == 0 for size in self.sizes))
+        self.assertIn('no proof for real cards', self.result['allowed_changes'][0]['text'])
+        self.assertIn('nothing the user sees says', self.result['findings'][0])
+        self.assertEqual([p for p in self.dir.glob('*guest-*/sd.img')], [])
+
+    def test_faults_on_a_good_card_are_red(self):
+        size = check_card_sizes.SOLD_AS_16 // 512
+        for name, change in {
+                'card not used up': {'storage': f'{size} 1048576 {(12 << 21)} {11 << 20}'},
+                'marker missing': {'growth state': '/etc/osi-rootfs-grow-needs-resize'},
+                'no dashboard': {'api up': (1, '')}}.items():
+            with self.subTest(name):
+                self.assertEqual(self.cards(break_card=change), 1)
+                self.assertTrue(all(r.startswith('sold as 16 GB') for r in self.red), self.red)
+
+    def test_a_small_card_is_described_and_not_judged(self):
+        self.assertEqual(self.cards(small={'dies': TimeoutError('guest serial timed out')}), 0)
+        self.assertIn('does not get through the first boot', self.result['findings'][0])
+        self.assertEqual(self.cards(small={'api up': (1, '')}), 0)
+        self.assertIn('the dashboard does not open', self.result['findings'][0])
+        self.assertEqual(len(self.red), 0)
+
+    def test_sizes_that_do_not_fit_the_image(self):
+        for end in (16 << 30, 7 << 30, self.END + 512):
+            self.assertEqual(self.cards(end=end), 2)
+            self.assertEqual(self.sizes, [])
+
+    def test_the_need_is_read_from_the_image(self):
+        import test_offline
+        root = self.dir/'rootfs'
+        test_offline.write(root, 'etc/x')
+        test_offline.make_image(root, self.dir/'image')
+        blocks = (self.dir/'image').stat().st_size
+        self.assertEqual(check_card_sizes.needed(self.dir/'image', self.dir), -(-blocks // 512) * 512)
+
+
 # ---- gate 3
 
 GUEST_MAC, SLIRP_MAC = b'\x02\0\0\0\0\1', bytes.fromhex('5255c0000202')
@@ -392,9 +462,9 @@ class Gate3(Case):
         vm = StandInGuest({'clean state': '0/0/0', 'time servers': TIME, 'watch': '',
                            'default route': 'default via 192.0.2.2'} | changes, self.dir)
         vm.boots = 2
-        pcap(vm.capture(1), [*QUIET, *first_boot])
-        pcap(vm.capture(2), [*QUIET, *traffic])
-        vm.answers['outbound control'] = lambda _: pcap(vm.capture(2), control, 'ab') or ''
+        pcap(vm.net_capture(1), [*QUIET, *first_boot])
+        pcap(vm.net_capture(2), [*QUIET, *traffic])
+        vm.answers['outbound control'] = lambda _: pcap(vm.net_capture(2), control, 'ab') or ''
         self.gate(lambda g: gate3.outbound(g, vm, 1))
         return self.result['exit']
 
