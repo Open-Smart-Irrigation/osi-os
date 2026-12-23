@@ -43,10 +43,13 @@ func TestEnvParityWithNodeRed(t *testing.T) {
 	bootstrap := readRepoFile(t, "../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/chirpstack-bootstrap.js")
 	envFile := jsObjectKeys(t, bootstrap, "const envVars = {")
 
-	edgeOwn := map[string]bool{"OSI_EDGE_DB": true, "OSI_EDGE_HTTP_ADDR": true, "OSI_EDGE_MQTT_URL": true}
+	edgeOwn := map[string]bool{"OSI_EDGE_DB": true, "OSI_EDGE_HTTP_ADDR": true, "OSI_EDGE_MQTT_URL": true,
+		// node-red.init writes these two to flows_cred.json instead.
+		"AGROSCOPE_MQTT_USERNAME": true, "AGROSCOPE_MQTT_PASSWORD": true}
 	unsetOnDevice := map[string]string{
 		"OSI_EDGE_GUI_DIR":                 "optional static root override; the device uses /usr/lib/node-red/gui by default",
 		"OSI_EDGE_EVENT_TRACE":             "paired host harness seam in the eventtrace build",
+		"OSI_LORAIN_CONFIG_QUERY":          "opt-in for LoRain FPort 2 configuration query; unset on a device in 0.9 too",
 		"OSI_TRACE_CLOCK_FILE":             "paired host clock in the eventtrace build",
 		"OSI_EDGE_TEST_HOOKS":              "T1 harness seam",
 		"OSI_EDGE_TEST_NONCE":              "T1 harness seam",

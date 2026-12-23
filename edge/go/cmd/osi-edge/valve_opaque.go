@@ -10,6 +10,9 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
+// loadValveControl reads the stored conditional control. Text that is not
+// JSON, or not a JSON object, is store.js parseControl's
+// conditional_control_malformed; the parser's own message never leaves here.
 func loadValveControl(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *farmRow
 }, eui string) (jsvalue.Value, error) {
@@ -18,7 +21,11 @@ func loadValveControl(ctx context.Context, q interface {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return jsvalue.Value{}, err
 	}
-	return valveStoredJSON(raw.String)
+	control, err := valveStoredJSON(raw.String)
+	if err != nil {
+		return jsvalue.Value{}, errPlanControlMalformed
+	}
+	return control, nil
 }
 
 func writeValveControl(ctx context.Context, tx *farmTx, eui string, control jsvalue.Value) error {

@@ -155,16 +155,12 @@ func (c unclaimCommand) commit(ctx context.Context, b *backend, held map[string]
 		}
 	} else {
 		code := "detach_not_applied"
-		result, reason = "FAILED_RETRYABLE", "lifecycle_retryable"
+		result, reason = "FAILED_RETRYABLE", lifecycleRetryReason(failure)
 		var refusal *scheduleError
-		var drift *membershipDrift
 		if errors.As(failure, &refusal) && refusal.status >= 400 && refusal.status < 500 && refusal.code != "membership_drift" {
 			result, reason, code = "REJECTED_PERMANENT", refusal.code, refusal.code
 		} else {
 			held = nil
-			if errors.As(failure, &drift) {
-				reason = "affected valve membership changed; retry lifecycle operation"
-			}
 		}
 		raw.Set(p("valveCleanup", c.cleanup(jsvalue.Value{}, code)))
 	}

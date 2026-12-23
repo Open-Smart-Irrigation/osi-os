@@ -58,11 +58,11 @@ func TestSystemFeaturesHistoryRouterFallthrough(t *testing.T) {
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			historyCheck(t, historyRequest(b, tc.method, tc.path, ""), http.StatusUnauthorized, `{"error":"Unauthorized"}`)
-			unknown := historySignedToken(`{"userId":424242,"username":"ghost"}`)
+			unknown := historySignedToken(`{"iat":4102444800000,"userId":424242,"username":"ghost"}`)
 			checkSignInRefusal(t, historyRequest(b, tc.method, tc.path, unknown))
-			renamed := historySignedToken(`{"userId":1,"username":"ghost"}`)
+			renamed := historySignedToken(`{"iat":4102444800000,"userId":1,"username":"ghost"}`)
 			historyCheck(t, historyRequest(b, tc.method, tc.path, renamed), http.StatusForbidden, `{"error":"forbidden"}`)
-			enabled := historySignedToken(`{"userId":1,"username":"farmer"}`)
+			enabled := historySignedToken(`{"iat":4102444800000,"userId":1,"username":"farmer"}`)
 			historyCheck(t, historyRequest(b, tc.method, tc.path, enabled), http.StatusNotFound, `{"error":"History endpoint not found"}`)
 		})
 	}

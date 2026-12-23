@@ -67,6 +67,9 @@ func (c localDelivery) applyScoped(ctx context.Context, tx *farmConn) (jsvalue.V
 	return ack, nil
 }
 
+// user stamps users.updated_at with the write time, as the shipped module does
+// inside its transaction: c.stamp is taken before the writer locks, and a
+// session issued while the delivery waits must end too (#876).
 func (c localDelivery) user(ctx context.Context, tx *farmConn, s *scopeDecision) error {
 	var role string
 	var disabled sql.NullString
@@ -94,7 +97,7 @@ func (c localDelivery) user(ctx context.Context, tx *farmConn, s *scopeDecision)
 		if !s.matches(c.base) {
 			return nil
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE users SET password_hash=?,username=username,sync_version=?,updated_at=? WHERE user_uuid=?", password, c.base+1, c.stamp, c.key)
+		_, err = tx.ExecContext(ctx, "UPDATE users SET password_hash=?,username=username,sync_version=?,updated_at=? WHERE user_uuid=?", password, c.base+1, timestamp(), c.key)
 		return err
 	}
 	if upperTrim(dispatchText(r.Get("gateway_device_eui"))) != c.gateway {
@@ -137,7 +140,7 @@ func (c localDelivery) user(ctx context.Context, tx *farmConn, s *scopeDecision)
 		password = text
 	}
 	if exists {
-		_, err = tx.ExecContext(ctx, `UPDATE users SET username=?,role=?,disabled_at=?,sync_version=?,password_hash=COALESCE(?,password_hash),updated_at=? WHERE user_uuid=?`, name, next, off, c.base+1, password, c.stamp, c.key)
+		_, err = tx.ExecContext(ctx, `UPDATE users SET username=?,role=?,disabled_at=?,sync_version=?,password_hash=COALESCE(?,password_hash),updated_at=? WHERE user_uuid=?`, name, next, off, c.base+1, password, timestamp(), c.key)
 	} else {
 		if password == nil {
 			s.reason = "New scoped user requires password_hash"

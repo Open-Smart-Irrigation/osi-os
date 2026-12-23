@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"os"
 	"testing"
-	"time"
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/jsvalue"
@@ -48,7 +47,7 @@ func TestGatewayLocationRead(t *testing.T) {
 		}
 		return "Bearer " + signed
 	}
-	now := time.Now().UnixMilli()
+	now := testSessionIssuedAt()
 	owner := token(501, "location-owner", now)
 	wrongName := token(501, "unmatched", now)
 	expired := token(501, "location-owner", 0)

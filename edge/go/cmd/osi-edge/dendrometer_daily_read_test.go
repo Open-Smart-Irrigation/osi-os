@@ -172,7 +172,7 @@ func TestDendrometerDailyBearer(t *testing.T) {
 				{"", 401, `{"error":"Unauthorized"}`},
 				{"bearer abc.def", 401, `{"error":"Unauthorized"}`},
 				{"Bearer abc.def", 401, `{"error":"Invalid token"}`},
-				{historySignedToken(`{"userId":"1","username":["farmer"],"exp":"nan"}`), 200, `[]`},
+				{historySignedToken(`{"iat":4102444800000,"userId":"1","username":["farmer"],"exp":"nan"}`), 200, `[]`},
 			} {
 				dailyCheck(t, historyRequest(b, http.MethodGet, dailyOwnedPath, tc.auth), tc.status, tc.body)
 			}

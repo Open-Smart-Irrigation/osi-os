@@ -18,7 +18,7 @@ const passwordStepResponse = `{"code":"password_change_required","message":"Set 
 func issuePasswordStep(t *testing.T, secret string, now time.Time) string {
 	t.Helper()
 	claims := jsvalue.Obj(jsvalue.Property("mustChangePassword", jsvalue.Bool(true)))
-	token, err := auth.Issue(secret, jsvalue.Num(1), jsvalue.Str("farmer"), claims, now.UnixMilli())
+	token, err := auth.Issue(secret, jsvalue.Num(1), jsvalue.Str("farmer"), claims, now.Add(time.Hour).UnixMilli())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,11 +83,15 @@ func TestPasswordStepChecksExpiryBeforeWriter(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := &backend{}
+			token := tc.token
 			if tc.code == http.StatusForbidden {
-				// The step refusal follows the account check.
+				// The step refusal follows the account check. Issue the
+				// session after the account row exists: its updated_at is
+				// the insert second, and an earlier iat would be stale.
 				b = newHistoryWorkspacesBackend(t, "1")
+				token = issuePasswordStep(t, historyTestSecret, time.Now())
 			}
-			w := callPasswordStepWithWriterHeld(t, b, http.MethodPut, "/api/system/settings", tc.token, "{")
+			w := callPasswordStepWithWriterHeld(t, b, http.MethodPut, "/api/system/settings", token, "{")
 			if w.Code != tc.code || w.Body.String() != tc.body ||
 				w.Header().Get("Content-Type") != "application/json; charset=utf-8" ||
 				w.Header().Get("Access-Control-Allow-Origin") != "" {

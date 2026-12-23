@@ -874,8 +874,8 @@ func TestGoOnlyPackaging(t *testing.T) {
 	if !strings.Contains(recipe, "database/migrations/ordered/CHECKSUMS.json") || !strings.Contains(recipe, "$(1)"+farmReleaseManifestPath) {
 		t.Errorf("the package recipe does not stage the 0.9 manifest at %s", farmReleaseManifestPath)
 	}
-	if !strings.Contains(initScript, "procd_set_param respawn 60 5 2") {
-		t.Error("the init script no longer bounds the runtime's retries")
+	if !strings.Contains(initScript, "procd_set_param respawn 3600 5 -1") {
+		t.Error("the init script no longer lets procd restart the runtime without limit")
 	}
 	if _, err := os.Lstat("../../../package/files/usr/sbin/osi-backend"); !errors.Is(err, fs.ErrNotExist) {
 		t.Error("the backend selector is still a package file")

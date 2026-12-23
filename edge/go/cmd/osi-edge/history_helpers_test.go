@@ -76,9 +76,22 @@ func historySignedToken(payload string) string {
 	return "Bearer " + part + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+// testSessionIssuedAt returns an iat one hour ahead of wall clock so tests
+// that seed users with DEFAULT CURRENT_TIMESTAMP cannot race a 1-second clock
+// step against #876 session freshness. Tests that specifically exercise
+// freshness or clock boundaries pass an explicit timestamp instead.
+func testSessionIssuedAt() int64 {
+	return time.Now().Add(time.Hour).UnixMilli()
+}
+
 func historySessionToken(t *testing.T, userID float64, username string) string {
 	t.Helper()
-	token, err := auth.Issue(historyTestSecret, jsvalue.Num(userID), jsvalue.Str(username), jsvalue.Obj(), time.Now().UnixMilli())
+	return historySessionTokenAt(t, userID, username, testSessionIssuedAt())
+}
+
+func historySessionTokenAt(t *testing.T, userID float64, username string, issuedAt int64) string {
+	t.Helper()
+	token, err := auth.Issue(historyTestSecret, jsvalue.Num(userID), jsvalue.Str(username), jsvalue.Obj(), issuedAt)
 	if err != nil {
 		t.Fatal(err)
 	}

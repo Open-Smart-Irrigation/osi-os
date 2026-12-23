@@ -33,7 +33,11 @@ func init() {
 }
 
 func (b *backend) getJournalResearchPackage(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
-	b.serveJournalResearch(w, r, journalResearchPackagePath, "application/zip", ".zip", (*journalResearch).writePackage)
+	b.serveJournalResearchPackage(w, r, false)
+}
+
+func (b *backend) serveJournalResearchPackage(w http.ResponseWriter, r *http.Request, userSurface bool) {
+	b.serveJournalResearch(w, r, userSurface, journalResearchPackagePath, "application/zip", ".zip", (*journalResearch).writePackage)
 }
 
 type journalPackageWalk func(func(jsvalue.Value) error) error

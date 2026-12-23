@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/jsvalue"
@@ -143,7 +142,7 @@ func (h deviceSensorHarness) bearer(user string) string {
 		return "Bearer forged.signature"
 	}
 	token, err := auth.Issue(deviceSensorSecret, jsvalue.Num(float64(deviceSensorUsers[user])), jsvalue.Str(user),
-		jsvalue.Obj(), time.Now().UnixMilli())
+		jsvalue.Obj(), testSessionIssuedAt())
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -330,7 +329,7 @@ func TestDeviceSensorSoftDeletedDevice(t *testing.T) {
 // A validly signed token whose username cannot become a string throws in each
 // copy of verifyBearer, and each copy answers in its own envelope.
 func TestDeviceSensorTokenFaults(t *testing.T) {
-	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"userId":1,"username":{"toString":1}}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"iat":4102444800000,"userId":1,"username":{"toString":1}}`))
 	mac := hmac.New(sha256.New, []byte(deviceSensorSecret))
 	mac.Write([]byte(payload))
 	authorization := "Bearer " + payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
@@ -405,12 +404,7 @@ func TestDeviceSensorReferenceTree(t *testing.T) {
 		h.flagEvent(deviceSensorSoil, "is_reference_tree", step.value, version)
 	}
 
-	w := h.send(http.MethodOptions, "", "/api/devices/"+deviceSensorSoil+"/reference-tree", "", "")
-	if w.Code != 204 || w.Body.Len() != 0 || w.Header().Get("Access-Control-Allow-Origin") != "*" ||
-		w.Header().Get("Access-Control-Allow-Methods") != "GET,PUT,POST,DELETE,OPTIONS" ||
-		w.Header().Get("Access-Control-Allow-Headers") != "Authorization,Content-Type" {
-		t.Fatalf("preflight = %d %q %v", w.Code, w.Body, w.Header())
-	}
+	wantAllow(t, h.send(http.MethodOptions, "", "/api/devices/"+deviceSensorSoil+"/reference-tree", "", ""), "PUT")
 }
 
 var (

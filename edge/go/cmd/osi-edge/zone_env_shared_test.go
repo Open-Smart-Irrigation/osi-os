@@ -6,11 +6,11 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 )
 
 const (
@@ -21,16 +21,25 @@ const (
 		"water":{"observedAt":"2026-06-15T11:58:00Z","waterNeededTodayMm":9}}}]`
 )
 
-// zoneSharedTestBackend is zone 1 with a gateway, linked to server, with a fake
-// transport that gives every request the same answer. The zone has no
+// zoneSharedTestBackend is zone 1 with a gateway, linked to server as the
+// current cloud peer, with a fake transport that gives every request the same
+// answer. The zone has no
 // coordinates, so no weather request reaches the fake.
 func zoneSharedTestBackend(t *testing.T, server string, status int, body string) (*backend, *zoneForecastFake) {
 	t.Helper()
 	b := zoneEnvTestBackend(t, "0")
+	cfEnv(t)
+	t.Setenv("OSI_EDGE_DATA_ROOT", t.TempDir())
+	t.Setenv("DEVICE_EUI", jwrTestGateway)
+	t.Setenv("DEVICE_EUI_CONFIDENCE", "high")
 	zoneEnvTestExec(t, b,
 		`UPDATE irrigation_zones SET gateway_device_eui='0016c001f1000001' WHERE id=1`,
 		`UPDATE users SET auth_mode='server', server_url='`+server+`',
-			server_sync_token='`+zoneSharedTestToken+`' WHERE id=1`)
+			server_sync_token='`+zoneSharedTestToken+`', server_linked_at='2026-01-02' WHERE id=1`,
+		`INSERT INTO installation_identity(singleton_id,installation_uuid,current_gateway_device_eui,created_at,updated_at)
+			VALUES(1,'`+grantAdmin+`','`+jwrTestGateway+`','a','a')`,
+		`INSERT INTO sync_link_state(peer_node,linked,server_url,cloud_user_id,gateway_device_eui,installation_uuid,updated_at)
+			VALUES('cloud',1,'`+server+`','42','`+jwrTestGateway+`','`+grantAdmin+`','a')`)
 	fake := &zoneForecastFake{answer: func(*http.Request) (int, string, error) { return status, body, nil }}
 	b.forecastHTTP = fake
 	return b, fake
@@ -67,14 +76,6 @@ func zoneSharedTestLog(t *testing.T) *bytes.Buffer {
 
 func TestZoneSharedRequestSelectionAndUpsert(t *testing.T) {
 	b, fake := zoneSharedTestBackend(t, "https://cloud.invalid/base/", 200, zoneSharedTestBundle)
-	answer := fake.answer
-	fake.answer = func(r *http.Request) (int, string, error) {
-		deadline, ok := r.Context().Deadline()
-		if left := time.Until(deadline); !ok || left > 5*time.Second || left < 4*time.Second {
-			t.Errorf("request deadline %v (%v), want 5s", left, ok)
-		}
-		return answer(r)
-	}
 	zoneSharedTestCache(t, b, "2026-06-15T08:00:00Z")
 
 	zoneEnvTestWant(t, zoneEnvTestSummary(t, b), map[string]string{
@@ -182,7 +183,7 @@ func TestZoneSharedRequestFailureUsesCache(t *testing.T) {
 		"status":   func(*http.Request) (int, string, error) { return 500, zoneSharedTestToken, nil },
 		"redirect": func(*http.Request) (int, string, error) { return 302, "", nil },
 		"json":     func(*http.Request) (int, string, error) { return 200, "[" + zoneSharedTestToken, nil },
-		"size":     func(*http.Request) (int, string, error) { return 200, strings.Repeat(" ", zoneForecastMaxBody+1), nil },
+		"size":     func(*http.Request) (int, string, error) { return 200, strings.Repeat(" ", forecastMaxBody+1), nil },
 		"transport": func(*http.Request) (int, string, error) {
 			return 0, "", errors.New("dial failed with " + zoneSharedTestToken)
 		},
@@ -228,7 +229,7 @@ func TestZoneSharedEndpointRule(t *testing.T) {
 		"https://cloud.invalid/%zz":      0,
 	} {
 		t.Run(strings.ReplaceAll(server, "/", "_"), func(t *testing.T) {
-			zoneSharedTestLog(t)
+			output := zoneSharedTestLog(t)
 			b, fake := zoneSharedTestBackend(t, server, 200, "[]")
 			zoneSharedTestCache(t, b, "2026-06-15T11:30:00Z")
 			mode := `"shared_server_stale"`
@@ -239,7 +240,119 @@ func TestZoneSharedEndpointRule(t *testing.T) {
 			if len(fake.requests) != requests {
 				t.Errorf("requests = %d, want %d", len(fake.requests), requests)
 			}
+			// The peer is current in every case: the address alone refuses.
+			if refused := strings.Contains(output.String(), "shared bundle failed: "+errForecastRequest.Error()); refused != (requests == 0) {
+				t.Errorf("log %q", output.String())
+			}
 		})
+	}
+}
+
+// The token leaves only for the session account's own server, and only while
+// that account is the current cloud peer (calibrationPeer) and no account or
+// identity change is active or pending. The other account and the environment
+// name servers and tokens of their own throughout.
+func TestZoneSharedPeerRule(t *testing.T) {
+	const other = `UPDATE users SET auth_mode='server', server_url='https://other.invalid',
+		server_sync_token='synthetic-other-token', server_linked_at='%s' WHERE id=2`
+	pending := func(path string) func(*testing.T, *backend) {
+		return func(t *testing.T, _ *backend) { writeFixture(t, imagePath(path), []byte("{}")) }
+	}
+	for name, c := range map[string]struct {
+		statement string
+		prepare   func(*testing.T, *backend)
+		sent      bool
+	}{
+		"current peer":         {sent: true},
+		"older second account": {statement: fmt.Sprintf(other, "2026-01-01"), sent: true},
+		"newer second account": {statement: fmt.Sprintf(other, "2026-01-03")},
+		"newer account, same token": {statement: `UPDATE users SET auth_mode='server', server_url='https://cloud.invalid',
+			server_sync_token='` + zoneSharedTestToken + `', server_linked_at='2026-01-03' WHERE id=2`},
+		"link state unlinked":       {statement: `UPDATE sync_link_state SET linked=0`},
+		"link state other server":   {statement: `UPDATE sync_link_state SET server_url='https://other.invalid'`},
+		"other cloud user":          {statement: `UPDATE users SET cloud_user_id='43' WHERE id=1`},
+		"other installation":        {statement: `UPDATE sync_link_state SET installation_uuid='bbbbbbbb-1111-4111-8111-111111111111'`},
+		"previous gateway identity": {statement: `UPDATE installation_identity SET current_gateway_device_eui='0016C001F1000002'`},
+		"provisional identity":      {prepare: func(t *testing.T, _ *backend) { t.Setenv("DEVICE_EUI_CONFIDENCE", "provisional") }},
+		"no MQTT password":          {prepare: func(t *testing.T, _ *backend) { t.Setenv("DEVICE_MQTT_PASSWORD", " ") }},
+		"account journal":           {prepare: pending(accountJournalPath)},
+		"identity restart":          {prepare: pending(statsRestartPath)},
+		"account change active": {prepare: func(_ *testing.T, b *backend) {
+			b.accountChanges = &accountChanges{}
+			b.accountChanges.active.Store(true)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			output := zoneSharedTestLog(t)
+			b, fake := zoneSharedTestBackend(t, "https://cloud.invalid", 200, zoneSharedTestBundle)
+			t.Setenv("CLOUD_SERVER_URL", "https://env.invalid")
+			t.Setenv("CLOUD_SYNC_TOKEN", "synthetic-env-token")
+			zoneSharedTestCache(t, b, "2026-06-15T11:30:00Z")
+			if c.statement != "" {
+				zoneEnvTestExec(t, b, c.statement)
+			}
+			if c.prepare != nil {
+				c.prepare(t, b)
+			}
+			before := zoneSharedTestRow(t, b)
+			want := map[string]string{"display.mode": `"shared_server"`, "zoneName": `"Fetched"`}
+			if !c.sent {
+				// Served as after a failed request: the account stays linked.
+				want = map[string]string{"display.mode": `"shared_server_stale"`, "zoneName": `"Cached"`}
+			}
+			zoneEnvTestWant(t, zoneEnvTestSummary(t, b), want)
+			if !c.sent {
+				if len(fake.requests) != 0 || zoneSharedTestRow(t, b) != before {
+					t.Fatalf("requests = %d, row %s", len(fake.requests), zoneSharedTestRow(t, b))
+				}
+			} else if len(fake.requests) != 1 || fake.requests[0].URL.Host != "cloud.invalid" ||
+				fake.requests[0].Header.Get("Authorization") != "Bearer "+zoneSharedTestToken {
+				t.Fatal("the request is not bound to the account's own server and token")
+			}
+			if strings.Contains(output.String(), "synthetic-") {
+				t.Errorf("log carries a token: %q", output.String())
+			}
+		})
+	}
+}
+
+// A link read before the account row changed is not the peer.
+func TestZoneSharedPeerNeedsTheStoredCredentials(t *testing.T) {
+	b, _ := zoneSharedTestBackend(t, "https://cloud.invalid/", 200, "[]")
+	for link, want := range map[zoneEnvLink]error{
+		{1, "https://cloud.invalid", zoneSharedTestToken}:  nil,
+		{1, "https://cloud.invalid", "synthetic-previous"}: errCalibrationPeerStale,
+		{1, "https://other.invalid", zoneSharedTestToken}:  errCalibrationPeerStale,
+		{2, "https://cloud.invalid", zoneSharedTestToken}:  errCalibrationPeerStale,
+	} {
+		if _, err := b.zoneEnvPeer(t.Context(), link); err != want {
+			t.Errorf("account %v at %s: %v, want %v", link.user, link.server, err, want)
+		}
+	}
+}
+
+// An answer that arrives after the link changed is neither stored nor served.
+func TestZoneSharedPeerChangeDuringRequest(t *testing.T) {
+	for _, change := range []string{
+		`UPDATE users SET server_sync_token='synthetic-rotated' WHERE id=1`,
+		`UPDATE sync_link_state SET linked=0`,
+		`UPDATE users SET auth_mode='server', server_url='https://other.invalid', server_sync_token='x', server_linked_at='2026-01-03' WHERE id=2`,
+	} {
+		output := zoneSharedTestLog(t)
+		b, fake := zoneSharedTestBackend(t, "https://cloud.invalid", 200, zoneSharedTestBundle)
+		answer := fake.answer
+		fake.answer = func(r *http.Request) (int, string, error) {
+			zoneEnvTestExec(t, b, change)
+			return answer(r)
+		}
+		zoneEnvTestWant(t, zoneEnvTestSummary(t, b), map[string]string{
+			"display.mode": `"local_fallback"`, "display.fallbackReasonCode": `"bundle_unavailable"`, "zoneName": `"Field"`})
+		if row := zoneSharedTestRow(t, b); len(fake.requests) != 1 || row != "" {
+			t.Errorf("%s: requests = %d, stored %s", change, len(fake.requests), row)
+		}
+		if !strings.Contains(output.String(), "shared bundle failed: status=none reason=peer_changed") {
+			t.Errorf("%s: log %q", change, output.String())
+		}
 	}
 }
 

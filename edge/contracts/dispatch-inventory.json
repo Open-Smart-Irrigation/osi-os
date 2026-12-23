@@ -4527,11 +4527,12 @@
         "cloud-mqtt",
         "file-write",
         "history",
+        "local-mqtt",
         "outbox",
         "process-start",
         "provision"
       ],
-      "boundary": "Process start; cloud broker connect; one-time session secret refresh; boot data statements of sync-init-fn (outbox and history rows through triggers); first-boot ChirpStack provisioning (osi-edge provision fresh).",
+      "boundary": "Process start; cloud broker connect; one-time session secret refresh; boot data statements of sync-init-fn (outbox and history rows through triggers); first-boot ChirpStack provisioning (osi-edge provision fresh); the LoRain configuration query hook (OSI_LORAIN_CONFIG_QUERY=1, local-mqtt) and optional Agroscope forwarder (AGROSCOPE_FORWARD_ENABLED).",
       "checks": [
         {
           "probe": "sh:edge/package/test/osi-edge-init.test.sh#osi-edge init tests: PASS",
@@ -4642,6 +4643,30 @@
             }
           ],
           "note": "UCI write at its exec site (part 2). 0.9 runs uci set per key, then uci commit; Go runs one uci batch of the 13 keys, then uci commit, and reads them back. The stock probes drive the batch through the FreshUCI seam (a fake): 13 keys in one batch, no apply on a converged repeat, stop on failure. The LocalUCI exec itself runs only in c3_bindings_test.go (build tag c3integration), outside the stock seal."
+        },
+        {
+          "id": "lorain-config-query",
+          "what": "The LoRain configuration query (FPort 2) goes to the local broker once per gauge, after the uplink's commit, and only with OSI_LORAIN_CONFIG_QUERY=1; a failed publish is logged, not rolled back or repeated",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-rain/index.js:1076",
+          "jsExcerpt": "configQuery = buildLoRainConfigQueryDownlink({ applicationId: uplink.applicationId",
+          "go": "edge/go/cmd/osi-edge/lorain.go:507",
+          "goExcerpt": "b.ingest.Publish(d.topic, d.payload)",
+          "order": 8,
+          "effect": "local-mqtt",
+          "probe": "go:edge/go/cmd/osi-edge#TestLoRainConfigQueryPublish",
+          "status": "ok",
+          "note": "Listed at startup because main wires the hook (newProductionLoRainIngest); the scan does not follow the func field that the lorain uplink calls. Probe is a Go unit test that reads the PUBLISH on the broker socket."
+        },
+        {
+          "id": "agroscope-connection",
+          "what": "The Agroscope broker connection and its sender start only when forwarding is enabled",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:11656",
+          "jsExcerpt": "const enabled = String(env.get('AGROSCOPE_FORWARD_ENABLED')",
+          "go": "edge/go/cmd/osi-edge/agroscope_forward.go:49",
+          "goExcerpt": "func newAgroscopeForward(",
+          "order": 9,
+          "probe": "go:edge/go/cmd/osi-edge#TestAgroscopeEnabledValues",
+          "status": "ok"
         }
       ]
     },
@@ -5652,7 +5677,7 @@
           "what": "The lifecycle binding's retired and live schedule lists are sorted with lifecycleScheduleSort (a stable String.prototype.localeCompare sort): of two schedule_uuid equal but for case the lower-case one comes first",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:94",
           "jsExcerpt": "function lifecycleScheduleSort(a, b) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:305",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:314",
           "goExcerpt": "const order = \" ORDER BY schedule_uuid COLLATE NOCASE, schedule_uuid DESC\"",
           "order": 6,
           "probe": "edge/harness/scenarios/r5-conn-lifecycle-case.json#managed-pause",
@@ -5661,7 +5686,7 @@
           "note": "COLLATE NOCASE alone left a case-only pair in table order (base RED: the upper-case uuid first). Since the mutation triage the lists are sorted as ICU's localeCompare: ignorable NUL and BOM, punctuation before digits, digits before letters (probe r6-mut-lifecycle-collation). Since the ICU parity task the comparator is internal/jscollate (the gateway's small ICU 75.1, CLDR 45 root: radical-stroke Han, Unicode 15.1 symbols, canonical equivalence; probe r7-icu-lifecycle-collation, RED with golang.org/x/text/collate). Two ids that collate equal keep the SQL order, where Node-RED keeps its query's row order.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:563",
+              "at": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:572",
               "excerpt": "func lifecycleScheduleSort(rows []jsvalue.Value) {"
             }
           ]
@@ -5671,7 +5696,7 @@
           "what": "lifecycleScheduleSort's localeCompare order for schedule_uuid text outside the UUID alphabet (a leading NUL, punctuation, digits against letters)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:94",
           "jsExcerpt": "function lifecycleScheduleSort(a, b) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:563",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:572",
           "goExcerpt": "func lifecycleScheduleSort(rows []jsvalue.Value) {",
           "probe": "edge/harness/scenarios/r6-mut-lifecycle-collation.json#managed-pause",
           "finding": "mutation-triage-lifecycle-collation",
@@ -6689,7 +6714,7 @@
       "entry": {
         "kind": "http",
         "name": "DELETE /api/account-link",
-        "go": "edge/go/cmd/osi-edge/account_unlink.go:45",
+        "go": "edge/go/cmd/osi-edge/account_unlink.go:39",
         "goExcerpt": "func (b *backend) unlinkAccount("
       },
       "effects": [
@@ -6706,7 +6731,7 @@
           "what": "With OSI_SCOPED_ACCESS=1 the admin guard decides (403 Forbidden, code forbidden)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:5353",
           "jsExcerpt": "account-unlink admin guard: helpers unavailable: ",
-          "go": "edge/go/cmd/osi-edge/account_unlink.go:60",
+          "go": "edge/go/cmd/osi-edge/account_unlink.go:54",
           "goExcerpt": "if problem := b.gatewayLocationAdmin(ctx, session); problem != nil {",
           "order": 1,
           "note": "Probe (part 2): Go unit test(s); no T1 scenario step reaches this entry point."
@@ -6722,7 +6747,7 @@
           "what": "With the flag off the caller row and admin count decide; a caller that may not unlink gets 403",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:689",
           "jsExcerpt": "if (!scoped && !unlinkPermitted(caller)) {",
-          "go": "edge/go/cmd/osi-edge/account_unlink.go:98",
+          "go": "edge/go/cmd/osi-edge/account_unlink.go:92",
           "goExcerpt": "if !found || !user.canUnlink(false) {",
           "order": 2,
           "note": "Probe (part 2): Go unit test(s); no T1 scenario step reaches this entry point."
@@ -6735,7 +6760,7 @@
           "what": "Every account row gives up its link (one UPDATE users), sync_link_state is cleared and cloud history dirty keys are dropped; local passwords stay",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper/index.js:706",
           "jsExcerpt": "\"UPDATE users SET auth_mode = 'local', server_username = NULL",
-          "go": "edge/go/cmd/osi-edge/account_unlink.go:122",
+          "go": "edge/go/cmd/osi-edge/account_unlink.go:116",
           "goExcerpt": "func disconnectGateway(",
           "order": 3,
           "note": "Probe (part 2): Go unit test(s); no T1 scenario step reaches this entry point."
@@ -7148,7 +7173,7 @@
           "what": "Unclaim sends the prepared lifecycle clear only while its revision holds; the removal of a STREGA valve puts the scheduler deactivate (fPort 21, '2') first (#878). Without a ChirpStack client config nothing is attempted (f7466016 sendPreparedLifecycleClearLocked): pending transport_unavailable with attempted 0, rows left unattempted, which the valve tick sends once a config appears",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/push.js:704",
           "jsExcerpt": "async function sendPreparedLifecycleClearLocked({ db, deviceEui, revision, transport, now, warn } = {}) {",
-          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:595",
+          "go": "edge/go/cmd/osi-edge/valve_plan_lifecycle.go:604",
           "goExcerpt": "func (b *backend) sendPreparedLifecycleClear(",
           "order": 8,
           "probes": [
@@ -7665,7 +7690,7 @@
           "what": "N1: the opaque owner is the command ID; one that already has a phase is replayed with no send: ACCEPTED answers APPLIED once with no log, status or second answer, any other phase the generic transport refusal",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1039",
           "jsExcerpt": "async function claimOwnerAttemptTx(tx, owner, deviceEui, now, item, effectContext = {}) {",
-          "go": "edge/go/cmd/osi-edge/valve_opaque.go:120",
+          "go": "edge/go/cmd/osi-edge/valve_opaque.go:127",
           "goExcerpt": "if index < len(owners) && owners[index].Get(\"phase\").Truthy() {",
           "refs": [
             {
@@ -7687,7 +7712,7 @@
           "what": "O6: the helper's port check runs after the claim; -1, 2.5 and 256 leave the owner at enqueue_failed_before_acceptance with the JS port and answer FAILED_RETRYABLE 'fPort must be an integer between 1 and 255' with no radio call",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:754",
           "jsExcerpt": "throw enqueueFailure('enqueue_failed_before_acceptance', 'fPort must be an integer between 1 and 255');",
-          "go": "edge/go/cmd/osi-edge/valve_opaque.go:77",
+          "go": "edge/go/cmd/osi-edge/valve_opaque.go:84",
           "goExcerpt": "if !jsInteger(port) || port < 1 || port > 255 {",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncSettingsPortRange"
@@ -8703,9 +8728,13 @@
           "goExcerpt": "result, err = tx.ExecContext(ctx, `UPDATE users SET password_hash=?,updated_at=?,sync_version=sync_version+1",
           "order": 4,
           "effect": "outbox",
-          "probe": "go:edge/go/cmd/osi-edge#TestAdminAccountPasswordReset",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestAdminAccountPasswordReset",
+            "go:edge/go/cmd/osi-edge#TestSessionFreshnessAdminResetWriteTime",
+            "edge/harness/scenarios/session-freshness-admin-reset.json#admin-reset"
+          ],
           "status": "ok",
-          "note": "Probe is a Go unit test (Go side only; no T1 scenario step reaches this entry point). Added with part 2."
+          "note": "The scoped scenario checks the old session before and after the reset, the administrator session and a fresh sign-in. The Go tests check the write time and account changes."
         }
       ]
     },
@@ -8715,7 +8744,7 @@
       "entry": {
         "kind": "timer",
         "name": "dendro-daily-inject",
-        "go": "edge/go/cmd/osi-edge/dendro_schedule.go:23",
+        "go": "edge/go/cmd/osi-edge/dendro_schedule.go:26",
         "goExcerpt": "func (b *backend) dendroDailyTick(ctx context.Context) error {"
       },
       "effects": [
@@ -8729,7 +8758,7 @@
           "what": "The daily run upserts one zone_daily_recommendations row per zone day it computes",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:5584",
           "jsExcerpt": "INSERT INTO zone_daily_recommendations(",
-          "go": "edge/go/cmd/osi-edge/dendro_analytics_compute.go:279",
+          "go": "edge/go/cmd/osi-edge/dendro_analytics_compute.go:282",
           "goExcerpt": "err = b.daExec(ctx, `INSERT INTO zone_daily_recommendations(zone_id,date,zone_stress_summary,rainfall_mm,water_delivered_liters,irrigation_action,action_reasoning,recommendation_json,computed_at,rain_suppression_active,recovery_verification_active,vpd_max_kpa,vpd_source,irrigation_window_json,usable_tree_count,low_confidence_tree_count,outlier_filtered_tree_count,zone_confidence_score)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(zone_id,date) DO UPDATE SET zone_stress_summary=excluded.zone_stress_summary,rainfall_mm=excluded.rainfall_mm,water_delivered_liters=excluded.water_delivered_liters,irrigation_action=excluded.irrigation_action,action_reasoning=excluded.action_reasoning,recommendation_json=excluded.recommendation_json,computed_at=excluded.computed_at,rain_suppression_active=excluded.rain_suppression_active,recovery_verification_active=excluded.recovery_verification_active,vpd_max_kpa=excluded.vpd_max_kpa,vpd_source=excluded.vpd_source,irrigation_window_json=excluded.irrigation_window_json,usable_tree_count=excluded.usable_tree_count,low_confidence_tree_count=excluded.low_confidence_tree_count,outlier_filtered_tree_count=excluded.outlier_filtered_tree_count,zone_confidence_score=excluded.zone_confidence_score,sync_version=zone_daily_recommendations.sync_version+1`+daRecommendationChangedWhere,",
           "order": 1,
           "effect": "outbox",
@@ -8742,7 +8771,7 @@
           "what": "The same upsert marks the zone day dirty for the history correction phase",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:5584",
           "jsExcerpt": "INSERT INTO zone_daily_recommendations(",
-          "go": "edge/go/cmd/osi-edge/dendro_analytics_compute.go:279",
+          "go": "edge/go/cmd/osi-edge/dendro_analytics_compute.go:282",
           "goExcerpt": "err = b.daExec(ctx, `INSERT INTO zone_daily_recommendations(zone_id,date,zone_stress_summary,rainfall_mm,water_delivered_liters,irrigation_action,action_reasoning,recommendation_json,computed_at,rain_suppression_active,recovery_verification_active,vpd_max_kpa,vpd_source,irrigation_window_json,usable_tree_count,low_confidence_tree_count,outlier_filtered_tree_count,zone_confidence_score)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(zone_id,date) DO UPDATE SET zone_stress_summary=excluded.zone_stress_summary,rainfall_mm=excluded.rainfall_mm,water_delivered_liters=excluded.water_delivered_liters,irrigation_action=excluded.irrigation_action,action_reasoning=excluded.action_reasoning,recommendation_json=excluded.recommendation_json,computed_at=excluded.computed_at,rain_suppression_active=excluded.rain_suppression_active,recovery_verification_active=excluded.recovery_verification_active,vpd_max_kpa=excluded.vpd_max_kpa,vpd_source=excluded.vpd_source,irrigation_window_json=excluded.irrigation_window_json,usable_tree_count=excluded.usable_tree_count,low_confidence_tree_count=excluded.low_confidence_tree_count,outlier_filtered_tree_count=excluded.outlier_filtered_tree_count,zone_confidence_score=excluded.zone_confidence_score,sync_version=zone_daily_recommendations.sync_version+1`+daRecommendationChangedWhere,",
           "order": 2,
           "effect": "history",
@@ -8758,7 +8787,7 @@
       "entry": {
         "kind": "http",
         "name": "PUT /api/devices/:deveui/temp",
-        "go": "edge/go/cmd/osi-edge/device_sensor.go:114",
+        "go": "edge/go/cmd/osi-edge/device_sensor.go:112",
         "goExcerpt": "func (b *backend) putDeviceSensorFlag(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body, flag deviceSensorFlag) {",
         "aliases": [
           "PUT /api/devices/:deveui/dendro",
@@ -8776,7 +8805,7 @@
           "what": "PUT temp sets temp_enabled",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4580",
           "jsExcerpt": "UPDATE devices SET temp_enabled",
-          "go": "edge/go/cmd/osi-edge/device_sensor.go:143",
+          "go": "edge/go/cmd/osi-edge/device_sensor.go:141",
           "goExcerpt": "return conn.QueryRowContext(ctx, \"UPDATE devices SET \"+flag.column+",
           "order": 1,
           "effect": "outbox",
@@ -8789,7 +8818,7 @@
           "what": "PUT dendro sets dendro_enabled",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4499",
           "jsExcerpt": "UPDATE devices SET dendro_enabled = $",
-          "go": "edge/go/cmd/osi-edge/device_sensor.go:143",
+          "go": "edge/go/cmd/osi-edge/device_sensor.go:141",
           "goExcerpt": "return conn.QueryRowContext(ctx, \"UPDATE devices SET \"+flag.column+",
           "order": 2,
           "effect": "outbox",
@@ -8802,7 +8831,7 @@
           "what": "PUT rain-gauge sets rain_gauge_enabled",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:8561",
           "jsExcerpt": "UPDATE devices SET rain_gauge_enabled",
-          "go": "edge/go/cmd/osi-edge/device_sensor.go:143",
+          "go": "edge/go/cmd/osi-edge/device_sensor.go:141",
           "goExcerpt": "return conn.QueryRowContext(ctx, \"UPDATE devices SET \"+flag.column+",
           "order": 3,
           "effect": "outbox",
@@ -8815,7 +8844,7 @@
           "what": "PUT flow-meter sets flow_meter_enabled",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:8623",
           "jsExcerpt": "UPDATE devices SET flow_meter_enabled",
-          "go": "edge/go/cmd/osi-edge/device_sensor.go:143",
+          "go": "edge/go/cmd/osi-edge/device_sensor.go:141",
           "goExcerpt": "return conn.QueryRowContext(ctx, \"UPDATE devices SET \"+flag.column+",
           "order": 4,
           "effect": "outbox",
@@ -8831,7 +8860,7 @@
       "entry": {
         "kind": "http",
         "name": "PUT /api/devices/:deveui/reference-tree",
-        "go": "edge/go/cmd/osi-edge/device_sensor.go:168",
+        "go": "edge/go/cmd/osi-edge/device_sensor.go:166",
         "goExcerpt": "func (b *backend) putDeviceSensorReferenceTree(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body) {"
       },
       "effects": [
@@ -8844,7 +8873,7 @@
           "what": "Sets is_reference_tree and bumps sync_version",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:5783",
           "jsExcerpt": "UPDATE devices SET is_reference_tree",
-          "go": "edge/go/cmd/osi-edge/device_sensor.go:217",
+          "go": "edge/go/cmd/osi-edge/device_sensor.go:215",
           "goExcerpt": "\"UPDATE devices SET is_reference_tree = ?, sync_version = COALESCE(sync_version, 0) + 1 WHERE \"+where,",
           "order": 1,
           "effect": "outbox",
@@ -9872,12 +9901,11 @@
           "order": 1,
           "probes": [
             "edge/harness/scenarios/item10-reboot-refusals.json#reboot-bad-signature",
-            "edge/harness/scenarios/item10-reboot-scoped-refusals.json#reboot-viewer",
             "go:edge/go/cmd/osi-edge#TestSystemRebootRoute"
           ],
           "status": "ok",
           "finding": "item 10 (reboot, database download, device delete, zone delete)",
-          "note": "Scenario probes are recorded on the de8abaa0 oracle without and with --scoped (no cloud link); the Go probes cover the rest. The JavaScript line is the close of the admin check (assertAuthenticatedRole(roleDb, auth, 'admin', { scopedMode: true }), whose text the fan node repeats). The same session check as POST /api/system/fan (systemAdminSession)."
+          "note": "The legacy scenario covers a bad signature. The scoped scenario uses tokens without iat and stops at the sign-in gate. TestSystemRebootRoute checks that fresh researcher and viewer tokens reach the admin check and get 403. The JavaScript line is the close of the admin check (assertAuthenticatedRole(roleDb, auth, 'admin', { scopedMode: true }), whose text the fan node repeats). The same session check as POST /api/system/fan (systemAdminSession)."
         },
         {
           "id": "reboot-delay",
@@ -10686,7 +10714,10 @@
           "go": "edge/go/cmd/osi-edge/weather_provider_tick.go:110",
           "goExcerpt": "b.stationHours(ctx, clock()",
           "order": 1,
-          "probe": "go:edge/go/cmd/osi-edge#TestWeatherWriterStageOrder",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestWeatherWriterStageOrder",
+            "edge/harness/scenarios/weather-provider-tick-station-rows.json#tick-unlinked"
+          ],
           "status": "ok"
         },
         {
@@ -10697,7 +10728,10 @@
           "go": "edge/go/cmd/osi-edge/weather_daily.go:383",
           "goExcerpt": "writerBehind(bounds[0]",
           "order": 2,
-          "probe": "go:edge/go/cmd/osi-edge#TestWeatherWritersDifferential",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestWeatherWritersDifferential",
+            "edge/harness/scenarios/weather-provider-tick-station-rows.json#tick-clock-ahead"
+          ],
           "status": "ok"
         },
         {
@@ -10711,7 +10745,8 @@
           "probes": [
             "go:edge/go/cmd/osi-edge#TestWeatherWritersDifferential",
             "go:edge/go/cmd/osi-edge#TestWeatherEveningCarry",
-            "go:edge/go/cmd/osi-edge#TestWeatherWriterBoundaries"
+            "go:edge/go/cmd/osi-edge#TestWeatherWriterBoundaries",
+            "edge/harness/scenarios/weather-provider-tick-station-rows.json#tick-unlinked"
           ],
           "status": "ok"
         },
@@ -10725,7 +10760,8 @@
           "order": 4,
           "probes": [
             "go:edge/go/cmd/osi-edge#TestWeatherWritersDifferential",
-            "go:edge/go/cmd/osi-edge#TestWeatherWriterBoundaries"
+            "go:edge/go/cmd/osi-edge#TestWeatherWriterBoundaries",
+            "edge/harness/scenarios/weather-provider-tick-station-rows.json#tick-linked"
           ],
           "status": "ok",
           "effect": "outbox"
@@ -10740,7 +10776,8 @@
           "order": 5,
           "probes": [
             "go:edge/go/cmd/osi-edge#TestCropStageDay",
-            "go:edge/go/cmd/osi-edge#TestWeatherWriterBoundaries"
+            "go:edge/go/cmd/osi-edge#TestWeatherWriterBoundaries",
+            "edge/harness/scenarios/weather-provider-tick-station-rows.json#tick-linked"
           ],
           "status": "ok"
         },
@@ -10754,10 +10791,137 @@
           "order": 6,
           "probes": [
             "go:edge/go/cmd/osi-edge#TestWeatherWritersDifferential",
-            "go:edge/go/cmd/osi-edge#TestWeatherWriterBoundaries"
+            "go:edge/go/cmd/osi-edge#TestWeatherWriterBoundaries",
+            "edge/harness/scenarios/weather-provider-tick-station-rows.json#tick-unchanged",
+            "edge/harness/scenarios/weather-provider-tick-station-rows.json#tick-linked",
+            "edge/harness/scenarios/weather-provider-tick-station-rows.json#tick-recovered"
           ],
           "status": "ok",
           "effect": "outbox"
+        }
+      ]
+    },
+    {
+      "id": "radio-uplink",
+      "rows": [],
+      "entry": {
+        "kind": "uplink",
+        "name": "radio",
+        "go": "edge/go/cmd/osi-edge/radio_ingest.go:70",
+        "goExcerpt": "func (r *radioIngest) handle("
+      },
+      "effects": [
+        "enqueue"
+      ],
+      "boundary": "Capture Radio Observations: one unconfirmed fPort 2 downlink to a registered RAK10701 in the field-tester application, with its radio-reply receipt in uplink_effect_receipts. The observation itself goes to radio.db and is not a dispatch effect.",
+      "checks": [
+        {
+          "id": "tester-gate",
+          "what": "Only a live devices row of type RAK10701_FIELD_TESTER whose uplink applicationId equals CHIRPSTACK_APP_FIELD_TESTER (both trimmed and lower-cased, non-empty) is answered",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:14726",
+          "jsExcerpt": "if (isFieldTester && fieldTesterApp && uplinkApp === fieldTesterApp) {",
+          "go": "edge/go/cmd/osi-edge/radio_fieldtester.go:80",
+          "goExcerpt": "if app == \"\" || uplinkApp != app {",
+          "order": 1,
+          "status": "ok",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestFieldTesterReplySkips"
+          ]
+        },
+        {
+          "id": "frame-gate",
+          "what": "Only fPort 1 with ten bytes is a field-test frame; fPort 11 is refused with a warning, every other frame silently",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-radio-helper/fieldtester.js:46",
+          "jsExcerpt": "function classifyUplinkFrame(fPort, byteLength) {",
+          "go": "edge/go/cmd/osi-edge/radio_fieldtester.go:161",
+          "goExcerpt": "func fieldTesterFrameKind(",
+          "order": 2,
+          "status": "ok",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestFieldTesterFrameKind",
+            "go:edge/go/cmd/osi-edge#TestFieldTesterReplySkips"
+          ]
+        },
+        {
+          "id": "once",
+          "what": "The radio-reply receipt commits before the network call; a stored receipt sends nothing; a failed enqueue deletes it",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-radio-helper/fieldtester.js:93",
+          "jsExcerpt": "const claimed = await db.transaction(tx => claimEffect(tx, deveui, key, 'radio-reply'));",
+          "go": "edge/go/cmd/osi-edge/radio_fieldtester.go:124",
+          "goExcerpt": "claimed, err = sdi12Claim(ctx, tx, eui, key, \"radio-reply\")",
+          "order": 3,
+          "status": "ok",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestFieldTesterReplyOncePerUplink",
+            "go:edge/go/cmd/osi-edge#TestFieldTesterReplyFailureKeepsCapture",
+            "go:edge/go/cmd/osi-edge#TestFieldTesterReplyWithoutIdentity"
+          ]
+        },
+        {
+          "id": "reply-enqueue",
+          "what": "Enqueue the six-byte frame: fPort 2, unconfirmed, expiring after 700 ms, without a queue flush",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:777",
+          "jsExcerpt": "response = await grpcInvoke(this.deviceClient, 'enqueue', request, this.metadata, 'enqueueDownlink');",
+          "go": "edge/go/cmd/osi-edge/radio_fieldtester.go:64",
+          "goExcerpt": "QueueItem: &api.DeviceQueueItem{DevEui: eui, FPort: fieldTesterReplyPort,",
+          "order": 4,
+          "effect": "enqueue",
+          "status": "ok",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestFieldTesterReplyChirpStackRequest",
+            "go:edge/go/cmd/osi-edge#TestFieldTesterReplyFrame"
+          ],
+          "note": "Go also ends the call when the reply expires, because the ordered history lane waits for it; Node-RED allows OSI_CHIRPSTACK_GRPC_DEADLINE_MS."
+        }
+      ]
+    },
+    {
+      "id": "agroscope-forward",
+      "rows": [],
+      "entry": {
+        "kind": "uplink",
+        "name": "agroscope forward",
+        "go": "edge/go/cmd/osi-edge/agroscope_forward.go:90",
+        "goExcerpt": "func (f *agroscopeForward) handle("
+      },
+      "effects": [
+        "local-mqtt"
+      ],
+      "boundary": "Copy of a dendrometer uplink to the Agroscope broker, on its own MQTT connection (agroscope-mqtt-out).",
+      "checks": [
+        {
+          "id": "opt-in",
+          "what": "Nothing is sent, and Go opens no connection, unless AGROSCOPE_FORWARD_ENABLED is 1, true, yes or on",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:11656",
+          "jsExcerpt": "const enabled = String(env.get('AGROSCOPE_FORWARD_ENABLED')",
+          "go": "edge/go/cmd/osi-edge/agroscope_forward.go:63",
+          "goExcerpt": "func agroscopeEnabled(value string) bool {",
+          "order": 1,
+          "probe": "go:edge/go/cmd/osi-edge#TestAgroscopeDisabledNeverDials",
+          "status": "ok",
+          "note": "Node-RED's broker node connects to 127.0.0.1:1883 even while the function drops every message."
+        },
+        {
+          "id": "dendrometer-only",
+          "what": "Only a dendrometer, LSN50 or Dragino profile without Chameleon keys is forwarded",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs/agroscope_uplink_transform.js:38",
+          "jsExcerpt": "function isDendrometerProfile(",
+          "go": "edge/go/cmd/osi-edge/agroscope_forward.go:189",
+          "goExcerpt": "func agroscopeDendrometer(",
+          "order": 2,
+          "probe": "go:edge/go/cmd/osi-edge#TestAgroscopeForwardMatchesNode",
+          "status": "ok"
+        },
+        {
+          "id": "chameleon-v3",
+          "what": "A Chameleon V3 frame is never forwarded",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs/agroscope_uplink_transform.js:55",
+          "jsExcerpt": "function isChameleonV3Frame(",
+          "go": "edge/go/cmd/osi-edge/agroscope_forward.go:201",
+          "goExcerpt": "func agroscopeChameleonV3(",
+          "order": 3,
+          "probe": "go:edge/go/cmd/osi-edge#TestAgroscopeForwardMatchesNode",
+          "status": "ok"
         }
       ]
     }

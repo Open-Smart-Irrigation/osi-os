@@ -19,10 +19,13 @@ func init() {
 }
 
 func (b *backend) getJournalEntries(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
+	b.serveJournalEntries(w, r, false)
+}
+
+func (b *backend) serveJournalEntries(w http.ResponseWriter, r *http.Request, userSurface bool) {
 	ctx := r.Context()
-	principal, failure := b.journalPrincipal(ctx, r.Header.Get("Authorization"))
-	if failure != nil {
-		sendJournalProblem(w, *failure)
+	principal, ok := b.admitJournal(w, r, userSurface)
+	if !ok {
 		return
 	}
 	if r.Method != http.MethodGet || requestTargetPath(r) != journalEntriesPath {

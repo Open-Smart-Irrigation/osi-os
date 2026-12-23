@@ -181,7 +181,7 @@ func TestZoneForecastFailedRefreshWritesNothing(t *testing.T) {
 		{name: "http", logged: "status=500 reason=http_error", status: 500, body: "synthetic-leak"},
 		{name: "redirect", logged: "status=302 reason=http_error", status: 302},
 		{name: "invalid", logged: "reason=invalid_response", status: 200, body: "synthetic-leak"},
-		{name: "oversized", logged: "reason=invalid_response", status: 200, body: strings.Repeat(" ", zoneForecastMaxBody) + "{}"},
+		{name: "oversized", logged: "reason=invalid_response", status: 200, body: strings.Repeat(" ", forecastMaxBody) + "{}"},
 		// An empty success is not an error and logs nothing.
 		{name: "empty body", status: 200},
 		{name: "empty document", status: 200, body: "{}"},

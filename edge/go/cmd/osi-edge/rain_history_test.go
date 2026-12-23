@@ -131,7 +131,7 @@ func rainHistoryAt(t *testing.T, b *backend, eui string, days int, owner []any, 
 
 func rainHistoryToken(t *testing.T, id int, username string, issued time.Time) string {
 	t.Helper()
-	token, err := auth.Issue(rainHistorySecret, jsvalue.Num(float64(id)), jsvalue.Str(username), jsvalue.Obj(), issued.UnixMilli())
+	token, err := auth.Issue(rainHistorySecret, jsvalue.Num(float64(id)), jsvalue.Str(username), jsvalue.Obj(), issued.Add(time.Hour).UnixMilli())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,6 +18,9 @@ func init() {
 	registerCalendarTimer(dendroDailyCron, func(after time.Time) time.Time {
 		return cronosDailyNext(after, dailyScheduleLocation(), 8, 0)
 	}, (*backend).dendroDailyTick)
+	// Provider requests run between the job's database steps; daExec takes
+	// the read lock around each write.
+	timers[dendroDailyCron].ownLocks = true
 }
 
 func (b *backend) dendroDailyTick(ctx context.Context) error {

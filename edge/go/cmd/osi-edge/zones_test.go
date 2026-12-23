@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,7 +56,7 @@ func TestZoneConfigOutboxPayloadMatchesCassette(t *testing.T) {
 				VALUES('cloud',1,?,'2026-11-23T00:00:00.000Z')
 				ON CONFLICT(peer_node) DO UPDATE SET linked=1,gateway_device_eui=excluded.gateway_device_eui`, gateway)
 
-			token, err := auth.Issue(secret, jsvalue.Num(1), jsvalue.Str("farmer"), jsvalue.Obj(), time.Now().UnixMilli())
+			token, err := auth.Issue(secret, jsvalue.Num(1), jsvalue.Str("farmer"), jsvalue.Obj(), testSessionIssuedAt())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -133,9 +134,22 @@ func TestZoneRealConversion(t *testing.T) {
 		{"3.7462495045835465e-292", 3.7462495045835465e-292},
 		{"3.141592653589793", 3.141592653589793},
 	} {
-		if got := sqlite344Real(test.decimal); got != test.stored {
-			t.Errorf("SQLite 3.44.2 conversion of %s = %.17g, want %.17g", test.decimal, got, test.stored)
+		if got := sqlite344RealPrec(test.decimal, 64); got != test.stored {
+			t.Errorf("SQLite 3.44.2 (64-bit x86) conversion of %s = %.17g, want %.17g", test.decimal, got, test.stored)
 		}
+		if sqliteLongDoubleBits == 64 {
+			if got := sqlite344Real(test.decimal); got != test.stored {
+				t.Errorf("SQLite 3.44.2 conversion of %s = %.17g, want %.17g", test.decimal, got, test.stored)
+			}
+		}
+	}
+	// Real Pi 5 aarch64 vs x86 SQLite 3.44.2 vector from edge/vectors/atof-arch.vectors.json.
+	wantBits := uint64(0x01cfb6675bc496ee)
+	if sqliteLongDoubleBits == 113 {
+		wantBits = 0x01cfb6675bc496ed
+	}
+	if got := math.Float64bits(sqlite344Real("5.919227230165477e-300")); got != wantBits {
+		t.Errorf("SQLite 3.44.2 conversion of 5.919227230165477e-300 = %016x, want %016x (prec=%d)", got, wantBits, sqliteLongDoubleBits)
 	}
 }
 

@@ -40,7 +40,7 @@ func TestJournalResearchStreamReleasesSnapshot(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				req := httptest.NewRequest("GET", path, nil).WithContext(ctx)
-				req.Header.Set("Authorization", historySignedToken(`{"userId":5101,"username":"snapshot-fixture","exp":4102444800000}`))
+				req.Header.Set("Authorization", historySignedToken(`{"iat":4102444800000,"userId":5101,"username":"snapshot-fixture","exp":4102444800000}`))
 
 				rec := httptest.NewRecorder()
 				w := &journalJSONTestWriter{journalCSVWire: journalCSVWire{ResponseWriter: rec}}
@@ -73,7 +73,7 @@ func TestJournalResearchStreamReleasesSnapshot(t *testing.T) {
 							t.Errorf("stream abort = %v", got)
 						}
 					}()
-					b.ServeHTTP(w, req)
+					serveJournalRead(b, w, req)
 				}()
 				if rec.Code != http.StatusOK || len(w.writes) != 1 {
 					t.Fatalf("stream status=%d writes=%v", rec.Code, w.writes)

@@ -159,7 +159,7 @@ func TestJournalCSVHTTPAbortReleasesSnapshot(t *testing.T) {
 	t.Setenv("DEVICE_EUI_CONFIDENCE", "authoritative")
 	t.Setenv("OSI_SCOPED_ACCESS", "0")
 	req := httptest.NewRequest("GET", "/api/journal/export.csv", nil)
-	req.Header.Set("Authorization", historySignedToken(`{"userId":5101,"username":"snapshot-fixture","exp":4102444800000}`))
+	req.Header.Set("Authorization", historySignedToken(`{"iat":4102444800000,"userId":5101,"username":"snapshot-fixture","exp":4102444800000}`))
 	socket, peer := net.Pipe()
 	defer socket.Close()
 	peer.Close()
@@ -171,7 +171,7 @@ func TestJournalCSVHTTPAbortReleasesSnapshot(t *testing.T) {
 				t.Errorf("disconnect recovered as %v", got)
 			}
 		}()
-		b.ServeHTTP(w, req)
+		serveJournalRead(b, w, req)
 	}()
 	if rec.Code != 200 || rec.Body.Len() != 0 || len(w.writes) > 1 {
 		t.Fatalf("published error response: status=%d body=%q writes=%v", rec.Code, rec.Body, w.writes)

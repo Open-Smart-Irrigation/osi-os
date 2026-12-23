@@ -44,10 +44,13 @@ type journalReadPrincipal struct {
 }
 
 func (b *backend) getJournalCatalog(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
+	b.serveJournalCatalog(w, r, false)
+}
+
+func (b *backend) serveJournalCatalog(w http.ResponseWriter, r *http.Request, userSurface bool) {
 	ctx := r.Context()
-	principal, failure := b.journalPrincipal(ctx, r.Header.Get("Authorization"))
-	if failure != nil {
-		sendJournalProblem(w, *failure)
+	principal, ok := b.admitJournal(w, r, userSurface)
+	if !ok {
 		return
 	}
 	if r.Method != http.MethodGet || requestTargetPath(r) != journalCatalogPath {
@@ -78,14 +81,6 @@ func (b *backend) getJournalCatalog(w http.ResponseWriter, r *http.Request, _ pa
 	}
 	body.Set(jsvalue.Property("capture_permissions", jsvalue.Obj(jsvalue.Property("farm_wide", jsvalue.Bool(farmWide)))))
 	sendJournalJSON(w, 200, body)
-}
-
-func (b *backend) journalPrincipal(ctx context.Context, header string) (journalReadPrincipal, *journalReadProblem) {
-	id, name, problem := journalBearer(header)
-	if problem != nil {
-		return journalReadPrincipal{}, problem
-	}
-	return b.journalAccount(ctx, id, name)
 }
 
 // EB17 checks the bearer before consulting gateway identity or the database.

@@ -141,11 +141,20 @@ func (b *backend) sendLifecycleClearResult(ctx context.Context, eui string, cont
 		// for a resend caller.
 		out := jsvalue.Obj(p("sent", jsvalue.Num(0)), p("attempted", jsvalue.Num(0)), p("revision", revision), p("nothingToSend", jsvalue.Bool(true)),
 			p("readiness", zoneFallback(control.Get("readiness"), jsvalue.Nil())))
-		if !slices.ContainsFunc(rows, unresolvedLifecycleRow) {
-			return out, nil, nil
+		if slices.ContainsFunc(rows, unresolvedLifecycleRow) {
+			out.Set(p("transport_uncertain", jsvalue.Bool(true)))
+			return out, lifecycleTransportFailure("transport_uncertain", out), nil
 		}
-		out.Set(p("transport_uncertain", jsvalue.Bool(true)))
-		return out, lifecycleTransportFailure("transport_uncertain", out), nil
+		// A clear whose last attempt failed stays a failure with nothing left
+		// to send, as after its rows went stale (push.js transportFailure).
+		readiness := control.Get("readiness")
+		switch {
+		case readiness.Get("state").MustString() != "FAILED":
+			return out, nil, nil
+		case readiness.Get("reason").MustString() == "flush_failed":
+			return out, lifecycleTransportFailure("transport_uncertain", out), nil
+		}
+		return out, lifecycleTransportFailure("transport_failed", out), nil
 	}
 	// #877: a client that cannot be built (push.js lazyTransport ensure())
 	// records no attempt, also when an owner or an observation means the

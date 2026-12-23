@@ -70,9 +70,12 @@ func daFlag(on bool) float64 {
 	return 0
 }
 
-// daExec takes no b.writes lock: tick already holds it, and a second RLock
-// deadlocks behind a waiting writer.
+// daExec runs one statement, with its triggers, under the write gate's read
+// lock. It is the only place this job takes that lock: a caller must not hold
+// it, because a second RLock deadlocks behind a waiting writer.
 func (b *backend) daExec(ctx context.Context, query string, args ...any) error {
+	b.writes.RLock()
+	defer b.writes.RUnlock()
 	_, err := b.db.ExecContext(ctx, query, args...)
 	return err
 }

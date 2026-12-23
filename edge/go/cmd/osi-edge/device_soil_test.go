@@ -382,7 +382,7 @@ func TestDeviceSoilUnassignedOwner(t *testing.T) {
 // A validly signed token whose username cannot become a string: each node
 // answers it in its own envelope, and the guard answers first when scoped.
 func TestDeviceSoilTokenFaults(t *testing.T) {
-	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"userId":1,"username":{"toString":1}}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"iat":4102444800000,"userId":1,"username":{"toString":1}}`))
 	mac := hmac.New(sha256.New, []byte(deviceSensorSecret))
 	mac.Write([]byte(payload))
 	authorization := "Bearer " + payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))

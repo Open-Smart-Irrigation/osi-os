@@ -568,7 +568,7 @@ func (b *backend) buildHeartbeat(health jsvalue.Value, now time.Time) (string, [
 	payload, err := jsvalue.Stringify(jsvalue.Obj(
 		p("deviceEui", jsvalue.Str(eui)),
 		p("deviceType", jsvalue.Str(cmp.Or(os.Getenv("DEVICE_TYPE"), "GATEWAY"))),
-		p("firmwareVersion", jsvalue.Str(cmp.Or(os.Getenv("FIRMWARE_VERSION"), "0.9.0"))),
+		p("firmwareVersion", jsvalue.Str(runtimeFirmwareVersion())),
 		p("timestamp", jsvalue.Str(jsdate.ISOString(now))),
 		p("ip", jsvalue.Nil()),
 		p("cpu_temp_c", cpu),

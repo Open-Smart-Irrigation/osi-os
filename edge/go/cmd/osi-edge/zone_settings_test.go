@@ -107,7 +107,7 @@ func (h zoneSettingsHarness) bearer(user string) string {
 		return "Bearer forged.signature"
 	}
 	token, err := auth.Issue(zoneSettingsSecret, jsvalue.Num(float64(zoneSettingsUsers[user])), jsvalue.Str(user),
-		jsvalue.Obj(), time.Now().UnixMilli())
+		jsvalue.Obj(), testSessionIssuedAt())
 	if err != nil {
 		h.t.Fatal(err)
 	}

@@ -102,6 +102,8 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 	b.weatherHTTP, b.weatherGuard = newWeatherHTTP(b.testHooks, testing.Testing(), os.Getenv("OSI_EDGE_DATA_ROOT"),
 		func() string { return os.Getenv("OSI_EDGE_TEST_WEATHER_ADDR") })
 	defer b.weatherGuard.close()
+	// The zone environment and dendrometer providers share that choice and guard.
+	b.forecastHTTP = newForecastHTTP(b.testHooks, testing.Testing(), os.Getenv("OSI_EDGE_DATA_ROOT"), b.weatherGuard)
 	// crash-loop-startup-inject: once, 0.5 s from here, after the farm boot and
 	// before the local MQTT wait (crash_loop.go).
 	defer productionCrashLoop.arm(ctx, b.testHooks)()
@@ -135,7 +137,7 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 	defer b.cloud.Close()
 	kiwi := &kiwiIngest{}
 	s2120 := &s2120Ingest{}
-	loRain := &loRainIngest{}
+	loRain := newProductionLoRainIngest(b)
 	eventTraceIngest(b.ingest)
 	b.ingest.Handle("kiwi", func(ctx context.Context, u ingest.Uplink) error { return kiwi.handle(b, ctx, u) })
 	b.ingest.Handle("s2120", func(ctx context.Context, u ingest.Uplink) error { return s2120.handle(b, ctx, u) })
@@ -163,6 +165,10 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 			return valveUplink.fn(b, ctx, u)
 		})
 	}
+	// Off, with no connection, unless AGROSCOPE_FORWARD_ENABLED is set.
+	agroscope := newAgroscopeForward(ctx, beforeDial, startAgroscopeMQTT)
+	defer agroscope.close()
+	b.ingest.HandleOnReceipt("agroscope forward", agroscope.handle)
 	if broker := os.Getenv("OSI_EDGE_MQTT_URL"); broker != "" {
 		if err := b.ingest.Start(ctx, broker, "nodered", beforeDial); err != nil {
 			return fmt.Errorf("local MQTT: %w", err)

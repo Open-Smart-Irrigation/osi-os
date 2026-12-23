@@ -34,6 +34,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"osi-edge/internal/auth"
@@ -64,13 +65,12 @@ var historyRollupLevels = []struct {
 
 var historyRollupDayFile = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})\.csv$`)
 
-// File exports stay under the explicit image root until activation.
+// runtimeExportDir is 0.9's export folder on a device; see exportGuard.
 func runtimeExportDir() string {
-	root := os.Getenv("OSI_EDGE_DATA_ROOT")
-	if !filepath.IsAbs(root) || filepath.Clean(root) == "/" {
-		return ""
-	}
-	return filepath.Join(root, "data", "exports")
+	return exportGuard{
+		testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1",
+		inTest:    testing.Testing, getenv: os.Getenv, stat: os.Stat,
+	}.dir()
 }
 
 func (b *backend) runHistoryRollups(w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
@@ -710,4 +710,34 @@ func rotateHistoryFiles(files *os.Root, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// deviceExportDir is runRollupJob's default exportDir.
+const deviceExportDir = "/data/exports"
+
+// exportGuard chooses the export folder. An alternate data root (tests and
+// the harness) keeps the files below it. Without one, only an OpenWrt device
+// gets deviceExportDir: a Go test binary, test hooks or any other host get
+// "", which writes no files.
+type exportGuard struct {
+	testHooks bool
+	inTest    func() bool
+	getenv    func(string) string
+	stat      func(string) (os.FileInfo, error)
+}
+
+func (g exportGuard) dir() string {
+	if root := g.getenv("OSI_EDGE_DATA_ROOT"); root != "" {
+		if !filepath.IsAbs(root) || filepath.Clean(root) == "/" {
+			return ""
+		}
+		return filepath.Join(root, deviceExportDir)
+	}
+	if g.testHooks || g.inTest() {
+		return ""
+	}
+	if _, err := g.stat(openwrtRelease); err != nil {
+		return ""
+	}
+	return deviceExportDir
 }

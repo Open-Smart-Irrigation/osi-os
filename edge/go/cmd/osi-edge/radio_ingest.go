@@ -2,9 +2,8 @@ package main
 
 // Passive radio observation capture: the flows' radio-capture-fn with
 // osi-radio-helper's chirpstack.js and normalize.js. Every device's uplink is
-// captured when OSI_RADIO_CAPTURE_ENABLED is 1 or true. The field tester reply
-// (an fPort 2 downlink and its radio-reply receipt) is not ported: this handler
-// sends nothing.
+// captured when OSI_RADIO_CAPTURE_ENABLED is 1 or true. A field tester also gets
+// its fPort 2 reply here (radio_fieldtester.go).
 
 import (
 	"context"
@@ -52,6 +51,12 @@ type radioIngest struct {
 	budgetBytes    int64
 	freeFloorBytes uint64
 	state, reason  string // the flows' radio_capture_status global
+
+	// downlink is the field tester's ChirpStack client, kept between replies.
+	// Only the history lane uses it, and close after that lane has stopped.
+	// openDownlink replaces the client in tests; nil opens ChirpStack's.
+	downlink     fieldTesterDownlink
+	openDownlink func() (fieldTesterDownlink, error)
 }
 
 func radioCaptureEnabled() bool {
@@ -108,6 +113,10 @@ func (r *radioIngest) capture(b *backend, ctx context.Context, event jsvalue.Val
 	observation, err := radioCaptureFromChirpStack(event, positions, tester)
 	if err != nil {
 		return err
+	}
+	// Before the recovery gate and the store, so neither can stop the reply.
+	if tester {
+		r.replyToFieldTester(b, ctx, event, observation)
 	}
 
 	identities, err := radioCaptureRows(ctx, b.db, "SELECT installation_uuid,recovery_state FROM installation_identity WHERE singleton_id=1")

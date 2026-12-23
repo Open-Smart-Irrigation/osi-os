@@ -18,12 +18,6 @@ const accountLinkPath = "/api/account-link"
 var accountChangeRoutes = []route{
 	{method: "POST", segments: split(accountLinkPath), handler: (*backend).linkAccount, catch: authCoercionCatch},
 	{method: "DELETE", segments: split(accountLinkPath), handler: (*backend).unlinkAccount, catch: authCoercionCatch},
-	{method: "OPTIONS", segments: split(accountLinkPath), handler: func(_ *backend, w http.ResponseWriter, _ *http.Request, _ params, _ httpbody.Body) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
-		w.WriteHeader(http.StatusNoContent)
-	}},
 }
 
 func accountForbidden(w http.ResponseWriter) {

@@ -422,39 +422,62 @@ func TestValve878DetachedNoRemoval(t *testing.T) {
 	})
 }
 
-// A pending removal whose stored control does not parse (store.js
+// malformedControls are stored conditional controls that store.js parseControl
+// refuses: a control that parses with a field it does not accept, an
+// incident, text that is not JSON, and JSON that is not an object. set
+// replaces the column's value.
+var malformedControls = []struct{ name, set, reason string }{
+	{"clear generation", `json_set(conditional_control_json,'$.lifecycle_clear.generation','GEN9')`, "conditional_control_malformed"},
+	{"opaque not a list", `json_set(conditional_control_json,'$.opaque',json('{}'))`, "conditional_control_malformed"},
+	{"revision mismatch", `json_set(conditional_control_json,'$.desired_revision','another-revision')`, "conditional_control_malformed"},
+	{"incident", `json_set(conditional_control_json,'$.incident',json('{}'))`, "conditional_incident_malformed"},
+	{"not JSON", `'not json'`, "conditional_control_malformed"},
+	{"truncated", `'{"mode":"LIFECYCLE_CLEAR"'`, "conditional_control_malformed"},
+	{"blank", `'  '`, "conditional_control_malformed"},
+	{"array", `'[]'`, "conditional_control_malformed"},
+	{"null", `'null'`, "conditional_control_malformed"},
+	{"string", `'"x"'`, "conditional_control_malformed"},
+	{"number", `'7'`, "conditional_control_malformed"},
+}
+
+// malformControl stores one of them on the valve, which has a control.
+func malformControl(t *testing.T, b *backend, set string) {
+	t.Helper()
+	b.historyExec(t, "UPDATE valve_settings SET conditional_control_json="+set+" WHERE device_eui='"+membershipValve+"'")
+	membershipRead(t, b, "SELECT count(*) FROM valve_settings WHERE conditional_control_json IS NOT NULL", "1")
+}
+
+// A pending removal whose stored control does not parse (store.js:165-184
 // parseControl) is not kept as if it were valid: the repeat fails, everything
 // rolls back and nothing reaches the radio. The scoped DELETE answers 500;
-// the cloud ACK is FAILED_RETRYABLE, for a replay of the stored version too.
+// the cloud ACK is FAILED_RETRYABLE with the error's text as reason and
+// detail (osi-irrigation-policy/routes.js:877-895), for a replay of the
+// stored version too. Oracle f7466016.
 func TestValve878MalformedPending(t *testing.T) {
 	const first = `{"deviceEui":"A840410000000001","syncVersion":8}`
-	for _, c := range []struct{ name, change string }{
-		{"clear generation", `'$.lifecycle_clear.generation','GEN9'`},
-		{"opaque not a list", `'$.opaque',json('{}')`},
-		{"revision mismatch", `'$.desired_revision','another-revision'`},
-	} {
-		malform := "UPDATE valve_settings SET conditional_control_json=json_set(conditional_control_json," + c.change + ")"
+	for _, c := range malformedControls {
 		t.Run(c.name+"/scoped", func(t *testing.T) {
 			sixbNoClient(t)
 			b := membershipBackend(t, "1", membershipSWTPolicy, membershipSchedule, membershipOccurrence)
 			token := historySessionToken(t, 1, "farmer")
 			deviceDeleteCall(t, b, membershipValve, token, 200)
-			b.historyExec(t, malform)
+			malformControl(t, b, c.set)
 			radio := startStockRadio(t)
 			before := jwrDB(t, b, valve878State)
-			membershipExpect(t, membershipCall(b, "DELETE", "/api/devices/"+membershipValve, token, ""), 500, `{"message":"conditional_control_malformed"}`)
+			membershipExpect(t, membershipCall(b, "DELETE", "/api/devices/"+membershipValve, token, ""), 500, `{"message":"`+c.reason+`"}`)
 			unclaimUnchanged(t, b, radio, valve878State, before)
 		})
 		for _, version := range []string{"8", "9"} {
 			t.Run(c.name+"/cloud version "+version, func(t *testing.T) {
 				h := newUnclaimRig(t, true)
 				h.deliver(unclaimItem(91, first), "APPLIED")
-				h.b.historyExec(t, malform)
+				malformControl(t, h.b, c.set)
 				radio := startStockRadio(t)
 				before := jwrDB(t, h.b, valve878State)
 				ack := unclaimCloud(t, h, 92, strings.Replace(first, ":8}", ":"+version+"}", 1))
 				jwrWant(t, ack, `"FAILED_RETRYABLE"`, "result")
-				jwrWant(t, ack, `"lifecycle_retryable"`, "reason")
+				jwrWant(t, ack, `"`+c.reason+`"`, "reason")
+				jwrWant(t, ack, `"`+c.reason+`"`, "detail")
 				jwrWant(t, ack, `"not_attempted"`, "valveCleanup", "outcome")
 				jwrWant(t, ack, `"detach_not_applied"`, "valveCleanup", "reason")
 				unclaimUnchanged(t, h.b, radio, valve878State, before)

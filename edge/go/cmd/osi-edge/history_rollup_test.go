@@ -340,6 +340,135 @@ INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES('A840410000000001','202
 	}
 }
 
+// deviceExportGuard is the production guard as an OpenWrt device sees it.
+func deviceExportGuard(root string) exportGuard {
+	return exportGuard{
+		inTest: func() bool { return false },
+		getenv: func(key string) string { return map[string]string{"OSI_EDGE_DATA_ROOT": root}[key] },
+		stat: func(path string) (os.FileInfo, error) {
+			if path != openwrtRelease {
+				return nil, fs.ErrNotExist
+			}
+			return nil, nil
+		},
+	}
+}
+
+func TestRuntimeExportDirGuards(t *testing.T) {
+	root := t.TempDir()
+	under := filepath.Join(root, "data", "exports")
+	for _, c := range []struct {
+		name, root, want string
+		change           func(*exportGuard)
+	}{
+		{"device", "", "/data/exports", nil},
+		{"test hooks", "", "", func(g *exportGuard) { g.testHooks = true }},
+		{"go test", "", "", func(g *exportGuard) { g.inTest = func() bool { return true } }},
+		{"off OpenWrt", "", "", func(g *exportGuard) {
+			g.stat = func(string) (os.FileInfo, error) { return nil, fs.ErrNotExist }
+		}},
+		{"device with a root", root, under, nil},
+		// The harness: test hooks with its own root keep the files below it.
+		{"test hooks with a root", root, under, func(g *exportGuard) { g.testHooks = true }},
+		{"relative root", "image", "", nil},
+		{"root directory", "/", "", nil},
+		{"unclean root directory", "/tmp/..", "", nil},
+	} {
+		g := deviceExportGuard(c.root)
+		if c.change != nil {
+			c.change(&g)
+		}
+		if got := g.dir(); got != c.want {
+			t.Errorf("%s: export dir = %q, want %q", c.name, got, c.want)
+		}
+	}
+	// The production setter in this test binary, with and without test hooks.
+	t.Setenv("OSI_EDGE_DATA_ROOT", "")
+	for _, hooks := range []string{"", "1"} {
+		t.Setenv("OSI_EDGE_TEST_HOOKS", hooks)
+		if got := runtimeExportDir(); got != "" {
+			t.Errorf("test binary, hooks %q: export dir = %q", hooks, got)
+		}
+	}
+}
+
+// The folder the setter selects is the one both entry points write and rotate.
+func TestRuntimeExportDirWritesAndRotates(t *testing.T) {
+	entries := map[string]func(*testing.T, *backend){
+		"timer": func(t *testing.T, b *backend) {
+			if err := b.tick(t.Context(), historyRollupCron); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"route": func(t *testing.T, b *backend) {
+			w := historyRequest(b, http.MethodPost, "/api/history/rollups/run", historySessionToken(t, 1, "farmer"))
+			if w.Code != 200 {
+				t.Fatalf("response = %d %s", w.Code, w.Body.String())
+			}
+		},
+	}
+	setters := map[string]struct {
+		set    func(root string) string
+		writes bool
+	}{
+		"device":     {func(root string) string { return deviceExportGuard(root).dir() }, true},
+		"runtime":    {func(string) string { return runtimeExportDir() }, true},
+		"test hooks": {func(string) string { g := deviceExportGuard(""); g.testHooks = true; return g.dir() }, false},
+		"go test":    {func(string) string { g := deviceExportGuard(""); g.inTest = testing.Testing; return g.dir() }, false},
+		"off OpenWrt": {func(string) string {
+			g := deviceExportGuard("")
+			g.stat = func(string) (os.FileInfo, error) { return nil, fs.ErrNotExist }
+			return g.dir()
+		}, false},
+	}
+	for name, setter := range setters {
+		for entry, run := range entries {
+			t.Run(name+"/"+entry, func(t *testing.T) {
+				b := newHistoryRollupBackend(t, "0", historyRollupDevices, historyRollupYesterday)
+				root := t.TempDir()
+				t.Setenv("OSI_EDGE_DATA_ROOT", root)
+				zone := filepath.Join(root, "data", "exports", "zone-one")
+				old := []string{filepath.Join(zone, "raw", "2020-01-01.csv"), filepath.Join(zone, "hourly", "2020-01-01.csv")}
+				for _, path := range old {
+					writeFixture(t, path, []byte("old"))
+				}
+				before := historyRollupTree(t, root)
+
+				want := ""
+				if setter.writes {
+					want = filepath.Dir(zone)
+				}
+				// Checked before the run, so a broken guard never writes to this host.
+				if b.exportDir = setter.set(root); b.exportDir != want {
+					t.Fatalf("export dir = %q, want %q", b.exportDir, want)
+				}
+				run(t, b)
+
+				if rows := historyRollupQuery(t, b, "SELECT id FROM history_channel_rollups"); len(rows) != 6 {
+					t.Fatalf("rollup rows = %d", len(rows))
+				}
+				if !setter.writes {
+					if after := historyRollupTree(t, root); !reflect.DeepEqual(after, before) {
+						t.Fatalf("tree = %v, was %v", after, before)
+					}
+					return
+				}
+				for _, path := range old {
+					if _, err := os.Lstat(path); !os.IsNotExist(err) {
+						t.Errorf("%s was not rotated: %v", path, err)
+					}
+				}
+				for _, pattern := range []string{"raw/*.csv", "hourly/*.csv", "daily.csv"} {
+					files, err := filepath.Glob(filepath.Join(zone, pattern))
+					if err != nil || len(files) != 1 || !strings.Contains(historyRollupRead(t, files[0]), "swt_1") {
+						t.Errorf("%s = %v, %v", pattern, files, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 // Without OSI_EDGE_DATA_ROOT a test run has no export folder.
 func TestHistoryRollupExportDirNeedsATestRoot(t *testing.T) {
 	t.Setenv("OSI_EDGE_DATA_ROOT", "")

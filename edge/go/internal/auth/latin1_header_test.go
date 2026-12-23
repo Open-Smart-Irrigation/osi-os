@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"strings"
 	"testing"
 
 	"osi-edge/internal/jsvalue"
@@ -31,6 +32,27 @@ func TestBearerHeaderLatin1Trim(t *testing.T) {
 		_, failure := VerifyBearerPayload(c.header, secret)
 		if (failure == nil) != c.valid {
 			t.Errorf("%q: valid %v, want %v", c.header, failure == nil, c.valid)
+		}
+	}
+}
+
+func TestVerifyTokenPartsNoTrim(t *testing.T) {
+	secret := func() (string, error) { return "synthetic-smoke-secret", nil }
+	token, err := Issue("synthetic-smoke-secret", jsvalue.Num(2), jsvalue.Str("part-check"), jsvalue.Value{}, 1700000000000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, sig, ok := strings.Cut(token, ".")
+	if !ok {
+		t.Fatal("issued token missing dot")
+	}
+	if _, failure := VerifyTokenParts(body, sig, secret); failure != nil {
+		t.Fatalf("exact parts failed: %+v", failure)
+	}
+	for _, badSig := range []string{sig + " ", sig + "\t", sig + "\u00a0", " " + sig} {
+		_, failure := VerifyTokenParts(body, badSig, secret)
+		if failure == nil || failure.Status != 401 || failure.SignedPayload != nil {
+			t.Errorf("sig %q: failure = %+v, want 401 unsigned", badSig, failure)
 		}
 	}
 }

@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/http"
 	"net/netip"
@@ -43,7 +44,10 @@ func (b *backend) zoneEnvShared(ctx context.Context, zoneUUID jsvalue.Value) (zo
 }
 
 // zoneEnvLink is the account's server link; the zero value is unlinked.
-type zoneEnvLink struct{ server, token string }
+type zoneEnvLink struct {
+	user          float64
+	server, token string
+}
 
 // zoneEnvLinked is getLinkedServerTarget: auth_mode, server_url and sync token.
 func (b *backend) zoneEnvLinked(ctx context.Context, session auth.Session) (zoneEnvLink, error) {
@@ -56,10 +60,35 @@ func (b *backend) zoneEnvLinked(ctx context.Context, session auth.Session) (zone
 	if jsvalue.Lower(zoneEnvString(row.Get("auth_mode"))) != "server" || server == "" || token == "" {
 		return zoneEnvLink{}, nil
 	}
-	return zoneEnvLink{server, token}, nil
+	return zoneEnvLink{session.UserID, server, token}, nil
 }
 
-const zoneEnvSharedTimeout = 5 * time.Second
+// zoneEnvPeer is the session account's link as the current cloud peer
+// (calibrationPeer): the newest linked account under a stable gateway
+// identity, with the server and token the account row still holds. 0.9 asks
+// for any linked account; here an account that is not the peer sends nothing
+// and is served as after a failed request.
+func (b *backend) zoneEnvPeer(ctx context.Context, link zoneEnvLink) (refreshTarget, error) {
+	peer, ok, err := calibrationPeer(ctx, b.db)
+	if err != nil {
+		return refreshTarget{}, errForecastRequest
+	}
+	if !ok || float64(peer.id) != link.user || peer.peer.token != link.token ||
+		strings.TrimSuffix(jsvalue.Trim(peer.url), "/") != link.server {
+		return refreshTarget{}, errCalibrationPeerStale
+	}
+	return peer, nil
+}
+
+// zoneEnvSharedClient is requestJson with the bundle's 5 s limit, behind the
+// gate of the other cloud requests (cloudGate): nothing leaves while an
+// account or identity change is active or pending.
+func (b *backend) zoneEnvSharedClient() forecastClient {
+	gate := cloudGate{next: b.forecastHTTP, busy: func() bool {
+		return b.accountChanges != nil && b.accountChanges.active.Load() || diagnosticRestartPending()
+	}}
+	return forecastClient{gate, forecastAgentTimeout, 5 * time.Second, forecastCeiling}
+}
 
 // zoneEnvCloudEndpoint is cloudEndpointRefusal's rule: TLS, or plain HTTP to a
 // loopback host.
@@ -84,11 +113,9 @@ func (b *backend) zoneEnvFetchShared(ctx context.Context, link zoneEnvLink, gate
 	// The token leaves only for an allowed endpoint.
 	endpoint, err := url.Parse(target)
 	if err != nil || !zoneEnvCloudEndpoint(endpoint) {
-		return summary, errZoneForecastRequest
+		return summary, errForecastRequest
 	}
-	ctx, cancel := context.WithTimeout(ctx, zoneEnvSharedTimeout)
-	defer cancel()
-	response, err := b.zoneForecastRequest(ctx, http.MethodGet, target,
+	response, err := b.zoneEnvSharedClient().request(ctx, http.MethodGet, target,
 		http.Header{"Authorization": {"Bearer " + link.token}}, "")
 	if err != nil || response.Kind != jsvalue.Array || len(response.List) == 0 {
 		return summary, err
@@ -103,8 +130,9 @@ func (b *backend) zoneEnvFetchShared(ctx context.Context, link zoneEnvLink, gate
 	return entry.Get("summary"), nil
 }
 
-// zoneEnvPutShared is putSharedBundle; only an object is stored.
-func (b *backend) zoneEnvPutShared(ctx context.Context, id float64, uuid string, gateway, summary jsvalue.Value, nowIso string) (err error) {
+// zoneEnvPutShared is putSharedBundle; only an object is stored, and only
+// while peer, which answered it, is still the current one.
+func (b *backend) zoneEnvPutShared(ctx context.Context, peer refreshTarget, id float64, uuid string, gateway, summary jsvalue.Value, nowIso string) (err error) {
 	if summary.Kind != jsvalue.Object && summary.Kind != jsvalue.Array {
 		return nil
 	}
@@ -123,11 +151,16 @@ func (b *backend) zoneEnvPutShared(ctx context.Context, id float64, uuid string,
 	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
-	_, err = b.db.ExecContext(ctx, `INSERT INTO zone_shared_environment(zone_uuid,zone_id,gateway_device_eui,summary_json,shared_generated_at,shared_observed_at,last_received_at)
+	return b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+		if err := peer.current(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO zone_shared_environment(zone_uuid,zone_id,gateway_device_eui,summary_json,shared_generated_at,shared_observed_at,last_received_at)
 		VALUES(?,?,?,?,?,?,?)
 		ON CONFLICT(zone_uuid) DO UPDATE SET zone_id=excluded.zone_id,gateway_device_eui=excluded.gateway_device_eui,summary_json=excluded.summary_json,shared_generated_at=excluded.shared_generated_at,shared_observed_at=excluded.shared_observed_at,last_received_at=excluded.last_received_at`,
-		uuid, id, gateway.MustString(), string(data), generated.MustString(), observedAt, nowIso)
-	return err
+			uuid, id, gateway.MustString(), string(data), generated.MustString(), observedAt, nowIso)
+		return err
+	})
 }
 
 // zoneEnvRefreshShared asks OSI Server for a linked zone's bundle when the
@@ -140,7 +173,11 @@ func (b *backend) zoneEnvRefreshShared(ctx context.Context, id float64, zone jsv
 	if gateway == "" || uuid == "" {
 		return shared, failed
 	}
-	summary, err := b.zoneEnvFetchShared(ctx, link, gateway, uuid)
+	var summary jsvalue.Value
+	peer, err := b.zoneEnvPeer(ctx, link)
+	if err == nil {
+		summary, err = b.zoneEnvFetchShared(ctx, link, gateway, uuid)
+	}
 	if err != nil {
 		zoneForecastWarn("OSI Server", "shared bundle", err)
 		return shared, failed
@@ -150,7 +187,12 @@ func (b *backend) zoneEnvRefreshShared(ctx context.Context, id float64, zone jsv
 		return shared, zoneEnvChoice{reason: jsvalue.Nil(), mode: "local_fallback"}
 	}
 	fetched := zoneEnvChoice{summary: summary, reason: jsvalue.Nil(), mode: "shared_server"}
-	if err := b.zoneEnvPutShared(ctx, id, uuid, zone.Get("gateway_device_eui"), summary, nowIso); err != nil {
+	if err := b.zoneEnvPutShared(ctx, peer, id, uuid, zone.Get("gateway_device_eui"), summary, nowIso); err != nil {
+		if errors.Is(err, errCalibrationPeerStale) {
+			// The link changed while the request ran: its answer is dropped.
+			zoneForecastWarn("OSI Server", "shared bundle", err)
+			return shared, failed
+		}
 		zoneForecastWarn("OSI Server", "shared bundle cache write", err)
 		// Node's one catch covers the write too: a usable cache wins, else the
 		// fetched bundle is served with the fallback reason.

@@ -16,6 +16,9 @@ import (
 const systemBoss = `INSERT INTO users(id,username,password_hash,created_at,role,user_uuid)
 VALUES(5,'boss','synthetic-unused','2026-01-01','admin','uuid-boss')`
 
+const systemViewer = `INSERT INTO users(id,username,password_hash,created_at,role,user_uuid)
+VALUES(6,'viewer','synthetic-unused','2026-01-01','viewer','uuid-viewer')`
+
 func systemCall(b *backend, method, target, authorization string) *httptest.ResponseRecorder {
 	return historyRequest(b, method, target, authorization)
 }
@@ -41,15 +44,18 @@ func rebootRouteDouble(b *backend) (*atomic.Int32, chan time.Time) {
 
 // sys-reboot-fn at de8abaa0: any signed-in account when scoped access is
 // off, only an admin when it is on; the answer comes before the reboot,
-// which is due rebootDelay later through the one guarded executor.
+// which is due rebootDelay later through the one guarded executor. A token
+// without iat never reaches the route (#876), whatever the account's role.
 func TestSystemRebootRoute(t *testing.T) {
 	const target = "/api/system/reboot"
 	for _, scoped := range []string{"0", "1"} {
 		t.Run("scoped="+scoped, func(t *testing.T) {
-			b := newHistoryWorkspacesBackend(t, scoped, systemBoss)
+			b := newHistoryWorkspacesBackend(t, scoped, systemBoss, systemViewer)
 			calls, fired := rebootRouteDouble(b)
 			farmer := historySessionToken(t, 1, "farmer")
-			for _, payload := range []string{"null", "{}", `{"userId":1,"exp":1}`} {
+			for _, payload := range []string{"null", "{}", `{"userId":1,"exp":1}`,
+				`{"exp":4102444800000,"userId":1,"username":"farmer"}`,
+				`{"exp":4102444800000,"userId":6,"username":"viewer"}`} {
 				checkSignInRefusal(t, systemCall(b, http.MethodPost, target, historySignedToken(payload)))
 			}
 			refusals := []struct {
@@ -61,10 +67,13 @@ func TestSystemRebootRoute(t *testing.T) {
 			}
 			user, name := farmer, "farmer"
 			if scoped == "1" {
-				refusals = append(refusals, struct {
-					token, body string
-					status      int
-				}{farmer, `{"error":"Forbidden"}`, 403})
+				// farmer is a researcher.
+				for _, token := range []string{farmer, historySessionToken(t, 6, "viewer")} {
+					refusals = append(refusals, struct {
+						token, body string
+						status      int
+					}{token, `{"error":"Forbidden"}`, 403})
+				}
 				user, name = historySessionToken(t, 5, "boss"), "boss"
 			}
 			for _, c := range refusals {

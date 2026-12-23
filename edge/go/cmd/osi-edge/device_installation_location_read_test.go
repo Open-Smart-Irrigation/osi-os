@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 
 	"osi-edge/internal/auth"
 	"osi-edge/internal/jsvalue"
@@ -82,7 +81,7 @@ func TestDeviceInstallationLocationRead(t *testing.T) {
 				VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','admin','10000000-0000-4000-8000-000000000099')`); err != nil {
 				t.Fatal(err)
 			}
-			token, err := auth.Issue(secret, jsvalue.Num(1), jsvalue.Str("farmer"), jsvalue.Obj(), time.Now().UnixMilli())
+			token, err := auth.Issue(secret, jsvalue.Num(1), jsvalue.Str("farmer"), jsvalue.Obj(), testSessionIssuedAt())
 			if err != nil {
 				t.Fatal(err)
 			}

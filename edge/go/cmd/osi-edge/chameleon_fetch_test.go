@@ -35,12 +35,28 @@ func cfEnv(t *testing.T) {
 		t.Setenv(name, "")
 	}
 	t.Setenv("DEVICE_MQTT_PASSWORD", "synthetic-mqtt-password")
+	t.Setenv("DEVICE_EUI", "0016C001F1000001")
+	t.Setenv("DEVICE_EUI_CONFIDENCE", "high")
 }
 
-// cfAccount sets the only account's mode, server URL and sync token.
+// cfAccount sets the only account's mode, server URL and sync token, and links
+// the gateway to that server.
 func cfAccount(h *lsn50DendroHarness, mode string, server, token any) {
 	h.t.Helper()
 	cbInsert(h, "UPDATE users SET auth_mode=?, server_url=?, server_sync_token=? WHERE id=1", mode, server, token)
+	cbInsert(h, `INSERT INTO sync_link_state(peer_node,linked,server_url,cloud_user_id,gateway_device_eui,updated_at)
+		VALUES ('cloud',1,?,'42','0016C001F1000001','2026-01-01T00:00:00.000Z')
+		ON CONFLICT(peer_node) DO UPDATE SET server_url=excluded.server_url, cloud_user_id=excluded.cloud_user_id`, server)
+	h.exec(`INSERT OR IGNORE INTO installation_identity(singleton_id,installation_uuid,current_gateway_device_eui,created_at,updated_at)
+		VALUES (1,'11111111-1111-4111-8111-111111111111','0016C001F1000001','2026-01-01','2026-01-01')`)
+}
+
+// cfFallback names a server and tokens in the environment that no lookup may use.
+func cfFallback(t *testing.T) {
+	t.Helper()
+	t.Setenv("CLOUD_SERVER_URL", "https://env.invalid")
+	t.Setenv("CLOUD_SYNC_TOKEN", "synthetic-cloud-token")
+	t.Setenv("SYNC_TOKEN", "synthetic-sync-token")
 }
 
 // newCFHarness is a linked gateway whose only local calibration is cbArray's.
@@ -60,7 +76,7 @@ func cfAnswer(status int, body string) *zoneForecastFake {
 
 func cfFetch(h *lsn50DendroHarness, transport http.RoundTripper) {
 	h.t.Helper()
-	if err := h.b.fetchChameleonCalibrations(h.t.Context(), transport, cfClock); err != nil {
+	if err := h.b.fetchPeerCalibrations(h.t.Context(), transport, cfClock); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -187,10 +203,12 @@ func TestChameleonFetchNothingToDo(t *testing.T) {
 		{"only calibrated arrays", func(h *lsn50DendroHarness) { cpStatus(h, cbArray, nil) }},
 		{"no server url", func(h *lsn50DendroHarness) { missing(h); cfAccount(h, "server", nil, cfToken) }},
 		{"no token", func(h *lsn50DendroHarness) { missing(h); cfAccount(h, "server", cfServer, "") }},
+		{"a null token", func(h *lsn50DendroHarness) { missing(h); cfAccount(h, "server", cfServer, nil) }},
 		{"a local account", func(h *lsn50DendroHarness) { missing(h); cfAccount(h, "local", cfServer, cfToken) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newCFHarness(t)
+			cfFallback(t)
 			c.setup(h)
 			before := cpEverything(h)
 			fake := cfAnswer(200, `{"not_found":["`+cfMissing+`"]}`)
@@ -209,44 +227,26 @@ func TestChameleonFetchNothingToDo(t *testing.T) {
 		missing(h)
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if err := h.b.fetchChameleonCalibrations(ctx, nil, cfClock); err != nil {
+		if err := h.b.fetchCalibrations(ctx, nil, cfClock, &refreshTarget{}); err != nil {
 			t.Fatal(err)
 		}
-		if err := h.b.fetchChameleonCalibrations(ctx, cfAnswer(200, `{}`), cfClock); !errors.Is(err, context.Canceled) {
+		if err := h.b.fetchPeerCalibrations(ctx, cfAnswer(200, `{}`), cfClock); !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected the canceled context to fail the query, got %v", err)
 		}
 	})
 }
 
 func TestChameleonFetchConfiguration(t *testing.T) {
-	const envServer = "https://env.invalid"
-	const envTarget = envServer + "/api/v1/sync/chameleon/calibrations/lookup"
-	const cloud, plain = "synthetic-cloud-token", "synthetic-sync-token"
-	for _, c := range []struct {
-		name, mode           string
-		server, token        any
-		envURL, cloud, plain string
-		target, bearer       string
-	}{
-		{"stored values win", "server", cfServer, cfToken, envServer, cloud, plain, cfTarget, cfToken},
-		{"an empty stored url", "server", "", cfToken, envServer, cloud, plain, envTarget, cfToken},
-		{"a null stored url", "server", nil, cfToken, envServer, "", "", envTarget, cfToken},
-		{"an empty stored token", "server", cfServer, "", envServer, cloud, plain, cfTarget, cloud},
-		{"the second token variable", "server", cfServer, "", "", "", plain, cfTarget, plain},
-		// A row without a token is not selected, so its URL is not used either.
-		{"a null stored token", "server", cfServer, nil, envServer, cloud, plain, envTarget, cloud},
-		{"a local account", "local", cfServer, cfToken, envServer, "", plain, envTarget, plain},
-		{"one trailing slash", "server", cfServer + "/", cfToken, "", "", "", cfTarget, cfToken},
-		{"a base path", "server", cfServer + "/osi", cfToken, "", "", "",
-			cfServer + "/osi/api/v1/sync/chameleon/calibrations/lookup", cfToken},
+	for _, c := range []struct{ name, server, target string }{
+		{"stored values", cfServer, cfTarget},
+		{"one trailing slash", cfServer + "/", cfTarget},
+		{"a base path", cfServer + "/osi", cfServer + "/osi/api/v1/sync/chameleon/calibrations/lookup"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newCFHarness(t)
 			cpStatus(h, cfMissing, nil)
-			cfAccount(h, c.mode, c.server, c.token)
-			t.Setenv("CLOUD_SERVER_URL", c.envURL)
-			t.Setenv("CLOUD_SYNC_TOKEN", c.cloud)
-			t.Setenv("SYNC_TOKEN", c.plain)
+			cfAccount(h, "server", c.server, cfToken)
+			cfFallback(t)
 			fake := cfAnswer(200, `{}`)
 			cfFetch(h, fake)
 			if len(fake.requests) != 1 {
@@ -255,7 +255,7 @@ func TestChameleonFetchConfiguration(t *testing.T) {
 			if got := fake.requests[0].URL.String(); got != c.target {
 				t.Errorf("URL %s, want %s", got, c.target)
 			}
-			if got := fake.requests[0].Header.Get("Authorization"); got != "Bearer "+c.bearer {
+			if got := fake.requests[0].Header.Get("Authorization"); got != "Bearer "+cfToken {
 				t.Errorf("authorization %q", got)
 			}
 		})
@@ -334,10 +334,15 @@ func TestChameleonFetchEndpointRules(t *testing.T) {
 			h := newCFHarness(t)
 			cpStatus(h, cfMissing, nil)
 			cfAccount(h, "server", c.server, cfToken)
+			// The request repeats the link check on a peer already read.
+			peer, ok, err := calibrationPeer(t.Context(), h.b.db)
+			if err != nil || !ok {
+				t.Fatalf("no peer: %v", err)
+			}
 			t.Setenv("DEVICE_MQTT_PASSWORD", c.password)
 			before := cpEverything(h)
 			fake := cfAnswer(200, `{}`)
-			err := h.b.fetchChameleonCalibrations(t.Context(), fake, cfClock)
+			err = h.b.fetchCalibrations(t.Context(), fake, cfClock, &peer)
 			if c.want == nil {
 				if err != nil || len(fake.requests) != 1 {
 					t.Fatalf("%d requests, %v", len(fake.requests), err)
@@ -365,7 +370,9 @@ func cfAnswerBoth() string {
 func newCFBackfillHarness(t *testing.T) (h *lsn50DendroHarness, linked, unlinked int64) {
 	t.Helper()
 	h = newCFHarness(t)
+	h.exec("DELETE FROM sync_link_state") // cpBackfillRows links the gateway itself
 	linked, unlinked = cpBackfillRows(h)
+	cfAccount(h, "server", cfServer, cfToken)
 	cpStatus(h, cfMissing, nil)
 	return h, linked, unlinked
 }
@@ -434,7 +441,7 @@ func TestChameleonFetchFailure(t *testing.T) {
 			before := cpEverything(h)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			err := h.b.fetchChameleonCalibrations(ctx, c.transport(cancel), cfClock)
+			err := h.b.fetchPeerCalibrations(ctx, c.transport(cancel), cfClock)
 			cfRefused(t, err)
 			if !strings.Contains(err.Error(), c.want) || c.cause != nil && !errors.Is(err, c.cause) {
 				t.Errorf("error %v, want %q and %v", err, c.want, c.cause)
@@ -497,7 +504,7 @@ func TestChameleonFetchApplies(t *testing.T) {
 				at = at.Add(5 * time.Second)
 				return now
 			}
-			if err := h.b.fetchChameleonCalibrations(t.Context(), fake, clock); err != nil {
+			if err := h.b.fetchPeerCalibrations(t.Context(), fake, clock); err != nil {
 				t.Fatal(err)
 			}
 			const applied = "2026-12-14T12:35:01.789Z"

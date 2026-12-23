@@ -1,7 +1,11 @@
 package main
 
 import (
+	"context"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,6 +31,58 @@ func journalWriteRequest(t *testing.T, b *backend, method, path, token, body str
 	b.serveJournalWrite(w, r, p, parsed, true)
 	return w
 }
+
+// journalReads are the GET routes' handlers before the release gate is closed.
+var journalReads = map[string]func(*backend, http.ResponseWriter, *http.Request, bool){
+	"/api/journal/catalog":           (*backend).serveJournalCatalog,
+	"/api/journal/entries":           (*backend).serveJournalEntries,
+	"/api/journal/plots":             (*backend).serveJournalPlots,
+	"/api/journal/plot-groups":       (*backend).serveJournalPlotGroups,
+	"/api/journal/export.csv":        (*backend).serveJournalCSV,
+	"/api/journal/export.json":       (*backend).serveJournalResearchJSON,
+	"/api/journal/export.package":    (*backend).serveJournalResearchPackage,
+	"/api/journal/export.adapt.json": (*backend).serveJournalADAPT,
+}
+
+// serveJournalRead is ServeHTTP for a Journal GET with the user surface open:
+// the same routing and sign-in gate, then the route's own read. Only tests
+// can open it.
+func serveJournalRead(b *backend, w http.ResponseWriter, r *http.Request) {
+	rt, _, _, bad := lookup(r.Method, requestTargetPath(r))
+	if rt == nil || bad != "" || b.signInGate(r) != 0 {
+		b.ServeHTTP(w, r)
+		return
+	}
+	journalReads["/"+strings.Join(rt.segments, "/")](b, w, r, true)
+}
+
+// journalReadRequest is historyRequest with the user surface open.
+func journalReadRequest(b *backend, method, target, authorization string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(method, target, nil)
+	if authorization != "" {
+		r.Header.Set("Authorization", authorization)
+	}
+	serveJournalRead(b, w, r)
+	return w
+}
+
+// openJournal is a read handler with the user surface open, for routeBehindGate.
+func openJournal(read func(*backend, http.ResponseWriter, *http.Request, bool)) handlerFunc {
+	return func(b *backend, w http.ResponseWriter, r *http.Request, _ params, _ httpbody.Body) {
+		read(b, w, r, true)
+	}
+}
+
+func (b *backend) journalPrincipal(ctx context.Context, header string) (journalReadPrincipal, *journalReadProblem) {
+	id, name, problem := journalBearer(header)
+	if problem != nil {
+		return journalReadPrincipal{}, problem
+	}
+	return b.journalAccount(ctx, id, name)
+}
+
+const journalDisabled = `{"error":"journal_module_disabled","message":"The field journal is not available in this release"}`
 
 var journalWriteCases = []struct{ method, path string }{
 	{"POST", "/api/journal/entries"},
@@ -64,7 +120,7 @@ func TestJournalWriteReleaseGate(t *testing.T) {
 	for _, route := range journalWriteCases {
 		path := route.path + "?userSurface=true"
 		w := historyPreferenceRequest(b, route.method, path, token, "application/json", `{"userSurface":true}`)
-		if w.Code != 404 || w.Body.String() != `{"error":"journal_module_disabled","message":"The field journal is not available in this release"}` {
+		if w.Code != 404 || w.Body.String() != journalDisabled {
 			t.Errorf("%s %s: %d %s", route.method, path, w.Code, w.Body)
 		}
 		if after := counts(); after != before {
@@ -77,6 +133,88 @@ func TestJournalWriteReleaseGate(t *testing.T) {
 		if after := counts(); after != before {
 			t.Errorf("no token %s %s wrote rows: %s, was %s", route.method, path, after, before)
 		}
+	}
+}
+
+// Every registered Journal route, GET included, answers the one release gate
+// of 0.9's handleHttpRequest: after the bearer and the secret, before the
+// gateway identity and any database read.
+func TestJournalReleaseGateCoversEveryRoute(t *testing.T) {
+	cases := slices.Clone(journalWriteCases)
+	for path := range journalReads {
+		cases = append(cases, struct{ method, path string }{"GET", path})
+	}
+	covered := map[*route]bool{}
+	for _, c := range cases {
+		rt, _, _, _ := lookup(c.method, c.path)
+		if rt == nil {
+			t.Fatalf("unregistered Journal route %s %s", c.method, c.path)
+		}
+		covered[rt] = true
+	}
+	registered := 0
+	for i := range routes {
+		if rt := &routes[i]; len(rt.segments) > 1 && rt.segments[0] == "api" && rt.segments[1] == "journal" {
+			registered++
+			if !covered[rt] {
+				t.Errorf("no release-gate case for %s %v", rt.method, rt.segments)
+			}
+		}
+	}
+	if registered != 17 || len(covered) != 17 {
+		t.Fatalf("%d Journal routes, %d covered, want 17", registered, len(covered))
+	}
+
+	b := newHistoryWorkspacesBackend(t, "1")
+	t.Setenv("OSI_EDGE_DATA_ROOT", t.TempDir())
+	t.Setenv("JWT_SECRET", "")
+	t.Setenv("DEVICE_EUI", "")
+	secret := os.Getenv("AUTH_TOKEN_SECRET")
+	token := historySessionToken(t, 1, "farmer")
+	const unauthorized = `{"error":"unauthorized","message":"Unauthorized","details":null}`
+	const noSecret = `{"error":"auth_unavailable","message":"Journal authentication is unavailable","details":null}`
+	for _, c := range cases {
+		t.Run(c.method+strings.ReplaceAll(c.path, "/", "_"), func(t *testing.T) {
+			t.Setenv("AUTH_TOKEN_SECRET", secret)
+			t.Setenv("userSurface", "true")
+			body := `{"userSurface":true}`
+			if c.method == "GET" {
+				body = ""
+			}
+			target := c.path + "?userSurface=true&user_surface=1"
+			send := func(authorization string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(c.method, target, strings.NewReader(body))
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("userSurface", "true")
+				r.Header.Set("X-User-Surface", "true")
+				if authorization != "" {
+					r.Header.Set("Authorization", authorization)
+				}
+				w := httptest.NewRecorder()
+				b.ServeHTTP(w, r)
+				return w
+			}
+			checkJournalHTTP(t, send(token), 404, journalDisabled)
+			checkJournalHTTP(t, send(""), 401, unauthorized)
+			checkJournalHTTP(t, send("Bearer x.y"), 401, unauthorized)
+
+			// The route handler alone, past the shared sign-in gate, has no
+			// database: any read would panic.
+			rt, p, _, _ := lookup(c.method, c.path)
+			direct := func(authorization string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(c.method, target, nil)
+				r.Header.Set("Authorization", authorization)
+				w := httptest.NewRecorder()
+				rt.handler(&backend{}, w, r, p, httpbody.Body{})
+				return w
+			}
+			checkJournalHTTP(t, direct(token), 404, journalDisabled)
+			checkJournalHTTP(t, direct("Bearer x.y"), 401, unauthorized)
+
+			t.Setenv("AUTH_TOKEN_SECRET", "")
+			checkJournalHTTP(t, send(token), 503, noSecret)
+			checkJournalHTTP(t, send(""), 401, unauthorized)
+		})
 	}
 }
 
@@ -127,7 +265,8 @@ func TestJournalWriteRevokedPlotGrant(t *testing.T) {
 		t.Fatalf("delegated update: %d %s", w.Code, w.Body)
 	}
 	// Populate the read cache, then revoke without notifying this backend.
-	w = historyRequest(b, "GET", "/api/journal/plots", token)
+	checkJournalHTTP(t, historyRequest(b, "GET", "/api/journal/plots", token), 404, journalDisabled)
+	w = journalReadRequest(b, "GET", "/api/journal/plots", token)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "Granted") {
 		t.Fatalf("plot readback: %d %s", w.Code, w.Body)
 	}

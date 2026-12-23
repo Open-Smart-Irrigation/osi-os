@@ -14,6 +14,9 @@ package main
 // fallback to the stock dialer: a guard that cannot install refuses every
 // dial.
 //
+// The forecast transport (forecast_transport.go) shares this choice, this
+// guard and its log, with its own origins.
+//
 // Both paths refuse a request whose URL is not exactly one of the two https
 // origins before the transport sees it: the dialer gets host:port only, so
 // http://api.open-meteo.com:443 would otherwise pass as the pinned origin.
@@ -123,13 +126,17 @@ func weatherRequestOrigin(req *http.Request) bool {
 		weatherRequestHosts[u.Host] && (req.Host == "" || req.Host == u.Host)
 }
 
+// requestOrigin names a refused request without its path, query or user.
+func requestOrigin(req *http.Request) string {
+	if req.URL == nil {
+		return "(no URL)"
+	}
+	return (&url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}).String()
+}
+
 func (w *weatherRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !weatherRequestOrigin(req) {
-		origin := "(no URL)"
-		if req.URL != nil {
-			origin = (&url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}).String()
-		}
-		reason := "not a pinned https origin: " + origin
+		reason := "not a pinned https origin: " + requestOrigin(req)
 		w.guard.refuseRequest(reason)
 		if req.Body != nil {
 			req.Body.Close()
@@ -254,10 +261,20 @@ func (g *weatherDialGuard) write(line map[string]any) {
 	}
 }
 
-// dial is the transport's DialContext. The attempt line is written before
-// any dial; only a pinned origin with a target is dialled, and only to the
-// literal loopback target, so no name is ever resolved.
+// dial is the weather transport's DialContext: only a pinned origin passes.
 func (g *weatherDialGuard) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	unlisted := ""
+	if !weatherOrigins[address] {
+		unlisted = "not a pinned weather origin: " + address
+	}
+	return g.dialTarget(ctx, network, address, unlisted)
+}
+
+// dialTarget is the dial of both transports. The attempt line is written
+// before any dial; an address with an unlisted reason is refused, and any
+// other is dialled only with a target and only at that literal loopback
+// target, so no name is ever resolved.
+func (g *weatherDialGuard) dialTarget(ctx context.Context, network, address, unlisted string) (net.Conn, error) {
 	g.mu.Lock()
 	g.seq++
 	seq := g.seq
@@ -268,8 +285,8 @@ func (g *weatherDialGuard) dial(ctx context.Context, network, address string) (n
 		refusal = "guard closed"
 	case network != "tcp" && network != "tcp4" && network != "tcp6":
 		refusal = "network " + network
-	case !weatherOrigins[address]:
-		refusal = "not a pinned weather origin: " + address
+	case unlisted != "":
+		refusal = unlisted
 	}
 	line := map[string]any{"event": "attempt", "seq": seq, "network": network, "address": address}
 	if refusal != "" {

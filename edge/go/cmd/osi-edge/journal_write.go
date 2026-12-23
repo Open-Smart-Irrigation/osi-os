@@ -20,11 +20,11 @@ func init() {
 }
 
 func (b *backend) journalWriteHTTP(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body) {
-	// The shipped caller never opts in. Only tests invoke the enabled branch.
 	b.serveJournalWrite(w, r, p, body, false)
 }
 
-func (b *backend) serveJournalWrite(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body, userSurface bool) {
+// admitJournal is handleHttpRequest's order: bearer and secret, release gate, account. Only tests pass userSurface true.
+func (b *backend) admitJournal(w http.ResponseWriter, r *http.Request, userSurface bool) (principal journalReadPrincipal, ok bool) {
 	id, name, problem := journalBearer(r.Header.Get("Authorization"))
 	if problem != nil {
 		sendJournalProblem(w, *problem)
@@ -34,12 +34,20 @@ func (b *backend) serveJournalWrite(w http.ResponseWriter, r *http.Request, p pa
 		sendJournalJSON(w, 404, jsvalue.Obj(jsvalue.Property("error", jsvalue.Str("journal_module_disabled")), jsvalue.Property("message", jsvalue.Str("The field journal is not available in this release"))))
 		return
 	}
-	ctx := r.Context()
-	principal, problem := b.journalAccount(ctx, id, name)
+	principal, problem = b.journalAccount(r.Context(), id, name)
 	if problem != nil {
 		sendJournalProblem(w, *problem)
 		return
 	}
+	return principal, true
+}
+
+func (b *backend) serveJournalWrite(w http.ResponseWriter, r *http.Request, p params, body httpbody.Body, userSurface bool) {
+	principal, ok := b.admitJournal(w, r, userSurface)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
 	var result jsvalue.Value
 	var status int
 	err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {

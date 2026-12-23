@@ -115,7 +115,7 @@ func (f *networkWriteTest) token(user string) string {
 		return "Bearer e30.forged"
 	}
 	id := map[string]float64{"alice": 1, "viewer": 2, "gone": 3, "admin": 4}[user]
-	token, err := auth.Issue(networkWriteSecret, jsvalue.Num(id), jsvalue.Str(user), jsvalue.Obj(), time.Now().UnixMilli())
+	token, err := auth.Issue(networkWriteSecret, jsvalue.Num(id), jsvalue.Str(user), jsvalue.Obj(), testSessionIssuedAt())
 	if err != nil {
 		f.t.Fatal(err)
 	}

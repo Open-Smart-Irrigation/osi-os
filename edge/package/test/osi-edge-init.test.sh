@@ -59,7 +59,8 @@ expect 'OSI_CLOUD_BROKER_URL=wss://server.opensmartirrigation.org/mqtt'
 expect 'DEVICE_MQTT_PASSWORD='
 expect 'DEVICE_TYPE=GATEWAY'
 expect 'ALLOW_PRIVATE_SERVER_URLS=0'
-expect 'FIRMWARE_VERSION=0.8.3'
+# Without a UCI version the init names none; osi-edge has the one default.
+expect 'FIRMWARE_VERSION='
 expect 'CHIRPSTACK_PROFILE_CLOVER=legacy-clover'
 expect 'OSI_RADIO_CAPTURE_ENABLED='
 
@@ -176,7 +177,8 @@ mv "$root/env" "$root/edge-env"
 )
 while IFS= read -r line; do
     name=${line%%=*}
-    case "$name" in OSI_EDGE_*) continue ;; esac
+    # node-red.init writes the Agroscope credentials to flows_cred.json instead.
+    case "$name" in OSI_EDGE_*|AGROSCOPE_MQTT_USERNAME|AGROSCOPE_MQTT_PASSWORD) continue ;; esac
     theirs=$(grep "^$name=" "$root/node-red-env" || true)
     [ -n "$theirs" ] || { printf 'FAIL: edge exports %s; node-red.init does not\n' "$name" >&2; exit 1; }
     [ "$theirs" = "$line" ] || { printf 'FAIL: %s differs: edge %s, node-red %s\n' "$name" "$line" "$theirs" >&2; exit 1; }
@@ -232,11 +234,11 @@ for command in fresh import; do
     grep -Fxq 'CHIRPSTACK_APP_SENSORS=' "$root/provision-$command" ||
         { printf 'FAIL: provision_%s exports a ChirpStack id\n' "$command" >&2; exit 1; }
 done
-# The Go runtime keeps its bounded retries: two, five seconds apart, and no
-# fallback after them. The init has one instance and reacts to no procd event.
+# procd restarts the Go runtime without limit, five seconds apart, with 0.9's
+# values. The init has one instance and reacts to no procd event.
 respawns=$(awk '/^[[:space:]]+procd_open_instance / { instance = $2 }
     /^[[:space:]]+procd_set_param respawn / { print instance, $3, $4, $5 }' "$INIT")
-[ "$respawns" = 'runtime 60 5 2' ] || { printf 'FAIL: unexpected Go respawn settings:\n%s\n' "$respawns" >&2; exit 1; }
+[ "$respawns" = 'runtime 3600 5 -1' ] || { printf 'FAIL: unexpected Go respawn settings:\n%s\n' "$respawns" >&2; exit 1; }
 if grep -Eq 'instance\.fail|procd_add_.*trigger|service_triggers' "$INIT"; then
     echo 'FAIL: the init script reacts to procd events' >&2
     exit 1

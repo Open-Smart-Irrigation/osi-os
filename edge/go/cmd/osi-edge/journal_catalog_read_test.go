@@ -126,11 +126,11 @@ func TestJournalCatalogControls(t *testing.T) {
 					historyRun(t, b, step.SQL)
 					continue
 				}
-				responses[step.ID] = historyRequest(b, step.HTTP.Method, step.HTTP.Path, step.HTTP.Auth)
+				responses[step.ID] = journalReadRequest(b, step.HTTP.Method, step.HTTP.Path, step.HTTP.Auth)
 				// The gate answers this step over HTTP; the route's own
 				// farm-wide hint must still be fresh behind it.
 				if step.ID == "fresh-farm-wide-hint-for-disabled-cached-account" {
-					responses["route-farm-wide-hint"] = routeBehindGate(b, (*backend).getJournalCatalog, step.HTTP.Path, step.HTTP.Auth, nil)
+					responses["route-farm-wide-hint"] = routeBehindGate(b, openJournal((*backend).serveJournalCatalog), step.HTTP.Path, step.HTTP.Auth, nil)
 				}
 			}
 			for _, name := range []string{"missing-bearer", "wrong-signature", "missing-expiry", "wrong-username"} {
@@ -265,7 +265,7 @@ func TestJournalCatalogRejectsUnreadyIdentityAndMissingSecret(t *testing.T) {
 	b := &backend{}
 	const path = "/api/journal/catalog"
 	checkJournalHTTP(t, historyRequest(b, "GET", path, ""), 401, `{"error":"unauthorized","message":"Unauthorized","details":null}`)
-	token := historySignedToken(`{"userId":1,"username":"owner","exp":4102444800000}`)
+	token := historySessionToken(t, 1, "owner")
 	checkJournalHTTP(t, historyRequest(b, "GET", path, token), 503, `{"error":"auth_unavailable","message":"Journal authentication is unavailable","details":null}`)
 	for _, name := range []string{"data/db/osi_auth_token_secret", "var/lib/node-red/.node-red/osi_auth_token_secret"} {
 		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
@@ -274,14 +274,14 @@ func TestJournalCatalogRejectsUnreadyIdentityAndMissingSecret(t *testing.T) {
 	}
 	// Signed sessions reach the gate's account check, so seed an enabled account.
 	b = newHistoryWorkspacesBackend(t, "0")
-	mustChange := historySignedToken(`{"userId":1,"username":"owner","exp":4102444800000,"mustChangePassword":true}`)
+	mustChange := historySignedToken(`{"iat":4102444800000,"userId":1,"username":"owner","exp":4102444800000,"mustChangePassword":true}`)
 	passwordGate := historyRequest(b, "GET", path, mustChange)
 	if passwordGate.Code != 403 || passwordGate.Body.String() !=
 		`{"code":"password_change_required","message":"Set a new password to continue."}` ||
 		passwordGate.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatalf("password-change gate: %d %s", passwordGate.Code, passwordGate.Body)
 	}
-	checkJournalHTTP(t, historyRequest(b, "GET", path, token), 503, `{"error":"gateway_identity_unavailable","message":"Gateway identity is not ready","details":null}`)
+	checkJournalHTTP(t, journalReadRequest(b, "GET", path, historySessionToken(t, 1, "owner")), 503, `{"error":"gateway_identity_unavailable","message":"Gateway identity is not ready","details":null}`)
 }
 
 func checkJournalHTTP(t *testing.T, w *httptest.ResponseRecorder, status int, body string) {

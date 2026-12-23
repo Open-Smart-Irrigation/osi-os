@@ -277,6 +277,9 @@ func TestSyncUnclaimCommandDrift(t *testing.T) {
 	}
 }
 
+// f7466016 answers a driver error with its own text, here "SQLITE_CONSTRAINT:
+// private driver detail". The Go edge keeps that text out of the ACK on
+// purpose; everything else about the answer and the rollback is the same.
 func TestSyncUnclaimCommandRollback(t *testing.T) {
 	h := newUnclaimRig(t, true)
 	h.b.historyExec(t, `CREATE TEMP TRIGGER unclaim_ack_abort BEFORE INSERT ON command_ack_outbox WHEN json_extract(NEW.payload_json,'$.result')='APPLIED' BEGIN SELECT RAISE(ABORT,'private driver detail'); END`)

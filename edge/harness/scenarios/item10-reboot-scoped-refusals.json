@@ -1,7 +1,7 @@
 {
  "name": "item10-reboot-scoped-refusals",
- "description": "Item 10: POST /api/system/reboot refused by the scoped admin check for a valid researcher token and a valid viewer token.",
- "note": "SCOPED ONLY, REFUSALS ONLY. Record with --scoped and never without it: in legacy mode these valid tokens would be accepted and the oracle's cp is the real child_process. Recorded in the isolated sandbox with a stub reboot first on PATH. Synthetic data only.",
+ "description": "Item 10: POST /api/system/reboot refused by the scoped admin check for a fresh researcher token and a fresh viewer token (403), and by the sign-in gate for the viewer token without iat (401).",
+ "note": "SCOPED ONLY, REFUSALS ONLY. Record with --scoped and never without it: in legacy mode the two fresh tokens would be accepted and the oracle's cp is the real child_process. Recorded in the isolated sandbox with a stub reboot first on PATH. Synthetic data only.",
  "steps": [
   {
    "id": "register",
@@ -25,12 +25,21 @@
    "http": {
     "method": "POST",
     "path": "/api/system/reboot",
-    "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjoiZmFybWVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.3wdEJ8HeN4aJTdfEctntnDxpQNv5K-mESO3mNvKOqqo"
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOiJmYXJtZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.7FuWgFt3JL2dy1XPvgbmPyb9ME9FAR-XxG0XiRA4Wos"
    }
   },
   {
    "id": "reboot-viewer",
    "why": "Scoped: a valid viewer token; the admin check refuses it.",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/reboot",
+    "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTk4LCJ1c2VybmFtZSI6InZpZXdlciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.9SuZmisAS30F1eV0T2_GVaVYlk7JuZpgNhd0gbgMZUo"
+   }
+  },
+  {
+   "id": "reboot-viewer-no-iat",
+   "why": "The intentional missing-iat case in scoped mode: the viewer's account is enabled and the signature and expiry are valid, so the absent iat is the only reason for the sign-in gate's 401. A viewer is used because the admin check would refuse the request even without the gate.",
    "http": {
     "method": "POST",
     "path": "/api/system/reboot",

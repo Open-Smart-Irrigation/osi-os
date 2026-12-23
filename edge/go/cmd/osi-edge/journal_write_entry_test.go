@@ -182,7 +182,7 @@ func (e *jweEnv) read(target, token, entry string, listed bool) {
 			e.t.Fatalf("GET %s aborted after %d bytes", target, w.Body.Len())
 		}
 	}()
-	e.b.ServeHTTP(&journalCSVWire{ResponseWriter: w}, req)
+	serveJournalRead(e.b, &journalCSVWire{ResponseWriter: w}, req)
 	if w.Code != 200 || strings.Contains(w.Body.String(), entry) != listed {
 		e.t.Fatalf("GET %s = %d, listed %v wanted %v: %.400s", target, w.Code, !listed, listed, w.Body.String())
 	}

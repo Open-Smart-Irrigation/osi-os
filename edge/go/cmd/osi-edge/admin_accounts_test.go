@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"osi-edge/internal/jsvalue"
 )
@@ -88,8 +89,14 @@ func TestAdminAccountLifecycle(t *testing.T) {
 	me := func(status int) jsvalue.Value { t.Helper(); return g.request(t, "GET", "/api/me", token, "", status) }
 	jwrWant(t, me(200), `"researcher"`, "role")
 	path := aaUsers + "/" + id
+	// Each account write sets users.updated_at, which ends sessions issued
+	// before it (#876). The pause keeps the write in a later millisecond.
+	time.Sleep(5 * time.Millisecond)
 	jwrWant(t, g.request(t, "PUT", path+"/role", g.admin, aaRole, 200), `"viewer"`, "role")
+	me(401)
+	token = "Bearer " + login(200).Get("token").MustString()
 	jwrWant(t, me(200), `"viewer"`, "role")
+	time.Sleep(5 * time.Millisecond)
 	jwrWant(t, g.request(t, "PUT", path+"/disabled", g.admin, aaDisable, 200), "true", "disabled")
 	if aaListRow(t, g, id).Get("disabled_at").Kind != jsvalue.String {
 		t.Fatal("missing disable timestamp")
@@ -101,8 +108,10 @@ func TestAdminAccountLifecycle(t *testing.T) {
 	me(401)
 	t.Setenv("OSI_SCOPED_ACCESS", "1")
 	g.request(t, "PUT", path+"/disabled", g.admin, aaEnable, 200)
-	// The pinned gate checks the current account on each request. Re-enabling
-	// restores access for the same still-valid token.
+	// Re-enabling does not restore the earlier session (#876); a fresh
+	// sign-in does.
+	me(401)
+	token = "Bearer " + login(200).Get("token").MustString()
 	jwrWant(t, me(200), `"viewer"`, "role")
 	jwrWant(t, aaListRow(t, g, id), "null", "disabled_at")
 	aaEvents(t, g, id, "1/researcher/0,2/viewer/0,3/viewer/1,4/viewer/0")
@@ -143,6 +152,12 @@ func TestAdminAccountLastAdmin(t *testing.T) {
 	for _, action := range []string{"role", "disabled"} {
 		t.Run(action, func(t *testing.T) {
 			g := aaFixture(t)
+			// Account writes end sessions issued before them (#876); issue
+			// real-time tokens after the fixture accounts exist, and pause so
+			// the writes land in a later millisecond.
+			g.admin = historySessionTokenAt(t, 1, "farmer", time.Now().UnixMilli())
+			g.collab = historySessionTokenAt(t, 2, "collab", time.Now().UnixMilli())
+			time.Sleep(5 * time.Millisecond)
 			body, reason := aaRole, "Cannot remove the last enabled admin"
 			if action == "disabled" {
 				body, reason = aaDisable, "Cannot disable the last enabled admin"
@@ -158,13 +173,20 @@ func TestAdminAccountLastAdmin(t *testing.T) {
 			aaEvents(t, g, grantAdmin, "")
 			g.request(t, "PUT", aaOther+"/disabled", g.admin, aaEnable, 200)
 			self(200)
+			// The change to the administrator's own account ends that session.
+			self(401)
+			// A fresh session sees the result: no longer an administrator, or disabled.
+			after := 403
 			if action == "disabled" {
-				self(401)
-			} else {
-				self(403)
+				after = 401
 			}
-			g.request(t, "GET", aaUsers, g.collab, "", 200)
-			g.request(t, "PUT", aaOther+"/"+action, g.collab, body, 409)
+			g.request(t, "PUT", aaSelf+"/"+action, historySessionToken(t, 1, "farmer"), body, after)
+			// The collaborator's earlier session ended with the changes to that
+			// account; a fresh one is the remaining administrator.
+			g.request(t, "GET", aaUsers, g.collab, "", 401)
+			collab := historySessionToken(t, 2, "collab")
+			g.request(t, "GET", aaUsers, collab, "", 200)
+			g.request(t, "PUT", aaOther+"/"+action, collab, body, 409)
 			if got := jwrDB(t, g.b, "SELECT count(*) FROM users WHERE role='admin' AND disabled_at IS NULL"); got != "1" {
 				t.Fatal(got)
 			}
@@ -262,6 +284,8 @@ func TestAdminAccountEmissionOff(t *testing.T) {
 func TestAdminAccountConcurrentLockout(t *testing.T) {
 	g := aaFixture(t)
 	g.request(t, "PUT", aaOther+"/role", g.admin, `{"role":"admin"}`, 200)
+	// The promotion ends the collaborator's earlier session (#876); sign in again.
+	collab := historySessionToken(t, 2, "collab")
 	start := make(chan struct{})
 	codes := make(chan int, 2)
 	put := func(path, token, body string) {
@@ -269,7 +293,7 @@ func TestAdminAccountConcurrentLockout(t *testing.T) {
 		codes <- historyPreferenceRequest(g.b, "PUT", path, token, "application/json", body).Code
 	}
 	go put(aaSelf+"/role", g.admin, aaRole)
-	go put(aaOther+"/disabled", g.collab, aaDisable)
+	go put(aaOther+"/disabled", collab, aaDisable)
 	close(start)
 	first, second := <-codes, <-codes
 	if !(first == 200 && second == 409 || first == 409 && second == 200) {
