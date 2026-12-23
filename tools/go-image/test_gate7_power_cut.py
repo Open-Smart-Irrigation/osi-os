@@ -41,7 +41,8 @@ class CutCase(GateCase):
                     f"('{VALVE}','v','STREGA_VALVE',1,'x','x'),('{SENSOR}','s','DRAGINO_LSN50',1,'x','x')")
         with contextlib.closing(sqlite3.connect(self.vm.root/'cs.sqlite')) as db:
             db.execute('CREATE TABLE t(x)')
-        self.vm.answers.update({'api up': (0, ''), 'settle': (0, ''), 'login': (200, 'kept')})
+        self.vm.answers.update({'api up': (0, ''), 'settle': (0, ''), 'login': (200, 'kept'), 'service state': (0, 'same')})
+        self.gate.facts[gate6.SERVICE] = ['same']
         self.vm.stop = mock.Mock(side_effect=lambda cut=False: self.after_cut())
         self.vm.start = mock.Mock()
         self.vm.send = mock.Mock()
@@ -556,6 +557,17 @@ class Order(CutCase):
         self.assertEqual(list(gate7.STEPS), ['idle', 'uplink', 'timed open', 'sync', 'boot', 'timed action',
                                              'cloud open', 'one-time open', 'daily open'])
         self.assertLessEqual(set(gate7.OPENINGS), set(gate7.STEPS))
+
+    def test_control_another_service_than_before_the_test_link(self):
+        """Looked at before the faults: afterwards procd may have given up and has no respawn values."""
+        self.vm.answers['service state'] = (0, 'other')
+        ran = []
+        gate7.judge_guest(self.bench, {}, {'five kills': lambda bench: ran.extend(self.red())})
+        self.assertEqual(ran, ['osi-edge, its init script and its respawn values are the ones from before the test link'])
+
+    def test_the_test_input_is_listed(self):
+        gate7.judge_guest(self.bench, {}, {})
+        self.assertIn('guest clock', self.gate.facts['test input'][0])
 
     def test_without_the_opening_rule_the_run_is_not_judged(self):
         self.bench.rule = None

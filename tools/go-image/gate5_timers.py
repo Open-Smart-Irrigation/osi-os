@@ -274,6 +274,8 @@ def judge_guest(gate, vm, cloud, phases=PHASES):
     seen = {}
     for clock, times, seconds in phases:
         restart_at(vm, f'{day} {clock}', stage_sql(cloud is not None) if '' in times else '')
+        gate6.test_input(gate, f'osi-edge stopped, guest clock set to {day} {clock}'
+                               + (', rows staged for the timers' if '' in times else '') + ', osi-edge started')
         if cloud is not None:
             must(vm, 'empty messages', f': >{MQTT}')
             sources['since'] = len(cloud.received)
@@ -284,6 +286,8 @@ def judge_guest(gate, vm, cloud, phases=PHASES):
         log = gate.keep(gate.out/f'osi-edge-{clock.replace(":", "")}.log')
         log.write_text(ask(vm, 'keep log', 'logread | grep osi-edge | tail -n 400')[1] + '\n')
     judge(gate, TIMERS, seen, cloud is not None)
+    if cloud is not None:
+        gate6.same_service(gate, vm)
     gate.fact('seconds from the service start to the first trace', {k: round(v) for k, v in seen.items()})
 
 

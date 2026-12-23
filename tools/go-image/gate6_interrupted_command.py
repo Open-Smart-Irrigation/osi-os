@@ -111,11 +111,87 @@ def run_with_server(name, board, args, body):
                 gate.keep(gate.out/'server-requests.json').write_text(
                     json.dumps(cloud.received, indent=1, default=str) + '\n')
                 if vm is not None:
-                    gatelib.stop_guest(vm)
+                    try:
+                        gatelib.stop_guest(vm)
+                    finally:
+                        # The card holds the changes of the gate; only the kernel files next to it may stay.
+                        cards = [p.name for p in gate.out.rglob('*.img') if not p.name.startswith(('kernel', 'initramfs'))]
+                        gate.check('the changed card is deleted', not cards, ', '.join(cards))
     return Gate(name, board, args.image, args.out).run(run)
 
 
 # ---------------------------------------------------------------- the gateway
+
+NGINX_FILE = '/etc/nginx/conf.d/osi-gate-cloud.conf'
+PRIVATE = 'osi-server.cloud.allow_private_target'
+LINK_CHANGES = {NGINX_FILE, PRIVATE, '/etc/config/osi-server'}      # the last one holds the value
+SERVICE = 'osi-edge, its init script and its respawn values before the test link'
+
+
+def test_input(gate, text):
+    """What the gate puts into the guest as input; no change of the image's configuration."""
+    gate.facts.setdefault('test input', []).append(text)
+
+
+def service_state(vm):
+    """The hashes of the program and its init script, and the respawn values the service manager uses."""
+    return must(vm, 'service state', """set -e
+sha256sum /usr/bin/osi-edge /etc/init.d/osi-edge
+ubus call service list '{"name":"osi-edge"}' | tr -d ' \\t\\n' | grep -o '"respawn":{[^}]*}'""").split('\n')
+
+
+def same_service(gate, vm):
+    """To be called while osi-edge runs: once procd has given up, it has no respawn values any more."""
+    state = service_state(vm)
+    gate.check('osi-edge, its init script and its respawn values are the ones from before the test link',
+               state == gate.facts.get(SERVICE), state)
+
+
+def change_link(gate, vm):
+    """The two changes of the test link, and the proof that there is no third one."""
+    before = ask(vm, 'untouched', f'uci -q get {PRIVATE}; [ ! -e {NGINX_FILE} ] && echo no file')[1].split('\n')
+    if not gate.check('before the test link private targets are off and its nginx file does not exist',
+                      before == ['0', 'no file'], before):
+        raise NotJudged('the guest is not the untouched image')
+    gate.fact(SERVICE, service_state(vm))
+    # Names only: some values are passwords.
+    out = must(vm, 'test link', f"""set -e
+config() {{
+    find /etc -type f -exec sha256sum {{}} + | sed 's/^\\([0-9a-f]*\\)  \\(.*\\)$/\\2=\\1/'
+    find /etc -type l | while IFS= read -r l; do echo "$l=$(readlink "$l")"; done
+    uci show osi-server
+}}
+old=$(umask 077; mktemp); new=$(umask 077; mktemp)
+config >"$old"
+cat >{NGINX_FILE} <<'CONF'
+server {{
+    listen 127.0.0.1:18080;
+    access_log off;
+    client_max_body_size 32m;
+    location / {{ proxy_pass https://{cloud_server.ADDRESS}; proxy_ssl_verify off; proxy_read_timeout 120s; }}
+}}
+CONF
+uci set {PRIVATE}=1
+uci commit osi-server
+config >"$new"
+sort "$old" "$new" | uniq -u | cut -d= -f1 | sort -u
+rm -f "$old" "$new"
+sha256sum <{NGINX_FILE} | cut -c1-64
+uci get {PRIVATE}""", 90).split('\n')
+    *changed, digest, value = out
+    gate.check('the test link makes its two changes and no third one', set(changed) == LINK_CHANGES, changed)
+    gate.fact('test link: SHA-256 of the added nginx file', f'{NGINX_FILE} {digest}')
+    gate.fact(f'test link: {PRIVATE}', f'{before[0]} before, {value} after')
+    gate.deviation(f'test link: {NGINX_FILE} was added and {PRIVATE} set from 0 to 1, so that the gateway links to '
+                   f'{LOOPBACK_URL}, which nginx in the guest passes to the test server. This run does not prove the '
+                   'real cloud connection; only gate 3 does. The changed card is deleted after the run and is no '
+                   'input for another gate')
+    must(vm, 'way to the test server', f"""set -e
+/etc/init.d/nginx reload; sleep 3
+code=$(curl -s -m 20 -o /dev/null -w '%{{http_code}}' {LOOPBACK_URL}/)
+[ "$code" = 401 ] || [ "$code" = 404 ]
+/etc/init.d/osi-edge restart""", 90)
+
 
 def link(gate, vm, cloud, password):
     """Link through the public route; the image's osi-edge stays as shipped.
@@ -124,23 +200,7 @@ def link(gate, vm, cloud, password):
     gateway's own loopback when private targets are allowed. The image's nginx
     carries that on to the test server.
     """
-    must(vm, 'way to the test server', f"""set -e
-cat >/etc/nginx/conf.d/osi-gate-cloud.conf <<'CONF'
-server {{
-    listen 127.0.0.1:18080;
-    access_log off;
-    client_max_body_size 32m;
-    location / {{ proxy_pass https://{cloud_server.ADDRESS}; proxy_ssl_verify off; proxy_read_timeout 120s; }}
-}}
-CONF
-/etc/init.d/nginx reload; sleep 3
-code=$(curl -s -m 20 -o /dev/null -w '%{{http_code}}' {LOOPBACK_URL}/)
-[ "$code" = 401 ] || [ "$code" = 404 ]
-uci set osi-server.cloud.allow_private_target=1
-uci commit osi-server
-/etc/init.d/osi-edge restart""", 90)
-    gate.deviation(f'the gateway is linked to {LOOPBACK_URL}, which nginx in the guest passes to the test server; '
-                   'private link targets are switched on')
+    change_link(gate, vm)
     if not gatelib.wait_api(vm) or not login(vm, password):
         raise NotJudged('no login before the link')
     status, answer = http(vm, 'link', 'POST', '/api/account-link', {
@@ -157,6 +217,7 @@ uci commit osi-server
 def commission(gate, vm, password, cloud=None):
     """A blank card up to a provisioned gateway with a first account, linked when a server is given."""
     gatelib.commission(vm, gate, gatelib.radio_region(gate.board))
+    test_input(gate, 'radio settings as the ChirpStack page writes them, and a first account')
     status, _ = http(vm, 'account', 'POST', '/auth/register', {'username': USER, 'password': password})
     if status != 201 or not login(vm, password):
         raise NotJudged('no first account; see gate 2')
@@ -225,6 +286,7 @@ def add_devices(gate, vm):
         must(vm, 'rewrite profiles', f"""/etc/init.d/chirpstack stop; sleep 3
 sqlite3 {CHIRPSTACK_DB} "UPDATE device_profile SET region='{region}'" && /etc/init.d/chirpstack start
 for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:8080 && exit 0; sleep 2; done; exit 1""", 300)
+    test_input(gate, 'a simulated valve and a simulated soil sensor, added through the dashboard')
     devices = []
     for eui, kind, port, extra in ((VALVE, 'STREGA_VALVE', 4, {'strega_generation': 'GEN1'}),
                                    (SENSOR, 'DRAGINO_LSN50', 11, {})):
@@ -399,6 +461,7 @@ def collect(cloud, number):
 
 def judge_guest(gate, vm, cloud, valve, rule=None):
     state_rule(gate, rule)
+    test_input(gate, 'three timed opens offered by the test server; osi-edge killed during each')
     gateway = must(vm, 'gateway eui', 'uci get osi-server.cloud.device_eui').upper()
     actor = sql(vm, 'actor', f"SELECT user_uuid FROM users WHERE username='{USER}'")
     results = []
@@ -443,6 +506,7 @@ def judge_guest(gate, vm, cloud, valve, rule=None):
         judge_open(gate, name, cloud.command_answers(number)[before:], opens(valve, minutes), stored, owner, rule)
         rows = sql(vm, 'ledger rows', f"SELECT count(*) FROM applied_commands WHERE command_id='{number}'")
         gate.check(f'{name}: one ledger row at most', rows in ('0', '1'), rows)
+    same_service(gate, vm)
 
 
 def main(argv=None):

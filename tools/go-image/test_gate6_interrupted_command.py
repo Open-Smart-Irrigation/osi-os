@@ -168,10 +168,11 @@ class Cuts(GateCase):
             state['cuts'] += 1
             return 0, state.get('transport open') or ('ATTEMPTED|IN_PROGRESS|0' if "'1002'" in shell else 'ATTEMPTED||0')
         self.vm.answers.update({'gateway eui': (0, GATEWAY), 'actor': (0, 'u'), 'cut answer pending': cut,
-                                'cut transport open': cut_open, 'settle': (0, ''),
+                                'cut transport open': cut_open, 'settle': (0, ''), 'service state': (0, 'same'),
                                 'api up': (self.states.get('api', 0), ''),
                                 'ledger rows': (0, self.states.get('rows', '1'))})
         state.update(self.states)
+        self.gate.facts[gate6.SERVICE] = ['same']
         valve.frames = frames
         with mock.patch.object(gate6.gatelib, 'poll', poll), mock.patch.object(gate6, 'deliver_queue'):
             gate6.judge_guest(self.gate, self.vm, cloud, valve, rule)
@@ -362,12 +363,126 @@ class Radio(unittest.TestCase):
 
 
 class Link(GateCase):
+    """The link, with its scripts on a small /etc and a stand-in for uci and ubus."""
+
+    def setUp(self):
+        super().setUp()
+        etc = self.vm.root/'etc'
+        for path, text in (('nginx/conf.d/osi.conf', 'server {}'), ('config/osi-server', '0'), ('init.d/osi-edge', 'v1'),
+                           ('passwd', 'root')):
+            (etc/path).parent.mkdir(parents=True, exist_ok=True)
+            (etc/path).write_text(text)
+        (etc/'localtime').symlink_to('/tmp/localtime')
+        self.program = self.vm.root/'program'
+        self.program.write_text('v1')
+        self.vm.tool('uci', f"""case "$1 $2" in
+'-q get') [ -s {etc}/config/osi-server ] && echo "$(cat {etc}/config/osi-server)" ;;
+get*) echo "$(cat {etc}/config/osi-server)" ;;
+set*) printf %s "${{2#*=}}" >{etc}/config/osi-server ;;
+show*) echo "osi-server.cloud.mqtt_password='geheim'"; echo "osi-server.cloud.allow_private_target='$(cat {etc}/config/osi-server)'" ;;
+esac""")
+        self.respawn('60')
+        real = self.vm.command
+        self.vm.command = lambda shell, *a, **k: real(
+            shell if shell.startswith(tuple(f'# gate:{name}\n' for name in self.vm.answers)) else
+            shell.replace('/etc', str(etc)).replace('/usr/bin/osi-edge', str(self.program)), *a, **k)
+        self.etc = etc
+
+    def respawn(self, threshold):
+        self.vm.tool('ubus', f"""echo '{{ "osi-edge": {{ "instances": {{ "i": {{ "respawn": {{
+\t"threshold": {threshold}, "timeout": 5, "retry": 2 }} }} }} }} }}'""")
+
+    def change(self):
+        self.gate.checks, self.gate.facts, self.gate.deviations = [], {}, []
+        self.vm.answers['way to the test server'] = (0, '')
+        with mock.patch.object(gate6, 'LINK_CHANGES', {name.replace('/etc', str(self.etc))
+                                                       for name in gate6.LINK_CHANGES}):
+            gate6.change_link(self.gate, self.vm)
+        return self.red()
+
+    UNTOUCHED = 'before the test link private targets are off and its nginx file does not exist'
+    TWO_CHANGES = 'the test link makes its two changes and no third one'
+
+    def test_the_two_changes_are_named_with_hash_and_values(self):
+        self.assertEqual(self.change(), [])
+        file = self.etc/'nginx/conf.d/osi-gate-cloud.conf'
+        self.assertIn(hashlib.sha256(file.read_bytes()).hexdigest(),
+                      self.gate.facts['test link: SHA-256 of the added nginx file'])
+        self.assertEqual(self.gate.facts['test link: osi-server.cloud.allow_private_target'], '0 before, 1 after')
+        self.assertNotIn('geheim', repr((self.gate.checks, self.gate.facts)))
+
+    def test_control_a_guest_that_is_not_untouched(self):
+        value, file = self.etc/'config/osi-server', self.etc/'nginx/conf.d/osi-gate-cloud.conf'
+        for prepare in (lambda: value.write_text('1'), lambda: value.write_text(''),
+                        lambda: (value.write_text('0'), file.write_text('x'))):
+            prepare()
+            with self.assertRaisesRegex(NotJudged, 'untouched'):
+                self.change()
+            self.assertEqual((self.red(), self.gate.code()), ([self.UNTOUCHED], gatelib.FAIL))
+
+    def test_control_a_third_change(self):
+        """Another file, link or value that changes together with the two."""
+        for number, change in enumerate((f'echo x >{self.etc}/passwd', f'echo x >{self.etc}/new',
+                                         f'ln -sfn /elsewhere {self.etc}/localtime', f'rm {self.etc}/init.d/osi-edge')):
+            uci = self.vm.root/'bin/uci'
+            kept = uci.read_text()
+            uci.write_text(kept.replace('#!/bin/sh', f'#!/bin/sh\n[ "$1" = commit ] && {change}'))
+            self.assertEqual(self.change(), [self.TWO_CHANGES], number)
+            uci.write_text(kept)
+            (self.etc/'config/osi-server').write_text('0')
+            (self.etc/'nginx/conf.d/osi-gate-cloud.conf').unlink()
+            (self.etc/'init.d/osi-edge').write_text('v1')
+
+    def test_control_a_change_that_is_missing(self):
+        with mock.patch.object(gate6, 'PRIVATE', 'x.y'):
+            self.assertEqual(self.change(), [])     # the value is the only one the stand-in has
+        (self.etc/'config/osi-server').write_text('0')
+        (self.etc/'nginx/conf.d/osi-gate-cloud.conf').unlink()
+        uci = self.vm.root/'bin/uci'
+        uci.write_text(uci.read_text().replace('set*)', 'never)'))
+        self.assertEqual(self.change(), [self.TWO_CHANGES])
+
+    def test_control_the_service_is_not_the_one_from_before(self):
+        name = 'osi-edge, its init script and its respawn values are the ones from before the test link'
+        self.change()
+        gate6.same_service(self.gate, self.vm)
+        self.assertEqual(self.red(), [])
+        for change, undo in ((lambda: self.program.write_text('v2'),
+                              lambda: self.program.write_text('v1')),
+                             (lambda: (self.etc/'init.d/osi-edge').write_text('v2'),
+                              lambda: (self.etc/'init.d/osi-edge').write_text('v1')),
+                             (lambda: self.respawn('3600'), lambda: self.respawn('60'))):
+            self.gate.checks = []
+            change()
+            gate6.same_service(self.gate, self.vm)
+            self.assertEqual(self.red(), [name])
+            undo()
+
+    def test_control_the_changed_card_must_go(self):
+        """The real run around a stand-in guest whose stop leaves the card or takes it away."""
+        for stop, red in ((lambda vm: None, ['the changed card is deleted']),
+                          (lambda vm: (self.out/'guest/sd.img').unlink(), [])):
+            self.out = self.root/f'run{len(red)}'
+
+            def start(gate, args, cls):
+                (gate.out/'guest').mkdir()
+                for name in ('sd.img', 'kernel_2712.img'):
+                    (gate.out/'guest'/name).write_text('x')
+                return mock.Mock()
+            args = mock.Mock(image=self.vm.db, out=self.out)
+            with mock.patch.object(gate6.gatelib, 'start_guest', start), \
+                    mock.patch.object(gate6.gatelib, 'stop_guest', stop):
+                gate6.run_with_server('6 x', gatelib.BOARDS['pi5'], args, lambda gate, vm, cloud: gate.check('x', True))
+            result = json.loads((self.out/'result.json').read_text())
+            self.assertEqual([c['name'] for c in result['checks'] if not c['ok']], red)
+
     def run_link(self, accepted, polls=True):
         """accepted: the password osi-edge takes after the link."""
         self.use_clock(gate6)
         cloud, linked = server(), []
         cloud.password = 'cloud'
-        self.vm.answers.update({'way to the test server': (0, ''), 'api up': (0, '')})
+        self.vm.answers.update({'api up': (0, '')})
+        self.patch_link()
 
         def http(vm, label, *a, **k):
             linked.append(1)
@@ -377,6 +492,11 @@ class Link(GateCase):
         with mock.patch.object(gate6, 'http', http), mock.patch.object(
                 gate6, 'login', lambda vm, password: password == (accepted(cloud) if linked else 'local')):
             gate6.link(self.gate, self.vm, cloud, 'local')
+
+    def patch_link(self):
+        patch = mock.patch.object(gate6, 'change_link')
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def test_the_login_after_the_link_uses_the_password_of_the_server(self):
         # Seen with osi-edge at 5b0136fb9 on the host: the local password is refused once auth_mode is 'server'.

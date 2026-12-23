@@ -199,6 +199,11 @@ class Interval(GateCase):
     def test_the_stage_fits_the_seed_and_every_effect_is_seen(self):
         self.assertEqual(self.run_gate(), [])
 
+    def test_clock_steps_and_rows_are_listed_as_test_input(self):
+        self.run_gate()
+        self.assertEqual(self.gate.facts['test input'], ['osi-edge stopped, guest clock set to 2027-01-10 01:58:30, '
+                                                         'rows staged for the timers, osi-edge started'])
+
     def test_control_each_timer_that_never_fires_is_red(self):
         # One run with half of them broken, one with the other half: every row can fail.
         names = sorted(EFFECTS)

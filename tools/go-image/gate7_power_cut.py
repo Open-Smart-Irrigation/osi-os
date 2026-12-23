@@ -588,6 +588,8 @@ def judge_guest(bench, steps=STEPS, faults=FAULTS):
     """Every cut once, then the faults. A point that is not judged does not stop the others; a gateway that stays
     down after a cut does."""
     gate6.state_rule(bench.gate, bench.rule)
+    gate6.test_input(bench.gate, 'marked log lines, a zone, one open on every path, for the daily one also a zone with '
+                                 'a dry reading and the guest clock at 05:58:30 of the next day')
     for name, step in steps.items():
         try:
             step(bench)
@@ -595,6 +597,7 @@ def judge_guest(bench, steps=STEPS, faults=FAULTS):
             bench.gate.cannot_judge(f'cut at {name}', error)
         if bench.vm.process is None or not gatelib.wait_api(bench.vm):
             raise NotJudged(f'the gateway is down after the cut at {name}; later cuts were not made')
+    gate6.same_service(bench.gate, bench.vm)
     for name, fault in faults.items():
         try:
             fault(bench)
