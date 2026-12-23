@@ -21,7 +21,10 @@ esac
 U
 printf '#!/bin/sh\necho "$*" >>"$S/logged"\n' | stub logger
 printf '#!/bin/sh\nexit 0\n' | stub sleep
-printf '#!/bin/sh\ncat\n' | stub jsonfilter
+stub jsonfilter <<'J'
+#!/bin/sh
+[ "$*" = '-e @.BackendState' ] && cat
+J
 # tailscale: "status" gives the next word of $S/states, the last one again and again.
 stub tailscale <<'T'
 #!/bin/sh
@@ -31,14 +34,21 @@ if [ "$1" = status ]; then
 	exit 0
 fi
 printf '%s\n' "$@" >"$S/up"
+for a in "$@"; do
+	case "$a" in
+	up | --auth-key=file:/* | --hostname=* | --advertise-tags=* | --accept-dns=*) ;;
+	*) echo "flag $a" >"$S/wrong"; exit 1 ;;
+	esac
+done
 f=$(sed -n 's/^--auth-key=file://p' "$S/up")
+[ -s "$f" ] || { echo "no key file" >"$S/wrong"; exit 1; }
 echo "key $(cat "$f")"
 echo "key $(cat "$f")" >&2
 exit "${UP_RC:-0}"
 T
 failed=0; cases=0
 result() { cases=$((cases + 1)); if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1: $3"; failed=1; fi; }
-new() { S=$work/$1; export S; mkdir -p "$S/etc/tailscale" "$S/etc/init.d" "$S/etc/rc.d" "$S/proc" "$S/data"; : >"$S/logged"
+new() { S=$work/$1; export S; mkdir -p "$S/etc/tailscale" "$S/etc/init.d" "$S/etc/rc.d" "$S/proc" "$S/data" "$S/dev"; : >"$S/logged"; : >"$S/dev/kmsg"
 	echo "root=/dev/mmcblk0p2 rootwait" >"$S/proc/cmdline"
 	ln -s ../init.d/tailscale "$S/etc/rc.d/S99tailscale" # the image ships the link
 	cat >"$S/etc/init.d/tailscale" <<'I'
@@ -51,10 +61,13 @@ I
 	chmod 755 "$S/etc/init.d/tailscale"; }
 # rule NAME WANT_RC on|off: sourced like the boot script does, in a subshell
 rule() {
-	rc=0; PATH="$work/bin:$PATH" OSI_TAILSCALE_ROOT="$S" $sh_ -c "( . '$files/etc/uci-defaults/99_tailscale_init' )" 2>"$S/err" || rc=$?
+	: >"$S/dev/kmsg"; rc=0; PATH="$work/bin:$PATH" OSI_TAILSCALE_ROOT="$S" $sh_ -c "( . '$files/etc/uci-defaults/99_tailscale_init' )" 2>"$S/err" || rc=$?
 	got=off; [ -L "$S/etc/rc.d/S99tailscale" ] && got=on
-	bad=0; [ "$rc" = "$2" ] && [ "$got" = "$3" ] && [ ! -s "$S/err" ] && ! grep -q "$KEY" "$S/logged" || bad=1
-	result "$1" "$bad" "rc=$rc link=$got $(cat "$S/err" "$S/logged")"
+	bad=0; [ "$rc" = "$2" ] && [ "$got" = "$3" ] && [ ! -s "$S/err" ] && ! grep -q "$KEY" "$S/dev/kmsg" || bad=1
+	# One line, in the kernel log: the system log is not up yet.
+	[ -n "${ENABLE_FAILS:-}" ] || [ "$(grep -c '^tailscale-init: .*Tailscale' "$S/dev/kmsg")" = 1 ] || bad=1
+	[ ! -s "$S/logged" ] || bad=1
+	result "$1" "$bad" "rc=$rc link=$got $(cat "$S/err" "$S/dev/kmsg" "$S/logged")"
 }
 state=etc/tailscale/tailscaled.state
 
@@ -68,6 +81,7 @@ new upgrade; echo '{}' >"$S/$state"; rm "$S/etc/rc.d/S99tailscale"; rule "upgrad
 new upgrade-none; rule "upgrade from an image that ran it without a login file: off" 0 off
 new enable-fails; echo '{}' >"$S/$state"; ENABLE_FAILS=1 rule "enable fails: kept for the next boot" 1 on
 new import; mkdir "$S/data/osi-import"; : >"$S/data/osi-import/manifest.checked"; echo '{}' >"$S/$state"; rule "import, checked, state: on" 0 on
+new import-started; mkdir "$S/data/osi-import"; : >"$S/data/osi-import/manifest.started"; echo '{}' >"$S/$state"; rule "import, started, state: on" 0 on
 new import-none; mkdir "$S/data/osi-import"; : >"$S/data/osi-import/manifest.checked"; rule "import, checked, no state: off" 0 off
 new import-bad; mkdir "$S/data/osi-import"; : >"$S/data/osi-import/manifest"; echo '{}' >"$S/$state"; echo "$KEY" >"$S/etc/tailscale/authkey"
 rule "import, check failed: off and kept" 1 off
@@ -80,7 +94,7 @@ login() {
 	printf '%s\n' "$KEY" >"$S/etc/tailscale/authkey"
 	rc=0; PATH="$work/bin:$PATH" OSI_TAILSCALE_ROOT="$S" $sh_ "$files/usr/libexec/osi-tailscale-login.sh" >"$S/out" 2>&1 || rc=$?
 	got=no; [ ! -e "$S/up" ] || got=yes
-	bad=0; [ "$rc" = "$2" ] && [ "$got" = "$3" ] && ! grep -q "$KEY" "$S/logged" "$S/out" || bad=1
+	bad=0; [ "$rc" = "$2" ] && [ "$got" = "$3" ] && [ ! -e "$S/wrong" ] && ! grep -q "$KEY" "$S/logged" "$S/out" || bad=1
 	[ "$got" = no ] || { grep -qx -- '--accept-dns=false' "$S/up" && grep -qx -- '--advertise-tags=tag:osi-device' "$S/up" &&
 		grep -qx -- '--hostname=osi-test' "$S/up" && ! grep -q "$KEY" "$S/up"; } || bad=1
 	result "$1" "$bad" "rc=$rc up=$got $(cat "$S/logged" "$S/out")"
@@ -96,7 +110,8 @@ init() {
 	sed "s#/etc/#$S/etc/#g" "$files/etc/init.d/osi-tailscale-login" >"$S/init"
 	got=$($sh_ -c 'procd_open_instance() { :; }; procd_close_instance() { :; }; procd_set_param() { echo "$*"; }; . "$S/init"; start_service' 2>"$S/err") || got=error
 	want=; [ "$2" = none ] || want="command /usr/libexec/osi-tailscale-login.sh"
-	bad=0; [ "$got" = "$want" ] && [ ! -s "$S/err" ] || bad=1; result "$1" "$bad" "$got $(cat "$S/err")"
+	# Without USE_PROCD rc.common never opens the instance.
+	bad=0; [ "$got" = "$want" ] && [ ! -s "$S/err" ] && grep -qx 'USE_PROCD=1' "$S/init" || bad=1; result "$1" "$bad" "$got $(cat "$S/err")"
 }
 enabled() { printf '#!/bin/sh\n[ "$1" = enabled ] && exit %s\nexit 9\n' "$1" >"$S/etc/init.d/tailscale"; }
 new i1; enabled 0; echo "$KEY" >"$S/etc/tailscale/authkey"; init "boot with a key: login runs under procd, no respawn" started

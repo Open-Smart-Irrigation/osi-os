@@ -4,11 +4,15 @@
 # Tailscale, and tailscaled does so without a login too. The image carries the
 # start link; this script runs at S10 and removes it before S99tailscale.
 # tailscaled has not run on this image yet, so a state file here comes from an
-# earlier use: kept by an upgrade, or copied from an old card.
+# earlier use: kept by an upgrade, or copied from an old card. tailscaled writes
+# it at its first start, so it does not prove a login. It counts all the same: a
+# gateway that is reached over Tailscale must not lose that access.
 # To log in by hand: /etc/init.d/tailscale enable, /etc/init.d/tailscale start,
 # then tailscale up.
 # OSI_TAILSCALE_ROOT prefixes every path, for the tests.
 root="${OSI_TAILSCALE_ROOT:-}"
+# The system log starts after this script; the kernel log is there already.
+say() { echo "tailscale-init: $1" >>"$root/dev/kmsg"; }
 
 # An imported card counts only once 00_osi_import_check has renamed the
 # manifest. Until then the copied state is unproven: stay off, and decide
@@ -16,7 +20,7 @@ root="${OSI_TAILSCALE_ROOT:-}"
 if [ -e "$root/data/osi-import" ] || grep -qw 'osi\.import=1' "$root/proc/cmdline"; then
 	if [ ! -e "$root/data/osi-import/manifest.checked" ] && [ ! -e "$root/data/osi-import/manifest.started" ]; then
 		"$root/etc/init.d/tailscale" disable
-		logger -t tailscale-init "imported card not checked; Tailscale stays off"
+		say "imported card not checked; Tailscale stays off"
 		exit 1
 	fi
 fi
@@ -28,9 +32,9 @@ elif [ -s "$root/etc/tailscale/authkey" ] && tr -d ' \t\r\n' <"$root/etc/tailsca
 	reason="auth key found"
 else
 	"$root/etc/init.d/tailscale" disable
-	logger -t tailscale-init "no login and no auth key; Tailscale stays off"
+	say "no login and no auth key; Tailscale stays off"
 	exit 0
 fi
 "$root/etc/init.d/tailscale" enable || exit 1
-logger -t tailscale-init "$reason; Tailscale is on"
+say "$reason; Tailscale is on"
 exit 0
