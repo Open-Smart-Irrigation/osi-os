@@ -23,10 +23,11 @@ Run a copy of the tools if you may edit them while a check runs.
 ## Write a check
 
 ```python
-from pi4_arm64 import checked, guest, verify
+from pi4_arm64 import checked, guest, verify, wait_booted
 
 with guest(run_directory, image) as vm:      # always reaped at the end
     vm.start()                               # returns at a root shell
+    wait_booted(vm)                          # init scripts done, overlay ready
     verify(vm)                               # arm64, Pi 4, four cores, eth0
     code, output = vm.command('exit 7')      # exit code and standard output
     checked(vm, 'sync')                      # raises on a failing command
@@ -48,7 +49,8 @@ boot. `qemu-<boot>.serial` in the run directory holds each boot's console.
 
 The launcher appends `console=ttyAMA0,115200`. That name exists only after the
 image's `disable-bt` overlay is applied. Without it the wired port is
-`ttyAMA1`, `/dev/console` is the screen, and the prompt appears there.
+`ttyAMA1` and no prompt comes on the serial port. The prompt comes before the
+init scripts run, so call `wait_booted()` before you rely on a service.
 
 ## Limits
 

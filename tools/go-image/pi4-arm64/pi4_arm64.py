@@ -137,6 +137,16 @@ def guest(work, image, **options):
         vm.stop(cut=True)
 
 
+def wait_booted(vm, timeout=300):
+    """Wait for the init scripts. procd offers the shell before it runs them.
+
+    On a squashfs image also wait for the overlay: until the first boot has
+    made it, /etc is in memory.
+    """
+    checked(vm, """until logread 2>/dev/null | grep -q 'procd: - init complete -'; do sleep 1; done
+while grep -q '^overlayfs:/tmp/root ' /proc/mounts; do sleep 1; done""", timeout)
+
+
 def verify(vm):
     """The board the checks rely on: arm64 kernel, Pi 4 device tree, four cores, eth0 with the fixed address."""
     checked(vm, f"""test "$(uname -m)" = aarch64 &&

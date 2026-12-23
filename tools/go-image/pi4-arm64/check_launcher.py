@@ -10,7 +10,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pi4_arm64 import checked, guest, verify  # noqa: E402
+from pi4_arm64 import checked, guest, verify, wait_booted  # noqa: E402
 
 
 def say(text):
@@ -27,16 +27,16 @@ def boot(vm):
     began = time.monotonic()
     vm.start()
     verify(vm)
-    # A squashfs image keeps /etc in memory until its first boot has made the overlay.
-    checked(vm, "while grep -q '^overlayfs:/tmp/root ' /proc/mounts; do sleep 1; done", 600)
-    say(f'ok   boot {vm.boots}: root shell after {time.monotonic() - began:.0f} s')
+    shell = time.monotonic() - began
+    wait_booted(vm)
+    say(f'ok   boot {vm.boots}: root shell after {shell:.0f} s, init complete after {time.monotonic() - began:.0f} s')
 
 
 def main(image, run):
     side = ['sh', '-c', 'echo side process ran; exec sleep 3600']
     with guest(Path(run), Path(image), side=[side], extra_args=['-name', 'pi4-arm64']) as vm:
         boot(vm)
-        say('guest: ' + checked(vm, 'id -u; uname -srm; cat /sys/class/tty/console/active; tty </dev/console')
+        say('guest: ' + checked(vm, 'id -u; uname -srm; cat /sys/class/tty/console/active; readlink /proc/self/fd/0')
             .replace('\n', ' | '))
         require(vm.command('id -u') == (0, '0'), 'the shell is root')
         require(vm.command('exit 7')[0] == 7, 'a command returns its exit code')
@@ -59,6 +59,7 @@ def main(image, run):
         require(vm.command('cat /etc/osi-launcher-check') == (0, 'cut'), 'boot after the cut reads the synced file')
         vm.reboot()
         verify(vm)
+        wait_booted(vm)
         require(vm.boots == 4, 'guest reboot comes back on the same disk')
         vm.poweroff()
     require((Path(run)/'side-1-1.log').read_text() == 'side process ran\n', 'side process output kept')
