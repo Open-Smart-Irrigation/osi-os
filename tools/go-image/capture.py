@@ -1,11 +1,22 @@
-"""What a guest sent, read from a QEMU filter-dump capture (pcap, Ethernet)."""
+"""What a guest sent, read from a QEMU filter-dump capture (pcap, Ethernet).
+
+Every frame that does not come from the emulator's own end counts as an
+attempt to reach somebody unless it is named below as harmless.
+"""
 import ipaddress
 from pathlib import Path
 import struct
 
 LOCAL = ipaddress.ip_network('192.0.2.0/24')
+RESOLVER = '192.0.2.3'
 # The emulator's own ends of the closed network: gateway, resolver, test server.
-OURS = {'192.0.2.2', '192.0.2.3', '192.0.2.100'}
+OURS = {'192.0.2.2', RESOLVER, '192.0.2.100'}
+# libslirp's own hardware addresses are 52:55 or 52:56 and the last four bytes
+# of the address it speaks for. The guest's card has another one.
+EMULATOR = ({b'\x52\x55' + ipaddress.ip_address(a).packed for a in OURS}
+            | {b'\x52\x56\0\0\0' + bytes([n]) for n in (2, 3)})
+# Neighbour and router discovery, and the group reports that go with it.
+IPV6_NEIGHBOURS = {131, 132, 133, 134, 135, 136, 143}
 
 
 def frames(path):
@@ -38,51 +49,62 @@ def dns_name(message):
 
 
 def attempt(frame, time_servers):
-    """(kind, text) of one frame the guest sent, None for a frame it received.
+    """(kind, text) of one frame the guest sent, None for one of the emulator's.
 
-    kind is 'outbound' for a try to reach something beyond the local network,
-    'time' for time sync, and 'local' for the rest.
+    kind is 'time' for time sync with a server the image names, 'local' for
+    what is named here as harmless, and 'outbound' for everything else.
     """
-    if len(frame) < 34:
+    # The emulator sends to the guest or to a group, never to itself: a frame with
+    # its address at both ends was sent by the guest under a borrowed one.
+    if frame[6:12] in EMULATOR and frame[:6] not in EMULATOR:
         return None
+    try:
+        return judge(frame, time_servers)
+    except (struct.error, IndexError, ValueError):
+        return 'outbound', f'unreadable frame of {len(frame)} bytes'
+
+
+def judge(frame, time_servers):
     ether, ip = struct.unpack_from('>H', frame, 12)[0], frame[14:]
+    if ether == 0x0806:
+        asked = ipaddress.ip_address(ip[24:28])
+        return 'local' if asked in LOCAL else 'outbound', f'ARP for {asked}'
     if ether == 0x0800:
-        head = (ip[0] & 15) * 4
-        proto = ip[9]
-        source, target = (ipaddress.ip_address(ip[a:a + 4]) for a in (12, 16))
+        head, proto = (ip[0] & 15) * 4, ip[9]
+        target = ipaddress.ip_address(ip[16:20])
         ip = ip[:struct.unpack_from('>H', ip, 2)[0]]
-        multicast = target.is_multicast or str(target) == '255.255.255.255' or target == LOCAL.broadcast_address
-    elif ether == 0x86dd and len(ip) >= 40:
+    elif ether == 0x86dd:
         head, proto = 40, ip[6]
-        source, target = ipaddress.ip_address(ip[8:24]), ipaddress.ip_address(ip[24:40])
-        multicast = target.is_multicast
+        target = ipaddress.ip_address(ip[24:40])
+        if proto == 0:  # hop-by-hop options, in front of every group report
+            proto, head = ip[40], 48 + ip[41] * 8
     else:
-        return None if ether in (0x0806, 0x86dd) else ('local', f'ethertype {ether:#06x}')
-    if str(source) in OURS:
-        return None
-    segment = ip[head:]
-    where = str(target)
-    if multicast:
-        return 'local', f'multicast to {where}'
-    beyond = not (target in LOCAL if target.version == 4 else target.is_link_local)
-    if proto == 17 and len(segment) >= 8:
-        port = struct.unpack_from('>H', segment, 2)[0]
+        return 'outbound', f'ethertype {ether:#06x}'
+    segment, where = ip[head:], str(target)
+    if proto == 17:
+        source_port, port = struct.unpack_from('>HH', segment)
+        data = segment[8:]
         if port == 53:
-            name = dns_name(segment[8:])
-            return ('time' if name in time_servers else 'outbound'), f'name lookup {name} at {where}'
-        if port == 123:
+            name = dns_name(data)
+            timed = where == RESOLVER and name in time_servers
+            return 'time' if timed else 'outbound', f'name lookup {name} at {where}'
+        if port == 123 and where in time_servers and len(data) >= 48 and data[0] & 7 == 3:
             return 'time', f'NTP to {where}'
-        if port == 67 and not beyond:
+        if (source_port, port) == (68, 67) and (where == '255.255.255.255' or where in OURS):
             return 'local', 'DHCP'
-        # A closed network has nobody to talk to, so a datagram to its gateway counts.
-        source_port = struct.unpack_from('>H', segment, 0)[0]
+        if (source_port, port, where) == (546, 547, 'ff02::1:2'):
+            return 'local', 'DHCPv6'
         return 'outbound', f'UDP {source_port} to {where}:{port}'
-    if proto == 6 and len(segment) >= 14:
+    if proto == 6:
         port, flags = struct.unpack_from('>H', segment, 2)[0], segment[13]
-        if flags & 0x12 == 0x02:
-            return 'outbound', f'TCP connection to {where}:{port}'
-        return 'local', 'TCP answer'
-    return ('outbound' if beyond else 'local'), f'IP protocol {proto} to {where}'
+        if where in OURS and flags & 0x12 != 0x02:
+            return 'local', 'TCP answer'
+        return 'outbound', f'TCP connection to {where}:{port}'
+    if proto == 2 and target.version == 4 and target in ipaddress.ip_network('224.0.0.0/24'):
+        return 'local', 'group report'
+    if proto == 58 and segment[0] in IPV6_NEIGHBOURS and (target.is_link_local or where.startswith('ff02::')):
+        return 'local', 'IPv6 neighbour discovery'
+    return 'outbound', f'IP protocol {proto} to {where}'
 
 
 def sent(path, time_servers, first=0, last=None):

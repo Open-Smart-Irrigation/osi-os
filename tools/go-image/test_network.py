@@ -14,6 +14,7 @@ import threading
 import unittest
 from pathlib import Path
 
+import capture
 import gatelib
 from gate3_outbound_and_link import capturing
 
@@ -79,11 +80,13 @@ def stand_in(fd):
     out['offered'] = sorted(options)
 
     me, server = '192.0.2.15', '192.0.2.100'
+    out['senders'] = [offer[6:12].hex()] if offer else []
     wire.send(b'\xff' * 6, 0x806, struct.pack('>HHBBH6s4s6s4s', 1, 0x800, 6, 4, 1, MAC, socket.inet_aton(me),
                                               b'', socket.inet_aton(server)))
     reply = wire.receive(lambda f: f[12:14] == b'\x08\x06' and f[20:22] == b'\0\x02')
     out['server_on_wire'] = bool(reply)
     mac = reply[22:28] if reply else b'\xff' * 6
+    out['senders'] += [reply[6:12].hex(), mac.hex()] if reply else []
 
     def tcp(target, port, flags, seq, ack, data=b''):
         body = struct.pack('>HHIIBBHHH', 40000 + port, port, seq, ack, 0x50, flags, 64000, 0, 0) + data
@@ -104,6 +107,11 @@ def stand_in(fd):
         data = answer(0x18)
         size = struct.unpack_from('>H', data, 16)[0] - 40 if data else 0
         out['answer'] = data[54:54 + size].decode() if data else None
+    # The resolver takes a question and never answers: no time server gets an address this way.
+    question = struct.pack('>HHHHHH', 1, 256, 1, 0, 0, 0) + b'\4pool\3ntp\3org\0' + struct.pack('>HH', 1, 1)
+    wire.ip(bytes.fromhex('5255c0000203'), me, '192.0.2.3', 17,
+            struct.pack('>HHHH', 5001, 53, 8 + len(question), 0) + question)
+    out['resolved'] = bool(wire.receive(lambda f: f[12:14] == b'\x08\0' and f[23] == 17 and f[34:36] == b'\0\x35', 3))
     # Beyond the closed network the emulator itself refuses: a reset, never an opened connection.
     tcp('198.51.100.9', 80, 2, 100, 0)
     reply = wire.receive(lambda f: f[12:14] == b'\x08\0' and f[23] == 6
@@ -142,11 +150,19 @@ class ClosedNetwork(unittest.TestCase):
             finally:
                 errors = (vm.work/'bridge.stderr').read_text()
                 vm.stop()
+                console = (vm.work/'qemu-1.serial').read_text()
         self.assertEqual([e for e in errors.splitlines() if 'hub 0 with no nics' not in e], [])
+        # The capture must not take the place of the launcher's console log.
+        self.assertIn('RESULT', console)
         # The reason for give_network(): no router (3) and no resolver (6) in the offer.
         self.assertNotIn(3, out['offered'])
         self.assertNotIn(6, out['offered'])
         self.assertIn(1, out['offered'])
+        # capture.py tells the emulator's own frames by these addresses.
+        self.assertEqual(len(out['senders']), 3)
+        self.assertLessEqual({bytes.fromhex(s) for s in out['senders']}, capture.EMULATOR)
+        self.assertNotIn(MAC, capture.EMULATOR)
+        self.assertFalse(out['resolved'])
         self.assertEqual((out['connected'], out['answer'], out['outside']), (True, 'got hello\n', 'reset'))
 
 

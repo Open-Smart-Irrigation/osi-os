@@ -2,7 +2,8 @@
 """Run the emulator gates of a 1.0 image in order and write one result table.
 
 Stops at the first red gate. A gate that could not judge does not stop the
-run, but the run is then not a pass. Exit 0 only when all seven gates pass.
+run, but the run is then not a pass. Exit 0 only when all seven gates pass
+on the unchanged image, 3 when all pass and at least one changed something.
 """
 import argparse
 import json
@@ -11,13 +12,14 @@ import shlex
 import subprocess
 import sys
 
-from gatelib import BOARDS, FAIL, HERE, PASS, STATUS, UNJUDGED, now, sha256
+from gatelib import BOARDS, CHANGED, FAIL, HERE, PASS, STATUS, UNJUDGED, now, sha256
 
 # (key, title, script, one of the seven)
 GATES = (
     ('1', 'zero-Node', 'gate1_zero_node.py', True),
     ('sheet', 'card sheet names (extra)', 'check_card_sheet.py', False),
     ('2', 'fresh boot', 'gate2_fresh_boot.py', True),
+    ('cards', 'card sizes (extra)', 'check_card_sizes.py', False),
     ('3', 'outbound and link', 'gate3_outbound_and_link.py', True),
     ('4', 'card import', 'gate4_card_import.py', True),
     ('5', 'real timers', 'gate5_timers.py', True),
@@ -26,8 +28,8 @@ GATES = (
 )
 
 
-def read_result(folder, code, digest, board):
-    """(exit, result, problem): the gate's own file must agree with its exit status and this image."""
+def read_result(folder, code, digest, board, key):
+    """(exit, result, problem): the gate's own file must agree with its exit status, this gate and this image."""
     try:
         result = json.loads((folder/'result.json').read_text())
     except (OSError, ValueError) as error:
@@ -36,10 +38,16 @@ def read_result(folder, code, digest, board):
         return UNJUDGED, result, f'exit status {code}'
     if result.get('image_sha256') != digest or result.get('board') != board:
         return UNJUDGED, result, 'result.json is for another image or board'
+    # Every gate's name starts with its key in GATES.
+    if str(result.get('gate')).split()[:1] != [key]:
+        return UNJUDGED, result, f'result.json is from another gate: {result.get("gate")}'
     checks = result.get('checks') or []
-    red = any(not c.get('ok') for c in checks if isinstance(c, dict))
-    if code == PASS and (red or not checks) or code == FAIL and not red:
-        return UNJUDGED, result, f'exit status {code} does not agree with the checks in result.json'
+    red = any(not isinstance(c, dict) or c.get('ok') is not True for c in checks)
+    green = bool(checks) and not red and result.get('not_judged') == []
+    fits = {PASS: green and result.get('deviations') == [], CHANGED: green and bool(result.get('deviations')),
+            FAIL: red, UNJUDGED: True}[code]
+    if not fits or result.get('exit') != code or result.get('status') != STATUS[code]:
+        return UNJUDGED, result, f'exit status {code} does not agree with result.json'
     return code, result, ''
 
 
@@ -58,12 +66,14 @@ def table(rows, image, digest, board, started, status):
 
 def notes(result, problem):
     parts = [problem] if problem else []
-    parts += [f'RED {c["name"]}: {c.get("detail", "")}' for c in result.get('checks', [])
+    parts += [f'RED {c["name"]}: {c.get("detail", "")}' for c in result.get('checks') or []
               if isinstance(c, dict) and not c.get('ok')]
     parts += [f'not judged {u["name"]}: {u["reason"]}' if isinstance(u, dict) and 'name' in u else f'not judged {u}'
-              for u in result.get('not_judged', [])]
-    parts += [f'changed: {d}' for d in result.get('deviations', [])]
-    parts += [f'finding: {f}' for f in result.get('findings', [])]
+              for u in result.get('not_judged') or []]
+    parts += [f'changed: {d}' for d in result.get('deviations') or []]
+    parts += [f'{a["kind"]}: {a["text"]}' if isinstance(a, dict) and {'kind', 'text'} <= a.keys() else f'allowed: {a}'
+              for a in result.get('allowed_changes') or []]
+    parts += [f'finding: {f}' for f in result.get('findings') or []]
     return '; '.join(parts)
 
 
@@ -90,19 +100,19 @@ def run(image, board, out, only=None, extra=None, scripts=HERE, gates=GATES):
         print(f'== {name}', flush=True)
         done = subprocess.run([sys.executable, scripts/script, '--image', image, '--board', board, '--out', folder,
                                *(extra or {}).get(key, [])])
-        code, result, problem = read_result(folder, done.returncode, digest, board)
+        code, result, problem = read_result(folder, done.returncode, digest, board, key)
         codes[key] = code
         checks = result.get('checks') or []
-        row.update(status=STATUS[code] + (' (guest changed by the harness)' if code == PASS and
-                                          result.get('deviations') else ''),
+        row.update(status=STATUS[code],
                    checks=f'{sum(bool(c.get("ok")) for c in checks if isinstance(c, dict))}/{len(checks)}',
                    notes=notes(result, problem))
         stopped = code == FAIL and counts
     if sha256(image) != digest:
         raise SystemExit('the image changed during the run; the results do not belong to it')
     seven = [key for key, _, _, counts in gates if counts]
-    status = (FAIL if FAIL in codes.values() else
-              PASS if all(codes.get(key) == PASS for key in seven) else UNJUDGED)
+    ends = {codes.get(key) for key in seven}
+    status = (FAIL if FAIL in codes.values() else PASS if ends == {PASS} else
+              CHANGED if ends <= {PASS, CHANGED} else UNJUDGED)
     (out/'results.md').write_text(table(rows, image, digest, board, started, status))
     (out/'results.json').write_text(json.dumps({'image': image.name, 'image_sha256': digest, 'board': board,
                                                 'started': started, 'finished': now(), 'status': STATUS[status],

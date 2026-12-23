@@ -161,7 +161,7 @@ class Guest:
     log_inode = ''
 
     def __init__(self, work, image, qemu, ram, upgrade=None, *, receipts=None, private=False,
-                 direct_io=False):
+                 direct_io=False, card_bytes=None):
         self.work = Path(work).resolve()
         self.work.mkdir(mode=0o700)
         self.qemu = Path(qemu).resolve()
@@ -175,7 +175,7 @@ class Guest:
         self.boots = 0
         self.extra_hostfwd = []
         prepare(image, self.work, self.qemu.with_name('dtmerge'), quiet=private,
-                load_boot=self.load_boot)
+                load_boot=self.load_boot, card_bytes=card_bytes)
         with socket.socket() as port:
             port.bind(('127.0.0.1', 0))
             self.port = port.getsockname()[1]

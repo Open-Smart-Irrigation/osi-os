@@ -5,8 +5,11 @@ events, pending commands and command answers. Key, certificate, token and
 passwords are made at run time and are never logged. It listens on the host's
 loopback only; the guest reaches it as https://192.0.2.100 through relay.py.
 """
+import base64
+import ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import secrets
 import ssl
@@ -34,6 +37,31 @@ def make_certificates(folder):
                     '-addext', 'extendedKeyUsage=serverAuth'], check=True, capture_output=True)
     (folder/'ca.key').unlink()
     return (folder/'ca.pem').read_bytes(), folder/'server.pem', folder/'server.key'
+
+
+CRYPT = threading.Lock()
+
+
+def bcrypt(text, salt):
+    """The host's crypt(), which keeps its answer in one static buffer; '' when it refuses."""
+    with CRYPT:
+        crypt = ctypes.CDLL('libcrypt.so.2').crypt
+        crypt.restype = ctypes.c_char_p
+        out = (crypt(text.encode(), salt.encode()) or b'').decode()
+    return out if out.startswith('$2') else ''
+
+
+def verifier_subject(password, installation):
+    """What verifier version 2 hashes (edge/go/internal/auth/identity.go, VerifierSubject)."""
+    return f'{password}::{installation.strip().lower()}'
+
+
+def offline_verifier(password, installation):
+    """The hash osi-edge checks a login of the linked account against."""
+    plain = b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    own = b'./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+    salt = base64.b64encode(os.urandom(16)).rstrip(b'=').translate(bytes.maketrans(plain, own)).decode()
+    return bcrypt(verifier_subject(password, installation), '$2b$10$' + salt)
 
 
 class CloudServer:
@@ -152,14 +180,16 @@ class CloudServer:
     def link(self, body):
         if body.get('username') != self.username or body.get('password') != self.password:
             return 401, {'message': 'wrong account'}
+        installation = body.get('installationUuid')
+        if not isinstance(installation, str) or not installation:
+            return 400, {'message': 'no installation identity'}
         with self.lock:
             self.links.append({k: v for k, v in body.items() if k != 'password'})
         return 200, {
             'username': self.username, 'userId': 7, 'token': self.token,
             'syncTokenExpiresAt': int((time.time() + 90 * 86400) * 1000),
-            # Shaped like a bcrypt hash; no login in the gates uses it.
-            'offlineVerifier': '$2b$10$' + 'x' * 53, 'offlineVerifierVersion': 2,
-            'installationUuid': body.get('installationUuid'),
+            'offlineVerifier': offline_verifier(self.password, installation), 'offlineVerifierVersion': 2,
+            'installationUuid': installation,
             'mqttPassword': secrets.token_urlsafe(18), 'mqttBrokerUrl': f'wss://{ADDRESS}/mqtt',
             'claimedDevices': [], 'skippedDevices': [], 'supportedSyncCapabilities': []}
 
