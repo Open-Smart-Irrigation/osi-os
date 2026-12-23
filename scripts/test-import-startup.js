@@ -24,7 +24,7 @@ const REPO = path.resolve(__dirname, '..');
 const SHELL = process.env.OSI_TEST_SH || '/bin/sh';
 const TOOLS = process.env.OSI_TEST_PATH || '/usr/bin:/bin';
 const OVERLAY = path.join(REPO, 'conf/full_raspberrypi_bcm27xx_bcm2712/files');
-const MIRROR = path.join(REPO, 'conf/full_raspberrypi_bcm27xx_bcm2709/files');
+const PI4 = path.join(REPO, 'conf/full_raspberrypi_bcm27xx_bcm2711/files');
 const FEED = path.join(REPO, 'feeds/chirpstack-openwrt-feed/chirpstack');
 const EDGE_INIT = path.join(REPO, 'edge/package/files/etc/init.d/osi-edge');
 const HELD_LINE = 'OSI_IMPORT REFUSED hold_state_invalid';
@@ -325,7 +325,7 @@ test('guard: it is the first statement of every ChirpStack, radio and forwarder 
     assert.deepEqual(lines, ['if [ -f /usr/libexec/osi-import-state.sh ]; then', '. /usr/libexec/osi-import-state.sh', `osi_import_allows ${kind} || return 1`], file);
   };
   for (const { file, kind } of inits) check(file, kind, kind === 'profiles' ? 'start' : 'start_service');
-  for (const files of [OVERLAY, MIRROR]) check(path.join(files, 'etc/init.d/osi-identityd'), 'identityd', 'start_service');
+  for (const files of [OVERLAY, PI4]) check(path.join(files, 'etc/init.d/osi-identityd'), 'identityd', 'start_service');
 });
 
 for (const { name, kind, file } of [...feedInits(), { name: 'osi-identityd', kind: 'identityd', file: path.join(OVERLAY, 'etc/init.d/osi-identityd') }]) {
@@ -412,7 +412,7 @@ exit ${rc}
 };
 
 test('check: it runs before every other file in /etc/uci-defaults, in both profiles', () => {
-  for (const files of [OVERLAY, MIRROR]) assert.equal(fs.readdirSync(path.join(files, 'etc/uci-defaults')).sort()[0], CHECK);
+  for (const files of [OVERLAY, PI4]) assert.equal(fs.readdirSync(path.join(files, 'etc/uci-defaults')).sort()[0], CHECK);
   const feed = fs.readdirSync(path.join(REPO, 'feeds/chirpstack-openwrt-feed'), { recursive: true }).map((f) => path.basename(f));
   assert.deepEqual(feed.filter((f) => /^00/.test(f)), []);
 });
@@ -769,6 +769,7 @@ const stageCard = (state = 'checked', uci = {}) => {
   card.write('etc/init.d/osi-bootstrap', fs.readFileSync(path.join(OVERLAY, 'etc/init.d/osi-bootstrap'), 'utf8'), 0o755);
   for (const name of ['chirpstack-concentratord', 'chirpstack']) card.write(`etc/init.d/${name}`, SERVICE(name), 0o755);
   card.write('etc/init.d/osi-edge', `${SERVICE('osi-edge')}cat "$OSI_TEST_ROOT/key-out" 2>/dev/null\nexit "$(cat "$OSI_TEST_ROOT/key-rc" 2>/dev/null || echo 0)"\n`, 0o755);
+  card.bin('sleep', '#!/bin/sh\nexec /bin/sleep 0.05\n');
   card.write('radio', `${EUI.toLowerCase()}\n`);
   card.write('usr/bin/gateway-id.sh', '[ -f "$OSI_TEST_ROOT/running-chirpstack-concentratord" ] && cat "$OSI_TEST_ROOT/radio" || echo "Could not read Gateway ID"\n');
   card.bin('pgrep', '#!/bin/sh\n[ -f "$OSI_TEST_ROOT/running-chirpstack-concentratord" ]\n');
@@ -813,6 +814,34 @@ test('stage A on an SX1302: measures the radio, migrates, changes the key and en
 });
 
 const SX1301 = { 'chirpstack-concentratord.@global[0].chipset': 'SX1301', 'chirpstack-concentratord.@sx1301[0].gateway_id': EUI.toLowerCase() };
+test('stage A: a stalled radio lookup and its child stop, partial output cannot pass', () => {
+  const card = stageCard();
+  try {
+    card.bin('sleep', '#!/bin/sh\nexec /bin/sleep "$@"\n');
+    card.write('usr/bin/gateway-id.sh', `
+echo $$ >>"$OSI_TEST_ROOT/lookup-pids"
+cat "$OSI_TEST_ROOT/radio"
+/bin/sleep 12 &
+echo $! >>"$OSI_TEST_ROOT/lookup-pids"
+wait
+`);
+    const start = performance.now();
+    const result = bootstrap(card);
+    const elapsed = performance.now() - start;
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(importLines(card), ['osi-bootstrap OSI_IMPORT REFUSED eui_mismatch']);
+    assert.ok(elapsed < 11000, `two 3 s limits and one retry delay took ${elapsed} ms`);
+    assert.deepEqual([card.state(), bothHolds(card), running(card)], ['started', true, []]);
+    assert.deepEqual(card.lines('calls'), [
+      'chirpstack-concentratord start flag=1 state=started',
+      'chirpstack-concentratord stop flag= state=started',
+    ]);
+    const pids = card.lines('lookup-pids');
+    assert.equal(pids.length, 4);
+    for (const pid of pids) assert.throws(() => process.kill(Number(pid), 0), { code: 'ESRCH' });
+  } finally { card.cleanup(); }
+});
+
 test('stage A on an SX1301: compares the saved values and never starts the radio', () => {
   for (const confidence of ['', 'authoritative', 'persisted']) {
     const card = stageCard('checked', { ...SX1301, 'osi-server.cloud.device_eui_confidence': confidence });
@@ -1020,8 +1049,9 @@ test('first boot of a refused card: stage A does not run', () => {
 });
 
 test('both profiles ship the same import files', () => {
+  assert.equal(fs.realpathSync(PI4), fs.realpathSync(OVERLAY));
   for (const name of [LIB, `etc/uci-defaults/${CHECK}`, `etc/uci-defaults/${AP}`, 'etc/uci-defaults/94_osi_identityd_enable',
     'etc/uci-defaults/99_set_hostname', 'etc/uci-defaults/99_set_sx1301_gateway_id', 'etc/init.d/osi-identityd']) {
-    assert.deepEqual(fs.readFileSync(path.join(MIRROR, name)), fs.readFileSync(path.join(OVERLAY, name)), name);
+    assert.deepEqual(fs.readFileSync(path.join(PI4, name)), fs.readFileSync(path.join(OVERLAY, name)), name);
   }
 });

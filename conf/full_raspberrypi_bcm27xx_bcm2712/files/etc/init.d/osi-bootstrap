@@ -78,17 +78,41 @@ import_eui() {
 	printf '%s' "$1" | tr -cd '0-9A-Fa-f' | tr 'abcdef' 'ABCDEF'
 }
 
+# BusyBox has setsid but no timeout. Give the script and its gateway-id
+# children one process group. Only the background shell waits on the read.
+# Discard partial output even if it already looks like a valid EUI.
+read_radio_id() {
+	local dir pid elapsed=0
+	dir="$(mktemp -d /tmp/osi-radio.XXXXXX)" || return 1
+	setsid sh -c '
+		sh "$1" >"$2/out"
+		echo "$?" >"$2/status"
+	' osi-radio "$root/usr/bin/gateway-id.sh" "$dir" </dev/null >/dev/null 2>&1 &
+	pid=$!
+	while [ ! -s "$dir/status" ] && [ "$elapsed" -lt 3 ]; do
+		sleep 1
+		elapsed=$((elapsed + 1))
+	done
+	if [ -s "$dir/status" ]; then
+		wait "$pid"
+		[ "$(cat "$dir/status")" = 0 ] && cat "$dir/out"
+	else
+		kill -9 "-$pid" 2>/dev/null
+	fi
+	rm -rf "$dir"
+}
+
 # The EUI that an SX1302 itself reports. OSI_IMPORT_STAGE_A leaves the copied
 # gateway_id out of the generated configuration.
 radio_eui() {
 	local i eui
 	for i in $(seq 1 "$TRIES"); do
-		eui="$(sh "$root/usr/bin/gateway-id.sh" 2>/dev/null)"
+		eui="$(read_radio_id)"
 		case "$eui" in
 		*[!0-9A-Fa-f]*) ;;
 		????????????????) import_eui "$eui"; return 0 ;;
 		esac
-		sleep "$WAIT"
+		[ "$i" = "$TRIES" ] || sleep "$WAIT"
 	done
 	return 1
 }
