@@ -1,5 +1,8 @@
 # Release runtime smoke
 
+This is the smoke of the 0.9 line. It cannot run on `foundation/1.0`, which has
+no Node-RED payload; there the two checks run `scripts/go-release-smoke.sh`.
+
 This suite starts the shipped flows in Node-RED and drives their HTTP API.
 A green PR result permits only the exact failures in `known-failures.json`.
 It does not permit a release while either deployed runtime's list has entries.
