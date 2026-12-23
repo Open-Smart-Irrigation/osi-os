@@ -62,10 +62,9 @@ others on the air.
 
 - Gate 7, openings: the power goes within about a second after the simulated valve
   accepted the open. Proof: the frame itself, before the emulator is ended. This
-  is done for nine openings: by hand, by the timed action, from a one-time
-  schedule, from the daily check at 06:00, a partial opening and a flushing from
-  the dashboard, and an open, a partial opening and a flushing from the cloud.
-  The README says which sends have no cut.
+  is done for seven openings: by hand, by the timed action, from a one-time
+  schedule, from the daily check at 06:00, and an open, a partial opening and a
+  flushing from the cloud. The README has the list, also of those without a cut.
 
 A cut without its proof is not judged (exit 2).
 
