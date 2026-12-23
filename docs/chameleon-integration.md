@@ -179,7 +179,7 @@ POST /api/v1/sync/chameleon/calibrations/lookup
 → { "calibrations": [...], "not_found": [...], "errors": [] }
 ```
 
-Auth: reads `server_url` and `server_sync_token` from `users.server_sync_token` (same pattern as all other sync nodes — NOT from env vars).
+Auth: reads `server_url` and `server_sync_token` from the newest linked account in `users` (`server_linked_at DESC, id DESC`), the rule `sync-outbox-build` uses. If that account cannot be used, no older account is tried. Env vars are only a fallback for a missing value. The manual refresh below uses the same rule.
 
 ### Local backfill
 After a new calibration row is inserted, `calibration-local-backfill` recomputes `device_data.swt_*` for all existing rows of that `array_id` where `swt_1 IS NULL`. Uses the same kPa formula. Runs inside a single transaction. The edge does **not** emit sync outbox events for these updates (insert-only sync semantics).
