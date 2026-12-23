@@ -5,7 +5,6 @@ runs against the emulator and against the stand-in gateway, where every row is a
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime
 import json
 import re
 import shlex
@@ -23,7 +22,6 @@ from import_contract import (CHECK_OK, CHECKED, CONFIRMED_STATE, HELD, HELD_STAT
                              STARTED)
 import import_farm as farm
 import import_guest as guest
-import import_load as load
 from import_guest import refused
 
 ADMIN, VIEWER = 'gate-admin', 'gate-viewer'
@@ -549,7 +547,8 @@ def silent(b, vm, air, name, state):
         guest.publish(vm, b.chip)
         frames = air.listen(b.AIR_SECONDS)
         looked = guest.look(vm)
-        ran = (looked.running | (looked.seen if state != STARTED or when else set())) & (
+        # Stage A starts the concentratord itself for a moment, so after it only what runs now counts, and the next boot.
+        ran = (looked.running | (looked.seen if state in (READY, INVALID) or when else set())) & (
             set(contract.RADIO) | {guest.IMPORTER})
         b.gate.check(f'{name}{when}: no service that could send runs, asked in every way', not ran, ', '.join(sorted(ran)))
         b.gate.check(f'{name}{when}: the radio sends no frame', not frames, f'{len(frames)} frame(s)')
@@ -879,55 +878,6 @@ def stopped_stage_a(b):
             keys = sql(vm, 'api keys', 'SELECT count(*) FROM api_key', CHIRPSTACK_DB)
             b.gate.check(f'{name}, next boot: no key was made', keys == '0'
                          and looked.values['sum.env'] == gatelib.sha256(root/farm.ENV), keys)
-
-
-# ChirpStack stamps its own lines. Between the first and the second it applies its migrations and nothing else. The
-# rename of the manifest starts the part of stage A that spends the card; the stamp file ends it. The image has no
-# `stat`, and a rename changes no time that it can show, so a watcher notes when the new name appears.
-WATCH = """( while [ ! -e /data/osi-import/manifest.started ]; do usleep 200000 2>/dev/null || sleep 1; done
-  busybox date +%s >/tmp/osi-gate-begin ) >/dev/null 2>&1 </dev/null &"""
-TIMES = r"""(logread; cat /tmp/chirpstack.log) 2>/dev/null | sed -n 's/.*\(20[0-9-]*T[0-9:.]*Z\).*\(Applying schema migrations\|Setting up Redis client\).*/\2=\1/p' | head -2
-echo "begin=$(cat /tmp/osi-gate-begin)"; echo "end=$(busybox date -r /etc/osi-bootstrap.done +%s)"
-(dmesg; logread) 2>/dev/null | sed -n 's/.*\[ *\([0-9.]*\)\] OSI_IMPORT CHECK_COPY OK.*/check=\1/p' | head -1"""
-FLAG_SECONDS, STAGE_A_LIMIT = 480, 3600
-
-
-@row('duration')
-def stage_a_time(b):
-    """How long the migration and stage A take with a normal and a large database, on a slow card and without a limit."""
-    limits = b.storage_limits()
-    b.gate.fact('sizes', load.SIZES)
-    b.gate.fact('storage', limits)
-    if not b.stand_in:
-        b.gate.deviation('times of an emulator: its processor is not that of a Raspberry Pi')
-    table = {}
-    for size, numbers in load.SIZES.items():
-        fill = lambda root: b.gate.fact(f'{size} ChirpStack database', load.load(      # noqa: E731
-            root/farm.CHIRPSTACK, **numbers))
-        root = b.root(f'{size} database', cases.both(fill, copy_old), days=numbers['days'])
-        b.gate.fact(f'{size} farm database', f'{(root/farm.FARM).stat().st_size} bytes')
-        for storage in limits:
-            name = f'{size} database, {storage}'
-            with b.guest(name, root, storage=limits[storage]) as vm:
-                must(vm, 'watch for the start', WATCH)
-                begin = time.monotonic()
-                said = gatelib.poll(lambda: ask(vm, 'end of stage A', f"logread | grep -e 'OSI_IMPORT STAGE_A' -e 'OSI_IMPORT REFUSED'",
-                                                300)[1], STAGE_A_LIMIT + 900, b.STEP)
-                waited = time.monotonic() - begin
-                if not b.gate.check(f'{name}: stage A ends well', said and 'STAGE_A OK' in said, (said or 'no line')[-200:]):
-                    continue
-                values = dict(line.split('=', 1) for line in must(vm, 'times', TIMES).splitlines())
-                stamps = [datetime.fromisoformat(values[k]) for k in ('Applying schema migrations', 'Setting up Redis client')]
-                table[name] = {'migration': round((stamps[1] - stamps[0]).total_seconds(), 2),
-                               'stage A': int(values['end']) - int(values['begin']),
-                               'uptime at the end of the check of the copy': values.get('check'),
-                               'seconds on the host from the console to the end': round(waited)}
-                b.gate.fact(name, table[name])
-                b.gate.check(f'{name}: stage A stays clearly below ten minutes', table[name]['stage A'] < FLAG_SECONDS,
-                             f"{table[name]['stage A']} s")
-                if table[name]['stage A'] >= FLAG_SECONDS:
-                    b.gate.finding(f'FOR THE CTO AT ONCE: stage A took {table[name]["stage A"]} s ({name})')
-                held(b, vm, name)
 
 
 @row('cut d')

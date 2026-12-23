@@ -75,7 +75,7 @@ def programs(lines):
         if words[:2] == ['osi-edge', 'provision']:
             names.add('osi-edge provision')         # a command of the start-up, not the service
         elif words:
-            names.add(words[0])
+            names.add(words[0].removesuffix('.sh'))      # osi-identityd runs as a script
             if words[0] == 'chirpstack' and 'import-device-profiles' in line:
                 names.add(IMPORTER)
     return names

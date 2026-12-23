@@ -16,7 +16,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 REPO = Path(__file__).resolve().parents[2]
-START_UP = '15bc4041c'                      # the first commit with the start-up part of item 14b that counts
+START_UP = 'bca0e46a72a87d70e18d0e0778e670a51ebb699d'     # the start-up part of item 14b as pinned on 2026-12-23
 LIBRARY, FIRST_CHECK, BOOTSTRAP = 'usr/libexec/osi-import-state.sh', 'etc/uci-defaults/00_osi_import_check', 'etc/init.d/osi-bootstrap'
 # Init script -> the class it has to ask for. The first five are on every image; the others count when they are there.
 CLASSES = (('osi-edge', 'edge'), ('chirpstack', 'chirpstack'), ('chirpstack-concentratord', 'concentratord'),

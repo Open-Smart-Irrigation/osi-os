@@ -35,12 +35,14 @@ import import_guest as guest
 import import_host
 import import_load
 import import_rows
+import import_startup  # noqa: F401  (registers its rows)
 from import_rows import ADMIN, ROWS, VIEWER
 from make_source_card import LAST_ROW
 
 ORDER = ('4', '12', '11', '16', '9', 'cut a', 'cut b', 'cut c', 'cut d', 'cut e', 'stopped', 'kmsg',
          'tailscale', '1', '3', '7', '8', '10', '13', '14', '15', '17', '18', '19', '20', '32', '33', '34', '35')
-LONG = ('duration',)                                     # only when asked for by name
+STARTUP = ('a1', 'a2', 'a5', 'a6', 'stop')               # BRIEF-2; these and the long ones only when asked for by name
+LONG = ('duration', 'dashboard')
 MAC_SUFFIX = {'pi5': '123456', 'pi4': '271104'}         # eth0 of the emulator boards
 CHIP = '020000FFFE000001'                               # the EUI the emulator's SX1302 answers with
 NGINX = f"""server {{
@@ -201,6 +203,14 @@ class Bench:
         """Whether the image has a file."""
         return any((Path(folder)/name).is_file() for folder in self.image_files if folder)
 
+    def use_logger(self, root):
+        name = 'etc/uci-defaults/00_osi_import_check'
+        script = (self.image_root/name).read_text() if (self.image_root/name).is_file() else ''
+        changed = re.sub(r'>>?\s*"?/dev/kmsg"?', '| logger -t osi-import', script)
+        if changed == script:
+            raise NotJudged('the image has no first check that writes to /dev/kmsg')
+        farm.write(root/name, changed, 0o755)
+
     def settle_old(self, vm):
         if not gatelib.poll(lambda: guest.look(vm).values['done'] == '1', guest.BOOT_SECONDS, self.STEP):
             raise NotJudged('the 0.9 card does not finish its start')
@@ -212,13 +222,20 @@ class StandIn(Bench):
     stand_in, STEP = True, 1
     QUIET, CROSS, LEAD, AIR_SECONDS, CLOUD_SECONDS, WINDOW, JOIN_WINDOW = 2, 12, '55', 4, 20, 6, 8
     COMMIT_SECONDS, LOG_SECONDS, TRIES = 0, 0, 5
+    BLOCK_SECONDS, RESPAWN_SECONDS, SILENT_SECONDS, BEACON_SECONDS, STOPPED_SECONDS = 15, 8, 15, 30, 20
+    SHORT_LIMIT, FLAG_SECONDS, STOP_GRACE = 0, 60, 12
 
     def __init__(self, gate, args):
         super().__init__(gate, args)
         gate.deviation('STAND-IN: no image was booted; ' + ' '.join(import_gateway.__doc__.split('\n\n')[1].split()))
         for name in args.breaks:
             gate.deviation(f'broken on purpose: {name}')
-        self.new_layer = import_gateway.parts(self.scratch/'layer', args.rootfs, args.osi_edge, args.chirpstack, args.files)
+        self.new_root = self.image_root = args.start_root or args.rootfs
+        if args.start_root:
+            gate.deviation(f'STAND-IN: the start-up and init scripts are those of {args.start_root.name}, under the '
+                           'procd, ubusd and rpcd of the 0.9 image; the order of the boot is a stand-in')
+        self.new_layer = import_gateway.parts(self.scratch/'layer', args.rootfs, args.osi_edge, args.chirpstack, args.files,
+                                              mac=self.mac() if args.start_root else None)
         self.image_files = (args.files,)
         self.old_layer = import_gateway.parts(self.scratch/'layer-0.9', args.rootfs, args.osi_edge, None)
         if args.host_tool:
@@ -232,9 +249,8 @@ class StandIn(Bench):
         folder = self.scratch/self.new(f'guest {name}')
         folder.mkdir()
         card = import_gateway.make_card(folder/'card', root, word=word and not old, overlay=overlay and not empty)
-        vm = import_gateway.Gateway(folder/'work', card, (self.args.rootfs, self.old_layer if old else self.new_layer),
-                                    self.args.breaks, self.chip, '52:54:00:' + ':'.join(re.findall('..', self.mac_suffix)),
-                                    self.people, cloud, old=old, online=uplink)
+        layers = (self.args.rootfs, self.old_layer) if old else (self.new_root, self.new_layer)
+        vm = import_gateway.Gateway(folder/'work', card, layers, self.args.breaks, self.chip, self.mac(), self.people, cloud, old=old, online=uplink)
         try:
             vm.start()
             if not early:
@@ -243,6 +259,9 @@ class StandIn(Bench):
         finally:
             vm.stop(cut=True)
             import_gateway.discard(folder)
+
+    def mac(self):
+        return '52:54:00:' + ':'.join(re.findall('..', self.mac_suffix))
 
     def connect(self, vm, cloud):
         vm.online = True
@@ -258,6 +277,10 @@ class StandIn(Bench):
             elif chosen:
                 out += cases.run(chosen, good, self.scratch, command, image=image)
         return out
+
+    def need_start_up(self):
+        if not self.args.start_root:
+            raise NotJudged('this row is about the real start-up scripts and needs --start-root')
 
     def old_card(self, name, source):
         """The card a source came from: here one is made, with the open log on it."""
@@ -297,8 +320,9 @@ class StandIn(Bench):
         log = vm.air/'traffic'
         return log.read_text().splitlines() if log.exists() else []
 
-    @staticmethod
-    def use_logger(root):
+    def use_logger(self, root):
+        if self.args.start_root:
+            return super().use_logger(root)
         farm.write(root/'etc/osi-gate-logger', b'')
 
 
@@ -308,13 +332,15 @@ class Emulator(Bench):
     stand_in, STEP = False, 5
     QUIET, CROSS, LEAD, AIR_SECONDS, CLOUD_SECONDS, WINDOW, JOIN_WINDOW = 20, 90, '30', 30, 420, 45, 40
     COMMIT_SECONDS, LOG_SECONDS, TRIES = 10, 60, 5      # ext4 commits every 5 s; the kernel writes back within 30 s
+    BLOCK_SECONDS, RESPAWN_SECONDS, SILENT_SECONDS, BEACON_SECONDS, STOPPED_SECONDS = 300, 15, 600, 420, 60
+    SHORT_LIMIT, FLAG_SECONDS, STOP_GRACE = 1, 480, 30  # "near ten minutes" is a question for the CTO
 
     def __init__(self, gate, args):
         super().__init__(gate, args)
         gate.deviation('STAND-IN: the cards are written by import_card.py, not by scripts/card-import')
         self.lacking = None
         self.rootfs = args.rootfs or import_card.unpack_root(args.image, self.scratch/'rootfs')
-        self.image_files = (self.rootfs,)
+        self.image_files, self.image_root = (self.rootfs,), self.rootfs
         if args.host_tool and args.old_image:
             self.host_tool(import_card.unpack_root(args.old_image, self.scratch/'rootfs-0.9'), self.rootfs)
         if 'EU868' not in gate.board.radio_regions:
@@ -371,6 +397,8 @@ class Emulator(Bench):
                 self.gate.deviation(f'host only: {reason}')
         if self.lacking:
             raise NotJudged('nothing was booted; the image lacks ' + '; '.join(self.lacking))
+
+    need_start_up = need_guards
 
     def connect(self, vm, cloud):
         vm.send(b'sync && reboot\n')
@@ -437,14 +465,6 @@ class Emulator(Bench):
         seen = capture.sent(vm.net_capture(), set())
         return sorted(text for kind in seen.values() for text in kind if re.search(r'tailscale|\b5351\b|\b1900\b', text))
 
-    def use_logger(self, root):
-        name = 'etc/uci-defaults/00_osi_import_check'
-        script = (self.rootfs/name).read_text() if (self.rootfs/name).is_file() else ''
-        changed = re.sub(r'>>?\s*"?/dev/kmsg"?', '| logger -t osi-import', script)
-        if changed == script:
-            raise NotJudged('the image has no first check that writes to /dev/kmsg')
-        farm.write(root/name, changed, 0o755)
-
 
 class _WithImage:
     """What gatelib.start_guest() reads from a gate, with a written card in place of the image."""
@@ -480,7 +500,8 @@ def run_rows(gate, bench, rows):
 
 def main(argv=None):
     p = gatelib.guest_arguments(gatelib.arguments(__doc__.splitlines()[0]))
-    p.add_argument('--rows', nargs='+', choices=ORDER + LONG, default=ORDER, metavar='ROW', help='default: all but ' + ', '.join(LONG))
+    p.add_argument('--rows', nargs='+', choices=ORDER + STARTUP + LONG, default=ORDER, metavar='ROW',
+                   help='default: all but ' + ', '.join(STARTUP + LONG))
     p.add_argument('--region', choices=('EU868', 'US915'), help='what the radio model of --qemu can run')
     p.add_argument('--source', type=Path, nargs='+', help='folders of make_source_card.py, for row 1')
     p.add_argument('--old-image', type=Path, help='the 0.9 factory image, for rows 33 to 35')
@@ -492,6 +513,7 @@ def main(argv=None):
     p.add_argument('--chirpstack', type=Path, help='with --stand-in: ChirpStack 4.20.2 for this host')
     p.add_argument('--host-tool', type=Path, help='folder of the real scripts/card-import, for rows 1, 7, 8 and cut a')
     p.add_argument('--host-rootfs', type=Path, help='with --stand-in: a root with the start-up guards, for the host tool')
+    p.add_argument('--start-root', type=Path, help='with --stand-in: a root whose real start-up scripts run instead of stand-ins')
     p.add_argument('--host-edge', type=Path, help='an osi-edge for this host that knows OSI_EDGE_DATA_ROOT; else a stand-in')
     p.add_argument('--files', type=Path, help='with --stand-in: scripts of the image to run as they are (99_tailscale_init)')
     p.add_argument('--break', dest='breaks', nargs='+', default=[], help='with --stand-in: behaviours to switch wrong')

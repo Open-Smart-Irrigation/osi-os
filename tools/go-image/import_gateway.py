@@ -108,9 +108,23 @@ DAEMON = '''#!/bin/sh
 while :; do sleep 1; done
 '''
 
+CONCENTRATORD = '''#!/bin/sh
+# STAND-IN: a process with the right name. As the real one it sends the beacon of its region file once it has a GPS time.
+. /standin/lib
+n=0
+while :; do
+    sleep 1; n=$((n+1)); [ $((n % 5)) = 4 ] || continue
+    broken no-beacon && continue
+    broken beacons || grep -q GNSS /var/etc/chirpstack-concentratord/concentratord.toml 2>/dev/null || continue
+    echo BEACON >>/air/sent.log
+done
+'''.replace('BEACON', farm.field(5, farm.field(1, bytes.fromhex('0000000002cca27e'))).hex())
+
 FORWARDER = r'''#!/bin/sh
 # STAND-IN for the MQTT forwarder: between the real broker and the host's model of the air, while a concentratord runs
 . /standin/lib
+# The real one is a single process; this one takes its helpers with it when procd ends it.
+trap 'for q in $(running chirpstack-mqtt-forwarder) $(pgrep -f "^.*mosquitto_sub -t .*command/down"); do [ $q = $$ ] || kill -9 $q; done; exit' TERM
 mosquitto_sub -t '+/gateway/+/command/down' -F '%x' | while read -r hex; do
     [ -n "$(running chirpstack-concentratord-sx1302)" ] && echo "$hex" >>/air/sent.log
 done &
@@ -204,7 +218,6 @@ else line=$(osi-edge provision import-key-only 2>/dev/null) && [ -z "$line" ] ||
     case "$line" in 'OSI_IMPORT REFUSED '*) end "${line##* }" ;; *) end internal_error ;; esac; }; fi
 rm -f /data/osi-import/chirpstack-0.9.sqlite /data/osi-import/settings
 touch /etc/osi-bootstrap.done
-broken late-stamp && busybox touch -d "$(busybox date -d @$(( $(busybox date +%s) + 900 )) '+%Y-%m-%d %H:%M:%S')" /etc/osi-bootstrap.done
 sync
 rm -f /data/db/farming.db.osi-recovery; sync
 out 'STAGE_A OK'
@@ -213,6 +226,7 @@ out 'STAGE_A OK'
 EDGE = r'''#!/bin/sh
 # STAND-IN for osi-edge as a service in the held state (6.2, 6.3); the HTTP side is in import_gateway.py
 . /standin/lib
+[ "$1 $2" = 'provision import-key-only' ] && broken slow-stage && sleep 65
 [ "$1" = provision ] && exec /usr/bin/osi-edge-real "$@"
 if [ -e /air/old ]; then        # STAND-IN for the 0.9 program: it stores what the server sends, without an age rule
     echo 0 >/air/edge
@@ -303,6 +317,56 @@ broken importer && /standin/bin/chirpstack import-device-profiles >/dev/null 2>&
 say procd '- init complete -'
 '''
 
+REAL_INIT = r'''#!/bin/sh
+# STAND-IN for the boot order alone: the image's own ubusd, procd and rpcd run the real start-up and init scripts
+. /standin/lib
+ip link set lo up
+mkdir -p /var/run/ubus /var/lock /tmp/run /tmp/.uci /srv/redis /srv/chirpstack /srv/node-red /data/db
+: >/dev/kmsg
+rm -f /air/edge /air/clock /air/offset /air/traffic
+tailscale=; [ -e /etc/rc.d/S99tailscale ] && tailscale=1     # procd lists the start links before S10 runs
+uci -q get system.@system[0].timezone >/tmp/TZ
+[ -s /etc/config/network ] || printf "config interface 'lan'\n\toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n" >/etc/config/network
+[ -s /etc/config/system ] || printf "config system\n\toption hostname 'OSI-OS'\n\toption timezone 'UTC'\n" >/etc/config/system
+/sbin/ubusd >/tmp/ubusd.log 2>&1 &
+until [ -S /var/run/ubus/ubus.sock ]; do usleep 100000; done
+/sbin/procd >/tmp/procd.log 2>&1 &
+until ubus list service >/dev/null 2>&1; do usleep 100000; done
+/sbin/rpcd >/tmp/rpcd.log 2>&1 &
+for link in /etc/rc.d/S0*osi-gate*; do [ -e "$link" ] && "$link" boot; done
+# S10, as uci_apply_defaults in /etc/init.d/boot does it, with the files the import is about
+cd /etc/uci-defaults
+for file in $(ls); do
+    case "$file" in 00_osi*|94_*|95_*|96_osi_server*|99_config*|99_set_sx1301*|99_tailscale*) ;; *) continue ;; esac
+    echo "== $file"; ( . "./$file" ) && rm -f "$file"
+    [ "$file" = 00_osi_import_check ] || continue
+    if [ -z "$(uci -q get chirpstack.@api[0].secret)" ]; then      # 90_set_random_api_key
+        uci -q get chirpstack.@api[0] >/dev/null || uci add chirpstack api >/dev/null
+        uci set chirpstack.@api[0].secret="$(head -c 32 /dev/urandom | hexdump -v -e '1/1 "%02x"')"; uci commit chirpstack
+    fi
+    mkdir -p /data/log; uci -q set system.@system[0].log_file=/data/log/osi-system.log; uci commit system
+done
+uci commit
+cd /
+/etc/init.d/system boot; date -u >/dev/null
+# S12
+for link in /etc/rc.d/S1*osi-gate*; do [ -e "$link" ] && "$link" boot; done
+: >/tmp/logd
+while read -r l; do say kernel "[    9.100000] $l"; done </dev/kmsg
+# S95
+printf 'listener 1883 127.0.0.1\nallow_anonymous true\nuser root\n' >/tmp/mosquitto.conf; mosquitto -d -c /tmp/mosquitto.conf
+(cd /srv/redis && redis-server --port 6379 --daemonize yes --dir /srv/redis --save '' --ignore-warnings ARM64-COW-BUG --logfile /tmp/redis.log)
+[ -e /etc/rc.d/S99osi-edge ] || ln -s ../init.d/osi-edge /etc/rc.d/S99osi-edge
+[ -e /etc/rc.d/S99chirpstack-device-profiles ] || ln -s ../init.d/chirpstack-device-profiles /etc/rc.d/S99chirpstack-device-profiles
+# procd lists the links before S10 runs, and runs them one at a time
+for link in /etc/rc.d/S9[89]*; do
+    case "$link" in *osi-identityd|*chirpstack*|*osi-bootstrap|*osi-edge|*osi-gate*) ;; *) continue ;; esac
+    echo "== $link"; "$link" boot </dev/null
+done
+[ -n "$tailscale" ] && [ -e /etc/rc.d/S99tailscale ] && /etc/init.d/tailscale start
+say procd '- init complete -'
+'''
+
 UBUS = r'''#!/bin/sh
 # STAND-IN: the two calls the gate makes
 case "$2 $3" in
@@ -349,7 +413,7 @@ exec /usr/bin/curl-real "$@"
     'bin/ubus': UBUS, 'standin/lib': LIB, 'standin/early': EARLY, 'standin/settings': SETTINGS, 'standin/init': INIT,
     'etc/init.d/osi-bootstrap': STAGE_A, 'usr/bin/osi-edge': EDGE, 'usr/bin/chirpstack-mqtt-forwarder': FORWARDER,
     'usr/bin/chirpstack-udp-forwarder': DAEMON, 'usr/bin/chirpstack-gateway-mesh': DAEMON,
-    'usr/bin/chirpstack-concentratord-sx1302': DAEMON, 'usr/bin/osi-identityd': DAEMON,
+    'usr/bin/chirpstack-concentratord-sx1302': CONCENTRATORD, 'usr/bin/osi-identityd': DAEMON,
     'standin/bin/chirpstack': DAEMON, 'etc/init.d/tailscale': TAILSCALE, 'usr/sbin/tailscaled': TAILSCALED,
 }
 
@@ -386,8 +450,13 @@ def background(program):
     return (f'[ -n "$(running {program})" ] || /usr/bin/{program} >/dev/null 2>&1 </dev/null &', f'halt {program}')
 
 
-def parts(folder, root09, osi_edge, chirpstack, files=None):
-    """The layer between the 0.9 image and the card: real programs and stand-ins."""
+# The stand-ins that give way when the real start-up scripts run under the image's own procd.
+REPLACED = ('bin/ubus', 'standin/early', 'standin/settings', 'etc/init.d/osi-bootstrap')
+
+
+def parts(folder, root09, osi_edge, chirpstack, files=None, mac=None):
+    """The layer between the 0.9 image and the card: real programs and stand-ins. With mac, the layer over a root that
+    has the real start-up scripts; the scripts read the address of the network card in /sys."""
     def put(name, content):
         path = folder/name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -397,7 +466,19 @@ def parts(folder, root09, osi_edge, chirpstack, files=None):
             shutil.copyfile(content, path)
         path.chmod(0o755)
     for name, text in SMALL.items():
-        put(name, text)
+        if mac is None or name not in REPLACED:
+            put(name, text)
+    if mac:
+        put('standin/init', REAL_INIT)
+        put('sys/class/net/eth0/address', mac + '\n')
+        put('usr/bin/gateway-id.sh', '#!/bin/sh\n# STAND-IN\n. /standin/lib\n'
+            '[ -n "$(running chirpstack-concentratord-sx1302)" ] || { echo "Could not read Gateway ID"; exit 0; }\n'
+            "tr 'ABCDEF' 'abcdef' </air/chip\n")
+        # BusyBox setsid starts an applet through /proc/self/exe, where the user-mode emulation loses the applet's name.
+        # With a full path it does not; `exec` keeps the process id, so the real setsid still does the work.
+        put('usr/bin/setsid', '#!/bin/sh\n# STAND-IN\np=$(command -v "$1"); shift; exec /standin/bb/setsid "$p" "$@"\n')
+        (folder/'standin/bb').mkdir()
+        (folder/'standin/bb/setsid').symlink_to('/bin/busybox')
     services = {
         'chirpstack': ('none held confirmed', CHIRPSTACK, 'halt chirpstack'),
         'chirpstack-concentratord': ('none confirmed', '[ "$(uci -q get chirpstack-concentratord.@global[0].enabled)" = 1 ] || exit 0; '
@@ -408,7 +489,7 @@ def parts(folder, root09, osi_edge, chirpstack, files=None):
         'osi-identityd': ('none confirmed', *background('osi-identityd')),
         'osi-edge': ('none held confirmed', *background('osi-edge')),
         'chirpstack-device-profiles': ('none confirmed', ':', ':')}
-    for name, (states, start, stop) in services.items():
+    for name, (states, start, stop) in ({} if mac else services).items():
         if name == 'chirpstack-device-profiles':
             start = 'sleep 0'
         put(f'etc/init.d/{name}', SERVICE % {'name': name, 'states': states, 'start': start, 'stop': stop})
@@ -438,7 +519,7 @@ def parts(folder, root09, osi_edge, chirpstack, files=None):
 class Gateway(Guest):
     """One stand-in gateway on a card, with the interface of the emulator's guest."""
 
-    API_WAIT_SECONDS, QUIET, STEP = 20, 2, 0.5
+    API_WAIT_SECONDS, QUIET, STEP = 90, 2, 0.5
 
     def __init__(self, work, card, layers, breaks=(), chip=CHIP, mac=MAC, users=None, cloud=None, *,
                  old=False, online=True):
@@ -464,7 +545,7 @@ class Gateway(Guest):
         if self.process is not None:
             raise RuntimeError('previous guest has not been reaped')
         self.boots += 1
-        self.buf = b''
+        self.buf, self.started = b'', time.monotonic()
         upper, work = self.card/'upper', self.card/'work'
         if work.exists():
             discard(work)
@@ -641,7 +722,7 @@ class Gateway(Guest):
         if role is None:
             return (401, {}) if path != '/gui/' else (200, {})
         if path == '/api/system/import':
-            return 200, {'state': 'held' if held else 'confirmed', 'digest': self.digest()}
+            return 200, {'state': 'held' if held and 'no-held-page' not in self.breaks else 'confirmed', 'digest': self.digest()}
         if path == '/api/system/import/confirm':
             return self.confirm(body, role)
         if path == '/api/account-link':
