@@ -4,10 +4,13 @@ The good answers pass; every single wrong answer has to turn the gate red or
 leave it unjudged. The test server is the real one, over HTTPS.
 """
 import contextlib
+import hashlib
 import http.client
 import io
 import json
 import os
+import re
+import shlex
 import socket
 import ssl
 import struct
@@ -25,27 +28,62 @@ import gatelib
 
 EUI = '0016C001F1000001'
 UUID = '11111111-1111-4111-8111-111111111111'
+ZONE = '22222222-2222-4222-8222-222222222222'
 PAGE = '200\n<!doctype html><html>'
-TIME = '0.openwrt.pool.ntp.org 1.openwrt.pool.ntp.org'
+TIME = '0.openwrt.pool.ntp.org 1.openwrt.pool.ntp.org 203.0.113.5'
 
 GOOD2 = {
-    'growth state': '/etc/osi-rootfs-grow.partitioned\n/dev/loop0 15000000 1 14999999 1% /overlay',
-    'api up': '', 'seed head': '86', 'database head': '86', 'integrity': 'ok', 'accounts': '0',
+    'growth state': '/etc/osi-rootfs-grow.partitioned',
+    'api up': '', 'seed head': '86', 'database head': '86', 'integrity': 'ok',
     'login page port 1880': PAGE, 'login page nginx': PAGE, 'port 80': '302',
-    'me without login': '401', 'first account': '201\n{"success":true}', 'second account': '403\n{}',
-    'account rows': '1/1', 'wrong password': '401\n{}', 'login': '200\nkept', 'me': '200',
+    'me without login': '401', 'storage': f'{16 << 21} {1 << 20} {(16 << 21) - (1 << 20)} {15 << 20}',
     'bootstrap log': 'blank installation recorded\nprovision_fresh did not complete; will retry next boot, '
                      'earlier state left as it is',
     'device before provisioning': '502\n{"message":"ChirpStack provisioning failed"}',
     'spi device': '/dev/spidev0.0', 'configure radio': '', 'identity settled': '',
-    'stats after radio': '200\n{"restartPending":null}', 'wait after radio': '',
+    'wait after radio': '',
     'provisioned': (1, ''), 'provisioned after radio': (1, ''), 'provisioned now': (1, ''),
-    'provisioned at the end': '', 'reboot button': '200', 'settings page words': '', 'dashboard words': '',
+    'provisioned at the end': '', 'reboot button': '200',
     'chirpstack rows': '1 3 10 1 ', 'gateway eui': EUI, 'chirpstack gateway': EUI,
     'profile region': 'EU868',
 }
+IDS = {name: f'{n:08x}-1111-4111-8111-111111111111' for n, name in enumerate(gate2.IDS, 1)}
 for _name in gate2.IDS:
-    GOOD2[f'uci {_name}'] = GOOD2[f'env {_name}'] = UUID
+    GOOD2[f'uci {_name}'] = GOOD2[f'env {_name}'] = IDS[_name]
+GOOD2['chirpstack ids'] = '\n'.join(f'{table}/{row}={IDS[name].replace("-", "")}'
+                                    for name, (table, row) in gate2.IDS.items())
+
+
+def sent_body(script):
+    """The JSON a gate's request carries, as the guest's shell would hand it over."""
+    return json.loads(shlex.split(re.search(r"printf '%s' (.*) >/tmp/osi-gate-body$", script, re.M).group(1))[0])
+
+
+def sent_sql(script):
+    return shlex.split(script.partition('\n')[2])[-1]
+
+
+class Accounts:
+    """Registration and login as osi-edge does them: with the names and passwords the gate sends."""
+
+    def __init__(self):
+        self.passwords, self.token = {}, False
+        self.answers = {'accounts': lambda _: str(len(self.passwords)), 'first account': self.register,
+                        'second account': self.register, 'account rows': lambda _: f'{len(self.passwords)}/1',
+                        'wrong password': self.login, 'login': self.login, 'me': lambda _: '200' if self.token else '401'}
+
+    def register(self, script):
+        body = sent_body(script)
+        if self.passwords:
+            return '403\n{}'
+        self.passwords[body['username']] = body['password']
+        return '201\n{"success":true}'
+
+    def login(self, script):
+        body = sent_body(script)
+        good = self.passwords.get(body['username']) == body['password']
+        self.token |= good
+        return ('200\n' if good else '401\n') + ('kept' if good and '/tmp/osi-gate-token; [' in script else '')
 
 
 class StandInGuest:
@@ -88,6 +126,8 @@ class Case(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.dir, self.runs = Path(folder.name), 0
         (self.dir/'image').write_bytes(b'image')
+        with (self.dir/'sd.img').open('wb') as card:
+            card.truncate(16 << 30)
 
     def gate(self, body):
         self.runs += 1
@@ -107,7 +147,7 @@ class Gate2(Case):
                 vm.answers['provisioned now'] = ''
                 vm.answers['bootstrap log'] = 'provisioning complete'
             vm.answers.update({k[6:]: v for k, v in changes.items() if k.startswith('after:')})
-        answers = GOOD2 | {k: v for k, v in changes.items() if not k.startswith('after:')}
+        answers = GOOD2 | Accounts().answers | {k: v for k, v in changes.items() if not k.startswith('after:')}
         self.vm = StandInGuest(answers, self.dir, booted)
         self.vm.boots = 1
         return self.gate(lambda g: gate2.judge(g, self.vm, first_boot=lambda vm: grew,
@@ -119,8 +159,8 @@ class Gate2(Case):
         facts = self.result['facts']
         self.assertEqual(facts['restarts after the radio was switched on'], 1)
         self.assertEqual(len(facts['"will retry next boot" lines']), 1)
-        self.assertEqual(facts['the user interface asks for a restart after switching the radio on'], 'no')
-        self.assertEqual(len(self.result['findings']), 1)
+        self.assertEqual(facts['storage in bytes']['card'], 16 << 30)
+        self.assertEqual(self.result['findings'], [])
 
     def test_every_wrong_answer_is_red(self):
         wrong = {
@@ -133,7 +173,6 @@ class Gate2(Case):
             'login page port 1880': ('404\n', 'opens through port 1880'),
             'login page nginx': ('403\n<html>forbidden', 'opens through nginx'),
             'me without login': ('502', 'login refusal'),
-            'first account': ('500\n{}', 'first account can be created'),
             'second account': ('201\n{}', 'second registration'),
             'account rows': ('2/2', 'exactly one account'),
             'wrong password': ('200\n{}', 'wrong password'),
@@ -141,11 +180,14 @@ class Gate2(Case):
             'me': ('401', 'accepted by the API'),
             'identity settled': ((1, ''), 'its identity'),
             'reboot button': ('403', 'restarts the gateway'),
-            'provisioned at the end': ((1, ''), 'provisioning completes'),
+            'provisioned at the end': ((1, ''), 'exactly one restart'),
             'chirpstack rows': ('1 3 9 1', 'ten profiles'),
             'chirpstack gateway': ('0016C001F1000002', 'this gateway'),
-            'uci profile_kiwi': ('', 'ids are stored'),
-            'env app_sensors': (UUID[::-1], 'ids are stored'),
+            'uci profile_kiwi': ('', 'thirteen ChirpStack ids'),
+            'uci profile_strega_gen2': ('', 'thirteen ChirpStack ids'),
+            'env profile_uc512': ('', 'thirteen ChirpStack ids'),
+            'env app_sensors': (UUID, 'thirteen ChirpStack ids'),
+            'chirpstack ids': (GOOD2['chirpstack ids'].replace('LoRain=', 'LoRain 2='), 'thirteen ChirpStack ids'),
         }
         for label, (answer, name) in wrong.items():
             with self.subTest(label):
@@ -155,23 +197,52 @@ class Gate2(Case):
                 self.assertIn(name, self.red[0])
         self.run2(grew=False)
         self.assertEqual(self.result['exit'], 1)
+        self.run2(**{'first account': '500\n{}'})
+        self.assertIn('the first account can be created before provisioning', self.red)
 
-    def test_restarts_are_counted_and_limited(self):
-        self.run2(restarts_needed=3)
-        self.assertEqual((self.result['exit'], self.result['facts']['restarts after the radio was switched on']), (0, 3))
-        self.assertEqual(len(self.result['facts']['"will retry next boot" lines']), 3)
-        self.run2(restarts_needed=99)
-        self.assertEqual((self.result['exit'], self.vm.boots), (1, 1 + gate2.MAX_RESTARTS))
+    def test_the_ids_have_to_be_the_right_ones(self):
+        self.assertEqual(len(gate2.IDS), 13)
+        # All alike, and two exchanged: every single one looks like an id and equals its copy.
+        alike = {f'{where} {name}': UUID for name in gate2.IDS for where in ('uci', 'env')}
+        swapped = {f'{where} {a}': IDS[b] for a, b in (('profile_kiwi', 'profile_lorain'), ('profile_lorain', 'profile_kiwi'))
+                   for where in ('uci', 'env')}
+        for change in (alike, swapped):
+            self.run2(**change)
+            self.assertEqual((self.result['exit'], len(self.red)), (1, 1))
+            self.assertIn('thirteen ChirpStack ids', self.red[0])
 
-    def test_a_told_restart_is_no_finding(self):
-        for label, answer in (('settings page words', 'Restart the gateway after saving.'),
-                              ('device before provisioning', '502\n{"message":"Reboot the gateway"}')):
-            self.run2(**{label: answer})
-            self.assertEqual((self.result['exit'], self.result['findings']), (0, []))
+    def test_the_ids_are_those_of_the_program(self):
+        source = (gatelib.REPO/'edge/go/internal/provision/fresh_catalog.go').read_text()
+        keys = re.findall(r'freshUCIPrefix \+ "chirpstack_(\w+)"', source)
+        rows = re.findall(r'^\t\{"\w+", "(OSI [^"]+)", ', source, re.M)
+        self.assertEqual([(k, row) for k, (_, row) in gate2.IDS.items()], list(zip(keys, rows, strict=True)))
+
+    def test_storage_has_to_fill_the_card(self):
+        disk, start = 16 << 21, 1 << 20
+        for name, values, wrong in (
+                ('only a marker', (disk, start, disk - start, 16000), 'writable file system'),
+                ('not grown to the end of the partition', (disk, start, disk - start, 12 << 20), 'writable file system'),
+                ('partition not grown', (disk, start, 12 << 21, 11 << 20), 'root partition ends'),
+                ('guest sees a smaller card', (disk // 2, start, disk // 2 - start, 7 << 20), 'root partition ends')):
+            with self.subTest(name):
+                self.run2(storage=' '.join(map(str, values)))
+                self.assertEqual((self.result['exit'], len(self.red)), (1, 1), self.red)
+                self.assertIn(wrong, self.red[0])
+        self.run2(storage='0')
+        self.assertEqual(self.result['exit'], 2)
+
+    def test_one_restart_and_no_other_number(self):
+        name = 'exactly one restart after the radio is switched on completes the provisioning'
+        for needed, restarts in ((2, 2), (99, gate2.MAX_RESTARTS)):
+            self.run2(restarts_needed=needed)
+            self.assertEqual((self.result['exit'], self.red, self.vm.boots), (1, [name], 1 + restarts))
+        # Provisioned without a restart: the card sheet's restart would be wrong.
+        self.run2(**{'provisioned now': '', 'bootstrap log': 'provisioning complete'})
+        self.assertEqual((self.result['exit'], self.red), (1, [name]))
 
     def test_missing_spi_device_is_said(self):
         self.run2(**{'spi device': (1, ''), 'load spidev': '/dev/spidev0.0'})
-        self.assertEqual(len(self.result['deviations']), 1)
+        self.assertEqual((len(self.result['deviations']), self.result['exit']), (1, 3))
 
     def test_secrets_stay_out_of_the_result(self):
         with mock.patch.object(gate2.secrets, 'token_urlsafe', return_value='SECRET-PASSWORD'):
@@ -183,47 +254,83 @@ class Gate2(Case):
 
     # ---- the uplink
 
-    def uplink(self, accept=True, override=True, **changes):
-        case = self
+    def uplink(self, override=True, region='US915', answer='tx', rx=5000000, window='', key=None, **changes):
+        """The radio's far side is a small network server: it has the key the gate gave the dashboard."""
+        import lorawan  # on the path since gatelib gave the board's launcher
+        import radio_suite
+        case, eui = self, bytes.fromhex(gate2.SENSOR)
+        case.stored = []
 
         class Air:
             def __init__(self, _):
-                self.sent = []
+                self.last_stamp, self.reply, self.expected = None, None, None
 
             def begin_case(self):
                 pass
 
             def send(self, frame, channel):
-                self.sent.append(frame)
-                case.channel = channel
+                case.channel, self.last_stamp = channel, 32 * 700000000
+                known = bytes.fromhex(key or case.key)
+                if frame[:1] == b'\0':
+                    server = lorawan.LoRaWAN10(bytes(8), eui, known, devnonce=int.from_bytes(frame[17:19], 'little'))
+                    if frame == server.join_request():
+                        plain = bytes([1, 2, 3, 0, 0, 0, 4, 5, 6, 7, 0, 1])
+                        block = plain + lorawan._cmac(known, b'\x20' + plain)[:4]
+                        self.reply = b'\x20' + subprocess.run(
+                            ['openssl', 'enc', '-d', '-aes-128-ecb', '-nopad', '-K', known.hex()], input=block,
+                            stdout=subprocess.PIPE, check=True).stdout
+                        server.accept_join(self.reply)
+                        self.expected = server.uplink(radio_suite.LSN50, 1, fport=11)
+                elif frame == self.expected:
+                    case.stored.append(frame)
 
             def receive(self, seconds, matches):
-                if not accept:
+                if not self.reply or not matches(self.reply):
                     raise TimeoutError('nothing')
-                return b'\x20' + bytes(16)
-        import lorawan  # on the path since gatelib gave the board's launcher
-        import radio_suite
-        answers = GOOD2 | {'rewrite profiles': '', 'add sensor': '201\n{}', 'stored uplink': '1'} | changes
+                return self.reply
+
+        def add(script):
+            body = sent_body(script)
+            case.key = body['appkey']
+            return '201\n{}' if (body['deveui'], body['type_id']) == (gate2.SENSOR, 'DRAGINO_LSN50') else '400\n{}'
+        downlinks = [radio_suite.Downlink(answer, '7', 700000000 + rx, None)] if answer else []
+        frames = radio_suite.Frames(matched=[('5', 700000000)], downlinks=downlinks, marked=True, error=window)
+        answers = GOOD2 | {'rewrite profiles': '', 'add sensor': add,
+                           'stored uplink': lambda _: str(len(case.stored))} | changes
         vm = StandInGuest(answers, self.dir)
         with mock.patch.object(radio_suite, 'Radio', Air), \
-                mock.patch.object(lorawan.LoRaWAN10, 'join_request', lambda s: b'join'), \
-                mock.patch.object(lorawan.LoRaWAN10, 'accept_join', lambda s, p: {}), \
-                mock.patch.object(lorawan.LoRaWAN10, 'uplink', lambda s, *a, **k: b'up'), \
+                mock.patch.object(radio_suite, '_mark_attempt', lambda vm: 'marker'), \
+                mock.patch.object(radio_suite, '_concentratord_frames', lambda *a: frames), \
                 mock.patch.object(gatelib, 'poll', lambda test, *a: test()):
-            self.gate(lambda g: gate2.uplink(g, vm, 'US915', override))
+            self.gate(lambda g: gate2.uplink(g, vm, region, override))
         return self.result['exit']
 
     def test_uplink(self):
         gatelib.BOARDS['pi5'].guest()
-        self.assertEqual(self.uplink(), 0)
+        self.assertEqual(self.uplink(region='EU868', override=False), 0, self.result)
+        self.assertEqual((self.result['deviations'], self.channel.frequency), ([], 868100000))
+        self.assertIn('join-accept scheduled +5 s', self.result['checks'][2]['detail'])
+        self.assertEqual(self.uplink(region='EU868', rx=6000000), 0)
+        # With changed profiles there is an answer, but no pass.
+        self.assertEqual(self.uplink(), 3)
         self.assertEqual((len(self.result['deviations']), self.channel.frequency), (1, 902300000))
         self.assertEqual(self.uplink(override=False), 2)
         self.assertIn('radio model runs US915 only', self.open[0])
-        self.assertEqual(self.uplink(override=False, **{'profile region': 'US915'}), 0)
-        self.assertEqual(self.result['deviations'], [])
-        self.assertEqual(self.uplink(accept=False), 1)
-        self.assertEqual(self.uplink(**{'add sensor': '502\n{}'}), 1)
-        self.assertEqual(self.uplink(**{'stored uplink': '0'}), 1)
+
+    def test_uplink_faults_are_red(self):
+        gatelib.BOARDS['pi5'].guest()
+        for name, change, red in (
+                ('sensor refused', {'add sensor': '502\n{}'}, 'can be added'),
+                ('other key at the server', {'key': '11' * 16}, 'sensor joins'),
+                ('answer outside the windows', {'rx': 7000000}, 'receive window'),
+                ('answer dropped as too late', {'answer': 'too-late'}, 'receive window'),
+                ('no answer logged', {'answer': None}, 'receive window'),
+                ('not stored', {'stored uplink': '0'}, 'uplink is stored')):
+            with self.subTest(name):
+                self.assertEqual(self.uplink(region='EU868', **change), 1)
+                self.assertEqual(len(self.red), 1, self.red)
+                self.assertIn(red, self.red[0])
+        self.assertEqual(self.uplink(region='EU868', window='persistent log unreadable'), 2)
 
 
 # ---- gate 3

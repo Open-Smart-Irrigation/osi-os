@@ -3,31 +3,44 @@
 
 First boot without a radio and its own storage restart; dashboard and first
 account before ChirpStack is provisioned; radio switched on as the settings
-page does it; restarts counted until provisioning is complete; one simulated
+page does it; one restart, which completes the provisioning; one simulated
 uplink stored.
 """
-import json
 import re
 import secrets
 import sys
 
 import gatelib
-from gatelib import BOARDS, CHIRPSTACK_DB, Gate, PROVISIONED, ask, http, must, sql
+from gatelib import BOARDS, CHIRPSTACK_DB, Gate, NotJudged, PROVISIONED, ask, http, must, sql
 
 USER = 'gate-admin'
 SENSOR = 'A840410000000002'
 EARLY_SENSOR = 'A840410000000003'
-MAX_RESTARTS = 4
+# One is right. A second one is tried to tell a slow image from one that never completes.
+MAX_RESTARTS = 2
 SEED = 'file:/rom/usr/share/db/farming.db?immutable=1'
 ENV_FILE = '/srv/node-red/.chirpstack.env'
-# fresh_catalog.go: three applications and ten device profiles.
-APPLICATIONS, PROFILES = '3', '10'
-IDS = ('app_sensors', 'app_actuators', 'app_field_tester', 'profile_kiwi', 'profile_sdi12', 'profile_strega',
-       'profile_lsn50', 'profile_clover', 'profile_rak10701', 'profile_s2120')
+# The thirteen ids of edge/go/internal/provision/fresh_catalog.go:
+# UCI option -> (ChirpStack table, name of its row).
+IDS = {
+    'app_sensors': ('application', 'OSI Sensors'),
+    'app_actuators': ('application', 'OSI Actuators'),
+    'app_field_tester': ('application', 'OSI Field Tester'),
+    'profile_kiwi': ('device_profile', 'OSI KIWI Sensor'),
+    'profile_strega': ('device_profile', 'OSI STREGA Valve'),
+    'profile_strega_gen2': ('device_profile', 'OSI STREGA Valve Gen2'),
+    'profile_lsn50': ('device_profile', 'OSI Dragino LSN50'),
+    'profile_clover': ('device_profile', 'OSI CLOVER Sensor'),
+    'profile_rak10701': ('device_profile', 'OSI RAK Field Tester'),
+    'profile_s2120': ('device_profile', 'OSI SenseCAP S2120'),
+    'profile_lorain': ('device_profile', 'OSI Aqua-Scope LoRain'),
+    'profile_uc512': ('device_profile', 'OSI Milesight UC512'),
+    'profile_sdi12': ('device_profile', 'OSI SDI-12 Soil Node'),
+}
 
 
 def bootstrap_lines(vm):
-    """What osi-bootstrap logged in this boot. The log is in memory and ends with the boot."""
+    """What osi-bootstrap logged in this boot, from the log in memory, which ends with the boot."""
     out = ask(vm, 'bootstrap log', "logread | grep 'osi-bootstrap: ' | sed 's/.*osi-bootstrap: //'")[1]
     return [line for line in out.splitlines() if line.strip()]
 
@@ -38,10 +51,27 @@ def login(vm, password, name=USER):
 
 
 def growth(gate, vm, grew):
-    state = ask(vm, 'growth state', 'ls /etc/osi-rootfs-grow* 2>/dev/null; df -k /overlay | tail -1')[1]
+    state = ask(vm, 'growth state', 'ls /etc/osi-rootfs-grow* 2>/dev/null')[1]
     gate.fact('restarts by itself on the first boot (storage growth)', int(grew))
     gate.check('the storage growth restarts the gateway once and finishes',
                grew and '/etc/osi-rootfs-grow.partitioned' in state and 'needs-resize' not in state, state)
+    storage(gate, vm)
+
+
+def storage(gate, vm):
+    """The card, its root partition and the file system on it have to be of one size."""
+    values = must(vm, 'storage', """cat /sys/class/block/mmcblk0/size /sys/class/block/mmcblk0p2/start \\
+/sys/class/block/mmcblk0p2/size; df -k /overlay | tail -1 | awk '{print $2}'""").split()
+    if len(values) != 4 or not all(v.isdigit() for v in values):
+        raise NotJudged(f'the storage sizes are not readable: {values}')
+    disk, start, part = (int(v) * 512 for v in values[:3])
+    files, card = int(values[3]) * 1024, (vm.work/'sd.img').stat().st_size
+    gate.fact('storage in bytes', {'card': card, 'card in the guest': disk, 'root partition': part, 'file system': files})
+    gate.check('the root partition ends where the card ends', disk == card == start + part,
+               f'card {card}, partition {start} to {start + part}')
+    # The SquashFS in front of it and ext4's own tables take a few percent of the partition.
+    gate.check('the writable file system fills the root partition', part * 0.9 <= files <= part,
+               f'{files} of {part} bytes, {files / part:.0%}')
 
 
 def dashboard(gate, vm, password):
@@ -80,7 +110,7 @@ def dashboard(gate, vm, password):
 
 
 def radio_and_restarts(gate, vm, password, region):
-    """Switch the radio on and restart like the dashboard's button until provisioning is complete."""
+    """Switch the radio on and restart once with the dashboard's button; that has to complete the provisioning."""
     lines = {'boot after the storage restart': bootstrap_lines(vm)}
     status, answer = http(vm, 'device before provisioning', 'POST', '/api/devices',
                           {'deveui': EARLY_SENSOR, 'type_id': 'DRAGINO_LSN50', 'name': 'Too early',
@@ -89,7 +119,6 @@ def radio_and_restarts(gate, vm, password, region):
 
     if not gatelib.identity_from_radio(vm, gate, region):
         return False
-    status, stats = http(vm, 'stats after radio', 'GET', '/api/system/stats', auth=True)
     # The attempt belongs to the boot (S99osi-bootstrap has no trigger on the identity).
     ask(vm, 'wait after radio', 'sleep 45', 120)
     waiting = ask(vm, 'provisioned after radio', PROVISIONED)[0] != 0
@@ -114,50 +143,39 @@ def radio_and_restarts(gate, vm, password, region):
     gate.fact('restarts after the radio was switched on', restarts)
     gate.fact('"will retry next boot" lines', retries)
     complete = any('provisioning complete' in line for ls in lines.values() for line in ls)
-    if not gate.check(f'provisioning completes within {MAX_RESTARTS} restarts',
-                      complete and ask(vm, 'provisioned at the end', PROVISIONED)[0] == 0,
-                      f'{restarts} restarts, {len(retries)} retry lines'):
-        return False
-    restart_hint(gate, vm, restarts, answer, stats)
-    return True
-
-
-def restart_hint(gate, vm, restarts, answer, stats):
-    """Does anything the user sees after switching the radio on ask for a restart?"""
-    page = ask(vm, 'settings page words', "grep -hioE '.{0,60}(restart|reboot).{0,60}' "
-               '/www/luci-static/resources/chirpstack-concentratord.js '
-               '/www/luci-static/resources/view/chirpstack/concentratord.js')[1]
-    texts = ask(vm, 'dashboard words', "grep -hiE 'restart|reboot' /usr/lib/node-red/gui/locales/en/*.json")[1]
-    try:
-        banner = json.loads(stats).get('restartPending')
-    except (ValueError, AttributeError):
-        banner = 'unreadable'
-    asks = re.compile('restart|reboot', re.I)
-    told = [name for name, text in (('the radio settings page', page), ('the answer to adding a sensor', answer))
-            if asks.search(text)]
-    gate.fact('restart texts in the dashboard', [t.strip()[:160] for t in texts.splitlines()])
-    gate.fact('pending-restart banner after the radio was switched on', banner)
-    gate.fact('the user interface asks for a restart after switching the radio on', ', '.join(told) or 'no')
-    if restarts and not told:
-        gate.finding(f'the gateway needs {restarts} restart(s) after the radio is switched on and neither the radio '
-                     'settings page nor the answer to adding a sensor says so')
+    complete = (any('provisioning complete' in line for ls in lines.values() for line in ls)
+                and ask(vm, 'provisioned at the end', PROVISIONED)[0] == 0)
+    # The owner's ruling: provisioning stays at boot only and the card sheet asks for this one restart.
+    gate.check('exactly one restart after the radio is switched on completes the provisioning',
+               complete and restarts == 1,
+               f'{"complete" if complete else "not complete"} after {restarts}, {len(retries)} retry lines')
+    return complete
 
 
 def provisioned_content(gate, vm):
     counts = must(vm, 'chirpstack rows', f"""for t in tenant application device_profile gateway; do
 sqlite3 -readonly {CHIRPSTACK_DB} "SELECT count(*) FROM $t"; done | tr '\\n' ' '""")
+    tables = [table for table, _ in IDS.values()]
     gate.check('ChirpStack holds one tenant, three applications, ten profiles and the gateway',
-               counts.split() == ['1', APPLICATIONS, PROFILES, '1'], counts)
+               counts.split() == ['1', str(tables.count('application')), str(tables.count('device_profile')), '1'], counts)
     eui = must(vm, 'gateway eui', 'uci get osi-server.cloud.device_eui').upper()
     radio = sql(vm, 'chirpstack gateway', 'SELECT hex(gateway_id) FROM gateway', CHIRPSTACK_DB).upper()
     gate.check('the gateway in ChirpStack is this gateway', re.fullmatch('[0-9A-F]{16}', eui) and eui == radio)
-    ids = {}
-    for name in IDS:
+    # ChirpStack keeps an id as text or as a blob, depending on its version.
+    rows = sql(vm, 'chirpstack ids', ' UNION ALL '.join(
+        f"SELECT '{table}/'||name||'='||CASE typeof(id) WHEN 'blob' THEN lower(hex(id)) "
+        f"ELSE replace(lower(id),'-','') END FROM {table}" for table in ('application', 'device_profile')), CHIRPSTACK_DB)
+    held = [row.rpartition('=')[::2] for row in rows.splitlines()]
+    wrong, seen = [], []
+    for name, row in IDS.items():
         uci = ask(vm, f'uci {name}', f'uci -q get osi-server.cloud.chirpstack_{name}')[1]
         env = ask(vm, f'env {name}', f"sed -n 's/^CHIRPSTACK_{name.upper()}=//p' {ENV_FILE}")[1].strip('"\'')
-        ids[name] = (uci, env)
-    wrong = [n for n, (uci, env) in ids.items() if not re.fullmatch('[0-9a-f-]{36}', uci) or uci != env]
-    gate.check('the ten ChirpStack ids are stored and agree', not wrong, ', '.join(wrong))
+        seen.append(uci)
+        if (not re.fullmatch('[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', uci) or uci != env
+                or [i for key, i in held if key == '/'.join(row)] != [uci.replace('-', '')]):
+            wrong.append(name)
+    gate.check('the thirteen ChirpStack ids are stored, differ and name their own rows',
+               not wrong and len(set(seen)) == len(IDS), ', '.join(wrong) or f'{len(set(seen))} different ids')
 
 
 def uplink(gate, vm, region, override):
@@ -177,8 +195,8 @@ def uplink(gate, vm, region, override):
 sqlite3 {CHIRPSTACK_DB} "UPDATE device_profile SET region='{region}'" && /etc/init.d/chirpstack start
 for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:8080 && exit 0; sleep 2; done; exit 1""", 300)
     from lorawan import LoRaWAN10
-    from radio_suite import LSN50, Channel, Radio
-    channel = Channel({'EU868': 868100000, 'US915': 902300000}[region], 125000, 7)
+    import radio_suite
+    channel = radio_suite.Channel({'EU868': 868100000, 'US915': 902300000}[region], 125000, 7)
     key = secrets.token_bytes(16)
     status, answer = http(vm, 'add sensor', 'POST', '/api/devices',
                           {'deveui': SENSOR, 'type_id': 'DRAGINO_LSN50', 'name': 'Gate sensor', 'appkey': key.hex()},
@@ -186,11 +204,12 @@ for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:808
     if not gate.check('a sensor can be added', status in (200, 201), status if status in (200, 201) else
                       f'{status} {answer[:300]}'):
         return
-    air = Radio(vm.radio)
+    air = radio_suite.Radio(vm.radio)
     air.begin_case()
     joined = False
     for nonce in (1, 2, 3):
         session = LoRaWAN10(bytes(8), bytes.fromhex(SENSOR), key, devnonce=nonce)
+        marker = radio_suite._mark_attempt(vm)
         air.send(session.join_request(), channel)
         try:
             session.accept_join(air.receive(150, lambda p: p[:1] == b'\x20'))
@@ -199,9 +218,17 @@ for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:808
             continue
         joined = True
         break
-    if not gate.check('the simulated sensor joins', joined):
+    if not gate.check('the simulated sensor joins', joined, channel):
         return
-    air.send(session.uplink(LSN50, 1, fport=11), channel)
+    # Concentratord logs the counter value it sent the answer at; the frame's own counter ties the two.
+    frames = radio_suite._concentratord_frames(vm, marker, channel)
+    text, missing, at = radio_suite._join_frame(frames, air.last_stamp, channel)
+    if missing:
+        gate.cannot_judge('the join answer goes out in a receive window', missing)
+    else:
+        gate.check('the join answer goes out in a receive window',
+                   any(d.kind == 'tx' and d.count == at for d in frames.downlinks), text)
+    air.send(session.uplink(radio_suite.LSN50, 1, fport=11), channel)
     stored = gatelib.poll(lambda: sql(vm, 'stored uplink', 'SELECT count(*) FROM watermark_readings '
                                       f"WHERE upper(deveui)='{SENSOR}' AND soil_temp_c=12.5") == '1', 90, 3)
     gate.check('one simulated uplink is stored', stored, 'soil temperature 12.5 in watermark_readings')
