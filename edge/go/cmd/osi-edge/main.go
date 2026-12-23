@@ -96,6 +96,8 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 		guiDir = "/usr/lib/node-red/gui"
 	}
 	b := &backend{guiDir: guiDir, db: db, testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1", ingest: ingest.New()}
+	// Looked at once: a confirmed import takes effect with the reboot.
+	b.importHeld = importHoldPresent()
 	// weather-provider-tick's transport, chosen once before any timer starts
 	// (weather_transport.go). The guard's exit line is written after the
 	// timers stop.
@@ -104,6 +106,11 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 	defer b.weatherGuard.close()
 	// The zone environment and dendrometer providers share that choice and guard.
 	b.forecastHTTP = newForecastHTTP(b.testHooks, testing.Testing(), os.Getenv("OSI_EDGE_DATA_ROOT"), b.weatherGuard)
+	if b.importHeld {
+		if err := b.enterImportHold(); err != nil {
+			return err
+		}
+	}
 	// crash-loop-startup-inject: once, 0.5 s from here, after the farm boot and
 	// before the local MQTT wait (crash_loop.go).
 	defer productionCrashLoop.arm(ctx, b.testHooks)()
@@ -123,7 +130,7 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 	// After wireCloud: the Chameleon refresh and the support snapshot bind
 	// the cloud jobs' transport and heartbeat.
 	wireStockRoutes(b)
-	if broker := os.Getenv("OSI_CLOUD_BROKER_URL"); broker != "" {
+	if broker := os.Getenv("OSI_CLOUD_BROKER_URL"); broker != "" && !b.importHeld {
 		var connect cloudConnect
 		connect, err = resolveCloudConnect(os.Getenv("DEVICE_EUI"), os.Getenv("DEVICE_MQTT_PASSWORD"))
 		if err == nil {
@@ -166,10 +173,13 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 		})
 	}
 	// Off, with no connection, unless AGROSCOPE_FORWARD_ENABLED is set.
-	agroscope := newAgroscopeForward(ctx, beforeDial, startAgroscopeMQTT)
+	agroscope := &agroscopeForward{}
+	if !b.importHeld {
+		agroscope = newAgroscopeForward(ctx, beforeDial, startAgroscopeMQTT)
+	}
 	defer agroscope.close()
 	b.ingest.HandleOnReceipt("agroscope forward", agroscope.handle)
-	if broker := os.Getenv("OSI_EDGE_MQTT_URL"); broker != "" {
+	if broker := os.Getenv("OSI_EDGE_MQTT_URL"); broker != "" && !b.importHeld {
 		if err := b.ingest.Start(ctx, broker, "nodered", beforeDial); err != nil {
 			return fmt.Errorf("local MQTT: %w", err)
 		}
@@ -183,8 +193,11 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 		}
 	}
 	eventTraceSchedulerBoot()
-	stopTimers := b.startTimers(ctx)
-	defer stopTimers()
+	if b.importHeld {
+		defer b.startImportHeldTimers(ctx)()
+	} else {
+		defer b.startTimers(ctx)()
+	}
 	server := &http.Server{
 		Addr:              address,
 		ReadHeaderTimeout: 10 * time.Second,

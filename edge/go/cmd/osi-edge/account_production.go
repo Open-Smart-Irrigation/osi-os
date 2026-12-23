@@ -427,7 +427,7 @@ func newCloudTransport(roots *x509.CertPool, busy func() bool) http.RoundTripper
 func (b *backend) wireCloud(database string, roots *x509.CertPool) {
 	files := &fileAccountIO{uci: execUCI, db: database}
 	transport := newCloudTransport(roots, func() bool {
-		return b.accountChanges.active.Load() || diagnosticRestartPending()
+		return b.importHeld || b.accountChanges.active.Load() || diagnosticRestartPending()
 	})
 	b.accountChanges = &accountChanges{
 		link:        &accountLinkIO{transport: transport, allowPrivate: allowPrivateTargets(execUCI), preflight: files.preflight},

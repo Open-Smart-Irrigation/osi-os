@@ -1046,21 +1046,34 @@ func TestFarmDatabaseOpensOnlyThroughTheFencedDriver(t *testing.T) {
 			}
 		}
 	}
-	// internal/store opens its own pool (Open, integrityCheck); the backend
-	// uses only these two helpers from it, neither of which opens a database.
-	used := map[string]bool{}
+	// internal/store opens its own pool (Open, integrityCheck); the live
+	// backend uses only ImmediateTxOnConn and ModTime, neither of which opens a
+	// database. Only the offline check-copy CLI (import_manifest.go) may use
+	// the read-only snapshot opener and its error constants.
+	importSnapshotAllowed := map[string]bool{
+		"WithReadOnlySnapshot": true,
+		"SnapshotError":        true,
+		"SnapshotMissing":      true,
+		"SnapshotNotRegular":   true,
+		"SnapshotSidecar":      true,
+		"SnapshotNotDelete":    true,
+		"SnapshotTooSmall":     true,
+		"SnapshotBadHeader":    true,
+	}
 	for _, file := range files {
 		if strings.HasSuffix(file, "_test.go") {
 			continue
 		}
 		src, _ := os.ReadFile(file)
 		for _, m := range regexp.MustCompile(`\bstore\.([A-Z]\w*)`).FindAllStringSubmatch(string(src), -1) {
-			used[m[1]] = true
-		}
-	}
-	for name := range used {
-		if name != "ImmediateTxOnConn" && name != "ModTime" {
-			t.Errorf("the backend uses store.%s; check that it does not open farming.db outside the fenced driver", name)
+			name := m[1]
+			if name == "ImmediateTxOnConn" || name == "ModTime" {
+				continue
+			}
+			if file == "import_manifest.go" && importSnapshotAllowed[name] {
+				continue
+			}
+			t.Errorf("%s uses store.%s; check that it does not open farming.db outside the fenced driver", file, name)
 		}
 	}
 }

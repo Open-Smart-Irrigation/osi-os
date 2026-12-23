@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/chirpstack/chirpstack/api/go/v4/api"
 	"google.golang.org/grpc"
@@ -31,6 +32,9 @@ const (
 	// uciSnapshot names the private copy that readback parses, so that no
 	// pending change recorded for uciPackage is applied to it.
 	uciSnapshot = "osisnapshot"
+	// provisionRPCTimeout bounds every live ChirpStack gRPC call when the
+	// caller did not already supply an earlier deadline.
+	provisionRPCTimeout = 30 * time.Second
 )
 
 var (
@@ -74,6 +78,11 @@ func BindLocalFresh(ctx context.Context, endpoint, token string) (FreshClients, 
 	conn, err := grpc.NewClient("passthrough:///"+u.Host,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+			if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, provisionRPCTimeout)
+				defer cancel()
+			}
 			return invoke(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token), method, req, reply, cc, opts...)
 		}))
 	if err != nil {
@@ -202,7 +211,7 @@ func BindLocalImport(ctx context.Context, endpoint, token string) (ImportClients
 // ImportTenantLookup names the ChirpStack tenant that owns one saved
 // application id, read from a read-only snapshot of the 0.9 installation being
 // imported. It must not ask the destination being checked and must not write
-// to the source. No production lookup exists yet (item 14).
+// to the source.
 type ImportTenantLookup func(ctx context.Context, applicationID string) (string, error)
 
 var errImportTenant = errors.New("provision: the import tenant is missing or ambiguous")

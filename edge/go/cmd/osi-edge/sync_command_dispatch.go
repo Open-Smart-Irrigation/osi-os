@@ -41,6 +41,9 @@ import (
 // first take the exact command-ID replay of Deduplicate Pending Command
 // (replayStored), so a redelivery never repeats their effect.
 //
+// In front of every writer stand the checks of import_age_guard.go: the known
+// command ID, then on an imported card the age rule and the force-sync guard.
+//
 // The LSN50, Kiwi and STREGA settings commands take their writers only on a
 // fresh miss of the bound answer (sync_settings_dispatch.go). A REBOOT gets
 // no effect and no answer while no reboot executor is wired. Field Journal
@@ -255,6 +258,9 @@ func (b *backend) dispatchPolled(ctx context.Context, poll commandPollResult, cl
 
 func (b *backend) dispatchPolledItem(ctx context.Context, peer dispatchPeer, item, source jsvalue.Value, clock func() time.Time) (err error) {
 	defer jsvalue.CatchConversion(&err)
+	if item, source, err = b.numberKnownID(ctx, item, source); err != nil {
+		return err
+	}
 	var passed, refused jsvalue.Value
 	guard := pendingGuard{loaded: true, gateway: peer.gateway, now: clock,
 		pass: func(m jsvalue.Value) { passed = m }, refuse: func(m jsvalue.Value) { refused = m }}
@@ -294,6 +300,9 @@ func (b *backend) dispatchPolledItem(ctx context.Context, peer dispatchPeer, ite
 	case kind == "REBOOT" && b.systemReboot == nil:
 		log.Printf("pending command=%s REBOOT left pending: no reboot executor on this path", id)
 		return nil
+	}
+	if done, err := b.guardDelivery(ctx, peer, cmd, source, kind, clock); done || err != nil {
+		return err
 	}
 	if ledgerlessCommand(kind) {
 		replayed, err := b.replayStored(ctx, peer, env, clock)

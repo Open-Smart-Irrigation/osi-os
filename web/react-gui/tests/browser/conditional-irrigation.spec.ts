@@ -387,6 +387,7 @@ function fixtureResponse(request: { method(): string; url(): string }, target: '
     if (method === 'GET' && p === '/api/system/settings') return json(200, { gatewayTimezone: 'UTC', dataModuleEnabled: false, networkModuleEnabled: false, gatewayHubModuleEnabled: false, journalModuleEnabled: false, moduleDefaults: { dataModuleEnabled: false, networkModuleEnabled: false, gatewayHubModuleEnabled: false, journalModuleEnabled: false } });
     if (method === 'GET' && p === '/api/system/stats') return json(200, { cpu_temp_c: 40, mem_total_mb: 1000, mem_used_mb: 400, mem_free_mb: 600, mem_percent: 40, load_1: 0.2, load_5: 0.1, load_15: 0.1, cpu_count: 4, fan_available: false, fan_mode: 'none', fan_value: null, fan_max: null, restartPending: null });
     if (method === 'GET' && p === '/api/system/features') return json(200, {});
+    if (method === 'GET' && p === '/api/system/import') return json(200, { held: false });
     if (method === 'GET' && p === '/api/devices') return json(200, edgeDevices());
     if (method === 'GET' && p === '/api/irrigation-zones') return json(200, [edgeZone()]);
     if (method === 'GET' && p === '/api/irrigation/recent-actuations') return json(200, { generatedAt: now, actuations: [] });

@@ -125,6 +125,8 @@ async function installLocalBoundary(page: Page, state: FixtureState) {
         agronomic: { preferredSource: 'unavailable', current: null },
         forecast: { available: false, source: 'unavailable', cacheStatus: 'miss', observedAt: null, expiresAt: null, rainFocus: null },
       });
+    } else if (method === 'GET' && url.pathname === '/api/system/import') {
+      result = response(200, { held: false });
     } else if (method === 'GET' && url.pathname === '/api/system/features') {
       result = response(200, {});
     } else if (method === 'POST' && url.pathname === '/api/devices') {

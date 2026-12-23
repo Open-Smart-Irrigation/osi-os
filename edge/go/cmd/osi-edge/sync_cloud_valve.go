@@ -23,9 +23,11 @@ import (
 //     answers every delivery that already has an owner, an effect or a
 //     terminal expiry. Only its fresh miss continues, and the miss alone
 //     sends nothing.
-//  2. Route Command's refusals, for a timed open the device lookup
-//     (sync_command_device.go), then write-strega-expectation's actor, scope
-//     and duration gates and the encoder's actuators check.
+//  2. For a timed open on an imported card the age rule
+//     (import_age_guard.go), then Route Command's refusals, for a timed open
+//     the device lookup (sync_command_device.go), then
+//     write-strega-expectation's actor, scope and duration gates and the
+//     encoder's actuators check.
 //  3. Under the write gate and the valve writer, dispatchValve's reservation
 //     transaction runs the claim: the poll peer is still current, the
 //     delivery has not expired, no ledger owner, effect owner or
@@ -259,6 +261,9 @@ func (b *backend) dispatchCloudValve(ctx context.Context, peer dispatchPeer, cmd
 	if !errors.Is(err, errBoundMiss) {
 		// A stop already logged why. It may not send or answer.
 		return nil
+	}
+	if refused, err := b.refuseBeforeImport(ctx, peer, cmd, source, kind, clock); refused || err != nil {
+		return err
 	}
 	if r.refusal.Kind == jsvalue.Object {
 		return refuse(r.refusal)

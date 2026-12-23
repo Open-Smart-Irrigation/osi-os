@@ -145,5 +145,76 @@
       "viewer": "Lettore",
       "admin": "Amministratore"
     }
+  },
+  "importHold": {
+    "banner": "Questo gateway ha una nuova scheda di memoria e attende una conferma. Fino ad allora non avvia alcuna irrigazione e non riceve dati dai sensori.",
+    "bannerLink": "Controlla e conferma",
+    "title": "Conferma la nuova scheda",
+    "loading": "Caricamento dell’elenco…",
+    "loadError": "Il gateway non ha inviato l’elenco. Controlla la connessione e ricaricalo.",
+    "reload": "Ricarica l’elenco",
+    "notHeld": "Questo gateway non attende una conferma.",
+    "notice": {
+      "stored": "Questo elenco mostra ciò che è salvato su questa scheda. Non mostra ciò che è ancora in attesa sul cloud. I comandi di irrigazione e le modifiche ai programmi fatti sul cloud prima della tua conferma verranno rifiutati. Se ti servono ancora, ripetili dopo. Le altre modifiche in attesa vengono applicate dopo la conferma. Tra queste ci sono nomi, calibrazione, rimozioni di dispositivi e un riavvio in attesa. Possono anche cambiare le impostazioni delle zone e quale valvola e quali sensori appartengono a una zona, e quindi quando e per quanto tempo irriga un programma attivato da sensore.",
+      "restart": "Dopo la conferma il gateway si riavvia. Aspetta che sia di nuovo disponibile prima di modificare qualcosa sul cloud.",
+      "beforeSchedules": "Prima di attivare un programma, aspetta che il gateway abbia recuperato dal cloud le modifiche in attesa. Dopo il riavvio apri OSI Server nel menu e premi «{{button}}». Il recupero è finito quando compaiono «{{done}}» e «{{counts}}» due volte, a dieci minuti di distanza. Una modifica ancora in corso di applicazione non viene contata, quindi un solo controllo non basta. Con qualsiasi altro risultato, aspetta qualche minuto e riprova. Poi controlla la valvola, i sensori e le impostazioni di ogni zona.",
+      "noData": "Finché questo gateway attende la tua conferma non viene ricevuto alcun dato dai sensori."
+    },
+    "schedulesTitle": "Programmi salvati",
+    "schedulesEmpty": "Su questa scheda non è salvato alcun programma.",
+    "openingsTitle": "Aperture in attesa, in corso o incerte",
+    "openingsEmpty": "Nessuna apertura è in attesa, in corso o incerta.",
+    "downlinksTitle": "Messaggi in coda per le valvole",
+    "downlinksEmpty": "Nessun messaggio in coda per le valvole.",
+    "pushesTitle": "Invii di programmi in coda",
+    "pushesEmpty": "Nessun invio di programma in coda.",
+    "exceptionsTitle": "Eccezioni registrate per le valvole",
+    "exceptionsEmpty": "Nessuna eccezione registrata per le valvole.",
+    "listUnavailable": "Il gateway non ha comunicato questo elenco.",
+    "unnamed": "Nessun nome comunicato",
+    "scheduleKind": {
+      "weekly": "Settimanale",
+      "once": "Una tantum",
+      "trigger": "Attivato da sensore",
+      "conditional": "Condizionale",
+      "unknown": "Tipo sconosciuto"
+    },
+    "enabled": "Attivato",
+    "disabled": "Disattivato",
+    "enabledUnknown": "Non è noto se è attivato",
+    "openingState": {
+      "pending": "In attesa",
+      "running": "In corso",
+      "uncertain": "Incerta"
+    },
+    "minutes": "{{minutes}} min",
+    "queuedAt": "in coda da: {{time}}",
+    "waterShut": "Acqua chiusa a mano",
+    "recordedBy": "registrata da {{name}}",
+    "approvedBy": "approvata da {{name}}",
+    "notApproved": "non approvata",
+    "recordedAt": "registrata il {{time}}",
+    "confirmTitle": "Conferma",
+    "unsafeTitle": "Il gateway rifiuterà la conferma per questi motivi:",
+    "neverLinked": "Questo gateway non è mai stato collegato al cloud, quindi puoi confermare senza internet.",
+    "adminOnly": "Solo un amministratore di questo gateway può confermare. Puoi leggere questa pagina, ma non confermare.",
+    "oldCardRetired": "La vecchia scheda 0.9 è stata tolta dal gateway e non verrà più usata.",
+    "digestMissing": "Il gateway non ha inviato un elenco completo, quindi non è possibile confermare. Ricarica l’elenco.",
+    "confirmButton": "Conferma e riavvia il gateway",
+    "confirming": "Conferma in corso…",
+    "confirmed": "Confermato – il gateway si sta riavviando. Aspetta che sia di nuovo disponibile prima di fare modifiche sul cloud.",
+    "noAnswer": "Il gateway non ha risposto. Forse è già confermato e si sta riavviando. Aspetta qualche minuto, poi ricarica questa pagina per vedere se attende ancora.",
+    "refusal": {
+      "list_changed": "L’elenco sul gateway è cambiato. Controlla l’elenco aggiornato qui sopra, seleziona di nuovo la casella e conferma ancora.",
+      "old_card_not_retired": "Seleziona prima la casella: la vecchia scheda deve essere tolta dal gateway e non deve più essere usata.",
+      "water_pending": "Su questa scheda è ancora salvata un’irrigazione non conclusa: un programma attivato, un’apertura in attesa o in corso, oppure un messaggio in coda per una valvola. Il gateway resta bloccato e confermare di nuovo non serve. Concludi o annulla questo lavoro sulla vecchia scheda e fai una nuova copia.",
+      "valve_uncertain": "Il gateway non può stabilire se il vecchio programma di irrigazione è stato cancellato in tutte le valvole. Almeno una valvola non è stata cancellata e non è coperta da un’eccezione approvata. Il gateway resta bloccato. Cancella il programma della valvola con la vecchia scheda, oppure fai registrare e approvare la chiusura dell’acqua, poi fai una nuova copia.",
+      "exception_unapproved": "Un’eccezione registrata per una valvola non è approvata. Il gateway resta bloccato. Fai approvare la chiusura dell’acqua, poi fai una nuova copia.",
+      "clock_untrusted": "L’orologio del gateway non è ancora sincronizzato con un server dell’ora (NTP). Controlla la connessione internet del gateway, aspetta un po’ e conferma di nuovo. Se il messaggio rimane, riavvia il gateway direttamente sul dispositivo; il pulsante di riavvio nella dashboard non funziona finché è bloccato. Al riavvio sarà ancora bloccato e sincronizzerà di nuovo l’orologio. Poi conferma ancora.",
+      "import_held": "Il gateway è ancora bloccato e ha rifiutato questa richiesta. Ricarica l’elenco, poi conferma di nuovo.",
+      "not_held": "Il gateway non è più bloccato. Forse è già confermato e si sta riavviando. Aspetta qualche minuto, poi ricarica questa pagina.",
+      "internal_error": "Il gateway non ha potuto completare la conferma per un errore interno. Ricarica l’elenco. Se il gateway è ancora bloccato, conferma di nuovo.",
+      "unknown": "Il gateway ha rifiutato la conferma ({{code}}) e resta bloccato."
+    }
   }
 }

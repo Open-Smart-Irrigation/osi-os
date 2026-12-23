@@ -27,7 +27,9 @@ import (
 // the key-only import never touches the gateway identity.
 //
 // The key-only import takes its ChirpStack tenant from productionImportTenant
-// only, never from the environment, a flag or the destination ChirpStack.
+// only, never from the environment, a flag or the destination ChirpStack. Its
+// provider also proves the ChirpStack migration, so every check of the copied
+// card has passed before the orchestration can create a key.
 
 const (
 	// The endpoint 0.9's chirpstack-bootstrap.js writes as CHIRPSTACK_API_URL;
@@ -42,15 +44,25 @@ const (
 	provisionGeneration  = "osi-edge-1.0"
 	// identityd's restart sentinel, as cloudmqtt/recovery.go reads it.
 	provisionRestartSentinel = "/var/run/osi-identity-restart.json"
+
+	provisionImportHold   = "/etc/osi-import.hold"
+	provisionRecoveryHold = "/data/db/farming.db.osi-recovery"
+	provisionImportDir    = "/data/osi-import"
+	// The host tool's unmigrated 0.9 copy, and the database that the running
+	// ChirpStack 4.20.2 migrated.
+	provisionImportCopy     = provisionImportDir + "/chirpstack-0.9.sqlite"
+	provisionImportManifest = provisionImportDir + "/manifest.started"
+	provisionChirpStackDB   = "/srv/chirpstack/chirpstack.sqlite"
 )
 
 var errProvisionInput = errors.New("provision: local input unavailable")
 
-// productionImportTenant names the tenant of one saved application from a
-// read-only snapshot of the 0.9 ChirpStack (item 14). It is nil until that
-// reader exists, so the key-only import refuses before any key is created and
-// before its work directory is made.
-var productionImportTenant provision.ImportTenantLookup
+// productionImportTenant names the one tenant of the saved applications.
+var productionImportTenant provision.ImportTenantReader = importCopyTenant
+
+func importCopyTenant(ctx context.Context, apps provision.ExpectedApplicationSlots) (string, error) {
+	return provision.ReadImportTenant(ctx, imagePath(provisionImportCopy), apps)
+}
 
 func productionFreshRequest(ctx context.Context) (provision.FreshRequest, error) {
 	codecs, err := provision.LoadFreshCodecs(imagePath(provisionCodecDir))
@@ -83,12 +95,15 @@ func productionFreshRequest(ctx context.Context) (provision.FreshRequest, error)
 }
 
 func productionImportRequest(ctx context.Context) (provision.ImportRequest, error) {
-	// A 0.9 card does not record its ChirpStack tenant in UCI or the
-	// credential file; exactly one consistent tenant comes from the lookup, or
-	// the provider refuses here.
-	expected, err := provision.ImportIdentityFromUCI(ctx, provisionUCI(), productionImportTenant)
+	return importRequest(ctx, provisionUCI())
+}
+
+// importRequest checks the copied card, then assembles the request. A refusal
+// carries its fixed code for provision.ImportRefusalCode.
+func importRequest(ctx context.Context, uci provision.FreshUCI) (provision.ImportRequest, error) {
+	expected, err := importIdentity(ctx, uci)
 	if err != nil {
-		return provision.ImportRequest{}, errProvisionInput
+		return provision.ImportRequest{}, errors.Join(errProvisionInput, err)
 	}
 	work, err := provisionWork()
 	if err != nil {
@@ -111,6 +126,30 @@ func productionImportRequest(ctx context.Context) (provision.ImportRequest, erro
 		PreEvidence:   provisionIdentityQuiet,
 		PostEvidence:  provisionIdentityQuiet,
 	}, nil
+}
+
+// importIdentity runs the checks in the order that decides the reported code:
+// state, saved ids, tenant, LoraCloud set, migration. It writes nothing.
+func importIdentity(ctx context.Context, uci provision.FreshUCI) (provision.ExpectedImportIdentity, error) {
+	var none provision.ExpectedImportIdentity
+	if err := provision.CheckImportStarted(imagePath(provisionImportHold), imagePath(provisionRecoveryHold), imagePath(provisionImportDir)); err != nil {
+		return none, err
+	}
+	expected, err := provision.ReadImportIdentity(ctx, uci, provisionEndpoint, imagePath(provisionTargetPath), productionImportTenant)
+	if err != nil {
+		return none, err
+	}
+	acknowledged, err := provision.ReadImportLoraCloudAcknowledged(imagePath(provisionImportManifest))
+	if err != nil {
+		return none, err
+	}
+	if err := provision.CheckImportLoraCloud(ctx, imagePath(provisionImportCopy), acknowledged); err != nil {
+		return none, err
+	}
+	if err := provision.CheckImportMigration(ctx, imagePath(provisionChirpStackDB), imagePath(provisionImportCopy), acknowledged); err != nil {
+		return none, err
+	}
+	return expected, nil
 }
 
 func provisionUCI() provision.FreshUCI {

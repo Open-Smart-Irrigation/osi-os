@@ -57,6 +57,9 @@ func (b *backend) dispatchSettings(ctx context.Context, peer dispatchPeer, cmd, 
 		// A stop already logged why. It may not send or answer.
 		return nil
 	}
+	if refused, err := b.refuseBeforeImport(ctx, peer, cmd, source, kind, clock); refused || err != nil {
+		return err
+	}
 	if err := requireCommandDevice(ctx, b.db, kind, c.device); err != nil {
 		return err
 	}

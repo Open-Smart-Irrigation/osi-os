@@ -145,5 +145,76 @@
       "viewer": "Lecteur",
       "admin": "Administrateur"
     }
+  },
+  "importHold": {
+    "banner": "Cette passerelle a une nouvelle carte mémoire et attend une confirmation. D’ici là, elle ne lance aucune irrigation et ne reçoit aucune donnée de capteur.",
+    "bannerLink": "Vérifier et confirmer",
+    "title": "Confirmer la nouvelle carte",
+    "loading": "Chargement de la liste…",
+    "loadError": "La passerelle n’a pas envoyé la liste. Vérifiez la connexion, puis rechargez-la.",
+    "reload": "Recharger la liste",
+    "notHeld": "Cette passerelle n’attend pas de confirmation.",
+    "notice": {
+      "stored": "Cette liste montre ce qui est enregistré sur cette carte. Elle ne montre pas ce qui est encore en attente sur le cloud. Les commandes d’irrigation et les modifications de programmes faites sur le cloud avant votre confirmation seront refusées. Refaites-les ensuite si vous en avez toujours besoin. Les autres modifications en attente seront appliquées après votre confirmation. Il s’agit notamment des noms, de l’étalonnage, des suppressions d’appareils et d’un redémarrage en attente. Elles peuvent aussi changer les réglages des zones et la vanne et les capteurs qui appartiennent à une zone, et donc quand et combien de temps un programme déclenché par capteur arrose.",
+      "restart": "Après votre confirmation, la passerelle redémarre. Attendez qu’elle soit de nouveau disponible avant de modifier quoi que ce soit sur le cloud.",
+      "beforeSchedules": "Avant d’activer un programme, attendez que la passerelle ait récupéré sur le cloud les modifications en attente. Après le redémarrage, ouvrez OSI Server dans le menu et appuyez sur « {{button}} ». La récupération est terminée quand la page affiche « {{done}} » et « {{counts}} » deux fois, à dix minutes d’intervalle. Une modification encore en cours d’application n’est pas comptée : une seule vérification ne suffit donc pas. Pour tout autre résultat, attendez quelques minutes et réessayez. Vérifiez ensuite la vanne, les capteurs et les réglages de chaque zone.",
+      "noData": "Aucune donnée de capteur n’est reçue tant que cette passerelle attend votre confirmation."
+    },
+    "schedulesTitle": "Programmes enregistrés",
+    "schedulesEmpty": "Aucun programme n’est enregistré sur cette carte.",
+    "openingsTitle": "Ouvertures en attente, en cours ou incertaines",
+    "openingsEmpty": "Aucune ouverture n’est en attente, en cours ou incertaine.",
+    "downlinksTitle": "Messages en attente pour les vannes",
+    "downlinksEmpty": "Aucun message n’est en attente pour les vannes.",
+    "pushesTitle": "Envois de programmes en attente",
+    "pushesEmpty": "Aucun envoi de programme n’est en attente.",
+    "exceptionsTitle": "Exceptions enregistrées pour les vannes",
+    "exceptionsEmpty": "Aucune exception n’est enregistrée pour les vannes.",
+    "listUnavailable": "La passerelle n’a pas transmis cette liste.",
+    "unnamed": "Aucun nom transmis",
+    "scheduleKind": {
+      "weekly": "Hebdomadaire",
+      "once": "Unique",
+      "trigger": "Déclenché par capteur",
+      "conditional": "Conditionnel",
+      "unknown": "Type inconnu"
+    },
+    "enabled": "Activé",
+    "disabled": "Désactivé",
+    "enabledUnknown": "Activation inconnue",
+    "openingState": {
+      "pending": "En attente",
+      "running": "En cours",
+      "uncertain": "Incertaine"
+    },
+    "minutes": "{{minutes}} min",
+    "queuedAt": "en attente depuis : {{time}}",
+    "waterShut": "Arrivée d’eau fermée à la main",
+    "recordedBy": "enregistré par {{name}}",
+    "approvedBy": "approuvé par {{name}}",
+    "notApproved": "non approuvé",
+    "recordedAt": "enregistré le {{time}}",
+    "confirmTitle": "Confirmer",
+    "unsafeTitle": "La passerelle refusera la confirmation pour les raisons suivantes :",
+    "neverLinked": "Cette passerelle n’a jamais été reliée au cloud. Vous pouvez donc confirmer sans Internet.",
+    "adminOnly": "Seul un administrateur de cette passerelle peut confirmer. Vous pouvez lire cette page, mais pas confirmer.",
+    "oldCardRetired": "L’ancienne carte 0.9 a été retirée de la passerelle et ne sera plus utilisée.",
+    "digestMissing": "La passerelle n’a pas envoyé une liste complète. La confirmation est donc impossible. Rechargez la liste.",
+    "confirmButton": "Confirmer et redémarrer la passerelle",
+    "confirming": "Confirmation en cours…",
+    "confirmed": "Confirmé – la passerelle redémarre. Attendez qu’elle soit de nouveau disponible avant de faire des modifications sur le cloud.",
+    "noAnswer": "La passerelle n’a pas répondu. Elle est peut-être déjà confirmée et en train de redémarrer. Attendez quelques minutes, puis rechargez cette page pour voir si elle attend toujours.",
+    "refusal": {
+      "list_changed": "La liste a changé sur la passerelle. Vérifiez la liste mise à jour ci-dessus, cochez de nouveau la case et confirmez encore une fois.",
+      "old_card_not_retired": "Cochez d’abord la case : l’ancienne carte doit être retirée de la passerelle et ne doit plus être utilisée.",
+      "water_pending": "Une irrigation non terminée est encore enregistrée sur cette carte : un programme activé, une ouverture en attente ou en cours, ou un message en attente pour une vanne. La passerelle reste bloquée et confirmer de nouveau ne sert à rien. Terminez ou annulez ce travail sur l’ancienne carte, puis faites une nouvelle copie.",
+      "valve_uncertain": "La passerelle ne peut pas savoir si l’ancien programme d’irrigation est effacé dans toutes les vannes. Au moins une vanne n’est ni effacée ni couverte par une exception approuvée. La passerelle reste bloquée. Effacez le programme de la vanne avec l’ancienne carte, ou faites enregistrer et approuver la coupure d’eau, puis faites une nouvelle copie.",
+      "exception_unapproved": "Une exception enregistrée pour une vanne n’est pas approuvée. La passerelle reste bloquée. Faites approuver la coupure d’eau, puis faites une nouvelle copie.",
+      "clock_untrusted": "L’horloge de la passerelle n’est pas encore synchronisée avec un serveur de temps (NTP). Vérifiez la connexion Internet de la passerelle, attendez un peu et confirmez de nouveau. Si ce message persiste, redémarrez la passerelle directement sur l’appareil ; le bouton de redémarrage du tableau de bord ne fonctionne pas tant qu’elle est bloquée. Elle revient bloquée et synchronise de nouveau son horloge. Confirmez alors encore une fois.",
+      "import_held": "La passerelle est toujours bloquée et a refusé cette demande. Rechargez la liste, puis confirmez de nouveau.",
+      "not_held": "La passerelle n’est plus bloquée. Elle est peut-être déjà confirmée et en train de redémarrer. Attendez quelques minutes, puis rechargez cette page.",
+      "internal_error": "La passerelle n’a pas pu terminer la confirmation à cause d’une erreur interne. Rechargez la liste. Si la passerelle est toujours bloquée, confirmez de nouveau.",
+      "unknown": "La passerelle a refusé la confirmation ({{code}}) et reste bloquée."
+    }
   }
 }

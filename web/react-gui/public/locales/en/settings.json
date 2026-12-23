@@ -145,5 +145,76 @@
       "viewer": "Viewer",
       "admin": "Administrator"
     }
+  },
+  "importHold": {
+    "banner": "This gateway has a new card and is waiting for confirmation. Until then it starts no watering and receives no sensor data.",
+    "bannerLink": "Review and confirm",
+    "title": "Confirm the new card",
+    "loading": "Loading the list…",
+    "loadError": "The gateway did not send the list. Check the connection and load it again.",
+    "reload": "Load the list again",
+    "notHeld": "This gateway is not waiting for a confirmation.",
+    "notice": {
+      "stored": "This list shows what is stored on this card. It does not show work that is still waiting on the cloud. Watering commands and schedule changes made on the cloud before you confirm will be refused. Make them again afterwards if you still want them. Other waiting changes are applied after you confirm. These include names, calibration, device removals and a waiting reboot. They can also change zone settings and which valve and sensors belong to a zone, and so when and how long a trigger waters.",
+      "restart": "After you confirm, the gateway restarts. Wait until it is back before you change anything on the cloud.",
+      "beforeSchedules": "Before you turn a schedule on, wait until the gateway has fetched its waiting changes from the cloud. After the restart, open OSI Server in the menu and press “{{button}}”. The fetch is done when it shows “{{done}}” and “{{counts}}” twice, ten minutes apart. A change that is still being applied is not counted, so one check is not enough. With any other result, wait a few minutes and try again. Then check the valve, the sensors and the settings of each zone.",
+      "noData": "No sensor data is received while this gateway waits for your confirmation."
+    },
+    "schedulesTitle": "Stored schedules",
+    "schedulesEmpty": "No schedules are stored on this card.",
+    "openingsTitle": "Pending, running or uncertain openings",
+    "openingsEmpty": "No opening is pending, running or uncertain.",
+    "downlinksTitle": "Queued valve downlinks",
+    "downlinksEmpty": "No valve downlinks are queued.",
+    "pushesTitle": "Queued schedule pushes",
+    "pushesEmpty": "No schedule pushes are queued.",
+    "exceptionsTitle": "Recorded valve exceptions",
+    "exceptionsEmpty": "No valve exceptions are recorded.",
+    "listUnavailable": "The gateway did not report this list.",
+    "unnamed": "No name reported",
+    "scheduleKind": {
+      "weekly": "Weekly",
+      "once": "One-time",
+      "trigger": "Trigger-based",
+      "conditional": "Conditional",
+      "unknown": "Unknown type"
+    },
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "enabledUnknown": "Not known if enabled",
+    "openingState": {
+      "pending": "Pending",
+      "running": "Running",
+      "uncertain": "Uncertain"
+    },
+    "minutes": "{{minutes}} min",
+    "queuedAt": "queued {{time}}",
+    "waterShut": "Water supply shut off by hand",
+    "recordedBy": "recorded by {{name}}",
+    "approvedBy": "approved by {{name}}",
+    "notApproved": "not approved",
+    "recordedAt": "recorded {{time}}",
+    "confirmTitle": "Confirm",
+    "unsafeTitle": "The gateway will refuse the confirmation for these reasons:",
+    "neverLinked": "This gateway was never linked to the cloud, so you can confirm without internet.",
+    "adminOnly": "Only an administrator of this gateway can confirm. You can read this page, but not confirm.",
+    "oldCardRetired": "The old 0.9 card has been removed from the gateway and will not be used again.",
+    "digestMissing": "The gateway did not send a complete list, so it cannot be confirmed. Load the list again.",
+    "confirmButton": "Confirm and restart the gateway",
+    "confirming": "Confirming…",
+    "confirmed": "Confirmed — gateway is restarting. Wait until it is back before making changes on the cloud.",
+    "noAnswer": "The gateway did not answer. It may already be confirmed and restarting. Wait a few minutes, then reload this page to see if it is still waiting.",
+    "refusal": {
+      "list_changed": "The list on the gateway has changed. Review the updated list above, tick the box again and confirm again.",
+      "old_card_not_retired": "Tick the box first: the old card must be out of the gateway and must not be used again.",
+      "water_pending": "Unfinished watering is still stored on this card: an enabled schedule, an opening that is pending or running, or a queued valve message. The gateway stays on hold, and confirming again does not help. Finish or cancel this work on the old card and make a new copy.",
+      "valve_uncertain": "The gateway cannot tell if every valve is free of its old watering program. At least one valve is neither cleared nor covered by an approved exception. The gateway stays on hold. Clear the valve with the old card, or have its water shut-off recorded and approved, then make a new copy.",
+      "exception_unapproved": "A recorded valve exception has no approval. The gateway stays on hold. Have the water shut-off approved, then make a new copy.",
+      "clock_untrusted": "The gateway clock is not synchronized with a time server (NTP) yet. Check the internet connection of the gateway, wait a little and confirm again. If this message stays, restart the gateway itself; the restart button in the dashboard does not work while it is on hold. It comes back on hold and synchronizes its clock again. Then confirm again.",
+      "import_held": "The gateway is still on hold and refused this request. Load the list again, then confirm again.",
+      "not_held": "The gateway is no longer on hold. It may already be confirmed and restarting. Wait a few minutes, then reload this page.",
+      "internal_error": "The gateway could not complete the confirmation because of an internal error. Load the list again. If the gateway is still on hold, confirm again.",
+      "unknown": "The gateway refused the confirmation ({{code}}) and stays on hold."
+    }
   }
 }

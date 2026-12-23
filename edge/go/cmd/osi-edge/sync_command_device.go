@@ -26,6 +26,8 @@ import (
 
 var errCommandDeviceUnknown = errors.New("command device is not on this gateway")
 
+const deviceNotFound = "device_not_found"
+
 // commandDeviceTypes are the device types a command applies to. None means
 // any type (UPSERT_DEVICE_FLAGS).
 func commandDeviceTypes(kind string) []string {
@@ -59,19 +61,27 @@ func requireCommandDevice(ctx context.Context, q farmReadQueries, kind, eui stri
 	return nil
 }
 
-// refuseUnknownDevice stores and publishes the terminal answer. The bound
-// kinds keep their effect key, which their replay checks; the others are
-// replayed by command ID alone.
+// refuseUnknownDevice stores and publishes the terminal answer.
 func (b *backend) refuseUnknownDevice(ctx context.Context, peer dispatchPeer, cmd, env jsvalue.Value, kind string, clock func() time.Time) error {
+	ack := commandRefusal(cmd, env, kind, deviceNotFound, clock())
+	ack.Set(jsvalue.Property("appliedSyncVersion", nullish(cmd.Get("appliedSyncVersion"))))
+	return b.queueAndNotify(ctx, peer, commandAckMessage(peer.gateway, ack), clock)
+}
+
+// commandRefusal is the REJECTED_PERMANENT answer of a check in front of the
+// writers, without a version. The aggregate fields are repeated exactly as
+// they arrived, because the cloud compares them character by character. The
+// kinds answerBound admits keep the admitted effect key and device, which
+// their replay checks; the others are replayed by command ID alone.
+func commandRefusal(cmd, env jsvalue.Value, kind, reason string, at time.Time) jsvalue.Value {
 	p, str := jsvalue.Property, jsvalue.Str
 	effect := jsvalue.Nil()
-	if boundFamily(kind) {
+	if answeredByBound(kind) {
 		effect = jsOrNull(env.Get("effectKey"))
 	}
 	device := upperTrim(jsOr(cmd.Get("deviceEui"), cmd.Get("device_eui"), cmd.Get("devEui"), str("")).MustString())
-	return b.queueAndNotify(ctx, peer, commandAckMessage(peer.gateway, jsvalue.Obj(p("commandId", env.Get("commandId")),
-		p("eventUuid", jsOrNull(cmd.Get("eventUuid"))), p("aggregateType", jsOrNull(cmd.Get("aggregateType"))),
-		p("aggregateKey", jsOrNull(cmd.Get("aggregateKey"))), p("appliedSyncVersion", nullish(cmd.Get("appliedSyncVersion"))),
+	return jsvalue.Obj(p("commandId", env.Get("commandId")), p("eventUuid", jsOrNull(cmd.Get("eventUuid"))),
+		p("aggregateType", env.Get("aggregateType")), p("aggregateKey", env.Get("aggregateKey")),
 		p("commandType", str(kind)), p("effectKey", effect), p("deviceEui", str(device)), p("result", str("REJECTED_PERMANENT")),
-		p("reason", str("device_not_found")), p("timestamp", str(valveISO(clock()))))), clock)
+		p("reason", str(reason)), p("timestamp", str(valveISO(at))))
 }

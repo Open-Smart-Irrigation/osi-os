@@ -40,7 +40,7 @@ After a restart during a `CLOSE` or a cancel, check the valve and issue `CLOSE` 
 
 Every timed opening carries its duration in the frame, so the valve closes by its own timer even when a `CLOSE` is lost; re-sending after a crash would weaken double-open protection. **Exception:** partial opening (port 27) and flushing (port 28) have no valve-side timer, so if a `CLOSE` for such a valve is interrupted, issue `CLOSE` again and confirm the valve reports closed.
 
-Evidence: `edge/go/cmd/osi-edge/respawn_water_safety_test.go` (`TestSyncPendingDispatchCloseRestartAnswered`, `TestValveOnceRestartNeverResends`, `TestDailyScheduleSecondTickSameDaySendsNothing`, `TestRepeatedStartSendsNoValveFrame`) and `edge/go/cmd/osi-edge/sync_bound_answer_recovery_test.go`. The cancel behavior comes from reading `valve_cancel.go` and `sync_cloud_valve_bridge.go`; no committed test pins it.
+Evidence: `edge/go/cmd/osi-edge/respawn_water_safety_test.go` (`TestSyncPendingDispatchCloseRestartAnswered`, `TestValveOnceRestartNeverResends`, `TestDailyScheduleSecondTickSameDaySendsNothing`, `TestRepeatedStartSendsNoValveFrame`) and `edge/go/cmd/osi-edge/sync_bound_answer_recovery_test.go`. `edge/go/cmd/osi-edge/valve_cancel_restore_test.go` pins which frames go back on cancel; the crash between flush and restore is still unpinned.
 
 ## Valve openings are synced to disk before they are sent
 
@@ -74,3 +74,30 @@ Commands of one poll run in cloud order. A schedule behind its valve's `REGISTER
 The lookup that protects an effect runs under the lock that covers the send: the valve writer for valve commands, the immediate transaction for sensor settings and flags, and the exclusive write gate for the Identify trigger. Sensor downlinks are therefore published inside that transaction, where 0.9 and the earlier port published after the `device_mode` update.
 
 Proof: `blank_card_unknown_device_test.go`. The code is in `sync_command_device.go`.
+
+## Old cloud commands on an imported card
+
+This is a deliberate difference from 0.9, for 1.0 only. 0.9 applies a waiting command whatever its age.
+
+A card counts as imported when `/data/osi-import` exists or the kernel command line has the word `osi.import=1`. A check that fails for any reason other than "does not exist" also counts as imported. On every other card this section changes nothing, except that `numberKnownID` normalizes numeric-string command IDs and `guardDelivery` stops deliveries whose command ID is not a positive safe integer and replays a stored `device_not_found` or `issued_before_import` refusal of an unbound kind directly.
+
+**Age rule.** Fifteen commands open a valve or write a schedule, plan, policy or valve setting: `UPSERT_VALVE_SCHEDULE`, `DELETE_VALVE_SCHEDULE`, `SET_VALVE_SCHEDULER_STATUS`, `RESEND_VALVE_PLAN`, `UPSERT_VALVE_SETTINGS`, `UPDATE_SCHEDULE`, `UPSERT_SCHEDULE`, `UPSERT_IRRIGATION_POLICY`, `RETRY_IRRIGATION_VALVE`, `VALVE_COMMAND`, `OPEN_FOR_DURATION`, `SET_STREGA_TIMED_ACTION`, `SET_STREGA_PARTIAL_OPENING`, `SET_STREGA_FLUSHING` and `UC512_OPEN_FOR_DURATION`. Go runs one only if its `createdAt` is an RFC 3339 time with `Z` and more than 60 seconds later than `confirmedAt` in `/data/osi-import/confirmed.json`. Any other is answered `REJECTED_PERMANENT` with reason `issued_before_import`; the answer is the only thing written, and no frame is sent. `CLOSE`, `CANCEL_VALVE_ACTUATION`, `PAUSE_IRRIGATION_POLICY` and every other command pass at any age.
+
+**What the age rule does not cover.** None of the other commands opens a valve, but that is true of the direct effect only. Nine kinds can change which valve opens, when, or for how long at a later 06:00 trigger check (and `UPSERT_ZONE` / `UPSERT_ZONE_CONFIG` can also change the zone time zone, which shifts the wall-clock hour of a weekly plan): `ASSIGN_DEVICE_TO_ZONE`, `REMOVE_DEVICE_FROM_ZONE`, `SET_CHAMELEON_CONFIG`, `UPSERT_ZONE_CONFIG`, `UPSERT_ZONE`, `UPSERT_ZONE_LOCATION`, `UPSERT_DEVICE_FLAGS`, `UNCLAIM_DEVICE` and `REGISTER_DEVICE`. With scoped access on, `UPSERT_USER_ZONE_ASSIGNMENT` and `UPSERT_SCOPED_USER` (which can re-enable a scoped user) are also uncovered. All eleven still apply at any age (CTO ruling). Every trigger schedule is off at the confirmation, so an old one waters nothing until a person turns a schedule on. Before that, the person runs Force sync now on the OSI Server page until it fetches and queues 0 commands, then checks the valve, sensors and settings of each zone; the confirmation page says so. `TestImportUncoveredOldCommandsNoWaterWhileTriggersOff` proves the first four kinds send no valve frame while the triggers are off.
+
+If `confirmed.json` is missing or breaks its format, all fifteen are refused, new ones included. The age rule is off only for a farm that never had a cloud link: `clock` is `never_linked`, the manifest has the confirmed SHA-256, and its `installationUuid` is `null`.
+
+**Force sync.** The cloud can repeat a refused schedule change under a new command ID with a new `createdAt`. Go therefore refuses an `UPSERT_SCHEDULE` or `UPDATE_SCHEDULE` whose version is not higher than one it already refused for the same zone, whichever of the two types and whichever aggregate type or UUID spelling was used. A change without a clear zone or without a positive integer version is refused too. This guard applies on every imported card, also when the age rule is off.
+
+**Order.** A command ID with a ledger row keeps its stored answer or its family's recovery path and is not judged again. Then come the age rule, the force-sync guard and the unknown-device check above. Valve openings and device settings run these checks after the lease, the envelope and the effect key have been checked, so a delivery with a wrong lease still gets no answer and no row.
+
+Two limits are accepted for 1.0. The guard knows only refusals of this card, so a force sync can still repeat a change that ended on the server without one, for example after its lease expired five times. And a server clock more than a minute fast can let through a command issued just before the confirmation. The cloud review and the edit freeze before the card change cover both.
+
+Proof: `import_age_guard_test.go`, with every case as a bare array and as `{"commands":[...]}`. The code is in `import_age_guard.go`.
+
+## Limits of the Batch 2 valve claims and cancel answers
+
+Both limits belong to the Batch 2 changes.
+
+- **Plan pushes:** the `synchronous=FULL` claim in `enqueuePlanPushAttempt` covers every plan push, including lifecycle clears and the scheduler states `DEACTIVATED` and `SKIP_TODAY`, so a failed disk sync also refuses those water-reducing pushes. A plain `CLOSE` is unaffected.
+- **Cancel:** when the queue of a cancel cannot be read (`queue_scope` is then `full_flush`), `dropped_timed_closes` is not counted. The answer reports `dropped_opens` as unknown instead.

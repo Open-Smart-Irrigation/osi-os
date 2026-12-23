@@ -4633,7 +4633,7 @@
           "what": "First-boot provisioning writes the ChirpStack ids to osi-server.cloud and commits; Go writes them as one batch only when the stored values differ, commits, then reads them back",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/chirpstack-bootstrap.js:902",
           "jsExcerpt": "execFileSync('uci', args, { stdio: 'inherit' });",
-          "go": "edge/go/internal/provision/bindings.go:178",
+          "go": "edge/go/internal/provision/bindings.go:187",
           "goExcerpt": "_, stderr, code, err := run(ctx, confDir, overrideDir, delta, strings.NewReader(batch.String()), \"batch\")",
           "order": 7,
           "effect": "file-write",
@@ -4648,7 +4648,7 @@
               "excerpt": "execFileSync('uci', ['commit', 'osi-server'], { stdio: 'inherit' });"
             },
             {
-              "at": "edge/go/internal/provision/bindings.go:182",
+              "at": "edge/go/internal/provision/bindings.go:191",
               "excerpt": "_, stderr, code, err = run(ctx, confDir, overrideDir, delta, nil, \"commit\", uciPackage)"
             }
           ],
@@ -6964,7 +6964,7 @@
           "what": "The answer topic is devices/<DEVICE_EUI>/command_ack. Go uses the verified peer's gateway, which is diagnosticEUI(DEVICE_EUI): the init script exports DEVICE_EUI already normalized, so the two are the same string on every stock start",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:595",
           "jsExcerpt": "const piEui = env.get('DEVICE_EUI') || 'UNKNOWN';",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:166",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:169",
           "goExcerpt": "func commandAckMessage(gateway string, payload jsvalue.Value) jsvalue.Value {",
           "order": 1,
           "probes": [
@@ -6991,7 +6991,7 @@
           "what": "Queue REST Command ACK stores the answer (terminal results with a ledger row, retryable ones without) and publishes it after the raw answer",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:9462",
           "jsExcerpt": "const queued = await osiCommandLedger.queueCommandAck(db, ack);",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:172",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:175",
           "goExcerpt": "func (b *backend) queueAndNotify(ctx context.Context, peer dispatchPeer, message jsvalue.Value, clock func() time.Time) error {",
           "order": 2,
           "probes": [
@@ -7013,7 +7013,7 @@
           "what": "Go-only fence (0.9 has no peer gate here): every writer checks the poll peer and the account generation inside its own transaction (local writers, the bound terminal, the ACK queue), or, for an effect outside the database, right before it and after any valve writer wait; a change stops the rest of the poll and nothing is answered",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ledger/index.js:698",
           "jsExcerpt": "async function deduplicatePendingCommandInTransaction(tx, envelope, runtime) {",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:124",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:127",
           "goExcerpt": "func (b *backend) notifyCommandAck(ctx context.Context, peer dispatchPeer, message jsvalue.Value) {",
           "order": 3,
           "probes": [
@@ -7031,7 +7031,7 @@
           "what": "The 11 settings commands (LSN50 and Kiwi configuration, STREGA interval, magnet mode, partial opening, flushing and model) go to sync-pending-settings; deferredCommands is empty",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-routing.js:5",
           "jsExcerpt": "if (commandType === 'SET_LSN50_MODE') {",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:336",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:345",
           "goExcerpt": "case settingsCommand(kind):",
           "order": 4,
           "probes": [
@@ -7064,7 +7064,7 @@
           "what": "A fresh valve command sends only after the original envelope is admitted, a durable claim is written and the actor and scope still hold; a fresh bound miss alone grants nothing, and an uncertain send is never repeated",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-ingress.js:38",
           "jsExcerpt": "if (commandType === 'OPEN_FOR_DURATION' || commandType === 'CLOSE') {",
-          "go": "edge/go/cmd/osi-edge/sync_cloud_valve.go:230",
+          "go": "edge/go/cmd/osi-edge/sync_cloud_valve.go:232",
           "goExcerpt": "func (b *backend) dispatchCloudValve(",
           "order": 1,
           "probes": [
@@ -7131,7 +7131,7 @@
           "what": "A cancel redelivery replays its own stored answer with no second effect; a cancel under another command's ID, or a keyed row whose type, device or key differ, gets no answer",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ledger/index.js:698",
           "jsExcerpt": "async function deduplicatePendingCommandInTransaction(tx, envelope, runtime) {",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:507",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:516",
           "goExcerpt": "func (b *backend) unboundLedgerRow(ctx context.Context, env jsvalue.Value) bool {",
           "order": 5,
           "probes": [
@@ -7229,7 +7229,7 @@
           "goExcerpt": "if action == valveOpen && options.timedOpenMutated(minutes) {",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sync_cloud_valve.go:383",
+              "at": "edge/go/cmd/osi-edge/sync_cloud_valve.go:388",
               "excerpt": "seconds: int(math.Ceil(r.seconds/60)) * 60}}"
             },
             {
@@ -7399,7 +7399,7 @@
           "what": "The timer poll and a manual sync that fetched the same command ID dispatch one at a time (commandDispatch around dispatchPolled only): a bound valve command and a ledgerless REGISTER_DEVICE each take one effect and one answer; no lock is held across the internal run",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:7132",
           "jsExcerpt": "const queueablePendingCommands = pendingCommands.filter((cmd) => String((cmd || {}).commandType || '').trim().toUpperCase() !== 'FORCE_EDGE_SYNC');",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:217",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:220",
           "goExcerpt": "\tb.commandDispatch.Lock()",
           "order": 3,
           "probes": [
@@ -7432,7 +7432,7 @@
           "what": "SET_FAN clamps the speed to 0..255, writes it, and answers raw then durable (Route Command output 3)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-routing.js:245",
           "jsExcerpt": "if (commandType === 'SET_FAN') {",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:436",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:445",
           "goExcerpt": "func (b *backend) cloudFan(ctx context.Context, cmd jsvalue.Value) (jsvalue.Value, error) {",
           "order": 1,
           "probe": "go:edge/go/cmd/osi-edge#TestSyncPendingStockFan",
@@ -7509,7 +7509,7 @@
           "note": "Known difference (legacy order, ruled): 0.9 arms setTimeout, then publishes the raw answer, then Queue REST Command ACK records it. Go commits the APPLIED ledger row and its outbox answer first, then schedules, then publishes raw and durable; a failed commit publishes nothing and schedules nothing.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:470",
+              "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:479",
               "excerpt": "func (b *backend) cloudReboot(ctx context.Context, peer dispatchPeer, cmd jsvalue.Value, clock func() time.Time) error {"
             }
           ],
@@ -7575,11 +7575,11 @@
           "what": "LSN50 and Kiwi: routeNonValveCommand's conversions (port Number(cmd.fPort || LSN50_COMMAND_FPORT || 2), 100 for Kiwi; mode, interval, interrupt and warm-up fields) and, for SET_LSN50_MODE with a code 1..9, the device_mode update of Build UPDATE SQL; a failed update stops neither the downlink nor its answer",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-routing.js:5",
           "jsExcerpt": "if (commandType === 'SET_LSN50_MODE') {",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:170",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:173",
           "goExcerpt": "func (b *backend) sendCloudSensorSetting(",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:116",
+              "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:119",
               "excerpt": "func sensorCloudDownlink(kind string, cmd jsvalue.Value) (downlink jsvalue.Value, modeCode float64) {"
             },
             {
@@ -7600,7 +7600,7 @@
           "what": "The frame goes through lsn50-mode-downlink-fn to the local broker; the port is any JS number (-1, 2.5 and 256 are published), as in 0.9",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:7477",
           "jsExcerpt": "const mqttMsg = {\\n  topic: 'application/' + sensorsAppId + '/device/' + devEui + '/command/down',",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:203",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:206",
           "goExcerpt": "b.publishSensorDownlink(result)",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncSettingsSensors"
@@ -7615,7 +7615,7 @@
           "what": "The node's answer goes through Queue REST Command ACK on devices/<DEVICE_EUI upper-cased or UNKNOWN>/command_ack; without a sensors application it is FAILED and retryable with no ledger row",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ledger/index.js:1040",
           "jsExcerpt": "'command_id,effect_key,device_eui,command_type,result,applied_at,result_detail,originator' +",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:232",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:235",
           "goExcerpt": "return b.queueOwnedAndNotify(ctx, peer, commandAckMessage(valveGatewayTopicEUI(), ack), clock, &queueOwner{effect: c.key, device: c.device}, false)",
           "refs": [
             {
@@ -7656,7 +7656,7 @@
           "what": "STREGA settings: routeCommand's fields and the encoder's ports after both conversions (Number(cmd.fPort || d) then Number(data.fPort || d) || d for interval and magnet mode; 27 and 28 fixed by the router for partial opening and flushing); an interval port other than 11 or a magnet port other than 22 is then refused, REJECTED_PERMANENT port_not_allowed, before every other check, lock, write and radio call",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-ingress.js:97",
           "jsExcerpt": "if (commandType === 'SET_STREGA_INTERVAL') {",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:241",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:244",
           "goExcerpt": "func stregaCloudSetting(kind string, cmd jsvalue.Value) (c stregaCommand, port float64, target string, data jsvalue.Value) {",
           "refs": [
             {
@@ -7664,7 +7664,7 @@
               "excerpt": "fPort = Number(data.fPort || 11) || 11;"
             },
             {
-              "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:326",
+              "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:329",
               "excerpt": "if !stregaSettingPortAllowed(kind, port) {"
             }
           ],
@@ -7684,7 +7684,7 @@
           "what": "D3b (G1): a settings frame that effects.js classifies as CLOSE_ONLY, MAY_END_OPEN or SELF_CLOSING_OPEN on its final port never reaches the owner claim. The port lock (strega-route) refuses it first, REJECTED_PERMANENT port_not_allowed; the check on the encoded frame behind it answers FAILED_RETRYABLE command_mutated and no command reaches it today",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/effects.js:67",
           "jsExcerpt": "function classifyEffect(frame = {}) {",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:344",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:347",
           "goExcerpt": "if class, _ := actuatingValveEffect(port, frame); class != \"\" {",
           "refs": [
             {
@@ -7744,11 +7744,11 @@
           "what": "D6: an accepted frame gives the answer, the CLOSED status on devices/<gateway>/status and the same answer again (one outbox row, one actuator_log row); the write gate and the valve writer stay held from the claim through both answers. Partial opening and flushing store the key their answer carries",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4166",
           "jsExcerpt": "var ctx = msg._log_ctx || {};\\nvar commandId = ctx.commandId || null;",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:401",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:404",
           "goExcerpt": "b.publishCommandAck(ctx, peer, jsvalue.Obj(p(\"topic\", str(\"devices/\"+topic+\"/status\")),",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:354",
+              "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:357",
               "excerpt": "unlock, err := b.valves.lock(ctx, target, \"\")"
             }
           ],
@@ -7766,7 +7766,7 @@
           "what": "No settings command reaches dispatchValve or writes valve_actuation_expectations or a conditional occurrence; the frame goes through the opaque path only",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:320",
           "jsExcerpt": "const ownerId = String(data.commandId || data.command_id || ('strega-config:' + Date.now() + ':' + Math.random()));",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:364",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:367",
           "goExcerpt": "phase, queueID, replayed, err := b.sendStregaSetting(ctx, target, ownerID, port, frame, r.claim(source, clock))",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncSettingsStrega",
@@ -7783,7 +7783,7 @@
           "what": "SET_STREGA_MODEL: Build UPDATE SQL writes strega_model for STANDARD or MOTORIZED (case-insensitive); any other value answers FAILED 'Invalid STREGA model' with no write. A failed update answers nothing",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4073",
           "jsExcerpt": "UPDATE devices SET strega_model",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:440",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:443",
           "goExcerpt": "_, e := tx.ExecContext(ctx, \"UPDATE devices SET strega_model = ? WHERE deveui = ?\", model, device)",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncSettingsModel"
@@ -7798,7 +7798,7 @@
           "what": "Build Schedule ACK answers over cloud MQTT only, on devices/<raw DEVICE_EUI or UNKNOWN>/command_ack, with no outbox or ledger row, so every redelivery applies again",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4113",
           "jsExcerpt": "appliedSyncVersion: ack.appliedSyncVersion || null,\\n  error: ack.error || null",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:455",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:458",
           "goExcerpt": "gateway := os.Getenv(\"DEVICE_EUI\")",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncSettingsModel"
@@ -9941,6 +9941,174 @@
           "status": "ok",
           "finding": "item 10 (reboot, database download, device delete, zone delete)",
           "note": "Probes are Go unit tests (Go side only). The executor in these tests is a double; no test, harness run or host proof runs /sbin/reboot.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/reboot.go:88",
+              "excerpt": "time.AfterFunc(rebootDelay, b.systemReboot)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "system-import-confirm",
+      "rows": [],
+      "entry": {
+        "kind": "http",
+        "name": "POST /api/system/import/confirm",
+        "go": "edge/go/cmd/osi-edge/import_hold.go:345",
+        "goExcerpt": "func (b *backend) confirmSystemImport("
+      },
+      "effects": [
+        "file-write",
+        "reboot"
+      ],
+      "boundary": "Ends the hold of an imported card: writes /data/osi-import/confirmed.json, removes /etc/osi-import.hold and schedules one reboot through the one guarded executor (reboot.go scheduleReboot). Every refusal leaves the hold file, the record and the reboot alone. The process stays held until the reboot.",
+      "checks": [
+        {
+          "id": "admin",
+          "what": "Bearer token verified (401) and the account read again: an enabled admin, with or without scoped access (403 Forbidden)",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4843",
+          "jsExcerpt": "node.warn('Reboot: scope",
+          "go": "edge/go/cmd/osi-edge/import_hold.go:357",
+          "goExcerpt": "admin, denied, err := freshAdmin(",
+          "order": 1,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestImportConfirmRefusals"
+          ],
+          "status": "ok",
+          "finding": "item 14b-3 (held import)",
+          "note": "Go only: 0.9 has no import. The JavaScript line is the admin check of POST /api/system/reboot, which applies only with scoped access; the confirmation always asks for an admin."
+        },
+        {
+          "id": "held",
+          "what": "409 not_held unless this process started held and the hold file is still there; one confirmation at a time",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4843",
+          "jsExcerpt": "setTimeout(function() { cp.exec('reboot'); }, 3000);",
+          "go": "edge/go/cmd/osi-edge/import_hold.go:369",
+          "goExcerpt": "if !b.importHeld || !importHoldPresent() {",
+          "order": 2,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestImportConfirmRefusals",
+            "go:edge/go/cmd/osi-edge#TestImportConfirmPowerCuts"
+          ],
+          "status": "ok",
+          "finding": "item 14b-3 (held import)",
+          "note": "Go only: 0.9 has no import. The JavaScript line is the reboot of POST /api/system/reboot, the effect this check stands in front of."
+        },
+        {
+          "id": "old-card",
+          "what": "409 old_card_not_retired unless old_card_retired is the boolean true",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4843",
+          "jsExcerpt": "setTimeout(function() { cp.exec('reboot'); }, 3000);",
+          "go": "edge/go/cmd/osi-edge/import_hold.go:374",
+          "goExcerpt": "importRefuse(w, http.StatusConflict, \"old_card_not_retired\")",
+          "order": 3,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestImportConfirmRefusals"
+          ],
+          "status": "ok",
+          "finding": "item 14b-3 (held import)",
+          "note": "Go only: 0.9 has no import. The JavaScript line is the reboot of POST /api/system/reboot, the effect this check stands in front of."
+        },
+        {
+          "id": "digest",
+          "what": "409 list_changed, with the fresh list and digest, unless the digest is that of the list read now",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4843",
+          "jsExcerpt": "setTimeout(function() { cp.exec('reboot'); }, 3000);",
+          "go": "edge/go/cmd/osi-edge/import_hold.go:383",
+          "goExcerpt": "importRefuse(w, http.StatusConflict, \"list_changed\", state.fields...)",
+          "order": 4,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestImportConfirmRefusals"
+          ],
+          "status": "ok",
+          "finding": "item 14b-3 (held import)",
+          "note": "Go only: 0.9 has no import. The JavaScript line is the reboot of POST /api/system/reboot, the effect this check stands in front of."
+        },
+        {
+          "id": "unsafe-watering",
+          "what": "409 water_pending, valve_uncertain or exception_unapproved, also with a fresh digest; 500 when the ChirpStack queue cannot be read",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4843",
+          "jsExcerpt": "setTimeout(function() { cp.exec('reboot'); }, 3000);",
+          "go": "edge/go/cmd/osi-edge/import_hold.go:386",
+          "goExcerpt": "if len(state.unsafe) > 0 {",
+          "order": 5,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestImportConfirmUnsafeWatering",
+            "go:edge/go/cmd/osi-edge#TestImportConfirmChirpStackUnreadable",
+            "go:edge/go/cmd/osi-edge#TestImportStateLists"
+          ],
+          "status": "ok",
+          "finding": "item 14b-3 (held import)",
+          "note": "Go only: 0.9 has no import. The JavaScript line is the reboot of POST /api/system/reboot, the effect this check stands in front of.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/import_unsafe_water.go:158",
+              "excerpt": "func checkUnsafeWatering("
+            }
+          ]
+        },
+        {
+          "id": "clock",
+          "what": "409 clock_untrusted unless the runtime valve clock is trusted, or the farm is proven never linked by the manifest and the farm database",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy/clock.js:167-175",
+          "jsExcerpt": "if (status.reason === 'clock_untrusted_backward' || status.reason === 'clock_untrusted_jump') {",
+          "go": "edge/go/cmd/osi-edge/import_hold.go:397",
+          "goExcerpt": "read := b.checkValveObservationClock()",
+          "order": 6,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestImportConfirmClock"
+          ],
+          "status": "ok",
+          "finding": "item 14b-3 (held import)",
+          "note": "Go only: 0.9 has no import. The JavaScript line is the persistent rejection of the same clock check, which the confirmation asks through checkValveObservationClock.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/import_hold.go:273",
+              "excerpt": "func importNeverLinked("
+            }
+          ]
+        },
+        {
+          "id": "record-then-hold",
+          "what": "confirmed.json is flushed and renamed into place (0600) before the hold file is removed and /etc is flushed; a failed write keeps the hold",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4843",
+          "jsExcerpt": "setTimeout(function() { cp.exec('reboot'); }, 3000);",
+          "go": "edge/go/cmd/osi-edge/import_hold.go:418",
+          "goExcerpt": "if err := writeImportConfirmation(record); err != nil {",
+          "order": 7,
+          "effect": "file-write",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestImportConfirmPowerCuts",
+            "go:edge/go/cmd/osi-edge#TestImportConfirmRefusals"
+          ],
+          "status": "ok",
+          "finding": "item 14b-3 (held import)",
+          "note": "Go only: 0.9 has no import. The JavaScript line is the reboot of POST /api/system/reboot, the effect this check stands in front of.",
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/import_hold.go:427",
+              "excerpt": "if err := os.Remove(hold); err != nil {"
+            }
+          ]
+        },
+        {
+          "id": "reboot",
+          "what": "One reboot rebootDelay (3 s) after the hold is gone, through scheduleReboot",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4843",
+          "jsExcerpt": "setTimeout(function() { cp.exec('reboot'); }, 3000);",
+          "go": "edge/go/cmd/osi-edge/import_hold.go:437",
+          "goExcerpt": "b.scheduleReboot()\n\tsettingsRespond(w, http.StatusOK, confirmedAt, clockField)",
+          "order": 8,
+          "effect": "reboot",
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestImportConfirmPowerCuts",
+            "go:edge/go/cmd/osi-edge#TestRebootExecutorDisabledInTests"
+          ],
+          "status": "ok",
+          "finding": "item 14b-3 (held import)",
+          "note": "Go only: 0.9 has no import. The delay and the executor are those of POST /api/system/reboot. The executor in these tests is a double.",
           "refs": [
             {
               "at": "edge/go/cmd/osi-edge/reboot.go:88",
