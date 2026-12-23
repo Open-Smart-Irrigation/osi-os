@@ -1,3 +1,9 @@
+# An imported card takes its hostname from the settings file.
+if [ -f /usr/libexec/osi-import-state.sh ]; then
+    . /usr/libexec/osi-import-state.sh
+    [ "$(osi_import_state)" = none ] || exit 0
+fi
+
 if [ "$(uci -q get system.@system[0].hostname)" != "OpenWrt" ]; then
     exit 0
 fi

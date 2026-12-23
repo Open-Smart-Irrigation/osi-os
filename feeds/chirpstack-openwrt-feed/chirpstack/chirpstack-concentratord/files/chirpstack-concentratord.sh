@@ -143,7 +143,9 @@ conf_rule_sx1302() {
 			antenna_gain=$antenna_gain
 	EOF
 
-	if [ "$gateway_id" != "" ]; then
+	# Stage A of an import reads the EUI of the radio itself. With this line the
+	# concentratord would report the copied value instead.
+	if [ "$gateway_id" != "" ] && [ "${OSI_IMPORT_STAGE_A:-}" != "1" ]; then
 	   	echo "gateway_id=\"$gateway_id\"" >> /var/etc/$config_name/concentratord.toml
 	fi
 

@@ -4,7 +4,9 @@
 # On every later boot this caller provisions such an installation from fresh
 # until a valid completion exists. A card without that record and without a
 # completion is ambiguous: it is logged and never provisioned from fresh.
-# An imported card gets its keys from `osi-edge provision_import` (item 14).
+# An imported card is never provisioned from fresh. On its first boot this
+# caller runs stage A: right board, right radio, database migration, new API
+# key. Stage A runs once. A card on which it stopped halfway is written again.
 # The caller removes no provisioning state and creates no key: an earlier
 # attempt that published credentials without completing is offered again and
 # left to the Go claim and candidate recovery.
@@ -25,8 +27,13 @@ ENDPOINT="${OSI_BOOTSTRAP_ENDPOINT:-http://localhost:8080}"
 TRIES="${OSI_BOOTSTRAP_TRIES:-24}"
 WAIT="${OSI_BOOTSTRAP_WAIT:-5}"
 REASON=chirpstack_bootstrap
+IMPORT="$root/data/osi-import"
+CONCENTRATORD="$root/etc/init.d/chirpstack-concentratord"
+CHIRPSTACK="$root/etc/init.d/chirpstack"
 RESTART_DELAY=60
 RESTART_TRIES=3
+
+[ -f "$root/usr/libexec/osi-import-state.sh" ] && . "$root/usr/libexec/osi-import-state.sh"
 
 stamp_valid() {
 	[ -f "$STAMP" ] || return 1
@@ -57,12 +64,176 @@ restart_requested() {
 	return 1
 }
 
+import_state() {
+	if command -v osi_import_state >/dev/null 2>&1; then
+		osi_import_state "$root"
+	elif [ -e "$root/etc/osi-import.hold" ] || [ -L "$root/etc/osi-import.hold" ]; then
+		echo invalid
+	else
+		echo none
+	fi
+}
+
+import_eui() {
+	printf '%s' "$1" | tr -cd '0-9A-Fa-f' | tr 'abcdef' 'ABCDEF'
+}
+
+# The EUI that an SX1302 itself reports. OSI_IMPORT_STAGE_A leaves the copied
+# gateway_id out of the generated configuration.
+radio_eui() {
+	local i eui
+	for i in $(seq 1 "$TRIES"); do
+		eui="$(sh "$root/usr/bin/gateway-id.sh" 2>/dev/null)"
+		case "$eui" in
+		*[!0-9A-Fa-f]*) ;;
+		????????????????) import_eui "$eui"; return 0 ;;
+		esac
+		sleep "$WAIT"
+	done
+	return 1
+}
+
+concentratord_stopped() {
+	local i
+	"$CONCENTRATORD" stop
+	for i in $(seq 1 "$TRIES"); do
+		pgrep -f /usr/bin/chirpstack-concentratord- >/dev/null 2>&1 || return 0
+		sleep 1
+	done
+	return 1
+}
+
+# Compare the radio with the manifest. An SX1301 has no EUI of its own, so
+# there the saved values must agree, and the board check has to carry the rest.
+radio_matches() {
+	local expected="$1" chipset measured
+	chipset="$(uci -q get chirpstack-concentratord.@global[0].chipset | tr 'SX' 'sx')"
+	case "$chipset" in
+	sx1302)
+		OSI_IMPORT_STAGE_A=1 "$CONCENTRATORD" start
+		measured="$(radio_eui)"
+		if ! concentratord_stopped; then
+			import_code=internal_error
+			return 1
+		fi
+		[ "$measured" = "$expected" ]
+		;;
+	sx1301)
+		[ "$(import_eui "$(uci -q get chirpstack-concentratord.@sx1301[0].gateway_id)")" = "$expected" ] || return 1
+		[ "$(import_eui "$(uci -q get osi-server.cloud.device_eui)")" = "$expected" ] || return 1
+		case "$(uci -q get osi-server.cloud.device_eui_confidence)" in
+		'' | authoritative | persisted) return 0 ;;
+		esac
+		return 1
+		;;
+	*) return 1 ;;
+	esac
+}
+
+# provision_import prints nothing on success, and exactly one line with a boot
+# code on a refusal. Anything else is internal_error.
+import_key() {
+	local out rc
+	out="$("$EDGE" provision_import)"
+	rc=$?
+	[ "$rc:$out" = 0: ] && return 0
+	import_code=internal_error
+	case "$rc:$out" in
+	'1:OSI_IMPORT REFUSED ids_missing' | \
+	'1:OSI_IMPORT REFUSED tenant_mismatch' | \
+	'1:OSI_IMPORT REFUSED loracloud_unacknowledged' | \
+	'1:OSI_IMPORT REFUSED eui_mismatch' | \
+	'1:OSI_IMPORT REFUSED hold_state_invalid' | \
+	'1:OSI_IMPORT REFUSED stage_a_interrupted' | \
+	'1:OSI_IMPORT REFUSED board_mismatch' | \
+	'1:OSI_IMPORT REFUSED api_secret_missing' | \
+	'1:OSI_IMPORT REFUSED migration_failed' | \
+	'1:OSI_IMPORT REFUSED key_change_failed') import_code="${out##* }" ;;
+	esac
+	return 1
+}
+
+# The steps of stage A. import_code names the refusal of the step that runs.
+stage_a_steps() {
+	local mac_suffix gateway_eui mac
+	import_code=internal_error
+	# OpenWrt deletes this file only after the settings were applied.
+	[ ! -e "$root/etc/uci-defaults/99_config_chirpstack_ap" ] || return 1
+	mac_suffix="$(jsonfilter -i "$IMPORT/manifest.checked" -e '@.boardFact.macSuffix' 2>/dev/null)"
+	gateway_eui="$(jsonfilter -i "$IMPORT/manifest.checked" -e '@.gatewayEui' 2>/dev/null)"
+	case "$mac_suffix" in *[!0-9A-F]*) return 1 ;; ??????) ;; *) return 1 ;; esac
+	case "$gateway_eui" in *[!0-9A-F]*) return 1 ;; ????????????????) ;; *) return 1 ;; esac
+
+	import_code=board_mismatch
+	mac="$(import_eui "$(cat "$root/sys/class/net/eth0/address" 2>/dev/null)")"
+	[ "${#mac}" = 12 ] && [ "${mac#??????}" = "$mac_suffix" ] || return 1
+
+	# From here the copy is spent: a second run cannot issue a second key.
+	import_code=internal_error
+	mv "$IMPORT/manifest.checked" "$IMPORT/manifest.started" && sync || return 1
+
+	import_code=eui_mismatch
+	radio_matches "$gateway_eui" || return 1
+
+	import_code=api_secret_missing
+	[ ! -e "$root/etc/uci-defaults/90_set_random_api_key" ] || return 1
+	[ -n "$(uci -q get chirpstack.@api[0].secret)" ] || return 1
+
+	import_code=migration_failed
+	chirpstack_started=1
+	OSI_IMPORT_STAGE_A=1 "$CHIRPSTACK" start
+	chirpstack_ready >/dev/null || return 1
+
+	import_key || return 1
+
+	# The unmigrated copy holds device keys, the settings a Wi-Fi password.
+	import_code=internal_error
+	rm -f "$IMPORT/chirpstack-0.9.sqlite" "$IMPORT/settings" || return 1
+	: >"$STAMP" || return 1
+	osi_import_complete "$root" || return 1
+	sync || return 1
+	rm -f "$root/data/db/farming.db.osi-recovery" || return 1
+	sync
+}
+
+stage_a() {
+	local import_code chirpstack_started=0
+	if stage_a_steps; then
+		logger -t osi-bootstrap "OSI_IMPORT STAGE_A OK"
+		return 0
+	fi
+	[ "$chirpstack_started" = 0 ] || "$CHIRPSTACK" stop
+	logger -t osi-bootstrap "OSI_IMPORT REFUSED $import_code"
+	return 0
+}
+
 boot() {
 	start "$@"
 }
 
 start() {
-	local running=0
+	local running=0 state
+	state="$(import_state)"
+	case "$state" in
+	none) ;;
+	held | confirmed) return 0 ;;
+	checked)
+		stage_a
+		return 0
+		;;
+	started)
+		logger -t osi-bootstrap "OSI_IMPORT REFUSED stage_a_interrupted"
+		return 0
+		;;
+	ready)
+		logger -t osi-bootstrap "imported card, not checked yet; nothing to do"
+		return 0
+		;;
+	*)
+		logger -t osi-bootstrap "OSI_IMPORT REFUSED hold_state_invalid"
+		return 0
+		;;
+	esac
 	if stamp_valid; then
 		rm -f "$FRESH"
 		return 0

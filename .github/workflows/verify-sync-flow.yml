@@ -314,6 +314,10 @@ jobs:
       # there, leaves a configured SSID alone, and configures once.
       - name: First-boot access point defaults
         run: node --test scripts/test-ap-uci-defaults.js
+      # A card with a farm imported from 0.9: the state check, its guard in
+      # every radio and ChirpStack init script, the first-boot files and stage A.
+      - name: Start-up of an imported card
+        run: node --test scripts/test-import-startup.js
       # The OSI copy of the tailscale init time-limits the cleanup at boot and
       # starts the service last. deploy.sh replaces the package file only
       # while it still is the 1.80.3-r1 file, and never restarts the service.

@@ -7,6 +7,12 @@ for suffix in .osi-recovery .legacy-device-fk-repair.lock .legacy-device-fk-writ
         exit 1
     fi
 done
+# An imported card keeps the identity it was copied with until a person
+# confirms it.
+if [ -e /etc/osi-import.hold ] || [ -L /etc/osi-import.hold ]; then
+    logger -t osi-identityd "HELD: defer boot enablement until the import is confirmed"
+    exit 1
+fi
 identityd_queued=0
 [ -e /etc/rc.d/S98osi-identityd ] && identityd_queued=1
 

@@ -1,0 +1,51 @@
+#!/bin/sh
+# The one check of an imported card, before anything opens or changes the
+# copied files. OpenWrt runs /etc/uci-defaults in name order from S10boot.
+# Only state "ready" has something to check. On success the manifest becomes
+# manifest.checked. On a refusal nothing changes: the card stays "ready", where
+# nothing starts, and exit 1 keeps this file so the next boot checks again.
+#
+# The log service starts later (S12), so the one line goes to the kernel log.
+# It is one of the fixed OSI_IMPORT lines and never text from the command.
+
+[ -f /usr/libexec/osi-import-state.sh ] || exit 0
+. /usr/libexec/osi-import-state.sh
+
+case "$(osi_import_state)" in
+    ready) ;;
+    invalid) exit 1 ;;
+    *) exit 0 ;;
+esac
+
+# A clean environment: OSI_EDGE_DATA_ROOT would point the check somewhere else.
+osi_import_line="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/osi-edge provision check-copy / 2>/dev/null)"
+osi_import_rc=$?
+
+case "$osi_import_rc:$osi_import_line" in
+    '0:OSI_IMPORT CHECK_COPY OK')
+        # A rename that a power cut undoes only repeats this check.
+        if mv /data/osi-import/manifest /data/osi-import/manifest.checked 2>/dev/null; then
+            sync
+        else
+            osi_import_line='OSI_IMPORT REFUSED internal_error'
+        fi ;;
+    '1:OSI_IMPORT REFUSED region_unsupported'|\
+    '1:OSI_IMPORT REFUSED manifest_invalid'|\
+    '1:OSI_IMPORT REFUSED file_mismatch'|\
+    '1:OSI_IMPORT REFUSED schema_mismatch'|\
+    '1:OSI_IMPORT REFUSED integrity_failed'|\
+    '1:OSI_IMPORT REFUSED uuid_missing'|\
+    '1:OSI_IMPORT REFUSED uuid_mismatch'|\
+    '1:OSI_IMPORT REFUSED recovery_active'|\
+    '1:OSI_IMPORT REFUSED eui_mismatch'|\
+    '1:OSI_IMPORT REFUSED water_pending'|\
+    '1:OSI_IMPORT REFUSED valve_uncertain'|\
+    '1:OSI_IMPORT REFUSED exception_unapproved'|\
+    '1:OSI_IMPORT REFUSED hold_state_invalid'|\
+    '1:OSI_IMPORT REFUSED internal_error') ;;
+    *) osi_import_line='OSI_IMPORT REFUSED internal_error' ;;
+esac
+
+printf '%s\n' "$osi_import_line" 2>/dev/null >/dev/kmsg
+[ "$osi_import_line" = 'OSI_IMPORT CHECK_COPY OK' ]
+exit $?

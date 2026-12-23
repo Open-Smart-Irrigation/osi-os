@@ -10,6 +10,11 @@ fresh="$root/etc/osi-bootstrap.fresh-install"
 config="$root/etc/config/osi-server"
 
 "$root/etc/init.d/osi-bootstrap" enable || exit 1
+# An imported card is never blank, not even when its files are gone.
+if [ -f "$root/usr/libexec/osi-import-state.sh" ]; then
+	. "$root/usr/libexec/osi-import-state.sh"
+	[ "$(osi_import_state "$root")" = none ] || exit 0
+fi
 [ -f "$fresh" ] && exit 0
 
 blank=1

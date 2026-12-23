@@ -22,13 +22,14 @@ osi_ap_retry_later() {
 
 # osi_ap_apply <config> <option=value | -option>...: set (or delete, for a
 # leading "-"; an absent option is fine), then commit, or retry later.
+# A failure is logged with the option name only: the value can be a password.
 osi_ap_apply() {
     osi_ap_cfg="$1"
     shift
     for osi_ap_kv; do
         case "$osi_ap_kv" in
             -*) uci -q delete "${osi_ap_kv#-}" ;;
-            *) uci -q set "$osi_ap_kv" || osi_ap_retry_later "uci set $osi_ap_kv failed" ;;
+            *) uci -q set "$osi_ap_kv" || osi_ap_retry_later "uci set ${osi_ap_kv%%=*} failed" ;;
         esac
     done
     uci -q commit "$osi_ap_cfg" || osi_ap_retry_later "uci commit $osi_ap_cfg failed"
@@ -38,13 +39,358 @@ osi_ap_wireless_ready() {
     [ -n "$(uci -q get wireless.radio0)" ]
 }
 
-osi_ap_waited=0
-while ! osi_ap_wireless_ready; do
-    [ "$osi_ap_waited" -ge "$OSI_AP_ATTEMPTS" ] && osi_ap_retry_later "no wireless.radio0 yet"
-    osi_ap_waited=$((osi_ap_waited + 1))
-    wifi config >/dev/null 2>&1
-    osi_ap_wireless_ready || sleep "$OSI_AP_PAUSE"
-done
+osi_ap_wait_radio() {
+    osi_ap_waited=0
+    while ! osi_ap_wireless_ready; do
+        [ "$osi_ap_waited" -ge "$OSI_AP_ATTEMPTS" ] && osi_ap_retry_later "no wireless.radio0 yet"
+        osi_ap_waited=$((osi_ap_waited + 1))
+        wifi config >/dev/null 2>&1
+        osi_ap_wireless_ready || sleep "$OSI_AP_PAUSE"
+    done
+}
+
+# ---- An imported card
+#
+# The settings of the old gateway come from /data/osi-import/settings, one
+# key=value per line. The value is everything after the first "=" and is taken
+# literally: no eval, no sourcing, no `uci batch`, and never a value in the log.
+# The whole file is checked before the first change. A refusal keeps this file,
+# and stage A in osi-bootstrap does not start while it is there.
+OSI_AP_SETTINGS=/data/osi-import/settings
+
+osi_ap_refuse() {
+    osi_ap_retry_later "import settings refused: $1"
+}
+
+osi_ap_has() {
+    case "$osi_ap_keys" in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+# osi_ap_value KEY: its value, without a line end.
+osi_ap_value() {
+    while IFS= read -r osi_ap_line; do
+        if [ "${osi_ap_line%%=*}" = "$1" ]; then
+            printf '%s' "${osi_ap_line#*=}"
+            return 0
+        fi
+    done < "$OSI_AP_SETTINGS"
+    return 1
+}
+
+osi_ap_need() {
+    for osi_ap_key; do
+        osi_ap_has "$osi_ap_key" || osi_ap_refuse "$osi_ap_key is missing"
+    done
+}
+
+osi_ap_forbid() {
+    for osi_ap_key; do
+        ! osi_ap_has "$osi_ap_key" || osi_ap_refuse "$osi_ap_key is not allowed here"
+    done
+}
+
+# osi_ap_integer VALUE MIN MAX: decimal, no sign, no leading zero.
+osi_ap_integer() {
+    case "$1" in ''|*[!0-9]*|0?*|??????*) return 1 ;; esac
+    [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
+osi_ap_ipv4() {
+    osi_ap_rest="$1."
+    for osi_ap_part in 1 2 3 4; do
+        osi_ap_integer "${osi_ap_rest%%.*}" 0 255 || return 1
+        osi_ap_rest="${osi_ap_rest#*.}"
+    done
+    [ -z "$osi_ap_rest" ]
+}
+
+# One to three addresses, one space between them.
+osi_ap_dns() {
+    osi_ap_list="$1 "
+    for osi_ap_n in 1 2 3; do
+        osi_ap_ipv4 "${osi_ap_list%% *}" || return 1
+        osi_ap_list="${osi_ap_list#* }"
+        [ -n "$osi_ap_list" ] || return 0
+    done
+    return 1
+}
+
+osi_ap_netmask() {
+    osi_ap_bits="$1"
+    osi_ap_mask=""
+    for osi_ap_part in 1 2 3 4; do
+        osi_ap_octet=0
+        for osi_ap_bit in 128 64 32 16 8 4 2 1; do
+            [ "$osi_ap_bits" -gt 0 ] || break
+            osi_ap_octet=$((osi_ap_octet + osi_ap_bit))
+            osi_ap_bits=$((osi_ap_bits - 1))
+        done
+        osi_ap_mask="$osi_ap_mask${osi_ap_mask:+.}$osi_ap_octet"
+    done
+    printf '%s' "$osi_ap_mask"
+}
+
+# osi_ap_valid KEY VALUE: status 2 for an unknown key.
+osi_ap_valid() {
+    case "$1" in
+        system.hostname)
+            case "$2" in [!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+            [ "${#2}" -le 63 ] ;;
+        system.timezone)
+            case "$2" in *[!A-Za-z0-9\<\>+,./:-]*) return 1 ;; esac
+            [ "${#2}" -le 64 ] ;;
+        system.zonename)
+            case "$2" in *[!A-Za-z0-9_+/\ -]*) return 1 ;; esac
+            [ "${#2}" -le 64 ] ;;
+        lan.proto|wifi.proto)
+            case "$2" in dhcp|static) ;; *) return 1 ;; esac ;;
+        lan.address|lan.gateway|wifi.address|wifi.gateway) osi_ap_ipv4 "$2" ;;
+        lan.prefix|wifi.prefix) osi_ap_integer "$2" 1 30 ;;
+        lan.dns|wifi.dns) osi_ap_dns "$2" ;;
+        lan.dhcp_server|wifi.dhcp_server)
+            case "$2" in on|off) ;; *) return 1 ;; esac ;;
+        lan.dhcp_start|lan.dhcp_limit|wifi.dhcp_start|wifi.dhcp_limit) osi_ap_integer "$2" 1 65535 ;;
+        lan.dhcp_leasetime|wifi.dhcp_leasetime)
+            [ "$2" != infinite ] || return 0
+            case "${2%[smhdw]}" in ''|*[!0-9]*) return 1 ;; esac ;;
+        wifi.role)
+            case "$2" in access_point|client) ;; *) return 1 ;; esac ;;
+        wifi.ssid) [ "$(printf '%s' "$2" | wc -c)" -le 32 ] ;;
+        wifi.encryption)
+            case "$2" in
+                none|psk|psk2|psk-mixed|sae|sae-mixed) ;;
+                psk+*|psk2+*|psk-mixed+*|sae+*|sae-mixed+*)
+                    case "${2#*+}" in ccmp|tkip|aes|tkip+ccmp) ;; *) return 1 ;; esac ;;
+                *) return 1 ;;
+            esac ;;
+        wifi.key)
+            case "$2" in *[!\ -~]*) return 1 ;; esac
+            [ "${#2}" -ge 8 ] || return 1
+            [ "${#2}" -gt 63 ] || return 0
+            case "$2" in *[!0-9A-Fa-f]*) return 1 ;; esac
+            [ "${#2}" -eq 64 ] ;;
+        wifi.country)
+            case "$2" in [A-Z][A-Z]|00) ;; *) return 1 ;; esac ;;
+        *) return 2 ;;
+    esac
+}
+
+# osi_ap_check_server PREFIX: the DHCP range belongs to a server that is on.
+osi_ap_check_server() {
+    osi_ap_need "$1.dhcp_server"
+    case "$(osi_ap_value "$1.dhcp_server")" in
+        on) osi_ap_need "$1.dhcp_start" "$1.dhcp_limit" "$1.dhcp_leasetime" ;;
+        *) osi_ap_forbid "$1.dhcp_start" "$1.dhcp_limit" "$1.dhcp_leasetime" ;;
+    esac
+}
+
+osi_ap_check_settings() {
+    [ -f "$OSI_AP_SETTINGS" ] && [ ! -L "$OSI_AP_SETTINGS" ] && [ -r "$OSI_AP_SETTINGS" ] ||
+        osi_ap_refuse "no readable settings file"
+    osi_ap_size="$(wc -c < "$OSI_AP_SETTINGS")" || osi_ap_refuse "no readable settings file"
+    [ "$osi_ap_size" -ge 1 ] && [ "$osi_ap_size" -le 4096 ] || osi_ap_refuse "file size"
+    [ "$(tail -c 1 "$OSI_AP_SETTINGS" | wc -l)" -eq 1 ] || osi_ap_refuse "no line end at the end"
+    # The line end is the only control character. The shell would drop a NUL.
+    [ "$(tr -d '\n' < "$OSI_AP_SETTINGS" | tr -cd '\001-\037\177\000' | wc -c)" -eq 0 ] ||
+        osi_ap_refuse "control character"
+
+    osi_ap_keys=" "
+    while IFS= read -r osi_ap_line; do
+        case "$osi_ap_line" in ?*=?*) ;; *) osi_ap_refuse "a line is not key=value" ;; esac
+        osi_ap_key="${osi_ap_line%%=*}"
+        osi_ap_valid "$osi_ap_key" "${osi_ap_line#*=}"
+        case "$?" in
+            0) ;;
+            2) osi_ap_refuse "unknown key" ;;
+            *) osi_ap_refuse "$osi_ap_key has a value that is not allowed" ;;
+        esac
+        ! osi_ap_has "$osi_ap_key" || osi_ap_refuse "$osi_ap_key is there twice"
+        osi_ap_keys="$osi_ap_keys$osi_ap_key "
+    done < "$OSI_AP_SETTINGS"
+
+    osi_ap_need system.hostname system.timezone lan.proto
+    if [ "$(osi_ap_value lan.proto)" = static ]; then
+        osi_ap_need lan.address lan.prefix
+        osi_ap_check_server lan
+    else
+        osi_ap_forbid lan.address lan.prefix lan.gateway lan.dns \
+            lan.dhcp_server lan.dhcp_start lan.dhcp_limit lan.dhcp_leasetime
+    fi
+
+    osi_ap_wifi=0
+    case "$osi_ap_keys" in *" wifi."*) osi_ap_wifi=1 ;; *) return 0 ;; esac
+    osi_ap_need wifi.role wifi.ssid wifi.encryption wifi.proto
+    if [ "$(osi_ap_value wifi.encryption)" = none ]; then
+        osi_ap_forbid wifi.key
+    else
+        osi_ap_need wifi.key
+    fi
+    if [ "$(osi_ap_value wifi.proto)" = static ]; then
+        osi_ap_need wifi.address wifi.prefix
+    else
+        osi_ap_forbid wifi.address wifi.prefix wifi.gateway wifi.dns
+    fi
+    if [ "$(osi_ap_value wifi.role)" = access_point ]; then
+        [ "$(osi_ap_value wifi.proto)" = static ] || osi_ap_refuse "wifi.proto has a value that is not allowed"
+        osi_ap_forbid wifi.gateway wifi.dns
+        osi_ap_check_server wifi
+    else
+        osi_ap_forbid wifi.dhcp_server wifi.dhcp_start wifi.dhcp_limit wifi.dhcp_leasetime
+    fi
+}
+
+# The host sends Wi-Fi values only for a card that had wwan in a zone "lan" that
+# accepts everything. Find that zone here by its name, never by its position:
+# an uplink must not land in a trusted zone, or in any other, by index.
+osi_ap_find_zone() {
+    osi_ap_zone=""
+    osi_ap_n=0
+    while uci -q get "firewall.@zone[$osi_ap_n]" >/dev/null; do
+        osi_ap_section="firewall.@zone[$osi_ap_n]"
+        osi_ap_n=$((osi_ap_n + 1))
+        if [ "$(uci -q get "$osi_ap_section.name")" = lan ]; then
+            [ -z "$osi_ap_zone" ] || osi_ap_refuse "more than one firewall zone lan"
+            osi_ap_zone="$osi_ap_section"
+            continue
+        fi
+        case " $(uci -q get "$osi_ap_section.network") " in
+            *' wwan '*) osi_ap_refuse "wwan is in another firewall zone" ;;
+        esac
+    done
+    [ -n "$osi_ap_zone" ] || osi_ap_refuse "no firewall zone lan"
+    for osi_ap_key in input output forward; do
+        [ "$(uci -q get "$osi_ap_zone.$osi_ap_key")" = ACCEPT ] ||
+            osi_ap_refuse "firewall zone lan has another policy"
+    done
+}
+
+osi_ap_set() {
+    uci -q set "$1=$2" || osi_ap_retry_later "uci set $1 failed"
+}
+
+osi_ap_unset() {
+    uci -q get "$1" >/dev/null || return 0
+    uci -q delete "$1" || osi_ap_retry_later "uci delete $1 failed"
+}
+
+osi_ap_commit() {
+    uci -q commit "$1" || osi_ap_retry_later "uci commit $1 failed"
+}
+
+# osi_ap_put OPTION KEY: the value from the file, or no option without one.
+osi_ap_put() {
+    if osi_ap_has "$2"; then
+        osi_ap_set "$1" "$(osi_ap_value "$2")"
+    else
+        osi_ap_unset "$1"
+    fi
+}
+
+# osi_ap_put_address SECTION PREFIX
+osi_ap_put_address() {
+    osi_ap_put "$1.proto" "$2.proto"
+    osi_ap_put "$1.ipaddr" "$2.address"
+    if osi_ap_has "$2.prefix"; then
+        osi_ap_set "$1.netmask" "$(osi_ap_netmask "$(osi_ap_value "$2.prefix")")"
+    else
+        osi_ap_unset "$1.netmask"
+    fi
+    osi_ap_put "$1.gateway" "$2.gateway"
+    osi_ap_unset "$1.dns"
+    osi_ap_has "$2.dns" || return 0
+    # The check left only digits, dots and single spaces in this value.
+    for osi_ap_server in $(osi_ap_value "$2.dns"); do
+        uci -q add_list "$1.dns=$osi_ap_server" || osi_ap_retry_later "uci add_list $1.dns failed"
+    done
+}
+
+# osi_ap_put_server SECTION PREFIX
+osi_ap_put_server() {
+    if [ "$(osi_ap_value "$2.dhcp_server")" = off ]; then
+        osi_ap_set "$1.ignore" 1
+        return 0
+    fi
+    osi_ap_unset "$1.ignore"
+    osi_ap_put "$1.start" "$2.dhcp_start"
+    osi_ap_put "$1.limit" "$2.dhcp_limit"
+    osi_ap_put "$1.leasetime" "$2.dhcp_leasetime"
+}
+
+osi_ap_import() {
+    export LC_ALL=C
+    osi_ap_check_settings
+    [ "$osi_ap_wifi" = 0 ] || osi_ap_find_zone
+
+    # Wired and system values need no radio.
+    osi_ap_put 'system.@system[0].hostname' system.hostname
+    osi_ap_put 'system.@system[0].timezone' system.timezone
+    osi_ap_put 'system.@system[0].zonename' system.zonename
+    osi_ap_commit system
+    osi_ap_put_address network.lan lan
+    osi_ap_commit network
+    if osi_ap_has lan.dhcp_server; then
+        osi_ap_put_server dhcp.lan lan
+        osi_ap_commit dhcp
+    fi
+    if [ "$osi_ap_wifi" = 0 ]; then
+        logger -t osi-ap-defaults "import settings applied, without Wi-Fi"
+        return 0
+    fi
+
+    osi_ap_wait_radio
+    osi_ap_set network.wwan interface
+    osi_ap_put_address network.wwan wifi
+    osi_ap_commit network
+    if osi_ap_has wifi.dhcp_server; then
+        osi_ap_set dhcp.wwan dhcp
+        osi_ap_set dhcp.wwan.interface wwan
+        osi_ap_put_server dhcp.wwan wifi
+        osi_ap_commit dhcp
+    fi
+    case " $(uci -q get "$osi_ap_zone.network") " in
+        *' wwan '*) ;;
+        *) uci -q add_list "$osi_ap_zone.network=wwan" || osi_ap_retry_later "uci add_list firewall zone failed" ;;
+    esac
+    osi_ap_set "$osi_ap_zone.masq" 1
+    osi_ap_commit firewall
+
+    osi_ap_set wireless.default_radio0 wifi-iface
+    osi_ap_set wireless.default_radio0.device radio0
+    osi_ap_set wireless.default_radio0.network wwan
+    if [ "$(osi_ap_value wifi.role)" = access_point ]; then
+        # Not carried over: the access point keeps the radio values of 1.0.
+        osi_ap_set wireless.radio0.band 2g
+        osi_ap_set wireless.radio0.channel 6
+        osi_ap_set wireless.radio0.htmode HT20
+        osi_ap_set wireless.default_radio0.mode ap
+    else
+        osi_ap_set wireless.default_radio0.mode sta
+    fi
+    ! osi_ap_has wifi.country || osi_ap_put wireless.radio0.country wifi.country
+    osi_ap_put wireless.default_radio0.encryption wifi.encryption
+    osi_ap_put wireless.default_radio0.key wifi.key
+    osi_ap_unset wireless.radio0.disabled
+    osi_ap_put wireless.default_radio0.ssid wifi.ssid
+    osi_ap_commit wireless
+    logger -t osi-ap-defaults "import settings applied, with Wi-Fi"
+}
+
+osi_ap_state=none
+if [ -f /usr/libexec/osi-import-state.sh ]; then
+    . /usr/libexec/osi-import-state.sh
+    osi_ap_state="$(osi_import_state)"
+fi
+case "$osi_ap_state" in
+    none) ;;
+    checked) osi_ap_import; exit 0 ;;
+    # Stage A ran, so the settings were applied before it.
+    held|confirmed) exit 0 ;;
+    *) osi_ap_retry_later "import settings not applied in state $osi_ap_state" ;;
+esac
+
+# ---- Any other card: the default access point
+osi_ap_wait_radio
 
 # Empty or the stock name: not configured. Anything else is the operator's.
 case "$(uci -q get wireless.default_radio0.ssid)" in
