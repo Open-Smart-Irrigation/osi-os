@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import ssl
 import subprocess
 import threading
@@ -27,15 +28,40 @@ def make_certificates(folder):
     """A test authority and a certificate for ADDRESS; (authority PEM, chain file, key file)."""
     folder = Path(folder)
     folder.mkdir(mode=0o700)
-    # The guest has no clock chip and no time server, so its date can be old.
-    dates = ['-not_before', '20240101000000Z', '-not_after', '20400101000000Z']
-    new = ['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', *dates]
-    subprocess.run([*new, '-subj', '/CN=OSI gate test authority', '-keyout', folder/'ca.key', '-out', folder/'ca.pem',
-                    '-addext', 'keyUsage=critical,keyCertSign'], check=True, capture_output=True)
-    subprocess.run([*new, '-subj', '/CN=OSI gate test server', '-keyout', folder/'server.key',
-                    '-out', folder/'server.pem', '-CA', folder/'ca.pem', '-CAkey', folder/'ca.key',
-                    '-addext', f'subjectAltName=IP:{ADDRESS}', '-addext', 'basicConstraints=critical,CA:FALSE',
-                    '-addext', 'extendedKeyUsage=serverAuth'], check=True, capture_output=True)
+    # The guest has no clock chip and no time server, so its date can be old. Only "openssl ca" sets the first day in
+    # every OpenSSL 3; "req -not_before" needs 3.4, and Ubuntu 24.04 has 3.0.
+    work = folder/'work'
+    work.mkdir()
+    (work/'index').touch()
+    (work/'conf').write_text(f"""[ca]
+default_ca = test
+[test]
+database = {work}/index
+new_certs_dir = {work}
+serial = {work}/serial
+default_md = sha256
+policy = names
+[names]
+commonName = supplied
+[authority]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign
+subjectKeyIdentifier = hash
+[server]
+basicConstraints = critical,CA:FALSE
+extendedKeyUsage = serverAuth
+subjectAltName = IP:{ADDRESS}
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+""")
+    for name, kind, signer in (('ca', 'authority', ['-selfsign']), ('server', 'server', ['-cert', folder/'ca.pem'])):
+        for command in (['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
+                         '-subj', f'/CN=OSI gate test {kind}', '-keyout', folder/f'{name}.key', '-out', work/'request'],
+                        ['ca', '-batch', '-notext', '-rand_serial', '-config', work/'conf', '-extensions', kind, *signer,
+                         '-keyfile', folder/'ca.key', '-startdate', '20240101000000Z', '-enddate', '20400101000000Z',
+                         '-in', work/'request', '-out', folder/f'{name}.pem']):
+            subprocess.run(['openssl', *command], check=True, capture_output=True)
+    shutil.rmtree(work)
     (folder/'ca.key').unlink()
     return (folder/'ca.pem').read_bytes(), folder/'server.pem', folder/'server.key'
 
