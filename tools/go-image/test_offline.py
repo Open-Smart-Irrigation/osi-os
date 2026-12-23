@@ -51,8 +51,11 @@ def good_rootfs(root):
     write(root, 'www/luci-static/resources/view/system/password.js')
     write(root, 'www/luci-static/resources/ui.js', "E('button', {}, [ _('Save & Apply') ])")
     write(root, check_card_sheet.RADIO[1], (app/'htdocs/luci-static/resources/view/chirpstack/concentratord.js').read_text())
-    # The sheet expects the page to show the gateway's own ID; today's page does not (see test_today).
-    write(root, check_card_sheet.RADIO[0], page() + "\nfs.exec('/usr/bin/gateway-id'); _('Gateway ID')\n")
+    write(root, check_card_sheet.RADIO[0], page())
+    theme = FEED.parent/'theme/luci-theme-argon'
+    write(root, check_card_sheet.THEME, (theme/'root'/check_card_sheet.THEME).read_text())
+    write(root, check_card_sheet.FOOTER, (theme/'luasrc/view/themes/argon/footer.htm').read_text())
+    write(root, check_card_sheet.ID_SCRIPT, (FEED/'chirpstack-concentratord/files/gateway-id.sh').read_text())
 
 
 def page():
@@ -220,7 +223,11 @@ class Offline(unittest.TestCase):
             'Enabled': replace(radio, "_('Enabled')", "_('On')"),
             'a tab for each chipset': replace(radio, 'm.tabbed = true', 'm.tabbed = false'),
             'Save & Apply': replace('www/luci-static/resources/ui.js', 'Save & Apply', 'Store'),
-            'Gateway ID': replace(radio, "_('Gateway ID')", "_('ID')"),
+            'Gateway ID: the bottom': replace(check_card_sheet.FOOTER, 'Gateway ID: <%=gateway_id%> /', ''),
+            'Gateway ID: the bottom of': replace(check_card_sheet.FOOTER, 'sh /usr/bin/gateway-id.sh', 'cat /etc/hostname'),
+            'Gateway ID: the theme': replace(check_card_sheet.THEME, 'mediaurlbase=/luci-static/argon',
+                                             'mediaurlbase=/luci-static/bootstrap'),
+            'Gateway ID: no /usr/bin': lambda r: (r/check_card_sheet.ID_SCRIPT).unlink(),
         }
         for name, change in defects.items():
             with self.subTest(name):
@@ -253,14 +260,6 @@ class Offline(unittest.TestCase):
         write(self.root, form, 'no script (')
         self.assertEqual(self.sheet()[0], 1)  # the names are missing too, and red weighs more
         self.assertIn('does not run', self.result['not_judged'][0]['reason'])
-
-    def test_today(self):
-        """The page as it is in the tree: every name but the Gateway ID at the bottom."""
-        write(self.root, check_card_sheet.RADIO[0], page())
-        code, detail = self.sheet()
-        self.assertEqual(code, 1)
-        self.assertTrue(detail.startswith('Gateway ID: only an input field of the SX1301 tab'), detail)
-        self.assertTrue(detail.endswith('shows none for SX1302 / SX1303'), detail)
 
 
 if __name__ == '__main__':

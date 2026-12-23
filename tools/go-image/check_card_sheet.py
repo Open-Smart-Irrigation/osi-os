@@ -19,6 +19,10 @@ from run import expand_image
 
 RADIO = ('www/luci-static/resources/chirpstack-concentratord.js',
          'www/luci-static/resources/view/chirpstack/concentratord.js')
+# LuCI's theme prints the ID at the bottom of every page, whatever the radio chip.
+THEME = 'etc/uci-defaults/30_luci-theme-argon'
+FOOTER = 'usr/lib/lua/luci/view/themes/argon/footer.htm'
+ID_SCRIPT = 'usr/bin/gateway-id.sh'
 # (name on the sheet, menu path)
 MENUS = (('System', 'admin/system'), ('Administration', 'admin/system/admin'),
          ('ChirpStack', 'admin/chirpstack'), ('Concentratord', 'admin/chirpstack/concentratord'),
@@ -67,14 +71,14 @@ def differences(rootfs):
     base = ''.join(read(rootfs, f'www/luci-static/resources/{n}') for n in ('form.js', 'ui.js', 'luci.js'))
     if not label(base, 'Save & Apply'):
         odd.append(('Save & Apply', 'no such button in the LuCI base files'))
-    # The sheet has the ID appear at the bottom for every radio board. A page
-    # that shows it reads it from the gateway; the SX1301 tab only asks for one.
-    shown = re.search(r"""gateway-id|get_gateway_id|getGatewayId""", form + page)
-    if not (label(form, 'Gateway ID') or label(page, 'Gateway ID')):
-        odd.append(('Gateway ID', 'the text is not on the radio page'))
-    elif not shown:
-        odd.append(('Gateway ID', 'only an input field of the SX1301 tab; the page does not read the ID from the '
-                                  'gateway and shows none for SX1302 / SX1303'))
+    # Gate 2 looks at the page in the guest. The SX1301 tab also has a field "Gateway ID", which only asks for one.
+    footer = read(rootfs, FOOTER)
+    if '/luci-static/argon' not in ''.join(re.findall(r'^\s*set luci\.main\.mediaurlbase=(.*)', read(rootfs, THEME), re.M)):
+        odd.append(('Gateway ID', 'the theme with the ID at the bottom is not switched on'))
+    elif not re.search(r'Gateway ID:\s*<%=\s*gateway_id\s*%>', footer) or f'sh /{ID_SCRIPT}' not in footer:
+        odd.append(('Gateway ID', 'the bottom of the page does not show the ID the radio service gives'))
+    elif not read(rootfs, ID_SCRIPT):
+        odd.append(('Gateway ID', f'no /{ID_SCRIPT}, which the bottom of the page asks'))
     return odd
 
 

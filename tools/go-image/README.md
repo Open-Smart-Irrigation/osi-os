@@ -87,6 +87,10 @@ The result lists the calls of that `tailscaled` as a fact. Only three kinds coun
 
 The page "Backup / Flash Firmware" flashes or resets the gateway, and both lose the farm data. The gate logs in to LuCI, asks for the page and reads the menu. The same login has to get the reboot page and its menu entry, otherwise the check is not judged. LuCI's menu data still holds the hidden entry, marked `"satisfied": false`; its own menu leaves such entries out, and so does the gate. An image built before `da784e87e` lacks the file that hides the page and is red here.
 
+## The Gateway ID in gate 2
+
+The card sheet has a person reload the radio page after Save & Apply and read the Gateway ID at the bottom. LuCI's theme prints it there, for every radio chip, and hides it on screens up to 480 pixels wide. After the radio is on, the gate asks for that page for up to a minute and compares the line with the ID the gateway has stored.
+
 ## The emulator
 
 `tools/raspi5/build.sh` builds it. Two scripts check a built emulator through its registers, without guest code, in about a second each. Run them from a folder on disk:

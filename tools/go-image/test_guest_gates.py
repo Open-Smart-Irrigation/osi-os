@@ -68,7 +68,8 @@ def menu_data(**entries):
 
 
 GOOD2 |= {'luci login': '302\ncookie', 'no flash file': '', 'luci reboot page': VIEW % 'system/reboot',
-          'luci flash page': NO_PAGE, 'luci menu': menu_data(reboot=True, flash=False)}
+          'luci flash page': NO_PAGE, 'luci menu': menu_data(reboot=True, flash=False),
+          'luci radio page': f'200\nGateway ID: {EUI.lower()}', 'luci logout': ''}
 
 
 def sent_body(script):
@@ -299,6 +300,37 @@ class Gate2(Case):
         self.assertEqual(self.luci(extra=other), (1, 1, 0))
         self.assertIn('admin/system/firmware', self.result['checks'][1]['detail'])
 
+    def test_the_gateway_id_at_the_bottom(self):
+        name = 'the radio page shows the ID of this gateway at the bottom'
+        late = iter(['200\nGateway ID: Could not read Gateway ID', GOOD2['luci radio page']])
+        with mock.patch.object(gatelib.time, 'sleep'):
+            self.run2(**{'luci radio page': lambda _: next(late)})
+            self.assertEqual(self.result['exit'], 0, self.result)
+        with mock.patch.object(gatelib, 'poll', lambda test, *_: test()):
+            # No answer of the radio service, another gateway's ID, a page without the line, no page.
+            for answer in ('200\nGateway ID: Could not read Gateway ID', '200\nGateway ID: 0016c001f1000002',
+                           '200\n', '404\n', '403\n'):
+                with self.subTest(answer):
+                    self.run2(**{'luci radio page': answer})
+                    self.assertEqual((self.result['exit'], self.red), (1, [name]))
+            self.run2(**{'luci radio page': '000\n'})
+            self.assertEqual((self.result['exit'], self.red), (2, []))
+
+    def test_the_line_comes_from_the_footer_alone(self):
+        footer = (gatelib.REPO/'feeds/chirpstack-openwrt-feed/theme/luci-theme-argon/luasrc/view/themes/argon/footer.htm').read_text()
+        footer = footer[footer.index('<footer'):].replace('<%=gateway_id%>', EUI.lower() + '\n')
+        for text, code in ((footer, 0), (footer.replace('Gateway ID', 'ID'), 1),
+                           (f'<label>Gateway ID: {EUI.lower()}</label>\n' + footer.replace('Gateway ID', 'ID'), 1)):
+            shipped = {'admin/chirpstack/concentratord/slot1': {
+                'action': {'type': 'view', 'path': 'chirpstack/concentratord'}, 'depends': {}}}
+            with self.subTest(code=code), Luci(self.dir, extra=shipped, footer=text) as luci, \
+                    mock.patch.object(gatelib, 'poll', lambda test, *_: test()), \
+                    mock.patch.object(gate2, 'must', return_value=EUI):
+                self.gate(lambda g: gate2.gateway_id_on_page(g, luci.shell))
+                self.assertEqual([p.name for p in luci.folder.glob('osi-gate*')], [])
+                self.assertNotIn('SESSION', json.dumps(self.result) + ''.join(luci.shell.outputs))
+                self.assertEqual(self.result['exit'], code, self.result)
+
     def test_a_menu_entry_without_satisfied_is_present(self):
         menu = json.loads(menu_data(reboot=True, flash=True))
         pages = menu['children']['admin']['children']['system']['children']
@@ -422,7 +454,8 @@ class Luci:
                  'depends': {'acl': [f'luci-mod-system-{name}']}} for name in ('flash', 'reboot')}}
 
     def __init__(self, folder, hidden=True, extra=None, password='', cookie=True, expired=False,
-                 groups=('luci-mod-system-flash', 'luci-mod-system-reboot')):
+                 groups=('luci-mod-system-flash', 'luci-mod-system-reboot'), footer=''):
+        self.footer = footer
         self.folder = Path(tempfile.mkdtemp(dir=folder))
         self.password, self.cookie, self.expired, self.groups = password, cookie, expired, groups
         menu = self.folder/'menu.d'
@@ -471,7 +504,7 @@ class Luci:
         if set(node.get('depends', {}).get('acl', [])) - set(self.groups):
             return 403, {}, ''
         if node.get('action', {}).get('type') == 'view':
-            return 200, {}, f"<html>token: 'SESSION'\nui.instantiateView('{node['action']['path']}');\n"
+            return 200, {}, f"<html>token: 'SESSION'\nui.instantiateView('{node['action']['path']}');\n{self.footer}"
         return 404, {}, f"<html>SESSION<p>No page is registered at '{path}'.\n"
 
     def __enter__(self):

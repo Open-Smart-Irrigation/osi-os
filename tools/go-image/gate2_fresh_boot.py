@@ -23,6 +23,7 @@ SEED = 'file:/rom/usr/share/db/farming.db?immutable=1'
 ENV_FILE = '/srv/node-red/.chirpstack.env'
 LUCI = 'https://127.0.0.1/cgi-bin/luci'
 LUCI_COOKIES = '/tmp/osi-gate-luci'
+RADIO_PAGE = 'admin/chirpstack/concentratord/slot1'
 FLASH_PAGE, OTHER_PAGE = 'admin/system/flash', 'admin/system/reboot'
 NO_FLASH = '/usr/share/luci/menu.d/zz-osi-no-flash-page.json'
 # The thirteen ids of edge/go/internal/provision/fresh_catalog.go:
@@ -142,18 +143,51 @@ def luci_entries(menu, above=''):
     return out
 
 
-def flash_page(gate, vm):
-    """LuCI's "Backup / Flash Firmware" flashes or resets the gateway; both lose the farm data."""
-    names = 'LuCI does not serve the page that flashes or resets the gateway', 'the LuCI menu does not offer that page'
-    # root has no password in the image; LuCI answers a good login with a redirect and a cookie.
-    login_status, _, cookie = ask(vm, 'luci login', f"""umask 077
+def luci_login(vm):
+    """'' and a cookie file in the guest, or why there is none.
+
+    root has no password in the image; LuCI answers a good login with a redirect and a cookie.
+    """
+    status, _, cookie = ask(vm, 'luci login', f"""umask 077
 rm -f {LUCI_COOKIES}
 code=$(curl -sk --max-time 90 -c {LUCI_COOKIES} -o /dev/null -w '%{{http_code}}' -d luci_username=root -d luci_password= {LUCI}/)
 echo "$code"
 if [ "$code" = 302 ] && grep -q sysauth {LUCI_COOKIES}; then echo cookie; else rm -f {LUCI_COOKIES}; fi""", 120)[1].partition('\n')
-    if (login_status, cookie.strip()) != ('302', 'cookie'):
+    return '' if (status, cookie.strip()) == ('302', 'cookie') else f'the login to LuCI failed: HTTP {status}'
+
+
+def gateway_id_on_page(gate, vm):
+    """The card sheet: after Save & Apply the reloaded radio page shows the Gateway ID at the bottom."""
+    name = 'the radio page shows the ID of this gateway at the bottom'
+    failed = luci_login(vm)
+    if failed:
+        gate.cannot_judge(name, failed)
+        return
+    want = f"200\nGateway ID: {must(vm, 'gateway eui', 'uci get osi-server.cloud.device_eui')}".upper()
+
+    def page():
+        # The page carries the session's token, so only the line of its footer leaves the guest.
+        return ask(vm, 'luci radio page', f"""umask 077
+curl -sk --max-time 90 -b {LUCI_COOKIES} -o /tmp/osi-gate-reply -w '%{{http_code}}' {LUCI}/{RADIO_PAGE}; echo
+sed -n '/<footer/,/<\\/footer>/s/.*\\(Gateway ID: [^/<]*\\).*/\\1/p' /tmp/osi-gate-reply
+rm -f /tmp/osi-gate-reply""", 120)[1].strip()
+    # A person reloads the page until the radio service answers.
+    seen = []
+    gatelib.poll(lambda: seen.append(page()) or seen[-1].upper() == want, 60, 5)
+    ask(vm, 'luci logout', f'rm -f {LUCI_COOKIES}')
+    if seen[-1].startswith('000'):
+        gate.cannot_judge(name, 'LuCI does not answer')
+    else:
+        gate.check(name, seen[-1].upper() == want, f'{seen[-1]!r} after {len(seen)} tries')
+
+
+def flash_page(gate, vm):
+    """LuCI's "Backup / Flash Firmware" flashes or resets the gateway; both lose the farm data."""
+    names = 'LuCI does not serve the page that flashes or resets the gateway', 'the LuCI menu does not offer that page'
+    failed = luci_login(vm)
+    if failed:
         for name in names:
-            gate.cannot_judge(name, f'the login to LuCI failed: HTTP {login_status}')
+            gate.cannot_judge(name, failed)
         return
     there = ask(vm, 'no flash file', f'[ -s {NO_FLASH} ]')[0] == 0
     why = '' if there else f'; the image has no {NO_FLASH}, the file that hides the page (added with da784e87e)'
@@ -192,6 +226,7 @@ def radio_and_restarts(gate, vm, password, region):
 
     if not gatelib.identity_from_radio(vm, gate, region):
         return False
+    gateway_id_on_page(gate, vm)
     # The attempt belongs to the boot (S99osi-bootstrap has no trigger on the identity).
     ask(vm, 'wait after radio', 'sleep 45', 120)
     waiting = ask(vm, 'provisioned after radio', PROVISIONED)[0] != 0
