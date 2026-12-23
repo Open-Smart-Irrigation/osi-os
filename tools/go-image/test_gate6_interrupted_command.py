@@ -530,6 +530,7 @@ esac""")
     def test_the_login_after_the_link_uses_the_password_of_the_server(self):
         # Seen with osi-edge at 5b0136fb9 on the host: the local password is refused once auth_mode is 'server'.
         self.run_link(lambda cloud: cloud.password)
+        self.assertIn('server_host, mqtt_password and mqtt_broker_url', self.gate.facts['test input'][0])
         with self.assertRaisesRegex(NotJudged, 'no login after the link'):
             self.run_link(lambda cloud: 'local')
 

@@ -208,6 +208,8 @@ def link(gate, vm, cloud, password):
         'serverUrl': LOOPBACK_URL, 'action': 'login', 'username': cloud.username, 'password': cloud.password}, auth=True)
     if status != 200:
         raise NotJudged(f'the gateway does not link to the test server: HTTP {status} {answer[:300]}')
+    test_input(gate, 'the account link writes server_host, mqtt_password and mqtt_broker_url of the test server into '
+                     'osi-server.cloud')
     if not gatelib.poll(lambda: cloud.sent('/pending-commands'), 420):
         raise NotJudged('the linked gateway does not ask for commands')
     # From here on osi-edge checks the server's password (auth_mode 'server').
