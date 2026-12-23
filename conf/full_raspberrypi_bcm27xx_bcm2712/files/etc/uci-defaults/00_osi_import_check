@@ -2,8 +2,12 @@
 # The one check of an imported card, before anything opens or changes the
 # copied files. OpenWrt runs /etc/uci-defaults in name order from S10boot.
 # Only state "ready" has something to check. On success the manifest becomes
-# manifest.checked. On a refusal nothing changes: the card stays "ready", where
-# nothing starts, and exit 1 keeps this file so the next boot checks again.
+# manifest.checked. On a refusal nothing changes here: the card stays "ready",
+# where nothing starts, and exit 1 keeps this file. The repeat at the next boot
+# is only for a power cut before the check has finished. A refusal is final in
+# practice: later first-boot files change files of the manifest, so the next
+# boot can print file_mismatch in place of the first reason. The card must be
+# written again from the untouched old card.
 #
 # The log service starts later (S12), so the one line goes to the kernel log.
 # It is one of the fixed OSI_IMPORT lines and never text from the command.

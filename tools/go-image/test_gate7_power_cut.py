@@ -690,6 +690,9 @@ class Sends(unittest.TestCase):
         text = (SOURCES/'valve_cancel.go').read_text()
         guard = text.index('if class := valveQueuedEffect(item); class == "MAY_END_OPEN" || class == "SELF_CLOSING_OPEN" {\n'
                            '\t\t\t\tcontinue\n')
+        shapes = text.index('if i == index || item.GetIsPending() || item.GetIsEncrypted() || valveIsQueuedOpen(item) || '
+                            'valveIsUnboundedQueueItem(item) {\n\t\t\t\tcontinue\n')
+        self.assertLess(shapes, guard)
         self.assertLess(guard, text.index('radio.Enqueue('))
         self.assertEqual(text.count('Enqueue('), 1)
 
