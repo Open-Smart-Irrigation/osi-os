@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# Logs the gateway in to Tailscale with the key in /etc/tailscale/authkey.
+# The work runs under procd, so the boot does not wait for it. It is not
+# respawned: a refused key is tried again at the next boot.
+
+USE_PROCD=1
+START=99
+
+start_service() {
+	[ -s /etc/tailscale/authkey ] && tr -d ' \t\r\n' </etc/tailscale/authkey | grep -q . || return 0
+	/etc/init.d/tailscale enabled || return 0
+	procd_open_instance
+	procd_set_param command /usr/libexec/osi-tailscale-login.sh
+	procd_close_instance
+}

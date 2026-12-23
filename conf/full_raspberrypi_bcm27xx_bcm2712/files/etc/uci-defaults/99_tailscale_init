@@ -1,36 +1,36 @@
 #!/bin/sh
-# Tailscale first-boot setup
-# Reads auth key from /etc/tailscale/authkey (provisioned at flash time)
-# If no key is present, Tailscale is installed but not connected — operator
-# can manually run: tailscale up --authkey=<key>
+# Decides at the first boot of an image, also after an upgrade, whether
+# Tailscale runs. A gateway that nobody has logged in must not contact
+# Tailscale, and tailscaled does so without a login too. The image carries the
+# start link; this script runs at S10 and removes it before S99tailscale.
+# tailscaled has not run on this image yet, so a state file here comes from an
+# earlier use: kept by an upgrade, or copied from an old card.
+# To log in by hand: /etc/init.d/tailscale enable, /etc/init.d/tailscale start,
+# then tailscale up.
+# OSI_TAILSCALE_ROOT prefixes every path, for the tests.
+root="${OSI_TAILSCALE_ROOT:-}"
 
-AUTHKEY_FILE="/etc/tailscale/authkey"
-HOSTNAME=$(uci -q get system.@system[0].hostname 2>/dev/null || echo "osi-device")
-
-if [ ! -f "$AUTHKEY_FILE" ]; then
-    logger -t tailscale-init "No authkey found at $AUTHKEY_FILE — skipping auto-connect"
-    exit 0
+# An imported card counts only once 00_osi_import_check has renamed the
+# manifest. Until then the copied state is unproven: stay off, and decide
+# again at the next boot.
+if [ -e "$root/data/osi-import" ] || grep -qw 'osi\.import=1' "$root/proc/cmdline"; then
+	if [ ! -e "$root/data/osi-import/manifest.checked" ] && [ ! -e "$root/data/osi-import/manifest.started" ]; then
+		"$root/etc/init.d/tailscale" disable
+		logger -t tailscale-init "imported card not checked; Tailscale stays off"
+		exit 1
+	fi
 fi
 
-AUTHKEY=$(cat "$AUTHKEY_FILE" | tr -d ' \t\r\n')
-
-if [ -z "$AUTHKEY" ]; then
-    logger -t tailscale-init "Authkey file is empty — skipping auto-connect"
-    exit 0
+state=$(uci -q get tailscale.settings.state_file)
+if [ -s "$root/etc/tailscale/tailscaled.state" ] || { [ -n "$state" ] && [ -s "$root$state" ]; }; then
+	reason="state file found"
+elif [ -s "$root/etc/tailscale/authkey" ] && tr -d ' \t\r\n' <"$root/etc/tailscale/authkey" | grep -q .; then
+	reason="auth key found"
+else
+	"$root/etc/init.d/tailscale" disable
+	logger -t tailscale-init "no login and no auth key; Tailscale stays off"
+	exit 0
 fi
-
-# Wait for network to be up
-for i in $(seq 1 30); do
-    if ping -c1 -W2 8.8.8.8 > /dev/null 2>&1; then
-        break
-    fi
-    sleep 2
-done
-
-tailscale up \
-    --authkey="$AUTHKEY" \
-    --hostname="$HOSTNAME" \
-    --advertise-tags="tag:osi-device" \
-    --accept-dns=false \
-    && logger -t tailscale-init "Tailscale connected as $HOSTNAME" \
-    || logger -t tailscale-init "Tailscale up failed — check key and connectivity"
+"$root/etc/init.d/tailscale" enable || exit 1
+logger -t tailscale-init "$reason; Tailscale is on"
+exit 0
