@@ -259,13 +259,13 @@ All paths are from the repository root. Every command below runs inside the 1.0 
 
    The two patches apply in name order: `rust-1.94.1.patch`, then `rust-llvm-workaround.patch`, which fails without the first. If either fails, the feed checkout is not what this branch pins: stop, and do not build.
 
-2. **Signing key.** Open step, for the owner to decide: who creates the release pair, where it is kept, and who can use it. Until then only test images exist. Their pair lies in `/home/phil/builds/osi-10-signing-test` (folder mode 700, key mode 600), the image files carry `TEST-KEY` in their names, and none of them goes to a gateway. No signing key goes into the repository, an evidence folder, an archive or a prompt.
+2. **Signing key.** Open step, for the owner to decide: who creates the release pair, where it is kept, and who can use it. Until then only test images exist. Their pair lies in a private folder outside the repository (folder mode 700, key mode 600), the image files carry `TEST-KEY` in their names, and none of them goes to a gateway. No signing key goes into the repository, an evidence folder, an archive or a prompt.
 
-   For the release: one pair for both boards, outside the repository and in no synced folder: `/home/phil/builds/osi-10-signing/key-build` and `key-build.pub`, mode 600. It is created with `usign -G`. Link both into `openwrt/` before each profile's build:
+   For the release: one pair for both boards, outside the repository and in no synced folder: `key-build` and `key-build.pub` in a private folder chosen by the owner, mode 600. It is created with `usign -G`. Link both into `openwrt/` before each profile's build:
 
    ```bash
-   ln -s /home/phil/builds/osi-10-signing/key-build openwrt/key-build
-   ln -s /home/phil/builds/osi-10-signing/key-build.pub openwrt/key-build.pub
+   ln -s <private folder>/key-build openwrt/key-build
+   ln -s <private folder>/key-build.pub openwrt/key-build.pub
    ```
 
    Without the links, `package/base-files/Makefile` (lines 133 to 137) mints a new pair in the tree, which is how 0.9 got two. `switch-env` keeps the links, because the tree ignores `key-build*`; `make dirclean` removes them. The build derives `openwrt/key-build.ucert` from the pair each time. The signing rule itself (`include/image-commands.mk`, lines 94 to 98) is unchanged.
