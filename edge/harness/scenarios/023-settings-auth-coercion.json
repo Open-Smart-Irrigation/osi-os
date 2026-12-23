@@ -31,7 +31,7 @@
       "http": {
         "method": "GET",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjp7InRvU3RyaW5nIjpudWxsfSwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Pabe1noeNIsV6TQJYN2GZymqlT30WrA3WAFLzVH4ZJo"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOnsidG9TdHJpbmciOm51bGx9LCJleHAiOjQxMDI0NDQ4MDAwMDB9.MNQwSLAj7wRkwCPACSb4pMTTuTJI6w9NtNrJmsodAEE"
       }
     },
     {
@@ -39,7 +39,7 @@
       "http": {
         "method": "PUT",
         "path": "/api/system/settings",
-        "auth": "Bearer eyJ1c2VySWQiOjEsInVzZXJuYW1lIjp7InRvU3RyaW5nIjpudWxsfSwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Pabe1noeNIsV6TQJYN2GZymqlT30WrA3WAFLzVH4ZJo",
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6MSwidXNlcm5hbWUiOnsidG9TdHJpbmciOm51bGx9LCJleHAiOjQxMDI0NDQ4MDAwMDB9.MNQwSLAj7wRkwCPACSb4pMTTuTJI6w9NtNrJmsodAEE",
         "body": {
           "gatewayTimezone": "Europe/Zurich"
         }

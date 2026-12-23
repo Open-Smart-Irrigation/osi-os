@@ -41,7 +41,7 @@ const OWNER_SQL = `SELECT * FROM valve_actuation_expectations
 const valveA = 'A840410000000001';
 const valveB = 'A840410000000003';
 const tokenBody = Buffer.from(JSON.stringify({
-  userId: 110, username: 'trace-operator', iat: 1700000000000, exp: 4102444800000,
+  userId: 110, username: 'trace-operator', iat: 4102444800000, exp: 4102444800000,
 })).toString('base64url');
 const token = 'Bearer ' + tokenBody + '.' +
   createHmac('sha256', SHARED_ENV.AUTH_TOKEN_SECRET).update(tokenBody).digest('base64url');

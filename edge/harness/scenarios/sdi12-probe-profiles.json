@@ -42,7 +42,7 @@
       "http": {
         "method": "GET",
         "path": "/api/sdi12/probe-profiles",
-        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMSwidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLXZpZXdlciJ9.vmdh_6vLBOjc7BSqmuLcFk_lCt1m6rqVseFN272-zmA"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTEwMDAxLCJ1c2VybmFtZSI6InNkaTEyLXByb2ZpbGUtdmlld2VyIn0.deEX3Rqy9_tDet72XboGKKWbwcvJ7vuVZAUp1VV9P0Y"
       }
     },
     {
@@ -50,7 +50,7 @@
       "http": {
         "method": "GET",
         "path": "/api/sdi12/probe-profiles",
-        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMiwidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLWRpc2FibGVkIn0.nyeX71rmS3X9cmQlf9ElUW8SrNatVnSm9u3wkC7dCmY"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTEwMDAyLCJ1c2VybmFtZSI6InNkaTEyLXByb2ZpbGUtZGlzYWJsZWQifQ.OEBF2YfewU1CPbGZ8onEHsN8U3NpKdtNXibg2Vz2sHc"
       }
     },
     {
@@ -58,7 +58,7 @@
       "http": {
         "method": "GET",
         "path": "/api/sdi12/probe-profiles",
-        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMywidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLXVua25vd24ifQ.EtcSgdrBJ9N_nuUFFfnsxZSwOggQLfWKW9zUa45epak"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTEwMDAzLCJ1c2VybmFtZSI6InNkaTEyLXByb2ZpbGUtdW5rbm93biJ9.DxUJ3bxMrx85ikgqQo1YdYIXOOjVf6FmnIldc_VNuDc"
       }
     },
     {
@@ -66,7 +66,7 @@
       "http": {
         "method": "GET",
         "path": "/api/sdi12/probe-profiles",
-        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMSwidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLW90aGVyIn0.wIIWOPlRRrct2rwJ9Z1BMQtsdR-__CEXQloyKhKPScI"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTEwMDAxLCJ1c2VybmFtZSI6InNkaTEyLXByb2ZpbGUtb3RoZXIifQ.e3zTvToR3yVcj5gF_lxb6KhGRbDXMQ_EQ6nHcqfk6p4"
       }
     },
     {
@@ -74,7 +74,7 @@
       "http": {
         "method": "GET",
         "path": "/api/SDI12/Probe-Profiles/?unused=1",
-        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMSwidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLXZpZXdlciJ9.vmdh_6vLBOjc7BSqmuLcFk_lCt1m6rqVseFN272-zmA"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTEwMDAxLCJ1c2VybmFtZSI6InNkaTEyLXByb2ZpbGUtdmlld2VyIn0.deEX3Rqy9_tDet72XboGKKWbwcvJ7vuVZAUp1VV9P0Y"
       }
     },
     {
@@ -82,7 +82,7 @@
       "http": {
         "method": "HEAD",
         "path": "/api/sdi12/probe-profiles",
-        "auth": "Bearer eyJ1c2VySWQiOjkxMDAwMSwidXNlcm5hbWUiOiJzZGkxMi1wcm9maWxlLXZpZXdlciJ9.vmdh_6vLBOjc7BSqmuLcFk_lCt1m6rqVseFN272-zmA"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6OTEwMDAxLCJ1c2VybmFtZSI6InNkaTEyLXByb2ZpbGUtdmlld2VyIn0.deEX3Rqy9_tDet72XboGKKWbwcvJ7vuVZAUp1VV9P0Y"
       }
     },
     {

@@ -1,0 +1,521 @@
+{
+  "scenarios": [
+    {
+      "name": "linked",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-29',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h",
+        "INSERT INTO sync_link_state(peer_node,linked,updated_at) VALUES('cloud',1,'2026-03-30T12:00:00.000Z')"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        [],
+        [],
+        [
+          "UPDATE weather_provider_hours SET et0_mm=0.2 WHERE hour_start='2026-03-29T01:00:00Z'"
+        ],
+        [
+          "UPDATE irrigation_zones SET latitude=NULL,longitude=NULL"
+        ]
+      ],
+      "responses": {}
+    },
+    {
+      "name": "unlinked",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('meteoswiss:46.00:8.00','meteoswiss',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'meteoswiss:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-29',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h",
+        "INSERT INTO sync_link_state(peer_node,linked,updated_at) VALUES('cloud',0,'2026-03-30T12:00:00.000Z')"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        [],
+        [],
+        [
+          "UPDATE weather_provider_hours SET et0_mm=0.2 WHERE hour_start='2026-03-29T01:00:00Z'"
+        ],
+        [
+          "UPDATE irrigation_zones SET latitude=NULL,longitude=NULL"
+        ]
+      ],
+      "responses": {},
+      "deploymentDefault": "meteoswiss"
+    },
+    {
+      "name": "no-uuid",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'open_meteo',NULL,'tomato','development','2026-03-29')",
+        "UPDATE irrigation_zones SET zone_uuid=NULL WHERE id=1",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-29',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h",
+        "INSERT INTO sync_link_state(peer_node,linked,updated_at) VALUES('cloud',1,'2026-03-30T12:00:00.000Z')"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        [],
+        [],
+        [
+          "UPDATE weather_provider_hours SET et0_mm=0.2 WHERE hour_start='2026-03-29T01:00:00Z'"
+        ],
+        [
+          "UPDATE irrigation_zones SET latitude=NULL,longitude=NULL"
+        ]
+      ],
+      "responses": {},
+      "deploymentDefault": "meteoswiss"
+    },
+    {
+      "name": "spring",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'Europe/Zurich',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<23)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-28T23:00:00Z',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "autumn",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'Europe/Zurich',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<25)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-10-24T22:00:00Z',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h"
+      ],
+      "ticks": [
+        "2026-10-26T12:00:00.000Z"
+      ],
+      "before": [
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "shared",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(2,'zone 2',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000002','tomato','development','2026-03-29')",
+        "INSERT INTO devices(deveui,name,type_id,created_at,updated_at) VALUES('A840410000000001','station','SENSECAP_S2120','2026-01-01','2026-01-01')",
+        "INSERT INTO weather_station_zones(deveui,zone_id) VALUES('A840410000000001',1)",
+        "INSERT INTO weather_station_zones(deveui,zone_id) VALUES('A840410000000001',2)",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<72)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-29',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<2)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-30T12:00:00Z',(i/2)||' hours',((i%2)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T13:00:00.000Z"
+      ],
+      "before": [
+        [],
+        [],
+        [
+          "UPDATE device_data SET rain_mm_delta=0 WHERE id=1"
+        ],
+        [
+          "UPDATE device_data SET light_lux=NULL"
+        ],
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "rollback",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(2,'zone 2',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000002','tomato','development','2026-03-29')",
+        "INSERT INTO devices(deveui,name,type_id,created_at,updated_at) VALUES('A840410000000001','station','SENSECAP_S2120','2026-01-01','2026-01-01')",
+        "INSERT INTO weather_station_zones(deveui,zone_id) VALUES('A840410000000001',1)",
+        "INSERT INTO weather_station_zones(deveui,zone_id) VALUES('A840410000000001',2)",
+        "INSERT INTO devices(deveui,name,type_id,created_at,updated_at) VALUES('A840410000000002','station','SENSECAP_S2120','2026-01-01','2026-01-01')",
+        "INSERT INTO weather_station_zones(deveui,zone_id) VALUES('A840410000000002',2)",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<6)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-29',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<6)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000002',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-29',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "CREATE TRIGGER reject BEFORE INSERT ON weather_station_hours WHEN NEW.deveui='A840410000000001' AND NEW.hour_start='2026-03-29T01:00:00Z' BEGIN SELECT RAISE(ABORT,'fixture rejection'); END"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        [],
+        [
+          "DROP TRIGGER reject"
+        ]
+      ],
+      "responses": {}
+    },
+    {
+      "name": "boundaries",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(2,'zone 2',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000002','tomato','development','2026-03-29')",
+        "INSERT INTO devices(deveui,name,type_id,created_at,updated_at) VALUES('A840410000000001','station','SENSECAP_S2120','2026-01-01','2026-01-01')",
+        "INSERT INTO weather_station_zones(deveui,zone_id) VALUES('A840410000000001',1)",
+        "INSERT INTO weather_station_zones(deveui,zone_id) VALUES('A840410000000001',2)",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<3)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-23T11:00:00Z',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<3)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-23T12:00:00Z',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<3)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-23T13:00:00Z',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<3)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-28T11:00:00Z',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<3)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-28T12:00:00Z',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<3)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-28T13:00:00Z',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<3)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-30T11:00:00Z',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<3)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-30T12:00:00Z',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-26T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        [],
+        [],
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "stages",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<48)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-28',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-31T12:00:00.000Z"
+      ],
+      "before": [
+        [],
+        [
+          "UPDATE irrigation_zones SET phenological_stage='initial'",
+          "UPDATE weather_provider_hours SET et0_mm=0.2"
+        ]
+      ],
+      "responses": {}
+    },
+    {
+      "name": "gap-7",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-23',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "gap-8",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-22',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "gap-91",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2025-12-29',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "gap-92",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2025-12-28',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "gap-93",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2025-12-27',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "swiss-missing-and-mixed",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'meteoswiss','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('meteoswiss:46.00:8.00','meteoswiss',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'meteoswiss:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-29',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        [
+          "UPDATE weather_provider_hours SET station_id=NULL WHERE hour_start='2026-03-29T01:00:00Z'"
+        ],
+        [
+          "UPDATE weather_provider_hours SET station_id='ZRH' WHERE station_id IS NULL"
+        ]
+      ],
+      "responses": {}
+    },
+    {
+      "name": "bad-zone",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'Bad/Timezone',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-29',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "day-rollback",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(2,'zone 2',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000002','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-29',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h",
+        "CREATE TRIGGER reject BEFORE INSERT ON zone_daily_agronomy WHEN NEW.zone_id=1 BEGIN SELECT RAISE(ABORT,'fixture rejection'); END"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        [],
+        [
+          "DROP TRIGGER reject"
+        ]
+      ],
+      "responses": {}
+    },
+    {
+      "name": "day-40-41",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<48)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-05-07',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h"
+      ],
+      "ticks": [
+        "2026-05-09T12:00:00.000Z"
+      ],
+      "before": [
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "fao-before-provider",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(2,'zone 2',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000002','tomato','development','2026-03-29')",
+        "INSERT INTO devices(deveui,name,type_id,created_at,updated_at) VALUES('A840410000000001','station','SENSECAP_S2120','2026-01-01','2026-01-01')",
+        "INSERT INTO weather_station_zones(deveui,zone_id) VALUES('A840410000000001',1)",
+        "INSERT INTO weather_station_zones(deveui,zone_id) VALUES('A840410000000001',2)",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<72)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-29',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-29',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h",
+        "UPDATE device_data SET light_lux=42000 WHERE substr(recorded_at,12,2) BETWEEN '06' AND '17'"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        [],
+        [
+          "UPDATE device_data SET light_lux=0"
+        ],
+        [
+          "DELETE FROM weather_provider_hours"
+        ]
+      ],
+      "responses": {}
+    },
+    {
+      "name": "retraction",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-29',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h",
+        "INSERT INTO sync_link_state(peer_node,linked,updated_at) VALUES('cloud',1,'2026-03-30T12:00:00.000Z')"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-29T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        [],
+        [],
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "stage-invalid",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<24)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-29',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h",
+        "UPDATE irrigation_zones SET stage_started_on='2026-02-30'"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "pending",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO weather_locations(location_key,provider,latitude,longitude) VALUES('open_meteo:46.00:8.00','open_meteo',46,8)",
+        "WITH RECURSIVE h(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM h WHERE i+1<23)\nINSERT INTO weather_provider_hours(location_key,hour_start,et0_mm,station_id,fetched_at)\nSELECT 'open_meteo:46.00:8.00',strftime('%Y-%m-%dT%H:00:00Z','2026-03-29',i||' hours'),0.1,'BER','2026-03-30T12:00:00.000Z' FROM h"
+      ],
+      "ticks": [
+        "2026-03-30T02:00:00.000Z",
+        "2026-03-30T03:00:00.000Z"
+      ],
+      "before": [
+        [],
+        []
+      ],
+      "responses": {}
+    },
+    {
+      "name": "altitude",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO devices(deveui,name,type_id,created_at,updated_at) VALUES('A840410000000001','station','SENSECAP_S2120','2026-01-01','2026-01-01')",
+        "INSERT INTO weather_station_zones(deveui,zone_id) VALUES('A840410000000001',1)",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<72)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-29',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "UPDATE device_data SET light_lux=42000 WHERE substr(recorded_at,12,2) BETWEEN '06' AND '17'",
+        "UPDATE irrigation_zones SET gateway_device_eui='0016C001F1000001'",
+        "INSERT INTO gateway_locations(gateway_device_eui,altitude_m,updated_at) VALUES('0016C001F1000001',2800,'2026-03-30T12:00:00.000Z')"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        [],
+        [
+          "UPDATE gateway_locations SET altitude_m=NULL"
+        ]
+      ],
+      "responses": {}
+    },
+    {
+      "name": "station-tie",
+      "sql": [
+        "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account');",
+        "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,zone_uuid,crop_type,phenological_stage,stage_started_on) VALUES(1,'zone 1',1,'UTC',46,8,'auto','00000000-0000-4000-8000-000000000001','tomato','development','2026-03-29')",
+        "INSERT INTO devices(deveui,name,type_id,created_at,updated_at) VALUES('A840410000000001','station','SENSECAP_S2120','2026-01-01','2026-01-01')",
+        "INSERT INTO devices(deveui,name,type_id,created_at,updated_at) VALUES('A840410000000002','station','SENSECAP_S2120','2026-01-01','2026-01-01')",
+        "INSERT INTO weather_station_zones(deveui,zone_id) VALUES('A840410000000001',1)",
+        "INSERT INTO weather_station_zones(deveui,zone_id) VALUES('A840410000000002',1)",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<72)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000001',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-29',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i+1<72)\nINSERT INTO device_data(deveui,recorded_at,ambient_temperature,relative_humidity,wind_speed_mps,barometric_pressure_hpa,light_lux)\nSELECT 'A840410000000002',strftime('%Y-%m-%dT%H:%M:%fZ','2026-03-29',(i/3)||' hours',((i%3)*10)||' minutes'),CASE i%3 WHEN 0 THEN 10 WHEN 1 THEN 12 ELSE 17 END,60,2,980,119+i%3 FROM sample",
+        "UPDATE device_data SET light_lux=42000 WHERE substr(recorded_at,12,2) BETWEEN '06' AND '17'"
+      ],
+      "ticks": [
+        "2026-03-30T12:00:00.000Z",
+        "2026-03-30T12:00:00.000Z"
+      ],
+      "before": [
+        [],
+        [
+          "UPDATE device_data SET light_lux=0 WHERE deveui='A840410000000001'"
+        ]
+      ],
+      "responses": {}
+    }
+  ]
+}

@@ -18,5 +18,6 @@
   "journal-v2-replication": { "node-red": "journal-v2-replication-tick", "cadence": "30 s" },
   "sdi12-recipe-poll-inject": { "node-red": "sdi12-recipe-poll-inject", "cadence": "60 s" },
   "sdi12-archive-retention-tick": { "node-red": "sdi12-archive-retention-tick", "cadence": "60 s" },
-  "support-delivery-tick": { "node-red": "support-delivery-tick", "cadence": "300 s" }
+  "support-delivery-tick": { "node-red": "support-delivery-tick", "cadence": "300 s" },
+  "weather-provider-tick": { "node-red": "weather-provider-tick", "cadence": "1800 s" }
 }

@@ -181,11 +181,12 @@ async function main() {
   if (process.argv[2] === '--child') return child(...process.argv.slice(3));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x1-native-results-'));
   const capture = process.argv.includes('--capture-topology');
-  const oracleFile = path.join(__dirname, 'fixtures/daily-scheduler/native-topology-expected-' + version + '.json');
+  // One golden per oracle: both pinned runtimes must produce the same observations.
+  const oracleFile = path.join(__dirname, 'fixtures/daily-scheduler/native-topology-expected.json');
   const { verifyFrozen, createExclusive } = require('./lib/daily-scheduler-oracles');
   verifyFrozen(); if(capture) assert.ok(!fs.existsSync(oracleFile), 'native oracle is write-once');
   const oracle = capture ? {} : JSON.parse(fs.readFileSync(oracleFile));
-  const priorPorts = JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/daily-scheduler/native-expected-'+version+'.json')));
+  const priorPorts = JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/daily-scheduler/native-expected.json')));
   const negative = process.argv.includes('--negative-extra-port') ? 'extra-port' : process.argv.includes('--negative-duplicate-send') ? 'duplicate' : process.argv.includes('--negative-scheduler-catch-wire') ? 'scheduler-catch-wire' : '';
   const profileStates=PROFILES.map(p=>flowState(JSON.parse(fs.readFileSync(path.join(ROOT,'conf',p,'files/usr/share/flows.json')))));
   assert.equal(new Set(profileStates).size,1,'profiles must share integration state');

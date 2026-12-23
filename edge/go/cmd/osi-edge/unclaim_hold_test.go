@@ -182,17 +182,18 @@ func unclaimContended(t *testing.T, r *unclaimHoldRun, hold func(key string, ans
 }
 
 // unclaimHoldWant: the cleanup is final, the cancel came first and flushed
-// once, and all seven clears were sent after it and stayed sent.
+// once, and the removal (#877: the scheduler deactivate, then the seven
+// clears) was sent after it and stayed sent.
 func unclaimHoldWant(t *testing.T, r *unclaimHoldRun, cleanup jsvalue.Value, calls []string) {
 	t.Helper()
 	t.Logf("valve_cleanup %s", jwrJSON(t, cleanup))
 	t.Logf("radio calls %q", calls)
 	pushes := jwrDB(t, r.b, "SELECT IFNULL(group_concat(state||':'||n),'none') FROM (SELECT state, count(*) n FROM valve_schedule_pushes WHERE device_eui=? GROUP BY state ORDER BY state)", membershipValve)
 	t.Logf("pushes %s; readiness %s", pushes, jwrDB(t, r.b, stockReadiness))
-	if !cleanup.Get("final").Truthy() || cleanup.Get("clearing_downlinks_sent").Num != 7 || !cleanup.Get("whole_queue_flushed").Truthy() {
-		t.Errorf("cleanup not final with seven clears after a flush")
+	if !cleanup.Get("final").Truthy() || cleanup.Get("clearing_downlinks_sent").Num != 8 || !cleanup.Get("whole_queue_flushed").Truthy() {
+		t.Errorf("cleanup not final with eight removal frames after a flush")
 	}
-	if got, want := strings.Join(calls, ","), strings.Join(stockClearList(true), ","); got != want {
+	if got, want := strings.Join(calls, ","), strings.Join(stockRemovalList(true), ","); got != want {
 		t.Errorf("radio calls differ from the uncontended order")
 	}
 	if strings.Contains(pushes, "FAILED") {

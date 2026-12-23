@@ -46,7 +46,7 @@ function refuse(type) {
 // an authorization refusal raised inside the write transaction (401 or 403,
 // only when the ROLLBACK succeeded).
 async function resetLocalPassword(options) {
-  const { db, scope, bcrypt, auth, actor, userUuid, body, now, node } = options;
+  const { db, scope, bcrypt, auth, actor, userUuid, body, node } = options;
   const password = String(body.password || body.temporary_password || '');
   if (password.length < 6) {
     throw Object.assign(new Error('Password must be at least 6 characters'), { statusCode: 400 });
@@ -72,7 +72,7 @@ async function resetLocalPassword(options) {
       if (target !== 'local') return target;
       await tx.run(
         "UPDATE users SET password_hash=?,updated_at=?,sync_version=sync_version+1 WHERE user_uuid=? AND auth_mode='local'",
-        [passwordHash, now, userUuid]
+        [passwordHash, new Date().toISOString(), userUuid]
       );
       const counted = await tx.get('SELECT changes() AS n');
       const n = counted ? counted.n : undefined;
@@ -183,12 +183,12 @@ function newPasswordProblem(newPassword, password, stored, bcrypt) {
 }
 
 async function storeNewPassword(db, options) {
-  const { user, bcrypt, newPassword, now } = options;
+  const { user, bcrypt, newPassword } = options;
   const passwordHash = bcrypt.hashSync(newPassword, LOCAL_HASH_COST);
   await db.transaction(async function(tx) {
     await tx.run(
       "UPDATE users SET password_hash=?,updated_at=?,sync_version=sync_version+1 WHERE id=? AND auth_mode<>'server' AND password_hash=?",
-      [passwordHash, now, user.id, user.password_hash]
+      [passwordHash, new Date().toISOString(), user.id, user.password_hash]
     );
     const n = await changedRows(tx);
     if (n === 0) {
@@ -230,7 +230,7 @@ async function rehashStoredValue(db, options) {
   await db.transaction(async function(tx) {
     await tx.run(
       "UPDATE users SET password_hash=?,updated_at=? WHERE id=? AND auth_mode<>'server' AND password_hash=?",
-      [passwordHash, now, user.id, user.password_hash]
+      [passwordHash, new Date().toISOString(), user.id, user.password_hash]
     );
     const n = await changedRows(tx);
     if (n === 0) throw Object.assign(new Error('rehash matched 0 rows'), { staleCredential: true });

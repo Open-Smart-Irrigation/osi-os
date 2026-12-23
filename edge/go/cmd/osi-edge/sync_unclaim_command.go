@@ -100,9 +100,15 @@ func (c unclaimCommand) cleanup(mutation jsvalue.Value, refusal string) jsvalue.
 	case jsvalue.Upper(mutation.Get("device").Get("type_id").MustString()) != valveType:
 		reason, mayHold = str("not_a_valve"), jsvalue.Bool(false)
 	default:
-		attempted, final = true, mutation.Get("replayed").Truthy()
+		// #877: a preserved pending removal is still clearing_scheduled,
+		// and no cancel follows its commit.
+		preserved := mutation.Get("preservedRemoval").Truthy()
+		attempted, final = true, mutation.Get("replayed").Truthy() || preserved
 		count = zoneFallback(mutation.Get("schedules_cleared"), jsvalue.Num(0))
 		outcome = "no_plan_to_clear"
+		if preserved {
+			outcome, mayHold = "clearing_scheduled", jsvalue.Bool(true)
+		}
 		for _, clear := range mutation.Get("clears").List {
 			if upperTrim(clear.Get("device_eui").MustString()) == c.eui {
 				outcome, mayHold = "clearing_scheduled", jsvalue.Bool(true)
@@ -142,7 +148,7 @@ func (c unclaimCommand) commit(ctx context.Context, b *backend, held map[string]
 			if outcome := cleanup.Get("outcome").MustString(); outcome != "not_applicable" {
 				raw.Set(p("reason", jsvalue.Str("valve_cleanup_"+outcome)))
 			}
-			if !v.Get("replayed").Truthy() {
+			if !v.Get("replayed").Truthy() && !v.Get("preservedRemoval").Truthy() {
 				mutation = v
 			}
 			return nil

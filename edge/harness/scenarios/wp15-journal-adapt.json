@@ -11,7 +11,7 @@
       "http": {
         "method": "GET",
         "path": "/api/journal/export.adapt.json",
-        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.xC6yWNTfSXL800zQDTHv3lcRJUxNG09xiQyc-yTsJPs"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTQwMSwidXNlcm5hbWUiOiJmaXh0dXJlLWFkYXB0LW93bmVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.MwG7zZWXfz21XBF1dcETTjo1hl575ZzeXJbvX0beFnQ"
       }
     },
     {
@@ -19,7 +19,7 @@
       "http": {
         "method": "GET",
         "path": "/api/journal/export.adapt.json",
-        "auth": "Bearer eyJ1c2VySWQiOjU0MDIsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1kaXNhYmxlZCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.G2XdULmfvSqCc5cqDGwILLQhmoNWjV3ze0bo7mDePbc"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTQwMiwidXNlcm5hbWUiOiJmaXh0dXJlLWFkYXB0LWRpc2FibGVkIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.3NfC1BgEj8aYai6Bahpg_a9Hc7HyMn7wa7Ij9DEMYEQ"
       }
     },
     {
@@ -27,7 +27,7 @@
       "http": {
         "method": "GET",
         "path": "/api/journal/export.adapt.json?status=invalid&limit=0&cursor=malformed&zone_uuid=x",
-        "auth": "Bearer eyJ1c2VySWQiOjU0MDIsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1kaXNhYmxlZCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.G2XdULmfvSqCc5cqDGwILLQhmoNWjV3ze0bo7mDePbc"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTQwMiwidXNlcm5hbWUiOiJmaXh0dXJlLWFkYXB0LWRpc2FibGVkIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.3NfC1BgEj8aYai6Bahpg_a9Hc7HyMn7wa7Ij9DEMYEQ"
       }
     },
     {
@@ -66,7 +66,7 @@
       "http": {
         "method": "GET",
         "path": "/api/journal/export.adapt.json",
-        "auth": "Bearer eyJ1c2VySWQiOjU0OTksInVzZXJuYW1lIjoiZml4dHVyZS1uby11c2VyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.jwDRBQhFaDksXzxoUsx1gHOdNHTrsRUbJN0jz9YTMDY"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTQ5OSwidXNlcm5hbWUiOiJmaXh0dXJlLW5vLXVzZXIiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.03FY7QhCp5qcbNgKv7ttmW9MTXDI6cuvl9mSCCAAZOo"
       }
     },
     {
@@ -74,7 +74,7 @@
       "http": {
         "method": "GET",
         "path": "/api/journal/export.adapt.json",
-        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1kaXNhYmxlZCIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.D6rU-zd6ClKaO5FJ3eDqGHX-Ma14zMlvNkXRRkuNMRs"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTQwMSwidXNlcm5hbWUiOiJmaXh0dXJlLWFkYXB0LWRpc2FibGVkIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.1Qe_IRCWS9j8GIWwbxkz5Aa9hKY5bt_69dT1L49yVEE"
       }
     },
     {
@@ -82,7 +82,7 @@
       "http": {
         "method": "GET",
         "path": "/api/journal/export.adapt.json",
-        "auth": "Bearer eyJ1c2VySWQiOjU0MDMsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1uby11dWlkIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ._FLCUZPnC2h0jeuAhSwr978AmKTAA5xl8mJ6-6yJv28"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTQwMywidXNlcm5hbWUiOiJmaXh0dXJlLWFkYXB0LW5vLXV1aWQiLCJleHAiOjQxMDI0NDQ4MDAwMDB9.kCjTXf2cvIxowYgb7PwO3Cijf1pDrooLmqsxWdbZ_e8"
       }
     },
     {
@@ -90,7 +90,7 @@
       "http": {
         "method": "GET",
         "path": "/api/journal/export.adapt.json",
-        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMCwibXVzdENoYW5nZVBhc3N3b3JkIjp0cnVlfQ.CkvBVjk0rEDYOJNVxihG6AlNlRKljuKboaRnqYIjUtE"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTQwMSwidXNlcm5hbWUiOiJmaXh0dXJlLWFkYXB0LW93bmVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwLCJtdXN0Q2hhbmdlUGFzc3dvcmQiOnRydWV9.WD8-HMjU8pfZ4LF9dK3dM88yX-HtHIi3wyXSYzJeFC8"
       }
     },
     {
@@ -98,7 +98,7 @@
       "http": {
         "method": "HEAD",
         "path": "/api/journal/export.adapt.json",
-        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.xC6yWNTfSXL800zQDTHv3lcRJUxNG09xiQyc-yTsJPs"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTQwMSwidXNlcm5hbWUiOiJmaXh0dXJlLWFkYXB0LW93bmVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.MwG7zZWXfz21XBF1dcETTjo1hl575ZzeXJbvX0beFnQ"
       }
     },
     {
@@ -106,7 +106,7 @@
       "http": {
         "method": "GET",
         "path": "/api/Journal/Export.ADAPt.JSON",
-        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.xC6yWNTfSXL800zQDTHv3lcRJUxNG09xiQyc-yTsJPs"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTQwMSwidXNlcm5hbWUiOiJmaXh0dXJlLWFkYXB0LW93bmVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.MwG7zZWXfz21XBF1dcETTjo1hl575ZzeXJbvX0beFnQ"
       }
     },
     {
@@ -114,7 +114,7 @@
       "http": {
         "method": "GET",
         "path": "/api/journal/export.adapt.json/",
-        "auth": "Bearer eyJ1c2VySWQiOjU0MDEsInVzZXJuYW1lIjoiZml4dHVyZS1hZGFwdC1vd25lciIsImV4cCI6NDEwMjQ0NDgwMDAwMH0.xC6yWNTfSXL800zQDTHv3lcRJUxNG09xiQyc-yTsJPs"
+        "auth": "Bearer eyJpYXQiOjQxMDI0NDQ4MDAwMDAsInVzZXJJZCI6NTQwMSwidXNlcm5hbWUiOiJmaXh0dXJlLWFkYXB0LW93bmVyIiwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.MwG7zZWXfz21XBF1dcETTjo1hl575ZzeXJbvX0beFnQ"
       }
     }
   ]

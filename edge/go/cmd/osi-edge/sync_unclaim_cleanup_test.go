@@ -114,10 +114,11 @@ func TestSyncUnclaimCleanupNoPlan(t *testing.T) {
 		_, _ = cancel(eui)
 		return jwoTestParse(t, `{"state":"already_running","results":[{"outcome":"already_running","expected_close_at":"12:30"},{"outcome":"ignored","expected_close_at":"13:30"},{"outcome":"already_running","expected_close_at":"12:10"}]}`), nil
 	}
-	ack := h.runCleanup(unclaimValve, "cancel,ack")
-	jwrWant(t, ack, `"valve_cleanup_no_plan_to_clear: open_running: closes by itself at 12:30"`, "reason")
-	jwrWant(t, ack, "null", "valveCleanup", "may_still_hold_plan")
-	jwrWant(t, ack, "false", "valveCleanup", "whole_queue_flushed")
+	// #877: no stored schedule still sends the scheduler deactivate.
+	ack := h.runCleanup(unclaimValve, "cancel,"+membershipValve+",ack")
+	jwrWant(t, ack, `"valve_cleanup_clearing_scheduled: open_running: closes by itself at 12:30"`, "reason")
+	jwrWant(t, ack, "true", "valveCleanup", "may_still_hold_plan")
+	jwrWant(t, ack, "true", "valveCleanup", "whole_queue_flushed")
 	jwrWant(t, ack, "true", "valveCleanup", "final")
 	h.check(cleanupMarker, rainJSON(ack))
 }
@@ -157,7 +158,7 @@ func TestSyncUnclaimCleanupDelivery(t *testing.T) {
 			}
 			return v, err
 		}
-		ack := h.runCleanup(unclaimValve, "cancel,ack")
+		ack := h.runCleanup(unclaimValve, "cancel,"+membershipValve+",ack")
 		h.check(cleanupMarker, rainJSON(ack))
 		jwrWant(t, ack, "true", "valveCleanup", "final")
 		if missing {
@@ -223,6 +224,9 @@ func TestSyncUnclaimCleanupMatrix(t *testing.T) {
 		{`{"state":"handed_off"}`, `[{"transport_uncertain":true},{"sent":2,"flush":{"skipped":true,"phase":"busy","ok":true}},{"device_eui":"a840410000000001","sent":3}]`, "clear_waits_for: busy; queued_open_may_have_been_sent", "false", "5"},
 		{`{"state":"not_attempted","error":"transport_unavailable"}`, `[{"flush":{"ok":true}}]`, "in_flight_cancel_not_attempted: transport_unavailable", "true", "0"},
 		{`{"state":"uncertain","whole_queue_flushed":true}`, `[{"flush":{"skipped":true}}]`, "clear_waits_for: owner; in_flight_cancel_uncertain", "true", "0"},
+		// #877: no client config: nothing attempted, the clear stays pending.
+		{`{"state":"not_attempted","error":"transport_unavailable"}`, `[{"sent":0,"attempted":0,"pending":true,"reason":"transport_unavailable","readiness":{"state":"PENDING","reason":"awaiting_clear_ack"}}]`,
+			"clear_send_pending: transport_unavailable; in_flight_cancel_not_attempted: transport_unavailable", "false", "0"},
 	} {
 		got := finalUnclaimAck(prior, jwoTestParse(t, tc.flight), jwoTestParse(t, tc.results).List)
 		jwrWant(t, got, fmt.Sprintf("%q", tc.note), "valveCleanup", "reason")

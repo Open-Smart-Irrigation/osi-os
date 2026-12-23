@@ -15,8 +15,8 @@
 ## Checklist
 
 - [ ] Issue/claim **re-verified against current `main`** before work started
-- [ ] Risk class (playbook §2): plan + review live in `docs/superpowers/plans/`
-- [ ] Tests exist that **fail without this change** (TDD or regression pins)
+- [ ] Risk-class plans and reviews were committed during the work and archived on completion unless the retention rules in playbook §8 apply.
+- [ ] Every behaviour change has reproducible before-and-after proof in this PR. I kept the tests required by playbook §2 and removed disposable repros.
 - [ ] All gates green, **re-run by someone/something other than the author**
       (`verify-sync-flow.js`, migration verifiers, GUI typecheck + test:unit + build — as applicable)
 - [ ] bcm2712 payload changes mirrored **byte-identically** to bcm2709

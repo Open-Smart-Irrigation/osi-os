@@ -1,12 +1,12 @@
 {
   "schema": "osi-node-inventory-gaps/2",
-  "version": 15,
+  "version": 17,
   "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
   "pins": {
     "node": {
       "repo": "osi-os",
       "branch": "main",
-      "commit": "de8abaa01c6bae12f8f4c4ce1e9cb9fcb5ba0daf",
+      "commit": "f7466016a152bf9a673db96751146d0083ed000c",
       "path": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json",
       "blob": "30869103903d84d2b872883557db6fbee2d05495",
       "sha256": "8867690a1cda7bd116e12eb66920048cdccc96448d40fc723b1d687ce0154d1f",
@@ -176,7 +176,7 @@
           "effect": "osiHealth.registerStartup() counts start-ups for crash-loop detection and marks a crash loop",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:100",
+              "at": "edge/go/cmd/osi-edge/main.go:107",
               "text": "defer productionCrashLoop.arm(ctx, b.testHooks)()"
             },
             {
@@ -218,7 +218,7 @@
           "effect": "Process Data to Build SQL INSERT: stores Kiwi and Clover uplinks",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:119",
+              "at": "edge/go/cmd/osi-edge/main.go:140",
               "text": "b.ingest.Handle(\"kiwi\","
             }
           ]
@@ -233,7 +233,7 @@
               "text": "registerUplink(\"strega\", (*backend).ingestSTREGA)"
             },
             {
-              "at": "edge/go/cmd/osi-edge/main.go:138",
+              "at": "edge/go/cmd/osi-edge/main.go:162",
               "text": "b.ingest.HandleDeferred(valveUplink.name,"
             }
           ]
@@ -255,7 +255,7 @@
           "effect": "Capture Radio Observations: stores the radio metadata of every uplink",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:135",
+              "at": "edge/go/cmd/osi-edge/main.go:159",
               "text": "b.ingest.Handle(\"radio\","
             }
           ]
@@ -277,7 +277,7 @@
           "effect": "Build Telemetry, account guard, Telemetry to Cloud (devices/<eui>/telemetry) for Kiwi-like profiles; Go publishes only once linked (b.cloud, kiwi_telemetry.go:15)",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:136",
+              "at": "edge/go/cmd/osi-edge/main.go:160",
               "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
             }
           ]
@@ -288,7 +288,7 @@
           "effect": "Build Telemetry sends DRAGINO_SDI12 readings without WATERMARK values to devices/<eui>/telemetry. Go requires the MQTT password and no pending account or identity work.",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:142",
+              "at": "edge/go/cmd/osi-edge/main.go:160",
               "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
             },
             {
@@ -303,7 +303,7 @@
           "effect": "Build Telemetry publishes STREGA_VALVE uplinks (state, battery, environment, alarms) to devices/<eui>/telemetry",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:150",
+              "at": "edge/go/cmd/osi-edge/main.go:160",
               "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
             },
             {
@@ -318,7 +318,7 @@
           "effect": "Build Telemetry publishes LSN50 uplinks with dendrometer and Chameleon fields to devices/<eui>/telemetry, excluding LSN50 fPort 11 and unread Chameleon IM6 V3 frames",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:150",
+              "at": "edge/go/cmd/osi-edge/main.go:160",
               "text": "b.ingest.HandleOnReceipt(\"kiwi telemetry\", b.publishKiwiTelemetry)"
             },
             {
@@ -338,7 +338,7 @@
           "effect": "Decode LSN50, Read Device Config, Apply Config, LSN50 Normalize + Write: stores LSN50 uplinks and their unknown_channel dead letters",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:134",
+              "at": "edge/go/cmd/osi-edge/main.go:144",
               "text": "b.ingest.Handle(\"lsn50\", func(ctx context.Context, u ingest.Uplink) error { return lsn50.handle(b, ctx, u) })"
             },
             {
@@ -353,7 +353,7 @@
           "effect": "Insert Chameleon Reading: the raw Chameleon mirror row",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:134",
+              "at": "edge/go/cmd/osi-edge/main.go:144",
               "text": "b.ingest.Handle(\"lsn50\", func(ctx context.Context, u ingest.Uplink) error { return lsn50.handle(b, ctx, u) })"
             },
             {
@@ -368,7 +368,7 @@
           "effect": "WATERMARK Ingest (watermark-helper) and its cloud telemetry through the account guard to Telemetry to Cloud",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:136",
+              "at": "edge/go/cmd/osi-edge/main.go:146",
               "text": "b.ingest.Handle(\"watermark\","
             },
             {
@@ -392,7 +392,7 @@
           "effect": "Ingest S2120: stores SenseCAP S2120 weather station uplinks",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:120",
+              "at": "edge/go/cmd/osi-edge/main.go:141",
               "text": "b.ingest.Handle(\"s2120\","
             }
           ]
@@ -408,7 +408,7 @@
           "effect": "Ingest LoRain: stores LoRain rain observations",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:121",
+              "at": "edge/go/cmd/osi-edge/main.go:142",
               "text": "b.ingest.Handle(\"lorain\","
             }
           ]
@@ -430,7 +430,7 @@
           "effect": "UC512 Normalize + Write: stores Milesight UC512 uplinks through device-writer",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:138",
+              "at": "edge/go/cmd/osi-edge/main.go:148",
               "text": "b.ingest.Handle(\"uc512\","
             },
             {
@@ -450,7 +450,7 @@
           "effect": "SDI12 Gate + Decode, Read SDI12 Config, SDI12 Normalize + Write: stores SDI-12 readings",
           "go": [
             {
-              "at": "edge/go/cmd/osi-edge/main.go:127",
+              "at": "edge/go/cmd/osi-edge/main.go:151",
               "text": "b.ingest.Handle(\"sdi12\","
             }
           ]
@@ -599,15 +599,6 @@
       "source": "flows.json#auth-options-http (Authentication)",
       "reason": "no Go OPTIONS registration for this path; Go ServeHTTP answers OPTIONS with an Allow header for any path that has another registered method (edge/go/cmd/osi-edge/http.go:177); whether that matches this Node-RED CORS node is not checked",
       "plan": "not an item of plan v2"
-    },
-    {
-      "id": "timer weather-provider-tick",
-      "family": "timer",
-      "category": "missing",
-      "node": "weather-provider-tick",
-      "source": "flows.json#weather-provider-tick (Dendrometer Analytics)",
-      "reason": "no production Go timer fires this inject (every 1800 s): no registerTimer or registerCalendarTimer of this name in stock Go at 2bd255ff6 and no edge/harness/timers.json entry maps one to it",
-      "plan": "item 11: support delivery timer, weather provider tick"
     },
     {
       "id": "timer journal-v2-replication-tick",

@@ -16,7 +16,7 @@
     "method": "GET",
     "path": "/api/me",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     }
    }
   },
@@ -26,7 +26,7 @@
     "method": "GET",
     "path": "/api/valves",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     }
    }
   },
@@ -36,7 +36,7 @@
     "method": "GET",
     "path": "/api/devices",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     }
    }
   },
@@ -46,7 +46,7 @@
     "method": "GET",
     "path": "/api/irrigation-zones",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     }
    }
   },
@@ -56,7 +56,7 @@
     "method": "POST",
     "path": "/api/valve/A8404100000080DC",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {
      "action": "CLOSE"
@@ -69,7 +69,7 @@
     "method": "POST",
     "path": "/api/valve/A8404100000080DC",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -83,7 +83,7 @@
     "method": "POST",
     "path": "/api/valve/A8404100000080DC/cancel",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {}
    }
@@ -94,7 +94,7 @@
     "method": "POST",
     "path": "/api/valves/A8404100000080DC/schedules",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {
      "kind": "WEEKLY",
@@ -110,7 +110,7 @@
     "method": "GET",
     "path": "/api/valves/A8404100000080DC/schedules",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     }
    }
   },
@@ -120,7 +120,7 @@
     "method": "POST",
     "path": "/api/valves/A8404100000080DC/plan/resend",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {}
    }
@@ -131,7 +131,7 @@
     "method": "PUT",
     "path": "/api/irrigation-zones/220/schedule",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {
      "enabled": true,
@@ -148,7 +148,7 @@
     "method": "PUT",
     "path": "/api/irrigation-zones/220/config",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {
      "cropType": "maize"
@@ -161,7 +161,7 @@
     "method": "PUT",
     "path": "/api/system/settings",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {
      "gatewayTimezone": "Europe/Zurich"
@@ -174,7 +174,7 @@
     "method": "PUT",
     "path": "/api/devices/A8404100000070DC/name",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {
      "name": "Renamed 220"
@@ -187,7 +187,7 @@
     "method": "POST",
     "path": "/api/devices",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {
      "deveui": "A8404100000090DC",
@@ -203,7 +203,7 @@
     "method": "PUT",
     "path": "/api/irrigation-zones/220/name",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {
      "name": "Zone renamed 220"
@@ -216,7 +216,7 @@
     "method": "POST",
     "path": "/api/irrigation-zones",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {
      "name": "Created by 220"
@@ -229,7 +229,7 @@
     "method": "POST",
     "path": "/api/valves/A8404100000080DC/schedules",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.2FMwCsDxdhIHaXgc41VtdtLcZKBVeM3vM56fjLOIDvo"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMCwidXNlcm5hbWUiOiJyNy1iYWQiLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.eSu7GKyedZzT2r1AlS8jdxbqZFSJKdDcmqAxVLkMHzU"
     },
     "body": {
      "kind": "ONCE",
@@ -252,7 +252,7 @@
     "method": "GET",
     "path": "/api/me",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMywidXNlcm5hbWUiOiJyNy1jb2wtYSIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.lhc3hFZeNrEeMjI1B-9DEVDVGb-p9odlIx8Xok3OBuA"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMywidXNlcm5hbWUiOiJyNy1jb2wtYSIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Dt6YY_rrUWGhj2QbVCz-sX8-r0w9AbVZwWrlHag7GrY"
     }
    }
   },
@@ -262,7 +262,7 @@
     "method": "POST",
     "path": "/api/valve/A8404100000080DE",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMywidXNlcm5hbWUiOiJyNy1jb2wtYSIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.lhc3hFZeNrEeMjI1B-9DEVDVGb-p9odlIx8Xok3OBuA"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMywidXNlcm5hbWUiOiJyNy1jb2wtYSIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Dt6YY_rrUWGhj2QbVCz-sX8-r0w9AbVZwWrlHag7GrY"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -276,7 +276,7 @@
     "method": "POST",
     "path": "/api/valves/A8404100000080DE/schedules",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMywidXNlcm5hbWUiOiJyNy1jb2wtYSIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.lhc3hFZeNrEeMjI1B-9DEVDVGb-p9odlIx8Xok3OBuA"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMywidXNlcm5hbWUiOiJyNy1jb2wtYSIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Dt6YY_rrUWGhj2QbVCz-sX8-r0w9AbVZwWrlHag7GrY"
     },
     "body": {
      "kind": "WEEKLY",
@@ -292,7 +292,7 @@
     "method": "POST",
     "path": "/api/irrigation-zones",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMywidXNlcm5hbWUiOiJyNy1jb2wtYSIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.lhc3hFZeNrEeMjI1B-9DEVDVGb-p9odlIx8Xok3OBuA"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMywidXNlcm5hbWUiOiJyNy1jb2wtYSIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Dt6YY_rrUWGhj2QbVCz-sX8-r0w9AbVZwWrlHag7GrY"
     },
     "body": {
      "name": "Created via col-a"
@@ -305,7 +305,7 @@
     "method": "PUT",
     "path": "/api/irrigation-zones/222/name",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMywidXNlcm5hbWUiOiJyNy1jb2wtYSIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.lhc3hFZeNrEeMjI1B-9DEVDVGb-p9odlIx8Xok3OBuA"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMywidXNlcm5hbWUiOiJyNy1jb2wtYSIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Dt6YY_rrUWGhj2QbVCz-sX8-r0w9AbVZwWrlHag7GrY"
     },
     "body": {
      "name": "Target A renamed"
@@ -318,7 +318,7 @@
     "method": "POST",
     "path": "/api/devices",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyMywidXNlcm5hbWUiOiJyNy1jb2wtYSIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.lhc3hFZeNrEeMjI1B-9DEVDVGb-p9odlIx8Xok3OBuA"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyMywidXNlcm5hbWUiOiJyNy1jb2wtYSIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.Dt6YY_rrUWGhj2QbVCz-sX8-r0w9AbVZwWrlHag7GrY"
     },
     "body": {
      "deveui": "A8404100000090DF",
@@ -335,7 +335,7 @@
     "method": "GET",
     "path": "/api/me",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyNSwidXNlcm5hbWUiOiJyNy1jb2wtYiIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.o1YcGmSLUYaXcfF96qwFdZNnDqo-QSF-JBzaKb4XD6A"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyNSwidXNlcm5hbWUiOiJyNy1jb2wtYiIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ._wFIgwJWfUKYPWXcjeHGTcLNdhO2q_NaaQ5mr9c0-tc"
     }
    }
   },
@@ -345,7 +345,7 @@
     "method": "POST",
     "path": "/api/valve/A8404100000080E0",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyNSwidXNlcm5hbWUiOiJyNy1jb2wtYiIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.o1YcGmSLUYaXcfF96qwFdZNnDqo-QSF-JBzaKb4XD6A"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyNSwidXNlcm5hbWUiOiJyNy1jb2wtYiIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ._wFIgwJWfUKYPWXcjeHGTcLNdhO2q_NaaQ5mr9c0-tc"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -359,7 +359,7 @@
     "method": "GET",
     "path": "/api/me",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyNywidXNlcm5hbWUiOiJyNy1jb2wtYyIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.f7ZUdb3OZTzNFcsYRC7TxyvjRmBFN8PpSEKBK7dmuEM"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyNywidXNlcm5hbWUiOiJyNy1jb2wtYyIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.WEfAHEBmc87DwGEdopgyvGRmCHTmtarPABuK6zT71aA"
     }
    }
   },
@@ -369,7 +369,7 @@
     "method": "POST",
     "path": "/api/valve/A8404100000080E2",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyNywidXNlcm5hbWUiOiJyNy1jb2wtYyIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.f7ZUdb3OZTzNFcsYRC7TxyvjRmBFN8PpSEKBK7dmuEM"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyNywidXNlcm5hbWUiOiJyNy1jb2wtYyIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.WEfAHEBmc87DwGEdopgyvGRmCHTmtarPABuK6zT71aA"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -383,7 +383,7 @@
     "method": "POST",
     "path": "/api/valve/A8404100000080E3",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyNywidXNlcm5hbWUiOiJyNy1jb2wtYyIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.f7ZUdb3OZTzNFcsYRC7TxyvjRmBFN8PpSEKBK7dmuEM"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyNywidXNlcm5hbWUiOiJyNy1jb2wtYyIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.WEfAHEBmc87DwGEdopgyvGRmCHTmtarPABuK6zT71aA"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -401,7 +401,7 @@
     "method": "GET",
     "path": "/api/me",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.7_vfc2ad6T9g-3vzlhCQfIK9JqD6c4lg30iUdgps7hQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.OxbGq2G_AlNjb4IY_QNojrKgDzE2qyVRu6BIpndITrQ"
     }
    }
   },
@@ -411,7 +411,7 @@
     "method": "GET",
     "path": "/api/valves",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.7_vfc2ad6T9g-3vzlhCQfIK9JqD6c4lg30iUdgps7hQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.OxbGq2G_AlNjb4IY_QNojrKgDzE2qyVRu6BIpndITrQ"
     }
    }
   },
@@ -421,7 +421,7 @@
     "method": "POST",
     "path": "/api/valve/A8404100000080E4",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.7_vfc2ad6T9g-3vzlhCQfIK9JqD6c4lg30iUdgps7hQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.OxbGq2G_AlNjb4IY_QNojrKgDzE2qyVRu6BIpndITrQ"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -435,7 +435,7 @@
     "method": "PUT",
     "path": "/api/irrigation-zones/228/schedule",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.7_vfc2ad6T9g-3vzlhCQfIK9JqD6c4lg30iUdgps7hQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.OxbGq2G_AlNjb4IY_QNojrKgDzE2qyVRu6BIpndITrQ"
     },
     "body": {
      "enabled": true,
@@ -452,7 +452,7 @@
     "method": "PUT",
     "path": "/api/irrigation-zones/228/config",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.7_vfc2ad6T9g-3vzlhCQfIK9JqD6c4lg30iUdgps7hQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.OxbGq2G_AlNjb4IY_QNojrKgDzE2qyVRu6BIpndITrQ"
     },
     "body": {
      "cropType": "maize"
@@ -465,7 +465,7 @@
     "method": "PUT",
     "path": "/api/irrigation-zones/228/name",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.7_vfc2ad6T9g-3vzlhCQfIK9JqD6c4lg30iUdgps7hQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.OxbGq2G_AlNjb4IY_QNojrKgDzE2qyVRu6BIpndITrQ"
     },
     "body": {
      "name": "Zone�"
@@ -478,7 +478,7 @@
     "method": "PUT",
     "path": "/api/devices/A8404100000080E4/name",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.7_vfc2ad6T9g-3vzlhCQfIK9JqD6c4lg30iUdgps7hQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.OxbGq2G_AlNjb4IY_QNojrKgDzE2qyVRu6BIpndITrQ"
     },
     "body": {
      "name": "Valve�"
@@ -491,7 +491,7 @@
     "method": "PUT",
     "path": "/api/devices/A8404100000080E4/name",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.7_vfc2ad6T9g-3vzlhCQfIK9JqD6c4lg30iUdgps7hQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.OxbGq2G_AlNjb4IY_QNojrKgDzE2qyVRu6BIpndITrQ"
     },
     "body": {
      "name": "Valve new"
@@ -504,7 +504,7 @@
     "method": "GET",
     "path": "/api/me",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyOSwidXNlcm5hbWUiOiJyNy1ncmFudGVlIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.uHKrQRyDNkTMKr3uC6vXNnp7hRclwH7rd6na06lITqc"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyOSwidXNlcm5hbWUiOiJyNy1ncmFudGVlIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tu4ehXA4dIjkexEcMPhAZJuWVHxpQSLxVDk9zv3gXbA"
     }
    }
   },
@@ -514,7 +514,7 @@
     "method": "POST",
     "path": "/api/valve/A8404100000080E4",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyOSwidXNlcm5hbWUiOiJyNy1ncmFudGVlIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.uHKrQRyDNkTMKr3uC6vXNnp7hRclwH7rd6na06lITqc"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyOSwidXNlcm5hbWUiOiJyNy1ncmFudGVlIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tu4ehXA4dIjkexEcMPhAZJuWVHxpQSLxVDk9zv3gXbA"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -528,7 +528,7 @@
     "method": "PUT",
     "path": "/api/irrigation-zones/228/name",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyOSwidXNlcm5hbWUiOiJyNy1ncmFudGVlIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.uHKrQRyDNkTMKr3uC6vXNnp7hRclwH7rd6na06lITqc"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyOSwidXNlcm5hbWUiOiJyNy1ncmFudGVlIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.tu4ehXA4dIjkexEcMPhAZJuWVHxpQSLxVDk9zv3gXbA"
     },
     "body": {
      "name": "Granted rename"
@@ -541,7 +541,7 @@
     "method": "POST",
     "path": "/api/devices",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.7_vfc2ad6T9g-3vzlhCQfIK9JqD6c4lg30iUdgps7hQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjIyOCwidXNlcm5hbWUiOiJyNy16b25lIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.OxbGq2G_AlNjb4IY_QNojrKgDzE2qyVRu6BIpndITrQ"
     },
     "body": {
      "deveui": "A840410000009F01",

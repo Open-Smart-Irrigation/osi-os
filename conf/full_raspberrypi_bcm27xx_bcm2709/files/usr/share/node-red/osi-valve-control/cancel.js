@@ -668,7 +668,8 @@ async function cancelForUnclaim({ db, deviceEui, transport, now, warn } = {}) {
   const active = resolved.active || [];
   const empty = { state: 'none_active', error: null, results: [], collateral: [], whole_queue_flushed: false };
   if (!active.length) return empty;
-  if (!transport) return { ...empty, state: 'not_attempted', error: 'transport_unavailable', results: active.map((row) => ({ expectation_id: row.expectation_id, outcome: 'not_attempted', error: 'transport_unavailable' })) };
+  const needsQueue = active.some((row) => row.reconciliation_state !== 'OBSERVED_RUNNING');
+  if (!transport || (needsQueue && typeof transport.ensure === 'function' && !transport.ensure())) return { ...empty, state: 'not_attempted', error: 'transport_unavailable', results: active.map((row) => ({ expectation_id: row.expectation_id, outcome: 'not_attempted', error: 'transport_unavailable' })) };
   const results = [];
   const collateral = [];
   let flushed = false;

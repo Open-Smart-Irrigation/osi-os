@@ -12,7 +12,7 @@
     "method": "POST",
     "path": "/api/valve/A84041000000206E",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExMCwidXNlcm5hbWUiOiJ2YS10ZXh0IiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.DBP6bGXOKIvnf5nWC6CuQxumLLTljL5qZvK1YUOoxCM"
+     "authorization": "Bearer eyJ1c2VySWQiOjExMCwidXNlcm5hbWUiOiJ2YS10ZXh0IiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.dMONSIR645lys32vgvcBRlyLDN8cwplKsXG4wCR6QA4"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -26,7 +26,7 @@
     "method": "GET",
     "path": "/api/valves",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExMCwidXNlcm5hbWUiOiJ2YS10ZXh0IiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.DBP6bGXOKIvnf5nWC6CuQxumLLTljL5qZvK1YUOoxCM"
+     "authorization": "Bearer eyJ1c2VySWQiOjExMCwidXNlcm5hbWUiOiJ2YS10ZXh0IiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.dMONSIR645lys32vgvcBRlyLDN8cwplKsXG4wCR6QA4"
     }
    }
   },
@@ -36,7 +36,7 @@
     "method": "POST",
     "path": "/api/valve/A84041000000206E/cancel",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExMCwidXNlcm5hbWUiOiJ2YS10ZXh0IiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.DBP6bGXOKIvnf5nWC6CuQxumLLTljL5qZvK1YUOoxCM"
+     "authorization": "Bearer eyJ1c2VySWQiOjExMCwidXNlcm5hbWUiOiJ2YS10ZXh0IiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.dMONSIR645lys32vgvcBRlyLDN8cwplKsXG4wCR6QA4"
     },
     "body": {}
    }
@@ -47,7 +47,7 @@
     "method": "POST",
     "path": "/api/valves/A84041000000206E/schedules",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExMCwidXNlcm5hbWUiOiJ2YS10ZXh0IiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.DBP6bGXOKIvnf5nWC6CuQxumLLTljL5qZvK1YUOoxCM"
+     "authorization": "Bearer eyJ1c2VySWQiOjExMCwidXNlcm5hbWUiOiJ2YS10ZXh0IiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.dMONSIR645lys32vgvcBRlyLDN8cwplKsXG4wCR6QA4"
     },
     "body": {
      "schedule_type": "interval",
@@ -67,7 +67,7 @@
     "method": "POST",
     "path": "/api/valve/A840410000002070",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExMiwidXNlcm5hbWUiOiJ2YS1ibG9iIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.wRioEKp_K_I0Co9QTWI36wT_XXF5pVCBVMX5CcCWUDU"
+     "authorization": "Bearer eyJ1c2VySWQiOjExMiwidXNlcm5hbWUiOiJ2YS1ibG9iIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.VopDLuFq1zUuwnXYNo_Oj56k6c-wVpJDfgSZMk7Oh38"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -81,7 +81,7 @@
     "method": "GET",
     "path": "/api/valves",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExMiwidXNlcm5hbWUiOiJ2YS1ibG9iIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.wRioEKp_K_I0Co9QTWI36wT_XXF5pVCBVMX5CcCWUDU"
+     "authorization": "Bearer eyJ1c2VySWQiOjExMiwidXNlcm5hbWUiOiJ2YS1ibG9iIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.VopDLuFq1zUuwnXYNo_Oj56k6c-wVpJDfgSZMk7Oh38"
     }
    }
   },
@@ -91,7 +91,7 @@
     "method": "POST",
     "path": "/api/valve/A840410000002070/cancel",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExMiwidXNlcm5hbWUiOiJ2YS1ibG9iIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.wRioEKp_K_I0Co9QTWI36wT_XXF5pVCBVMX5CcCWUDU"
+     "authorization": "Bearer eyJ1c2VySWQiOjExMiwidXNlcm5hbWUiOiJ2YS1ibG9iIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.VopDLuFq1zUuwnXYNo_Oj56k6c-wVpJDfgSZMk7Oh38"
     },
     "body": {}
    }
@@ -102,7 +102,7 @@
     "method": "POST",
     "path": "/api/valves/A840410000002070/schedules",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExMiwidXNlcm5hbWUiOiJ2YS1ibG9iIiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.wRioEKp_K_I0Co9QTWI36wT_XXF5pVCBVMX5CcCWUDU"
+     "authorization": "Bearer eyJ1c2VySWQiOjExMiwidXNlcm5hbWUiOiJ2YS1ibG9iIiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.VopDLuFq1zUuwnXYNo_Oj56k6c-wVpJDfgSZMk7Oh38"
     },
     "body": {
      "schedule_type": "interval",
@@ -122,7 +122,7 @@
     "method": "POST",
     "path": "/api/valve/A840410000002072",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExNCwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4iLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.3kvmod1lw316iHW8TFvCeLAUi7ij48JGgEiUJa9YGF8"
+     "authorization": "Bearer eyJ1c2VySWQiOjExNCwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4iLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.NTBfnrfm-MN2oBxjz34WTdMWTGYfBg6cwksx_S-TKBQ"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -136,7 +136,7 @@
     "method": "GET",
     "path": "/api/valves",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExNCwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4iLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.3kvmod1lw316iHW8TFvCeLAUi7ij48JGgEiUJa9YGF8"
+     "authorization": "Bearer eyJ1c2VySWQiOjExNCwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4iLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.NTBfnrfm-MN2oBxjz34WTdMWTGYfBg6cwksx_S-TKBQ"
     }
    }
   },
@@ -146,7 +146,7 @@
     "method": "POST",
     "path": "/api/valve/A840410000002072/cancel",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExNCwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4iLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.3kvmod1lw316iHW8TFvCeLAUi7ij48JGgEiUJa9YGF8"
+     "authorization": "Bearer eyJ1c2VySWQiOjExNCwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4iLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.NTBfnrfm-MN2oBxjz34WTdMWTGYfBg6cwksx_S-TKBQ"
     },
     "body": {}
    }
@@ -157,7 +157,7 @@
     "method": "POST",
     "path": "/api/valves/A840410000002072/schedules",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExNCwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4iLCJpYXQiOjE3MDAwMDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.3kvmod1lw316iHW8TFvCeLAUi7ij48JGgEiUJa9YGF8"
+     "authorization": "Bearer eyJ1c2VySWQiOjExNCwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4iLCJpYXQiOjQxMDI0NDQ4MDAwMDAsImV4cCI6NDEwMjQ0NDgwMDAwMH0.NTBfnrfm-MN2oBxjz34WTdMWTGYfBg6cwksx_S-TKBQ"
     },
     "body": {
      "schedule_type": "interval",
@@ -177,7 +177,7 @@
     "method": "POST",
     "path": "/api/valve/A840410000002074",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExNiwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4tZ3JhbnRlZCIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.yCm6v1nuQlnlQ_TxQni_D2LPjpLjUpYf5e4nfXsV0S0"
+     "authorization": "Bearer eyJ1c2VySWQiOjExNiwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4tZ3JhbnRlZCIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.d-j6zjVja_dJEG_1lT4UczvgDEUQp0FvdujONhPyZXk"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -191,7 +191,7 @@
     "method": "GET",
     "path": "/api/valves",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExNiwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4tZ3JhbnRlZCIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.yCm6v1nuQlnlQ_TxQni_D2LPjpLjUpYf5e4nfXsV0S0"
+     "authorization": "Bearer eyJ1c2VySWQiOjExNiwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4tZ3JhbnRlZCIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.d-j6zjVja_dJEG_1lT4UczvgDEUQp0FvdujONhPyZXk"
     }
    }
   },
@@ -201,7 +201,7 @@
     "method": "POST",
     "path": "/api/valve/A840410000002074/cancel",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExNiwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4tZ3JhbnRlZCIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.yCm6v1nuQlnlQ_TxQni_D2LPjpLjUpYf5e4nfXsV0S0"
+     "authorization": "Bearer eyJ1c2VySWQiOjExNiwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4tZ3JhbnRlZCIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.d-j6zjVja_dJEG_1lT4UczvgDEUQp0FvdujONhPyZXk"
     },
     "body": {}
    }
@@ -212,7 +212,7 @@
     "method": "POST",
     "path": "/api/valves/A840410000002074/schedules",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExNiwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4tZ3JhbnRlZCIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.yCm6v1nuQlnlQ_TxQni_D2LPjpLjUpYf5e4nfXsV0S0"
+     "authorization": "Bearer eyJ1c2VySWQiOjExNiwidXNlcm5hbWUiOiJ2YS1ibG9iLXR3aW4tZ3JhbnRlZCIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.d-j6zjVja_dJEG_1lT4UczvgDEUQp0FvdujONhPyZXk"
     },
     "body": {
      "schedule_type": "interval",
@@ -232,7 +232,7 @@
     "method": "POST",
     "path": "/api/valve/A840410000002076",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExOCwidXNlcm5hbWUiOiJ2YS1ibG9iLWVtcHR5IiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.xiK7ypp1Uh3uLFGVwdKmxsavhF6O_6MvdMK7pT-zgqQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjExOCwidXNlcm5hbWUiOiJ2YS1ibG9iLWVtcHR5IiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.ao_v9e_NKh7GGDZEmM9GRF6HGBc8HeZcaXi05Un-6tk"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -246,7 +246,7 @@
     "method": "GET",
     "path": "/api/valves",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExOCwidXNlcm5hbWUiOiJ2YS1ibG9iLWVtcHR5IiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.xiK7ypp1Uh3uLFGVwdKmxsavhF6O_6MvdMK7pT-zgqQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjExOCwidXNlcm5hbWUiOiJ2YS1ibG9iLWVtcHR5IiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.ao_v9e_NKh7GGDZEmM9GRF6HGBc8HeZcaXi05Un-6tk"
     }
    }
   },
@@ -256,7 +256,7 @@
     "method": "POST",
     "path": "/api/valve/A840410000002076/cancel",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExOCwidXNlcm5hbWUiOiJ2YS1ibG9iLWVtcHR5IiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.xiK7ypp1Uh3uLFGVwdKmxsavhF6O_6MvdMK7pT-zgqQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjExOCwidXNlcm5hbWUiOiJ2YS1ibG9iLWVtcHR5IiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.ao_v9e_NKh7GGDZEmM9GRF6HGBc8HeZcaXi05Un-6tk"
     },
     "body": {}
    }
@@ -267,7 +267,7 @@
     "method": "POST",
     "path": "/api/valves/A840410000002076/schedules",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjExOCwidXNlcm5hbWUiOiJ2YS1ibG9iLWVtcHR5IiwiaWF0IjoxNzAwMDAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.xiK7ypp1Uh3uLFGVwdKmxsavhF6O_6MvdMK7pT-zgqQ"
+     "authorization": "Bearer eyJ1c2VySWQiOjExOCwidXNlcm5hbWUiOiJ2YS1ibG9iLWVtcHR5IiwiaWF0Ijo0MTAyNDQ0ODAwMDAwLCJleHAiOjQxMDI0NDQ4MDAwMDB9.ao_v9e_NKh7GGDZEmM9GRF6HGBc8HeZcaXi05Un-6tk"
     },
     "body": {
      "schedule_type": "interval",
@@ -287,7 +287,7 @@
     "method": "POST",
     "path": "/api/valve/A840410000002078",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjEyMCwidXNlcm5hbWUiOiJ2YS10ZXh0LXBhZGRlZCIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.m4r1bfodA__yMT0hLE5tkyoAkU_Psyn5zl-zDv3ak8w"
+     "authorization": "Bearer eyJ1c2VySWQiOjEyMCwidXNlcm5hbWUiOiJ2YS10ZXh0LXBhZGRlZCIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.WVxV1gKETcT9INPwkplkw__RBmMKixiYyRUoc-OQtmY"
     },
     "body": {
      "action": "OPEN_FOR_DURATION",
@@ -301,7 +301,7 @@
     "method": "GET",
     "path": "/api/valves",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjEyMCwidXNlcm5hbWUiOiJ2YS10ZXh0LXBhZGRlZCIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.m4r1bfodA__yMT0hLE5tkyoAkU_Psyn5zl-zDv3ak8w"
+     "authorization": "Bearer eyJ1c2VySWQiOjEyMCwidXNlcm5hbWUiOiJ2YS10ZXh0LXBhZGRlZCIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.WVxV1gKETcT9INPwkplkw__RBmMKixiYyRUoc-OQtmY"
     }
    }
   },
@@ -311,7 +311,7 @@
     "method": "POST",
     "path": "/api/valve/A840410000002078/cancel",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjEyMCwidXNlcm5hbWUiOiJ2YS10ZXh0LXBhZGRlZCIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.m4r1bfodA__yMT0hLE5tkyoAkU_Psyn5zl-zDv3ak8w"
+     "authorization": "Bearer eyJ1c2VySWQiOjEyMCwidXNlcm5hbWUiOiJ2YS10ZXh0LXBhZGRlZCIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.WVxV1gKETcT9INPwkplkw__RBmMKixiYyRUoc-OQtmY"
     },
     "body": {}
    }
@@ -322,7 +322,7 @@
     "method": "POST",
     "path": "/api/valves/A840410000002078/schedules",
     "headers": {
-     "authorization": "Bearer eyJ1c2VySWQiOjEyMCwidXNlcm5hbWUiOiJ2YS10ZXh0LXBhZGRlZCIsImlhdCI6MTcwMDAwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.m4r1bfodA__yMT0hLE5tkyoAkU_Psyn5zl-zDv3ak8w"
+     "authorization": "Bearer eyJ1c2VySWQiOjEyMCwidXNlcm5hbWUiOiJ2YS10ZXh0LXBhZGRlZCIsImlhdCI6NDEwMjQ0NDgwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwMDAwfQ.WVxV1gKETcT9INPwkplkw__RBmMKixiYyRUoc-OQtmY"
     },
     "body": {
      "schedule_type": "interval",

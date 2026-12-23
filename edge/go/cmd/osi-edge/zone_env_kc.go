@@ -164,9 +164,9 @@ var zoneEnvLegacyStages = map[string]string{
 }
 
 type zoneEnvKc struct {
-	kc                          float64
-	source                      string
-	cropID, stage, stageOverrun jsvalue.Value
+	kc                                    float64
+	source                                string
+	cropID, stage, stageDay, stageOverrun jsvalue.Value
 }
 
 func zoneEnvResolveKc(cropType, phenologicalStage, startedOn jsvalue.Value, date string) zoneEnvKc {
@@ -174,7 +174,7 @@ func zoneEnvResolveKc(cropType, phenologicalStage, startedOn jsvalue.Value, date
 	stage := zoneEnvLegacyStages[jsvalue.Lower(zoneEnvString(phenologicalStage))]
 	id := jsvalue.Lower(zoneEnvString(cropType))
 	crop, known := zoneEnvCrops[id]
-	out := zoneEnvKc{source: "fao56_crop", cropID: jsvalue.Str(id), stage: jsvalue.Str(stage), stageOverrun: jsvalue.Nil()}
+	out := zoneEnvKc{source: "fao56_crop", cropID: jsvalue.Str(id), stage: jsvalue.Str(stage), stageDay: jsvalue.Nil(), stageOverrun: jsvalue.Nil()}
 	if stage == "" {
 		out.stage = jsvalue.Nil()
 	}
@@ -208,6 +208,7 @@ func zoneEnvResolveKc(cropType, phenologicalStage, startedOn jsvalue.Value, date
 		return out
 	}
 	elapsed := float64((day.Unix() - start.Unix()) / 86400)
+	out.stageDay = jsvalue.Num(elapsed + 1)
 	out.stageOverrun = jsvalue.Bool(elapsed+1 > length)
 	previous, next := crop.ini, crop.mid
 	if stage == "late_season" {

@@ -11,9 +11,9 @@ import (
 // DELETE /api/devices/:deveui on the membership fixture (zone_membership_test.go):
 // synthetic devices only, no ChirpStack client. As 0.9's local route, which
 // passes push.lazyTransport (routes.js:370), the cleanup runs on the lazy
-// radio, whose calls reject: the clear records a failed flush (readiness
-// FAILED, clear_send_pending: flush_failed); valve_6b_lazy_transport_test.go
-// pins it.
+// radio, whose ensure() answers false (#877): the clear attempts nothing and
+// stays pending (clear_send_pending: transport_unavailable);
+// valve_6b_lazy_transport_test.go pins it.
 
 const deviceDeleteHistory = `INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES
 	('A840410000000004','2026-01-01T00:00:00.000Z',12),('A840410000000001','2026-01-01T00:00:00.000Z',NULL)`
@@ -135,8 +135,8 @@ func TestDeviceDeleteStockTransport(t *testing.T) {
 		flushed   string
 		reconcile string
 	}{
-		{false, stockClearList(true), "true", "none"},
-		{true, append([]string{"get " + membershipValve, "flush " + membershipValve}, stockClearList(false)...), "true", "PENDING_OBSERVATION"},
+		{false, stockRemovalList(true), "true", "none"},
+		{true, append([]string{"get " + membershipValve, "flush " + membershipValve}, stockRemovalList(false)...), "true", "PENDING_OBSERVATION"},
 	} {
 		fixtures := []string{membershipSWTPolicy, membershipSchedule, membershipOccurrence}
 		if tc.open {
@@ -148,21 +148,27 @@ func TestDeviceDeleteStockTransport(t *testing.T) {
 		stockCalls(t, radio, tc.calls)
 		jwrWant(t, got, `"Device removed. Clearing the valve plan is scheduled; the valve may keep its program until it confirms the clear."`, "message")
 		jwrWant(t, got, `"clearing_scheduled"`, "valve_cleanup", "outcome")
-		jwrWant(t, got, "7", "valve_cleanup", "clearing_downlinks_sent")
+		jwrWant(t, got, "8", "valve_cleanup", "clearing_downlinks_sent")
 		jwrWant(t, got, tc.flushed, "valve_cleanup", "whole_queue_flushed")
 		jwrWant(t, got, "true", "valve_cleanup", "final")
 		// push.js answers the clear with its required rows as read
-		// before sending: all seven weekday clears, still QUEUED.
+		// before sending, still QUEUED: the scheduler deactivate (#877),
+		// then all seven weekday clears.
 		clears := got.Get("clear_results").List
 		if len(clears) != 1 {
 			t.Fatalf("clear_results = %s, want one clear", jwrJSON(t, got, "clear_results"))
 		}
-		jwrWant(t, clears[0], "7", "sent")
+		jwrWant(t, clears[0], "8", "sent")
+		jwrWant(t, clears[0], "8", "attempted")
 		rows := clears[0].Get("rows").List
-		if len(rows) != 7 {
-			t.Fatalf("clear rows = %s, want 7", jwrJSON(t, clears[0], "rows"))
+		if len(rows) != 8 {
+			t.Fatalf("clear rows = %s, want 8", jwrJSON(t, clears[0], "rows"))
 		}
-		for day, row := range rows {
+		jwrWant(t, rows[0], "null", "weekday")
+		jwrWant(t, rows[0], `"QUEUED"`, "state")
+		jwrWant(t, rows[0], `"SCHEDULER_STATUS"`, "purpose")
+		jwrWant(t, rows[0], `"32"`, "payload_hex")
+		for day, row := range rows[1:] {
 			jwrWant(t, row, strconv.Itoa(day), "weekday")
 			jwrWant(t, row, `"QUEUED"`, "state")
 			jwrWant(t, row, `"WEEKDAY_PLAN"`, "purpose")

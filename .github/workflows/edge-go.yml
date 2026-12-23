@@ -1,0 +1,63 @@
+name: Edge Go
+on:
+  push:
+    branches: [edge/rewrite]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: edge/go/go.mod
+          cache-dependency-path: edge/go/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+      - name: Keep the node:sqlite runtime for bound-parity.cjs
+        run: echo "NODE22=$(command -v node)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.18.3'
+      - name: Install tools and download modules
+        working-directory: edge/go
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y bubblewrap sqlite3 nodejs
+          go mod download
+          go mod verify
+      - name: Vet and test with loopback only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node -v)" = v20.18.3
+          test "$("$NODE22" -v)" = v22.23.1
+          g=$(go env GOROOT)
+          m=$(cd edge/go && go env GOMODCACHE)
+          work=$(mktemp -d "$RUNNER_TEMP/edge.XXXXXXXX")
+          mkdir "$work"/{tmp,home,cache}
+          gzip -dc edge/go/cmd/osi-edge/testdata/settings-paired.json.gz > "$work/input.json"
+          bwrap --unshare-user --uid 0 --gid 0 --unshare-net --unshare-pid --die-with-parent \
+            --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+            --ro-bind "$g" /go --ro-bind "$m" /modules --ro-bind "$NODE22" "$(readlink -f /usr/bin/node)" --ro-bind "$(command -v node)" /oracle/node \
+            --ro-bind "$PWD" /repo --bind "$work" /work --bind "$work/tmp" /tmp --proc /proc --dev /dev --remount-ro / --chdir /repo \
+            -- /usr/bin/env -i PATH=/go/bin:/oracle:/usr/bin TZ=UTC HOME=/work/home RUNNER_TEMP=/work TMPDIR=/work/tmp \
+            GOROOT=/go GOMODCACHE=/modules GOCACHE=/work/cache GOMAXPROCS=2 GOMEMLIMIT=3GiB GOPROXY=off GOWORK=off \
+            GOTOOLCHAIN=local GOENV=off GOTELEMETRY=off CGO_ENABLED=0 OSI_ORACLE_NODE=/oracle/node bash -euo pipefail <<'TEST'
+          cd edge/go
+          export OSI_8E_PAIRED_INPUT="$RUNNER_TEMP/input.json" OSI_8E_PAIRED_OUT="$RUNNER_TEMP/paired.json"
+          cat /proc/net/dev
+          awk 'NR>2 {if ($1!="lo:") exit 1; n++} END {if(n!=1) exit 1}' /proc/net/dev
+          go vet -mod=readonly ./...
+          go test -buildvcs=false -mod=readonly -count=1 -p=1 -timeout=20m -v ./... | tee "$RUNNER_TEMP/suite.log"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$RUNNER_TEMP/suite.log"; then exit 1; fi
+          for name in TestProductionUsesJavaScriptConversions TestRootsMatchNode TestSettingsPairedCollect; do
+            grep -F -- "--- PASS: $name (" "$RUNNER_TEMP/suite.log"
+          done
+          test -s "$OSI_8E_PAIRED_OUT"
+          TEST

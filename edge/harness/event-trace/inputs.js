@@ -55,7 +55,7 @@ function prepare(out, oracleNode, { nativeTimerProbe = false } = {}) {
 
 function authorization({ userId = 110, username = 'trace-operator' } = {}) {
   const payload = Buffer.from(JSON.stringify({
-    userId, username, iat: 1700000000000, exp: 4102444800000,
+    userId, username, iat: 4102444800000, exp: 4102444800000,
   })).toString('base64url');
   const signature = createHmac('sha256', SHARED_ENV.AUTH_TOKEN_SECRET).update(payload).digest('base64url');
   return 'Bearer ' + payload + '.' + signature;

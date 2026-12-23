@@ -76,11 +76,14 @@ try {
 // Sign-in gate (httpNodeMiddleware, runs before every HTTP-in route).
 //
 // Account state. On every route that asks for a bearer token, a token signed by
-// this gateway must be unexpired and name an enabled account: otherwise 401
-// Unauthorized. The signature is checked with the secret the routes use before
-// anything is read from the database. A token that does not verify is left to
-// the route, which refuses it as before. A failed account read answers 503
-// account_check_unavailable. Both scoped-access modes. Nothing is cached.
+// this gateway must be unexpired, carry a numeric iat, name an enabled account,
+// and have been issued at or after users.updated_at: otherwise 401 Unauthorized.
+// The signature is checked with the secret the routes use before anything is
+// read from the database. A token that does not verify is left to the route,
+// which refuses it as before. A failed account read answers 503
+// account_check_unavailable. A null, unparseable, or future updated_at logs one
+// warning per account per process and skips only the timestamp check.
+// The Set suppresses repeat logs only. Both modes recheck every request.
 //
 // Sign-in step. A token issued while its account must set a new password
 // carries the claim mustChangePassword (osi-local-password-reset TOKEN_CLAIM).
@@ -142,20 +145,73 @@ function signedByThisGateway(authorization) {
     return false;
 }
 
-async function accountActive(userId) {
+// Parse users.updated_at as UTC in SQLite CURRENT_TIMESTAMP (YYYY-MM-DD HH:MM:SS)
+// or ISO UTC (...T...Z) form. Returns epoch milliseconds, or null when missing
+// or unparseable (never falls back to local time).
+function parseUpdatedAtUtc(value) {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    const match = /^(\d{4})-(\d{2})-(\d{2})(?: |T)(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z)?$/.exec(trimmed);
+    if (!match) return null;
+    const hasT = trimmed[10] === 'T';
+    const hasZ = match[8] === 'Z';
+    if (hasT !== hasZ) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = Number(match[6]);
+    const ms = match[7] ? Number(match[7].padEnd(3, '0').slice(0, 3)) : 0;
+    const epochMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+    const check = new Date(epochMs);
+    if (
+        check.getUTCFullYear() !== year ||
+        check.getUTCMonth() !== month - 1 ||
+        check.getUTCDate() !== day ||
+        check.getUTCHours() !== hour ||
+        check.getUTCMinutes() !== minute ||
+        check.getUTCSeconds() !== second
+    ) {
+        return null;
+    }
+    return epochMs;
+}
+
+const warnedAccountIds = new Set();
+
+async function accountActive(userId, issuedAt) {
     const osiDb = require(ACCOUNT_DB_HELPER);
     const db = new osiDb.Database('/data/db/farming.db');
     try {
         let row;
+        let hasUpdatedAt = true;
         try {
-            row = await db.get('SELECT disabled_at FROM users WHERE id = ?', [userId]);
+            row = await db.get('SELECT disabled_at, updated_at FROM users WHERE id = ?', [userId]);
         } catch (error) {
             // A users table from before migration 0044 has no disabled_at
             // column, and so no disabled account.
             if (!/no such column: disabled_at\b/.test(String(error && error.message))) throw error;
-            row = await db.get('SELECT 1 AS present FROM users WHERE id = ?', [userId]);
+            try {
+                row = await db.get('SELECT updated_at FROM users WHERE id = ?', [userId]);
+            } catch (fallbackError) {
+                if (!/no such column: updated_at\b/.test(String(fallbackError && fallbackError.message))) throw fallbackError;
+                hasUpdatedAt = false;
+                row = await db.get('SELECT 1 AS present FROM users WHERE id = ?', [userId]);
+            }
         }
-        return Boolean(row) && !row.disabled_at;
+        if (!row || row.disabled_at) return false;
+        if (!hasUpdatedAt) return true;
+        const updatedAtMs = parseUpdatedAtUtc(row.updated_at);
+        if (updatedAtMs === null || updatedAtMs > Date.now()) {
+            if (!warnedAccountIds.has(userId)) {
+                warnedAccountIds.add(userId);
+                const reason = updatedAtMs === null ? 'missing or unparseable' : 'future';
+                console.warn('[osi-sign-in] WARN account ' + userId + ' has ' + reason + ' updated_at; skipping session freshness check');
+            }
+            return true;
+        }
+        return issuedAt >= updatedAtMs;
     } finally {
         db.close();
     }
@@ -200,12 +256,17 @@ function signInStepGate(req, res, next) {
         return;
     }
     const userId = Number(claims.userId);
+    const issuedAt = claims.iat;
     const expiresAt = Number(claims.exp || 0);
-    if ((expiresAt && Date.now() > expiresAt) || !Number.isSafeInteger(userId) || userId <= 0) {
+    if (
+        (expiresAt && Date.now() > expiresAt) ||
+        !Number.isSafeInteger(userId) || userId <= 0 ||
+        typeof issuedAt !== 'number' || !Number.isFinite(issuedAt) || issuedAt <= 0
+    ) {
         unauthorized();
         return;
     }
-    accountActive(userId).then((active) => (active ? applyStepRule() : unauthorized()), unavailable);
+    accountActive(userId, issuedAt).then((active) => (active ? applyStepRule() : unauthorized()), unavailable);
 }
 
 module.exports = {

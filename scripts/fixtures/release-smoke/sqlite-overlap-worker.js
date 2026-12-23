@@ -8,7 +8,7 @@ const addons=()=>[...new Set(fs.readFileSync('/proc/self/maps','utf8').split('\n
   .filter(line=>line.includes('node_sqlite3.node')).map(line=>line.trim().split(/\s+/).at(-1)))].sort();
 (async()=>{
   const h=await require('./runtime').start();
-  const payload=Buffer.from(JSON.stringify({userId:1,username:'overlap',exp:Date.now()+600000})).toString('base64url');
+  const payload=Buffer.from(JSON.stringify({userId:1,username:'overlap',iat:Date.now(),exp:Date.now()+600000})).toString('base64url');
   const token=payload+'.'+crypto.createHmac('sha256','synthetic-smoke-secret').update(payload).digest('base64url');
   const valves=Array.from({length:8},(_,i)=>'A8404100000000'+String(i+1).padStart(2,'0'));
   const replies=[],reports=[];

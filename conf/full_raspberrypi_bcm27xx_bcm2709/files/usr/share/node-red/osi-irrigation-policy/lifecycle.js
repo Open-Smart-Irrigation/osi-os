@@ -271,6 +271,17 @@ function explicitlyDisabled(patch) {
     && (patch.enabled === false || patch.enabled === 0));
 }
 
+// A duplicate can replay a version or advance it. Keep the pending revision out
+// of the send list and out of a second cancellation flush.
+async function pendingRemovalTx(tx, device) {
+  if (device.type_id !== 'STREGA_VALVE' || device.user_id != null || device.irrigation_zone_id != null) return false;
+  const control = await store.conditionalControl(tx, device.deveui);
+  const clear = control.lifecycle_clear;
+  return Boolean(control.mode === 'LIFECYCLE_CLEAR' && clear && clear.state === 'PENDING'
+    && clear.device && clear.device.user_id == null && clear.device.irrigation_zone_id == null
+    && !['READY', 'INVALID'].includes(control.readiness?.state));
+}
+
 async function classifyVersionTx(tx, operation, input = {}) {
   const requested = versionInput(input);
   if (requested == null) return null;
@@ -317,7 +328,10 @@ async function classifyVersionTx(tx, operation, input = {}) {
     exact = current.user_id == null && current.irrigation_zone_id == null &&
       sameValue(String(current.gateway_device_eui || '').toUpperCase() || null, String(requestedGateway || '').toUpperCase() || null);
   }
-  if (exact) return { replayed: true, device: current, changed_policies: [], clears: [], valve_euis: uniqueEuis([deviceEui]) };
+  if (exact) return {
+    replayed: true, device: current, changed_policies: [], clears: [], valve_euis: uniqueEuis([deviceEui]),
+    preservedRemoval: operation === 'device_unclaim' && await pendingRemovalTx(tx, current),
+  };
   throw versionConflict('version_conflict', 'device version conflicts with current state', currentVersion, requested);
 }
 
@@ -374,11 +388,14 @@ async function invalidateValveTx(tx, deviceEui, at, reason) {
   await push.invalidateLifecycleClearTx(tx, deviceEui, { reason: reason || 'binding_changed', now: at });
 }
 
-async function prepareValveClearTx(tx, deviceEui, at, { retiredSchedules = [], policy = null } = {}) {
+// #877: `removal` is set only for the STREGA valve a device_unclaim detaches. Its clear starts
+// with the scheduler deactivate, and is the deactivate alone when no schedule row exists: the
+// valve may still hold a program this gateway never stored.
+async function prepareValveClearTx(tx, deviceEui, at, { retiredSchedules = [], policy = null, removal = false } = {}) {
   const valve = eui(deviceEui);
   const oldRows = (retiredSchedules || []).filter((row) => String(row.device_eui).toUpperCase() === valve);
   const liveRows = await tx.all('SELECT * FROM valve_schedules WHERE UPPER(device_eui)=UPPER(?) AND deleted_at IS NULL ORDER BY schedule_uuid', [valve]);
-  if (!oldRows.length && !liveRows.length) return null;
+  if (!oldRows.length && !liveRows.length && !removal) return null;
   // A valve may have been moved to another zone while the old conditional
   // schedule was being retired.  A clear prepared for the old authority must
   // never wipe a live fixed or different-policy schedule in its new zone.
@@ -393,6 +410,8 @@ async function prepareValveClearTx(tx, deviceEui, at, { retiredSchedules = [], p
     retiredSchedules: oldRows,
     liveSchedules: liveRows,
     force: true,
+    deactivate: Boolean(removal),
+    clearPlan: oldRows.length > 0 || liveRows.length > 0,
   });
 }
 
@@ -544,9 +563,13 @@ async function applyOperationTx(tx, operation, input = {}) {
       }
     }
   }
-  if (String(current.type_id).toUpperCase() === 'STREGA_VALVE') await invalidateValveTx(tx, deviceEui, at, 'device_membership_changed');
+  const isValve = String(current.type_id).toUpperCase() === 'STREGA_VALVE';
+  const duplicateRemoval = operation === 'device_unclaim' && isValve
+    && current.user_id == null && current.irrigation_zone_id == null;
+  const pendingRemoval = duplicateRemoval && await pendingRemovalTx(tx, current);
+  if (isValve && !pendingRemoval) await invalidateValveTx(tx, deviceEui, at, 'device_membership_changed');
   if (operation === 'device_unassign' || operation === 'device_unclaim') {
-    if (operation === 'device_unclaim' && String(current.type_id).toUpperCase() === 'STREGA_VALVE') {
+    if (operation === 'device_unclaim' && isValve) {
       const removed = await retireDeviceSchedulesTx(tx, deviceEui, at, { all: true });
       const existing = retiredByEui.get(deviceEui) || [];
       retiredByEui.set(deviceEui, [...existing, ...removed.before.filter((row) => !existing.some((prior) => prior.schedule_uuid === row.schedule_uuid))]);
@@ -567,17 +590,21 @@ async function applyOperationTx(tx, operation, input = {}) {
     await tx.run('UPDATE devices SET irrigation_zone_id=?, gateway_device_eui=COALESCE(?,gateway_device_eui), updated_at=?, sync_version=? WHERE UPPER(deveui)=UPPER(?) AND deleted_at IS NULL', [targetState.zone.id, input.gatewayDeviceEui || input.gateway_device_eui || null, at, requestedSyncVersion(input, current), deviceEui]);
   }
   const clears = [];
+  // #877: only an unclaim that detaches this valve is a removal; repeating it on a valve that
+  // is already detached adds no second deactivate.
+  const removedValve = operation === 'device_unclaim' && isValve && !duplicateRemoval ? deviceEui : null;
     for (const [valveEui, rows] of retiredByEui) {
     const device = await tx.get('SELECT * FROM devices WHERE UPPER(deveui)=UPPER(?)', [valveEui]);
     if (!device || String(device.type_id).toUpperCase() !== 'STREGA_VALVE') continue;
     const policy = rows.find((row) => row.condition_policy_uuid) ? await tx.get('SELECT * FROM irrigation_policies WHERE policy_uuid=?', [rows.find((row) => row.condition_policy_uuid).condition_policy_uuid]) : null;
-    const prepared = await prepareValveClearTx(tx, valveEui, at, { retiredSchedules: rows, policy });
+    const prepared = await prepareValveClearTx(tx, valveEui, at, { retiredSchedules: rows, policy, removal: valveEui === removedValve });
     if (prepared) clears.push({ device_eui: valveEui, ...prepared });
   }
   return {
     device: await tx.get('SELECT * FROM devices WHERE UPPER(deveui)=UPPER(?)', [deviceEui]),
     changed_policies: changedPolicy,
     clears,
+    preservedRemoval: pendingRemoval && !clears.some((item) => item.device_eui === deviceEui),
     schedules_cleared: (retiredByEui.get(deviceEui) || []).length,
     valve_euis: uniqueEuis([deviceEui].concat(discovered.states.flatMap(stateValveEuis))),
   };
@@ -1147,7 +1174,7 @@ async function applyLifecycleMutation(options = {}) {
         const at = instant(input.now);
         // Owner decision 2026-10-22: queued opens go before the clear is sent (the cancel's
         // whole-queue flush would otherwise remove the clearing plan too).
-        const inFlight = operation === 'device_unclaim' && !committed.replayed
+        const inFlight = operation === 'device_unclaim' && !committed.replayed && !committed.preservedRemoval
           ? await cancelUnclaimedValveActuations(db, committed.device, options, at)
           : undefined;
         const clearResults = await sendClears(db, committed.clears, options, at);
@@ -1228,7 +1255,7 @@ function unclaimValveCleanupOutcome({ deviceEui, mutation, refused, error } = {}
   const withNote = (reason) => [reason, inFlightNote].filter(Boolean).join('; ') || null;
   const clear = (mutation.clears || []).find((item) => eui(item.device_eui) === target) || null;
   const schedulesCleared = Number(mutation.schedules_cleared || 0);
-  if (!clear) {
+  if (!clear && !mutation.preservedRemoval) {
     return unclaimCleanupOutcome({
       outcome: 'no_plan_to_clear', reason: withNote(null), attempted: true, device_eui: target, schedules_cleared: schedulesCleared,
       ...inFlightFields,
@@ -1239,7 +1266,8 @@ function unclaimValveCleanupOutcome({ deviceEui, mutation, refused, error } = {}
   const sent = (mutation.clear_results || []).filter((item) => item && (item.device_eui == null || eui(item.device_eui) === target));
   const flushes = sent.map((item) => item.flush).filter(Boolean);
   const waiting = flushes.find((flush) => flush.skipped) || null;
-  const failed = sent.find((item) => item.transport_uncertain || (item.readiness && item.readiness.state === 'FAILED')) || null;
+  const failed = sent.find((item) => item.transport_uncertain || (item.readiness && item.readiness.state === 'FAILED')
+    || (item.pending && item.reason === 'transport_unavailable')) || null;
   let reason = null;
   if (waiting) reason = 'clear_waits_for: ' + String(waiting.phase || 'owner');
   else if (failed) reason = 'clear_send_pending: ' + String(failed.reason || (failed.readiness && failed.readiness.reason) || 'retry');

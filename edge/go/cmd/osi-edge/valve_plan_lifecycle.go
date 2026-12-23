@@ -137,8 +137,25 @@ func (b *backend) sendLifecycleClearResult(ctx context.Context, eui string, cont
 	}
 
 	if !slices.ContainsFunc(rows, clearPlanPushClaimable) {
-		return jsvalue.Obj(p("sent", jsvalue.Num(0)), p("revision", revision), p("nothingToSend", jsvalue.Bool(true)),
-			p("readiness", zoneFallback(control.Get("readiness"), jsvalue.Nil()))), nil, nil
+		// #877: an empty sendable set with unresolved rows is not a success
+		// for a resend caller.
+		out := jsvalue.Obj(p("sent", jsvalue.Num(0)), p("attempted", jsvalue.Num(0)), p("revision", revision), p("nothingToSend", jsvalue.Bool(true)),
+			p("readiness", zoneFallback(control.Get("readiness"), jsvalue.Nil())))
+		if !slices.ContainsFunc(rows, unresolvedLifecycleRow) {
+			return out, nil, nil
+		}
+		out.Set(p("transport_uncertain", jsvalue.Bool(true)))
+		return out, lifecycleTransportFailure("transport_uncertain", out), nil
+	}
+	// #877: a client that cannot be built (push.js lazyTransport ensure())
+	// records no attempt, also when an owner or an observation means the
+	// flush would be skipped; the rows stay unattempted for the valve tick.
+	// The strict radio of the tick has no ensure(): the tick itself sends
+	// nothing without a config.
+	if lazy && chirpstackClientConfigError() != nil {
+		out := jsvalue.Obj(p("sent", jsvalue.Num(0)), p("attempted", jsvalue.Num(0)), p("revision", revision), p("pending", jsvalue.Bool(true)),
+			p("reason", jsvalue.Str("transport_unavailable")), p("readiness", zoneFallback(control.Get("readiness"), jsvalue.Nil())))
+		return out, lifecycleTransportFailure("transport_unavailable", out), nil
 	}
 
 	// Preserve stored required-push order across restarts.
@@ -211,7 +228,7 @@ func (b *backend) sendLifecycleClearResult(ctx context.Context, eui string, cont
 			control.Set(p("readiness", readiness))
 			control.Set(p("flush_failure", jsvalue.Obj(p("flush_id", jsvalue.Str(flush.id)),
 				p("phase", jsvalue.Str("UNKNOWN")), p("error", jsvalue.Str(detail)))))
-			return jsvalue.Obj(p("sent", jsvalue.Num(0)), p("revision", revision), p("flush", flushed), p("readiness", readiness)),
+			return jsvalue.Obj(p("sent", jsvalue.Num(0)), p("attempted", jsvalue.Num(0)), p("revision", revision), p("flush", flushed), p("readiness", readiness)),
 				flush.failure(), b.savePlanControl(ctx, eui, control)
 		}
 	}
@@ -237,10 +254,19 @@ func (b *backend) sendLifecycleClearResult(ctx context.Context, eui string, cont
 	if err != nil {
 		return none, nil, err
 	}
-	return jsvalue.Obj(p("sent", jsvalue.Num(float64(len(results)))), p("revision", revision),
+	// #877: sent counts the frames ChirpStack accepted in this call;
+	// attempted keeps every enqueue tried, as a diagnostic.
+	return jsvalue.Obj(p("sent", jsvalue.Num(float64(acceptedLifecycleCount(results)))), p("attempted", jsvalue.Num(float64(len(results)))), p("revision", revision),
 		p("rows", jsvalue.Arr(initial...)), p("flush", flushed),
 		p("results", jsvalue.Arr(results...)), p("readiness", zoneFallback(stored.Get("readiness"), jsvalue.Nil())),
 		p("blocked", jsvalue.Bool(conflict.Truthy() || blocked))), failure, nil
+}
+
+// lifecycleTransportFailure is the 503 api.js throwTransportFailure answers
+// for push.js transportFailure of a lifecycle result (#877); the cloud
+// bridge reports its code and detail.
+func lifecycleTransportFailure(code string, detail jsvalue.Value) error {
+	return &scheduleError{status: 503, code: code, message: "Valve transport did not confirm the write", details: detail}
 }
 
 func readPlanBindingRow(ctx context.Context, db scheduleQueryer, query string, key jsvalue.Value) (jsvalue.Value, error) {
@@ -325,6 +351,14 @@ func sameValveLifecycleBinding(current, saved jsvalue.Value) bool {
 }
 
 func prepareLifecyclePlanClear(ctx context.Context, tx planWriter, eui string, binding jsvalue.Value, reason string, now time.Time) (jsvalue.Value, error) {
+	return prepareLifecycleClear(ctx, tx, eui, binding, reason, now, false, true)
+}
+
+// prepareLifecycleClear is push.js prepareLifecycleClearRevisionTx (#877):
+// deactivate puts the scheduler deactivate (fPort 21, ASCII '2') first, for
+// the removal of the valve only; clearPlan adds the empty-plan frames. A
+// removal with no stored schedule is the deactivate alone.
+func prepareLifecycleClear(ctx context.Context, tx planWriter, eui string, binding jsvalue.Value, reason string, now time.Time, deactivate, clearPlan bool) (jsvalue.Value, error) {
 	if !hex16.MatchString(eui) {
 		return jsvalue.Value{}, scheduleRefusal(500, "invalid_device_eui", "invalid_device_eui")
 	}
@@ -357,7 +391,16 @@ func prepareLifecyclePlanClear(ctx context.Context, tx planWriter, eui string, b
 	p := jsvalue.Property
 	revision, stamp := jsvalue.Str(uuid.NewString()), jsvalue.Str(valveISO(now))
 	generation := binding.Get("generation")
-	frames := weekdayFrames([7][]planWindow{}, generation.MustString(), false)
+	var frames []planPush
+	if deactivate {
+		frames = append(frames, planPush{purpose: "SCHEDULER_STATUS", port: 21, data: []byte{'2'}})
+	}
+	if clearPlan {
+		frames = append(frames, weekdayFrames([7][]planWindow{}, generation.MustString(), false)...)
+	}
+	if len(frames) == 0 {
+		return jsvalue.Value{}, scheduleRefusal(500, "lifecycle_clear_empty", "lifecycle_clear_empty")
+	}
 	marker := jsvalue.Obj(p("lifecycle_clear_revision", revision))
 	ids, err := insertPlanPushes(ctx, tx, eui, frames, marker)
 	if err != nil {
@@ -398,7 +441,14 @@ func (b *backend) resendLifecycleClear(ctx context.Context, eui string, control 
 		return 0, err
 	}
 	if slices.ContainsFunc(rows, preacceptancePlanFailure) {
-		err := b.db.withImmediateTx(ctx, func(tx *farmConn) error {
+		// #877: the rebuild sends the frame set of the revision it replaces,
+		// read from its rows: the deactivate only when that revision carried
+		// it, the plan clears only when it had them.
+		deactivate, clearPlan, err := lifecycleFrameSet(ctx, b.db, eui, control.Get("required_push_ids"))
+		if err != nil {
+			return 0, err
+		}
+		err = b.db.withImmediateTx(ctx, func(tx *farmConn) error {
 			policyID, retiredIDs := lifecycleBindingKeys(lifecycle)
 			binding, err := readValveLifecycleBinding(ctx, tx, eui, policyID, retiredIDs, false)
 			if err != nil {
@@ -407,7 +457,7 @@ func (b *backend) resendLifecycleClear(ctx context.Context, eui string, control 
 			if !sameValveLifecycleBinding(binding, lifecycle) {
 				return errors.New("lifecycle clear binding changed during resend")
 			}
-			control, err = prepareLifecyclePlanClear(ctx, tx, eui, binding, "retry", now)
+			control, err = prepareLifecycleClear(ctx, tx, eui, binding, "retry", now, deactivate, clearPlan)
 			return err
 		})
 		if err != nil {
@@ -419,6 +469,63 @@ func (b *backend) resendLifecycleClear(ctx context.Context, eui string, control 
 		}
 	}
 	return len(rows), b.sendPendingLifecycleClear(ctx, eui, control, rows, now, lazy)
+}
+
+// lifecycleFrameSet says which frames a stored lifecycle revision carries.
+func lifecycleFrameSet(ctx context.Context, db scheduleQueryer, eui string, ids jsvalue.Value) (deactivate, clearPlan bool, err error) {
+	rows, err := queryZones(ctx, db, `SELECT purpose FROM valve_schedule_pushes
+		WHERE UPPER(device_eui)=? AND push_id IN (SELECT value FROM json_each(?))`, eui, valveJSON(ids))
+	for _, row := range rows {
+		switch row.Get("purpose").MustString() {
+		case "SCHEDULER_STATUS":
+			deactivate = true
+		case "WEEKDAY_PLAN", "DAYMASK_PLAN":
+			clearPlan = true
+		}
+	}
+	return deactivate, clearPlan, err
+}
+
+// unresolvedLifecycleRow is push.js unresolvedLifecycleRow (#877): a
+// required row whose hand-off to ChirpStack has no known outcome (never
+// ACKED or refused): INTENT, ATTEMPTED, UNKNOWN or malformed evidence.
+func unresolvedLifecycleRow(row jsvalue.Value) bool {
+	if terminalPlanACK(row) {
+		return false
+	}
+	raw := row.Get("transport_json").OrEmpty().MustString()
+	if raw == "" {
+		return false
+	}
+	state, err := valveStoredJSON(raw)
+	if err != nil || state.Kind != jsvalue.Object {
+		return true
+	}
+	phase := state.Get("phase")
+	if phase.Kind == jsvalue.Null || phase.Kind == jsvalue.Undefined {
+		return state.Get("lifecycle_clear_revision").Kind != jsvalue.String
+	}
+	if phase.Kind != jsvalue.String {
+		return true
+	}
+	switch phase.MustString() {
+	case "ACCEPTED", "enqueue_failed_before_acceptance", "enqueue_rejected":
+		return false
+	}
+	return true
+}
+
+// acceptedLifecycleCount is push.js acceptedCount (#877): the frames
+// ChirpStack accepted in this call.
+func acceptedLifecycleCount(results []jsvalue.Value) int {
+	n := 0
+	for _, result := range results {
+		if result.Get("accepted").Kind == jsvalue.Boolean && result.Get("accepted").Truthy() &&
+			!(result.Get("replayed").Kind == jsvalue.Boolean && result.Get("replayed").Truthy()) {
+			n++
+		}
+	}
+	return n
 }
 
 func (b *backend) supersedeLifecycleClear(ctx context.Context, eui string, control jsvalue.Value, rows []jsvalue.Value, reason string, now time.Time) error {
@@ -482,9 +589,9 @@ func lifecycleScheduleSort(rows []jsvalue.Value) {
 // lifecycle clear is obsolete. The caller holds the valve writer. Every
 // 0.9 caller (the local and scoped DELETE, the cloud UNCLAIM_DEVICE and the
 // S2120 unclaim) passes a lazy or stand-in transport, never none, so
-// transport_required is not reached: without a client config the flush
-// fails on the lazy radio and the clear is FAILED flush_failed with its
-// flush intent stored, for the valve tick to replay.
+// transport_required is not reached. Without a client config (#877, f7466016
+// push.js ensure()) nothing is attempted or flushed: the result is pending
+// transport_unavailable and the valve tick sends the unattempted rows.
 func (b *backend) sendPreparedLifecycleClear(ctx context.Context, eui string, revision jsvalue.Value, now time.Time) (jsvalue.Value, error) {
 	p := jsvalue.Property
 	obsolete := jsvalue.Obj(p("obsolete", jsvalue.Bool(true)), p("sent", jsvalue.Num(0)), p("revision", revision))
