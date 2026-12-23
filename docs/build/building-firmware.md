@@ -309,7 +309,7 @@ All paths are from the repository root. Every command below runs inside the 1.0 
 
 There is no tested way yet to update a 1.0 gateway in place. `sysupgrade` does not keep `/data/db`, so it loses the farm data, and it is not supported on any 1.0 gateway, moved from 0.9 or new. `deploy.sh` does not work from this branch.
 
-The image therefore hides LuCI's page "Backup / Flash Firmware" with `usr/share/luci/menu.d/zz-osi-no-flash-page.json`. LuCI reads the menu files in name order, and the last entry for a page decides. "Perform reset", which would erase the farm data too, was on that page. So were the download and the restore of the settings backup; they are gone from LuCI with it. The commands `sysupgrade` and `firstboot` still work over SSH. `verify-go-image.sh --rootfs` checks the built image for all of this.
+The image therefore hides LuCI's page "Backup / Flash Firmware" with `usr/share/luci/menu.d/zz-osi-no-flash-page.json`. LuCI reads the menu files in name order, and the last entry for a page decides. The page is hidden, not removed: its file is still in LuCI's package, and its address answers 404. "Perform reset", which would erase the farm data too, was on that page. So were the download and the restore of the settings backup; they are hidden with it. The commands `sysupgrade` and `firstboot` still work over SSH. `verify-go-image.sh --rootfs` checks the built image for all of this.
 
 ### Known red on foundation/1.0, and why
 
