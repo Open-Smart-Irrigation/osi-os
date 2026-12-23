@@ -126,7 +126,8 @@ service_stopped() {
 	local i
 	"$1" stop
 	for i in $(seq 1 "$TRIES"); do
-		pgrep -f "$2" >/dev/null 2>&1 || return 0
+		pgrep -f "$2" >/dev/null 2>&1
+		[ "$?" = 1 ] && return 0
 		sleep 1
 	done
 	return 1
@@ -153,10 +154,9 @@ process_born() {
 	[ -n "${20:-}" ] && printf '%s' "${20}"
 }
 
-# ChirpStack migrates its database before it opens its API. On a large database
-# that takes long, so wait as long as the one process that was started lives,
-# for up to MIGRATION_LIMIT. When it exits, procd starts another after five
-# seconds; that one would go on with a migration that failed, so it is refused.
+# Wait for the original ChirpStack process to answer. Watching the process
+# detects a crash or restart. Only the Go migration check in import-key-only
+# proves that the migration succeeded.
 migration_finished() {
 	local pid born began now ready elapsed=0 next="$MIGRATION_LOG"
 	logger -t osi-bootstrap "waiting for ChirpStack to migrate its database, for up to $((MIGRATION_LIMIT / 60)) minutes"
@@ -219,7 +219,7 @@ radio_matches() {
 # code on a refusal. Anything else is internal_error.
 import_key() {
 	local out rc
-	out="$("$EDGE" provision_import)"
+	out="$(OSI_IMPORT_STAGE_A=1 "$EDGE" provision_import)"
 	rc=$?
 	[ "$rc:$out" = 0: ] && return 0
 	import_code=internal_error
@@ -289,10 +289,10 @@ stage_a() {
 		logger -t osi-bootstrap "OSI_IMPORT STAGE_A OK"
 		return 0
 	fi
+	logger -t osi-bootstrap "OSI_IMPORT REFUSED $import_code"
 	if [ "$chirpstack_started" = 1 ] && ! service_stopped "$CHIRPSTACK" '^/usr/bin/chirpstack '; then
 		logger -t osi-bootstrap "ChirpStack is still running after its stop"
 	fi
-	logger -t osi-bootstrap "OSI_IMPORT REFUSED $import_code"
 	return 0
 }
 

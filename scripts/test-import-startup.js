@@ -870,7 +870,7 @@ test('stage A on an SX1302: measures the radio, migrates, changes the key and en
       'chirpstack-concentratord start flag=1 state=started',
       'chirpstack-concentratord stop flag= state=started',
       'chirpstack start flag=1 state=started',
-      'osi-edge provision_import flag= state=started',
+      'osi-edge provision_import flag=1 state=started',
     ]);
     assert.equal(card.state(), 'held');
     assert.deepEqual(running(card), ['running-chirpstack'], 'the radio is off again');
@@ -1089,12 +1089,36 @@ test('stage A: ChirpStack that never answers is refused after 60 minutes, with a
   });
 });
 
+test('stage A: pgrep errors never prove a service stopped', () => {
+  for (const status of [2, 127]) for (const radio of [true, false]) {
+    const card = radio ? stageCard() : stageCard('checked', SX1301);
+    try {
+      card.bin('pgrep', `#!/bin/sh\necho checked >>"$OSI_TEST_ROOT/lookups"\nexit ${status}\n`);
+      key('OSI_IMPORT REFUSED key_change_failed\n', 1)(card);
+      bootstrap(card, { OSI_TEST_STEP: '1' });
+      assert.equal(card.lines('lookups').length, 2);
+      const cause = radio ? 'internal_error' : 'key_change_failed';
+      assert.deepEqual(importLines(card), [`osi-bootstrap OSI_IMPORT REFUSED ${cause}`]);
+      if (radio) assert.doesNotMatch(card.read('calls'), /chirpstack start/);
+      else assert.match(card.read('log'), /ChirpStack is still running after its stop/);
+      spent(card, `pgrep ${status}`);
+    } finally { card.cleanup(); }
+  }
+});
+
 test('stage A: a process that outlives the stop is reported, and nothing goes on', () => {
   migrate([], 1, (card) => {
-    assert.deepEqual(card.lines('log').slice(-2), ['osi-bootstrap ChirpStack is still running after its stop', 'osi-bootstrap OSI_IMPORT REFUSED key_change_failed']);
+    assert.deepEqual(card.lines('log'), [WAIT_LINE, 'osi-bootstrap OSI_IMPORT REFUSED key_change_failed',
+      'osi-bootstrap ChirpStack is still running after its stop']);
+    assert.deepEqual(card.lines('before-stop'), [WAIT_LINE, 'osi-bootstrap OSI_IMPORT REFUSED key_change_failed']);
+    assert.deepEqual(running(card), ['running-chirpstack']);
     assert.deepEqual([card.state(), bothHolds(card)], ['started', true]);
+    spent(card, 'ChirpStack survived stop');
   }, (card) => {
     fs.rmSync(card.file('slow-api'));
+    const service = 'etc/init.d/chirpstack';
+    card.write(service, card.read(service).replace('\n',
+      '\n[ "$1" != stop ] || cp "$OSI_TEST_ROOT/log" "$OSI_TEST_ROOT/before-stop"\n'), 0o755);
     card.write('stuck-chirpstack', '');
     key('OSI_IMPORT REFUSED key_change_failed\n', 1)(card);
   });
@@ -1270,7 +1294,7 @@ const edge = (card, call, env = {}) => {
 gateway_identity_resolve() { echo resolve >>"$OSI_TEST_ROOT/calls"; }
 normalize_gateway_eui() { printf '%s\\n' "$1"; }
 `);
-  card.write('usr/bin/osi-edge', '#!/bin/sh\necho "run $* eui=$DEVICE_EUI confidence=$DEVICE_EUI_CONFIDENCE root=${OSI_EDGE_DATA_ROOT:-}" >>"$OSI_TEST_ROOT/calls"\n', 0o755);
+  card.write('usr/bin/osi-edge', '#!/bin/sh\necho "run $* eui=$DEVICE_EUI confidence=$DEVICE_EUI_CONFIDENCE root=${OSI_EDGE_DATA_ROOT-unset} stage=${OSI_IMPORT_STAGE_A-unset}" >>"$OSI_TEST_ROOT/calls"\n', 0o755);
   card.write('calls', '');
   card.write('log', '');
   return card.sh(`procd_open_instance() { echo open >>"$OSI_TEST_ROOT/calls"; }
@@ -1294,7 +1318,7 @@ test('osi-edge: an import that is not confirmed reads the saved identity and wri
   const inherited = { GATEWAY_IDENTITY_DEVICE_EUI: OTHER_EUI, GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE: 'provisional' };
   for (const [state, call] of [['held', 'start_service'], ['started', 'provision_import']]) withCard(state, {}, (card) => {
     const before = card.values();
-    edge(card, call, inherited);
+    edge(card, call, state === 'started' ? { ...inherited, OSI_IMPORT_STAGE_A: '1' } : inherited);
     assert.doesNotMatch(card.read('calls'), /heal|resolve/, state);
     assert.match(card.read('calls'), new RegExp(EUI));
     assert.doesNotMatch(card.read('calls'), new RegExp(`${OTHER_EUI}|provisional`));
@@ -1308,8 +1332,8 @@ test('osi-edge: an import that is not confirmed reads the saved identity and wri
 
 test('osi-edge: provision_import drops a data root from the caller; provision_fresh is for cards without an import', () => {
   withCard('started', {}, (card) => {
-    edge(card, 'provision_import', { OSI_EDGE_DATA_ROOT: '/somewhere/else' });
-    assert.deepEqual(card.lines('calls'), [`run provision import-key-only eui=${EUI} confidence=authoritative root=`]);
+    edge(card, 'provision_import', { OSI_IMPORT_STAGE_A: '1', OSI_EDGE_DATA_ROOT: '/somewhere/else' });
+    assert.deepEqual(card.lines('calls'), [`run provision import-key-only eui=${EUI} confidence=authoritative root=unset stage=unset`]);
   });
   for (const state of STATES) withCard(state, {}, (card) => {
     const run = edge(card, 'provision_fresh');
@@ -1318,24 +1342,27 @@ test('osi-edge: provision_import drops a data root from the caller; provision_fr
   });
 });
 
-test('osi-edge: provision_import runs in "started" only, before the identity or osi-edge is touched', () => {
-  const refused = (card, label) => {
+test('osi-edge: provision_import requires the stage A flag and "started", before the identity or osi-edge is touched', () => {
+  const refused = (card, label, env = {}) => {
     const before = card.values();
-    const run = edge(card, 'provision_import');
+    const run = edge(card, 'provision_import', env);
     assert.deepEqual([run.status, run.stdout], [1, `${HELD_LINE}\n`], `${label}: ${run.stderr}`);
     assert.deepEqual([card.read('calls'), importLines(card)], ['', [`osi-edge ${HELD_LINE}`]], label);
     assert.deepEqual([card.values(), card.uciWrites()], [before, []], label);
   };
   for (const state of STATES) withCard(state, {}, (card) => {
-    if (state !== 'started') { refused(card, state); return; }
-    const run = edge(card, 'provision_import');
+    const stage = { OSI_IMPORT_STAGE_A: '1' };
+    refused(card, state);
+    if (state !== 'started') { refused(card, state, stage); return; }
+    refused(card, state, { OSI_IMPORT_STAGE_A: '0' });
+    const run = edge(card, 'provision_import', stage);
     assert.deepEqual([run.status, run.stdout, importLines(card)], [0, '', []], run.stderr);
     assert.match(card.read('calls'), /^run provision import-key-only /);
   });
   // An image without the state library, with and without the hold.
   for (const state of ['none', 'started']) withCard(state, {}, (card) => {
     fs.rmSync(card.file(LIB));
-    refused(card, `${state}, no library`);
+    refused(card, `${state}, no library`, { OSI_IMPORT_STAGE_A: '1' });
   });
   // By hand after stage A, and again after the confirmation.
   const card = stageCard();

@@ -258,11 +258,11 @@ provision_fresh() {
 # line osi-edge itself prints for it. osi-edge must check this gateway's files,
 # not those of a folder named in the caller's environment.
 provision_import() {
-    if [ "$(edge_import_state)" != started ]; then
+    if [ "${OSI_IMPORT_STAGE_A:-}" != 1 ] || [ "$(edge_import_state)" != started ]; then
         logger -t osi-edge "OSI_IMPORT REFUSED hold_state_invalid"
         echo "OSI_IMPORT REFUSED hold_state_invalid"
         return 1
     fi
-    unset OSI_EDGE_DATA_ROOT
+    unset OSI_EDGE_DATA_ROOT OSI_IMPORT_STAGE_A
     provision_exec import-key-only
 }
