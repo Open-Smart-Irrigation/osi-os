@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"testing"
 	"time"
 
 	"osi-edge/internal/cloudmqtt"
@@ -95,6 +96,12 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 		guiDir = "/usr/lib/node-red/gui"
 	}
 	b := &backend{guiDir: guiDir, db: db, testHooks: os.Getenv("OSI_EDGE_TEST_HOOKS") == "1", ingest: ingest.New()}
+	// weather-provider-tick's transport, chosen once before any timer starts
+	// (weather_transport.go). The guard's exit line is written after the
+	// timers stop.
+	b.weatherHTTP, b.weatherGuard = newWeatherHTTP(b.testHooks, testing.Testing(), os.Getenv("OSI_EDGE_DATA_ROOT"),
+		func() string { return os.Getenv("OSI_EDGE_TEST_WEATHER_ADDR") })
+	defer b.weatherGuard.close()
 	// crash-loop-startup-inject: once, 0.5 s from here, after the farm boot and
 	// before the local MQTT wait (crash_loop.go).
 	defer productionCrashLoop.arm(ctx, b.testHooks)()

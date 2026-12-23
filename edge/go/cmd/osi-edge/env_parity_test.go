@@ -52,6 +52,7 @@ func TestEnvParityWithNodeRed(t *testing.T) {
 		"OSI_EDGE_TEST_NONCE":              "T1 harness seam",
 		"OSI_EDGE_DB_WATCHDOG":             "deadlock detector for replays; off on a device",
 		"OSI_EDGE_DATA_ROOT":               "test seam for device paths",
+		"OSI_EDGE_TEST_WEATHER_ADDR":       "test-only loopback target of the weather dial guard; read only under test hooks or an alternate data root",
 		"GATEWAY_DEVICE_EUI":               "a Node-RED fallback name; neither init sets it",
 		"OPENAGRI_WEATHER_BASE_URL":        "a Node-RED fallback name; neither init sets it",
 		"AUTH_TOKEN_SECRET":                "neither init sets it; both use the secret file",

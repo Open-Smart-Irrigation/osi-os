@@ -1,0 +1,227 @@
+{
+ "_comment": "Synthetic item 11c weather-provider-tick scenarios (tools/make-weather-scenarios.py). No real provider data.",
+ "scenarios": [
+  {
+   "name": "open-meteo-window-failure-recovery",
+   "deploymentDefault": "",
+   "sql": [
+    "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account')",
+    "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,deleted_at,gateway_device_eui) VALUES(1,'zone 1',1,'  ',46.944,7.436,'Open_Meteo ',NULL,NULL)",
+    "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,deleted_at,gateway_device_eui) VALUES(2,'zone 2',1,'Europe/Zurich',46.9411,7.4449,'auto',NULL,NULL)",
+    "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,deleted_at,gateway_device_eui) VALUES(3,'zone 3',1,'UTC',46.5,7.0,'local',NULL,NULL)",
+    "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,deleted_at,gateway_device_eui) VALUES(4,'zone 4',1,'UTC',45.0,8.0,'open_meteo','2026-07-01T00:00:00.000Z',NULL)",
+    "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,deleted_at,gateway_device_eui) VALUES(5,'zone 5',1,'UTC','abc',7.0,'open_meteo',NULL,NULL)"
+   ],
+   "ticks": [
+    "2026-07-15T10:20:00.000Z",
+    "2026-07-15T10:50:00.000Z",
+    "2026-07-15T11:20:00.000Z",
+    "2026-07-16T12:20:00.000Z"
+   ],
+   "responses": {
+    "/v1/forecast": [
+     {
+      "status": 200,
+      "text": "{\"latitude\":0,\"hourly_units\":{},\"hourly\":{\"time\":[\"2026-04-14T10:00\",\"2026-07-15T05:00\",\"2026-07-15T06:00\",\"2026-07-15T07:00\",\"2026-07-15T08:00\",\"2026-07-15T09:00\",\"2026-07-15T10:00\",\"2026-07-15T11:00\",\"garbage\",null],\"temperature_2m\":[1,15.5,null,17.25,18,19.5,20,21,5,6],\"relative_humidity_2m\":[1,\"70\",null,65,\" \",60,58,57,5,6],\"precipitation\":[0,0,null,0.1,0.2,0,0,0,0,0],\"wind_speed_10m\":[0,10,null,7.2,3.6,12.6,0.4,1,0,0],\"shortwave_radiation\":[0,100,null,200,300,400,500,600,0,0],\"et0_fao_evapotranspiration\":[0,0.05,null,0.1,0.15,true,0.25,0.3,0,0]}}"
+     },
+     {
+      "status": 503,
+      "text": "busy"
+     },
+     {
+      "status": 503,
+      "text": "still busy"
+     },
+     {
+      "status": 200,
+      "text": "{\"latitude\":0,\"hourly_units\":{},\"hourly\":{\"time\":[\"2026-07-15T06:00\",\"2026-07-15T07:00\",\"2026-07-16T12:00\",\"2026-07-16T13:00\"],\"temperature_2m\":[16,17,22,23],\"relative_humidity_2m\":[71,66,50,49],\"precipitation\":[0,0.3,0,0],\"wind_speed_10m\":[1.8,9.9,5,5],\"shortwave_radiation\":[50,150,800,810],\"et0_fao_evapotranspiration\":[0.01,0.08,0.4,0.41]}}"
+     }
+    ]
+   }
+  },
+  {
+   "name": "open-meteo-malformed-bodies",
+   "deploymentDefault": "",
+   "sql": [
+    "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account')",
+    "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,deleted_at,gateway_device_eui) VALUES(1,'zone 1',1,'UTC',46.0,8.0,'open_meteo',NULL,NULL)"
+   ],
+   "ticks": [
+    "2026-07-15T10:20:00.000Z",
+    "2026-07-15T10:50:00.000Z",
+    "2026-07-15T11:20:00.000Z",
+    "2026-07-15T11:50:00.000Z",
+    "2026-07-15T12:20:00.000Z",
+    "2026-07-15T12:50:00.000Z",
+    "2026-07-15T13:20:00.000Z"
+   ],
+   "responses": {
+    "/v1/forecast": [
+     {
+      "status": 200,
+      "text": "{\"hourly\": "
+     },
+     {
+      "status": 200,
+      "text": "{\"hourly\":{\"time\":\"x\"}}"
+     },
+     {
+      "status": 200,
+      "text": "null"
+     },
+     {
+      "status": 200,
+      "text": "{\"a\":1}x"
+     },
+     {
+      "status": 302,
+      "text": ""
+     },
+     {
+      "status": 200,
+      "text": "[1,2"
+     },
+     {
+      "status": 200,
+      "text": "{\"hourly\":{\"time\":[]}}",
+      "truncate": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "meteoswiss-station-selection-silence-rotation",
+   "deploymentDefault": "",
+   "sql": [
+    "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account')",
+    "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,deleted_at,gateway_device_eui) VALUES(1,'zone 1',1,'UTC',46.95,7.45,'MeteoSwiss',NULL,NULL)"
+   ],
+   "ticks": [
+    "2026-07-15T10:20:00.000Z",
+    "2026-07-15T10:50:00.000Z",
+    "2026-07-15T12:30:00.000Z",
+    "2026-07-15T13:00:00.000Z"
+   ],
+   "responses": {
+    "/ch.meteoschweiz.ogd-smn/ogd-smn_meta_stations.csv": [
+     {
+      "status": 200,
+      "latin1": "\u00ef\u00bb\u00bfstation_abbr;station_name;station_canton;station_coordinates_wgs84_lat;station_coordinates_wgs84_lon\r\nBER;Bern / Zollikofen;BE;46.990;7.464\r\nBOW;\"Belp; Flughafen\";BE;46.915;7.500\r\nBNT;Bantiger \u0080 Z\u00fcrich;BE;47.020;7.550\r\nFAR;Far;ZH;47.400;8.550\r\nX;bad id;BE;46.950;7.450\r\nLUG;Lugano;TI;;\r\n\r\n"
+     },
+     {
+      "status": 200,
+      "latin1": "\u00ef\u00bb\u00bfstation_abbr;station_name;station_canton;station_coordinates_wgs84_lat;station_coordinates_wgs84_lon\r\nBER;Bern / Zollikofen;BE;46.990;7.464\r\nBOW;\"Belp; Flughafen\";BE;46.915;7.500\r\nBNT;Bantiger \u0080 Z\u00fcrich;BE;47.020;7.550\r\nFAR;Far;ZH;47.400;8.550\r\nX;bad id;BE;46.950;7.450\r\nLUG;Lugano;TI;;\r\n\r\n"
+     }
+    ],
+    "/ch.meteoschweiz.ogd-smn/ber/ogd-smn_ber_d_recent.csv": [
+     {
+      "status": 200,
+      "latin1": "station_abbr;reference_timestamp;rka150d0\r\nBER;01.06.2026 00:00;1.2\r\nBER;20.06.2026 00:00;\r\nBER;14.07.2026 00:00;\r\n"
+     },
+     {
+      "status": 200,
+      "latin1": "station_abbr;reference_timestamp;rka150d0\r\nBER;01.06.2026 00:00;1.2\r\nBER;14.07.2026 00:00;\r\n"
+     }
+    ],
+    "/ch.meteoschweiz.ogd-smn/bow/ogd-smn_bow_d_recent.csv": [
+     {
+      "status": 200,
+      "latin1": "station_abbr;reference_timestamp;rka150d0\r\nBOW;14.07.2026 00:00;0.0\r\n"
+     }
+    ],
+    "/ch.meteoschweiz.ogd-smn/bnt/ogd-smn_bnt_d_recent.csv": [
+     {
+      "status": 200,
+      "latin1": "station_abbr;reference_timestamp;rka150d0\r\nBNT;13.07.2026 00:00;2.4\r\n"
+     }
+    ],
+    "/ch.meteoschweiz.ogd-smn/bow/ogd-smn_bow_h_now.csv": [
+     {
+      "status": 200,
+      "latin1": "station_abbr;reference_timestamp;tre200h0;ure200h0;rre150h0;fkl010h0;gre000h0;erefaoh0\r\nBOW;15.07.2026 00:00;15.2;80;0.0;1.1;0;0.0\r\nBOW;15.07.2026 01:00;14.8;82;0.2;0.9;0;0.0\r\nBOW;15.07.2026 02:00;;;;;;\r\nBOW;15.07.2026 03:00;13.9;-;0.0;0.7;0;0.0\r\nBOW;15.07.2026 05:00;16.0;75;0.0;1.5;120;0.05\r\nBOW;15.07.2026 09:00;21.3;60;0.0;2.0;650;0.31\r\nBOW;15.07.2026 10:00;22.0;58;0.0;2.2;700;0.35\r\nBOW;15.07.2026 11:00;23.0;55;0.0;2.4;720;0.36\r\n"
+     },
+     {
+      "status": 200,
+      "latin1": "station_abbr;reference_timestamp;tre200h0;ure200h0;rre150h0;fkl010h0;gre000h0;erefaoh0\r\nBOW;15.07.2026 08:00;20.0;62;0.1;1.9;600;0.30\r\nBOW;15.07.2026 10:00;22.1;57;0.0;2.3;710;0.36\r\n"
+     },
+     {
+      "status": 200,
+      "latin1": "station_abbr;reference_timestamp;tre200h0;ure200h0;rre150h0;fkl010h0;gre000h0;erefaoh0\r\nBOW;15.07.2026 06:00;17.0;70;0.0;1.6;300;0.12\r\nBOW;15.07.2026 08:00;20.5;61;0.0;1.8;610;0.29\r\n"
+     }
+    ],
+    "/ch.meteoschweiz.ogd-smn/bow/ogd-smn_bow_h_recent.csv": [
+     {
+      "status": 200,
+      "latin1": "station_abbr;reference_timestamp;tre200h0;ure200h0;rre150h0;fkl010h0;gre000h0;erefaoh0\r\nBOW;31.12.2025 23:00;-1.0;91;0.0;0.4;0;0.0\r\nBOW;01.01.2026 01:00;-2.1;90;0.0;0.5;0;0.0\r\nBOW;14.07.2026 12:00;25.1;50;0;2;800;0.4\r\nBOW;14.07.2026 12:30;25.3;49;0;2;805;0.41\r\nBOW;15.07.2026 05:00;99;99;9;9;9;9\r\n"
+     },
+     {
+      "status": 200,
+      "latin1": "station_abbr;reference_timestamp;tre200h0;ure200h0;rre150h0;fkl010h0;gre000h0;erefaoh0\r\nBOW;10.07.2026 01:00;12.0;88;0.4;0.8;0;0.0\r\n"
+     }
+    ],
+    "/ch.meteoschweiz.ogd-smn/bnt/ogd-smn_bnt_h_now.csv": [
+     {
+      "status": 200,
+      "latin1": "station_abbr;reference_timestamp;tre200h0;ure200h0;rre150h0;fkl010h0;gre000h0;erefaoh0\r\nBNT;15.07.2026 11:00;23.5;52;0.0;3.0;730;0.37\r\nBNT;15.07.2026 12:00;24.0;50;0.0;3.1;740;0.38\r\nBNT;15.07.2026 13:00;24.4;49;0.0;3.2;750;0.39\r\n"
+     }
+    ],
+    "/ch.meteoschweiz.ogd-smn/bnt/ogd-smn_bnt_h_recent.csv": [
+     {
+      "status": 200,
+      "latin1": "station_abbr;reference_timestamp;tre200h0;ure200h0;rre150h0;fkl010h0;gre000h0;erefaoh0\r\nBNT;09.07.2026 01:00;11.0;90;0.0;0.6;0;0.0\r\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "meteoswiss-gateway-coordinates-outside-coverage",
+   "deploymentDefault": " MeteoSwiss ",
+   "sql": [
+    "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account')",
+    "INSERT INTO gateway_locations(gateway_device_eui,latitude,longitude,updated_at) VALUES('0016C001F1000001',40.0,3.0,'2026-07-01T00:00:00.000Z')",
+    "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,deleted_at,gateway_device_eui) VALUES(1,'zone 1',1,'UTC',NULL,NULL,'auto',NULL,'0016C001F1000001')",
+    "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,deleted_at,gateway_device_eui) VALUES(2,'zone 2',1,'UTC',41.0,2.0,'bogus',NULL,NULL)"
+   ],
+   "ticks": [
+    "2026-07-15T10:20:00.000Z",
+    "2026-07-15T10:50:00.000Z"
+   ],
+   "responses": {}
+  },
+  {
+   "name": "open-meteo-clock-behind-store",
+   "deploymentDefault": "",
+   "sql": [
+    "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account')",
+    "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,deleted_at,gateway_device_eui) VALUES(1,'zone 1',1,'UTC',46.0,8.0,'open_meteo',NULL,NULL)",
+    "INSERT INTO weather_locations(location_key,provider,latitude,longitude,timezone,last_error,created_at) VALUES('open_meteo:46.00:8.00','open_meteo',46,8,'UTC','clock behind the store: newest hour 2026-07-20T00:00:00Z is after 2026-07-15T09:00:00Z','2026-07-01T00:00:00.000Z')",
+    "INSERT INTO weather_provider_hours(location_key,hour_start,air_temperature_c,fetched_at) VALUES('open_meteo:46.00:8.00','2026-07-20T00:00:00Z',9.5,'2026-07-20T00:30:00.000Z')"
+   ],
+   "ticks": [
+    "2026-07-15T10:20:00.000Z",
+    "2026-07-19T01:00:00.000Z"
+   ],
+   "responses": {
+    "/v1/forecast": [
+     {
+      "status": 200,
+      "text": "{\"latitude\":0,\"hourly_units\":{},\"hourly\":{\"time\":[\"2026-07-19T00:00\",\"2026-07-19T01:00\",\"2026-07-19T02:00\"],\"temperature_2m\":[10,11,12],\"relative_humidity_2m\":[80,81,82],\"precipitation\":[0,0,0],\"wind_speed_10m\":[3.6,7.2,10.8],\"shortwave_radiation\":[0,0,5],\"et0_fao_evapotranspiration\":[0,0,0.01]}}"
+     }
+    ]
+   }
+  },
+  {
+   "name": "weather-tables-missing",
+   "deploymentDefault": "",
+   "sql": [
+    "INSERT INTO users(id,username,password_hash,created_at,role,user_uuid) VALUES(1,'farmer','synthetic-unused','2026-01-01T00:00:00.000Z','researcher','owner-a-account')",
+    "INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude,weather_source,deleted_at,gateway_device_eui) VALUES(1,'zone 1',1,'UTC',46.0,8.0,'open_meteo',NULL,NULL)",
+    "DROP TABLE weather_provider_hours"
+   ],
+   "ticks": [
+    "2026-07-15T10:20:00.000Z"
+   ],
+   "responses": {}
+  }
+ ]
+}

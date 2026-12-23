@@ -4520,7 +4520,7 @@
       "entry": {
         "kind": "startup",
         "name": "main",
-        "go": "edge/go/cmd/osi-edge/main.go:30",
+        "go": "edge/go/cmd/osi-edge/main.go:31",
         "goExcerpt": "func main() {"
       },
       "effects": [

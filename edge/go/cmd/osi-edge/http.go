@@ -93,6 +93,13 @@ type backend struct {
 	// forecastHTTP serves current weather, forecasts and the OSI Server
 	// bundle. Production leaves it nil so the summary uses only the caches.
 	forecastHTTP http.RoundTripper
+	// weatherHTTP is weather-provider-tick's transport and weatherGuard its
+	// dial guard (nil on a device); runActive sets both (weather_transport.go).
+	weatherHTTP  http.RoundTripper
+	weatherGuard *weatherDialGuard
+	// weatherState is osi-weather-provider's module state; only the running
+	// weather-provider-tick touches it (weather_provider_tick.go).
+	weatherState weatherProviderState
 	// calendarClock replaces the clock of the calendar loop and of the
 	// dendrometer run it delivers. Only tests set it.
 	calendarClock loopClock
