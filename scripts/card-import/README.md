@@ -29,7 +29,12 @@ scripts/card-import/card_import.py \
     --work /path/new-private-folder
 ```
 
-`--target` is erased. `--work` must not exist yet.
+Check the destination twice. The tool erases `--target`. It refuses a card
+with an OSI partition layout and a SquashFS signature. Other cards can still
+contain valuable data. If you intend to reuse an OSI card, verify your backup
+and erase the card first with a separate command. There is no override.
+
+`--work` must not exist yet.
 
 | Option | When |
 |---|---|

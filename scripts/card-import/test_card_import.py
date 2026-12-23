@@ -324,7 +324,8 @@ class CardImportTest(unittest.TestCase):
                 '--target-image', self.image, '--target-image-sha256', card_data.file_sha256(self.image),
                 '--osi-edge', self.binary, '--osi-edge-sha256', card_data.file_sha256(self.binary), '--work', self.work, *self.extra]
         out, source = io.StringIO(), self.source.read_bytes()
-        with redirect_stderr(io.StringIO()):
+        self.stderr = io.StringIO()
+        with redirect_stderr(self.stderr):
             status = card_import.main([str(a) for a in argv], self.host, out)
         self.assertEqual(self.source.read_bytes()[:512], source[:512])
         self.assertFalse((self.work / 'scratch').exists(), 'scratch files hold secrets')
@@ -398,6 +399,45 @@ class CardImportTest(unittest.TestCase):
         self.assertTrue((self.new_card / 'work').is_dir())
         self.assertNotIn(SECRET, self.report)
 
+    def seed_target(self, data):
+        with self.target.open('wb') as stream:
+            stream.write(data)
+            stream.truncate(CARD_SIZE)
+        self.before = self.head()
+
+    def assert_protected(self):
+        with mock.patch.object(card_import, 'write_back', wraps=card_import.write_back) as writes:
+            self.refused_untouched('internal_error')
+        self.assertFalse(any(call.args[0] == self.target for call in writes.call_args_list))
+        for message in (self.report, self.stderr.getvalue()):
+            self.assertIn('separate command', message)
+
+    def test_target_09(self):
+        self.seed_target(self.source.read_bytes())
+        self.assert_protected()
+
+    def test_target_10(self):
+        self.seed_target(self.image.read_bytes())
+        self.assert_protected()
+
+    def test_target_swapped_before_write(self):
+        def swap():
+            if self.host.events.count('prove_cards') == 2:
+                self.seed_target(self.source.read_bytes())
+        self.host.fail['prove_cards'] = swap
+        self.assert_protected()
+
+    def test_target_shop_fat(self):
+        mbr = bytearray(512)
+        mbr[450], mbr[510:] = 0x0c, b'\x55\xaa'
+        struct.pack_into('<II', mbr, 454, 2048, CARD_SIZE // 512 - 2048)
+        self.seed_target(mbr)
+        self.assertEqual(self.run_tool(), '')
+
+    def test_target_empty(self):
+        self.seed_target(b'')
+        self.assertEqual(self.run_tool(), '')
+
     def test_check_copy_gets_the_image_root_and_never_the_source(self):
         self.assertEqual(self.run_tool(), '')
         calls = self.edge_calls()
@@ -470,7 +510,7 @@ class CardImportTest(unittest.TestCase):
         self.assertIn('prove_f2fs', self.host.events)
         data[at:at + 4] = b'\0' * 4
         self.source.write_bytes(data)
-        self.before = self.head()
+        self.seed_target(b'')
         self.host.events.clear()
         self.refused_untouched('filesystem_unsupported')
 
@@ -554,7 +594,9 @@ class CardImportTest(unittest.TestCase):
         self.assertEqual(self.run_tool(), '')
         copy = self.new_card / 'upper/data/db/farming.db'
         self.assertEqual(copy.read_bytes()[18:20], b'\x01\x01', 'not a DELETE-mode file')
-        rows = sqlite3.connect(copy).execute("SELECT COUNT(*) FROM device_data WHERE value='only in the WAL'").fetchone()
+        copied = sqlite3.connect(copy)
+        self.addCleanup(copied.close)
+        rows = copied.execute("SELECT COUNT(*) FROM device_data WHERE value='only in the WAL'").fetchone()
         self.assertEqual((rows[0], self.manifest()['rowCounts']['farm']['device_data']), (1, 5))
 
     def test_incomplete_copy(self):
@@ -641,7 +683,7 @@ class CardImportTest(unittest.TestCase):
         self.assertEqual(self.run_tool(), '')
         self.assertEqual(self.manifest()['boardFact'], {'macSuffix': '00AABB', 'source': 'access_point'})
         self.edit('/etc/config/wireless', 'OSI-OS-00aabb', 'Farm')
-        self.before = self.head()
+        self.seed_target(b'')
         self.host.events.clear()
         self.refused_untouched('internal_error')
         self.extra = ['--board-mac', '00aabb']
@@ -680,6 +722,7 @@ class CardImportTest(unittest.TestCase):
             ('absent, with a key', {'/etc/tailscale/authkey': key}, None),
         ):
             with self.subTest(name):
+                self.seed_target(b'')
                 for path, content in files.items():
                     write(self.card, path, content)
                 self.assertEqual(self.run_tool(), '')

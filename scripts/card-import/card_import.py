@@ -56,6 +56,22 @@ def device_size(path):
         return stream.seek(0, os.SEEK_END)
 
 
+OSI_TARGET = ('The target looks like an OSI card. Check whose data it holds. '
+              'If you intend to reuse it, erase it first with a separate command.')
+
+
+def check_target(path):
+    # Even a damaged overlay or an older SquashFS version can hold farm data.
+    mbr = read_at(path, 0, SECTOR)
+    require(len(mbr) == SECTOR, 'internal_error', 'cannot read the target partition table')
+    if mbr[510:] == b'\x55\xaa' and mbr[450] and mbr[466]:
+        root = struct.unpack_from('<I', mbr, 470)[0]
+        magic = read_at(path, root * SECTOR, 4)
+        require(root and len(magic) == 4, 'internal_error', 'cannot check the second target partition')
+        if magic == b'hsqs':
+            raise Refused('internal_error', OSI_TARGET)
+
+
 def read_layout(path, code):
     """The two partitions, and where the writable overlay starts in the second."""
     mbr = read_at(path, 0, SECTOR)
@@ -283,6 +299,7 @@ class Import:
     def run(self):
         o = self.options
         self.host.prove_cards(o.source, o.target)
+        check_target(o.target)
         source_layout = read_layout(o.source, 'source_dirty')
         kind = overlay_kind(o.source, source_layout)
         self.host.prove_filesystem(kind)
@@ -373,6 +390,7 @@ class Import:
     def write_card(self, image, layout, card_size, stage, binary, image_root):
         """Design 4.6. The card has no partition table until the last write."""
         target, sector0 = self.options.target, grown_sector0(image, card_size)
+        check_target(target)
         write_back(target, 0, [bytes(SECTOR)])
         write_back(target, SECTOR, file_chunks(image, SECTOR))
         with self.overlay_volume(layout, card_size) as volume:
@@ -498,6 +516,8 @@ def main(argv=None, host=None, out=None):
             options.valve_exceptions = json.loads(path.read_text('utf-8')) if path else []
             Import(options, host, report).run()
         except Refused as refusal:
+            if refusal.detail == OSI_TARGET:
+                print(OSI_TARGET, file=sys.stderr)
             known = refusal.code in card_data.HOST_CODES | CHECK_CODES
             code = refusal.code if known else 'internal_error'
             report(f'{refusal.code}: {refusal.detail}')
