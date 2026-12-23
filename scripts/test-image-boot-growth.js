@@ -160,8 +160,9 @@ exec ${q(fstoolsLifecycle())} done "$FIXTURE/overlay"`);
         : kind === 's10' ? ['-c', '. "$1"; uci_apply_defaults', 'S10boot', p('defaults-dispatch.sh')]
         : [p('rc.common'), p(kind === 'arm' ? 'etc/init.d/osi-rootfs-flush' : kind === 'late' ? 'etc/init.d/osi-rootfs-grow-reboot' : kind === 'done' ? 'etc/init.d/done' : 'etc/init.d/osi-rootfs-resize'),
           kind === 'arm' || kind === 'late' || kind === 'done' ? 'boot' : kind];
+      // Only the late step syncs the disk: the packaged helper runs syncfs twice and fsync.
       return spawnSync(shell, [...args, ...invocation], {
-        encoding: 'utf8', timeout: 5000, env: { ...process.env, PATH: p('bin'), FIXTURE: root, IPKG_INSTROOT: root, ...extra },
+        encoding: 'utf8', timeout: kind === 'late' ? 15000 : 5000, env: { ...process.env, PATH: p('bin'), FIXTURE: root, IPKG_INSTROOT: root, ...extra },
       });
     };
     const state = () => { try { return fs.readlinkSync(p('overlay/.fs_state')); } catch (e) { if (e.code === 'ENOENT') return ''; throw e; } };
