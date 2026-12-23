@@ -63,7 +63,7 @@ NODE_AWK='FNR == 1 && /^#!/ && /(\/|[[:space:]])node([[:space:]]|$)/ { print FNR
 	line = $0
 	sub(/^[[:space:]]+/, "", line)
 	while (line ~ /^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]/)
-		sub(/^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]+[[:space:]]+/, "", line)
+		sub(/^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+/, "", line)
 	if (line ~ /^(exec[[:space:]]+)?node([[:space:]]|$)/) { print FNR ":" $0; next }
 	rest = $0
 	for (;;) {

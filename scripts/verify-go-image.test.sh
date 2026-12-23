@@ -159,6 +159,8 @@ case_defect node-package 1 'rootfs: node packages' 'printf "Package: node-red\n\
 case_defect script-calls-node 1 'rootfs: scripts calling node' 'printf "#!/bin/sh\nnode /usr/lib/x.js\n" >"$rootfs/etc/init.d/x"; chmod 755 "$rootfs/etc/init.d/x"'
 case_defect script-shebang-node 1 'rootfs: scripts calling node' 'printf "#!/usr/bin/env node\nx\n" >"$rootfs/usr/libexec/y"; chmod 755 "$rootfs/usr/libexec/y"'
 case_defect script-with-assignments 1 'rootfs: scripts calling node' 'printf "#!/bin/sh\nPATH=/a/b node w\n# node in a comment\n" >"$rootfs/usr/bin/z"; chmod 755 "$rootfs/usr/bin/z"'
+case_defect empty-assignment-ends 0 '' 'printf "dir= x\n" >"$rootfs/etc/openssl.cnf"'
+case_defect empty-assignment-then-node 1 'rootfs: scripts calling node' 'printf "#!/bin/sh\nA= node w\n" >"$rootfs/usr/bin/v"; chmod 755 "$rootfs/usr/bin/v"'
 case_defect prose-is-not-a-call 0 '' 'printf "#!/bin/sh\ncommand -v node >/dev/null\n# then node c.js\n[ -x /usr/bin/node ]\n" >"$rootfs/usr/bin/w"; chmod 755 "$rootfs/usr/bin/w"'
 case_defect binary-tagged 1 'rootfs: osi-edge binary' 'printf "META-\tbuild\t-tags=eventtrace\n" >>"$rootfs/usr/bin/osi-edge"'
 case_defect go-missing 1 'rootfs: osi-edge binary' ':' arm64 "$host_path"
