@@ -179,7 +179,9 @@ POST /api/v1/sync/chameleon/calibrations/lookup
 → { "calibrations": [...], "not_found": [...], "errors": [] }
 ```
 
-Auth: reads `server_url` and `server_sync_token` from the newest linked account in `users` (`server_linked_at DESC, id DESC`), the rule `sync-outbox-build` uses. If that account cannot be used, no older account is tried. Env vars are only a fallback for a missing value. The manual refresh below uses the same rule.
+Auth: `server_url` and `server_sync_token` both come from one row in `users`: the account `sync-outbox-build` selects, which is the newest link among accounts with a server address (`server_linked_at DESC, id DESC`). If that row's address or token is missing or blank, no request is sent and no older account is tried.
+
+This differs from `sync-outbox-build` on purpose. That node fills in a missing token from `CLOUD_SYNC_TOKEN` or `SYNC_TOKEN`. Calibration never reads a token or an address from the environment, because nothing shows that an environment token belongs to the selected server. The manual refresh below follows the same rule.
 
 ### Local backfill
 After a new calibration row is inserted, `calibration-local-backfill` recomputes `device_data.swt_*` for all existing rows of that `array_id` where `swt_1 IS NULL`. Uses the same kPa formula. Runs inside a single transaction. The edge does **not** emit sync outbox events for these updates (insert-only sync semantics).
@@ -241,7 +243,7 @@ Fix: `resourceTypeFromOp` now dispatches these three ops to dedicated types (`DE
 
 **Commit `587cd866` (osi-os).** `calibration-batch-fetch` and `chameleon-refresh-fetch` were reading `env.get('SYNC_TOKEN')` — an environment variable that is never set on production devices. The sync token lives in `users.server_sync_token` in the database. This caused every calibration lookup to silently return `null` since the feature was written (commit `50f38670`). Calibrations that appeared to be working had been inserted manually in a prior session, not by the flow.
 
-Fix: both nodes now read `server_url` and `server_sync_token` from the `users` table with env vars as fallback, consistent with all other sync nodes.
+Fix: both nodes now read `server_url` and `server_sync_token` from the `users` table. The env fallback that this commit kept was removed in #893 (see "Async fetch" in section 5).
 
 ---
 
