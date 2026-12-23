@@ -18,10 +18,11 @@ test('treats 0 as a valid value, not Unavailable', () => {
   assert.equal(formatForecastHighLow(0, -3), '0°/-3°');
 });
 
+// The 1.0 image has no Node files; bcm2709 keeps the 0.9 reference.
 test('edge environment summary calls buildForecastSection from the extracted module', () => {
   const flowsPath = path.resolve(
     import.meta.dirname,
-    '../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json'
+    '../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json'
   );
   const flows = JSON.parse(fs.readFileSync(flowsPath, 'utf8'));
   const node = flows.find((entry: { name?: string }) => entry.name === 'Get Zone Environment Summary');
@@ -33,13 +34,13 @@ test('edge environment summary calls buildForecastSection from the extracted mod
   assert.ok(node.func.includes('loaded.value.environmentSummary(msg,'), 'adapter delegates to environmentSummary');
   const facadeSource = fs.readFileSync(path.resolve(
     import.meta.dirname,
-    '../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-zone-env/http-facade.js'
+    '../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-zone-env/http-facade.js'
   ), 'utf8');
   assert.match(facadeSource, /ZE\.buildForecastSection\(/, 'environmentSummary calls buildForecastSection');
 
   const modulePath = path.resolve(
     import.meta.dirname,
-    '../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-zone-env/index.js'
+    '../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-zone-env/index.js'
   );
   const moduleSource = fs.readFileSync(modulePath, 'utf8');
   assert.ok(moduleSource.includes('function buildForecastSection'), 'buildForecastSection is defined in osi-zone-env');

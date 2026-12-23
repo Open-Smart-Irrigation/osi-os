@@ -7,12 +7,13 @@ import { CARD_HISTORY_SERIES_KEYS, isCardHistorySeriesKey } from '../shared/card
 // for one series key. The edge answers through osi-history-helper.legacySensorHistory,
 // which rejects a key it does not know with 400 "Invalid field". This test loads that
 // helper from the firmware tree and asks it about every key a card may send, so a
-// card can never offer a history button the gateway would refuse.
+// card can never offer a history button the gateway would refuse. The 1.0 image has
+// no Node files; bcm2709 keeps the 0.9 reference.
 type HistoryHelper = {
   legacySensorHistory: (db: unknown, options: Record<string, unknown>) => Promise<unknown[]>;
 };
 const helperPath = decodeURIComponent(new URL(
-  '../../../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-history-helper/index.js',
+  '../../../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-history-helper/index.js',
   import.meta.url,
 ).pathname);
 // The GUI has no Node typings; a non-literal specifier keeps tsc out of node:module.

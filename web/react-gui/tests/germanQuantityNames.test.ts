@@ -16,7 +16,8 @@ import manifest from '../src/channels/channels.json';
 const localesRoot = join(import.meta.dirname, '..', 'public', 'locales');
 const devices = (locale: string) => JSON.parse(readFileSync(join(localesRoot, locale, 'devices.json'), 'utf8'));
 // The gateway's own channel list: the names it sends are the ones translated here.
-const gateway = createRequire(import.meta.url)('../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-history-helper/analysis.js') as {
+// The 1.0 image has no Node files; bcm2709 keeps the 0.9 reference.
+const gateway = createRequire(import.meta.url)('../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-history-helper/analysis.js') as {
   CHANNELS: Array<{ key: string; label: string }>;
   DEVICE_HEALTH_CHANNELS: Array<{ key: string; label: string }>;
 };
