@@ -12,7 +12,7 @@ import secrets
 import sys
 
 import gatelib
-from gatelib import BOARDS, CHIRPSTACK_DB, Gate, NotJudged, PROVISIONED, ask, http, must, sql
+from gatelib import BOARDS, CHIRPSTACK_DB, Gate, NotJudged, OWN_PROFILES, PROVISIONED, ask, http, must, sql
 
 USER = 'gate-admin'
 SENSOR = 'A840410000000002'
@@ -263,7 +263,7 @@ def radio_and_restarts(gate, vm, password, region):
 
 
 def provisioned_content(gate, vm):
-    counts = must(vm, 'chirpstack rows', f"""for t in tenant application device_profile gateway; do
+    counts = must(vm, 'chirpstack rows', f"""for t in tenant application '{OWN_PROFILES}' gateway; do
 sqlite3 -readonly {CHIRPSTACK_DB} "SELECT count(*) FROM $t"; done | tr '\\n' ' '""")
     tables = [table for table, _ in IDS.values()]
     gate.check('ChirpStack holds one tenant, three applications, ten profiles and the gateway',
@@ -290,7 +290,7 @@ sqlite3 -readonly {CHIRPSTACK_DB} "SELECT count(*) FROM $t"; done | tr '\\n' ' '
 
 def uplink(gate, vm, region, override):
     """Add a sensor, join it by radio and find its reading in the farm database."""
-    profile = sql(vm, 'profile region', 'SELECT DISTINCT region FROM device_profile', CHIRPSTACK_DB)
+    profile = sql(vm, 'profile region', f'SELECT DISTINCT region FROM {OWN_PROFILES}', CHIRPSTACK_DB)
     gate.fact('region of the provisioned device profiles', profile)
     if profile != region:
         # chirpstack/src/uplink/join.rs:229 refuses a join from another region.

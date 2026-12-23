@@ -957,6 +957,32 @@ class HostShell:
 
 
 class Scripts(Case):
+    def test_the_public_catalogue_does_not_count(self):
+        """The gates' own queries on tables as ChirpStack 4.20.2 fills them."""
+        db = self.dir/'chirpstack.sqlite'
+        own = "'t'"
+        for tenant, region, counts, regions in ((own, 'EU868', '1 3 10 1', 'EU868'), ('NULL', 'EU868', '1 3 9 1', 'EU868'),
+                                                (own, 'US915', '1 3 10 1', 'EU868\nUS915')):
+            with self.subTest(tenant=tenant, region=region):
+                db.unlink(missing_ok=True)
+                subprocess.run(['sqlite3', db], check=True, text=True, input=f"""
+CREATE TABLE tenant(id); CREATE TABLE application(id, name); CREATE TABLE gateway(gateway_id);
+CREATE TABLE device_profile(id, tenant_id, name, region);
+INSERT INTO tenant VALUES('t'); INSERT INTO gateway VALUES(1); INSERT INTO application VALUES(1,'a'),(2,'b'),(3,'c');
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<9) INSERT INTO device_profile SELECT i,'t','own','EU868' FROM n;
+INSERT INTO device_profile VALUES(10,{tenant},'own','{region}'),(11,NULL,'catalogue','EU868'),(12,NULL,'catalogue','AS923');""")
+                vm = HostShell(Path(tempfile.mkdtemp(dir=self.dir)), **{gatelib.CHIRPSTACK_DB: db})
+                script = next(s for label, s in self.asked if label == 'chirpstack rows')
+                self.assertEqual(vm.command(script), (0, counts))
+                self.assertEqual(sorted(gatelib.sql(vm, 'r', f'SELECT DISTINCT region FROM {gatelib.OWN_PROFILES}',
+                                                    gatelib.CHIRPSTACK_DB).splitlines()), regions.split())
+
+    @property
+    def asked(self):
+        vm = StandInGuest(GOOD2, self.dir)
+        self.gate(lambda g: gate2.provisioned_content(g, vm))
+        return vm.scripts
+
     def test_requests(self):
         """Quoting, status, token handling of http(), against the real test server."""
         vm = HostShell(self.dir)

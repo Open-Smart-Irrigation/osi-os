@@ -23,6 +23,8 @@ STATUS = {PASS: 'pass', FAIL: 'fail', UNJUDGED: 'could not judge', CHANGED: 'pas
           LINKED: 'pass with test link'}
 DB = '/data/db/farming.db'
 CHIRPSTACK_DB = '/srv/chirpstack/chirpstack.sqlite'
+# ChirpStack 4.20 keeps its public catalogue, about 1100 profiles of all regions, in the same table, without a tenant.
+OWN_PROFILES = 'device_profile WHERE tenant_id IS NOT NULL'
 
 
 class NotJudged(Exception):
