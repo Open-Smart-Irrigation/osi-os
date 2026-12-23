@@ -1,6 +1,9 @@
 """Host tests of gate 7: damaged and healthy SQLite files, stand-in devices and server."""
 import contextlib
 import sqlite3
+import subprocess
+import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -349,7 +352,7 @@ class Order(CutCase):
 
         def missed(bench):
             raise NotJudged('no moment')
-        gate7.judge_guest(self.bench, {'idle': missed, 'boot': lambda bench: ran.append('boot')})
+        gate7.judge_guest(self.bench, {'idle': missed, 'boot': lambda bench: ran.append('boot')}, {})
         self.assertEqual((ran, self.unjudged()), (['boot'], ['cut at idle']))
 
     def test_a_gateway_that_stays_down_ends_the_run(self):
@@ -359,6 +362,191 @@ class Order(CutCase):
 
     def test_the_five_points(self):
         self.assertEqual(tuple(gate7.STEPS), gate7.CUTS)
+
+    def test_a_fault_that_is_not_judged_does_not_stop_the_next(self):
+        ran = []
+
+        def missed(bench):
+            raise NotJudged('too slow')
+        gate7.judge_guest(self.bench, {}, {'five kills': missed, 'late broker': lambda bench: ran.append(1)})
+        self.assertEqual((ran, self.unjudged(), self.gate.code()), ([1], ['five kills'], gatelib.UNJUDGED))
+        self.gate.check('everything else', True)
+        self.assertEqual(self.gate.code(), gatelib.UNJUDGED)
+
+
+class Procd:
+    """Keeps one real process running and counts its exits as procd does (service/instance.c, instance_exit).
+
+    life(run) is the seconds after which a run ends by itself, None for never.
+    """
+
+    def __init__(self, root, threshold=3600, pause=0.05, retry=-1, life=lambda run: None):
+        self.file, self.threshold, self.pause, self.retry, self.life = root/'pid-osi-edge', threshold, pause, retry, life
+        self.runs, self.over, self.process = 0, False, None
+        self.thread = threading.Thread(target=self.keep, daemon=True)
+        self.thread.start()
+        while not self.runs:
+            time.sleep(0.01)
+
+    def keep(self):
+        crashes = 0
+        while not self.over:
+            began, self.process = time.monotonic(), subprocess.Popen(['/bin/sleep', '100'])
+            self.file.write_text(str(self.process.pid))
+            self.runs += 1
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.process.wait(self.life(self.runs))
+            self.process.kill()
+            self.process.wait()
+            self.file.write_text('')
+            crashes = crashes + 1 if time.monotonic() - began < self.threshold else 0
+            if crashes > self.retry > 0:
+                return
+            time.sleep(self.pause)
+
+    def stop(self):
+        self.over = True
+        self.process.kill()
+        self.thread.join()
+
+
+class FaultCase(CutCase):
+    def setUp(self):
+        super().setUp()
+        root = self.vm.root
+        self.vm.tool('pidof', f'cat {root}/pid-$1 2>/dev/null | grep .')
+        self.vm.tool('sleep', 'exec /bin/sleep 0.03')
+        self.vm.tool('curl', 'printf 401')
+        self.vm.answers['keep log'] = (0, 'a line')
+        real = self.vm.command
+        self.vm.command = lambda shell, *a, **k: real(shell.replace('/etc/init.d/', f'{root}/bin/init-'), *a, **k)
+        for name, value in (('RETURN_SECONDS', 1), ('WATCH_SECONDS', 2), ('BROKER_DELAY', 2)):
+            self.patch(gate7, name, value)
+
+    def procd(self, **rules):
+        keeper = Procd(self.vm.root, **rules)
+        self.addCleanup(keeper.stop)
+        return keeper
+
+
+class FiveKills(FaultCase):
+    BACK = 'five kills: osi-edge comes back after every kill'
+    STAYS = 'five kills: the last process stays up and answers for 2 s'
+
+    def test_pass(self):
+        keeper = self.procd()
+        gate7.five_kills(self.bench)
+        self.assertEqual((self.red(), keeper.runs), ([], 6))
+        kills = next(iter(self.gate.facts.values()))
+        self.assertEqual(len({killed for _, killed, _, _ in kills}), 5)
+
+    def test_control_the_respawn_rule_of_the_image_today(self):
+        """respawn 60 5 2: the third short run is the last."""
+        self.procd(threshold=60, retry=2)
+        gate7.five_kills(self.bench)
+        self.assertEqual(self.red(), [self.BACK])
+        self.assertIn('2 time(s) after 3 kill(s)', self.gate.checks[0]['detail'])
+
+    def test_control_comes_back_four_times_but_not_the_fifth(self):
+        self.procd(retry=4)
+        gate7.five_kills(self.bench)
+        self.assertEqual(self.red(), [self.BACK])
+        self.assertIn('4 time(s) after 5 kill(s)', self.gate.checks[0]['detail'])
+
+    def test_control_dies_again_while_watched(self):
+        self.procd(life=lambda run: 1 if run == 6 else None)
+        gate7.five_kills(self.bench)
+        self.assertEqual(self.red(), [self.STAYS])
+
+    def test_control_the_dashboard_stops_answering(self):
+        self.procd()
+        self.vm.tool('curl', f'n=$(cat {self.vm.root}/n 2>/dev/null || echo 0); echo $((n + 1)) >{self.vm.root}/n; '
+                             '[ $n -lt 5 ] && printf 401 || printf 000')
+        gate7.five_kills(self.bench)
+        self.assertEqual(self.red(), [self.STAYS])
+        self.assertIn('HTTP 000 after 5 good readings', self.gate.checks[-1]['detail'])
+
+    def test_control_the_dashboard_never_answers(self):
+        self.procd()
+        self.vm.answers['api up'] = (1, '')
+        gate7.five_kills(self.bench)
+        self.assertEqual(self.red(), ['five kills: the dashboard server answers again'])
+
+    def test_too_slow_or_not_running_is_not_judged(self):
+        with self.assertRaises(NotJudged):
+            gate7.five_kills(self.bench)
+        self.procd()
+        self.patch(gate7, 'KILL_SECONDS', 0)
+        with self.assertRaises(NotJudged):
+            gate7.five_kills(self.bench)
+
+
+class LateBroker(FaultCase):
+    UPLINK = 'late broker: a reading sent after the start of the broker is stored'
+    DASHBOARD = 'late broker: the dashboard server answers by itself'
+
+    def setUp(self):
+        super().setUp()
+        broker = self.vm.root/'pid-mosquitto'
+        broker.write_text('7')
+        self.vm.tool('init-mosquitto', f'case $1 in stop) : >{broker} ;; start) echo 8 >{broker} ;; esac')
+        self.broker = broker
+
+    def boot(self, delay=0.5, **rules):
+        """osi-edge starts a moment after the broker, as S99 after S80."""
+        timer = threading.Timer(delay, lambda: self.procd(**rules))
+        timer.start()
+        self.addCleanup(timer.join)
+
+    def test_pass(self):
+        self.boot()
+        gate7.late_broker(self.bench)
+        self.assertEqual((self.red(), self.gate.deviations), ([], []))
+        self.assertEqual(self.broker.read_text(), '8\n')
+
+    def test_the_gate_starts_and_restarts_only_the_broker(self):
+        scripts, real = [], self.vm.command
+        self.vm.command = lambda shell, *a, **k: scripts.append(shell) or real(shell, *a, **k)
+        self.boot()
+        gate7.late_broker(self.bench)
+        text = '\n'.join(scripts)
+        self.assertEqual(set(gate7.re.findall(r'/etc/init\.d/\S+ \w+', text)),
+                         {'/etc/init.d/mosquitto stop', '/etc/init.d/mosquitto start'})
+        self.assertNotRegex(text, r'\b(ubus|uci set|service|kill|killall|reload_config|mount)\b')
+        self.vm.send.assert_called_once_with(b'sync && reboot\n')     # before the fault
+
+    def test_control_osi_edge_gives_up_before_the_broker_is_there(self):
+        """Runs that end by themselves, and the rule of the image today; the answers follow the process."""
+        self.boot(threshold=60, retry=2, life=lambda run: 0.2)
+        alive = f'[ -s {self.vm.root}/pid-osi-edge ]'
+        self.vm.answers['api up'] = lambda shell: (subprocess.run(alive, shell=True).returncode, '')
+        self.sensor.send.side_effect = lambda payload: subprocess.run(alive, shell=True).returncode or self.reading()
+        gate7.late_broker(self.bench)
+        self.assertEqual(self.red(), [self.DASHBOARD, self.UPLINK])
+        self.assertEqual(self.sensor.send.call_count, gate7.BROKER_UPLINKS)
+
+    def test_control_the_dashboard_answers_but_no_uplink_arrives(self):
+        self.boot()
+        self.sensor.send.side_effect = None
+        gate7.late_broker(self.bench)
+        self.assertEqual(self.red(), [self.UPLINK])
+
+    def test_a_reading_from_before_the_broker_does_not_count(self):
+        self.reading()
+        self.test_control_the_dashboard_answers_but_no_uplink_arrives()
+
+    def test_a_broker_that_was_not_late_is_not_judged(self):
+        self.procd()            # osi-edge runs already
+        with self.assertRaisesRegex(NotJudged, 'before the broker was stopped'):
+            gate7.late_broker(self.bench)
+
+    def test_a_broker_that_somebody_else_starts_is_not_judged(self):
+        self.boot()
+        timer = threading.Timer(1.2, self.broker.write_text, ('9',))
+        timer.start()
+        self.addCleanup(timer.join)
+        with self.assertRaisesRegex(NotJudged, 'something else started it'):
+            gate7.late_broker(self.bench)
 
 
 if __name__ == '__main__':

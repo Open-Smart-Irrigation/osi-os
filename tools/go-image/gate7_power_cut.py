@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 7: the power goes at five moments, once each, on the same card.
+"""Gate 7: the power goes at five moments, once each, on the same card; then two faults without a power cut.
 
   idle        nothing is being written
   uplink      a sensor reading was stored within the last two seconds
@@ -13,6 +13,13 @@ databases must be intact and a new reading must be stored; the open must end
 closed and no event may be missing on the server. The idle cut also measures how
 much of the system log on the card is lost. A cut that misses its moment
 is not judged, and the run is then not a pass.
+
+The two faults must heal without help:
+  five kills   osi-edge is killed five times within a minute
+  late broker  the MQTT broker starts 150 s after osi-edge
+After the fault the gate only reads and sends readings by radio. It starts,
+restarts and reloads nothing but the broker, whose absence is the fault, and
+changes no file of the image for it.
 """
 import re
 import secrets
@@ -34,6 +41,15 @@ SYNCED = 60             # older writes are on the card: the kernel writes back w
 LOG_FILE = '/data/log/osi-system.log'
 LOG_STEP = 5            # seconds between the marked log lines before the idle cut
 CUTS = ('idle', 'uplink', 'timed open', 'sync', 'boot')
+KILLS, KILL_SECONDS = 5, 60
+RETURN_SECONDS = 60     # procd starts the service again after 5 s
+# Longer than the 60 s of runtime from which procd forgets earlier exits, and than the
+# 30 s after which osi-edge ends without a broker (edge/go/cmd/osi-edge/main.go).
+WATCH_SECONDS = 120
+# From the first start of osi-edge. Three runs of 30 s and two pauses of 5 s are over after 100 s
+# and three start-up times; with "respawn 60 5 2" procd has given up by then.
+BROKER_DELAY = 150
+BROKER_UPLINKS = 5      # readings sent, one a minute, until one is stored
 
 
 class Bench:
@@ -333,6 +349,107 @@ exit 1""", 900, until=MARKER)
     recovered(bench, 'boot')
 
 
+# ---------------------------------------------------------------- the two faults
+
+UP = "up() { cut -d' ' -f1 /proc/uptime; }\nsecs() { cut -d. -f1 /proc/uptime; }\n"
+
+
+def keep_log(gate, vm, name):
+    path = gate.keep(gate.out/f'{name.replace(" ", "-")}.log')
+    path.write_text(ask(vm, 'keep log', "logread | grep -E 'osi-edge|procd|mosquitto' | tail -n 300")[1] + '\n')
+
+
+def five_kills(bench):
+    gate, vm, name = bench.gate, bench.vm, 'five kills'
+    # Each line: uptime of the kill, killed process, new process or -, uptime of its appearance.
+    code, out = ask(vm, 'five kills', UP + f"""old=$(pidof osi-edge)
+for i in $(seq 1 {KILLS}); do
+    case "$old" in ''|*[!0-9]*) exit 4 ;; esac
+    at=$(up); kill -9 "$old" || exit 5
+    end=$(( $(secs) + {RETURN_SECONDS} ))
+    while new=$(pidof osi-edge); [ -z "$new" ] || [ "$new" = "$old" ]; do
+        [ "$(secs)" -lt "$end" ] || {{ echo "$at $old - $(up)"; exit 0; }}
+        sleep 1
+    done
+    echo "$at $old $new $(up)"
+    old=$new
+done""", 2*KILLS*RETURN_SECONDS + 100)
+    kills = [line.split() for line in out.splitlines()]
+    if code or not kills:
+        raise NotJudged(f'osi-edge could not be killed {KILLS} times: exit {code} after {len(kills)} kill(s)')
+    gate.fact(f'{name}: uptime of the kill, killed process, new process, uptime of its appearance', kills)
+    back = sum(new != '-' for _, _, new, _ in kills)
+    try:
+        if not gate.check(f'{name}: osi-edge comes back after every kill', back == KILLS,
+                          f'{back} time(s) after {len(kills)} kill(s)'):
+            return
+        span = float(kills[-1][0]) - float(kills[0][0])
+        if span > KILL_SECONDS:
+            raise NotJudged(f'the {KILLS} kills took {span:.0f} s, more than {KILL_SECONDS} s')
+        gate.check(f'{name}: the dashboard server answers again', gatelib.wait_api(vm))
+        stays_up(gate, vm, name, kills[-1][2])
+    finally:
+        keep_log(gate, vm, name)
+
+
+def stays_up(gate, vm, name, pid):
+    """The process that came back last is still the same one, and answers, over the whole time."""
+    code, out = ask(vm, 'stays up', f"""end=$(( $(cut -d. -f1 /proc/uptime) + {WATCH_SECONDS} )); n=0
+while [ "$(cut -d. -f1 /proc/uptime)" -lt "$end" ]; do
+    now=$(pidof osi-edge)
+    [ "$now" = {pid} ] || {{ echo "process ${{now:-none}} instead of {pid} after $n readings"; exit 1; }}
+    http=$(curl -s --max-time 10 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:1880/api/me)
+    [ "$http" = 401 ] || {{ echo "HTTP $http after $n good readings"; exit 1; }}
+    n=$((n + 1)); sleep 2
+done
+echo "$n readings"
+[ "$n" -gt 0 ]""", WATCH_SECONDS*2 + 120)
+    gate.check(f'{name}: the last process stays up and answers for {WATCH_SECONDS} s', code == 0, out)
+
+
+def late_broker(bench):
+    gate, vm, name = bench.gate, bench.vm, 'late broker'
+    vm.send(b'sync && reboot\n')
+    gatelib.restarted(vm)
+    # The console answers before the init scripts run (procd, state.c: askconsole before sysinit). mosquitto starts
+    # at S80 and osi-edge at S99: the broker is stopped in between, so osi-edge never sees it.
+    code, out = ask(vm, 'late broker', UP + f"""end=$(( $(secs) + 300 ))
+until pidof mosquitto >/dev/null; do [ "$(secs)" -lt "$end" ] || exit 4; sleep 1; done
+/etc/init.d/mosquitto stop
+while pidof mosquitto >/dev/null; do [ "$(secs)" -lt "$end" ] || exit 5; sleep 1; done
+pidof osi-edge >/dev/null && exit 3
+end=$(( $(secs) + 120 ))
+until pidof osi-edge >/dev/null || [ "$(secs)" -ge "$end" ]; do sleep 1; done
+first=$(up); end=$(( ${{first%.*}} + {BROKER_DELAY} )); seen=; last=
+while [ "$(secs)" -lt "$end" ]; do
+    pidof mosquitto >/dev/null && exit 6
+    now=$(pidof osi-edge); [ "$now" = "$last" ] || seen="$seen ${{now:-none}}"
+    last=$now; sleep 1
+done
+/etc/init.d/mosquitto start
+end=$(( $(secs) + 30 ))
+until pidof mosquitto >/dev/null; do [ "$(secs)" -lt "$end" ] || exit 7; sleep 1; done
+echo "$first $(up)$seen\"""", 1500)
+    if code:
+        raise NotJudged('the broker was not late: ' + {
+            3: 'osi-edge ran before the broker was stopped', 4: 'it never started by itself',
+            5: 'it did not stop', 6: 'something else started it', 7: 'it did not start again'}.get(code, f'exit {code}'))
+    first, there, *seen = out.split()
+    gate.fact(f'{name}: seconds from the first start of osi-edge to the broker', round(float(there) - float(first)))
+    gate.fact(f'{name}: osi-edge processes seen in that time', seen)
+    tune_in(vm, (bench.valve, bench.sensor))
+    before = readings(vm)
+    try:
+        gate.check(f'{name}: the dashboard server answers by itself', gatelib.wait_api(vm))
+        for sent in range(1, BROKER_UPLINKS + 1):
+            bench.sensor.send(LSN50)
+            if stored := gatelib.poll(lambda: readings(vm) > before, 60, 3):
+                break
+        gate.check(f'{name}: a reading sent after the start of the broker is stored', stored, f'{sent} sent')
+    finally:
+        keep_log(gate, vm, name)
+
+
 def moment(found, point):
     """Seconds between the two uptimes of the marker, None when it is not this point's."""
     if found[0] != point or not re.fullmatch(rb'\d+\.\d+ \d+\.\d+', found[1]):
@@ -349,10 +466,13 @@ def missed(bench, name, reason):
 
 
 STEPS = {'idle': cut_idle, 'uplink': cut_uplink, 'timed open': cut_timed_open, 'sync': cut_sync, 'boot': cut_boot}
+# The kills need a running gateway; the late broker begins with a restart and needs none.
+FAULTS = {'five kills': five_kills, 'late broker': late_broker}
 
 
-def judge_guest(bench, steps=STEPS):
-    """Every cut once. A point that is not judged does not stop the others; a gateway that stays down does."""
+def judge_guest(bench, steps=STEPS, faults=FAULTS):
+    """Every cut once, then the faults. A point that is not judged does not stop the others; a gateway that stays
+    down after a cut does."""
     for name, step in steps.items():
         try:
             step(bench)
@@ -360,6 +480,11 @@ def judge_guest(bench, steps=STEPS):
             bench.gate.cannot_judge(f'cut at {name}', error)
         if bench.vm.process is None or not gatelib.wait_api(bench.vm):
             raise NotJudged(f'the gateway is down after the cut at {name}; later cuts were not made')
+    for name, fault in faults.items():
+        try:
+            fault(bench)
+        except NotJudged as error:
+            bench.gate.cannot_judge(name, error)
 
 
 def main(argv=None):
