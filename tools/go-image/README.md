@@ -7,7 +7,7 @@ export GO=/path/to/go            # gate 1 reads the build settings of osi-edge w
 nice python3 tools/go-image/run_gates.py --image IMAGE.img.gz --board pi5 --out NEW_FOLDER
 ```
 
-The exit status is 0 only when all seven gates passed on the unchanged image. It is 3 when all seven passed and at least one changed something in the guest, which is no proof for the shipped image. A gate without a script is listed as "not run", and the run is then no pass. `--only 1,2` runs a selection; `--gate-args '3:--trust-test-server'` hands options to one gate.
+The exit status is 0 only when all seven gates passed on the unchanged image. It is 3 when all seven passed and at least one changed something in the guest, which is no proof for the shipped image. It is 4 when all seven passed and at least one of gates 5 to 7 did so with the test link. A gate without a script is listed as "not run", and the run is then no pass. `--only 1,2` runs a selection; `--gate-args '3:--trust-test-server'` hands options to one gate.
 
 | Gate | Script | Guest |
 |---|---|---|
@@ -21,7 +21,7 @@ The exit status is 0 only when all seven gates passed on the unchanged image. It
 
 ## Interface of a gate
 
-A gate takes `--image`, `--board` and `--out`, an empty or new folder. It exits 0 for a pass, 1 for a failure, 2 when it could not judge and 3 for "passed with changes". It writes `result.json` with the gate, the board, the image's SHA-256, the checks and the evidence paths. `gatelib.Gate` does this.
+A gate takes `--image`, `--board` and `--out`, an empty or new folder. It exits 0 for a pass, 1 for a failure, 2 when it could not judge, 3 for "passed with changes" and 4 for "pass with test link". It writes `result.json` with the gate, the board, the image's SHA-256, the checks and the evidence paths. `gatelib.Gate` does this.
 
 The runner takes a result only when it fits: the gate's name starts with its key (`5 real timers`), `status` and `exit` agree with the exit status, and a pass has an empty `not_judged` and an empty `deviations` list. Anything else counts as "could not judge". These lists need reading:
 
@@ -31,6 +31,17 @@ The runner takes a result only when it fits: the gate's name starts with its key
 - `not_judged`: checks without an answer. One of them is enough for exit 2 when nothing failed.
 
 `gatelib.commission(vm, gate, region)` takes a blank card to a provisioned gateway for the gates that start there. `cloud_server.CloudServer` is the isolated cloud: `queue(kind, payload, **outer)` leaves a command, with `outer` for fields beside the payload such as `eventUuid`, `effectKey` and the lease, `answers(id)` returns what the gateway answered. A guest reaches it as `https://192.0.2.100`; the emulator starts `relay.py` for each connection.
+
+## The test link of gates 5 to 7
+
+These gates link the gateway to the test server over plain HTTP on its own loopback, which nginx in the guest passes on. For that they add one nginx file and set `osi-server.cloud.allow_private_target` from 0 to 1. Both changes are in `allowed_changes` as `test link`, and the gate ends with exit 4 at best, "pass with test link". Such a run does not prove the real cloud connection; only gate 3 does. The changed card is deleted after the run and is no input for another gate. Rewritten device profiles are not part of this: they stay in `deviations`, so gates 6 and 7 cannot pass with them.
+
+Gates 6 and 7 also need `--open-rule`. It says which rule holds for an opening whose record or answer an interruption removed: `before` when the image does not have the Go change that stores an opening safely before it is sent, or the full commit of that change when it has it. Without the option the gates end with exit 2.
+
+```bash
+nice python3 tools/go-image/run_gates.py --image IMAGE.img.gz --board pi5 --out NEW_FOLDER \
+    --gate-args '3:--trust-test-server' --gate-args '6:--open-rule before' --gate-args '7:--open-rule before'
+```
 
 ## Options that change the guest
 

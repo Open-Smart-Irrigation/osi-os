@@ -1,8 +1,8 @@
 """What the emulator gates of the Go-only 1.0 image share.
 
 A gate takes an image, a board and an empty output folder. It exits 0 (pass),
-1 (fail), 2 (could not judge) or 3 (passed with changes) and leaves
-result.json in the folder.
+1 (fail), 2 (could not judge), 3 (passed with changes) or 4 (pass with test
+link, gates 5 to 7) and leaves result.json in the folder.
 """
 import argparse
 from dataclasses import dataclass
@@ -18,8 +18,9 @@ import time
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 RASPI5 = HERE.parent/'raspi5'
-PASS, FAIL, UNJUDGED, CHANGED = 0, 1, 2, 3
-STATUS = {PASS: 'pass', FAIL: 'fail', UNJUDGED: 'could not judge', CHANGED: 'passed with changes'}
+PASS, FAIL, UNJUDGED, CHANGED, LINKED = 0, 1, 2, 3, 4
+STATUS = {PASS: 'pass', FAIL: 'fail', UNJUDGED: 'could not judge', CHANGED: 'passed with changes',
+          LINKED: 'pass with test link'}
 DB = '/data/db/farming.db'
 CHIRPSTACK_DB = '/srv/chirpstack/chirpstack.sqlite'
 
@@ -89,7 +90,8 @@ class Gate:
 
     def allow(self, kind, text):
         """A change that does not stand in the way of a pass: 'test bench' for what the
-        emulator cannot offer, 'agreed' for one the owner agreed to. The result names it."""
+        emulator cannot offer, 'agreed' for one the owner agreed to. The result names it.
+        'test link' is agreed for gates 5 to 7 only and never gives a plain pass."""
         self.allowed.append({'kind': kind, 'text': text})
         print(f'ALLOWED {kind}: {text}', flush=True)
 
@@ -112,7 +114,9 @@ class Gate:
             return FAIL
         if self.unjudged or not self.checks:
             return UNJUDGED
-        return CHANGED if self.deviations else PASS
+        if self.deviations:
+            return CHANGED
+        return LINKED if any(a['kind'] == 'test link' for a in self.allowed) else PASS
 
     def run(self, body):
         try:

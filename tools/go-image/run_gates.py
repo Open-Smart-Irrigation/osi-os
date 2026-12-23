@@ -3,7 +3,8 @@
 
 Stops at the first red gate. A gate that could not judge does not stop the
 run, but the run is then not a pass. Exit 0 only when all seven gates pass
-on the unchanged image, 3 when all pass and at least one changed something.
+on the unchanged image, 3 when all pass and at least one changed something,
+4 when all pass and at least one of them only with the test link.
 """
 import argparse
 import json
@@ -12,7 +13,7 @@ import shlex
 import subprocess
 import sys
 
-from gatelib import BOARDS, CHANGED, FAIL, HERE, PASS, STATUS, UNJUDGED, now, sha256
+from gatelib import BOARDS, CHANGED, FAIL, HERE, LINKED, PASS, STATUS, UNJUDGED, now, sha256
 
 # (key, title, script, one of the seven)
 GATES = (
@@ -44,7 +45,9 @@ def read_result(folder, code, digest, board, key):
     checks = result.get('checks') or []
     red = any(not isinstance(c, dict) or c.get('ok') is not True for c in checks)
     green = bool(checks) and not red and result.get('not_judged') == []
-    fits = {PASS: green and result.get('deviations') == [], CHANGED: green and bool(result.get('deviations')),
+    unchanged = green and result.get('deviations') == []
+    linked = any(isinstance(a, dict) and a.get('kind') == 'test link' for a in result.get('allowed_changes') or [])
+    fits = {PASS: unchanged and not linked, LINKED: unchanged and linked, CHANGED: green and bool(result.get('deviations')),
             FAIL: red, UNJUDGED: True}[code]
     if not fits or result.get('exit') != code or result.get('status') != STATUS[code]:
         return UNJUDGED, result, f'exit status {code} does not agree with result.json'
@@ -112,7 +115,7 @@ def run(image, board, out, only=None, extra=None, scripts=HERE, gates=GATES):
     seven = [key for key, _, _, counts in gates if counts]
     ends = {codes.get(key) for key in seven}
     status = (FAIL if FAIL in codes.values() else PASS if ends == {PASS} else
-              CHANGED if ends <= {PASS, CHANGED} else UNJUDGED)
+              LINKED if ends <= {PASS, LINKED} else CHANGED if ends <= {PASS, LINKED, CHANGED} else UNJUDGED)
     (out/'results.md').write_text(table(rows, image, digest, board, started, status))
     (out/'results.json').write_text(json.dumps({'image': image.name, 'image_sha256': digest, 'board': board,
                                                 'started': started, 'finished': now(), 'status': STATUS[status],

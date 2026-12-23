@@ -182,10 +182,10 @@ uci get {PRIVATE}""", 90).split('\n')
     gate.check('the test link makes its two changes and no third one', set(changed) == LINK_CHANGES, changed)
     gate.fact('test link: SHA-256 of the added nginx file', f'{NGINX_FILE} {digest}')
     gate.fact(f'test link: {PRIVATE}', f'{before[0]} before, {value} after')
-    gate.deviation(f'test link: {NGINX_FILE} was added and {PRIVATE} set from 0 to 1, so that the gateway links to '
-                   f'{LOOPBACK_URL}, which nginx in the guest passes to the test server. This run does not prove the '
-                   'real cloud connection; only gate 3 does. The changed card is deleted after the run and is no '
-                   'input for another gate')
+    gate.allow('test link', f'{NGINX_FILE} was added and {PRIVATE} set from 0 to 1, so that the gateway links to '
+               f'{LOOPBACK_URL}, which nginx in the guest passes to the test server. This run does not prove the real '
+               'cloud connection; only gate 3 does. The changed card is deleted after the run and is no input for '
+               'another gate')
     must(vm, 'way to the test server', f"""set -e
 /etc/init.d/nginx reload; sleep 3
 code=$(curl -s -m 20 -o /dev/null -w '%{{http_code}}' {LOOPBACK_URL}/)

@@ -87,6 +87,8 @@ class Runner(unittest.TestCase):
                              'other exit': {'extra': {'exit': 2}},
                              'other gate': {'extra': {'gate': '2 stand-in'}},
                              'a change under a pass': {'extra': {'deviations': ['profiles changed']}},
+                             'a test link under a pass': {'extra': {'allowed_changes': [{'kind': 'test link', 'text': 'x'}]}},
+                             'test link without one': {'code': 4},
                              'changed without a change': {'code': 3}}.items():
             with self.subTest(name):
                 self.script('gate1_zero_node.py', **change)
@@ -105,6 +107,18 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.run_all(), 2)
         self.script('gate5_timers.py', 1, False)
         self.assertEqual(self.run_all(), 1)
+
+    def test_a_test_link_is_never_a_plain_pass(self):
+        link = {'allowed_changes': [{'kind': 'test link', 'text': 'nginx file'}]}
+        for script in ('gate5_timers.py', 'gate6_interrupted_command.py', 'gate7_power_cut.py'):
+            self.script(script, 4, extra=link)
+        self.assertEqual(self.run_all(), 4)
+        self.assertEqual(self.rows['5']['status'], 'pass with test link')
+        self.assertIn('# Emulator gates: pass with test link', self.table)
+        self.assertIn('test link: nginx file', self.table)
+        # A change nobody agreed to, such as rewritten profiles, weighs more.
+        self.script('gate6_interrupted_command.py', 3, extra={**link, 'deviations': ['profiles rewritten']})
+        self.assertEqual(self.run_all(), 3)
 
     def test_an_allowed_change_is_named_and_passes(self):
         self.script('gate3_outbound_and_link.py', extra={'allowed_changes': [{'kind': 'agreed', 'text': 'certificate'}]})

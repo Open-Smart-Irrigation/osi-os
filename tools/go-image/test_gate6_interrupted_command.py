@@ -393,7 +393,7 @@ esac""")
 \t"threshold": {threshold}, "timeout": 5, "retry": 2 }} }} }} }} }}'""")
 
     def change(self):
-        self.gate.checks, self.gate.facts, self.gate.deviations = [], {}, []
+        self.gate.checks, self.gate.facts, self.gate.allowed, self.gate.deviations = [], {}, [], []
         self.vm.answers['way to the test server'] = (0, '')
         with mock.patch.object(gate6, 'LINK_CHANGES', {name.replace('/etc', str(self.etc))
                                                        for name in gate6.LINK_CHANGES}):
@@ -410,6 +410,27 @@ esac""")
                       self.gate.facts['test link: SHA-256 of the added nginx file'])
         self.assertEqual(self.gate.facts['test link: osi-server.cloud.allow_private_target'], '0 before, 1 after')
         self.assertNotIn('geheim', repr((self.gate.checks, self.gate.facts)))
+
+    def test_the_result_is_a_pass_with_test_link_and_says_what_it_does_not_prove(self):
+        self.change()
+        self.assertEqual(gatelib.STATUS[self.gate.code()], 'pass with test link')
+        text = self.gate.allowed[0]['text']
+        for part in ('osi-gate-cloud.conf', 'allow_private_target', 'does not prove the real cloud connection',
+                     'only gate 3', 'no input for another gate'):
+            self.assertIn(part, text)
+
+    def test_control_rewritten_profiles_cannot_pass(self):
+        """The board's radio model decides: with US915 alone the profiles are rewritten."""
+        self.vm.answers.update({'profile region': (0, 'EU868'), 'rewrite profiles': (0, ''), 'valve state': (0, 'CLOSED')})
+        for regions, code in ((('US915',), gatelib.CHANGED), (('EU868', 'US915'), gatelib.LINKED)):
+            (self.etc/'config/osi-server').write_text('0')
+            (self.etc/'nginx/conf.d/osi-gate-cloud.conf').unlink(missing_ok=True)
+            self.change()
+            self.gate.board = gatelib.Board('pi5', 'arm64', regions, None)
+            with mock.patch.object(gate6, 'http', lambda *a, **k: (201, '')), mock.patch.object(gate6, 'Device'), \
+                    mock.patch.object(gate6, 'tune_in'):
+                gate6.add_devices(self.gate, self.vm)
+            self.assertEqual((self.red(), self.gate.code()), ([], code))
 
     def test_control_a_guest_that_is_not_untouched(self):
         value, file = self.etc/'config/osi-server', self.etc/'nginx/conf.d/osi-gate-cloud.conf'
