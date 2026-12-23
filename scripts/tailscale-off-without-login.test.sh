@@ -48,7 +48,7 @@ exit "${UP_RC:-0}"
 T
 failed=0; cases=0
 result() { cases=$((cases + 1)); if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1: $3"; failed=1; fi; }
-new() { S=$work/$1; export S; mkdir -p "$S/etc/tailscale" "$S/etc/init.d" "$S/etc/rc.d" "$S/proc" "$S/data" "$S/dev"; : >"$S/logged"; : >"$S/dev/kmsg"
+new() { S=$work/$1; export S; mkdir -p "$S/etc/tailscale" "$S/etc/init.d" "$S/etc/rc.d" "$S/proc" "$S/data" "$S/dev" "$S/usr/libexec"; cp "$files/usr/libexec/osi-import-state.sh" "$S/usr/libexec/"; : >"$S/logged"; : >"$S/dev/kmsg"
 	echo "root=/dev/mmcblk0p2 rootwait" >"$S/proc/cmdline"
 	ln -s ../init.d/tailscale "$S/etc/rc.d/S99tailscale" # the image ships the link
 	cat >"$S/etc/init.d/tailscale" <<'I'
@@ -59,11 +59,11 @@ disable) rm -f "$S/etc/rc.d/S99tailscale" ;;
 esac
 I
 	chmod 755 "$S/etc/init.d/tailscale"; }
-# rule NAME WANT_RC on|off: sourced like the boot script does, in a subshell
+# rule NAME WANT_RC on|off [WORD]: with WORD, one error message with it is expected. Sourced like the boot script does, in a subshell
 rule() {
 	: >"$S/dev/kmsg"; rc=0; PATH="$work/bin:$PATH" OSI_TAILSCALE_ROOT="$S" $sh_ -c "$own ( . '$files/etc/uci-defaults/99_tailscale_init' )" 2>"$S/err" || rc=$?
 	got=off; [ -L "$S/etc/rc.d/S99tailscale" ] && got=on
-	bad=0; [ "$rc" = "$2" ] && [ "$got" = "$3" ] && [ ! -s "$S/err" ] && ! grep -q "$KEY" "$S/dev/kmsg" || bad=1
+	bad=0; [ "$rc" = "$2" ] && [ "$got" = "$3" ] && [ "$(grep -vc "${4:-^$}" "$S/err")" = 0 ] && ! grep -q "$KEY" "$S/dev/kmsg" || bad=1
 	# One line, in the kernel log: the system log is not up yet.
 	[ -n "${ENABLE_FAILS:-}" ] || [ "$(grep -c '^tailscale-init: .*Tailscale' "$S/dev/kmsg")" = 1 ] || bad=1
 	[ ! -s "$S/logged" ] || bad=1
@@ -80,13 +80,22 @@ new white; printf ' \t\r\n' >"$S/etc/tailscale/authkey"; rule "key of white spac
 new upgrade; echo '{}' >"$S/$state"; rm "$S/etc/rc.d/S99tailscale"; rule "upgrade, state kept, link lost: on" 0 on
 new upgrade-none; rule "upgrade from an image that ran it without a login file: off" 0 off
 new enable-fails; echo '{}' >"$S/$state"; ENABLE_FAILS=1 rule "enable fails: kept for the next boot" 1 on
-new import; mkdir "$S/data/osi-import"; : >"$S/data/osi-import/manifest.checked"; echo '{}' >"$S/$state"; rule "import, checked, state: on" 0 on
-new import-started; mkdir "$S/data/osi-import"; : >"$S/data/osi-import/manifest.started"; echo '{}' >"$S/$state"; rule "import, started, state: on" 0 on
-new import-none; mkdir "$S/data/osi-import"; : >"$S/data/osi-import/manifest.checked"; rule "import, checked, no state: off" 0 off
-new import-bad; mkdir "$S/data/osi-import"; : >"$S/data/osi-import/manifest"; echo '{}' >"$S/$state"; echo "$KEY" >"$S/etc/tailscale/authkey"
+# import NAME MANIFEST: a card with imported files, both holds and this name of the manifest
+import() { new "$1"; mkdir -p "$S/data/osi-import" "$S/data/db"; : >"$S/etc/osi-import.hold"; : >"$S/data/db/farming.db.osi-recovery"
+	: >"$S/data/osi-import/$2"; echo "osi.import=1 rootwait" >"$S/proc/cmdline"; }
+import import manifest.checked; echo '{}' >"$S/$state"; rule "import, checked, state: on" 0 on
+import import-started manifest.started; echo '{}' >"$S/$state"; rule "import, started, state: on" 0 on
+import import-none manifest.checked; rule "import, checked, no state: off" 0 off
+import import-confirmed manifest.started; rm "$S/etc/osi-import.hold" "$S/data/db/farming.db.osi-recovery"; echo '{}' >"$S/$state"
+rule "import, confirmed, state: on" 0 on
+import import-bad manifest; echo '{}' >"$S/$state"; echo "$KEY" >"$S/etc/tailscale/authkey"
 rule "import, check failed: off and kept" 1 off
 mv "$S/data/osi-import/manifest" "$S/data/osi-import/manifest.checked"; rule "the same card, check passes at the next boot: on" 0 on
+import import-no-hold manifest.checked; rm "$S/etc/osi-import.hold"; echo '{}' >"$S/$state"; rule "import, checked, a hold is missing: off and kept" 1 off
+import import-two manifest.checked; : >"$S/data/osi-import/manifest"; echo '{}' >"$S/$state"; rule "import, two manifests: off and kept" 1 off
 new import-lost; echo "osi.import=1 rootwait" >"$S/proc/cmdline"; echo '{}' >"$S/$state"; rule "import, files lost: off and kept" 1 off
+new no-library; rm "$S/usr/libexec/osi-import-state.sh"; echo '{}' >"$S/$state"
+rule "no state library: off and kept" 1 off "osi-import-state.sh"
 new word; echo "osi.import=10 xosi.import=1" >"$S/proc/cmdline"; echo '{}' >"$S/$state"; rule "another word on the command line is no import: on" 0 on
 
 # login NAME WANT_RC yes|no|: does it call "tailscale up"

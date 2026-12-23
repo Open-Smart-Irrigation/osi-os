@@ -14,16 +14,17 @@ root="${OSI_TAILSCALE_ROOT:-}"
 # The system log starts after this script; the kernel log is there already.
 say() { echo "tailscale-init: $1" >>"$root/dev/kmsg"; }
 
-# An imported card counts only once 00_osi_import_check has renamed the
-# manifest. Until then the copied state is unproven: stay off, and decide
-# again at the next boot.
-if [ -e "$root/data/osi-import" ] || grep -qw 'osi\.import=1' "$root/proc/cmdline"; then
-	if [ ! -e "$root/data/osi-import/manifest.checked" ] && [ ! -e "$root/data/osi-import/manifest.started" ]; then
-		"$root/etc/init.d/tailscale" disable
-		say "imported card not checked; Tailscale stays off"
-		exit 1
-	fi
-fi
+# On an imported card the copied state counts only once 00_osi_import_check has
+# accepted the copy. Before that, or when the holds and the manifest do not fit
+# together, stay off and decide again at the next boot.
+case "$(. "$root/usr/libexec/osi-import-state.sh"; osi_import_state "$root")" in
+none | checked | started | held | confirmed) ;;
+*)
+	"$root/etc/init.d/tailscale" disable
+	say "imported card not checked; Tailscale stays off"
+	exit 1
+	;;
+esac
 
 state=$(uci -q get tailscale.settings.state_file)
 if [ -s "$root/etc/tailscale/tailscaled.state" ] || { [ -n "$state" ] && [ -s "$root$state" ]; }; then
