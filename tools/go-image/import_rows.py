@@ -351,6 +351,7 @@ def wrong_board(b):
             b.gate.check(f'{name}: refused', said in ([refused('eui_mismatch')], [CHECK_OK, refused('eui_mismatch')]), said)
             b.gate.check(f'{name}: no concentratord ran', looked and not {'chirpstack-concentratord-sx1301',
                          'chirpstack-concentratord-sx1302'} & (looked.seen | looked.running))
+            guest.sampler_works(b.gate, vm, name)
     name = 'a correct SX1301'
     with b.guest(name, b.root(name, sx1301, gateway=farm.GATEWAY)) as vm:
         looked = boot(b, vm, name, IMPORTED, HELD_STATE)
@@ -1108,9 +1109,12 @@ def cut_confirmation(b, moment):
             b.gate.check(f'{name}: after the cut no radio program runs and nothing is sent',
                          looked and not looked.running & set(contract.RADIO) and not air.listen(1), len(air.frames))
             outside.silent(b.gate, f'{name}: up to the cut and after it')
+            guest.sampler_works(b.gate, vm, name)
             if looked and looked.state == HELD_STATE:
                 confirm(b, vm, f'{name}, confirmed again')
                 radio_seen(b, vm, f'control: {name}, confirmed again')
+            else:
+                b.gate.cannot_judge(f'{name}: no frame', 'a card in this state cannot be released to show that a frame is seen')
             return
     b.gate.cannot_judge(name, f'the moment was missed in {b.TRIES} attempts')
 
@@ -1202,6 +1206,7 @@ def tailscale(b, vm, name, link, runs, script):
         b.gate.fact(f'{name}: tries of Tailscale to reach something', len(sent))
     else:
         b.gate.check(f'{name}: no Tailscale traffic', not sent, '; '.join(sent[:4]))
+        guest.sampler_works(b.gate, vm, name)
     b.gate.check(f'{name}: the script is ' + ('still there' if script else 'done'), (TS_SCRIPT in there) == script)
     return looked
 
