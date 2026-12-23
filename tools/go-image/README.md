@@ -95,3 +95,18 @@ cd tools/go-image && nice python3 -m unittest test_offline test_guest_gates test
 ```
 
 `test_network` needs the Pi 5 emulator binary, which it starts without a machine.
+
+## The host checks of the 0.9 emulator suites
+
+The gates start their guests with `suite_vm.py`, `run.py`, `radio_suite.py` and `lorawan.py` from `tools/raspi5`. `go-image.yml` therefore runs the part of `tools/raspi5/test_acceptance.py` that tests this code: `RadioTests`, `BoundaryTests`, `SlowBootBudgetTests`, `BootWaitTests` and three single tests of the guest's console and power-off. It also runs `scripts/test-tailscale-init.js` for the start script the image ships. A skipped emulator test is red.
+
+The rest is retired for 1.0. The files stay, because 0.9 uses them.
+
+| Retired | Reason |
+|---|---|
+| `FlowTests` | power cuts while `flows.json` is written, and the 0.9 upgrade; the image has no Node-RED |
+| `BundleNameTests`, `ProgressTests` | name and progress of a `deploy.sh` run, which 1.0 does not have |
+| `TailscaleBootTests`, but for one | a boot of 0.9 in which Tailscale's cleanup hangs, judged by the start of Node-RED; `test-tailscale-init.js` tests the limit in the start script itself |
+| `BootTimingTests`, `BootTimingReadTests` | `boot_timing.py`, which reads start times of Node-RED from the system log; no gate uses it |
+| `Pi5M1Tests`, `Pi5R8Tests`, but for one each | cuts during a 0.9 deploy and in `flows.json`; two of them need a function `osi-bootstrap` no longer has. Gate 2 tests the first account and the first boot, gate 7 the power cut |
+| `tools/raspi4/test_acceptance.py` | the 32-bit Pi 4 model and its launcher; the 1.0 image for the Pi 4 is 64-bit. The checks of its fixed network address come back with the 64-bit launcher |
