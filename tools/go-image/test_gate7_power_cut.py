@@ -679,6 +679,11 @@ class FiveKills(FaultCase):
         self.assertEqual(self.red(), [self.STAYS])
         self.assertIn('HTTP 000 after 5 good readings', self.gate.checks[-1]['detail'])
 
+    def test_control_a_watch_without_a_reading(self):
+        self.patch(gate7, 'WATCH_SECONDS', 0)
+        gate7.stays_up(self.gate, self.vm, 'x', '1')
+        self.assertEqual(self.red(), ['x: the last process stays up and answers for 0 s'])
+
     def test_control_the_dashboard_never_answers(self):
         self.procd()
         self.vm.answers['api up'] = (1, '')

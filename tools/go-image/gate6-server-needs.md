@@ -3,7 +3,8 @@
 Gate 6 (interrupted command) and the "sync" point of gate 7 (power cut) talk to
 `cloud_server.CloudServer`, the server of gate 3. `CutServer` in
 `gate6_interrupted_command.py` extends it by overriding `answer()` and `link()`.
-Gate 5 uses the same class to see the requests of the eight cloud timers.
+Gate 5 uses the same class to see the requests of the eight cloud timers, two of
+them for the command poll.
 
 ## Interface used
 
@@ -59,4 +60,25 @@ others on the air.
   reply; osi-edge gives up after 30 s. Proof: the request has events that waited
   and was still held when the emulator had ended.
 
+- Gate 7, openings: the power goes within about a second after the simulated valve
+  accepted the open. Proof: the frame itself, before the emulator is ended. This
+  is done once for each way osi-edge opens a valve: by hand, by the timed action,
+  from the cloud, from a one-time schedule and from the daily check at 06:00.
+
 A cut without its proof is not judged (exit 2).
+
+## The rule for openings
+
+Gates 6 and 7 take `--open-rule`. The value is set by whoever chooses the image,
+together with the commit of the Go change that stores an opening safely on the
+card before it is sent.
+
+| Value | Interrupted open without an acting user, no answer | Record of a sent open is gone |
+|---|---|---|
+| not set | not judged, and the run ends with exit 2 | not judged |
+| `before` | finding | finding |
+| full commit of the change | red | red |
+
+After the change, "applied" is red as well for an open without an acting user. A
+second open frame is red under every value. So is an answer that does not agree
+with the radio: "applied" needs one frame and "rejected" needs none.
