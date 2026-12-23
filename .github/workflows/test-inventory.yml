@@ -19,6 +19,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Test offline card import with synthetic cards
+        run: python3 scripts/card-import/test_card_import.py
       - name: Inventory verifier and runner unit tests
         run: node --test scripts/verify-test-inventory.test.js scripts/run-module-tests.test.js
       # Every tracked test file must be run by a workflow step, collected by an
