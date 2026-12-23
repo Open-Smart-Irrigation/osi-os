@@ -138,11 +138,12 @@ chirpstack-gateway-os-4.9.0-full-bcm27xx-bcm2709-rpi-2-squashfs-factory.img.gz
 
 The bcm2709 image is a universal 32-bit ARMv7 image for Pi 2 / 3 / 4 / 400.
 
-### Raspberry Pi 4 / 400, 64-bit (edge rewrite lane)
+### Raspberry Pi 4 / 400, 64-bit (1.0)
 
 `full_raspberrypi_bcm27xx_bcm2711` builds a 64-bit (aarch64, Cortex-A72)
-image for the Pi 4, 400 and CM4, device `rpi-4`. It is not a 1.0 release
-target; the 1.0 Pi 4 image stays bcm2709. Its `files/` is a symlink to the
+image for the Pi 4, 400 and CM4, device `rpi-4`. It is the Pi 4 image of 1.0
+(see [The 1.0 cold build](#the-10-cold-build)); bcm2709 is the 0.9 image and
+1.0 does not build it. Its `files/` is a symlink to the
 bcm2712 payload, so it ships the same payload bytes without a third copy.
 Its `.config` is the bcm2709 package selection with the target and
 architecture switched; run `make defconfig` inside `openwrt/` after
@@ -222,7 +223,9 @@ Targets, in this order: `full_raspberrypi_bcm27xx_bcm2712` (Pi 5), then `full_ra
 ### Before the build
 
 - **The Go side.** `edge/rewrite` is merged forward into `foundation/1.0` first. The first such merge is `dda592c6`; with it the image verifier passes 9 of 9. A build that takes newer Go code needs the merge again. When it reports a modify/delete conflict under a path that `27632c3d` removed from `conf/full_raspberrypi_bcm27xx_bcm2712/files`, it resolves as the deletion. Any other conflict is a real one: it goes to the CTO and the Go lead, and nothing is built until it is settled.
-- **The `osi-edge` binary.** Cross-compiled in a sealed run from the merged commit, with the Go lane's pinned toolchain: in `edge/go`, `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' ./cmd/osi-edge`. It stays outside the repository. Record its sha256 and its `go version -m` output with the build.
+- **Only tested Go code.** The image takes `edge/go` only from a commit whose Edge Go run on GitHub is green. A forward merge has another commit id, so compare the trees: `git rev-parse <build commit>:edge/go` must equal `git rev-parse <green commit>:edge/go`. Record both commits and the run's address with the build.
+- **The `osi-edge` binary.** Cross-compiled in a sealed run from the merged commit, with the Go lane's pinned toolchain: in `edge/go`, `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' ./cmd/osi-edge`. It stays outside the repository. Record its sha256 and its `go version -m` output with the build. Before the image build uses it, run `edge/package/test/staging-recipe.test.sh` with it: six cases, and the last line is `STAGING_RECIPE_OK (6 cases)`. The package recipe checks the binary with `go version -m`, so the build container needs a `go` command on its path.
+- **The GUI.** The `osi-edge` package installs what lies in `feeds/chirpstack-openwrt-feed/apps/node-red/files/gui`. The files committed there are an older build (0.8.3). Build the GUI from `web/react-gui` at the build commit (`npm ci`, `npm run test:unit`, `npm run build`), replace that folder with `web/react-gui/build`, and record the hash of each file. After the build, compare the files in the image with those hashes.
 - **The toolchain, after the 22 Dec 0.9 cut. The 0.9 builder image and its tag stay unchanged, and the sealed 0.9 tooling digest is re-checked afterwards.** The 1.0 build needs an LLVM of major 20 or later. Where the build runs: in the builder guest, as for 0.9, and there inside a container from the image `osi-image-builder`. The guest is Debian 13 (trixie), 13.7, and its own system has no LLVM. The 0.9 image is Debian stable at one package snapshot, `20260715T000000Z`, with LLVM 19 and a Rust 1.85.0 of its own. Debian 13 has no LLVM 20 package: its own are 22 in `trixie` main and 21 in `trixie-backports`.
 
   For 1.0 the image is built again, from the recipe on this branch, `tools/firmware-image-builder/builder/Dockerfile`, under a new tag. It is the 0.9 recipe at the same package snapshot, with three lines added. `SOURCE.txt` beside it lists them. The new packages are `llvm-21-dev` and `libpolly-21-dev`, from `trixie-backports`, at `1:21.1.8-3~bpo13+2`. `llvm-21-dev` brings `llvm-21`, which installs `/usr/bin/llvm-config-21`, the path the feed patch names. `trixie-backports` is not automatic, so the line names the suite on each package, and nothing else comes from it. The line, inside that Dockerfile:
@@ -242,7 +245,7 @@ All paths are from the repository root. Every command below runs inside the 1.0 
 1. **Fresh clone** at the build commit. Then:
 
    ```bash
-   cp feeds.conf.default openwrt/feeds.conf.default
+   cp feeds.conf.default openwrt/feeds.conf
    cd openwrt
    ./scripts/feeds update -a
    cd feeds/packages
@@ -252,9 +255,13 @@ All paths are from the repository root. Every command below runs inside the 1.0 
    cd ..
    ```
 
+   `scripts/feeds` turns the `src-link` line into a link inside `openwrt/feeds`, so its path starts from there: `../../feeds/chirpstack-openwrt-feed`. `feeds.conf` takes precedence over the tracked `openwrt/feeds.conf.default`, git ignores it, and `switch-env` leaves it alone.
+
    The two patches apply in name order: `rust-1.94.1.patch`, then `rust-llvm-workaround.patch`, which fails without the first. If either fails, the feed checkout is not what this branch pins: stop, and do not build.
 
-2. **Signing key.** One pair for both boards, outside the repository and in no synced folder: `/home/phil/builds/osi-10-signing/key-build` and `key-build.pub`, mode 600. The first 1.0 build creates it with `usign -G` if it is absent. Link both into `openwrt/` before each profile's build:
+2. **Signing key.** Open step, for the owner to decide: who creates the release pair, where it is kept, and who can use it. Until then only test images exist. Their pair lies in `/home/phil/builds/osi-10-signing-test` (folder mode 700, key mode 600), the image files carry `TEST-KEY` in their names, and none of them goes to a gateway. No signing key goes into the repository, an evidence folder, an archive or a prompt.
+
+   For the release: one pair for both boards, outside the repository and in no synced folder: `/home/phil/builds/osi-10-signing/key-build` and `key-build.pub`, mode 600. It is created with `usign -G`. Link both into `openwrt/` before each profile's build:
 
    ```bash
    ln -s /home/phil/builds/osi-10-signing/key-build openwrt/key-build
