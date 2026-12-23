@@ -19,8 +19,8 @@ case "$*" in
 *hostname) echo osi-test ;;
 esac
 U
-printf '#!/bin/sh\necho "$*" >>"$S/logged"\n' | stub logger
-printf '#!/bin/sh\nexit 0\n' | stub sleep
+# Functions, because Ubuntu's busybox takes its own logger and sleep before any file in PATH.
+own='logger() { echo "$*" >>"$S/logged"; }; sleep() { :; };'
 stub jsonfilter <<'J'
 #!/bin/sh
 [ "$*" = '-e @.BackendState' ] && cat
@@ -61,7 +61,7 @@ I
 	chmod 755 "$S/etc/init.d/tailscale"; }
 # rule NAME WANT_RC on|off: sourced like the boot script does, in a subshell
 rule() {
-	: >"$S/dev/kmsg"; rc=0; PATH="$work/bin:$PATH" OSI_TAILSCALE_ROOT="$S" $sh_ -c "( . '$files/etc/uci-defaults/99_tailscale_init' )" 2>"$S/err" || rc=$?
+	: >"$S/dev/kmsg"; rc=0; PATH="$work/bin:$PATH" OSI_TAILSCALE_ROOT="$S" $sh_ -c "$own ( . '$files/etc/uci-defaults/99_tailscale_init' )" 2>"$S/err" || rc=$?
 	got=off; [ -L "$S/etc/rc.d/S99tailscale" ] && got=on
 	bad=0; [ "$rc" = "$2" ] && [ "$got" = "$3" ] && [ ! -s "$S/err" ] && ! grep -q "$KEY" "$S/dev/kmsg" || bad=1
 	# One line, in the kernel log: the system log is not up yet.
@@ -92,11 +92,13 @@ new word; echo "osi.import=10 xosi.import=1" >"$S/proc/cmdline"; echo '{}' >"$S/
 # login NAME WANT_RC yes|no|: does it call "tailscale up"
 login() {
 	printf '%s\n' "$KEY" >"$S/etc/tailscale/authkey"
-	rc=0; PATH="$work/bin:$PATH" OSI_TAILSCALE_ROOT="$S" $sh_ "$files/usr/libexec/osi-tailscale-login.sh" >"$S/out" 2>&1 || rc=$?
+	rc=0; PATH="$work/bin:$PATH" OSI_TAILSCALE_ROOT="$S" $sh_ -c "$own . '$files/usr/libexec/osi-tailscale-login.sh'" >"$S/out" 2>&1 || rc=$?
 	got=no; [ ! -e "$S/up" ] || got=yes
 	bad=0; [ "$rc" = "$2" ] && [ "$got" = "$3" ] && [ ! -e "$S/wrong" ] && ! grep -q "$KEY" "$S/logged" "$S/out" || bad=1
 	[ "$got" = no ] || { grep -qx -- '--accept-dns=false' "$S/up" && grep -qx -- '--advertise-tags=tag:osi-device' "$S/up" &&
 		grep -qx -- '--hostname=osi-test' "$S/up" && ! grep -q "$KEY" "$S/up"; } || bad=1
+	# It logs every end but "nothing to do"; an empty log would also hide a key.
+	[ "$2$3" = 0no ] || [ -s "$S/logged" ] || bad=1
 	result "$1" "$bad" "rc=$rc up=$got $(cat "$S/logged" "$S/out")"
 }
 new l1; printf '\nNoState\nNeedsLogin\n' >"$S/states"; login "waits for tailscaled, then logs in; the key is in no output" 0 yes
