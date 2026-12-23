@@ -62,6 +62,7 @@ ROWS = (('gateway_health_samples', 'sampled_at'), ('device_data', 'recorded_at')
 # An open that is not sent by the click itself: the cloud is asked every 30 s, one-time opens are
 # looked for every 60 s, and the daily check comes 90 s after the clock was set.
 QUEUE_SECONDS = 240
+DAILY_CHECK = 6*3600    # 06:00 UTC, the zone of the guest
 KILLS, KILL_SECONDS = 5, 60
 RETURN_SECONDS = 60     # procd starts the service again after 5 s
 # Longer than the 60 s of runtime from which procd forgets earlier exits, and than the
@@ -81,6 +82,7 @@ class Bench:
         self.valve, self.sensor, self.rule = valve, sensor, rule
         self.rows, self.lines = set(), set()    # what every later cut must leave
         self.started = []                       # the openings asked for so far
+        self.daily_boot, self.checks = None, {}  # boot of the daily open; later boots and their checks at 06:00
 
     def remember(self):
         """Note the rows that are old enough to be on the card."""
@@ -95,6 +97,32 @@ class Bench:
         up = gatelib.wait_api(self.vm)
         tune_in(self.vm, (self.valve, self.sensor))
         return up
+
+    def look_at_clock(self):
+        """Count the times that 06:00 passed since the start of this boot. After a cut the guest starts with an old
+        date, so the daily check can come again. Nothing sets the clock between the start and now."""
+        if self.daily_boot is None:
+            return
+        boot, now, up = guest_clock(self.vm)
+        if boot != self.daily_boot:
+            self.checks[boot] = (now - DAILY_CHECK)//86400 - (now - up - DAILY_CHECK)//86400
+
+    def daily_again(self, name, surplus):
+        """True when each of these frames can be a daily opening of its own."""
+        if name != 'daily open' or not surplus:
+            return False
+        try:
+            self.look_at_clock()
+        except (NotJudged, TimeoutError, RuntimeError, OSError) as error:
+            self.gate.fact('guest clock not read', f'{type(error).__name__}: {error}')
+        return len(surplus) <= sum(self.checks.values())
+
+
+def guest_clock(vm):
+    """(id of the boot, seconds since 1970, seconds since the start)"""
+    boot, *seconds = must(vm, 'clock', 'echo $(cat /proc/sys/kernel/random/boot_id) $(date +%s) '
+                                       '$(cut -d. -f1 /proc/uptime)').split()
+    return boot, *map(int, seconds)
 
 
 # ---------------------------------------------------------------- after a cut
@@ -317,6 +345,7 @@ COMMIT;"""
 def open_daily(bench, minutes):
     """A dry zone just before the check at 06:00 of the next day."""
     gate5.restart_at(bench.vm, f'{gate5.next_day(bench.vm)} 05:58:30', DAILY_STAGE.format(minutes=minutes))
+    bench.daily_boot = guest_clock(bench.vm)[0]
     must(bench.vm, 'start service', '/etc/init.d/osi-edge start')
 
 
@@ -413,6 +442,10 @@ UNEXPECTED = ('not explained by the durable opening that comes with Go batch 2: 
               'repeat an opening that osi-edge sends again by itself')
 
 
+CHECKED_AGAIN = ('the guest clock passed 06:00 again after the cut, so a second daily opening can be the work of the next '
+                 'daily check')
+
+
 def explained(bench, surplus):
     """What a failure over these frames says on an image before the Go change. One foreign frame among them is enough
     for a new fault."""
@@ -429,6 +462,9 @@ def one_opening(bench, name, first, delivered=True):
     frames = [f for f in bench.valve.frames if f[1:] == (port, frame)]
     others = [f for f in bench.valve.frames[first:] if f[1] in gate6.COMMAND_PORTS and f not in frames]
     ok = len(frames) == 1 and not others
+    if not others and bench.daily_again(name, frames[1:]):
+        gate.cannot_judge(f'{name}: the valve gets the opening once', f'{frames}; {CHECKED_AGAIN}')
+        return
     if delivered or not ok:
         gate.check(f'{name}: the valve gets the opening once and no other command', ok,
                    f'{frames} {others}{explained(bench, frames[1:] + others)}')
@@ -482,7 +518,9 @@ def judge_run(bench):
         for name in bench.started:
             frames = [f for f in others if f[1:] == OPENINGS[name][:2]]
             others = [f for f in others if f not in frames]
-            if delivered or frames[1:]:
+            if bench.daily_again(name, frames[1:]):
+                gate.cannot_judge(f'whole run: no second {name}', f'{frames}; {CHECKED_AGAIN}')
+            elif delivered or frames[1:]:
                 gate.check(f'whole run: no second {name}', not frames[1:], f'{frames}{explained(bench, frames[1:])}')
         if delivered or others:
             gate.check('whole run: no command but the openings', not others, f'{others}{explained(bench, others)}')
@@ -625,6 +663,7 @@ echo "$n readings"
 
 def late_broker(bench):
     gate, vm, name = bench.gate, bench.vm, 'late broker'
+    bench.look_at_clock()       # the restart ends this boot
     vm.send(b'sync && reboot\n')
     gatelib.restarted(vm)
     # The console answers before the init scripts run (procd, state.c: askconsole before sysinit). mosquitto starts

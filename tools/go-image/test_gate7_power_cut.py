@@ -47,7 +47,8 @@ class CutCase(GateCase):
                     f"('{VALVE}','v','STREGA_VALVE',1,'x','x'),('{SENSOR}','s','DRAGINO_LSN50',1,'x','x')")
         with contextlib.closing(sqlite3.connect(self.vm.root/'cs.sqlite')) as db:
             db.execute('CREATE TABLE t(x)')
-        self.vm.answers.update({'api up': (0, ''), 'settle': (0, ''), 'login': (200, 'kept'), 'service state': (0, 'same')})
+        self.vm.answers.update({'api up': (0, ''), 'settle': (0, ''), 'login': (200, 'kept'), 'service state': (0, 'same'),
+                                'clock': (0, 'b1 1782907200 600')})      # 1 July 2026, 12:00 UTC
         self.gate.facts[gate6.SERVICE] = ['same']
         self.vm.stop = mock.Mock(side_effect=lambda cut=False: self.after_cut())
         self.vm.start = mock.Mock()
@@ -830,6 +831,51 @@ class WholeRun(CutCase):
             self.assertEqual(self.judge('cloud open'), [self.OTHER])
             self.assertIn(gate7.UNEXPECTED, self.detail(self.OTHER))
 
+    def daily(self, *clocks, late=1, before=lambda bench: None):
+        """A daily opening in boot b0, late more of them, and the guest clock as each later look finds it."""
+        self.gate.checks, self.gate.unjudged, self.bench.started, self.valve.frames[:] = [], [], [], []
+        self.bench.daily_boot, self.bench.checks = 'b0', {}
+        self.late = [(9 + n, 2, '4104') for n in range(late)]
+        answers = iter(clocks)
+        self.vm.answers['clock'] = lambda shell: next(answers)
+        red = self.judge('daily open', before, rule=CHANGE)
+        return red, self.unjudged(), self.gate.code()
+
+    NIGHT = 1782885600      # 1 July 2026, 06:00 UTC
+
+    def guest_clock(self, boot, after, up):
+        return 0, f'{boot} {self.NIGHT + after} {up}'
+
+    def test_a_second_daily_opening_after_another_0600_is_not_judged(self):
+        name = [self.SECOND + 'daily open']
+        self.assertEqual(self.daily(self.guest_clock('b1', 5, 600)), ([], name, gatelib.UNJUDGED))
+        self.assertIn('passed 06:00 again', self.gate.unjudged[0]['reason'])
+        look = lambda bench: bench.look_at_clock()      # as before the restart for the late broker
+        self.assertEqual(self.daily(self.guest_clock('b1', 5, 600), self.guest_clock('b2', -9, 600), before=look),
+                         ([], name, gatelib.UNJUDGED))
+
+    def test_control_a_second_daily_opening_without_another_0600_is_red(self):
+        name = [self.SECOND + 'daily open']
+        for clock in (self.guest_clock('b1', -1, 600), self.guest_clock('b1', 601, 600), self.guest_clock('b0', 5, 600), (1, 'no clock')):
+            self.assertEqual(self.daily(clock), (name, [], gatelib.FAIL), clock)
+        self.assertEqual(self.daily(self.guest_clock('b1', 5, 600), late=2), (name, [], gatelib.FAIL))
+
+    def test_control_another_second_opening_is_red_whatever_the_clock_says(self):
+        self.late = [(9, 2, '4102')]
+        self.bench.daily_boot, self.vm.answers['clock'] = 'b0', self.guest_clock('b1', 5, 600)
+        self.assertEqual((self.judge('cloud open', 'daily open'), self.unjudged()), ([self.SECOND + 'cloud open'], []))
+
+    def test_after_the_cut_a_second_daily_opening_is_judged_the_same_way(self):
+        text = 'daily open: the valve gets the opening once'
+        for after, foreign, red, unjudged in ((5, [], [], [text]), (-1, [], [text + ' and no other command'], []),
+                                              (5, [(9, 1, '31')], [text + ' and no other command'], [])):
+            self.gate.checks, self.gate.unjudged = [], []
+            self.bench.daily_boot, self.bench.checks = 'b0', {}
+            self.vm.answers['clock'] = self.guest_clock('b1', after, 600)
+            self.valve.frames[:] = [(7, 2, '4104'), (8, 2, '4104'), *foreign]
+            gate7.one_opening(self.bench, 'daily open', 0)
+            self.assertEqual((self.red(), self.unjudged()), (red, unjudged))
+
     def test_what_was_seen_stays_red_when_the_end_cannot_be_judged(self):
         gate6.deliver_queue.side_effect = NotJudged('still holds commands')
         for late, red in (([], []), ([(9, 2, '4102')], [self.SECOND + 'cloud open']), ([(9, 1, '31')], [self.OTHER])):
@@ -1052,6 +1098,13 @@ class LateBroker(FaultCase):
                          {'/etc/init.d/mosquitto stop', '/etc/init.d/mosquitto start'})
         self.assertNotRegex(text, r'\b(ubus|uci set|service|kill|killall|reload_config|mount)\b')
         self.vm.send.assert_called_once_with(b'sync && reboot\n')     # before the fault
+
+    def test_the_clock_is_read_before_the_restart(self):
+        self.bench.daily_boot = 'b0'
+        self.vm.answers['clock'] = lambda shell: self.vm.send.assert_not_called() or (0, 'b1 1782885605 600')
+        self.boot()
+        gate7.late_broker(self.bench)
+        self.assertEqual(self.bench.checks, {'b1': 1})
 
     def test_control_osi_edge_gives_up_before_the_broker_is_there(self):
         """Runs that end by themselves, and the rule of the image today; the answers follow the process."""
