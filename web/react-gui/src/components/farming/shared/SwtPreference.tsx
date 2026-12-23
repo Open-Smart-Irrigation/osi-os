@@ -8,6 +8,7 @@ const PRESETS = [
   { value: 50, key: 'dry' },
 ] as const;
 
+/** A blank threshold is NaN, in `value` and in `onChange`: the parent must refuse to save it. */
 export interface SwtPreferenceProps { value: number; onChange: (value: number) => void }
 
 export const SwtPreference: React.FC<SwtPreferenceProps> = ({ value, onChange }) => {
@@ -36,7 +37,7 @@ export const SwtPreference: React.FC<SwtPreferenceProps> = ({ value, onChange })
     <details open={advancedOpen} className="mt-2" onToggle={event => setAdvancedOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer text-xs text-[var(--text-secondary)]">{t('irrigationPreference.advancedThreshold')}</summary>
       <label htmlFor={`swt-custom-threshold-${id}`} className="mt-2 block text-xs text-[var(--text-secondary)]">{customLabel}</label>
-      <input ref={inputRef} id={`swt-custom-threshold-${id}`} type="number" value={Number.isNaN(value) ? '' : value} onChange={event => { const nextValue = Number(event.target.value); selectionChangeRef.current = { value: nextValue }; setCustomSelected(true); onChange(nextValue); }} max="300" step="any" className="mt-1 w-full px-3 py-2 bg-[var(--card)] border-2 border-[var(--border)] rounded-lg text-[var(--text)] focus:outline-none focus:border-[var(--focus)] focus:ring-2 focus:ring-[var(--focus)]" />
+      <input ref={inputRef} id={`swt-custom-threshold-${id}`} type="number" value={Number.isNaN(value) ? '' : value} onChange={event => { const nextValue = event.target.valueAsNumber; selectionChangeRef.current = { value: nextValue }; setCustomSelected(true); onChange(nextValue); }} max="300" step="any" className="mt-1 w-full px-3 py-2 bg-[var(--card)] border-2 border-[var(--border)] rounded-lg text-[var(--text)] focus:outline-none focus:border-[var(--focus)] focus:ring-2 focus:ring-[var(--focus)]" />
     </details>
   </fieldset>;
 };
