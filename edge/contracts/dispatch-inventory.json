@@ -1617,7 +1617,7 @@
           "status": "ok",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_cancel.go:265",
+              "at": "edge/go/cmd/osi-edge/valve_cancel.go:300",
               "excerpt": "reply, err := radio.Enqueue(callCtx, &api.EnqueueDeviceQueueItemRequest{"
             }
           ],
@@ -1628,7 +1628,7 @@
           "what": "Ordinary cancel: an unreadable queue is flushed whole (full_flush, dropped null); a target not found in the queue is flushed whole when its duration has no known open frame or the queue holds more opens than active actuations, otherwise answered not_queued with no flush",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/cancel.js:343-364",
           "jsExcerpt": "  if (!items) {\n    const flushed = await flushQueue(eui);",
-          "go": "edge/go/cmd/osi-edge/valve_cancel.go:246-251",
+          "go": "edge/go/cmd/osi-edge/valve_cancel.go:267-272",
           "goExcerpt": "\tcase !known:\n\t\tscope, dropped = \"full_flush\", jsvalue.Nil()",
           "order": 5,
           "probe": "edge/harness/scenarios/072-valve-cancel.json#cancel-single",
@@ -1638,23 +1638,33 @@
         },
         {
           "id": "restore-filter",
-          "what": "target_only: after the flush every other item is queued again except pending items, opens (never queued twice), unbounded moves and encrypted items (counted lost); a restore failure is logged, not fatal",
+          "what": "target_only: after the flush every other item is queued again except pending items, opens (never queued twice), unbounded moves, encrypted items (counted lost) and, in Go only, an FPort 1 permanent open and an FPort 2 timed close, which opens the valve again after its dry interval; a plain CLOSE goes back; a restore failure is logged, not fatal",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/cancel.js:365-380",
           "jsExcerpt": "  const keep = items.filter((item, i) => i !== index && !item.isPending && !isOpenItem(item) && !isUnboundedMoveItem(item));",
-          "go": "edge/go/cmd/osi-edge/valve_cancel.go:261",
+          "go": "edge/go/cmd/osi-edge/valve_cancel.go:291",
           "goExcerpt": "\t\t\tif i == index || item.GetIsPending() || item.GetIsEncrypted() || valveIsQueuedOpen(item) || valveIsUnboundedQueueItem(item) {",
           "order": 5,
-          "probe": "edge/harness/scenarios/072-valve-cancel.json#cancel-single",
           "status": "ok",
           "finding": "N1 (confirm-B2)",
-          "note": "Dispatch round 4: row added (audit). The stand-in queue holds no pending or encrypted items, so those branches are by reading."
+          "note": "Go only (CTO Batch 2 ruling, edge/DELTAS.md): 0.9 puts the permanent open and the timed close back. Go counts the first in dropped_opens and reports the second as dropped_timed_closes, in the local answer and in the cloud ACK. The Go probes hold a pending item; the encrypted branch is by reading.",
+          "probes": [
+            "edge/harness/scenarios/072-valve-cancel.json#cancel-single",
+            "go:edge/go/cmd/osi-edge#TestValveCancelRestoresNoOpening",
+            "go:edge/go/cmd/osi-edge#TestSyncPendingStockCancelRestoresNoOpening"
+          ],
+          "refs": [
+            {
+              "at": "edge/go/cmd/osi-edge/valve_cancel.go:296",
+              "excerpt": "if class := valveQueuedEffect(item); class == \"MAY_END_OPEN\" || class == \"SELF_CLOSING_OPEN\" {"
+            }
+          ]
         },
         {
           "id": "trim-restore-queue-id",
           "what": "The restore enqueue's reply id is tested as osi-chirpstack-helper queueId(): String(v == null ? '' : v).trim() against the UUID pattern",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:156",
           "jsExcerpt": "  const id = String(value == null ? '' : value).trim();",
-          "go": "edge/go/cmd/osi-edge/valve_cancel.go:269",
+          "go": "edge/go/cmd/osi-edge/valve_cancel.go:304",
           "goExcerpt": "\t\t\tif err != nil || !valveQueueID.MatchString(jsvalue.Trim(reply.GetId())) {",
           "order": 5,
           "probe": "edge/harness/scenarios/072-valve-cancel.json#cancel-single",
@@ -1677,7 +1687,7 @@
           "goExcerpt": "\tif _, valid := normalizeValveDispatchEUI(eui); !valid {",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_cancel.go:208-212",
+              "at": "edge/go/cmd/osi-edge/valve_cancel.go:229-233",
               "excerpt": "\t\tif errors.Is(err, errInvalidValveEUI) {"
             },
             {
@@ -7021,7 +7031,7 @@
           "what": "The 11 settings commands (LSN50 and Kiwi configuration, STREGA interval, magnet mode, partial opening, flushing and model) go to sync-pending-settings; deferredCommands is empty",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-routing.js:5",
           "jsExcerpt": "if (commandType === 'SET_LSN50_MODE') {",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:331",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:336",
           "goExcerpt": "case settingsCommand(kind):",
           "order": 4,
           "probes": [
@@ -7054,7 +7064,7 @@
           "what": "A fresh valve command sends only after the original envelope is admitted, a durable claim is written and the actor and scope still hold; a fresh bound miss alone grants nothing, and an uncertain send is never repeated",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-ingress.js:38",
           "jsExcerpt": "if (commandType === 'OPEN_FOR_DURATION' || commandType === 'CLOSE') {",
-          "go": "edge/go/cmd/osi-edge/sync_cloud_valve.go:225",
+          "go": "edge/go/cmd/osi-edge/sync_cloud_valve.go:230",
           "goExcerpt": "func (b *backend) dispatchCloudValve(",
           "order": 1,
           "probes": [
@@ -7073,7 +7083,7 @@
           "what": "The valve bridge applies the command and answers FAILED with transportFailure's code and its detail object as reason, SUCCESS otherwise",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:588",
           "jsExcerpt": "function liveCloudCommand({ msg, node, env, chirpstack, osiLib }) {",
-          "go": "edge/go/cmd/osi-edge/sync_cloud_valve_bridge.go:145",
+          "go": "edge/go/cmd/osi-edge/sync_cloud_valve_bridge.go:150",
           "goExcerpt": "func (b *backend) applyValveBridge(",
           "order": 2,
           "probes": [
@@ -7091,7 +7101,7 @@
           "what": "An ordinary cancel whose flush fails answers FAILED with the status details alone, as toGrpcError builds the message; only details that say \"invalid\" make the answer terminal",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:90",
           "jsExcerpt": "function toGrpcError(error, step) {",
-          "go": "edge/go/cmd/osi-edge/sync_cloud_valve_bridge.go:453",
+          "go": "edge/go/cmd/osi-edge/sync_cloud_valve_bridge.go:445",
           "goExcerpt": "func chirpstackFailureText(err error) string {",
           "order": 3,
           "probes": [
@@ -7107,7 +7117,7 @@
           "what": "A cancel without a ChirpStack client answers FAILED chirpstack_transport_unavailable, retryable, with no effect",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:636",
           "jsExcerpt": "    transport = unavailableTransport();",
-          "go": "edge/go/cmd/osi-edge/valve_cancel.go:225",
+          "go": "edge/go/cmd/osi-edge/valve_cancel.go:246",
           "goExcerpt": "fail(fmt.Errorf(\"%w: %w\", errValveTransportUnavailable, err))",
           "order": 4,
           "probe": "go:edge/go/cmd/osi-edge#TestSyncPendingStockBridgeCancelUnavailable",
@@ -7121,7 +7131,7 @@
           "what": "A cancel redelivery replays its own stored answer with no second effect; a cancel under another command's ID, or a keyed row whose type, device or key differ, gets no answer",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ledger/index.js:698",
           "jsExcerpt": "async function deduplicatePendingCommandInTransaction(tx, envelope, runtime) {",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:502",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:507",
           "goExcerpt": "func (b *backend) unboundLedgerRow(ctx context.Context, env jsvalue.Value) bool {",
           "order": 5,
           "probes": [
@@ -7219,7 +7229,7 @@
           "goExcerpt": "if action == valveOpen && options.timedOpenMutated(minutes) {",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sync_cloud_valve.go:370",
+              "at": "edge/go/cmd/osi-edge/sync_cloud_valve.go:383",
               "excerpt": "seconds: int(math.Ceil(r.seconds/60)) * 60}}"
             },
             {
@@ -7422,7 +7432,7 @@
           "what": "SET_FAN clamps the speed to 0..255, writes it, and answers raw then durable (Route Command output 3)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-routing.js:245",
           "jsExcerpt": "if (commandType === 'SET_FAN') {",
-          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:431",
+          "go": "edge/go/cmd/osi-edge/sync_command_dispatch.go:436",
           "goExcerpt": "func (b *backend) cloudFan(ctx context.Context, cmd jsvalue.Value) (jsvalue.Value, error) {",
           "order": 1,
           "probe": "go:edge/go/cmd/osi-edge#TestSyncPendingStockFan",
@@ -7451,7 +7461,7 @@
           "what": "SET_SDI12_IDENTIFY answers on MQTT only (no ledger row, no queued answer) and starts the Identify trigger independently of the answer",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-routing.js:139",
           "jsExcerpt": "if (commandType === 'SET_SDI12_IDENTIFY') {",
-          "go": "edge/go/cmd/osi-edge/sync_sdi12_identify.go:26",
+          "go": "edge/go/cmd/osi-edge/sync_sdi12_identify.go:28",
           "goExcerpt": "func (b *backend) applySdi12Identify(",
           "order": 1,
           "probe": "go:edge/go/cmd/osi-edge#TestSyncPendingStockSdi12Identify",
@@ -7499,7 +7509,7 @@
           "note": "Known difference (legacy order, ruled): 0.9 arms setTimeout, then publishes the raw answer, then Queue REST Command ACK records it. Go commits the APPLIED ledger row and its outbox answer first, then schedules, then publishes raw and durable; a failed commit publishes nothing and schedules nothing.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:465",
+              "at": "edge/go/cmd/osi-edge/sync_command_dispatch.go:470",
               "excerpt": "func (b *backend) cloudReboot(ctx context.Context, peer dispatchPeer, cmd jsvalue.Value, clock func() time.Time) error {"
             }
           ],
@@ -7565,11 +7575,11 @@
           "what": "LSN50 and Kiwi: routeNonValveCommand's conversions (port Number(cmd.fPort || LSN50_COMMAND_FPORT || 2), 100 for Kiwi; mode, interval, interrupt and warm-up fields) and, for SET_LSN50_MODE with a code 1..9, the device_mode update of Build UPDATE SQL; a failed update stops neither the downlink nor its answer",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-routing.js:5",
           "jsExcerpt": "if (commandType === 'SET_LSN50_MODE') {",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:165",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:170",
           "goExcerpt": "func (b *backend) sendCloudSensorSetting(",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:113",
+              "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:116",
               "excerpt": "func sensorCloudDownlink(kind string, cmd jsvalue.Value) (downlink jsvalue.Value, modeCode float64) {"
             },
             {
@@ -7590,7 +7600,7 @@
           "what": "The frame goes through lsn50-mode-downlink-fn to the local broker; the port is any JS number (-1, 2.5 and 256 are published), as in 0.9",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:7477",
           "jsExcerpt": "const mqttMsg = {\\n  topic: 'application/' + sensorsAppId + '/device/' + devEui + '/command/down',",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:204",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:203",
           "goExcerpt": "b.publishSensorDownlink(result)",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncSettingsSensors"
@@ -7605,7 +7615,7 @@
           "what": "The node's answer goes through Queue REST Command ACK on devices/<DEVICE_EUI upper-cased or UNKNOWN>/command_ack; without a sensors application it is FAILED and retryable with no ledger row",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ledger/index.js:1040",
           "jsExcerpt": "'command_id,effect_key,device_eui,command_type,result,applied_at,result_detail,originator' +",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:218",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:232",
           "goExcerpt": "return b.queueOwnedAndNotify(ctx, peer, commandAckMessage(valveGatewayTopicEUI(), ack), clock, &queueOwner{effect: c.key, device: c.device}, false)",
           "refs": [
             {
@@ -7643,32 +7653,38 @@
         },
         {
           "id": "strega-route",
-          "what": "STREGA settings: routeCommand's fields and the encoder's ports after both conversions (Number(cmd.fPort || d) then Number(data.fPort || d) || d for interval and magnet mode; 27 and 28 fixed by the router for partial opening and flushing)",
+          "what": "STREGA settings: routeCommand's fields and the encoder's ports after both conversions (Number(cmd.fPort || d) then Number(data.fPort || d) || d for interval and magnet mode; 27 and 28 fixed by the router for partial opening and flushing); an interval port other than 11 or a magnet port other than 22 is then refused, REJECTED_PERMANENT port_not_allowed, before every other check, lock, write and radio call",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/command-ingress.js:97",
           "jsExcerpt": "if (commandType === 'SET_STREGA_INTERVAL') {",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:227",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:241",
           "goExcerpt": "func stregaCloudSetting(kind string, cmd jsvalue.Value) (c stregaCommand, port float64, target string, data jsvalue.Value) {",
           "refs": [
             {
               "at": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:227",
               "excerpt": "fPort = Number(data.fPort || 11) || 11;"
+            },
+            {
+              "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:326",
+              "excerpt": "if !stregaSettingPortAllowed(kind, port) {"
             }
           ],
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncSettingsStrega",
-            "go:edge/go/cmd/osi-edge#TestSyncSettingsStregaNoActuators"
+            "go:edge/go/cmd/osi-edge#TestSyncSettingsStregaNoActuators",
+            "go:edge/go/cmd/osi-edge#TestSyncSettingsActuatingRefused"
           ],
           "status": "ok",
           "finding": "item 8e (settings writers)",
           "effect": "enqueue",
-          "order": 6
+          "order": 6,
+          "note": "Go only (CTO Batch 2 ruling, edge/DELTAS.md port lock): 0.9 sends both kinds on any port from 1 to 255."
         },
         {
           "id": "strega-actuating",
-          "what": "D3b (G1): a settings frame that effects.js classifies as CLOSE_ONLY, MAY_END_OPEN or SELF_CLOSING_OPEN on its final port is refused before the owner claim, FAILED_RETRYABLE command_mutated, with no owner, ledger row, log, status or radio call",
+          "what": "D3b (G1): a settings frame that effects.js classifies as CLOSE_ONLY, MAY_END_OPEN or SELF_CLOSING_OPEN on its final port never reaches the owner claim. The port lock (strega-route) refuses it first, REJECTED_PERMANENT port_not_allowed; the check on the encoded frame behind it answers FAILED_RETRYABLE command_mutated and no command reaches it today",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/effects.js:67",
           "jsExcerpt": "function classifyEffect(frame = {}) {",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:307",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:344",
           "goExcerpt": "if class, _ := actuatingValveEffect(port, frame); class != \"\" {",
           "refs": [
             {
@@ -7682,7 +7698,7 @@
           "status": "ok",
           "finding": "item 8e (settings writers)",
           "effect": "enqueue",
-          "note": "G1 (approved): 0.9 sends a magnet-mode frame on port 1 (fPort 1, true, \"1\", \" 1 \", \"0x1\"), which the valve reads as open or close, and reports CLOSED. Go refuses it. No other settings frame can classify as actuating.",
+          "note": "G1 (approved): 0.9 sends a magnet-mode frame on port 1 (fPort 1, true, \"1\", \" 1 \", \"0x1\"), which the valve reads as open or close, and reports CLOSED. Go refuses it for good. Partial opening (27) and flushing (28) are not classified here and have no port of their own to change.",
           "order": 7
         },
         {
@@ -7690,7 +7706,7 @@
           "what": "N1: the opaque owner is the command ID; one that already has a phase is replayed with no send: ACCEPTED answers APPLIED once with no log, status or second answer, any other phase the generic transport refusal",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1039",
           "jsExcerpt": "async function claimOwnerAttemptTx(tx, owner, deviceEui, now, item, effectContext = {}) {",
-          "go": "edge/go/cmd/osi-edge/valve_opaque.go:127",
+          "go": "edge/go/cmd/osi-edge/valve_opaque.go:130",
           "goExcerpt": "if index < len(owners) && owners[index].Get(\"phase\").Truthy() {",
           "refs": [
             {
@@ -7709,7 +7725,7 @@
         },
         {
           "id": "strega-port",
-          "what": "O6: the helper's port check runs after the claim; -1, 2.5 and 256 leave the owner at enqueue_failed_before_acceptance with the JS port and answer FAILED_RETRYABLE 'fPort must be an integer between 1 and 255' with no radio call",
+          "what": "O6: the helper's port check runs after the claim; -1, 2.5 and 256 leave the owner at enqueue_failed_before_acceptance with the JS port, 'fPort must be an integer between 1 and 255' and no radio call",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-chirpstack-helper/index.js:754",
           "jsExcerpt": "throw enqueueFailure('enqueue_failed_before_acceptance', 'fPort must be an integer between 1 and 255');",
           "go": "edge/go/cmd/osi-edge/valve_opaque.go:84",
@@ -7720,18 +7736,19 @@
           "status": "ok",
           "finding": "item 8e (settings writers)",
           "effect": "enqueue",
-          "order": 9
+          "order": 9,
+          "note": "A cloud command with such a port is refused earlier by the port lock (strega-route), so the probe calls sendStregaSetting directly."
         },
         {
           "id": "strega-answers",
           "what": "D6: an accepted frame gives the answer, the CLOSED status on devices/<gateway>/status and the same answer again (one outbox row, one actuator_log row); the write gate and the valve writer stay held from the claim through both answers. Partial opening and flushing store the key their answer carries",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4166",
           "jsExcerpt": "var ctx = msg._log_ctx || {};\\nvar commandId = ctx.commandId || null;",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:360",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:401",
           "goExcerpt": "b.publishCommandAck(ctx, peer, jsvalue.Obj(p(\"topic\", str(\"devices/\"+topic+\"/status\")),",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:316",
+              "at": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:354",
               "excerpt": "unlock, err := b.valves.lock(ctx, target, \"\")"
             }
           ],
@@ -7749,7 +7766,7 @@
           "what": "No settings command reaches dispatchValve or writes valve_actuation_expectations or a conditional occurrence; the frame goes through the opaque path only",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:320",
           "jsExcerpt": "const ownerId = String(data.commandId || data.command_id || ('strega-config:' + Date.now() + ':' + Math.random()));",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:326",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:364",
           "goExcerpt": "phase, queueID, replayed, err := b.sendStregaSetting(ctx, target, ownerID, port, frame, r.claim(source, clock))",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncSettingsStrega",
@@ -7766,7 +7783,7 @@
           "what": "SET_STREGA_MODEL: Build UPDATE SQL writes strega_model for STANDARD or MOTORIZED (case-insensitive); any other value answers FAILED 'Invalid STREGA model' with no write. A failed update answers nothing",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4073",
           "jsExcerpt": "UPDATE devices SET strega_model",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:396",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:440",
           "goExcerpt": "_, e := tx.ExecContext(ctx, \"UPDATE devices SET strega_model = ? WHERE deveui = ?\", model, device)",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncSettingsModel"
@@ -7781,7 +7798,7 @@
           "what": "Build Schedule ACK answers over cloud MQTT only, on devices/<raw DEVICE_EUI or UNKNOWN>/command_ack, with no outbox or ledger row, so every redelivery applies again",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:4113",
           "jsExcerpt": "appliedSyncVersion: ack.appliedSyncVersion || null,\\n  error: ack.error || null",
-          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:411",
+          "go": "edge/go/cmd/osi-edge/sync_settings_dispatch.go:455",
           "goExcerpt": "gateway := os.Getenv(\"DEVICE_EUI\")",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncSettingsModel"

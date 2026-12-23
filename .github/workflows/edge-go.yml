@@ -1,7 +1,7 @@
 name: Edge Go
 on:
   push:
-    branches: [edge/rewrite, 'edge/work/**']
+    branches: [edge/rewrite, foundation/1.0, 'edge/work/**']
 permissions:
   contents: read
 jobs:
@@ -28,7 +28,7 @@ jobs:
         working-directory: edge/go
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y bubblewrap sqlite3 nodejs
+          sudo apt-get install -y bubblewrap sqlite3 nodejs make
           go mod download
           go mod verify
       - name: Vet and test with loopback only
@@ -60,6 +60,10 @@ jobs:
             grep -F -- "--- PASS: $name (" "$RUNNER_TEMP/suite.log"
           done
           test -s "$OSI_8E_PAIRED_OUT"
+          OSI_TEST_SCRATCH="$RUNNER_TEMP" sh /repo/edge/package/test/osi-edge-init.test.sh
+          GOOS=linux GOARCH=arm64 go build -buildvcs=false -mod=readonly -trimpath -o "$RUNNER_TEMP/osi-edge-arm64" ./cmd/osi-edge
+          GOOS=linux GOARCH=arm64 go build -buildvcs=false -mod=readonly -trimpath -tags eventtrace -o "$RUNNER_TEMP/osi-edge-arm64-eventtrace" ./cmd/osi-edge
+          sh /repo/edge/package/test/staging-recipe.test.sh "$(command -v make)" "$(command -v go)" "$RUNNER_TEMP/osi-edge-arm64" "$RUNNER_TEMP/osi-edge-arm64-eventtrace" "$RUNNER_TEMP/staging-recipe"
           TEST
   arm64:
     runs-on: ubuntu-24.04-arm
@@ -84,7 +88,7 @@ jobs:
         working-directory: edge/go
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y bubblewrap sqlite3 nodejs
+          sudo apt-get install -y bubblewrap sqlite3 nodejs make
           go mod download
           go mod verify
       - name: Native arm64 vet and test with loopback only

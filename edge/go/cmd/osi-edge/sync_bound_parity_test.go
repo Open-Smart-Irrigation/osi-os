@@ -124,9 +124,12 @@ func TestSyncBoundWriterParity(t *testing.T) {
 			h.stop("owner key mismatch")
 			continue
 		}
-		h.stopReserved()
-		h.now = created.Add(6 * time.Minute)
-		h.stopReserved()
+		for _, age := range []time.Duration{time.Minute, 6 * time.Minute} {
+			h.now = created.Add(age)
+			if ack, err := h.run(); err != nil || !stationString(ack.Get("result"), "FAILED_RETRYABLE") || !stationString(ack.Get("transportPhase"), "UNKNOWN") {
+				t.Fatal(age, rainJSON(ack), err)
+			}
+		}
 	}
 }
 

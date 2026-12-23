@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const repo = path.resolve(__dirname, '../..');
-const modules = path.join(repo, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
+const modules = path.join(repo, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red');
 const { Database } = require(path.join(modules, 'osi-db-helper'));
 const { exportWideCsv } = require(path.join(modules, 'osi-journal/api'));
 const scenario = require('./scenarios/wp15-journal-csv.json');

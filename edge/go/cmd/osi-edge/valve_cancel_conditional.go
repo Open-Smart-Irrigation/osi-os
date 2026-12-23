@@ -54,7 +54,7 @@ func (b *backend) cancelConditionalValve(w http.ResponseWriter, ctx context.Cont
 			return err
 		}
 		b.emitValveCancelEvents(ctx, eui, target.id)
-		writeValveCancelSuccess(w, eui, target, reason, stamp, "not_queued", droppedValveOpens(nil, nil, target, -1), empty)
+		writeValveCancelSuccess(w, eui, target, reason, stamp, "not_queued", droppedValveOpens(nil, nil, target, -1), empty, 0)
 		return nil
 	}
 

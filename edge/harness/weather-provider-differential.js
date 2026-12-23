@@ -25,7 +25,7 @@ const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const NODE_RED = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
+const NODE_RED = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red');
 const MODULE = path.join(NODE_RED, 'osi-weather-provider/index.js');
 const DB_HELPER = path.join(NODE_RED, 'osi-db-helper');
 const SEED = path.join(ROOT, 'database/farming.db');

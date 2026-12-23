@@ -30,7 +30,7 @@ func provisionRoot(t *testing.T, codecs bool) string {
 		}
 	}
 	if codecs {
-		const shipped = "../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs"
+		const shipped = "../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/codecs"
 		for _, name := range []string{
 			"strega_gen1_decoder.js", "strega_gen2_decoder.js", "dragino_lsn50_decoder.js", "sensecap_s2120_decoder.js",
 			"aquascope_lorain_decoder.js", "milesight_uc512_decoder.js", "dragino_sdi12_decoder.js", "tektelic_agriculture_decoder.js",

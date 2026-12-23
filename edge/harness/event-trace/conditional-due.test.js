@@ -13,7 +13,7 @@ const { sha256File } = require('../lib/fixture');
 
 const root = path.resolve(__dirname, '../../..');
 const goDir = path.join(root, 'edge/go/cmd/osi-edge');
-const nodeDir = path.join(root, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
+const nodeDir = path.join(root, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red');
 const command = 'c0000000-0000-4000-8000-000000000001';
 const owner = 'e0000000-0000-4000-8000-000000000001';
 const receiptA = 'queue-a';

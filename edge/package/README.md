@@ -1,6 +1,6 @@
 # Go edge binary staging
 
-The `osi-edge` init script expects `/usr/bin/osi-edge`. The staging-only recipe is `openwrt/package/utils/osi-edge/Makefile`. It accepts an explicit prebuilt executable through the build variable `OSI_EDGE_BINARY`; it does not compile Go or select a package in either image profile. `PKG_VERSION=0` identifies this staging prerequisite, not an approved product release.
+The `osi-edge` init script expects `/usr/bin/osi-edge`. The staging-only recipe is `openwrt/package/utils/osi-edge/Makefile`. It accepts an explicit prebuilt executable through the build variable `OSI_EDGE_BINARY`; it does not compile Go or select a package in either image profile. `PKG_VERSION=1.0.0` is the 1.0 version string; it does not make the staged package an approved product release.
 
 During package installation, the recipe checks the exact staged executable before copying the unchanged service files. Every nonzero verifier status fails packaging. OpenWrt `ARCH=arm` maps to Go `arm`, and `ARCH=aarch64` maps to `arm64`; other targets are refused. A host `go` command must be available on the build PATH for metadata inspection. The verifier is host-only and is not installed on the gateway.
 

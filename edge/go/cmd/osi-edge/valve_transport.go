@@ -493,7 +493,7 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	// the rejection records depend on this read.
 	b.checkValveObservationClock()
 
-	if err := b.claimValveAttempt(ctx, expectationID, &transport); err != nil {
+	if err := b.claimValveAttempt(ctx, expectationID, &transport, action != valveClose); err != nil {
 		return "write_failed", "", err
 	}
 	attemptedAt := transport.Get("attempted_at").MustString()
@@ -573,10 +573,10 @@ func valveAttemptAt(transport *jsvalue.Value, at time.Time) {
 // claimValveAttempt is claimOwnerAttemptTx for an owner with an effect
 // snapshot. Its clock read (claimContext) comes before the claim transaction:
 // its receipt becomes attempt_receipt, and only a trusted verdict stamps
-// attempt_trusted_at.
-func (b *backend) claimValveAttempt(ctx context.Context, id string, transport *jsvalue.Value) error {
+// attempt_trusted_at. With mayOpen its commit is on disk before it returns.
+func (b *backend) claimValveAttempt(ctx context.Context, id string, transport *jsvalue.Value, mayOpen bool) error {
 	clock := b.checkValveObservationClock()
-	tx, err := b.db.BeginTx(ctx, nil)
+	tx, err := b.db.beginValveClaim(ctx, mayOpen)
 	if err != nil {
 		return err
 	}

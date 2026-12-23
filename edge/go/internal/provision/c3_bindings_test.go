@@ -43,7 +43,7 @@ func TestC3RunFreshBindings(t *testing.T) {
 	}
 	conf := filepath.Join(confDir, uciPackage)
 	writeFile(t, conf, []byte("config cloud 'cloud'\n\toption c3_unrelated 'keep-me'\n"), 0o600)
-	codecs, err := LoadFreshCodecs("../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs")
+	codecs, err := LoadFreshCodecs("../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/codecs")
 	if err != nil {
 		t.Fatal("the shipped codec files did not load")
 	}

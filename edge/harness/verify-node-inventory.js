@@ -10,7 +10,7 @@
 //
 // --go-root   read <dir>/edge/go, e.g. a sealed archive extraction (no git needed)
 // --go-ref    or read edge/go from this commit with git (the working tree is not read)
-// --flows     the pinned Node-RED flows.json (default: the bcm2712 profile copy in
+// --flows     the pinned Node-RED flows.json (default: the bcm2709 profile copy in
 //             this tree, pins.node.path)
 // --node-ref  the commit it came from (default: edge/reference.pin). It must equal
 //             pins.node.commit and edge/reference.pin, and the file must hash to

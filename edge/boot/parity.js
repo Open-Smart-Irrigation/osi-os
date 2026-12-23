@@ -119,7 +119,7 @@ function runnerBoot(node, input, run, userDir) {
 function makeUserDir(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, 'node_modules'), { recursive: true });
-  fs.cpSync(path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-db-helper'), path.join(dir, 'osi-db-helper'), { recursive: true });
+  fs.cpSync(path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-db-helper'), path.join(dir, 'osi-db-helper'), { recursive: true });
   fs.symlinkSync(path.join(dir, 'osi-db-helper'), path.join(dir, 'node_modules/osi-db-helper'));
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ private: true, dependencies: { 'osi-db-helper': 'file:osi-db-helper' } }));
   return dir;

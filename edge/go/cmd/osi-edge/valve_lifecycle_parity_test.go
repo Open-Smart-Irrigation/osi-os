@@ -8,10 +8,13 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/chirpstack/chirpstack/api/go/v4/api"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -261,4 +264,203 @@ func TestValveLifecycleResendAccepted(t *testing.T) {
 		t.Fatal(published)
 	}
 	stockCalls(t, radio, nil)
+}
+
+// Fable W1 finding 5 (oracle f7466016 dispatch.js:110,1092 store.parseControl):
+// an object control whose shape parseControl rejects (e.g. non-array opaque or
+// flushes, incomplete lifecycle_clear, or malformed incident) must refuse
+// opaque valve commands before writing valve_settings or calling ChirpStack.
+func TestValveOpaqueMalformedControlRefused(t *testing.T) {
+	cases := []struct {
+		name, raw, want string
+	}{
+		{"opaque not array", `{"opaque":"not-a-list"}`, "conditional_control_malformed"},
+		{"flushes not array", `{"flushes":"bad"}`, "conditional_control_malformed"},
+		{"incomplete lifecycle clear", `{"mode":"LIFECYCLE_CLEAR","lifecycle_clear":{"v":1,"revision":"r1","state":"PENDING"}}`, "conditional_control_malformed"},
+		{"malformed incident", `{"incident":"bad"}`, "conditional_incident_malformed"},
+	}
+	const partialBody = `{"action":"OPEN","percentage":50}`
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := membershipRig(t, true)
+			historyRun(t, h.b, `UPDATE devices SET strega_model='MOTORIZED' WHERE deveui='`+membershipValve+`'`)
+			historyRun(t, h.b, `INSERT INTO valve_settings(device_eui,conditional_control_json) VALUES('`+membershipValve+`','`+tc.raw+`')`)
+			radio := startStockRadio(t)
+			token := historySessionToken(t, 1, "farmer")
+
+			// Direct opaque claim refuses with the exact parseControl error, leaves DB intact, and sends nothing.
+			phase, _, _, err := h.b.sendStregaSetting(t.Context(), membershipValve, "opaque-malformed", 27, []byte{0x31, 50}, nil)
+			if phase != "write_failed" || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("sendStregaSetting: phase=%q err=%v, want write_failed + %s", phase, err, tc.want)
+			}
+			if got := jwrDB(t, h.b, `SELECT conditional_control_json FROM valve_settings WHERE device_eui='`+membershipValve+`'`); got != tc.raw {
+				t.Fatalf("conditional_control_json mutated: got %s, want %s", got, tc.raw)
+			}
+			stockCalls(t, radio, nil)
+
+			// Local HTTP partial-opening route refuses (503) without mutating DB or enqueueing.
+			rec := membershipCall(h.b, "PUT", "/api/devices/"+membershipValve+"/strega/partial-opening", token, partialBody)
+			if rec.Code != 503 {
+				t.Fatalf("local partial-opening: status=%d body=%s, want 503", rec.Code, rec.Body.String())
+			}
+			if got := jwrDB(t, h.b, `SELECT conditional_control_json FROM valve_settings WHERE device_eui='`+membershipValve+`'`); got != tc.raw {
+				t.Fatalf("conditional_control_json mutated after HTTP: got %s, want %s", got, tc.raw)
+			}
+			stockCalls(t, radio, nil)
+
+			// Cloud SET_STREGA_PARTIAL_OPENING refuses without mutating DB or enqueueing.
+			sr := newSettingsRig(t)
+			sr.deviceFor(stregaPartialKind)
+			historyRun(t, sr.b, `INSERT INTO valve_settings(device_eui,conditional_control_json) VALUES('`+dispatchDevice+`','`+tc.raw+`')
+				ON CONFLICT(device_eui) DO UPDATE SET conditional_control_json=excluded.conditional_control_json`)
+			published := sr.deliver(settingsItem(94, stregaPartialKind, `"action":"OPEN","percentage":50`))
+			if len(published) == 0 || !strings.Contains(strings.Join(published, "\n"), "FAILED_RETRYABLE") {
+				t.Fatalf("cloud SET_STREGA_PARTIAL_OPENING: published=%v, want FAILED_RETRYABLE", published)
+			}
+			if got := jwrDB(t, sr.b, `SELECT conditional_control_json FROM valve_settings WHERE device_eui='`+dispatchDevice+`'`); got != tc.raw {
+				t.Fatalf("conditional_control_json mutated after cloud: got %s, want %s", got, tc.raw)
+			}
+			if sr.radio.sent() != 0 {
+				t.Fatalf("cloud SET_STREGA_PARTIAL_OPENING sent %d frames, want 0", sr.radio.sent())
+			}
+		})
+	}
+}
+
+// CTO Batch 2 controls for Fable W1 finding 5 on a valve carrying a malformed
+// stored control ({"opaque":"not-a-list"}):
+//  1. Plain CLOSE (local and cloud) and cancel are NOT newly refused.
+//  2. An uplink ACK still settles its push (Go only, edge/DELTAS.md), and the
+//     CLOSED observation is rolled back as in 0.9 workers.js:313-314.
+//  3. Timed close (opaque path) follows 0.9 dispatch.js:1092 (refused with
+//     conditional_control_malformed, zero frames sent).
+func TestValveMalformedControlAllowsCloseCancelAndObservation(t *testing.T) {
+	const malformed = `{"opaque":"not-a-list"}`
+
+	t.Run("local plain CLOSE is sent", func(t *testing.T) {
+		h := membershipRig(t, true)
+		historyRun(t, h.b, `INSERT INTO valve_settings(device_eui,conditional_control_json) VALUES('`+membershipValve+`','`+malformed+`')`)
+		radio := startStockRadio(t)
+		token := historySessionToken(t, 1, "farmer")
+		rec := membershipCall(h.b, "POST", "/api/valve/"+membershipValve, token, `{"action":"CLOSE"}`)
+		if rec.Code != 202 {
+			t.Fatalf("local CLOSE: status=%d body=%s, want 202", rec.Code, rec.Body.String())
+		}
+		if len(radio.calls) != 1 || radio.calls[0] != "enqueue 1 30" {
+			t.Fatalf("local CLOSE radio calls=%v, want [enqueue 1 30]", radio.calls)
+		}
+	})
+
+	t.Run("cloud plain CLOSE is sent", func(t *testing.T) {
+		sr := newSettingsRig(t)
+		sr.deviceFor(stregaPartialKind)
+		historyRun(t, sr.b, `INSERT INTO valve_settings(device_eui,conditional_control_json) VALUES('`+dispatchDevice+`','`+malformed+`')
+			ON CONFLICT(device_eui) DO UPDATE SET conditional_control_json=excluded.conditional_control_json`)
+		closing := strings.ReplaceAll(strings.Replace(strings.Replace(actorInput, `"commandType":"VALVE_COMMAND"`, `"commandType":"CLOSE"`, 1),
+			`"commandId":9`, `"commandId":95`, 1), ownerEvent, settingsEvent(95))
+		published := sr.deliver(closing)
+		if sr.radio.sent() != 1 || len(published) == 0 {
+			t.Fatalf("cloud CLOSE: sent=%d published=%v, want 1 frame", sr.radio.sent(), published)
+		}
+	})
+
+	// A conditional open is matched to its occurrence by the command id.
+	const occurrence = `INSERT INTO irrigation_occurrences(schedule_uuid,local_date,local_time,policy_uuid,device_eui,due_at,command_id,state)
+		VALUES('s','2026-01-02','06:00','p','` + membershipValve + `','2026-01-02T06:00:00.000Z','open-1','SENT')`
+	cancelRig := func(t *testing.T, control string, rows ...string) (*cycleRig, *stockRadio, func() (int, string)) {
+		h := membershipRig(t, false)
+		historyRun(t, h.b, append([]string{strings.Replace(editPending, ",11,", ",1,", 1), occurrence,
+			`INSERT INTO valve_settings(device_eui,conditional_control_json) VALUES('` + membershipValve + `','` + control + `')`}, rows...)...)
+		radio := startStockRadio(t)
+		token := historySessionToken(t, 1, "farmer")
+		return h, radio, func() (int, string) {
+			rec := membershipCall(h.b, "POST", "/api/v1/valves/"+membershipValve+"/cancel", token, `{}`)
+			return rec.Code, rec.Body.String()
+		}
+	}
+
+	t.Run("cancel of a never sent conditional open", func(t *testing.T) {
+		h, radio, cancel := cancelRig(t, malformed)
+		if code, body := cancel(); code != 200 || !strings.Contains(body, `"status":"cancelled"`) {
+			t.Fatalf("cancel: status=%d body=%s, want 200 cancelled", code, body)
+		}
+		stockCalls(t, radio, nil)
+		h.check("SELECT reconciliation_state FROM valve_actuation_expectations", "CANCELLED")
+		h.check("SELECT conditional_control_json FROM valve_settings", malformed)
+	})
+
+	// An open ChirpStack accepted may be on its way, so every conditional
+	// cancel that flushes answers 409 actuation_handed_off, with any control.
+	// valveCancelCollateral reads the control there. 0.9 refuses the malformed
+	// one before its flush; Go flushes (edge/DELTAS.md).
+	t.Run("cancel of an accepted conditional open flushes", func(t *testing.T) {
+		var bodies []string
+		for _, control := range []string{`{}`, malformed} {
+			h, radio, cancel := cancelRig(t, control, stockOpenAccepted)
+			radio.queue = []*api.DeviceQueueItem{{Id: "00000000-0000-4000-8000-000000000099", DevEui: membershipValve, FPort: 2, Data: []byte{0x41, 8}}}
+			code, body := cancel()
+			if code != 409 || !strings.Contains(body, `"error":"actuation_handed_off"`) || !strings.Contains(body, `"queue_scope":"full_flush"`) {
+				t.Fatalf("control %s: status=%d body=%s, want 409 handed off after a full flush", control, code, body)
+			}
+			stockCalls(t, radio, []string{"get " + membershipValve, "flush " + membershipValve})
+			h.check("SELECT reconciliation_state FROM valve_actuation_expectations", "PENDING_OBSERVATION")
+			bodies = append(bodies, body)
+		}
+		if bodies[0] != bodies[1] {
+			t.Fatalf("the malformed control changed the answer:\n%s\n%s", bodies[0], bodies[1])
+		}
+	})
+
+	// Go only (edge/DELTAS.md, F1): 0.9 throws at workers.js:557 and rolls the
+	// ACK back. Here the clock push settles and the stored control stays.
+	t.Run("uplink clock ACK settles", func(t *testing.T) {
+		h := membershipRig(t, true)
+		historyRun(t, h.b, `INSERT INTO valve_settings(device_eui,conditional_control_json) VALUES('`+membershipValve+`','`+malformed+`')`,
+			`INSERT INTO valve_schedule_pushes(push_id,device_eui,purpose,fport,payload_hex,state,transport_json) VALUES('clock-1','`+membershipValve+`','CLOCK_SYNC',12,'00','QUEUED',
+				'{"phase":"ACCEPTED","queue_id":"00000000-0000-4000-8000-000000000012","attempted_at":"2026-01-02T11:59:00.000Z"}')`)
+		event, err := jsvalue.Parse([]byte(`{"deviceInfo":{"devEui":"` + strings.ToLower(membershipValve) + `"},"time":"2026-01-02T12:00:00.000Z",
+			"fPort":12,"fCnt":13,"deduplicationId":"ack-malformed-1","object":{"RTC_Port":12,"RTC_status":"00"}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.b.recordValveACK(t.Context(), event, dailyInstant("2026-01-02T12:00:00Z")); err != nil {
+			t.Fatalf("recordValveACK failed on malformed control: %v", err)
+		}
+		h.check("SELECT state||' '||ack_status||' '||acked_at FROM valve_schedule_pushes WHERE push_id='clock-1'", "ACKED 0 2026-01-02T12:00:00.000Z")
+		h.check("SELECT last_clock_sync_acked_at||' '||conditional_control_json FROM valve_settings", "2026-01-02T12:00:00.000Z "+malformed)
+	})
+
+	t.Run("uplink observation is rolled back per 0.9", func(t *testing.T) {
+		h := membershipRig(t, true)
+		historyRun(t, h.b, `UPDATE devices SET current_state='OPEN' WHERE deveui='`+membershipValve+`'`)
+		historyRun(t, h.b, `INSERT INTO valve_settings(device_eui,conditional_control_json) VALUES('`+membershipValve+`','`+malformed+`')`)
+		payload := []byte(`{"deviceInfo":{"devEui":"` + strings.ToLower(membershipValve) + `","deviceProfileName":"OSI STREGA Valve"},"fPort":1,"fCnt":12,"deduplicationId":"obs-malformed-1","object":{"Valve":"0","Battery":95,"Temperature":20.5,"Hygrometry":55.0}}`)
+		// recordValveObservation parses the stored control strictly, as 0.9
+		// recordValveObservationTx does (workers.js:313-314), so the whole
+		// observation is rolled back.
+		run, err := h.b.ingestSTREGA(t.Context(), ingest.Uplink{Payload: payload, Received: time.Now().UTC()})
+		if err != nil || run == nil {
+			t.Fatalf("ingestSTREGA setup failed: err=%v runNil=%t", err, run == nil)
+		}
+		if err := run(); err == nil || !strings.Contains(err.Error(), "conditional_control_malformed") {
+			t.Fatalf("ingestSTREGA err=%v, want conditional_control_malformed (0.9 workers.js:314)", err)
+		}
+		h.check("SELECT current_state FROM devices WHERE deveui='"+membershipValve+"'", "OPEN")
+		h.check("SELECT conditional_control_json FROM valve_settings", malformed)
+	})
+
+	t.Run("timed close on opaque path refuses per 0.9", func(t *testing.T) {
+		h := membershipRig(t, true)
+		historyRun(t, h.b, `INSERT INTO valve_settings(device_eui,conditional_control_json) VALUES('`+membershipValve+`','`+malformed+`')`)
+		radio := startStockRadio(t)
+		token := historySessionToken(t, 1, "farmer")
+		rec := membershipCall(h.b, "PUT", "/api/devices/"+membershipValve+"/strega/timed-action", token, `{"action":"CLOSE","unit":"SECONDS","amount":30}`)
+		if rec.Code != 503 {
+			t.Fatalf("timed close: status=%d body=%s, want 503", rec.Code, rec.Body.String())
+		}
+		if got := jwrDB(t, h.b, `SELECT conditional_control_json FROM valve_settings WHERE device_eui='`+membershipValve+`'`); got != malformed {
+			t.Fatalf("conditional_control_json mutated: got %s, want %s", got, malformed)
+		}
+		stockCalls(t, radio, nil)
+	})
 }

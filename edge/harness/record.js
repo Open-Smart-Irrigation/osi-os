@@ -109,7 +109,7 @@ async function main() {
     process.exitCode = 2;
     return;
   }
-  const flows = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json');
+  const flows = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json');
   out.meta = { backend: backend.name, recordedAt: new Date().toISOString(), anchorDay, anchorMs, seconds: (Date.now() - started) / 1000, scoped: o.scoped,
     gitHead: execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim(), flowsSha256: sha(flows),
     fixtureSha256: staged && fs.existsSync(staged) ? sha(staged) : (fixtureDb ? sha(fixtureDb) : null),

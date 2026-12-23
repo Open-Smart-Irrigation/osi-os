@@ -131,19 +131,19 @@ func TestSyncPendingStockValveBridge(t *testing.T) {
 		{upsert, "202", "UPSERT_VALVE_SCHEDULE", "SUCCESS", "", flushed, "201:APPLIED 202:APPLIED",
 			"SELECT group_concat(schedule_uuid||':'||IFNULL(deleted_at,'live')) FROM valve_schedules", schedule + ":live"},
 		{`{"commandId":203,"commandType":"UPSERT_VALVE_SCHEDULE","eventUuid":"e203","payload":{"device_eui":"A840410000000004","schedule_uuid":"` + schedule + `","kind":"WEEKLY","weekdays_mask":1,"start_time":"06:00","duration_minutes":20}}`,
-			"203", "UPSERT_VALVE_SCHEDULE", "FAILED", "not_a_valve", nil, "201:APPLIED 202:APPLIED",
-			"SELECT json_extract(payload_json,'$.result')||' '||json_extract(payload_json,'$.reason') FROM command_ack_outbox WHERE command_id='203'", "FAILED_RETRYABLE not_a_valve"},
+			"203", "UPSERT_VALVE_SCHEDULE", "", "", nil, "201:APPLIED 202:APPLIED 203:REJECTED_PERMANENT",
+			"SELECT json_extract(payload_json,'$.result')||' '||json_extract(payload_json,'$.reason') FROM command_ack_outbox WHERE command_id='203'", "REJECTED_PERMANENT device_not_found"},
 		{`{"commandId":204,"commandType":"SET_VALVE_SCHEDULER_STATUS","eventUuid":"e204","payload":{"device_eui":"A840410000000001","status":"SKIP_TODAY"}}`,
-			"204", "SET_VALVE_SCHEDULER_STATUS", "SUCCESS", "", flushed, "201:APPLIED 202:APPLIED 204:APPLIED",
+			"204", "SET_VALVE_SCHEDULER_STATUS", "SUCCESS", "", flushed, "201:APPLIED 202:APPLIED 203:REJECTED_PERMANENT 204:APPLIED",
 			settings, `{"gen":"GEN1","status":"SKIP_TODAY","skip":"2026-01-02"}`},
 		{`{"commandId":205,"commandType":"UPSERT_VALVE_SETTINGS","eventUuid":"e205","payload":{"device_eui":"A840410000000001","strega_generation":"GEN2"}}`,
-			"205", "UPSERT_VALVE_SETTINGS", "SUCCESS", "", flushed, "201:APPLIED 202:APPLIED 204:APPLIED 205:APPLIED",
+			"205", "UPSERT_VALVE_SETTINGS", "SUCCESS", "", flushed, "201:APPLIED 202:APPLIED 203:REJECTED_PERMANENT 204:APPLIED 205:APPLIED",
 			settings, `{"gen":"GEN2","status":"SKIP_TODAY","skip":"2026-01-02"}`},
 		{`{"commandId":206,"commandType":"UPSERT_VALVE_SETTINGS","eventUuid":"e206","payload":{"device_eui":"A840410000000001","scheduler_status":"ACTIVE"}}`,
-			"206", "UPSERT_VALVE_SETTINGS", "FAILED", "scheduler_status_not_supported", nil, "201:APPLIED 202:APPLIED 204:APPLIED 205:APPLIED",
+			"206", "UPSERT_VALVE_SETTINGS", "FAILED", "scheduler_status_not_supported", nil, "201:APPLIED 202:APPLIED 203:REJECTED_PERMANENT 204:APPLIED 205:APPLIED",
 			settings, `{"gen":"GEN2","status":"SKIP_TODAY","skip":"2026-01-02"}`},
 		{`{"commandId":207,"commandType":"DELETE_VALVE_SCHEDULE","eventUuid":"e207","payload":{"device_eui":"A840410000000001","schedule_uuid":"` + schedule + `"}}`,
-			"207", "DELETE_VALVE_SCHEDULE", "SUCCESS", "", flushed, "201:APPLIED 202:APPLIED 204:APPLIED 205:APPLIED 207:APPLIED",
+			"207", "DELETE_VALVE_SCHEDULE", "SUCCESS", "", flushed, "201:APPLIED 202:APPLIED 203:REJECTED_PERMANENT 204:APPLIED 205:APPLIED 207:APPLIED",
 			"SELECT count(*) FROM valve_schedules WHERE deleted_at IS NULL", "0"},
 	} {
 		published := stockPoll(h, tc.item)
@@ -156,6 +156,14 @@ func TestSyncPendingStockValveBridge(t *testing.T) {
 		}
 		raw := `{"commandId":` + tc.id + `,"eventUuid":"e` + tc.id + `","aggregateType":null,"aggregateKey":null,"appliedSyncVersion":null,"commandType":"` + tc.kind + `","result":"` + tc.result + `","error":` + problem + `,"reason":null}`
 		durable := jwrDB(t, h.b, "SELECT payload_json FROM command_ack_outbox WHERE command_id='"+tc.id+"' ORDER BY rowid DESC LIMIT 1")
+		if tc.result == "" {
+			// A device that is not a valve is refused before the bridge
+			// (edge/DELTAS.md): only the durable answer.
+			if len(published) != 1 || published[0] != stockAckTopic+durable {
+				t.Fatal(tc.id, published)
+			}
+			continue
+		}
 		if len(published) != 2 || published[0] != stockAckTopic+raw || published[1] != stockAckTopic+durable {
 			t.Fatal(tc.id, published)
 		}
@@ -200,24 +208,30 @@ func TestSyncPendingStockValveCancel(t *testing.T) {
 // SET_SDI12_IDENTIFY (command-routing.js:139-150): Build UPDATE SQL answers
 // on MQTT only, and output 7 starts the Identify trigger on its own, so the
 // answer does not depend on the trigger's verdict. No ledger row, no queued
-// answer.
+// answer, except for the refusal of a device of another type.
 func TestSyncPendingStockSdi12Identify(t *testing.T) {
 	d := newDispatchJobs(t)
 	historyRun(t, d.b, `INSERT INTO devices(deveui,name,type_id,user_id,chirpstack_app_id,created_at,updated_at) VALUES('A840410000000009','Probe','DRAGINO_SDI12',1,'synthetic-sensors','a','a')`)
 	for _, tc := range []struct{ id, device, result, problem string }{
 		{"220", "a840410000000009", "SUCCESS", "null"},
 		{"221", "not-an-eui", "FAILED", `"Invalid SDI-12 Identify device identity"`},
-		{"222", "A840410000000001", "SUCCESS", "null"},
+		// Not an SDI-12 device (edge/DELTAS.md).
+		{"222", "A840410000000001", "", ""},
 	} {
 		published := stockPoll(d.cycleRig, `{"commandId":`+tc.id+`,"commandType":"SET_SDI12_IDENTIFY","eventUuid":"e`+tc.id+`","payload":{"deviceEui":"`+tc.device+`"}}`)
 		want := stockAckTopic + `{"commandId":` + tc.id + `,"eventUuid":"e` + tc.id + `","aggregateType":null,"aggregateKey":null,"result":"` + tc.result + `","state":"APPLIED","commandType":"SET_SDI12_IDENTIFY","appliedSyncVersion":null,"error":` + tc.problem + `}`
+		stored := "0"
+		if tc.result == "" {
+			want, stored = stockAckTopic+jwrDB(t, d.b, pendingAck(tc.id)), "1"
+			d.check("SELECT json_extract(payload_json,'$.result')||' '||json_extract(payload_json,'$.reason') FROM command_ack_outbox", "REJECTED_PERMANENT device_not_found")
+		}
 		if len(published) != 1 || published[0] != want {
 			t.Fatal(tc.id, published)
 		}
 		// Only the SDI-12 device starts discovery.
 		d.check("SELECT group_concat(deveui||':'||stage) FROM sdi12_identify_attempts", "A840410000000009:discovering")
 		d.check("SELECT sdi12_probe_status FROM devices WHERE deveui='A840410000000009'", "pending_identify")
-		d.check("SELECT count(*) FROM command_ack_outbox", "0")
-		d.check("SELECT count(*) FROM applied_commands", "0")
+		d.check("SELECT count(*) FROM command_ack_outbox", stored)
+		d.check("SELECT count(*) FROM applied_commands", stored)
 	}
 }

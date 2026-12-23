@@ -541,13 +541,8 @@ func enqueuePlanPushAttempt(ctx context.Context, b *backend, radio *valveRadio, 
 		return "", "", nil, errors.Join(err, errors.New("plan push no longer claimable")), nil
 	}
 	valveAttemptAt(&state, eventTraceNow())
-	result, err := db.ExecContext(ctx, `UPDATE valve_schedule_pushes SET transport_json=?
-		WHERE push_id=? AND state='QUEUED' AND COALESCE(transport_json,'')=?`, valveJSON(state), id, raw)
-	if err != nil {
+	if err := claimPlanPush(ctx, db, id, raw, valveJSON(state)); err != nil {
 		return "", "", nil, err, nil
-	}
-	if n, err := result.RowsAffected(); n != 1 || err != nil {
-		return "", "", nil, errors.Join(err, errors.New("plan push no longer claimable")), nil
 	}
 	phase, queueID, problem = radio.enqueueValveFrame(ctx, device, port, frame, &state)
 	if st, ok := status.FromError(problem); problem != nil && ok && phase == "UNKNOWN" {
@@ -555,6 +550,26 @@ func enqueuePlanPushAttempt(ctx context.Context, b *backend, radio *valveRadio, 
 	}
 	_, persistErr = db.ExecContext(ctx, "UPDATE valve_schedule_pushes SET transport_json=? WHERE push_id=?", valveJSON(state), id)
 	return phase, queueID, problem, nil, persistErr
+}
+
+// claimPlanPush records the attempt on a QUEUED push whose transport is still
+// raw. A plan makes the valve open on its own schedule, so the claim is on disk
+// before the frame leaves.
+func claimPlanPush(ctx context.Context, db *farmDB, id, raw, attempted string) error {
+	tx, err := db.beginDurableTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE valve_schedule_pushes SET transport_json=?
+		WHERE push_id=? AND state='QUEUED' AND COALESCE(transport_json,'')=?`, attempted, id, raw)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); n != 1 || err != nil {
+		return errors.Join(err, errors.New("plan push no longer claimable"))
+	}
+	return tx.Commit()
 }
 
 func (b *backend) markValvePlanLost(ctx context.Context, eui string, rows []jsvalue.Value) error {

@@ -55,6 +55,9 @@ func (b *backend) applyDeviceFlags(ctx context.Context, cmd jsvalue.Value, a dev
 		if err := checkCommandPeer(ctx, tx); err != nil {
 			return err
 		}
+		if err := requireCommandDevice(ctx, tx, deviceFlagsKind, device); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE devices SET dendro_enabled=?,temp_enabled=?,rain_gauge_enabled=?,
 flow_meter_enabled=?,is_reference_tree=?,gateway_device_eui=?,updated_at=?,sync_version=? WHERE deveui=?`,
 			flag("dendroEnabled"), flag("tempEnabled"), flag("rainGaugeEnabled"), flag("flowMeterEnabled"),
@@ -66,7 +69,7 @@ flow_meter_enabled=?,is_reference_tree=?,gateway_device_eui=?,updated_at=?,sync_
 		return err
 	}
 
-	// The schedule ACK depends on SQL success, including a zero-row update.
+	// The schedule ACK depends on SQL success.
 	p, str := jsvalue.Property, jsvalue.Str
 	ack := jsvalue.Obj(p("commandId", commandFirst(get("commandId"))), p("eventUuid", commandFirst(get("eventUuid"))),
 		p("aggregateType", commandFirst(get("aggregateType"))), p("aggregateKey", commandFirst(get("aggregateKey"))),

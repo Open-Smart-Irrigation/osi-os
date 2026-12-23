@@ -18,7 +18,7 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-const testNodeREDModules = "../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red"
+const testNodeREDModules = "../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red"
 
 func copySeed(t *testing.T, root string) string {
 	t.Helper()
@@ -62,7 +62,7 @@ func fixtureSQL(t *testing.T, path, statement string) []byte {
 func TestSessionRefreshStartupParity(t *testing.T) {
 	const oldKey = "synthetic-cutover-session-key"
 	const firstUser = "cutover-fixture"
-	const insert = "INSERT INTO users (id,username,password_hash,created_at,updated_at,user_uuid,server_offline_verifier_version) VALUES (1,'cutover-fixture','synthetic-legacy-password','2026-01-01','2026-01-01','0123456789abcdef0123456789abcdef',0);"
+	const insert = "INSERT INTO users (id,username,password_hash,created_at,updated_at,user_uuid,server_offline_verifier_version) VALUES (1,'cutover-fixture','synthetic-legacy-password','2026-01-01','2026-01-01T00:00:00.000Z','0123456789abcdef0123456789abcdef',0);"
 	const otherKey = "synthetic-unused-fallback-key"
 	const secondPath = "/var/lib/node-red/.node-red/osi_auth_token_secret"
 	const firstPath = "/data/db/osi_auth_token_secret"

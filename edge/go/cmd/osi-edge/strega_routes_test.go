@@ -883,7 +883,7 @@ func TestStregaModelStore(t *testing.T) {
 // The six STREGA http-in nodes of the shipped flow, and only these, are Go
 // routes, each behind scoped-device-config-guard.
 func TestStregaRoutesMatchFlow(t *testing.T) {
-	raw, err := os.ReadFile("../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json")
+	raw, err := os.ReadFile("../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json")
 	if err != nil {
 		t.Fatal(err)
 	}

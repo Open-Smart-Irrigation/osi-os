@@ -9,7 +9,7 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-const schedulePollItem = `{"command_id":86,"command_type":" upsert_schedule ","eventUuid":"event","aggregateType":"SCHEDULE","aggregateKey":"key","effectKey":"lifecycle:UPSERT_SCHEDULE:86","appliedSyncVersion":99,"payload":{"commandType":"OTHER","commandId":100,"zone_id":1,"zone_uuid":"ignored","applied_sync_version":"4","syncVersion":3,"gateway_device_eui":" 0016c001f1000001 ","trigger_metric":"SWT_AVG","thresholdKpa":23.5,"threshold_kpa":88,"duration_minutes":12,"enabled":true,"response_mode":"fixed","effect_key":"ignored"}}`
+const schedulePollItem = `{"command_id":86,"command_type":" upsert_schedule ","eventUuid":"event","aggregateType":"SCHEDULE","aggregateKey":"key","effectKey":"lifecycle:UPSERT_SCHEDULE:86","appliedSyncVersion":99,"payload":{"commandType":"OTHER","commandId":100,"zone_id":1,"zone_uuid":"` + jwrZoneA + `","applied_sync_version":"4","syncVersion":3,"gateway_device_eui":" 0016c001f1000001 ","trigger_metric":"SWT_AVG","thresholdKpa":23.5,"threshold_kpa":88,"duration_minutes":12,"enabled":true,"response_mode":"fixed","effect_key":"ignored"}}`
 
 func scheduleResult(t *testing.T, h *cycleRig, raw string, hook func()) jsvalue.Value {
 	t.Helper()
@@ -94,7 +94,7 @@ func TestSyncScheduleCommandRefusals(t *testing.T) {
 	h := membershipRig(t, false)
 	for i, item := range []struct{ fields, reason string }{
 		{`"zoneId":1,"gatewayDeviceEui":"other"`, "gateway_mismatch"},
-		{`"zoneId":null,"zoneUuid":"` + jwrZoneA + `"`, "zone_not_found"},
+		{`"zoneId":null`, "zone_not_found"},
 		{`"zoneId":1,"syncVersion":0`, "version_conflict"},
 	} {
 		v := scheduleResult(t, h, dispatchMsg(i+1, "UPDATE_SCHEDULE", item.fields), nil)
@@ -106,6 +106,41 @@ func TestSyncScheduleCommandRefusals(t *testing.T) {
 	h.ackField(86, "reason", "link_in_progress")
 	h.check("SELECT count(*) FROM applied_commands WHERE result='REJECTED_PERMANENT'", "4")
 	h.check("SELECT count(*) FROM irrigation_schedules", "0")
+}
+
+// 0.9 lets zoneId win when a command carries both references. Here zoneUuid
+// decides alone, and zoneId counts only without one.
+func TestSyncScheduleCommandZoneReference(t *testing.T) {
+	const unknown = "99999999-9999-4999-8999-999999999999"
+	const versions = "SELECT group_concat(irrigation_zone_id||':'||threshold_kpa||':'||sync_version,' ') FROM (SELECT * FROM irrigation_schedules ORDER BY irrigation_zone_id)"
+	const before = "1:10.0:1 2:20.0:1"
+	for _, kind := range []string{"UPSERT_SCHEDULE", "UPDATE_SCHEDULE"} {
+		for _, item := range []struct{ name, zone, reason, want string }{
+			{"uuid of A with id of B", `"zoneUuid":"` + jwrZoneA + `","zoneId":2`, "", "1:33.0:5 2:20.0:1"},
+			{"snake case", `"zone_uuid":"` + jwrZoneA + `","zone_id":2`, "", "1:33.0:5 2:20.0:1"},
+			{"uuid of A with unknown id", `"zoneUuid":"` + jwrZoneA + `","zoneId":999`, "", "1:33.0:5 2:20.0:1"},
+			{"uuid of A with null id", `"zoneUuid":"` + jwrZoneA + `","zoneId":null`, "", "1:33.0:5 2:20.0:1"},
+			{"unknown uuid with id of B", `"zoneUuid":"` + unknown + `","zoneId":2`, "zone_not_found", before},
+			{"id of B alone", `"zoneId":2`, "", "1:10.0:1 2:33.0:5"},
+			{"id of B with empty uuid", `"zoneUuid":"","zoneId":2`, "", "1:10.0:1 2:33.0:5"},
+			{"id of B with null uuid", `"zoneUuid":null,"zoneId":2`, "", "1:10.0:1 2:33.0:5"},
+		} {
+			t.Run(kind+"/"+item.name, func(t *testing.T) {
+				h := membershipRig(t, false)
+				historyRun(t, h.b, `INSERT INTO irrigation_schedules(irrigation_zone_id,trigger_metric,threshold_kpa,duration_minutes,enabled,response_mode,sync_version,created_at,updated_at)
+ VALUES(1,'SWT_AVG',10,5,1,'fixed',1,'a','a'),(2,'SWT_AVG',20,5,1,'fixed',1,'a','a')`)
+				h.check(versions, before)
+				ack := scheduleResult(t, h, dispatchMsg(1, kind, item.zone+`,"thresholdKpa":33,"syncVersion":5`), nil)
+				if item.reason == "" {
+					jwrWant(t, ack, `"APPLIED"`, "result")
+				} else {
+					jwrWant(t, ack, `"REJECTED_PERMANENT"`, "result")
+					jwrWant(t, ack, `"`+item.reason+`"`, "reason")
+				}
+				h.check(versions, item.want)
+			})
+		}
+	}
 }
 
 func TestSyncScheduleCommandReplay(t *testing.T) {

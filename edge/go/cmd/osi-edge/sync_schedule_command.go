@@ -52,8 +52,13 @@ func mapScheduleCommand(cmd jsvalue.Value, a scheduleCommandAdapter) (scheduleCo
 	patch := jsvalue.Obj(p("trigger_metric", metric), p("response_mode", mode),
 		p("threshold_kpa", field("thresholdKpa", "threshold_kpa")), p("duration_minutes", field("durationMinutes", "duration_minutes")),
 		p("enabled", field("enabled", "")))
-	zone := field("zoneUuid", "zone_uuid")
-	c.input = jsvalue.Obj(p("zoneId", field("zoneId", "zone_id")), p("zoneUuid", zone), p("syncVersion", version), p("patch", patch))
+	zone, zoneID := field("zoneUuid", "zone_uuid"), field("zoneId", "zone_id")
+	// Deliberate difference from 0.9, which lets zoneId win: the cloud's
+	// numeric ID can name another local zone, so a UUID decides alone.
+	if dispatchText(zone) != "" {
+		zoneID = jsvalue.Value{}
+	}
+	c.input = jsvalue.Obj(p("zoneId", zoneID), p("zoneUuid", zone), p("syncVersion", version), p("patch", patch))
 	c.gateway = gateway
 	c.target = upperTrim(zoneFallback(field("gatewayDeviceEui", "gateway_device_eui"), str(gateway)).MustString())
 	c.at = a.now()

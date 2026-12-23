@@ -266,11 +266,11 @@ func TestValveOnceRestartNeverResends(t *testing.T) {
 }
 
 // The accepted limit for a cloud CLOSE that a crash interrupts between its
-// reservation and its answer: it is sent at most once. A CLOSE has no ledger
-// owner, so after the restart every redelivery stops on the reservation, sends
-// nothing and gives the cloud no answer. If the crash came before the enqueue,
-// the valve stays open until its own timer. A new CLOSE is sent.
-func TestSyncPendingDispatchCloseRestartUnanswered(t *testing.T) {
+// reservation and its answer: it is sent at most once. After the restart every
+// redelivery is answered FAILED_RETRYABLE transport_pending from the
+// reservation and sends nothing. If the crash came before the enqueue, the
+// valve stays open until its own timer. A new CLOSE is sent.
+func TestSyncPendingDispatchCloseRestartAnswered(t *testing.T) {
 	closing := strings.Replace(actorInput, `"commandType":"VALVE_COMMAND"`, `"commandType":"CLOSE"`, 1)
 	again := strings.ReplaceAll(strings.Replace(closing, `"commandId":9`, `"commandId":10`, 1), ownerEvent, boundOtherEvent)
 	const reservation = "SELECT count(*)||' '||COALESCE(json_extract(transport_json,'$.phase'),'none') FROM valve_actuation_expectations WHERE command_id='9'"
@@ -298,7 +298,7 @@ func TestSyncPendingDispatchCloseRestartUnanswered(t *testing.T) {
 			}
 			h.check(reservation, "1 "+tc.phase)
 			radio.lost = false
-			before := transportSnapshot(t, h.b, true)
+			before := transportTables(t, h.b, true, "valve_actuation_expectations")
 			for start := 1; start <= 2; start++ {
 				published = restartBackend(h.cycleRig)
 				logs.Reset()
@@ -306,15 +306,13 @@ func TestSyncPendingDispatchCloseRestartUnanswered(t *testing.T) {
 				if radio.sent() != tc.sent {
 					t.Fatalf("start %d sent the CLOSE again: %x", start, radio.frames)
 				}
-				if !strings.Contains(logs.String(), "stopped: valve expectation without ledger owner") {
-					t.Fatalf("start %d: %s", start, logs)
+				if len(*published) != 1 || !strings.Contains((*published)[0], `"transportPhase":"UNKNOWN"`) ||
+					fmt.Sprint(transportTables(t, h.b, true, "valve_actuation_expectations")) != fmt.Sprint(before) {
+					t.Fatalf("start %d: published %v, log %s", start, *published, logs)
 				}
-				if len(*published) != 0 || fmt.Sprint(transportSnapshot(t, h.b, true)) != fmt.Sprint(before) {
-					t.Fatalf("start %d answered or changed the command: %v", start, *published)
-				}
+				h.check(ackNine, "FAILED_RETRYABLE transport_pending")
 			}
-			h.check("SELECT count(*) FROM applied_commands WHERE command_id='9'", "0")
-			h.check("SELECT count(*) FROM command_ack_outbox WHERE command_id='9'", "0")
+			h.check("SELECT result FROM applied_commands WHERE command_id='9'", "FAILED_RETRYABLE")
 
 			h.dispatchFresh(again)
 			if radio.sent() != tc.sent+1 || !bytes.Equal(radio.frames[tc.sent], []byte{1, 0x30}) {
@@ -444,7 +442,7 @@ func TestRepeatedStartSendsNoValveFrame(t *testing.T) {
 			if _, frames := radio.takeAll(); len(frames) != 0 {
 				return fmt.Sprintf("start %d: the redelivered poll sent %q", start, frames)
 			}
-			if !strings.Contains(logs.String(), "command=10 stopped: valve expectation without ledger owner") {
+			if got := jwrDB(t, h.b, "SELECT count(*)||max(result) FROM applied_commands WHERE command_id='10'"); got != "1FAILED_RETRYABLE" {
 				return fmt.Sprintf("start %d: the CLOSE was not redelivered: %s", start, logs)
 			}
 		}

@@ -67,7 +67,7 @@ func (b *backend) dispatchValveOpaque(ctx context.Context, radio *valveRadio, eu
 	// on it; an opaque owner stores no receipt or trusted stamp.
 	b.checkValveObservationClock()
 	valveAttemptAt(&entry, time.Now())
-	stored, err := b.claimOpaqueValveOwner(ctx, eui, owner, entry, claim)
+	stored, err := b.claimOpaqueValveOwner(ctx, eui, owner, entry, opaqueClaimMayOpen(entry, frame), claim)
 	if err != nil {
 		return "write_failed", "", false, err
 	}
@@ -94,11 +94,11 @@ func (b *backend) dispatchValveOpaque(ctx context.Context, radio *valveRadio, eu
 
 // claimOpaqueValveOwner is ensureOpaqueOwnerTx and claimOwnerAttemptTx in
 // one transaction: an owner found by owner_id or queue_id that already has a
-// phase is returned unchanged; otherwise entry, already marked ATTEMPTED,
-// is stored in its place and Nil is returned.
-func (b *backend) claimOpaqueValveOwner(ctx context.Context, eui, id string, entry jsvalue.Value,
+// phase is returned unchanged; otherwise entry, already marked ATTEMPTED, is
+// stored in its place, on disk if the frame mayOpen, and Nil is returned.
+func (b *backend) claimOpaqueValveOwner(ctx context.Context, eui, id string, entry jsvalue.Value, mayOpen bool,
 	claim func(context.Context, *farmTx) error) (jsvalue.Value, error) {
-	tx, err := b.db.BeginTx(ctx, nil)
+	tx, err := b.db.beginValveClaim(ctx, mayOpen)
 	if err != nil {
 		return jsvalue.Nil(), err
 	}
@@ -110,6 +110,9 @@ func (b *backend) claimOpaqueValveOwner(ctx context.Context, eui, id string, ent
 	}
 	control, err := loadValveControl(ctx, tx, eui)
 	if err != nil {
+		return jsvalue.Nil(), err
+	}
+	if err := validatePlanControl(control); err != nil {
 		return jsvalue.Nil(), err
 	}
 	owners := control.Get("opaque").List
@@ -147,6 +150,9 @@ func (b *backend) storeOpaqueValveAttempt(ctx context.Context, eui, id string, e
 	defer tx.Rollback()
 	control, err := loadValveControl(ctx, tx, eui)
 	if err != nil {
+		return err
+	}
+	if err := validatePlanControl(control); err != nil {
 		return err
 	}
 	owners := control.Get("opaque").List

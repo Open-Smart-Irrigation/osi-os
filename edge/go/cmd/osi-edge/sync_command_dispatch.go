@@ -279,6 +279,11 @@ func (b *backend) dispatchPolledItem(ctx context.Context, peer dispatchPeer, ite
 		b.notifyCommandAck(ctx, peer, m)
 	}
 	adapter := scheduleCommandAdapter{gateway: peer.gateway, now: clock, record: notify}
+	defer func() {
+		if errors.Is(err, errCommandDeviceUnknown) {
+			err = b.refuseUnknownDevice(ctx, peer, cmd, env, kind, clock)
+		}
+	}()
 	switch {
 	case kind == "":
 		return errors.New("no protected delivery command type")
