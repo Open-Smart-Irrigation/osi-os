@@ -503,7 +503,7 @@ def timed(b, name, root, limits):
             return None
         marks = {k: float(v) for k, v in (line.split('=') for line in must(vm, 'times', 'cat /tmp/osi-gate-times').split())}
         signed_in(b, vm)
-        shown = gatelib.poll(lambda: guest.confirmation(vm)[1].get('state') == 'held', 120, 1)
+        shown = gatelib.poll(lambda: guest.confirmation(vm)[1].get('held') is True, 120, 1)
         total = time.monotonic() - vm.started
         zero = total - uptime(vm)       # from power-on to the start of the kernel's clock
         if not b.gate.check(f'{name}: the dashboard shows the held state', shown):

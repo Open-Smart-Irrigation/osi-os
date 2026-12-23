@@ -238,6 +238,8 @@ def config_files(gateway, linked):
             'enabled': '1' if linked else '0', 'device_eui': gateway, 'device_eui_source': 'concentratord-runtime',
             'device_eui_confidence': 'authoritative', 'device_eui_last_verified_at': '2026-12-20T09:00:00Z',
             'device_type': 'GATEWAY', 'firmware_version': '0.9.0', 'server_host': '', 'allow_private_target': '0',
+            # Without a stored MQTT password osi-edge takes no copied link for a link.
+            **({'mqtt_password': 'gate4-made-up-mqtt-password'} if linked else {}),
             'scoped_access_enabled': '0', 'weather_provider_default': 'open_meteo', **IDS})],
         'chirpstack': [('network', '', {'net_id': '000000', 'enabled_regions': ['eu868']})],
         'chirpstack-concentratord': [

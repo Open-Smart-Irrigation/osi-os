@@ -1,4 +1,5 @@
 """The judgements of the start-up rows of gate 4, on answers written by hand. Nothing is booted."""
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 from unittest import mock
 
 from gatelib import NotJudged
+import import_rows as rows
 import import_startup as startup
 
 BEACON = bytes.fromhex('0000000002cca27e')      # the example in the source of the concentratord
@@ -55,6 +57,37 @@ class Survivors(unittest.TestCase):
     def test_one_that_comes_back_is_seen_and_one_that_ends_is_not(self):
         self.assertEqual(self.left(self.GONE, self.GONE, self.THERE, self.GONE), ['instance x', 'process x'])
         self.assertEqual(self.left(self.THERE, self.GONE), [])
+
+
+class CutConfirmation(unittest.TestCase):
+    """A cut in the confirmation counts only when the guest itself showed the moment."""
+
+    def run_cut(self, told, state=rows.HELD_STATE, frames=()):
+        gate = types.SimpleNamespace(checks={}, unjudged=[], fact=lambda *_: None)
+        gate.check = lambda name, ok, detail='': gate.checks.update({name: bool(ok)})
+        gate.cannot_judge = lambda name, _: gate.unjudged.append(name)
+        looked = types.SimpleNamespace(card=types.SimpleNamespace(import_hold=True), state=state, running=set())
+        b = types.SimpleNamespace(gate=gate, TRIES=2, QUIET=0, root=lambda *_: None, guest=lambda *_: nullcontext())
+        guest = types.SimpleNamespace(
+            synchronize=lambda _: None, confirmation=lambda _: (200, {'digest': 'x'}), look=lambda _: looked,
+            settle=lambda *_: looked, Air=lambda _: types.SimpleNamespace(frames=frames, listen=lambda _: frames))
+        quiet = {name: mock.DEFAULT for name in ('held', 'signed_in', 'again', 'confirm')}
+        with mock.patch.multiple(rows, guest=guest, must=lambda *_: told, **quiet) as made:
+            rows.cut_confirmation(b, 'folder')
+        return gate, made
+
+    def test_a_missed_moment_is_not_judged(self):
+        gate, made = self.run_cut('released 12\nState:\tT (stopped)')
+        self.assertEqual((gate.checks, gate.unjudged), ({}, ['cut at: folder']))
+        self.assertEqual((made['held'].call_count, made['again'].call_count), (2, 0))
+
+    def test_what_comes_up_after_the_cut_is_judged(self):
+        told = 'folder 12\nState:\tT (stopped)'
+        self.assertTrue(all(self.run_cut(told)[0].checks.values()))
+        self.assertTrue(all(self.run_cut(told, state=rows.INVALID)[0].checks.values()))
+        for wrong in (dict(state=rows.CONFIRMED_STATE), dict(frames=(b'x',))):
+            self.assertEqual(list(self.run_cut(told, **wrong)[0].checks.values()).count(False), 1)
+        self.assertIn(False, self.run_cut('folder 12\nState:\tS (sleeping)')[0].checks.values())
 
 
 class StillThere(unittest.TestCase):

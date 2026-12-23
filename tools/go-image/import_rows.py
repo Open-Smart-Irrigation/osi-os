@@ -376,11 +376,25 @@ def failed_migration(b):
         root = b.root(name, change)
         with b.guest(name, root) as vm:
             looked = boot(b, vm, name, (CHECK_OK, refused(code)), STARTED, ('chirpstack-concentratord-sx1302', 'chirpstack'))
+            b.gate.check(f'{name}: both holds stand', looked.card.import_hold and looked.card.recovery_hold)
             if code == 'migration_failed':
                 b.gate.check(f'{name}: ChirpStack did run', 'chirpstack' in looked.seen)
             b.gate.check(f'{name}: the key file is the old one', looked.values['sum.env'] == gatelib.sha256(root/farm.ENV))
             keys = sql(vm, 'api keys', 'SELECT count(*) FROM api_key', CHIRPSTACK_DB)
             b.gate.check(f'{name}: no API key was issued', keys == '0', keys)
+    for name, change in (('watched: a conflicting device_profile_vendor table', CONFLICT),
+                         ('watched: an extra device row', cases.new_valve('kiwi', 'A840410000000009')),
+                         ('control: watched: the intact database', None)):
+        with b.guest(name, b.root(name, watched(change))) as vm:
+            guest.settle(vm, (CHECK_OK, refused('migration_failed')) if change else IMPORTED)
+            answered, called = must(vm, 'what was asked of ChirpStack', "for w in answered create-api-key; do "
+                                    "grep -c \"^$w\\$\" /tmp/osi-gate-calls || true; done").split()
+            b.gate.fact(f'{name}: the API answered; calls that issue a key', [answered, called])
+            if change and answered == '0':
+                b.gate.cannot_judge(f'{name}: behind an API that answers', 'ChirpStack ended before its API answered')
+            b.gate.check(f'{name}: ' + ('no key is asked for' if change else 'the key is asked for'),
+                         called == '0' if change else called == '1', called)
+    b.gate.deviation('row 11: in the runs named "watched" chirpstack is started by a script that records its calls')
     name = 'the key change in another state'
     with b.guest(name, b.root(name)) as vm:
         before = guest.lasting(vm, held(b, vm, name))
@@ -392,6 +406,21 @@ def failed_migration(b):
 
 def copy_old(root):
     farm.write(root/farm.OLD_CHIRPSTACK, (root/farm.CHIRPSTACK).read_bytes())
+
+
+WATCHED = """#!/bin/sh
+# gate 4: chirpstack as shipped; every subcommand is written down, and whether its API answers
+for w; do case "$w" in create-api-key|import-*) echo "$w" >>/tmp/osi-gate-calls ;; esac; done
+case "$*" in *create-api-key*|*import-*) exec /rom/usr/bin/chirpstack "$@" ;; esac
+( i=0; while [ $i -lt 600 ]; do curl -s -m 2 -o /dev/null http://localhost:8080 && { echo answered >>/tmp/osi-gate-calls; break; }
+  i=$((i+1)); sleep 1; done ) </dev/null >/dev/null 2>&1 &
+exec /rom/usr/bin/chirpstack "$@"
+"""
+
+
+def watched(change):
+    script = cases.put('usr/bin/chirpstack', WATCHED, 0o755)
+    return cases.both(change, script) if change else script
 
 
 FARM_SETTINGS = ("uci show osi-server | grep -v 'firmware_version=' | sort")
@@ -497,7 +526,10 @@ def installation(b):
         b.link(vm, cloud)
         sent = [link.get('installationUuid') for link in cloud.links]
         b.gate.check('the link request carries the UUID of the 0.9 card', sent and set(sent) == {want}, len(sent))
-        found = gatelib.poll(lambda: cloud.sent('/sync/edge/bootstrap'), b.CLOUD_SECONDS)
+        found = gatelib.poll(lambda: cloud.sent('/sync/edge/bootstrap'), b.POLL_SECONDS)
+        if not found:       # osi-edge sends it eight seconds after its start and then every six hours
+            again(b, vm)
+            found = gatelib.poll(lambda: cloud.sent('/sync/edge/bootstrap'), b.CLOUD_SECONDS)
         sent = [uuids(r['body']) for r in found or []]
         b.gate.check('the bootstrap carries the UUID of the 0.9 card', sent and all(s == {want} for s in sent), len(sent))
 
@@ -526,7 +558,7 @@ def other_installations(b):
             for when in ('held', 'confirmed'):
                 if when == 'confirmed':
                     confirm(b, vm, name, clock=bool(want))
-                    time.sleep(b.QUIET)
+                time.sleep(b.POLL_SECONDS)
                 found = sql(vm, 'installation', 'SELECT installation_uuid FROM installation_identity')
                 b.gate.check(f'{name}, {when}: ' + ('the UUID is the old one' if want else 'no UUID was made'), found == want, found)
             b.gate.check(f'{name}: no request to the server', not cloud.received, len(cloud.received))
@@ -599,28 +631,71 @@ def step_clock(vm, clock):
     must(vm, 'set clock', f"TZ=UTC date -u -s '{clock}'")
 
 
+DUE = f"""UPDATE valve_schedules SET enabled=1 WHERE kind='WEEKLY';
+INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,fire_at,duration_minutes,timezone,once_state,enabled)
+ VALUES('{farm.uid(508)}','{farm.VALVE}','ONCE','2027-01-11T04:45:00.000Z',10,'Europe/Zurich','PENDING',1);"""
+NOT_DUE = "UPDATE valve_schedules SET enabled=0 WHERE kind='WEEKLY'; DELETE FROM valve_schedules WHERE kind='ONCE';"
+# 05:30 weekly, 05:45 once and 06:00 daily in Zurich, then the same after the second boot.
+HELD_CLOCKS = (('2027-01-11 04:29:', '2027-01-11 04:44:', '2027-01-11 04:59:'), ('2027-01-12 04:29:', '2027-01-12 04:59:'))
+SOON = """t=$(( ($(date +%s) + 95) / 60 * 60 )); echo "$(TZ=CET-1CEST,M3.5.0,M10.5.0/3 date -d "@$t" +%H:%M)"
+date -u -d "@$t" +%Y-%m-%dT%H:%M:00.000Z; echo $(( t - $(date +%s) ))"""
+
+
+def make_due(b, vm, clocks):
+    """Weekly and one-time work that comes due; returns a function that lets the time pass."""
+    if b.clock_steps:
+        def cross():
+            for clock in clocks:
+                step_clock(vm, clock + b.LEAD)
+                guest.synchronize(vm)       # the clock is a trusted one, so it is not the clock that stops the work
+                time.sleep(b.CROSS)
+        return cross
+    local, instant, wait = must(vm, 'due soon', SOON).split()
+    write_sql(vm, 'due soon', f"UPDATE valve_schedules SET start_time='{local}' WHERE kind='WEEKLY'; "
+              f"UPDATE valve_schedules SET fire_at='{instant}' WHERE kind='ONCE'")
+    guest.synchronize(vm)
+    return lambda: time.sleep(int(wait) + b.CROSS + 30)
+
+
+# Everything in the farm database apart from the samples of the fan safety timer.
+WHOLE_FARM = (f"sqlite3 -readonly -cmd '.timeout 20000' {DB} .dump | grep -v -e '^INSERT INTO gateway_health_' "
+              """-e "^INSERT INTO sqlite_sequence VALUES('gateway_health_" | sha256sum""")
+SAMPLES = 'SELECT count(*) FROM gateway_health_samples'
+
+
+# The first tick of the valve clock comes 90 s after the start of osi-edge, then one every minute (valve_timers.go).
+VALVE_CLOCK_SECONDS = 100
+
+
+def nothing_due(b, vm, cloud, air, name, clocks):
+    """Due times pass in the held state: no timer but the fan's, no poll, no frame (rows 17 and H1)."""
+    if b.real_service:
+        time.sleep(VALVE_CLOCK_SECONDS)
+    cross = make_due(b, vm, clocks)
+    before, whole = guest.farm_counts(vm), must(vm, 'whole farm', WHOLE_FARM, 300)
+    samples = int(sql(vm, 'fan samples', SAMPLES))
+    cross()
+    now = guest.farm_counts(vm)
+    b.gate.check(f'{name}: due times pass without a row, a schedule change or a queued frame', now == before,
+                 sorted(set(now) ^ set(before))[:4])
+    b.gate.check(f'{name}: nothing else in the farm database changed either', must(vm, 'whole farm', WHOLE_FARM, 300) == whole)
+    b.gate.check(f'{name}: no frame is sent', not air.listen(1), len(air.frames))
+    b.gate.check(f'{name}: no request to the server', not cloud.received, len(cloud.received))
+    more = int(sql(vm, 'fan samples', SAMPLES)) - samples
+    b.gate.check(f'{name}: the fan safety runs', more >= 1, f'{more} new sample(s)')
+    return before
+
+
 @row('17')
 def held_day(b):
-    """A day in the held state in three steps of the clock, with due work, a server that offers more, and a person."""
-    due = f"""UPDATE valve_schedules SET enabled=1 WHERE kind='WEEKLY';
-INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,fire_at,duration_minutes,timezone,once_state,enabled)
- VALUES('{farm.uid(508)}','{farm.VALVE}','ONCE','2027-01-11T04:45:00.000Z',10,'Europe/Zurich','PENDING',1)"""
+    """Two boots in the held state with due work, a server that offers more, and a person; then a confirmation (H1)."""
     with b.cloud() as cloud, b.guest('held day', b.root('held day'), cloud=cloud) as vm:
         first = held(b, vm, 'import')
         gate6.queue_open(cloud, b.chip, 5, farm.uid(101))
-        write_sql(vm, 'due work', due)
-        before = guest.farm_counts(vm)
-        write_sql(vm, 'health samples', 'DELETE FROM gateway_health_samples')
-        air = guest.Air(vm)
-        # 05:30 weekly, 05:45 once and 06:00 daily in Zurich, then the next day.
-        for clock in ('2027-01-11 04:29:', '2027-01-11 04:44:', '2027-01-11 04:59:', '2027-01-12 04:59:'):
-            step_clock(vm, clock + b.LEAD)
-            time.sleep(b.CROSS)
-        b.gate.check('due times pass without a row, a schedule change or a queued frame', guest.farm_counts(vm) == before,
-                     sorted(set(guest.farm_counts(vm)) ^ set(before))[:4])
-        b.gate.check('no frame is sent', not air.listen(1), len(air.frames))
-        samples = int(sql(vm, 'fan safety', 'SELECT count(*) FROM gateway_health_samples'))
-        b.gate.check('the fan safety runs', samples >= 2, f'{samples} samples')
+        write_sql(vm, 'due work', DUE)
+        before = nothing_due(b, vm, cloud, guest.Air(vm), 'first boot', HELD_CLOCKS[0])
+        if not b.clock_steps:
+            b.gate.fact('limit of this run', 'the clock was not stepped: weekly and one-time work came due, 06:00 did not pass')
         signed_in(b, vm)
         b.gate.check('the admin logs in without the server', True)
         for method, path, body in EDITS:
@@ -629,27 +704,40 @@ INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,fire_at,duration_minut
             b.gate.check(f'{method} {path}: 409 import_held', (status, reason) == (409, 'import_held'), f'{status} {reason}')
         b.gate.check('the edits changed nothing', guest.farm_counts(vm) == before)
         again(b, vm)
-        looked = boot(b, vm, 'restart', (HELD,), HELD_STATE)
+        looked = boot(b, vm, 'second boot', (HELD,), HELD_STATE)
+        nothing_due(b, vm, cloud, guest.Air(vm), 'second boot', HELD_CLOCKS[1])
         changed = [k for k in ('server', 'concentratord') if looked.values[f'sum.{k}'] != first.values[f'sum.{k}']]
         b.gate.check('osi-server and chirpstack-concentratord are byte for byte the same', not changed, ', '.join(changed))
-        b.gate.check('no request to the server', not cloud.received, len(cloud.received))
-        # Without the hold the same gateway asks the same server and runs the same schedule.
-        write_sql(vm, 'only the weekly time stays', "UPDATE valve_schedules SET enabled=0 WHERE kind='ONCE'")
-        must(vm, 'take the hold away', f'rm /{farm.IMPORT_HOLD} && sync')
+        b.gate.check('no request to the server in both boots', not cloud.received, len(cloud.received))
+        # The same guest after the confirmation asks the same server, runs the same schedule and sends.
+        write_sql(vm, 'nothing may be due at the confirmation', NOT_DUE)
         cloud.commands.clear()
-        again(b, vm)
+        confirm(b, vm, 'control')
         if not gatelib.wait_api(vm):
-            raise NotJudged('no dashboard server after the hold')
-        b.gate.check('control: without the hold it asks the server', gatelib.poll(lambda: cloud.received, b.CLOUD_SECONDS))
-        step_clock(vm, '2027-01-13 04:29:' + b.LEAD)
-        b.gate.check('control: without the hold the weekly time leaves a trace', gatelib.poll(
-            lambda: guest.farm_counts(vm) != before and any(
-                a != c for a, c in zip(guest.farm_counts(vm), before) if a.startswith(('valve_act', 'queue', 'command'))),
-            b.CROSS + 60, 3))
+            raise NotJudged('no dashboard server after the confirmation')
+        b.gate.check('control: after the confirmation it asks the server for commands', gatelib.poll(
+            lambda: [r for r in cloud.received if 'pending-commands' in r['path']], b.CLOUD_SECONDS))
+        write_sql(vm, 'the weekly time again', "UPDATE valve_schedules SET enabled=1 WHERE kind='WEEKLY'")
+        if b.real_service:
+            time.sleep(VALVE_CLOCK_SECONDS)
+        before = guest.farm_counts(vm)
+        make_due(b, vm, ('2027-01-13 04:29:',))()
+        traces = lambda: [c for a, c in zip(guest.farm_counts(vm), before)       # noqa: E731
+                          if a != c and a.startswith(('valve_act', 'queue', 'command'))]
+        b.gate.check('control: after the confirmation the weekly time leaves a trace', gatelib.poll(traces, b.CROSS + 60, 3))
+        radio_ready(b, vm)
+        valve = device(farm.VALVE, 1)
+        gate6.tune_in(vm, [valve])
+        for _ in range(3):
+            valve.send(gate6.STREGA)
+            if valve.listen(b.WINDOW):
+                break
+        b.gate.check('control: after the confirmation the valve gets a frame', valve.frames, valve.frames)
 
 
 @row('18')
 def refused_confirmation(b):
+    """Only the confirmation of a signed-in admin, with the fresh list and the statement, removes the hold (H2)."""
     with b.guest('confirmation', b.root('confirmation')) as vm:
         held(b, vm, 'import')
         guest.synchronize(vm)
@@ -661,13 +749,21 @@ def refused_confirmation(b):
         for name, who, want, changes in (
                 ('a stale digest', ADMIN, (409, 'list_changed'), {'digest': '0' * 64}),
                 ('the old card is not confirmed', ADMIN, (409, 'old_card_not_retired'), {'old_card_retired': False}),
-                ('not an admin', VIEWER, (403, None), {})):
-            signed_in(b, vm, who)
+                ('no statement about the old card', ADMIN, (409, 'old_card_not_retired'), {'old_card_retired': None}),
+                ('no digest', ADMIN, (409, 'list_changed'), {'digest': None}),
+                ('not an admin', VIEWER, (403, None), {}),
+                ('without a login', None, (401, None), {})):
+            if who:
+                signed_in(b, vm, who)
+            else:
+                must(vm, 'log out', ': >/tmp/osi-gate-token')
             status, reason = guest.confirm(vm, digest, **changes)
             b.gate.check(f'{name}: refused', (status, reason if want[1] else None) == want, f'{status} {reason}')
             looked = guest.look(vm)
             b.gate.check(f'{name}: the hold stays and nothing is recorded',
                          looked.state == HELD_STATE and looked.values['confirmed'] == '0', looked.state)
+        again(b, vm)
+        boot(b, vm, 'after all refusals and a restart', (HELD,), HELD_STATE)
         confirm(b, vm, 'control: the admin with the fresh list')
 
 
@@ -687,6 +783,9 @@ def clock(b):
             _, body = guest.confirmation(vm)
             for name, script in (('no synchronization', 'rm -f /var/run/osi-irrigation-clock.json'),
                                  ('a marker from another boot', OLD_MARKER), ('a jump at the same stratum', JUMP)):
+                if script is JUMP and not b.clock_steps:
+                    b.gate.cannot_judge(f'{farm_name}, {name}', 'nobody may step the clock of this host')
+                    continue
                 must(vm, 'clock state', script)
                 time.sleep(b.QUIET)
                 status, reason = guest.confirm(vm, body['digest'])
@@ -707,6 +806,8 @@ def clock(b):
 @row('20')
 def local_time(b):
     """After the confirmation the 06:00 run follows the zone of the settings, also after a restart."""
+    if not b.clock_steps:
+        raise NotJudged('nobody may step the clock of this host')
     count = "SELECT count(*) FROM irrigation_events"
     with b.guest('local time', b.root('local time')) as vm:
         held(b, vm, 'import')
@@ -902,6 +1003,69 @@ def cut_recorded(b):
                      and not air.listen(1))
         confirm(b, vm, 'confirming again')
         b.gate.check('the record is of the second confirmation', record(vm).get('confirmedAt', '') > first['confirmedAt'])
+    for moment in ('temporary', 'rename', 'folder'):
+        if b.real_service:
+            cut_confirmation(b, moment)
+        else:
+            b.gate.cannot_judge(f'cut at: {moment}', 'the stand-in for the held osi-edge does not write as the real one does')
+
+
+# The confirmation in slices: osi-edge runs for a moment, stands still, and the files and its open descriptors are read.
+# temporary: the record is being written. rename: it is complete and closed, or just renamed. folder: the new name is
+# there and osi-edge has the folder open for the flush. The hold is there in all three, or the moment was missed.
+STEP_CONFIRMATION = """umask 077; printf '%s' {body} >/tmp/osi-gate-confirm; d=/data/osi-import
+p=$(pgrep -f '^([^ ]*qemu[^ ]* )?/usr/bin/osi-edge$' | head -n 1); [ -n "$p" ] || {{ echo no-process; exit; }}
+kill -STOP $p
+curl -sk --max-time 900 -o /dev/null -X POST -H 'Content-Type: application/json' -H "Authorization: Bearer $(cat /tmp/osi-gate-token)" \
+ --data-binary @/tmp/osi-gate-confirm https://127.0.0.1/api/system/import/confirm </dev/null >/dev/null 2>&1 &
+opened() {{ ls -l /proc/$p/fd 2>/dev/null | grep -q -e "-> .*$1$"; }}
+end=$(( $(date +%s) + {seconds} )); at=late n=0
+while :; do
+    n=$((n+1)); [ $((n % 200)) != 0 ] || [ "$(date +%s)" -lt $end ] || break
+    [ -e /{hold} ] || {{ at=released; break; }}
+    t=; for f in $d/confirmed.json.*; do [ -e "$f" ] && t=$f; done
+    if [ -e $d/confirmed.json ]; then
+        case {moment} in temporary) at=renamed; break ;; rename) at=rename; break ;; esac
+        opened "$d" && {{ at=folder; break; }}
+    elif [ -n "$t" ]; then
+        if opened "${{t##*/}}"; then [ {moment} = temporary ] && {{ at=temporary; break; }}
+        elif [ {moment} = rename ] && [ -s "$t" ]; then at=rename; break; fi
+    fi
+    kill -CONT $p; kill -STOP $p
+done
+echo "$at $n"; ls -la $d | grep confirmed; ls -l /proc/$p/fd 2>/dev/null | grep osi-import; grep State /proc/$p/status"""
+
+
+def cut_confirmation(b, moment):
+    """The power goes at one named moment of the confirmation, before the hold is removed (H3)."""
+    name = f'cut at: {moment}'
+    for attempt in range(b.TRIES):
+        with b.guest(f'cut {moment} {attempt + 1}', b.root(f'cut {moment}')) as vm:
+            held(b, vm, f'{name}, attempt {attempt + 1}')
+            signed_in(b, vm)
+            guest.synchronize(vm)
+            _, body = guest.confirmation(vm)
+            told = must(vm, 'step the confirmation', STEP_CONFIRMATION.format(
+                hold=farm.IMPORT_HOLD, moment=moment, seconds=600,
+                body=shlex.quote(json.dumps({'old_card_retired': True, 'digest': body.get('digest')}))), 900).splitlines()
+            b.gate.fact(f'{name}, attempt {attempt + 1}: what the guest showed', told)
+            if told[0].split()[0] != moment:
+                continue
+            at_cut = guest.look(vm)
+            b.gate.check(f'{name}: osi-edge stands still and the hold is there', at_cut.card.import_hold
+                         and any('State:' in line and 'T' in line.split()[1] for line in told), told[-1])
+            again(b, vm, cut=True)
+            air = guest.Air(vm)
+            looked = guest.settle(vm, (HELD,))
+            b.gate.check(f'{name}: after the cut the card is held or invalid', looked and looked.state in (HELD_STATE, INVALID),
+                         looked and looked.state)
+            time.sleep(b.QUIET)
+            b.gate.check(f'{name}: after the cut no radio program runs and nothing is sent',
+                         looked and not looked.running & set(contract.RADIO) and not air.listen(1), len(air.frames))
+            if looked and looked.state == HELD_STATE:
+                confirm(b, vm, f'{name}, confirmed again')
+            return
+    b.gate.cannot_judge(name, f'the moment was missed in {b.TRIES} attempts')
 
 
 CONFIRM_AND_FREEZE = """umask 077; printf '%s' {body} >/tmp/osi-gate-confirm

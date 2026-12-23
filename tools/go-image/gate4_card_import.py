@@ -167,8 +167,8 @@ class Bench:
             if linked:
                 db.execute('UPDATE users SET server_offline_verifier=?,server_offline_verifier_version=2 WHERE username=?',
                            (cloud_server.offline_verifier(admin, farm.INSTALLATION), ADMIN))
-            else:
-                db.execute('UPDATE users SET password_hash=? WHERE username=?', (local(admin), ADMIN))
+            # Also for a linked farm: some rows unlink it later, and then the local password counts.
+            db.execute('UPDATE users SET password_hash=? WHERE username=?', (local(admin), ADMIN))
             db.execute("INSERT INTO users(username,password_hash,created_at,updated_at,user_uuid,role,auth_mode) "
                        "SELECT ?,?,created_at,updated_at,?,'viewer','local' FROM users WHERE username=?",
                        (VIEWER, local(viewer), farm.uid(103), ADMIN))
@@ -177,9 +177,10 @@ class Bench:
         """Let a linked farm know the test server instead of the invalid one it was linked to."""
         with closing(sqlite3.connect(root/farm.FARM)) as db, db:
             if db.execute('SELECT count(*) FROM sync_link_state WHERE linked=1').fetchone()[0]:
+                farm.change_uci(root, 'osi-server', 'osi_server', 'allow_private_target', '1')
                 db.execute('UPDATE sync_link_state SET server_url=? WHERE linked=1', (gate6.LOOPBACK_URL,))
                 db.execute("UPDATE users SET server_url=?,server_sync_token=?,server_sync_token_expires_at="
-                           "'2027-12-01T00:00:00.000Z' WHERE auth_mode='server'", (gate6.LOOPBACK_URL, cloud.token))
+                           "1827619200000 WHERE auth_mode='server'", (gate6.LOOPBACK_URL, cloud.token))
         if (root/farm.MANIFEST).is_file():
             farm.seal(root)
 
@@ -219,7 +220,8 @@ class Bench:
 class StandIn(Bench):
     """Every card is a folder and every gateway a sandbox on this host."""
 
-    stand_in, STEP = True, 1
+    stand_in, STEP, clock_steps, real_service = True, 1, True, False
+    POLL_SECONDS = 4        # the stand-in for osi-edge asks its server every second
     QUIET, CROSS, LEAD, AIR_SECONDS, CLOUD_SECONDS, WINDOW, JOIN_WINDOW = 2, 12, '55', 4, 20, 6, 8
     COMMIT_SECONDS, LOG_SECONDS, TRIES = 0, 0, 5
     BLOCK_SECONDS, RESPAWN_SECONDS, SILENT_SECONDS, BEACON_SECONDS, STOPPED_SECONDS = 15, 8, 15, 30, 20
@@ -235,7 +237,11 @@ class StandIn(Bench):
             gate.deviation(f'STAND-IN: the start-up and init scripts are those of {args.start_root.name}, under the '
                            'procd, ubusd and rpcd of the 0.9 image; the order of the boot is a stand-in')
         self.new_layer = import_gateway.parts(self.scratch/'layer', args.rootfs, args.osi_edge, args.chirpstack, args.files,
-                                              mac=self.mac() if args.start_root else None)
+                                              mac=self.mac() if args.start_root else None, service=args.edge_service)
+        if args.edge_service:
+            self.POLL_SECONDS, self.CLOUD_SECONDS = Emulator.POLL_SECONDS, 150
+            self.real_service, self.clock_steps = True, False        # the real program reads the clock of this host, which nobody may step
+            gate.deviation('the osi-edge that runs as a service is the program ' + gatelib.sha256(args.edge_service)[:16])
         self.image_files = (args.files,)
         self.old_layer = import_gateway.parts(self.scratch/'layer-0.9', args.rootfs, args.osi_edge, None)
         if args.host_tool:
@@ -329,7 +335,8 @@ class StandIn(Bench):
 class Emulator(Bench):
     """Every card is written from the image and booted in the emulator."""
 
-    stand_in, STEP = False, 5
+    stand_in, STEP, clock_steps, real_service = False, 5, True, True
+    POLL_SECONDS = 75       # osi-edge polls every 30 s and sends its heartbeat every 60 s (sync_jobs.go)
     QUIET, CROSS, LEAD, AIR_SECONDS, CLOUD_SECONDS, WINDOW, JOIN_WINDOW = 20, 90, '30', 30, 420, 45, 40
     COMMIT_SECONDS, LOG_SECONDS, TRIES = 10, 60, 5      # ext4 commits every 5 s; the kernel writes back within 30 s
     BLOCK_SECONDS, RESPAWN_SECONDS, SILENT_SECONDS, BEACON_SECONDS, STOPPED_SECONDS = 300, 15, 600, 420, 60
@@ -515,6 +522,7 @@ def main(argv=None):
     p.add_argument('--host-rootfs', type=Path, help='with --stand-in: a root with the start-up guards, for the host tool')
     p.add_argument('--start-root', type=Path, help='with --stand-in: a root whose real start-up scripts run instead of stand-ins')
     p.add_argument('--host-edge', type=Path, help='an osi-edge for this host that knows OSI_EDGE_DATA_ROOT; else a stand-in')
+    p.add_argument('--edge-service', type=Path, help='with --start-root: an osi-edge that knows the held state, run as the service')
     p.add_argument('--files', type=Path, help='with --stand-in: scripts of the image to run as they are (99_tailscale_init)')
     p.add_argument('--break', dest='breaks', nargs='+', default=[], help='with --stand-in: behaviours to switch wrong')
     p.add_argument('--keep', action='store_true', help='keep the scratch folder')

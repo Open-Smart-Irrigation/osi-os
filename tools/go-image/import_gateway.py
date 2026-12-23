@@ -257,6 +257,8 @@ while :; do
         ran=$now
         [ "$now" = 06:00 ] && store "INSERT INTO irrigation_events(user_id,irrigation_zone_id,action) VALUES(1,1,'SKIP')"
         store "INSERT INTO valve_actuation_expectations(expectation_id,device_eui,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,created_at) SELECT 'gate-$$-$now',device_eui,'x',60,'x','none','x' FROM valve_schedules WHERE enabled=1 AND kind='WEEKLY' AND start_time='$now'"
+        [ -z "$(sqlite3 -readonly /data/db/farming.db "SELECT 1 FROM valve_schedules WHERE enabled=1 AND kind='WEEKLY' AND start_time='$now'")" ] ||
+            sqlite3 -cmd '.timeout 5000' /srv/chirpstack/chirpstack.sqlite "INSERT INTO device_queue_item(id,dev_eui,created_at,f_port,confirmed,data,is_pending) SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4111-8111-'||hex(randomblob(6))),dev_eui,datetime('now'),2,0,x'4105',0 FROM device WHERE hex(dev_eui)='A840410000000001'"
     fi
     sleep 1
 done
@@ -353,6 +355,10 @@ cd /
 for link in /etc/rc.d/S1*osi-gate*; do [ -e "$link" ] && "$link" boot; done
 : >/tmp/logd
 while read -r l; do say kernel "[    9.100000] $l"; done </dev/kmsg
+if [ -e /standin/bridge.lua ]; then
+    lua /standin/log.lua & while [ ! -S /dev/log ]; do sleep 1; done
+    lua /standin/bridge.lua &
+fi
 # S95
 printf 'listener 1883 127.0.0.1\nallow_anonymous true\nuser root\n' >/tmp/mosquitto.conf; mosquitto -d -c /tmp/mosquitto.conf
 (cd /srv/redis && redis-server --port 6379 --daemonize yes --dir /srv/redis --save '' --ignore-warnings ARM64-COW-BUG --logfile /tmp/redis.log)
@@ -395,7 +401,7 @@ while :; do sleep 1; done
 SMALL = {
     'sbin/logread': '#!/bin/sh\ncat /tmp/log 2>/dev/null\n',
     'usr/bin/logger': '#!/bin/sh\n. /standin/lib\n[ "$1" = -t ] && { t=$2; shift 2; }\nsay "${t:-root}" "$*"\n',
-    'sbin/reboot': '#!/bin/sh\nsync; kill -9 -1; kill -9 1\n',
+    'sbin/reboot': '#!/bin/sh\nkill -9 -1; kill -9 1\n',
     'bin/date': '''#!/bin/sh
 [ "$1" = -u ] && { export TZ=UTC; shift; }
 o=$(cat /air/offset 2>/dev/null); o=${o:-0}; now=$(($(busybox date +%s) + o))
@@ -404,7 +410,8 @@ exec busybox date -d "@$now" "$@"
 ''',
     'usr/bin/curl': '''#!/bin/sh
 for a; do case "$a" in
-    https://127.0.0.1*|http://127.0.0.1:1880*|https://192.0.2.15*) p=${a#*://}; p=/${p#*/}; set -- "$@" "http://gateway$p" ;;
+    https://127.0.0.1*|http://127.0.0.1:1880*|https://192.0.2.15*) p=${a#*://}; p=/${p#*/}
+        g=gateway; [ -e /standin/bridge.lua ] && g=127.0.0.1:1880; set -- "$@" "http://$g$p" ;;
     *) set -- "$@" "$a" ;;
 esac; shift; done
 case "$*" in *http://gateway/*) exec /usr/bin/curl-real --unix-socket /air/http "$@" ;; esac
@@ -451,10 +458,56 @@ def background(program):
 
 
 # The stand-ins that give way when the real start-up scripts run under the image's own procd.
+# In the sandbox of the real osi-edge: what it asks of its server at 127.0.0.1:18080 goes to the host, as nginx does it
+# in the emulator's guest. A connection is one process; the host closes it when the gateway has no uplink.
+# STAND-IN for logd, which gives its rights up to a group this sandbox does not have: /dev/log into the two log files.
+LOG_SERVICE = r'''local nixio = require "nixio"
+os.remove("/dev/log")
+local log = nixio.socket("unix", "dgram")
+assert(log:bind("/dev/log"))
+while true do
+    local text = log:recv(8192)
+    text = text and text:gsub("^<%d+>", ""):gsub("^%a%a%a [ %d]%d %d%d:%d%d:%d%d ", ""):gsub("%s+$", "")
+    if text then
+        local line = os.date("%a %b %e %H:%M:%S %Y") .. " daemon.info " .. text .. "\n"
+        for _, path in ipairs({"/tmp/log", "/data/log/osi-system.log"}) do
+            local file = io.open(path, "a")
+            if file then file:write(line) file:close() end
+        end
+    end
+end
+'''
+BRIDGE = r'''local nixio = require "nixio"
+require "nixio.util"
+local listener = assert(nixio.bind("127.0.0.1", 18080, "inet", "stream"))
+assert(listener:listen(32))
+nixio.signal(nixio.const.SIGCHLD, "ign")
+while true do
+    local client = listener:accept()
+    if client and nixio.fork() == 0 then
+        local host = nixio.socket("unix", "stream")
+        if host:connect("/air/cloud") then
+            local function open(a, b)
+                local data = a:recv(16384)
+                if not data or #data == 0 then return false end
+                return b:sendall(data)
+            end
+            local watch = {{fd = client, events = nixio.poll_flags("in")}, {fd = host, events = nixio.poll_flags("in")}}
+            while nixio.poll(watch, 60000) do
+                if watch[1].revents ~= 0 and not open(client, host) then break end
+                if watch[2].revents ~= 0 and not open(host, client) then break end
+            end
+        end
+        os.exit(0)
+    end
+    if client then client:close() end
+end
+'''
+
 REPLACED = ('bin/ubus', 'standin/early', 'standin/settings', 'etc/init.d/osi-bootstrap')
 
 
-def parts(folder, root09, osi_edge, chirpstack, files=None, mac=None):
+def parts(folder, root09, osi_edge, chirpstack, files=None, mac=None, service=None):
     """The layer between the 0.9 image and the card: real programs and stand-ins. With mac, the layer over a root that
     has the real start-up scripts; the scripts read the address of the network card in /sys."""
     def put(name, content):
@@ -501,7 +554,12 @@ def parts(folder, root09, osi_edge, chirpstack, files=None, mac=None):
     if chirpstack:              # without one the layer below shows the 4.12.1 of 0.9
         put('usr/bin/chirpstack', chirpstack)
         put('rom/usr/bin/chirpstack', chirpstack)
-    put('rom/usr/bin/osi-edge', EDGE)
+    put('rom/usr/bin/osi-edge', service or EDGE)
+    if service:                 # the real program is the service too, and logs through procd
+        put('usr/bin/osi-edge', service)
+        put('usr/bin/osi-edge-real', service)
+        put('standin/bridge.lua', BRIDGE)      # its presence also tells curl and the boot order about it
+        put('standin/log.lua', LOG_SERVICE)
     put('usr/share/db/farming.db', farm.SEED)
     put('usr/share/osi-edge/CHECKSUMS.json', gatelib.REPO/'database/migrations/ordered/CHECKSUMS.json')
     put('etc/hotplug.d/ntp/70-osi-irrigation-clock', IMAGE/'etc/hotplug.d/ntp/70-osi-irrigation-clock')
@@ -538,7 +596,7 @@ class Gateway(Guest):
         self.breaks = set(breaks)
         (self.air/'chip').write_text(chip)
         (self.air/'mac').write_text(mac)
-        self.server, self.chip, self.events = None, chip, 0
+        self.server, self.chip, self.events, self.uplink = None, chip, 0, None
         self.sent = self.heard = None
 
     def launch(self, **_):
@@ -558,6 +616,8 @@ class Gateway(Guest):
             path.unlink()
         self.sent, self.heard = 0, b''
         self.serve()
+        if self.cloud is not None and self.online:
+            self.carry()
         layers = [x for layer in self.layers for x in ('--overlay-src', str(layer))]
         self.process = subprocess.Popen(
             ['bwrap', '--unshare-all', '--uid', '0', '--gid', '0', '--cap-add', 'CAP_NET_ADMIN', '--cap-add', 'CAP_SYS_ADMIN', *layers,
@@ -580,6 +640,10 @@ class Gateway(Guest):
             self.server.shutdown()
             self.server.server_close()
             self.server = None
+        if self.uplink is not None:
+            self.uplink.shutdown()
+            self.uplink.server_close()
+            self.uplink = None
         if self.process is not None:
             self.host_air.close()
         super().stop(cut=True)
@@ -670,6 +734,41 @@ class Gateway(Guest):
         self.poller = threading.Thread(target=self.poll_cloud, args=(self.ended,), daemon=True)
         self.poller.start()
 
+    def carry(self):
+        """The host's end of the bridge of the real osi-edge: plain on the gateway's side, TLS on the server's."""
+        path, port = self.air/'cloud', self.cloud.port
+        path.unlink(missing_ok=True)
+
+        class Pipe(socketserver.BaseRequestHandler):
+            def handle(self):
+                try:
+                    with socket.create_connection(('127.0.0.1', port), 10) as plain, \
+                            ssl._create_unverified_context().wrap_socket(plain) as server:
+                        server.settimeout(60)
+
+                        def back():
+                            try:
+                                while data := server.recv(16384):
+                                    self.request.sendall(data)
+                            except OSError:
+                                pass
+                            finally:
+                                self.request.close()
+                        threading.Thread(target=back, daemon=True).start()
+                        while data := self.request.recv(16384):
+                            server.sendall(data)
+                except OSError:
+                    pass
+
+        class Server(socketserver.ThreadingUnixStreamServer):
+            daemon_threads = True
+        here = os.open(self.air, os.O_PATH)
+        try:
+            self.uplink = Server(f'/proc/self/fd/{here}/cloud', Pipe)
+        finally:
+            os.close(here)
+        threading.Thread(target=self.uplink.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
+
     def ask_cloud(self, method, path, body=None):
         request = urllib.request.Request(f'https://127.0.0.1:{self.cloud.port}{path}', method=method, headers={
             'Content-Type': 'application/json', 'Authorization': f'Bearer {self.cloud.token}'},
@@ -722,7 +821,7 @@ class Gateway(Guest):
         if role is None:
             return (401, {}) if path != '/gui/' else (200, {})
         if path == '/api/system/import':
-            return 200, {'state': 'held' if held and 'no-held-page' not in self.breaks else 'confirmed', 'digest': self.digest()}
+            return 200, {'held': held and 'no-held-page' not in self.breaks, 'digest': self.digest()}
         if path == '/api/system/import/confirm':
             return self.confirm(body, role)
         if path == '/api/account-link':
