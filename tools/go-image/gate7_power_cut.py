@@ -105,7 +105,8 @@ class Bench:
     def look_at_clock(self):
         """Count the times that 06:00 passed in this boot since the first look, which comes when the dashboard server
         answers: osi-edge starts its timers just before. The guest starts with an old date after a cut, so the daily
-        check can come again. Nothing sets the clock in between. A clock that cannot be read explains no opening."""
+        check can come again. Nothing sets the clock in between. A clock that cannot be read explains no opening.
+        Not seen: an osi-edge that dies after the first look. Its 06:00 counts too, which ends as "not judged"."""
         if self.daily_boot is None:
             return
         try:

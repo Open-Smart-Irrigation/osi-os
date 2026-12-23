@@ -1162,9 +1162,10 @@ class LateBroker(FaultCase):
         self.assertEqual(order, ['clock', 'restart', 'api', 'clock'])
 
     def test_control_0600_without_a_broker_explains_nothing(self):
-        """The guest date is 05:59 when osi-edge first starts, and 06:01 when the broker is there."""
-        self.bench.daily_boot = 'b0'
-        self.vm.answers['clock'] = lambda shell: (0, f"b{1 + self.vm.send.called} {1782885600 + 60*self.vm.send.called}")
+        """The guest date is 05:59 until the dashboard answers, which needs the broker, and then 06:01."""
+        self.bench.daily_boot, answered = 'b0', []
+        self.vm.answers['api up'] = lambda shell: answered.append(1) or (0, '')
+        self.vm.answers['clock'] = lambda shell: (0, f"b{1 + self.vm.send.called} {1782885540 + 120*bool(answered)}")
         self.boot()
         gate7.late_broker(self.bench)
         self.bench.look_at_clock()
@@ -1172,6 +1173,15 @@ class LateBroker(FaultCase):
         self.vm.answers['clock'] = (0, 'b2 1782972000')     # the next 06:00
         self.bench.look_at_clock()
         self.assertEqual(self.bench.checks, {'b1': 0, 'b2': 1})
+
+    def test_control_without_a_dashboard_the_clock_is_not_read_again(self):
+        """No timers then, so the day would start too early."""
+        self.bench.daily_boot, looks = 'b0', []
+        self.vm.answers['clock'] = lambda shell: looks.append(self.vm.send.called) or (0, 'b1 1782885605')
+        self.vm.answers['api up'] = (1, '')
+        self.boot()
+        gate7.late_broker(self.bench)
+        self.assertEqual((looks, self.DASHBOARD in self.red()), ([False], True))
 
     def test_control_a_clock_that_cannot_be_read_does_not_stop_the_fault(self):
         self.bench.daily_boot, self.vm.answers['clock'] = 'b0', (1, 'no clock')

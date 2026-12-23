@@ -84,7 +84,7 @@ make_rootfs() {
 		"$r/etc/rc.d" "$r/etc/init.d" "$r/bin"
 	# A stand-in gateway binary that carries the metadata the verifier reads.
 	printf '%s\n' 'stand-in gateway binary' 'META-	path	osi-edge/cmd/osi-edge' 'META-	mod	osi-edge' \
-		'META-	build	GOOS=linux' 'META-	build	GOARCH=arm64' >"$r/usr/bin/osi-edge"
+		'META-	build	GOOS=linux' 'META-	build	GOARCH=arm64' 'OSI_EDGE_TEST_HOOKS' >"$r/usr/bin/osi-edge"
 	chmod 755 "$r/usr/bin/osi-edge"
 	printf '%s\n' 'Package: busybox' 'Version: 1.36' '' 'Package: osi-edge' 'Version: 1.0.0-1' '' \
 		'Package: chirpstack' 'Version: 4.20.2-1' >"$r/usr/lib/opkg/status"
@@ -145,6 +145,13 @@ case_defect() {
 	fi
 }
 
+# only WORD: the last case failed no other check.
+only() {
+	if grep -h '^FAIL' "$work/out" "$work/err" | grep -qv "^FAIL $1"; then
+		fail "${repo##*/}" "another check failed too: $(grep -h '^FAIL' "$work/out" "$work/err" | cut -c1-120 | tr '\n' ';')"
+	fi
+}
+
 base_repo="$work/base-repo"
 base_rootfs="$work/base-rootfs"
 make_source "$base_repo"
@@ -192,18 +199,32 @@ case_defect fresh-record-ships 1 'rootfs: file that must not ship' ': >"$rootfs/
 case_defect stamp-ships 1 'rootfs: file that must not ship' ': >"$rootfs/etc/osi-bootstrap.done"'
 case_defect node-red-link 1 'rootfs: node-red start link' ': >"$rootfs/etc/rc.d/S99node-red"'
 case_defect caller-without-provision 1 'rootfs: first-boot caller' 'printf "#!/bin/sh\n" >"$rootfs/etc/init.d/osi-bootstrap"'
+case_defect test-switch-in-init 1 'rootfs: test switches: ./etc/init.d/osi-edge' 'printf "export OSI_EDGE_TEST_HOOKS=1\n" >>"$rootfs/etc/init.d/osi-edge"'
+case_defect test-switch-in-binary 1 'rootfs: test switches: ./usr/sbin/x' 'mkdir -p "$rootfs/usr/sbin"; printf "\0\1OSI_EDGE_TEST_HOOKS\0" >"$rootfs/usr/sbin/x"'
+case_defect test-switch-second-program 1 'rootfs: test switches: ./opt/osi-edge' 'mkdir -p "$rootfs/opt"; cp "$rootfs/usr/bin/osi-edge" "$rootfs/opt/osi-edge"'
+[ "$(id -u)" = 0 ] || case_defect test-switch-unreadable 1 'rootfs: test switches: grep: ./etc/secret' ': >"$rootfs/etc/secret"; chmod 000 "$rootfs/etc/secret"'
 case_defect chirpstack-missing 1 'rootfs: chirpstack' 'rm "$rootfs/usr/bin/chirpstack"'
 case_defect wrong-goarch 1 'usage' ':' mips
 
 # ---- the source checks
+# rust_patch EXPRESSION: changes the Rust patch and records the new sha256, so
+# that only the check of its text can fail.
+rust_patch() {
+	local patch="$repo/feed-patches/packages/rust-1.94.1.patch" old
+	old=$(sha256sum <"$patch" | cut -c1-64)
+	sed -i "$1" "$patch"
+	sed -i "s/$old/$(sha256sum <"$patch" | cut -c1-64)/" "$repo/feed-patches/packages/SOURCE.txt"
+}
 case_defect source-line-twice 1 'source: chirpstack sqlite line' 'printf "%s\n%s\n" "$SQLITE" "$SQLITE" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
 case_defect source-line-no-sqlite 1 'source: chirpstack sqlite line' 'sed -i "s/ --features sqlite//" "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
 case_defect source-lock-off 1 'source: ChirpStack --locked' 'printf "RUST_PKG_LOCKED:=0\n" >>"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
 case_defect source-locked-twice 1 'source: ChirpStack --locked' 'mkdir -p "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord"; printf "%s\n" "(call Build/Compile/Cargo,gateway-id,--locked)" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord/Makefile"'
 case_defect source-lock-off-other-package 1 'source: ChirpStack --locked' 'mkdir -p "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord"; printf "%s\n" "RUST_PKG_LOCKED:=0" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord/Makefile"'
 case_defect source-cargo-arguments-replaced 1 'source: ChirpStack --locked' 'mkdir -p "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord"; printf "%s\n" "CARGO_PKG_ARGS:=" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord/Makefile"'
-case_defect source-recipe-unlocked 1 'source: Rust recipe' 'sed -i "s/^+RUST_PKG_LOCKED ?= 1/+RUST_PKG_LOCKED ?= 0/" "$repo/feed-patches/packages/rust-1.94.1.patch"'
-case_defect source-recipe-without-option 1 'source: Rust recipe' 'sed -i "/^+  CARGO_PKG_ARGS+= --locked/d" "$repo/feed-patches/packages/rust-1.94.1.patch"'
+case_defect source-recipe-unlocked 1 'source: Rust recipe' 'rust_patch "s/^+RUST_PKG_LOCKED ?= 1/+RUST_PKG_LOCKED ?= 0/"'
+only 'source: Rust recipe'
+case_defect source-recipe-without-option 1 'source: Rust recipe' 'rust_patch "/^+  CARGO_PKG_ARGS+= --locked/d"'
+only 'source: Rust recipe'
 case_defect source-recipe-patch-missing 1 'source: Rust recipe' 'rm "$repo/feed-patches/packages/rust-1.94.1.patch"'
 case_defect source-patch-changed 1 'source: feed patches' 'sed -i "s/CARGO_PKG_ARGS)/OTHER)/" "$repo/feed-patches/packages/rust-1.94.1.patch"'
 case_defect source-patch-not-recorded 1 'source: feed patches' 'printf "x\n" >"$repo/feed-patches/packages/zz-other.patch"'

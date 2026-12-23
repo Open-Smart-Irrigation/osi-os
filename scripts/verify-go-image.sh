@@ -257,6 +257,12 @@ check_rootfs() {
 	else
 		fail 'rootfs: osi-edge binary' 'usr/bin/osi-edge is missing'
 	fi
+	# osi-edge has switches for its own tests (a false clock among them), read
+	# from one environment variable. Nothing else in the image may name it. The
+	# scan does not follow links; when it cannot read a file, that is a finding.
+	n=$(cd "$rootfs" && find . -type f ! -path ./usr/bin/osi-edge -exec grep -lF OSI_EDGE_TEST_HOOKS -- {} + 2>&1)
+	[ -z "$n" ] && ok 'rootfs: no file besides osi-edge names its test switches' ||
+		fail 'rootfs: test switches' "$(printf '%s\n' "$n" | head -5 | tr '\n' ';')"
 	# The GUI and its nginx file
 	if [ -d "$rootfs/usr/lib/node-red/gui" ]; then
 		n=$(diff -r "$GUI_SOURCE" "$rootfs/usr/lib/node-red/gui" 2>&1 | wc -l)
