@@ -46,10 +46,12 @@ jobs:
             test_acceptance.Pi5M1Tests.test_m1_poweroff_checks_exit_and_retained_receipt \
             test_acceptance.Pi5R8Tests.test_serial_completion_preceding_the_partial_marker_is_failure \
             test_acceptance.TailscaleBootTests.test_launch_returns_before_the_console_and_the_shell_follows_the_prompt \
+            test_acceptance.TailscaleBootTests.test_an_extra_host_forward_reaches_the_guest_lan_address \
+            test_acceptance.TailscaleBootTests.test_a_launch_without_extra_forwards_keeps_the_bridge_as_before \
             2>&1 | tee "$OSI_TEST_SCRATCH/emulator.log"
           if grep -E '\.\.\. skipped|^Ran 0 tests' "$OSI_TEST_SCRATCH/emulator.log"; then exit 1; fi
           grep -x OK "$OSI_TEST_SCRATCH/emulator.log"
-          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/emulator.log")" -ge 167 ]
+          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/emulator.log")" -ge 169 ]
       - name: Tailscale start script of the image
         # The two left out compare it with the 0.9 profile and with 0.9's osi-bootstrap.
         run: |
