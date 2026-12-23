@@ -49,7 +49,7 @@ These are the kinds of opening in the source of `osi-edge`:
 | 1 | timed open by hand | `valve_commands.go`, `dispatchValve` | `timed open` |
 | 2 | timed open from the cloud (`VALVE_COMMAND`, `OPEN_FOR_DURATION`, `SET_STREGA_TIMED_ACTION`) | `sync_cloud_valve.go`, `dispatchValve` | `cloud open`, one for all three |
 | 3 | local timed action | `strega_routes.go`, `dispatchValve` | `timed action` |
-| 4 | daily check at 06:00 | `daily_schedule.go`, `dispatchValve` | `daily open` |
+| 4 | daily check at 06:00 | `daily_schedule.go`, `dispatchValve` | `daily open`. After the cut it turns red only if the restart itself repeats the opening: `osi-edge` runs the daily check only at 06:00, and a repeat after another 06:00 is not judged |
 | 5 | one-time schedule | `valve_once.go`, `dispatchValve` | `one-time open` |
 | 6 | weekly plan, the valve then opens by itself | `enqueuePlanPushAttempt` | none: sent twice, it writes the same plan again |
 | 7 | partial opening, port 27 | `sendStregaSetting`, `dispatchValveOpaque` | `partial opening`, from the cloud; the dashboard uses the same send function |
