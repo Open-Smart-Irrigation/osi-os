@@ -32,6 +32,9 @@ CONCENTRATORD="$root/etc/init.d/chirpstack-concentratord"
 CHIRPSTACK="$root/etc/init.d/chirpstack"
 RESTART_DELAY=60
 RESTART_TRIES=3
+# Seconds: the longest wait for the migration of an import, and between lines.
+MIGRATION_LIMIT=3600
+MIGRATION_LOG=300
 
 [ -f "$root/usr/libexec/osi-import-state.sh" ] && . "$root/usr/libexec/osi-import-state.sh"
 
@@ -117,11 +120,67 @@ radio_eui() {
 	return 1
 }
 
-concentratord_stopped() {
+# service_stopped INIT PATTERN: stop a service and wait until no process of it
+# is left. procd itself kills one that ignores the stop after five seconds.
+service_stopped() {
 	local i
-	"$CONCENTRATORD" stop
+	"$1" stop
 	for i in $(seq 1 "$TRIES"); do
-		pgrep -f /usr/bin/chirpstack-concentratord- >/dev/null 2>&1 || return 0
+		pgrep -f "$2" >/dev/null 2>&1 || return 0
+		sleep 1
+	done
+	return 1
+}
+
+# Hundredths of a second since boot, the unit in which /proc/PID/stat gives a
+# process its start. The clock of the day can jump during the first boot.
+uptime_ticks() {
+	local up
+	up="$(cat "$root/proc/uptime" 2>/dev/null)" || return 1
+	up="${up%% *}"
+	printf '%s' "${up%.*}${up#*.}"
+}
+
+# process_born PID: when this process started. It fails for one that is gone or
+# only waits to be reaped. PID and start together name one process: a restart
+# can get the same PID, but not the same start.
+process_born() {
+	local stat
+	stat="$(cat "$root/proc/$1/stat" 2>/dev/null)" || return 1
+	# The name in brackets can hold spaces. Behind it, field 3 comes first.
+	set -- ${stat##*) }
+	case "${1:-}" in '' | Z | X) return 1 ;; esac
+	[ -n "${20:-}" ] && printf '%s' "${20}"
+}
+
+# ChirpStack migrates its database before it opens its API. On a large database
+# that takes long, so wait as long as the one process that was started lives,
+# for up to MIGRATION_LIMIT. When it exits, procd starts another after five
+# seconds; that one would go on with a migration that failed, so it is refused.
+migration_finished() {
+	local pid born began now elapsed=0 next="$MIGRATION_LOG"
+	logger -t osi-bootstrap "waiting for ChirpStack to migrate its database, for up to $((MIGRATION_LIMIT / 60)) minutes"
+	OSI_IMPORT_STAGE_A=1 "$CHIRPSTACK" start
+	began="$(uptime_ticks)" || return 1
+	pid="$(ubus call service list '{"name":"chirpstack"}' | jsonfilter -e '@.chirpstack.instances[*].pid')"
+	case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+	# procd starts the process inside the call above. A later start is already
+	# a restart.
+	born="$(process_born "$pid")" || return 1
+	[ "$born" -le "$began" ] || return 1
+	while [ "$(process_born "$pid")" = "$born" ]; do
+		if curl -sf --max-time 3 "$ENDPOINT" >/dev/null 2>&1; then
+			# The answer must come from the same process.
+			[ "$(process_born "$pid")" = "$born" ]
+			return
+		fi
+		now="$(uptime_ticks)" || return 1
+		elapsed=$(((now - began) / 100))
+		[ "$elapsed" -lt "$MIGRATION_LIMIT" ] || return 1
+		if [ "$elapsed" -ge "$next" ]; then
+			logger -t osi-bootstrap "still waiting for ChirpStack after $((elapsed / 60)) minutes"
+			next=$((next + MIGRATION_LOG))
+		fi
 		sleep 1
 	done
 	return 1
@@ -136,7 +195,7 @@ radio_matches() {
 	sx1302)
 		OSI_IMPORT_STAGE_A=1 "$CONCENTRATORD" start
 		measured="$(radio_eui)"
-		if ! concentratord_stopped; then
+		if ! service_stopped "$CONCENTRATORD" /usr/bin/chirpstack-concentratord-; then
 			import_code=internal_error
 			return 1
 		fi
@@ -205,8 +264,7 @@ stage_a_steps() {
 
 	import_code=migration_failed
 	chirpstack_started=1
-	OSI_IMPORT_STAGE_A=1 "$CHIRPSTACK" start
-	chirpstack_ready >/dev/null || return 1
+	migration_finished || return 1
 
 	import_key || return 1
 
@@ -217,7 +275,10 @@ stage_a_steps() {
 	osi_import_complete "$root" || return 1
 	sync || return 1
 	rm -f "$root/data/db/farming.db.osi-recovery" || return 1
+	# The card is held now, so this is no refusal any more. A removal that does
+	# not reach the card leaves it "started", where nothing starts.
 	sync
+	return 0
 }
 
 stage_a() {
@@ -226,7 +287,9 @@ stage_a() {
 		logger -t osi-bootstrap "OSI_IMPORT STAGE_A OK"
 		return 0
 	fi
-	[ "$chirpstack_started" = 0 ] || "$CHIRPSTACK" stop
+	if [ "$chirpstack_started" = 1 ] && ! service_stopped "$CHIRPSTACK" '^/usr/bin/chirpstack '; then
+		logger -t osi-bootstrap "ChirpStack is still running after its stop"
+	fi
 	logger -t osi-bootstrap "OSI_IMPORT REFUSED $import_code"
 	return 0
 }

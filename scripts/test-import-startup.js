@@ -18,7 +18,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const REPO = path.resolve(__dirname, '..');
 const SHELL = process.env.OSI_TEST_SH || '/bin/sh';
@@ -160,13 +160,10 @@ class Card {
     }
   }
 
-  sh(script, env = {}) {
-    return spawnSync(SHELL, ['-c', script], {
-      encoding: 'utf8',
-      cwd: this.root,
-      env: { PATH: `${this.file('bin')}:${TOOLS}`, OSI_TEST_ROOT: this.root, ...env },
-    });
+  options(env = {}) {
+    return { encoding: 'utf8', cwd: this.root, env: { PATH: `${this.file('bin')}:${TOOLS}`, OSI_TEST_ROOT: this.root, ...env } };
   }
+  sh(script, env = {}) { return spawnSync(SHELL, ['-c', script], this.options(env)); }
   state() { return this.sh(`. ${this.root}/${LIB}; osi_import_state`).stdout.trim(); }
 
   // The loop of OpenWrt's init.d/boot over /etc/uci-defaults.
@@ -764,17 +761,86 @@ stop) [ -f "$OSI_TEST_ROOT/stuck-${name}" ] || rm -f "$OSI_TEST_ROOT/running-${n
 esac
 `;
 
+// ChirpStack under procd. The clock is ROOT/proc/uptime and moves only when a
+// script sleeps, so an hour passes in seconds. ROOT/plan has one "SECONDS EVENT"
+// per line, counted from the start of ChirpStack: exit, restart (another PID),
+// reuse (a restart that gets the same PID) or api (it answers from then on).
+const PROCD = `now() { read -r up rest <"$OSI_TEST_ROOT/proc/uptime"; now="\${up%.*}"; }
+spawn() { # PID
+	now
+	mkdir -p "$OSI_TEST_ROOT/proc/$1"
+	echo "$1 (chirp) stack) S 1 1 1 0 -1 4194560 9 9 9 9 9 9 9 9 20 0 12 0 \${now}00 99 99" >"$OSI_TEST_ROOT/proc/$1/stat"
+	echo "$1" >"$OSI_TEST_ROOT/running-chirpstack"
+}
+gone() {
+	rm -rf "$OSI_TEST_ROOT"/proc/[0-9]*
+	rm -f "$OSI_TEST_ROOT/running-chirpstack"
+}
+events() {
+	[ -f "$OSI_TEST_ROOT/plan" ] && [ -f "$OSI_TEST_ROOT/started-at" ] || return 0
+	now
+	since=$((now - $(cat "$OSI_TEST_ROOT/started-at")))
+	while read -r at event; do
+		[ "$since" -ge "$at" ] || { echo "$at $event"; continue; }
+		echo "$since" >"$OSI_TEST_ROOT/did-$event"
+		case "$event" in
+		exit) gone ;;
+		restart) gone; spawn 4243 ;;
+		reuse) gone; spawn 4242 ;;
+		esac
+	done <"$OSI_TEST_ROOT/plan" >"$OSI_TEST_ROOT/plan.next"
+	mv "$OSI_TEST_ROOT/plan.next" "$OSI_TEST_ROOT/plan"
+}
+`;
+
 const stageCard = (state = 'checked', uci = {}) => {
   const card = new Card(state, uci);
   card.write('etc/init.d/osi-bootstrap', fs.readFileSync(path.join(OVERLAY, 'etc/init.d/osi-bootstrap'), 'utf8'), 0o755);
   for (const name of ['chirpstack-concentratord', 'chirpstack']) card.write(`etc/init.d/${name}`, SERVICE(name), 0o755);
   card.write('etc/init.d/osi-edge', `${SERVICE('osi-edge')}cat "$OSI_TEST_ROOT/key-out" 2>/dev/null\nexit "$(cat "$OSI_TEST_ROOT/key-rc" 2>/dev/null || echo 0)"\n`, 0o755);
-  card.bin('sleep', '#!/bin/sh\nexec /bin/sleep 0.05\n');
+  card.write('proc/uptime', '100.00 350.00\n');
+  card.write('procd', PROCD);
+  card.write('etc/init.d/chirpstack', `${SERVICE('chirpstack')}. "$OSI_TEST_ROOT/procd"
+case "$1" in
+start)
+	rm -f "$OSI_TEST_ROOT/running-chirpstack"
+	now
+	echo "$now" >"$OSI_TEST_ROOT/started-at"
+	spawn 4242
+	events ;;
+stop) [ -f "$OSI_TEST_ROOT/stuck-chirpstack" ] || gone ;;
+esac
+`, 0o755);
+  // Each sleep moves the clock by OSI_TEST_STEP times its own length.
+  card.bin('sleep', `#!/bin/sh
+. "$OSI_TEST_ROOT/procd"
+now
+echo "$((now + $1 * \${OSI_TEST_STEP:-1})).00 1.00" >"$OSI_TEST_ROOT/proc/uptime"
+events
+[ -n "\${OSI_TEST_STEP:-}" ] || exec /bin/sleep 0.05
+`);
+  card.bin('ubus', `#!/bin/sh
+[ "$*" = 'call service list {"name":"chirpstack"}' ] || exit 2
+pid="$(cat "$OSI_TEST_ROOT/running-chirpstack" 2>/dev/null)"
+echo "{\\"chirpstack\\":{\\"instances\\":{\\"instance1\\":{\\"running\\":\${pid:+true}\${pid:-false}\${pid:+,\\"pid\\":$pid}}}}}" | sed 's/true[0-9]*/true/'
+`);
   card.write('radio', `${EUI.toLowerCase()}\n`);
   card.write('usr/bin/gateway-id.sh', '[ -f "$OSI_TEST_ROOT/running-chirpstack-concentratord" ] && cat "$OSI_TEST_ROOT/radio" || echo "Could not read Gateway ID"\n');
-  card.bin('pgrep', '#!/bin/sh\n[ -f "$OSI_TEST_ROOT/running-chirpstack-concentratord" ]\n');
-  card.bin('curl', '#!/bin/sh\necho "<html>"\n[ -f "$OSI_TEST_ROOT/running-chirpstack" ] && [ ! -f "$OSI_TEST_ROOT/no-api" ]\n');
+  card.bin('pgrep', `#!/bin/sh
+case "$1 $2" in
+'-f /usr/bin/chirpstack-concentratord-') [ -f "$OSI_TEST_ROOT/running-chirpstack-concentratord" ] ;;
+'-f ^/usr/bin/chirpstack ') [ -f "$OSI_TEST_ROOT/running-chirpstack" ] ;;
+*) exit 2 ;;
+esac
+`);
+  card.bin('curl', '#!/bin/sh\necho "<html>"\n[ -f "$OSI_TEST_ROOT/running-chirpstack" ] && { [ ! -f "$OSI_TEST_ROOT/slow-api" ] || [ -f "$OSI_TEST_ROOT/did-api" ]; }\n');
   card.bin('jsonfilter', `#!${process.execPath}
+const read = require('node:fs').readFileSync;
+if (process.argv[2] === '-e') {
+  if (process.argv[3] !== '@.chirpstack.instances[*].pid') process.exit(2);
+  for (const { pid } of Object.values(JSON.parse(read(0, 'utf8')).chirpstack.instances)) if (pid) console.log(pid);
+  process.exit(0);
+}
 const [, , , file, , expr] = process.argv;
 const value = expr.slice(2).split('.').reduce((o, k) => (o || {})[k], JSON.parse(require('node:fs').readFileSync(file, 'utf8')));
 if (value === undefined) process.exit(1);
@@ -782,12 +848,15 @@ console.log(value);
 `);
   return card;
 };
-const bootstrap = (card) => {
+const BOOT = '. ./etc/init.d/osi-bootstrap; boot';
+const bootEnv = (card, env = {}) => ({ OSI_BOOTSTRAP_ROOT: card.root, OSI_BOOTSTRAP_TRIES: '2', OSI_BOOTSTRAP_WAIT: '1', ...env });
+const bootstrap = (card, env = {}) => {
   card.write('log', '');
   card.write('calls', '');
-  return card.sh('. ./etc/init.d/osi-bootstrap; boot', { OSI_BOOTSTRAP_ROOT: card.root, OSI_BOOTSTRAP_TRIES: '2', OSI_BOOTSTRAP_WAIT: '1' });
+  return card.sh(BOOT, bootEnv(card, env));
 };
 const importLines = (card) => card.lines('log').filter((l) => l.includes('OSI_IMPORT'));
+const WAIT_LINE = 'osi-bootstrap waiting for ChirpStack to migrate its database, for up to 60 minutes';
 const bothHolds = (card) => card.has('etc/osi-import.hold') && card.has('data/db/farming.db.osi-recovery');
 const running = (card) => fs.readdirSync(card.root).filter((f) => f.startsWith('running-'));
 
@@ -796,7 +865,7 @@ test('stage A on an SX1302: measures the radio, migrates, changes the key and en
   try {
     const run = bootstrap(card);
     assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(card.lines('log'), ['osi-bootstrap OSI_IMPORT STAGE_A OK']);
+    assert.deepEqual(card.lines('log'), [WAIT_LINE, 'osi-bootstrap OSI_IMPORT STAGE_A OK']);
     assert.deepEqual(card.lines('calls'), [
       'chirpstack-concentratord start flag=1 state=started',
       'chirpstack-concentratord stop flag= state=started',
@@ -893,7 +962,6 @@ test('stage A: a refusal after the rename stops its services, keeps both holds, 
     ['SX1301 with a provisional EUI', 'eui_mismatch', setUci({ ...SX1301, 'osi-server.cloud.device_eui_confidence': 'provisional' })],
     ['no API secret', 'api_secret_missing', setUci({ 'chirpstack.@api[0].secret': '' })],
     ['the secret script is still there', 'api_secret_missing', (c) => c.write('etc/uci-defaults/90_set_random_api_key', '')],
-    ['ChirpStack does not answer', 'migration_failed', (c) => c.write('no-api', '')],
     ...BOOT_CODES.map((code) => [`provision_import says ${code}`, code, key(`OSI_IMPORT REFUSED ${code}\n`, 1)]),
     ['provision_import says nothing', 'internal_error', key('', 1)],
     ['provision_import says two lines', 'internal_error', key('OSI_IMPORT REFUSED ids_missing\nOSI_IMPORT REFUSED ids_missing\n', 1)],
@@ -907,7 +975,7 @@ test('stage A: a refusal after the rename stops its services, keeps both holds, 
     try {
       prepare(card);
       bootstrap(card);
-      assert.deepEqual(card.lines('log'), [`osi-bootstrap OSI_IMPORT REFUSED ${code}`], label);
+      assert.deepEqual(card.lines('log').filter((l) => l !== WAIT_LINE), [`osi-bootstrap OSI_IMPORT REFUSED ${code}`], label);
       assert.equal(card.state(), 'started', label);
       assert.equal(bothHolds(card), true, label);
       if (!label.includes('does not stop')) assert.deepEqual(running(card), [], label);
@@ -934,6 +1002,238 @@ test('stage A: a power cut at each service call ends in "started", and no second
       assert.equal(card.read('calls'), '', cut);
     } finally { card.cleanup(); }
   }
+});
+
+// The wait for the migration. An SX1301 card, so that only ChirpStack runs.
+const elapsedLine = (minutes) => `osi-bootstrap still waiting for ChirpStack after ${minutes} minutes`;
+const migrate = (plan, step, body, prepare = () => {}) => {
+  const card = stageCard('checked', SX1301);
+  try {
+    card.write('slow-api', '');
+    card.write('plan', plan.map((l) => `${l}\n`).join(''));
+    prepare(card);
+    const copy = card.read('data/osi-import/chirpstack-0.9.sqlite');
+    const run = bootstrap(card, { OSI_TEST_STEP: String(step) });
+    assert.equal(run.status, 0, run.stderr);
+    const waited = Number.parseInt(card.read('proc/uptime'), 10) - 100;
+    body(card, waited, copy);
+  } finally { card.cleanup(); }
+};
+// What every refusal leaves: no process, both holds, the copy, a spent card.
+const refusedMigration = (card, copy, label) => {
+  assert.equal(importLines(card).pop(), 'osi-bootstrap OSI_IMPORT REFUSED migration_failed', label);
+  assert.equal(importLines(card).length, 1, label);
+  assert.deepEqual(running(card), [], label);
+  assert.deepEqual(fs.readdirSync(card.file('proc')).filter((f) => /^\d/.test(f)), [], label);
+  assert.equal(card.lines('calls').pop(), 'chirpstack stop flag= state=started', label);
+  assert.doesNotMatch(card.read('calls'), /osi-edge/, 'no key operation');
+  assert.equal(card.lines('calls').filter((l) => l.startsWith('chirpstack start')).length, 1, label);
+  assert.deepEqual([card.state(), bothHolds(card)], ['started', true], label);
+  assert.equal(card.read('data/osi-import/chirpstack-0.9.sqlite'), copy, label);
+  assert.equal(card.has('data/osi-import/settings'), true, label);
+  bootstrap(card);
+  assert.deepEqual([card.lines('log'), card.read('calls')], [['osi-bootstrap OSI_IMPORT REFUSED stage_a_interrupted'], ''], label);
+};
+
+test('stage A: ChirpStack that answers after ten minutes is waited for', () => {
+  migrate(['605 api'], 10, (card, waited) => {
+    assert.ok(waited >= 605 && waited <= 630, `${waited} s`);
+    assert.deepEqual(card.lines('log'), [WAIT_LINE, elapsedLine(5), elapsedLine(10), 'osi-bootstrap OSI_IMPORT STAGE_A OK']);
+    assert.equal(card.state(), 'held');
+    assert.deepEqual(running(card), ['running-chirpstack']);
+  });
+});
+
+test('stage A: ChirpStack that exits or is restarted is refused at once', () => {
+  for (const event of ['exit', 'restart', 'reuse']) migrate([`400 ${event}`, '402 api'], 1, (card, waited, copy) => {
+    assert.ok(waited >= 400 && waited <= 402, `${event}: ${waited} s`);
+    assert.deepEqual(card.lines('log').slice(0, 2), [WAIT_LINE, elapsedLine(5)], event);
+    refusedMigration(card, copy, event);
+  });
+});
+
+test('stage A: ChirpStack that is gone or already restarted at the first look is refused', () => {
+  migrate(['0 exit'], 1, (card, waited, copy) => refusedMigration(card, copy, 'exit'));
+  // procd restarts five seconds after an exit. The slow ubus call lets that
+  // restart happen before the first look.
+  for (const event of ['restart', 'reuse']) migrate([`5 ${event}`, '5 api'], 1, (card, waited, copy) => refusedMigration(card, copy, event), (card) => {
+    card.write('bin/ubus', card.read('bin/ubus').replace('\n', '\nsleep 6\n'), 0o755);
+  });
+});
+
+test('stage A: a restart hidden behind the first good answer is refused', () => {
+  migrate([], 1, (card, waited, copy) => refusedMigration(card, copy, 'restart'), (card) => {
+    card.write('plan', '1 restart\n');
+    card.bin('curl', '#!/bin/sh\nsleep 1\nexit 0\n');
+  });
+});
+
+test('stage A: ChirpStack that never answers is refused after 60 minutes, with a line every 5', () => {
+  migrate([], 20, (card, waited, copy) => {
+    assert.ok(waited >= 3600 && waited <= 3640, `${waited} s`);
+    assert.deepEqual(card.lines('log').slice(0, -1), [WAIT_LINE, ...[5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map(elapsedLine)]);
+    refusedMigration(card, copy, 'limit');
+  });
+});
+
+test('stage A: a process that outlives the stop is reported, and nothing goes on', () => {
+  migrate([], 1, (card) => {
+    assert.deepEqual(card.lines('log').slice(-2), ['osi-bootstrap ChirpStack is still running after its stop', 'osi-bootstrap OSI_IMPORT REFUSED key_change_failed']);
+    assert.deepEqual([card.state(), bothHolds(card)], ['started', true]);
+  }, (card) => {
+    fs.rmSync(card.file('slow-api'));
+    card.write('stuck-chirpstack', '');
+    key('OSI_IMPORT REFUSED key_change_failed\n', 1)(card);
+  });
+});
+
+test('stage A: a real process and the real /proc: its exit is seen within seconds', () => {
+  const card = stageCard('checked', SX1301);
+  try {
+    card.write('slow-api', '');
+    fs.rmSync(card.file('proc/uptime'));
+    fs.symlinkSync('/proc/uptime', card.file('proc/uptime'));
+    card.bin('sleep', '#!/bin/sh\nexec /bin/sleep "$@"\n');
+    card.write('etc/init.d/chirpstack', `${SERVICE('chirpstack')}[ "$1" = start ] || { rm -f "$OSI_TEST_ROOT/running-chirpstack"; exit 0; }
+/bin/sleep 3 >/dev/null 2>&1 &
+echo $! >"$OSI_TEST_ROOT/running-chirpstack"
+ln -s /proc/$! "$OSI_TEST_ROOT/proc/$!"
+`, 0o755);
+    const start = performance.now();
+    bootstrap(card);
+    const elapsed = performance.now() - start;
+    assert.deepEqual(card.lines('log'), [WAIT_LINE, 'osi-bootstrap OSI_IMPORT REFUSED migration_failed']);
+    assert.ok(elapsed > 2500 && elapsed < 9000, `${elapsed} ms`);
+  } finally { card.cleanup(); }
+});
+
+// What keeps the water off: no forwarder, radio process or osi-edge may start.
+const nothingMayStart = (card, label) => {
+  for (const name of Object.keys(ALLOWED)) {
+    assert.equal(card.sh(`. ./${LIB}; osi_import_allows ${name}`).status, 1, `${label}: ${name}`);
+  }
+};
+// The next boot of a spent card: one line, no service call, no second key.
+const spent = (card, label) => {
+  nothingMayStart(card, label);
+  bootstrap(card);
+  assert.deepEqual([card.lines('log'), card.read('calls')], [['osi-bootstrap OSI_IMPORT REFUSED stage_a_interrupted'], ''], label);
+  assert.deepEqual([card.state(), bothHolds(card)], ['started', true], label);
+};
+// sync fails, or the power goes, at one of its three calls.
+const AT = {
+  rename: '[ ! -f etc/osi-bootstrap.done ]',
+  stamp: '[ -f etc/osi-bootstrap.done ] && [ -f data/db/farming.db.osi-recovery ]',
+  removal: '[ ! -f data/db/farming.db.osi-recovery ]',
+};
+const syncAt = (card, at, action) => card.bin('sync', `#!/bin/sh
+cd "$OSI_TEST_ROOT" || exit 1
+if ${AT[at]}; then ${action}; fi
+exit 0
+`);
+
+test('stage A: a failing sync refuses before the recovery hold goes, and is ignored after it', () => {
+  for (const at of ['rename', 'stamp']) {
+    const card = stageCard();
+    try {
+      syncAt(card, at, 'exit 1');
+      bootstrap(card);
+      assert.deepEqual(importLines(card), ['osi-bootstrap OSI_IMPORT REFUSED internal_error'], at);
+      assert.deepEqual(running(card), [], at);
+      spent(card, at);
+    } finally { card.cleanup(); }
+  }
+  const card = stageCard();
+  try {
+    syncAt(card, 'removal', 'echo tried >>synced; exit 1');
+    bootstrap(card);
+    assert.deepEqual(card.lines('synced'), ['tried']);
+    assert.deepEqual(importLines(card), ['osi-bootstrap OSI_IMPORT STAGE_A OK']);
+    assert.doesNotMatch(card.read('calls'), /^chirpstack stop/m);
+    assert.deepEqual([card.state(), running(card)], ['held', ['running-chirpstack']]);
+  } finally { card.cleanup(); }
+});
+
+test('stage A: a power cut between the stamp and the removal of the recovery hold leaves a spent card; one after it, a held card', () => {
+  for (const [at, state] of [['stamp', 'started'], ['removal', 'held']]) {
+    const card = stageCard();
+    try {
+      syncAt(card, at, 'kill -9 "$PPID"');
+      assert.equal(bootstrap(card).signal, 'SIGKILL', at);
+      assert.equal(card.has('etc/osi-bootstrap.done'), true, at);
+      assert.deepEqual([card.state(), card.has('etc/osi-import.hold')], [state, true], at);
+      assert.deepEqual(importLines(card), [], at);
+      card.bin('sync', '#!/bin/sh\nexit 0\n');
+      if (state === 'started') { spent(card, at); continue; }
+      bootstrap(card);
+      assert.deepEqual([card.read('log'), card.read('calls'), card.state()], ['', '', 'held'], 'nothing is repeated');
+    } finally { card.cleanup(); }
+  }
+});
+
+test('stage A: a recovery hold that cannot be removed is a refusal, and stays a hold', () => {
+  const card = stageCard();
+  try {
+    card.bin('rm', '#!/bin/sh\ncase "$*" in *farming.db.osi-recovery) exit 1 ;; esac\nPATH="${PATH#*:}"\nexec rm "$@"\n');
+    bootstrap(card);
+    assert.deepEqual(importLines(card), ['osi-bootstrap OSI_IMPORT REFUSED internal_error']);
+    assert.equal(card.lines('calls').pop(), 'chirpstack stop flag= state=started');
+    assert.deepEqual([running(card), card.has('etc/osi-bootstrap.done')], [[], true]);
+    spent(card, 'removal');
+  } finally { card.cleanup(); }
+});
+
+test('stage A: a provision_import that never returns keeps both holds, before and after the power cut', async () => {
+  const card = stageCard();
+  let child;
+  try {
+    card.write('etc/init.d/osi-edge', `${SERVICE('osi-edge')}echo "$$" >"$OSI_TEST_ROOT/hung"\nexec /bin/sleep 60\n`, 0o755);
+    card.write('log', '');
+    card.write('calls', '');
+    child = spawn(SHELL, ['-c', BOOT], { ...card.options(bootEnv(card)), stdio: 'ignore', detached: true });
+    const closed = new Promise((resolve) => { child.on('close', resolve); });
+    for (let i = 0; i < 200 && !card.read('hung').trim(); i += 1) await new Promise((resolve) => { setTimeout(resolve, 100); });
+    const hung = Number(card.read('hung'));
+    assert.ok(hung > 0, 'the call was reached');
+    await new Promise((resolve) => { setTimeout(resolve, 1000); });
+    assert.equal(child.exitCode, null, 'stage A still waits');
+    process.kill(hung, 0);
+    // The evidence, taken while it hangs.
+    const log = card.lines('log');
+    const calls = card.lines('calls');
+    assert.deepEqual([card.state(), bothHolds(card), card.has('etc/osi-bootstrap.done')], ['started', true, false]);
+    assert.equal(card.has('data/osi-import/chirpstack-0.9.sqlite'), true);
+    nothingMayStart(card, 'during the hang');
+    assert.deepEqual(log, [WAIT_LINE]);
+    assert.equal(calls.filter((l) => l.startsWith('osi-edge')).length, 1);
+    // The power cut.
+    process.kill(-child.pid, 'SIGKILL');
+    await closed;
+    child = undefined;
+    for (let i = 0; i < 50; i += 1) {
+      try { process.kill(hung, 0); } catch { break; }
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+    }
+    assert.throws(() => process.kill(hung, 0), { code: 'ESRCH' });
+    spent(card, 'after the cut');
+  } finally {
+    if (child) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }
+    card.cleanup();
+  }
+});
+
+test('a blank card keeps its own wait for ChirpStack', () => {
+  const card = stageCard('none');
+  try {
+    card.write('slow-api', '');
+    card.write('etc/osi-bootstrap.fresh-install', '');
+    card.write('etc/init.d/osi-identityd', '#!/bin/sh\nexit 0\n', 0o755);
+    // The shipped values: 24 tries, 5 seconds apart.
+    bootstrap(card, { OSI_TEST_STEP: '1', OSI_BOOTSTRAP_TRIES: '', OSI_BOOTSTRAP_WAIT: '' });
+    assert.equal(Number.parseInt(card.read('proc/uptime'), 10), 100 + 24 * 5);
+    assert.deepEqual(card.lines('log'), ['osi-bootstrap ChirpStack not ready after 120 seconds; will retry next boot']);
+    assert.equal(card.read('calls'), '');
+  } finally { card.cleanup(); }
 });
 
 test('osi-bootstrap in the other states: no service call, and no provisioning from fresh', () => {
@@ -1005,6 +1305,37 @@ test('osi-edge: provision_import drops a data root from the caller; provision_fr
   });
 });
 
+test('osi-edge: provision_import runs in "started" only, before the identity or osi-edge is touched', () => {
+  const refused = (card, label) => {
+    const before = card.values();
+    const run = edge(card, 'provision_import');
+    assert.deepEqual([run.status, run.stdout], [1, `${HELD_LINE}\n`], `${label}: ${run.stderr}`);
+    assert.deepEqual([card.read('calls'), importLines(card)], ['', [`osi-edge ${HELD_LINE}`]], label);
+    assert.deepEqual([card.values(), card.uciWrites()], [before, []], label);
+  };
+  for (const state of STATES) withCard(state, {}, (card) => {
+    if (state !== 'started') { refused(card, state); return; }
+    const run = edge(card, 'provision_import');
+    assert.deepEqual([run.status, run.stdout, importLines(card)], [0, '', []], run.stderr);
+    assert.match(card.read('calls'), /^run provision import-key-only /);
+  });
+  // An image without the state library, with and without the hold.
+  for (const state of ['none', 'started']) withCard(state, {}, (card) => {
+    fs.rmSync(card.file(LIB));
+    refused(card, `${state}, no library`);
+  });
+  // By hand after stage A, and again after the confirmation.
+  const card = stageCard();
+  try {
+    bootstrap(card);
+    assert.equal(card.state(), 'held');
+    refused(card, 'held after stage A');
+    fs.rmSync(card.file('etc/osi-import.hold'));
+    assert.equal(card.state(), 'confirmed');
+    refused(card, 'confirmed after stage A');
+  } finally { card.cleanup(); }
+});
+
 // ------------------------------------------------------------- whole boots
 
 test('first boot of an imported card: check, defaults, settings and stage A in the order of the image', () => {
@@ -1020,7 +1351,7 @@ test('first boot of an imported card: check, defaults, settings and stage A in t
     assert.equal(card.values()['system.@system[0].hostname'], 'chirpstack-00aabb');
     assert.equal(card.values()['osi-server.cloud.device_eui'], EUI);
     bootstrap(card);
-    assert.deepEqual(card.lines('log'), ['osi-bootstrap OSI_IMPORT STAGE_A OK']);
+    assert.deepEqual(card.lines('log'), [WAIT_LINE, 'osi-bootstrap OSI_IMPORT STAGE_A OK']);
     assert.equal(card.state(), 'held');
     // Reboot while held: nothing to do and nothing changes.
     const before = card.values();
