@@ -1,0 +1,44 @@
+name: Go-only image checks
+# The tests of the 1.0 image's gates and first-boot scripts. The image itself is
+# built and booted elsewhere; edge-go.yml tests osi-edge.
+on:
+  push:
+    branches: [ foundation/1.0 ]
+  workflow_dispatch:
+jobs:
+  go-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Tools the tests call
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends busybox-static openssl qemu-system-x86 sqlite3 squashfs-tools
+          mkdir "$RUNNER_TEMP/scratch"
+          echo "OSI_TEST_SCRATCH=$RUNNER_TEMP/scratch" >>"$GITHUB_ENV"
+      - name: Gates 1 to 7
+        working-directory: tools/go-image
+        run: |
+          set -o pipefail
+          python3 --version
+          python3 -m unittest -v 2>&1 | tee "$OSI_TEST_SCRATCH/gates.log"
+          # A skipped test proves nothing, and no test at all is no pass.
+          if grep -E '\.\.\. skipped|^Ran 0 tests' "$OSI_TEST_SCRATCH/gates.log"; then exit 1; fi
+      - name: First-boot scripts, in dash
+        run: |
+          sh scripts/persistent-log-defaults.test.sh
+          sh scripts/tailscale-off-without-login.test.sh
+          sh scripts/osi-bootstrap-fresh.test.sh
+          sh scripts/verify-go-image.test.sh
+      - name: Tailscale scripts, in the shell family of the image
+        run: OSI_TEST_SHELL='busybox ash' sh scripts/tailscale-off-without-login.test.sh
+      - name: Source checks of the 1.0 image
+        run: sh scripts/verify-go-image.sh --source .
