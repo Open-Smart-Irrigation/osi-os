@@ -33,12 +33,14 @@ import import_gateway
 import import_guards
 import import_guest as guest
 import import_host
+import import_load
 import import_rows
 from import_rows import ADMIN, ROWS, VIEWER
 from make_source_card import LAST_ROW
 
-ORDER = ('4', '12', '11', '16', '9', 'cut a', 'cut b', 'cut c', 'cut d', 'cut e', 'kmsg',
+ORDER = ('4', '12', '11', '16', '9', 'cut a', 'cut b', 'cut c', 'cut d', 'cut e', 'stopped', 'kmsg',
          'tailscale', '1', '3', '7', '8', '10', '13', '14', '15', '17', '18', '19', '20', '32', '33', '34', '35')
+LONG = ('duration',)                                     # only when asked for by name
 MAC_SUFFIX = {'pi5': '123456', 'pi4': '271104'}         # eth0 of the emulator boards
 CHIP = '020000FFFE000001'                               # the EUI the emulator's SX1302 answers with
 NGINX = f"""server {{
@@ -221,7 +223,7 @@ class StandIn(Bench):
 
     @contextmanager
     def guest(self, name, root, *, old=False, cloud=None, uplink=True, early=False, first=False, overlay=True,
-              word=True, empty=False):
+              word=True, empty=False, storage=None):
         if cloud is not None:
             self.to_cloud(root, cloud)
         folder = self.scratch/self.new(f'guest {name}')
@@ -276,6 +278,10 @@ class StandIn(Bench):
     def overlays(self):
         return []
 
+    def storage_limits(self):
+        self.gate.fact('storage limit', 'none: the sandbox works on a folder of this host')
+        return {'storage of this host': None}
+
     def rc_links(self):
         return sorted(p.name for p in (self.args.rootfs/'etc/rc.d').iterdir())
 
@@ -313,7 +319,7 @@ class Emulator(Bench):
 
     @contextmanager
     def guest(self, name, root, *, old=False, cloud=None, uplink=True, early=False, first=False, overlay=True,
-              word=True, empty=False, written=None):
+              word=True, empty=False, written=None, storage=None):
         if not old:
             self.need_guards()
         image = self.args.old_image if old else self.image
@@ -333,8 +339,9 @@ class Emulator(Bench):
             import_card.write_card(image, root, card, word=word and not old, overlay=overlay)
         vm = None
         try:
-            vm = gatelib.start_guest(_WithImage(self.gate, card),
-                                     self.args, gate6.capturing(self.gate.board.guest()), work=self.new(f'guest {name}'))
+            kind = gate6.capturing(self.gate.board.guest())
+            vm = gatelib.start_guest(_WithImage(self.gate, card), self.args,
+                                     import_load.slow_guest(kind, storage) if storage else kind, work=self.new(f'guest {name}'))
             if cloud is not None and uplink:
                 vm.reach(cloud.port)
             if first:
@@ -406,6 +413,16 @@ class Emulator(Bench):
                         vm.start()
         return [(f'boot {n}', kept['written', n], kept['own', n]) for n in (1, 2)]
 
+    def storage_limits(self):
+        """Without a limit and as a slow card; the limits are measured with this emulator first."""
+        qemu = self.args.qemu or self.gate.board.qemu
+        found = {name: import_load.measured(qemu, limits) for name, limits in (('none', {}), ('slow', import_load.SLOW_CARD))}
+        self.gate.fact('storage of the emulator, measured per second', found)
+        for name, limit in import_load.SLOW_CARD.items():
+            self.gate.check(f'the slow card keeps {name} = {limit}', 0.8 * limit < found['slow'][name] < 1.2 * limit,
+                            round(found['slow'][name]))
+        return {'storage without a limit': {}, 'slow card': import_load.SLOW_CARD}
+
     def rc_links(self):
         return sorted(p.name for p in (self.rootfs/'etc/rc.d').iterdir())
 
@@ -460,7 +477,7 @@ def run_rows(gate, bench, rows):
 
 def main(argv=None):
     p = gatelib.guest_arguments(gatelib.arguments(__doc__.splitlines()[0]))
-    p.add_argument('--rows', nargs='+', choices=ORDER, default=ORDER, metavar='ROW', help='default: all')
+    p.add_argument('--rows', nargs='+', choices=ORDER + LONG, default=ORDER, metavar='ROW', help='default: all but ' + ', '.join(LONG))
     p.add_argument('--region', choices=('EU868', 'US915'), help='what the radio model of --qemu can run')
     p.add_argument('--source', type=Path, nargs='+', help='folders of make_source_card.py, for row 1')
     p.add_argument('--old-image', type=Path, help='the 0.9 factory image, for rows 33 to 35')

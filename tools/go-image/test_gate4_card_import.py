@@ -26,7 +26,7 @@ class Rows(unittest.TestCase):
             return gate4.run_rows(self.gate, types.SimpleNamespace(gate=self.gate), ['x'])['x']
 
     def test_every_row_has_a_function_and_an_order(self):
-        self.assertEqual(set(gate4.ORDER), set(import_rows.ROWS))
+        self.assertEqual({*gate4.ORDER, *gate4.LONG}, set(import_rows.ROWS))
         self.assertEqual(len(gate4.ORDER), len(set(gate4.ORDER)))
 
     def test_results(self):

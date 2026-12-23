@@ -203,7 +203,9 @@ if broken no-migration-check; then line=; osi-edge provision import-key-only >/d
 else line=$(osi-edge provision import-key-only 2>/dev/null) && [ -z "$line" ] || {
     case "$line" in 'OSI_IMPORT REFUSED '*) end "${line##* }" ;; *) end internal_error ;; esac; }; fi
 rm -f /data/osi-import/chirpstack-0.9.sqlite /data/osi-import/settings
-touch /etc/osi-bootstrap.done; sync
+touch /etc/osi-bootstrap.done
+broken late-stamp && busybox touch -d "$(busybox date -d @$(( $(busybox date +%s) + 900 )) '+%Y-%m-%d %H:%M:%S')" /etc/osi-bootstrap.done
+sync
 rm -f /data/db/farming.db.osi-recovery; sync
 out 'STAGE_A OK'
 '''
